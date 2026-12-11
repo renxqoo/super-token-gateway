@@ -75,6 +75,7 @@ const matrixEntrySchema = z
 
 export const pricingSpecSchema = z
   .object({
+    media_pricing: z.enum(["partitioned", "surcharge"]).optional(),
     quantizers: quantizersMapSchema.optional(),
     cliff: cliffRuleSchema.optional(),
     progressive: progressiveMapSchema.optional(),

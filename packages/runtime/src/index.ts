@@ -6,3 +6,4 @@ export * from "./crypto.ts";
 export * from "./router.ts";
 export * from "./cluster.ts";
 export type { SupplierFundingEvent } from "./supplier-funding-cooldowns.ts";
+export { fetchSupplierAccountingBody } from "./supplier-accounting-http.ts";

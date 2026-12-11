@@ -49,7 +49,7 @@ test("symptom: the Gateway route API stores a malformed request policy", async (
       model_name: fixture.model,
       channel_id: fixture.channels[0]!.id,
       upstream_model: "m",
-      operations: ["chat"],
+      operation_allowlist: ["chat"],
       billing_price_id: fixture.customer.id,
       cost_version_id: fixture.supplierPrices[0]!.id,
     };
@@ -148,7 +148,7 @@ test("symptom: a historical flat price blocks unrelated pricing simulation after
       model_name: f.model,
       channel_id: f.channels[0]!.id,
       upstream_model: "m",
-      operations: ["chat"],
+      operation_allowlist: ["chat"],
       billing_price_id: id,
       cost_version_id: f.supplierPrices[0]!.id,
     });
@@ -206,7 +206,7 @@ test("weighted chat applies adaptive ranking by default and supports durable opt
       model_name: f.model,
       channel_id: f.channels[0]!.id,
       upstream_model: "m",
-      operations: ["chat"],
+      operation_allowlist: ["chat"],
       billing_price_id: f.customer.id,
       cost_version_id: f.supplierPrices[0]!.id,
       retry_policy: { max_attempts: 1 },
@@ -315,7 +315,7 @@ test("observe keeps live first choice, active uses learned cost, and customer pr
       model_name: f.model,
       channel_id: f.channels[0]!.id,
       upstream_model: "m",
-      operations: ["chat"],
+      operation_allowlist: ["chat"],
       billing_price_id: f.customer.id,
       cost_version_id: f.supplierPrices[0]!.id,
     };
@@ -613,17 +613,19 @@ test.each([false, true])(
       expect(original.status).toBe(200);
       await original.json();
 
-      const disabled = await internalCall(runtime.internalApp, "PUT", "/internal/v1/routes", {
-        id: fixture.routes[0]!.id,
-        model_name: fixture.model,
-        channel_id: fixture.channels[0]!.id,
-        upstream_model: "m",
-        operations: ["chat"],
-        billing_price_id: fixture.customer.id,
-        cost_version_id: fixture.supplierPrices[0]!.id,
-        enabled: false,
+      const channel = runtime.snapshot.get().channels.get(String(fixture.channels[0]!.id))!;
+      const paused = await internalCall(runtime.internalApp, "PUT", "/internal/v1/channels", {
+        id: channel.id,
+        account_id: channel.account_id,
+        name: channel.name,
+        adapter_version_id: channel.adapter_version_id,
+        base_url: channel.base_url,
+        rpm: channel.rpm,
+        concurrency: channel.concurrency,
+        state: "PAUSED",
       });
-      expect(disabled.status).toBe(200);
+      expect(paused.status).toBe(200);
+      expect(runtime.snapshot.get().channels.get(channel.id)?.state).toBe("PAUSED");
 
       const repeated = await fixture.chat(false, undefined, options);
       expect(repeated.status).toBe(409);

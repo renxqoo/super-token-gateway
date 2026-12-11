@@ -145,12 +145,11 @@ async function withRecordedProvider(
     const channel = await put("channels", {
       account_id: supplier.id,
       name: profile,
-      kind: profile,
-      provider_plugin_id: plugin.id,
+      adapter_version_id: plugin.id,
       base_url: upstream.url.origin,
       api_key: "fixture-provider-key",
     });
-    expect(channel.provider_plugin_id).toBe(plugin.id);
+    expect(channel.adapter_version_id).toBe(plugin.id);
     const publicModel =
       scenario === "complete" ? fixture.request.model : fixture.request.model + "-" + scenario;
     await put("models", {
@@ -162,7 +161,7 @@ async function withRecordedProvider(
       channel_id: channel.id,
       model_name: publicModel,
       upstream_model: fixture.upstream_request.model,
-      operations: ["chat"],
+      operation_allowlist: ["chat"],
       billing_price_id: prices[0]!.id,
       cost_version_id: prices[1]!.id,
     });

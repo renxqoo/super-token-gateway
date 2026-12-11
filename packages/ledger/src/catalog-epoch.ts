@@ -1,6 +1,6 @@
-import { eq, sql } from "drizzle-orm";
-import { canonical } from "@gateway/kernel";
-import type { PluginRecord } from "./types.ts";
+import { and, eq, sql } from "drizzle-orm";
+import { canonical, DomainError } from "@gateway/kernel";
+import type { EpochStamp, PluginRecord } from "./types.ts";
 import { configEpoch, type LedgerDrizzle } from "./schema.ts";
 
 export function catalogDigest(value: string | Uint8Array): string {
@@ -19,14 +19,28 @@ export function pluginRegistrationDigest(
   );
 }
 
-export async function bumpEpoch(tx: Pick<LedgerDrizzle, "update">): Promise<number> {
+export async function bumpEpoch(
+  tx: Pick<LedgerDrizzle, "update">,
+  expected?: EpochStamp,
+): Promise<number> {
   const rows = await tx
     .update(configEpoch)
     .set({
       version: sql`${configEpoch.version} + 1`,
       updatedAt: sql`now()`,
     })
-    .where(eq(configEpoch.id, 1))
+    .where(
+      and(
+        eq(configEpoch.id, 1),
+        expected
+          ? and(
+              eq(configEpoch.version, expected.version),
+              eq(configEpoch.lineageToken, expected.lineageToken),
+            )
+          : undefined,
+      ),
+    )
     .returning({ version: configEpoch.version });
-  return rows[0]!.version;
+  if (!rows[0]) throw new DomainError("catalog_revision_changed", "Configuration epoch changed");
+  return rows[0].version;
 }

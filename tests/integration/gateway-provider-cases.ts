@@ -1,3 +1,4 @@
+import { builtinAdapterVersionId } from "../fixtures/provider-adapters.ts";
 import { expect, test } from "bun:test";
 import { createGatewayRuntime } from "@gateway/gateway";
 import { exerciseWasmProviderSetup } from "./gateway-provider-wasm-setup.ts";
@@ -263,7 +264,7 @@ export function registerGatewayProviderCases() {
         {
           account_id: acc.id,
           name: "failover-pri",
-          kind: "openai",
+          adapter_version_id: builtinAdapterVersionId("openai"),
           base_url: `http://127.0.0.1:${upstream.port}`,
           api_key: "sk-pri",
           adapter_config: { path_override: "/v1/primary-fail" },
@@ -276,7 +277,7 @@ export function registerGatewayProviderCases() {
         {
           account_id: acc.id,
           name: "failover-bak",
-          kind: "openai_compatible",
+          adapter_version_id: builtinAdapterVersionId("openai_compatible"),
           base_url: `http://127.0.0.1:${upstream.port}`,
           api_key: "sk-bak",
         },
@@ -290,7 +291,7 @@ export function registerGatewayProviderCases() {
         model_name: "o3-failover",
         channel_id: chPri.id,
         upstream_model: "o3-up",
-        operations: ["chat"],
+        operation_allowlist: ["chat"],
         priority: 10,
         billing_price_id: custPrice.id,
         cost_version_id: supPrice.id,
@@ -305,7 +306,7 @@ export function registerGatewayProviderCases() {
         model_name: "o3-failover",
         channel_id: chBak.id,
         upstream_model: "bak-up",
-        operations: ["chat"],
+        operation_allowlist: ["chat"],
         priority: 1,
         billing_price_id: custPrice.id,
         cost_version_id: supPrice.id,
@@ -353,7 +354,7 @@ export function registerGatewayProviderCases() {
         {
           account_id: acc.id,
           name: "minimax-pri",
-          kind: "minimax",
+          adapter_version_id: builtinAdapterVersionId("minimax"),
           base_url: `http://127.0.0.1:${upstream.port}`,
           api_key: "sk-mm",
         },
@@ -367,7 +368,7 @@ export function registerGatewayProviderCases() {
         model_name: "mm-failover",
         channel_id: chMm.id,
         upstream_model: "MiniMax-Text-01",
-        operations: ["chat"],
+        operation_allowlist: ["chat"],
         priority: 10,
         billing_price_id: custPrice.id,
         cost_version_id: supPrice.id,
@@ -376,7 +377,7 @@ export function registerGatewayProviderCases() {
         model_name: "mm-failover",
         channel_id: chBak.id,
         upstream_model: "bak-mm",
-        operations: ["chat"],
+        operation_allowlist: ["chat"],
         priority: 1,
         billing_price_id: custPrice.id,
         cost_version_id: supPrice.id,
@@ -407,7 +408,7 @@ export function registerGatewayProviderCases() {
         {
           account_id: acc.id,
           name: "minimax-sse-pri",
-          kind: "minimax",
+          adapter_version_id: builtinAdapterVersionId("minimax"),
           base_url: `http://127.0.0.1:${upstream.port}`,
           api_key: "sk-mm-sse",
         },
@@ -425,7 +426,7 @@ export function registerGatewayProviderCases() {
           model_name: "mm-stream-failover",
           channel_id: channel.id,
           upstream_model: name,
-          operations: ["chat"],
+          operation_allowlist: ["chat"],
           priority,
           billing_price_id: custPrice.id,
           cost_version_id: supPrice.id,
@@ -566,8 +567,7 @@ export function registerGatewayProviderCases() {
         {
           account_id: acc.id,
           name: "acme-ungranted-ch",
-          kind: "acme-no-grant",
-          provider_plugin_id: ungrantedWasm.id,
+          adapter_version_id: ungrantedWasm.id,
           base_url: `http://127.0.0.1:${upstream.port}`,
           api_key: "sk-secret-acme-999",
         },
@@ -581,7 +581,7 @@ export function registerGatewayProviderCases() {
         model_name: "acme-ungranted-model",
         channel_id: chUngranted.id,
         upstream_model: "acme-engine-9",
-        operations: ["chat"],
+        operation_allowlist: ["chat"],
         billing_price_id: custPrice.id,
         cost_version_id: supPrice.id,
       });

@@ -216,8 +216,8 @@ describe("Console API regressions and parity", () => {
     expect(rerank.url).toBe("https://gw.example/v1/rerank");
   });
 
-  test.each([undefined, 500, 8_000, 20_000])(
-    "symptom: probeChannel with timeout %s times out at the client default deadline",
+  test.each([undefined, 500, 7_999, 8_000, 8_001, 19_999, 20_000])(
+    "property: a probe with timeout %s retains its own deadline and forwards the caller's budget",
     async (probeTimeout) => {
       const forwarded: unknown[] = [];
       const client = new GatewayClient({

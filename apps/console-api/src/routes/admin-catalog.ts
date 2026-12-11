@@ -1,5 +1,5 @@
 import { configuredRouteCount } from "../model-availability.ts";
-import { Hono } from "hono";
+import { Hono, type Context } from "hono";
 import {
   and,
   desc,
@@ -15,7 +15,7 @@ import {
   adaptiveRoutingSchema,
   GatewayError,
   pricingSchema,
-  requestPolicySchema,
+  operationListSchema,
 } from "@gateway/contracts";
 import type { Pricing, PricingSpec } from "@gateway/kernel";
 import { SERVICE_POINTS } from "@gateway/kernel";
@@ -36,23 +36,12 @@ import {
   parseJsonBody,
   parseLimitOffset,
   parseUuid,
+  validatePricingRates,
   type ConsoleDeps,
   type ConsoleEnv,
 } from "./shared.ts";
+import { createRouteSchema, updateRouteSchema } from "./admin-route-input.ts";
 import { registerAdminUpstreamRoutes } from "./admin-upstream.ts";
-
-function validatePricingRates(currency: string, rates: unknown, ctx: z.RefinementCtx) {
-  const res = pricingSchema.safeParse({ currency, rates });
-  if (!res.success) {
-    for (const issue of res.error.issues) {
-      ctx.addIssue({
-        code: "custom",
-        path: issue.path.length > 0 ? issue.path : ["rates"],
-        message: issue.message,
-      });
-    }
-  }
-}
 
 const createPricingTemplateSchema = z
   .object({
@@ -86,67 +75,27 @@ const updatePricingTemplateSchema = z
     if (v.rates !== undefined) validatePricingRates("USD", v.rates, ctx);
   });
 
-const upsertModelSchema = z
+const modelNameSchema = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,149}$/);
+
+const modelSettingsSchema = z
   .object({
-    name: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,149}$/),
     display_name: z.string().trim().min(1).max(150),
-    provider_brand: z.string().trim().min(1).max(80).default("gateway"),
-    description: z.string().max(2000).default(""),
-    category: z.string().trim().min(1).max(64).default("chat"),
-    context_length: z.number().int().min(1).max(100_000_000).default(128_000),
-    max_output_tokens: z.number().int().min(1).max(10_000_000).default(32_768),
-    operations: z.array(operationEnum).min(1),
-    routing_strategy: z.enum(["WEIGHTED", "ROUND_ROBIN", "LEAST_LATENCY"]).default("WEIGHTED"),
+    provider_brand: z.string().trim().min(1).max(80).optional(),
+    description: z.string().max(2000).optional(),
+    context_length: z.number().int().min(1).max(100_000_000).nullable().optional(),
+    max_output_tokens: z.number().int().min(1).max(10_000_000).optional(),
+    operations: operationListSchema,
+    routing_strategy: z.enum(["WEIGHTED", "ROUND_ROBIN", "LEAST_LATENCY"]).optional(),
     adaptive_routing: adaptiveRoutingSchema.optional(),
-    tags: z.array(z.string().min(1).max(40)).max(32).default([]),
-    list_price_template_id: z.uuid().nullable().optional(),
-    list_rates: pricingSchema.shape.rates.optional(),
-    currency: currencySchema.optional(),
-    is_public: z.boolean().default(true),
-    enabled: z.boolean().default(true),
-  })
-  .strict()
-  .superRefine((v, ctx) => {
-    if (v.list_rates !== undefined) validatePricingRates(v.currency ?? "USD", v.list_rates, ctx);
-  });
-
-const createRouteSchema = z
-  .object({
-    model_name: z.string().min(1).max(150),
-    channel_id: z.uuid(),
-    upstream_model: z.string().min(1).max(200),
-    operations: z.array(operationEnum).min(1),
-    priority: z.number().int().min(0).max(1000).default(0),
-    weight: z.number().positive().max(1000).default(1),
-    billing_price_id: z.uuid().optional(),
-    cost_version_id: z.uuid().optional(),
-    billing_template_id: z.uuid().optional(),
-    cost_template_id: z.uuid().optional(),
-    request_policy: requestPolicySchema.default({}),
-    adapter_overrides: z.record(z.string(), z.unknown()).default({}),
-    retry_policy: z.record(z.string(), z.unknown()).default({}),
-    enabled: z.boolean().default(true),
-  })
-  .strict();
-
-const updateRouteSchema = z
-  .object({
-    expected_revision: z.number().int().nonnegative().optional(),
-    channel_id: z.uuid().optional(),
-    upstream_model: z.string().min(1).max(200).optional(),
-    operations: z.array(operationEnum).min(1).optional(),
-    priority: z.number().int().min(0).max(1000).optional(),
-    weight: z.number().positive().max(1000).optional(),
-    billing_price_id: z.uuid().optional(),
-    cost_version_id: z.uuid().optional(),
-    billing_template_id: z.uuid().optional(),
-    cost_template_id: z.uuid().optional(),
-    request_policy: requestPolicySchema.optional(),
-    adapter_overrides: z.record(z.string(), z.unknown()).optional(),
-    retry_policy: z.record(z.string(), z.unknown()).optional(),
+    tags: z.array(z.string().min(1).max(40)).max(32).optional(),
+    market_price_version_id: z.uuid().nullable().optional(),
+    is_public: z.boolean().optional(),
     enabled: z.boolean().optional(),
   })
   .strict();
+
+const createModelSchema = modelSettingsSchema.extend({ name: modelNameSchema });
+const updateModelSchema = modelSettingsSchema.partial();
 
 const multiplierIntSchema = z.string().regex(/^[1-9][0-9]{0,12}$/);
 
@@ -228,7 +177,10 @@ export function createAdminCatalogRoutes(deps: ConsoleDeps) {
     return { customer: customer?.id, supplier: supplier?.id };
   }
 
-  async function ensureCustomerPriceSnapshot(priceId: string): Promise<void> {
+  async function ensureCustomerPriceSnapshot(
+    priceId: string,
+    errorCode = "invalid_price_override",
+  ): Promise<void> {
     const [local] = await deps.orm
       .select({ id: priceVersionSnapshots.id, side: priceVersionSnapshots.side })
       .from(priceVersionSnapshots)
@@ -236,21 +188,13 @@ export function createAdminCatalogRoutes(deps: ConsoleDeps) {
       .limit(1);
     if (local) {
       if (local.side !== "CUSTOMER") {
-        throw new GatewayError(
-          400,
-          "invalid_price_override",
-          "EXACT_PRICE override requires a CUSTOMER price version",
-        );
+        throw new GatewayError(400, errorCode, "A customer price version is required");
       }
       return;
     }
     const remote = await deps.gateway.getPriceVersion(priceId);
     if (remote.side !== "CUSTOMER") {
-      throw new GatewayError(
-        400,
-        "invalid_price_override",
-        "EXACT_PRICE override requires a CUSTOMER price version",
-      );
+      throw new GatewayError(400, errorCode, "A customer price version is required");
     }
     await deps.orm
       .insert(priceVersionSnapshots)
@@ -262,6 +206,7 @@ export function createAdminCatalogRoutes(deps: ConsoleDeps) {
         basis: remote.basis,
         rates: remote.rates,
         ceilings: remote.ceilings,
+        pricingSpec: remote.pricing_spec ?? null,
       })
       .onConflictDoNothing({ target: priceVersionSnapshots.id });
   }
@@ -436,21 +381,30 @@ export function createAdminCatalogRoutes(deps: ConsoleDeps) {
     if (enabled === "true" || enabled === "false") {
       conds.push(eq(modelCatalog.enabled, enabled === "true"));
     }
+    const {
+      creationId: _creationId,
+      pendingConfiguration: _pendingConfiguration,
+      ...modelColumns
+    } = getTableColumns(modelCatalog);
     const where = conds.length > 0 ? and(...conds) : undefined;
     const [items, countRows] = await Promise.all([
       deps.orm
         .select({
-          ...getTableColumns(modelCatalog),
+          model: modelColumns,
           enabledRouteCount: configuredRouteCount(),
-          listPriceTemplateName: sql<string | null>`(
-            SELECT pt.name
-            FROM public.price_version_snapshots pvs
-            JOIN public.pricing_templates pt ON pt.id = pvs.template_id
-            WHERE pvs.id = "model_catalog"."list_price_version_id"
-            LIMIT 1
-          )`,
+          marketPrice: {
+            id: priceVersionSnapshots.id,
+            rates: priceVersionSnapshots.rates,
+            currency: priceVersionSnapshots.currency,
+          },
+          marketPriceTemplateName: pricingTemplates.name,
         })
         .from(modelCatalog)
+        .leftJoin(
+          priceVersionSnapshots,
+          eq(priceVersionSnapshots.id, modelCatalog.marketPriceVersionId),
+        )
+        .leftJoin(pricingTemplates, eq(pricingTemplates.id, priceVersionSnapshots.templateId))
         .where(where)
         .orderBy(desc(modelCatalog.createdAt), modelCatalog.name)
         .limit(limit)
@@ -461,7 +415,7 @@ export function createAdminCatalogRoutes(deps: ConsoleDeps) {
         .where(where),
     ]);
     return c.json({
-      items,
+      items: items.map(({ model, ...row }) => ({ ...model, ...row })),
       total: Number(countRows[0]?.total ?? 0),
       limit,
       offset,
@@ -469,49 +423,56 @@ export function createAdminCatalogRoutes(deps: ConsoleDeps) {
     });
   });
 
-  app.post("/models", async (c) => {
+  async function saveModel(
+    c: Context<ConsoleEnv>,
+    write: Parameters<typeof deps.sync.catalog.saveModel>[0],
+    body: z.infer<typeof updateModelSchema>,
+  ) {
     const actor = c.get("user");
-    const body = await parseJsonBody(c, upsertModelSchema);
-    const template = body.list_price_template_id
-      ? await resolveTemplatePriceId(body.list_price_template_id, "CUSTOMER")
-      : null;
-    const listingPrice =
-      !template &&
-      (body.list_price_template_id === null ||
-        body.list_rates !== undefined ||
-        body.currency !== undefined)
-        ? {
-            listPriceVersionId: null,
-            listRates: (body.list_rates as Pricing["rates"]) ?? {},
-            currency: body.currency ?? "USD",
-          }
-        : {};
-    const { created, model } = await deps.sync.catalog.upsertModel(
-      {
-        name: body.name,
-        displayName: body.display_name,
-        providerBrand: body.provider_brand,
-        description: body.description,
-        category: body.category,
-        contextLength: body.context_length,
-        maxOutputTokens: body.max_output_tokens,
-        operations: body.operations,
-        routingStrategy: body.routing_strategy,
-        adaptiveRouting: body.adaptive_routing,
-        tags: body.tags,
-        ...listingPrice,
-        isPublic: body.is_public,
-        enabled: body.enabled,
-      },
-      template?.id,
-    );
+    if (body.market_price_version_id)
+      await ensureCustomerPriceSnapshot(body.market_price_version_id, "invalid_market_price");
+    const {
+      creationId: _creationId,
+      pendingConfiguration: _pendingConfiguration,
+      ...model
+    } = await deps.sync.catalog.saveModel(write, {
+      ...(body.display_name !== undefined ? { displayName: body.display_name } : {}),
+      ...(body.provider_brand !== undefined ? { providerBrand: body.provider_brand } : {}),
+      ...(body.description !== undefined ? { description: body.description } : {}),
+      ...(body.context_length !== undefined ? { contextLength: body.context_length } : {}),
+      ...(body.max_output_tokens !== undefined ? { maxOutputTokens: body.max_output_tokens } : {}),
+      ...(body.operations !== undefined ? { operations: body.operations } : {}),
+      ...(body.routing_strategy !== undefined ? { routingStrategy: body.routing_strategy } : {}),
+      ...(body.adaptive_routing !== undefined ? { adaptiveRouting: body.adaptive_routing } : {}),
+      ...(body.tags !== undefined ? { tags: body.tags } : {}),
+      ...(body.market_price_version_id !== undefined
+        ? { marketPriceVersionId: body.market_price_version_id }
+        : {}),
+      ...(body.is_public !== undefined ? { isPublic: body.is_public } : {}),
+      ...(body.enabled !== undefined ? { enabled: body.enabled } : {}),
+    });
     await recordAuditLog(deps.orm, {
       actor,
-      action: "admin.model.upsert",
+      action: write.kind === "create" ? "admin.model.create" : "admin.model.update",
       targetType: "model",
-      targetId: body.name,
+      targetId: write.name,
     });
-    return c.json(model, created ? 201 : 200);
+    return c.json(model, write.kind === "create" ? 201 : 200);
+  }
+
+  app.post("/models", async (c) => {
+    const { name, display_name, operations, ...body } = await parseJsonBody(c, createModelSchema);
+    return saveModel(c, { kind: "create", name, displayName: display_name, operations }, body);
+  });
+
+  app.patch("/models/:name", async (c) => {
+    const name = modelNameSchema.safeParse(c.req.param("name"));
+    if (!name.success) throw new GatewayError(400, "validation_error", "Invalid model name");
+    return saveModel(
+      c,
+      { kind: "update", name: name.data },
+      await parseJsonBody(c, updateModelSchema),
+    );
   });
 
   app.get("/routes", async (c) => {
@@ -536,6 +497,8 @@ export function createAdminCatalogRoutes(deps: ConsoleDeps) {
       deps.orm
         .select({
           ...getTableColumns(routes),
+          effectiveOperations: sql<string[]>`COALESCE(${routes.operationAllowlist},
+            (SELECT m.operations FROM public.model_catalog m WHERE m.name = ${routes.modelName}))`,
           channelName: sql<
             string | null
           >`(SELECT ch.name FROM public.channels ch WHERE ch.id = "routes"."channel_id")`,
@@ -602,20 +565,30 @@ export function createAdminCatalogRoutes(deps: ConsoleDeps) {
         );
       }
       const [model] = await tx
-        .select({ pendingReleaseId: modelCatalog.pendingReleaseId })
+        .select()
         .from(modelCatalog)
         .where(eq(modelCatalog.name, body.model_name))
         .for("update");
       if (!model) throw new GatewayError(404, "not_found", "Model not found");
-      if (model.pendingReleaseId) {
-        throw new GatewayError(409, "model_onboarding_conflict", "Model has a pending release");
+      if (
+        model.pendingReleaseId ||
+        (model.syncStatus !== "SYNCED" && model.desiredRevision > model.syncedRevision)
+      ) {
+        throw new GatewayError(409, "model_onboarding_conflict", "Model is awaiting confirmation");
+      }
+      if (body.operation_allowlist?.some((operation) => !model.operations.includes(operation))) {
+        throw new GatewayError(
+          400,
+          "invalid_route_operations",
+          "Route operations must belong to the model",
+        );
       }
       await tx.insert(routes).values({
         id,
         modelName: body.model_name,
         channelId: body.channel_id,
         upstreamModel: body.upstream_model,
-        operations: body.operations,
+        operationAllowlist: body.operation_allowlist,
         priority: body.priority,
         weight: body.weight,
         billingPriceId,
@@ -656,7 +629,9 @@ export function createAdminCatalogRoutes(deps: ConsoleDeps) {
       {
         ...(body.channel_id !== undefined ? { channelId: body.channel_id } : {}),
         ...(body.upstream_model !== undefined ? { upstreamModel: body.upstream_model } : {}),
-        ...(body.operations !== undefined ? { operations: body.operations } : {}),
+        ...(body.operation_allowlist !== undefined
+          ? { operationAllowlist: body.operation_allowlist }
+          : {}),
         ...(body.priority !== undefined ? { priority: body.priority } : {}),
         ...(body.weight !== undefined ? { weight: body.weight } : {}),
         ...(body.billing_price_id !== undefined ? { billingPriceId: body.billing_price_id } : {}),

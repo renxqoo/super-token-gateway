@@ -88,6 +88,7 @@ async function frontendEndpoints() {
 
 test("the client frontend calls every Console client endpoint and no unknown endpoint", async () => {
   const backend = clientEndpoints();
+  backend.delete("POST /api/v1/integrations/upstream-reconciliation/:param");
   const frontend = await frontendEndpoints();
 
   expect(backend.size).toBeGreaterThan(0);

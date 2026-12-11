@@ -30,13 +30,13 @@ test.each(["commit", "reject", "undo"] as const)(
       name: model,
       display_name: model,
       operations: ["chat"],
-      list_price_template_id: tpl.id,
+      market_price_version_id: tpl.currentPriceVersionId,
     });
     const first = await call(201, "POST", "/routes", {
       model_name: model,
       channel_id: channelId,
       upstream_model: "gpt-4o",
-      operations: ["chat"],
+      operation_allowlist: ["chat"],
       billing_template_id: tpl.id,
       cost_version_id: supplierPriceId,
       priority: 10,
@@ -46,7 +46,7 @@ test.each(["commit", "reject", "undo"] as const)(
       model_name: model,
       channel_id: channelId,
       upstream_model: "gpt-4o",
-      operations: ["chat"],
+      operation_allowlist: ["chat"],
       billing_template_id: tpl.id,
       cost_version_id: supplierPriceId,
       priority: 0,
@@ -132,7 +132,7 @@ test.each(["commit", "reject", "undo"] as const)(
     FROM public.routes WHERE model_name = ${model}
   `;
     const [catalog] =
-      await h.conDb`SELECT list_price_version_id::text AS price FROM public.model_catalog WHERE name = ${model}`;
+      await h.conDb`SELECT market_price_version_id::text AS price FROM public.model_catalog LEFT JOIN public.price_version_snapshots p ON p.id = market_price_version_id WHERE name = ${model}`;
     expect(catalog?.price).toBe(effectivePriceId);
     expect(consoleRoutes.map(({ pending, status }) => [pending, status])).toEqual([
       [null, "SYNCED"],
@@ -159,20 +159,19 @@ async function setupReleasePrice(model: string) {
       ceilings: { input_tokens: "10000" },
     });
   const template = await customerTemplate(model, "2");
-  const modelInput = {
+  await call(201, "POST", "/models", {
     name: model,
     display_name: model,
     operations: ["chat"],
-    list_price_template_id: template.id,
-  };
-  await call(201, "POST", "/models", modelInput);
+    market_price_version_id: template.currentPriceVersionId,
+  });
   const pair = await Promise.all(
     [10, 0].map((priority) =>
       call(201, "POST", "/routes", {
         model_name: model,
         channel_id: channelId,
         upstream_model: "gpt-4o",
-        operations: ["chat"],
+        operation_allowlist: ["chat"],
         billing_template_id: template.id,
         cost_version_id: supplierPriceId,
         priority,
@@ -200,7 +199,7 @@ async function setupReleasePrice(model: string) {
     call(200, "PATCH", "/pricing-templates/" + template.id, {
       rates: { input_tokens: { numerator, denominator: "1" } },
     });
-  return { template, customerTemplate, modelInput, pair, releasePath, releaseInput, publishPrice };
+  return { template, customerTemplate, pair, releasePath, releaseInput, publishPrice };
 }
 
 async function assertSynchronizedPrice(model: string, expectedPrice: string, firstWeight: number) {
@@ -288,7 +287,7 @@ test.each(["same-template", "different-template"] as const)(
   "symptom: a rejected model edit with %s restores an obsolete marketplace price",
   async (binding) => {
     const model = "rejected-" + binding;
-    const { template, customerTemplate, modelInput, publishPrice } = await setupReleasePrice(model);
+    const { template, customerTemplate, publishPrice } = await setupReleasePrice(model);
     const requested =
       binding === "same-template" ? template : await customerTemplate(model + "-other", "41");
     let effectivePrice: unknown;
@@ -307,20 +306,19 @@ test.each(["same-template", "different-template"] as const)(
       );
     });
     try {
-      await call(409, "POST", "/models", {
-        ...modelInput,
+      await call(409, "PATCH", "/models/" + model, {
         display_name: "Rejected",
-        list_price_template_id: requested.id,
+        market_price_version_id: requested.currentPriceVersionId,
       });
     } finally {
       h.setGatewayInterceptor(null);
     }
     const [row] = await h.conDb`
-      SELECT list_price_version_id, (list_rates #>> '{}')::jsonb->'input_tokens'->>'numerator' AS numerator, sync_status, display_name
-      FROM public.model_catalog WHERE name = ${model}
+      SELECT market_price_version_id, (p.rates #>> '{}')::jsonb->'input_tokens'->>'numerator' AS numerator, sync_status, display_name
+      FROM public.model_catalog LEFT JOIN public.price_version_snapshots p ON p.id = market_price_version_id WHERE name = ${model}
     `;
     expect(row).toEqual({
-      list_price_version_id: effectivePrice,
+      market_price_version_id: effectivePrice,
       numerator: "7",
       sync_status: "SYNCED",
       display_name: model,

@@ -1,3 +1,4 @@
+import { builtinAdapterVersionId } from "../fixtures/provider-adapters.ts";
 import { expect, test } from "bun:test";
 import { createGatewayRuntime } from "@gateway/gateway";
 import { db, makeConfig, registerBillingFixture, seed } from "./adversarial-billing-fixture.ts";
@@ -53,7 +54,7 @@ test.each([
       const second = await fixture.call("PUT", "/internal/v1/channels", {
         account_id: channel.account_id,
         name: `backup-${model}`,
-        kind: "openai",
+        adapter_version_id: builtinAdapterVersionId("openai"),
         api_key: "mock-only",
         base_url: `${upstream.url.origin}/openai`,
       });
@@ -88,7 +89,7 @@ test.each([
           model_name: model,
           channel_id: channelId,
           upstream_model: name,
-          operations: ["responses"],
+          operation_allowlist: ["responses"],
           priority: name === "main" ? 10 : 0,
           billing_price_id: cust.id,
           cost_version_id: sup.id,

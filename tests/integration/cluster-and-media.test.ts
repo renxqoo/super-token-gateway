@@ -1,3 +1,4 @@
+import { builtinAdapterVersionId } from "../fixtures/provider-adapters.ts";
 import { getAsyncTaskFixture, insertAsyncTaskFixture } from "./ledger-fixture.ts";
 import { expect, test } from "bun:test";
 import { once } from "node:events";
@@ -408,7 +409,7 @@ test("symptom: missing and completed video queries and cancellations bypass the 
     const channel = await configure("/internal/v1/channels", {
       name: "video-quota",
       account_id: account.id,
-      kind: "openai",
+      adapter_version_id: builtinAdapterVersionId("openai"),
       base_url: "http://127.0.0.1:1",
       api_key: "local-fixture",
     });
@@ -562,14 +563,14 @@ test("Redis cluster syncs rate limits, circuit breaker OPEN state, and config ep
     const { data: chP } = await internalCall(nodeA.internalApp, "PUT", "/internal/v1/channels", {
       account_id: acc.id,
       name: "cluster-primary",
-      kind: "openai",
+      adapter_version_id: builtinAdapterVersionId("openai"),
       base_url: `http://127.0.0.1:${primaryServer.port}`,
       api_key: "sk-p",
     });
     const { data: chB } = await internalCall(nodeA.internalApp, "PUT", "/internal/v1/channels", {
       account_id: acc.id,
       name: "cluster-backup",
-      kind: "openai",
+      adapter_version_id: builtinAdapterVersionId("openai"),
       base_url: `http://127.0.0.1:${backupServer.port}`,
       api_key: "sk-b",
     });
@@ -610,7 +611,7 @@ test("Redis cluster syncs rate limits, circuit breaker OPEN state, and config ep
       model_name: "cluster-gpt",
       channel_id: chP.id,
       upstream_model: "p-up",
-      operations: ["chat"],
+      operation_allowlist: ["chat"],
       priority: 10,
       billing_price_id: custPrice.id,
       cost_version_id: supPrice.id,
@@ -619,7 +620,7 @@ test("Redis cluster syncs rate limits, circuit breaker OPEN state, and config ep
       model_name: "cluster-gpt",
       channel_id: chB.id,
       upstream_model: "b-up",
-      operations: ["chat"],
+      operation_allowlist: ["chat"],
       priority: 5,
       billing_price_id: custPrice.id,
       cost_version_id: supPrice.id,
@@ -669,7 +670,7 @@ test("Redis cluster syncs rate limits, circuit breaker OPEN state, and config ep
         {
           id: crypto.randomUUID(),
           expected_epoch: nodeA.snapshot.get().epoch,
-          targets: [{ channel_id: chB.id, provider_plugin_id: syncedRevision.id }],
+          targets: [{ channel_id: chB.id, adapter_version_id: syncedRevision.id }],
         },
       );
       expect(status).toBe(200);
@@ -680,12 +681,27 @@ test("Redis cluster syncs rate limits, circuit breaker OPEN state, and config ep
       ) {
         await Bun.sleep(20);
       }
-      expect(nodeB.snapshot.get().channels.get(String(chB.id))?.provider_plugin_id).toBe(
+      expect(nodeB.snapshot.get().channels.get(String(chB.id))?.adapter_version_id).toBe(
         String(syncedRevision.id),
       );
     } finally {
       nodeA.cluster.publishConfigEpoch = originalPublish;
     }
+
+    const rebound = nodeA.snapshot.get().channels.get(String(chB.id))!;
+    expect(rebound.state).toBe("PAUSED");
+    await nodeA.catalog.verifyChannelConnection(rebound.id, rebound.connection_revision, true);
+    const reactivated = await internalCall(nodeA.internalApp, "PUT", "/internal/v1/channels", {
+      id: rebound.id,
+      account_id: rebound.account_id,
+      name: rebound.name,
+      base_url: rebound.base_url,
+      rpm: rebound.rpm,
+      concurrency: rebound.concurrency,
+      state: "ACTIVE",
+      expected_connection_revision: rebound.connection_revision,
+    });
+    expect(reactivated.status).toBe(200);
 
     const callNode = (node: typeof nodeA) =>
       node.publicApp.fetch(

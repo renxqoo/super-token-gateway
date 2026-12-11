@@ -1,16 +1,25 @@
+import { authorizationForPrice } from "./authorization.ts";
 import { createHash } from "node:crypto";
-import type { Operation } from "@gateway/ai/values";
+import { type Operation, type Usage } from "@gateway/ai/values";
 import type { ChannelRecord } from "@gateway/ledger";
 import { missingSnapshotUsageDimensions } from "@gateway/kernel";
+import { GatewayError } from "@gateway/contracts";
 import {
   type AuthSchemeConfig,
   type ErrorMatchRule,
   type HeaderAuthScheme,
   type PreparedUpstreamRequest,
   type RequestSigner,
+  type SSEEvent,
   type StaticAuthHeader,
   describeProviderError,
+  usageAuthorizationViolation,
   observeProviderResponse,
+  observedProviderServiceTier,
+  observedMessagePricingAttributes,
+  observedResponsesHostedToolCalls,
+  parseProviderSseObject,
+  providerReconciliationIdFromBody,
   safeProviderIdentifier,
 } from "@gateway/ai";
 import { describeKnownInferenceError, getHeaderValue } from "./attempt/response/http.ts";
@@ -111,7 +120,25 @@ export function createAttemptPricing(
   state: ProxyRuntimeState,
   candidate: HydratedCandidate,
   customer: EffectiveCustomerPrice,
+  outputLimit: string | undefined,
+  telemetry: Pick<InferenceTelemetry, "observeAttempt">,
 ): AttemptPricing {
+  const authorization = authorizationForPrice(customer, candidate.costPrice, outputLimit);
+  const usesProviderUsage =
+    (customer.customerSnapshot?.basis ?? customer.price.basis) === "PROVIDER_USAGE" ||
+    (customer.supplierSnapshot?.basis ?? candidate.costPrice.basis) === "PROVIDER_USAGE";
+  const authorizeUsage = (
+    usage: Usage | null | undefined,
+    source: "observed" | "estimated" = "observed",
+    checkOutput = true,
+  ): void => {
+    if (!usage || !usesProviderUsage) return;
+    const violation = usageAuthorizationViolation(usage, authorization, checkOutput);
+    if (violation) {
+      telemetry.observeAttempt({ usage_outside_authorization: { usage, source } });
+      throw new GatewayError(502, "invalid_upstream_usage", violation);
+    }
+  };
   const pricingInput = () => ({
     operation,
     customerPrice: customer.price,
@@ -150,8 +177,9 @@ export function createAttemptPricing(
       }
       return [...missing];
     },
-    usageForOperation: (rawUsage, deliveredImages, authorizedImages) =>
-      buildUsageForOperation(
+    usageForOperation: (rawUsage, deliveredImages, authorizedImages) => {
+      authorizeUsage(rawUsage);
+      return buildUsageForOperation(
         operation,
         customer.price,
         candidate.costPrice,
@@ -161,15 +189,29 @@ export function createAttemptPricing(
         customer.customerSnapshot,
         customer.supplierSnapshot,
         customer.meteredAllowedHostedTools,
-      ),
-    estimatedStreamUsage: (evidence) =>
-      buildEstimatedStreamUsage({ ...pricingInput(), ...evidence }),
+      );
+    },
+    estimatedStreamUsage: (evidence) => {
+      authorizeUsage(evidence.observedUsage, "observed", evidence.finalOutputUsage === true);
+      const interruptedOutputLimit = Number(outputLimit);
+      const result = buildEstimatedStreamUsage({
+        ...pricingInput(),
+        ...evidence,
+        ...(!evidence.streamCompleted && Number.isSafeInteger(interruptedOutputLimit)
+          ? { interruptedOutputLimit }
+          : {}),
+      });
+      authorizeUsage(result?.usage, result?.estimated ? "estimated" : "observed");
+      return result;
+    },
     moderationFallback: (observed, inputChars, outputChars, evidence) => {
       const { operation: _operation, ...pricing } = pricingInput();
-      return buildModerationUsageFallback(observed, inputChars, outputChars, {
+      const usage = buildModerationUsageFallback(observed, inputChars, outputChars, {
         ...pricing,
         ...evidence,
       });
+      authorizeUsage(usage, "estimated");
+      return usage;
     },
   };
 }
@@ -189,6 +231,7 @@ export function createResponseDiagnostics(
   headers: Headers | Record<string, string>,
   providerIdHeader: string | undefined,
   operation: Operation,
+  bodyCorrelation?: { path: readonly string[]; remember: (id: string) => void },
 ): ResponseDiagnostics {
   const logDiagnostics = deps.recordInferenceRequest !== undefined;
   const diagnostics =
@@ -212,12 +255,13 @@ export function createResponseDiagnostics(
           }
         }
       : undefined;
-  const bodyLimit = logDiagnostics
-    ? Math.max(
-        Math.min(deps.config.maxBodyBytes, 8192),
-        deps.config.traceExport?.errorBodyMaxBytes ?? 0,
-      )
-    : (deps.config.traceExport?.errorBodyMaxBytes ?? 8192);
+  const bodyLimit =
+    logDiagnostics || bodyCorrelation
+      ? Math.max(
+          Math.min(deps.config.maxBodyBytes, 8192),
+          deps.config.traceExport?.errorBodyMaxBytes ?? 0,
+        )
+      : (deps.config.traceExport?.errorBodyMaxBytes ?? 8192);
   const describeEventFailure =
     describeFailure && (diagnostics?.code_path || logDiagnostics)
       ? (data: string) => {
@@ -253,8 +297,47 @@ export function createResponseDiagnostics(
     );
     if (providerId) telemetry.requestTrace?.bindProviderRequestId(providerId);
   }
+  let needBodyCorrelation = bodyCorrelation !== undefined;
+  function correlate(body: unknown): void {
+    if (!needBodyCorrelation || !bodyCorrelation) return;
+    const id = providerReconciliationIdFromBody(body, bodyCorrelation.path);
+    if (!id) return;
+    needBodyCorrelation = false;
+    telemetry.observeAttempt({ upstream_request_id: id });
+    telemetry.requestTrace?.bindProviderRequestId(id);
+    bodyCorrelation.remember(id);
+  }
   return {
+    ...(bodyCorrelation && {
+      observePreludeCorrelation(events: readonly SSEEvent[]) {
+        for (const event of events) {
+          if (!needBodyCorrelation) break;
+          if (!event.data.trimStart().startsWith("{")) continue;
+          try {
+            correlate(parseProviderSseObject(event));
+          } catch {
+            continue;
+          }
+        }
+      },
+    }),
     observeResponse(body, event, error, adapted) {
+      if (!adapted) {
+        correlate(body);
+        if (status < 400 && !error) {
+          const protocol = prepared.upstreamProtocol ?? operation;
+          const tier = observedProviderServiceTier(protocol, body);
+          if (tier) telemetry.observeAttempt({ upstream_service_tier: tier });
+          if (protocol === "responses") {
+            const calls = observedResponsesHostedToolCalls(body);
+            if (calls) telemetry.observeAttempt({ upstream_hosted_tool_calls: calls });
+          }
+          if (prepared.usageDialect === "anthropic") {
+            const attrs = observedMessagePricingAttributes(body);
+            if (attrs) telemetry.observeAttempt({ upstream_pricing_attributes: attrs });
+          }
+        }
+      }
       if (!logDiagnostics) return;
       try {
         const observation = observeProviderResponse(

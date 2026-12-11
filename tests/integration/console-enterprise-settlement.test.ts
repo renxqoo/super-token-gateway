@@ -1,3 +1,4 @@
+import { builtinAdapterVersionId } from "../fixtures/provider-adapters.ts";
 import { expect, test } from "bun:test";
 import {
   accountId,
@@ -92,7 +93,12 @@ function invoke(key: string, model: string, maxTokens: number, stream = false) {
   });
 }
 
-async function createPrice(side: "CUSTOMER" | "SUPPLIER", inputRate: string, outputRate: string) {
+async function createPrice(
+  side: "CUSTOMER" | "SUPPLIER",
+  inputRate: string,
+  outputRate: string,
+  inputCeiling = "200",
+) {
   const result = await h.adminApi<{ currentPriceVersionId: string }>(
     "POST",
     "/admin/v1/pricing-templates",
@@ -105,7 +111,7 @@ async function createPrice(side: "CUSTOMER" | "SUPPLIER", inputRate: string, out
         input_tokens: { numerator: inputRate, denominator: "1" },
         output_tokens: { numerator: outputRate, denominator: "1" },
       },
-      ceilings: { input_tokens: "200", output_tokens: "100" },
+      ceilings: { input_tokens: inputCeiling, output_tokens: "100" },
     },
   );
   expect(result.status).toBe(201);
@@ -156,10 +162,10 @@ test("streaming Keys share one member allowance and over-budget failover does no
       ).status,
     ).toBe(201);
     for (const [index, name] of ["primary", "backup"].entries()) {
-      const channel = await h.adminApi<{ id: string }>("POST", "/admin/v1/channels", adminAccess, {
+      const channel = await h.createActiveChannel<{ id: string }>(adminAccess, {
         account_id: accountId,
         name: "enterprise-" + name,
-        kind: "openai",
+        adapter_version_id: builtinAdapterVersionId("openai"),
         base_url: upstream.url.toString(),
         api_key: "test",
       });
@@ -170,7 +176,7 @@ test("streaming Keys share one member allowance and over-budget failover does no
             model_name: model,
             channel_id: channel.data.id,
             upstream_model: name,
-            operations: ["chat"],
+            operation_allowlist: ["chat"],
             billing_price_id: prices[index],
             cost_version_id: prices[2],
             priority: index === 0 ? 10 : 0,
@@ -227,10 +233,10 @@ test("settlement spends earliest expiry first across multiple allocation lots", 
   expect((await h.gatewayInternalApi("GET", "/internal/v1/audit/conservation")).status).toBe(200);
 });
 
-test("provider-reported usage over the authorized amount creates a durable exception without charging extra", async () => {
+test("provider-reported input usage beyond the authorized amount creates a durable exception without charging extra", async () => {
   const customer = await fundedOwner("settlement-overrun@test.invalid");
   const granted = await customer.give(100, null);
-  const market = await createPrice("CUSTOMER", "1000000000000000", "5000000000000000");
+  const market = await createPrice("CUSTOMER", "1000000000000000", "5000000000000000", "50");
   const supplier = await createPrice("SUPPLIER", "100", "200");
   const model = "enterprise-overrun";
   expect(
@@ -249,13 +255,13 @@ test("provider-reported usage over the authorized amount creates a durable excep
         model_name: model,
         channel_id: channelId,
         upstream_model: "test",
-        operations: ["chat"],
+        operation_allowlist: ["chat"],
         billing_price_id: market,
         cost_version_id: supplier,
       })
     ).status,
   ).toBe(201);
-  const response = await invoke(customer.key, model, 1);
+  const response = await invoke(customer.key, model, 50);
   expect(response.status).toBe(200);
   const requestId = response.headers.get("x-request-id");
   const exception = await h.adminApi<{

@@ -8,6 +8,8 @@ import { toast } from 'sonner'
 import { type AdminChannelTestResult } from '@/api/parity'
 import { type Channel, type ChannelHealth } from '@/api/upstream'
 import { describeError } from '@/lib/api-error'
+import { useApiMutation } from '@/hooks/use-api-mutation'
+import { useListState } from '@/hooks/use-list-state'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -36,7 +38,10 @@ import {
 import { RuntimeOverrideDialog } from '@/features/monitoring/runtime-override-dialog'
 import { UpstreamAccountFilter } from '@/features/shared/entity-filter'
 import { UpstreamAccountName } from '@/features/shared/entity-name'
+import { usePlugins } from '@/features/shared/entity-options'
 import { ChannelDialog } from './channel-dialog'
+import { testChannelConnection } from './channel-test'
+import { VerifyChannelDialog } from './verify-channel-dialog'
 
 const filters: FilterField[] = [
   { key: 'search', label: '关键词' },
@@ -46,11 +51,12 @@ const filters: FilterField[] = [
     control: UpstreamAccountFilter,
   },
   {
-    key: 'enabled',
+    key: 'state',
     label: '启用状态',
     options: [
-      { value: 'true', label: '启用' },
-      { value: 'false', label: '停用' },
+      { value: 'ACTIVE', label: '已启用' },
+      { value: 'DRAFT', label: '接入中' },
+      { value: 'PAUSED', label: '已暂停' },
     ],
   },
 ]
@@ -68,10 +74,10 @@ function ChannelDetails({ channel, health }: ChannelDetailsProps) {
             value: <UpstreamAccountName id={channel.accountId} />,
           },
           {
-            label: '供应商插件 ID',
-            value: <CopyableText value={channel.providerPluginId} />,
+            label: '适配器版本 ID',
+            value: <CopyableText value={channel.adapterVersionId} />,
           },
-          { label: '插件绑定版本', value: channel.providerBindingRevision },
+          { label: '配置修订号', value: channel.providerBindingRevision },
           { label: '连续失败次数', value: health?.consecutive_failures },
           {
             label: '实时并发负载',
@@ -135,8 +141,17 @@ function ChannelDetails({ channel, health }: ChannelDetailsProps) {
 
 export function ChannelsPage() {
   const navigate = useNavigate()
+  const adapters = usePlugins('PROVIDER')
+  const { search } = useListState()
   const queryClient = useQueryClient()
   const [creating, setCreating] = useState(false)
+  const [verifying, setVerifying] = useState<Channel | null>(null)
+  const pause = useApiMutation({
+    mutationFn: (id: string) =>
+      upstreamApi.updateChannel(id, { state: 'PAUSED' }),
+    successText: '渠道已暂停',
+    refresh: ['channels', 'upstream-accounts', 'channel-health'],
+  })
   const [editing, setEditing] = useState<Channel | null>(null)
   const [detail, setDetail] = useState<Channel | null>(null)
   const [overriding, setOverriding] = useState<Channel | null>(null)
@@ -147,19 +162,7 @@ export function ChannelsPage() {
   )
   const [testError, setTestError] = useState<string | null>(null)
   const testMutation = useMutation({
-    mutationFn: ({
-      channelId,
-      upstreamModel,
-    }: {
-      channelId: string
-      upstreamModel?: string
-    }) =>
-      parityApi.testChannel(channelId, {
-        mode: 'live',
-        ...(upstreamModel?.trim()
-          ? { upstream_model: upstreamModel.trim() }
-          : {}),
-      }),
+    mutationFn: testChannelConnection,
     onSuccess: ({ data }) => {
       setTestResult(data)
       setTestError(null)
@@ -206,15 +209,26 @@ export function ChannelsPage() {
     probe?.probe_method === 'GET' &&
     probe.reachable &&
     (probe.http_status === 404 || probe.http_status === 405)
+  const chatResultUnknown =
+    probe?.probe_method === 'POST' && probe.http_status == null
   const testTitle = modelListUnavailable
     ? '上游可达'
-    : testResult?.ok
-      ? '渠道检查通过'
-      : '渠道存在异常'
+    : chatResultUnknown
+      ? '对话探测结果未确认'
+      : testResult?.ok
+        ? '渠道检查通过'
+        : '渠道存在异常'
 
   const columns: ColumnDef<Channel>[] = [
     { accessorKey: 'name', header: '渠道名称' },
-    { accessorKey: 'kind', header: '类型' },
+    {
+      accessorKey: 'adapterVersionId',
+      header: '适配器版本',
+      cell: ({ row }) =>
+        adapters.options.find(
+          ({ value }) => value === row.original.adapterVersionId
+        )?.label ?? row.original.adapterVersionId,
+    },
     {
       accessorKey: 'accountId',
       header: '上游账户',
@@ -241,10 +255,21 @@ export function ChannelsPage() {
       },
     },
     {
-      accessorKey: 'enabled',
+      accessorKey: 'state',
       header: '状态',
       cell: ({ row }) => (
-        <StatusBadge domain='enabled' value={row.original.enabled} />
+        <Badge
+          variant={row.original.state === 'ACTIVE' ? 'default' : 'outline'}
+        >
+          {row.original.state === 'ACTIVE'
+            ? '已启用'
+            : row.original.state === 'PAUSED'
+              ? '已暂停'
+              : row.original.verifiedConnectionRevision ===
+                  row.original.connectionRevision
+                ? '待启用'
+                : '待验证'}
+        </Badge>
       ),
     },
     {
@@ -305,6 +330,15 @@ export function ChannelsPage() {
       cell: ({ row }) => (
         <RowActions
           actions={[
+            row.original.state === 'ACTIVE'
+              ? {
+                  label: '暂停渠道',
+                  onSelect: () => pause.mutate(row.original.id),
+                }
+              : {
+                  label: '测试并启用',
+                  onSelect: () => setVerifying(row.original),
+                },
             { label: '查看详情', onSelect: () => setDetail(row.original) },
             {
               label: '测试连接',
@@ -376,9 +410,33 @@ export function ChannelsPage() {
         filters={filters}
         getRowId={(channel) => channel.id}
       />
-      {creating && <ChannelDialog onClose={() => setCreating(false)} />}
+      {creating && (
+        <ChannelDialog
+          initialAccountId={
+            typeof search.account_id === 'string'
+              ? search.account_id
+              : undefined
+          }
+          onClose={() => setCreating(false)}
+          onConfigured={(channel) => {
+            setCreating(false)
+            setVerifying(channel)
+          }}
+        />
+      )}
       {editing && (
         <ChannelDialog channel={editing} onClose={() => setEditing(null)} />
+      )}
+      {verifying && (
+        <VerifyChannelDialog
+          channel={verifying}
+          onClose={() => setVerifying(null)}
+          onEdit={() => {
+            setEditing(verifying)
+            setVerifying(null)
+          }}
+          onEnabled={() => setVerifying(null)}
+        />
       )}
       {overriding && (
         <RuntimeOverrideDialog
@@ -414,9 +472,16 @@ export function ChannelsPage() {
               <Input
                 id='channel-probe-model'
                 placeholder='留空探测模型列表，或填写模型名执行实时对话探测'
+                aria-describedby='channel-probe-note'
                 value={probeModel}
                 onChange={(event) => setProbeModel(event.target.value)}
               />
+              <p
+                id='channel-probe-note'
+                className='text-xs text-muted-foreground'
+              >
+                填写模型名会发送一笔最小对话，可能消耗上游额度。
+              </p>
             </div>
             <Button
               size='sm'
@@ -458,9 +523,14 @@ export function ChannelsPage() {
               <AlertTitle>{testTitle}</AlertTitle>
               <AlertDescription>
                 同步状态：{testResult.sync_status} · 启用：
-                {testResult.enabled ? '是' : '否'}
+                {testResult.state === 'ACTIVE' ? '是' : '否'}
                 {testResult.probe &&
                   ` · 探测 HTTP ${testResult.probe.http_status ?? 'ERR'}（${testResult.probe.latency_ms ?? 0} ms）`}
+                {chatResultUnknown && (
+                  <span className='block'>
+                    上游可能已执行并计费。请先核对上游日志再重试。
+                  </span>
+                )}
               </AlertDescription>
             </Alert>
             {testResult.probe && (

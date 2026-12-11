@@ -91,7 +91,7 @@ test("supplier and customer period statements reconcile exact double-entry balan
     body: JSON.stringify({
       model: "audit-gpt",
       messages: [{ role: "user", content: "reconciliation statement check" }],
-      max_tokens: 16,
+      max_tokens: 64,
     }),
   });
   expect(chat.status).toBe(200);

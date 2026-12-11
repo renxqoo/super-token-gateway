@@ -39,7 +39,7 @@ export function registerCatalogRecoveryCases() {
         model_name: "sync-gpt",
         channel_id: channelId,
         upstream_model: `sync-policy-${name.replaceAll(" ", "-")}`,
-        operations: ["chat"],
+        operation_allowlist: ["chat"],
         billing_price_id: customerPriceId,
         cost_version_id: supplierPriceId,
         enabled: false,
@@ -110,7 +110,7 @@ export function registerCatalogRecoveryCases() {
       const route = await h.adminApi<{ id: string }>("POST", "/admin/v1/routes", adminAccess, {
         model_name: "sync-gpt",
         channel_id: channelId,
-        operations: ["chat"],
+        operation_allowlist: ["chat"],
         billing_price_id: customerPriceId,
         cost_version_id: supplierPriceId,
         ...original,
@@ -408,7 +408,7 @@ export function registerCatalogRecoveryCases() {
             model_name: "sync-gpt",
             channel_id: channelId,
             upstream_model: "rotation-check",
-            operations: ["chat"],
+            operation_allowlist: ["chat"],
             billing_price_id: customerPriceId,
             cost_version_id: supplierPriceId,
           })

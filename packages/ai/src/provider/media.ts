@@ -3,7 +3,7 @@ import type { Operation, Usage, UsageDialect } from "../values/vocabulary.ts";
 import { extractStreamUsage } from "../protocol/usage.ts";
 import type { SSEEvent } from "../protocol/sse.ts";
 import { getAtPath, matchesMediaStreamTerminal, mergeUsageWithAliases } from "./declarative.ts";
-import { type MergedProviderOverrides } from "./request.ts";
+import type { MergedProviderOverrides } from "./request-config.ts";
 
 const mediaCompletionEvents: Partial<Record<Operation, string>> = {
   images: "image_generation.completed",

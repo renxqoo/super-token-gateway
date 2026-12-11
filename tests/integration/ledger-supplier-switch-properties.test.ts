@@ -1,13 +1,8 @@
 import { expect, test } from "bun:test";
 import type { PricingSnapshot, RateCard } from "@gateway/kernel";
-import { migrate, type SupplierHoldEntry } from "@gateway/ledger";
+import { type SupplierHoldEntry } from "@gateway/ledger";
 import { createOutputBudgetClamper } from "../../apps/gateway/src/inference/output-clamping.ts";
-import {
-  migrateGatewayThrough,
-  seedFixture,
-  seedLegacyCashCredit,
-  withLedgerDb,
-} from "./ledger-fixture.ts";
+import { seedFixture, seedLegacyCashCredit, withLedgerDb } from "./ledger-fixture.ts";
 
 function snapshot(card: RateCard): PricingSnapshot {
   return {
@@ -318,132 +313,115 @@ test.each([
 test.each([
   { state: "settled debt", held: 512n, debt: 1n },
   { state: "settled debt", held: 4096n, debt: 37n },
-  { state: "historical pure credit", held: 1024n, debt: 0n },
 ] as const)(
   "symptom: $state prevents same-model failover clamped to the original $held-atom hold",
-  ({ state, held, debt }) => {
-    const legacy = state === "historical pure credit";
-    return withLedgerDb(
-      async (db) => {
-        const f = await seedFixture(db);
-        const billing = { billing_account_id: f.billingAccount.id, currency: "PTS" };
-        await f.ledger.creditWallet({
-          ...billing,
-          external_ref: "fallback-funding",
-          amount_atoms: String(held),
-          kind: legacy ? "GRANT" : "CASH",
-          ...(legacy ? { models: ["unrelated-model"] } : {}),
-        });
-        await f.ledger.configureWalletCredit({
-          ...billing,
-          expected_version: "0",
-          credit_limit_atoms: String(legacy ? held : debt),
-        });
+  ({ held, debt }) =>
+    withLedgerDb(async (db) => {
+      const f = await seedFixture(db);
+      const billing = { billing_account_id: f.billingAccount.id, currency: "PTS" };
+      await f.ledger.creditWallet({
+        ...billing,
+        external_ref: "fallback-funding",
+        amount_atoms: String(held),
+        kind: "CASH",
+      });
+      await f.ledger.configureWalletCredit({
+        ...billing,
+        expected_version: "0",
+        credit_limit_atoms: String(debt),
+      });
 
-        const acquire = (customerAtoms: bigint) => {
-          const input = {
-            ...billing,
-            request_id: crypto.randomUUID(),
-            attempt_id: crypto.randomUUID(),
-            operation: "chat" as const,
-            model: "gpt-4o",
-            idempotency_key: null,
-            fingerprint: "fallback-funding",
-            customer_atoms: String(customerAtoms),
-            supplier_account_id: f.accountA.id,
-            supplier_channel_id: f.channelA.id,
-            supplier_currency: "USD",
-            supplier_atoms: "50",
-            expires_at: new Date(Date.now() + 60_000).toISOString(),
-          };
-          return { input, result: f.ledger.acquireHold(input) };
+      const acquire = (customerAtoms: bigint) => {
+        const input = {
+          ...billing,
+          request_id: crypto.randomUUID(),
+          attempt_id: crypto.randomUUID(),
+          operation: "chat" as const,
+          model: "gpt-4o",
+          idempotency_key: null,
+          fingerprint: "fallback-funding",
+          customer_atoms: String(customerAtoms),
+          supplier_account_id: f.accountA.id,
+          supplier_channel_id: f.channelA.id,
+          supplier_currency: "USD",
+          supplier_atoms: "50",
+          expires_at: new Date(Date.now() + 60_000).toISOString(),
         };
-        const original = acquire(legacy ? 0n : held);
-        expect(await original.result).toMatchObject({ ok: true });
-        if (legacy) {
-          await db.begin(async (tx) => {
-            await tx`UPDATE public.billing_holds SET held_atoms = ${String(held)}::numeric,
-            credit_atoms = ${String(held)}::numeric WHERE request_id = ${original.input.request_id}`;
-            await tx`UPDATE public.wallets SET credit_reserved_atoms = ${String(held)}::numeric
-            WHERE billing_account_id = ${f.billingAccount.id} AND currency = 'PTS'`;
-          });
-          await migrate(db);
-        } else {
-          const debtor = acquire(0n);
-          expect(await debtor.result).toMatchObject({ ok: true });
-          expect(
-            await f.ledger.commitTerminal({
-              request_id: debtor.input.request_id,
-              billing_account_id: f.billingAccount.id,
-              selected_attempt_id: debtor.input.attempt_id,
-              channel_id: f.channelA.id,
-              billing_price_id: f.flatBillingPrice.id,
-              cost_version_id: f.costPrice.id,
-              usage: { input_tokens: String(debt), output_tokens: "0" },
-              billing_pricing: { currency: "PTS", rates: f.flatBillingPrice.rates },
-              billing_basis: "PROVIDER_USAGE",
-              supplier_pricing: { currency: "USD", rates: f.costPrice.rates },
-              supplier_currency: "USD",
+        return { input, result: f.ledger.acquireHold(input) };
+      };
+      const original = acquire(held);
+      expect(await original.result).toMatchObject({ ok: true });
+      const debtor = acquire(0n);
+      expect(await debtor.result).toMatchObject({ ok: true });
+      expect(
+        await f.ledger.commitTerminal({
+          request_id: debtor.input.request_id,
+          billing_account_id: f.billingAccount.id,
+          selected_attempt_id: debtor.input.attempt_id,
+          channel_id: f.channelA.id,
+          billing_price_id: f.flatBillingPrice.id,
+          cost_version_id: f.costPrice.id,
+          usage: { input_tokens: String(debt), output_tokens: "0" },
+          billing_pricing: { currency: "PTS", rates: f.flatBillingPrice.rates },
+          billing_basis: "PROVIDER_USAGE",
+          supplier_pricing: { currency: "USD", rates: f.costPrice.rates },
+          supplier_currency: "USD",
+        }),
+      ).toMatchObject({ ok: true, customer_atoms: String(debt), debt_atoms: String(debt) });
+
+      const before = await f.ledger.getWallet(f.billingAccount.id, "PTS");
+      expect(before).toMatchObject({
+        reserved_atoms: String(held),
+        credit_reserved_atoms: "0",
+        debt_atoms: String(debt),
+        freeze_reason: null,
+      });
+      const fallback = {
+        request_id: original.input.request_id,
+        failed_attempt_id: original.input.attempt_id,
+        failed_outcome: "FAILED" as const,
+        next_account_id: f.accountB.id,
+        next_channel_id: f.channelB.id,
+        next_currency: "USD",
+        next_supplier_atoms: "100",
+        required_customer_atoms: String(held + 1n),
+      };
+      expect(
+        await f.ledger.switchSupplierAttempt({
+          ...fallback,
+          next_attempt_id: crypto.randomUUID(),
+        }),
+      ).toMatchObject({ ok: false, code: "insufficient_balance" });
+      expect(await f.ledger.getWallet(f.billingAccount.id, "PTS")).toEqual(before);
+      expect((await f.ledger.getSupplierBalance(f.accountB.id, "USD")).reserved_atoms).toBe("0");
+
+      expect(
+        await f.ledger.switchSupplierAttempt({
+          ...fallback,
+          next_attempt_id: crypto.randomUUID(),
+          clamp_to_budget: createOutputBudgetClamper({
+            operation: "chat",
+            body: { max_tokens: Number(held + 1n) },
+            requestedOutputBound: Number(held + 1n),
+            minClampedOutputTokens: 512,
+            originalSupplierAtoms: 100n,
+            quoteForBound: (bound) => ({
+              customerAtoms: String(bound),
+              supplierAtoms: BigInt(bound) > held ? "100" : "73",
             }),
-          ).toMatchObject({ ok: true, customer_atoms: String(debt), debt_atoms: String(debt) });
-        }
-
-        const before = await f.ledger.getWallet(f.billingAccount.id, "PTS");
-        expect(before).toMatchObject({
-          reserved_atoms: String(legacy ? 0n : held),
-          credit_reserved_atoms: String(legacy ? held : 0n),
-          debt_atoms: String(debt),
-          freeze_reason: null,
-        });
-        const fallback = {
-          request_id: original.input.request_id,
-          failed_attempt_id: original.input.attempt_id,
-          failed_outcome: "FAILED" as const,
-          next_account_id: f.accountB.id,
-          next_channel_id: f.channelB.id,
-          next_currency: "USD",
-          next_supplier_atoms: "100",
-          required_customer_atoms: String(held + 1n),
-        };
-        expect(
-          await f.ledger.switchSupplierAttempt({
-            ...fallback,
-            next_attempt_id: crypto.randomUUID(),
-          }),
-        ).toMatchObject({ ok: false, code: "insufficient_balance" });
-        expect(await f.ledger.getWallet(f.billingAccount.id, "PTS")).toEqual(before);
-        expect((await f.ledger.getSupplierBalance(f.accountB.id, "USD")).reserved_atoms).toBe("0");
-
-        expect(
-          await f.ledger.switchSupplierAttempt({
-            ...fallback,
-            next_attempt_id: crypto.randomUUID(),
-            clamp_to_budget: createOutputBudgetClamper({
-              operation: "chat",
-              body: { max_tokens: Number(held + 1n) },
-              requestedOutputBound: Number(held + 1n),
-              minClampedOutputTokens: 512,
-              originalSupplierAtoms: 100n,
-              quoteForBound: (bound) => ({
-                customerAtoms: String(bound),
-                supplierAtoms: BigInt(bound) > held ? "100" : "73",
-              }),
-            })!,
-          }),
-        ).toMatchObject({
-          ok: true,
-          held_atoms: String(held),
-          effective_output_bound: Number(held),
-        });
-        expect(await f.ledger.getWallet(f.billingAccount.id, "PTS")).toEqual(before);
-        expect((await f.ledger.getSupplierBalance(f.accountA.id, "USD")).reserved_atoms).toBe("0");
-        expect((await f.ledger.getSupplierBalance(f.accountB.id, "USD")).reserved_atoms).toBe("73");
-        expect(await f.ledger.releaseHold(original.input.request_id)).toBe(true);
-        expect(await f.ledger.auditConservation()).toMatchObject({ ok: true, open_holds: 0 });
-      },
-      legacy ? (db) => migrateGatewayThrough(db, 2026120503) : migrate,
-    );
-  },
+          })!,
+        }),
+      ).toMatchObject({
+        ok: true,
+        held_atoms: String(held),
+        effective_output_bound: Number(held),
+      });
+      expect(await f.ledger.getWallet(f.billingAccount.id, "PTS")).toEqual(before);
+      expect((await f.ledger.getSupplierBalance(f.accountA.id, "USD")).reserved_atoms).toBe("0");
+      expect((await f.ledger.getSupplierBalance(f.accountB.id, "USD")).reserved_atoms).toBe("73");
+      expect(await f.ledger.releaseHold(original.input.request_id)).toBe(true);
+      expect(await f.ledger.auditConservation()).toMatchObject({ ok: true, open_holds: 0 });
+    }),
 );
 
 test.each(["reserved", "available"] as const)(

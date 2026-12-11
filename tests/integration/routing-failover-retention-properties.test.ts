@@ -80,13 +80,13 @@ test.each([
           model_name: fixture.model,
           channel_id: channelId,
           upstream_model: "m",
-          operations: ["chat"],
+          operation_allowlist: ["chat"],
           billing_price_id: price.data.id,
           cost_version_id: fixture.supplierPrices[index]!.id,
           priority: 40 - 10 * index,
           retry_policy: {
             max_attempts: limit,
-            attempt_timeout_ms: timeouts[index],
+            first_content_timeout_ms: timeouts[index],
             retry_on_ambiguous: true,
           },
           ...(index === uncertain

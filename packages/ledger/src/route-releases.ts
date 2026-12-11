@@ -27,7 +27,8 @@ type ReleaseIntent = {
 type Deployment = ReleasedRoute & {
   channel_id: string;
   upstream_model: string;
-  operations: string[];
+  effective_operations: string[];
+  operation_allowlist: string[] | null;
   billing_price_id: string;
   cost_version_id: string;
   enabled: boolean;
@@ -64,11 +65,12 @@ async function prepare(
   }
 
   const rows = await tx<ValidatedRoute[]>`
-    SELECT r.id, r.priority, r.weight, r.source_revision, r.operations, r.billing_price_id, r.cost_version_id,
+    SELECT r.id, r.priority, r.weight, r.source_revision, COALESCE(r.operation_allowlist, m.operations) AS operations,
+      r.billing_price_id, r.cost_version_id,
       c.account_id,
       jsonb_build_object('route', to_jsonb(r) - ARRAY['priority', 'weight', 'source_revision', 'managed_by_release'],
-        'channel_revision', c.config_revision) AS definition,
-      r.enabled AND m.enabled AND c.enabled AND p.side = 'CUSTOMER' AND provider.enabled
+        'channel_revision', c.config_revision, 'effective_operations', COALESCE(r.operation_allowlist, m.operations)) AS definition,
+      r.enabled AND m.enabled AND c.state = 'ACTIVE' AND p.side = 'CUSTOMER' AND provider.enabled
         AND NOT EXISTS (
           SELECT 1 FROM jsonb_array_elements(r.plugin_pipeline) step
           LEFT JOIN public.plugins content ON content.id::text = step->>'plugin_id'
@@ -77,7 +79,7 @@ async function prepare(
     FROM public.routes r
     JOIN public.models m ON m.name = r.model_name
     JOIN public.channels c ON c.id = r.channel_id
-    JOIN public.plugins provider ON provider.id = c.provider_plugin_id
+    JOIN public.plugins provider ON provider.id = c.adapter_version_id
     JOIN public.price_versions p ON p.id = r.billing_price_id
     WHERE r.model_name = ${model} AND r.id IN (${firstId}, ${secondId})
     ORDER BY r.id FOR UPDATE OF r
@@ -109,8 +111,9 @@ async function prepare(
         ORDER BY position
       ) AS active_pipeline
       FROM public.routes r
+      JOIN public.models m ON m.name = r.model_name
       WHERE r.model_name = ${model} AND r.enabled
-        AND r.operations && ${tx.array(first.operations, "TEXT")}
+        AND COALESCE(r.operation_allowlist, m.operations) && ${tx.array(first.operations, "TEXT")}
     )
     SELECT candidate.billing_price_id <> ${first.billing_price_id} AS pricing_differs
     FROM competing candidate JOIN competing reference ON reference.id = ${first.id}
@@ -131,11 +134,12 @@ async function prepare(
     SELECT 1
     FROM public.pricing_modifiers p
     JOIN public.routes r ON r.model_name = ${model} AND r.enabled
-      AND r.operations && ${tx.array(first.operations, "TEXT")}
+    JOIN public.models m ON m.name = r.model_name
     JOIN public.channels c ON c.id = r.channel_id
     WHERE p.enabled AND COALESCE(p.match->>'side', 'CUSTOMER') = 'CUSTOMER'
+      AND COALESCE(r.operation_allowlist, m.operations) && ${tx.array(first.operations, "TEXT")}
       AND COALESCE(p.match->>'model', '*') IN ('*', ${model})
-      AND (COALESCE(p.match->>'operation', '*') = '*' OR (p.match->>'operation' = ANY(r.operations) AND p.match->>'operation' = ANY(${tx.array(first.operations, "TEXT")})))
+      AND (COALESCE(p.match->>'operation', '*') = '*' OR (p.match->>'operation' = ANY(COALESCE(r.operation_allowlist, m.operations)) AND p.match->>'operation' = ANY(${tx.array(first.operations, "TEXT")})))
       AND (p.match ? 'channel_id' OR p.match ? 'upstream_account_id')
       AND (NOT (p.match ? 'channel_id') OR p.match->>'channel_id' = c.id::text)
       AND (NOT (p.match ? 'upstream_account_id') OR p.match->>'upstream_account_id' = c.account_id::text)
@@ -179,7 +183,8 @@ export function createRouteReleaseRepository(db: SQL, model: string) {
         SELECT e.version::float8 AS config_epoch,
           COALESCE(jsonb_agg(jsonb_build_object(
             'id', r.id, 'channel_id', r.channel_id, 'upstream_model', r.upstream_model,
-            'operations', r.operations, 'billing_price_id', r.billing_price_id,
+            'operation_allowlist', r.operation_allowlist, 'effective_operations', COALESCE(r.operation_allowlist, m.operations),
+            'billing_price_id', r.billing_price_id,
             'cost_version_id', r.cost_version_id, 'enabled', r.enabled,
             'source_revision', r.source_revision, 'priority', r.priority, 'weight', r.weight
           ) ORDER BY r.priority DESC, r.id) FILTER (WHERE r.id IS NOT NULL), '[]'::jsonb) AS routes

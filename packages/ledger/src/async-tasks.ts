@@ -26,6 +26,7 @@ import { refundChargeInTransaction } from "./wallet-operations.ts";
 import type {
   ApiKeyRecord,
   AsyncTaskFailureCategory,
+  AdapterOverrides,
   AsyncTaskRecord,
   AsyncTaskRefundEligibility,
   AsyncTaskStatus,
@@ -135,6 +136,11 @@ type CreateTaskInput = {
   model: string;
   operation: string;
   upstream_task_id: string;
+  upstream_connection?: {
+    base_url: string;
+    secret_ciphertext: string;
+    adapter_config: AdapterOverrides;
+  };
   status?: AsyncTaskStatus;
   result_json?: Record<string, unknown>;
 };
@@ -160,6 +166,15 @@ async function insertAsyncTask(
       model: input.model,
       operation: input.operation,
       upstreamTaskId: input.upstream_task_id,
+      upstreamBaseUrl:
+        input.upstream_connection?.base_url ??
+        sql`(SELECT base_url FROM public.channels WHERE id = ${input.channel_id})`,
+      upstreamSecretCiphertext:
+        input.upstream_connection?.secret_ciphertext ??
+        sql`(SELECT secret_ciphertext FROM public.channels WHERE id = ${input.channel_id})`,
+      upstreamAdapterConfig:
+        input.upstream_connection?.adapter_config ??
+        sql`(SELECT adapter_config FROM public.channels WHERE id = ${input.channel_id})`,
       status: input.status ?? "QUEUED",
       resultJson: input.result_json ?? {},
     })
@@ -210,6 +225,18 @@ export function createAsyncTasksRepository(db: SQL) {
 
   return {
     getTaskById,
+
+    async getTaskConnection(id: string) {
+      const [row] = await orm
+        .select({
+          baseUrl: asyncTasks.upstreamBaseUrl,
+          secretCiphertext: asyncTasks.upstreamSecretCiphertext,
+          adapterConfig: asyncTasks.upstreamAdapterConfig,
+        })
+        .from(asyncTasks)
+        .where(eq(asyncTasks.id, id));
+      return row;
+    },
 
     async loadProviderRevision(id: string) {
       const [row] = await orm

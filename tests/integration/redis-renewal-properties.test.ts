@@ -9,6 +9,52 @@ import {
 
 const redisUrl = Bun.env.REDIS_URL ?? "redis://127.0.0.1:6379";
 
+test("property: redis TPM settlement adjusts its own window once and cannot touch a replacement window", async () => {
+  const namespace = `tpm-property-${crypto.randomUUID()}`;
+  const coordinator = new ClusterCoordinator({ redisUrl, namespace });
+  const peer = new ClusterCoordinator({ redisUrl, namespace });
+  const redis = new Bun.RedisClient(redisUrl, { autoReconnect: false });
+  const limits = { rpm: 100, tpm: 100, concurrency: 2 };
+  const key = `${namespace}:rl:tpm:work`;
+  try {
+    await Promise.all([coordinator.start(), peer.start(), redis.connect()]);
+    const first = await coordinator.acquireRateLimit("work", limits, 90);
+    if (!first.ok || !first.settleTokens) throw new Error("Expected a TPM reservation");
+    first.release();
+    expect(await peer.acquireRateLimit("work", limits, 20)).toEqual({ ok: false, reason: "tpm" });
+    await first.settleTokens(10);
+    await first.settleTokens(15);
+    expect(await redis.get(key)).toBe("10");
+    const next = await peer.acquireRateLimit("work", limits, 20);
+    if (!next.ok || !next.settleTokens) throw new Error("Expected the released TPM capacity");
+    await redis.send("SET", [key, "17", "PX", "25000"]);
+    await next.settleTokens(5);
+    expect(await redis.get(key)).toBe("17");
+    next.release();
+    await redis.del(key);
+    const abandoned = await coordinator.acquireRateLimit("work", limits, 40);
+    if (!abandoned.ok || !abandoned.settleTokens)
+      throw new Error("Expected an original reservation");
+    const sameExpiry = String(await redis.send("PEXPIRETIME", [key]));
+    await redis.del(key);
+    const replacement = await peer.acquireRateLimit("work", limits, 60);
+    if (!replacement.ok || !replacement.settleTokens)
+      throw new Error("Expected a replacement reservation");
+    await redis.send("PEXPIREAT", [key, sameExpiry]);
+    await redis.send("PEXPIREAT", [key + ":window", sameExpiry]);
+    await abandoned.settleTokens(0);
+    expect(await redis.get(key)).toBe("60");
+    await replacement.settleTokens(20);
+    expect(await redis.get(key)).toBe("20");
+    abandoned.release();
+    replacement.release();
+  } finally {
+    await Promise.allSettled([coordinator.close(), peer.close()]);
+    await redis.send("DEL", [key, key + ":window"]).catch(() => undefined);
+    redis.close();
+  }
+});
+
 test.each([1_200, 3_600])(
   "property: a transient Redis renewal failure preserves the existing permit and retries before its cutoff (TTL %i ms)",
   async (ttl) => {

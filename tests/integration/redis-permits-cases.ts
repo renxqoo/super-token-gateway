@@ -1,3 +1,4 @@
+import { builtinAdapterVersionId } from "../fixtures/provider-adapters.ts";
 import { expect, spyOn, test } from "bun:test";
 import { registerPermitLifecycleCases } from "./redis-permit-lifecycle-cases.ts";
 import { createGatewayRuntime } from "@gateway/gateway";
@@ -185,12 +186,14 @@ export function registerPermitCases() {
     const admin = new Bun.RedisClient(redisUrl, { autoReconnect: false });
     const namespace = `late-acquire-${crypto.randomUUID()}`;
     const key = `${namespace}:rl:conc:late-slot`;
+    const tpmKey = `${namespace}:rl:tpm:late-slot`;
     const first = new ClusterCoordinator({ redisUrl, namespace });
     const second = new ClusterCoordinator({ redisUrl, namespace });
-    const limits = { rpm: 1000, tpm: 1000, concurrency: 1 };
+    const limits = { rpm: 1000, tpm: 1, concurrency: 1 };
     const forward = Promise.withResolvers<void>();
     const earlyCleanup = Promise.withResolvers<unknown>();
     const executed = Promise.withResolvers<unknown>();
+    const refunded = Promise.withResolvers<unknown>();
     const send = Bun.RedisClient.prototype.send;
     let intercepted = false;
     const mock = spyOn(Bun.RedisClient.prototype, "send").mockImplementation(async function (
@@ -207,6 +210,8 @@ export function registerPermitCases() {
       }
       const result = await send.call(this, command, args);
       if (command === "ZREM" && args[0] === key) earlyCleanup.resolve(result);
+      if (command === "EVAL" && args[2] === tpmKey && args.at(-1) === "-1")
+        refunded.resolve(result);
       return result;
     });
     try {
@@ -218,7 +223,9 @@ export function registerPermitCases() {
       expect(first.isRedisConnected()).toBe(true);
       expect(await earlyCleanup.promise).toBe(0);
       forward.resolve();
-      expect(await executed.promise).toEqual([0]);
+      expect(await executed.promise).toEqual([await admin.get(tpmKey + ":window")]);
+      expect(await refunded.promise).toBe(1);
+      expect(await admin.get(tpmKey)).toBe("0");
       await expectPermitCount(admin, key);
       const next = await second.acquireRateLimit("late-slot", limits, 1, 30_000);
       expect(next.ok).toBe(true);
@@ -487,7 +494,7 @@ export function registerPermitCases() {
       const channel = await configure("PUT", "/internal/v1/channels", {
         account_id: supAcct.id,
         name: `combined-ch-${namespace}`,
-        kind: "openai",
+        adapter_version_id: builtinAdapterVersionId("openai"),
         base_url: `http://127.0.0.1:${upstream.port}`,
         api_key: "sk-combined",
       });
@@ -514,7 +521,7 @@ export function registerPermitCases() {
         model_name: "combined-gpt",
         channel_id: channel.id,
         upstream_model: "combined-gpt",
-        operations: ["chat"],
+        operation_allowlist: ["chat"],
         priority: 10,
         billing_price_id: custPrice.id,
         cost_version_id: supPrice.id,
@@ -695,14 +702,14 @@ export function registerPermitCases() {
           undefined,
           (ip) => `${namespace}:ingress:ip:${ip}`,
         );
-        const addRes = (await evalPermitPrepared(
-          admin,
-          BATCH_ACQUIRE_LUA,
-          addBuilt.shaArgs,
-        )) as number[];
+        const addRes = (await evalPermitPrepared(admin, BATCH_ACQUIRE_LUA, addBuilt.shaArgs)) as (
+          number | string
+        )[];
         expect(addRes.length).toBe(addCount + 3);
-        expect(addRes.filter((code) => code === 0).length).toBe(addCount);
-        expect(addRes.slice(2, 5).every((code) => code < 0)).toBe(true);
+        const windowId = String(await admin.get(luaKeys.tpmKey + ":window"));
+        expect(windowId).toMatch(/^tok:/);
+        expect(addRes.filter((code) => code === windowId).length).toBe(addCount);
+        expect(addRes.slice(2, 5).every((code) => typeof code === "number" && code < 0)).toBe(true);
         expect(Number(await admin.send("ZCARD", [luaKeys.concKey]))).toBe(addCount);
         expect(await admin.send("GET", [luaKeys.rpmKey])).toBe(String(addCount));
         expect(await admin.send("GET", [luaKeys.tpmKey])).toBe(String(addCount * 2));
@@ -717,8 +724,8 @@ export function registerPermitCases() {
           admin,
           BATCH_ACQUIRE_LUA,
           secondLuaBuilt.shaArgs,
-        )) as number[];
-        expect(secondLuaRes).toEqual(Array(secondAllowed.length).fill(0));
+        )) as string[];
+        expect(secondLuaRes).toEqual(Array(secondAllowed.length).fill(windowId));
         expect(Number(await admin.send("ZCARD", [luaKeys.concKey]))).toBe(releaseCount);
 
         const allLuaMembers = ["la-0", "la-1", ...firstAllowed, ...secondAllowed];
@@ -728,8 +735,8 @@ export function registerPermitCases() {
           admin,
           BATCH_ACQUIRE_LUA,
           remBuilt.shaArgs,
-        )) as number[];
-        expect(remRes).toEqual([0]);
+        )) as string[];
+        expect(remRes).toEqual([windowId]);
         expect(Number(await admin.send("ZCARD", [luaKeys.concKey]))).toBe(1);
         expect(await admin.send("ZSCORE", [luaKeys.concKey, "final-slot"])).not.toBeNull();
         expect(await admin.send("ZSCORE", [luaKeys.concKey, "la-0"])).toBeNull();

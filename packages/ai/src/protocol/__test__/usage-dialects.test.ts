@@ -2,6 +2,148 @@ import { expect, test } from "bun:test";
 import { extractFinalUsage } from "../usage.ts";
 import { extractUsage } from "../../index.ts";
 
+test("property: transcription audio and text are disjoint parts of the declared input", () => {
+  for (const input of [4, 10, 32]) {
+    for (const audio of [1, input - 1]) {
+      const response = (text: number) => ({
+        usage: {
+          type: "tokens",
+          input_tokens: input,
+          output_tokens: 2,
+          total_tokens: input + 2,
+          input_token_details: { text_tokens: text, audio_tokens: audio },
+        },
+      });
+      expect(extractFinalUsage(response(input - audio), "openai")).toMatchObject({
+        input_tokens: String(input),
+        audio_input_tokens: String(audio),
+      });
+      expect(() => extractFinalUsage(response(input - audio + 1), "openai")).toThrow(
+        expect.objectContaining({ code: "usage_alias_conflict" }),
+      );
+    }
+  }
+});
+
+test("property: declared included cache writes partition the prompt exactly once through cumulative frames", () => {
+  const partition = {
+    hit_field: "meter.hit",
+    writes: { total_fields: ["meter.write", "meter.write_alias"], ttl_1h_field: "meter.long" },
+  };
+  for (const hit of [0, 1, 10, 70]) {
+    for (const write of [0, 1, 10, 30]) {
+      const input = { prompt_tokens: 100, meter: { hit, write, write_alias: write, long: write } };
+      const final = { completion_tokens: 11, total_tokens: 111 };
+      const expected = {
+        input_tokens: String(100 - hit - write),
+        cached_input_tokens: String(hit),
+        cache_write_tokens: String(write),
+        cache_write_1h_tokens: String(write),
+        output_tokens: "11",
+      };
+      expect(extractFinalUsage({ usage: { ...input, ...final } }, "openai", partition)).toEqual(
+        expected,
+      );
+      const prior = extractUsage({ usage: input }, "openai", undefined, partition);
+      expect(extractUsage({ usage: final }, "openai", prior, partition)).toEqual(expected);
+    }
+  }
+  expect(() =>
+    extractFinalUsage(
+      { usage: { prompt_tokens: 10, meter: { hit: 7, write: 4 } } },
+      "openai",
+      partition,
+    ),
+  ).toThrow(expect.objectContaining({ code: "usage_alias_conflict" }));
+  expect(() =>
+    extractFinalUsage(
+      { usage: { completion_tokens: 4, total_tokens: 9, meter: { miss: 5, write: 6 } } },
+      "openai",
+      { ...partition, miss_field: "meter.miss" },
+    ),
+  ).toThrow(expect.objectContaining({ code: "usage_alias_conflict" }));
+});
+
+test("property: native modality totals are retained without changing the protocol token totals", () => {
+  for (const audio of [0, 1, 12, 20]) {
+    const usage = {
+      prompt_tokens: 20,
+      completion_tokens: 9,
+      total_tokens: 29,
+      prompt_tokens_details: { audio_tokens: audio },
+      completion_tokens_details: { audio_tokens: audio % 10 },
+    };
+    expect(extractFinalUsage({ usage }, "openai")).toEqual({
+      input_tokens: "20",
+      output_tokens: "9",
+      audio_input_tokens: String(audio),
+      audio_output_tokens: String(audio % 10),
+    });
+    const usageMetadata = {
+      promptTokenCount: 20,
+      candidatesTokenCount: 9,
+      totalTokenCount: 29,
+      promptTokensDetails: [
+        { modality: "AUDIO", tokenCount: audio },
+        { modality: "TEXT", tokenCount: 20 - audio },
+      ],
+      candidatesTokensDetails: [{ modality: "IMAGE", tokenCount: audio % 10 }],
+    };
+    expect(extractFinalUsage({ usageMetadata }, "gemini")).toEqual({
+      input_tokens: "20",
+      output_tokens: "9",
+      audio_input_tokens: String(audio),
+      image_output_tokens: String(audio % 10),
+    });
+  }
+});
+
+test("property: native modality evidence bounds the total even when an aggregate is omitted", () => {
+  for (const total of [10, 11, 12]) {
+    const cases = [
+      [
+        "openai",
+        {
+          usage: {
+            prompt_tokens: 8,
+            total_tokens: total,
+            completion_tokens_details: { audio_tokens: 3 },
+          },
+        },
+      ],
+      [
+        "gemini",
+        {
+          usageMetadata: {
+            promptTokenCount: 8,
+            totalTokenCount: total,
+            candidatesTokensDetails: [{ modality: "AUDIO", tokenCount: 3 }],
+          },
+        },
+      ],
+      [
+        "gemini",
+        {
+          usageMetadata: {
+            candidatesTokenCount: 8,
+            totalTokenCount: total,
+            promptTokensDetails: [{ modality: "TEXT", tokenCount: 3 }],
+          },
+        },
+      ],
+    ] as const;
+    for (const [kind, body] of cases) {
+      const extract = () => extractFinalUsage(body, kind);
+      if (total < 11)
+        expect(extract).toThrow(expect.objectContaining({ code: "usage_alias_conflict" }));
+      else {
+        const usage = extract();
+        expect(usage?.input_tokens ?? usage?.output_tokens).toBe("8");
+      }
+    }
+  }
+});
+
 test("symptom: OpenAI usage charges for undeclared foreign cache, reasoning, and server-tool fields", () => {
   const usage = {
     prompt_tokens: 100,

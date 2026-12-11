@@ -715,6 +715,8 @@ test.each([
         prompt_tokens_details: { audio_tokens: 4 },
         completion_tokens_details: { accepted_prediction_tokens: 2 },
       });
+      expect(settled.audio_input_tokens).toBe("4");
+      expect(Number(settled.input_tokens)).toBeGreaterThanOrEqual(4);
     }
   },
 );

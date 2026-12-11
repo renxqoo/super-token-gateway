@@ -10,10 +10,16 @@ export {
 export { cacheWritePartitionMatches, count, normalizedNumber } from "./numbers.ts";
 export {
   type AttrValue,
+  audioInputFormats,
+  audioInputProtocols,
+  capabilitiesForOperations,
   type Dimension,
   dimensions,
   type HostedToolDimension,
+  hostedToolDimensions,
   isConversationalOperation,
+  type ModelCapability,
+  modelCapabilities,
   type Operation,
   operations,
   playgroundOperations,

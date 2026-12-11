@@ -1,3 +1,4 @@
+import { builtinAdapterVersionId } from "../fixtures/provider-adapters.ts";
 import { expect, test } from "bun:test";
 import { generateKeyPairSync, sign } from "node:crypto";
 import type { WasmRuntimeExecutor } from "@gateway/plugin-engine";
@@ -123,7 +124,7 @@ export function registerGatewayModerationCases() {
       const { data: ch } = await internalCall(runtime.internalApp, "PUT", "/internal/v1/channels", {
         account_id: acc.id,
         name: "mock-openai",
-        kind: "openai",
+        adapter_version_id: builtinAdapterVersionId("openai"),
         base_url: `http://127.0.0.1:${mockServer.port}/openai`,
         api_key: "sk-mock",
       });
@@ -230,7 +231,7 @@ export function registerGatewayModerationCases() {
         model_name: "mod-absorb",
         channel_id: ch.id,
         upstream_model: "mod-absorb-up",
-        operations: ["chat", "messages"],
+        operation_allowlist: ["chat", "messages"],
         billing_price_id: custPrice.id,
         cost_version_id: supPrice.id,
         plugin_pipeline: [
@@ -242,7 +243,7 @@ export function registerGatewayModerationCases() {
         model_name: "mod-charge",
         channel_id: ch.id,
         upstream_model: "mod-charge-up",
-        operations: ["chat"],
+        operation_allowlist: ["chat"],
         billing_price_id: custPrice.id,
         cost_version_id: supPrice.id,
         plugin_pipeline: [{ plugin_id: String(whCharge.id), priority: 1 }],

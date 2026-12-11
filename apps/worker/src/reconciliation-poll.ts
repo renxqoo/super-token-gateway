@@ -1,150 +1,181 @@
-import { isPlainObject } from "@gateway/ai/values";
-import { createReconciliationReceiptAdapter } from "@gateway/plugin-engine/operations";
-import type { createLedgerEngine } from "@gateway/ledger";
-import { readBounded } from "@gateway/contracts";
-import { createTransport, validateBaseUrl } from "@gateway/runtime";
+import {
+  configuredReceiptReader,
+  parseSupplierReceiptJson,
+  readSupplierReceiptPage,
+  supplierPollTokenEnvName,
+} from "@gateway/plugin-engine/operations";
+import type {
+  createLedgerEngine,
+  createSupplierAccountingRepository,
+  createSupplierReceiptInbox,
+} from "@gateway/ledger";
+import {
+  GatewayError,
+  supplierAccountingWriteSchema,
+  supplierReceiptBatchLimit,
+} from "@gateway/contracts";
+import { createTransport, fetchSupplierAccountingBody, validateBaseUrl } from "@gateway/runtime";
 
+type Accounting = ReturnType<typeof createSupplierAccountingRepository>;
+type Connection = Awaited<ReturnType<Accounting["polls"]>>[number];
 type Ledger = ReturnType<typeof createLedgerEngine>;
-type Scope = { account_id: string; channel_id: string; currency: string };
-type Connector = Scope & {
-  endpoint: URL;
-  token: string;
-  queryParameter: string;
-  timeoutMs: number;
-  intervalMs: number;
-  maxIntervalMs: number;
-  readReceipt: ReturnType<typeof createReconciliationReceiptAdapter>;
-};
+type Inbox = Pick<ReturnType<typeof createSupplierReceiptInbox>, "receiveBatch" | "receivePolled">;
 
-const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+async function persistPage(
+  inbox: Inbox,
+  input: Parameters<Inbox["receiveBatch"]>[0] & {
+    page: { previous: string | null; next: string | null };
+  },
+) {
+  let imported = 0;
+  for (let start = 0; start < Math.max(1, input.items.length); start += supplierReceiptBatchLimit) {
+    const end = start + supplierReceiptBatchLimit;
+    const result = await inbox.receiveBatch({
+      ...input,
+      items: input.items.slice(start, end),
+      page: {
+        previous: input.page.previous,
+        next: end < input.items.length ? input.page.previous : input.page.next,
+      },
+    });
+    imported += result.results?.filter((item) => item.status === "accepted").length ?? 0;
+    if (result.status !== "received") return { error: result.status, imported };
+  }
+  return { error: null, imported };
+}
 
-function config(raw: string | undefined, env: Record<string, string | undefined>): Connector[] {
-  if (!raw) return [];
-  const items: unknown = JSON.parse(raw);
-  if (!Array.isArray(items) || items.length > 128) throw Error("Invalid reconciliation connectors");
-  const seen = new Set<string>();
-  return items.map((item: unknown) => {
-    if (
-      !isPlainObject(item) ||
-      typeof item.account_id !== "string" ||
-      !uuid.test(item.account_id) ||
-      typeof item.channel_id !== "string" ||
-      !uuid.test(item.channel_id) ||
-      typeof item.currency !== "string" ||
-      !/^[A-Z]{3,8}$/.test(item.currency) ||
-      typeof item.endpoint !== "string" ||
-      typeof item.token_env !== "string" ||
-      !/^[A-Z][A-Z0-9_]{0,127}$/.test(item.token_env)
-    )
-      throw Error("Invalid reconciliation connector scope or endpoint");
-    const key = [item.account_id, item.channel_id, item.currency].join("/");
-    if (seen.has(key)) throw Error("Duplicate reconciliation connector scope");
-    seen.add(key);
-    const token = env[item.token_env];
-    if (!token || !/^[\x21-\x7E]{1,4096}$/.test(token))
-      throw Error("Invalid reconciliation connector credential");
-    const timeoutMs = item.timeout_ms ?? 2500;
-    const intervalMs = item.interval_ms ?? 60_000;
-    const maxIntervalMs =
-      item.max_interval_ms ?? (typeof intervalMs === "number" ? Math.max(intervalMs, 900_000) : 0);
-    const queryParameter = item.request_id_parameter ?? "request_id";
-    if (
-      typeof timeoutMs !== "number" ||
-      !Number.isSafeInteger(timeoutMs) ||
-      timeoutMs < 1 ||
-      typeof intervalMs !== "number" ||
-      !Number.isSafeInteger(intervalMs) ||
-      intervalMs <= timeoutMs ||
-      intervalMs > 2_147_483_647 ||
-      typeof maxIntervalMs !== "number" ||
-      !Number.isSafeInteger(maxIntervalMs) ||
-      maxIntervalMs < intervalMs ||
-      maxIntervalMs > 2_147_483_647 ||
-      timeoutMs > 2_147_483_647 ||
-      typeof queryParameter !== "string" ||
-      !/^[a-zA-Z0-9_-]{1,64}$/.test(queryParameter)
-    )
-      throw Error("Invalid reconciliation connector scheduling");
-    return {
-      account_id: item.account_id,
-      channel_id: item.channel_id,
-      currency: item.currency,
-      endpoint: validateBaseUrl(item.endpoint, false),
-      token,
-      queryParameter,
-      timeoutMs,
-      intervalMs,
-      maxIntervalMs,
-      readReceipt: createReconciliationReceiptAdapter(item),
-    };
-  });
+function connectorFor(connection: Connection, env: Record<string, string | undefined>) {
+  const { id: _id, revision: _revision, ...body } = connection;
+  const parsed = supplierAccountingWriteSchema.safeParse({ ...body, expected_revision: 0 });
+  if (!parsed.success || !parsed.data.poll) return { error: "invalid_poll_configuration" } as const;
+  const settings = parsed.data.poll;
+  let endpoint: URL;
+  try {
+    endpoint = validateBaseUrl(settings.endpoint, false);
+  } catch {
+    return { error: "invalid_poll_endpoint" } as const;
+  }
+  if (endpoint.protocol !== "https:") return { error: "invalid_poll_endpoint" } as const;
+  const token =
+    env[supplierPollTokenEnvName(settings.credential, connection.channel_id, endpoint.origin)];
+  if (!token || !/^[\x21-\x7e]{1,4096}$/.test(token))
+    return { error: "poll_credential_missing" } as const;
+  return {
+    endpoint,
+    token,
+    settings,
+    readReceipt: configuredReceiptReader(settings.receipt),
+  };
 }
 
 export function createReconciliationPoller(
   ledger: Ledger,
+  accounting: Pick<Accounting, "polls" | "claimPollPage" | "recordPoll">,
+  inbox: Inbox,
   env: Record<string, string | undefined> = process.env,
 ) {
-  const connectors = config(env.WORKER_RECONCILIATION_CONNECTORS, env);
-  const transport = connectors.length ? createTransport() : null;
+  let transport: ReturnType<typeof createTransport> | undefined;
   let cursor = 0;
 
   return {
     async run(limit: number, stop: AbortSignal) {
-      if (!transport) return { requested: 0, imported: 0 };
+      if (stop.aborted) return { requested: 0, imported: 0 };
+      const connections = await accounting.polls();
       let requested = 0;
       let imported = 0;
-      for (let count = 0; count < Math.min(limit, connectors.length) && !stop.aborted; count++) {
-        const connector = connectors[cursor]!;
-        cursor = (cursor + 1) % connectors.length;
+      for (let count = 0; count < Math.min(limit, connections.length) && !stop.aborted; count++) {
+        const connection = connections[cursor % connections.length]!;
+        cursor = (cursor + 1) % connections.length;
+        const record = (error: string | null) =>
+          accounting.recordPoll(connection.id, connection.revision, error ? "FAILED" : "OK", error);
+        const connector = connectorFor(connection, env);
+        if ("error" in connector) {
+          await record(connector.error);
+          continue;
+        }
+        const { endpoint, token, settings, readReceipt } = connector;
         const scope = {
-          account_id: connector.account_id,
-          channel_id: connector.channel_id,
-          currency: connector.currency,
+          account_id: connection.account_id,
+          channel_id: connection.channel_id,
+          currency: settings.currency,
         };
-        const attempt = await ledger.claimReconciliationPoll(
-          scope,
-          connector.intervalMs,
-          connector.maxIntervalMs,
-        );
-        if (!attempt || stop.aborted) continue;
-        const url = new URL(connector.endpoint);
-        url.searchParams.set(connector.queryParameter, attempt.provider_request_id);
-        const dispatchDeadline = performance.now() + connector.timeoutMs;
-        const signal = AbortSignal.any([stop, AbortSignal.timeout(connector.timeoutMs)]);
+        const page = settings.page
+          ? await accounting.claimPollPage(connection.id, connection.revision, settings.interval_ms)
+          : undefined;
+        const attempt = !settings.page
+          ? await ledger.claimReconciliationPoll(
+              { ...scope, notification_source: connection.id },
+              settings.interval_ms,
+              settings.max_interval_ms ?? Math.max(settings.interval_ms, 900_000),
+            )
+          : null;
+        if ((!page && !attempt) || stop.aborted) continue;
+        const url = new URL(endpoint);
+        if (page && page.cursor !== null && settings.page)
+          url.searchParams.set(settings.page.cursor_parameter, page.cursor);
+        if (attempt)
+          url.searchParams.set(settings.request_id_parameter, attempt.provider_request_id);
         requested++;
+        transport ??= createTransport();
         try {
-          const response = await transport.fetch(
+          const body = await fetchSupplierAccountingBody(
+            transport,
             url,
-            {
-              method: "GET",
-              headers: { authorization: "Bearer " + connector.token },
-              signal,
-              dispatchDeadline,
-              redirect: "manual",
-            },
-            false,
+            token,
+            settings.timeout_ms,
+            stop,
+            page ? "page" : "receipt",
           );
-          if (!response.ok) {
-            await response.body?.cancel();
-            continue;
+          const raw = parseSupplierReceiptJson(body);
+          if (page && settings.page) {
+            const result = readSupplierReceiptPage(raw, settings.page);
+            const receipts = result?.items.map((item) =>
+              readReceipt(item, { currency: scope.currency }),
+            );
+            if (!result || !receipts || !receipts.every((item) => item?.verdict === "FINAL")) {
+              await record("invalid_poll_page");
+              continue;
+            }
+            const applied = await persistPage(inbox, {
+              ...scope,
+              source: connection.id,
+              revision: connection.revision,
+              items: receipts.flatMap((item) => (item?.verdict === "FINAL" ? [item] : [])),
+              page: { previous: page.cursor, next: result.cursor ?? page.cursor },
+            });
+            imported += applied.imported;
+            await record(applied.error);
+          } else if (attempt) {
+            const receipt = readReceipt(raw, {
+              providerRequestId: attempt.provider_request_id,
+              currency: scope.currency,
+            });
+            if (!receipt) {
+              await record("invalid_or_unconfirmed_poll_receipt");
+              continue;
+            }
+            const result = await inbox.receivePolled(
+              {
+                ...scope,
+                ...receipt,
+                source: connection.id,
+                revision: connection.revision,
+                actor: "provider-reconciliation-poll",
+              },
+              attempt,
+            );
+            if (result.status === "accepted") imported++;
+            await record(
+              result.status === "accepted" ||
+                result.status === "replayed" ||
+                result.status === "matched_terminal"
+                ? null
+                : result.status,
+            );
           }
-          const raw: unknown = JSON.parse(
-            new TextDecoder().decode(await readBounded(response.body, 64 * 1024, signal)),
-          );
-          const receipt = connector.readReceipt(raw, {
-            providerRequestId: attempt.provider_request_id,
-            currency: scope.currency,
-          });
-          if (!receipt) continue;
-          const result = await ledger.submitReconciliationReceipt({
-            ...scope,
-            ...attempt,
-            ...receipt,
-            actor: "provider-reconciliation-poll",
-          });
-          if (result.status === "accepted") imported++;
-        } catch {
+        } catch (error) {
           if (stop.aborted) break;
+          await record(error instanceof GatewayError ? error.code : "poll_request_failed");
         }
       }
       return { requested, imported };

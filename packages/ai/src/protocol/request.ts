@@ -3,7 +3,12 @@ import type { Protocol } from "../values/vocabulary.ts";
 import { numberLiteral, stringifyExact } from "./json.ts";
 import { decodeSamplingParameters } from "./request-sampling.ts";
 import { decodeOutputFormat } from "./request-output-format.ts";
-import { isUrlCitation } from "./response-citations.ts";
+import { createOpenAIContentDecoder, isValidToolResultImageUrl } from "./request-openai-content.ts";
+import {
+  anthropicTextHistoryMetadata,
+  openAITextHistoryMetadata,
+  validateTextHistoryMetadata,
+} from "./request-text-history.ts";
 import {
   decodeGeminiMessages,
   decodeGeminiThinking,
@@ -17,6 +22,8 @@ import {
   type ConversionMode,
   type Part,
   type ToolResultBlock,
+  messageEnvelopeFields,
+  messageFieldValidator,
   COMPAT_DROP_TOP_LEVEL,
   DSH_PLUGIN_PACKAGES_FIELD,
   requestFields,
@@ -66,10 +73,10 @@ export function decodeRequest(
     options.deepSeekMessages &&
     isDshPluginInventory(body[DSH_PLUGIN_PACKAGES_FIELD]);
   let dropped: Set<string> | undefined;
-  const recordDrop = (field: string) => {
+  const recordDrop = (field: string, metricField?: string) => {
     if (!dropped?.has(field)) {
       (dropped ??= new Set()).add(field);
-      options.onFieldDropped?.(field);
+      options.onFieldDropped?.(field, metricField);
     }
   };
   const unsupported = (field: string): never => {
@@ -89,6 +96,7 @@ export function decodeRequest(
       if (!allowed.includes(key)) unsupported(`${path}.${key}`);
     }
   };
+  const onlyMessageKeys = messageFieldValidator(mode, recordDrop, unsupported);
   const imageMime = (mime: unknown): string => {
     if (typeof mime !== "string" || !/^image\/(?:png|jpeg|gif|webp)$/.test(mime))
       return unsupported("image media type");
@@ -101,85 +109,14 @@ export function decodeRequest(
     if (typeof data !== "string" || typeof mime !== "string") return unsupported("image source");
     return { type: "image", url: `data:${imageMime(mime)};base64,${data}`, mime };
   };
-  const openaiParts = (content: unknown, preserveImageDetail = false): ToolResultBlock[] => {
-    if (content === null || content === undefined) return [];
-    if (typeof content === "string") return [{ type: "text", text: content }];
-    return list(content).map((entry): ToolResultBlock => {
-      const part = object(entry);
-      const allowedKeys = ["type", "text", "image_url", "detail"];
-      if (
-        source === "responses" &&
-        part.type === "output_text" &&
-        Array.isArray(part.annotations) &&
-        part.annotations.length === 0
-      ) {
-        allowedKeys.push("annotations");
-      }
-      onlyKeys(part, allowedKeys, "content");
-      if (["text", "input_text", "output_text"].includes(text(part.type)))
-        return { type: "text", text: text(part.text) };
-      if (["image_url", "input_image"].includes(text(part.type))) {
-        const image = optionalObject(part.image_url);
-        onlyKeys(image, ["url", "detail"], "image_url");
-        const url = text(image.url ?? part.image_url);
-        const detail = image.detail || part.detail;
-        const explicitDetail = detail === "low" || detail === "high";
-        if (
-          !url ||
-          (image.detail && part.detail && image.detail !== part.detail) ||
-          (detail && detail !== "auto" && !(preserveImageDetail && explicitDetail))
-        )
-          return unsupported("image detail/source");
-        return {
-          type: "image",
-          url,
-          mime: /^data:([^;]+)/.exec(url)?.[1] ?? "image/jpeg",
-          ...(explicitDetail ? { detail } : {}),
-        };
-      }
-      return unsupported(`content type ${text(part.type)}`);
-    });
-  };
-  const openaiMessageParts = (content: unknown, role: unknown): Part[] => {
-    if (role !== "assistant" || !Array.isArray(content)) return openaiParts(content);
-    const result: Part[] = [];
-    for (const entry of content) {
-      const part = object(entry);
-      if (part.type === "refusal") {
-        onlyKeys(part, ["type", "refusal"], "content");
-        if (typeof part.refusal !== "string") return unsupported("content.refusal");
-        result.push({ type: "refusal", text: part.refusal });
-      } else if (source === "responses" && part.type === "output_text") {
-        onlyKeys(part, ["type", "text", "annotations", "logprobs"], "content");
-        if (
-          part.annotations !== undefined &&
-          (!Array.isArray(part.annotations) || !part.annotations.every(isUrlCitation))
-        )
-          return unsupported("content.annotations");
-        if (part.logprobs !== undefined && !Array.isArray(part.logprobs))
-          return unsupported("content.logprobs");
-        result.push({ type: "text", text: text(part.text) });
-      } else {
-        result.push(...openaiParts([part]));
-      }
-    }
-    return result;
-  };
-  const isValidToolResultImageUrl = (url: string): boolean =>
-    /^https?:\/\/[^\s/]+(?:[/?#][^\s]*)?$/i.test(url) ||
-    /^data:image\/(?:png|jpeg|gif|webp);base64,[A-Za-z0-9+/]+={0,2}$/.test(url);
-  const toolResultContent = (output: unknown) => {
-    if (!Array.isArray(output)) return { content: output };
-    const blocks = openaiParts(output, true);
-    if (blocks.some((part) => part.type === "image")) {
-      for (const part of blocks) {
-        if (part.type === "image" && !isValidToolResultImageUrl(part.url))
-          unsupported("tool result image source");
-      }
-      return { blocks };
-    }
-    return { content: blocks.map((part) => (part.type === "text" ? part.text : "")).join("\n") };
-  };
+  const { openaiMessageParts, toolResultContent } = createOpenAIContentDecoder(
+    source,
+    mode,
+    list,
+    onlyKeys,
+    recordDrop,
+    unsupported,
+  );
   const decodeAnthropicImage = (
     rawSource: unknown,
   ): Extract<ToolResultBlock, { type: "image" }> => {
@@ -195,6 +132,24 @@ export function decodeRequest(
     }
     return unsupported("image source");
   };
+  const anthropicTextFields = [
+    "type",
+    "text",
+    "cache_control",
+    ...(mode === "compat" ? anthropicTextHistoryMetadata : []),
+  ];
+  const readAnthropicText = (part: Record<string, unknown>): string => {
+    onlyKeys(part, anthropicTextFields, "content");
+    validateTextHistoryMetadata(
+      part,
+      anthropicTextHistoryMetadata,
+      "content",
+      mode,
+      recordDrop,
+      unsupported,
+    );
+    return text(part.text);
+  };
   const anthropicParts = (content: unknown): Part[] => {
     if (typeof content === "string") return [{ type: "text", text: content }];
     const parts: Part[] = [];
@@ -205,17 +160,16 @@ export function decodeRequest(
         else unsupported("cache_control");
       }
       const fields: Record<string, string[]> = {
-        text: ["type", "text", "cache_control"],
         thinking: ["type", "thinking", "signature"],
         redacted_thinking: ["type", "data"],
         image: ["type", "source", "cache_control"],
         tool_use: ["type", "id", "name", "input", "cache_control"],
         tool_result: ["type", "tool_use_id", "is_error", "content", "cache_control"],
       };
-      onlyKeys(part, fields[text(part.type)] ?? ["type"], "content");
+      if (part.type !== "text") onlyKeys(part, fields[text(part.type)] ?? ["type"], "content");
       switch (part.type) {
         case "text":
-          parts.push({ type: "text", text: text(part.text) });
+          parts.push({ type: "text", text: readAnthropicText(part) });
           break;
         case "thinking":
           parts.push({
@@ -264,8 +218,7 @@ export function decodeRequest(
                 else unsupported("cache_control");
               }
               if (sub.type === "text" && typeof sub.text === "string") {
-                onlyKeys(sub, ["type", "text", "cache_control"], "content");
-                parsedBlocks.push({ type: "text", text: sub.text });
+                parsedBlocks.push({ type: "text", text: readAnthropicText(sub) });
               } else if (sub.type === "image") {
                 onlyKeys(sub, ["type", "source", "cache_control"], "content");
                 const img = decodeAnthropicImage(sub.source);
@@ -474,21 +427,17 @@ export function decodeRequest(
   if (source === "chat") {
     for (const entry of list(body.messages)) {
       const message = object(entry);
-      const keys = ["role", "content", "tool_calls", "tool_call_id", "name", "reasoning_content"];
-      if (message.role === "assistant") keys.push("refusal", "annotations");
-      onlyKeys(message, keys, "message");
-      if (
-        message.annotations !== undefined &&
-        (!Array.isArray(message.annotations) ||
-          message.annotations.some((raw) => {
-            const annotation = optionalObject(raw);
-            return !isUrlCitation({
-              ...optionalObject(annotation.url_citation),
-              type: annotation.type,
-            });
-          }))
-      )
-        unsupported("message.annotations");
+      onlyMessageKeys(message, messageEnvelopeFields(source, message)!, "message");
+      if (message.role === "assistant") {
+        validateTextHistoryMetadata(
+          message,
+          openAITextHistoryMetadata,
+          "message",
+          mode,
+          recordDrop,
+          unsupported,
+        );
+      }
       if (message.name && message.role !== "tool") unsupported("message.name");
       const parts: Part[] = [];
       const reasoningRaw = message.reasoning_content;
@@ -535,7 +484,9 @@ export function decodeRequest(
     else
       for (const raw of list(body.input)) {
         const item = object(raw);
-        onlyKeys(
+        const messageFields = messageEnvelopeFields(source, item);
+        const validateItem = messageFields ? onlyMessageKeys : onlyKeys;
+        validateItem(
           item,
           item.type === "function_call"
             ? ["type", "id", "call_id", "name", "arguments", "status"]
@@ -543,9 +494,7 @@ export function decodeRequest(
               ? ["type", "id", "call_id", "output", "status"]
               : item.type === "reasoning"
                 ? ["type", "id", "summary", "content", "status", "encrypted_content"]
-                : item.role === "assistant"
-                  ? ["type", "id", "role", "content", "status", "phase"]
-                  : ["type", "id", "role", "content", "status"],
+                : (messageFields ?? ["type", "id", "role", "content", "status"]),
           "input",
         );
         if (item.type === "function_call")
@@ -579,6 +528,8 @@ export function decodeRequest(
             "tool_results",
           );
         } else if (item.type === "reasoning") {
+          if (item.encrypted_content !== undefined && item.encrypted_content !== null)
+            unsupported("input.encrypted_content");
           const texts: string[] = [];
           for (const segments of [item.summary, item.content]) {
             if (!Array.isArray(segments)) continue;
@@ -612,7 +563,7 @@ export function decodeRequest(
     if (body.system) add("system", anthropicParts(body.system));
     for (const raw of list(body.messages)) {
       const message = object(raw);
-      onlyKeys(message, ["role", "content"], "message");
+      onlyMessageKeys(message, messageEnvelopeFields(source, message)!, "message");
       add(message.role, anthropicParts(message.content));
     }
   } else {
@@ -622,6 +573,7 @@ export function decodeRequest(
       unsupported,
       list,
       onlyKeys,
+      onlyMessageKeys,
       imageMime,
       imageFromData,
       add,

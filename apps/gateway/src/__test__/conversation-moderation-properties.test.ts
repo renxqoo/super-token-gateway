@@ -474,6 +474,7 @@ test.each([false, true])(
         fast,
         heldAtoms: "100000",
         modelMaxOutputTokens: 30000,
+        fields: { max_tokens: 30000 },
       });
       const frames = jsonFrames(result.wire);
       expect(result.finalized).toEqual(["SETTLED"]);

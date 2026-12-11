@@ -1,4 +1,4 @@
-import { ModelError } from "@gateway/ai/values";
+import { isConversationalOperation, ModelError } from "@gateway/ai/values";
 import { GatewayError, UpstreamPreDispatchError } from "@gateway/contracts";
 import type { PriceVersionRecord } from "@gateway/ledger";
 import type { PreparedDispatch } from "@gateway/runtime";
@@ -8,6 +8,8 @@ import {
 } from "../pricing.ts";
 import type { HydratedCandidate } from "../proxy-state.ts";
 import {
+  measureRequestInputTokens,
+  estimatedTotalInputTokens,
   MeteredRequestError,
   type MeteredValidationOptions,
   planDeclarativeRequest,
@@ -18,11 +20,16 @@ import {
 import { channelFailureKind } from "./attempt/observation.ts";
 import { createTransportTiming } from "../first-text-trace.ts";
 import { channelSigner } from "./ai.ts";
-import { bindProvider, providerHooks } from "./provider-binding.ts";
+import { bindProvider, providerHooks, usesSharedMessageConversion } from "./provider-binding.ts";
+import { DomainError, type ReservationMeasurement } from "@gateway/kernel";
+import type { RouteInput } from "./policy.ts";
 import type { InferenceRequest } from "./types.ts";
 import type { InferenceTelemetry } from "./telemetry.ts";
 import type { InferenceResources } from "./resources.ts";
 import { resolveChannelTimeouts } from "./failover-policy.ts";
+import { countPinnedTokenizerInput } from "./tokenizer-binding.ts";
+import { countProviderInput } from "./provider-token-count.ts";
+import { channelTpmLimit } from "./candidates.ts";
 
 export function isRouteCompatibilityError(error: unknown): error is GatewayError {
   return (
@@ -31,6 +38,30 @@ export function isRouteCompatibilityError(error: unknown): error is GatewayError
       (error.code === "conversion_loss" ||
         error.code === "unsupported_capability" ||
         (error.status === 400 && error.code === "invalid_request")))
+  );
+}
+
+export function isInputReservationCeiling(
+  error: unknown,
+): error is DomainError & { code: "input_reservation_ceiling" } {
+  return error instanceof DomainError && error.code === "input_reservation_ceiling";
+}
+
+export function assertModelContextWindow(
+  model: InferenceRequest["model"],
+  prepared: Pick<PreparedUpstreamRequest, "inputTokenEstimate" | "outputLimit">,
+  outputBound: number,
+): void {
+  const window = model.context_length;
+  const estimate = prepared.inputTokenEstimate;
+  if (typeof window !== "number" || !estimate) return;
+  const input = estimatedTotalInputTokens(estimate);
+  const output = prepared.outputLimit === undefined ? outputBound : Number(prepared.outputLimit);
+  if (input + output <= window) return;
+  throw new GatewayError(
+    400,
+    "context_length_exceeded",
+    `Estimated input of ${input} tokens and output limit of ${output} tokens exceed the model context window of ${window} tokens`,
   );
 }
 
@@ -106,20 +137,27 @@ export function createUpstreamPreparation(request: InferenceRequest) {
         outputBoundOverride,
         suppressMetricCallbacks,
       );
+      const priceNeedsInputEstimate =
+        hasPricedDimensionInPriceVersion(customerPrice, "input_tokens") ||
+        hasPricedDimensionInPriceVersion(supplierPrice, "input_tokens");
       opts.estimateInputTokens =
-        (operation === "chat" ||
-          operation === "responses" ||
-          operation === "messages" ||
-          operation === "gemini") &&
-        (hasPricedDimensionInPriceVersion(customerPrice, "input_tokens") ||
-          hasPricedDimensionInPriceVersion(supplierPrice, "input_tokens"));
+        isConversationalOperation(operation) &&
+        (priceNeedsInputEstimate ||
+          channelTpmLimit(cand.channel) !== undefined ||
+          typeof request.model.context_length === "number" ||
+          Boolean(opts.binding.overrides.tokenCount));
       const prepared = planDeclarativeRequest(opts);
+      const cacheWritesPartitioned =
+        prepared?.usageDialect === "anthropic" ||
+        (prepared?.usageDialect === "openai" &&
+          opts.binding.overrides.usage_cache_partition?.writes !== undefined);
       if (
         prepared &&
         prepared.estimatedInputTokens !== undefined &&
-        prepared.usageDialect !== "anthropic" &&
-        (hasNonZeroCacheWriteInPriceVersion(customerPrice) ||
-          hasNonZeroCacheWriteInPriceVersion(supplierPrice))
+        (!priceNeedsInputEstimate ||
+          (!cacheWritesPartitioned &&
+            (hasNonZeroCacheWriteInPriceVersion(customerPrice) ||
+              hasNonZeroCacheWriteInPriceVersion(supplierPrice))))
       ) {
         delete prepared.estimatedInputTokens;
       }
@@ -129,7 +167,93 @@ export function createUpstreamPreparation(request: InferenceRequest) {
       return null;
     }
   }
-  return { upstreamOptions, prepareForReservation };
+
+  function measurePreparedInput(
+    candidate: HydratedCandidate,
+    input: RouteInput,
+    prepared: UpstreamRequestPlan | null,
+  ): ReservationMeasurement {
+    const estimated =
+      prepared?.inputTokenEstimate ??
+      (!prepared && isConversationalOperation(operation)
+        ? measureRequestInputTokens(
+            operation,
+            input.body,
+            usesSharedMessageConversion(
+              snap,
+              candidate.channel,
+              candidate.route,
+              operation,
+              isStream,
+            ),
+          )
+        : undefined);
+    return {
+      ...input.measurement,
+      visibleInputTokens: estimated?.visibleTokens,
+      estimatedInputTokens: prepared?.estimatedInputTokens,
+    };
+  }
+
+  function meterPreparedInput(
+    cand: HydratedCandidate,
+    prepared: UpstreamRequestPlan | null,
+    signal: AbortSignal,
+  ): Promise<void> | undefined {
+    if (prepared?.tokenCount && prepared.inputTokenEstimate) {
+      return meterProviderInput(cand, prepared, signal);
+    }
+    return meterLocalInput(cand, prepared, signal);
+  }
+
+  function meterLocalInput(
+    cand: HydratedCandidate,
+    prepared: UpstreamRequestPlan | null,
+    signal: AbortSignal,
+  ): Promise<void> | undefined {
+    return countPinnedTokenizerInput(
+      deps,
+      snap,
+      cand.route,
+      prepared,
+      billingAccount.id,
+      signal,
+    )?.then((input_tokens) => {
+      if (!input_tokens || !prepared?.inputTokenEstimate) return;
+      prepared.inputTokenEstimate = {
+        ...prepared.inputTokenEstimate,
+        visibleTokens: Math.max(prepared.inputTokenEstimate.visibleTokens, input_tokens),
+        tokenizerInputTokens: input_tokens,
+      };
+      if (prepared.estimatedInputTokens !== undefined)
+        prepared.estimatedInputTokens = Math.max(prepared.estimatedInputTokens, input_tokens);
+    });
+  }
+
+  async function meterProviderInput(
+    cand: HydratedCandidate,
+    prepared: UpstreamRequestPlan,
+    signal: AbortSignal,
+  ): Promise<void> {
+    const [count] = await Promise.all([
+      countProviderInput(
+        deps,
+        cand.channel,
+        prepared,
+        AbortSignal.any([signal, request.c.req.raw.signal]),
+      ),
+      meterLocalInput(cand, prepared, signal),
+    ]);
+    const estimate = prepared.inputTokenEstimate!;
+    if (count === undefined) return;
+    estimate.providerInputTokens = count;
+    if (estimate.mediaEstimateTokens > 0) return;
+    estimate.visibleTokens = Math.max(estimate.visibleTokens, count);
+    if (prepared.estimatedInputTokens !== undefined)
+      prepared.estimatedInputTokens = Math.max(prepared.estimatedInputTokens, count);
+  }
+
+  return { upstreamOptions, prepareForReservation, measurePreparedInput, meterPreparedInput };
 }
 
 export type UpstreamPreparation = ReturnType<typeof createUpstreamPreparation>;

@@ -7,6 +7,7 @@ import {
   knownOutputLimitPath,
   normalizeProviderRequestParameters,
   requestsExplicitReasoning,
+  type UpstreamRequestPlan,
 } from "@gateway/ai";
 import { resolveRouteUpstreamProtocol, routeBinding } from "./provider-binding.ts";
 import { type Operation, ModelError, isConversationalOperation } from "@gateway/ai/values";
@@ -21,7 +22,8 @@ import type { InferenceRequest } from "./types.ts";
 import type { HydratedCandidate } from "../proxy-state.ts";
 import type { EffectiveCustomerPrice } from "../pricing.ts";
 import type { InferenceAccounting } from "./accounting.ts";
-import { enforceSupplierReserveLimit, type FailoverPolicy } from "./failover-policy.ts";
+import { enforceSupplierReserveLimit } from "./failover-policy.ts";
+import { assertModelContextWindow } from "./upstream-attempt.ts";
 
 function outputRangeMinimum(policy: ParameterPolicy | undefined, path: string): number {
   const bound = policy?.parameter_ranges?.[path]?.minimum;
@@ -242,11 +244,15 @@ export function createOutputBudgetClamper(options: {
 }
 
 export function createRouteAttemptQuoter(
-  operation: Operation,
+  request: InferenceRequest,
   accounting: InferenceAccounting,
-  failover: FailoverPolicy,
   minClampedOutputTokens: number,
 ) {
+  const {
+    model,
+    operation,
+    routing: { failover },
+  } = request;
   const buildClamper = (
     cand: HydratedCandidate,
     body: Record<string, unknown>,
@@ -274,7 +280,26 @@ export function createRouteAttemptQuoter(
     customer: EffectiveCustomerPrice,
     measurement: ReservationMeasurement,
     output: ReturnType<typeof routeOutputReservation>,
+    prepared: UpstreamRequestPlan | null,
   ) => {
+    const canReduceOutput =
+      output.enforcesBound &&
+      minClampedOutputTokens > 0 &&
+      minimumOutputTokensForRequest(
+        operation,
+        body,
+        output.bound,
+        minClampedOutputTokens,
+        output.minimum,
+      ) < output.bound;
+    if (prepared?.inputTokenEstimate)
+      assertModelContextWindow(
+        model,
+        canReduceOutput
+          ? { inputTokenEstimate: prepared.inputTokenEstimate, outputLimit: undefined }
+          : prepared,
+        canReduceOutput ? 1 : output.bound,
+      );
     const quote = accounting.quote(cand, customer, measurement, output.bound);
     const currency = customer.supplierSnapshot?.currency ?? cand.costPrice.currency;
     const limit = failover.supplierReserveLimit;

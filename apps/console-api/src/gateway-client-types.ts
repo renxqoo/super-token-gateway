@@ -85,10 +85,12 @@ export type GatewayCreatePriceInput = {
 
 export type GatewayUpsertModelInput = {
   name: string;
+  creation_id?: string;
   operations: string[];
   routing_strategy: "WEIGHTED" | "ROUND_ROBIN" | "LEAST_LATENCY";
   adaptive_routing?: AdaptiveRoutingSetting;
   max_output_tokens: number;
+  context_length?: number | null;
   enabled: boolean;
   source_revision?: number;
   expected_source_revision?: number;

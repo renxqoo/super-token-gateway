@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { SmartRouter } from "@gateway/runtime";
 import { probeChannelConnectivity } from "../channel-probe.ts";
-import { makeSnapshot } from "./proxy-fixture.ts";
+import { addBuiltinPlugin, makeSnapshot } from "./proxy-fixture.ts";
 
 function channelFixture(baseUrl: string, status: number) {
   const snapshot = makeSnapshot(1, [], []);
@@ -9,13 +9,14 @@ function channelFixture(baseUrl: string, status: number) {
     id: "channel",
     account_id: "account",
     name: "DeepSeek Anthropic",
-    kind: "anthropic",
-    provider_plugin_id: null,
+    adapter_version_id: addBuiltinPlugin(snapshot, "anthropic"),
     base_url: baseUrl,
     secret_ciphertext: "fixture-ciphertext",
     rpm: 60,
     concurrency: 4,
-    enabled: true,
+    state: "ACTIVE",
+    connection_revision: 1,
+    verified_connection_revision: 1,
     routing_policy: {},
     adapter_config: {},
     config_revision: 1,
@@ -38,6 +39,15 @@ function channelFixture(baseUrl: string, status: number) {
   };
   return { deps, requests };
 }
+
+test("a channel probe rejects an unavailable bound adapter without making a request", async () => {
+  const { deps, requests } = channelFixture("https://proxy.example.test", 200);
+  const channel = deps.snapshot.get().channels.get("channel")!;
+  deps.snapshot.get().plugins.delete(channel.adapter_version_id);
+  const result = await probeChannelConnectivity(deps, "channel", { timeout_ms: 1000 });
+  expect(result).toMatchObject({ status: 400, body: { error: { code: "unknown_provider" } } });
+  expect(requests).toHaveLength(0);
+});
 
 test.each(["https://api.deepseek.com/anthropic", "https://api.deepseek.com/anthropic/"])(
   "symptom: %s model-list probe uses the Anthropic prefix and the wrong auth",

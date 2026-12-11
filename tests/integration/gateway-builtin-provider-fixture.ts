@@ -1,3 +1,4 @@
+import { builtinAdapterVersionId } from "../fixtures/provider-adapters.ts";
 import { expect } from "bun:test";
 import type { RequestPolicy } from "@gateway/ai";
 import type { Protocol } from "@gateway/ai/values";
@@ -12,8 +13,10 @@ type FixtureRoute = {
   scenario: Scenario;
   priority?: number;
   attemptTimeoutMs?: number;
+  tpmLimit?: number;
   requestPolicy?: RequestPolicy;
   adapterOverrides?: AdapterOverrides;
+  adapterVersionId?: string;
   respond?: (
     request: Request,
     body: Record<string, unknown>,
@@ -30,6 +33,7 @@ type BuiltinProviderFixture = {
     models?: string[];
     operations?: Protocol[];
     allowed_cidrs?: string[];
+    spend_limit_atoms?: string;
   }) => Promise<string>;
   addModel: (
     model: string,
@@ -168,20 +172,21 @@ export async function withBuiltinProviderFixture(
         const channel = await put("/internal/v1/channels", {
           account_id: account.id,
           name: `${model}-${index}`,
-          kind: route.provider,
+          adapter_version_id: route.adapterVersionId ?? builtinAdapterVersionId(route.provider),
           base_url: `http://127.0.0.1:${listener.port}${path}`,
           api_key: credentials[route.provider] ?? "fixture-upstream-key",
+          ...(route.tpmLimit !== undefined && { routing_policy: { tpm_limit: route.tpmLimit } }),
         });
         await put("/internal/v1/routes", {
           model_name: model,
           upstream_model: route.upstreamModel,
           channel_id: channel.id,
-          operations,
+          operation_allowlist: operations,
           priority: route.priority ?? 10,
           ...(route.adapterOverrides ? { adapter_overrides: route.adapterOverrides } : {}),
           ...(route.requestPolicy ? { request_policy: route.requestPolicy } : {}),
           ...(route.attemptTimeoutMs !== undefined
-            ? { retry_policy: { attempt_timeout_ms: route.attemptTimeoutMs } }
+            ? { retry_policy: { first_content_timeout_ms: route.attemptTimeoutMs } }
             : {}),
           billing_price_id: prices[0]!.id,
           cost_version_id: prices[1]!.id,

@@ -205,17 +205,17 @@ export class GatewayClient {
 
   upsertUpstreamAccount(input: {
     id: string;
-    name: string;
+    name?: string;
     state?: "ACTIVE" | "DISABLED" | "RECONCILE_REQUIRED";
     expected_state?: "ACTIVE" | "DISABLED" | "RECONCILE_REQUIRED";
     source_revision?: number;
   }) {
-    return this.request<{
-      id: string;
-      state: "ACTIVE" | "DISABLED" | "RECONCILE_REQUIRED";
-      config_epoch: number;
-      source_revision: number;
-    }>("catalog", "PUT", "/internal/v1/upstream-accounts", input);
+    return this.request<GatewayUpstreamAccountView & { config_epoch: number }>(
+      "catalog",
+      "PUT",
+      "/internal/v1/upstream-accounts",
+      input,
+    );
   }
 
   rechargeSupplier(
@@ -296,25 +296,24 @@ export class GatewayClient {
   readChannelBindingSnapshot() {
     return this.request<{ items: unknown }>("auditor", "GET", "/internal/v1/channels");
   }
-
   upsertChannel(input: {
     id: string;
     account_id: string;
     name: string;
-    kind: string;
-    provider_plugin_id?: string | null;
+    adapter_version_id?: string;
     base_url: string;
     api_key?: string;
     rpm: number;
     concurrency: number;
-    enabled: boolean;
+    state?: import("@gateway/contracts").ChannelState;
     routing_policy: Record<string, unknown>;
     adapter_config: Record<string, unknown>;
     source_revision?: number;
+    expected_connection_revision?: number;
   }) {
     return this.request<{
       id: string;
-      provider_plugin_id: string | null;
+      adapter_version_id: string;
       config_revision: number;
       config_epoch: number;
       source_revision: number;
@@ -354,7 +353,7 @@ export class GatewayClient {
     model_name: string;
     channel_id: string;
     upstream_model: string;
-    operations: string[];
+    operation_allowlist: string[] | null;
     priority: number;
     weight: number;
     billing_price_id: string;

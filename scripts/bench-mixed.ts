@@ -122,7 +122,7 @@ export async function seedMixedPlugins(options: {
       model_name: model,
       channel_id: options.channelId,
       upstream_model: model,
-      operations: ["chat"],
+      operation_allowlist: ["chat"],
       billing_price_id: options.billingPriceId,
       cost_version_id: options.costVersionId,
       ...(pluginId ? { plugin_pipeline: [{ plugin_id: pluginId, priority: 0 }] } : {}),

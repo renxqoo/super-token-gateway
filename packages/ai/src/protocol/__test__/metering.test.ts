@@ -441,6 +441,38 @@ test("property: hosted tool billing is invariant to output item order and unrela
   }
 });
 
+test("property: Responses code interpreter sessions follow container identity or explicit billable usage", () => {
+  for (const uses of [1, 2, 5]) {
+    const repeated = Array.from({ length: uses }, (_, i) => ({
+      type: "code_interpreter_call",
+      id: `call_${i}`,
+      container_id: "cntr_shared",
+    }));
+    const separate = {
+      type: "code_interpreter_call",
+      id: "call_other",
+      container_id: "cntr_other",
+    };
+    const usage = { input_tokens: 20, output_tokens: 10 };
+    expect(extractUsage({ usage, output: repeated }, "openai")?.code_interpreter_sessions).toBe(
+      "1",
+    );
+    expect(
+      extractUsage({ usage, output: [separate, ...repeated] }, "openai")?.code_interpreter_sessions,
+    ).toBe("2");
+    expect(
+      extractUsage(
+        { usage: { ...usage, code_interpreter_sessions: 0 }, output: repeated },
+        "openai",
+      )?.code_interpreter_sessions,
+    ).toBe("0");
+    expect(
+      extractUsage({ usage, output: [...repeated, { type: "code_interpreter_call" }] }, "openai")
+        ?.code_interpreter_sessions,
+    ).toBeUndefined();
+  }
+});
+
 test("symptom: hosted tool counts are extracted from OpenAI Responses output[] and Anthropic server_tool_use with alias conflict checks", () => {
   expect(
     extractUsage(
@@ -449,7 +481,7 @@ test("symptom: hosted tool counts are extracted from OpenAI Responses output[] a
         output: [
           { type: "web_search_call", status: "completed" },
           { type: "web_search_call", status: "completed" },
-          { type: "code_interpreter_call", status: "completed" },
+          { type: "code_interpreter_call", status: "completed", container_id: "cntr_1" },
           { type: "file_search_call", status: "completed" },
           { type: "message", role: "assistant", content: [{ type: "output_text", text: "hi" }] },
         ],

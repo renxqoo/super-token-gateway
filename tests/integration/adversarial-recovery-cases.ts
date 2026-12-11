@@ -1,3 +1,4 @@
+import { builtinAdapterVersionId } from "../fixtures/provider-adapters.ts";
 import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { createGatewayRuntime } from "@gateway/gateway";
@@ -53,7 +54,7 @@ export function registerRecoveryCases() {
           model_name: model,
           channel_id: channel.id,
           upstream_model: "adv-idem",
-          operations: ["chat"],
+          operation_allowlist: ["chat"],
           billing_price_id: customer.id,
           cost_version_id: supplier.id,
         });
@@ -183,13 +184,13 @@ export function registerRecoveryCases() {
         const backup = await fixture.call("PUT", "/internal/v1/channels", {
           account_id: fixture.channel.account_id,
           name: `idem-backup-${name}`,
-          kind: "openai",
+          adapter_version_id: builtinAdapterVersionId("openai"),
           base_url: upstream.url.href,
           api_key: "backup",
         });
         const route = {
           model_name: model,
-          operations: ["chat"],
+          operation_allowlist: ["chat"],
           upstream_model: "idem-model",
           billing_price_id: fixture.customer.id,
           cost_version_id: fixture.supplier.id,
@@ -385,7 +386,7 @@ export function registerRecoveryCases() {
         model_name: model,
         channel_id: channel.id,
         upstream_model: "adv-prehdr",
-        operations: ["chat"],
+        operation_allowlist: ["chat"],
         billing_price_id: customer.id,
         cost_version_id: supplier.id,
       });
@@ -479,7 +480,7 @@ export function registerRecoveryCases() {
         model_name: model,
         channel_id: channel.id,
         upstream_model: "adv-poor",
-        operations: ["chat"],
+        operation_allowlist: ["chat"],
         billing_price_id: customer.id,
         cost_version_id: supplier.id,
       });
@@ -582,7 +583,7 @@ export function registerRecoveryCases() {
             model_name: model,
             channel_id: channel.id,
             upstream_model: model,
-            operations: ["chat"],
+            operation_allowlist: ["chat"],
             billing_price_id: customer.id,
             cost_version_id: supplier.id,
             adapter_overrides: {

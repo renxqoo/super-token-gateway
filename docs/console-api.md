@@ -112,6 +112,30 @@ Console 创建和轮换计费账户的 API Key 时，Gateway 签发 `sk_` 加 43
 
 `GET /admin/v1/upstream-accounts` 为当前页最多 200 个账户向 Gateway 批量读取状态和余额。`balances: []` 表示该账户在 Gateway 尚无已入账币种。网关中没有该账户或余额读取失败时，列表省略该字段，账户状态仍可单独读取。`GET /admin/v1/upstream-accounts/:id/balances` 返回该账户的全部已入账币种，未知账户返回 404。两处余额条目均有 `currency`、18 位小数的 `balance_decimal`、`reserved_decimal` 和 `spent_decimal`，以及对应的整数字符串 `*_atoms` 与 `scale`。已有的 `/balance?currency=...` 可查询单币种，未入账的币种返回零。管理前端按是否有消费或预占排列币种，多个同优先级币种需明确选择充值或调账币种。
 
+账户和渠道以账户 ID 关联，列表可按账户名称、UUID 或末八位搜索。账户名称以 Gateway 的确认结果为准。修改名称时提交 `name`，修改状态时提交 `state`，并可用 `expected_state` 防止覆盖期间发生的状态变化。名称变更在 Gateway 确认后显示。
+
+列表的 `channel_count` 和 `enabled_channel_count` 来自 Console 保存的渠道配置。管理端按币种展示本地可用资金（账面余额减去预占）。`GET /admin/v1/upstream-accounts/:id/provider-balance?channel_id=…` 按绑定渠道的配置读取上游余额，在账户详情保留原单位和采集时间。
+
+管理端的「接入上游」依次创建账户、配置渠道、测试并启用。新账户没有渠道时显示「待配置」。接入流程创建的渠道以停用状态保存，显示「待验证」。实时测试通过后，当前配置显示「待启用」。修改配置后需要重新验证，其他渠道可按原有流程管理。充值登记从账户详情的「本地资金」进入。
+
+新建渠道的状态为 `DRAFT`。`POST /admin/v1/channels/:id/test` 只为当前连接版本记录通过验证的服务响应。模型列表应返回带标识的模型条目，对话探测应返回对应协议的有效结果。没有模型列表或对话接口的渠道可用 `probe_mode: "balance"` 验证已配置且使用渠道凭据的余额接口。启用通过 `PATCH /admin/v1/channels/:id` 单独提交 `state: "ACTIVE"` 和当前 `expected_connection_revision`。连接信息变化后需要重新验证。账户列表显示「待配置」「待验证」「待启用」或「全部暂停」。
+
+新建渠道必须提交已发布且启用的 `adapter_version_id`。已有渠道通过「插件发布」切换适配器。请求预览和实时连接测试读取该绑定版本。
+
+在账户详情的「账务连接」中绑定渠道，再填写 `balance`。例如，读取同源余额接口返回的额度。
+
+```json
+{
+  "balance": {
+    "path": "/quota",
+    "amount_path": "quota.remaining",
+    "unit": "credits"
+  }
+}
+```
+
+系统从渠道地址的 HTTPS 源发起 GET 请求，沿 JSON 对象的点分路径读取单个数值或十进制字符串。支持 Bearer、指定请求头和无认证。限定同源访问并拒绝重定向。保存后可从账户详情发起查询。渠道移出原账户后，原账务连接继续接收对应原账户的历史回执，余额观测随当前渠道归属生效。
+
 变更已有渠道的上游来源时，请在同一次管理请求中提供用于新目标的 `api_key`。目录配置变更保留同来源的现有凭据。供应商修订绑定继续通过独立的安全发布流程管理。
 
 渠道列表读取 Console 已提交的绑定和对应渠道版本。正常发布响应即时更新投影，发布响应丢失及存量迁移通过 Outbox 投影补齐。关闭周期拉取时，管理列表仍可获取 Gateway 当前绑定，通过同一版本投影写入后读取。
@@ -156,6 +180,12 @@ Gateway 私网目录使用 `PUT /internal/v1/billing-accounts`。账单、Outbox
 
 邮件配置使用 `CONSOLE_PUBLIC_URL`、`CONSOLE_MAIL_URL`、`CONSOLE_MAIL_TOKEN`、`CONSOLE_MAIL_FROM` 和 `CONSOLE_MAIL_ENCRYPTION_KEY`。前两个 URL 使用 HTTPS，公网 URL 为客户监听的公网 origin。发送端需接受带 Bearer 认证、`Idempotency-Key` 和 JSON `from`、`to`、`subject`、`text` 的 POST，并以 2xx 确认受理。用独立的 32 字节十六进制密钥加密待投递内容。所有 Console 副本共享相同邮件配置。部署前分别迁移 Gateway 与 Console 数据库并应用两份角色授权脚本，待 Gateway 服务节点全数升级后再开始存量企业迁移。
 
+## 模型市场能力
+
+`GET /api/v1/models` 使用 `capability` 筛选模型能力，接受 `text`、`image`、`audio`、`video`、`music`、`embedding`、`rerank`、`moderation`、`files` 和 `batches`。列表和详情只展示已有生效部署承接的 `operations`，并从中派生去重后的 `capabilities`。管理端创建和发布模型时配置 `operations`，市场能力由系统生成。使用 `operation` 可筛选具体 API 入口。
+
+`POST /admin/v1/models` 创建模型，模型名已存在时返回 409。编辑使用 `PATCH /admin/v1/models/:name`，路径中的模型名采用 URL 编码，模型不存在时返回 404。请求只填写要编辑的字段。展示价通过 `market_price_version_id` 绑定客户价格版本，传 `null` 清除展示价。待 Gateway 确认的编辑保存在一份配置草稿中，市场读取最近一次已确认的资料、操作和展示价。
+
 ## 模型主备路由发布
 
 平台管理员通过管理监听编辑已有模型的两条路由。路径中的模型名采用 URL 编码。
@@ -169,6 +199,12 @@ Gateway 私网目录使用 `PUT /internal/v1/billing-accounts`。账单、Outbox
 | `POST /admin/v1/models/:model/route-releases/:id/rollback` | 用新的 ID 和当前 `expected_epoch` 发布原前值。目标版本或绑定已变化时返回 409 |
 
 管理端通过 `GET /admin/v1/sync/catalog` 对照 Gateway 与 Console 的渠道和路由数量，通过 `GET /admin/v1/sync/organizations` 查询待同步组织数。编辑路由时，`PATCH /admin/v1/routes/:id` 可携带列表返回的 `desiredRevision` 作为 `expected_revision`。版本发生变化时返回 HTTP 409，需刷新后重新编辑。通过 Gateway 直接修改历史路由时，省略版本号的配置变更也会推进路由版本。
+
+设置路由范围使用 `operation_allowlist`。新建时省略或设置为 `null` 会继承模型开放的 API。编辑时省略字段会保留现有范围，传 `null` 切回继承。显式数组必须是模型操作的非空子集，且各项唯一。启用或改变路由的承接范围时，继承和显式两种模式都检查适配器。普通编辑要保留既有操作的有效承接路径。紧急停用通过暂停渠道或账户处理。管理列表返回 `operationAllowlist` 和派生的 `effectiveOperations`，内部路由视图使用 `operation_allowlist` 和 `effective_operations`。
+
+模型接入可为每条部署配置 `operation_allowlist`。各部署合计须覆盖模型开放的全部 API，并通过适配器检查。已配置运行路由的模型扩大操作范围时，Gateway 会核对继承路由是否支持新增操作，以及新增操作是否有有效部署。缩减操作范围前，要先更新仍引用待移除操作的白名单。
+
+路由的 `retry_policy.first_content_timeout_ms` 控制单次尝试等待首内容的时间，允许 100–1,800,000 毫秒。未设置时采用渠道默认值和平台默认值。管理端和 Gateway 同时校验重试策略。
 
 预检和发布请求包含调用方生成的 UUID `id`、来自模型路由视图的 `expected_epoch`，以及两条 `targets`。目标各包含 `route_id`、`expected_revision`、`priority`、`weight`。路由版本来自视图的 `source_revision`。两条路由须支持相同操作，并与受影响操作的其他启用路由共用客户价卡和相同的启用内容插件配置，包括绑定顺序和优先级。内容插件可以改变按字符计费的输入或拦截后的收费结果。若客户定价依赖所涉及的渠道或上游账户，发布会被拒绝。配置资格检查涵盖启用状态、插件绑定和上游账户，实际请求仍受实时健康、限额和资金检查约束。
 
@@ -186,7 +222,7 @@ Console 管理的路由通过 Console 发布。若已从 Gateway 私网提交，
 | `POST /admin/v1/models/onboarding`           | 保存发布意图并提交模型和所有部署                                 |
 | `GET /admin/v1/models/:model/onboarding/:id` | 查询提交、节点确认、当前配置和 Console 投影。模型名使用 URL 编码 |
 
-发布请求包含 UUID `id`、`expected_epoch`、`model`、`billing_price_id` 和 `deployments`。模型包含名称、展示名、操作集和可选的展示及路由设置。每项部署包含 UUID `id`、`channel_id`、`upstream_model`、`cost_version_id`，以及可选的 `priority` 和 `weight`。部署使用同一客户价卡和模型的全部操作，供应商价卡可以不同。渠道须已同步，预检检查启用的账号和适配器。视频部署须使用可以按任务 ID 查询状态的声明式适配器。Multipart 部署按实际出站规则解析端点。已有模型依旧通过普通编辑或主备发布管理。
+发布请求包含 UUID `id`、`expected_epoch`、`model`、`billing_price_id` 和 `deployments`。模型包含名称、展示名、操作集和可选的展示及路由设置。每项部署包含 UUID `id`、`channel_id`、`upstream_model`、`cost_version_id`，以及可选的 `priority`、`weight` 和 `operation_allowlist`。部署合计覆盖模型开放的操作，同一发布使用统一客户价卡，供应商价卡可以不同。渠道须已同步，预检检查启用的账号和适配器。视频部署须使用可以按任务 ID 查询状态的声明式适配器。Multipart 部署按实际出站规则解析端点。已有模型依旧通过普通编辑或主备发布管理。
 
 价格预览的请求体包含 `release` 和 `quote`。报价指定待发布的 `route_id`、`operation` 和 `currency`，并可输入 `billing_account_id`、`usage`、`rated_at`、`estimated_input_tokens` 和 `output_bound`。账户报价使用账户币种。Gateway 按样例上下文应用费率、账户覆盖、定价规则和 FX，金额以 atoms 返回。市场详情展示所绑定客户价卡的基础费率。指定获授权的账务账户时，列表和详情还返回账户覆盖后的币种与费率。最优先的精确价卡币种不适用时，使用基础价，较低优先级的通配折扣被遮蔽。正式结算使用实际计量与当时有效的价格规则，预检和试算没有供应商出站调用。
 
@@ -226,6 +262,26 @@ Gateway 在一个事务写入模型、全部部署、发布记录和目录纪元
 ## 渠道连通性探测
 
 管理端 `POST /admin/v1/channels/:id/test` 的实时探测在省略 `upstream_model` 时请求上游模型列表。使用官方 DeepSeek Anthropic Base URL 的渠道通过 `GET https://api.deepseek.com/models` 探测，凭据使用 Bearer 头。模型列表返回 `404` 或 `405` 时，`probe.reachable` 为 `true`，`probe.ok` 和汇总 `ok` 为 `false`，渠道页显示「上游可达」。传入 `upstream_model` 时，支持对话探测的渠道使用配置的推理端点。
+
+## 上游对账回调
+
+在「上游账户 → 账户详情 → 账务连接」中选择渠道，再填写该上游实际提供的接口。保存会发布不可变配置版本。查询余额时，设置请求路径、余额字段、单位和认证方式。直接回执使用 `webhook` 配置。仅有事件通知时，选择 `delivery: notification`，并在同一连接设置相同币种的 `poll`。仅能查单时，可单独设置 `poll`。
+
+签名回执调用 Console 客户入口 `POST /api/v1/integrations/upstream-reconciliation/:source`，`:source` 是账务连接标识。默认头为 `X-Webhook-Signature` 和 `X-Webhook-Timestamp`。使用 HMAC-SHA256 签名，消息依次为 Unix 秒时间戳、一个点和原始请求正文，默认摘要编码为十六进制。可配置两个头名、签名前缀和 Base64 编码。允许五分钟时钟偏差，正文最多 64 KiB。金额采用字符串，可设 `cost_format: decimal` 或 `atoms`。
+
+例如，连接标识为 `supplier-a`，凭据标识为 `INVOICES`，其签名密钥由 Console 环境变量 `SUPPLIER_WEBHOOK_SECRET_8_INVOICES_SUPPLIER_DA` 提供。密钥至少 32 个可见 ASCII 字符。变量名先写凭据标识长度，再写凭据标识和编码后的连接标识。连接标识转为大写后，将下划线映射为 `_U`，连字符映射为 `_D`。轮询使用只读 Bearer 凭据 `SUPPLIER_POLL_TOKEN_<credential>_<scope>`。其中 `scope` 取渠道 UUID、换行及规范化查询地址 origin 的 SHA-256 十六进制前 24 位，再转成大写。凭据由部署环境提供。
+
+首次提交返回 202，表示回执已持久化。相同内容在待匹配或已匹配时重投返回 200。有内容冲突或已进入复核时返回 409，签名无效返回 401。直接回执提交有确认金额的终态。轮询可单独映射未执行终态。通知只决定查询优先顺序，费用取查询返回的确认结果。
+
+Worker 按账户、渠道、币种和上游请求 ID 唯一匹配。已知歧义不自动入账。未匹配记录会重试，七天后仍未匹配则进入复核。同凭证不同内容会停止关联的待处理入账，已完成的历史入账保留原结果。在账户详情展开「查看待复核回执」可核对凭证号、上游请求 ID、申报金额和原因。管理接口为 `GET /admin/v1/upstream-accounts/:id/accounting-connections/:source/review`，返回 `items` 和 `next_offset`。
+
+在发布前可以用 `POST /admin/v1/upstream-accounts/:id/accounting-connections/:source/test` 检查配置。检查按已选方式验证余额、回执样本或只读查询。填写原始回执正文和签名头可验证签名。实时查单测试所使用的只读凭据需要同时部署到 Gateway 和 Worker。测试不启用连接，也不写入回执或账本。
+
+轮询提供逐单查询和账单批量补拉两种方式。批量补拉用 `poll.page.items_path` 指定记录列表。可用 `poll.page.filter` 按字段与值筛选消费记录。接口提供游标时，同时映射 `next_cursor_path` 和 `cursor_parameter`。每页最多 1000 条和 1 MiB，Worker 在整页持久化后推进游标。没有游标的接口只能补拉该接口持续保留且返回的记录。通知后取证使用按请求 ID 查单。平台保存每个连接版本的检查结果、游标及回执处理进度。
+
+自动匹配要求上游在账户和渠道范围内提供稳定、唯一的供应商请求 ID，并支持逐笔确认。汇总额度保留原始单位，账户页区分最后成功观测、数据过期和最近一次失败。中转站如果以整数额度给出逐笔费用，可使用 `scaled_integer` 和 `cost_divisor` 按双方确认的原币种比例精确转换。先用实际请求核对响应标识与账单中的请求 ID。只提供账单导出的上游可按结算币种导入 CSV，字段为 `provider_request_id`、`evidence_ref` 和 `amount`。
+
+财务人员可在账户详情重试已过期的匹配、核对并关联实际请求与尝试，或归档回执。关联冲突时显式选择采用的证据。处置绑定回执版本并记录操作者、原因和当时的冲突内容。已处置的相同证据重投可幂等处理，后续新冲突仍进入复核。归档不产生扣款。
 
 ## 部署与验收
 

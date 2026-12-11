@@ -1,8 +1,19 @@
+import type {
+  SupplierReceiptReview,
+  SupplierReceiptDecision,
+} from '@gateway/contracts/supplier-receipt-review'
 import { http } from './client'
 import { type OffsetPage, type PageQuery } from './pagination'
 import { segment, type JsonObject, type SyncedRow } from './shared'
 
 export type UpstreamState = 'ACTIVE' | 'DISABLED' | 'RECONCILE_REQUIRED'
+
+type ProviderBalanceView = {
+  channel_id: string
+  amount: string
+  unit: string
+  observed_at: string
+}
 
 export type UpstreamBalance = {
   currency: string
@@ -18,7 +29,23 @@ export type UpstreamAccount = SyncedRow & {
   console_state?: UpstreamState
   gateway_state?: UpstreamState
   channel_count?: number
+  enabled_channel_count?: number
+  onboarding_pending?: boolean
+  onboarding_verified?: boolean
   balances?: UpstreamBalance[]
+  accounting?: {
+    receipts_pending: number
+    receipts_review: number
+    observations: Array<{
+      channel_id: string
+      amount: string | null
+      unit: string | null
+      observed_at: string | null
+      attempted_at: string
+      error_code: string | null
+      stale: boolean
+    }>
+  }
 }
 
 export type Channel = SyncedRow & {
@@ -27,15 +54,17 @@ export type Channel = SyncedRow & {
   account_name?: string | null
   route_count?: number
   name: string
-  kind: string
-  providerPluginId: string | null
+  adapterVersionId: string
   providerBindingRevision: number
   baseUrl: string
   keyHint: string | null
   secretSyncPending: boolean
   rpm: number
   concurrency: number
-  enabled: boolean
+  state: 'DRAFT' | 'ACTIVE' | 'PAUSED'
+  pendingState?: 'ACTIVE' | 'PAUSED' | null
+  connectionRevision: number
+  verifiedConnectionRevision: number | null
   routingPolicy: JsonObject
   adapterConfig: JsonObject
 }
@@ -93,17 +122,90 @@ export type ChannelHealth = {
 export type ChannelInput = {
   account_id: string
   name: string
-  kind: string
   base_url: string
   api_key?: string
   rpm: number
   concurrency: number
-  enabled: boolean
   routing_policy: JsonObject
   adapter_config: JsonObject
 }
 
+export type AccountingConnection = {
+  id: string
+  account_id: string
+  channel_id: string
+  revision: number
+  active: boolean
+  receipts_pending?: number
+  receipts_review?: number
+  receipts_archived?: number
+  import_currency?: string | null
+  poll_status?: 'READY' | 'OK' | 'FAILED' | null
+  poll_error?: string | null
+  poll_attempted_at?: string | null
+  poll_succeeded_at?: string | null
+  balance?: (JsonObject & { auth?: { scheme: string } }) | null
+  webhook?: JsonObject | null
+  poll?: JsonObject | null
+}
+
 export const upstreamApi = {
+  listSupplierReceiptReview: (
+    accountId: string,
+    id: string,
+    offset: number,
+    status: SupplierReceiptReview['status']
+  ) =>
+    http.get<{ items: SupplierReceiptReview[]; next_offset: number | null }>(
+      `/upstream-accounts/${segment(accountId)}/accounting-connections/${segment(id)}/review`,
+      { offset, status }
+    ),
+  decideSupplierReceipt: (
+    accountId: string,
+    id: string,
+    decision: SupplierReceiptDecision
+  ) =>
+    http.post<{ status: 'decided'; receipt_status: string }>(
+      `/upstream-accounts/${segment(accountId)}/accounting-connections/${segment(id)}/review`,
+      decision
+    ),
+  listAccountingConnections: (accountId: string) =>
+    http.get<{ items: AccountingConnection[] }>(
+      `/upstream-accounts/${segment(accountId)}/accounting-connections`
+    ),
+  publishAccountingConnection: (
+    accountId: string,
+    id: string,
+    body: JsonObject
+  ) =>
+    http.put<{ id: string; revision: number }>(
+      `/upstream-accounts/${segment(accountId)}/accounting-connections/${segment(id)}`,
+      body
+    ),
+  testAccountingConnection: (accountId: string, id: string, body: JsonObject) =>
+    http.post<{
+      balance_check?: { amount?: string; unit?: string; error?: string }
+      poll_check?: {
+        status?: string
+        mapped_rows?: number
+        verdict?: string
+        error?: string
+      }
+      webhook_check?: {
+        credential: string
+        signature?: string
+        receipt?: JsonObject
+        error?: string
+      }
+    }>(
+      `/upstream-accounts/${segment(accountId)}/accounting-connections/${segment(id)}/test`,
+      body
+    ),
+  importSupplierReceipts: (accountId: string, id: string, body: JsonObject) =>
+    http.post<{ results: { evidence_ref: string; status: string }[] }>(
+      `/upstream-accounts/${segment(accountId)}/accounting-connections/${segment(id)}/import`,
+      body
+    ),
   listAccounts: (query: PageQuery & { search?: string; state?: string }) =>
     http.get<
       OffsetPage<UpstreamAccount> & { gateway_state_available: boolean }
@@ -150,20 +252,34 @@ export const upstreamApi = {
     http.get<{ items: UpstreamBalance[] }>(
       `/upstream-accounts/${segment(id)}/balances`
     ),
+  getProviderBalance: (id: string, channelId: string, signal: AbortSignal) =>
+    http.get<ProviderBalanceView>(
+      `/upstream-accounts/${segment(id)}/provider-balance`,
+      { channel_id: channelId },
+      { signal }
+    ),
   listChannels: (
     query: PageQuery & {
       search?: string
       account_id?: string
-      kind?: string
-      enabled?: string
+      adapter_version_id?: string
+      state?: string
     }
   ) => http.get<OffsetPage<Channel>>('/channels', query),
   getChannelHealth: () =>
     http.get<{ channels: ChannelHealth[]; total_channels?: number }>(
       '/channels/health'
     ),
-  createChannel: (body: ChannelInput & { provider_plugin_id?: string }) =>
-    http.post<Channel>('/channels', body),
-  updateChannel: (id: string, body: Partial<ChannelInput>) =>
-    http.patch<Channel>(`/channels/${segment(id)}`, body),
+  createChannel: (
+    body: ChannelInput & {
+      adapter_version_id: string
+    }
+  ) => http.post<Channel>('/channels', body),
+  updateChannel: (
+    id: string,
+    body: Partial<ChannelInput> & {
+      state?: 'ACTIVE' | 'PAUSED'
+      expected_connection_revision?: number
+    }
+  ) => http.patch<Channel>(`/channels/${segment(id)}`, body),
 }

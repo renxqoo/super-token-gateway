@@ -124,7 +124,7 @@ test.each(
         model_name: model,
         channel_id: fixture.channel.id,
         upstream_model: "fixture-audio",
-        operations: ["speech"],
+        operation_allowlist: ["speech"],
         billing_price_id: customer.id,
         cost_version_id: supplier.id,
         adapter_overrides: {

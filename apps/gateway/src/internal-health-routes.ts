@@ -13,6 +13,8 @@ import {
   type ChannelRuntimeOverrideRecord,
 } from "@gateway/ledger";
 import { probeChannelConnectivity } from "./channel-probe.ts";
+import { fetchProviderBalance, observeProviderBalance } from "./provider-balance.ts";
+import { createSupplierAccountingRepository } from "@gateway/ledger";
 import {
   channelRuntimeOverrideInputSchema,
   probeChannelSchema,
@@ -74,11 +76,20 @@ export function registerInternalHealthRoutes({
   onConfigUpdated: (epoch: number) => Promise<void>;
 }) {
   const healthStore = deps.healthStore ?? createChannelHealthStore(deps.db);
+  const accounting = createSupplierAccountingRepository(deps.db);
   const runtimeOverrides = createChannelRuntimeOverrideRepository(deps.db);
 
   route("GET", GATEWAY_CONSOLE_CONTRACT_PATH, "ops", (c) =>
     c.json({ console_contract_revision: GATEWAY_CONSOLE_CONTRACT_REVISION }),
   );
+
+  route("GET", "/internal/v1/upstream-accounts/:accountId/provider-balance", "ops", async (c) => {
+    const accountId = parseUuid(c.req.param("accountId"), "accountId");
+    const channelId = parseUuid(c.req.query("channel_id"), "channel_id");
+    return c.json(
+      await observeProviderBalance(deps, accounting, accountId, channelId, c.req.raw.signal),
+    );
+  });
 
   route("GET", "/internal/v1/health", "ops", (c) =>
     c.json({
@@ -191,7 +202,7 @@ export function registerInternalHealthRoutes({
         | "DEWEIGHTED"
         | "DEGRADED"
         | "HEALTHY";
-      if (!ch.enabled || snap.accounts.get(ch.account_id)?.state !== "ACTIVE") {
+      if (ch.state !== "ACTIVE" || snap.accounts.get(ch.account_id)?.state !== "ACTIVE") {
         effectiveStatus = "DISABLED";
         summaryCounts.disabled++;
       } else if (override?.mode === "DRAINED") {
@@ -240,8 +251,8 @@ export function registerInternalHealthRoutes({
           ch.account_id,
           nowMs,
         ),
-        kind: ch.kind,
-        enabled: ch.enabled,
+        adapter_name: snap.plugins.get(ch.adapter_version_id)?.name ?? null,
+        channel_state: ch.state,
         effective_status: effectiveStatus,
         complete_rate_60s: rate60s ? rate60s.rate : null,
         runtime_override: override,
@@ -313,12 +324,12 @@ export function registerInternalHealthRoutes({
           channel_name: ch.channel_name,
           account_id: ch.account_id,
           account_name: accountName,
-          kind: ch.kind,
+          adapter_name: ch.adapter_name,
           priority: route.priority,
           weight: route.weight,
-          enabled: route.enabled && ch.enabled,
+          enabled: route.enabled && ch.channel_state === "ACTIVE",
           effective_status: route.enabled ? ch.effective_status : "DISABLED",
-          state: ch.state,
+          channel_state: ch.state,
           open_remaining_ms: ch.open_remaining_ms,
           cooldown_remaining_ms: ch.cooldown_remaining_ms,
           cooldown_reason: ch.cooldown_reason,
@@ -453,8 +464,68 @@ export function registerInternalHealthRoutes({
     probeChannelSchema,
     async (c, body) => {
       const channelId = parseUuid(c.req.param("id"), "id");
-      const result = await probeChannelConnectivity(deps, channelId, body);
-      return c.json(result.body, result.status);
+      const { mode, verify_connection, ...options } = body;
+      const result =
+        mode === "balance"
+          ? await (async () => {
+              const snapshot = deps.snapshot.isLoaded()
+                ? deps.snapshot.get()
+                : await deps.snapshot.load();
+              const channel = snapshot.channels.get(channelId);
+              if (!channel)
+                return {
+                  status: 404 as const,
+                  body: { error: { code: "not_found", message: "Channel not found" } },
+                };
+              try {
+                const balance = await fetchProviderBalance(
+                  { ...deps, readBalanceConnection: accounting.balance },
+                  channel.account_id,
+                  channelId,
+                  c.req.raw.signal,
+                  true,
+                );
+                return {
+                  status: 200 as const,
+                  body: {
+                    ok: true,
+                    reachable: true,
+                    connection_revision: balance.connection_revision,
+                  },
+                };
+              } catch (error) {
+                return {
+                  status: 200 as const,
+                  body: {
+                    ok: false,
+                    reachable: false,
+                    connection_revision: channel.connection_revision,
+                    error: error instanceof Error ? error.message : "Balance verification failed",
+                  },
+                };
+              }
+            })()
+          : await probeChannelConnectivity(
+              deps,
+              channelId,
+              { ...options, mode, verify_connection },
+              c.req.raw.signal,
+            );
+      const revision =
+        "connection_revision" in result.body ? result.body.connection_revision : undefined;
+      if (!verify_connection || revision === undefined || result.status !== 200)
+        return c.json(result.body, result.status);
+      const recorded = await deps.catalog.verifyChannelConnection(
+        channelId,
+        revision,
+        result.body.ok,
+      );
+      if (recorded && recorded.epoch !== null) await onConfigUpdated(recorded.epoch);
+      return c.json({
+        ...result.body,
+        verified_connection_revision: recorded?.channel.verified_connection_revision ?? null,
+        verification_recorded: recorded !== undefined,
+      });
     },
   );
 }

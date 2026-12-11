@@ -8,11 +8,16 @@ import {
   type ReservationMeasurement,
 } from "@gateway/kernel";
 import type { MeteredValidationOptions, UpstreamRequestPlan } from "@gateway/ai";
-import { convertAtomsBySnapshotFx, type EffectiveCustomerPrice } from "../pricing.ts";
+import {
+  convertAtomsBySnapshotFx,
+  meteredValidationForPrice,
+  type EffectiveCustomerPrice,
+} from "../pricing.ts";
 import { fastUuid, type HydratedCandidate } from "../proxy-state.ts";
 import type { InferenceAccounting } from "./accounting.ts";
 import type { RetryAttempt } from "./attempt/host.ts";
-import { channelTpmLimit, type InferenceRoutes } from "./candidates.ts";
+import type { InferenceRoutes } from "./candidates.ts";
+import { acquireAttemptChannel } from "./channel-admission.ts";
 import { dispatchInferenceAttempt } from "./dispatch.ts";
 import {
   allowsFallback,
@@ -23,7 +28,11 @@ import type { RouteInput, RouteOutputAdmission } from "./policy.ts";
 import type { InferenceResources } from "./resources.ts";
 import type { InferenceTelemetry } from "./telemetry.ts";
 import type { InferenceRequest } from "./types.ts";
-import type { DispatchReservation, UpstreamPreparation } from "./upstream-attempt.ts";
+import {
+  isInputReservationCeiling,
+  type DispatchReservation,
+  type UpstreamPreparation,
+} from "./upstream-attempt.ts";
 
 export function resolveEffectivePricingMeta(
   request: InferenceRequest,
@@ -40,17 +49,7 @@ export function resolveEffectivePricingMeta(
   const effectiveSupplierPrice = customer.supplierSnapshot
     ? (request.snap.prices.get(customer.supplierSnapshot.rate_card_id) ?? cand.costPrice)
     : cand.costPrice;
-  const meteredValidation =
-    customer.meteredAllowedServiceTier || customer.meteredAllowedHostedTools
-      ? {
-          ...(customer.meteredAllowedServiceTier
-            ? { requiredServiceTier: customer.meteredAllowedServiceTier }
-            : {}),
-          ...(customer.meteredAllowedHostedTools
-            ? { allowedHostedTools: customer.meteredAllowedHostedTools }
-            : {}),
-        }
-      : undefined;
+  const meteredValidation = meteredValidationForPrice(customer);
   return { effectiveCustomerPrice, effectiveSupplierPrice, meteredValidation };
 }
 
@@ -121,17 +120,26 @@ const FALLBACK_RETRYABLE_CODES = new Set([
   "provider_failed",
   "conversion_loss",
   "unsupported_capability",
+  "context_length_exceeded",
 ]);
 
 export function isFallbackError(error: unknown): error is GatewayError {
-  return error instanceof ModelError && FALLBACK_RETRYABLE_CODES.has(error.code);
+  return (
+    error instanceof ModelError &&
+    (FALLBACK_RETRYABLE_CODES.has(error.code) || isInputReservationCeiling(error.cause))
+  );
 }
 
 export function toGatewayPrepError(err: unknown, fallbackMessage: string): GatewayError {
   return err instanceof ModelError
     ? err
     : err instanceof DomainError
-      ? new GatewayError(422, err.code, err.message)
+      ? new GatewayError(
+          422,
+          isInputReservationCeiling(err) ? "billing_ceiling" : err.code,
+          err.message,
+          { cause: err },
+        )
       : new GatewayError(
           422,
           "billing_ceiling",
@@ -360,48 +368,6 @@ function countReadyBackups(
   return count;
 }
 
-export async function acquireAttemptChannel(
-  request: InferenceRequest,
-  resources: InferenceResources,
-  accounting: InferenceAccounting,
-  cand: HydratedCandidate,
-): Promise<GatewayError | undefined> {
-  const { cluster, config } = request.deps;
-  resources.resetChannelPermit();
-  const tpmLimit = channelTpmLimit(cand.channel);
-  const estimatedTokens =
-    tpmLimit !== undefined
-      ? Math.max(
-          1,
-          Math.ceil((request.initialChars ?? 200) / 4) + Math.min(request.outputBound, 4096),
-        )
-      : 1;
-  const limit = await cluster.acquireRateLimit(
-    `channel:${cand.channel.id}`,
-    {
-      rpm: cand.channel.rpm,
-      tpm: tpmLimit ?? Number.MAX_SAFE_INTEGER,
-      concurrency: cand.channel.concurrency,
-    },
-    estimatedTokens,
-    config.holdTtlMs,
-    resources.revokeChannelPermit,
-  );
-  if (limit.ok) {
-    if (limit.release) resources.setChannelLimit(limit.release);
-    return undefined;
-  }
-  if (limit.reason === "unavailable") {
-    await accounting.finishFailedRequest();
-    throw new GatewayError(503, "rate_limit_unavailable", "Shared channel quota is unavailable");
-  }
-  return new GatewayError(
-    429,
-    "channel_saturated",
-    "Upstream channel concurrency or RPM limit reached",
-  );
-}
-
 export async function runInPlaceCacheRetry(input: {
   request: InferenceRequest;
   resources: InferenceResources;
@@ -492,7 +458,16 @@ export async function runInPlaceCacheRetry(input: {
     success: false,
     inPlaceCacheRetry: true,
   });
-  if (await acquireAttemptChannel(request, resources, accounting, cand)) {
+  if (
+    await acquireAttemptChannel(
+      request,
+      resources,
+      accounting,
+      cand,
+      preparedAttempt,
+      activeOutputBound,
+    )
+  ) {
     settleDeferredRateLimitCooldown(request, routes, cand.channel.id, initialResult.retryAfterMs);
     return { retried: true, result: initialResult };
   }
@@ -522,6 +497,7 @@ export async function runInPlaceCacheRetry(input: {
       customer: candBilling,
       customerAtoms: held.customerAtoms.toString(),
       supplierAtoms: held.supplierAtoms.toString(),
+      outputBound: activeOutputBound,
     },
   );
   if (!switched.ok) {
@@ -647,4 +623,19 @@ export function exceedsAmbiguousFallbackCost(
     ambiguousRetryBlocked: true,
   });
   return true;
+}
+
+export function restrictAmbiguousFallbackCost(
+  limits: Map<string, bigint> | undefined,
+  candidate: HydratedCandidate,
+  pricing: EffectiveCustomerPrice,
+): Map<string, bigint> | undefined {
+  const configured = candidate.route.retry_policy.ambiguous_retry_max_cost_atoms;
+  if (configured === undefined) return limits;
+  const currency = pricing.supplierSnapshot?.currency ?? candidate.costPrice.currency;
+  const ceiling = BigInt(configured);
+  const restricted = limits ?? new Map<string, bigint>();
+  const previous = restricted.get(currency);
+  if (previous === undefined || ceiling < previous) restricted.set(currency, ceiling);
+  return restricted;
 }

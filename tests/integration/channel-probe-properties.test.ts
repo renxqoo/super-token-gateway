@@ -1,3 +1,4 @@
+import { builtinAdapterVersionId } from "../fixtures/provider-adapters.ts";
 import { expect, test } from "bun:test";
 import { createServer, type Socket } from "node:net";
 import { createGatewayRuntime } from "@gateway/gateway";
@@ -64,9 +65,10 @@ test("property: channel probes retain status and a bounded UTF-8 excerpt from an
         );
         expect(account.status).toBe(200);
         const channel = await internalCall(runtime.internalApp, "PUT", "/internal/v1/channels", {
+          state: "DRAFT",
           name: `probe-fixture-${status}`,
           account_id: account.data.id,
-          kind: "openai",
+          adapter_version_id: builtinAdapterVersionId("openai"),
           base_url: `http://127.0.0.1:${address.port}`,
           api_key: "fixture-probe-key",
         });
@@ -207,9 +209,10 @@ test("property: live channel probes send the configured upstream conversation wi
         },
       ]) {
         const channel = await internalCall(runtime.internalApp, "PUT", "/internal/v1/channels", {
+          state: "DRAFT",
           name: `${kind}-${operation}`,
           account_id: account.data.id,
-          kind,
+          adapter_version_id: builtinAdapterVersionId(kind),
           base_url: `http://127.0.0.1:${upstream.port}`,
           api_key: "fixture-probe-key",
         });

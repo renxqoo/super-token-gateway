@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { GatewayError } from "./errors.ts";
 
-export const GATEWAY_CONSOLE_CONTRACT_REVISION = 2;
+export const GATEWAY_CONSOLE_CONTRACT_REVISION = 11;
 export const GATEWAY_CONSOLE_CONTRACT_PATH = "/internal/v1/console-contract";
 export const GATEWAY_INCOMPATIBLE_API = "gateway_incompatible_api";
 export const ENTERPRISE_ALLOCATION_QUERY_PATH =

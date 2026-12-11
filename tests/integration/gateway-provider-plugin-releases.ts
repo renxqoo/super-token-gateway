@@ -1,7 +1,9 @@
+import { activateGatewayFixtureChannel } from "./helpers/channel-fixture.ts";
 import { internalCall, publishPlugins } from "./gateway-fixture.ts";
 import { expect } from "bun:test";
 import { getBuiltinPlugin } from "@gateway/plugin-engine";
 import { createGatewayRuntime } from "@gateway/gateway";
+import { builtinAdapterVersionId } from "../fixtures/provider-adapters.ts";
 
 export type ProviderCapture = {
   path: string;
@@ -114,7 +116,7 @@ export async function exerciseProviderPluginReleases({
     {
       account_id: acc.id,
       name: "bad-ch",
-      kind: "not-installed-vendor",
+      adapter_version_id: crypto.randomUUID(),
       base_url: `http://127.0.0.1:${upstream.port}`,
       api_key: "sk-x",
     },
@@ -189,7 +191,6 @@ export async function exerciseProviderPluginReleases({
   const acmeChannel = {
     account_id: acc.id,
     name: "acme-ch",
-    kind: "acme-llm",
     base_url: `http://127.0.0.1:${upstream.port}`,
     api_key: "sk-acme-secret-1",
   };
@@ -202,15 +203,15 @@ export async function exerciseProviderPluginReleases({
   expect(acmeWithoutPin.status, "A published custom Provider still requires a revision ID").toBe(
     400,
   );
-  expect(acmeWithoutPin.data.error).toMatchObject({ code: "unknown_provider" });
+  expect(acmeWithoutPin.data.error).toMatchObject({ code: "provider_binding_required" });
   const { status: acmeChStatus, data: chAcme } = await internalCall(
     runtime.internalApp,
     "PUT",
     "/internal/v1/channels",
-    { ...acmeChannel, provider_plugin_id: acmePlugin.id },
+    { ...acmeChannel, adapter_version_id: acmePlugin.id },
   );
   expect(acmeChStatus, JSON.stringify(chAcme.error)).toBe(200);
-  expect(chAcme.provider_plugin_id).toBe(acmePlugin.id);
+  expect(chAcme.adapter_version_id).toBe(acmePlugin.id);
   await internalCall(runtime.internalApp, "PUT", "/internal/v1/models", {
     name: "acme-model",
     operations: ["chat"],
@@ -220,7 +221,7 @@ export async function exerciseProviderPluginReleases({
     model_name: "acme-model",
     channel_id: chAcme.id,
     upstream_model: "acme-v2-pro",
-    operations: ["chat"],
+    operation_allowlist: ["chat"],
     billing_price_id: custPrice.id,
     cost_version_id: supPrice.id,
     plugin_pipeline: [{ plugin_id: crypto.randomUUID(), priority: 1 }],
@@ -235,7 +236,7 @@ export async function exerciseProviderPluginReleases({
       model_name: "acme-model",
       channel_id: chAcme.id,
       upstream_model: "acme-v2-pro",
-      operations: ["chat"],
+      operation_allowlist: ["chat"],
       billing_price_id: custPrice.id,
       cost_version_id: supPrice.id,
     },
@@ -291,7 +292,7 @@ export async function exerciseProviderPluginReleases({
   const publish = {
     id: releaseId,
     expected_epoch: runtime.snapshot.get().epoch,
-    targets: [{ channel_id: chAcme.id, provider_plugin_id: draftRevision.data.id }],
+    targets: [{ channel_id: chAcme.id, adapter_version_id: draftRevision.data.id }],
   };
   const dispatchAcme = async (content = "release check") => {
     const response = await runtime.publicApp.fetch(
@@ -324,6 +325,9 @@ export async function exerciseProviderPluginReleases({
   );
   expect(published.status, JSON.stringify(published.data)).toBe(200);
   expect(published.data.config_epoch).toBe(publish.expected_epoch + 1);
+  await activateGatewayFixtureChannel(runtime, String(chAcme.id), (body) =>
+    internalCall(runtime.internalApp, "PUT", "/internal/v1/channels", body),
+  );
   expect(await dispatchAcme()).toBe("/v2/infer/chat-next");
   const replay = await internalCall(
     runtime.internalApp,
@@ -340,14 +344,17 @@ export async function exerciseProviderPluginReleases({
   const rollbackPath = `/internal/v1/plugin-releases/${releaseId}/rollback`;
   const rollback = await internalCall(runtime.internalApp, "POST", rollbackPath, {
     id: crypto.randomUUID(),
-    expected_epoch: published.data.config_epoch,
+    expected_epoch: runtime.snapshot.get().epoch,
   });
   expect(rollback.status, JSON.stringify(rollback.data)).toBe(200);
   expect(rollback.data.rollback_of).toBe(releaseId);
+  await activateGatewayFixtureChannel(runtime, String(chAcme.id), (body) =>
+    internalCall(runtime.internalApp, "PUT", "/internal/v1/channels", body),
+  );
   expect(await dispatchAcme()).toBe("/v2/infer/chat");
   const lateRollback = await internalCall(runtime.internalApp, "POST", rollbackPath, {
     id: crypto.randomUUID(),
-    expected_epoch: rollback.data.config_epoch,
+    expected_epoch: runtime.snapshot.get().epoch,
   });
   expect(lateRollback.status).toBe(409);
 
@@ -415,7 +422,6 @@ export async function exerciseProviderPluginReleases({
   const deepseekChannel = {
     account_id: acc.id,
     name: "ds-hot-ch",
-    kind: "deepseek",
     base_url: `http://127.0.0.1:${upstream.port}`,
     api_key: "sk-ds-hot",
   };
@@ -423,7 +429,11 @@ export async function exerciseProviderPluginReleases({
     runtime.internalApp,
     "PUT",
     "/internal/v1/channels",
-    { ...deepseekChannel, name: "ds-builtin-ch" },
+    {
+      ...deepseekChannel,
+      name: "ds-builtin-ch",
+      adapter_version_id: builtinAdapterVersionId("deepseek"),
+    },
   );
   expect(defaultDeepSeekChannel.status, JSON.stringify(defaultDeepSeekChannel.data.error)).toBe(
     200,
@@ -436,10 +446,10 @@ export async function exerciseProviderPluginReleases({
   expect(providerRevisions.status).toBe(200);
   expect(
     providerRevisions.data.items,
-    "kind-only DeepSeek selects the built-in revision",
+    "selecting the built-in DeepSeek version binds that exact revision",
   ).toContainEqual(
     expect.objectContaining({
-      id: defaultDeepSeekChannel.data.provider_plugin_id,
+      id: defaultDeepSeekChannel.data.adapter_version_id,
       name: "deepseek",
       builtin: true,
       enabled: true,
@@ -449,10 +459,10 @@ export async function exerciseProviderPluginReleases({
     runtime.internalApp,
     "PUT",
     "/internal/v1/channels",
-    { ...deepseekChannel, provider_plugin_id: deepseekPlugin.id },
+    { ...deepseekChannel, adapter_version_id: deepseekPlugin.id },
   );
   expect(dsChStatus, JSON.stringify(chDs.error)).toBe(200);
-  expect(chDs.provider_plugin_id).toBe(deepseekPlugin.id);
+  expect(chDs.adapter_version_id).toBe(deepseekPlugin.id);
   await internalCall(runtime.internalApp, "PUT", "/internal/v1/models", {
     name: "ds-hot-model",
     operations: ["chat"],
@@ -462,7 +472,7 @@ export async function exerciseProviderPluginReleases({
     model_name: "ds-hot-model",
     channel_id: chDs.id,
     upstream_model: "deepseek-chat",
-    operations: ["chat"],
+    operation_allowlist: ["chat"],
     billing_price_id: custPrice.id,
     cost_version_id: supPrice.id,
   });
@@ -516,14 +526,13 @@ export async function exerciseProviderPluginReleases({
     {
       account_id: acc.id,
       name: "hmac-ch",
-      kind: "hmac-vendor",
-      provider_plugin_id: hmacPlugin.id,
+      adapter_version_id: hmacPlugin.id,
       base_url: `http://127.0.0.1:${upstream.port}`,
       api_key: JSON.stringify({ keyId: "ak-99", secretKey: "hmac-secret-xyz" }),
     },
   );
   expect(hmacChStatus, JSON.stringify(chHmac.error)).toBe(200);
-  expect(chHmac.provider_plugin_id).toBe(hmacPlugin.id);
+  expect(chHmac.adapter_version_id).toBe(hmacPlugin.id);
   await internalCall(runtime.internalApp, "PUT", "/internal/v1/models", {
     name: "hmac-model",
     operations: ["chat"],
@@ -533,7 +542,7 @@ export async function exerciseProviderPluginReleases({
     model_name: "hmac-model",
     channel_id: chHmac.id,
     upstream_model: "hmac-m",
-    operations: ["chat"],
+    operation_allowlist: ["chat"],
     billing_price_id: custPrice.id,
     cost_version_id: supPrice.id,
   });

@@ -1,3 +1,4 @@
+import { builtinAdapterVersionId } from "../fixtures/provider-adapters.ts";
 import { expect, test } from "bun:test";
 import { createGatewayRuntime } from "@gateway/gateway";
 import { SSEParser, type SSEEvent } from "@gateway/ai";
@@ -239,7 +240,7 @@ async function withReplay(
     const channel = await put("channels", {
       account_id: supplier.id,
       name: testName,
-      kind: builtin[protocol],
+      adapter_version_id: builtinAdapterVersionId(builtin[protocol]),
       base_url: upstream.url.origin,
       api_key: "replay-fixture-only",
     });
@@ -248,7 +249,7 @@ async function withReplay(
       channel_id: channel.id,
       model_name: publicModel,
       upstream_model: model,
-      operations: [operation],
+      operation_allowlist: [operation],
       billing_price_id: customer.id,
       cost_version_id: cost.id,
     });

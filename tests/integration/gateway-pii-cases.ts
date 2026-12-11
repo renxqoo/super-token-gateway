@@ -1,3 +1,4 @@
+import { builtinAdapterVersionId } from "../fixtures/provider-adapters.ts";
 import { expect, test } from "bun:test";
 import { createGatewayRuntime } from "@gateway/gateway";
 import { makeConfig, db, internalCall, publishPlugins, textSample } from "./gateway-fixture.ts";
@@ -255,7 +256,7 @@ export function registerGatewayPiiCases() {
         {
           account_id: acc.id,
           name: "pii-openai-ch",
-          kind: "openai",
+          adapter_version_id: builtinAdapterVersionId("openai"),
           base_url: `http://127.0.0.1:${upstreamServer.port}`,
           api_key: "sk-pii-up",
         },
@@ -267,7 +268,7 @@ export function registerGatewayPiiCases() {
         {
           account_id: acc.id,
           name: "pii-anthropic-ch",
-          kind: "anthropic",
+          adapter_version_id: builtinAdapterVersionId("anthropic"),
           base_url: `http://127.0.0.1:${upstreamServer.port}`,
           api_key: "sk-ant-up",
         },
@@ -314,7 +315,7 @@ export function registerGatewayPiiCases() {
         model_name: "pii-chat",
         channel_id: chOpenai.id,
         upstream_model: "pii-up",
-        operations: ["chat"],
+        operation_allowlist: ["chat"],
         billing_price_id: custPrice.id,
         cost_version_id: supPrice.id,
         plugin_pipeline: [{ plugin_id: pluginId, priority: 1 }],
@@ -323,7 +324,7 @@ export function registerGatewayPiiCases() {
         model_name: "pii-claude",
         channel_id: chAnthropic.id,
         upstream_model: "claude-pii-up",
-        operations: ["messages"],
+        operation_allowlist: ["messages"],
         billing_price_id: custPrice.id,
         cost_version_id: supPrice.id,
         plugin_pipeline: [{ plugin_id: pluginId, priority: 1 }],
@@ -439,7 +440,7 @@ export function registerGatewayPiiCases() {
         model_name: "pii-responses",
         channel_id: chOpenai.id,
         upstream_model: "pii-native",
-        operations: ["responses"],
+        operation_allowlist: ["responses"],
         billing_price_id: custPrice.id,
         cost_version_id: supPrice.id,
         plugin_pipeline: [{ plugin_id: pluginId, priority: 1 }],

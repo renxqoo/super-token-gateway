@@ -12,14 +12,19 @@ test("channel updates retain same-origin credentials and require a replacement f
     const { secret_ciphertext, ...channel } = channelA;
     try {
       expect(
-        await catalog.upsertChannel({ ...channel, base_url: "https://a.invalid/v2" }),
+        await catalog.upsertChannel({
+          ...channel,
+          state: "PAUSED",
+          base_url: "https://a.invalid/v2",
+        }),
       ).toMatchObject({ base_url: "https://a.invalid/v2", secret_ciphertext });
       await expect(
-        catalog.upsertChannel({ ...channel, base_url: "https://new.invalid/v2" }),
+        catalog.upsertChannel({ ...channel, state: "PAUSED", base_url: "https://new.invalid/v2" }),
       ).rejects.toMatchObject({ code: "invalid_channel_secret" });
       expect(
         await catalog.upsertChannel({
           ...channel,
+          state: "PAUSED",
           base_url: "https://new.invalid/v2",
           secret_ciphertext: "new-fixture-credential",
         }),
@@ -215,7 +220,7 @@ test("concurrent video admissions share one account slot through task creation a
           async_task: {
             id: taskId,
             upstream_task_id: "provider-fixture",
-            provider_plugin_id: f.channelA.provider_plugin_id,
+            provider_plugin_id: f.channelA.adapter_version_id,
             result_json: {},
           },
         }),

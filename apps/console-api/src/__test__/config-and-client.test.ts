@@ -13,6 +13,22 @@ const baseEnv = {
   OUTBOX_WEBHOOK_TOKEN: "webhook-token-0123456789abcdef",
 };
 
+test.each(["D", "DATA", "PROD_2026"])(
+  "property: overlapping webhook source and credential names keep independent signing keys (%s)",
+  (suffix) => {
+    const first = `secret-for-first-source-${suffix}`;
+    const second = `secret-for-second-source-${suffix}`;
+    const config = loadConsoleConfigFromEnv({
+      ...baseEnv,
+      [`SUPPLIER_WEBHOOK_SECRET_A_B_D${suffix.replaceAll("_", "_U")}`]: first,
+      [`SUPPLIER_WEBHOOK_SECRET_3_A_B_D${suffix.replaceAll("_", "_U")}`]: first,
+      [`SUPPLIER_WEBHOOK_SECRET_1_A_B_D${suffix.replaceAll("_", "_U")}`]: second,
+    });
+    expect(config.readSupplierWebhookSecret?.("A_B", `d${suffix.toLowerCase()}`)).toBe(first);
+    expect(config.readSupplierWebhookSecret?.("A", `b-${suffix.toLowerCase()}`)).toBe(second);
+  },
+);
+
 test("loadConsoleConfigFromEnv enforces required tokens, bootstrap secret, CIDR list, and 8092/8093 default ports", () => {
   expect(() => loadConsoleConfigFromEnv({})).toThrow(/CONSOLE_DATABASE_URL/);
   expect(() =>

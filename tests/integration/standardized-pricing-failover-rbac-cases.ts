@@ -1,3 +1,4 @@
+import { builtinAdapterVersionId } from "../fixtures/provider-adapters.ts";
 import { expect, test } from "bun:test";
 import { createGatewayRuntime } from "@gateway/gateway";
 import { createLedgerQueries } from "@gateway/ledger";
@@ -152,14 +153,14 @@ export function registerStandardizedPricingFailoverRbacCases() {
 
       const chanA = await adminCall(runtime, "PUT", "/internal/v1/channels", {
         account_id: supA.id,
-        kind: "openai",
+        adapter_version_id: builtinAdapterVersionId("openai"),
         name: "fo-chan-a",
         base_url: upstreamA.url.origin,
         api_key: "sk-a",
       });
       const chanB = await adminCall(runtime, "PUT", "/internal/v1/channels", {
         account_id: supB.id,
-        kind: "openai",
+        adapter_version_id: builtinAdapterVersionId("openai"),
         name: "fo-chan-b",
         base_url: upstreamB.url.origin,
         api_key: "sk-b",
@@ -214,7 +215,7 @@ export function registerStandardizedPricingFailoverRbacCases() {
         upstream_model: "gpt-fo",
         priority: 1,
         weight: 1,
-        operations: ["chat"],
+        operation_allowlist: ["chat"],
         billing_price_id: custUsd.id,
         cost_version_id: supUsd.id,
       });
@@ -224,7 +225,7 @@ export function registerStandardizedPricingFailoverRbacCases() {
         upstream_model: "gpt-fo",
         priority: 2,
         weight: 1,
-        operations: ["chat"],
+        operation_allowlist: ["chat"],
         billing_price_id: custUsd.id,
         cost_version_id: supUsd.id,
       });
@@ -242,7 +243,7 @@ export function registerStandardizedPricingFailoverRbacCases() {
         upstream_model: "gpt-fx-summary",
         priority: 1,
         weight: 1,
-        operations: ["chat"],
+        operation_allowlist: ["chat"],
         billing_price_id: custUsd.id,
         cost_version_id: supUsd.id,
       });
@@ -313,7 +314,7 @@ export function registerStandardizedPricingFailoverRbacCases() {
         upstream_model: "gpt-ws-recon",
         priority: 1,
         weight: 1,
-        operations: ["responses"],
+        operation_allowlist: ["responses"],
         billing_price_id: wsCustRecon.id,
         cost_version_id: supUsd.id,
       });
@@ -581,7 +582,7 @@ export function registerStandardizedPricingFailoverRbacCases() {
       });
       const chan = await adminCall(runtime, "PUT", "/internal/v1/channels", {
         account_id: sup.id,
-        kind: "openai",
+        adapter_version_id: builtinAdapterVersionId("openai"),
         name: "excl-chan",
         base_url: upstream.url.origin,
         api_key: "sk-excl",
@@ -602,7 +603,7 @@ export function registerStandardizedPricingFailoverRbacCases() {
         upstream_model: "gpt-excl",
         priority: 1,
         weight: 1,
-        operations: ["chat"],
+        operation_allowlist: ["chat"],
         billing_price_id: custPrice.id,
         cost_version_id: supPrice.id,
       });
@@ -612,7 +613,7 @@ export function registerStandardizedPricingFailoverRbacCases() {
         upstream_model: "gpt-flat-fast",
         priority: 1,
         weight: 1,
-        operations: ["chat"],
+        operation_allowlist: ["chat"],
         billing_price_id: custPrice.id,
         cost_version_id: supPrice.id,
       });

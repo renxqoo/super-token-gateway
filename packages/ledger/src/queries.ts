@@ -62,11 +62,12 @@ function nextLedgerCursor(
   return { before_created_at: tail.cursor_created_at, before_id: tail.id };
 }
 
+function reviewedSupplierCostExpression() {
+  return reviewedSupplierCostDrizzle(billingHolds.supplierHolds, billingCharges.selectedAttemptId);
+}
+
 function convertedSupplierCostExpression() {
-  const effectiveSupplierCost = sql`coalesce(${reviewedSupplierCostDrizzle(
-    billingHolds.supplierHolds,
-    billingCharges.selectedAttemptId,
-  )}, ${billingCharges.supplierCostAtoms})`;
+  const effectiveSupplierCost = sql`coalesce(${reviewedSupplierCostExpression()}, ${billingCharges.supplierCostAtoms})`;
   const fallbackRatedAt = sql`coalesce(${billingHolds.createdAt}, ${billingCharges.createdAt})`;
   const ratedAt = sql`coalesce(
     (${billingCharges.pricingSnapshot}->'supplier'->>'rated_at')::timestamptz,
@@ -226,6 +227,9 @@ export function createLedgerQueries(db: SQL) {
           .select({
             ...getTableColumns(billingCharges),
             memberId: billingHolds.enterpriseMemberId,
+            reviewedSupplierCostAtoms: sql<
+              string | null
+            >`${reviewedSupplierCostExpression()}::text`,
             convertedSupplierCostAtoms: convertedSupplierCostExpression(),
             ...(paginate
               ? {
@@ -535,6 +539,9 @@ export function createLedgerQueries(db: SQL) {
         orm
           .select({
             ...getTableColumns(billingCharges),
+            reviewedSupplierCostAtoms: sql<
+              string | null
+            >`${reviewedSupplierCostExpression()}::text`,
             convertedSupplierCostAtoms: convertedSupplierCostExpression(),
           })
           .from(billingCharges)

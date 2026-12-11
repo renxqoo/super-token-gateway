@@ -1,7 +1,8 @@
-import { type Control, useFieldArray } from 'react-hook-form'
+import { type Control, useFieldArray, useWatch } from 'react-hook-form'
 import { Plus, Trash2 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { ComboboxField, NumberField, TextField } from '@/components/form'
+import { OperationAllowlistField } from '@/features/models/operation-allowlist-field'
 import {
   useChannels,
   usePricingTemplates,
@@ -19,6 +20,7 @@ type DeploymentsFieldProps = {
 export function DeploymentsField({ control }: DeploymentsFieldProps) {
   const channels = useChannels()
   const costs = usePricingTemplates('SUPPLIER')
+  const operations = useWatch({ control, name: 'operations' })
   const { fields, append, remove } = useFieldArray({
     control,
     name: 'deployments',
@@ -57,6 +59,13 @@ export function DeploymentsField({ control }: DeploymentsFieldProps) {
             name={`deployments.${index}.upstream_model`}
             label='上游模型名称'
           />
+          <div className='sm:col-span-2'>
+            <OperationAllowlistField
+              control={control}
+              name={`deployments.${index}.operation_allowlist`}
+              operations={operations}
+            />
+          </div>
           <div className='sm:col-span-2'>
             <ComboboxField
               control={control}

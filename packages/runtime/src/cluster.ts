@@ -1,4 +1,5 @@
 import type { RedisClient } from "bun";
+import { refundAbandonedRateLimitTokens, redisTokenSettlement } from "./cluster-token-quota.ts";
 import {
   createPermitReleaseRecovery,
   groupPiggybackReleases,
@@ -419,7 +420,6 @@ export class ClusterCoordinator {
     }
     this.scheduleReleaseFlush(immediate || this.sweepPermits.size + this.shortPermits.size < 4);
   }
-
   private flushReleases(): void {
     const total = this.pendingReleases.length;
     if (total === 0) return;
@@ -429,10 +429,8 @@ export class ClusterCoordinator {
         : this.pendingReleases.splice(0, RELEASE_BATCH_MAX);
     if (total <= RELEASE_BATCH_MAX) this.pendingReleases = [];
     else this.scheduleReleaseFlush(true);
-
     releaseRedisPermits(batch, () => this.connection.stopped, this.recordOrphanedRelease);
   }
-
   private registerPermit(
     concKey: string,
     member: string,
@@ -440,6 +438,7 @@ export class ClusterCoordinator {
     leaseTtlStr: string,
     onRevoke: (() => void) | undefined,
     batchNowMs: number,
+    settleTokens?: (actual: number) => Promise<void>,
   ): RateLimitAcquireResult {
     const { entry, isShort } = createActivePermit(
       concKey,
@@ -457,11 +456,13 @@ export class ClusterCoordinator {
       if (!this.sweepTimer) this.ensureSweepTimer();
     }
     const release = () => this.releasePermit(entry, isShort);
-    return entry.revoked
-      ? { ok: true, release, signal: entry.revoked.signal }
-      : { ok: true, release };
+    return {
+      ok: true,
+      release,
+      ...(entry.revoked && { signal: entry.revoked.signal }),
+      ...(settleTokens && { settleTokens }),
+    };
   }
-
   private scheduleAcquireFlush(): void {
     if (!this.acquireMicrotask) {
       this.acquireMicrotask = true;
@@ -471,7 +472,6 @@ export class ClusterCoordinator {
       });
     }
   }
-
   private takePiggybackReleases(activeClient?: RedisClient): PendingRelease[] | undefined {
     const relTotal = this.pendingReleases.length;
     if (relTotal === 0) return undefined;
@@ -496,7 +496,6 @@ export class ClusterCoordinator {
     while (this.pendingReleases.length > 0) this.flushReleases();
     return undefined;
   }
-
   private flushAcquires(): void {
     if (this.acquireInFlight >= MAX_ACQUIRE_IN_FLIGHT) return;
     const waiting = this.acquireQueue.take(ACQUIRE_BATCH_MAX);
@@ -505,14 +504,12 @@ export class ClusterCoordinator {
     if (this.acquireQueue.length && this.acquireInFlight + 1 < MAX_ACQUIRE_IN_FLIGHT) {
       this.scheduleAcquireFlush();
     }
-
     const activeClient = this.connection.commandClient;
     if (!activeClient?.connected || !this.connection.active || this.connection.stopped) {
       this.takePiggybackReleases();
       for (const item of batch) item.resolve(failAcquire(item.ingressIp));
       return;
     }
-
     let allCurrent = true;
     let hasShortIp = false;
     let hasStandard = false;
@@ -536,7 +533,6 @@ export class ClusterCoordinator {
       void this.runAcquireBatch(activeClient, batch, piggyback);
       return;
     }
-
     const standard: PendingAcquire[] = [];
     const shortIp: PendingAcquire[] = [];
     for (const item of batch) {
@@ -547,7 +543,6 @@ export class ClusterCoordinator {
     void this.runAcquireBatch(activeClient, standard, piggyback);
     if (hasTwoSlots) void this.runAcquireBatch(activeClient, shortIp);
   }
-
   private async runAcquireBatch(
     redis: RedisClient,
     items: PendingAcquire[],
@@ -618,7 +613,8 @@ export class ClusterCoordinator {
         !this.connection.active;
       for (let i = 0; i < n; i++) {
         const it = items[i]!;
-        const denied = decodeAcquireFailure(Number(raw[i]), it.ingressIp);
+        const status: unknown = raw[i];
+        const denied = decodeAcquireFailure(status, it.ingressIp);
         if (denied) {
           if (!denied.ok && it.trackLoad) this.loadTracker.onDenied(it.keys.concKey, denied.reason);
           it.resolve(denied);
@@ -634,7 +630,9 @@ export class ClusterCoordinator {
           }
           it.resolve(failAcquire(it.ingressIp));
         } else {
-          if (it.trackLoad) this.loadTracker.onGranted(it.keys.concKey, Number(it.estimatedTokens));
+          const onAdjusted = it.trackLoad
+            ? this.loadTracker.onGranted(it.keys.concKey, Number(it.estimatedTokens))
+            : undefined;
           it.resolve(
             this.registerPermit(
               it.keys.concKey,
@@ -643,6 +641,12 @@ export class ClusterCoordinator {
               it.leaseTtlStr,
               it.onRevoke,
               sentAtMs,
+              redisTokenSettlement(
+                it,
+                status,
+                () => this.connection.commandClient === redis,
+                onAdjusted,
+              ),
             ),
           );
         }
@@ -676,10 +680,11 @@ export class ClusterCoordinator {
           stallTimer = setTimeout(markStalled, remaining);
           stallTimer.unref();
         }
-        await work.catch(() => undefined);
+        const late = await work.catch(() => undefined);
         clearTimeout(stallTimer);
         if (stalled) this.stalledAcquireBatches--;
         recoverAcquires(Date.now());
+        await refundAbandonedRateLimitTokens(redis, items, late);
       }
     } finally {
       this.acquireInFlight--;
@@ -692,7 +697,6 @@ export class ClusterCoordinator {
       }
     }
   }
-
   acquireRateLimit(
     key: string,
     limits: { rpm: number; tpm: number; concurrency: number },
@@ -751,7 +755,6 @@ export class ClusterCoordinator {
       }
     });
   }
-
   private stopPermitTimers(): void {
     this.releaseRecovery.stopTimer();
     if (this.releaseTimer) {
@@ -759,7 +762,6 @@ export class ClusterCoordinator {
       this.releaseTimer = undefined;
     }
   }
-
   private onPermitsDisconnected(): void {
     const now = Date.now();
     for (const entry of this.sweepPermits) {
@@ -778,7 +780,6 @@ export class ClusterCoordinator {
     }
     this.resumePermitRenewal();
   }
-
   private resumePermitRenewal(): void {
     if (this.sweepPermits.size > 0) this.ensureSweepTimer();
   }

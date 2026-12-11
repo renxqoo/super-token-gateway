@@ -41,8 +41,8 @@
 `plugin-engine` 把插件记录解析为 Provider；返回值是 `ai` 包 `ResolvedProvider` 的超集，附带插件记录或内置预设：
 
 ```ts
-const resolved = resolvePinnedProviderPlugin(channel.provider_plugin_id, snapshot);
-const builtinOrPinned = resolveProviderPlugin(channel.kind, channel.provider_plugin_id, snapshot);
+const resolved = resolvePinnedProviderPlugin(channel.adapter_version_id, snapshot);
+const builtinOrPinned = resolveProviderPlugin("openai", undefined, snapshot);
 ```
 
 `ai` 包把 Provider 与渠道、路由的适配数据编译为 Binding。Binding 预先合并覆盖项、选好流分帧并缓存端点与协议选择，是请求计划的唯一输入：
@@ -227,7 +227,7 @@ const { output, chars, blocked } = await review.consume(chunk, terminal);
 预览由调用方解析 Provider，Provider 不存在时自行返回 404：
 
 ```ts
-const resolved = resolveProviderPlugin(body.provider, body.provider_plugin_id, snap);
+const resolved = resolveProviderPlugin(body.provider ?? "", body.adapter_version_id, snap);
 if (!resolved) {
   throw new ModelError(404, "unknown_provider", `Provider plugin not found: ${body.provider}`);
 }

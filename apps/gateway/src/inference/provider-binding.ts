@@ -5,9 +5,11 @@ import {
   assertProviderDestination,
   compileProviderBinding,
   declaresProviderOperation,
+  inspectMeteredRequestSignals,
   isMultipartOperation,
   normalizeProviderRequestParameters,
   plannedProtocol,
+  prepareProviderPayload,
   renderDeclarativeEndpoint,
   renderMultipartEndpoint,
   supportsProviderTaskQuery,
@@ -51,9 +53,7 @@ export function compileRouteBinding(
   channel: ChannelRecord,
   route: Pick<RouteRecord, "upstream_model" | "adapter_overrides" | "request_policy">,
 ): ProviderBinding<PinnedProvider> | undefined {
-  const resolved = channel.provider_plugin_id
-    ? resolvePinnedProviderPlugin(channel.provider_plugin_id, snapshot)
-    : null;
+  const resolved = resolvePinnedProviderPlugin(channel.adapter_version_id, snapshot);
   if (!resolved) return undefined;
   return compileProviderBinding(resolved, {
     baseUrl: channel.base_url,
@@ -86,7 +86,7 @@ export function bindProvider(
   throw new ModelError(
     503,
     "provider_plugin_unavailable",
-    `Provider plugin unavailable for channel ${channel.kind}`,
+    `Provider plugin unavailable for channel ${channel.id}`,
   );
 }
 
@@ -146,6 +146,40 @@ export function normalizeRoutePricingInput(
   }
 }
 
+export function dispatchedPricingSignals(
+  snapshot: ConfigSnapshot,
+  channel: ChannelRecord,
+  route: RouteRecord,
+  operation: Operation,
+  stream: boolean,
+  body: Record<string, unknown>,
+  outputBound?: number,
+) {
+  const binding = bindProvider(snapshot, channel, route);
+  if (binding.resolved.kind !== "DECLARATIVE") return undefined;
+  const conversational = isConversationalOperation(operation);
+  if (
+    conversational &&
+    !binding.overrides.requestRules?.some((rule) => rule.body_transforms?.length)
+  )
+    return undefined;
+  const protocol = conversational ? plannedProtocol(binding, operation, stream) : null;
+  const { pricingInput } = prepareProviderPayload({
+    resolved: binding.resolved,
+    merged: binding.overrides,
+    operation,
+    upstreamProtocol: protocol,
+    upstreamModel: binding.upstreamModel,
+    clientBody: body,
+    isStream: stream,
+    projectPricingInput: true,
+    ...(outputBound !== undefined && { outputBound }),
+    conversionMode: binding.requestPolicy?.conversion_mode ?? "strict",
+    ...(binding.requestPolicy && { requestPolicy: binding.requestPolicy }),
+  });
+  if (pricingInput) return inspectMeteredRequestSignals(pricingInput, protocol ?? operation);
+}
+
 export function resolveRouteUpstreamProtocol(
   snapshot: Pick<ConfigSnapshot, "plugins">,
   channel: ChannelRecord,
@@ -157,6 +191,28 @@ export function resolveRouteUpstreamProtocol(
     return plannedProtocol(bindProvider(snapshot, channel, route), operation, isStream);
   } catch {
     return null;
+  }
+}
+
+export function usesSharedMessageConversion(
+  snapshot: Pick<ConfigSnapshot, "plugins">,
+  channel: ChannelRecord | undefined,
+  route: RouteRecord,
+  operation: Operation,
+  stream: boolean,
+): boolean {
+  if (!channel) return false;
+  try {
+    const binding = routeBinding(snapshot, channel, route);
+    if (
+      !binding ||
+      (binding.resolved.kind === "WASM" && binding.resolved.config.request_input === "client")
+    )
+      return false;
+    const protocol = plannedProtocol(binding, operation, stream);
+    return protocol !== null && protocol !== operation;
+  } catch {
+    return false;
   }
 }
 
@@ -192,6 +248,7 @@ export function adaptiveRouteProfile(
           },
           headers: Object.fromEntries(extraHeaderEntries),
           requestTransforms: overrides.request_transforms,
+          ...(overrides.requestRules && { requestRules: overrides.requestRules }),
           modelProfile: overrides.modelProfile ?? null,
           responseTransforms: overrides.response_transforms,
           usageAliases: overrides.usage_aliases,
@@ -239,7 +296,7 @@ export function validateRouteBinding(
 ): void {
   const binding = bindProvider(snapshot, channel, route);
   const { resolved, overrides } = binding;
-  if (channel.provider_plugin_id && snapshot.revokedPlugins.has(channel.provider_plugin_id)) {
+  if (channel.adapter_version_id && snapshot.revokedPlugins.has(channel.adapter_version_id)) {
     throw new Error("Provider revision is revoked");
   }
   options.validateCredentials(resolved.config.auth);

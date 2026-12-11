@@ -67,6 +67,39 @@ describe('resolving an upstream attempt', () => {
     useAuthStore.getState().setSession(testSession)
   })
 
+  it('shows the reviewed supplier cost and identifies the original amount', async () => {
+    adminServer.on(`GET /finance/requests/${requestId}`, () => ({
+      body: {
+        hold: null,
+        entries: [],
+        charge: {
+          id: attemptId,
+          currency: 'USD',
+          supplier_currency: 'USD',
+          model: 'demo',
+          operation: 'chat',
+          outcome: 'COMPLETE',
+          customer_atoms: '900000000000000000',
+          funded_atoms: '900000000000000000',
+          debt_atoms: '0',
+          refunded_atoms: '0',
+          net_revenue_atoms: '900000000000000000',
+          supplier_cost_atoms: '500000000000000000',
+          booked_supplier_cost_atoms: '700000000000000000',
+          gross_margin_atoms: '400000000000000000',
+          usage: { output_tokens: '3' },
+        },
+      },
+    }))
+    const { screen } = await renderApp(`/requests/${requestId}`)
+    await expect
+      .element(screen.getByText('复核后上游成本', { exact: true }))
+      .toBeVisible()
+    await expect.element(screen.getByText('原始入账')).toBeVisible()
+    await expect.element(screen.getByText(/^0\.50\s*USD$/)).toBeVisible()
+    await expect.element(screen.getByText(/^0\.70\s*USD$/)).toBeVisible()
+  })
+
   it('shows the video poll outcome and links the original charge separately', async () => {
     const originalId = '66666666-6666-4666-8666-666666666666'
     adminServer.on(`GET /finance/requests/${requestId}`, () => ({
@@ -132,11 +165,26 @@ describe('resolving an upstream attempt', () => {
           terminal_event: '[DONE]',
           finish_reasons: [{ index: 0, category: 'length', reason: 'length' }],
           billing_usage: { status: 'missing' },
+          input_reservation: {
+            visible_tokens: 429,
+            media_estimate_tokens: 256,
+            customer_price_ceiling: '5000',
+            supplier_price_ceiling: '4000',
+          },
           reconciliation_reason: 'usage_missing',
         },
       ],
     })
     const { screen } = await renderApp(`/requests/${requestId}`)
+    await expect.element(screen.getByText('出站可见输入估算')).toBeVisible()
+    await expect
+      .element(screen.getByText('429 Token', { exact: true }))
+      .toBeVisible()
+    await expect.element(screen.getByText('媒体输入近似值')).toBeVisible()
+    await expect.element(screen.getByText('按价卡上限预留')).toBeVisible()
+    await expect
+      .element(screen.getByText('4000 Token', { exact: true }))
+      .toBeVisible()
     await expect
       .element(screen.getByText('候选 0 · 长度限制 · length'))
       .toBeVisible()
@@ -149,6 +197,25 @@ describe('resolving an upstream attempt', () => {
     await expect
       .element(screen.getByText('缺少上游用量', { exact: true }).first())
       .toBeVisible()
+  })
+
+  it('does not show a token reservation when the price has no token ceiling', async () => {
+    serveRequest('SETTLED', 'SETTLED', null, undefined, {
+      request: { outcome: 'succeeded', status: 200 },
+      attempts: [
+        {
+          attempt_id: attemptId,
+          order: 1,
+          channel: 'text-fixture',
+          upstream_status: 200,
+          input_reservation: { visible_tokens: 42, media_estimate_tokens: 0 },
+        },
+      ],
+    })
+    const { screen } = await renderApp(`/requests/${requestId}`)
+    await screen.getByText('text-fixture · HTTP 200', { exact: true }).click()
+    await expect.element(screen.getByText('42 Token')).toBeVisible()
+    expect(screen.getByText('按价卡上限预留').query()).toBeNull()
   })
 
   it.each([

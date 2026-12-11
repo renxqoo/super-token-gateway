@@ -6,6 +6,25 @@ const SEED = 20261206;
 const alphabet = ["a", "Z", " ", "。", "中", "한", "か", "€", "😀", "\n"];
 const dialects = { chat: "openai", responses: "openai", messages: "anthropic", gemini: "gemini" };
 
+test("property: increasing the declared output schema cannot leave the visible input count unchanged", () => {
+  for (const protocol of ["chat", "responses", "messages", "gemini"] as const) {
+    const body = textRequest(protocol, "", ["hello"]);
+    const count = (size: number) => {
+      const schema = { type: "object", properties: { ["x".repeat(size)]: { type: "string" } } };
+      const fields = {
+        chat: { response_format: { type: "json_schema", json_schema: { schema } } },
+        responses: { text: { format: { type: "json_schema", schema } } },
+        messages: { output_config: { format: { type: "json_schema", schema } } },
+        gemini: { generationConfig: { responseJsonSchema: schema } },
+      };
+      return estimateRequestTokens(protocol, { ...body, ...fields[protocol] });
+    };
+    for (const size of [4, 40, 400]) {
+      expect(count(size + 8), `${protocol}, ${size}`).toBeGreaterThan(count(size));
+    }
+  }
+});
+
 function rng(seed: number) {
   let state = seed >>> 0;
   return () => {
@@ -76,8 +95,8 @@ test.each(["chat", "responses", "messages", "gemini"] as const)(
   (protocol) => {
     for (const type of ["image", "image_url", "input_image"]) {
       for (const count of [2, 5, 10]) {
-        const body = (size: number) => {
-          const items = Array.from({ length: size }, () => ({ type }));
+        const body = (size: number, itemType = type) => {
+          const items = Array.from({ length: size }, () => ({ type: itemType }));
           const parameters = {
             type: "object",
             properties: { item: { type: "object", examples: items } },
@@ -114,8 +133,11 @@ test.each(["chat", "responses", "messages", "gemini"] as const)(
         };
         const payload = body(count);
         const counted = estimateRequestTokens(protocol, payload);
-        expect(counted - estimateRequestTokens(protocol, body(0)), `${type}, ${count}`).toBe(
-          count * Math.ceil(type.length / 4),
+        expect(counted, `${type}, ${count}`).toBe(
+          estimateRequestTokens(protocol, body(count, "x".repeat(type.length))),
+        );
+        expect(counted, `${type}, ${count}`).toBeGreaterThan(
+          estimateRequestTokens(protocol, body(0)),
         );
         expect(
           estimateTextInputForProtocol(

@@ -14,6 +14,46 @@ const PROTECTED_HEADER_NAMES = new Set([
 ]);
 
 const ALLOWED_TEMPLATE_VARS = new Set(["model", "encoded_model", "operation"]);
+const CONDITIONAL_HEADER_DENYLIST = new Set([
+  ...PROTECTED_HEADER_NAMES,
+  "accept",
+  "content-type",
+  "cookie",
+  "set-cookie",
+  "expect",
+  "keep-alive",
+  "proxy-authorization",
+  "proxy-connection",
+  "te",
+  "trailer",
+  "traceparent",
+  "tracestate",
+  "upgrade",
+  "x-amz-date",
+  "x-amz-content-sha256",
+  "x-amz-security-token",
+]);
+
+export function isProviderRuleHeader(
+  name: string,
+  auth?: {
+    scheme: string;
+    header_name?: string | undefined;
+    signature_header?: string | undefined;
+    timestamp_header?: string | undefined;
+    key_id_header?: string | undefined;
+  },
+): boolean {
+  const key = name.toLowerCase();
+  if (!/^[a-z0-9_-]{1,64}$/.test(key) || CONDITIONAL_HEADER_DENYLIST.has(key)) return false;
+  if (auth?.scheme === "header") return key !== auth.header_name?.toLowerCase();
+  if (auth?.scheme === "hmac_sha256") {
+    return ![auth.signature_header, auth.timestamp_header, auth.key_id_header].some(
+      (header) => header?.toLowerCase() === key,
+    );
+  }
+  return true;
+}
 
 export function assertSafeFieldPath(path: string): string[] {
   if (!SAFE_PATH_RE.test(path)) {

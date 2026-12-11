@@ -1,3 +1,4 @@
+import { builtinAdapterVersionId } from "../fixtures/provider-adapters.ts";
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { createPointsFixture, points, type PointsFixture } from "./helpers/points-fixture.ts";
 import { createCatalogRepository } from "@gateway/ledger";
@@ -84,7 +85,7 @@ test.each([
     const channel = await catalog.upsertChannel({
       account_id: supplier.id,
       name: "refund hold",
-      kind: "openai",
+      adapter_version_id: builtinAdapterVersionId("openai"),
       base_url: f.h.mockUrl,
       secret_ciphertext: "fixture",
       rpm: 100,

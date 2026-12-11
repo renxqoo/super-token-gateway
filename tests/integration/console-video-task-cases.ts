@@ -18,6 +18,56 @@ import { registerVideoRecoveryCases } from "./video-task-recovery-cases.ts";
 export function registerVideoTaskCases() {
   registerVideoTaskStatusCases();
   registerVideoRecoveryCases();
+  test("a paused channel keeps polling an accepted video against its original connection", async () => {
+    const { headers, taskId, upstreamId } = await submitFundedVideo(
+      "Pinned video connection",
+      "pinned-video-connection",
+    );
+    const channel = h.gateway.snapshot.get().channels.get(videoChannelId)!;
+    let callsToReplacement = 0;
+    const replacement = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch: () => {
+        callsToReplacement++;
+        return Response.json({ status: "Fail" }, { status: 403 });
+      },
+    });
+    try {
+      const updated = await h.adminApi("PATCH", `/admin/v1/channels/${channel.id}`, adminAccess, {
+        base_url: replacement.url.origin,
+        api_key: "replacement-fixture-key",
+      });
+      expect(updated).toMatchObject({
+        status: 200,
+        data: { state: "PAUSED", verifiedConnectionRevision: null },
+      });
+      const newSubmission = await fetch(`${h.gatewayPublicUrl}/v1/videos`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ model: "bill-video", prompt: "clouds" }),
+      });
+      expect(newSubmission.status).toBe(503);
+      h.videoStates.set(upstreamId, { body: { status: "Success", file_id: "pinned-file" } });
+      const polled = await fetch(`${h.gatewayPublicUrl}/v1/videos/${taskId}`, { headers });
+      expect(polled.status).toBe(200);
+      expect(await polled.json()).toMatchObject({
+        status: "SUCCEEDED",
+        result: { file_id: "pinned-file" },
+      });
+      expect(callsToReplacement).toBe(0);
+    } finally {
+      await replacement.stop(true);
+      const restored = await h.adminApi("PATCH", `/admin/v1/channels/${channel.id}`, adminAccess, {
+        base_url: channel.base_url,
+        api_key: "sk-bill-video",
+      });
+      expect(restored.status).toBe(200);
+      await h.activateFixtureChannel(adminAccess, channel.id);
+      h.videoStates.delete(upstreamId);
+    }
+  });
+
   const exactVideoIds = [
     { label: "maximum safe integer", wire: "9007199254740991", expected: "9007199254740991" },
     { label: "first unsafe odd integer", wire: "9007199254740993", expected: "9007199254740993" },
@@ -105,7 +155,7 @@ export function registerVideoTaskCases() {
               model_name: model,
               channel_id: videoChannelId,
               upstream_model: "MiniMax-H3",
-              operations: ["videos"],
+              operation_allowlist: ["videos"],
               billing_price_id: tariff!.billing_price_id,
               cost_version_id: tariff!.cost_version_id,
             })

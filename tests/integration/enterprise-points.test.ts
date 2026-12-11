@@ -1,3 +1,4 @@
+import { builtinAdapterVersionId } from "../fixtures/provider-adapters.ts";
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import {
   createPointsFixture,
@@ -254,10 +255,10 @@ test("points enterprise supports OWNER/FINANCE orders, allocates bonus before ca
       amount_atoms: "1000000000000000000",
     },
   );
-  const channel = await post<{ id: string }>("channels", {
+  const { data: channel } = await f.h.createActiveChannel<{ id: string }>(f.admin, {
     account_id: upstreamAccount.id,
     name: model,
-    kind: "openai",
+    adapter_version_id: builtinAdapterVersionId("openai"),
     base_url: f.h.mockUrl,
     api_key: "ent-points-key",
   });
@@ -269,9 +270,9 @@ test("points enterprise supports OWNER/FINANCE orders, allocates bonus before ca
       currency: "POINTS",
       rates: {
         input_tokens: { numerator: points(20n), denominator: "1" },
-        output_tokens: { numerator: points(20n), denominator: "1" },
+        output_tokens: { numerator: points(6n), denominator: "1" },
       },
-      ceilings: { input_tokens: "30", output_tokens: "15" },
+      ceilings: { input_tokens: "30", output_tokens: "50" },
     },
   );
   const supplierPrice = await post<{ currentPriceVersionId: string }>("pricing-templates", {
@@ -288,14 +289,14 @@ test("points enterprise supports OWNER/FINANCE orders, allocates bonus before ca
     name: model,
     display_name: model,
     operations: ["chat"],
-    max_output_tokens: 20,
-    list_price_template_id: billingPrice.id,
+    max_output_tokens: 50,
+    market_price_version_id: billingPrice.currentPriceVersionId,
   });
   await post("routes", {
     model_name: model,
     channel_id: channel.id,
     upstream_model: model,
-    operations: ["chat"],
+    operation_allowlist: ["chat"],
     billing_price_id: billingPrice.currentPriceVersionId,
     cost_version_id: supplierPrice.currentPriceVersionId,
   });
@@ -319,7 +320,7 @@ test("points enterprise supports OWNER/FINANCE orders, allocates bonus before ca
       body: JSON.stringify({
         model,
         messages: [{ role: "user", content: `Enterprise points call ${call}` }],
-        max_tokens: 15,
+        max_tokens: 50,
       }),
     });
     expect(res.status).toBe(200);

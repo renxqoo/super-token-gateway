@@ -178,9 +178,16 @@ export function nextSupplierHold(
   input: SwitchSupplierInput,
   heldAtoms: bigint,
   cell: number,
+  effectiveOutputBound?: number,
 ): SupplierHoldEntry {
   return {
     attempt_id: input.next_attempt_id,
+    ...(input.next_usage_authorization && {
+      usage_authorization: {
+        ...input.next_usage_authorization,
+        ...(effectiveOutputBound !== undefined && { output_tokens: String(effectiveOutputBound) }),
+      },
+    }),
     ...(input.next_model ? { model: input.next_model } : {}),
     ...(input.next_supplier_cost_version_id
       ? { cost_version_id: input.next_supplier_cost_version_id }
@@ -672,7 +679,9 @@ export function createSupplierSwitch({
           chosen.revision += 1n;
           chosen.dirty = true;
 
-          supplierHolds.push(nextSupplierHold(input, effectiveSup, chosen.cell));
+          supplierHolds.push(
+            nextSupplierHold(input, effectiveSup, chosen.cell, effectiveOutputBound),
+          );
 
           await flushDirtyCells(tx, cells);
           const modelUpdate = switchingModel ? tx`model = ${model},` : tx``;

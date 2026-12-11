@@ -476,6 +476,113 @@
           "checksum": "6e2cba070e1502ef9bbe3ea22be22986b5c116da0b8bae66940c8b9330a9fb9d"
         }
       ]
+    },
+    {
+      "version": 2026121001,
+      "files": [
+        {
+          "path": "./migrations/0053_route_first_content_timeout.sql",
+          "checksum": "c4ff70e38890c5010655f79096c58744e1a04fe5d778d77913adc8359fda86b2"
+        },
+        {
+          "path": "./migrations/0053_route_first_content_timeout_digests.ts",
+          "checksum": "d839317390ef82db3f7393b2acde82253d81ca1f85d7f2004b40202ad64ffc0a"
+        }
+      ]
+    },
+    {
+      "version": 2026121002,
+      "files": [
+        {
+          "path": "./migrations/0054_model_creation_identity.sql",
+          "checksum": "65af76447c054639237088b658cafe96fabd9a63f50d5d7999d3d3c3766aba46"
+        }
+      ]
+    },
+    {
+      "version": 2026121003,
+      "files": [
+        {
+          "path": "./migrations/0055_route_operation_allowlist.sql",
+          "checksum": "9a20b500ae7685daac042fd1a0f6943a526407d5b8cece5dde87e760a8d47eab"
+        },
+        {
+          "path": "./migrations/0055_route_operation_allowlist_digests.ts",
+          "checksum": "ee73cebc31d8341b1b7e198faab951b093538a912f0ef02ab2e9846d192a047a"
+        }
+      ]
+    },
+    {
+      "version": 2026121004,
+      "files": [
+        {
+          "path": "./migrations/0056_channel_adapter_version.sql",
+          "checksum": "0efc1b970e217d5ad57f31c1f18094ec563224a1eb8a628e752de5a1e9d9e28f"
+        }
+      ]
+    },
+    {
+      "version": 2026121005,
+      "files": [
+        {
+          "path": "./migrations/0057_model_context_length.sql",
+          "checksum": "9153bfd0e5fb216acd95ba6f51ec951b8df15e6d85664a2272709112e19a92da"
+        }
+      ]
+    },
+    {
+      "version": 2026121006,
+      "files": [
+        {
+          "path": "./migrations/0058_supplier_accounting_connections.sql",
+          "checksum": "489c1ec5d2ff79ba2e7e8287283ab419ef54e932f688bd36ea6855c437b463bb"
+        }
+      ]
+    },
+    {
+      "version": 2026121007,
+      "files": [
+        {
+          "path": "./migrations/0059_channel_lifecycle.sql",
+          "checksum": "eb9c544f92466da1fdf06ff302fc0bfdc5fede8f5708fa675f4b882f5d8adb08"
+        }
+      ]
+    },
+    {
+      "version": 2026121008,
+      "files": [
+        {
+          "path": "./migrations/0060_supplier_receipt_scope.sql",
+          "checksum": "cd1c01ebf405ec8db17f8fd2aca1bbeeb1c7d8f0299b26ef83efe279b6616014"
+        }
+      ]
+    },
+    {
+      "version": 2026121009,
+      "files": [
+        {
+          "path": "./migrations/0061_supplier_receipt_review.sql",
+          "checksum": "732fdad599677df155246b863b09b35d63c834e47f35f78987816fa589286323"
+        }
+      ]
+    },
+    {
+      "version": 2026121010,
+      "files": [
+        {
+          "path": "./migrations/0062_supplier_accounting_observations.sql",
+          "checksum": "2d52f756ffe1f4ad93531fb7fa73ddedb0c478559b2572cdd76e93d1e3226e90"
+        }
+      ]
+    },
+    {
+      "version": 2026121101,
+      "files": [
+        {
+          "path": "./migrations/0063_qwen_metering_revision.sql",
+          "checksum": "1e17d7117b293d16bad77a0b4801fa26e751e8484c99ce5b9ab0535384b59088"
+        }
+      ]
     }
   ]
 }

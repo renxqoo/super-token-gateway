@@ -21,6 +21,7 @@ import {
   ZERO_RATIONAL,
 } from "./rational.ts";
 import { isDecimalDimension, validatePricingSnapshot } from "./validate.ts";
+import { partitionMediaUsage } from "./media-partition.ts";
 import type {
   CostBreakdown,
   CostComponentBreakdown,
@@ -412,6 +413,12 @@ export function evaluateCompiledSnapshotInternal(
     ) {
       throw new DomainError("invalid_upstream_usage", "Upstream omitted usage required by pricing");
     }
+    if (card.raw.media_pricing === "partitioned")
+      effectiveUsage = partitionMediaUsage(
+        effectiveUsage,
+        (dim) => activeRates[dim] !== undefined || card.progressive[dim] !== undefined,
+        activeReasoningRate !== null,
+      );
   }
 
   let totalRational = ZERO_RATIONAL;
@@ -584,6 +591,12 @@ export function hasCompleteSnapshotUsage(snapshot: PricingSnapshot, usage: Usage
       card.progressive,
       cliffTier?.rates,
     );
+    if (card.raw.media_pricing === "partitioned")
+      partitionMediaUsage(
+        checked,
+        (dim) => activeRates[dim] !== undefined || card.progressive[dim] !== undefined,
+        (cliffTier?.reasoningRate ?? card.reasoningRate) !== null,
+      );
     return hasRatedDimensionUsage(checked, card, activeRates, cliffTier, true);
   } catch {
     return false;

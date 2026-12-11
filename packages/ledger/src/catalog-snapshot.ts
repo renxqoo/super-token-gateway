@@ -35,7 +35,6 @@ import {
   billingAccountPricingOverrides,
   routes,
   pluginRevocations,
-  providerRevisionReplacements,
   type LedgerDrizzle,
 } from "./schema.ts";
 import { and, eq, isNull, asc, desc, inArray } from "drizzle-orm";
@@ -44,7 +43,7 @@ import {
   billingAccountRecord,
   channelRecord,
   pricingOverrideRecord,
-  routeRecord,
+  routeConfiguration,
   upstreamAccountRecord,
 } from "./catalog-records.ts";
 
@@ -95,23 +94,6 @@ function pluginRecord(row: typeof plugins.$inferSelect): PluginRecord {
 
 export function createPluginCatalogOperations({ orm }: { orm: LedgerDrizzle }) {
   return {
-    async getProviderReplacement(id: string): Promise<string | undefined> {
-      let current = id;
-      let resolved: string | undefined;
-      const visited = new Set<string>([id]);
-      for (let hop = 0; hop < 16; hop++) {
-        const [replacement] = await orm
-          .select({ id: providerRevisionReplacements.newId })
-          .from(providerRevisionReplacements)
-          .where(eq(providerRevisionReplacements.oldId, current));
-        if (!replacement?.id || visited.has(replacement.id)) break;
-        visited.add(replacement.id);
-        resolved = replacement.id;
-        current = replacement.id;
-      }
-      return resolved;
-    },
-
     async upsertPlugin(input: {
       id?: string;
       name: string;
@@ -366,6 +348,7 @@ export function createPluginCatalogOperations({ orm }: { orm: LedgerDrizzle }) {
           routing_strategy: r.routingStrategy,
           adaptive_routing: r.adaptiveRouting,
           max_output_tokens: r.maxOutputTokens,
+          context_length: r.contextLength,
           enabled: r.enabled,
         });
       }
@@ -386,7 +369,12 @@ export function createPluginCatalogOperations({ orm }: { orm: LedgerDrizzle }) {
 
       const routesByModel = new Map<string, RouteRecord[]>();
       for (const r of routeRows) {
-        const rec = routeRecord(r);
+        const model = modelMap.get(r.modelName)!;
+        const configuration = routeConfiguration(r);
+        const rec = {
+          ...configuration,
+          operations: configuration.operation_allowlist ?? model.operations,
+        };
         const list = routesByModel.get(rec.model_name);
         if (list) list.push(rec);
         else routesByModel.set(rec.model_name, [rec]);

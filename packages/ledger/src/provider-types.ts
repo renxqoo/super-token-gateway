@@ -16,4 +16,5 @@ export type AdapterOverrides = ProviderAdapterOverrides & {
   tokenizer?: { plugin_id: string; mode: "shadow" | "billing" };
   reconciliation_evidence_required?: boolean;
   reconciliation_response_id_header?: string;
+  reconciliation_response_id_path?: string;
 };

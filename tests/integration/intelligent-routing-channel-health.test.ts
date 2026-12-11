@@ -1,3 +1,4 @@
+import { builtinAdapterVersionId } from "../fixtures/provider-adapters.ts";
 import { RedisClient } from "bun";
 import { expect, test } from "bun:test";
 import { createGatewayRuntime } from "@gateway/gateway";
@@ -42,7 +43,7 @@ test("health rollups, timeseries, runtime overrides, probe recovery and retentio
   try {
     await runtime.start();
     const call = async (m: string, p: string, b?: unknown) => {
-      const r = await internalCall(runtime.internalApp, m, p, b);
+      const r = await internalCall(runtime.internalApp, m, p, b, runtime.db);
       expect(r.status, JSON.stringify(r.data)).toBe(p === "/internal/v1/prices" ? 201 : 200);
       return r.data;
     };
@@ -69,7 +70,7 @@ test("health rollups, timeseries, runtime overrides, probe recovery and retentio
     });
     const chPrimary = await call("PUT", "/internal/v1/channels", {
       account_id: sup.id,
-      kind: "openai",
+      adapter_version_id: builtinAdapterVersionId("openai"),
       name: `ch-primary-${tag}`,
       base_url: `${primary.url}/openai`,
       api_key: "k",
@@ -78,7 +79,7 @@ test("health rollups, timeseries, runtime overrides, probe recovery and retentio
     });
     const chBackup = await call("PUT", "/internal/v1/channels", {
       account_id: sup.id,
-      kind: "openai",
+      adapter_version_id: builtinAdapterVersionId("openai"),
       name: `ch-backup-${tag}`,
       base_url: `${backup.url}/openai`,
       api_key: "k",
@@ -106,7 +107,7 @@ test("health rollups, timeseries, runtime overrides, probe recovery and retentio
       model_name: model,
       channel_id: chPrimary.id,
       upstream_model: "m",
-      operations: ["chat"],
+      operation_allowlist: ["chat"],
       billing_price_id: custPrice.id,
       cost_version_id: supPrice.id,
       priority: 10,
@@ -116,7 +117,7 @@ test("health rollups, timeseries, runtime overrides, probe recovery and retentio
       model_name: model,
       channel_id: chBackup.id,
       upstream_model: "m",
-      operations: ["chat"],
+      operation_allowlist: ["chat"],
       billing_price_id: custPrice.id,
       cost_version_id: supPrice.id,
       priority: 5,
@@ -204,10 +205,10 @@ test("health rollups, timeseries, runtime overrides, probe recovery and retentio
       reason: "planned maintenance",
     });
     expect((drainRes.override as { mode: string }).mode).toBe("DRAINED");
-    const [dbChannel] = await fx.db<{ enabled: boolean }[]>`
-      SELECT enabled FROM public.channels WHERE id = ${chPrimary.id}::uuid
+    const [dbChannel] = await fx.db<{ state: string }[]>`
+      SELECT state FROM public.channels WHERE id = ${chPrimary.id}::uuid
     `;
-    expect(dbChannel?.enabled).toBe(true);
+    expect(dbChannel?.state).toBe("ACTIVE");
 
     const primaryCallsBeforeDrain = primary.calls();
     const resWhileDrained = await invoke();
@@ -282,7 +283,7 @@ test("quota depletion quarantine and funding cooldown with recharge recovery", a
   try {
     await runtime.start();
     const call = async (m: string, p: string, b?: unknown) => {
-      const r = await internalCall(runtime.internalApp, m, p, b);
+      const r = await internalCall(runtime.internalApp, m, p, b, runtime.db);
       expect(r.status, JSON.stringify(r.data)).toBe(p === "/internal/v1/prices" ? 201 : 200);
       return r.data;
     };
@@ -311,7 +312,7 @@ test("quota depletion quarantine and funding cooldown with recharge recovery", a
 
     const chQuota = await call("PUT", "/internal/v1/channels", {
       account_id: fundedAcc.id,
-      kind: "openai",
+      adapter_version_id: builtinAdapterVersionId("openai"),
       name: `quota-${tag}`,
       base_url: `${quotaUp.url}/openai`,
       api_key: "k",
@@ -320,7 +321,7 @@ test("quota depletion quarantine and funding cooldown with recharge recovery", a
     });
     const chFunding = await call("PUT", "/internal/v1/channels", {
       account_id: emptyAcc.id,
-      kind: "openai",
+      adapter_version_id: builtinAdapterVersionId("openai"),
       name: `funding-${tag}`,
       base_url: `${fundingUp.url}/openai`,
       api_key: "k",
@@ -329,7 +330,7 @@ test("quota depletion quarantine and funding cooldown with recharge recovery", a
     });
     const chBackup = await call("PUT", "/internal/v1/channels", {
       account_id: fundedAcc.id,
-      kind: "openai",
+      adapter_version_id: builtinAdapterVersionId("openai"),
       name: `backup-${tag}`,
       base_url: `${backup.url}/openai`,
       api_key: "k",
@@ -359,7 +360,7 @@ test("quota depletion quarantine and funding cooldown with recharge recovery", a
       model_name: quotaModel,
       channel_id: chQuota.id,
       upstream_model: "m",
-      operations: ["chat"],
+      operation_allowlist: ["chat"],
       billing_price_id: price.id,
       cost_version_id: supPrice.id,
       priority: 10,
@@ -368,7 +369,7 @@ test("quota depletion quarantine and funding cooldown with recharge recovery", a
       model_name: quotaModel,
       channel_id: chBackup.id,
       upstream_model: "m",
-      operations: ["chat"],
+      operation_allowlist: ["chat"],
       billing_price_id: price.id,
       cost_version_id: supPrice.id,
       priority: 5,
@@ -408,7 +409,7 @@ test("quota depletion quarantine and funding cooldown with recharge recovery", a
       model_name: fundingModel,
       channel_id: chFunding.id,
       upstream_model: "m",
-      operations: ["chat"],
+      operation_allowlist: ["chat"],
       billing_price_id: price.id,
       cost_version_id: supPrice.id,
       priority: 10,
@@ -417,7 +418,7 @@ test("quota depletion quarantine and funding cooldown with recharge recovery", a
       model_name: fundingModel,
       channel_id: chBackup.id,
       upstream_model: "m",
-      operations: ["chat"],
+      operation_allowlist: ["chat"],
       billing_price_id: price.id,
       cost_version_id: supPrice.id,
       priority: 5,
@@ -486,7 +487,7 @@ test("multi-node Redis health Pub/Sub, cold-start active anomaly replay, and clu
     await waitUntil(() => nodeA.cluster.isRedisConnected() && nodeB.cluster.isRedisConnected());
 
     const callA = async (m: string, p: string, b?: unknown) => {
-      const r = await internalCall(nodeA.internalApp, m, p, b);
+      const r = await internalCall(nodeA.internalApp, m, p, b, nodeA.db);
       expect(r.status, JSON.stringify(r.data)).toBe(p === "/internal/v1/prices" ? 201 : 200);
       return r.data;
     };
@@ -513,7 +514,7 @@ test("multi-node Redis health Pub/Sub, cold-start active anomaly replay, and clu
     });
     const chFail = await callA("PUT", "/internal/v1/channels", {
       account_id: sup.id,
-      kind: "openai",
+      adapter_version_id: builtinAdapterVersionId("openai"),
       name: `cl-fail-${tag}`,
       base_url: `${failingUp.url}/openai`,
       api_key: "k",
@@ -522,7 +523,7 @@ test("multi-node Redis health Pub/Sub, cold-start active anomaly replay, and clu
     });
     const chOk = await callA("PUT", "/internal/v1/channels", {
       account_id: sup.id,
-      kind: "openai",
+      adapter_version_id: builtinAdapterVersionId("openai"),
       name: `cl-ok-${tag}`,
       base_url: `${okUp.url}/openai`,
       api_key: "k",
@@ -550,7 +551,7 @@ test("multi-node Redis health Pub/Sub, cold-start active anomaly replay, and clu
       model_name: model,
       channel_id: chFail.id,
       upstream_model: "m",
-      operations: ["chat"],
+      operation_allowlist: ["chat"],
       billing_price_id: price.id,
       cost_version_id: supPrice.id,
       priority: 10,
@@ -559,7 +560,7 @@ test("multi-node Redis health Pub/Sub, cold-start active anomaly replay, and clu
       model_name: model,
       channel_id: chOk.id,
       upstream_model: "m",
-      operations: ["chat"],
+      operation_allowlist: ["chat"],
       billing_price_id: price.id,
       cost_version_id: supPrice.id,
       priority: 5,

@@ -1,3 +1,5 @@
+import { provisionFixtureChannel } from "./helpers/channel-fixture.ts";
+import { builtinAdapterVersionId } from "../fixtures/provider-adapters.ts";
 import { localInternalCredentials } from "../../scripts/local-internal-auth.ts";
 import { afterAll, beforeAll, expect } from "bun:test";
 import { SQL } from "bun";
@@ -56,7 +58,35 @@ export async function internalCall(
   path: string,
   body?: unknown,
   token = OPERATOR_TOKEN,
-) {
+): Promise<{ status: number; data: Record<string, unknown>; headers: Headers }> {
+  if (method === "PUT" && path === "/internal/v1/channels" && body && typeof body === "object") {
+    const input = body as Record<string, unknown>;
+    if (!Object.hasOwn(input, "expected_connection_revision") && !Object.hasOwn(input, "state")) {
+      const { enabled, ...fixture } = input;
+      return provisionFixtureChannel(
+        db,
+        (payload) => internalCall(app, method, path, payload, token),
+        { ...fixture, state: enabled === false ? "PAUSED" : "DRAFT" },
+        enabled !== false,
+        (id, revision) => {
+          const { api_key: _key, source_revision, ...saved } = fixture;
+          return internalCall(
+            app,
+            method,
+            path,
+            {
+              ...saved,
+              id,
+              state: "ACTIVE",
+              expected_connection_revision: revision,
+              ...(typeof source_revision === "number" && { source_revision: source_revision + 1 }),
+            },
+            token,
+          );
+        },
+      );
+    }
+  }
   const res = await app.fetch(
     new Request(`http://internal.local${path}`, {
       method,
@@ -135,7 +165,7 @@ export async function seed(runtime: ReturnType<typeof createGatewayRuntime>, moc
   });
   const channel = await call("PUT", "/internal/v1/channels", {
     account_id: account.id,
-    kind: "openai",
+    adapter_version_id: builtinAdapterVersionId("openai"),
     name: `adv-ch-${crypto.randomUUID().slice(0, 8)}`,
     base_url: `${mockOrigin}/openai`,
     api_key: "mock-adv",

@@ -42,9 +42,28 @@ test("unary JSON encoding preserves interior Unicode and removes an optional lea
   }
 });
 
+test("symptom: an unroutable fallback consumes the primary model's account or key TPM budget", async () => {
+  const fallbackUnroutedModel = "not-routable";
+  for (const limits of [{ accountTpm: 40 }, { keyTpm: 40 }]) {
+    const result = await invokeInference(
+      jsonBody.replace('"completion_tokens":2', '"completion_tokens":1'),
+      {
+        ...limits,
+        fallbackUnroutedModel,
+        modelMaxOutputTokens: 1,
+        fallbackMaxOutputTokens: 80,
+        fields: { models: [fallbackUnroutedModel] },
+      },
+    );
+    expect(result.status, result.wire).toBe(200);
+    expect(result.dispatchedBodies.map((body) => JSON.parse(body).model)).toEqual(["test-chat"]);
+  }
+});
+
 test("omitted token limit uses the selected model through the historical clamp boundary", async () => {
+  const oneTokenReply = messagesOkBody.replace('"output_tokens":2', '"output_tokens":1');
   for (const cap of [1, 31, 16384, 32767, 32768, 32769, 65536]) {
-    const uncapped = await invokeInference(messagesOkBody, {
+    const uncapped = await invokeInference(oneTokenReply, {
       operation: "chat",
       upstreamKind: "anthropic",
       modelMaxOutputTokens: cap,
@@ -57,7 +76,7 @@ test("omitted token limit uses the selected model through the historical clamp b
     expect(Number(uncapped.requestedCustomerAtoms)).toBe(cap);
     expect(JSON.parse(uncapped.dispatchedBodies[0]!).max_tokens).toBe(cap);
 
-    const defaulted = await invokeInference(messagesOkBody, {
+    const defaulted = await invokeInference(oneTokenReply, {
       operation: "chat",
       upstreamKind: "anthropic",
       modelMaxOutputTokens: cap,
@@ -247,7 +266,7 @@ test.each(["chat", "responses"] as const)(
   },
 );
 
-test("unary billing requires each priced side's evidence before committing", async () => {
+test("strict unary billing requires each priced side's evidence before committing", async () => {
   const inputRate = { input_tokens: { numerator: "1", denominator: "1" } };
   const outputRate = { output_tokens: { numerator: "2", denominator: "1" } };
   for (const customerOutput of [false, true]) {
@@ -256,6 +275,7 @@ test("unary billing requires each priced side's evidence before committing", asy
         const body = JSON.parse(jsonBody);
         if (!reported) delete body.usage.completion_tokens;
         const result = await invokeInference(JSON.stringify(body), {
+          configOverrides: { streamEstimatedSettlement: false },
           customerRates: { ...inputRate, ...(customerOutput ? outputRate : {}) },
           supplierRates: { ...inputRate, ...(supplierOutput ? outputRate : {}) },
         });

@@ -25,20 +25,29 @@ import { SectionCard } from '@/components/page/section-card'
 import { usePlugins } from '@/features/shared/entity-options'
 import { operationOptions } from '@/features/shared/options'
 
-const schema = z.object({
-  provider: identifier('供应商类型'),
-  provider_plugin_id: optionalUuid,
-  base_url: httpUrlSchema,
-  operation: z.string().min(1, '请选择操作类型'),
-  upstream_model: requiredText('上游模型', 200),
-  stream: z.boolean(),
-  output_bound: integer('输出上限', 1, Number.MAX_SAFE_INTEGER).optional(),
-  client_body: jsonObjectText,
-  request_policy: jsonObjectText,
-  channel_adapter_config: jsonObjectText,
-  adapter_overrides: jsonObjectText,
-  mock_upstream_response: jsonObjectText,
-})
+const schema = z
+  .object({
+    provider: identifier('内置适配器').or(z.literal('')),
+    adapter_version_id: optionalUuid,
+    base_url: httpUrlSchema,
+    operation: z.string().min(1, '请选择操作类型'),
+    upstream_model: requiredText('上游模型', 200),
+    stream: z.boolean(),
+    output_bound: integer('输出上限', 1, Number.MAX_SAFE_INTEGER).optional(),
+    client_body: jsonObjectText,
+    request_policy: jsonObjectText,
+    channel_adapter_config: jsonObjectText,
+    adapter_overrides: jsonObjectText,
+    mock_upstream_response: jsonObjectText,
+  })
+  .refine(
+    ({ provider, adapter_version_id }) =>
+      provider !== '' || adapter_version_id !== undefined,
+    {
+      path: ['provider'],
+      message: '请选择适配器版本或填写内置适配器',
+    }
+  )
 
 const optionalJsonKeys = [
   'request_policy',
@@ -55,6 +64,7 @@ const exampleBody = JSON.stringify(
 
 function toPreviewInput(values: z.output<typeof schema>): JsonObject {
   const body: JsonObject = { ...values }
+  if (values.adapter_version_id) delete body.provider
   for (const key of optionalJsonKeys)
     if (Object.keys(values[key]).length === 0) delete body[key]
   return body
@@ -74,7 +84,7 @@ export function ProviderPreviewPage() {
             schema={schema}
             defaultValues={{
               provider: '',
-              provider_plugin_id: '',
+              adapter_version_id: '',
               base_url: '',
               operation: 'chat',
               upstream_model: '',
@@ -99,13 +109,13 @@ export function ProviderPreviewPage() {
                 <TextField
                   control={control}
                   name='provider'
-                  label='供应商类型'
-                  placeholder='例如 openai'
+                  label='内置适配器（可选）'
+                  placeholder='填写内置适配器标识'
                 />
                 <ComboboxField
                   control={control}
-                  name='provider_plugin_id'
-                  label='供应商插件（选填）'
+                  name='adapter_version_id'
+                  label='适配器版本（可选）'
                   options={plugins.options}
                   loading={plugins.loading}
                   emptyLabel='不指定'

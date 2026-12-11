@@ -1,3 +1,5 @@
+import { activateGatewayFixtureChannel } from "./helpers/channel-fixture.ts";
+import { builtinAdapterVersionId } from "../fixtures/provider-adapters.ts";
 import { expect, test } from "bun:test";
 import { createGatewayRuntime } from "@gateway/gateway";
 import { makeConfig, db, internalCall, webhookSample } from "./gateway-fixture.ts";
@@ -159,14 +161,14 @@ test("G7 Cross-node publication confirms applied snapshots and revokes pending a
     });
     const channel = await call("PUT", "/internal/v1/channels", {
       account_id: account.id,
-      kind: "openai",
+      adapter_version_id: builtinAdapterVersionId("openai"),
       name: "revoke-primary",
       base_url: upstream.url.origin,
       api_key: "mock-revoke",
     });
     const healthyChannel = await call("PUT", "/internal/v1/channels", {
       account_id: account.id,
-      kind: "openai_compatible",
+      adapter_version_id: builtinAdapterVersionId("openai_compatible"),
       name: "revoke-unrelated",
       base_url: upstream.url.origin,
       api_key: "mock-revoke",
@@ -221,7 +223,7 @@ test("G7 Cross-node publication confirms applied snapshots and revokes pending a
           model_name: model,
           channel_id: model === "revoke-after" ? channel.id : healthyChannel.id,
           upstream_model: "upstream",
-          operations: ["chat"],
+          operation_allowlist: ["chat"],
           priority: model === "revoke-after" ? 10 : 0,
           billing_price_id: customer.id,
           cost_version_id: supplier.id,
@@ -232,7 +234,7 @@ test("G7 Cross-node publication confirms applied snapshots and revokes pending a
       id: crypto.randomUUID(),
       expected_epoch: admin.snapshot.get().epoch,
       targets: [
-        { channel_id: channel.id, provider_plugin_id: provider.id },
+        { channel_id: channel.id, adapter_version_id: provider.id },
         {
           route_id: routes.get("revoke-pre")!.id,
           plugin_pipeline: [{ plugin_id: policy.id, priority: 1 }],
@@ -260,6 +262,15 @@ test("G7 Cross-node publication confirms applied snapshots and revokes pending a
         )
       );
     });
+
+    const activateChannel = () =>
+      activateGatewayFixtureChannel(admin, String(channel.id), (body) =>
+        internalCall(admin.internalApp, "PUT", "/internal/v1/channels", body),
+      );
+    await activateChannel();
+    await waitFor(
+      async () => peer.snapshot.get().channels.get(String(channel.id))?.state === "ACTIVE",
+    );
 
     const request = (model: string, stream = false) =>
       peer.publicApp.fetch(
@@ -377,7 +388,7 @@ test("G7 Cross-node publication confirms applied snapshots and revokes pending a
       model_name: "revoke-after",
       channel_id: healthyChannel.id,
       upstream_model: "upstream",
-      operations: ["chat"],
+      operation_allowlist: ["chat"],
       billing_price_id: customer.id,
       cost_version_id: supplier.id,
       priority: 1,
@@ -394,7 +405,7 @@ test("G7 Cross-node publication confirms applied snapshots and revokes pending a
     const recovered = await call("POST", "/internal/v1/plugin-releases", {
       id: crypto.randomUUID(),
       expected_epoch: admin.snapshot.get().epoch,
-      targets: [{ channel_id: channel.id, provider_plugin_id: replacement.id }],
+      targets: [{ channel_id: channel.id, adapter_version_id: replacement.id }],
     });
     const forbiddenRollback = await internalCall(
       admin.internalApp,
@@ -404,6 +415,10 @@ test("G7 Cross-node publication confirms applied snapshots and revokes pending a
     );
     expect(forbiddenRollback.status).toBe(422);
     await waitFor(async () => peer.snapshot.get().epoch === recovered.config_epoch);
+    await activateChannel();
+    await waitFor(
+      async () => peer.snapshot.get().channels.get(String(channel.id))?.state === "ACTIVE",
+    );
     const originalCommit = peer.ledger.commitTerminal;
     const settlementCommitted = Promise.withResolvers<void>();
     peer.ledger.commitTerminal = async (input) => {

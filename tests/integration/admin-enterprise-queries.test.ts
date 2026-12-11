@@ -1,3 +1,4 @@
+import { builtinAdapterVersionId } from "../fixtures/provider-adapters.ts";
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { createLedgerQueries } from "@gateway/ledger";
 import { createConsoleTestHarness } from "./helpers/console-harness.ts";
@@ -52,13 +53,12 @@ test("API-01, API-06, API-07, API-08: reconciliation lists, catalog search/count
   expect(upstreamRes.status).toBe(201);
   const upstreamId = upstreamRes.data.id;
 
-  const channelRes = await h.adminApi<{ id: string }>("POST", "/admin/v1/channels", adminAccess, {
+  const channelRes = await h.createActiveChannel<{ id: string }>(adminAccess, {
     account_id: upstreamId,
     name: "Channel Alpha",
-    kind: "openai",
+    adapter_version_id: builtinAdapterVersionId("openai"),
     base_url: h.mockUrl,
     api_key: "sk-upstream-alpha",
-    enabled: true,
   });
   expect(channelRes.status).toBe(201);
   const channelId = channelRes.data.id;
@@ -100,7 +100,7 @@ test("API-01, API-06, API-07, API-08: reconciliation lists, catalog search/count
     display_name: "Alpha GPT",
     provider_brand: "AlphaAI",
     operations: ["chat"],
-    list_price_template_id: customerTpl.data.id,
+    market_price_version_id: customerTpl.data.currentPriceVersionId,
     is_public: true,
     enabled: true,
   });
@@ -110,7 +110,7 @@ test("API-01, API-06, API-07, API-08: reconciliation lists, catalog search/count
     model_name: "alpha-gpt",
     channel_id: channelId,
     upstream_model: "gpt-4o-alpha",
-    operations: ["chat"],
+    operation_allowlist: ["chat"],
     billing_template_id: customerTpl.data.id,
     cost_template_id: supplierTpl.data.id,
     enabled: true,
@@ -121,7 +121,7 @@ test("API-01, API-06, API-07, API-08: reconciliation lists, catalog search/count
     model_name: "alpha-gpt",
     channel_id: channelId,
     upstream_model: "gpt-4o-alpha-backup",
-    operations: ["chat"],
+    operation_allowlist: ["chat"],
     billing_template_id: customerTpl.data.id,
     cost_template_id: supplierTpl.data.id,
     enabled: true,
@@ -242,7 +242,7 @@ test("API-01, API-06, API-07, API-08: reconciliation lists, catalog search/count
     total: number;
   }>(
     "GET",
-    `/admin/v1/channels?search=Alpha&account_id=${upstreamId}&kind=openai&enabled=true`,
+    `/admin/v1/channels?search=Alpha&account_id=${upstreamId}&adapter_version_id=${builtinAdapterVersionId("openai")}&state=ACTIVE`,
     adminAccess,
   );
   expect(channelsList.status).toBe(200);
@@ -254,14 +254,14 @@ test("API-01, API-06, API-07, API-08: reconciliation lists, catalog search/count
   });
 
   const modelsList = await h.adminApi<{
-    items: { name: string; listPriceTemplateName: string | null }[];
+    items: { name: string; marketPriceTemplateName: string | null }[];
     total: number;
   }>("GET", "/admin/v1/models?search=Alpha&brand=AlphaAI&is_public=true&enabled=true", adminAccess);
   expect(modelsList.status).toBe(200);
   expect(modelsList.data.total).toBe(1);
   expect(modelsList.data.items[0]).toMatchObject({
     name: "alpha-gpt",
-    listPriceTemplateName: "Customer USD Standard",
+    marketPriceTemplateName: "Customer USD Standard",
   });
 
   const routesList = await h.adminApi<{

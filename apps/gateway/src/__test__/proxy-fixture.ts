@@ -9,7 +9,7 @@ import {
   verifier,
   VertexTokens,
 } from "@gateway/runtime";
-import { PluginPipelineEngine } from "@gateway/plugin-engine";
+import { getBuiltinProvider, PluginPipelineEngine } from "@gateway/plugin-engine";
 import type { GatewayConfig } from "../config.ts";
 import { GatewayMetrics } from "../observability.ts";
 import type { ProxyDependencies } from "../inference/types.ts";
@@ -99,6 +99,28 @@ export function makeSnapshot(
   };
 }
 
+export function addBuiltinPlugin(snap: ConfigSnapshot, name: string) {
+  const id = crypto.randomUUID();
+  const builtin = getBuiltinProvider(name)!;
+  snap.plugins.set(id, {
+    id,
+    name: builtin.name,
+    version: builtin.version,
+    capability: "PROVIDER",
+    kind: "DECLARATIVE",
+    builtin: true,
+    digest: builtin.digest,
+    wasm_bytes: null,
+    webhook_config: null,
+    provider_config: builtin.provider_config,
+    signature: null,
+    signing_key_id: null,
+    manifest: {},
+    enabled: true,
+  });
+  return id;
+}
+
 export function makeFakeDeps(snap: ConfigSnapshot, config: GatewayConfig): ProxyDependencies {
   const noopSignal = new AbortController().signal;
   const snapshot = {
@@ -169,10 +191,20 @@ export function makeCandidate(
     route: {} as HydratedCandidate["route"],
     channel: {
       id: `ch-${id}`,
+      account_id: `acc-${id}`,
       name: channelName,
-      kind,
-      routing_policy: {},
-    } as HydratedCandidate["channel"],
+      adapter_version_id: "fixture-adapter",
+      base_url: "https://provider.invalid",
+      secret_ciphertext: "",
+      rpm: 1000,
+      concurrency: 100,
+      state: "ACTIVE",
+      connection_revision: 1,
+      verified_connection_revision: 1,
+      adapter_config: {},
+      routing_policy: { tags: [kind] },
+      config_revision: 1,
+    },
     account: { id: `acc-${id}`, state: "ACTIVE" } as HydratedCandidate["account"],
     billingPrice: price,
     costPrice: price,

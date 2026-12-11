@@ -83,7 +83,7 @@ const client = new Anthropic({
 const msg = await client.messages.create({
   model: "${model}",
   max_tokens: 1024,
-  messages: [{ role: "user", content: "Hello from Claude SDK!" }],
+  messages: [{ role: "user", content: "Hello!" }],
 });
 console.log(msg.content);`,
     },
@@ -100,7 +100,7 @@ const ai = new GoogleGenAI({
 
 const res = await ai.models.generateContent({
   model: "${model}",
-  contents: "Hello from Gemini SDK!",
+  contents: "Hello!",
 });
 console.log(res.text);`,
     },

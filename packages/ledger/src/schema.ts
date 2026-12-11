@@ -27,6 +27,7 @@ import type {
 import type { InferenceRequestDiagnostic } from "./inference-request-logs.ts";
 import type {
   ChargeLotAllocation,
+  AdapterOverrides,
   ChargePolicy,
   ChargePricingSnapshot,
   HoldLotAllocation,
@@ -234,6 +235,9 @@ export const billingHolds = pgTable(
       .on(t.billingAccountId, t.operation, t.idempotencyKey)
       .where(sql`${t.idempotencyKey} IS NOT NULL`),
     index("billing_holds_open_idx").on(t.expiresAt),
+    index("billing_holds_supplier_receipt_identity_idx")
+      .using("gin", t.supplierHolds.op("jsonb_path_ops"))
+      .where(sql`${t.supplierHolds} @? '$[*].provider_request_id'`),
     index("billing_reconciliation_unknown_idx")
       .on(t.createdAt, t.requestId)
       .where(sql`${t.state} = 'UNKNOWN'`),
@@ -512,6 +516,9 @@ export const asyncTasks = pgTable(
     providerPluginId: uuid("provider_plugin_id").references(() => plugins.id),
     model: text("model").notNull(),
     operation: text("operation").notNull(),
+    upstreamBaseUrl: text("upstream_base_url"),
+    upstreamSecretCiphertext: text("upstream_secret_ciphertext"),
+    upstreamAdapterConfig: pgJsonb<AdapterOverrides>("upstream_adapter_config"),
     upstreamTaskId: text("upstream_task_id").notNull(),
     status: text("status")
       .$type<"QUEUED" | "PROCESSING" | "SUCCEEDED" | "FAILED" | "CANCELLED">()
@@ -608,10 +615,10 @@ export const billingReconciliationReceipts = pgTable(
       sql`NOT ${t.identityConflict} OR ${t.state} IN ('REVIEW', 'DISMISSED')`,
     ),
     uniqueIndex("billing_reconciliation_receipts_provider_claim_idx")
-      .on(t.accountId, t.providerRequestId)
+      .on(t.accountId, t.channelId, t.currency, t.providerRequestId)
       .where(sql`NOT ${t.identityConflict}`),
     uniqueIndex("billing_reconciliation_receipts_evidence_claim_idx")
-      .on(t.accountId, t.evidenceRef)
+      .on(t.accountId, t.channelId, t.currency, t.evidenceRef)
       .where(sql`NOT ${t.identityConflict}`),
     index("billing_reconciliation_receipts_due_idx")
       .on(t.createdAt, t.attemptId)
@@ -685,6 +692,13 @@ export const billingReconciliationPolls = pgTable("billing_reconciliation_polls"
   nextAt: timestamp("next_at", { withTimezone: true, mode: "date" }).notNull(),
 });
 
+import {
+  supplierAccountingConnectionVersions,
+  supplierReceiptInbox,
+  supplierAccountingPollStatus,
+  supplierBalanceObservations,
+} from "./schema-supplier-accounting.ts";
+
 export const ledgerSchema = {
   adminAuditEvents,
   adminAuditPending,
@@ -719,6 +733,10 @@ export const ledgerSchema = {
   enterpriseSettlementOverruns,
   pointPurchaseCreditBlocks,
   pointRefundCapacity,
+  supplierAccountingConnectionVersions,
+  supplierReceiptInbox,
+  supplierAccountingPollStatus,
+  supplierBalanceObservations,
   supplierRootBalances,
   supplierCells,
   walletLeases,

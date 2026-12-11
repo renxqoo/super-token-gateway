@@ -52,7 +52,9 @@ test("cross-protocol conversion rejects audio and video instead of sending them 
       { fileData: { mimeType, fileUri: "gs://media" } },
     ]) {
       const body = { contents: [{ role: "user", parts: [part] }] };
-      expect(() => convert(body, "gemini", "messages")).toThrow("image media type");
+      expect(() => convert(body, "gemini", "messages")).toThrow(
+        mimeType === "audio/wav" && "inlineData" in part ? "input audio" : "image media type",
+      );
     }
   }
 });

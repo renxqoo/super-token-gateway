@@ -1,3 +1,4 @@
+import { upsertFixtureChannel } from "./helpers/channel-fixture.ts";
 import { localInternalCredentials } from "../../scripts/local-internal-auth.ts";
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import type { SQL } from "bun";
@@ -41,6 +42,19 @@ async function internalCall<T = Record<string, unknown>>(
   path: string,
   body?: unknown,
 ): Promise<{ status: number; data: T }> {
+  if (
+    method === "PUT" &&
+    path === "/internal/v1/channels" &&
+    body &&
+    typeof body === "object" &&
+    !Object.hasOwn(body, "state")
+  ) {
+    return upsertFixtureChannel(
+      db,
+      (payload) => internalCall<T>(method, path, payload),
+      body as Record<string, unknown>,
+    );
+  }
   const res = await gateway.internalApp.request(path, {
     method,
     headers: adminHeaders(),
@@ -190,8 +204,7 @@ test("Phase 1: channel secret preservation, api_key attribution & LIFETIME/DAILY
   const { data: channel } = await internalCall<{ id: string }>("PUT", "/internal/v1/channels", {
     account_id: account.id,
     name: "p1-ch",
-    kind: "p1_video_provider",
-    provider_plugin_id: videoPlugin.id,
+    adapter_version_id: videoPlugin.id,
     base_url: mockUrl,
     api_key: "sk-upstream-original-secret",
   });
@@ -200,8 +213,7 @@ test("Phase 1: channel secret preservation, api_key attribution & LIFETIME/DAILY
     id: channel.id,
     account_id: account.id,
     name: "p1-ch-renamed",
-    kind: "p1_video_provider",
-    provider_plugin_id: videoPlugin.id,
+    adapter_version_id: videoPlugin.id,
     base_url: mockUrl,
     rpm: 50000,
   });
@@ -265,7 +277,7 @@ test("Phase 1: channel secret preservation, api_key attribution & LIFETIME/DAILY
     model_name: "p1-chat",
     channel_id: channel.id,
     upstream_model: "p1-chat",
-    operations: ["chat"],
+    operation_allowlist: ["chat"],
     billing_price_id: listPrice.id,
     cost_version_id: supPrice.id,
   });
@@ -273,7 +285,7 @@ test("Phase 1: channel secret preservation, api_key attribution & LIFETIME/DAILY
     model_name: "p1-video",
     channel_id: channel.id,
     upstream_model: "p1-video",
-    operations: ["videos"],
+    operation_allowlist: ["videos"],
     billing_price_id: videoCustPrice.id,
     cost_version_id: videoSupPrice.id,
   });

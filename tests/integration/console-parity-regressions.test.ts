@@ -1,3 +1,5 @@
+import { activateGatewayFixtureChannel } from "./helpers/channel-fixture.ts";
+import { builtinAdapterVersionId } from "../fixtures/provider-adapters.ts";
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { createConsoleTestHarness } from "./helpers/console-harness.ts";
 
@@ -366,11 +368,14 @@ test("symptom: a Playground default provider sort overrides an explicit routing 
   ] as const) {
     const channel = await catalog("PUT", "/channels", {
       name: `playground-sort-${name}`,
-      kind: "openai",
+      adapter_version_id: builtinAdapterVersionId("openai"),
       account_id: supplier.id,
       base_url: h.mockUrl,
       api_key: "mock-only",
     });
+    await activateGatewayFixtureChannel(h.gateway, String(channel.id), (body) =>
+      h.gatewayInternalApi("PUT", "/internal/v1/channels", body),
+    );
     const billing = await catalog("POST", "/prices", {
       ...price(rate),
       currency: "USD",
@@ -380,7 +385,7 @@ test("symptom: a Playground default provider sort overrides an explicit routing 
       model_name: model,
       channel_id: channel.id,
       upstream_model: name,
-      operations: ["chat"],
+      operation_allowlist: ["chat"],
       priority,
       billing_price_id: billing.id,
       cost_version_id: cost.id,

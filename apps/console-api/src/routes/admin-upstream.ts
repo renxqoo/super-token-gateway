@@ -27,12 +27,21 @@ import {
 import { recordAuditLog, maskSecret } from "../auth.ts";
 import {
   channelRoutingPolicySchema,
+  channelStateSchema,
   GatewayError,
+  supplierAccountingId,
+  supplierReceiptReviewOffset,
+  supplierReceiptReviewStatus,
+  supplierReceiptDecisionSchema,
+  supplierReceiptImportSchema,
+  supplierAccountingPreflightSchema,
+  supplierAccountingWriteSchema,
   SUPPLIER_BALANCE_QUERY_LIMIT,
   type SupplierCurrencyBalanceView,
 } from "@gateway/contracts";
 import { AMOUNT_DECIMALS } from "@gateway/kernel";
 import { Hono } from "hono";
+import { previewSupplierWebhook } from "./supplier-receipt-webhooks.ts";
 
 const createUpstreamAccountSchema = z
   .object({
@@ -70,19 +79,23 @@ const adjustSupplierSchema = z
   })
   .strict();
 
+const channelAdapterConfigSchema = z
+  .record(z.string(), z.unknown())
+  .refine((value) => !Object.hasOwn(value, "balance_query"), {
+    message: "Configure balance queries in the account accounting connections",
+  });
+
 const createChannelSchema = z
   .object({
     account_id: z.uuid(),
     name: z.string().trim().min(1).max(120),
-    kind: z.string().regex(/^[a-z0-9][a-z0-9_-]{1,63}$/),
-    provider_plugin_id: z.uuid().nullable().optional(),
+    adapter_version_id: z.uuid(),
     base_url: z.url().max(1000),
     api_key: z.string().max(16384).default(""),
     rpm: z.number().int().min(1).max(10_000_000).default(1_000_000),
     concurrency: z.number().int().min(1).max(100_000).default(1000),
-    enabled: z.boolean().default(true),
     routing_policy: channelRoutingPolicySchema.default({}),
-    adapter_config: z.record(z.string(), z.unknown()).default({}),
+    adapter_config: channelAdapterConfigSchema.default({}),
   })
   .strict();
 
@@ -90,17 +103,14 @@ const updateChannelSchema = z
   .object({
     account_id: z.uuid().optional(),
     name: z.string().trim().min(1).max(120).optional(),
-    kind: z
-      .string()
-      .regex(/^[a-z0-9][a-z0-9_-]{1,63}$/)
-      .optional(),
     base_url: z.url().max(1000).optional(),
     api_key: z.string().max(16384).optional(),
     rpm: z.number().int().min(1).max(10_000_000).optional(),
     concurrency: z.number().int().min(1).max(100_000).optional(),
-    enabled: z.boolean().optional(),
+    state: z.enum(["ACTIVE", "PAUSED"]).optional(),
+    expected_connection_revision: z.number().int().positive().optional(),
     routing_policy: channelRoutingPolicySchema.optional(),
-    adapter_config: z.record(z.string(), z.unknown()).optional(),
+    adapter_config: channelAdapterConfigSchema.optional(),
   })
   .strict();
 
@@ -126,13 +136,25 @@ export function registerAdminUpstreamRoutes({
     const search = c.req.query("search")?.trim();
     const state = c.req.query("state")?.trim();
     const conds: DrizzleSQL[] = [];
-    if (search) conds.push(ilike(upstreamAccounts.name, `%${search}%`));
+    if (search) {
+      conds.push(
+        or(
+          ilike(upstreamAccounts.name, `%${search}%`),
+          ilike(sql`${upstreamAccounts.id}::text`, `%${search}%`),
+        )!,
+      );
+    }
     const where = conds.length > 0 ? and(...conds) : undefined;
     const filterByState =
       state === "ACTIVE" || state === "DISABLED" || state === "RECONCILE_REQUIRED";
     const selectCols = {
       ...getTableColumns(upstreamAccounts),
       channel_count: sql<number>`(SELECT count(*)::int FROM public.channels ch WHERE ch.account_id = "upstream_accounts"."id")`,
+      enabled_channel_count: sql<number>`(SELECT count(*)::int FROM public.channels ch WHERE ch.account_id = "upstream_accounts"."id" AND ch.state = 'ACTIVE')`,
+      onboarding_pending: sql<boolean>`EXISTS (SELECT FROM public.channels ch WHERE ch.account_id = "upstream_accounts"."id" AND ch.state = 'DRAFT' AND
+        (ch.verified_connection_revision IS DISTINCT FROM ch.connection_revision OR ch.sync_status <> 'SYNCED'))`,
+      onboarding_verified: sql<boolean>`EXISTS (SELECT FROM public.channels ch WHERE ch.account_id = "upstream_accounts"."id" AND ch.state = 'DRAFT'
+        AND ch.verified_connection_revision = ch.connection_revision AND ch.sync_status = 'SYNCED')`,
     };
     const [localItems, countRows] = filterByState
       ? [
@@ -198,7 +220,12 @@ export function registerAdminUpstreamRoutes({
     }
     const statesById = new Map(directory?.items.map((item) => [item.id, item.state]));
     const items = localItems.map(
-      ({ pendingState: _pendingState, expectedState: _expectedState, ...item }) => {
+      ({
+        pendingName: _pendingName,
+        pendingState: _pendingState,
+        expectedState: _expectedState,
+        ...item
+      }) => {
         const summary = balancesById.get(item.id);
         const gatewayState = summary?.state ?? statesById.get(item.id);
         return {
@@ -211,8 +238,16 @@ export function registerAdminUpstreamRoutes({
     );
     const filtered = filterByState ? items.filter((item) => item.state === state) : items;
     const paged = filterByState ? filtered.slice(offset, offset + limit) : filtered;
+    const accounting = paged.length
+      ? await deps.gateway.ext
+          .listSupplierAccountingSummaries(paged.map(({ id }) => id))
+          .catch(() => null)
+      : null;
+    const byAccount = new Map(
+      accounting?.items.map(({ account_id, ...summary }) => [account_id, summary]),
+    );
     return c.json({
-      items: paged,
+      items: paged.map((item) => ({ ...item, accounting: byAccount.get(item.id) })),
       total: filterByState ? filtered.length : Number(countRows[0]?.total ?? 0),
       limit,
       offset,
@@ -228,11 +263,14 @@ export function registerAdminUpstreamRoutes({
     await deps.orm.insert(upstreamAccounts).values({
       id,
       name: body.name,
+      pendingName: body.name,
       state: body.state,
+      pendingState: body.state,
       syncStatus: "PENDING",
     });
     try {
       const {
+        pendingName: _pendingName,
         pendingState: _pendingState,
         expectedState: _expectedState,
         ...synced
@@ -257,6 +295,7 @@ export function registerAdminUpstreamRoutes({
     const id = parseUuid(c.req.param("id"), "id");
     const body = await parseJsonBody(c, updateUpstreamAccountSchema);
     const {
+      pendingName: _pendingName,
       pendingState: _pendingState,
       expectedState: _expectedState,
       ...account
@@ -362,27 +401,128 @@ export function registerAdminUpstreamRoutes({
     return c.json({ items: account.balances.map(formatSupplierBalance) });
   });
 
+  app.get("/upstream-accounts/:id/provider-balance", async (c) => {
+    const id = parseUuid(c.req.param("id"), "id");
+    const channelId = parseUuid(c.req.query("channel_id"), "channel_id");
+    const {
+      config_revision: _configRevision,
+      connection_revision: _connectionRevision,
+      ...balance
+    } = await deps.gateway.ext.getProviderBalance(id, channelId, c.req.raw.signal);
+    return c.json(balance);
+  });
+
+  app.get("/upstream-accounts/:id/accounting-connections", async (c) =>
+    c.json(await deps.gateway.ext.listSupplierAccounting(parseUuid(c.req.param("id"), "id"))),
+  );
+
+  app.get("/upstream-accounts/:id/accounting-connections/:source/review", async (c) => {
+    const account = parseUuid(c.req.param("id"), "id");
+    const source = supplierAccountingId.safeParse(c.req.param("source"));
+    const offset = supplierReceiptReviewOffset.safeParse(c.req.query("offset"));
+    const status = supplierReceiptReviewStatus.safeParse(c.req.query("status"));
+    if (!source.success || !offset.success || !status.success) {
+      throw new GatewayError(400, "validation_error", "Invalid receipt review query");
+    }
+    return c.json(
+      await deps.gateway.ext.listSupplierReceiptReview(
+        account,
+        source.data,
+        offset.data,
+        status.data,
+      ),
+    );
+  });
+
+  app.post("/upstream-accounts/:id/accounting-connections/:source/review", async (c) => {
+    const account = parseUuid(c.req.param("id"), "id");
+    const source = supplierAccountingId.safeParse(c.req.param("source"));
+    if (!source.success)
+      throw new GatewayError(400, "validation_error", "Invalid accounting source");
+    const body = await parseJsonBody(c, supplierReceiptDecisionSchema);
+    return c.json(
+      await deps.gateway.ext.decideSupplierReceipt(account, source.data, body, c.get("user").id),
+    );
+  });
+
+  app.post("/upstream-accounts/:id/accounting-connections/:source/import", async (c) => {
+    const account = parseUuid(c.req.param("id"), "id");
+    const source = supplierAccountingId.safeParse(c.req.param("source"));
+    if (!source.success)
+      throw new GatewayError(400, "validation_error", "Invalid accounting source");
+    const body = await parseJsonBody(c, supplierReceiptImportSchema);
+    const result = await deps.gateway.ext.importSupplierReceipts(account, source.data, body);
+    await recordAuditLog(deps.orm, {
+      actor: c.get("user"),
+      action: "admin.supplier_accounting.import",
+      targetType: "upstream_account",
+      targetId: account,
+      metadata: { connection_id: source.data, revision: body.revision, rows: body.items.length },
+    });
+    return c.json(result);
+  });
+
+  app.post("/upstream-accounts/:id/accounting-connections/:source/test", async (c) => {
+    const account = parseUuid(c.req.param("id"), "id");
+    const source = supplierAccountingId.safeParse(c.req.param("source"));
+    const { configuration, test_request_id, sample } = await parseJsonBody(
+      c,
+      supplierAccountingPreflightSchema,
+    );
+    if (!source.success || configuration.account_id !== account)
+      throw new GatewayError(400, "validation_error", "Invalid accounting connection scope");
+    const { webhook } = configuration;
+    const webhook_check = webhook
+      ? previewSupplierWebhook(
+          webhook,
+          deps.config.readSupplierWebhookSecret?.(webhook.credential, source.data),
+          sample,
+        )
+      : undefined;
+    const checks = await deps.gateway.ext.testSupplierAccounting(
+      { configuration, test_request_id },
+      c.req.raw.signal,
+    );
+    return c.json({ ...checks, webhook_check });
+  });
+
+  app.put("/upstream-accounts/:id/accounting-connections/:connection", async (c) => {
+    const accountId = parseUuid(c.req.param("id"), "id");
+    const connection = supplierAccountingId.safeParse(c.req.param("connection"));
+    const body = await parseJsonBody(c, supplierAccountingWriteSchema);
+    if (!connection.success || body.account_id !== accountId) {
+      throw new GatewayError(400, "validation_error", "Invalid accounting connection scope");
+    }
+    const result = await deps.gateway.ext.publishSupplierAccounting(connection.data, body);
+    await recordAuditLog(deps.orm, {
+      actor: c.get("user"),
+      action: "admin.supplier_accounting.publish",
+      targetType: "upstream_account",
+      targetId: accountId,
+      metadata: { connection_id: result.id, revision: result.revision },
+    });
+    return c.json(result);
+  });
+
   app.get("/channels", async (c) => {
     const { limit, offset } = parseLimitOffset(c, 100, 200);
     const search = c.req.query("search")?.trim();
     const accountId = c.req.query("account_id")?.trim();
-    const kind = c.req.query("kind")?.trim();
-    const enabled = c.req.query("enabled")?.trim();
+    if (c.req.query("kind") !== undefined)
+      throw new GatewayError(400, "validation_error", "Use adapter_version_id to filter channels");
+    const adapterVersionId = c.req.query("adapter_version_id")?.trim();
+    const rawState = c.req.query("state");
+    const state = channelStateSchema.safeParse(rawState);
+    if (c.req.query("enabled") !== undefined || (rawState !== undefined && !state.success))
+      throw new GatewayError(400, "validation_error", "Use state to filter channels");
     const conds: DrizzleSQL[] = [];
     if (search) {
-      conds.push(
-        or(
-          ilike(channels.name, `%${search}%`),
-          ilike(channels.baseUrl, `%${search}%`),
-          ilike(channels.kind, `%${search}%`),
-        )!,
-      );
+      conds.push(or(ilike(channels.name, `%${search}%`), ilike(channels.baseUrl, `%${search}%`))!);
     }
     if (accountId) conds.push(eq(channels.accountId, parseUuid(accountId, "account_id")));
-    if (kind) conds.push(eq(channels.kind, kind));
-    if (enabled === "true" || enabled === "false") {
-      conds.push(eq(channels.enabled, enabled === "true"));
-    }
+    if (adapterVersionId)
+      conds.push(eq(channels.adapterVersionId, parseUuid(adapterVersionId, "adapter_version_id")));
+    if (state.success) conds.push(eq(channels.state, state.data));
     const where = conds.length > 0 ? and(...conds) : undefined;
     if (deps.config.outboxPullIntervalMs === 0) {
       await deps.gateway
@@ -431,13 +571,11 @@ export function registerAdminUpstreamRoutes({
       id,
       accountId: body.account_id,
       name: body.name,
-      kind: body.kind,
-      providerPluginId: body.provider_plugin_id ?? null,
+      adapterVersionId: body.adapter_version_id,
       baseUrl: body.base_url,
       secretSyncPending: true,
       rpm: body.rpm,
       concurrency: body.concurrency,
-      enabled: body.enabled,
       routingPolicy: body.routing_policy,
       adapterConfig: body.adapter_config,
       syncStatus: "PENDING",
@@ -449,7 +587,11 @@ export function registerAdminUpstreamRoutes({
         action: "admin.channel.create",
         targetType: "channel",
         targetId: id,
-        metadata: { name: body.name, kind: body.kind, key_hint: keyHint },
+        metadata: {
+          name: body.name,
+          adapter_version_id: body.adapter_version_id,
+          key_hint: keyHint,
+        },
       });
       return c.json(synced, 201);
     } catch (err) {
@@ -469,15 +611,15 @@ export function registerAdminUpstreamRoutes({
       {
         ...(body.account_id !== undefined ? { accountId: body.account_id } : {}),
         ...(body.name !== undefined ? { name: body.name } : {}),
-        ...(body.kind !== undefined ? { kind: body.kind } : {}),
         ...(body.base_url !== undefined ? { baseUrl: body.base_url } : {}),
         ...(body.rpm !== undefined ? { rpm: body.rpm } : {}),
         ...(body.concurrency !== undefined ? { concurrency: body.concurrency } : {}),
-        ...(body.enabled !== undefined ? { enabled: body.enabled } : {}),
+        ...(body.state !== undefined ? { pendingState: body.state } : {}),
         ...(body.routing_policy !== undefined ? { routingPolicy: body.routing_policy } : {}),
         ...(body.adapter_config !== undefined ? { adapterConfig: body.adapter_config } : {}),
       },
       body.api_key,
+      body.expected_connection_revision,
     );
     await recordAuditLog(deps.orm, {
       actor,

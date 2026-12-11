@@ -145,9 +145,16 @@ export function ModelRoutesPage() {
       ),
     },
     {
-      accessorKey: 'operations',
-      header: '操作类型',
-      cell: ({ row }) => <TagList values={row.original.operations} />,
+      accessorKey: 'effectiveOperations',
+      header: '生效 API',
+      cell: ({ row }) => (
+        <div className='space-y-1'>
+          <span className='text-xs text-muted-foreground'>
+            {row.original.operationAllowlist === null ? '继承模型' : '显式限制'}
+          </span>
+          <TagList values={row.original.effectiveOperations ?? []} />
+        </div>
+      ),
     },
     { accessorKey: 'priority', header: '优先级' },
     { accessorKey: 'weight', header: '权重' },

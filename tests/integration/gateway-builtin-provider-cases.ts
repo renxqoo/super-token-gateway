@@ -46,8 +46,7 @@ export function registerGatewayBuiltinProviderCases() {
           "POST",
           "/internal/v1/providers/preview",
           {
-            provider,
-            provider_plugin_id: row!.id,
+            adapter_version_id: row!.id,
             base_url: `http://127.0.0.1:9088/${provider}`,
             operation,
             upstream_model: model,

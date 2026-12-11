@@ -508,6 +508,7 @@ const surfaces: {
   name: string;
   request: Options;
   encode: (parts: string[]) => string;
+  needsTerminalUsageWhenBlocked?: boolean;
   decode: (wire: string) => string;
 }[] = [
   {
@@ -522,6 +523,7 @@ const surfaces: {
   {
     name: "Chat audio transcripts",
     request: { operation: "chat" },
+    needsTerminalUsageWhenBlocked: true,
     encode: (parts) =>
       chatStream(
         ...parts.map((transcript, index) => ({ audio: { transcript, data: `sound-${index}` } })),
@@ -571,8 +573,8 @@ test.each(
     hooks.flatMap((hook) => decisions.map((decision) => ({ ...item, ...decision, hook }))),
   ),
 )(
-  "property: settlement records every review of $outcome $name ($hook)",
-  async ({ request, encode, decide, outcome, hook }) => {
+  "property: $outcome $name records each settled review and holds incomplete usage ($hook)",
+  async ({ request, encode, decide, outcome, hook, needsTerminalUsageWhenBlocked }) => {
     let reviews = 0;
     const result = await review(encode(["plain ", "secret"]), {
       ...request,
@@ -582,10 +584,16 @@ test.each(
         return decide(text);
       },
     });
+    expect(reviews).toBeGreaterThan(0);
+    if (needsTerminalUsageWhenBlocked && hook === "on_stream_chunk" && outcome === "blocked") {
+      expect(result.finalized, result.wire).toEqual(["UNKNOWN"]);
+      expect(result.wire).toContain("content_blocked");
+      expect(result.settledInputs).toEqual([]);
+      return;
+    }
     expect(result.finalized, result.wire).toEqual(["SETTLED"]);
     const [settled] = result.settledInputs;
     expect(settled?.moderation_blocked).toBe(outcome === "blocked");
-    expect(reviews).toBeGreaterThan(0);
     const recorded = settled?.plugin_audit?.filter((entry) => entry.hook === hook) ?? [];
     expect(recorded.reduce((total, entry) => total + (entry.executions ?? 1), 0)).toBe(reviews);
   },

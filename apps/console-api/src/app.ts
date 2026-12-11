@@ -51,6 +51,7 @@ import {
 } from "./routes/shared.ts";
 import { createConsoleSync } from "./sync.ts";
 import { createUsageMonitor } from "./usage-monitor/monitor.ts";
+import { createSupplierReceiptWebhookRoutes } from "./routes/supplier-receipt-webhooks.ts";
 
 export type ConsoleRuntimeOptions = {
   config: ConsoleConfig;
@@ -211,6 +212,13 @@ export function createConsoleRuntime(options: ConsoleRuntimeOptions) {
       }),
     );
   }
+  clientApp.route(
+    "/api/v1/integrations/upstream-reconciliation",
+    createSupplierReceiptWebhookRoutes(
+      config.readSupplierWebhookSecret ?? (() => undefined),
+      gateway,
+    ),
+  );
   attachCommonHandlers(clientApp, db, gateway, peerIpMap);
   attachConsolePortal(clientApp, "client");
   clientApp.route("/api/v1/auth", createClientAuthRoutes(deps));

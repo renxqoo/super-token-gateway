@@ -28,7 +28,7 @@ test.each([1, 2])(
         {
           upstream: primary,
           cost: 10,
-          retryPolicy: { attempt_timeout_ms: 120, retry_on_ambiguous: true },
+          retryPolicy: { first_content_timeout_ms: 120, retry_on_ambiguous: true },
         },
         { upstream: backup, cost: 20, retryPolicy: {} },
       ]);
@@ -82,7 +82,7 @@ test.each(["on_time", "late_granted", "late_denied"] as const)(
         runtime,
         [
           { upstream: primary, cost: 10, retryPolicy: {} },
-          { upstream: backup, cost: 110, retryPolicy: { attempt_timeout_ms: 150 } },
+          { upstream: backup, cost: 110, retryPolicy: { first_content_timeout_ms: 150 } },
         ],
         {
           operations: ["chat"],

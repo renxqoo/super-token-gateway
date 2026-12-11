@@ -259,8 +259,10 @@ test.each(["original", "transformed", "both"])(
   },
 );
 
-test("symptom: JSON settles when the provider omits metered output tokens", async () => {
-  const response = await invokeInference(jsonBody.replace(',"completion_tokens":2', ""));
+test("symptom: strict JSON billing settles when the provider omits metered output tokens", async () => {
+  const response = await invokeInference(jsonBody.replace(',"completion_tokens":2', ""), {
+    configOverrides: { streamEstimatedSettlement: false },
+  });
   expect(response.status, response.wire).toBe(502);
   expect(response.finalized).toEqual(["UNKNOWN"]);
   expect(JSON.parse(response.wire)).toMatchObject({ error: { code: "invalid_upstream_usage" } });

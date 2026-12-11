@@ -1,3 +1,5 @@
+import { provisionFixtureChannel } from "./helpers/channel-fixture.ts";
+import { builtinAdapterVersionId } from "../fixtures/provider-adapters.ts";
 import { localInternalCredentials } from "../../scripts/local-internal-auth.ts";
 import { afterAll, beforeAll, expect } from "bun:test";
 import type { SQL } from "bun";
@@ -56,7 +58,29 @@ export async function internalCall(
   method: string,
   path: string,
   body?: unknown,
-) {
+): Promise<{ status: number; data: Record<string, unknown> }> {
+  if (method === "PUT" && path === "/internal/v1/channels" && body && typeof body === "object") {
+    const input = body as Record<string, unknown>;
+    if (!Object.hasOwn(input, "expected_connection_revision") && !Object.hasOwn(input, "state")) {
+      const { enabled, ...fixture } = input;
+      return provisionFixtureChannel(
+        db,
+        (payload) => internalCall(app, method, path, payload),
+        { ...fixture, state: enabled === false ? "PAUSED" : "DRAFT" },
+        enabled !== false,
+        (id, revision) => {
+          const { api_key: _key, source_revision, ...saved } = fixture;
+          return internalCall(app, method, path, {
+            ...saved,
+            id,
+            state: "ACTIVE",
+            expected_connection_revision: revision,
+            ...(typeof source_revision === "number" && { source_revision: source_revision + 1 }),
+          });
+        },
+      );
+    }
+  }
   const res = await app.fetch(
     new Request(`http://internal.local${path}`, {
       method,
@@ -162,7 +186,7 @@ export async function setup(
     upstreamKeys?: readonly string[];
     operation?: "chat" | "responses" | "messages" | "speech" | "images" | "image_edits";
     providerKind?: "openai" | "anthropic" | "gemini";
-    providerPluginId?: string;
+    adapterVersionId?: string;
     adapterOverrides?: AdapterOverrides | ((index: number) => AdapterOverrides | undefined);
     cachedInputPrice?: boolean;
     prices?: { customer: TestPrice; supplier: TestPrice };
@@ -208,13 +232,13 @@ export async function setup(
     channels.push(
       await call("PUT", "/internal/v1/channels", {
         account_id: account.id,
-        kind: providerKind,
-        ...(opts.providerPluginId ? { provider_plugin_id: opts.providerPluginId } : {}),
+        adapter_version_id: opts.adapterVersionId ?? builtinAdapterVersionId(providerKind),
         name: `${u.label}-${tag}`,
         base_url: `${u.url}/${providerKind}`,
         api_key: opts.upstreamKeys?.[index] ?? "k",
         rpm: 10_000_000,
         concurrency: 10_000,
+        routing_policy: { tags: [providerKind] },
       }),
     );
   }
@@ -277,7 +301,7 @@ export async function setup(
         model_name: model,
         channel_id: ch.id,
         upstream_model: "m",
-        operations: [operation],
+        operation_allowlist: [operation],
         billing_price_id: customer.id,
         cost_version_id: (supplierPrices[i] ?? supplierPrices[0])!.id,
         priority: opts.priority?.[i] ?? 0,

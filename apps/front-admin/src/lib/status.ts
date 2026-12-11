@@ -53,7 +53,7 @@ const statuses = {
     EXPIRED: { label: '已过期', tone: 'danger' },
   },
   upstream: {
-    ACTIVE: { label: '可用', tone: 'success' },
+    ACTIVE: { label: '已启用', tone: 'success' },
     DISABLED: { label: '已停用', tone: 'neutral' },
     RECONCILE_REQUIRED: { label: '需要对账', tone: 'danger' },
   },

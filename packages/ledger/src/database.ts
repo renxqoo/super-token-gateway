@@ -9,6 +9,8 @@ import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import manifest from "./migrations/manifest.json";
 import { repairProviderRevisionDigests } from "./migrations/0020_provider_revision_digests.ts";
+import { migrateRouteTimeoutDigests } from "./migrations/0053_route_first_content_timeout_digests.ts";
+import { migrateRouteAllowlistDigests } from "./migrations/0055_route_operation_allowlist_digests.ts";
 import { billingCharges, createDrizzle, ledgerEntries } from "./schema.ts";
 
 const databases = new WeakMap<SQL, string>();
@@ -124,9 +126,11 @@ export async function assertServiceRole(
   if (!record?.allowed) throw new Error(`PostgreSQL login must have isolated ${role} privileges`);
 }
 
-export async function migrate(db: SQL): Promise<void> {
+export async function migrate(db: SQL, throughVersion = SCHEMA_VERSION): Promise<void> {
+  const target = manifest.migrations.findIndex((entry) => entry.version === throughVersion) + 1;
+  if (!target) throw new Error("Unknown Gateway migration version");
   const plan = await Promise.all(
-    manifest.migrations.map(async (migration) => ({
+    manifest.migrations.slice(0, target).map(async (migration) => ({
       migration,
       checksum: migrationDigest(migration),
       files: await Promise.all(
@@ -162,10 +166,16 @@ export async function migrate(db: SQL): Promise<void> {
         await tx`SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='public' AND c.relkind IN ('r','p','v','m','S','f') UNION ALL SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace WHERE n.nspname='public' UNION ALL SELECT 1 FROM pg_type t JOIN pg_namespace n ON n.oid=t.typnamespace WHERE n.nspname='public' UNION ALL SELECT 1 FROM pg_extension WHERE extname<>'plpgsql' UNION ALL SELECT 1 FROM pg_namespace WHERE nspname NOT IN ('public','information_schema') AND nspname !~ '^pg_' LIMIT 1`;
       if (objects.length) throw new Error("Refusing to initialize a nonempty database");
     }
+    if (applied > target)
+      throw new Error("Gateway database has already passed the requested version");
     for (const entry of plan.slice(applied)) {
       for (const file of entry.files) {
         if (file.path === "./migrations/0020_provider_revision_digests.ts")
           await repairProviderRevisionDigests(tx);
+        else if (file.path === "./migrations/0053_route_first_content_timeout_digests.ts")
+          await migrateRouteTimeoutDigests(tx);
+        else if (file.path === "./migrations/0055_route_operation_allowlist_digests.ts")
+          await migrateRouteAllowlistDigests(tx);
         else await tx.unsafe(file.source);
       }
       await tx`INSERT INTO public.schema_migrations(version,checksum,manifest) VALUES(${entry.migration.version},${entry.checksum},${entry.migration}::jsonb)`;

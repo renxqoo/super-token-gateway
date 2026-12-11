@@ -9,9 +9,9 @@ import type { Operation, Protocol } from "./values/vocabulary.ts";
 import { getProviderStreamFraming, type ProviderStreamFraming } from "./provider/stream-framing.ts";
 import {
   mergeOverridesForResolved,
-  upstreamProtocolFor,
   type MergedProviderOverrides,
-} from "./provider/request.ts";
+} from "./provider/request-config.ts";
+import { upstreamProtocolFor } from "./provider/request.ts";
 import { renderEndpointUrl, selectEndpointPath } from "./provider/declarative.ts";
 import { sanitizeProviderHeaders } from "./provider/guards.ts";
 import type { ResolvedProvider } from "./provider/resolved.ts";
@@ -57,6 +57,7 @@ export function compileProviderBinding<P extends ResolvedProvider>(
   const payloadPreservesMetering =
     cfg !== null &&
     overrides.request_transforms.length === 0 &&
+    !overrides.requestRules?.some((rule) => rule.body_transforms?.length) &&
     (cfg.model_field === undefined || cfg.model_field === null || cfg.model_field === "model") &&
     (cfg.stream_field === undefined || cfg.stream_field === null || cfg.stream_field === "stream");
   const policy = target.requestPolicy;

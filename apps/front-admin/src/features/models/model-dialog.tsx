@@ -9,7 +9,6 @@ import {
   ComboboxField,
   FormDialog,
   NumberField,
-  RatesField,
   SelectField,
   SwitchField,
   TextField,
@@ -28,8 +27,7 @@ import {
 
 const priceModes = [
   { value: 'KEEP', label: '保持不变' },
-  { value: 'TEMPLATE', label: '使用价格模板' },
-  { value: 'RATES', label: '手动填写' },
+  { value: 'VERSION', label: '选择价格版本' },
   { value: 'CLEAR', label: '清除展示价' },
 ]
 
@@ -68,8 +66,8 @@ function SavedMarketPrice({
   model: CatalogModel
   templateName?: string
 }) {
-  const rates = ratesToRows(model.listRates)
-  const version = model.listPriceVersionId
+  const rates = ratesToRows(model.marketPrice?.rates)
+  const version = model.marketPriceVersionId
 
   return (
     <section
@@ -84,7 +82,7 @@ function SavedMarketPrice({
           items={[
             {
               label: '价格来源',
-              value: version ? '已保存的价格版本' : '手动填写',
+              value: '已保存的价格版本',
             },
             ...(templateName
               ? [{ label: '关联模板', value: templateName }]
@@ -94,7 +92,7 @@ function SavedMarketPrice({
               : []),
             ...rates.map(({ dimension, price, per }) => ({
               label: dimension,
-              value: `${price} ${model.currency} / ${per}`,
+              value: `${price} ${model.marketPrice?.currency ?? ''} / ${per}`,
             })),
           ]}
         />
@@ -210,7 +208,7 @@ function SavedAdaptiveRouting({ model }: { model: CatalogModel }) {
 export function ModelDialog({ model, onClose }: ModelDialogProps) {
   const templates = usePricingTemplates('CUSTOMER')
   const defaults = modelFormDefaults(model)
-  const savedVersion = model?.listPriceVersionId
+  const savedVersion = model?.marketPriceVersionId
   const savedTemplate = savedVersion
     ? templates.templates.find(
         (template) => template.currentPriceVersionId === savedVersion
@@ -222,14 +220,19 @@ export function ModelDialog({ model, onClose }: ModelDialogProps) {
       description={
         model
           ? '展示价只影响模型市场，不会改变实际计费。实际价格由路由决定。'
-          : '如果名称已存在，保存会覆盖原模型。需要同时配置路由时，请使用“模型接入”。'
+          : '模型名称必须唯一。需要同时配置路由时，请使用「模型接入」。'
       }
       wide
       schema={modelFormSchema}
       defaultValues={defaults}
       successText='模型已保存'
       refresh={['models']}
-      onSubmit={(values) => catalogApi.saveModel(toModelInput(values, model))}
+      onSubmit={(values) => {
+        const { name, ...settings } = toModelInput(values, model)
+        return model
+          ? catalogApi.updateModel(model.name, settings)
+          : catalogApi.createModel({ name, ...settings })
+      }}
       onClose={onClose}
     >
       {({ control, watch, setValue }) => {
@@ -292,31 +295,14 @@ export function ModelDialog({ model, onClose }: ModelDialogProps) {
                 templateName={savedTemplate?.name}
               />
             )}
-            {priceMode === 'TEMPLATE' && (
+            {priceMode === 'VERSION' && (
               <div className='full'>
                 <ComboboxField
                   control={control}
-                  name='list_price_template_id'
-                  label='价格模板'
-                  options={templates.options}
+                  name='market_price_version_id'
+                  label='价格版本'
+                  options={templates.priceOptions}
                   loading={templates.loading}
-                />
-              </div>
-            )}
-            {(priceMode === 'RATES' || priceMode === 'CLEAR') && (
-              <CurrencyField
-                control={control}
-                name='currency'
-                label='展示价币种'
-                existingCodes={[defaults.currency]}
-              />
-            )}
-            {priceMode === 'RATES' && (
-              <div className='full'>
-                <RatesField
-                  control={control}
-                  name='list_rates'
-                  label='展示价'
                 />
               </div>
             )}

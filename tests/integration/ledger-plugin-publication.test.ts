@@ -46,12 +46,12 @@ test("symptom: concurrent channel edit and provider publication deadlock over th
       id: channelA.id,
       account_id: accountA.id,
       name: channelA.name,
-      kind: channelA.kind,
+      adapter_version_id: channelA.adapter_version_id,
       base_url: channelA.base_url,
       rpm: 27,
       concurrency: channelA.concurrency,
     };
-    const target = { channel_id: channelA.id, provider_plugin_id: channelA.provider_plugin_id! };
+    const target = { channel_id: channelA.id, adapter_version_id: channelA.adapter_version_id! };
     const command = releaseAt(await catalog.getEpoch(), [{ before: target, after: target }]);
     try {
       await db`
@@ -87,15 +87,15 @@ test("symptom: concurrent channel edit and provider publication deadlock over th
       const outcomes = await done!;
       for (const outcome of outcomes) if (outcome.status === "rejected") throw outcome.reason;
       const [channel] = await db`
-        SELECT rpm, provider_plugin_id FROM public.channels WHERE id = ${input.id}
+        SELECT rpm, adapter_version_id FROM public.channels WHERE id = ${input.id}
       `;
-      expect(channel).toEqual({ rpm: 27, provider_plugin_id: target.provider_plugin_id });
+      expect(channel).toEqual({ rpm: 27, adapter_version_id: target.adapter_version_id });
       const events = await db`
         SELECT event_id FROM public.outbox_events WHERE kind = 'catalog.channel_bindings_changed'
       `;
       expect(events).toHaveLength(1);
 
-      const originalProvider = await catalog.getPlugin(target.provider_plugin_id);
+      const originalProvider = await catalog.getPlugin(target.adapter_version_id);
       const replacement = await catalog.upsertPlugin({
         name: "fixture-provider-replacement",
         version: "1",
@@ -112,25 +112,25 @@ test("symptom: concurrent channel edit and provider publication deadlock over th
         [
           {
             before: target,
-            after: { ...target, provider_plugin_id: replacement.id },
+            after: { ...target, adapter_version_id: replacement.id },
           },
         ],
         (writer) => createCatalogRepository(writer).upsertChannel({ ...input, rpm: 53 }),
         async (published) => {
           const revision = Number(prior!.revision) + (published ? 2 : 1);
           const [binding] =
-            await db`SELECT rpm, provider_plugin_id, config_revision::int AS revision
+            await db`SELECT rpm, adapter_version_id, config_revision::int AS revision
           FROM public.channels WHERE id = ${input.id}`;
           expect(binding).toEqual({
             rpm: 53,
-            provider_plugin_id: published ? replacement.id : target.provider_plugin_id,
+            adapter_version_id: published ? replacement.id : target.adapter_version_id,
             revision,
           });
           expect((await catalog.getPlugin(replacement.id))?.enabled).toBe(published);
           const updates = await db`SELECT payload FROM public.outbox_events
           WHERE kind = 'catalog.channel_bindings_changed'
           AND payload->'bindings'->0->>'id' = ${input.id}
-          AND payload->'bindings'->0->>'provider_plugin_id' = ${replacement.id}`;
+          AND payload->'bindings'->0->>'adapter_version_id' = ${replacement.id}`;
           expect(updates).toEqual(
             published
               ? [
@@ -139,7 +139,7 @@ test("symptom: concurrent channel edit and provider publication deadlock over th
                       bindings: [
                         {
                           id: input.id,
-                          provider_plugin_id: replacement.id,
+                          adapter_version_id: replacement.id,
                           config_revision: revision,
                         },
                       ],
@@ -196,7 +196,7 @@ test("symptom: route content and tokenizer bindings deadlock against concurrent 
         id: routeId,
         model_name: model,
         upstream_model: model,
-        operations: ["chat"] as ["chat"],
+        operation_allowlist: ["chat"] as ["chat"],
         channel_id: channelA.id,
         billing_price_id: billingPrice.id,
         cost_version_id: costPrice.id,
@@ -353,7 +353,7 @@ test.each(["stale_revision", "invalid_plugin_binding"] as const)(
         id,
         model_name: "gpt-4o",
         upstream_model: "first-model",
-        operations: ["chat"] as "chat"[],
+        operation_allowlist: ["chat"] as "chat"[],
         channel_id: channelA.id,
         billing_price_id: billingPrice.id,
         cost_version_id: costPrice.id,
@@ -391,15 +391,15 @@ test.each(["stale_revision", "invalid_plugin_binding"] as const)(
     }),
 );
 
-test.each(["stale_revision", "binding_event", "invalid_channel_secret"] as const)(
+test.each(["stale_revision", "same_adapter", "invalid_channel_secret"] as const)(
   "property: concurrent creation of the same channel preserves %s",
   (scenario) =>
     withLedgerDb(async (db, url) => {
       const { accountA, catalog, channelA } = await seedFixture(db);
       const before = await catalog.getEpoch();
       const id = crypto.randomUUID();
-      const provider = channelA.provider_plugin_id!;
-      const firstBound = scenario === "invalid_channel_secret";
+      const provider = channelA.adapter_version_id!;
+      const changedOrigin = scenario === "invalid_channel_secret";
       const common = {
         id,
         account_id: accountA.id,
@@ -414,50 +414,45 @@ test.each(["stale_revision", "binding_event", "invalid_channel_secret"] as const
         (connection) =>
           createCatalogRepository(connection).upsertChannel({
             ...common,
-            kind: firstBound ? "openai" : "unbound-fixture",
+            adapter_version_id: provider,
             base_url: "https://one.invalid/v1",
-            enabled: firstBound,
+            state: "DRAFT",
             source_revision: 7,
           }),
         (connection) =>
           createCatalogRepository(connection).upsertChannel({
             ...common,
             id: id.toUpperCase(),
-            kind: "openai",
-            base_url: firstBound ? "https://two.invalid/v1" : "https://one.invalid/v1",
-            provider_plugin_id: provider,
+            base_url: changedOrigin ? "https://two.invalid/v1" : "https://one.invalid/v1",
+            adapter_version_id: provider,
             source_revision: scenario === "stale_revision" ? 6 : 8,
           }),
       );
       expect(created).toMatchObject({ status: "fulfilled", value: { source_revision: 7 } });
-      const binding = scenario === "binding_event";
+      const binding = scenario === "same_adapter";
       if (binding) {
         expect(raced).toMatchObject({
           status: "fulfilled",
-          value: { id, provider_plugin_id: provider, source_revision: 8, config_revision: 2 },
+          value: { id, adapter_version_id: provider, source_revision: 8, config_revision: 2 },
         });
       } else {
         expect(raced).toMatchObject({ status: "rejected", reason: { code: scenario } });
       }
       expect(await catalog.getEpoch()).toBe(before + (binding ? 2 : 1));
       const [channel] = await db`
-        SELECT source_revision, config_revision::text, base_url, provider_plugin_id
+        SELECT source_revision, config_revision::text, base_url, adapter_version_id
         FROM public.channels WHERE id = ${id}
       `;
       expect(channel).toEqual({
         source_revision: binding ? 8 : 7,
         config_revision: binding ? "2" : "1",
         base_url: "https://one.invalid/v1",
-        provider_plugin_id: binding || firstBound ? provider : null,
+        adapter_version_id: provider,
       });
       const events = await db`
         SELECT payload FROM public.outbox_events
         WHERE kind = 'catalog.channel_bindings_changed' AND payload->'bindings'->0->>'id' = ${id}
       `;
-      expect(events).toEqual(
-        binding
-          ? [{ payload: { bindings: [{ id, provider_plugin_id: provider, config_revision: 2 }] } }]
-          : [],
-      );
+      expect(events).toEqual([]);
     }),
 );

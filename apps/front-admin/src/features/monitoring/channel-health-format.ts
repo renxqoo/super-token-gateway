@@ -329,7 +329,10 @@ export function formatStatusSlotRange(
 
 export type ModelFamilyKey = 'Claude' | 'GPT' | 'Gemini' | 'Other'
 
-export function inferModelFamily(model: string, kind?: string): ModelFamilyKey {
+export function inferModelFamily(
+  model: string,
+  adapterName?: string | null
+): ModelFamilyKey {
   const normalizedModel = model.toLowerCase()
   if (normalizedModel.includes('claude')) return 'Claude'
   if (normalizedModel.includes('gemini')) return 'Gemini'
@@ -339,7 +342,7 @@ export function inferModelFamily(model: string, kind?: string): ModelFamilyKey {
   ) {
     return 'GPT'
   }
-  const normalizedKind = (kind ?? '').toLowerCase()
+  const normalizedKind = (adapterName ?? '').toLowerCase()
   if (normalizedKind.includes('anthropic')) return 'Claude'
   if (normalizedKind.includes('gemini') || normalizedKind.includes('vertex')) {
     return 'Gemini'
@@ -378,15 +381,15 @@ export function buildFallbackRoutesFromChannels(
   return channels.map((ch, index) => ({
     route_id: ch.channel_id,
     model: ch.channel_name,
-    upstream_model: ch.kind,
+    upstream_model: ch.adapter_name ?? '',
     channel_id: ch.channel_id,
     channel_name: ch.channel_name,
     account_id: ch.account_id,
-    account_name: ch.kind,
-    kind: ch.kind,
+    account_name: ch.account_id,
+    adapter_name: ch.adapter_name,
     priority: index + 1,
     weight: 100,
-    enabled: ch.enabled,
+    enabled: ch.channel_state === 'ACTIVE',
     effective_status: ch.effective_status,
     state: ch.state,
     open_remaining_ms: ch.open_remaining_ms,

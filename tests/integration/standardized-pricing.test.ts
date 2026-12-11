@@ -1,10 +1,10 @@
+import { builtinAdapterVersionId } from "../fixtures/provider-adapters.ts";
 import { expect, test } from "bun:test";
 import { createGatewayRuntime } from "@gateway/gateway";
 import { db, internalCall, makeConfig, registerGatewayFixture } from "./gateway-fixture.ts";
 import { registerStandardizedPricingFailoverRbacCases } from "./standardized-pricing-failover-rbac-cases.ts";
 import { registerStandardizedPricingFxRolesCases } from "./standardized-pricing-fx-roles-cases.ts";
 import { registerStandardizedPricingStreamToolsCases } from "./standardized-pricing-stream-tools-cases.ts";
-
 registerGatewayFixture();
 registerStandardizedPricingFxRolesCases();
 registerStandardizedPricingStreamToolsCases();
@@ -80,7 +80,7 @@ test("Standardized pricing E2E: CLIFF >200K + reasoning_rate + PROGRESSIVE + dry
     });
     const channel = await adminCall(runtime, "PUT", "/internal/v1/channels", {
       account_id: account.id,
-      kind: "openai",
+      adapter_version_id: builtinAdapterVersionId("openai"),
       name: "cliff-chan",
       base_url: upstream.url.origin,
       api_key: "sk-cliff",
@@ -154,7 +154,7 @@ test("Standardized pricing E2E: CLIFF >200K + reasoning_rate + PROGRESSIVE + dry
       model_name: "gpt-cliff",
       channel_id: channel.id,
       upstream_model: "gpt-cliff",
-      operations: ["chat"],
+      operation_allowlist: ["chat"],
       billing_price_id: cliffCustomerPrice.id,
       cost_version_id: cliffSupplierPrice.id,
     });
@@ -178,7 +178,7 @@ test("Standardized pricing E2E: CLIFF >200K + reasoning_rate + PROGRESSIVE + dry
       model_name: "gpt-prog",
       channel_id: channel.id,
       upstream_model: "gpt-prog",
-      operations: ["chat"],
+      operation_allowlist: ["chat"],
       billing_price_id: progCustomerPrice.id,
       cost_version_id: cliffSupplierPrice.id,
     });
@@ -347,7 +347,7 @@ test("Standardized pricing E2E: Media MATRIX + Quantizer + min_charge_atoms + un
     });
     const channel = await adminCall(runtime, "PUT", "/internal/v1/channels", {
       account_id: account.id,
-      kind: "openai",
+      adapter_version_id: builtinAdapterVersionId("openai"),
       name: "media-chan",
       base_url: upstream.url.origin,
       api_key: "sk-media",
@@ -396,7 +396,7 @@ test("Standardized pricing E2E: Media MATRIX + Quantizer + min_charge_atoms + un
       model_name: "gpt-image-matrix",
       channel_id: channel.id,
       upstream_model: "gpt-image-matrix",
-      operations: ["images"],
+      operation_allowlist: ["images"],
       billing_price_id: imageCustomerPrice.id,
       cost_version_id: imageSupplierPrice.id,
     });
@@ -422,7 +422,7 @@ test("Standardized pricing E2E: Media MATRIX + Quantizer + min_charge_atoms + un
       model_name: "whisper-quant",
       channel_id: channel.id,
       upstream_model: "whisper-quant",
-      operations: ["transcription"],
+      operation_allowlist: ["transcription"],
       billing_price_id: audioCustomerPrice.id,
       cost_version_id: audioSupplierPrice.id,
     });
@@ -573,7 +573,7 @@ test("Standardized pricing E2E: Modifiers (TOU + service_tier + customer_group_i
     });
     const channel = await adminCall(runtime, "PUT", "/internal/v1/channels", {
       account_id: account.id,
-      kind: "openai",
+      adapter_version_id: builtinAdapterVersionId("openai"),
       name: "mod-chan",
       base_url: upstream.url.origin,
       api_key: "sk-mod",
@@ -615,7 +615,7 @@ test("Standardized pricing E2E: Modifiers (TOU + service_tier + customer_group_i
       model_name: "gpt-mod",
       channel_id: channel.id,
       upstream_model: "gpt-mod",
-      operations: ["chat", "responses"],
+      operation_allowlist: ["chat", "responses"],
       billing_price_id: baseCustPrice.id,
       cost_version_id: baseSupPrice.id,
     });

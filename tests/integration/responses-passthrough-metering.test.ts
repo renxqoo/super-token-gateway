@@ -164,7 +164,7 @@ test.each([
       const ceilings = { input_tokens: "400", output_tokens: "100" };
       const num = (n: number) => ({ numerator: String(n), denominator: "1" });
       const { key, model, billingAccountId, holdsByState } = await setup(runtime, [upstream], {
-        providerPluginId: String(plugin.data.id),
+        adapterVersionId: String(plugin.data.id),
         operation: "responses",
         prices: {
           customer: { rates: { input_tokens: num(7), output_tokens: num(13) }, ceilings },

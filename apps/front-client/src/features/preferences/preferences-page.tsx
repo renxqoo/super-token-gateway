@@ -125,7 +125,6 @@ export function PreferencesPage() {
                         control={control}
                         name='allowed_providers_text'
                         label='仅允许的供应商（每行一个，留空表示不限）'
-                        description='例如每行填写 deepseek、minimax。'
                         rows={4}
                       />
                       <TextareaField

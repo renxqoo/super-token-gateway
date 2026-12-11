@@ -1,3 +1,4 @@
+import { builtinAdapterVersionId } from "../fixtures/provider-adapters.ts";
 import { expect, test } from "bun:test";
 import { createGatewayRuntime } from "@gateway/gateway";
 import { SQL } from "bun";
@@ -20,7 +21,7 @@ test("timed runtime override expires_at does not expire early under non-UTC runt
   try {
     await runtime.start();
     const call = async (m: string, p: string, b?: unknown) => {
-      const r = await internalCall(runtime.internalApp, m, p, b);
+      const r = await internalCall(runtime.internalApp, m, p, b, runtime.db);
       expect(r.status, JSON.stringify(r.data)).toBe(200);
       return r.data;
     };
@@ -32,7 +33,7 @@ test("timed runtime override expires_at does not expire early under non-UTC runt
     const ch = await call("PUT", "/internal/v1/channels", {
       account_id: acc.id,
       name: `tz-ch-${tag}`,
-      kind: "openai_compatible",
+      adapter_version_id: builtinAdapterVersionId("openai_compatible"),
       base_url: "http://127.0.0.1:19999/unused",
       api_key: "sk-tz",
       rpm: 600,
@@ -77,7 +78,7 @@ test("summary API returns aligned per-channel red/amber/green timeline slots fro
   try {
     await runtime.start();
     const call = async (m: string, p: string, b?: unknown) => {
-      const r = await internalCall(runtime.internalApp, m, p, b);
+      const r = await internalCall(runtime.internalApp, m, p, b, runtime.db);
       expect(r.status, JSON.stringify(r.data)).toBe(200);
       return r.data;
     };
@@ -89,7 +90,7 @@ test("summary API returns aligned per-channel red/amber/green timeline slots fro
     const ch = await call("PUT", "/internal/v1/channels", {
       account_id: acc.id,
       name: `tl-ch-${tag}`,
-      kind: "openai_compatible",
+      adapter_version_id: builtinAdapterVersionId("openai_compatible"),
       base_url: "http://127.0.0.1:19999/unused",
       api_key: "sk-tl",
       rpm: 600,

@@ -85,8 +85,23 @@ export const useBillingAccounts = () =>
 export const useChannels = () =>
   useEntityList('channels', 'all', loadChannels, namedOption)
 
-export const useUpstreamAccounts = () =>
-  useEntityList('upstream-accounts', 'all', loadUpstreams, namedOption)
+export function useUpstreamAccounts() {
+  const { rows, loading } = useEntityList(
+    'upstream-accounts',
+    'all',
+    loadUpstreams,
+    namedOption
+  )
+  const options = useMemo(() => {
+    const counts = new Map<string, number>()
+    for (const { name } of rows) counts.set(name, (counts.get(name) ?? 0) + 1)
+    return rows.map(({ name, id }) => ({
+      value: id,
+      label: (counts.get(name) ?? 0) > 1 ? `${name}（${id.slice(-8)}）` : name,
+    }))
+  }, [rows])
+  return { options, rows, loading }
+}
 
 export const useModels = () =>
   useEntityList('models', 'all', loadModels, modelOption)

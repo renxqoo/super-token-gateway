@@ -282,6 +282,8 @@ test("symptom: a legitimate WASM output batch is rejected as excessive prelude m
     const content = "a".repeat(length);
     const result = await invokeInference("data: large\n\ndata: complete\n\n", {
       stream: true,
+      modelMaxOutputTokens: 450_000,
+      fields: { max_tokens: 450_000 },
       wasmStreamEvent(data) {
         return data === "large"
           ? { chunks: Array.from({ length: count }, () => chat({ content })) }

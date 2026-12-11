@@ -1,3 +1,4 @@
+import { builtinAdapterVersionId } from "../fixtures/provider-adapters.ts";
 import { test } from "bun:test";
 import assert from "node:assert/strict";
 import { seedFixture, withLedgerDb } from "./ledger-fixture.ts";
@@ -30,7 +31,7 @@ test("source revisions retain the maximum revision and its payload under every o
             : f.catalog.upsertChannel({
                 ...common,
                 account_id: f.accountA.id,
-                kind: "openai",
+                adapter_version_id: builtinAdapterVersionId("openai"),
                 base_url: "https://unit.invalid",
                 secret_ciphertext: "fixture",
               });

@@ -390,6 +390,14 @@ export function createTransactionalHoldBatch(
 
         const supplierHold: SupplierHoldEntry = {
           attempt_id: item.attempt_id,
+          ...(item.usage_authorization && {
+            usage_authorization: {
+              ...item.usage_authorization,
+              ...(effectiveOutputBound !== undefined && {
+                output_tokens: String(effectiveOutputBound),
+              }),
+            },
+          }),
           ...(item.supplier_cost_version_id
             ? { cost_version_id: item.supplier_cost_version_id }
             : {}),

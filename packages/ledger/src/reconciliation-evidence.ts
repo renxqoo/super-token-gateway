@@ -21,35 +21,22 @@ import {
   type StoredSupplierHoldEntry,
 } from "./supplier-reservations.ts";
 import { priceSettlement } from "./settlement-pricing.ts";
+import {
+  completeFlatReceiptUsage,
+  hasValidPriceAdjustment,
+  receiptUsageAuthorized,
+} from "./reconciliation-usage.ts";
 import { resolveSupplierAttemptInTx, scalePricingRates } from "./reconciliation.ts";
+import {
+  createReconciliationDiscovery,
+  discoverSupplierReceiptTarget,
+  type SupplierReceiptScope,
+  type SupplierReceiptTarget,
+} from "./reconciliation-discovery.ts";
 import type { LeaseManager } from "./lease-manager.ts";
-import { parseAtoms, postgresState, UUID_PATTERN, withPgConcurrencyRetry } from "./funds.ts";
+import { postgresState, UUID_PATTERN, withPgConcurrencyRetry } from "./funds.ts";
 
 const RECEIPT_CONSTRAINT_SQLSTATES = new Set(["22003", "23514", "23503", "22P02", "23505"]);
-
-function hasValidPriceAdjustment(
-  adjustment: unknown,
-): adjustment is NonNullable<StoredSupplierHoldEntry["customer_price_adjustment"]> {
-  if (typeof adjustment !== "object" || adjustment === null || Array.isArray(adjustment))
-    return false;
-  const { override_id, discount_numerator, discount_denominator } = adjustment as Record<
-    string,
-    unknown
-  >;
-  if (override_id !== null && (typeof override_id !== "string" || !UUID_PATTERN.test(override_id)))
-    return false;
-  if (
-    discount_numerator !== null &&
-    (typeof discount_numerator !== "string" || (parseAtoms(discount_numerator) ?? 0n) <= 0n)
-  )
-    return false;
-  if (
-    discount_denominator !== null &&
-    (typeof discount_denominator !== "string" || (parseAtoms(discount_denominator) ?? 0n) <= 0n)
-  )
-    return false;
-  return true;
-}
 
 type ReceiptRow = {
   attempt_id: string;
@@ -143,19 +130,42 @@ async function settleAuthorizedCustomer(
           price.currency === attempt.supplier_pricing_snapshot.base_currency)),
   );
   if (!customer || !supplier) return "historical_price_unavailable";
-  const usage = evidence.customer_usage;
+  const rawUsage = evidence.customer_usage;
   const adjustment = attempt.customer_price_adjustment;
   const customerSnapshot = attempt.customer_pricing_snapshot;
   const supplierSnapshot = attempt.supplier_pricing_snapshot;
   const effectiveBasis = customerSnapshot ? customerSnapshot.basis : customer.basis;
+  const billingPricing = {
+    currency: customerSnapshot?.currency ?? customer.currency,
+    rates: scalePricingRates(
+      customer.rates,
+      adjustment.discount_numerator,
+      adjustment.discount_denominator,
+    ),
+  };
+  const usage =
+    !customerSnapshot && effectiveBasis === "PROVIDER_USAGE"
+      ? completeFlatReceiptUsage(rawUsage, billingPricing)
+      : rawUsage;
   if (
-    (customerSnapshot
-      ? !hasCompleteSnapshotUsage(customerSnapshot, usage)
-      : customer.basis === "PROVIDER_USAGE" &&
-        Object.keys(customer.rates).some((metric) => usage[metric as keyof Usage] === undefined)) ||
+    !usage ||
+    (customerSnapshot && !hasCompleteSnapshotUsage(customerSnapshot, usage)) ||
     (effectiveBasis === "INPUT_CHARACTERS" && usage.characters === undefined)
   )
     return "incomplete_customer_usage";
+  if (
+    attempt.usage_authorization &&
+    !(await receiptUsageAuthorized(
+      tx,
+      hold.request_id,
+      attempt.attempt_id,
+      usage,
+      attempt.usage_authorization,
+      effectiveBasis === "PROVIDER_USAGE" ||
+        (supplierSnapshot?.basis ?? supplier.basis) === "PROVIDER_USAGE",
+    ))
+  )
+    return "customer_authorization_exceeded";
   const item: CommitTerminalInput = {
     request_id: hold.request_id,
     selected_attempt_id: attempt.attempt_id,
@@ -166,14 +176,7 @@ async function settleAuthorizedCustomer(
     discount_denominator: adjustment.discount_denominator,
     cost_version_id: supplier.id,
     usage,
-    billing_pricing: {
-      currency: customerSnapshot ? customerSnapshot.currency : customer.currency,
-      rates: scalePricingRates(
-        customer.rates,
-        adjustment.discount_numerator,
-        adjustment.discount_denominator,
-      ),
-    },
+    billing_pricing: billingPricing,
     billing_basis: effectiveBasis,
     ...(usage.characters === undefined ? {} : { input_characters: usage.characters }),
     supplier_pricing: { currency: attempt.currency, rates: supplier.rates },
@@ -275,6 +278,69 @@ async function insertReceipt(tx: SQL, input: ReconciliationReceipt, identityConf
       ${identityConflict ? "REVIEW" : "PENDING"}, ${identityConflict ? "conflicting_receipt_identity" : null})
     ON CONFLICT DO NOTHING RETURNING attempt_id`;
   return created !== undefined;
+}
+
+type SupplierReceiptEvidence = SupplierReceiptScope &
+  Pick<ReconciliationReceipt, "evidence_ref" | "actor"> &
+  ({ verdict: "NOT_EXECUTED" } | { verdict: "FINAL"; supplier_cost_atoms: string });
+
+export async function submitReceiptInTx(
+  tx: SQL,
+  receipt: ReconciliationReceipt,
+  unresolvedOnly = false,
+) {
+  const input = {
+    ...receipt,
+    request_id: receipt.request_id.toLowerCase(),
+    attempt_id: receipt.attempt_id.toLowerCase(),
+    account_id: receipt.account_id.toLowerCase(),
+    channel_id: receipt.channel_id.toLowerCase(),
+  };
+  const [hold] = await tx<Pick<UnknownHoldRow, "supplier_holds" | "state">[]>`
+  SELECT supplier_holds::text, state FROM public.billing_holds
+  WHERE request_id=${input.request_id} FOR NO KEY UPDATE`;
+  const attempts = hold ? decodeSupplierHolds(hold.supplier_holds) : undefined;
+  const attempt = findSupplierAttempt(attempts, input.attempt_id);
+  if (!attempt || !identifiesAttempt(attempt, input))
+    return { status: "identity_conflict" as const };
+  if (
+    unresolvedOnly &&
+    attempt.state !== "UNKNOWN" &&
+    !(hold?.state === "UNKNOWN" && attempt.state === "HELD")
+  )
+    return { status: "identity_conflict" as const };
+  if (!attempt.provider_request_id && !input.match_reason)
+    return { status: "match_evidence_required" as const };
+  if (await insertReceipt(tx, input, false)) return { status: "accepted" as const };
+  const existing = await tx<
+    ReceiptRow[]
+  >`SELECT *, supplier_cost_atoms::text FROM public.billing_reconciliation_receipts
+  WHERE attempt_id=${input.attempt_id} OR (NOT identity_conflict AND account_id=${input.account_id}
+    AND channel_id=${input.channel_id} AND currency=${input.currency}
+    AND (provider_request_id=${input.provider_request_id} OR evidence_ref=${input.evidence_ref}))`;
+  if (existing.some((row) => row.identity_conflict)) return { status: "receipt_conflict" as const };
+  if (existing.length === 1 && sameSupplierReceipt(existing[0]!, input)) {
+    const original = existing[0]!;
+    const usage = input.verdict === "FINAL" ? input.customer_usage : undefined;
+    if (usage === undefined || canonical(original.customer_usage) === canonical(usage))
+      return { status: "replayed" as const, state: original.state };
+    if (
+      original.customer_usage === null &&
+      (original.state === "PENDING" || original.state === "APPLIED") &&
+      hold?.state === "UNKNOWN"
+    ) {
+      await tx`UPDATE public.billing_reconciliation_receipts SET customer_usage=${usage}::jsonb,
+      customer_actor=${input.actor}, state='PENDING', result=NULL, reviewed_at=NULL WHERE attempt_id=${input.attempt_id}`;
+      return { status: "accepted" as const };
+    }
+  }
+  if (existing.length)
+    await tx`UPDATE public.billing_reconciliation_receipts SET state='REVIEW',
+  result='conflicting_receipt', reviewed_at=now()
+  WHERE attempt_id=ANY(${existing.map((row) => row.attempt_id)}::uuid[]) AND state='PENDING'`;
+  if (!existing.some((row) => row.attempt_id === input.attempt_id))
+    await insertReceipt(tx, input, true);
+  return { status: "receipt_conflict" as const };
 }
 
 export function createEvidenceReconciliation(
@@ -436,102 +502,27 @@ export function createEvidenceReconciliation(
   }
 
   return {
-    async claimReconciliationPoll(
-      scope: { account_id: string; channel_id: string; currency: string },
-      intervalMs: number,
-      maxIntervalMs = intervalMs,
-    ) {
-      return db.begin(async (tx) => {
-        const [candidate] = await tx<
-          {
-            request_id: string;
-            attempt_id: string;
-            provider_request_id: string;
-          }[]
-        >`
-          SELECT h.request_id, parsed.attempt_id, a->>'provider_request_id' AS provider_request_id
-          FROM public.billing_holds h
-          CROSS JOIN LATERAL jsonb_array_elements(h.supplier_holds) a
-          CROSS JOIN LATERAL (
-            SELECT CASE WHEN a->>'attempt_id' ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
-              THEN (a->>'attempt_id')::uuid END AS attempt_id
-          ) parsed
-          LEFT JOIN public.billing_reconciliation_polls p ON p.attempt_id=parsed.attempt_id
-          WHERE (h.state='UNKNOWN' OR h.state IN ('SETTLED','RELEASED')
-            AND h.supplier_holds @> '[{"state":"UNKNOWN"}]' AND a->>'state'='UNKNOWN')
-            AND parsed.attempt_id IS NOT NULL
-            AND a->>'state' IN ('HELD','UNKNOWN') AND h.supplier_lease_id IS NULL
-            AND lower(a->>'account_id')=${scope.account_id.toLowerCase()}
-            AND lower(a->>'channel_id')=${scope.channel_id.toLowerCase()}
-            AND a->>'currency'=${scope.currency} AND a->>'provider_request_id' IS NOT NULL
-            AND (p.next_at IS NULL OR p.next_at<=now())
-            AND NOT EXISTS (SELECT 1 FROM public.billing_reconciliation_receipts r
-              WHERE r.attempt_id=parsed.attempt_id)
-          ORDER BY p.next_at NULLS FIRST, h.created_at, h.request_id
-          LIMIT 1 FOR NO KEY UPDATE OF h SKIP LOCKED
-        `;
-        if (!candidate) return null;
-        const [scheduled] =
-          await tx`INSERT INTO public.billing_reconciliation_polls (attempt_id, request_id, next_at)
-          VALUES (${candidate.attempt_id}, ${candidate.request_id}, now()+${intervalMs} * interval '1 millisecond')
-          ON CONFLICT (attempt_id) DO UPDATE SET
-            next_at=now() + LEAST(${maxIntervalMs}::bigint,
-              ${intervalMs}::bigint * (1::bigint << LEAST(public.billing_reconciliation_polls.poll_count, 30))) * interval '1 millisecond',
-            poll_count=LEAST(public.billing_reconciliation_polls.poll_count + 1, 31)
-          WHERE public.billing_reconciliation_polls.next_at<=now() RETURNING attempt_id`;
-        return scheduled ? candidate : null;
-      });
+    ...createReconciliationDiscovery(db),
+
+    submitReconciliationReceipt(receipt: ReconciliationReceipt) {
+      return withPgConcurrencyRetry(() => db.begin((tx) => submitReceiptInTx(tx, receipt)));
     },
 
-    async submitReconciliationReceipt(receipt: ReconciliationReceipt) {
-      const input = {
-        ...receipt,
-        request_id: receipt.request_id.toLowerCase(),
-        attempt_id: receipt.attempt_id.toLowerCase(),
-        account_id: receipt.account_id.toLowerCase(),
-        channel_id: receipt.channel_id.toLowerCase(),
-      };
+    submitDiscoveredSupplierReceipt(
+      receipt: SupplierReceiptEvidence,
+      expected?: SupplierReceiptTarget,
+      transaction?: SQL,
+    ) {
+      async function submit(tx: SQL) {
+        const match = await discoverSupplierReceiptTarget(tx, receipt, expected);
+        if (match.status !== "matched") return match;
+        return submitReceiptInTx(tx, { ...receipt, ...match.target });
+      }
+      if (transaction) return submit(transaction);
       return withPgConcurrencyRetry(() =>
         db.begin(async (tx) => {
-          const [hold] = await tx<Pick<UnknownHoldRow, "supplier_holds" | "state">[]>`
-          SELECT supplier_holds::text, state FROM public.billing_holds
-          WHERE request_id=${input.request_id} FOR NO KEY UPDATE`;
-          const attempts = hold ? decodeSupplierHolds(hold.supplier_holds) : undefined;
-          const attempt = findSupplierAttempt(attempts, input.attempt_id);
-          if (!attempt || !identifiesAttempt(attempt, input))
-            return { status: "identity_conflict" as const };
-          if (!attempt.provider_request_id && !input.match_reason)
-            return { status: "match_evidence_required" as const };
-          if (await insertReceipt(tx, input, false)) return { status: "accepted" as const };
-          const existing = await tx<
-            ReceiptRow[]
-          >`SELECT *, supplier_cost_atoms::text FROM public.billing_reconciliation_receipts
-          WHERE attempt_id=${input.attempt_id} OR (NOT identity_conflict AND account_id=${input.account_id}
-            AND (provider_request_id=${input.provider_request_id} OR evidence_ref=${input.evidence_ref}))`;
-          if (existing.some((row) => row.identity_conflict))
-            return { status: "receipt_conflict" as const };
-          if (existing.length === 1 && sameSupplierReceipt(existing[0]!, input)) {
-            const original = existing[0]!;
-            const usage = input.verdict === "FINAL" ? input.customer_usage : undefined;
-            if (usage === undefined || canonical(original.customer_usage) === canonical(usage))
-              return { status: "replayed" as const, state: original.state };
-            if (
-              original.customer_usage === null &&
-              (original.state === "PENDING" || original.state === "APPLIED") &&
-              hold?.state === "UNKNOWN"
-            ) {
-              await tx`UPDATE public.billing_reconciliation_receipts SET customer_usage=${usage}::jsonb,
-              customer_actor=${input.actor}, state='PENDING', result=NULL, reviewed_at=NULL WHERE attempt_id=${input.attempt_id}`;
-              return { status: "accepted" as const };
-            }
-          }
-          if (existing.length)
-            await tx`UPDATE public.billing_reconciliation_receipts SET state='REVIEW',
-          result='conflicting_receipt', reviewed_at=now()
-          WHERE attempt_id=ANY(${existing.map((row) => row.attempt_id)}::uuid[]) AND state='PENDING'`;
-          if (!existing.some((row) => row.attempt_id === input.attempt_id))
-            await insertReceipt(tx, input, true);
-          return { status: "receipt_conflict" as const };
+          await tx`SET LOCAL statement_timeout = 1500`;
+          return submit(tx);
         }),
       );
     },

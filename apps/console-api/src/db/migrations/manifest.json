@@ -144,6 +144,66 @@
       "version": 2026120901,
       "path": "./migrations/0028_enterprise_membership_history_indexes.sql",
       "checksum": "31b9777b2b66df8224a01616f7567b884008e70237dace354aeb72bdb90c6bc4"
+    },
+    {
+      "version": 2026121001,
+      "path": "./migrations/0029_channel_onboarding.sql",
+      "checksum": "2fe76d39412093cdf8feb47c614e9c266689cc9cc6c21f4475b30c6a8d657b63"
+    },
+    {
+      "version": 2026121002,
+      "path": "./migrations/0030_model_capabilities.sql",
+      "checksum": "daeaa9dd1d5dddc06414080ad77d43267a1d367ff2dc6f12e3843b1676be4741"
+    },
+    {
+      "version": 2026121003,
+      "path": "./migrations/0031_route_first_content_timeout.sql",
+      "checksum": "ddee11215a20071473e3f57f872d4d4071d1e69a6e8fd0214c79083632b40da0"
+    },
+    {
+      "version": 2026121004,
+      "path": "./migrations/0032_model_creation_identity.sql",
+      "checksum": "f1ed2ecec510482ccaa976bc2bfe86bfcc477253c81f309bb329eca6449f4717"
+    },
+    {
+      "version": 2026121005,
+      "path": "./migrations/0033_route_operation_allowlist.sql",
+      "checksum": "739cef3ec15d3d2e2301805752afc01ac77b68030208f694a2c13e83092a8b78"
+    },
+    {
+      "version": 2026121006,
+      "path": "./migrations/0034_upstream_account_name.sql",
+      "checksum": "f5cfcbdebaa7a6c5208585e44dc43fd5439359ea02c2671468a78fb34628d3f3"
+    },
+    {
+      "version": 2026121007,
+      "path": "./migrations/0035_channel_adapter_version.sql",
+      "checksum": "ddf7e74f6af2bb2a107b378d9703e27f7d36b92e1ead43445a636d18e3dab2be"
+    },
+    {
+      "version": 2026121008,
+      "path": "./migrations/0036_model_market_price.sql",
+      "checksum": "c9fa8a9755540467b30fa1c3b69c0f47f9373f2ff55747796fda14533bf738eb"
+    },
+    {
+      "version": 2026121009,
+      "path": "./migrations/0037_model_context_length.sql",
+      "checksum": "cb87cb8ebf38ea97cf4f4df3dc1ea38dd75e35717e02b9bb1e72b711d2addd95"
+    },
+    {
+      "version": 2026121010,
+      "path": "./migrations/0038_channel_accounting_projection.sql",
+      "checksum": "f5773d9e1d94b10e6d48d7bacd5922b95bd1a126a87dc29346d8929ce556e080"
+    },
+    {
+      "version": 2026121011,
+      "path": "./migrations/0039_channel_lifecycle.sql",
+      "checksum": "5adee975d229f8a9cd1b32c20382124d7e41c5faa075bf0aa23e6a6db1ebc9ce"
+    },
+    {
+      "version": 2026121012,
+      "path": "./migrations/0040_pending_model_configuration.sql",
+      "checksum": "682a8ac21c11439545ac10f9faeeab0c903f2807abdfacfaf2fb8cf12f5f9971"
     }
   ]
 }

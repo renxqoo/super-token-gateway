@@ -1,7 +1,7 @@
 import type { SQL } from "bun";
 import type { Context, MiddlewareHandler } from "hono";
 import { z } from "zod";
-import { assertKnownQueryParameters, GatewayError } from "@gateway/contracts";
+import { assertKnownQueryParameters, GatewayError, pricingSchema } from "@gateway/contracts";
 import { AMOUNT_DECIMALS, formatAtomsToDecimal, parseDecimalToAtoms } from "@gateway/kernel";
 import { operations } from "@gateway/ai/values";
 import {
@@ -42,6 +42,19 @@ export const signedAtomsSchema = z.string().regex(/^-?[1-9][0-9]{0,37}$/);
 export const positiveDecimalSchema = z.string().regex(/^(0|[1-9][0-9]{0,19})(\.[0-9]{1,18})?$/);
 export const signedDecimalSchema = z.string().regex(/^-?(0|[1-9][0-9]{0,19})(\.[0-9]{1,18})?$/);
 export const operationEnum = z.enum(operations);
+
+export function validatePricingRates(currency: string, rates: unknown, ctx: z.RefinementCtx) {
+  const res = pricingSchema.safeParse({ currency, rates });
+  if (!res.success) {
+    for (const issue of res.error.issues) {
+      ctx.addIssue({
+        code: "custom",
+        path: issue.path.length > 0 ? issue.path : ["rates"],
+        message: issue.message,
+      });
+    }
+  }
+}
 
 export function resolveAtomsAmount(
   atoms: string | undefined,
@@ -219,7 +232,8 @@ export function enrichChargeAmountDecimals(raw: Record<string, unknown>) {
 
 export function enrichAdminChargeDecimals(raw: Record<string, unknown>) {
   const amounts = enrichChargeAmountDecimals(raw);
-  const supplierCostAtoms = String(raw.supplierCostAtoms ?? "0");
+  const bookedSupplierCostAtoms = String(raw.supplierCostAtoms ?? "0");
+  const supplierCostAtoms = String(raw.reviewedSupplierCostAtoms ?? bookedSupplierCostAtoms);
   const netRevenue = BigInt(amounts.net_customer_atoms);
   const supplierCurrency = raw.supplierCurrency ?? null;
   const sameCurrency = supplierCurrency === null || supplierCurrency === raw.currency;
@@ -255,6 +269,9 @@ export function enrichAdminChargeDecimals(raw: Record<string, unknown>) {
     net_revenue_decimal: safeFormatAtoms(netRevenue),
     supplier_cost_atoms: supplierCostAtoms,
     supplier_cost_decimal: safeFormatAtoms(supplierCostAtoms),
+    ...(bookedSupplierCostAtoms !== supplierCostAtoms
+      ? { booked_supplier_cost_atoms: bookedSupplierCostAtoms }
+      : {}),
     converted_supplier_cost_atoms: convertedSupplierCostAtoms,
     converted_supplier_cost_decimal:
       convertedSupplierCostAtoms === null ? null : safeFormatAtoms(convertedSupplierCostAtoms),

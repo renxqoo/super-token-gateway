@@ -1,3 +1,4 @@
+import { builtinAdapterVersionId } from "../fixtures/provider-adapters.ts";
 import { expect, spyOn, test } from "bun:test";
 import { createGatewayRuntime } from "@gateway/gateway";
 import {
@@ -38,7 +39,7 @@ test.each([
       account_id: account.data.id,
       name: "manual-probe-" + crypto.randomUUID(),
       base_url: upstream.url + "/minimax",
-      kind: "minimax",
+      adapter_version_id: builtinAdapterVersionId("minimax"),
       api_key: "fixture",
       concurrency: 1,
       rpm: 1,
@@ -132,7 +133,7 @@ test.each([
           account_id: account.data.id,
           name: "probe-channel-" + crypto.randomUUID(),
           base_url: upstream.url + "/openai",
-          kind: "openai",
+          adapter_version_id: builtinAdapterVersionId("openai"),
           api_key: "fixture",
           concurrency: 1,
           rpm: 1,
@@ -140,6 +141,7 @@ test.each([
             health_probe: { success_threshold: 2, interval_ms: 5000, timeout_ms: 500 },
           },
         },
+        runtime.db,
       );
       expect(created).toBe(200);
       const channelId = String(channel.id);

@@ -97,13 +97,24 @@ export function ChargeDetails({ charge }: { charge: Charge }) {
             ),
           },
           {
-            label: '上游成本',
+            label: charge.booked_supplier_cost_atoms
+              ? '复核后上游成本'
+              : '上游成本',
             value: (
               <div className='space-y-0.5'>
                 <Amount
                   atoms={charge.supplier_cost_atoms}
                   currency={supplierCurrency}
                 />
+                {charge.booked_supplier_cost_atoms && (
+                  <div className='text-xs text-muted-foreground'>
+                    原始入账{' '}
+                    <Amount
+                      atoms={charge.booked_supplier_cost_atoms}
+                      currency={supplierCurrency}
+                    />
+                  </div>
+                )}
                 {charge.converted_supplier_cost_atoms &&
                   supplierCurrency &&
                   supplierCurrency !== currency && (

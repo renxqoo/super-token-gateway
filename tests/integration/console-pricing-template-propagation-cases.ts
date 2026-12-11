@@ -28,7 +28,7 @@ export function registerPricingTemplatePropagationCases() {
         name: model,
         display_name: model,
         operations: ["chat"],
-        list_price_template_id: template.data.id,
+        market_price_version_id: template.data.currentPriceVersionId,
       });
     let linking: ReturnType<typeof listing> | undefined;
     let publication: string | undefined;
@@ -66,7 +66,7 @@ export function registerPricingTemplatePropagationCases() {
       });
       expect((await linking)?.status).toBe(201);
       const [market] =
-        await h.conDb`SELECT list_price_version_id::text AS id, (list_rates #>> '{}')::jsonb->'input_tokens'->>'numerator' AS numerator FROM public.model_catalog WHERE name = ${model}`;
+        await h.conDb`SELECT market_price_version_id::text AS id, (p.rates #>> '{}')::jsonb->'input_tokens'->>'numerator' AS numerator FROM public.model_catalog LEFT JOIN public.price_version_snapshots p ON p.id = market_price_version_id WHERE name = ${model}`;
       expect(market).toMatchObject({ id: publication, numerator: "7" });
     } finally {
       await Promise.allSettled([linking]);
@@ -106,7 +106,7 @@ export function registerPricingTemplatePropagationCases() {
         model_name: model,
         channel_id: channelId,
         upstream_model: model,
-        operations: ["chat"],
+        operation_allowlist: ["chat"],
         billing_template_id: previous.id,
         cost_version_id: supplierPriceId,
         retry_policy: { max_attempts: 1 },
@@ -116,16 +116,20 @@ export function registerPricingTemplatePropagationCases() {
       h.setGatewayInterceptor(async (url, init, forward) => {
         if (init?.method === "PUT" && new URL(url).pathname === "/internal/v1/routes") {
           const command = JSON.parse(String(init.body));
-          if (command.id === route.id && command.retry_policy.max_attempts === 0) {
+          if (command.id === route.id && command.retry_policy.max_attempts === 3) {
             paused.resolve();
             await resume.promise;
+            return Response.json(
+              { error: { code: "invalid_route", message: "Route rejected" } },
+              { status: 400 },
+            );
           }
         }
         return forward();
       });
       const edit = check(400, "PATCH", `routes/${route.id}`, {
         billing_template_id: requested.id,
-        retry_policy: { max_attempts: 0 },
+        retry_policy: { max_attempts: 3 },
       });
       let publish: ReturnType<typeof check> | undefined;
       try {
@@ -211,7 +215,7 @@ export function registerPricingTemplatePropagationCases() {
         model_name: model,
         channel_id: channelId,
         upstream_model: model,
-        operations: ["chat"],
+        operation_allowlist: ["chat"],
       };
       const explicit = { billing_price_id: customerPriceId, cost_version_id: supplierPriceId };
       const templateId = method === "PATCH" ? tpl.data.id.toUpperCase() : tpl.data.id;
@@ -365,7 +369,7 @@ export function registerPricingTemplatePropagationCases() {
       name: modelName,
       display_name: `Propagate ${suffix}`,
       operations: ["chat"],
-      list_price_template_id: custTpl.data.id,
+      market_price_version_id: custTpl.data.currentPriceVersionId,
     });
     expect(model.status).toBe(201);
 
@@ -373,7 +377,7 @@ export function registerPricingTemplatePropagationCases() {
       model_name: modelName,
       channel_id: channelId,
       upstream_model: `bound-${suffix}`,
-      operations: ["chat"],
+      operation_allowlist: ["chat"],
       billing_template_id: custTpl.data.id,
       cost_template_id: supTpl.data.id,
     });
@@ -387,7 +391,7 @@ export function registerPricingTemplatePropagationCases() {
         model_name: modelName,
         channel_id: channelId,
         upstream_model: `unrelated-${suffix}`,
-        operations: ["chat"],
+        operation_allowlist: ["chat"],
         billing_price_id: customerPriceId,
         cost_version_id: supplierPriceId,
       },
@@ -398,7 +402,7 @@ export function registerPricingTemplatePropagationCases() {
       model_name: modelName,
       channel_id: channelId,
       upstream_model: `locked-${suffix}`,
-      operations: ["chat"],
+      operation_allowlist: ["chat"],
       billing_template_id: custTpl.data.id,
       cost_template_id: supTpl.data.id,
     });
@@ -448,17 +452,19 @@ export function registerPricingTemplatePropagationCases() {
       const modelsRes = await h.adminApi<{
         items: {
           name: string;
-          listPriceVersionId: string | null;
-          listRates: { input_tokens?: { numerator: string; denominator: string } };
+          marketPriceVersionId: string | null;
+          marketPrice: { rates: { input_tokens?: { numerator: string; denominator: string } } };
         }[];
       }>("GET", "/admin/v1/models", adminAccess);
       expect(modelsRes.status).toBe(200);
       const updatedModel = modelsRes.data.items.find((item) => item.name === modelName);
       expect(updatedModel).toMatchObject({
         name: modelName,
-        listPriceVersionId: custV2,
-        listRates: {
-          input_tokens: { numerator: "2000000000000000000", denominator: "1000000" },
+        marketPriceVersionId: custV2,
+        marketPrice: {
+          rates: {
+            input_tokens: { numerator: "2000000000000000000", denominator: "1000000" },
+          },
         },
       });
 

@@ -1,3 +1,4 @@
+import { builtinAdapterVersionId } from "../fixtures/provider-adapters.ts";
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import {
   POINTS_BONUS_REFUND_REFERENCE_PREFIX,
@@ -283,7 +284,7 @@ test("symptom: revoked member allocation with active bonus hold bypasses bonus c
   const channel = await catalog.upsertChannel({
     account_id: supplier.id,
     name: "ent-revoked-bonus-hold",
-    kind: "openai",
+    adapter_version_id: builtinAdapterVersionId("openai"),
     base_url: f.h.mockUrl,
     secret_ciphertext: "fixture",
     rpm: 100,
@@ -713,7 +714,7 @@ test("symptom: member with earlier CASH allocation and later GRANT allocation sp
   const channel = await catalog.upsertChannel({
     account_id: supplier.id,
     name: "ent-gf-multi-channel",
-    kind: "openai",
+    adapter_version_id: builtinAdapterVersionId("openai"),
     base_url: f.h.mockUrl,
     secret_ciphertext: "fixture",
     rpm: 100,

@@ -1,4 +1,7 @@
-import { exactInteger, hasExactLiterals, numberLiteral, normalizedProviderNumber } from "./json.ts";
+import { countHostedToolOutputs } from "./usage-tool-outputs.ts";
+import { exactInteger, hasExactLiterals } from "./json.ts";
+import { seconds, measureDuration } from "./usage-duration.ts";
+import { assertSingleTurnUsage, geminiOutputTokens } from "./token-usage-evidence.ts";
 import { cacheWritePartitionMatches, count } from "../values/numbers.ts";
 import {
   dimensions,
@@ -9,7 +12,13 @@ import {
   type Usage,
 } from "../values/vocabulary.ts";
 import { ModelError } from "../values/errors.ts";
-
+import {
+  minimumMediaOutput,
+  minimumOrdinaryMediaInput,
+  modalityUsageConflicts,
+  readModalityUsage,
+  type NativeMedia,
+} from "./usage-modalities.ts";
 const allowedUsageKeys = new Set<string>([...dimensions, "reasoning_tokens"]);
 const decimalDurationKeys = new Set<string>(["audio_seconds", "video_seconds"]);
 type ProviderInputEvidence = {
@@ -17,24 +26,42 @@ type ProviderInputEvidence = {
   tool?: string | undefined;
   hit?: string | undefined;
   miss?: string | undefined;
+  includedWrites?: string | undefined;
+  nativeMedia?: NativeMedia | undefined;
+  gemini?: true | undefined;
+  geminiCandidates?: string | undefined;
 };
-
 const providerInputs = new WeakMap<Usage, ProviderInputEvidence>();
 
 export function declaredCacheMiss(usage: Usage): string | undefined {
-  return providerInputs.get(usage)?.miss;
+  const input = providerInputs.get(usage);
+  return input?.miss === undefined
+    ? undefined
+    : (BigInt(input.miss) - includedPromptWrites(usage)).toString();
 }
-
+export function includedPromptWrites(usage: Usage): bigint {
+  return BigInt(providerInputs.get(usage)?.includedWrites ?? "0");
+}
+export function observedOutputUsageFloor(usage: Usage): bigint {
+  const input = providerInputs.get(usage);
+  return minimumMediaOutput(usage, input?.nativeMedia, input?.gemini === true);
+}
 export function estimateUncachedInput(
   usage: Usage | undefined,
   uncachedPromptEstimate: bigint,
 ): bigint {
   const inputs = usage && providerInputs.get(usage);
-  return inputs?.miss !== undefined
-    ? BigInt(inputs.miss)
-    : uncachedPromptEstimate + BigInt(inputs?.tool ?? "0");
+  const miss = usage && declaredCacheMiss(usage);
+  if (miss !== undefined) return BigInt(miss);
+  const mediaFloor =
+    usage && inputs?.nativeMedia
+      ? minimumOrdinaryMediaInput(usage, inputs.nativeMedia, includedPromptWrites(usage))
+      : 0n;
+  return (
+    (mediaFloor > uncachedPromptEstimate ? mediaFloor : uncachedPromptEstimate) +
+    BigInt(inputs?.tool ?? "0")
+  );
 }
-
 export function hasPositivePromptCache(usage: Usage | undefined): boolean {
   return [
     usage?.cached_input_tokens,
@@ -43,7 +70,6 @@ export function hasPositivePromptCache(usage: Usage | undefined): boolean {
     usage?.cache_write_1h_tokens,
   ].some((value) => value !== undefined && value !== "0");
 }
-
 export function retainInputEvidence(source: Usage, target: Usage): Usage {
   const inputs = providerInputs.get(source);
   if (inputs) providerInputs.set(target, inputs);
@@ -58,8 +84,15 @@ export function withoutOutputUsage(usage: Usage): Usage {
 export function streamUsageForSettlement(
   usage: Usage | undefined,
   finalOutputUsage: boolean,
+  completed = false,
 ): Usage | undefined {
-  if (!usage || finalOutputUsage || usage.output_tokens !== "0") return usage;
+  if (
+    !usage ||
+    finalOutputUsage ||
+    usage.output_tokens === undefined ||
+    (!completed && usage.output_tokens !== "0")
+  )
+    return usage;
   return withoutOutputUsage(usage);
 }
 
@@ -126,27 +159,6 @@ export function validateUsageObject(raw: unknown): Usage {
   return out;
 }
 
-function seconds(source: Record<string, unknown>, key: string, exact: boolean): string | undefined {
-  const raw = source[key];
-  if (raw === undefined || raw === null) return undefined;
-  if (typeof raw !== "number" && typeof raw !== "string")
-    throw new ModelError(
-      502,
-      "invalid_upstream_usage",
-      "Duration must be an exact nonnegative quantity",
-    );
-  return decimalDuration((exact ? numberLiteral(source, key) : undefined) ?? String(raw));
-}
-
-function decimalDuration(literal: string): string {
-  const value = normalizedProviderNumber(literal);
-  if (value.negative || value.exponent < -18 || value.digits.length + value.exponent > 38)
-    throw new ModelError(502, "invalid_upstream_usage", "Duration exceeds precision budget");
-  if (value.exponent >= 0) return value.digits + "0".repeat(value.exponent);
-  const digits = value.digits.padStart(1 - value.exponent, "0");
-  return `${digits.slice(0, value.exponent)}.${digits.slice(value.exponent)}`;
-}
-
 function quantity(
   source: Record<string, unknown>,
   key: string,
@@ -198,7 +210,6 @@ export function clearCacheWriteUsage(usage: Usage): void {
   delete usage.cache_write_5m_tokens;
   delete usage.cache_write_1h_tokens;
 }
-
 function readAnthropicCacheWrites(raw: Record<string, unknown>): Usage | undefined {
   const creation = asRecord(raw.cache_creation);
   const reportedWrite = quantity(raw, "cache_creation_input_tokens", hasExactLiterals(raw));
@@ -228,9 +239,16 @@ export function mergeStreamCacheWrites(
   kind: UsageDialect,
   aliases: Usage | undefined,
   previous: Usage | undefined,
+  partition?: UsageCachePartition,
 ): Usage | undefined {
-  const raw = kind === "anthropic" ? asRecord(payload.usage) : undefined;
-  const native = raw && readAnthropicCacheWrites(raw);
+  const raw = asRecord(payload.usage);
+  const native =
+    raw &&
+    (kind === "anthropic"
+      ? readAnthropicCacheWrites(raw)
+      : kind === "openai"
+        ? readIncludedCacheWrites(raw, partition?.writes, previous)
+        : undefined);
   if (!native && !aliases) return undefined;
   const total = agree(native?.cache_write_tokens, aliases?.cache_write_tokens);
   const prior = total === undefined ? previous : undefined;
@@ -267,37 +285,31 @@ function partitionQuantity(raw: Record<string, unknown>, path?: string): string 
   return Object.hasOwn(owner, key) ? quantity(owner, key, hasExactLiterals(owner)) : undefined;
 }
 
-function measureDuration(
-  usage: Usage,
-  source: Record<string, unknown>,
-  secondsKey: "audio_seconds" | "video_seconds",
-  millisecondsKey: "audio_ms" | "video_ms",
-  allowBareSeconds: boolean,
-  exact: boolean,
-): boolean {
-  const hasBare = allowBareSeconds && source.type === "duration" && source.seconds !== undefined;
-  if (source[secondsKey] === undefined && source[millisecondsKey] === undefined && !hasBare) {
-    return false;
-  }
-  const reported = seconds(source, secondsKey, exact);
-  const alias = hasBare ? seconds(source, "seconds", exact) : undefined;
-  const milliseconds = quantity(source, millisecondsKey, exact);
-  const fromMilliseconds =
-    milliseconds === undefined ? undefined : decimalDuration(`${milliseconds}e-3`);
-  const duration = reported ?? alias ?? fromMilliseconds;
-  if (duration === undefined) return false;
-  if (
-    (alias !== undefined && alias !== duration) ||
-    (fromMilliseconds !== undefined && fromMilliseconds !== duration)
-  )
-    throw new ModelError(502, "usage_alias_conflict", "Provider duration usage aliases disagree");
-
-  usage[secondsKey] = duration;
-  const scaled = normalizedProviderNumber(`${duration}e3`);
-  if (scaled.exponent >= 0 && scaled.digits.length + scaled.exponent <= 38)
-    usage[millisecondsKey] = scaled.digits + "0".repeat(scaled.exponent);
-  else delete usage[millisecondsKey];
-  return true;
+function readIncludedCacheWrites(
+  raw: Record<string, unknown>,
+  writes: UsageCachePartition["writes"],
+  previous?: Usage,
+): Usage | undefined {
+  if (!writes) return undefined;
+  let total: string | undefined;
+  for (const path of writes.total_fields) total = agree(total, partitionQuantity(raw, path));
+  const short = partitionQuantity(raw, writes.ttl_5m_field);
+  const long = partitionQuantity(raw, writes.ttl_1h_field);
+  if (total === undefined && short === undefined && long === undefined) return undefined;
+  const keep = total === undefined || previous?.cache_write_tokens === undefined;
+  const shortTotal = short ?? (keep ? previous?.cache_write_5m_tokens : undefined);
+  const longTotal = long ?? (keep ? previous?.cache_write_1h_tokens : undefined);
+  const split =
+    shortTotal !== undefined && longTotal !== undefined
+      ? (BigInt(shortTotal) + BigInt(longTotal)).toString()
+      : undefined;
+  return validateUsageObject({
+    cache_write_tokens:
+      total ??
+      (short !== undefined && long !== undefined ? split : (previous?.cache_write_tokens ?? split)),
+    cache_write_5m_tokens: shortTotal,
+    cache_write_1h_tokens: longTotal,
+  });
 }
 
 function asRecord(v: unknown): Record<string, unknown> | undefined {
@@ -305,12 +317,10 @@ function asRecord(v: unknown): Record<string, unknown> | undefined {
     ? (v as Record<string, unknown>)
     : undefined;
 }
-
 function nestedStreamPayload(body: Record<string, unknown>, operation: Operation) {
   if (operation === "responses") return asRecord(body.response);
   if (operation === "messages") return asRecord(body.message);
 }
-
 export function extractStreamUsage(
   body: Record<string, unknown>,
   operation: Operation,
@@ -329,7 +339,6 @@ export function extractStreamUsage(
     usage: extractUsage(body, kind, previous, cachePartition, usePreviousTokensForTotal),
   };
 }
-
 export function usageTotalConflicts(
   usage: Usage | undefined,
   total: string | undefined,
@@ -337,13 +346,24 @@ export function usageTotalConflicts(
 ): boolean {
   if (!usage) return false;
   const inputs = providerInputs.get(usage);
+  const writes = includedPromptWrites(usage);
+  if (inputs?.includedWrites !== undefined && usage.cache_write_tokens !== inputs.includedWrites)
+    return true;
+  const promptForMedia =
+    inputs?.prompt !== undefined
+      ? BigInt(inputs.prompt)
+      : usage.input_tokens === undefined
+        ? undefined
+        : BigInt(usage.input_tokens) + BigInt(usage.cached_input_tokens ?? "0") + writes;
+  if (modalityUsageConflicts(usage, inputs?.nativeMedia, promptForMedia, inputs?.gemini === true))
+    return true;
   if (inputs?.prompt !== undefined && usage.cached_input_tokens !== undefined) {
     const prompt = BigInt(inputs.prompt);
     const cached = BigInt(usage.cached_input_tokens);
     if (
-      cached > prompt ||
+      cached + writes > prompt ||
       (usage.input_tokens !== undefined &&
-        BigInt(usage.input_tokens) + cached !== prompt + BigInt(inputs.tool ?? "0"))
+        BigInt(usage.input_tokens) + cached + writes !== prompt + BigInt(inputs.tool ?? "0"))
     )
       return true;
   }
@@ -359,7 +379,8 @@ export function usageTotalConflicts(
   const sum =
     (usage.input_tokens === undefined ? floor : BigInt(usage.input_tokens)) +
     BigInt(usage.cached_input_tokens ?? "0") +
-    BigInt(output ?? usage.reasoning_tokens ?? "0");
+    writes +
+    (output === undefined ? observedOutputUsageFloor(usage) : BigInt(output));
   const reported = BigInt(total);
   return (
     sum > reported ||
@@ -369,7 +390,6 @@ export function usageTotalConflicts(
       sum !== reported)
   );
 }
-
 export function usageTotalConflict(kind: UsageDialect): ModelError {
   return new ModelError(
     502,
@@ -379,7 +399,6 @@ export function usageTotalConflict(kind: UsageDialect): ModelError {
       : "Provider total does not match token usage",
   );
 }
-
 export function providerUsageTotal(body: unknown, kind: UsageDialect): string | undefined {
   if (kind !== "openai" && kind !== "gemini") return undefined;
   const value = asRecord(body);
@@ -391,7 +410,6 @@ export function providerUsageTotal(body: unknown, kind: UsageDialect): string | 
     hasExactLiterals(raw),
   );
 }
-
 export function openAIStreamUsageTotal(
   body: Record<string, unknown>,
   operation: Operation,
@@ -401,17 +419,53 @@ export function openAIStreamUsageTotal(
     providerUsageTotal(nestedStreamPayload(body, operation), "openai"),
   );
 }
-
 export function extractFinalUsage(
   body: unknown,
   kind: UsageDialect,
   cachePartition?: UsageCachePartition,
+  complete = true,
 ): Usage | undefined {
-  const usage = extractUsage(body, kind, undefined, cachePartition);
-  if (usageTotalConflicts(usage, providerUsageTotal(body, kind))) throw usageTotalConflict(kind);
+  const total = providerUsageTotal(body, kind);
+  const reported = extractUsage(body, kind, undefined, cachePartition);
+  const usage = complete ? completeFinalTokenUsage(reported, total, kind) : reported;
+  assertCompleteCacheWriteUsage(usage, kind, cachePartition);
+  if (usageTotalConflicts(usage, total)) throw usageTotalConflict(kind);
   return usage;
 }
-
+export function completeFinalTokenUsage(
+  usage: Usage | undefined,
+  total: string | undefined,
+  kind: UsageDialect,
+): Usage | undefined {
+  if (!usage || total === undefined) return usage;
+  const missing =
+    kind === "openai" && usage.input_tokens === undefined ? "input_tokens" : "output_tokens";
+  const known = missing === "input_tokens" ? usage.output_tokens : usage.input_tokens;
+  if (usage[missing] !== undefined || known === undefined) return usage;
+  const derived =
+    BigInt(total) -
+    BigInt(known) -
+    BigInt(usage.cached_input_tokens ?? "0") -
+    includedPromptWrites(usage);
+  const floor =
+    missing === "input_tokens" ? estimateUncachedInput(usage, 0n) : observedOutputUsageFloor(usage);
+  return derived < floor
+    ? usage
+    : retainInputEvidence(usage, { ...usage, [missing]: derived.toString() });
+}
+export function assertCompleteCacheWriteUsage(
+  usage: Usage | undefined,
+  kind: UsageDialect,
+  partition?: UsageCachePartition,
+): void {
+  if (
+    kind === "openai" &&
+    partition?.writes &&
+    cacheWriteUsage(usage) &&
+    usage?.cache_write_tokens === undefined
+  )
+    throw usageTotalConflict(kind);
+}
 export function extractUsage(
   body: unknown,
   kind: UsageDialect,
@@ -424,6 +478,8 @@ export function extractUsage(
   if (!value) return undefined;
   const raw = asRecord(kind === "gemini" ? value.usageMetadata : value.usage);
   if (!raw) return undefined;
+  assertSingleTurnUsage(kind, raw);
+  const priorEvidence = previous && providerInputs.get(previous);
   const rawExact = hasExactLiterals(raw);
   const prompt =
     kind === "gemini"
@@ -434,8 +490,7 @@ export function extractUsage(
         );
   const toolUse =
     kind === "gemini" ? quantity(raw, "toolUsePromptTokenCount", rawExact) : undefined;
-  const previousGeminiInput =
-    kind === "gemini" && previous ? providerInputs.get(previous) : undefined;
+  const previousGeminiInput = kind === "gemini" ? priorEvidence : undefined;
   const geminiPrompt = prompt ?? previousGeminiInput?.prompt;
   const geminiTool = toolUse ?? previousGeminiInput?.tool;
   const input =
@@ -467,7 +522,17 @@ export function extractUsage(
         );
   const cacheMiss =
     kind === "openai" ? partitionQuantity(raw, cachePartition?.miss_field) : undefined;
-  const cacheWrites = kind === "anthropic" ? readAnthropicCacheWrites(raw) : undefined;
+  const priorPartition = kind === "openai" ? priorEvidence : undefined;
+  const cacheWrites =
+    kind === "anthropic"
+      ? readAnthropicCacheWrites(raw)
+      : kind === "openai"
+        ? readIncludedCacheWrites(raw, cachePartition?.writes, previous)
+        : undefined;
+  const includedWrites =
+    kind === "openai"
+      ? (cacheWrites?.cache_write_tokens ?? priorPartition?.includedWrites)
+      : undefined;
   const observedReasoning =
     kind === "gemini"
       ? quantity(raw, "thoughtsTokenCount", rawExact)
@@ -485,27 +550,24 @@ export function extractUsage(
     "audio_ms",
     kind === "openai",
     rawExact,
+    quantity,
   );
-  const videoDuration = measureDuration(usage, raw, "video_seconds", "video_ms", false, rawExact);
+  const videoDuration = measureDuration(
+    usage,
+    raw,
+    "video_seconds",
+    "video_ms",
+    false,
+    rawExact,
+    quantity,
+  );
   const serverToolUse = kind === "anthropic" ? asRecord(raw.server_tool_use) : undefined;
   const serverToolUseExact = serverToolUse ? hasExactLiterals(serverToolUse) : false;
-  const outputArray = kind === "openai" && Array.isArray(value.output) ? value.output : undefined;
-  let outputWebSearchCount = 0;
-  let outputCodeInterpreterCount = 0;
-  let outputFileSearchCount = 0;
-  if (outputArray) {
-    for (let i = 0; i < outputArray.length; i++) {
-      const item = asRecord(outputArray[i]);
-      const type = item?.type;
-      if (type === "web_search_call") outputWebSearchCount++;
-      else if (type === "code_interpreter_call") outputCodeInterpreterCount++;
-      else if (type === "file_search_call") outputFileSearchCount++;
-    }
-  }
-  const outputWebSearch = outputWebSearchCount > 0 ? String(outputWebSearchCount) : undefined;
-  const outputCodeInterpreter =
-    outputCodeInterpreterCount > 0 ? String(outputCodeInterpreterCount) : undefined;
-  const outputFileSearch = outputFileSearchCount > 0 ? String(outputFileSearchCount) : undefined;
+  const {
+    webSearch: outputWebSearch,
+    interpreterSessions: outputCodeInterpreter,
+    fileSearch: outputFileSearch,
+  } = countHostedToolOutputs(kind === "openai" ? value.output : undefined);
   const reportedTools = kind === "openai" ? asRecord(value.tool_usage) : undefined;
   const reportedWebSearch = reportedTools ? asRecord(reportedTools.web_search) : undefined;
   const billableWebSearch = reportedWebSearch
@@ -540,22 +602,15 @@ export function extractUsage(
       ? quantity(serverToolUse, "code_execution_requests", serverToolUseExact)
       : undefined;
   if (
-    (codeInterpreterRaw !== undefined &&
-      codeExecutionAnthropic !== undefined &&
-      codeInterpreterRaw !== codeExecutionAnthropic) ||
-    (codeInterpreterRaw !== undefined &&
-      outputCodeInterpreter !== undefined &&
-      codeInterpreterRaw !== outputCodeInterpreter) ||
-    (codeExecutionAnthropic !== undefined &&
-      outputCodeInterpreter !== undefined &&
-      codeExecutionAnthropic !== outputCodeInterpreter)
-  ) {
+    codeInterpreterRaw !== undefined &&
+    codeExecutionAnthropic !== undefined &&
+    codeInterpreterRaw !== codeExecutionAnthropic
+  )
     throw new ModelError(
       502,
       "usage_alias_conflict",
       "Provider code execution usage aliases disagree",
     );
-  }
   const codeInterpreterSessions =
     codeInterpreterRaw ?? codeExecutionAnthropic ?? outputCodeInterpreter;
   const fileSearchRaw = quantity(raw, "file_search_calls", rawExact);
@@ -573,29 +628,35 @@ export function extractUsage(
   const fileSearchCalls = fileSearchRaw ?? outputFileSearch;
   const searchUnits = quantity(raw, "search_units", rawExact);
   const pages = quantity(raw, "pages", rawExact);
-  const imageInputTokens = quantity(raw, "image_input_tokens", rawExact);
-  const imageOutputTokens = quantity(raw, "image_output_tokens", rawExact);
-  const audioInputTokens = quantity(raw, "audio_input_tokens", rawExact);
-  const audioOutputTokens = quantity(raw, "audio_output_tokens", rawExact);
-  const videoInputTokens = quantity(raw, "video_input_tokens", rawExact);
+  const media = readModalityUsage(
+    raw,
+    kind,
+    (source, field) => quantity(source, field, hasExactLiterals(source)),
+    prompt,
+    output,
+    priorEvidence?.nativeMedia,
+  );
   const hasExtendedUsage =
     webSearchCalls !== undefined ||
     codeInterpreterSessions !== undefined ||
     fileSearchCalls !== undefined ||
     searchUnits !== undefined ||
     pages !== undefined ||
-    imageInputTokens !== undefined ||
-    imageOutputTokens !== undefined ||
-    audioInputTokens !== undefined ||
-    audioOutputTokens !== undefined ||
-    videoInputTokens !== undefined;
+    media.geminiBreakdown ||
+    Object.keys(media.usage).length > 0;
   const totalInput =
     input ??
     (previous?.input_tokens !== undefined && kind !== "anthropic"
-      ? (BigInt(previous.input_tokens) + BigInt(previous.cached_input_tokens ?? "0")).toString()
+      ? (priorPartition?.prompt ??
+        (BigInt(previous.input_tokens) + BigInt(previous.cached_input_tokens ?? "0")).toString())
       : undefined);
-  const priorPartition = kind === "openai" && previous ? providerInputs.get(previous) : undefined;
   const observedMiss = cacheMiss ?? priorPartition?.miss;
+  if (
+    observedMiss !== undefined &&
+    includedWrites !== undefined &&
+    BigInt(observedMiss) < BigInt(includedWrites)
+  )
+    throw usageTotalConflict(kind);
   const partitionHit =
     observedCached ?? (priorPartition ? priorPartition.hit : previous?.cached_input_tokens);
   const partitionSum =
@@ -656,14 +717,7 @@ export function extractUsage(
     input !== undefined &&
     BigInt(totalTokens) === BigInt(input) + BigInt(reasoning ?? "0");
   const candidateOutput =
-    output ??
-    (derivedZeroOutput
-      ? "0"
-      : kind === "gemini" && previous?.output_tokens !== undefined
-        ? previous.reasoning_tokens === undefined
-          ? previous.output_tokens
-          : (BigInt(previous.output_tokens) - BigInt(previous.reasoning_tokens)).toString()
-        : undefined);
+    output ?? (derivedZeroOutput ? "0" : previousGeminiInput?.geminiCandidates);
   if (observedMiss !== undefined && cached !== undefined) {
     usage.input_tokens = observedMiss;
   } else if (totalInput !== undefined) {
@@ -680,10 +734,15 @@ export function extractUsage(
       usage.input_tokens = uncached.toString();
     }
   }
+  if (includedWrites !== undefined && usage.input_tokens !== undefined) {
+    const remaining = BigInt(usage.input_tokens) - BigInt(includedWrites);
+    if (remaining < 0n) throw usageTotalConflict(kind);
+    usage.input_tokens = remaining.toString();
+  }
   if (candidateOutput !== undefined) {
     usage.output_tokens =
-      kind === "gemini" && reasoning !== undefined && reasoning !== "0"
-        ? (BigInt(candidateOutput) + BigInt(reasoning)).toString()
+      kind === "gemini"
+        ? geminiOutputTokens(candidateOutput, reasoning, input, totalTokens)
         : candidateOutput;
   }
   if (
@@ -706,18 +765,24 @@ export function extractUsage(
   if (fileSearchCalls !== undefined) usage.file_search_calls = fileSearchCalls;
   if (searchUnits !== undefined) usage.search_units = searchUnits;
   if (pages !== undefined) usage.pages = pages;
-  if (imageInputTokens !== undefined) usage.image_input_tokens = imageInputTokens;
-  if (imageOutputTokens !== undefined) usage.image_output_tokens = imageOutputTokens;
-  if (audioInputTokens !== undefined) usage.audio_input_tokens = audioInputTokens;
-  if (audioOutputTokens !== undefined) usage.audio_output_tokens = audioOutputTokens;
-  if (videoInputTokens !== undefined) usage.video_input_tokens = videoInputTokens;
-  if (kind === "gemini" && (geminiPrompt !== undefined || geminiTool !== undefined)) {
-    providerInputs.set(usage, { prompt: geminiPrompt, tool: geminiTool });
-  } else if (
-    kind === "openai" &&
-    (partitionPrompt !== undefined || observedMiss !== undefined || partitionHit !== undefined)
-  ) {
-    providerInputs.set(usage, { prompt: partitionPrompt, miss: observedMiss, hit: partitionHit });
+  Object.assign(usage, media.usage);
+  if (kind === "gemini") {
+    providerInputs.set(usage, {
+      prompt: geminiPrompt,
+      tool: geminiTool,
+      nativeMedia: media.native,
+      gemini: true,
+      geminiCandidates: candidateOutput,
+    });
+  } else if (kind === "openai") {
+    providerInputs.set(usage, {
+      prompt: partitionPrompt,
+      miss: observedMiss,
+      hit: partitionHit,
+      includedWrites,
+      nativeMedia: media.native,
+    });
   }
+  if (media.native && usageTotalConflicts(usage, undefined)) throw usageTotalConflict(kind);
   return usage;
 }

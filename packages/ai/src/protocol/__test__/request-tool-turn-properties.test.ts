@@ -264,6 +264,78 @@ test.each(routes)(
   },
 );
 
+test.each(routes)(
+  `property: $source message extensions leave $target output and tool pairing intact $ids (seed ${SEED})`,
+  ({ source, target, withIds }) => {
+    const pick = makeRng(SEED);
+    const field = source === "responses" ? "input" : source === "gemini" ? "contents" : "messages";
+    const mode = { mode: "compat" } as const;
+    for (let round = 0; round < ROUNDS; round++) {
+      const turns = randomTurns(pick, withIds);
+      const body = buildRequest(source, turns, withIds, false);
+      const sampleValues = [null, false, round, "draft", [round, false], { progress: round }];
+      const augmented = (body[field] as Json[]).map((entry, index) =>
+        source === "responses" && entry.type && entry.type !== "message"
+          ? entry
+          : {
+              ...entry,
+              model: "historical-model",
+              provider: "historical-provider",
+              [`client_${round}_${index}`]: sampleValues[(round + index) % sampleValues.length],
+            },
+      );
+      const decode = (request: Json) => decodeRequest(request, source, mode);
+      const baseline = encodeRequest(decode(body), target, "test-model", mode);
+      const extended = encodeRequest(
+        decode({ ...body, [field]: augmented }),
+        target,
+        "test-model",
+        mode,
+      );
+      expect(extended, `round ${round}`).toEqual(baseline);
+      expect(readRequest(target, extended), `round ${round}`).toEqual(
+        expectedEvents(source, target, turns, false),
+      );
+    }
+  },
+);
+
+test("diagnostics cap and group arbitrary message extension paths", () => {
+  const message = {
+    role: "user",
+    content: "hello",
+    ...Object.fromEntries(Array.from({ length: 22 }, (_, index) => [`field_${index}`, index])),
+    界面进度: 2,
+  };
+  const observed: string[] = [];
+  const decoded = decodeRequest({ messages: [message, message] }, "chat", {
+    mode: "compat",
+    onFieldDropped(path, metricPath) {
+      observed.push(metricPath ?? path);
+    },
+  });
+  expect(decoded.droppedFields).toEqual([
+    ...Array.from({ length: 16 }, (_, index) => `message.field_${index}`),
+    "message.*",
+  ]);
+  expect(new Set(observed)).toEqual(new Set(["message.*"]));
+});
+
+test.each(["previous_response_id", "cachedContent", "conversation", "context_management"])(
+  "compat cannot treat misplaced %s as client metadata",
+  (field) => {
+    expect(() =>
+      decodeRequest(
+        {
+          input: [{ type: "message", role: "user", content: "hello", [field]: "reference" }],
+        },
+        "responses",
+        { mode: "compat" },
+      ),
+    ).toThrow(`cannot preserve input.${field}`);
+  },
+);
+
 test("property: mixed Gemini call IDs remain unique and pair with results in either order", () => {
   for (const explicitFirst of [false, true]) {
     for (const reverse of [false, true]) {

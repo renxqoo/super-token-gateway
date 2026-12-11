@@ -82,7 +82,6 @@ local rpmCur = {}
 local rpmBase = {}
 local rpmDelta = {}
 local tpmCur = {}
-local tpmBase = {}
 local tpmDelta = {}
 local ipCur, ipBase, ipDelta, ipWin, ipTtl, ipBad, ipLimits
 if ipCount > 0 then
@@ -171,7 +170,6 @@ for i = 1, n do
         if curTpm == nil then
           curTpm = tonumber(redis.call('GET', KEYS[ki + 2]) or '0')
           tpmCur[s] = curTpm
-          tpmBase[s] = curTpm
         end
         if curTpm + estTokens > tpmLimit then
           out[i] = 2
@@ -227,10 +225,25 @@ for s = 1, scopeCount do
   local delta = tpmDelta[s]
   if delta and delta > 0 then
     local k = KEYS[(s - 1) * 3 + 2]
-    local nextVal = redis.call('INCRBY', k, delta)
-    if nextVal == delta or tpmBase[s] == 0 then
+    local ttl = redis.call('PTTL', k)
+    redis.call('INCRBY', k, delta)
+    if ttl < 0 then
       redis.call('PEXPIRE', k, 60000)
     end
+    local generation = k .. ':window'
+    if ttl < 0 or redis.call('EXISTS', generation) == 0 then
+      redis.call('SET', generation, 'tok:' .. concAdds[s][2], 'PXAT', redis.call('PEXPIRETIME', k))
+    end
+  end
+end
+local tokenWindows = {}
+for i = 1, n do
+  if out[i] == 0 and tonumber(ARGV[3 + (i - 1) * argStride + 4]) > 0 then
+    local s = tonumber(ARGV[3 + (i - 1) * argStride + 7])
+    if not tokenWindows[s] then
+      tokenWindows[s] = redis.call('GET', KEYS[(s - 1) * 3 + 2] .. ':window')
+    end
+    if tokenWindows[s] then out[i] = tokenWindows[s] end
   end
 end
 for s = 1, scopeCount do
@@ -691,7 +704,12 @@ export async function withRedisDeadline<T>(
 }
 
 export type RateLimitAcquireResult =
-  | { ok: true; release: () => void; signal?: AbortSignal }
+  | {
+      ok: true;
+      release: () => void;
+      signal?: AbortSignal;
+      settleTokens?: (actual: number) => void | Promise<void>;
+    }
   | {
       ok: false;
       reason: "rpm" | "tpm" | "concurrency" | "unavailable" | "ingress_quota_unavailable";
@@ -703,11 +721,11 @@ export function failAcquire(ip?: IngressIpCheck): RateLimitAcquireResult {
 }
 
 export function decodeAcquireFailure(
-  code: number,
+  code: unknown,
   ip?: IngressIpCheck,
 ): RateLimitAcquireResult | null {
-  if (code === 0) return null;
-  if (code < 0 && Number.isSafeInteger(code)) {
+  if (code === 0 || rateLimitTokenWindow(code)) return null;
+  if (typeof code === "number" && code < 0 && Number.isSafeInteger(code)) {
     return { ok: false, reason: "ip_rate_limited", retryAfterMs: -code };
   }
   if (code === 4) return { ok: false, reason: "ingress_quota_unavailable" };
@@ -715,6 +733,10 @@ export function decodeAcquireFailure(
   if (code === 2) return { ok: false, reason: "tpm" };
   if (code === 3) return { ok: false, reason: "concurrency" };
   return failAcquire(ip);
+}
+
+export function rateLimitTokenWindow(value: unknown): string | undefined {
+  return typeof value === "string" && value.startsWith("tok:") ? value : undefined;
 }
 
 const KEY_CACHE_MAX = 8192;

@@ -157,7 +157,7 @@ export function AdminPlaygroundPage() {
   return (
     <PageLayout
       title='协议调试台'
-      description='直接通过 OpenAI Chat / Responses、Anthropic Messages、Google Gemini 与多模态接口测试任意路由模型。'
+      description='选择接口和模型，验证当前路由的实际响应。'
     >
       <div className='grid items-start gap-6 xl:grid-cols-2'>
         <SectionCard title='请求配置'>
@@ -190,7 +190,7 @@ export function AdminPlaygroundPage() {
                 <Input
                   id='pg-model'
                   value={model}
-                  placeholder={models.options[0]?.value ?? '例如 gpt-4o'}
+                  placeholder='选择模型或填写模型 ID'
                   onChange={(event) => setModel(event.target.value)}
                 />
                 <SearchSelect

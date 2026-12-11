@@ -1,3 +1,4 @@
+import { builtinAdapterVersionId } from "../tests/fixtures/provider-adapters.ts";
 import { localConsoleTokenEnvironment, writeLocalInternalAuth } from "./local-internal-auth.ts";
 import { spawn } from "node:child_process";
 import { cp, mkdtemp, rm } from "node:fs/promises";
@@ -274,12 +275,26 @@ try {
     external_ref: "art-sup-1",
     amount_atoms: "100000",
   });
-  const ch = await postInternal("PUT", "/internal/v1/channels", {
+  const channelConfig = {
     account_id: acc.id,
     name: "art-ch",
-    kind: "openai",
+    adapter_version_id: builtinAdapterVersionId("openai"),
     base_url: "http://127.0.0.1:19088/openai",
     api_key: "sk-art",
+  };
+  const ch = await postInternal("PUT", "/internal/v1/channels", channelConfig);
+  const verified = await postInternal("POST", `/internal/v1/channels/${ch.id}/probe`, {
+    mode: "models",
+    verify_connection: true,
+  });
+  if (!verified.verified_connection_revision)
+    throw new Error("Artifact channel verification failed");
+  const { api_key: _key, ...savedChannel } = channelConfig;
+  await postInternal("PUT", "/internal/v1/channels", {
+    ...savedChannel,
+    id: ch.id,
+    state: "ACTIVE",
+    expected_connection_revision: verified.verified_connection_revision,
   });
   await postInternal("PUT", "/internal/v1/models", {
     name: "art-gpt",
@@ -335,7 +350,7 @@ try {
     model_name: "art-gpt",
     channel_id: ch.id,
     upstream_model: "art-gpt-up",
-    operations: ["chat"],
+    operation_allowlist: ["chat"],
     billing_price_id: custPrice.id,
     cost_version_id: supPrice.id,
     plugin_pipeline: [{ plugin_id: String(artPlugin.id), priority: 1 }],

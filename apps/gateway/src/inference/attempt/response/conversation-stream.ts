@@ -20,7 +20,7 @@ import {
   openProviderStream,
 } from "./provider-stream.ts";
 import { openStreamReview, settleBlockedStream } from "./stream-review.ts";
-import { resolveStreamUsage, settleInterruptedStream } from "./stream-settlement.ts";
+import { resolveConversationUsage, settleInterruptedStream } from "./stream-settlement.ts";
 import type { WasmPrelude } from "./stream-prelude.ts";
 import type { RelayedStreamAttempt } from "./stream-attempt.ts";
 
@@ -294,9 +294,9 @@ export async function relayConversationStream(
       providerStream.assertComplete();
     }
     const billingEvidence = providerStream.billingEvidence();
-    let pendingUsage: ReturnType<typeof resolveStreamUsage> | undefined;
+    let pendingUsage: ReturnType<typeof resolveConversationUsage> | undefined;
     const settlementUsage = () =>
-      (pendingUsage ??= resolveStreamUsage(
+      (pendingUsage ??= resolveConversationUsage(
         stream.context,
         billingEvidence,
         providerStream.observedOutput,
@@ -319,6 +319,7 @@ export async function relayConversationStream(
       if (finalMod.blocked) {
         await settleBlockedStream(stream, controller, finalMod, {
           usage: billingEvidence.usage,
+          requiresReportedOutput: billingEvidence.requiresReportedOutput,
           outputChars: observedOutputChars,
           outputStats: providerStream.observedOutput,
           audit: [...preRequestAudit, ...streamPluginAudit],

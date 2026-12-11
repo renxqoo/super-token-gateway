@@ -3,8 +3,10 @@ import type { ThinkingDisplay } from "./protocol/request-policy.ts";
 import type { Operation, Protocol, UsageDialect } from "./values/vocabulary.ts";
 import type { DeclarativeProviderConfig } from "./provider/config.ts";
 import type { ResolvedProvider, WasmProviderHooks } from "./provider/resolved.ts";
-import { type MergedProviderOverrides } from "./provider/request.ts";
+import { type MergedProviderOverrides } from "./provider/request-config.ts";
 import type { ProviderStreamFraming } from "./provider/stream-framing.ts";
+import type { RequestInputTokenEstimate } from "./protocol/characters.ts";
+import type { ProviderTokenCountPlan } from "./provider/token-count.ts";
 
 export const multipartPaths = {
   transcription: "/v1/audio/transcriptions",
@@ -38,6 +40,9 @@ export type PreparedUpstreamRequest = {
   body: string | Uint8Array;
   outputLimit?: string | undefined;
   estimatedInputTokens?: number;
+  textInputCanBeEstimated?: true;
+  inputTokenEstimate?: RequestInputTokenEstimate;
+  tokenCount?: ProviderTokenCountPlan;
   upstreamProtocol: Protocol | null;
   usageDialect: UsageDialect;
   streamFraming: ProviderStreamFraming;

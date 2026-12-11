@@ -2,6 +2,22 @@ import { expect, test } from "bun:test";
 import { type ReasoningProfile, extractUsage, SSEParser, StreamTranslator } from "../../index.ts";
 import { decodeRequest, encodeRequest } from "../request.ts";
 
+test("property: cross-protocol decoding cannot silently erase encrypted reasoning history", () => {
+  for (const mode of ["strict", "compat"] as const) {
+    for (const size of [1, 17, 256]) {
+      for (const summary of [[], [{ type: "summary_text", text: "prior reasoning" }]]) {
+        expect(() =>
+          decodeRequest(
+            { input: [{ type: "reasoning", summary, encrypted_content: "x".repeat(size) }] },
+            "responses",
+            { mode },
+          ),
+        ).toThrow(expect.objectContaining({ status: 422, code: "conversion_loss" }));
+      }
+    }
+  }
+});
+
 test("property: thinking budget stays between the profile minimum and output limit across the profile and cap grid", () => {
   const budgets = [128, 1024, 4096, 32768, 40000];
   const minimums = [128, 1024];

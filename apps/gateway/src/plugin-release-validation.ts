@@ -57,7 +57,7 @@ export async function validatePluginRelease(options: {
   const revisionsWithBoundRoutes = new Set(
     targets.flatMap((target) =>
       "channel_id" in target && channelsWithRoutes.has(target.channel_id)
-        ? [target.provider_plugin_id]
+        ? [target.adapter_version_id]
         : [],
     ),
   );
@@ -342,10 +342,10 @@ export async function validatePluginRelease(options: {
     selectedTargets.add(id);
     if ("channel_id" in target) {
       const channel = snapshot.channels.get(id);
-      if (!channel?.provider_plugin_id) throw invalid("Channel has no rollback revision");
-      await validateProvider(channel, target.provider_plugin_id);
+      if (!channel?.adapter_version_id) throw invalid("Channel has no rollback revision");
+      await validateProvider(channel, target.adapter_version_id);
       changes.push({
-        before: { channel_id: id, provider_plugin_id: channel.provider_plugin_id },
+        before: { channel_id: id, adapter_version_id: channel.adapter_version_id },
         after: target,
       });
     } else if ("route_id" in target) {

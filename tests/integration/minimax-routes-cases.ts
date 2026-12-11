@@ -1,3 +1,4 @@
+import { builtinAdapterVersionId } from "../fixtures/provider-adapters.ts";
 import { expect, test } from "bun:test";
 import { createGatewayRuntime } from "@gateway/gateway";
 import minimaxOpenai from "../../plugins/minimax/minimax-openai.plugin.json";
@@ -219,7 +220,7 @@ export function registerMinimaxCases() {
         {
           account_id: acc.id,
           name: "mm-anthropic",
-          kind: "anthropic",
+          adapter_version_id: builtinAdapterVersionId("anthropic"),
           base_url: `http://127.0.0.1:${mockUpstream.port}/anthropic`,
           api_key: "sk-mm-test",
         },
@@ -231,8 +232,7 @@ export function registerMinimaxCases() {
         {
           account_id: acc.id,
           name: "mm-suite",
-          kind: minimaxOpenai.name,
-          provider_plugin_id: mmPlugin.id,
+          adapter_version_id: mmPlugin.id,
           base_url: `http://127.0.0.1:${mockUpstream.port}`,
           api_key: "sk-mm-test",
         },
@@ -363,7 +363,7 @@ export function registerMinimaxCases() {
         model_name: "MiniMax-M3.1-Flash",
         channel_id: chAnth.id,
         upstream_model: "MiniMax-M3.1-Flash",
-        operations: ["messages"],
+        operation_allowlist: ["messages"],
         billing_price_id: tokCust,
         cost_version_id: tokSup,
       });
@@ -371,7 +371,7 @@ export function registerMinimaxCases() {
         model_name: "MiniMax-M3.1-Flash",
         channel_id: chSuite.id,
         upstream_model: "MiniMax-M3.1-Flash",
-        operations: ["chat"],
+        operation_allowlist: ["chat"],
         billing_price_id: tokCust,
         cost_version_id: tokSup,
       });
@@ -379,7 +379,7 @@ export function registerMinimaxCases() {
         model_name: "Speech-2.8-HD",
         channel_id: chSuite.id,
         upstream_model: "speech-2.8-hd",
-        operations: ["speech"],
+        operation_allowlist: ["speech"],
         billing_price_id: speechCust,
         cost_version_id: speechSup,
       });
@@ -387,7 +387,7 @@ export function registerMinimaxCases() {
         model_name: "asr-1.0",
         channel_id: chSuite.id,
         upstream_model: "asr-1.0",
-        operations: ["transcription"],
+        operation_allowlist: ["transcription"],
         billing_price_id: sttCust,
         cost_version_id: sttSup,
       });
@@ -395,7 +395,7 @@ export function registerMinimaxCases() {
         model_name: "MiniMax-H3-Image",
         channel_id: chSuite.id,
         upstream_model: "MiniMax-H3-Image",
-        operations: ["images"],
+        operation_allowlist: ["images"],
         billing_price_id: imgCust,
         cost_version_id: imgSup,
       });
@@ -403,7 +403,7 @@ export function registerMinimaxCases() {
         model_name: "music-3.0",
         channel_id: chSuite.id,
         upstream_model: "music-3.0",
-        operations: ["music"],
+        operation_allowlist: ["music"],
         billing_price_id: musCust,
         cost_version_id: musSup,
       });
@@ -411,7 +411,7 @@ export function registerMinimaxCases() {
         model_name: "MiniMax-H3",
         channel_id: chSuite.id,
         upstream_model: "MiniMax-H3",
-        operations: ["videos"],
+        operation_allowlist: ["videos"],
         billing_price_id: vidCust,
         cost_version_id: vidSup,
       });
@@ -443,7 +443,7 @@ export function registerMinimaxCases() {
         {
           id: crypto.randomUUID(),
           expected_epoch: draft.data.config_epoch,
-          targets: [{ channel_id: chAnth.id, provider_plugin_id: draft.data.id }],
+          targets: [{ channel_id: chAnth.id, adapter_version_id: draft.data.id }],
         },
       );
       expect(binding.status, JSON.stringify(binding.data)).toBe(200);
@@ -453,6 +453,21 @@ export function registerMinimaxCases() {
         max_tokens: 64,
         messages: [{ role: "user", content: "hi" }],
       };
+      const rebound = runtime.snapshot.get().channels.get(String(chAnth.id))!;
+      expect(rebound.state).toBe("PAUSED");
+      await runtime.catalog.verifyChannelConnection(rebound.id, rebound.connection_revision, true);
+      expect(
+        (
+          await internalCall(runtime.internalApp, "PUT", "/internal/v1/channels", {
+            id: rebound.id,
+            account_id: rebound.account_id,
+            name: rebound.name,
+            base_url: rebound.base_url,
+            state: "ACTIVE",
+            expected_connection_revision: rebound.connection_revision,
+          })
+        ).status,
+      ).toBe(200);
       const anthRes = await postJson("/v1/messages", anthBody, { "x-api-key": apiKey });
       expect(anthRes.status).toBe(200);
       expect(await anthRes.json()).toMatchObject({

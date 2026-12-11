@@ -41,7 +41,8 @@ const filters: FilterField[] = [
   },
 ]
 
-function formatTokenBound(value: number) {
+function formatTokenBound(value: number | null) {
+  if (value === null) return '—'
   if (value >= 1_000_000)
     return `${(value / 1_000_000).toFixed(value % 1_000_000 === 0 ? 0 : 1)}M`
   if (value >= 1_000) return `${Math.round(value / 1_000)}K`
@@ -79,21 +80,21 @@ export function ModelsPage() {
       id: 'listPrice',
       header: '市场展示价',
       cell: ({ row }) => {
-        const rows = row.original.listRates
-          ? ratesToRows(row.original.listRates)
+        const rows = row.original.marketPrice?.rates
+          ? ratesToRows(row.original.marketPrice.rates)
           : []
-        const unit = billingUnitLabel(row.original.currency)
+        const unit = billingUnitLabel(row.original.marketPrice?.currency ?? '')
         if (rows.length === 0)
           return (
             <span className='text-xs text-muted-foreground'>
-              {row.original.listPriceTemplateName ?? '—'}
+              {row.original.marketPriceTemplateName ?? '—'}
             </span>
           )
         return (
           <div className='space-y-0.5 text-xs tabular-nums'>
-            {row.original.listPriceTemplateName && (
+            {row.original.marketPriceTemplateName && (
               <div className='font-medium'>
-                {row.original.listPriceTemplateName}
+                {row.original.marketPriceTemplateName}
               </div>
             )}
             {rows.slice(0, 2).map((item) => (

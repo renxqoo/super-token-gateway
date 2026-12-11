@@ -1,3 +1,4 @@
+import { builtinAdapterVersionId } from "../fixtures/provider-adapters.ts";
 import { expect, test } from "bun:test";
 import { createGatewayRuntime } from "@gateway/gateway";
 import { makeConfig, db, internalCall } from "./gateway-fixture.ts";
@@ -19,7 +20,7 @@ export function registerGatewayRoutingCases() {
       const channel = await internalCall(runtime.internalApp, "PUT", "/internal/v1/channels", {
         account_id: account.data.id,
         name: "unobserved-channel",
-        kind: "openai",
+        adapter_version_id: builtinAdapterVersionId("openai"),
         base_url: "http://127.0.0.1:1234",
         api_key: "sk-cold-channel",
       });
@@ -179,7 +180,7 @@ export function registerGatewayRoutingCases() {
         {
           account_id: accPrimary.id,
           name: "primary-ch",
-          kind: "openai",
+          adapter_version_id: builtinAdapterVersionId("openai"),
           base_url: `http://127.0.0.1:${primaryServer.port}`,
           api_key: "sk-primary",
         },
@@ -191,7 +192,7 @@ export function registerGatewayRoutingCases() {
         {
           account_id: accBackup.id,
           name: "backup-ch",
-          kind: "openai",
+          adapter_version_id: builtinAdapterVersionId("openai"),
           base_url: `http://127.0.0.1:${backupServer.port}`,
           api_key: "sk-backup",
         },
@@ -251,7 +252,7 @@ export function registerGatewayRoutingCases() {
         model_name: "smart-gpt",
         channel_id: chPrimary.id,
         upstream_model: "gpt-primary",
-        operations: ["chat"],
+        operation_allowlist: ["chat"],
         priority: 10,
         billing_price_id: cheapCustPrice.id,
         cost_version_id: supPrice.id,
@@ -261,7 +262,7 @@ export function registerGatewayRoutingCases() {
         model_name: "smart-gpt",
         channel_id: chBackup.id,
         upstream_model: "gpt-backup",
-        operations: ["chat"],
+        operation_allowlist: ["chat"],
         priority: 5,
         billing_price_id: pricierBackupCustPrice.id,
         cost_version_id: supPrice.id,

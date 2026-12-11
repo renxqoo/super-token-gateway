@@ -24,7 +24,8 @@ const route = {
   modelName: 'demo-chat',
   channelId,
   upstreamModel: 'upstream-existing',
-  operations: ['chat'],
+  operationAllowlist: ['chat'],
+  effectiveOperations: ['chat'],
   priority: 0,
   weight: 1,
   billingPriceId: outdatedCustomerPriceId,
@@ -78,7 +79,15 @@ describe('route prices', () => {
     adminServer.reset()
     useAuthStore.getState().setSession(testSession)
     adminServer.on('GET /models', () => ({
-      body: { items: [{ name: 'demo-chat', displayName: 'Demo' }] },
+      body: {
+        items: [
+          {
+            name: 'demo-chat',
+            displayName: 'Demo',
+            operations: ['chat', 'embeddings'],
+          },
+        ],
+      },
     }))
     adminServer.on('GET /channels', () => ({
       body: { items: [{ id: channelId, name: 'primary' }] },
@@ -139,7 +148,42 @@ describe('route prices', () => {
     await save()
 
     const body = await savedBody('POST /routes')
-    expect(body).toMatchObject({ cost_template_id: unsyncedTemplateId })
+    expect(body).toMatchObject({
+      cost_template_id: unsyncedTemplateId,
+      operation_allowlist: null,
+    })
+  })
+
+  it('only offers the model operations when restricting a route', async () => {
+    const { screen, choose, save } = await openNewRoute()
+    await choose(/^客户价格/, '客户价（USD）')
+    await choose(/^上游成本/, '成本价（USD）')
+    await userEvent.click(
+      screen.getByRole('switch', { name: '继承模型开放的 API' })
+    )
+    await userEvent.click(screen.getByLabelText('允许的 API'))
+    await expect
+      .element(screen.getByRole('option', { name: 'rerank', exact: true }))
+      .not.toBeInTheDocument()
+    await userEvent.click(
+      screen.getByRole('option', { name: 'embeddings', exact: true })
+    )
+    await userEvent.keyboard('{Escape}')
+    await save()
+    expect(await savedBody('POST /routes')).toMatchObject({
+      operation_allowlist: ['embeddings'],
+    })
+  })
+
+  it('clears an explicit allowlist when changing its route back to model inheritance', async () => {
+    const { screen, save } = await openExistingRoute()
+    await userEvent.click(
+      screen.getByRole('switch', { name: '继承模型开放的 API' })
+    )
+    await save()
+    expect(await savedBody(`PATCH /routes/${routeId}`)).toMatchObject({
+      operation_allowlist: null,
+    })
   })
 
   it('sends a typed ID as a specific price version', async () => {

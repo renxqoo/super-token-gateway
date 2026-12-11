@@ -54,6 +54,7 @@ export async function settleBlockedStream(
   decision: Awaited<ReturnType<StreamReview["finalize"]>>,
   observed: {
     usage: Usage | undefined;
+    requiresReportedOutput?: boolean | undefined;
     outputChars: number;
     outputStats: PlaintextStats;
     audit: PluginAuditEntry[];
@@ -76,12 +77,15 @@ export async function settleBlockedStream(
   );
   if (classified.isContentDecision) telemetry.moderationBlocked();
   const limits = accounting.heldLimits;
-  const usage = pricing.moderationFallback(observed.usage, chars ?? 0, observed.outputChars, {
-    preparedBody: prepared.body,
-    outputStats: observed.outputStats,
-    heldCustomerAtoms: limits.customerAtoms,
-    heldSupplierAtoms: limits.supplierAtoms,
-  });
+  const usage = observed.requiresReportedOutput
+    ? null
+    : pricing.moderationFallback(observed.usage, chars ?? 0, observed.outputChars, {
+        preparedBody: prepared.body,
+        allowInputEstimation: prepared.textInputCanBeEstimated === true,
+        outputStats: observed.outputStats,
+        heldCustomerAtoms: limits.customerAtoms,
+        heldSupplierAtoms: limits.supplierAtoms,
+      });
   if (usage) {
     telemetry.observeAttempt({
       billing_usage: {

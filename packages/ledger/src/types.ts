@@ -18,7 +18,7 @@ import type {
   BillingAccountRoutingPreferences,
   SpendLimitWindow,
 } from "./provider-types.ts";
-import type { ProviderPluginConfig } from "@gateway/ai";
+import type { ProviderPluginConfig, UsageAuthorization } from "@gateway/ai";
 import type { LotKind } from "./wallet-adjustment-types.ts";
 export type * from "./provider-types.ts";
 export type * from "./wallet-adjustment-types.ts";
@@ -34,8 +34,6 @@ export type WalletPolicy = "GIFT_FIRST" | "CASH_FIRST" | "EARLIEST_EXPIRY";
 export type PriceSide = "CUSTOMER" | "SUPPLIER";
 
 export type PriceBasis = "PROVIDER_USAGE" | "REQUEST_COMPLETION" | "INPUT_CHARACTERS";
-
-export type ChannelKind = string;
 
 export type ChargePolicy = "CHARGE_CUSTOMER" | "PLATFORM_ABSORB";
 
@@ -157,13 +155,14 @@ export type ChannelRecord = {
   id: string;
   account_id: string;
   name: string;
-  kind: ChannelKind;
-  provider_plugin_id: string | null;
+  adapter_version_id: string;
   base_url: string;
   secret_ciphertext: string;
   rpm: number;
   concurrency: number;
-  enabled: boolean;
+  state: import("@gateway/kernel").ChannelState;
+  connection_revision: number;
+  verified_connection_revision: number | null;
   routing_policy: Record<string, unknown>;
   adapter_config: AdapterOverrides;
   config_revision: number;
@@ -175,6 +174,7 @@ export type ModelRecord = {
   routing_strategy: RoutingStrategy;
   adaptive_routing?: AdaptiveRoutingSetting;
   max_output_tokens: number;
+  context_length?: number | null;
   enabled: boolean;
 };
 
@@ -235,6 +235,7 @@ export type RouteRecord = {
   model_name: string;
   channel_id: string;
   upstream_model: string;
+  operation_allowlist: Operation[] | null;
   operations: Operation[];
   priority: number;
   weight: number;
@@ -246,6 +247,8 @@ export type RouteRecord = {
   retry_policy: RouteRetryPolicy;
   enabled: boolean;
 };
+
+export type RouteConfiguration = Omit<RouteRecord, "operations">;
 
 export type WebhookPluginConfig = {
   url: string;
@@ -295,7 +298,7 @@ export type PluginRecord = {
 };
 
 export type PluginReleaseTarget =
-  | { channel_id: string; provider_plugin_id: string }
+  | { channel_id: string; adapter_version_id: string }
   | { route_id: string; plugin_pipeline: PluginPipelineStep[] }
   | { plugin_id: string; available: boolean };
 
@@ -346,6 +349,7 @@ export type ChargeLotAllocation = {
 
 export type SupplierHoldEntry = {
   attempt_id: string;
+  usage_authorization?: UsageAuthorization;
   model?: string;
   cost_version_id?: string;
   customer_price_version_id?: string;
@@ -403,6 +407,7 @@ export type PluginAuditEntry = {
 export type AcquireHoldInput = {
   request_id: string;
   attempt_id: string;
+  usage_authorization?: UsageAuthorization;
   billing_account_id: string;
   api_key_id?: string | null;
   pricing_override_id?: string | null;
@@ -464,6 +469,7 @@ export type SwitchSupplierInput = {
   failed_attempt_id: string;
   failed_outcome: "FAILED" | "UNKNOWN";
   next_attempt_id: string;
+  next_usage_authorization?: UsageAuthorization;
   next_model?: string;
   next_account_id: string;
   next_channel_id: string;
@@ -504,6 +510,7 @@ export type SwitchSupplierResult =
 
 export type CommitTerminalInput = {
   diagnostics?: InferenceAttemptWrite;
+  provider_request_id?: string;
   request_id: string;
   billing_account_id?: string;
   selected_attempt_id: string;
@@ -531,6 +538,11 @@ export type CommitTerminalInput = {
     id: string;
     upstream_task_id: string;
     provider_plugin_id: string | null;
+    upstream_connection?: {
+      base_url: string;
+      secret_ciphertext: string;
+      adapter_config: AdapterOverrides;
+    };
     result_json: Record<string, unknown>;
   };
 };

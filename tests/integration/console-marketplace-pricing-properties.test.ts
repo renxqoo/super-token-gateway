@@ -34,13 +34,13 @@ test.each(["EUR", "JPY"])(
       name: model,
       display_name: model,
       operations: ["chat"],
-      list_price_template_id: market.id,
+      market_price_version_id: market.currentPriceVersionId,
     });
     await admin(201, "POST", "/routes", {
       model_name: model,
       channel_id: channelId,
       upstream_model: "gpt-4o",
-      operations: ["chat"],
+      operation_allowlist: ["chat"],
       billing_template_id: market.id,
       cost_version_id: supplierPriceId,
     });
@@ -64,7 +64,7 @@ test.each(["EUR", "JPY"])(
       body: JSON.stringify({
         model,
         messages: [{ role: "user", content: "hello" }],
-        max_tokens: 32,
+        max_tokens: 50,
       }),
     });
     expect(response.status, await response.text()).toBe(200);
@@ -122,13 +122,13 @@ test.each(["EUR", "JPY"])(
       name: model,
       display_name: model,
       operations: ["chat"],
-      list_price_template_id: base.id,
+      market_price_version_id: base.currentPriceVersionId,
     });
     await admin(201, "POST", "/routes", {
       model_name: model,
       channel_id: channelId,
       upstream_model: "gpt-4o",
-      operations: ["chat"],
+      operation_allowlist: ["chat"],
       billing_template_id: base.id,
       cost_version_id: supplierPriceId,
     });
@@ -162,7 +162,7 @@ test.each(["EUR", "JPY"])(
         body: JSON.stringify({
           model,
           messages: [{ role: "user", content: "hi" }],
-          max_tokens: 32,
+          max_tokens: 50,
         }),
       });
       expect(response.status, await response.text()).toBe(200);

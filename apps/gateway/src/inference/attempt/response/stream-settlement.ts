@@ -4,7 +4,7 @@ import { withoutOutputUsage, type PlaintextStats, type StreamBillingEvidence } f
 import { estimateStreamTokens } from "./stream-tokenizer.ts";
 import type { AttemptContext } from "../host.ts";
 
-export async function resolveStreamUsage(
+export async function resolveConversationUsage(
   context: AttemptContext,
   {
     usage: observedUsage,
@@ -41,11 +41,17 @@ export async function resolveStreamUsage(
     if (!allowEstimation) return null;
   }
   const limits = accounting.heldLimits;
+  const input = prepared.inputTokenEstimate;
   const result = pricing.estimatedStreamUsage({
     observedUsage,
     outputTokenFloor,
     preparedBody: prepared.body,
     inputChars: chars,
+    allowInputEstimation: prepared.textInputCanBeEstimated === true,
+    ...(streamCompleted &&
+      input?.mediaEstimateTokens === 0 && {
+        visibleInputTokens: input.visibleTokens,
+      }),
     outputStats,
     ...(tokenizer ? { tokenizerEstimate: tokenizer.counts } : {}),
     streamCompleted,
@@ -68,7 +74,7 @@ export async function settleInterruptedStream(
   if (pluginSignal.aborted || resources.serverInterrupted(true)) return false;
   try {
     const evidence = readEvidence();
-    const result = await resolveStreamUsage(context, evidence, outputStats, false);
+    const result = await resolveConversationUsage(context, evidence, outputStats, false);
     if (!result || resources.serverInterrupted(true)) return false;
     telemetry.observeAttempt({
       billing_usage: {

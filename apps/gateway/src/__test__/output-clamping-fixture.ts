@@ -1,30 +1,13 @@
-import { getBuiltinProvider } from "@gateway/plugin-engine";
 import { createKey } from "@gateway/runtime";
 import type { ChannelRecord, RouteRecord } from "@gateway/ledger";
 import { handleInferenceRequest } from "../proxy.ts";
-import { makeApiKey, makeBillingAccount, makeFakeDeps, makeSnapshot } from "./proxy-fixture.ts";
-
-function addBuiltinPlugin(snap: ReturnType<typeof makeSnapshot>, name: string) {
-  const id = crypto.randomUUID();
-  const builtin = getBuiltinProvider(name)!;
-  snap.plugins.set(id, {
-    id,
-    name: builtin.name,
-    version: builtin.version,
-    capability: "PROVIDER",
-    kind: "DECLARATIVE",
-    builtin: true,
-    digest: builtin.digest,
-    wasm_bytes: null,
-    webhook_config: null,
-    provider_config: builtin.provider_config,
-    signature: null,
-    signing_key_id: null,
-    manifest: {},
-    enabled: true,
-  });
-  return id;
-}
+import {
+  addBuiltinPlugin,
+  makeApiKey,
+  makeBillingAccount,
+  makeFakeDeps,
+  makeSnapshot,
+} from "./proxy-fixture.ts";
 
 export function makeGatewayFixture(options: {
   model: string;
@@ -49,14 +32,15 @@ export function makeGatewayFixture(options: {
     id: channelId,
     account_id: accountId,
     name: `ch-${provider}`,
-    kind: provider,
     base_url: options.baseUrl ?? "http://127.0.0.1",
     secret_ciphertext: "",
-    provider_plugin_id: pluginId,
+    adapter_version_id: pluginId,
     adapter_config: {},
     rpm: 1000,
     concurrency: 100,
-    enabled: true,
+    state: "ACTIVE",
+    connection_revision: 1,
+    verified_connection_revision: 1,
     routing_policy: {},
     config_revision: 1,
   });
@@ -92,6 +76,7 @@ export function makeGatewayFixture(options: {
     model_name: options.model,
     channel_id: channelId,
     upstream_model: options.model,
+    operation_allowlist: null,
     operations: ["chat", "messages", "gemini", "responses"],
     priority: 100,
     weight: 1,

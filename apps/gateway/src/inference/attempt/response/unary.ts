@@ -15,6 +15,8 @@ import {
   isReviewedOperation,
   mapChatResponseCitationTitles,
   mapResponsesCitationTitles,
+  observeUnaryPlaintext,
+  type PlaintextStats,
   replaceResponseText,
 } from "@gateway/ai";
 import { GatewayError } from "@gateway/contracts";
@@ -33,6 +35,8 @@ import { readResponseBytesFast } from "./body.ts";
 import { utf8FatalDecoder } from "../../body.ts";
 import type { AttemptAdmission, AttemptContext, RetryAttempt } from "../host.ts";
 import { localFaultError, respondClientAborted } from "../outcome.ts";
+import { resolveConversationUsage } from "./stream-settlement.ts";
+import { enableStreamTokenizer } from "./stream-tokenizer.ts";
 
 function invalidVideoTask(): GatewayError {
   return new GatewayError(502, "invalid_upstream_task", "Provider omitted a valid video task ID");
@@ -341,12 +345,39 @@ export async function handleUnaryResponse(
             : undefined
         : undefined;
     let usage: Usage | null;
+    let estimatedUsage: Awaited<ReturnType<typeof resolveConversationUsage>> = null;
     try {
       usage = pricing.usageForOperation(
         rawUsage,
         imageEntries ? countImageArtifacts(imageEntries) : undefined,
         authorizedImages,
       );
+      const protocol = prepared.upstreamProtocol;
+      if (!usage && protocol && deps.config.streamEstimatedSettlement !== false) {
+        const stats: PlaintextStats = { asciiChars: 0, nonAsciiChars: 0, chunks: 0 };
+        enableStreamTokenizer(context, stats);
+        if (
+          observeUnaryPlaintext(
+            stats,
+            protocol,
+            rawJson,
+            prepared.mergedOverrides.chatReasoningPath,
+          ) &&
+          stats.chunks > 0
+        ) {
+          estimatedUsage = await resolveConversationUsage(
+            context,
+            {
+              usage: rawUsage,
+              finalOutputUsage: rawUsage?.output_tokens !== undefined,
+              validateUsage: unary.assertUsageTotal,
+            },
+            stats,
+            true,
+          );
+          usage = estimatedUsage?.usage ?? null;
+        }
+      }
     } catch (error) {
       if (
         error instanceof ModelError &&
@@ -355,7 +386,8 @@ export async function handleUnaryResponse(
         telemetry.observeAttempt({
           billing_usage: { status: error.code === "usage_alias_conflict" ? "conflict" : "invalid" },
         });
-        telemetry.observeGatewayError(error.code, undefined, "usage");
+        telemetry.observeGatewayError(error.code, error.message, "usage");
+        await accounting.finalizeHold("unknown");
       }
       throw error;
     }
@@ -377,8 +409,17 @@ export async function handleUnaryResponse(
       channel.fail("retryable", undefined, latencyMs);
       throw new GatewayError(502, "invalid_upstream_usage", "Upstream omitted usage metadata");
     }
+    if (estimatedUsage && prepared.upstreamProtocol !== operation && wasmBody === undefined) {
+      clientJson = unary.render(operation, model.name, usage).body;
+      responseModified = true;
+    }
     telemetry.noteRoutingOutcome("complete");
-    telemetry.observeAttempt({ billing_usage: { status: "complete", source: "observed" } });
+    telemetry.observeAttempt({
+      billing_usage: {
+        status: "complete",
+        source: estimatedUsage?.estimated ? "estimated" : "observed",
+      },
+    });
 
     let block:
       | (ReturnType<typeof classifyPluginBlock> & {
@@ -386,7 +427,10 @@ export async function handleUnaryResponse(
           chargePolicy: "CHARGE_CUSTOMER" | "PLATFORM_ABSORB";
         })
       | undefined;
-    let allAudit = preRequestAudit;
+    const requestAudit = estimatedUsage?.audit
+      ? [...preRequestAudit, estimatedUsage.audit]
+      : preRequestAudit;
+    let allAudit = requestAudit;
 
     if (
       cand.route.plugin_pipeline.length > 0 &&
@@ -413,7 +457,7 @@ export async function handleUnaryResponse(
           getPostResponseSignal(),
         );
       let postRes = await review(respText);
-      const audit = [...preRequestAudit, ...postRes.audit];
+      const audit = [...requestAudit, ...postRes.audit];
       const mapTitles =
         operation === "chat"
           ? mapChatResponseCitationTitles
@@ -497,6 +541,7 @@ export async function handleUnaryResponse(
           }
         : {}),
     });
+    if (estimatedUsage?.estimated) telemetry.noteEstimatedUsage();
     if (block && !block.isContentDecision) {
       deps.metrics.recordPlatformAbsorb(billingAccount.id, commitRes.supplier_cost_atoms);
     }

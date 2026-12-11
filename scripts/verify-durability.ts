@@ -1,3 +1,4 @@
+import { builtinAdapterVersionId } from "../tests/fixtures/provider-adapters.ts";
 import { writeLocalInternalAuth } from "./local-internal-auth.ts";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
@@ -207,12 +208,26 @@ try {
     external_ref: "dur-sup-1",
     amount_atoms: "100000000",
   });
-  const ch = await callInternal("PUT", "/internal/v1/channels", {
+  const channelConfig = {
     account_id: acc.id,
     name: "dur-ch",
-    kind: "openai",
+    adapter_version_id: builtinAdapterVersionId("openai"),
     base_url: `http://127.0.0.1:${mockPort}/openai`,
     api_key: "sk-dur",
+  };
+  const ch = await callInternal("PUT", "/internal/v1/channels", channelConfig);
+  const verified = await callInternal("POST", `/internal/v1/channels/${ch.id}/probe`, {
+    mode: "models",
+    verify_connection: true,
+  });
+  if (!verified.verified_connection_revision)
+    throw new Error("Artifact channel verification failed");
+  const { api_key: _key, ...savedChannel } = channelConfig;
+  await callInternal("PUT", "/internal/v1/channels", {
+    ...savedChannel,
+    id: ch.id,
+    state: "ACTIVE",
+    expected_connection_revision: verified.verified_connection_revision,
   });
   await callInternal("PUT", "/internal/v1/models", {
     name: "dur-gpt",
@@ -243,7 +258,7 @@ try {
     model_name: "dur-gpt",
     channel_id: ch.id,
     upstream_model: "dur-slow",
-    operations: ["chat"],
+    operation_allowlist: ["chat"],
     billing_price_id: custPrice.id,
     cost_version_id: supPrice.id,
   });
@@ -373,7 +388,7 @@ try {
       model_name: committedModel,
       channel_id: ch.id,
       upstream_model: committedModel,
-      operations: ["chat"],
+      operation_allowlist: ["chat"],
       billing_price_id: custPrice.id,
       cost_version_id: supPrice.id,
     });

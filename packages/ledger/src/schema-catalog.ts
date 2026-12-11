@@ -33,7 +33,6 @@ import type { Operation } from "@gateway/ai/values";
 import type {
   AdapterOverrides,
   BillingAccountRoutingPreferences,
-  ChannelKind,
   ChannelRuntimeOverrideMode,
   PluginCapability,
   PluginKind,
@@ -369,13 +368,16 @@ export const channels = pgTable(
       .notNull()
       .references(() => upstreamAccounts.id),
     name: text("name").notNull(),
-    kind: text("kind").$type<ChannelKind>().notNull(),
-    providerPluginId: uuid("provider_plugin_id").references(() => plugins.id),
+    adapterVersionId: uuid("adapter_version_id")
+      .notNull()
+      .references(() => plugins.id),
     baseUrl: text("base_url").notNull(),
     secretCiphertext: text("secret_ciphertext").notNull(),
     rpm: integer("rpm").notNull(),
     concurrency: integer("concurrency").notNull(),
-    enabled: boolean("enabled").notNull().default(true),
+    state: text("state").$type<import("@gateway/kernel").ChannelState>().notNull().default("DRAFT"),
+    connectionRevision: bigint("connection_revision", { mode: "number" }).notNull().default(1),
+    verifiedConnectionRevision: bigint("verified_connection_revision", { mode: "number" }),
     routingPolicy: pgJsonb<Record<string, unknown>>("routing_policy")
       .notNull()
       .default(sql`'{}'::jsonb`),
@@ -396,10 +398,12 @@ export const channels = pgTable(
 
 export const models = pgTable("models", {
   name: text("name").primaryKey(),
+  creationId: uuid("creation_id"),
   operations: text("operations").array().$type<Operation[]>().notNull(),
   routingStrategy: text("routing_strategy").$type<RoutingStrategy>().notNull().default("WEIGHTED"),
   adaptiveRouting: pgJsonb<AdaptiveRoutingSetting>("adaptive_routing"),
   maxOutputTokens: integer("max_output_tokens").notNull(),
+  contextLength: integer("context_length"),
   enabled: boolean("enabled").notNull().default(true),
   managedByRelease: boolean("managed_by_release").notNull().default(false),
   sourceRevision: integer("source_revision").notNull().default(0),
@@ -499,7 +503,7 @@ export const routes = pgTable(
       .notNull()
       .references(() => channels.id),
     upstreamModel: text("upstream_model").notNull(),
-    operations: text("operations").array().$type<Operation[]>().notNull(),
+    operationAllowlist: text("operation_allowlist").array().$type<Operation[]>(),
     priority: integer("priority").notNull().default(0),
     weight: doublePrecision("weight").notNull().default(1),
     billingPriceId: uuid("billing_price_id")

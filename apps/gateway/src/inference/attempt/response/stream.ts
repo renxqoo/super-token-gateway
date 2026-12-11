@@ -7,7 +7,7 @@ import { channelResponseHeaders } from "./http.ts";
 import type { AttemptContext } from "../host.ts";
 import { respondClientAborted } from "../outcome.ts";
 import type { WasmPrelude } from "./stream-prelude.ts";
-import { resolveStreamUsage, settleInterruptedStream } from "./stream-settlement.ts";
+import { resolveConversationUsage, settleInterruptedStream } from "./stream-settlement.ts";
 import { openBufferedStreamAttempt, openRelayedStreamAttempt } from "./stream-attempt.ts";
 import { relayMediaStream } from "./media-stream.ts";
 import { relayConversationStream } from "./conversation-stream.ts";
@@ -112,7 +112,7 @@ async function respondToFastBufferedSse(
     if (translator.protocolComplete) telemetry.confirmUpstreamTerminal("protocol_complete");
     translator.assertComplete();
     const evidence = translator.billingEvidence();
-    const settledUsage = await resolveStreamUsage(
+    const settledUsage = await resolveConversationUsage(
       context,
       evidence,
       translator.observedOutput,

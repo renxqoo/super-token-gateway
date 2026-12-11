@@ -93,6 +93,8 @@ export type AttemptExecution = {
   dispatch: DispatchLease | undefined;
   transport: ModelTransport;
   admitDispatch(): Promise<Response | RetryAttempt | undefined> | undefined;
+  markProviderSend?(): void;
+  markProviderNotSent?(): Promise<void>;
   startDispatch?(): RetryAttempt | undefined;
   finishDispatch?(possiblySent: boolean): Promise<void> | undefined;
   afterHeaders(
@@ -148,6 +150,7 @@ export async function executeAttempt(input: AttemptExecution): Promise<Response 
       await input.finishDispatch?.(false);
       return stopped;
     }
+    input.markProviderSend?.();
     const unaryGraceMs = isStream ? 0 : input.unaryClientAbortGraceMs;
     if (unaryGraceMs > 0 && input.dispatch) {
       attempt.enablePostDispatchClientAbortGrace(unaryGraceMs);
@@ -226,6 +229,7 @@ export async function executeAttempt(input: AttemptExecution): Promise<Response 
     }
     attempt.finishExchange();
     if (isPreDispatch) {
+      await input.markProviderNotSent?.();
       accounting.setDispatched(false);
       accounting.noteRejectedAttempt();
       telemetry.noteRoutingDispatch("not_sent");
@@ -387,6 +391,9 @@ export async function executeAttempt(input: AttemptExecution): Promise<Response 
     holdChannel: routing.holdChannel,
     describeFailure: diagnostics.describeFailure,
     describeEventFailure: diagnostics.describeEventFailure,
+    ...(diagnostics.observePreludeCorrelation && {
+      observePreludeCorrelation: diagnostics.observePreludeCorrelation,
+    }),
     observeResponse: diagnostics.observeResponse,
   };
   if (operation === "videos" || (!isStream && !isUpstreamSse) || isFakeJsonOnStream) {
@@ -488,7 +495,11 @@ async function rejectUpstreamStatus(
   let parsedErrorBody: unknown;
   if (
     jsonError &&
-    (needsClassification || needsDiagnostic || logDiagnostics || needsSubcodeInspection)
+    (needsClassification ||
+      needsDiagnostic ||
+      logDiagnostics ||
+      needsSubcodeInspection ||
+      diagnostics.observePreludeCorrelation)
   ) {
     const bodyLimit = Math.min(
       deps.config.maxBodyBytes,
@@ -502,7 +513,10 @@ async function rejectUpstreamStatus(
       const bytes = fastResult.fast
         ? fastResult.body
         : (deps.transport.bufferedBody(fastResult.response) ??
-          (needsClassification || logDiagnostics || needsSubcodeInspection
+          (needsClassification ||
+          logDiagnostics ||
+          needsSubcodeInspection ||
+          diagnostics.observePreludeCorrelation
             ? await readBounded(fastResult.response.body, bodyLimit, signal)
             : undefined));
       signal.throwIfAborted();

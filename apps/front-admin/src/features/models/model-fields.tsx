@@ -34,8 +34,12 @@ export function ModelFields<In extends ModelValues, Out>({
       />
       <TextField control={control} name='display_name' label='显示名称' />
       <TextField control={control} name='provider_brand' label='品牌' />
-      <TextField control={control} name='category' label='分类' />
-      <NumberField control={control} name='context_length' label='上下文长度' />
+      <NumberField
+        control={control}
+        name='context_length'
+        label='上下文长度'
+        description='对话输入和输出共用的 Token 上限。留空时由上游判断。'
+      />
       <NumberField
         control={control}
         name='max_output_tokens'
@@ -44,7 +48,7 @@ export function ModelFields<In extends ModelValues, Out>({
       <MultiSelectField
         control={control}
         name='operations'
-        label='支持的操作'
+        label='开放的 API'
         options={operationOptions}
       />
       <SelectField

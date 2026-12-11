@@ -3,6 +3,7 @@ import {
   ENTERPRISE_MEMBER_QUOTA_QUERY_PATH,
   SUPPLIER_BALANCE_QUERY_PATH,
   enterpriseMemberQuotaResponseSchema,
+  providerBalanceResponseSchema,
   supplierBalanceAccountIdsSchema,
   supplierBalanceQueryResponseSchema,
 } from "@gateway/contracts";
@@ -52,6 +53,7 @@ const multipartPaths = new Set([
   "/v1/files",
 ]);
 const queryParameters: Record<string, string[]> = {
+  "/internal/v1/upstream-accounts/:accountId/provider-balance": ["channel_id"],
   "/internal/v1/catalog/inventory": ["known_stamp", "stamp_only"],
   "/v1/generation": ["id"],
   "/v1/videos": ["status", "limit", "offset"],
@@ -261,7 +263,7 @@ try {
           parameters.push({
             name,
             in: "query",
-            required: false,
+            required: path === "/internal/v1/upstream-accounts/:accountId/provider-balance",
             schema: name.endsWith("_id") ? { type: "string", format: "uuid" } : { type: "string" },
           });
         }
@@ -305,6 +307,14 @@ try {
       let responseSchema = {};
       if (path === SUPPLIER_BALANCE_QUERY_PATH && method === "GET") {
         const { $schema: _schema, ...schema } = z.toJSONSchema(supplierBalanceQueryResponseSchema);
+        responseSchema = schema;
+      } else if (
+        path === "/internal/v1/upstream-accounts/:accountId/provider-balance" &&
+        method === "GET"
+      ) {
+        const { $schema: _schema, ...schema } = z.toJSONSchema(
+          providerBalanceResponseSchema.extend({ config_revision: z.number().int().positive() }),
+        );
         responseSchema = schema;
       } else if (path === ENTERPRISE_MEMBER_QUOTA_QUERY_PATH && method === "POST") {
         const { $schema: _schema, ...schema } = z.toJSONSchema(enterpriseMemberQuotaResponseSchema);

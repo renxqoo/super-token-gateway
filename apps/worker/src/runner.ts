@@ -4,6 +4,8 @@ import {
   createChannelHealthStore,
   createGatewayConfigNodeRepository,
   createLedgerEngine,
+  createSupplierAccountingRepository,
+  createSupplierReceiptInbox,
   prepareLedgerMonth,
 } from "@gateway/ledger";
 import { createReconciliationPoller } from "./reconciliation-poll.ts";
@@ -92,13 +94,23 @@ export function createWorkerRunner(options: WorkerRunnerOptions) {
   let probedChannelsTotal = 0;
   let prunedHealthRowsTotal = 0;
   let reconciliationStop = new AbortController();
-  let receiptPoller = createReconciliationPoller(ledger);
+  const supplierInbox = createSupplierReceiptInbox(db, ledger);
+  const accounting = createSupplierAccountingRepository(db);
+  let receiptPoller = createReconciliationPoller(ledger, accounting, supplierInbox);
 
   async function reconcileEvidence() {
-    const { requested, imported } = await receiptPoller.run(
-      reconciliationBatch,
-      reconciliationStop.signal,
-    );
+    await supplierInbox.apply(reconciliationBatch, reconciliationStop.signal);
+    const { requested, imported } = await receiptPoller
+      .run(reconciliationBatch, reconciliationStop.signal)
+      .catch((error: unknown) => {
+        console.error(
+          JSON.stringify({
+            event: "reconciliation_poll_failed",
+            message: error instanceof Error ? error.name : "unknown",
+          }),
+        );
+        return { requested: 0, imported: 0 };
+      });
     reconciliationLookupsTotal += requested;
     reconciliationImportsTotal += imported;
     if (reconciliationStop.signal.aborted) return;
@@ -416,7 +428,7 @@ export function createWorkerRunner(options: WorkerRunnerOptions) {
       if (running) return;
       if (reconciliationStop.signal.aborted) {
         reconciliationStop = new AbortController();
-        receiptPoller = createReconciliationPoller(ledger);
+        receiptPoller = createReconciliationPoller(ledger, accounting, supplierInbox);
       }
       running = true;
       stopped = false;

@@ -148,7 +148,7 @@ test.each([
         maxAttempts: 2,
         ...(converted
           ? { providerKind: "anthropic" }
-          : { providerPluginId: await activateWasm(runtime, metadata) }),
+          : { adapterVersionId: await activateWasm(runtime, metadata) }),
         adapterOverrides: {
           error_rules: [{ path: "error.code", equals: "qa_retry", retry_kind: "retryable" }],
         },

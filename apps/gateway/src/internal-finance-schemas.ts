@@ -133,16 +133,27 @@ export const resolveSupplierAttemptSchema = z.discriminatedUnion("action", [
     .strict(),
 ]);
 
-const reconciliationReceiptFields = {
-  request_id: z.uuid(),
-  attempt_id: z.uuid(),
+const supplierReceiptFields = {
   account_id: z.uuid(),
   channel_id: z.uuid(),
   currency: fiatCurrencySchema,
   provider_request_id: z.string().regex(/^[A-Za-z0-9._:/-]{1,256}$/),
   evidence_ref: z.string().trim().min(1).max(512),
+};
+
+const reconciliationReceiptFields = {
+  ...supplierReceiptFields,
+  request_id: z.uuid(),
+  attempt_id: z.uuid(),
   match_reason: z.string().trim().min(1).max(500).optional(),
 };
+
+export const supplierWebhookReceiptSchema = z.strictObject({
+  ...supplierReceiptFields,
+  source: z.string().regex(/^[a-z0-9][a-z0-9_-]{0,63}$/),
+  revision: z.number().int().positive(),
+  supplier_cost_atoms: nonNegativeAtomsSchema.nullable(),
+});
 
 export const reconciliationReceiptSchema = z.discriminatedUnion("verdict", [
   z.object({ ...reconciliationReceiptFields, verdict: z.literal("NOT_EXECUTED") }).strict(),

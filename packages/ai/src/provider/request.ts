@@ -3,7 +3,6 @@ import type {
   RequestPolicy,
   ProviderModelProfile,
   ReasoningProfile,
-  DeclarativeProviderConfig,
   ProviderAdapterOverrides,
 } from "./config.ts";
 import { clearExactProperty, copyExact, numberLiteral } from "../protocol/json.ts";
@@ -20,13 +19,13 @@ import type {
 import { isConversationalOperation, type Operation, type Protocol } from "../values/vocabulary.ts";
 import {
   applyBodyTransforms,
-  mergeAdapterOverrides,
+  getAtPath,
   renderEndpointUrl,
   resolveEndpointPath,
 } from "./declarative.ts";
-import { assertSafeFieldPath } from "./guards.ts";
+import { applyProviderRequestRules } from "./request-rules.ts";
+import type { MergedProviderOverrides } from "./request-config.ts";
 import type { ResolvedProvider } from "./resolved.ts";
-import { resolveModelProfile } from "./model-profiles.ts";
 import {
   applyRequestParameterAliases,
   captureAliasedParameters,
@@ -34,6 +33,7 @@ import {
 } from "./request-aliases.ts";
 import {
   adaptMinimaxMediaRequest,
+  projectMinimaxMediaPricing,
   backfillMissingReasoningOnToolTurns,
   stripCustomToolType,
 } from "./compatibility.ts";
@@ -150,45 +150,6 @@ export function upstreamProtocolFor(
   if (dialect === "openai_chat") return "chat";
   if (dialect === "openai_responses") return "responses";
   return null;
-}
-
-export type MergedProviderOverrides = ReturnType<typeof mergeAdapterOverrides> & {
-  modelProfile?: ProviderModelProfile;
-  chatReasoningPath?: readonly string[];
-};
-
-export function mergeOverridesForResolved(
-  resolved: ResolvedProvider,
-  upstreamModel: string,
-  channelConfig?: ProviderAdapterOverrides,
-  routeOverrides?: ProviderAdapterOverrides,
-): MergedProviderOverrides {
-  const base: DeclarativeProviderConfig =
-    resolved.kind === "DECLARATIVE"
-      ? resolved.config
-      : {
-          base_dialect: resolved.config.base_dialect,
-          usage_dialect: resolved.config.usage_dialect,
-          auth: resolved.config.auth,
-          endpoints: {},
-          ...(resolved.config.extra_headers
-            ? { extra_headers: resolved.config.extra_headers }
-            : {}),
-          ...(resolved.config.error_diagnostics
-            ? { error_diagnostics: resolved.config.error_diagnostics }
-            : {}),
-        };
-  const merged: MergedProviderOverrides = mergeAdapterOverrides(
-    base,
-    channelConfig,
-    routeOverrides,
-    resolved.kind === "DECLARATIVE",
-  );
-  const modelProfile = resolveModelProfile(resolved, upstreamModel, channelConfig, routeOverrides);
-  if (modelProfile !== undefined) merged.modelProfile = modelProfile;
-  if (base.reasoning_field !== undefined)
-    merged.chatReasoningPath = assertSafeFieldPath(base.reasoning_field);
-  return merged;
 }
 
 function usesClientRequestInput(resolved: ResolvedProvider): boolean {
@@ -550,12 +511,15 @@ export function prepareProviderPayload(options: {
   isStream: boolean;
   outputBound?: number;
   conversionMode?: ConversionMode;
-  aliasPolicy?: RequestPolicy;
+  requestPolicy?: RequestPolicy;
+  projectPricingInput?: boolean;
   canMutateClientBody?: boolean;
   onFieldDropped?: (source: Protocol, target: Protocol, field: string) => void;
   onFieldRejected?: (source: Protocol, target: Protocol, field: string) => void;
 }): {
   payload: Record<string, unknown>;
+  ruleHeaders?: Record<string, string>;
+  pricingInput?: Record<string, unknown>;
   droppedFields: string[];
   eagerInputTools?: ReadonlySet<string>;
   thinkingDisplay?: ThinkingDisplay;
@@ -567,6 +531,7 @@ export function prepareProviderPayload(options: {
   let eagerInputTools: Set<string> | undefined;
   let thinkingDisplay: ThinkingDisplay | undefined;
   let payload: Record<string, unknown>;
+  let ruleHeaders: Record<string, string> | undefined;
   const clientWire = usesClientRequestInput(resolved);
   const profile = merged.modelProfile;
   const reasoningProfile =
@@ -577,7 +542,7 @@ export function prepareProviderPayload(options: {
     operation,
     upstreamProtocol,
     options.clientBody,
-    options.aliasPolicy,
+    options.requestPolicy,
   );
   const clientBody = normalizedParameters?.body ?? options.clientBody;
   let reasoningOff = normalizedParameters?.reasoningOff ?? false;
@@ -591,10 +556,16 @@ export function prepareProviderPayload(options: {
       };
       const { onFieldDropped, onFieldRejected, outputBound } = options;
       if (onFieldDropped)
-        conversion.onFieldDropped = (field) => onFieldDropped(operation, upstreamProtocol, field);
+        conversion.onFieldDropped = (field, metricField) =>
+          onFieldDropped(operation, upstreamProtocol, metricField ?? field);
       if (onFieldRejected)
         conversion.onFieldRejected = (field) => onFieldRejected(operation, upstreamProtocol, field);
       if (reasoningProfile) conversion.reasoningProfile = reasoningProfile;
+      const audioFormats =
+        upstreamProtocol === "messages"
+          ? undefined
+          : profile?.input_audio_formats?.[upstreamProtocol];
+      if (audioFormats) conversion.audioInputFormats = audioFormats;
       if (outputBound !== undefined) conversion.defaultMaxTokens = outputBound;
       if (resolved.kind === "DECLARATIVE" && resolved.config.reasoning_field) {
         conversion.reasoningField = resolved.config.reasoning_field;
@@ -724,6 +695,29 @@ export function prepareProviderPayload(options: {
     if (merged.media_dialect === "minimax") {
       adaptMinimaxMediaRequest(operation, payload);
     }
+    if (merged.requestRules) {
+      if (options.outputBound !== undefined && protocol)
+        capKnownOutput(payload, protocol, options.outputBound);
+      const result = applyProviderRequestRules(
+        payload,
+        merged.requestRules,
+        operation,
+        upstreamModel,
+      );
+      if (
+        result.payload !== payload &&
+        ["model", cfg.model_field ?? "model", "stream", cfg.stream_field ?? "stream"].some(
+          (field) => result.payload[field] !== payload[field],
+        )
+      )
+        throw new ModelError(
+          422,
+          "conversion_loss",
+          "A conditional provider rule changed the model or stream binding",
+        );
+      payload = result.payload;
+      ruleHeaders = result.headers;
+    }
   } else if (!clientWire && hasTransforms) {
     payload = applyBodyTransforms(payload, merged.request_transforms);
   }
@@ -734,8 +728,25 @@ export function prepareProviderPayload(options: {
   if (!clientWire && options.outputBound !== undefined && operation === "completions") {
     capCompletionOutput(payload, options.outputBound);
   }
+  let pricingInput: Record<string, unknown> | undefined;
+  if (options.projectPricingInput) {
+    pricingInput =
+      merged.media_dialect === "minimax" ? projectMinimaxMediaPricing(operation, payload) : payload;
+    if (merged.pricing_attribute_paths)
+      pricingInput = {
+        ...pricingInput,
+        ...Object.fromEntries(
+          Object.entries(merged.pricing_attribute_paths).map(([attr, path]) => [
+            attr,
+            getAtPath(payload, path),
+          ]),
+        ),
+      };
+  }
   return {
     payload,
+    ...(ruleHeaders && { ruleHeaders }),
+    ...(pricingInput && { pricingInput }),
     droppedFields,
     ...(eagerInputTools && { eagerInputTools }),
     ...(thinkingDisplay && { thinkingDisplay }),

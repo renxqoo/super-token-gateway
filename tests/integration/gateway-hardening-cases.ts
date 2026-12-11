@@ -1,3 +1,4 @@
+import { builtinAdapterVersionId } from "../fixtures/provider-adapters.ts";
 import { expect, test } from "bun:test";
 import { createGatewayRuntime } from "@gateway/gateway";
 import { makeConfig, db, internalCall, OPERATOR_TOKEN } from "./gateway-fixture.ts";
@@ -243,7 +244,7 @@ export function registerGatewayHardeningCases() {
         {
           account_id: accPrimary.id,
           name: "hardening-primary",
-          kind: "openai",
+          adapter_version_id: builtinAdapterVersionId("openai"),
           base_url: `http://127.0.0.1:${primaryServer.port}`,
           api_key: "sk-hp",
         },
@@ -255,7 +256,7 @@ export function registerGatewayHardeningCases() {
         {
           account_id: accBackup.id,
           name: "hardening-backup",
-          kind: "openai",
+          adapter_version_id: builtinAdapterVersionId("openai"),
           base_url: `http://127.0.0.1:${backupServer.port}`,
           api_key: "sk-hb",
         },
@@ -307,7 +308,7 @@ export function registerGatewayHardeningCases() {
         model_name: "hardening-gpt",
         channel_id: chPrimary.id,
         upstream_model: "gpt-sec-primary",
-        operations: ["chat"],
+        operation_allowlist: ["chat"],
         priority: 10,
         billing_price_id: custPrice.id,
         cost_version_id: supPrice.id,
@@ -317,7 +318,7 @@ export function registerGatewayHardeningCases() {
         model_name: "hardening-gpt",
         channel_id: chBackup.id,
         upstream_model: "gpt-sec-backup",
-        operations: ["chat"],
+        operation_allowlist: ["chat"],
         priority: 5,
         billing_price_id: custPrice.id,
         cost_version_id: supPrice.id,
@@ -327,7 +328,7 @@ export function registerGatewayHardeningCases() {
         model_name: "hardening-sse-only",
         channel_id: chPrimary.id,
         upstream_model: "gpt-sec-primary",
-        operations: ["chat"],
+        operation_allowlist: ["chat"],
         priority: 10,
         billing_price_id: custPrice.id,
         cost_version_id: supPrice.id,
@@ -599,7 +600,7 @@ export function registerGatewayHardeningCases() {
         model_name: "hardening-mixed-price",
         channel_id: chPrimary.id,
         upstream_model: "gpt-sec-primary",
-        operations: ["chat"],
+        operation_allowlist: ["chat"],
         billing_price_id: flatPrice.id,
         cost_version_id: supPrice.id,
       });

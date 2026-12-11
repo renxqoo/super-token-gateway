@@ -15,11 +15,23 @@ import {
   estimateRequestTokens,
   formatProtocolError,
   parseClientJson,
+  planDeclarativeRequest,
+  resolveOutputReservationBounds,
+  validateMeterableContext,
 } from "@gateway/ai";
 import { routableModelEndpoints } from "./model-endpoints.ts";
 import { authenticateRequest, currentSnapshot, peerOf } from "./inference/auth.ts";
 import { readRequestBytesBounded, utf8FatalDecoder } from "./inference/body.ts";
-import { parseOpenRouterModelSuffix } from "./inference/routing-extensions.ts";
+import {
+  applyMiddleOutTransform,
+  bodyForModel,
+  parseOpenRouterModelSuffix,
+  stripRoutingExtensionFields,
+} from "./inference/routing-extensions.ts";
+import { routeBinding } from "./inference/provider-binding.ts";
+import { countPinnedTokenizerInput } from "./inference/tokenizer-binding.ts";
+import { countProviderInput } from "./inference/provider-token-count.ts";
+import { DEFAULT_OMITTED_MAX_OUTPUT_TOKENS } from "./config.ts";
 import type { ProxyDependencies } from "./inference/types.ts";
 
 type PublicMetadataDeps = {
@@ -121,7 +133,7 @@ function buildPublicModelObject(model: ModelRecord, price: PriceVersionRecord) {
     created: MODEL_CREATED_EPOCH,
     owned_by: "gateway",
     operations: model.operations,
-    context_length: Math.max(128_000, model.max_output_tokens * 4),
+    context_length: model.context_length ?? null,
     max_output_tokens: model.max_output_tokens,
     pricing: {
       currency: price.currency,
@@ -179,7 +191,7 @@ async function countRequestTokens(
   overrideModel?: string,
 ) {
   try {
-    const { snap, key } = await authenticatePublicMetadata(c, proxyDeps, operation);
+    const { snap, key, billingAccount } = await authenticatePublicMetadata(c, proxyDeps, operation);
     const rawBytes = await readRequestBytesBounded(
       c.req.raw,
       proxyDeps.config.maxBodyBytes,
@@ -199,7 +211,8 @@ async function countRequestTokens(
     if (!rawModel) {
       throw new GatewayError(400, "invalid_request", "Missing model");
     }
-    const { modelName } = parseOpenRouterModelSuffix(rawModel, snap);
+    const parsedModel = parseOpenRouterModelSuffix(rawModel, snap);
+    const { modelName } = parsedModel;
     if (key.models.length > 0 && !key.models.includes(modelName)) {
       throw new GatewayError(403, "model_not_allowed", "API key cannot access this model");
     }
@@ -207,7 +220,95 @@ async function countRequestTokens(
     if (!model || !model.enabled || !model.operations.includes(operation)) {
       throw new GatewayError(404, "model_not_found", "Model or operation is unavailable");
     }
-    return c.json(encodeTokenCount(operation, estimateRequestTokens(operation, parsed)));
+    validateMeterableContext(parsed, operation);
+    const field =
+      operation === "gemini" ? "contents" : operation === "messages" ? "messages" : "input";
+    const content = parsed[field];
+    if (
+      !(Array.isArray(content) && content.length > 0) &&
+      !(operation === "responses" && typeof content === "string")
+    )
+      throw new ModelError(400, "invalid_request", `Missing or invalid ${field}`);
+    const candidates = routableModelEndpoints(snap, proxyDeps.snapshot, model, {
+      key,
+      billingAccount,
+      operation,
+    });
+    const eligible = candidates.length === 1 ? candidates[0] : undefined;
+    let routeCount: number | undefined;
+    let countSource = "client-estimate";
+    if (
+      eligible &&
+      parsed.provider === undefined &&
+      parsed.models === undefined &&
+      parsed.route === undefined &&
+      !proxyDeps.pluginEngine.hasActiveHook(
+        "on_request",
+        eligible.route.plugin_pipeline,
+        snap.plugins,
+      )
+    ) {
+      const { route, channel } = eligible;
+      const binding = routeBinding(snap, channel, route);
+      if (
+        binding?.resolved.kind === "DECLARATIVE" &&
+        (binding.overrides.tokenCount || route.adapter_overrides?.tokenizer?.mode === "billing")
+      ) {
+        const clientBody = bodyForModel(
+          stripRoutingExtensionFields(applyMiddleOutTransform(operation, parsed)),
+          operation,
+          parsedModel,
+        );
+        const { outputBound } = resolveOutputReservationBounds(
+          clientBody,
+          operation,
+          model.max_output_tokens,
+          proxyDeps.config.defaultOmittedMaxOutputTokens ?? DEFAULT_OMITTED_MAX_OUTPUT_TOKENS,
+        );
+        try {
+          const request = planDeclarativeRequest({
+            binding,
+            operation,
+            clientBody,
+            isStream: clientBody.stream === true,
+            outputBound,
+            estimateInputTokens: true,
+            meteredValidation: {
+              allowPricedAttributes: true,
+              allowPricedHostedTools: true,
+              allowPricedServiceTier: true,
+            },
+            signer: { staticHeader: () => null, sign: async () => {} },
+          });
+          const signal = AbortSignal.any([
+            c.req.raw.signal,
+            proxyDeps.snapshot.pluginSignal(route, channel),
+          ]);
+          if (request?.tokenCount)
+            routeCount = await countProviderInput(proxyDeps, channel, request, signal);
+          if (routeCount !== undefined) {
+            countSource = "upstream-native";
+          } else {
+            routeCount = await countPinnedTokenizerInput(
+              proxyDeps,
+              snap,
+              route,
+              request,
+              billingAccount.id,
+              signal,
+            );
+            if (routeCount !== undefined) countSource = "route-tokenizer";
+          }
+        } catch (error) {
+          if (!(error instanceof ModelError) || c.req.raw.signal.aborted) throw error;
+        }
+      }
+    }
+    return c.json(
+      encodeTokenCount(operation, routeCount ?? estimateRequestTokens(operation, parsed)),
+      200,
+      { "x-gateway-token-count-source": countSource },
+    );
   } catch (err) {
     return metadataErrorResponse(c, operation, err);
   }
@@ -280,7 +381,7 @@ export function registerPublicMetadataRoutes(publicApp: Hono, deps: PublicMetada
               route_id: route.id,
               channel_id: channel.id,
               provider_name: channel.name,
-              provider_kind: channel.kind,
+              adapter_name: snap.plugins.get(channel.adapter_version_id)?.name ?? null,
               upstream_model: route.upstream_model,
               operations: route.operations,
               priority: route.priority,

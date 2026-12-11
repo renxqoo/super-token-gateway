@@ -11,6 +11,7 @@ import {
   cacheWriteUsage,
   clearCacheWriteUsage,
   hasPositivePromptCache,
+  observedOutputUsageFloor,
   streamUsageForSettlement,
   validateUsageObject,
   withoutOutputUsage,
@@ -22,7 +23,7 @@ import {
   type MatchedProviderError,
   UpstreamStreamError,
 } from "./declarative.ts";
-import type { MergedProviderOverrides } from "./request.ts";
+import type { MergedProviderOverrides } from "./request-config.ts";
 
 export type StreamBillingEvidence = {
   usage: Usage | undefined;
@@ -245,7 +246,7 @@ function readNativeBillingEvidence(
       native.finality !== "explicit" &&
       aliases?.inlineChatOutputUsage),
   );
-  const usage = mergeUsageSources(
+  const observed = mergeUsageSources(
     preferFinalOutput(
       native.usage,
       nativeFinal,
@@ -257,14 +258,25 @@ function readNativeBillingEvidence(
       nativeFinal ? native.usage?.output_tokens : undefined,
     ),
   );
-  const finalOutputUsage = nativeFinal || aliasesFinal;
+  const reportedFinalOutput = nativeFinal || aliasesFinal;
+  const inputForCompletion = streamUsageForSettlement(
+    observed,
+    reportedFinalOutput,
+    translator.protocolComplete,
+  );
+  const completed = translator.completeFinalUsage(inputForCompletion);
+  const usage = completed === inputForCompletion ? observed : completed;
+  const finalOutputUsage =
+    reportedFinalOutput || completed?.output_tokens !== inputForCompletion?.output_tokens;
   const nativeFloor = native.outputTokenFloor;
   const aliasFloor = aliases?.lastOutput;
-  const outputTokenFloor =
+  let outputTokenFloor =
     aliasFloor === undefined ||
     (nativeFloor !== undefined && BigInt(nativeFloor) >= BigInt(aliasFloor))
       ? nativeFloor
       : aliasFloor;
+  const observedFloor = usage ? observedOutputUsageFloor(usage) : 0n;
+  if (observedFloor > BigInt(outputTokenFloor ?? "0")) outputTokenFloor = observedFloor.toString();
   if (
     finalOutputUsage &&
     usage?.output_tokens !== undefined &&

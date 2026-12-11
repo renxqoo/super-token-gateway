@@ -73,7 +73,11 @@ async function frontendEndpoints() {
                 },
                 new AbortController().signal,
               ]
-            : [placeholder, placeholder, placeholder];
+            : [
+                placeholder,
+                placeholder,
+                name === "getProviderBalance" ? new AbortController().signal : placeholder,
+              ];
         await call(...args).catch(() => undefined);
       }
     }

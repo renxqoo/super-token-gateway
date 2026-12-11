@@ -1,3 +1,4 @@
+import { builtinAdapterVersionId } from "../tests/fixtures/provider-adapters.ts";
 import { localInternalCredentials } from "./local-internal-auth.ts";
 import { createDatabase, migrate } from "@gateway/ledger";
 import { createGatewayRuntime, type GatewayConfig } from "@gateway/gateway";
@@ -104,7 +105,7 @@ try {
   const ch = await callInternal("PUT", "/internal/v1/channels", {
     account_id: acc.id,
     name: "pricing-bench-ch",
-    kind: "openai",
+    adapter_version_id: builtinAdapterVersionId("openai"),
     base_url: mockServer.url.origin,
     api_key: "sk-bench",
     rpm: 10_000_000,
@@ -158,7 +159,7 @@ try {
     model_name: "gpt-pricing-bench",
     channel_id: ch.id,
     upstream_model: "gpt-pricing-bench",
-    operations: ["chat"],
+    operation_allowlist: ["chat"],
     billing_price_id: custPrice.id,
     cost_version_id: supPrice.id,
   });

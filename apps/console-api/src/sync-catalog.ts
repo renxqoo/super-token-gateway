@@ -10,6 +10,7 @@ import {
   pricingOverrides,
   routes,
   type ConsoleDrizzle,
+  type ModelConfiguration,
 } from "./db/schema.ts";
 import type { GatewayClient } from "./gateway-client.ts";
 import {
@@ -22,16 +23,9 @@ import {
 import { errMsg, isStaleRevisionError, LOCK_NS, type EntityLocker } from "./sync-state.ts";
 import type { ConsoleAdmissionSync } from "./sync-admission.ts";
 
-type ModelSettings = Omit<
-  typeof modelCatalog.$inferInsert,
-  | "pendingReleaseId"
-  | "desiredRevision"
-  | "syncedRevision"
-  | "syncStatus"
-  | "lastSyncError"
-  | "createdAt"
-  | "updatedAt"
->;
+type ModelWrite =
+  | ({ kind: "create"; name: string } & Pick<ModelConfiguration, "displayName" | "operations">)
+  | { kind: "update"; name: string };
 
 export function createConsoleCatalogSync(
   orm: ConsoleDrizzle,
@@ -64,16 +58,16 @@ export function createConsoleCatalogSync(
         typeof channels.$inferSelect,
         | "accountId"
         | "name"
-        | "kind"
         | "baseUrl"
         | "rpm"
         | "concurrency"
-        | "enabled"
+        | "pendingState"
         | "routingPolicy"
         | "adapterConfig"
       >
     >,
     plainApiKey?: string,
+    expectedConnectionRevision?: number,
   ) {
     const [initial] = await orm
       .select({ accountId: channels.accountId })
@@ -84,6 +78,23 @@ export function createConsoleCatalogSync(
     return withEntityLock(LOCK_NS.channel, channelId, async (orm) => {
       const [existing] = await orm.select().from(channels).where(eq(channels.id, channelId));
       if (!existing) throw new GatewayError(404, "not_found", "Channel not found");
+      if (changes.pendingState === "ACTIVE") {
+        if (
+          Object.keys(changes).length !== 1 ||
+          plainApiKey !== undefined ||
+          existing.connectionRevision !== expectedConnectionRevision ||
+          existing.verifiedConnectionRevision !== expectedConnectionRevision ||
+          (existing.syncStatus !== "SYNCED" && existing.pendingState !== "ACTIVE")
+        ) {
+          throw new GatewayError(
+            409,
+            "channel_verification_required",
+            "Test the current channel connection before enabling it",
+          );
+        }
+        if (existing.pendingState === "ACTIVE") return applyChannel(orm, existing);
+        if (existing.state === "ACTIVE") return existing;
+      }
       if (
         (existing.secretSyncPending ||
           (existing.syncedRevision === 0 && existing.providerBindingRevision === 0)) &&
@@ -99,6 +110,7 @@ export function createConsoleCatalogSync(
         .update(channels)
         .set({
           ...changes,
+          pendingState: changes.pendingState ?? null,
           secretSyncPending: plainApiKey !== undefined,
           desiredRevision: existing.desiredRevision + 1,
           syncStatus: "PENDING",
@@ -109,11 +121,16 @@ export function createConsoleCatalogSync(
       try {
         return await applyChannel(orm, changed!, plainApiKey);
       } catch (err) {
-        if (err instanceof GatewayError && err.status >= 400 && err.status < 500) {
+        if (
+          err instanceof GatewayError &&
+          err.status >= 400 &&
+          err.status < 500 &&
+          err.code !== "channel_verification_required"
+        ) {
           const {
             id: _id,
             createdAt: _createdAt,
-            providerPluginId: _providerPluginId,
+            adapterVersionId: _adapterVersionId,
             providerBindingRevision: _providerBindingRevision,
             syncedRevision: _syncedRevision,
             ...previous
@@ -147,16 +164,18 @@ export function createConsoleCatalogSync(
         id: ch.id,
         account_id: ch.accountId,
         name: ch.name,
-        kind: ch.kind,
-        ...(isCreate && ch.providerPluginId ? { provider_plugin_id: ch.providerPluginId } : {}),
+        ...(isCreate ? { adapter_version_id: ch.adapterVersionId } : {}),
         base_url: ch.baseUrl,
         ...(plainApiKey !== undefined ? { api_key: plainApiKey } : {}),
         rpm: ch.rpm,
         concurrency: ch.concurrency,
-        enabled: ch.enabled,
+        ...(ch.pendingState ? { state: ch.pendingState } : {}),
         routing_policy: ch.routingPolicy,
         adapter_config: ch.adapterConfig,
         source_revision: targetRev,
+        ...(ch.pendingState === "ACTIVE"
+          ? { expected_connection_revision: ch.connectionRevision }
+          : {}),
       });
       const binding = requireChannelBinding(gwCh, ch.id, targetRev);
       const acceptedRev = binding.source_revision;
@@ -166,11 +185,15 @@ export function createConsoleCatalogSync(
           ...(plainApiKey !== undefined
             ? { keyHint: maskSecret(plainApiKey), secretSyncPending: false }
             : {}),
-          providerPluginId: sql`CASE WHEN ${channels.providerBindingRevision} < ${binding.config_revision}
-            THEN ${binding.provider_plugin_id}::uuid ELSE ${channels.providerPluginId} END`,
+          adapterVersionId: sql`CASE WHEN ${channels.providerBindingRevision} < ${binding.config_revision}
+            THEN ${binding.adapter_version_id}::uuid ELSE ${channels.adapterVersionId} END`,
           providerBindingRevision: sql`GREATEST(${channels.providerBindingRevision}, ${binding.config_revision})`,
           syncedRevision: sql`GREATEST(${channels.syncedRevision}, ${acceptedRev})`,
           syncStatus: sql`CASE WHEN ${channels.desiredRevision} <= ${acceptedRev} THEN 'SYNCED' ELSE 'PENDING' END`,
+          state: sql`CASE WHEN ${channels.providerBindingRevision} <= ${binding.config_revision} THEN ${binding.state} ELSE ${channels.state} END`,
+          connectionRevision: sql`GREATEST(${channels.connectionRevision}, ${binding.connection_revision})`,
+          verifiedConnectionRevision: sql`CASE WHEN ${channels.providerBindingRevision} <= ${binding.config_revision} THEN ${binding.verified_connection_revision}::bigint ELSE ${channels.verifiedConnectionRevision} END`,
+          pendingState: sql`CASE WHEN ${channels.desiredRevision} <= ${acceptedRev} THEN NULL ELSE ${channels.pendingState} END`,
           lastSyncError: sql`CASE WHEN ${channels.desiredRevision} <= ${acceptedRev} THEN NULL ELSE ${channels.lastSyncError} END`,
           updatedAt: sql`now()`,
         })
@@ -178,6 +201,24 @@ export function createConsoleCatalogSync(
         .returning();
       return updated ?? ch;
     } catch (err) {
+      if (
+        ch.pendingState === "ACTIVE" &&
+        err instanceof GatewayError &&
+        err.code === "channel_verification_required"
+      ) {
+        await orm
+          .update(channels)
+          .set({
+            pendingState: null,
+            verifiedConnectionRevision: null,
+            desiredRevision: ch.syncedRevision,
+            syncStatus: "SYNCED",
+            lastSyncError: null,
+            updatedAt: sql`now()`,
+          })
+          .where(eq(channels.id, ch.id));
+        throw err;
+      }
       if (isStaleRevisionError(err)) {
         const [latest] = await orm.select().from(channels).where(eq(channels.id, ch.id)).limit(1);
         return latest ?? ch;
@@ -196,13 +237,18 @@ export function createConsoleCatalogSync(
 
   const syncPricingTemplate = createPricingTemplateSync(gateway, withEntityLock, syncRoute);
 
-  async function upsertModel(input: ModelSettings, templateId?: string) {
-    const { name, adaptiveRouting, ...settings } = input;
+  async function saveModel(write: ModelWrite, input: Partial<ModelConfiguration>) {
+    const { name } = write;
+    const { adaptiveRouting, operations, contextLength, maxOutputTokens, ...settings } = input;
     return withEntityLock(LOCK_NS.model, name, async (orm) => {
       const where = eq(modelCatalog.name, name);
       let [existing] = await orm.select().from(modelCatalog).where(where);
       if (existing?.pendingReleaseId)
         throw new GatewayError(409, "model_onboarding_conflict", "Model has a pending release");
+      if (write.kind === "create" && existing)
+        throw new GatewayError(409, "model_already_exists", "Model name already exists");
+      if (write.kind === "update" && !existing)
+        throw new GatewayError(404, "not_found", "Model not found");
       if (existing && existing.syncedRevision < existing.desiredRevision) {
         existing = await applyModel(orm, existing);
         if (existing.syncedRevision < existing.desiredRevision) {
@@ -210,74 +256,76 @@ export function createConsoleCatalogSync(
         }
       }
 
-      const save = async (tx: Pick<ConsoleDrizzle, "insert" | "select">) => {
+      const bounds = {
+        contextLength:
+          contextLength === undefined ? (existing?.contextLength ?? null) : contextLength,
+        maxOutputTokens: maxOutputTokens ?? existing?.maxOutputTokens ?? 32_768,
+      };
+      if (bounds.contextLength !== null && bounds.contextLength < bounds.maxOutputTokens)
+        throw new GatewayError(
+          400,
+          "invalid_model_context",
+          "Context length must cover maximum output tokens",
+        );
+
+      const selectedPrice = await readModelPrice(orm, settings.marketPriceVersionId ?? undefined);
+      const templateId = selectedPrice?.templateId ?? undefined;
+      const save = async (tx: Pick<ConsoleDrizzle, "insert" | "select" | "update">) => {
         const { billingPriceId } = await readLockedRouteTemplatePrices(tx, {
           customer: templateId,
         });
         const price = await readModelPrice(tx, billingPriceId);
         if (templateId && !price)
           throw new GatewayError(500, "template_sync_error", "Template price version missing");
-        const changes = {
+        const pendingConfiguration = {
           ...settings,
-          ...(price
-            ? { listPriceVersionId: price.id, listRates: price.rates, currency: price.currency }
-            : {}),
-          ...(adaptiveRouting !== undefined
-            ? {
-                adaptiveRouting:
-                  adaptiveRouting === null
-                    ? null
-                    : sql`${JSON.stringify(adaptiveRouting)}::text::jsonb`,
-              }
-            : {}),
+          ...bounds,
+          ...(operations !== undefined ? { operations } : {}),
+          ...(adaptiveRouting !== undefined ? { adaptiveRouting } : {}),
+          ...(price ? { marketPriceVersionId: price.id } : {}),
+        };
+        const changes = {
+          pendingConfiguration: sql`${JSON.stringify(pendingConfiguration)}::text::jsonb`,
           syncStatus: "PENDING" as const,
         };
-        return tx
-          .insert(modelCatalog)
-          .values({ name, ...changes })
-          .onConflictDoUpdate({
-            target: modelCatalog.name,
-            set: {
+        if (write.kind === "create")
+          return tx
+            .insert(modelCatalog)
+            .values({
               ...changes,
-              desiredRevision: sql`${modelCatalog.desiredRevision} + 1`,
-              updatedAt: sql`now()`,
-            },
+              name,
+              creationId: crypto.randomUUID(),
+              displayName: write.displayName,
+              operations: write.operations,
+            })
+            .returning();
+        return tx
+          .update(modelCatalog)
+          .set({
+            ...changes,
+            desiredRevision: sql`${modelCatalog.desiredRevision} + 1`,
+            updatedAt: sql`now()`,
           })
+          .where(where)
           .returning();
       };
       const [saved] = templateId ? await orm.transaction(save) : await save(orm);
       try {
-        return { created: !existing, model: await applyModel(orm, saved!) };
+        return await applyModel(orm, saved!);
       } catch (err) {
         if (err instanceof GatewayError && err.status >= 400 && err.status < 500) {
           if (existing) {
-            const { name: _name, createdAt: _createdAt, ...previous } = existing;
-            await orm.transaction(async (tx) => {
-              const id = previous.listPriceVersionId;
-              const latest = id
-                ? (await readCurrentBoundTemplatePrices(tx, [id])).get(id)
-                : undefined;
-              const price = await readModelPrice(tx, latest);
-              await tx
-                .update(modelCatalog)
-                .set({
-                  ...previous,
-                  ...(price
-                    ? {
-                        listPriceVersionId: price.id,
-                        listRates: price.rates,
-                        currency: price.currency,
-                      }
-                    : {}),
-                  adaptiveRouting:
-                    previous.adaptiveRouting === false
-                      ? sql`'false'::jsonb`
-                      : previous.adaptiveRouting,
-                  updatedAt: sql`now()`,
-                })
-                .where(where);
-            });
-          } else {
+            await orm
+              .update(modelCatalog)
+              .set({
+                pendingConfiguration: null,
+                desiredRevision: existing.desiredRevision,
+                syncStatus: existing.syncStatus,
+                lastSyncError: existing.lastSyncError,
+                updatedAt: sql`now()`,
+              })
+              .where(where);
+          } else if (err.code !== "model_already_exists") {
             await orm.delete(modelCatalog).where(where);
           }
         }
@@ -296,33 +344,59 @@ export function createConsoleCatalogSync(
 
   async function applyModel(orm: ConsoleDrizzle, model: typeof modelCatalog.$inferSelect) {
     const where = eq(modelCatalog.name, model.name);
+    const creationId = model.syncedRevision === 0 ? model.creationId : null;
+    const pending = model.pendingConfiguration ?? {};
+    const effective = { ...model, ...pending };
     try {
       const res = await gateway.upsertModel({
         name: model.name,
-        operations: model.operations,
-        routing_strategy: model.routingStrategy,
-        adaptive_routing: model.adaptiveRouting,
-        max_output_tokens: model.maxOutputTokens,
-        enabled: model.enabled,
+        ...(creationId ? { creation_id: creationId } : {}),
+        operations: effective.operations,
+        routing_strategy: effective.routingStrategy,
+        adaptive_routing: effective.adaptiveRouting,
+        max_output_tokens: effective.maxOutputTokens,
+        context_length: effective.contextLength,
+        enabled: effective.enabled,
         source_revision: model.desiredRevision,
         expected_source_revision: model.syncedRevision,
       });
-      const [updated] = await orm
-        .update(modelCatalog)
-        .set({
-          syncedRevision: Math.max(
-            model.desiredRevision,
-            res.source_revision ?? model.desiredRevision,
-          ),
-          syncStatus: "SYNCED",
-          lastSyncError: null,
-          updatedAt: sql`now()`,
-        })
-        .where(where)
-        .returning();
-      return updated!;
+      return await orm.transaction(async (tx) => {
+        const price = pending.marketPriceVersionId;
+        const latest = price
+          ? (await readCurrentBoundTemplatePrices(tx, [price])).get(price)
+          : undefined;
+        const [updated] = await tx
+          .update(modelCatalog)
+          .set({
+            ...pending,
+            ...(latest ? { marketPriceVersionId: latest } : {}),
+            ...(pending.adaptiveRouting !== undefined
+              ? {
+                  adaptiveRouting:
+                    pending.adaptiveRouting === null
+                      ? null
+                      : sql`${JSON.stringify(pending.adaptiveRouting)}::text::jsonb`,
+                }
+              : {}),
+            pendingConfiguration: null,
+            syncedRevision: Math.max(
+              model.desiredRevision,
+              res.source_revision ?? model.desiredRevision,
+            ),
+            syncStatus: "SYNCED",
+            lastSyncError: null,
+            updatedAt: sql`now()`,
+          })
+          .where(where)
+          .returning();
+        return updated!;
+      });
     } catch (err) {
       if (isStaleRevisionError(err)) return model;
+      if (creationId && err instanceof GatewayError && err.code === "model_already_exists") {
+        await orm.delete(modelCatalog).where(where);
+        throw err;
+      }
       await orm
         .update(modelCatalog)
         .set({ syncStatus: "FAILED", lastSyncError: errMsg(err), updatedAt: sql`now()` })
@@ -350,7 +424,7 @@ export function createConsoleCatalogSync(
         typeof routes.$inferSelect,
         | "channelId"
         | "upstreamModel"
-        | "operations"
+        | "operationAllowlist"
         | "priority"
         | "weight"
         | "billingPriceId"
@@ -468,7 +542,7 @@ export function createConsoleCatalogSync(
         model_name: r.modelName,
         channel_id: r.channelId,
         upstream_model: r.upstreamModel,
-        operations: r.operations,
+        operation_allowlist: r.operationAllowlist,
         priority: r.priority,
         weight: r.weight,
         billing_price_id: r.billingPriceId,
@@ -653,7 +727,7 @@ export function createConsoleCatalogSync(
     syncChannel,
     updateChannel,
     syncPricingTemplate,
-    upsertModel,
+    saveModel,
     syncModel,
     syncRoute,
     updateRoute,
@@ -669,8 +743,7 @@ async function readModelPrice(tx: Pick<ConsoleDrizzle, "select">, id?: string) {
   const [price] = await tx
     .select({
       id: priceVersionSnapshots.id,
-      rates: priceVersionSnapshots.rates,
-      currency: priceVersionSnapshots.currency,
+      templateId: priceVersionSnapshots.templateId,
     })
     .from(priceVersionSnapshots)
     .where(eq(priceVersionSnapshots.id, id));

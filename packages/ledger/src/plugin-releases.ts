@@ -16,7 +16,7 @@ type PluginRevocationRecord = {
 
 type ChannelBinding = {
   id: string;
-  provider_plugin_id: string | null;
+  adapter_version_id: string;
   config_revision: number;
 };
 
@@ -28,7 +28,7 @@ async function lockReleaseRevisions(tx: SQL, targets: readonly PluginReleaseTarg
   const required = new Map<string, "PROVIDER" | "CONTENT" | null>();
   const explicit = new Set<string>();
   for (const target of targets) {
-    if ("channel_id" in target) required.set(target.provider_plugin_id, "PROVIDER");
+    if ("channel_id" in target) required.set(target.adapter_version_id, "PROVIDER");
     else if ("route_id" in target) {
       for (const step of target.plugin_pipeline) {
         if (step.enabled !== false) required.set(step.plugin_id, "CONTENT");
@@ -68,9 +68,9 @@ async function applyBindings(tx: SQL, changes: readonly PluginReleaseChange[]) {
     if ("channel_id" in before && "channel_id" in after && before.channel_id === after.channel_id) {
       const [row] = await tx<ChannelBinding[]>`
         UPDATE public.channels
-        SET provider_plugin_id = ${after.provider_plugin_id}, config_revision = config_revision + 1, updated_at = now()
-        WHERE id = ${before.channel_id} AND provider_plugin_id = ${before.provider_plugin_id}
-        RETURNING id, provider_plugin_id, config_revision::float8 AS config_revision
+        SET adapter_version_id = ${after.adapter_version_id}, config_revision = config_revision + 1, updated_at = now()
+        WHERE id = ${before.channel_id} AND adapter_version_id = ${before.adapter_version_id}
+        RETURNING id, adapter_version_id, config_revision::float8 AS config_revision
       `;
       if (!row) conflict("Channel binding has changed");
       bindings.push(row);
@@ -88,7 +88,7 @@ async function applyBindings(tx: SQL, changes: readonly PluginReleaseChange[]) {
     ) {
       if (!after.available) {
         const [inUse] = await tx`
-          SELECT 1 FROM public.channels WHERE enabled AND provider_plugin_id = ${after.plugin_id}
+          SELECT 1 FROM public.channels WHERE state = 'ACTIVE' AND adapter_version_id = ${after.plugin_id}
           UNION ALL
           SELECT 1 FROM public.routes r, jsonb_array_elements(r.plugin_pipeline) AS step
           WHERE r.enabled AND step->>'plugin_id' = ${after.plugin_id} AND step->>'enabled' IS DISTINCT FROM 'false'
@@ -124,7 +124,7 @@ export function createPluginReleaseRepository(db: SQL) {
       const ids = changes.flatMap(({ after }) => ("channel_id" in after ? [after.channel_id] : []));
       if (!ids.length) return [];
       return db<ChannelBinding[]>`
-        SELECT id, provider_plugin_id, config_revision::float8 AS config_revision
+        SELECT id, adapter_version_id, config_revision::float8 AS config_revision
         FROM public.channels WHERE id = ANY(${ids}::uuid[]) ORDER BY id
       `;
     },

@@ -1,5 +1,8 @@
 import { type PlaygroundRequest } from '@gateway/ai/playground'
-import { type PlaygroundOperation } from '@gateway/ai/values'
+import {
+  type ModelCapability,
+  type PlaygroundOperation,
+} from '@gateway/ai/values'
 import { http } from './client'
 import { segment, type JsonObject, type Rates } from './shared'
 
@@ -24,7 +27,7 @@ export type MarketplaceModel = {
   display_name: string
   provider_brand: string
   description: string
-  category: string
+  capabilities: ModelCapability[]
   context_length: number | null
   max_output_tokens: number | null
   operations: string[]
@@ -41,7 +44,7 @@ export type ModelEndpointItem = {
   id: string
   channel_id: string
   channel_name: string
-  provider: string
+  adapter_name: string | null
   upstream_model: string
   operations: string[]
   priority: number
@@ -62,7 +65,7 @@ export type ModelEndpointItem = {
 export type ModelEndpointsResponse = {
   model: string
   display_name: string
-  context_length: number
+  context_length: number | null
   max_output_tokens: number
   endpoints: ModelEndpointItem[]
 }
@@ -93,7 +96,7 @@ export type RoutingPreferences = {
 
 export const marketplaceApi = {
   listModels: (query?: {
-    category?: string
+    capability?: ModelCapability
     operation?: string
     search?: string
     billing_account_id?: string

@@ -43,6 +43,207 @@ const sse = (data: string): SSEEvent => ({
   id: "",
   wire: `data: ${data}\n\n`,
 });
+
+test("property: included cache writes may arrive separately from the prompt total without losing the TTL", () => {
+  const totals = { prompt_tokens: 100, completion_tokens: 10, total_tokens: 110 };
+  for (const placement of ["before", "with", "after"]) {
+    const stream = open("chat", {
+      overrides: {
+        usage_cache_partition: {
+          hit_field: "details.read",
+          writes: { total_fields: ["details.write"], ttl_5m_field: "details.short" },
+        },
+        usage_aliases: [{ source_path: "usage.details.write", target: "cache_write_tokens" }],
+      },
+    });
+    const send = (body: object) => stream.consume(sse(JSON.stringify(body)), true);
+    send({ choices: [{ index: 0, delta: { content: "done" }, finish_reason: "stop" }] });
+    const details = { read: 20, write: 30, short: 30 };
+    if (placement === "before") send({ choices: [], usage: { details } });
+    send({
+      choices: [],
+      usage: { ...totals, details: placement === "with" ? details : { read: 20 } },
+    });
+    if (placement === "after") send({ choices: [], usage: { details } });
+    send({ choices: [], usage: { completion_tokens: 10 } });
+    send({ choices: [], usage: null });
+    expect(stream.billingEvidence().usage, placement).toEqual({
+      input_tokens: "50",
+      cached_input_tokens: "20",
+      cache_write_tokens: "30",
+      cache_write_5m_tokens: "30",
+      output_tokens: "10",
+    });
+  }
+});
+
+test("property: separately reported modality counts cannot exceed the reconciled usage totals", () => {
+  for (const dialect of ["openai", "gemini"] as const) {
+    for (const late of [false, true]) {
+      for (const audio of [15, 21]) {
+        const stream = open(dialect === "openai" ? "chat" : "gemini", { usageDialect: dialect });
+        const send = (body: object) => stream.consume(sse(JSON.stringify(body)), true);
+        const fields = (metadata: object) =>
+          dialect === "openai" ? { choices: [], usage: metadata } : { usageMetadata: metadata };
+        if (dialect === "openai")
+          send({ choices: [{ index: 0, delta: { content: "done" }, finish_reason: "stop" }] });
+        else
+          send({
+            candidates: [
+              { index: 0, content: { parts: [{ text: "done" }] }, finishReason: "STOP" },
+            ],
+          });
+        const totals =
+          dialect === "openai"
+            ? { prompt_tokens: 20, completion_tokens: 8, total_tokens: 28 }
+            : { promptTokenCount: 20, candidatesTokenCount: 8, totalTokenCount: 28 };
+        const details =
+          dialect === "openai"
+            ? { prompt_tokens_details: { audio_tokens: audio } }
+            : { promptTokensDetails: [{ modality: "AUDIO", tokenCount: audio }] };
+        function meter() {
+          send(fields(late ? totals : details));
+          send(fields(late ? details : totals));
+          if (dialect === "openai") stream.consume(sse("[DONE]"), false);
+          stream.assertComplete();
+          return stream.billingEvidence();
+        }
+        if (audio > 20)
+          expect(meter).toThrow(expect.objectContaining({ code: "usage_alias_conflict" }));
+        else expect(meter().usage?.audio_input_tokens).toBe(String(audio));
+      }
+    }
+  }
+});
+
+test("property: separate aggregate and TTL cache reports settle in either order, while an incomplete final partition rejects", () => {
+  for (const details of [
+    [{ short: 30 }, { write: 30 }],
+    [{ write: 30 }, { short: 30 }],
+    [{ short: 30 }],
+  ]) {
+    const stream = open("chat", {
+      overrides: {
+        usage_cache_partition: {
+          hit_field: "details.read",
+          writes: { total_fields: ["details.write"], ttl_5m_field: "details.short" },
+        },
+      },
+    });
+    const send = (body: object) => stream.consume(sse(JSON.stringify(body)), true);
+    send({ choices: [{ index: 0, delta: { content: "done" }, finish_reason: "stop" }] });
+    send({
+      choices: [],
+      usage: {
+        prompt_tokens: 100,
+        completion_tokens: 10,
+        total_tokens: 110,
+        details: { read: 20 },
+      },
+    });
+    for (const snapshot of details) send({ choices: [], usage: { details: snapshot } });
+    stream.consume(sse("[DONE]"), false);
+    if (details.length === 1)
+      expect(() => stream.billingEvidence()).toThrow(
+        expect.objectContaining({ code: "usage_alias_conflict" }),
+      );
+    else
+      expect(stream.billingEvidence().usage).toEqual({
+        input_tokens: "50",
+        cached_input_tokens: "20",
+        cache_write_tokens: "30",
+        cache_write_5m_tokens: "30",
+        output_tokens: "10",
+      });
+  }
+});
+
+test("property: independently reported Gemini modality partitions are validated as a whole", () => {
+  for (const totalFirst of [true, false]) {
+    const stream = open("gemini", { usageDialect: "gemini" });
+    const totals = { promptTokenCount: 20, candidatesTokenCount: 8, totalTokenCount: 28 };
+    const details = {
+      promptTokensDetails: [
+        { modality: "TEXT", tokenCount: 19 },
+        { modality: "AUDIO", tokenCount: 2 },
+      ],
+    };
+    stream.consume(
+      sse(
+        JSON.stringify({
+          candidates: [{ index: 0, content: { parts: [{ text: "done" }] }, finishReason: "STOP" }],
+        }),
+      ),
+      true,
+    );
+    expect(() => {
+      for (const usageMetadata of totalFirst ? [totals, details] : [details, totals])
+        stream.consume(sse(JSON.stringify({ usageMetadata })), true);
+      stream.assertComplete();
+      stream.billingEvidence();
+    }).toThrow(expect.objectContaining({ code: "usage_alias_conflict" }));
+  }
+});
+
+test("property: later terminal samples cannot lower billable cache or modality counters", () => {
+  for (const metering of ["write", "5m", "audio", "gemini"] as const) {
+    for (const next of [30, 10]) {
+      const gemini = metering === "gemini";
+      const stream = open(gemini ? "gemini" : "chat", {
+        usageDialect: gemini ? "gemini" : "openai",
+        overrides: {
+          usage_cache_partition: {
+            hit_field: "cache.hit",
+            writes: { total_fields: ["cache.write"], ttl_5m_field: "cache.short" },
+          },
+        },
+      });
+      const send = (body: object) => stream.consume(sse(JSON.stringify(body)), true);
+      if (gemini)
+        send({
+          candidates: [{ index: 0, content: { parts: [{ text: "done" }] }, finishReason: "STOP" }],
+        });
+      else send({ choices: [{ index: 0, delta: { content: "done" }, finish_reason: "stop" }] });
+      const record = (value: number) =>
+        gemini
+          ? {
+              usageMetadata: {
+                promptTokenCount: 100,
+                candidatesTokenCount: 8,
+                totalTokenCount: 108,
+                promptTokensDetails: [{ modality: "AUDIO", tokenCount: value }],
+              },
+            }
+          : {
+              choices: [],
+              usage: {
+                prompt_tokens: 100,
+                completion_tokens: 8,
+                total_tokens: 108,
+                ...(metering === "audio"
+                  ? { prompt_tokens_details: { audio_tokens: value } }
+                  : {
+                      cache: {
+                        hit: 20,
+                        write: metering === "write" ? value : 30,
+                        ...(metering === "5m" ? { short: value } : {}),
+                      },
+                    }),
+              },
+            };
+      send(record(30));
+      function finish() {
+        send(record(next));
+        if (!gemini) stream.consume(sse("[DONE]"), false);
+        stream.assertComplete();
+        return stream.billingEvidence().usage;
+      }
+      if (next < 30)
+        expect(finish, metering).toThrow(expect.objectContaining({ code: "usage_alias_conflict" }));
+      else expect(finish()?.output_tokens, metering).toBe("8");
+    }
+  }
+});
 const frame = (body: Record<string, unknown>) => sse(JSON.stringify(body));
 const text = (chunks: Uint8Array[]) =>
   chunks.map((chunk) => new TextDecoder().decode(chunk)).join("");
