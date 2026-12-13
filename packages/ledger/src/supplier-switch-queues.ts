@@ -6,8 +6,8 @@ import {
   nextSupplierHold,
   type SupplierRebindFunding,
 } from "./supplier-switch.ts";
-import type { SwitchSupplierInput, SwitchSupplierResult } from "./types.ts";
-import { readSupplierFundingRevision } from "./supplier-funds.ts";
+import type { SwitchSupplierInput, SwitchSupplierResult, SupplierHoldEntry } from "./types.ts";
+import { pickFundedSupplierCell } from "./supplier-coverage.ts";
 import { MicroBatchQueue } from "./micro-batch.ts";
 import {
   cellKey,
@@ -15,6 +15,7 @@ import {
   toCellRow,
   preferredCell,
   withPgConcurrencyRetry,
+  riskBudgetRefusal,
 } from "./funds.ts";
 import {
   backedSupplierCells,
@@ -80,7 +81,10 @@ export function createSupplierSwitchQueues({
         };
         await run(uniqueJobs, attempt.out, attempt.fallbackIndexes);
         return attempt;
-      }, 2);
+      }, 2).catch((error: unknown) => {
+        if (!riskBudgetRefusal(error)) throw error;
+        return { out: Array<SwitchOutcome>(jobs.length), fallbackIndexes: jobs.map((_, i) => i) };
+      });
       for (const idx of fallbackIndexes) {
         const job = jobs[idx]!;
         out[idx] = executeSingleSwitch(job.input, job.nextSup, null);
@@ -90,7 +94,7 @@ export function createSupplierSwitchQueues({
   const fastSwitchQueue = new MicroBatchQueue<FastSwitchJob, SwitchSupplierResult>(
     batchSwitches(async (uniqueJobs, out, fallbackIndexes) => {
       const reqIds = uniqueJobs.map((u) => u.job.input.request_id).sort();
-      const rebound: { requestId: string; nextAttemptId: string; nextChannelId: string }[] = [];
+      const rebound: { requestId: string; attempt: SupplierHoldEntry }[] = [];
 
       await db.begin(async (tx) => {
         const holdRows = await tx<
@@ -178,7 +182,8 @@ export function createSupplierSwitchQueues({
             continue;
           }
           attempts[failedIdx] = { ...attempts[failedIdx]!, state: "RELEASED" };
-          attempts.push(nextSupplierHold(input, nextSup, source.cell));
+          const attempt = nextSupplierHold(input, nextSup, source.cell);
+          attempts.push(attempt);
           updates.push({
             request_id: input.request_id,
             supplier_holds: JSON.stringify(attempts),
@@ -187,8 +192,7 @@ export function createSupplierSwitchQueues({
           if (input.failed_diagnostics) diagnostics.push(input.failed_diagnostics);
           rebound.push({
             requestId: input.request_id,
-            nextAttemptId: input.next_attempt_id,
-            nextChannelId: input.next_channel_id,
+            attempt,
           });
           out[index] = {
             ok: true,
@@ -212,16 +216,16 @@ export function createSupplierSwitchQueues({
         await writeInferenceAttempts(tx, diagnostics);
       });
       for (const r of rebound) {
-        leases.rebindHoldAttempt(r.requestId, r.nextAttemptId, r.nextChannelId);
+        leases.rebindHoldAttempt(r.requestId, r.attempt);
       }
     }),
-    Math.max(maxBatchSize, 256),
+    maxBatchSize,
     batchWindowMs,
     4,
   );
 
   const unknownSwitchQueue = new MicroBatchQueue<FastSwitchJob, SwitchSupplierResult>(
-    batchSwitches(async (uniqueJobs, out) => {
+    batchSwitches(async (uniqueJobs, out, fallbackIndexes) => {
       const reqIds = uniqueJobs.map((u) => u.job.input.request_id).sort();
       const acctIds = [...new Set(uniqueJobs.map((u) => u.job.input.next_account_id))].sort();
       const detachedSuppliers: { requestId: string; slId: string | null; supAtoms: bigint }[] = [];
@@ -314,7 +318,9 @@ export function createSupplierSwitchQueues({
         const cellRowsRaw = await tx<Record<string, unknown>[]>`
           SELECT c.account_id, c.currency, c.cell, c.balance_atoms::text, c.reserved_atoms::text, c.spent_atoms::text, c.revision::text
           FROM public.supplier_cells c
-          WHERE c.account_id = ANY(${acctIds}::uuid[]) ${
+          WHERE (c.account_id, c.currency) IN (
+            SELECT * FROM unnest(${uniqueJobs.map(({ job }) => job.input.next_account_id)}::uuid[], ${uniqueJobs.map(({ job }) => job.input.next_currency)}::text[])
+          ) ${
             fundingScopes.length > 0
               ? tx`OR (c.account_id, c.currency, c.cell) IN (
             SELECT * FROM unnest(${fundingScopes.map((scope) => scope.account_id)}::uuid[],
@@ -384,29 +390,13 @@ export function createSupplierSwitchQueues({
           }
           const acctCells =
             cellsByAcctCur.get(`${input.next_account_id}:${input.next_currency}`) ?? [];
-          const start = preferredCell(input.next_attempt_id);
-          let chosen: SupplierCellRow | undefined;
-          for (let offset = 0; offset < acctCells.length; offset++) {
-            const cand = acctCells[(start + offset) % acctCells.length]!;
-            if (cand.balance_atoms - cand.reserved_atoms >= nextSup) {
-              chosen = cand;
-              break;
-            }
-          }
+          const chosen = pickFundedSupplierCell(
+            acctCells,
+            nextSup,
+            preferredCell(input.next_attempt_id),
+          );
           if (!chosen) {
-            out[index] = {
-              ok: false,
-              code: "supplier_insufficient_balance",
-              message: "Fallback supplier lacks sufficient balance",
-              funding: {
-                revision: await readSupplierFundingRevision(
-                  tx,
-                  input.next_account_id,
-                  input.next_currency,
-                ),
-                rejected_atoms: nextSup.toString(),
-              },
-            };
+            fallbackIndexes.push(index);
             continue;
           }
 
@@ -510,7 +500,7 @@ export function createSupplierSwitchQueues({
         leases.notifySupplierDetachedLocal(d.requestId, d.slId, d.supAtoms);
       }
     }),
-    Math.max(maxBatchSize, 256),
+    maxBatchSize,
     batchWindowMs,
     1,
   );

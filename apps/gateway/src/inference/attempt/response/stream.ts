@@ -1,13 +1,18 @@
 import { type Protocol, isConversationalOperation } from "@gateway/ai/values";
 import { SSEParser, type ProviderStream, type SSEEvent } from "@gateway/ai";
 import { GatewayError } from "@gateway/contracts";
-import { createStreamChunkReader, createStreamRelay } from "../stream-relay.ts";
+import { createStreamChunkReader, createStreamRelay, type StreamWriter } from "../stream-relay.ts";
 import { describeStreamFailure, openProviderStream } from "./provider-stream.ts";
 import { channelResponseHeaders } from "./http.ts";
 import type { AttemptContext } from "../host.ts";
 import { respondClientAborted } from "../outcome.ts";
 import type { WasmPrelude } from "./stream-prelude.ts";
-import { resolveConversationUsage, settleInterruptedStream } from "./stream-settlement.ts";
+import {
+  deliveredPlaintext,
+  snapshotPlaintext,
+  resolveConversationUsage,
+  settleInterruptedStream,
+} from "./stream-settlement.ts";
 import { openBufferedStreamAttempt, openRelayedStreamAttempt } from "./stream-attempt.ts";
 import { relayMediaStream } from "./media-stream.ts";
 import { relayConversationStream } from "./conversation-stream.ts";
@@ -31,6 +36,40 @@ function createBufferedWriter() {
       if (chunks.length === 1) return chunks[0]!;
       return Buffer.concat(chunks, bytes);
     },
+  };
+}
+
+function relayOptions(
+  context: AttemptContext,
+  stream: Pick<
+    ReturnType<typeof openRelayedStreamAttempt>,
+    "signal" | "cancel" | "clientCancelled" | "abortedFrame" | "end"
+  >,
+): Parameters<typeof createStreamRelay>[1] {
+  const { telemetry, accounting } = context;
+  return {
+    signal: stream.signal,
+    cancel: stream.cancel,
+    fail: async () => {
+      await accounting.finalizeHold("unknown");
+      if (stream.clientCancelled()) telemetry.emitAccessLog(499, "client_aborted");
+      else telemetry.emitAccessLog(502, "upstream_stream_interrupted");
+    },
+    abortedFrame: stream.abortedFrame,
+    finish: stream.end,
+    onBusinessOutput: (chunk, progress) => {
+      if (progress || !accounting.hasBusinessOutput)
+        context.resources.onDelivery(chunk, () => {
+          accounting.noteBusinessOutput();
+          progress?.();
+        });
+    },
+    ...(telemetry.requestTrace && telemetry.trackFirstText
+      ? {
+          onEnqueued: telemetry.requestTrace.observeEnqueued,
+          onFirstTextEnqueued: telemetry.requestTrace.markFirstTextEnqueued,
+        }
+      : {}),
   };
 }
 
@@ -59,12 +98,35 @@ async function respondToFastBufferedSse(
   let translating: SSEEvent | undefined;
   let providerStream: ProviderStream | undefined;
   let sawFirstText = false;
+  let prefix: ReturnType<typeof snapshotPlaintext> | undefined;
+  let handedOff = false;
+  function partialResponse(finish: (writer: StreamWriter) => Promise<unknown>) {
+    const body = out.body();
+    const relay = createStreamRelay(
+      async (writer) => {
+        const progress = Promise.withResolvers<void>();
+        const abort = () => progress.resolve();
+        stream.signal.addEventListener("abort", abort, { once: true });
+        try {
+          await writer.enqueue(body, sawFirstText, () => progress.resolve());
+          await progress.promise;
+        } finally {
+          stream.signal.removeEventListener("abort", abort);
+        }
+        await finish(writer);
+      },
+      relayOptions(context, stream),
+    );
+    handedOff = true;
+    return new Response(relay, { status: 200, headers });
+  }
   const respond = (traced: boolean) => {
     const body = out.body();
     if (traced && telemetry.requestTrace && telemetry.trackFirstText) {
       if (sawFirstText) telemetry.requestTrace.markFirstTextEnqueued();
       if (body.byteLength > 0) telemetry.requestTrace.observeEnqueued(body);
     }
+
     return new Response(body as BodyInit, { status: 200, headers });
   };
   const stop = () => {
@@ -94,7 +156,10 @@ async function respondToFastBufferedSse(
       for (let j = 0; j < translated.chunks.length; j++) {
         const chunk = translated.chunks[j]!;
         if (isTerminal) terminalChunks.push(chunk);
-        else out.enqueue(chunk);
+        else {
+          if (translated.hasTargetContent) prefix = snapshotPlaintext(translator.targetOutput);
+          out.enqueue(chunk);
+        }
       }
     }
     if (framingError) {
@@ -123,6 +188,8 @@ async function respondToFastBufferedSse(
       return stop();
     }
     if (!settledUsage) {
+      if (prefix && !stream.signal.aborted)
+        return partialResponse((writer) => stream.failMissingUsage(writer, evidence));
       const traced = out.length > 0;
       await stream.failMissingUsage(out, evidence);
       return respond(traced);
@@ -132,31 +199,42 @@ async function respondToFastBufferedSse(
     await stream.complete(
       settledUsage.usage,
       settledUsage.audit ? [...preRequestAudit, settledUsage.audit] : preRequestAudit,
-      settledUsage.estimated,
+      settledUsage.estimatedDimensions,
+      !translator.hasTargetOutput,
     );
-    if (stream.clientCancelled()) return respondClientAborted(telemetry);
-    if (interrupted()) return stop();
+    if (stream.clientCancelled() || interrupted()) {
+      await accounting.reviewUnconfirmedDelivery();
+      if (stream.clientCancelled()) return respondClientAborted(telemetry);
+      return stop();
+    }
     for (let j = 0; j < terminalChunks.length; j++) out.enqueue(terminalChunks[j]!);
+    const response = respond(true);
+    if (translator.hasTargetOutput)
+      resources.onDelivery("buffered", () => accounting.noteBusinessOutput());
     telemetry.emitAccessLog(200, null);
-    return respond(true);
+    return response;
   } catch (err) {
     const traced = out.length > 0;
-    const clientAborted = await stream.fail(err, out, {
-      estimate: () =>
-        providerStream !== undefined &&
-        !providerStream.failed &&
-        !invalidTrailingFrame &&
-        settleInterruptedStream(
-          context,
-          () => providerStream!.billingEvidence(),
-          providerStream.observedOutput,
-        ),
-      describe: () => describeStreamFailure(context, providerStream, translating),
-    });
-    if (clientAborted) return new Response(null, { status: 499 });
+    const fail = (writer: StreamWriter) =>
+      stream.fail(err, writer, {
+        estimate: () =>
+          accounting.hasBusinessOutput &&
+          prefix !== undefined &&
+          providerStream !== undefined &&
+          !providerStream.failed &&
+          !invalidTrailingFrame &&
+          settleInterruptedStream(
+            context,
+            () => providerStream!.billingEvidence(),
+            deliveredPlaintext(providerStream.targetOutput, prefix),
+          ),
+        describe: () => describeStreamFailure(context, providerStream, translating),
+      });
+    if (prefix && !stream.signal.aborted && !accounting.isSettled) return partialResponse(fail);
+    if (await fail(out)) return new Response(null, { status: 499 });
     return respond(traced);
   } finally {
-    stream.end();
+    if (!handedOff) stream.end();
   }
 }
 
@@ -172,7 +250,6 @@ export function respondToStream(
   const {
     request: { requestId, trace, operation },
     telemetry,
-    accounting,
     attempt,
     candidate,
     prepared,
@@ -244,19 +321,7 @@ export function respondToStream(
         }
       }
     },
-    {
-      signal: stream.signal,
-      cancel: stream.cancel,
-      fail: () => accounting.finalizeHold("unknown"),
-      abortedFrame: stream.abortedFrame,
-      finish: stream.end,
-      ...(telemetry.requestTrace && telemetry.trackFirstText
-        ? {
-            onEnqueued: telemetry.requestTrace.observeEnqueued,
-            onFirstTextEnqueued: telemetry.requestTrace.markFirstTextEnqueued,
-          }
-        : {}),
-    },
+    relayOptions(context, stream),
   );
   return new Response(body, { status: 200, headers });
 }

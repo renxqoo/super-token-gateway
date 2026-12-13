@@ -262,6 +262,7 @@ export type UpstreamRequestPlan =
       PreparedUpstreamRequest,
       | "usageDialect"
       | "estimatedInputTokens"
+      | "textInputCanBeEstimated"
       | "inputTokenEstimate"
       | "tokenCount"
       | "outputLimit"
@@ -319,6 +320,7 @@ export function planDeclarativeRequest(
     droppedFields,
     aliases,
     eagerInputTools,
+    responsesToolBindings,
     thinkingDisplay,
     preservation,
     ruleHeaders,
@@ -386,6 +388,7 @@ export function planDeclarativeRequest(
     droppedFields,
     ...(aliases && { parameterAliases: aliases }),
     ...(eagerInputTools && { eagerInputTools }),
+    ...(responsesToolBindings && { responsesToolBindings }),
     ...(thinkingDisplay && { thinkingDisplay }),
   };
   if (auth.scheme === "none" || auth.scheme === "bearer" || auth.scheme === "header")
@@ -396,6 +399,7 @@ export function planDeclarativeRequest(
     upstreamProtocol,
     body,
     outputLimit: request.outputLimit,
+    ...(textInputCanBeEstimated && { textInputCanBeEstimated: true }),
     ...(estimatedInputTokens !== undefined ? { estimatedInputTokens } : {}),
     ...(inputTokenEstimate && { inputTokenEstimate }),
     ...(tokenCount && { tokenCount }),
@@ -474,8 +478,15 @@ export async function prepareUpstreamRequest(
 
   headers.set("content-type", "application/json");
   const measureInput = measurePlannedInput(options, upstreamProtocol);
-  const { payload, droppedFields, aliases, eagerInputTools, thinkingDisplay, preservation } =
-    prepareJsonPayload(options, plan, upstreamProtocol);
+  const {
+    payload,
+    droppedFields,
+    aliases,
+    eagerInputTools,
+    responsesToolBindings,
+    thinkingDisplay,
+    preservation,
+  } = prepareJsonPayload(options, plan, upstreamProtocol);
 
   if (resolved.kind !== "WASM")
     throw new ModelError(502, "provider_adapter_failed", "Missing declarative request plan");
@@ -541,6 +552,7 @@ export async function prepareUpstreamRequest(
     droppedFields,
     ...(aliases && { parameterAliases: aliases }),
     ...(eagerInputTools && { eagerInputTools }),
+    ...(responsesToolBindings && { responsesToolBindings }),
     ...(thinkingDisplay && { thinkingDisplay }),
   };
 }

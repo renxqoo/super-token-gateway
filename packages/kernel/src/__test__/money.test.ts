@@ -363,6 +363,8 @@ test("quoteReservation selects maximum across eligible routes, supports zero-rat
     currency: "USD",
     amount_atoms: "260",
     input_characters: "0",
+    text_input_source: "wire",
+    worst_case_usage: { input_tokens: "20", output_tokens: "40" },
     prices: { cheap: "p-cheap", pricey: "p-pricey" },
   });
 
@@ -372,6 +374,8 @@ test("quoteReservation selects maximum across eligible routes, supports zero-rat
     currency: "USD",
     amount_atoms: "560",
     input_characters: "0",
+    text_input_source: "wire",
+    worst_case_usage: { input_tokens: "20", output_tokens: "100" },
     prices: { pricey: "p-pricey" },
   });
 
@@ -394,6 +398,8 @@ test("quoteReservation selects maximum across eligible routes, supports zero-rat
     currency: "USD",
     amount_atoms: "0",
     input_characters: "0",
+    text_input_source: "wire",
+    worst_case_usage: { input_tokens: "50", output_tokens: "50" },
     prices: { free: "p-free" },
   });
 

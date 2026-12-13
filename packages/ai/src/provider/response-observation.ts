@@ -237,30 +237,42 @@ export function observedProviderServiceTier(
     return tier;
 }
 
-export function observedResponsesHostedToolCalls(body: unknown): number | undefined {
-  const top = optionalObject(body);
-  const output = optionalObject(top.response).output ?? top.output;
-  if (Array.isArray(output)) return countHostedToolOutputs(output).invocations;
+export function createResponsesHostedToolObserver() {
+  const slots = new Set<number>();
+  const ids = new Set<string>();
+  return (body: Record<string, unknown> | undefined, event?: string): number | undefined => {
+    if (!body) return;
+    const output = optionalObject(body.response).output ?? body.output;
+    const type = body.type ?? event;
+    const lifecycle = type === "response.output_item.added" || type === "response.output_item.done";
+    if (!lifecycle && !Array.isArray(output)) return;
+    if (lifecycle && countHostedToolOutputs([body.item], ids).invocations) {
+      const index = body.output_index;
+      if (typeof index === "number" && Number.isSafeInteger(index) && index >= 0) slots.add(index);
+    }
+    const reported = Array.isArray(output) ? countHostedToolOutputs(output, ids).invocations : 0;
+    return Math.max(reported, slots.size, ids.size);
+  };
 }
 
 export function observedMessagePricingAttributes(
   body: Record<string, unknown> | undefined,
+  previous?: Record<string, string>,
 ): Record<string, string> | undefined {
-  const fields = body ?? {};
-  const usage = optionalObject(fields.usage ?? optionalObject(fields.message).usage);
-  const attributes = Object.fromEntries(
-    ["speed", "inference_geo"].flatMap((key) => {
-      const value = usage[key];
-      if (
-        typeof value !== "string" ||
-        !/^[a-z0-9_-]{1,64}$/i.test(value) ||
-        value.toLowerCase() === "not_available"
-      )
-        return [];
-      return [[key, value.toLowerCase()]];
-    }),
-  );
-  return Object.keys(attributes).length ? attributes : undefined;
+  let attributes = previous;
+  for (const source of [optionalObject(body?.message).usage, body?.usage]) {
+    if (!source) continue;
+    const usage = optionalObject(source);
+    for (const key of ["speed", "inference_geo"]) {
+      const raw = usage[key];
+      if (typeof raw !== "string" || !/^[a-z0-9_-]{1,64}$/i.test(raw)) continue;
+      const value = raw.toLowerCase();
+      const prior = attributes?.[key];
+      if (value === "not_available" || value === prior || prior === "!conflict") continue;
+      attributes = { ...attributes, [key]: prior === undefined ? value : "!conflict" };
+    }
+  }
+  return attributes;
 }
 
 function statusIsFailure(status: unknown): boolean {

@@ -10,6 +10,7 @@ import { copyExact, parseProviderJson } from "./json.ts";
 import { mapChatCitationTitle } from "./response-citations.ts";
 import { createResponsesStreamReview } from "./review-responses-stream.ts";
 import {
+  hasGeneratedResponseOutput,
   scalarBoundary,
   textBoundaryMap,
   withoutGeminiSourceText,
@@ -19,6 +20,7 @@ import {
   createTerminalBuffer,
   encodeSSE,
   hasChatToolDelta,
+  hasSseSubstantiveContent,
   SSEParser,
   STREAM_TERMINAL_BUFFER_BYTES,
 } from "./sse.ts";
@@ -664,8 +666,29 @@ export function createStreamTextReview<D extends TextReviewDecision>(
   operation: ReviewedOperation,
   openSession: () => TextReviewSession<D>,
   options: StreamTextReviewOptions,
-): StreamTextReview<D> {
-  return operation === "responses"
-    ? createResponsesStreamReview(openSession, options.requestId)
-    : createConversationStreamReview(operation, openSession, options);
+) {
+  const review =
+    operation === "responses"
+      ? createResponsesStreamReview(openSession, options.requestId)
+      : createConversationStreamReview(operation, openSession, options);
+  function hasOutput(chunk: Uint8Array) {
+    const event = new SSEParser(chunk.byteLength).feed(chunk, true)[0];
+    if (!event?.data || event.data === "[DONE]") return false;
+    if (operation === "completions" || operation === "responses") {
+      const body = optionalObject(parseProviderJson(event.data));
+      if (operation === "completions") return hasGeneratedResponseOutput(body, operation);
+      if (body.response)
+        return hasGeneratedResponseOutput(optionalObject(body.response), operation);
+      if (body.item) return hasGeneratedResponseOutput({ output: [body.item] }, operation);
+    }
+    return hasSseSubstantiveContent(event, operation, { chatReasoningPath: options.reasoningPath });
+  }
+  return {
+    ...review,
+    hasOutput,
+    firstTerminalOutput(chunks: Iterable<Uint8Array>) {
+      for (const chunk of chunks) if (hasOutput(chunk)) return chunk;
+      return undefined;
+    },
+  };
 }

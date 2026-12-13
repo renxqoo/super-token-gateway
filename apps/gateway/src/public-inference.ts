@@ -1,5 +1,5 @@
 import type { PublicCors } from "./public-cors.ts";
-import type { Context, Hono } from "hono";
+import type { Context, Hono, MiddlewareHandler } from "hono";
 import type { ContentfulStatusCode } from "hono/utils/http-status";
 import type { Operation } from "@gateway/ai/values";
 import { formatProtocolError } from "@gateway/ai";
@@ -11,12 +11,16 @@ import {
   type AsyncTaskHandlerDeps,
 } from "./async-tasks.ts";
 import { requiresConsoleAdmission } from "./console-admission.ts";
-import { recordIngressRejection, type RecordInferenceRequest } from "./inference-request-log.ts";
+import {
+  createPublicRequestLogging,
+  publicRequestLog,
+  type PublicRequestLogRoute,
+} from "./inference-request-log.ts";
 import type { InferenceContext, ProxyDependencies } from "./inference/types.ts";
 import { authenticateRequest, peerOf } from "./inference/auth.ts";
 import { parseGeminiActionPath, parseGeminiCountTokensModel } from "./inference/http.ts";
 import { handleGeminiCountTokens } from "./public-metadata.ts";
-import { getIngressDenial, type createPublicIngress } from "./public-ingress.ts";
+import type { createPublicIngress } from "./public-ingress.ts";
 import { registerPublicRequestSocket, type PublicRequestSocket } from "./public-request-socket.ts";
 import { handleInferenceRequest } from "./proxy.ts";
 
@@ -48,12 +52,69 @@ function isGeminiModelRoute(pathname: string): boolean {
   );
 }
 
+const publicMetadataOperations = new Map([
+  ["/v1/models", "model_catalog"],
+  ["/v1/key", "api_key"],
+  ["/v1/auth/key", "api_key"],
+  ["/v1/credits", "credits"],
+  ["/v1/generation", "generation_lookup"],
+]);
+
+function publicRequestLogRoute(request: Request, pathname: string): PublicRequestLogRoute {
+  if (pathname === "/livez" || pathname === "/readyz" || pathname === "/metrics") {
+    return { operation: pathname.slice(1), protocol: "chat", probe: true };
+  }
+  if (request.method === "OPTIONS") return { operation: "cors_preflight", protocol: "chat" };
+  if (request.method === "POST") {
+    const operation = staticInferenceRoutes.get(pathname);
+    if (operation) return { operation, protocol: operation };
+    const geminiPrefix = geminiModelRoutePrefixes.find((prefix) => pathname.startsWith(prefix));
+    if (geminiPrefix) {
+      const count = parseGeminiCountTokensModel(pathname.slice(geminiPrefix.length));
+      return { operation: count ? "count_tokens" : "gemini", protocol: "gemini" };
+    }
+    if (pathname === "/v1/messages/count_tokens")
+      return { operation: "count_tokens", protocol: "messages" };
+    if (pathname === "/v1/responses/input_tokens")
+      return { operation: "count_tokens", protocol: "responses" };
+  }
+  if (
+    pathname === publicInferencePaths.videos ||
+    pathname.startsWith(`${publicInferencePaths.videos}/`)
+  )
+    return { operation: "videos", protocol: "videos" };
+  const metadataOperation =
+    publicMetadataOperations.get(pathname) ??
+    (pathname.startsWith("/v1/models/")
+      ? "model_catalog"
+      : pathname.startsWith("/v1/generations/")
+        ? "generation_lookup"
+        : "gateway_http");
+  return { operation: metadataOperation, protocol: "chat" };
+}
+
+export function publicRequestLogMiddleware(
+  logRequest: ReturnType<typeof createPublicRequestLogging>,
+): MiddlewareHandler {
+  return async (c, next) => {
+    c.res = await logRequest(
+      c.req.raw,
+      publicRequestLogRoute(c.req.raw, new URL(c.req.url).pathname),
+      async () => {
+        await next();
+        return c.res;
+      },
+      peerOf(c),
+    );
+  };
+}
+
 export function registerPublicInferenceRoutes(
   publicApp: Hono,
   proxyDeps: ProxyDependencies,
   asyncTaskDeps: AsyncTaskHandlerDeps,
   ingress: ReturnType<typeof createPublicIngress>,
-  record: RecordInferenceRequest,
+  logRequest: ReturnType<typeof createPublicRequestLogging>,
   cors: PublicCors,
 ) {
   const { config, snapshot, state: proxyState } = proxyDeps;
@@ -70,9 +131,7 @@ export function registerPublicInferenceRoutes(
   publicApp.post(`${videos}/:taskId/cancel`, (c) =>
     handleCancelAsyncTask(c, asyncTaskDeps, c.req.param("taskId"), peerOf(c)),
   );
-  const geminiIngressStarts = new WeakMap<Request, number>();
-  const handleGeminiRoute = (c: Context, prefix: string) => {
-    const started = geminiIngressStarts.get(c.req.raw) ?? performance.now();
+  const handleGeminiRoute = async (c: Context, prefix: string): Promise<Response> => {
     const pathname = new URL(c.req.raw.url).pathname;
     const rawAction = pathname.slice(prefix.length);
     const countTokensModel = parseGeminiCountTokensModel(rawAction);
@@ -82,18 +141,14 @@ export function registerPublicInferenceRoutes(
     const parsed = parseGeminiActionPath(rawAction);
     if (!parsed) {
       const error = { code: "invalid_request", message: "Invalid Gemini action path" };
-      const id = crypto.randomUUID();
-      return recordIngressRejection(
-        record,
-        "gemini",
-        started,
-        c.json(formatProtocolError("gemini", 400, error.code, error.message, id), 400, {
-          "x-request-id": id,
-        }),
-        error,
-      );
+      const log = publicRequestLog(c.req.raw);
+      if (log) log.error = error;
+      const id = log?.id ?? crypto.randomUUID();
+      return c.json(formatProtocolError("gemini", 400, error.code, error.message, id), 400, {
+        "x-request-id": id,
+      });
     }
-    return handleInferenceRequest(c, proxyDeps, "gemini", parsed, peerOf(c), undefined, started);
+    return handleInferenceRequest(c, proxyDeps, "gemini", parsed, peerOf(c));
   };
   for (const prefix of geminiModelRoutePrefixes)
     publicApp.post(`${prefix}*`, (c) => handleGeminiRoute(c, prefix));
@@ -103,42 +158,36 @@ export function registerPublicInferenceRoutes(
     env?: string | { peerAddress?: string; getPeerAddress?: () => string | undefined },
     socket?: PublicRequestSocket,
   ): Response | Promise<Response> {
-    const url = req.url;
-    const scheme = url.indexOf("://");
-    const pathStart = scheme === -1 ? 0 : url.indexOf("/", scheme + 3);
-    if (pathStart === -1)
-      return publicApp.fetch(req, typeof env === "string" ? { peerAddress: env } : env);
-    const queryStart = url.indexOf("?", pathStart);
-    const pathname = queryStart === -1 ? url.slice(pathStart) : url.slice(pathStart, queryStart);
+    const pathname = new URL(req.url).pathname;
+    const peer = typeof env === "string" ? env : peerOf({ env });
+    return logRequest(
+      req,
+      publicRequestLogRoute(req, pathname),
+      () => dispatchPublic(req, pathname, env, socket),
+      peer,
+    );
+  };
+
+  function dispatchPublic(
+    req: Request,
+    pathname: string,
+    env?: string | { peerAddress?: string; getPeerAddress?: () => string | undefined },
+    socket?: PublicRequestSocket,
+  ): Response | Promise<Response> {
     if (pathname === "/livez" || pathname === "/readyz" || pathname === "/metrics") {
       return publicApp.fetch(req, typeof env === "string" ? { peerAddress: env } : env);
     }
     if (socket) registerPublicRequestSocket(req, socket);
     const operation = req.method === "POST" ? staticInferenceRoutes.get(pathname) : undefined;
     const gemini = req.method === "POST" && isGeminiModelRoute(pathname);
-    const logOperation = operation ?? (gemini ? "gemini" : undefined);
-    const started = logOperation ? performance.now() : undefined;
-    if (gemini && started !== undefined) geminiIngressStarts.set(req, started);
     const decorate = (response: Response) => cors?.decorate(req, response) ?? response;
     const fastDispatch = (response: Promise<Response>) =>
       cors ? response.then(decorate) : response;
-    const recordDenial = (response: Response) =>
-      decorate(
-        logOperation && started !== undefined
-          ? recordIngressRejection(
-              record,
-              logOperation,
-              started,
-              response,
-              getIngressDenial(response),
-            )
-          : response,
-      );
     const peer = typeof env === "string" ? env : (env?.peerAddress ?? env?.getPeerAddress);
     const requestPeer = config.ingressIp && typeof peer === "function" ? peer() : peer;
     if (operation) {
       const prep = ingress.tryPrepareDeferred(req, operation, requestPeer);
-      if (prep.kind === "deny") return recordDenial(prep.response);
+      if (prep.kind === "deny") return decorate(prep.response);
       if (prep.kind === "allow") {
         return fastDispatch(
           handleInferenceRequest(
@@ -148,7 +197,6 @@ export function registerPublicInferenceRoutes(
             undefined,
             requestPeer,
             { declaredSize: prep.declaredSize },
-            started,
           ),
         );
       }
@@ -159,19 +207,11 @@ export function registerPublicInferenceRoutes(
           const auth = authenticateRequest(ctx, snap, config, operation, requestPeer, proxyState);
           if (!requiresConsoleAdmission(auth.billingAccount)) {
             return fastDispatch(
-              handleInferenceRequest(
-                ctx,
-                proxyDeps,
-                operation,
-                undefined,
-                requestPeer,
-                {
-                  preAuth: { snap, key: auth.key, billingAccount: auth.billingAccount },
-                  declaredSize: prep.declaredSize,
-                  deferredIngress: ingress.activateDeferred(prep.ip),
-                },
-                started,
-              ),
+              handleInferenceRequest(ctx, proxyDeps, operation, undefined, requestPeer, {
+                preAuth: { snap, key: auth.key, billingAccount: auth.billingAccount },
+                declaredSize: prep.declaredSize,
+                deferredIngress: ingress.activateDeferred(prep.ip),
+              }),
             );
           }
         } catch {
@@ -190,7 +230,6 @@ export function registerPublicInferenceRoutes(
               undefined,
               requestPeer,
               undefined,
-              started,
             ),
           )
         : publicApp.fetch(
@@ -202,9 +241,9 @@ export function registerPublicInferenceRoutes(
                 : env,
           );
     return denial instanceof Promise
-      ? denial.then((response) => (response ? recordDenial(response) : dispatch()))
+      ? denial.then((response) => (response ? decorate(response) : dispatch()))
       : denial
-        ? recordDenial(denial)
+        ? decorate(denial)
         : dispatch();
-  };
+  }
 }

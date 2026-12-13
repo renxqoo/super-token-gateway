@@ -116,17 +116,41 @@ test("property: channel probes retain status and a bounded UTF-8 excerpt from an
 test("property: live channel probes send the configured upstream conversation wire protocol", () =>
   withLedgerDb(async (db, dbUrl) => {
     const observed: { method: string; path: string; body: unknown }[] = [];
+    const results: Record<string, object> = {
+      "/v1/responses": {
+        id: "resp_probe",
+        status: "completed",
+        output: [{ type: "message", content: [{ type: "output_text", text: "ready" }] }],
+      },
+      "/v1/chat/completions": {
+        choices: [
+          { index: 0, message: { role: "assistant", content: "ready" }, finish_reason: "stop" },
+        ],
+      },
+      "/v1/messages": {
+        type: "message",
+        role: "assistant",
+        content: [{ type: "text", text: "ready" }],
+      },
+      "/v1beta/models/probe-model:generateContent": {
+        candidates: [
+          { content: { role: "model", parts: [{ text: "ready" }] }, finishReason: "STOP" },
+        ],
+      },
+      "/v1/models": { data: [{ id: "probe-model" }] },
+    };
     const upstream = Bun.serve({
       hostname: "127.0.0.1",
       port: 0,
       async fetch(request) {
         const payload = request.method === "POST" ? await request.json() : null;
+        const path = new URL(request.url).pathname;
         observed.push({
           method: request.method,
-          path: new URL(request.url).pathname,
+          path,
           body: payload,
         });
-        return Response.json({ fixture: "probe accepted" });
+        return Response.json(results[path] ?? {}, { status: results[path] ? 200 : 404 });
       },
     });
     const runtime = createGatewayRuntime({

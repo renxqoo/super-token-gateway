@@ -403,7 +403,8 @@ test.each([
   "symptom: interrupted exact usage with output policy %s must respect whether stream review was pending",
   async (outputPolicy, outcome) => {
     const body =
-      'data: {"choices":[{"index":0,"delta":{"content":"generated text"},"finish_reason":"stop"}]}\n\n' +
+      'data: {"choices":[{"index":0,"delta":{"content":"generated text"}}]}\n\n' +
+      'data: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}\n\n' +
       'data: {"choices":[],"usage":{"prompt_tokens":7,"completion_tokens":5}}\n\n';
     const result = await invokeInference(body, {
       stream: true,
@@ -418,10 +419,10 @@ test.each([
 );
 
 test.each([
-  ["connection_ready", "CUSTOMER_RELEASED"],
+  ["connection_ready", "UNKNOWN"],
   ["response_headers", "UNKNOWN"],
 ] as const)(
-  "symptom: a streamed request cancelled at %s on a buffered reply releases only with no response headers",
+  "symptom: a streamed request cancelled at %s on a buffered reply retains both reservations pending review",
   async (emitTiming, outcome) => {
     const result = await invokeInference(jsonBody, {
       stream: true,
@@ -511,7 +512,8 @@ test.each([false, true])(
   "symptom: exact interrupted output usage demands a missing input field even when it is unpriced (input priced=%s)",
   async (inputPriced) => {
     const body =
-      'data: {"choices":[{"index":0,"delta":{"content":"text"},"finish_reason":"stop"}]}\n\n' +
+      'data: {"choices":[{"index":0,"delta":{"content":"text"}}]}\n\n' +
+      'data: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}\n\n' +
       'data: {"choices":[],"usage":{"completion_tokens":5}}\n\n';
     const outputRate = { output_tokens: { numerator: "2", denominator: "1" } };
     const result = await invokeInference(body, {

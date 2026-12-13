@@ -1,13 +1,14 @@
 import type { MatchedProviderError } from "@gateway/ai";
 import type { RequestFailureKind } from "@gateway/kernel";
 import type { AttemptContext } from "../host.ts";
+import { recordHardRejection } from "../quarantine.ts";
 import { classifyRequestFailureKind } from "./http.ts";
 
-export function observeLogicalRejection(
+export async function observeLogicalRejection(
   context: AttemptContext,
   logical: MatchedProviderError,
   code: string,
-): RequestFailureKind {
+): Promise<RequestFailureKind> {
   const {
     request: { deps, model, state },
     candidate,
@@ -28,8 +29,22 @@ export function observeLogicalRejection(
   if (logical.retry_kind === "client_error") return failureKind;
   state?.adaptiveRouting?.observeChannel(candidate.channel.id, false);
   deps.metrics.recordUpstreamError(candidate.channel.name, `logical_${logical.retry_kind}`);
-  if (!(logical.retry_kind === "rate_limit" && context.deferRateLimitCooldown)) {
-    channel.fail(logical.retry_kind, logical.retry_after_ms, performance.now() - context.startedAt);
+  const latency = performance.now() - context.startedAt;
+  const quarantine = recordHardRejection(
+    context,
+    candidate.channel,
+    logical.retry_kind,
+    logical.health_scope,
+    undefined,
+    latency,
+  );
+  if (quarantine) {
+    await quarantine;
+  } else if (
+    logical.retry_kind !== "model_unavailable" &&
+    !(logical.retry_kind === "rate_limit" && context.deferRateLimitCooldown)
+  ) {
+    channel.fail(logical.retry_kind, logical.retry_after_ms, latency);
   }
   return failureKind;
 }

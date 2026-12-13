@@ -351,7 +351,10 @@ export async function exerciseProviderPluginReleases({
   await activateGatewayFixtureChannel(runtime, String(chAcme.id), (body) =>
     internalCall(runtime.internalApp, "PUT", "/internal/v1/channels", body),
   );
-  expect(await dispatchAcme()).toBe("/v2/infer/chat");
+  for (const content of ["rollback probe", "immediate followup"]) {
+    expect(await dispatchAcme(content)).toBe("/v2/infer/chat");
+    expect(captures.at(-1)?.body.messages).toEqual([{ role: "user", content }]);
+  }
   const lateRollback = await internalCall(runtime.internalApp, "POST", rollbackPath, {
     id: crypto.randomUUID(),
     expected_epoch: runtime.snapshot.get().epoch,

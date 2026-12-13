@@ -5,6 +5,7 @@ import {
   type ChannelHealthSummaryItem,
   type ChannelHealthWindow,
   type NodeChannelHealthReport,
+  type RouteQuarantine,
 } from '@/api/parity'
 import { formatDateTime } from '@/lib/datetime'
 import { Button } from '@/components/ui/button'
@@ -36,10 +37,22 @@ type ChannelHealthDrawerProps = {
   nodes: NodeChannelHealthReport[]
   probePending: boolean
   resetPending: boolean
-  onProbe: (channel: ChannelHealthSummaryItem) => void
+  onProbe: (
+    channel: ChannelHealthSummaryItem,
+    quarantine?: RouteQuarantine
+  ) => void
   onReset: (channel: ChannelHealthSummaryItem) => void
   onOpenOverride: (channel: ChannelHealthSummaryItem) => void
   onClose: () => void
+}
+
+function verificationStatus(quarantine: RouteQuarantine) {
+  if (quarantine.verification_in_progress) return '验证中'
+  const retryTime = formatDateTime(
+    new Date(quarantine.retry_at_ms).toISOString()
+  )
+  if (quarantine.can_verify) return `常规验证最早时间 ${retryTime}`
+  return `暂不可验证，常规重试时间 ${retryTime}。到期后仍不可用时请检查路由配置和验证样本`
 }
 
 export function ChannelHealthDrawer({
@@ -115,7 +128,7 @@ export function ChannelHealthDrawer({
               disabled={probePending}
               onClick={() => onProbe(channel)}
             >
-              立即探测并尝试恢复
+              检查连通性
             </Button>
             <Button
               size='sm'
@@ -130,7 +143,7 @@ export function ChannelHealthDrawer({
               disabled={resetPending}
               onClick={() => onReset(channel)}
             >
-              重置熔断与冷却
+              重置软故障
             </Button>
             <Button size='sm' variant='outline' asChild>
               <Link
@@ -146,6 +159,50 @@ export function ChannelHealthDrawer({
               </Link>
             </Button>
           </div>
+          {channel.route_quarantines?.length ? (
+            <div className='space-y-2'>
+              <h3 className='text-sm font-medium'>待验证的路由</h3>
+              {channel.route_quarantines.map((quarantine) => (
+                <div
+                  key={`${quarantine.route_id}:${quarantine.operation}:${quarantine.reason}:${quarantine.scope}`}
+                  className='flex flex-wrap items-center justify-between gap-2 rounded-md border p-3'
+                >
+                  <div className='text-sm'>
+                    <div>
+                      {quarantine.model} · {quarantine.operation}
+                    </div>
+                    <div className='text-muted-foreground'>
+                      {quarantine.scope === 'account'
+                        ? '上游账户隔离'
+                        : quarantine.scope === 'channel'
+                          ? '渠道隔离'
+                          : '路由隔离'}
+                      {' · '}
+                      {quarantine.reason === 'upstream_quota_depleted'
+                        ? '上游额度耗尽'
+                        : quarantine.reason === 'auth_error'
+                          ? '上游鉴权失败'
+                          : '上游模型不可用'}
+                      {' · '}
+                      {verificationStatus(quarantine)}
+                    </div>
+                  </div>
+                  {quarantine.can_verify && (
+                    <Button
+                      size='sm'
+                      variant='outline'
+                      disabled={
+                        probePending || quarantine.verification_in_progress
+                      }
+                      onClick={() => onProbe(channel, quarantine)}
+                    >
+                      运行推理验证
+                    </Button>
+                  )}
+                </div>
+              ))}
+            </div>
+          ) : null}
 
           <DetailList
             items={[

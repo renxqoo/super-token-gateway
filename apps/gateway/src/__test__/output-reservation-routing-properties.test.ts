@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import type { AcquireHoldInput, SwitchSupplierInput } from "@gateway/ledger";
+import type { AcquireHoldInput, CommitTerminalInput, SwitchSupplierInput } from "@gateway/ledger";
 import {
   addBackupChannel,
   makeGatewayFixture,
@@ -15,6 +15,7 @@ const half = { numerator: "1", denominator: "2" };
 function observeBudget(deps: ReturnType<typeof makeFakeDeps>, budget: bigint) {
   const quotes: [string | null, string][] = [];
   const usage: Record<string, unknown>[] = [];
+  const committed: string[] = [];
   const reservation = (
     customer: string | null,
     supplier: string,
@@ -53,12 +54,13 @@ function observeBudget(deps: ReturnType<typeof makeFakeDeps>, budget: bigint) {
         ...(result ? { effective_output_bound: result.output_bound } : {}),
       };
     },
-    async commitTerminal(input: { usage: Record<string, unknown> }) {
+    async commitTerminal(input: { usage: Record<string, unknown>; channel_id: string }) {
+      committed.push(input.channel_id);
       usage.push(input.usage);
       return { ok: true, charge_id: "test-charge", supplier_cost_atoms: "3" };
     },
   });
-  return { quotes, usage };
+  return { quotes, usage, committed };
 }
 
 function observeWire(deps: ReturnType<typeof makeFakeDeps>, primaryFails = false, chat = false) {
@@ -382,3 +384,125 @@ test.each([false, true])(
     expect(result.settledUsages).toEqual([{ input_tokens: "3", output_tokens: "2" }]);
   },
 );
+
+test.each([
+  { trigger: "SUPPLIER", limit: undefined, expected: undefined, minimum: 0 },
+  { trigger: "CUSTOMER", limit: 1000, expected: 1000, minimum: 0 },
+  { trigger: "BOTH", limit: 1000, expected: undefined, minimum: 1001 },
+  { trigger: "BOTH", limit: 1000, expected: 1000, minimum: 1000 },
+  { trigger: "CUSTOMER", limit: 3000, expected: 2000, minimum: 0 },
+] as const)(
+  "symptom: an earlier clamp bypasses the backup's $trigger policy with ceiling $limit and floor $minimum",
+  async (scenario) => {
+    const { trigger, limit, expected } = scenario;
+    const minimum = scenario.minimum;
+    const fx = makeGatewayFixture({
+      model: "budget-model",
+      maxOutputTokens: 16384,
+      baseUrl: "http://127.0.0.1:18081",
+      customerRates: { output_tokens: one },
+      supplierRates: { output_tokens: half },
+    });
+    const backup = addBackupChannel(fx.snap, fx.snap.channels.get(fx.channelId)!, {
+      name: "ch2",
+      base_url: "http://127.0.0.1:18082",
+    });
+    fx.snap.routesByModel.set("budget-model", [
+      fx.route,
+      {
+        ...fx.route,
+        id: crypto.randomUUID(),
+        channel_id: backup,
+        priority: 10,
+        request_policy: {
+          upstream: { messages: { parameter_ranges: { max_tokens: { minimum } } } },
+        },
+      },
+    ]);
+    fx.snap.requestReservationPolicy = {
+      revision: 1,
+      default_policy: { mode: "REGULAR", trigger: "CUSTOMER" },
+      rules: [
+        {
+          id: crypto.randomUUID(),
+          name: "backup",
+          scope: { channel_id: backup },
+          policy: {
+            mode: "REGULAR",
+            trigger,
+            ...(limit !== undefined && { max_clamped_output_tokens: limit }),
+          },
+        },
+      ],
+    };
+    const deps = makeFakeDeps(fx.snap, makeConfig());
+    const sent = observeWire(deps, true);
+    const { committed } = observeBudget(deps, 2000n);
+    try {
+      const res = await postBudgetRequest(deps, fx.rawKey, {
+        model: "budget-model",
+        max_tokens: 16384,
+        messages: [{ role: "user", content: "hi" }],
+      });
+      expect(res.status, await res.text()).toBe(expected === undefined ? 402 : 200);
+      expect(sent).toEqual(
+        expected === undefined
+          ? [["18081", 2000]]
+          : [
+              ["18081", 2000],
+              ["18082", expected],
+            ],
+      );
+      expect(committed).toEqual(expected === undefined ? [] : [backup]);
+      expect(res.headers.get("x-gateway-clamped-max-tokens")).toBe(expected?.toString() ?? null);
+    } finally {
+      deps.transport.close();
+      deps.state.close();
+    }
+  },
+);
+
+test("symptom: a discarded clamp from a rolled-back admission batch replaces the committed full quote in diagnostics", async () => {
+  const model = "retry-reservation";
+  const { snap, rawKey } = makeGatewayFixture({
+    model,
+    maxOutputTokens: 64,
+    customerRates: { output_tokens: one },
+    supplierRates: { output_tokens: half },
+  });
+  const deps = makeFakeDeps(snap, makeConfig({ minClampedOutputTokens: 8 }));
+  const outbound = observeWire(deps);
+  const records: unknown[] = [];
+  Object.assign(deps.ledger, {
+    async acquireHold(input: AcquireHoldInput) {
+      expect(input.clamp_to_budget?.(18n)).toMatchObject({ clamped: true, output_bound: 18 });
+      return {
+        ok: true,
+        replayed: false,
+        request_id: input.request_id,
+        wallet_id: "retry",
+        held_atoms: input.customer_atoms,
+        credit_atoms: "0",
+        supplier_cell: 0,
+      };
+    },
+    async commitTerminal(input: CommitTerminalInput) {
+      records.push(input.diagnostics?.details.reservation_policy);
+      return { ok: true, charge_id: "charge", supplier_cost_atoms: "3" };
+    },
+  });
+  const response = await postBudgetRequest(deps, rawKey, {
+    model,
+    max_tokens: 64,
+    messages: [{ role: "user", content: "hello" }],
+  });
+  expect(response.status, await response.text()).toBe(200);
+  expect(outbound.map((entry) => entry[1])).toEqual([64]);
+  expect(records).toMatchObject([
+    {
+      clamp_reasons: [],
+      customer_quote: { amount_atoms: "64" },
+      supplier_quote: { amount_atoms: "32" },
+    },
+  ]);
+});

@@ -4,6 +4,7 @@ import { encodeSSE } from "./sse.ts";
 import { parseProviderJson, trackExactChild } from "./json.ts";
 import { encodeResponse, publicUsage, type Completion } from "./response.ts";
 import { offsetCitation, type UrlCitation } from "./response-citations.ts";
+import { responsesToolItem, type ResponsesToolBindings } from "./responses-tools.ts";
 
 export interface StreamDelta {
   type: "text" | "reasoning" | "tool" | "refusal";
@@ -23,6 +24,7 @@ interface StreamEncodeState extends StreamIdentity {
   usage: Usage | undefined;
   nextEvent: (type: string, body: Record<string, unknown>) => Uint8Array;
   bufferResponseTools?: boolean;
+  responsesToolBindings?: ResponsesToolBindings | undefined;
   openBlocks?: Set<number> | undefined;
   tools?: Map<number, StreamTool> | undefined;
   textBlocks?: Map<number, string> | undefined;
@@ -120,9 +122,14 @@ export function encodeResponsesStreamDelta(
   first: boolean,
   tool: StreamTool | undefined,
   nextEvent: StreamEncodeState["nextEvent"],
+  bindings?: ResponsesToolBindings,
 ): Uint8Array[] {
   const chunks: Uint8Array[] = [];
   const messagePart = delta.type === "text" || delta.type === "refusal";
+  const toolItem =
+    delta.type === "tool" && tool
+      ? responsesToolItem(tool.name, tool.id, tool.args, delta.index, bindings, "in_progress")
+      : undefined;
   if (first) {
     chunks.push(
       nextEvent("response.output_item.added", {
@@ -142,14 +149,7 @@ export function encodeResponsesStreamDelta(
                 summary: [],
                 status: "in_progress",
               }
-            : {
-                id: `fc_${delta.index}`,
-                type: "function_call",
-                call_id: tool?.id,
-                name: tool?.name,
-                arguments: "",
-                status: "in_progress",
-              },
+            : toolItem,
       }),
     );
     if (messagePart)
@@ -174,7 +174,8 @@ export function encodeResponsesStreamDelta(
         }),
       );
   }
-  if (delta.type === "tool" && delta.text.length === 0) return chunks;
+  if (delta.type === "tool" && (toolItem?.type !== "function_call" || delta.text.length === 0))
+    return chunks;
   chunks.push(
     nextEvent(
       delta.type === "text"
@@ -347,35 +348,52 @@ export function encodeStreamComplete(state: StreamEncodeState): Uint8Array[] {
       if (tool) {
         parts.push({ type: "call", id: tool.id, name: tool.name, arguments: tool.args });
         blockIndicesByOutput.push(index);
+        const item = responsesToolItem(
+          tool.name,
+          tool.id,
+          tool.args,
+          index,
+          state.responsesToolBindings,
+          ["length", "content_filter"].includes(state.finish) ? "incomplete" : "completed",
+        );
+        const position = { output_index: index, item_id: item.id };
+        if (item.type === "tool_search_call") {
+          if (state.bufferResponseTools) {
+            chunks.push(
+              state.nextEvent("response.output_item.added", {
+                output_index: index,
+                item: { ...item, arguments: {}, status: "in_progress" },
+              }),
+            );
+          }
+          continue;
+        }
+        const custom = item.type === "custom_tool_call";
+        const content = custom ? item.input : item.arguments;
+        const event = custom
+          ? "response.custom_tool_call_input"
+          : "response.function_call_arguments";
         if (state.bufferResponseTools) {
           chunks.push(
             state.nextEvent("response.output_item.added", {
               output_index: index,
-              item: {
-                id: `fc_${index}`,
-                type: "function_call",
-                call_id: tool.id,
-                name: tool.name,
-                arguments: "",
-                status: "in_progress",
-              },
+              item: responsesToolItem(
+                tool.name,
+                tool.id,
+                tool.args,
+                index,
+                state.responsesToolBindings,
+                "in_progress",
+              ),
             }),
           );
-          if (tool.args) {
-            chunks.push(
-              state.nextEvent("response.function_call_arguments.delta", {
-                output_index: index,
-                item_id: `fc_${index}`,
-                delta: tool.args,
-              }),
-            );
-          }
         }
+        if (content && (state.bufferResponseTools || custom))
+          chunks.push(state.nextEvent(`${event}.delta`, { ...position, delta: content }));
         chunks.push(
-          state.nextEvent("response.function_call_arguments.done", {
-            output_index: index,
-            item_id: `fc_${index}`,
-            arguments: tool.args,
+          state.nextEvent(`${event}.done`, {
+            ...position,
+            ...(custom ? { input: content } : { name: item.name, arguments: content }),
           }),
         );
       } else if (state.reasoningBlocks?.has(index)) {
@@ -452,6 +470,7 @@ export function encodeStreamComplete(state: StreamEncodeState): Uint8Array[] {
       "responses",
       state.model,
       state.created,
+      state.responsesToolBindings,
     );
     const output = Array.isArray(response.output) ? response.output : [];
     for (let i = 0; i < output.length; i++)

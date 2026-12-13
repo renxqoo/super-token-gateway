@@ -84,7 +84,7 @@ function ActionItemsBar() {
       search: { filter: 'overrun' },
     },
     {
-      label: '凭证待复核',
+      label: '对账待复核',
       count: data.receipt_reviews_pending ?? 0,
       to: '/finance/reconciliation' as const,
       search: { filter: 'review' },

@@ -50,8 +50,8 @@ import {
   upstreamFailure,
 } from "./inference/attempt/response/http.ts";
 import { errorJson } from "./inference/http.ts";
-import { createInferenceTelemetry, type InferenceTelemetry } from "./inference/telemetry.ts";
-import { logGatewayErrorMessage } from "./inference-request-log.ts";
+import { InferenceTelemetry } from "./inference/telemetry.ts";
+import { logGatewayErrorMessage, publicRequestLog } from "./inference-request-log.ts";
 import { parseOrCreateTrace } from "./observability.ts";
 import { utf8FatalDecoder } from "./inference/body.ts";
 import type { InferenceContext, ProxyDependencies } from "./inference/types.ts";
@@ -523,9 +523,17 @@ async function handleTaskStatusRequest(
     diagnostic: VideoTaskDiagnostic;
   }) => Promise<Response>,
 ): Promise<Response> {
-  const requestId = crypto.randomUUID();
+  const requestLog = publicRequestLog(c.req.raw);
+  const requestId = requestLog?.id ?? crypto.randomUUID();
   const trace = parseOrCreateTrace(c.req.raw.headers.get("traceparent") ?? undefined);
-  const telemetry = createInferenceTelemetry(deps, "videos", requestId, trace, performance.now());
+  const telemetry = new InferenceTelemetry(
+    deps,
+    "videos",
+    requestId,
+    trace,
+    requestLog?.started ?? performance.now(),
+    requestLog,
+  );
   const diagnostic: VideoTaskDiagnostic = { action };
   telemetry.observeVideoTask(diagnostic);
   deps.metrics.requestsTotal++;

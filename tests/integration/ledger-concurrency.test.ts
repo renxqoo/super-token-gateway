@@ -417,7 +417,7 @@ test.each([false, true])(
         await db.unsafe(`GRANT USAGE ON SCHEMA public TO ${roleName}`);
         await db.unsafe(`GRANT SELECT ON ALL TABLES IN SCHEMA public TO ${roleName}`);
         await db.unsafe(
-          `GRANT INSERT ON public.billing_holds, public.billing_charges, public.wallet_leases, public.supplier_leases TO ${roleName}`,
+          `GRANT INSERT ON public.billing_holds, public.billing_charges, public.billing_charge_settlement_bases, public.wallet_leases, public.supplier_leases TO ${roleName}`,
         );
         await db.unsafe(
           `GRANT UPDATE (available_atoms, reserved_atoms, spent_atoms, expired_atoms, debt_atoms, credit_reserved_atoms, evidence_disputed, freeze_reason) ON public.wallets TO ${roleName}`,
@@ -451,6 +451,9 @@ test.each([false, true])(
         await db.unsafe(`GRANT USAGE ON SEQUENCE public.outbox_events_seq_seq TO ${roleName}`);
         await db.unsafe(`GRANT EXECUTE ON FUNCTION public.outbox_shard(UUID) TO ${roleName}`);
         await db.unsafe(
+          `GRANT EXECUTE ON FUNCTION public.required_supplier_atoms(UUID, TEXT, SMALLINT) TO ${roleName}`,
+        );
+        await db.unsafe(
           `GRANT EXECUTE ON FUNCTION public.publish_outbox_batch(UUID[], TEXT[], UUID[], UUID[], JSONB[]) TO ${roleName}`,
         );
         await db.unsafe(
@@ -469,6 +472,9 @@ test.each([false, true])(
         base.username = roleName;
         base.password = rolePass;
         dataDb = createDatabase(base.toString(), 8);
+        expect(
+          await dataDb`SELECT has_table_privilege('public.direct_supplier_totals','INSERT,UPDATE,DELETE,TRUNCATE') AS writable`,
+        ).toEqual([{ writable: false }]);
         dataLedger = createLedgerEngine(dataDb, {
           enableLeases: true,
           batchWindowMs: 2,
@@ -529,6 +535,10 @@ test.each([false, true])(
           { count: number }[]
         >`SELECT count(*)::int AS count FROM public.outbox_events`;
         expect(outbox?.count).toBe(allItems.length);
+        const [evidence] = await db<{ count: number }[]>`
+          SELECT count(*)::int AS count FROM public.billing_charge_settlement_bases
+        `;
+        expect(evidence?.count).toBe(allItems.length);
         const [leasedCount] = await db<{ count: number }[]>`
         SELECT count(*)::int AS count FROM public.billing_holds WHERE wallet_lease_id IS NOT NULL
       `;

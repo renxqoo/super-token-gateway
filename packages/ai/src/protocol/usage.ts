@@ -2,6 +2,7 @@ import { countHostedToolOutputs } from "./usage-tool-outputs.ts";
 import { exactInteger, hasExactLiterals } from "./json.ts";
 import { seconds, measureDuration } from "./usage-duration.ts";
 import { assertSingleTurnUsage, geminiOutputTokens } from "./token-usage-evidence.ts";
+import { agree, partitionQuantity, quantity } from "./usage-quantities.ts";
 import { cacheWritePartitionMatches, count } from "../values/numbers.ts";
 import {
   dimensions,
@@ -41,6 +42,9 @@ export function declaredCacheMiss(usage: Usage): string | undefined {
 }
 export function includedPromptWrites(usage: Usage): bigint {
   return BigInt(providerInputs.get(usage)?.includedWrites ?? "0");
+}
+export function hasIncludedPromptWrites(usage: Usage): boolean {
+  return providerInputs.get(usage)?.includedWrites !== undefined;
 }
 export function observedOutputUsageFloor(usage: Usage): bigint {
   const input = providerInputs.get(usage);
@@ -159,32 +163,6 @@ export function validateUsageObject(raw: unknown): Usage {
   return out;
 }
 
-function quantity(
-  source: Record<string, unknown>,
-  key: string,
-  exact: boolean,
-): string | undefined {
-  const raw = source[key];
-  if (raw === undefined || raw === null) return undefined;
-  if (typeof raw === "number" && !exact && Number.isSafeInteger(raw) && raw >= 0) {
-    return String(raw);
-  }
-  const value = (exact ? exactInteger(source, key) : undefined) ?? count(raw);
-  if (value === undefined)
-    throw new ModelError(
-      502,
-      "invalid_upstream_usage",
-      "Provider usage must contain exact nonnegative integer quantities",
-    );
-  return value;
-}
-
-function agree(first?: string, second?: string): string | undefined {
-  if (first !== undefined && second !== undefined && first !== second)
-    throw new ModelError(502, "usage_alias_conflict", "Provider usage aliases disagree");
-  return first ?? second;
-}
-
 type CacheWriteFields = "cache_write_tokens" | "cache_write_5m_tokens" | "cache_write_1h_tokens";
 
 export function cacheWriteUsage(
@@ -210,13 +188,15 @@ export function clearCacheWriteUsage(usage: Usage): void {
   delete usage.cache_write_5m_tokens;
   delete usage.cache_write_1h_tokens;
 }
-function readAnthropicCacheWrites(raw: Record<string, unknown>): Usage | undefined {
-  const creation = asRecord(raw.cache_creation);
-  const reportedWrite = quantity(raw, "cache_creation_input_tokens", hasExactLiterals(raw));
-  const write5m =
-    creation && quantity(creation, "ephemeral_5m_input_tokens", hasExactLiterals(creation));
-  const write1h =
-    creation && quantity(creation, "ephemeral_1h_input_tokens", hasExactLiterals(creation));
+function readAnthropicCacheWrites(
+  raw: Record<string, unknown>,
+  envelope?: Record<string, unknown>,
+): Usage | undefined {
+  const read = (path: string) =>
+    agree(partitionQuantity(raw, path), envelope && partitionQuantity(envelope, path));
+  const reportedWrite = read("cache_creation_input_tokens");
+  const write5m = read("cache_creation.ephemeral_5m_input_tokens");
+  const write1h = read("cache_creation.ephemeral_1h_input_tokens");
   const write =
     reportedWrite ??
     (write5m !== undefined && write1h !== undefined
@@ -240,14 +220,15 @@ export function mergeStreamCacheWrites(
   aliases: Usage | undefined,
   previous: Usage | undefined,
   partition?: UsageCachePartition,
+  envelope?: Record<string, unknown>,
 ): Usage | undefined {
   const raw = asRecord(payload.usage);
   const native =
     raw &&
     (kind === "anthropic"
-      ? readAnthropicCacheWrites(raw)
+      ? readAnthropicCacheWrites(raw, envelope)
       : kind === "openai"
-        ? readIncludedCacheWrites(raw, partition?.writes, previous)
+        ? readIncludedCacheWrites(raw, partition?.writes, previous, envelope)
         : undefined);
   if (!native && !aliases) return undefined;
   const total = agree(native?.cache_write_tokens, aliases?.cache_write_tokens);
@@ -267,34 +248,39 @@ export function mergeStreamCacheWrites(
   });
 }
 
-function detail(object: Record<string, unknown>, field: string, name: string): string | undefined {
-  const details = asRecord(object[field]);
-  return details ? quantity(details, name, hasExactLiterals(details)) : undefined;
+function openAIDetail(
+  raw: Record<string, unknown>,
+  envelope: Record<string, unknown> | undefined,
+  field: string,
+  name: string,
+) {
+  const details = asRecord(raw[field]);
+  const outer = asRecord(envelope?.[field]);
+  return agree(details && quantity(details, name), outer && quantity(outer, name));
 }
 
-function partitionQuantity(raw: Record<string, unknown>, path?: string): string | undefined {
-  if (path === undefined) return undefined;
-  let owner = raw;
-  const parts = path.split(".");
-  const key = parts.pop()!;
-  for (const part of parts) {
-    const next = Object.hasOwn(owner, part) ? asRecord(owner[part]) : undefined;
-    if (!next) return undefined;
-    owner = next;
-  }
-  return Object.hasOwn(owner, key) ? quantity(owner, key, hasExactLiterals(owner)) : undefined;
-}
+export const openAIUsageInputDetails = {
+  chat: "prompt_tokens_details",
+  responses: "input_tokens_details",
+} as const;
+
+export const openAIIncludedCacheWritePaths = Object.values(openAIUsageInputDetails).map(
+  (field) => `${field}.cache_write_tokens`,
+);
 
 function readIncludedCacheWrites(
   raw: Record<string, unknown>,
   writes: UsageCachePartition["writes"],
   previous?: Usage,
+  envelope?: Record<string, unknown>,
 ): Usage | undefined {
-  if (!writes) return undefined;
+  const read = (path?: string) =>
+    agree(partitionQuantity(raw, path), envelope && partitionQuantity(envelope, path));
   let total: string | undefined;
-  for (const path of writes.total_fields) total = agree(total, partitionQuantity(raw, path));
-  const short = partitionQuantity(raw, writes.ttl_5m_field);
-  const long = partitionQuantity(raw, writes.ttl_1h_field);
+  for (const path of openAIIncludedCacheWritePaths) total = agree(total, read(path));
+  for (const path of writes?.total_fields ?? []) total = agree(total, read(path));
+  const short = read(writes?.ttl_5m_field);
+  const long = read(writes?.ttl_1h_field);
   if (total === undefined && short === undefined && long === undefined) return undefined;
   const keep = total === undefined || previous?.cache_write_tokens === undefined;
   const shortTotal = short ?? (keep ? previous?.cache_write_5m_tokens : undefined);
@@ -317,10 +303,27 @@ function asRecord(v: unknown): Record<string, unknown> | undefined {
     ? (v as Record<string, unknown>)
     : undefined;
 }
+function searchRequests(tools: unknown) {
+  const search = asRecord(asRecord(tools)?.web_search);
+  return search && quantity(search, "num_requests");
+}
+
 function nestedStreamPayload(body: Record<string, unknown>, operation: Operation) {
   if (operation === "responses") return asRecord(body.response);
   if (operation === "messages") return asRecord(body.message);
 }
+
+function responseUsagePayload(body: Record<string, unknown>, response: Record<string, unknown>) {
+  const usage = asRecord(response.usage) ?? asRecord(body.usage);
+  if (!usage) return response;
+  const outer = searchRequests(body.tool_usage);
+  const inner = outer === undefined ? undefined : searchRequests(response.tool_usage);
+  agree(outer, inner);
+  const tools = outer !== undefined && inner === undefined ? body.tool_usage : response.tool_usage;
+  if (usage === response.usage && tools === response.tool_usage) return response;
+  return { ...response, usage, tool_usage: tools };
+}
+
 export function extractStreamUsage(
   body: Record<string, unknown>,
   operation: Operation,
@@ -331,8 +334,21 @@ export function extractStreamUsage(
 ) {
   const nested = nestedStreamPayload(body, operation);
   if (nested) {
-    const usage = extractUsage(nested, kind, previous, cachePartition, usePreviousTokensForTotal);
-    if (usage) return { payload: nested, usage };
+    const payload =
+      operation === "responses" && kind === "openai" ? responseUsagePayload(body, nested) : nested;
+    const envelope =
+      (kind === "openai" || kind === "anthropic") && body.usage !== payload.usage
+        ? asRecord(body.usage)
+        : undefined;
+    const usage = extractUsage(
+      payload,
+      kind,
+      previous,
+      cachePartition,
+      usePreviousTokensForTotal,
+      envelope,
+    );
+    if (usage) return { payload, usage, envelope };
   }
   return {
     payload: body,
@@ -472,6 +488,7 @@ export function extractUsage(
   previous?: Usage,
   cachePartition?: UsageCachePartition,
   usePreviousTokensForTotal = true,
+  envelope?: Record<string, unknown>,
 ): Usage | undefined {
   if (kind === "custom") return undefined;
   const value = asRecord(body);
@@ -479,15 +496,15 @@ export function extractUsage(
   const raw = asRecord(kind === "gemini" ? value.usageMetadata : value.usage);
   if (!raw) return undefined;
   assertSingleTurnUsage(kind, raw);
+  if (envelope) assertSingleTurnUsage(kind, envelope);
   const priorEvidence = previous && providerInputs.get(previous);
   const rawExact = hasExactLiterals(raw);
+  const read = (key: string) =>
+    agree(quantity(raw, key, rawExact), envelope && quantity(envelope, key));
   const prompt =
     kind === "gemini"
       ? quantity(raw, "promptTokenCount", rawExact)
-      : agree(
-          quantity(raw, "input_tokens", rawExact),
-          kind === "openai" ? quantity(raw, "prompt_tokens", rawExact) : undefined,
-        );
+      : agree(read("input_tokens"), kind === "openai" ? read("prompt_tokens") : undefined);
   const toolUse =
     kind === "gemini" ? quantity(raw, "toolUsePromptTokenCount", rawExact) : undefined;
   const previousGeminiInput = kind === "gemini" ? priorEvidence : undefined;
@@ -500,34 +517,37 @@ export function extractUsage(
   const output =
     kind === "gemini"
       ? quantity(raw, "candidatesTokenCount", rawExact)
-      : agree(
-          quantity(raw, "output_tokens", rawExact),
-          kind === "openai" ? quantity(raw, "completion_tokens", rawExact) : undefined,
-        );
-  const openAITotal = kind === "openai" ? quantity(raw, "total_tokens", rawExact) : undefined;
+      : agree(read("output_tokens"), kind === "openai" ? read("completion_tokens") : undefined);
+  const openAITotal = kind === "openai" ? read("total_tokens") : undefined;
   const totalTokens = kind === "gemini" ? quantity(raw, "totalTokenCount", rawExact) : undefined;
   const observedCached =
     kind === "openai"
       ? agree(
           agree(
-            detail(raw, "prompt_tokens_details", "cached_tokens"),
-            detail(raw, "input_tokens_details", "cached_tokens"),
+            openAIDetail(raw, envelope, "prompt_tokens_details", "cached_tokens"),
+            openAIDetail(raw, envelope, "input_tokens_details", "cached_tokens"),
           ),
-          partitionQuantity(raw, cachePartition?.hit_field),
+          agree(
+            partitionQuantity(raw, cachePartition?.hit_field),
+            envelope && partitionQuantity(envelope, cachePartition?.hit_field),
+          ),
         )
-      : quantity(
-          raw,
-          kind === "gemini" ? "cachedContentTokenCount" : "cache_read_input_tokens",
-          rawExact,
-        );
+      : kind === "gemini"
+        ? quantity(raw, "cachedContentTokenCount", rawExact)
+        : read("cache_read_input_tokens");
   const cacheMiss =
-    kind === "openai" ? partitionQuantity(raw, cachePartition?.miss_field) : undefined;
+    kind === "openai"
+      ? agree(
+          partitionQuantity(raw, cachePartition?.miss_field),
+          envelope && partitionQuantity(envelope, cachePartition?.miss_field),
+        )
+      : undefined;
   const priorPartition = kind === "openai" ? priorEvidence : undefined;
   const cacheWrites =
     kind === "anthropic"
-      ? readAnthropicCacheWrites(raw)
+      ? readAnthropicCacheWrites(raw, envelope)
       : kind === "openai"
-        ? readIncludedCacheWrites(raw, cachePartition?.writes, previous)
+        ? readIncludedCacheWrites(raw, cachePartition?.writes, previous, envelope)
         : undefined;
   const includedWrites =
     kind === "openai"
@@ -538,8 +558,8 @@ export function extractUsage(
       ? quantity(raw, "thoughtsTokenCount", rawExact)
       : kind === "openai"
         ? agree(
-            detail(raw, "completion_tokens_details", "reasoning_tokens"),
-            detail(raw, "output_tokens_details", "reasoning_tokens"),
+            openAIDetail(raw, envelope, "completion_tokens_details", "reasoning_tokens"),
+            openAIDetail(raw, envelope, "output_tokens_details", "reasoning_tokens"),
           )
         : undefined;
   const usage: Usage = previous ? { ...previous } : {};
@@ -549,35 +569,21 @@ export function extractUsage(
     "audio_seconds",
     "audio_ms",
     kind === "openai",
-    rawExact,
-    quantity,
+    envelope,
   );
-  const videoDuration = measureDuration(
-    usage,
-    raw,
-    "video_seconds",
-    "video_ms",
-    false,
-    rawExact,
-    quantity,
-  );
-  const serverToolUse = kind === "anthropic" ? asRecord(raw.server_tool_use) : undefined;
-  const serverToolUseExact = serverToolUse ? hasExactLiterals(serverToolUse) : false;
+  const videoDuration = measureDuration(usage, raw, "video_seconds", "video_ms", false, envelope);
+  const serverToolRequests = (key: string) =>
+    kind === "anthropic"
+      ? agree(partitionQuantity(raw, key), envelope && partitionQuantity(envelope, key))
+      : undefined;
   const {
     webSearch: outputWebSearch,
     interpreterSessions: outputCodeInterpreter,
     fileSearch: outputFileSearch,
   } = countHostedToolOutputs(kind === "openai" ? value.output : undefined);
-  const reportedTools = kind === "openai" ? asRecord(value.tool_usage) : undefined;
-  const reportedWebSearch = reportedTools ? asRecord(reportedTools.web_search) : undefined;
-  const billableWebSearch = reportedWebSearch
-    ? quantity(reportedWebSearch, "num_requests", hasExactLiterals(reportedWebSearch))
-    : undefined;
-  const webSearchRaw = quantity(raw, "web_search_calls", rawExact);
-  const webSearchAnthropic =
-    serverToolUse && serverToolUse.web_search_requests !== undefined
-      ? quantity(serverToolUse, "web_search_requests", serverToolUseExact)
-      : undefined;
+  const billableWebSearch = kind === "openai" ? searchRequests(value.tool_usage) : undefined;
+  const webSearchRaw = read("web_search_calls");
+  const webSearchAnthropic = serverToolRequests("server_tool_use.web_search_requests");
   if (
     (webSearchRaw !== undefined &&
       webSearchAnthropic !== undefined &&
@@ -596,11 +602,8 @@ export function extractUsage(
     throw new ModelError(502, "usage_alias_conflict", "Provider web search usage aliases disagree");
   }
   const webSearchCalls = billableWebSearch ?? webSearchRaw ?? webSearchAnthropic ?? outputWebSearch;
-  const codeInterpreterRaw = quantity(raw, "code_interpreter_sessions", rawExact);
-  const codeExecutionAnthropic =
-    serverToolUse && serverToolUse.code_execution_requests !== undefined
-      ? quantity(serverToolUse, "code_execution_requests", serverToolUseExact)
-      : undefined;
+  const codeInterpreterRaw = read("code_interpreter_sessions");
+  const codeExecutionAnthropic = serverToolRequests("server_tool_use.code_execution_requests");
   if (
     codeInterpreterRaw !== undefined &&
     codeExecutionAnthropic !== undefined &&
@@ -613,7 +616,7 @@ export function extractUsage(
     );
   const codeInterpreterSessions =
     codeInterpreterRaw ?? codeExecutionAnthropic ?? outputCodeInterpreter;
-  const fileSearchRaw = quantity(raw, "file_search_calls", rawExact);
+  const fileSearchRaw = read("file_search_calls");
   if (
     fileSearchRaw !== undefined &&
     outputFileSearch !== undefined &&
@@ -626,16 +629,9 @@ export function extractUsage(
     );
   }
   const fileSearchCalls = fileSearchRaw ?? outputFileSearch;
-  const searchUnits = quantity(raw, "search_units", rawExact);
-  const pages = quantity(raw, "pages", rawExact);
-  const media = readModalityUsage(
-    raw,
-    kind,
-    (source, field) => quantity(source, field, hasExactLiterals(source)),
-    prompt,
-    output,
-    priorEvidence?.nativeMedia,
-  );
+  const searchUnits = read("search_units");
+  const pages = read("pages");
+  const media = readModalityUsage(raw, kind, prompt, output, priorEvidence?.nativeMedia, envelope);
   const hasExtendedUsage =
     webSearchCalls !== undefined ||
     codeInterpreterSessions !== undefined ||

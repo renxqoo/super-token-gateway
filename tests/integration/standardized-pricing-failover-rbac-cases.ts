@@ -39,7 +39,7 @@ async function adminCall(
 }
 
 export function registerStandardizedPricingFailoverRbacCases() {
-  test("Standardized pricing E2E: failover with cross-currency supplier EXACT_RATE_CARD, finance summary FX normalization, FX conflict, and incomplete non-token receipt REVIEW", async () => {
+  test("Standardized pricing E2E: failover with cross-currency supplier EXACT_RATE_CARD, finance summary FX normalization, FX conflict, and manual review of incomplete non-token evidence", async () => {
     let failResponses = false;
     const upstreamA = Bun.serve({
       hostname: "127.0.0.1",
@@ -362,17 +362,22 @@ export function registerStandardizedPricingFailoverRbacCases() {
       const [reviewRow] = await db<
         { state: string; result: string | null }[]
       >`SELECT state, result FROM public.billing_reconciliation_receipts WHERE attempt_id = ${attemptId}::uuid`;
-      expect(reviewRow).toEqual({ state: "REVIEW", result: "incomplete_customer_usage" });
-
-      await runtime.ledger.reviewReconciliationReceipt({
-        attempt_id: attemptId,
-        action: "RESUME",
-        review_evidence_ref: "rev-ws-complete-1",
-        reason: "added missing web_search_calls",
-        actor: "finance-1",
-        customer_usage: { input_tokens: "100", output_tokens: "20", web_search_calls: "1" },
+      expect(reviewRow).toEqual({ state: "APPLIED", result: "supplier_settled" });
+      expect((await queries.getRequestBilling(unkReqId)).charge).toBeNull();
+      const settle = (usage: Record<string, string>) =>
+        runtime.ledger.resolveRequest({
+          request_id: unkReqId,
+          action: "SETTLE",
+          billing_price_id: String(wsCustRecon.id),
+          supplier_cost_atoms: "800",
+          usage,
+          reason: "reviewed delivery and web search",
+          actor: "finance-1",
+        });
+      await expect(settle({ input_tokens: "100", output_tokens: "20" })).rejects.toMatchObject({
+        code: "reconcile_required_conflict",
       });
-      await runtime.ledger.processReconciliation(10);
+      await settle({ input_tokens: "100", output_tokens: "20", web_search_calls: "1" });
       const settledRecon = await queries.getRequestBilling(unkReqId);
       expect(settledRecon.charge?.outcome).toBe("UNKNOWN_RESOLVED");
       expect(settledRecon.charge?.customerAtoms).toBe("13775");
@@ -451,9 +456,9 @@ export function registerStandardizedPricingFailoverRbacCases() {
           object: "chat.completion",
           model: "gpt-excl",
           choices: [
-            { index: 0, message: { role: "assistant", content: "" }, finish_reason: "stop" },
+            { index: 0, message: { role: "assistant", content: "ok" }, finish_reason: "stop" },
           ],
-          usage: { prompt_tokens: 100, completion_tokens: 0 },
+          usage: { prompt_tokens: 99, completion_tokens: 1 },
         });
       },
     });

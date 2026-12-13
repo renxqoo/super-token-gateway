@@ -4,6 +4,7 @@ import {
   inspectProviderUnaryResponse,
   isProviderFailureResponse,
   countImageArtifacts,
+  hasProviderResult,
   extractUpstreamTaskId,
   type MatchedProviderError,
   copyExact,
@@ -13,6 +14,7 @@ import {
   createCitationTitleRewrites,
   extractResponseText,
   isReviewedOperation,
+  hasGeneratedResponseOutput,
   mapChatResponseCitationTitles,
   mapResponsesCitationTitles,
   observeUnaryPlaintext,
@@ -207,6 +209,7 @@ export async function handleUnaryResponse(
       telemetry.observeAttempt({ billing_usage: { status: "complete", source: "observed" } });
       await settle({
         usage,
+        noBusinessOutput: !hasProviderResult(operation, respBytes, upstreamContentType),
         plugin_audit: preRequestAudit,
         charge_policy: "CHARGE_CUSTOMER",
         moderation_blocked: false,
@@ -336,22 +339,13 @@ export async function handleUnaryResponse(
       operation === "speech" && prepared.mergedOverrides.media_dialect === "minimax"
         ? adaptMinimaxSpeechResponse(clientBody, clientJson)
         : null;
-    const imageEntries =
-      operation === "images" || operation === "image_edits"
-        ? Array.isArray(clientJson.data)
-          ? clientJson.data
-          : Array.isArray(optionalObject(clientJson.data).image_urls)
-            ? (optionalObject(clientJson.data).image_urls as unknown[])
-            : undefined
-        : undefined;
     let usage: Usage | null;
     let estimatedUsage: Awaited<ReturnType<typeof resolveConversationUsage>> = null;
+    const imageResponse = operation === "images" || operation === "image_edits";
+    let imageCount: number | undefined;
     try {
-      usage = pricing.usageForOperation(
-        rawUsage,
-        imageEntries ? countImageArtifacts(imageEntries) : undefined,
-        authorizedImages,
-      );
+      if (imageResponse) imageCount = countImageArtifacts(clientJson.data);
+      usage = pricing.usageForOperation(rawUsage, imageCount, authorizedImages);
       const protocol = prepared.upstreamProtocol;
       if (!usage && protocol && deps.config.streamEstimatedSettlement !== false) {
         const stats: PlaintextStats = { asciiChars: 0, nonAsciiChars: 0, chunks: 0 };
@@ -418,6 +412,9 @@ export async function handleUnaryResponse(
       billing_usage: {
         status: "complete",
         source: estimatedUsage?.estimated ? "estimated" : "observed",
+        ...(estimatedUsage?.estimatedDimensions && {
+          estimated_dimensions: estimatedUsage.estimatedDimensions,
+        }),
       },
     });
 
@@ -431,6 +428,7 @@ export async function handleUnaryResponse(
       ? [...preRequestAudit, estimatedUsage.audit]
       : preRequestAudit;
     let allAudit = requestAudit;
+    const beforeReview = clientJson;
 
     if (
       cand.route.plugin_pipeline.length > 0 &&
@@ -526,6 +524,21 @@ export async function handleUnaryResponse(
         })
       : channelJsonHeaders(requestId, trace, cand.channel, prepared.droppedFields);
     const commitRes = await settle({
+      noBusinessOutput:
+        (imageResponse && !imageCount) ||
+        (!speechAudio && !hasProviderResult(operation, clientJson)) ||
+        (isReviewedOperation(operation) &&
+          (!hasGeneratedResponseOutput(
+            clientJson,
+            operation,
+            prepared.mergedOverrides.chatReasoningPath,
+          ) ||
+            (beforeReview !== clientJson &&
+              !hasGeneratedResponseOutput(
+                beforeReview,
+                operation,
+                prepared.mergedOverrides.chatReasoningPath,
+              )))),
       usage,
       plugin_audit: allAudit,
       charge_policy: block?.chargePolicy ?? "CHARGE_CUSTOMER",
@@ -542,12 +555,12 @@ export async function handleUnaryResponse(
         : {}),
     });
     if (estimatedUsage?.estimated) telemetry.noteEstimatedUsage();
-    if (block && !block.isContentDecision) {
+    if (commitRes && block && !block.isContentDecision) {
       deps.metrics.recordPlatformAbsorb(billingAccount.id, commitRes.supplier_cost_atoms);
     }
 
     if (upstreamTaskId) {
-      const taskId = commitRes.async_task_id;
+      const taskId = commitRes?.async_task_id;
       if (!taskId) {
         throw new GatewayError(503, "ledger_commit_failed", "Ledger could not confirm video task");
       }
@@ -660,7 +673,7 @@ export async function handleUnaryResponse(
     }
     const rejection = upstreamRejection(retry_kind);
     telemetry.recordAttemptFailure(rejection.code, retry_kind, describeFailure?.(body));
-    const failureKind = observeLogicalRejection(context, logical, rejection.code);
+    const failureKind = await observeLogicalRejection(context, logical, rejection.code);
     const outcome = rejectedOutcome(execution === "NOT_EXECUTED");
     if (retry_kind === "client_error") {
       channel.release();

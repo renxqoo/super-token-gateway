@@ -453,3 +453,55 @@ test("Gemini results cannot answer an already consumed call a second time", () =
   ).toEqual([1, 0]);
   expect(() => decode([result("first"), result("first")])).toThrow("tool result");
 });
+
+test.each(["chat", "messages", "responses"] as const)(
+  "symptom: conversion from %s to Gemini admits calls and answers without a usable pairing ID",
+  (source) => {
+    const convert = (call: string | undefined, result: string | undefined) => {
+      const name = "lookup";
+      const body =
+        source === "chat"
+          ? {
+              messages: [
+                {
+                  role: "assistant",
+                  tool_calls: [{ type: "function", id: call, function: { name, arguments: "{}" } }],
+                },
+                { role: "tool", tool_call_id: result, name, content: "ok" },
+              ],
+            }
+          : source === "messages"
+            ? {
+                messages: [
+                  { role: "assistant", content: [{ type: "tool_use", name, id: call, input: {} }] },
+                  {
+                    role: "user",
+                    content: [{ type: "tool_result", tool_use_id: result, content: "ok" }],
+                  },
+                ],
+              }
+            : {
+                input: [
+                  { type: "function_call", name, call_id: call, arguments: "{}" },
+                  { type: "function_call_output", call_id: result, output: "ok" },
+                ],
+              };
+      return encodeRequest(decodeRequest(body, source), "gemini", "m");
+    };
+    expect(convert("c1", "c1").contents).toMatchObject([
+      { parts: [{ functionCall: { id: "c1", name: "lookup" } }] },
+      { parts: [{ functionResponse: { id: "c1", name: "lookup" } }] },
+    ]);
+    for (const invalid of [undefined, "", " "]) {
+      for (const [call, result] of [
+        [invalid, "c1"],
+        ["c1", invalid],
+        [invalid, invalid],
+      ]) {
+        expect(() => convert(call, result), JSON.stringify({ call, result })).toThrow(
+          expect.objectContaining({ status: 422, code: "conversion_loss" }),
+        );
+      }
+    }
+  },
+);

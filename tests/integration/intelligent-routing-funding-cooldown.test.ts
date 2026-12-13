@@ -10,6 +10,237 @@ import {
 
 const fx = createIntelligentRoutingFixture("ir_funding_scope");
 
+test("symptom: a scoped regular policy cannot send a smaller funded output limit", async () => {
+  const seen: number[] = [];
+  const upstream = startMockUpstream("budgeted-output", async (req) => {
+    const body = (await req.json()) as { max_tokens: number };
+    seen.push(body.max_tokens);
+    return Response.json({
+      id: "budgeted-output",
+      object: "chat.completion",
+      model: "m",
+      choices: [{ index: 0, message: { role: "assistant", content: "ok" }, finish_reason: "stop" }],
+      usage: { prompt_tokens: 4, completion_tokens: 3, total_tokens: 7 },
+    });
+  });
+  const runtime = createGatewayRuntime({
+    config: fx.makeConfig({ minClampedOutputTokens: 1 }),
+    db: fx.db,
+    wasmExecutor: null,
+  });
+  try {
+    await runtime.start();
+    const seeded = await seedRoutingProperty(runtime, [
+      {
+        upstream,
+        cost: 0,
+        unfunded: true,
+        retryPolicy: {},
+        supplierPricing: {
+          basis: "PROVIDER_USAGE",
+          rates: { output_tokens: { numerator: "20", denominator: "1" } },
+          ceilings: { output_tokens: "16" },
+        },
+      },
+    ]);
+    const channelId = seeded.channels[0]!;
+    const [channel] = await fx.db<
+      { account_id: string }[]
+    >`SELECT account_id FROM public.channels WHERE id = ${channelId}`;
+    await runtime.ledger.rechargeSupplier({
+      account_id: channel!.account_id,
+      currency: "USD",
+      external_ref: seeded.model,
+      amount_atoms: "100",
+    });
+    const headers = { "idempotency-key": crypto.randomUUID() };
+    const call = () => seeded.request({ max_tokens: 16 }, headers);
+    const denied = await call();
+    expect(denied.status).toBe(503);
+    expect(await denied.json()).toMatchObject({ error: { code: "supplier_insufficient_balance" } });
+    expect(seen).toEqual([]);
+
+    const path = "/internal/v1/request-reservation-policy";
+    const id = crypto.randomUUID();
+    const change = {
+      expected_revision: 0,
+      reason: "exercise bounded supplier funding",
+      dry_run: false,
+      default_policy: { mode: "STRICT" },
+      rules: [
+        {
+          id,
+          name: "Test model",
+          scope: { model: seeded.model, channel_id: channelId, operation: ["messages", "chat"] },
+          policy: {
+            mode: "REGULAR",
+            trigger: "BOTH",
+            max_clamped_output_tokens: 4,
+          },
+        },
+      ],
+    };
+    const preview = await internalCall(runtime.internalApp, "PUT", path, {
+      ...change,
+      dry_run: true,
+    });
+    expect(preview.status, JSON.stringify(preview.data)).toBe(200);
+    expect(preview.data).toMatchObject({ scopes: [{ id, route_count: 1, channel_count: 1 }] });
+    expect((await internalCall(runtime.internalApp, "GET", path)).data).toMatchObject({
+      revision: 0,
+      rules: [],
+    });
+    const saved = await internalCall(runtime.internalApp, "PUT", path, change);
+    expect(saved.status, JSON.stringify(saved.data)).toBe(200);
+    expect((await internalCall(runtime.internalApp, "GET", path)).data).toMatchObject({
+      revision: 1,
+      rules: [{ id, scope: { operation: ["messages", "chat"] } }],
+    });
+    const admitted = await call();
+    expect(admitted.status, await admitted.text()).toBe(200);
+    expect(admitted.headers.get("x-gateway-clamped-max-tokens")).toBe("4");
+    expect(seen).toEqual([4]);
+    const [hold] = await fx.db`
+      SELECT h.state, h.supplier_holds->0->>'held_atoms' AS supplier_hold,
+        h.supplier_holds->0->'usage_authorization'->>'output_tokens' AS authorized_output,
+        c.supplier_cost_atoms::text AS supplier_cost, a.details->'reservation_policy' AS policy
+      FROM public.billing_holds h JOIN public.billing_charges c USING (request_id)
+      JOIN public.inference_attempt_diagnostics a ON a.attempt_id = c.selected_attempt_id
+      WHERE h.request_id = ${admitted.headers.get("x-request-id")}::uuid
+    `;
+    expect(hold).toMatchObject({
+      state: "SETTLED",
+      supplier_hold: "80",
+      authorized_output: "4",
+      supplier_cost: "60",
+      policy: { mode: "REGULAR", rule_ids: [id], clamp_reasons: ["SUPPLIER"] },
+    });
+    const replay = await call();
+    expect(replay.status).toBe(409);
+    expect(await replay.json()).toMatchObject({ error: { code: "idempotency_replayed" } });
+    expect(seen).toEqual([4]);
+    expect((await internalCall(runtime.internalApp, "PUT", path, change)).status).toBe(409);
+    const stricter = {
+      id: crypto.randomUUID(),
+      name: "Strict chat",
+      scope: { operation: "chat" },
+      policy: { mode: "STRICT" },
+    };
+    const updated = await internalCall(runtime.internalApp, "PUT", path, {
+      ...change,
+      expected_revision: 1,
+      rules: [...change.rules, stricter],
+    });
+    expect(updated.status).toBe(200);
+    const blocked = await seeded.request({ max_tokens: 16 }, {});
+    expect(blocked.status).toBe(503);
+    expect(seen).toEqual([4]);
+  } finally {
+    await Promise.all([runtime.close(), upstream.stop()]);
+  }
+});
+
+test("symptom: a stale denial and fragmented available funds block a fully funded request", async () => {
+  const arrived = Promise.withResolvers<void>();
+  const finish = Promise.withResolvers<void>();
+  const upstream = startMockUpstream("fragmented-funding", async () => {
+    arrived.resolve();
+    await finish.promise;
+    return Response.json({
+      id: "fragmented",
+      object: "chat.completion",
+      model: "m",
+      choices: [{ index: 0, message: { role: "assistant", content: "ok" }, finish_reason: "stop" }],
+      usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 },
+    });
+  });
+  const runtime = createGatewayRuntime({ config: fx.makeConfig(), db: fx.db, wasmExecutor: null });
+  let primary: Promise<Response> | undefined;
+  try {
+    await runtime.start();
+    const seeded = await seedRoutingProperty(runtime, [
+      { upstream, cost: 600000, unfunded: true, retryPolicy: {} },
+    ]);
+    const [channel] = await fx.db<{ account_id: string }[]>`
+      SELECT account_id FROM public.channels WHERE id = ${seeded.channels[0]!}::uuid
+    `;
+    const accountId = channel!.account_id;
+    await runtime.ledger.rechargeSupplier({
+      account_id: accountId,
+      currency: "USD",
+      external_ref: seeded.model,
+      amount_atoms: "944000",
+    });
+    const funding = async () => {
+      const [snapshot] = await fx.db<
+        { available: string; largest: string; reserved: string; spent: string; revision: string }[]
+      >`
+        SELECT sum(c.balance_atoms - c.reserved_atoms)::text AS available,
+          max(c.balance_atoms - c.reserved_atoms)::text AS largest,
+          sum(c.reserved_atoms)::text AS reserved, sum(c.spent_atoms)::text AS spent,
+          r.revision::text FROM public.supplier_cells c
+        JOIN public.supplier_root_balances r USING (account_id, currency)
+        WHERE c.account_id = ${accountId}::uuid AND c.currency = 'USD'
+        GROUP BY r.revision
+      `;
+      return snapshot!;
+    };
+    const before = await funding();
+    expect(before).toMatchObject({ available: "944000", largest: "59000", reserved: "0" });
+    const cooldowns = runtime.cluster.supplierFunding;
+    expect(
+      cooldowns.apply({
+        kind: "denied",
+        account_id: accountId,
+        channel_id: seeded.channels[0]!,
+        currency: "USD",
+        revision: before.revision,
+        rejected_atoms: "600000",
+        expires_at_epoch_ms: Date.now() + 30_000,
+      }),
+    ).toBe(true);
+
+    const idempotency = { "idempotency-key": crypto.randomUUID() };
+    const request = Promise.resolve(seeded.request({}, idempotency));
+    primary = request;
+    const dispatch = await Promise.race([arrived.promise.then(() => null), request]);
+    expect(dispatch === null, dispatch ? await dispatch.text() : undefined).toBe(true);
+    expect(cooldowns.hint(accountId, "USD", 600000n)).toBeUndefined();
+    expect(await funding()).toMatchObject({ available: "344000", reserved: "600000", spent: "0" });
+
+    await Promise.all(
+      Array.from({ length: 4 }, async (_, index) => {
+        const duplicate = index % 2 === 0;
+        const response = await seeded.request({}, duplicate ? idempotency : {});
+        expect(response.status).toBe(duplicate ? 409 : 503);
+        expect(await response.json()).toMatchObject({
+          error: { code: duplicate ? "idempotency_in_progress" : "supplier_insufficient_balance" },
+        });
+      }),
+    );
+    expect(upstream.calls()).toBe(1);
+    expect(await funding()).toMatchObject({ available: "344000", reserved: "600000", spent: "0" });
+    const holds = await fx.db<{ count: number }[]>`
+      SELECT count(*)::int AS count FROM public.billing_holds WHERE model = ${seeded.model}
+    `;
+    expect(holds[0]?.count).toBe(1);
+
+    finish.resolve();
+    const response = await request;
+    expect(response.status, await response.text()).toBe(200);
+    const replay = await seeded.request({}, idempotency);
+    expect(replay.status).toBe(409);
+    expect(replay.headers.get("x-request-id")).toBe(response.headers.get("x-request-id"));
+    expect(await replay.json()).toMatchObject({ error: { code: "idempotency_replayed" } });
+    expect(upstream.calls()).toBe(1);
+    expect(await funding()).toMatchObject({ available: "344000", reserved: "0", spent: "600000" });
+  } finally {
+    finish.resolve();
+    await primary?.catch(() => undefined);
+    await Promise.all([runtime.close(), upstream.stop()]);
+  }
+});
+
 test("symptom: an unfunded EUR quote on a shared channel takes a funded USD route offline", async () => {
   const upstream = startMockUpstream("shared-channel");
   const runtime = createGatewayRuntime({

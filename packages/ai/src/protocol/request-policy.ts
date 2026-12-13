@@ -2,6 +2,7 @@ import type { ReasoningProfile } from "../provider/config.ts";
 import type { AudioInputFormat, Protocol } from "../values/vocabulary.ts";
 import type { AudioInputPart } from "./request-audio.ts";
 import type { GeminiThinkingConfig } from "./request-reasoning.ts";
+import type { ResponsesToolBindings } from "./responses-tools.ts";
 
 export type ConversionMode = "strict" | "compat";
 export type ThinkingDisplay = "summarized" | "omitted";
@@ -346,6 +347,7 @@ type OutputFormat =
 
 export interface NormalRequest {
   deepSeekReasoningHistory?: true;
+  responsesToolBindings?: ResponsesToolBindings;
   messages: Message[];
   tools: Tool[];
   stream: boolean;

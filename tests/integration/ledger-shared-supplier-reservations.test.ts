@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { migrate } from "@gateway/ledger";
 import { acquireChatHold, makeChatCommit, seedFixture, withLedgerDb } from "./ledger-fixture.ts";
 
 const directActions = [
@@ -57,9 +58,9 @@ test("symptom: expiry releases an individually backed lease at the expense of a 
 
 test.each(
   directActions.flatMap((action) =>
-    (["lease", "open hold", "released customer hold"] as const).map(
-      (neighbor) => [action, neighbor] as const,
-    ),
+    (
+      ["lease", "open hold", "released customer hold", "hold with both cell encodings"] as const
+    ).map((neighbor) => [action, neighbor] as const),
   ),
 )("symptom: direct %s consumes a reserve shared with a neighboring %s", (action, neighbor) =>
   withLedgerDb(async (db) => {
@@ -100,6 +101,12 @@ test.each(
         await db`UPDATE public.billing_holds SET supplier_holds = jsonb_set(
             jsonb_set(supplier_holds, '{0,account_id}', to_jsonb(upper(supplier_holds->0->>'account_id'))),
             '{0,cell}', to_jsonb(supplier_holds->0->>'cell')) WHERE request_id = ${peer.requestId}::uuid`;
+      } else if (neighbor === "hold with both cell encodings") {
+        await db`UPDATE public.billing_holds SET supplier_holds = jsonb_build_array(
+          (supplier_holds->0) || jsonb_build_object('state', 'UNKNOWN', 'held_atoms', '31',
+            'cell', (supplier_holds->0->>'cell'), 'attempt_id', ${crypto.randomUUID()}::uuid),
+          (supplier_holds->0) || jsonb_build_object('held_atoms', '49')
+        ) WHERE request_id = ${peer.requestId}::uuid`;
       }
     }
     await db`UPDATE public.supplier_cells SET reserved_atoms = 116
@@ -534,4 +541,121 @@ test("symptom: a malformed supplier attempt stops expiry cleanup before the next
     await db`UPDATE public.billing_holds SET supplier_holds = supplier_holds - 0 WHERE request_id = ${requestId}::uuid`;
     expect(await ledger.sweepExpiredLeases()).toBe(1);
     expect(await ledger.auditConservation()).toMatchObject({ ok: true });
+  }));
+
+test("upgrading with open holds loses a peer claim or counts rolled back changes twice", () =>
+  withLedgerDb(
+    async (db) => {
+      const f = await seedFixture(db);
+      const account = f.billingAccount.id;
+      await f.ledger.creditWallet({
+        billing_account_id: account,
+        currency: "PTS",
+        kind: "CASH",
+        external_ref: "existing",
+        amount_atoms: "500",
+      });
+      const expires = new Date(Date.now() + 60000).toISOString();
+      const [first, peer] = await Promise.all(
+        ["37", "80"].map((supplier_atoms) =>
+          acquireChatHold(f.ledger, f, account, expires, {
+            supplier_atoms,
+            idempotency_key: supplier_atoms,
+          }),
+        ),
+      );
+      if (!first?.res.ok || !peer?.res.ok) throw Error("Missing existing holds");
+      const cell = first.res.supplier_cell;
+      expect(peer.res.supplier_cell).toBe(cell);
+      await db`UPDATE public.billing_holds SET supplier_holds = jsonb_build_array(
+        (supplier_holds->0) || jsonb_build_object('state','UNKNOWN','held_atoms','31','cell',${String(cell)}::text,'attempt_id',${crypto.randomUUID()}::uuid),
+        (supplier_holds->0) || jsonb_build_object('held_atoms','49'))
+        WHERE request_id=${peer.requestId}`;
+      await migrate(db);
+      const totals =
+        () => db`SELECT held_atoms::text, invalid_claims::int FROM public.direct_supplier_totals
+        WHERE account_id=${f.accountA.id} AND currency='USD' AND cell=${cell}`;
+      expect(await totals()).toEqual([{ held_atoms: "117", invalid_claims: 0 }]);
+      const rollback = new Error("rollback");
+      await expect(
+        db.begin(async (tx) => {
+          await tx`DELETE FROM public.billing_holds WHERE request_id=${peer.requestId}`;
+          const [row] =
+            await tx`SELECT held_atoms::text FROM public.direct_supplier_totals WHERE account_id=${f.accountA.id} AND currency='USD' AND cell=${cell}`;
+          expect(row?.held_atoms).toBe("37");
+          throw rollback;
+        }),
+      ).rejects.toThrow(rollback);
+      const commit = makeChatCommit(f, first.requestId, first.attemptId, account, "6", "4");
+      for (const invalid of [
+        "null",
+        "49",
+        '"049"',
+        '"-1"',
+        '"100000000000000000000000000000000000000"',
+      ]) {
+        const [set] =
+          await db`UPDATE public.billing_holds SET supplier_holds=jsonb_set(supplier_holds,'{1,held_atoms}',${invalid}::text::jsonb) WHERE request_id=${peer.requestId} RETURNING (supplier_holds#>'{1,held_atoms}')::text AS value`;
+        expect(set?.value).toBe(invalid);
+        expect(await totals()).toEqual([{ held_atoms: "68", invalid_claims: 1 }]);
+        expect(await f.ledger.commitTerminal(commit)).toMatchObject({
+          ok: false,
+          code: "invalid_state",
+        });
+      }
+      await db`UPDATE public.billing_holds SET supplier_holds=jsonb_set(supplier_holds,'{1,held_atoms}','"49"'::jsonb) WHERE request_id=${peer.requestId}`;
+      expect(await totals()).toEqual([{ held_atoms: "117", invalid_claims: 0 }]);
+      for (const replayed of [false, true]) {
+        expect(await f.ledger.commitTerminal(commit)).toMatchObject({
+          ok: true,
+          replayed,
+          customer_atoms: "10",
+          supplier_cost_atoms: "5",
+        });
+        expect(await totals()).toEqual([{ held_atoms: "80", invalid_claims: 0 }]);
+      }
+      expect(await f.ledger.auditConservation()).toMatchObject({ ok: true });
+    },
+    (db) => migrate(db, 2026121302),
+  ));
+
+test("conservation accepts a missing, overstated or falsely invalid direct supplier reserve after recovery", () =>
+  withLedgerDb(async (db) => {
+    const f = await seedFixture(db);
+    const account = f.billingAccount.id;
+    await f.ledger.creditWallet({
+      billing_account_id: account,
+      currency: "PTS",
+      kind: "CASH",
+      amount_atoms: "400",
+      external_ref: "recovery",
+    });
+    const hold = await acquireChatHold(
+      f.ledger,
+      f,
+      account,
+      new Date(Date.now() + 60000).toISOString(),
+      { idempotency_key: "recovery" },
+    );
+    if (!hold.res.ok) throw Error(hold.res.code);
+    expect(await f.ledger.auditConservation()).toMatchObject({ ok: true });
+    for (const [atoms, invalid] of [
+      [101, 0],
+      [99, 0],
+      [100, 1],
+    ] as const) {
+      await db`UPDATE public.direct_supplier_totals SET held_atoms=${atoms},invalid_claims=${invalid} WHERE account_id=${f.accountA.id}`;
+      expect(await f.ledger.auditConservation()).toMatchObject({
+        ok: false,
+        reservation_mismatches: 1,
+      });
+    }
+    await db`DELETE FROM public.direct_supplier_totals WHERE account_id=${f.accountA.id}`;
+    expect(await f.ledger.auditConservation()).toMatchObject({
+      ok: false,
+      reservation_mismatches: 1,
+    });
+    await db`INSERT INTO public.direct_supplier_totals VALUES(${f.accountA.id},'USD',${hold.res.supplier_cell},100,0)`;
+    expect(await f.ledger.releaseHold(hold.requestId)).toBe(true);
+    expect(await f.ledger.auditConservation()).toMatchObject({ ok: true });
   }));

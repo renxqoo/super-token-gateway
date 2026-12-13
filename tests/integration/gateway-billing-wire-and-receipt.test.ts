@@ -92,32 +92,43 @@ test("property: Messages premium attributes require explicitly matched prices on
         expect(wire.at(-1)).toMatchObject(options);
         expect(await ledger(result.id)).toMatchObject({ customer_debit, supplier_debit });
       }
-      const unknown = await request({}, "unexpected-premium");
-      expect(unknown.status, JSON.stringify(unknown.body)).toBe(502);
-      expect(await ledger(unknown.id)).toMatchObject({
-        state: "UNKNOWN",
-        customer_debit: null,
-        supplier_debit: null,
-      });
-      const waiting = (await ledger(unknown.id))!;
-      await configure("POST", "reconciliation/receipts", {
-        receipts: [
-          {
-            request_id: unknown.id,
-            attempt_id: waiting.attempt,
-            account_id: supplier.id,
-            channel_id: channel.id,
-            currency: "USD",
-            provider_request_id: waiting.provider_request,
-            evidence_ref: "mismatched-options-supplier-cost",
-            verdict: "FINAL",
-            supplier_cost_atoms: "20",
-            customer_usage: { input_tokens: "10", output_tokens: "4" },
-          },
-        ],
-      });
-      await runtime.ledger.processReconciliation(5);
-      expect(await ledger(unknown.id)).toMatchObject({ state: "UNKNOWN", customer_debit: null });
+      for (const content of ["unexpected-premium", "conflicting-speed"]) {
+        const streaming = content === "conflicting-speed";
+        const unknown = await request(streaming ? { stream: true } : {}, content);
+        if (streaming) {
+          expect(unknown.status).toBe(200);
+          expect(unknown.body).toContain("upstream_fee_unconfirmed");
+          const [diagnostic] =
+            await db`SELECT details FROM public.inference_attempt_diagnostics WHERE request_id = ${unknown.id}`;
+          expect(diagnostic?.details.upstream_pricing_attributes).toMatchObject({
+            speed: "!conflict",
+          });
+        } else expect(unknown.status, JSON.stringify(unknown.body)).toBe(502);
+        expect(await ledger(unknown.id)).toMatchObject({
+          state: "UNKNOWN",
+          customer_debit: null,
+          supplier_debit: null,
+        });
+        const waiting = (await ledger(unknown.id))!;
+        await configure("POST", "reconciliation/receipts", {
+          receipts: [
+            {
+              request_id: unknown.id,
+              attempt_id: waiting.attempt,
+              account_id: supplier.id,
+              channel_id: channel.id,
+              currency: "USD",
+              provider_request_id: waiting.provider_request,
+              evidence_ref: "mismatched-options-supplier-cost-" + content,
+              verdict: "FINAL",
+              supplier_cost_atoms: "20",
+              customer_usage: { input_tokens: "10", output_tokens: "4" },
+            },
+          ],
+        });
+        await runtime.ledger.processReconciliation(5);
+        expect(await ledger(unknown.id)).toMatchObject({ state: "UNKNOWN", customer_debit: null });
+      }
     },
   ));
 
@@ -143,24 +154,79 @@ async function withGateway(
       }
       const providerId = crypto.randomUUID();
       if (path.endsWith("/responses")) {
-        return Response.json(
-          {
-            id: providerId,
-            object: "response",
-            status: "completed",
-            output: [0, 1].map((index) => ({
-              id: "ci_" + index,
-              type: "code_interpreter_call",
-              container_id: "cntr_shared",
-              status: "completed",
-            })),
-            usage: { input_tokens: 10, output_tokens: 4 },
-          },
-          { headers: { "x-mock-request-id": providerId } },
+        const calls = [0, 1].map((index) => ({
+          id: "ci_" + index,
+          type: "code_interpreter_call",
+          container_id: body.input === "Separate containers" ? "cntr_" + index : "cntr_shared",
+          status: body.input === "Pending containers" ? "in_progress" : "completed",
+        }));
+        const answer = {
+          type: "message",
+          role: "assistant",
+          content: [{ type: "output_text", text: "ok" }],
+        };
+        const response = {
+          id: providerId,
+          object: "response",
+          status: "completed",
+          output: [...calls, answer],
+          usage: { input_tokens: 10, output_tokens: 4 },
+        };
+        const headers = { "x-mock-request-id": providerId };
+        if (!body.stream) return Response.json(response, { headers });
+        const frames = [
+          ...calls.map((item, output_index) => ({
+            type:
+              item.status === "completed"
+                ? "response.output_item.done"
+                : "response.output_item.added",
+            item,
+            output_index,
+          })),
+          { type: "response.completed", response: { ...response, output: [calls[0], answer] } },
+        ];
+        return new Response(
+          frames
+            .map((frame) => `event: ${frame.type}\ndata: ${JSON.stringify(frame)}\n\n`)
+            .join(""),
+          { headers: { ...headers, "content-type": "text/event-stream" } },
         );
       }
       const text = body.messages[0].content;
       if (path.endsWith("/messages")) {
+        if (text === "conflicting-speed" && body.stream) {
+          const frames = [
+            {
+              type: "message_start",
+              message: {
+                id: providerId,
+                type: "message",
+                role: "assistant",
+                model: body.model,
+                content: [],
+                usage: { input_tokens: 10, output_tokens: 0, speed: "fast" },
+              },
+              usage: { input_tokens: 10 },
+            },
+            { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } },
+            { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "ok" } },
+            { type: "content_block_stop", index: 0 },
+            {
+              type: "message_delta",
+              delta: { stop_reason: "end_turn" },
+              usage: { output_tokens: 4, speed: "standard" },
+            },
+            { type: "message_stop" },
+          ];
+          return new Response(
+            frames
+              .map((frame) => `event: ${frame.type}\ndata: ${JSON.stringify(frame)}\n\n`)
+              .join(""),
+            {
+              headers: { "content-type": "text/event-stream", "x-mock-request-id": providerId },
+            },
+          );
+        }
         const usage = {
           input_tokens: 10,
           output_tokens: 4,
@@ -291,7 +357,12 @@ async function createFixture(
       }),
     );
     const requestId = response.headers.get("x-request-id");
-    return { id: requestId, status: response.status, body: await response.json() };
+    const streamed = response.headers.get("content-type")?.includes("text/event-stream");
+    return {
+      id: requestId,
+      status: response.status,
+      body: streamed ? await response.text() : await response.json(),
+    };
   };
   const ledger = async (id: string | null) => {
     const [row] =
@@ -315,7 +386,41 @@ async function createFixture(
     );
   };
 
-  return { runtime, configure, channelFor, addPrice, addRoute, send, ledger, wire, supplier };
+  const interpreterRoute = async (model: string, supplierRate: string, overrides?: object) => {
+    const channel = await channelFor("openai");
+    const ceilings = { input_tokens: "1024", output_tokens: "64", code_interpreter_sessions: "5" };
+    const rates = (price: string) => ({
+      input_tokens: atoms("1"),
+      output_tokens: atoms("1"),
+      code_interpreter_sessions: atoms(price),
+    });
+    const sell = await addPrice("CUSTOMER", rates("10"), ceilings);
+    const buy = await addPrice("SUPPLIER", rates(supplierRate), ceilings);
+    await addRoute(model, "responses", channel, sell, buy, overrides);
+    const run = (input: string, stream: boolean, max_tool_calls = 2) =>
+      send("responses", {
+        model,
+        input,
+        stream,
+        max_output_tokens: 16,
+        max_tool_calls,
+        tools: [{ type: "code_interpreter", container: { type: "auto" } }],
+      });
+    return { channel, run };
+  };
+
+  return {
+    runtime,
+    configure,
+    channelFor,
+    addPrice,
+    addRoute,
+    send,
+    ledger,
+    wire,
+    supplier,
+    interpreterRoute,
+  };
 }
 
 test("property: token-only premium matrix pricing preserves each fixed hosted search fee", () =>
@@ -372,67 +477,78 @@ test("property: token-only premium matrix pricing preserves each fixed hosted se
     }
   }));
 
-test("property: a supplier receipt cannot debit the customer after Responses exceeded the sent tool call limit", () =>
-  withGateway(
-    async ({ configure, runtime, channelFor, addPrice, addRoute, send, ledger, supplier }) => {
-      const ceilings = {
-        input_tokens: "1024",
-        output_tokens: "64",
-        code_interpreter_sessions: "5",
-      };
-      const rates = {
-        input_tokens: atoms("1"),
-        output_tokens: atoms("1"),
-        code_interpreter_sessions: atoms("10"),
-      };
-      const model = "tool-limit-receipt";
-      const channel = await channelFor("openai");
-      const sell = await addPrice("CUSTOMER", rates, ceilings);
-      const buy = await addPrice("SUPPLIER", rates, ceilings);
-      await addRoute(model, "responses", channel, sell, buy, {
-        reconciliation_response_id_header: "x-mock-request-id",
+test("property: a shortened Responses terminal snapshot preserves both debits per distinct completed container", () =>
+  withGateway(async ({ interpreterRoute, ledger }) => {
+    const { run } = await interpreterRoute("tool-container-stream", "6");
+    for (const [input, sessions, debit, cost] of [
+      ["Shared container", "1", "24", "20"],
+      ["Separate containers", "2", "34", "26"],
+    ] as const) {
+      const result = await run(input, true);
+      expect(result.status, JSON.stringify(result.body)).toBe(200);
+      expect(result.body).toContain("response.completed");
+      expect(result.body).toContain("ci_1");
+      expect(await ledger(result.id), input).toMatchObject({
+        state: "SETTLED",
+        supplier_state: "SETTLED",
+        customer_debit: debit,
+        supplier_debit: cost,
+        usage: { code_interpreter_sessions: sessions },
       });
-      const run = (max_tool_calls: number) =>
-        send("responses", {
-          model,
-          input: "Run the job",
-          max_output_tokens: 16,
-          max_tool_calls,
-          tools: [{ type: "code_interpreter", container: { type: "auto" } }],
-        });
-      const valid = await run(2);
-      expect(valid.status, JSON.stringify(valid.body)).toBe(200);
-      expect(await ledger(valid.id)).toMatchObject({ customer_debit: "24", supplier_debit: "24" });
-      const over = await run(1);
-      expect(over.status, JSON.stringify(over.body)).toBe(502);
-      const waiting = (await ledger(over.id))!;
-      expect(waiting).toMatchObject({ state: "UNKNOWN", customer_debit: null });
-      await configure("POST", "reconciliation/receipts", {
-        receipts: [
-          {
-            request_id: over.id,
-            attempt_id: waiting.attempt,
-            account_id: supplier.id,
-            channel_id: channel.id,
-            currency: "USD",
-            provider_request_id: waiting.provider_request,
-            evidence_ref: "tool-limit-actual-cost",
-            verdict: "FINAL",
-            supplier_cost_atoms: "24",
-            customer_usage: {
-              input_tokens: "10",
-              output_tokens: "4",
-              code_interpreter_sessions: "1",
-            },
-          },
-        ],
-      });
-      await runtime.ledger.processReconciliation(5);
-      expect(await ledger(over.id)).toMatchObject({ state: "UNKNOWN", customer_debit: null });
-    },
-  ));
+    }
+  }));
 
-test("property: a final receipt with complete cache TTL evidence settles at the online price", () =>
+test("property: unconfirmed Responses containers without a session count leave both debits pending", () =>
+  withGateway(async ({ interpreterRoute, ledger }) => {
+    const { run } = await interpreterRoute("tool-container-pending", "10");
+    for (const stream of [false, true]) {
+      const result = await run("Pending containers", stream);
+      expect(JSON.stringify(result.body)).toContain("invalid_upstream_usage");
+      expect(await ledger(result.id)).toMatchObject({
+        state: "UNKNOWN",
+        customer_debit: null,
+        supplier_debit: null,
+      });
+    }
+  }));
+
+test("property: a supplier receipt cannot debit the customer after Responses exceeded the sent tool call limit", () =>
+  withGateway(async ({ configure, runtime, interpreterRoute, ledger, supplier }) => {
+    const { run, channel } = await interpreterRoute("tool-limit-receipt", "10", {
+      reconciliation_response_id_header: "x-mock-request-id",
+    });
+    const valid = await run("Run the job", false, 2);
+    expect(valid.status, JSON.stringify(valid.body)).toBe(200);
+    expect(await ledger(valid.id)).toMatchObject({ customer_debit: "24", supplier_debit: "24" });
+    const over = await run("Run the job", false, 1);
+    expect(over.status, JSON.stringify(over.body)).toBe(502);
+    const waiting = (await ledger(over.id))!;
+    expect(waiting).toMatchObject({ state: "UNKNOWN", customer_debit: null });
+    await configure("POST", "reconciliation/receipts", {
+      receipts: [
+        {
+          request_id: over.id,
+          attempt_id: waiting.attempt,
+          account_id: supplier.id,
+          channel_id: channel.id,
+          currency: "USD",
+          provider_request_id: waiting.provider_request,
+          evidence_ref: "tool-limit-actual-cost",
+          verdict: "FINAL",
+          supplier_cost_atoms: "24",
+          customer_usage: {
+            input_tokens: "10",
+            output_tokens: "4",
+            code_interpreter_sessions: "1",
+          },
+        },
+      ],
+    });
+    await runtime.ledger.processReconciliation(5);
+    expect(await ledger(over.id)).toMatchObject({ state: "UNKNOWN", customer_debit: null });
+  }));
+
+test("property: an undelivered cache response requires review before verified TTL usage settles at the online price", () =>
   withGateway(
     async ({ runtime, configure, channelFor, addPrice, addRoute, send, ledger, supplier }) => {
       const anth = await channelFor("anthropic");
@@ -497,12 +613,34 @@ test("property: a final receipt with complete cache TTL evidence settles at the 
           ],
         });
         await runtime.ledger.processReconciliation(5);
-        const settled = variant === "cache-folded";
         expect(await ledger(incomplete.id), variant).toMatchObject({
-          state: settled ? "SETTLED" : "UNKNOWN",
-          customer_debit: settled ? "72" : null,
-          ...(settled && { supplier_state: "SETTLED", supplier_debit: "43" }),
+          state: "UNKNOWN",
+          customer_debit: null,
+          supplier_state: "SETTLED",
         });
+        const resolve = runtime.ledger.resolveRequest({
+          request_id: incomplete.id!,
+          action: "SETTLE",
+          actor: "finance",
+          reason: "verified delivery and cache split",
+          usage: customer_usage,
+          billing_price_id: String(agg.id),
+          supplier_cost_atoms: "43",
+        });
+        if (variant === "cache-folded") {
+          await resolve;
+          expect(await ledger(incomplete.id)).toMatchObject({
+            state: "SETTLED",
+            customer_debit: "72",
+            supplier_debit: "43",
+          });
+        } else {
+          await expect(resolve).rejects.toMatchObject({ code: "reconcile_required_conflict" });
+          expect(await ledger(incomplete.id)).toMatchObject({
+            state: "UNKNOWN",
+            customer_debit: null,
+          });
+        }
       }
     },
   ));

@@ -4,6 +4,7 @@ import { validateCidr, type TransportOptions } from "@gateway/runtime";
 import { loadInternalCredentials, type InternalCredentials } from "./internal-auth.ts";
 import type { TraceExportConfig } from "./trace-queue.ts";
 
+export const DEFAULT_MAX_BODY_BYTES = 10 * 1024 * 1024;
 export const DEFAULT_INFERENCE_TIMEOUT_MS = 30 * 60 * 1_000;
 export const DEFAULT_OMITTED_MAX_OUTPUT_TOKENS = 16_384;
 export const DEFAULT_MIN_CLAMPED_OUTPUT_TOKENS = 512;
@@ -315,7 +316,7 @@ export function loadConfigFromEnv(
   if (absorbAtoms !== undefined && !/^[1-9][0-9]{0,37}$/.test(absorbAtoms)) {
     throw new Error("PLATFORM_ABSORB_MAX_ATOMS_PER_MINUTE must be a positive integer");
   }
-  const maxBodyBytes = intFromEnv(env, "MAX_BODY_BYTES", 10 * 1024 * 1024);
+  const maxBodyBytes = intFromEnv(env, "MAX_BODY_BYTES", DEFAULT_MAX_BODY_BYTES);
   const attemptTimeoutMs = intFromEnv(env, "ATTEMPT_TIMEOUT_MS", DEFAULT_INFERENCE_TIMEOUT_MS);
   const traceExport = loadTraceExport(env, databaseUrl);
   const routingObservationModels = new Set(
@@ -427,7 +428,7 @@ export function loadConfigFromEnv(
     channelHealthFlushMs: intFromEnv(env, "CHANNEL_HEALTH_FLUSH_MS", 15_000, 0, 300_000),
     channelHealthRetentionDays: intFromEnv(env, "CHANNEL_HEALTH_RETENTION_DAYS", 30, 1, 365),
     nodeHealthReportMs: intFromEnv(env, "NODE_HEALTH_REPORT_MS", 5_000, 0, 60_000),
-    unaryClientAbortGraceMs: intFromEnv(env, "UNARY_CLIENT_ABORT_GRACE_MS", 600_000, 0),
+    unaryClientAbortGraceMs: intFromEnv(env, "UNARY_CLIENT_ABORT_GRACE_MS", 1000, 0),
     streamEstimatedSettlement: env.STREAM_ESTIMATED_SETTLEMENT !== "false",
     ...(env.MAX_AMBIGUOUS_RETRIES_PER_MINUTE !== undefined
       ? {

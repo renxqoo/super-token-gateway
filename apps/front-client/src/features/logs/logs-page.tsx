@@ -146,7 +146,7 @@ export function LogsPage() {
               : 'secondary'
           }
         >
-          {original.status ?? '—'}
+          {original.status ?? '未记录终态'}
         </Badge>
       ),
     },

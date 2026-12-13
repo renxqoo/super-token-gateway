@@ -2,6 +2,8 @@ import { expect, test } from "bun:test";
 import type { Protocol, UsageDialect } from "../values/vocabulary.ts";
 import {
   createProviderStream,
+  observedMessagePricingAttributes,
+  hasMessagePricingMismatch,
   type DeclarativeProviderConfig,
   mergeAdapterOverrides,
   SSEParser,
@@ -605,5 +607,108 @@ test.each(["chat", "messages", "responses", "gemini"] as const)(
       );
       expect(stream.failed).toBe(true);
     }
+  },
+);
+
+test("property: Chat cache tails without an initial hit count must admit a cumulative partition", () => {
+  const snapshots = [];
+  for (let prompt = 0; prompt <= 5; prompt++) {
+    for (let write = 0; write <= prompt; write++) {
+      const witnesses = [];
+      for (let hit = 0; hit <= prompt; hit++)
+        for (let input = 0; input <= prompt; input++)
+          if (hit + input + write === prompt) witnesses.push({ hit, input });
+      snapshots.push({ prompt, write, witnesses });
+    }
+  }
+  for (const first of snapshots) {
+    for (const last of snapshots) {
+      for (const hit of [undefined, ...last.witnesses.map((part) => part.hit)]) {
+        const possible =
+          first.write <= last.write &&
+          first.witnesses.some((a) =>
+            last.witnesses.some(
+              (b) => (hit === undefined || b.hit === hit) && a.hit <= b.hit && a.input <= b.input,
+            ),
+          );
+        const stream = open("chat");
+        const report = ({ prompt, write }: typeof first, cached_tokens?: number) =>
+          stream.consume(
+            sse(
+              JSON.stringify({
+                choices: [],
+                usage: {
+                  prompt_tokens: prompt,
+                  completion_tokens: 2,
+                  total_tokens: prompt + 2,
+                  prompt_tokens_details: { cache_write_tokens: write, cached_tokens },
+                },
+              }),
+            ),
+            false,
+          );
+        stream.consume(
+          sse(
+            JSON.stringify({
+              choices: [{ index: 0, delta: { content: "ok" }, finish_reason: "stop" }],
+            }),
+          ),
+          true,
+        );
+        report(first);
+        const observe = () => {
+          report(last, hit);
+          stream.consume(sse("[DONE]"), false);
+          stream.assertComplete();
+          return stream.billingEvidence().usage;
+        };
+        const label = JSON.stringify({ first, last, hit });
+        if (!possible)
+          expect(observe, label).toThrow(expect.objectContaining({ code: "usage_alias_conflict" }));
+        else
+          expect(observe(), label).toMatchObject({
+            input_tokens: String(last.witnesses.find((value) => value.hit === (hit ?? 0))!.input),
+            output_tokens: "2",
+            cache_write_tokens: String(last.write),
+            ...(hit === undefined ? {} : { cached_input_tokens: String(hit) }),
+          });
+      }
+    }
+  }
+});
+
+test.each([
+  { key: "speed", normal: "standard", premium: "fast" },
+  { key: "inference_geo", normal: "global", premium: "us" },
+])(
+  "property: Messages $key quote compatibility is preserved under reordering, splitting and replay",
+  ({ key, normal, premium }) => {
+    const values = [undefined, "not_available", normal, premium.toUpperCase()];
+    const event = (inner?: string, outer?: string) => ({
+      message: { usage: { [key]: inner } },
+      usage: { [key]: outer },
+    });
+    for (const a of values)
+      for (const b of values)
+        for (const c of values) {
+          const samples = [a, b, c].filter((value) => value && value !== "not_available");
+          for (const expected of [normal, premium]) {
+            const conflict = samples.some((value) => value?.toLowerCase() !== expected);
+            for (const events of [
+              [event(a, b), event(c)],
+              [event(c), event(b), event(a), event(b, c)],
+              [event(undefined, a), event(undefined, b), event(undefined, c)],
+            ]) {
+              let observed: Record<string, string> | undefined;
+              for (const frame of events)
+                observed = observedMessagePricingAttributes(frame, observed);
+              const authorized = expected === normal ? undefined : { [key]: expected };
+              expect(
+                hasMessagePricingMismatch(observed, authorized),
+                JSON.stringify({ events, expected }),
+              ).toBe(conflict);
+            }
+          }
+        }
   },
 );

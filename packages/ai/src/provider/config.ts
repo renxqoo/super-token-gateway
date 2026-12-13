@@ -1,3 +1,4 @@
+import type { ProviderHealthScope, ProviderRetryKind } from "./resolved.ts";
 import type {
   AudioInputFormat,
   AudioInputProtocol,
@@ -125,7 +126,8 @@ export type ErrorMatchRule = {
   not_equals?: string | number | boolean;
   in?: (string | number)[];
   regex?: string;
-  retry_kind: "retryable" | "rate_limit" | "auth_error" | "client_error";
+  retry_kind: ProviderRetryKind;
+  health_scope?: ProviderHealthScope;
   execution?: "NOT_EXECUTED";
   http_status?: number;
   message_path?: string;
@@ -219,7 +221,12 @@ export type MediaStreamTerminalRule =
 
 type MediaStreamImageRule = { event: string; data_path?: string };
 
-export type TextInputControls = Record<string, "boolean" | "nonnegative_integer">;
+export type TextInputControls = Record<
+  string,
+  | "boolean"
+  | "nonnegative_integer"
+  | readonly (Readonly<Record<string, string | boolean | null>> | null)[]
+>;
 
 export type DeclarativeProviderConfig = {
   base_dialect: WireDialect;

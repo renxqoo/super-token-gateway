@@ -113,6 +113,9 @@ export const configEpoch = pgTable("config_epoch", {
   lineageToken: uuid("lineage_token")
     .notNull()
     .default(sql`gen_random_uuid()`),
+  requestReservationPolicy: pgJsonb<import("@gateway/kernel").PublishedRequestReservationPolicy>(
+    "request_reservation_policy",
+  ),
   updatedAt: pgTimestamptz("updated_at")
     .notNull()
     .default(sql`now()`),

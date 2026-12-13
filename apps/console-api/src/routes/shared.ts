@@ -264,6 +264,7 @@ export function enrichAdminChargeDecimals(raw: Record<string, unknown>) {
     cost_version_id: raw.costVersionId ?? null,
     pricing_override_id: raw.pricingOverrideId ?? null,
     usage: raw.usage,
+    settlement_basis: raw.settlementBasis ?? null,
     ...amounts,
     net_revenue_atoms: netRevenue.toString(),
     net_revenue_decimal: safeFormatAtoms(netRevenue),

@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { isRetryableStatus } from "../inference/attempt/response/http.ts";
 import type { ConfigSnapshot } from "@gateway/ledger";
 import { SmartRouter } from "@gateway/runtime";
-import { makeCandidate, makeConfig } from "./proxy-fixture.ts";
+import { makeCandidate, makeConfig, requestLogWriterStub } from "./proxy-fixture.ts";
 import { createGatewayRuntime } from "../app.ts";
 import { parseGeminiCountTokensModel } from "../inference/http.ts";
 import {
@@ -123,6 +123,7 @@ describe("Gateway OpenRouter/LiteLLM parity and resilience", () => {
   test("property: allowed-origin preflight and inference errors expose CORS on fast and Hono routes", async () => {
     const origin = "https://client.example";
     const runtime = createGatewayRuntime({
+      requestLogWriter: requestLogWriterStub,
       db: {} as never,
       config: makeConfig({ publicCorsOrigins: [origin] }),
     });
@@ -738,6 +739,7 @@ describe("Gateway OpenRouter/LiteLLM parity and resilience", () => {
 
   test("symptom: Google GenAI SDK v3 default /v1/models/* actions return 404 instead of matching /v1beta/models/*", async () => {
     const app = createGatewayRuntime({
+      requestLogWriter: requestLogWriterStub,
       db: {} as never,
       config: makeConfig(),
     });

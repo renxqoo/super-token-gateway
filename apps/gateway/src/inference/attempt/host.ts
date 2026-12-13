@@ -14,6 +14,8 @@ import type {
   InferenceAttemptDiagnostic,
   PluginAuditEntry,
   RouteRecord,
+  RouteQuarantineReason,
+  RouteQuarantineScope,
 } from "@gateway/ledger";
 import type { PluginPipelineEngine, WasmRuntimeExecutor } from "@gateway/plugin-engine";
 import type {
@@ -43,7 +45,7 @@ export type RetryAttempt = {
   failureKind?: RequestFailureKind | undefined;
   semanticFallback?: UpstreamSemanticErrorKind | undefined;
 };
-export type HoldDisposition = "release" | "release_customer" | "unknown";
+export type HoldDisposition = "release" | "unknown";
 
 export type DeadlineScheduler = {
   schedule(timeoutMs: number, onExpire: () => void): () => void;
@@ -107,6 +109,8 @@ export type AttemptRequest = {
 export type AttemptAdmission = {
   readonly videoAdmissionRetained: boolean;
   quotaLost(includeChannel?: boolean): boolean;
+  clientCancelled(): boolean;
+  onDelivery(chunk: Uint8Array | "buffered", delivered: () => void): void;
   interrupted(includeChannel?: boolean): boolean;
   serverInterrupted(includeChannel?: boolean): boolean;
   admissionError(quotaLost: boolean): GatewayError;
@@ -138,6 +142,9 @@ export type AttemptSignals = {
 
 export type AttemptAccounting = {
   readonly isSettled: boolean;
+  readonly hasBusinessOutput: boolean;
+  noteBusinessOutput(): void;
+  reviewUnconfirmedDelivery(): Promise<void>;
   readonly unknownAttempt: boolean;
   readonly heldLimits: { customerAtoms: bigint; supplierAtoms: bigint };
   finalizeHold(mode: HoldDisposition): Promise<boolean>;
@@ -193,10 +200,7 @@ export type AttemptTelemetry = {
 
 export type StreamUsageEvidence = {
   observedUsage: Usage | undefined;
-  preparedBody: string | Uint8Array;
   inputChars: number | undefined;
-  visibleInputTokens?: number;
-  allowInputEstimation: boolean;
   outputStats: PlaintextStats;
   tokenizerEstimate?: { input_tokens?: number; output_tokens?: number };
   streamCompleted: boolean;
@@ -208,8 +212,6 @@ export type StreamUsageEvidence = {
 };
 
 export type ModerationUsageEvidence = {
-  allowInputEstimation: boolean;
-  preparedBody: string | Uint8Array;
   outputStats: PlaintextStats;
   heldCustomerAtoms: bigint;
   heldSupplierAtoms: bigint;
@@ -244,9 +246,10 @@ export type SettlementDetails = Pick<
 > & {
   async_task?: Omit<NonNullable<CommitTerminalInput["async_task"]>, "id">;
   allowAfterClientAbort?: boolean;
+  noBusinessOutput?: boolean | undefined;
 };
 
-export type SettlementReceipt = Extract<CommitTerminalResult, { ok: true }>;
+export type SettlementReceipt = Extract<CommitTerminalResult, { ok: true }> | undefined;
 
 export type AttemptSettle = (details: SettlementDetails) => Promise<SettlementReceipt>;
 
@@ -265,6 +268,13 @@ export type HeldChannelOutcome = ChannelOutcome & {
 };
 
 export type AttemptRouting = {
+  persistQuarantine?:
+    | ((
+        reason: RouteQuarantineReason,
+        scope: RouteQuarantineScope,
+        delayMs: number,
+      ) => Promise<void>)
+    | undefined;
   rejectedOutcome(notExecuted?: boolean): AttemptOutcome;
   releaseBackups(): void;
   readonly channel: ChannelOutcome;

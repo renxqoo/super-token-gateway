@@ -1,12 +1,36 @@
 import { ModelError, optionalObject } from "../values/errors.ts";
+import { agree, quantity } from "./usage-quantities.ts";
 import type { Usage, UsageDialect } from "../values/vocabulary.ts";
+
+export function geminiMediaKind(part: Record<string, unknown>) {
+  const raw = part.inlineData ?? part.inline_data ?? part.fileData ?? part.file_data;
+  if (raw === undefined) return undefined;
+  const media = optionalObject(raw);
+  const payload = media.data ?? media.fileUri ?? media.file_uri;
+  if (typeof payload !== "string" || payload.length === 0) return undefined;
+  const mime = media.mimeType ?? media.mime_type;
+  if (typeof mime === "string") {
+    if (mime.startsWith("audio/")) return "audio";
+    if (mime.startsWith("image/")) return "image";
+  }
+  return "other";
+}
+
+export function hasMediaUsage(kind: "image" | "audio" | "other", usage?: Usage): boolean {
+  if (kind === "image") return Number(usage?.image_output_tokens) > 0 || Number(usage?.images) > 0;
+  if (kind === "audio")
+    return (
+      Number(usage?.audio_output_tokens) > 0 ||
+      Number(usage?.audio_ms) > 0 ||
+      Number(usage?.audio_seconds) > 0
+    );
+  return false;
+}
 
 const inputMedia = ["image_input_tokens", "audio_input_tokens", "video_input_tokens"] as const;
 const outputMedia = ["image_output_tokens", "audio_output_tokens"] as const;
 type InputMedia = (typeof inputMedia)[number];
 type OutputMedia = (typeof outputMedia)[number];
-type QuantityReader = (raw: Record<string, unknown>, field: string) => string | undefined;
-
 export type NativeMedia = {
   input?: ReadonlySet<InputMedia>;
   output?: ReadonlySet<OutputMedia>;
@@ -15,16 +39,9 @@ export type NativeMedia = {
   geminiCandidateDetails?: ReadonlyMap<string, string>;
 };
 
-function agree(first?: string, second?: string): string | undefined {
-  if (first !== undefined && second !== undefined && first !== second)
-    throw new ModelError(502, "usage_alias_conflict", "Provider modality usage aliases disagree");
-  return first ?? second;
-}
-
 function geminiModalityCounts(
   raw: Record<string, unknown>,
   field: string,
-  read: QuantityReader,
   total: string | undefined,
   previous: ReadonlyMap<string, string> | undefined,
 ) {
@@ -39,7 +56,7 @@ function geminiModalityCounts(
     const modality = entry.modality;
     if (typeof modality !== "string" || counts.has(modality))
       throw new ModelError(502, "invalid_upstream_usage", `Invalid modality in ${field}`);
-    const tokens = read(entry, "tokenCount");
+    const tokens = quantity(entry, "tokenCount");
     if (tokens === undefined)
       throw new ModelError(502, "invalid_upstream_usage", `Missing token count in ${field}`);
     const prior = accumulated.get(modality);
@@ -61,53 +78,59 @@ function geminiModalityCounts(
 
 function openAIModalityCount(
   raw: Record<string, unknown>,
-  read: QuantityReader,
   direction: "input" | "output",
   modality: string,
 ) {
   const field = `${modality}_tokens`;
   const fallback = direction === "input" ? "prompt_tokens_details" : "completion_tokens_details";
   const tokens = agree(
-    read(optionalObject(raw[`${direction}_tokens_details`]), field),
-    read(optionalObject(raw[fallback]), field),
+    quantity(optionalObject(raw[`${direction}_tokens_details`]), field),
+    quantity(optionalObject(raw[fallback]), field),
   );
   return raw.type === "tokens" && direction === "input" && modality === "audio"
-    ? agree(tokens, read(optionalObject(raw.input_token_details), field))
+    ? agree(tokens, quantity(optionalObject(raw.input_token_details), field))
     : tokens;
 }
 
 export function readModalityUsage(
   raw: Record<string, unknown>,
   dialect: UsageDialect,
-  read: QuantityReader,
   prompt: string | undefined,
   candidates: string | undefined,
   previous: NativeMedia | undefined,
+  envelope?: Record<string, unknown>,
 ): { usage: Usage; native: NativeMedia | undefined; geminiBreakdown: boolean } {
   const geminiInput =
     dialect === "gemini"
-      ? geminiModalityCounts(
-          raw,
-          "promptTokensDetails",
-          read,
-          prompt,
-          previous?.geminiPromptDetails,
-        )
+      ? geminiModalityCounts(raw, "promptTokensDetails", prompt, previous?.geminiPromptDetails)
       : undefined;
   const geminiOutput =
     dialect === "gemini"
       ? geminiModalityCounts(
           raw,
           "candidatesTokensDetails",
-          read,
           candidates,
           previous?.geminiCandidateDetails,
         )
       : undefined;
-  const transcriptionText =
-    dialect === "openai" && raw.type === "tokens"
-      ? read(optionalObject(raw.input_token_details), "text_tokens")
+  function transcriptionTextCount(source: Record<string, unknown>) {
+    return dialect === "openai" && source.type === "tokens"
+      ? quantity(optionalObject(source.input_token_details), "text_tokens")
       : undefined;
+  }
+  const transcriptionText = agree(
+    transcriptionTextCount(raw),
+    envelope && transcriptionTextCount(envelope),
+  );
+  function modalityCount(direction: "input" | "output", modality: string) {
+    return agree(
+      openAIModalityCount(raw, direction, modality),
+      envelope && openAIModalityCount(envelope, direction, modality),
+    );
+  }
+  function reported(dimension: InputMedia | OutputMedia) {
+    return agree(quantity(raw, dimension), envelope && quantity(envelope, dimension));
+  }
   const usage: Usage = {};
   let nativeInput: Set<InputMedia> | undefined;
   let nativeOutput: Set<OutputMedia> | undefined;
@@ -115,20 +138,20 @@ export function readModalityUsage(
     const modality = dimension.split("_", 1)[0]!;
     const value =
       dialect === "openai" && modality !== "video"
-        ? openAIModalityCount(raw, read, "input", modality)
+        ? modalityCount("input", modality)
         : geminiInput?.counts.get(modality.toUpperCase());
     if (value !== undefined) (nativeInput ??= new Set(previous?.input)).add(dimension);
-    const tokens = agree(read(raw, dimension), value);
+    const tokens = agree(reported(dimension), value);
     if (tokens !== undefined) usage[dimension] = tokens;
   }
   for (const dimension of outputMedia) {
     const modality = dimension.split("_", 1)[0]!;
     const value =
       dialect === "openai"
-        ? openAIModalityCount(raw, read, "output", modality)
+        ? modalityCount("output", modality)
         : geminiOutput?.counts.get(modality.toUpperCase());
     if (value !== undefined) (nativeOutput ??= new Set(previous?.output)).add(dimension);
-    const tokens = agree(read(raw, dimension), value);
+    const tokens = agree(reported(dimension), value);
     if (tokens !== undefined) usage[dimension] = tokens;
   }
   return {

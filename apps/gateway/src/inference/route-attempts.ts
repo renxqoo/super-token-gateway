@@ -12,7 +12,7 @@ import type { EffectiveCustomerPrice } from "../pricing.ts";
 import { fastUuid, type HydratedCandidate } from "../proxy-state.ts";
 import type { FallbackMarginEvaluation } from "./fallback-subsidy.ts";
 import type { InferenceRequest } from "./types.ts";
-import { createRouteAttemptQuoter, routeOutputReservation } from "./output-clamping.ts";
+import { createRouteAttemptQuoter } from "./output-clamping.ts";
 import { createRouteInput, createRouteOutputAdmission, type RouteInput } from "./policy.ts";
 import type { InferenceTelemetry } from "./telemetry.ts";
 import type { InferenceResources } from "./resources.ts";
@@ -94,14 +94,18 @@ export async function routeInference(
   const output = createRouteOutputAdmission(request, resources, telemetry, accounting);
   const { admitOutputPolicy, rejectOutputPolicy } = output;
   const prepareInput = createRouteInput(request, resources, telemetry);
-  const minClampedOutputTokens =
-    deps.config.minClampedOutputTokens ?? DEFAULT_MIN_CLAMPED_OUTPUT_TOKENS;
-  const { buildClamper, quoteAttempt } = createRouteAttemptQuoter(
+  const { outputFor, quoteAttempt, reserveAttempt } = createRouteAttemptQuoter(
     request,
     accounting,
-    minClampedOutputTokens,
+    deps.config.minClampedOutputTokens ?? DEFAULT_MIN_CLAMPED_OUTPUT_TOKENS,
+    telemetry,
   );
   const evaluateMarginForQuote = createFallbackMarginEvaluator(request, accounting);
+  const assertReservationActive = () => {
+    if (resources.interrupted()) throw resources.admissionError(resources.quotaLost());
+    if (firstContentDeadlineMs !== null && performance.now() >= firstContentDeadlineMs)
+      throw new GatewayError(504, "upstream_timeout", "Request exceeded first-byte timeout budget");
+  };
   let activePluginSignal: AbortSignal | undefined;
   const prepareRouteInput = (candidate: HydratedCandidate) => {
     const signal = deps.snapshot.pluginSignal(candidate.route, candidate.channel);
@@ -123,7 +127,8 @@ export async function routeInference(
           prepared: UpstreamRequestPlan | null;
           customer: EffectiveCustomerPrice;
           outputBound: number;
-          output: ReturnType<typeof routeOutputReservation>;
+          customerBound: number | undefined;
+          output: ReturnType<typeof outputFor>;
           margin: Extract<FallbackMarginEvaluation, { allowed: true }> | null;
           previousFailedChannelId: string | undefined;
         }
@@ -168,11 +173,11 @@ export async function routeInference(
       let effectiveSupplierPrice: typeof cand.costPrice;
       let meteredValidation: MeteredValidationOptions | undefined;
       let quoteMeasurement: ReservationMeasurement;
-      let routeOutput: ReturnType<typeof routeOutputReservation>;
+      let routeOutput: ReturnType<typeof outputFor>;
       let canClamp: boolean;
       try {
-        routeOutput = routeOutputReservation(request, cand, preparedInput.body);
-        canClamp = minClampedOutputTokens > 0 && routeOutput.enforcesBound;
+        routeOutput = outputFor(cand, preparedInput.body);
+        canClamp = routeOutput.canClamp;
         customer = accounting.customerPrice(cand, preparedInput.body, routeOutput.bound);
         ({ effectiveCustomerPrice, effectiveSupplierPrice, meteredValidation } =
           resolveEffectivePricingMeta(request, cand, customer));
@@ -188,14 +193,7 @@ export async function routeInference(
         const metered = meterPreparedInput(cand, prepared, preparedInput.pluginSignal);
         if (metered) await metered;
         quoteMeasurement = measurePreparedInput(cand, preparedInput, prepared);
-        attemptQuote = quoteAttempt(
-          cand,
-          preparedInput.body,
-          customer,
-          quoteMeasurement,
-          routeOutput,
-          prepared,
-        );
+        attemptQuote = quoteAttempt(cand, customer, quoteMeasurement, routeOutput, prepared);
       } catch (err) {
         lastHoldErr = toGatewayPrepError(err, "Quote error");
         releaseProbeFor(cand.channel.id);
@@ -237,19 +235,17 @@ export async function routeInference(
         lastHoldErr = loop1MarginEval.error;
         continue;
       }
-      const clampToBudget = canClamp
-        ? buildClamper(
-            cand,
-            preparedInput.body,
-            customer,
-            quoteMeasurement,
-            { ...routeOutput, bound },
-            BigInt(quote.supplierAtoms),
-          )
-        : undefined;
-      const holdRes = pendingPrevious
-        ? await accounting.switchSupplier(pendingPrevious, attemptId, quote, clampToBudget)
-        : await accounting.acquire(attemptId, quote, idempotency, clampToBudget);
+      const holdRes = await reserveAttempt({
+        attemptId,
+        quote,
+        initialReasons: attemptQuote.initialReasons,
+        measurement: quoteMeasurement,
+        output: { ...routeOutput, bound },
+        previous: pendingPrevious,
+        idempotency,
+        beforeRetry: assertReservationActive,
+      });
+      if (!holdRes.ok) assertReservationActive();
       if (holdRes.ok) {
         if ("replayed" in holdRes && holdRes.replayed) {
           releaseUnusedProbes(idx);
@@ -301,6 +297,7 @@ export async function routeInference(
           prepared,
           customer,
           outputBound: resolvedOutputBound,
+          customerBound: holdRes.customerBound,
           output: routeOutput,
           margin: loop1MarginEval,
           previousFailedChannelId: loop1FailedChannelId,
@@ -352,7 +349,7 @@ export async function routeInference(
     }
     const activeIndex = firstReservation.index;
     let activeAttemptId = firstReservation.attemptId;
-    let activeOutputBound = firstReservation.outputBound;
+    let { outputBound: activeOutputBound, customerBound } = firstReservation;
     const maxAttempts = singleProviderAttempt
       ? 1
       : attemptLimit(
@@ -417,7 +414,7 @@ export async function routeInference(
       }
       const { body: attemptBody, pluginSignal } = attemptInput;
       pluginSignal.throwIfAborted();
-      let routeOutput: ReturnType<typeof routeOutputReservation>;
+      let routeOutput: ReturnType<typeof outputFor>;
       let attemptOutputBound: number;
       let candBilling: EffectiveCustomerPrice;
       let preparedAttempt: UpstreamRequestPlan | null;
@@ -425,9 +422,7 @@ export async function routeInference(
       let effectiveSupplierPrice: typeof cand.costPrice;
       let meteredValidation: MeteredValidationOptions | undefined;
       try {
-        routeOutput =
-          firstAttempt?.output ??
-          routeOutputReservation(request, cand, attemptBody, activeOutputBound);
+        routeOutput = firstAttempt?.output ?? outputFor(cand, attemptBody, customerBound);
         attemptOutputBound = firstAttempt?.outputBound ?? routeOutput.bound;
         candBilling =
           firstAttempt?.customer ?? accounting.customerPrice(cand, attemptBody, attemptOutputBound);
@@ -466,7 +461,6 @@ export async function routeInference(
           switchMeasurement = measurePreparedInput(cand, attemptInput, preparedAttempt);
           attemptQuote = quoteAttempt(
             cand,
-            attemptBody,
             candBilling,
             switchMeasurement,
             routeOutput,
@@ -508,15 +502,7 @@ export async function routeInference(
           continue;
         }
         const nextAttemptId = fastUuid();
-        const switchClamp = buildClamper(
-          cand,
-          attemptBody,
-          candBilling,
-          switchMeasurement,
-          { ...routeOutput, bound },
-          BigInt(quote.supplierAtoms),
-        );
-        const nominalMargin = switchClamp
+        const nominalMargin = routeOutput.canClamp
           ? null
           : evaluateMarginForQuote(quote, switchMeasurement, bound);
         if (nominalMargin && !nominalMargin.allowed) {
@@ -525,12 +511,15 @@ export async function routeInference(
           lastError = nominalMargin.error;
           continue;
         }
-        const sw = await accounting.switchSupplier(
-          pendingSwitchFrom,
-          nextAttemptId,
+        const sw = await reserveAttempt({
+          attemptId: nextAttemptId,
           quote,
-          switchClamp,
-        );
+          initialReasons: attemptQuote.initialReasons,
+          measurement: switchMeasurement,
+          output: { ...routeOutput, bound },
+          previous: pendingSwitchFrom,
+          beforeRetry: assertReservationActive,
+        });
         if (!sw.ok) {
           releaseProbeFor(cand.channel.id);
           if (sw.code === "supplier_unavailable" || sw.code === "supplier_insufficient_balance") {
@@ -593,6 +582,7 @@ export async function routeInference(
           deps.metrics.reservationOutputClampsTotal++;
         }
         activeOutputBound = nextOutputBound;
+        customerBound = sw.customerBound;
         activeAttemptId = nextAttemptId;
         pendingSwitchFrom = null;
         telemetry.failover();

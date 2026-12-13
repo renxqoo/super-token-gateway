@@ -1,5 +1,6 @@
 import { http } from './client'
 import { type OffsetPage, type PageQuery } from './pagination'
+import { type AdminMemberQuota } from './parity'
 import { segment, type JsonObject } from './shared'
 
 export type PlatformUser = {
@@ -14,12 +15,17 @@ export type PlatformUser = {
   created_at: string
 }
 
-type UserBillingAccount = {
+export type UserBillingAccount = {
   id: string
   name: string
   currency: string
   enabled: boolean
   enterprise_managed: boolean
+  wallet: { available_atoms: string } | null
+  member_quota:
+    | ({ status: 'ASSIGNED' } & AdminMemberQuota)
+    | { status: 'UNASSIGNED' | 'UNAVAILABLE' }
+    | null
 }
 
 export type UserOrganization = {

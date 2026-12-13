@@ -259,6 +259,14 @@ function Cases() {
         return (
           <div className='flex flex-col items-start gap-1'>
             <StatusBadge domain='hold' value={row.original.state} />
+            {row.original.delivery_review &&
+              !row.original.delivery_review.decision &&
+              row.original.state !== 'RELEASED' && (
+                <Badge variant='destructive'>交付待复核</Badge>
+              )}
+            {row.original.overdue && (
+              <Badge variant='destructive'>待对账已满 15 分钟</Badge>
+            )}
             {hasPendingOverrun && (
               <Badge variant='destructive'>超预扣待复核</Badge>
             )}
@@ -420,7 +428,7 @@ function Cases() {
     { value: 'all', label: '全部异常', count: counts?.total },
     { value: 'unknown', label: '待对账请求', count: counts?.unknown },
     { value: 'overrun', label: '超预扣待复核', count: counts?.overrun },
-    { value: 'review', label: '凭证待复核', count: counts?.review },
+    { value: 'review', label: '人工复核', count: counts?.review },
     { value: 'released', label: '已释放/豁免', count: counts?.released },
   ]
 
@@ -445,6 +453,8 @@ function Cases() {
             <strong>「查看与处置」</strong>进入详情处理。
           </li>
           <li>
+            <strong>交付待复核</strong>
+            时，打开「查看与处置」核对业务输出和用量。已扣款可保留原扣款或退还剩余可退金额。仅超时不代表未交付。
             <strong>凭证待复核</strong>
             ：已提交的凭证发生冲突或用量不完整，点
             <strong>「复核凭证」</strong>选择通过恢复结算或驳回。
@@ -546,7 +556,7 @@ function Cases() {
                   activeFilter === 'overrun'
                     ? '没有待复核的超预扣请求'
                     : activeFilter === 'review'
-                      ? '没有待复核的对账凭证'
+                      ? '没有待人工复核的请求'
                       : '没有待对账的异常请求'
                 }
                 columnOptions

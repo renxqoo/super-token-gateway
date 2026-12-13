@@ -4,7 +4,13 @@ export type CircuitState = "CLOSED" | "OPEN" | "HALF_OPEN" | "SLOW_START";
 
 export type CooldownTrack = "rate_limit" | "auth_quarantine" | "quota_quarantine" | "dial_backoff";
 
-export type CircuitEventTrack = "circuit" | CooldownTrack | "probe_recovered" | "manual_reset";
+export type CircuitEventTrack =
+  | "circuit"
+  | CooldownTrack
+  | "probe_recovered"
+  | "execution_probe_recovered"
+  | "manual_reset"
+  | "route_quarantine_changed";
 
 export type ChannelActiveTrack = {
   track: CooldownTrack;

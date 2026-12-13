@@ -26,6 +26,7 @@ import {
   UUID_PATTERN,
 } from "./funds.ts";
 import type { SQL } from "bun";
+import { matchesSettlementAuthorization } from "./settlement-pricing.ts";
 
 export type DirectSettlementEntry = {
   index: number;
@@ -115,7 +116,7 @@ export async function loadDirectSettlementState({
 }) {
   const requestIds = [...new Set(entries.map(({ item }) => item.request_id))].sort();
   const holdRows = await tx`
-        SELECT request_id, billing_account_id, wallet_id, api_key_id, enterprise_member_id, key_reserved_atoms::text,
+        SELECT request_id, delivery_review, billing_account_id, wallet_id, api_key_id, enterprise_member_id, key_reserved_atoms::text,
           pricing_override_id, discount_numerator::text, discount_denominator::text,
           operation, model, held_atoms::text, credit_atoms::text,
           lot_allocations, supplier_holds::text, wallet_lease_id, supplier_lease_id, state, created_at
@@ -146,6 +147,7 @@ export async function loadDirectSettlementState({
       supplier_lease_id: string | null;
       state: string;
       created_at_ms: number;
+      pendingDeliveryReview: boolean;
     }
   >();
   for (const r of holdRows) {
@@ -169,6 +171,7 @@ export async function loadDirectSettlementState({
       supplier_lease_id: r.supplier_lease_id ? String(r.supplier_lease_id) : null,
       state: String(r.state),
       created_at_ms: timestampMs(r.created_at),
+      pendingDeliveryReview: Boolean(r.delivery_review),
     });
   }
 
@@ -185,6 +188,14 @@ export async function loadDirectSettlementState({
     const { item, source } = entry;
     const hold = holdsByReq.get(item.request_id);
     if (hold?.state !== "HELD" && hold?.state !== "UNKNOWN") continue;
+    if (hold.pendingDeliveryReview && source !== "manual") {
+      if (source || !item.diagnostics) continue;
+      const [live] =
+        await tx`SELECT 1 FROM public.billing_holds h JOIN public.inference_request_logs l USING(request_id)
+        WHERE h.request_id=${hold.request_id} AND h.reconciliation_reason='hold_expired'
+          AND h.delivery_review='{"reason":"UNCONFIRMED"}'::jsonb AND l.status IS NULL`;
+      if (!live) continue;
+    }
     if (!allSupplierAttemptsKnown(hold.supplier_holds)) continue;
     const attempt =
       source === "manual"
@@ -195,6 +206,8 @@ export async function loadDirectSettlementState({
       attempt.attempt_id !== item.selected_attempt_id ||
       attempt.channel_id !== item.channel_id ||
       attempt.currency !== item.supplier_currency ||
+      (!source &&
+        !matchesSettlementAuthorization(item, attempt, hold.billing_account_id, hold.api_key_id)) ||
       (attempt.state !== "HELD" && attempt.state !== "UNKNOWN" && attempt.state !== "SETTLED")
     )
       continue;
@@ -381,6 +394,7 @@ export async function loadDirectSettlementState({
     lotsByWallet.set(wid, sortLots(arr, w.policy));
   }
 
+  const walletReserves = await readWalletReserves(tx, walletIds);
   const neededCellMap = new Map<string, CellTarget>();
   for (const h of approvedHolds) {
     for (const s of h.supplier_holds) {
@@ -402,12 +416,17 @@ export async function loadDirectSettlementState({
   const funding =
     lockAccounts && neededCells.length
       ? await lockSupplierFunding(tx, neededCells)
-      : { roots: [], cells: await lockExactCells(tx, neededCells) };
+      : {
+          roots: [],
+          cells: await lockExactCells(
+            tx,
+            neededCells,
+            entries.some((entry) => entry.source) ? "wait" : "skip",
+          ),
+        };
   const cellsByKey = new Map<string, SupplierCellRow>(
     funding.cells.map((cell) => [cellKey(cell.account_id, cell.currency, cell.cell), cell]),
   );
-
-  const walletReserves = await readWalletReserves(tx, walletIds);
 
   return {
     holdsByReq,
@@ -421,7 +440,15 @@ export async function loadDirectSettlementState({
     lotsById,
     lotsByWallet,
     cellsByKey,
-    backedCells: backedSupplierCells(funding.cells, await readSupplierReserves(tx, neededCells)),
+    backedCells: backedSupplierCells(
+      funding.cells,
+      await readSupplierReserves(
+        tx,
+        neededCells.filter((cell) =>
+          cellsByKey.has(cellKey(cell.account_id, cell.currency, cell.cell)),
+        ),
+      ),
+    ),
     supplierRoots: funding.roots,
   };
 }

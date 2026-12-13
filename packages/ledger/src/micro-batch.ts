@@ -1,6 +1,14 @@
+type Admission<O> = {
+  signal?: AbortSignal;
+  deadline?: number | undefined;
+  capacity?: number;
+  onDrop: () => O;
+};
+
 export class MicroBatchQueue<I, O> {
   private pending: {
     input: I;
+    start?: () => boolean;
     resolve: (value: O | PromiseLike<O>) => void;
     reject: (err: unknown) => void;
   }[] = [];
@@ -18,7 +26,7 @@ export class MicroBatchQueue<I, O> {
     private readonly mode: "immediate" | "collect-bursts" = "immediate",
   ) {}
 
-  enqueue(input: I): Promise<O> {
+  enqueue(input: I, admission?: Admission<O>): Promise<O> {
     let burst = false;
     if (this.mode === "collect-bursts" && this.waitMs > 0) {
       const now = performance.now();
@@ -26,7 +34,50 @@ export class MicroBatchQueue<I, O> {
       this.lastArrivalAt = now;
     }
     return new Promise<O>((resolve, reject) => {
-      this.pending.push({ input, resolve, reject });
+      const item: (typeof this.pending)[number] = { input, resolve, reject };
+      if (admission) {
+        const { signal, deadline, capacity } = admission;
+        const expired = () =>
+          signal?.aborted || (deadline !== undefined && performance.now() >= deadline);
+        const fail = () => {
+          try {
+            resolve(admission.onDrop());
+          } catch (error) {
+            reject(error);
+          }
+        };
+        if (expired() || (capacity !== undefined && this.pending.length >= capacity)) {
+          fail();
+          return;
+        }
+        let timeout: ReturnType<typeof setTimeout> | undefined;
+        const cleanup = () => {
+          signal?.removeEventListener("abort", drop);
+          if (timeout !== undefined) clearTimeout(timeout);
+        };
+        const drop = () => {
+          const index = this.pending.indexOf(item);
+          if (index < 0) return;
+          this.pending.splice(index, 1);
+          cleanup();
+          fail();
+          if (!this.pending.length && this.timer) {
+            clearTimeout(this.timer);
+            this.timer = undefined;
+          }
+          this.checkDrained();
+        };
+        signal?.addEventListener("abort", drop, { once: true });
+        if (deadline !== undefined)
+          timeout = setTimeout(drop, Math.max(1, Math.ceil(deadline - performance.now())));
+        item.start = () => {
+          cleanup();
+          if (!expired()) return true;
+          fail();
+          return false;
+        };
+      }
+      this.pending.push(item);
       if (this.pending.length >= this.maxBatch) {
         if (this.timer) {
           clearTimeout(this.timer);
@@ -82,7 +133,12 @@ export class MicroBatchQueue<I, O> {
       } else {
         slice = this.pending.splice(0, this.maxBatch);
       }
-      const len = slice.length;
+      let len = 0;
+      for (const item of slice) if (!item.start || item.start()) slice[len++] = item;
+      if (!len) {
+        this.checkDrained();
+        continue;
+      }
       const inputs = Array.from<I>({ length: len });
       for (let i = 0; i < len; i++) inputs[i] = slice[i]!.input;
       this.inflight++;

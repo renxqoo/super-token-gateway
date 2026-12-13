@@ -4,14 +4,8 @@ import { getBuiltinProvider, PluginPipelineEngine } from "@gateway/plugin-engine
 import { createKey, SmartRouter } from "@gateway/runtime";
 import { handleInferenceRequest } from "../proxy.ts";
 import {
-  applyRoutingExtensions,
-  parseProviderPreferences,
-  stripRoutingExtensionFields,
-} from "../inference/routing-extensions.ts";
-import {
   makeApiKey,
   makeBillingAccount,
-  makeCandidate,
   makeConfig,
   makeFakeDeps,
   makeSnapshot,
@@ -58,6 +52,7 @@ function makeGatewayHarness(options: {
     priority?: number;
     weight?: number;
     customerRate?: string;
+    overrides?: RouteRecord["adapter_overrides"];
   }>;
   router?: SmartRouter;
   keyModels?: string[];
@@ -150,7 +145,7 @@ function makeGatewayHarness(options: {
       billing_price_id: billingPrice.id,
       cost_version_id: supPrice.id,
       request_policy: {},
-      adapter_overrides: {},
+      adapter_overrides: r.overrides ?? {},
       plugin_pipeline: options.blockModeration
         ? [{ plugin_id: "mod-1", priority: 1, enabled: true }]
         : [],
@@ -254,161 +249,129 @@ function makeGatewayHarness(options: {
   };
 }
 
-describe("OpenRouter percentile preferences, proactive capacity shedding, and semantic fallbacks", () => {
-  test("OpenRouter percentile thresholds and object sort deprioritize tail-degraded channels", () => {
-    const router = new SmartRouter();
-    for (let i = 0; i < 17; i++) router.recordSuccess("ch-spiky", 30);
-    router.recordSuccess("ch-spiky", 1000);
-    router.recordSuccess("ch-spiky", 1200);
-    router.recordSuccess("ch-spiky", 1500);
-    for (let i = 0; i < 20; i++) router.recordSuccess("ch-steady", 80);
-
-    for (let i = 0; i < 17; i++) router.recordThroughput("ch-spiky", 80, 1000);
-    router.recordThroughput("ch-spiky", 15, 1000);
-    router.recordThroughput("ch-spiky", 12, 1000);
-    router.recordThroughput("ch-spiky", 10, 1000);
-    for (let i = 0; i < 20; i++) router.recordThroughput("ch-steady", 60, 1000);
-
-    const spiky = makeCandidate("spiky", "spiky-provider", "openai", "1000", 100);
-    const steady = makeCandidate("steady", "steady-provider", "openai", "1000", 100);
-
-    const prefsLatency = parseProviderPreferences({
-      provider: {
-        sort: { by: "latency", partition: "none" },
-        preferred_max_latency: { p50: 0.2, p90: 0.25 },
-      },
-    });
-    expect(prefsLatency?.sort).toBe("latency");
-    expect(prefsLatency?.preferredMaxLatency).toEqual({ p50: 0.2, p90: 0.25 });
-    const orderedByLatency = applyRoutingExtensions(
-      [spiky, steady],
-      prefsLatency,
-      undefined,
-      router,
-    );
-    expect(orderedByLatency.map((c) => c.channel_id)).toEqual(["ch-steady", "ch-spiky"]);
-
-    const prefsLatencyOnly = parseProviderPreferences({
-      provider: {
-        preferred_max_latency: { p50: 0.2, p90: 0.25 },
-      },
-    });
-    const orderedByLatencyBound = applyRoutingExtensions(
-      [spiky, steady],
-      prefsLatencyOnly,
-      undefined,
-      router,
-    );
-    expect(
-      orderedByLatencyBound.find((c) => c.channel_id === "ch-steady")!.priority,
-    ).toBeGreaterThan(orderedByLatencyBound.find((c) => c.channel_id === "ch-spiky")!.priority);
-
-    const prefsTps = parseProviderPreferences({
-      provider: {
-        preferred_min_throughput: { p50: 50, p90: 35 },
-      },
-    });
-    expect(prefsTps?.preferredMinThroughput).toEqual({ p50: 50, p90: 35 });
-    const orderedByTps = applyRoutingExtensions([spiky, steady], prefsTps, undefined, router);
-    expect(orderedByTps.find((c) => c.channel_id === "ch-steady")!.priority).toBeGreaterThan(
-      orderedByTps.find((c) => c.channel_id === "ch-spiky")!.priority,
-    );
-
-    const stripped = stripRoutingExtensionFields({
-      model: "m",
-      messages: [],
-      context_window_fallbacks: ["m-long"],
-      content_policy_fallbacks: ["m-alt"],
-    });
-    expect(stripped).toEqual({ model: "m", messages: [] });
-  });
-
-  test("context_window_fallbacks switches on upstream context_length_exceeded under protected policy without penalizing primary channel", async () => {
-    const calls: Array<{ channel: string; model: string }> = [];
-    const harness = makeGatewayHarness({
-      channels: [
-        { id: "ch-a", name: "primary-a" },
-        { id: "ch-long", name: "long-ctx-b" },
-      ],
-      models: [
-        {
-          name: "chat-short",
-          operations: ["chat"],
-          routing_strategy: "WEIGHTED",
-          adaptive_routing: {
+describe("Proactive capacity shedding, and semantic fallbacks", () => {
+  test.each([true, false])(
+    "protected context fallback requires matching execution evidence without penalizing the primary (proof=%s)",
+    async (proof) => {
+      const calls: Array<{ channel: string; model: string }> = [];
+      const harness = makeGatewayHarness({
+        channels: [
+          { id: "ch-a", name: "primary-a" },
+          { id: "ch-long", name: "long-ctx-b" },
+        ],
+        models: [
+          {
+            name: "chat-short",
             operations: ["chat"],
-            mode: "active",
-            execution_policy: "protected",
-            first_content_target_ms: 2000,
-            context_window_fallbacks: ["chat-long"],
+            routing_strategy: "WEIGHTED",
+            adaptive_routing: {
+              operations: ["chat"],
+              mode: "active",
+              execution_policy: "protected",
+              first_content_target_ms: 2000,
+              context_window_fallbacks: ["chat-long"],
+            },
+            max_output_tokens: 1024,
+            enabled: true,
           },
-          max_output_tokens: 1024,
-          enabled: true,
-        },
-        {
-          name: "chat-long",
-          operations: ["chat"],
-          routing_strategy: "WEIGHTED",
-          max_output_tokens: 1024,
-          enabled: true,
-        },
-      ],
-      routes: [
-        { id: "r-short", model_name: "chat-short", channel_id: "ch-a", upstream_model: "m-short" },
-        { id: "r-long", model_name: "chat-long", channel_id: "ch-long", upstream_model: "m-long" },
-      ],
-      upstreamHandler(url, body) {
-        const ch = url.pathname.split("/")[1]!;
-        calls.push({ channel: ch, model: String(body.model) });
-        if (body.model === "m-short") {
+          {
+            name: "chat-long",
+            operations: ["chat"],
+            routing_strategy: "WEIGHTED",
+            max_output_tokens: 1024,
+            enabled: true,
+          },
+        ],
+        routes: [
+          {
+            id: "r-short",
+            model_name: "chat-short",
+            channel_id: "ch-a",
+            upstream_model: "m-short",
+            overrides: {
+              error_rules: proof
+                ? [
+                    {
+                      path: "error.code",
+                      equals: "context_length_exceeded",
+                      when_http_status: [400],
+                      retry_kind: "client_error",
+                      execution: "NOT_EXECUTED",
+                    },
+                  ]
+                : [],
+            },
+          },
+          {
+            id: "r-long",
+            model_name: "chat-long",
+            channel_id: "ch-long",
+            upstream_model: "m-long",
+          },
+        ],
+        upstreamHandler(url, body) {
+          const ch = url.pathname.split("/")[1]!;
+          calls.push({ channel: ch, model: String(body.model) });
+          if (body.model === "m-short") {
+            return new Response(
+              JSON.stringify({
+                error: {
+                  code: "context_length_exceeded",
+                  message: "This model's maximum context length is 128000 tokens.",
+                },
+              }),
+              { status: 400, headers: { "content-type": "application/json" } },
+            );
+          }
           return new Response(
             JSON.stringify({
-              error: {
-                code: "context_length_exceeded",
-                message: "This model's maximum context length is 128000 tokens.",
-              },
+              id: "chatcmpl-long",
+              object: "chat.completion",
+              model: "m-long",
+              choices: [
+                {
+                  index: 0,
+                  message: { role: "assistant", content: "handled-long" },
+                  finish_reason: "stop",
+                },
+              ],
+              usage: { prompt_tokens: 10, completion_tokens: 4 },
             }),
-            { status: 400, headers: { "content-type": "application/json" } },
+            { status: 200, headers: { "content-type": "application/json" } },
           );
-        }
-        return new Response(
-          JSON.stringify({
-            id: "chatcmpl-long",
-            object: "chat.completion",
-            model: "m-long",
-            choices: [
-              {
-                index: 0,
-                message: { role: "assistant", content: "handled-long" },
-                finish_reason: "stop",
-              },
-            ],
-            usage: { prompt_tokens: 10, completion_tokens: 4 },
-          }),
-          { status: 200, headers: { "content-type": "application/json" } },
-        );
-      },
-    });
-    try {
-      const resp = await harness.callChat({
-        model: "chat-short",
-        messages: [{ role: "user", content: "very long prompt" }],
+        },
       });
-      expect(resp.status, await resp.clone().text()).toBe(200);
-      expect(resp.headers.get("x-gateway-routed-model")).toBe("chat-long");
-      expect(resp.headers.get("x-gateway-fallback-reason")).toBe("context_window_exceeded");
-      expect(resp.headers.get("x-gateway-failover")).toBe("true");
-      expect(calls).toEqual([
-        { channel: "ch-a", model: "m-short" },
-        { channel: "ch-long", model: "m-long" },
-      ]);
-      expect(harness.deps.router.snapshotChannelById("ch-a")?.consecutive_failures ?? 0).toBe(0);
-      expect(harness.ledgerEvents).toEqual(["acquire", "switch", "commit"]);
-      expect(harness.openHolds).toBe(0);
-    } finally {
-      await harness.close();
-    }
-  });
+      try {
+        const resp = await harness.callChat({
+          model: "chat-short",
+          messages: [{ role: "user", content: "very long prompt" }],
+        });
+        if (!proof) {
+          expect(resp.status, await resp.text()).toBe(400);
+          expect(calls).toEqual([{ channel: "ch-a", model: "m-short" }]);
+          expect(harness.ledgerEvents).toEqual(["acquire", "unknown"]);
+          expect(harness.openHolds).toBe(1);
+          expect(harness.deps.router.snapshotChannelById("ch-a")?.consecutive_failures ?? 0).toBe(
+            0,
+          );
+          return;
+        }
+        expect(resp.status, await resp.clone().text()).toBe(200);
+        expect(resp.headers.get("x-gateway-routed-model")).toBe("chat-long");
+        expect(resp.headers.get("x-gateway-fallback-reason")).toBe("context_window_exceeded");
+        expect(resp.headers.get("x-gateway-failover")).toBe("true");
+        expect(calls).toEqual([
+          { channel: "ch-a", model: "m-short" },
+          { channel: "ch-long", model: "m-long" },
+        ]);
+        expect(harness.deps.router.snapshotChannelById("ch-a")?.consecutive_failures ?? 0).toBe(0);
+        expect(harness.ledgerEvents).toEqual(["acquire", "switch", "commit"]);
+        expect(harness.openHolds).toBe(0);
+      } finally {
+        await harness.close();
+      }
+    },
+  );
 
   test.each([400, 403, 422])("property: policy fallback on HTTP %i", async (status) => {
     const upstreamCalls: string[] = [];
@@ -725,61 +688,6 @@ describe("OpenRouter percentile preferences, proactive capacity shedding, and se
       expect(harness.openHolds).toBe(0);
     } finally {
       await harness.close();
-    }
-  });
-
-  test("property: symptom applyRoutingExtensions dropped stickyChannelId when preferredMaxLatency or preferredMinThroughput was set", () => {
-    let seed = 20261209;
-    const next = () => {
-      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
-      return seed / 0x100000000;
-    };
-    for (let trial = 0; trial < 200; trial++) {
-      const count = 2 + Math.floor(next() * 5);
-      const priorities = Array.from({ length: count }, () => Math.floor(next() * 21) - 10);
-      const latPenalties = Array.from({ length: count }, () => Math.floor(next() * 3));
-      const tpsPenalties = Array.from({ length: count }, () => Math.floor(next() * 2));
-      const stickyIdx = Math.floor(next() * count);
-      const candidates = priorities.map((priority, i) =>
-        makeCandidate(String(i), `ch-${i}`, "openai", "1", priority),
-      );
-      const snapshots = candidates.map((c, i) => ({
-        channel_id: c.channel_id,
-        latency_p50_ms: latPenalties[i]! >= 1 ? 5000 : 100,
-        latency_p95_ms: latPenalties[i]! >= 2 ? 9000 : 200,
-        latency_p99_ms: latPenalties[i]! >= 2 ? 9000 : 200,
-        ewma_latency_ms: 100,
-        tps_p50: tpsPenalties[i]! >= 1 ? 10 : 80,
-        ewma_tokens_per_sec: tpsPenalties[i]! >= 1 ? 10 : 80,
-      }));
-      const fakeRouter = { snapshot: () => snapshots } as unknown as SmartRouter;
-      const result = applyRoutingExtensions(
-        candidates,
-        {
-          preferredMaxLatency: { p50: 2, p99: 4 },
-          preferredMinThroughput: { p50: 40 },
-        },
-        `ch-${stickyIdx}`,
-        fakeRouter,
-      );
-      const totalPenalty = (i: number) => latPenalties[i]! + tpsPenalties[i]!;
-      const byId = new Map(result.map((c) => [c.channel_id, c.priority]));
-      const stickyPrio = byId.get(`ch-${stickyIdx}`)!;
-      const stickyPen = totalPenalty(stickyIdx);
-      for (let i = 0; i < count; i++) {
-        const prioI = byId.get(`ch-${i}`)!;
-        const penI = totalPenalty(i);
-        if (i !== stickyIdx && penI === stickyPen) {
-          expect(stickyPrio, `trial ${trial} sticky vs ch-${i}`).toBeGreaterThan(prioI);
-        }
-        for (let j = 0; j < count; j++) {
-          if (totalPenalty(i) < totalPenalty(j)) {
-            expect(byId.get(`ch-${i}`)!, `trial ${trial} ch-${i} vs ch-${j}`).toBeGreaterThan(
-              byId.get(`ch-${j}`)!,
-            );
-          }
-        }
-      }
     }
   });
 });

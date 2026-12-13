@@ -15,3 +15,4 @@ export * from "./supplier-accounting.ts";
 export * from "./supplier-receipt-review.ts";
 
 export * from "./channel-state.ts";
+export * from "./request-reservation-policy.ts";

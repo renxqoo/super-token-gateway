@@ -1,7 +1,7 @@
 import { isConversationalOperation, ModelError, type Operation } from "@gateway/ai/values";
 import { adaptiveHeaderGraceMs } from "@gateway/kernel";
 import { fastUuid } from "./proxy-state.ts";
-import { logGatewayErrorMessage } from "./inference-request-log.ts";
+import { logGatewayErrorMessage, publicRequestLog } from "./inference-request-log.ts";
 import { ProviderParameterError } from "@gateway/ai";
 import { parseOrCreateTrace } from "./observability.ts";
 import { suspendPublicRequestIdleTimeout } from "./public-request-socket.ts";
@@ -11,7 +11,7 @@ import type {
   ProxyDependencies,
 } from "./inference/types.ts";
 import { errorJson } from "./inference/http.ts";
-import { createInferenceTelemetry } from "./inference/telemetry.ts";
+import { InferenceTelemetry } from "./inference/telemetry.ts";
 import { createInferenceResources } from "./inference/resources.ts";
 import { createInferenceAccounting } from "./inference/accounting.ts";
 import { admitInferenceRequest } from "./inference/request.ts";
@@ -41,10 +41,12 @@ export async function handleInferenceRequest(
   requestStart = performance.now(),
 ): Promise<Response> {
   const state = deps.state;
-  const requestId = fastUuid();
+  const requestLog = publicRequestLog(c.req.raw);
+  const requestId = requestLog?.id ?? fastUuid();
+  const started = requestLog?.started ?? requestStart;
   const trace = parseOrCreateTrace(c.req.raw.headers.get("traceparent") ?? undefined);
   deps.metrics.requestsTotal++;
-  const telemetry = createInferenceTelemetry(deps, operation, requestId, trace, requestStart);
+  const telemetry = new InferenceTelemetry(deps, operation, requestId, trace, started, requestLog);
   const resources = createInferenceResources(
     deps,
     state,
@@ -59,7 +61,7 @@ export async function handleInferenceRequest(
       operation,
       requestId,
       trace,
-      requestStart,
+      started,
       resources,
       telemetry,
       pathOverride,
@@ -73,7 +75,7 @@ export async function handleInferenceRequest(
       const prior = await findReplayResponse(request, telemetry, idempotency);
       if (prior) return prior;
     }
-    const accounting = createInferenceAccounting(request, telemetry);
+    const accounting = createInferenceAccounting(request, telemetry, resources.admissionSignal);
     const executeRouteCandidates = async (): Promise<Response> => {
       let retry: ModelRetry | undefined;
       const triedModels = new Set<string>();
@@ -115,6 +117,9 @@ export async function handleInferenceRequest(
             firstContentDeadlineMs: retry?.firstContentDeadlineMs ?? candidate.firstByteDeadlineMs,
           });
           if (result instanceof Response) {
+            if (result.status >= 400) await accounting.reviewUnconfirmedDelivery();
+            else if (requestLog && accounting.isSettled)
+              requestLog.reviewUnconfirmedDelivery = () => accounting.reviewUnconfirmedDelivery();
             return candidate.routedFromFallback
               ? routedResponse(result, candidate.model.name, candidate.fallbackReason)
               : result;
@@ -133,7 +138,10 @@ export async function handleInferenceRequest(
             error.code,
             logGatewayErrorMessage(error.message) ?? undefined,
           );
-        if (!resources.streamOwnsRequest) await accounting.rejectOutstandingHold();
+        if (!resources.streamOwnsRequest) {
+          await accounting.rejectOutstandingHold();
+          await accounting.reviewUnconfirmedDelivery();
+        }
         throw error;
       }
     };
@@ -155,8 +163,23 @@ export async function handleInferenceRequest(
         operation,
         signal: c.req.raw.signal,
         deadlines: state.deadlines,
-        onBridgeStart: () => resources.retainAsyncOwner(),
+        onReaderCancel: () => resources.cancelReader(),
+        onForward: (chunk) => resources.forwardBridgeOutput(chunk),
+        onBridgeStart: (stop) => {
+          telemetry.noteClientSse("bridge");
+          const release = resources.retainBridge(stop);
+          return () => {
+            if (
+              resources.interrupted(true) &&
+              accounting.isSettled &&
+              !accounting.hasBusinessOutput
+            ) {
+              void accounting.reviewUnconfirmedDelivery().then(release, release);
+            } else release();
+          };
+        },
         onBridgeError: (status, code, message) => {
+          if (status !== 499) telemetry.noteClientTerminalError(code);
           telemetry.emitAccessLog(status, code, logGatewayErrorMessage(message));
         },
       });

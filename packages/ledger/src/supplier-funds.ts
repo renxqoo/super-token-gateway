@@ -9,7 +9,6 @@ import type {
   AdjustSupplierBalanceInput,
   AdjustSupplierBalanceResult,
   RechargeSupplierInput,
-  SupplierFundingHint,
 } from "./types.ts";
 import {
   CELL_COUNT,
@@ -144,30 +143,6 @@ export async function readSupplierFundingRevision(
     WHERE account_id = ${accountId}::uuid AND currency = ${currency}
   `;
   return root?.revision ?? "0";
-}
-
-export async function validateSupplierFundingHint(
-  tx: SQL,
-  accountId: string,
-  currency: string,
-  atoms: bigint,
-  hint: SupplierFundingHint,
-) {
-  if (hint.expires_at_epoch_ms <= Date.now() || atoms < BigInt(hint.rejected_atoms)) {
-    return undefined;
-  }
-  const [status] = await tx<{ revision: string; funded: boolean }[]>`
-    SELECT coalesce((
-      SELECT revision FROM public.supplier_root_balances
-      WHERE account_id = ${accountId}::uuid AND currency = ${currency}
-    ), 0)::text AS revision,
-    EXISTS (
-      SELECT FROM public.supplier_cells
-      WHERE account_id = ${accountId}::uuid AND currency = ${currency}
-        AND balance_atoms - reserved_atoms >= ${atoms.toString()}::numeric
-    ) AS funded
-  `;
-  return status!;
 }
 
 export async function adjustSupplierBalanceInTx(

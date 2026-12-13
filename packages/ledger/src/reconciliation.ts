@@ -1,16 +1,9 @@
-import { lockSupplierFunding, restoreSupplierCoverage } from "./supplier-coverage.ts";
-import {
-  allSupplierAttemptsKnown,
-  decodeSupplierHolds,
-  readSupplierAttemptFunding,
-  readSupplierReserves,
-  supplierCellBacked,
-} from "./supplier-reservations.ts";
-import {
-  confirmSupplierOverrun,
-  findSupplierAttempt,
-  settleSupplierAttempt,
-} from "./supplier-overrun.ts";
+import { canonical, hasCompleteSnapshotUsage } from "@gateway/kernel";
+import { completeFlatReceiptUsage, receiptUsageAuthorized } from "./reconciliation-usage.ts";
+import { resolveSupplierAttemptInTx } from "./supplier-attempt-resolution.ts";
+import { refundChargeInTransaction } from "./wallet-operations.ts";
+import { allSupplierAttemptsKnown, decodeSupplierHolds } from "./supplier-reservations.ts";
+import { confirmSupplierOverrun } from "./supplier-overrun.ts";
 import { adjustSupplierBalanceInTx } from "./supplier-funds.ts";
 import type { SQL } from "bun";
 import {
@@ -29,17 +22,11 @@ import type {
   ResolveSupplierAttemptResult,
 } from "./types.ts";
 import { hasPricingSpec, rateCardFromPriceVersion } from "./catalog-pricing.ts";
-import {
-  parseAtoms,
-  insertJournalLines,
-  flushDirtyCells,
-  isolateSupplierAccounts,
-  cellKey,
-  withPgConcurrencyRetry,
-} from "./funds.ts";
+import { parseAtoms, withPgConcurrencyRetry } from "./funds.ts";
 import { notifyHoldRelease, releaseHoldInTx } from "./hold-transitions.ts";
 import { hasBlockingReconciliationReceipt } from "./settlement-direct-state.ts";
-import { applyDirectSettlements } from "./settlement-direct.ts";
+import { samePriceVersion } from "./settlement-pricing.ts";
+import { applyReviewedSettlement } from "./settlement-dispatch.ts";
 import type { LeaseManager } from "./lease-manager.ts";
 
 function gcdBigInt(a: bigint, b: bigint): bigint {
@@ -73,6 +60,12 @@ export function scalePricingRates(
   return out as Pricing["rates"];
 }
 
+async function closeDeliveryReview(tx: SQL, input: ResolveRequestInput) {
+  await tx`UPDATE public.billing_holds SET delivery_review=delivery_review || jsonb_build_object(
+    'decision',${input.action}::text,'actor',${input.actor}::text,'explanation',${input.reason}::text,'reviewed_at',now()
+  ) WHERE request_id=${input.request_id}`;
+}
+
 async function recordResolution(tx: SQL, input: ResolveRequestInput): Promise<void> {
   const billingPriceId = input.action === "SETTLE" ? (input.billing_price_id ?? null) : null;
   const usage = input.action === "SETTLE" ? (input.usage ?? {}) : {};
@@ -81,90 +74,6 @@ async function recordResolution(tx: SQL, input: ResolveRequestInput): Promise<vo
     VALUES (${crypto.randomUUID()}, ${input.request_id}, ${input.action}, ${billingPriceId},
       ${usage}::jsonb, ${input.reason}, ${input.actor})
   `;
-}
-
-export async function resolveSupplierAttemptInTx(
-  tx: SQL,
-  input: Exclude<ResolveSupplierAttemptInput, { action: "CONFIRM_OVERRUN" }>,
-): Promise<ResolveSupplierAttemptResult> {
-  const cost = input.action === "SETTLE" ? parseAtoms(input.supplier_cost_atoms) : 0n;
-  if (cost === null) return { ok: false, code: "invalid_supplier_cost" };
-  const state = input.action === "SETTLE" ? "SETTLED" : "RELEASED";
-  const [hold] = await tx`
-      SELECT supplier_holds::text, supplier_lease_id, state FROM public.billing_holds
-      WHERE request_id = ${input.request_id} FOR NO KEY UPDATE
-    `;
-  const attempts = hold ? decodeSupplierHolds(hold.supplier_holds) : [];
-  const attempt = findSupplierAttempt(attempts, input.attempt_id);
-  if (!attempt) return { ok: false, code: "supplier_attempt_not_found" };
-  if (!allSupplierAttemptsKnown(attempts)) return { ok: false, code: "supplier_attempt_conflict" };
-  if (attempt.resolution) {
-    if (
-      attempt.resolution.action === input.action &&
-      attempt.resolution.evidence_ref === input.evidence_ref &&
-      attempt.resolution.supplier_cost_atoms === cost.toString()
-    )
-      return { ok: true, replayed: true, state };
-    return { ok: false, code: "supplier_attempt_conflict" };
-  }
-  if (
-    (attempt.state !== "UNKNOWN" && !(hold!.state === "UNKNOWN" && attempt.state === "HELD")) ||
-    hold!.state === "HELD" ||
-    hold!.supplier_lease_id
-  ) {
-    return { ok: false, code: "supplier_attempt_conflict" };
-  }
-  const claim = readSupplierAttemptFunding(attempt);
-  if (!claim) return { ok: false, code: "supplier_attempt_conflict" };
-  await tx`
-      SELECT id FROM public.upstream_accounts
-      WHERE id = ${claim.account_id}
-      FOR NO KEY UPDATE
-    `;
-  const { roots, cells } = await lockSupplierFunding(tx, [claim]);
-  const cell = cells.find((row) => row.cell === claim.cell);
-  const required = (await readSupplierReserves(tx, [claim])).get(
-    cellKey(claim.account_id, claim.currency, claim.cell),
-  );
-  if (!cell || !supplierCellBacked(cell.reserved_atoms, required))
-    return { ok: false, code: "supplier_attempt_conflict" };
-  cell.reserved_atoms -= claim.atoms;
-  cell.balance_atoms -= cost;
-  cell.spent_atoms += cost;
-  cell.revision += 1n;
-  cell.dirty = true;
-  const underfundedAccounts =
-    cell.balance_atoms < cell.reserved_atoms ? await restoreSupplierCoverage(tx, roots, cells) : [];
-  await flushDirtyCells(tx, cells);
-  await isolateSupplierAccounts(tx, underfundedAccounts);
-  if (cost > 0n) {
-    const journal = {
-      journal_id: crypto.randomUUID(),
-      side: "SUPPLIER",
-      entity_id: attempt.account_id,
-      request_id: input.request_id,
-      reference: `supplier_attempt_resolution:${attempt.attempt_id}`,
-      kind: "SUPPLIER_COST",
-      currency: attempt.currency,
-    } as const;
-    await insertJournalLines(tx, [
-      { ...journal, ordinal: 0, account: "upstream:available", atoms: -cost },
-      { ...journal, ordinal: 1, account: "upstream:expense", atoms: cost },
-    ]);
-  }
-  Object.assign(attempt, state === "SETTLED" ? settleSupplierAttempt(attempt, cost) : { state });
-  attempt.resolution = {
-    action: input.action,
-    supplier_cost_atoms: cost.toString(),
-    evidence_ref: input.evidence_ref,
-    reason: input.reason,
-    actor: input.actor,
-  };
-  await tx`
-      UPDATE public.billing_holds SET supplier_holds = ${attempts}::jsonb
-      WHERE request_id = ${input.request_id}
-    `;
-  return { ok: true, replayed: false, state };
 }
 
 export function createReconciliation(
@@ -195,11 +104,97 @@ export function createReconciliation(
       const settled = await withPgConcurrencyRetry(() =>
         db.begin(async (tx) => {
           const [hold] = await tx`
-          SELECT state, supplier_holds::text, pricing_override_id, discount_numerator::text, discount_denominator::text, created_at
+          SELECT state, delivery_review, supplier_holds::text, pricing_override_id, discount_numerator::text, discount_denominator::text, created_at
           FROM public.billing_holds
           WHERE request_id = ${input.request_id} FOR NO KEY UPDATE
         `;
           if (!hold) throw new Error("Billing hold not found");
+          const review = hold.delivery_review;
+          if (input.action === "OPEN_REVIEW") {
+            if (
+              hold.state !== "SETTLED" ||
+              !input.reason.trim() ||
+              input.usage ||
+              input.billing_price_id ||
+              input.supplier_cost_atoms !== undefined ||
+              input.supplier_cost_version_id
+            )
+              throw new DomainError(
+                "reconcile_required_conflict",
+                "Expected a charged request and a delivery report only",
+              );
+            if (review?.report?.actor === input.actor && review.report.reason === input.reason)
+              return { kind: "replay" as const, state: "SETTLED" };
+            const [opened] =
+              await tx`UPDATE public.billing_holds h SET delivery_review=jsonb_build_object(
+              'reason','UNCONFIRMED','report',jsonb_build_object(
+                'actor',${input.actor}::text,'reason',${input.reason}::text,'reported_at',now()))
+              WHERE h.request_id=${input.request_id} AND h.delivery_review IS NULL AND h.operation<>'videos'
+                AND EXISTS (SELECT 1 FROM public.billing_charges c WHERE c.request_id=h.request_id
+                  AND c.outcome<>'MODERATION_BLOCKED') RETURNING h.request_id`;
+            if (!opened)
+              throw new DomainError(
+                "reconcile_required_conflict",
+                "Delivery review already exists or is unavailable",
+              );
+            return { kind: "review" as const, state: "SETTLED" };
+          }
+          if (review?.decision) {
+            if (review.decision !== input.action)
+              throw new DomainError(
+                "reconcile_required_conflict",
+                "Delivery review already decided",
+              );
+            if (input.action === "SETTLE") {
+              const [original] = await tx`
+                  SELECT r.usage, r.billing_price_id, c.cost_version_id, c.supplier_cost_atoms::text
+                  FROM public.billing_resolutions r JOIN public.billing_charges c USING (request_id)
+                  WHERE r.request_id=${input.request_id}
+                `;
+              if (
+                !original ||
+                canonical(original.usage) !== canonical(input.usage ?? {}) ||
+                !samePriceVersion(original.billing_price_id, input.billing_price_id) ||
+                (input.supplier_cost_version_id !== undefined &&
+                  !samePriceVersion(original.cost_version_id, input.supplier_cost_version_id)) ||
+                original.supplier_cost_atoms !== input.supplier_cost_atoms
+              )
+                throw new DomainError(
+                  "reconcile_required_conflict",
+                  "Settlement differs from the original review",
+                );
+            }
+            return {
+              kind: "replay" as const,
+              state: input.action === "SETTLE" ? "UNKNOWN_RESOLVED" : String(hold.state),
+            };
+          }
+          if (input.action === "CONFIRM_CHARGE" || input.action === "REFUND_REMAINDER") {
+            if (
+              !review ||
+              hold.state !== "SETTLED" ||
+              input.usage ||
+              input.billing_price_id ||
+              input.supplier_cost_atoms !== undefined ||
+              input.supplier_cost_version_id
+            )
+              throw new DomainError(
+                "reconcile_required_conflict",
+                "Expected a charged request awaiting delivery review",
+              );
+            const [charge] =
+              await tx`SELECT id FROM public.billing_charges WHERE request_id=${input.request_id}`;
+            if (!charge) throw new Error("Charge not found");
+            if (input.action === "REFUND_REMAINDER") {
+              await refundChargeInTransaction(tx, {
+                charge_id: String(charge.id),
+                external_ref: "delivery:" + input.request_id.toLowerCase(),
+                reason: input.reason,
+              });
+            }
+            await closeDeliveryReview(tx, input);
+            return { kind: "review" as const, state: "SETTLED" };
+          }
           const [existing] = await tx`
           SELECT action FROM public.billing_resolutions WHERE request_id = ${input.request_id}
         `;
@@ -219,6 +214,13 @@ export function createReconciliation(
             throw new Error(`Hold already finalized in state ${hold.state}`);
           }
           const attempts = decodeSupplierHolds(hold.supplier_holds);
+          if (review && input.action === "RELEASE") {
+            const release = await releaseHoldInTx(tx, input.request_id, "CUSTOMER");
+            if (!release.released) throw new Error("Failed to release customer billing hold");
+            await recordResolution(tx, input);
+            await closeDeliveryReview(tx, input);
+            return { kind: "release" as const, state: "RELEASED", release };
+          }
           if (await hasBlockingReconciliationReceipt(tx, input.request_id, attempts, input.action))
             throw new Error("Request already has a reconciliation receipt");
 
@@ -243,8 +245,8 @@ export function createReconciliation(
           if (!sh) throw new Error("No unresolved supplier attempt");
           if (
             (sh.customer_price_version_id || sh.customer_pricing_snapshot) &&
-            sh.customer_price_version_id !== String(pr.id) &&
-            sh.customer_pricing_snapshot?.rate_card_id !== String(pr.id)
+            !samePriceVersion(sh.customer_price_version_id, pr.id) &&
+            !samePriceVersion(sh.customer_pricing_snapshot?.rate_card_id, pr.id)
           ) {
             throw new DomainError(
               "reconcile_required_conflict",
@@ -263,9 +265,12 @@ export function createReconciliation(
           if (
             input.supplier_cost_version_id &&
             sh.cost_version_id &&
-            input.supplier_cost_version_id !== sh.cost_version_id
+            !samePriceVersion(input.supplier_cost_version_id, sh.cost_version_id)
           ) {
-            throw new Error("Supplier price version conflicts with the recorded attempt");
+            throw new DomainError(
+              "reconcile_required_conflict",
+              "Supplier price version conflicts with the recorded attempt",
+            );
           }
           const costVersionId = sh.cost_version_id ?? input.supplier_cost_version_id;
           if (!costVersionId)
@@ -381,16 +386,46 @@ export function createReconciliation(
             ...(customerSnapshot ? { customer_pricing_snapshot: customerSnapshot } : {}),
             ...(supplierSnapshot ? { supplier_pricing_snapshot: supplierSnapshot } : {}),
           };
+          if (review) {
+            const [receipt] = await tx<{ usage: CommitTerminalInput["usage"] }[]>`
+              SELECT customer_usage AS usage FROM public.billing_reconciliation_receipts
+              WHERE request_id=${input.request_id} AND attempt_id=${sh.attempt_id}
+                AND state='APPLIED' AND verdict='FINAL' AND result='supplier_settled'
+                AND customer_usage IS NOT NULL`;
+            const checked =
+              customerSnapshot || effectiveBasis !== "PROVIDER_USAGE"
+                ? item.usage
+                : completeFlatReceiptUsage(item.usage, item.billing_pricing);
+            if (
+              !checked ||
+              (customerSnapshot && !hasCompleteSnapshotUsage(customerSnapshot, checked)) ||
+              (review.usage && canonical(review.usage) !== canonical(item.usage)) ||
+              (receipt &&
+                Object.entries(receipt.usage).some(
+                  ([key, value]) => checked[key as keyof typeof checked] !== value,
+                )) ||
+              (sh.usage_authorization &&
+                !(await receiptUsageAuthorized(
+                  tx,
+                  input.request_id,
+                  sh.attempt_id,
+                  checked,
+                  sh.usage_authorization,
+                  effectiveBasis === "PROVIDER_USAGE" || supplierPrice.basis === "PROVIDER_USAGE",
+                )))
+            )
+              throw new DomainError(
+                "reconcile_required_conflict",
+                "Usage does not match the evidence or frozen authorization",
+              );
+            item.usage = checked;
+          }
           const results: CommitTerminalResult[] = [];
-          const detached = await applyDirectSettlements(
-            tx,
-            [{ index: 0, item, source: "manual" }],
-            results,
-            true,
-          );
+          const detached = await applyReviewedSettlement(tx, item, "manual", results);
           const commit = results[0]!;
           if (!commit.ok) throw new Error(commit.message);
           await recordResolution(tx, input);
+          if (review) await closeDeliveryReview(tx, input);
           return { kind: "settle" as const, state: commit.outcome, detached };
         }),
       );

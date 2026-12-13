@@ -33,12 +33,16 @@ test("symptom: Idempotency-Key unary abort cancels pre-dispatch before connectio
     emitTiming: "connection_ready",
   });
   expect(postConnect.status).toBe(499);
-  expect(postConnect.finalized).toEqual(["SETTLED"]);
+  expect(postConnect.finalized).toEqual(["UNKNOWN"]);
   expect(postConnect.transportCancelled).toBe(false);
-  expect(postConnect.settledUsages).toEqual([{ input_tokens: "3", output_tokens: "2" }]);
+  expect(postConnect.settledUsages).toEqual([]);
+  expect(postConnect.deliveryReviews[0]).toMatchObject({
+    reason: "NO_OUTPUT",
+    measured: { usage: { input_tokens: "3", output_tokens: "2" } },
+  });
 });
 
-test("symptom: non-fast chunked unary body read settles within grace window and aborts when grace or attemptTimeoutMs expires", async () => {
+test("symptom: non-fast chunked unary body read preserves usage for review within grace window and aborts when grace or attemptTimeoutMs expires", async () => {
   const settled = await invokeInference(jsonBody, {
     cancel: true,
     streamBody: true,
@@ -46,8 +50,12 @@ test("symptom: non-fast chunked unary body read settles within grace window and 
     configOverrides: { unaryClientAbortGraceMs: 200, attemptTimeoutMs: 500 },
   });
   expect(settled.status).toBe(499);
-  expect(settled.finalized).toEqual(["SETTLED"]);
-  expect(settled.settledUsages).toEqual([{ input_tokens: "3", output_tokens: "2" }]);
+  expect(settled.finalized).toEqual(["UNKNOWN"]);
+  expect(settled.settledUsages).toEqual([]);
+  expect(settled.deliveryReviews[0]).toMatchObject({
+    reason: "NO_OUTPUT",
+    measured: { usage: { input_tokens: "3", output_tokens: "2" } },
+  });
 
   const expiredGrace = await invokeInference(jsonBody, {
     cancel: true,
@@ -129,7 +137,7 @@ test("symptom: interrupted stream with complete observed usage settles without t
 });
 
 test.each([true, false])(
-  "symptom: final provider zero output settles only input after truncation with estimation=%s",
+  "symptom: no business output with final usage requires review after truncation with estimation=%s",
   async (streamEstimatedSettlement) => {
     const body =
       'data: {"choices":[{"index":0,"delta":{"role":"assistant"},"finish_reason":null}]}\n\n' +
@@ -140,8 +148,9 @@ test.each([true, false])(
       fast: true,
       configOverrides: { streamEstimatedSettlement },
     });
-    expect(result.finalized).toEqual(["SETTLED"]);
-    expect(result.settledUsages).toEqual([{ input_tokens: "7", output_tokens: "0" }]);
+    expect(result.finalized).toEqual(["UNKNOWN"]);
+    expect(result.deliveryReviews[0]?.reason).toBe("NO_OUTPUT");
+    expect(result.settledUsages).toEqual([]);
     expect(result.estimatedStreamSettlements).toBe(0);
   },
 );
@@ -206,7 +215,7 @@ test.each([
 
 test("symptom: final aliased output usage replaces an earlier native placeholder zero", async () => {
   const body =
-    'data: {"choices":[{"index":0,"delta":{"role":"assistant"}}],"usage":{"prompt_tokens":7,"completion_tokens":0}}\n\n' +
+    'data: {"choices":[{"index":0,"delta":{"role":"assistant","content":"ok"}}],"usage":{"prompt_tokens":7,"completion_tokens":0}}\n\n' +
     'data: {"choices":[{"index":0,"finish_reason":"stop"}]}\n\n' +
     'data: {"choices":[],"billing":{"output":5}}\n\n';
   const result = await invokeInference(body, {
@@ -738,8 +747,47 @@ test.each([false, true])(
       expect(result.finalized).toEqual(["SETTLED"]);
       expect(result.settledUsages).toEqual([{ input_tokens: "11", output_tokens: "8" }]);
       expect(result.wire.includes("data: [DONE]")).toBe(!disconnect);
+      expect(result.deliveryReviews).toEqual(fast && disconnect ? [{ reason: "UNCONFIRMED" }] : []);
       expect(records).toHaveLength(1);
       expect(records[0]).toMatchObject({ error_code: disconnect ? "client_aborted" : null });
+    }
+  },
+);
+
+test.each([false, true])(
+  "cancellation before connection_ready can still dispatch during unary grace with prepared dispatch=%s",
+  async (prepared) => {
+    const result = await invokeInference(jsonBody, {
+      cancel: true,
+      emitTiming: "pre_dispatch",
+      skipPrepareDispatch: !prepared,
+      headers: prepared ? {} : { "idempotency-key": "before-ready" },
+      configOverrides: { unaryClientAbortGraceMs: 500 },
+    });
+    expect(result.status).toBe(499);
+    expect(result.transportCancelled).toBe(true);
+    expect(result.finalized).toEqual(["RELEASED"]);
+  },
+);
+
+test.each([true, false])(
+  "property: terminal accounting frames without business output bill the customer (fast=%s)",
+  async (fast) => {
+    for (const completion_tokens of [0, 3]) {
+      const usage = { prompt_tokens: 7, completion_tokens };
+      const response = await invokeInference(
+        'data: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}\n\ndata: ' +
+          JSON.stringify({ choices: [], usage }) +
+          "\n\ndata: [DONE]\n\n",
+        { stream: true, fast },
+      );
+      expect(response.status).toBe(200);
+      expect(response.wire).toContain("[DONE]");
+      expect(response.finalized).toEqual(["UNKNOWN"]);
+      expect(response.deliveryReviews[0]).toMatchObject({
+        reason: "NO_OUTPUT",
+        measured: { usage: { input_tokens: "7", output_tokens: String(completion_tokens) } },
+      });
     }
   },
 );

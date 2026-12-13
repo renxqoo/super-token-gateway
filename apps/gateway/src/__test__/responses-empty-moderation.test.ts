@@ -148,10 +148,14 @@ test.each([
         ...(!fast ? { streamChunks: [bytes.subarray(0, 13), bytes.subarray(13)] } : {}),
       });
       expect(result.status).toBe(200);
-      expect(result.finalized, result.wire).toEqual(["SETTLED"]);
-      expect(result.settledUsages).toEqual([
-        { input_tokens: "11", output_tokens: tool ? "5" : "0" },
-      ]);
+      expect(result.finalized, result.wire).toEqual([tool ? "SETTLED" : "UNKNOWN"]);
+      expect(result.settledUsages).toEqual(
+        tool ? [{ input_tokens: "11", output_tokens: "5" }] : [],
+      );
+      if (!tool)
+        expect(result.deliveryReviews).toMatchObject([
+          { reason: "NO_OUTPUT", measured: { usage: settledUsage } },
+        ]);
       const { events, terminal, item } = expectNotice(result.wire, status, output.length);
       expect(terminal.response).toEqual({
         ...snapshot,
@@ -187,8 +191,11 @@ test.each(["completed", "incomplete"] as const)(
       frame("message_stop", {});
     const result = await invokeInference(wire, { ...request, upstreamKind: "anthropic" });
     expect(result.status).toBe(200);
-    expect(result.finalized).toEqual(["SETTLED"]);
-    expect(result.settledUsages).toEqual([settledUsage]);
+    expect(result.finalized).toEqual(["UNKNOWN"]);
+    expect(result.settledUsages).toEqual([]);
+    expect(result.deliveryReviews).toMatchObject([
+      { reason: "NO_OUTPUT", measured: { usage: settledUsage } },
+    ]);
     const { events, terminal } = expectNotice(result.wire, status, 0);
     expect(events[0]?.type).toBe("response.created");
     expect(terminal.response?.output_text).toBeUndefined();
@@ -266,7 +273,8 @@ test("an empty moderation result preserves an empty Responses terminal", async (
     ...request,
     transformStreamContent: (text) => text,
   });
-  expect(result.finalized).toEqual(["SETTLED"]);
+  expect(result.finalized).toEqual(["UNKNOWN"]);
+  expect(result.deliveryReviews).toMatchObject([{ reason: "NO_OUTPUT" }]);
   expect(records(result.wire)).toEqual([
     { type: "response.completed", response: terminal("completed") },
   ]);
@@ -280,7 +288,8 @@ test("property: Responses notice sequences accept exact equivalents and reject r
     }).replace('"sequence_number":10', `"sequence_number":${literal}`);
     const result = await invokeInference(wire, request);
     if (literal === "1e1") {
-      expect(result.finalized).toEqual(["SETTLED"]);
+      expect(result.finalized).toEqual(["UNKNOWN"]);
+      expect(result.deliveryReviews).toMatchObject([{ reason: "NO_OUTPUT" }]);
       const { events } = expectNotice(result.wire, "completed", 0);
       expect(events.map(({ sequence_number }) => sequence_number)).toEqual([
         10, 11, 12, 13, 14, 15, 16,

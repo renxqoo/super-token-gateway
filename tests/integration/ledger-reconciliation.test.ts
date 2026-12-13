@@ -341,6 +341,11 @@ test("symptom: unknown holds stay pending without evidence and duplicate receipt
     const [charge] =
       await db`SELECT count(*)::int AS n, sum(supplier_cost_atoms)::text AS supplier FROM public.billing_charges`;
     expect(charge).toEqual({ n: 1, supplier: "19" });
+    expect(
+      (await createLedgerQueries(db).getRequestBilling(customer.requestId, true)).charge,
+    ).toMatchObject({
+      settlementBasis: { customer: "receipt", supplier: "receipt", estimated_dimensions: [] },
+    });
     expect(await f.ledger.auditConservation()).toMatchObject({
       ok: true,
       open_holds: 0,

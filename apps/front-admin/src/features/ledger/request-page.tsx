@@ -27,6 +27,7 @@ import { RequestDiagnosticsSection } from './request-diagnostics'
 import { canResolveAttempt, canResolveRequest } from './resolution'
 import {
   ConfirmSupplierOverrunDialog,
+  OpenDeliveryReviewDialog,
   ResolveAttemptDialog,
   ResolveRequestDialog,
 } from './resolve-dialogs'
@@ -166,6 +167,46 @@ function HoldSection({ hold }: { hold: Hold }) {
             label: '计费账户',
             value: <BillingAccountName id={hold.billing_account_id} />,
           },
+          ...(hold.deliveryReview
+            ? [
+                {
+                  label: '业务交付',
+                  value:
+                    hold.deliveryReview.reason === 'NO_OUTPUT'
+                      ? '未观察到业务输出'
+                      : '无法确认交付',
+                },
+                {
+                  label: '复核结果',
+                  value: hold.deliveryReview.decision
+                    ? {
+                        CONFIRM_CHARGE: '保留原扣款',
+                        REFUND_REMAINDER: '已退还剩余可退金额',
+                        SETTLE: '按用量结算',
+                        RELEASE: '已释放客户预扣',
+                      }[hold.deliveryReview.decision]
+                    : hold.state === 'RELEASED'
+                      ? '已释放客户预扣'
+                      : '交付待复核',
+                },
+                ...(hold.deliveryReview.report
+                  ? [
+                      {
+                        label: '客户侧证据',
+                        value: hold.deliveryReview.report.reason,
+                      },
+                    ]
+                  : []),
+                ...(hold.deliveryReview.explanation
+                  ? [
+                      {
+                        label: '复核原因',
+                        value: hold.deliveryReview.explanation,
+                      },
+                    ]
+                  : []),
+              ]
+            : []),
           { label: '模型', value: hold.model },
           { label: '操作类型', value: hold.operation },
           {
@@ -227,9 +268,9 @@ export function RequestPage() {
   const { requestId } = route.useParams()
   const { from } = route.useSearch()
   const backTarget = backTargets[from ?? 'ops']
-  const [chargeAction, setChargeAction] = useState<'refund' | 'adjust' | null>(
-    null
-  )
+  const [chargeAction, setChargeAction] = useState<
+    'refund' | 'adjust' | 'report' | null
+  >(null)
   const query = useQuery({
     queryKey: ['request', requestId],
     queryFn: () => financeApi.getRequest(requestId),
@@ -259,7 +300,19 @@ export function RequestPage() {
               title='费用'
               actions={
                 charge ? (
-                  <div className='flex gap-2'>
+                  <div className='flex flex-wrap gap-2'>
+                    {hold?.state === 'SETTLED' &&
+                      !hold.deliveryReview &&
+                      hold.operation !== 'videos' &&
+                      charge.outcome !== 'MODERATION_BLOCKED' && (
+                        <Button
+                          size='sm'
+                          variant='outline'
+                          onClick={() => setChargeAction('report')}
+                        >
+                          发起交付复核
+                        </Button>
+                      )}
                     <Button
                       size='sm'
                       variant='outline'
@@ -292,6 +345,12 @@ export function RequestPage() {
                 emptyText='没有账本分录'
               />
             </SectionCard>
+            {hold && chargeAction === 'report' && (
+              <OpenDeliveryReviewDialog
+                hold={hold}
+                onClose={() => setChargeAction(null)}
+              />
+            )}
             {charge && chargeAction === 'refund' && (
               <RefundDialog
                 charge={charge}

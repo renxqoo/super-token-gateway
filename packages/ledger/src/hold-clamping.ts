@@ -1,3 +1,4 @@
+import type { BudgetClampResult } from "@gateway/kernel";
 import type { KeySpendRow } from "./key-spend.ts";
 import {
   lotEligible,
@@ -7,21 +8,6 @@ import {
   type WalletRow,
   type walletAdmissionError,
 } from "./funds.ts";
-
-export type BudgetClampResult =
-  | {
-      clamped: true;
-      output_bound: number;
-      customer_atoms: string;
-      supplier_atoms: string;
-    }
-  | {
-      clamped: false;
-      affordable_output_tokens: number;
-      requested_output_tokens: number;
-      minimum_output_tokens: number;
-      covers_input: boolean;
-    };
 
 type CustomerSpendCapacity = {
   eligibleLotsAtoms: bigint;

@@ -12,6 +12,11 @@ import {
   createChannelRuntimeOverrideRepository,
   type ChannelRuntimeOverrideRecord,
 } from "@gateway/ledger";
+import {
+  canProbeRouteTarget,
+  recoveryTargets,
+  runManualRouteRecovery,
+} from "./route-recovery-probe.ts";
 import { probeChannelConnectivity } from "./channel-probe.ts";
 import { fetchProviderBalance, observeProviderBalance } from "./provider-balance.ts";
 import { createSupplierAccountingRepository } from "@gateway/ledger";
@@ -161,6 +166,55 @@ export function registerInternalHealthRoutes({
     const query = parseBody(channelHealthSummaryQuerySchema, c.req.query());
     const snap = deps.snapshot.get();
     const nowMs = Date.now();
+    const recoveryByChannel = new Map<
+      string,
+      {
+        targetCount: number;
+        blockedCount: number;
+        recovering: boolean;
+        items: {
+          route_id: string;
+          incident_id: string;
+          can_verify: boolean;
+          model: string;
+          operation: string;
+          reason: string;
+          scope: string;
+          retry_at_ms: number;
+          verification_in_progress: boolean;
+        }[];
+      }
+    >();
+    const quarantine = deps.routeQuarantine;
+    if (quarantine?.list().length) {
+      for (const target of recoveryTargets(snap, query.channel_id)) {
+        if (query.model && target.route.model_name !== query.model) continue;
+        const state = recoveryByChannel.get(target.channel.id) ?? {
+          targetCount: 0,
+          blockedCount: 0,
+          recovering: false,
+          items: [],
+        };
+        recoveryByChannel.set(target.channel.id, state);
+        state.targetCount++;
+        state.recovering ||= quarantine.recovering(target, nowMs);
+        const incidents = quarantine.incidents(target);
+        if (incidents.length) state.blockedCount++;
+        for (const incident of incidents) {
+          state.items.push({
+            route_id: target.route.id,
+            incident_id: incident.incident_id,
+            can_verify: canProbeRouteTarget(target, incident, nowMs),
+            model: target.route.model_name,
+            operation: target.operation,
+            reason: incident.reason,
+            scope: incident.scope,
+            retry_at_ms: incident.retry_at_ms,
+            verification_in_progress: (incident.lease_until_ms ?? 0) > nowMs,
+          });
+        }
+      }
+    }
     const [summaryRes, nodes] = await Promise.all([
       healthStore.querySummary({
         window: query.window,
@@ -190,6 +244,7 @@ export function registerInternalHealthRoutes({
     );
     const channels = channelEntries.map((ch) => {
       const live = liveByChannel.get(ch.id) ?? defaultHealthState(ch.id);
+      const recovery = recoveryByChannel.get(ch.id);
       const override = activeOverrideFor(snap.channelRuntimeOverrides?.get(ch.id), nowMs);
       const rate60s = deps.state?.adaptiveRouting.channelCompleteRate60s(ch.id);
       const rollup = rollupByChannel.get(ch.id);
@@ -211,16 +266,20 @@ export function registerInternalHealthRoutes({
       } else if (live.state === "OPEN" || live.state === "HALF_OPEN") {
         effectiveStatus = "OPEN";
         summaryCounts.open++;
-      } else if (live.active_tracks.length > 0) {
+      } else if (
+        live.active_tracks.length > 0 ||
+        (recovery?.blockedCount && recovery.blockedCount === recovery.targetCount)
+      ) {
         effectiveStatus = "COOLDOWN";
         summaryCounts.cooldown++;
-      } else if (live.state === "SLOW_START") {
+      } else if (live.state === "SLOW_START" || recovery?.recovering) {
         effectiveStatus = "SLOW_START";
         summaryCounts.slow_start++;
       } else if (override?.mode === "DEWEIGHTED") {
         effectiveStatus = "DEWEIGHTED";
         summaryCounts.deweighted++;
       } else if (
+        recovery?.blockedCount ||
         (rollup &&
           rollup.attempts_total >= 12 &&
           rollup.complete_rate !== null &&
@@ -247,6 +306,7 @@ export function registerInternalHealthRoutes({
         concurrency_utilization: load.concurrencyUtilization,
         channel_name: ch.name,
         account_id: ch.account_id,
+        route_quarantines: recovery?.items ?? [],
         supplier_funding_cooldowns: deps.cluster.supplierFunding.activeForAccount(
           ch.account_id,
           nowMs,
@@ -328,7 +388,12 @@ export function registerInternalHealthRoutes({
           priority: route.priority,
           weight: route.weight,
           enabled: route.enabled && ch.channel_state === "ACTIVE",
-          effective_status: route.enabled ? ch.effective_status : "DISABLED",
+          effective_status: route.enabled
+            ? ch.route_quarantines.some((item) => item.route_id === route.id)
+              ? "COOLDOWN"
+              : ch.effective_status
+            : "DISABLED",
+          route_quarantines: ch.route_quarantines.filter((item) => item.route_id === route.id),
           channel_state: ch.state,
           open_remaining_ms: ch.open_remaining_ms,
           cooldown_remaining_ms: ch.cooldown_remaining_ms,
@@ -465,6 +530,10 @@ export function registerInternalHealthRoutes({
     async (c, body) => {
       const channelId = parseUuid(c.req.param("id"), "id");
       const { mode, verify_connection, ...options } = body;
+      if (mode === "chat_minimal" && options.recover_on_success) {
+        const recovery = await runManualRouteRecovery(deps, channelId, options, c.req.raw.signal);
+        if (recovery) return c.json(recovery.body, recovery.status);
+      }
       const result =
         mode === "balance"
           ? await (async () => {

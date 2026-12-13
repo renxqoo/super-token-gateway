@@ -1,5 +1,7 @@
+import { classifyUpstreamErrorSubcode } from "../protocol/sse.ts";
 import { joinBase } from "./endpoint-url.ts";
-import { ModelError } from "../values/errors.ts";
+import { ModelError, isPlainObject, optionalObject } from "../values/errors.ts";
+import { isNamedStreamFailure } from "../protocol/finish.ts";
 import type { Protocol, Usage, UsageCachePartition } from "../values/vocabulary.ts";
 import { compareExactNumber } from "../protocol/policy.ts";
 import {
@@ -20,7 +22,7 @@ import type {
   ResponseTransformRule,
   UsageAliasRule,
 } from "./config.ts";
-import type { ProviderRetryKind } from "./resolved.ts";
+import type { ProviderHealthScope, ProviderRetryKind } from "./resolved.ts";
 import { assertSafeFieldPath, assertSafeRelativePath } from "./guards.ts";
 
 export function getAtPath(obj: unknown, parts: readonly string[]): unknown {
@@ -33,7 +35,7 @@ export function getAtPath(obj: unknown, parts: readonly string[]): unknown {
   return cur;
 }
 
-function setAtPath(
+export function setAtPath(
   root: Record<string, unknown>,
   parts: readonly string[],
   value: unknown,
@@ -67,7 +69,7 @@ function setAtPath(
   }
 }
 
-function deleteAtPath(root: Record<string, unknown>, parts: readonly string[]): void {
+export function deleteAtPath(root: Record<string, unknown>, parts: readonly string[]): void {
   let cur: Record<string, unknown> = root;
   for (let i = 0; i < parts.length - 1; i++) {
     const seg = parts[i]!;
@@ -348,6 +350,7 @@ export function selectEndpointPath(
 export function resolveEndpointPath(
   template: EndpointTemplate | undefined,
   options: {
+    config?: Pick<DeclarativeProviderConfig, "base_dialect">;
     operation: string;
     upstreamModel: string;
     isStream: boolean;
@@ -357,9 +360,15 @@ export function resolveEndpointPath(
   const { operation, upstreamModel, isStream, pathOverride } = options;
   const path = selectEndpointPath(pathOverride ?? template, isStream);
   if (!path?.includes("${")) return path;
+  const model =
+    options.config?.base_dialect === "gemini" &&
+    /^models\/[^/]+$/.test(upstreamModel) &&
+    /^[^?#]*\/models\/\$\{(?:encoded_)?model\}:/.test(path)
+      ? upstreamModel.slice("models/".length)
+      : upstreamModel;
   const vars: Record<string, string> = {
-    model: upstreamModel,
-    encoded_model: encodeURIComponent(upstreamModel),
+    model,
+    encoded_model: encodeURIComponent(model),
     operation,
   };
   return path.replace(/\$\{([a-z_]+)\}/g, (_, key: string) => {
@@ -403,6 +412,7 @@ export function renderEndpointUrl(options: {
 
 export type MatchedProviderError = {
   retry_kind: ProviderRetryKind;
+  health_scope?: ProviderHealthScope;
   code?: string | number;
   execution?: "NOT_EXECUTED";
   rule_index?: number;
@@ -410,18 +420,58 @@ export type MatchedProviderError = {
   retry_after_ms?: number;
 };
 
+export function classifyProviderResponseError(
+  status: number,
+  body: unknown,
+  event?: string,
+): MatchedProviderError | null {
+  if (!isPlainObject(body)) return null;
+  const failed = isNamedStreamFailure(event) || isNamedStreamFailure(body.type);
+  const error = body.error ?? (failed ? (optionalObject(body.response).error ?? body) : undefined);
+  if (!isPlainObject(error)) return null;
+  if (
+    classifyUpstreamErrorSubcode(status, error === body.error ? body : { error }) ===
+    "upstream_quota_depleted"
+  )
+    return { retry_kind: "quota_depleted" };
+  const code = typeof error.code === "string" ? error.code : "";
+  const kind = typeof error.type === "string" ? error.type : "";
+  if (
+    status < 300 &&
+    [code, kind].some((value) =>
+      ["invalid_api_key", "authentication_error", "expired_api_key", "permission_error"].includes(
+        value,
+      ),
+    )
+  )
+    return { retry_kind: "auth_error" };
+  if (
+    (status < 300 || status === 400 || status === 404 || status === 422) &&
+    [
+      "model_not_found",
+      "model_unavailable",
+      "unsupported_model",
+      "operation_not_supported",
+    ].includes(code)
+  )
+    return { retry_kind: "model_unavailable" };
+  return null;
+}
+
 export function providerErrorStatus(kind: ProviderRetryKind): 400 | 429 | 502 {
   return kind === "client_error" ? 400 : kind === "rate_limit" ? 429 : 502;
 }
 
 export function wasmProviderError(output: {
   retry_kind?: ProviderRetryKind;
+  health_scope?: ProviderHealthScope;
   retry_after_ms?: number;
   error_message?: string;
 }): MatchedProviderError | null {
   if (!output.retry_kind) return null;
   return {
     retry_kind: output.retry_kind,
+    ...(output.health_scope ? { health_scope: output.health_scope } : {}),
     ...(output.error_message !== undefined ? { message: output.error_message } : {}),
     ...(output.retry_after_ms !== undefined ? { retry_after_ms: output.retry_after_ms } : {}),
   };
@@ -506,6 +556,7 @@ export function evaluateErrorRules(
       (rule.path === "base_resp.status_code" && typeof val === "number");
     return {
       retry_kind: rule.retry_kind,
+      ...(rule.health_scope ? { health_scope: rule.health_scope } : {}),
       ...(configuredCode &&
         exactEvidence &&
         (typeof val === "string" || typeof val === "number") && { code: val }),

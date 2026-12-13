@@ -248,7 +248,7 @@ test("ClusterCoordinator fails closed on hourly subsidy budget when Redis is con
   expect(res.limit_atoms).toBe(1000n);
 });
 
-test("SmartRouter keeps 300s default auth quarantine unclamped and applies remote probe_recovered across differing circuit IDs", () => {
+test("SmartRouter keeps 300s default auth quarantine unclamped and applies remote execution_probe_recovered across differing circuit IDs", () => {
   let clock = 10_000;
   const router = new SmartRouter({ now: () => clock, maxOpenMs: 60_000, failureThreshold: 1 });
   router.recordFailure("ch-auth", "auth_error");
@@ -276,27 +276,37 @@ test("SmartRouter keeps 300s default auth quarantine unclamped and applies remot
   expect(peerB.snapshotChannelById("ch-split")?.state).toBe("SLOW_START");
 });
 
-test.each(["rate_limit", "dial_backoff"] as const)(
-  "symptom: all-open selects a %s candidate whose probe cannot be dispatched",
-  (track) => {
-    const router = new SmartRouter({ now: () => 10_000 });
-    const candidate = makeCandidate("route", "channel");
-    const select = () =>
-      router.selectCandidates("model", [candidate], "WEIGHTED", "chat", undefined, {
-        allowAllOpenFailOpen: true,
-      });
-    router.recordCooldown("channel", track, 30_000);
-    expect(router.peekAvailable("channel")).toBe(false);
-    const [entry] = select();
-    expect(entry?.probe).toEqual(expect.any(Symbol));
-    expect(router.peekAvailable("channel", entry!.probe)).toBe(true);
-    expect(select()).toEqual([]);
-    router.recordCooldown("channel", "quota_quarantine", 60_000);
-    expect(router.peekAvailable("channel", entry!.probe)).toBe(false);
-    router.releaseProbe("channel", entry!.probe!);
-    expect(select()).toEqual([]);
-  },
-);
+test("symptom: all-open sends a request before the rate-limit cooldown ends", () => {
+  let clock = 10_000;
+  const router = new SmartRouter({ now: () => clock });
+  const candidate = makeCandidate("route", "channel");
+  const select = () =>
+    router.selectCandidates("model", [candidate], "WEIGHTED", "chat", undefined, {
+      allowAllOpenFailOpen: true,
+    });
+  router.recordFailure("channel", "rate_limit", 5_000);
+  expect(select()).toEqual([]);
+  clock += 5_000;
+  expect(select().map((entry) => entry.route.id)).toEqual(["route"]);
+});
+
+test("an all-open dial probe remains blocked by a later quota rejection", () => {
+  const router = new SmartRouter({ now: () => 10_000 });
+  const candidate = makeCandidate("route", "channel");
+  const select = () =>
+    router.selectCandidates("model", [candidate], "WEIGHTED", "chat", undefined, {
+      allowAllOpenFailOpen: true,
+    });
+  router.recordCooldown("channel", "dial_backoff", 30_000);
+  const [entry] = select();
+  expect(entry?.probe).toEqual(expect.any(Symbol));
+  expect(router.peekAvailable("channel", entry!.probe)).toBe(true);
+  expect(select()).toEqual([]);
+  router.recordCooldown("channel", "quota_quarantine", 60_000);
+  expect(router.peekAvailable("channel", entry!.probe)).toBe(false);
+  router.releaseProbe("channel", entry!.probe!);
+  expect(select()).toEqual([]);
+});
 
 test.each(["reset", "probe"] as const)(
   "symptom: same-millisecond health updates ignore the final %s",
@@ -341,7 +351,7 @@ test("symptom: resetting locally lowers the clearance and replays an older quota
   };
   router.applyRemoteEvent({
     ...base,
-    track: "probe_recovered",
+    track: "execution_probe_recovered",
     state: "CLOSED",
     issued_at_ms: now + 2000,
   });

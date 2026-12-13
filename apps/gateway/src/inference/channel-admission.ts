@@ -20,12 +20,17 @@ export async function acquireAttemptChannel(
   if (!prepared && tpmLimit !== undefined) return undefined;
   const estimatedTokens =
     tpmLimit === undefined ? 1 : estimateChannelTokens(request, outputBound, prepared);
+  const recovering = request.deps.routeQuarantine?.recovering({
+    route: cand.route,
+    channel: cand.channel,
+    operation: request.operation,
+  });
   const limit = await cluster.acquireRateLimit(
     `channel:${cand.channel.id}`,
     {
       rpm: cand.channel.rpm,
       tpm: tpmLimit ?? Number.MAX_SAFE_INTEGER,
-      concurrency: cand.channel.concurrency,
+      concurrency: recovering ? 1 : cand.channel.concurrency,
     },
     estimatedTokens,
     config.holdTtlMs,

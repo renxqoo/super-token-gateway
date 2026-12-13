@@ -489,3 +489,40 @@ test.each([2, 3, 7])(
     }
   },
 );
+
+test.each(["abort", "deadline", "capacity"] as const)(
+  "property: a %s admission stays queued behind a blocked transaction and executes after cancellation",
+  async (kind) => {
+    const started = Promise.withResolvers<void>();
+    const gate = Promise.withResolvers<void>();
+    const executed: number[] = [];
+    const queue = new MicroBatchQueue<number, number>(
+      async (items) => {
+        executed.push(...items);
+        started.resolve();
+        await gate.promise;
+        return items;
+      },
+      1,
+      0,
+      1,
+    );
+    const owner = new AbortController();
+    const first = queue.enqueue(1, { signal: owner.signal, onDrop: () => -1 });
+    await started.promise;
+    const pending = new AbortController();
+    const second = queue.enqueue(2, {
+      signal: pending.signal,
+      deadline: kind === "deadline" ? performance.now() - 1 : undefined,
+      capacity: kind === "capacity" ? 0 : 1,
+      onDrop: () => -2,
+    });
+    owner.abort();
+    if (kind === "abort") pending.abort();
+    const beforeRelease = await Promise.race([second, Promise.resolve(0)]);
+    gate.resolve();
+    await queue.drain();
+    expect([beforeRelease, await first, await second]).toEqual([-2, 1, -2]);
+    expect(executed).toEqual([1]);
+  },
+);

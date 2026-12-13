@@ -67,6 +67,8 @@ const channelTestSchema = z
   .object({
     mode: z.enum(["live", "dry_run"]).default("live"),
     probe_mode: z.enum(["models", "chat_minimal", "balance"]).optional(),
+    route_id: z.string().uuid().optional(),
+    incident_id: z.string().uuid().optional(),
     upstream_model: z.string().trim().min(1).max(200).optional(),
     operation: operationEnum.optional(),
     timeout_ms: z.number().int().min(500).max(20_000).optional(),
@@ -603,6 +605,8 @@ export function createAdminParityRoutes(deps: ConsoleDeps) {
             .probeChannel(ch.id, {
               verify_connection: ch.syncStatus === "SYNCED" && !ch.secretSyncPending,
               ...(probeMode ? { mode: probeMode } : {}),
+              ...(opts.route_id ? { route_id: opts.route_id } : {}),
+              ...(opts.incident_id ? { incident_id: opts.incident_id } : {}),
               ...(opts.upstream_model ? { upstream_model: opts.upstream_model } : {}),
               ...(opts.operation ? { operation: opts.operation } : {}),
               ...(opts.timeout_ms ? { timeout_ms: opts.timeout_ms } : {}),

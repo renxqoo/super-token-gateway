@@ -14,7 +14,7 @@ vi.mock('@/api/client', async () => {
 const orgId = '20000000-0000-4000-8000-000000000009'
 const acctId = '30000000-0000-4000-8000-000000000009'
 
-function seedEnterpriseWorkspace(role: OrgRole) {
+function seedEnterpriseWorkspace(role: OrgRole, currency = 'CNY') {
   useAuthStore.getState().setSession(testSession)
   useWorkspaceStore.getState().setOrg(orgId, acctId)
   clientServer.on('GET /orgs', () => ({
@@ -51,8 +51,8 @@ function seedEnterpriseWorkspace(role: OrgRole) {
         {
           id: acctId,
           orgId,
-          name: 'Acme CNY Wallet',
-          currency: 'CNY',
+          name: `Acme ${currency} Wallet`,
+          currency,
           rpm: 1000,
           tpm: 2_000_000,
           concurrency: 50,
@@ -69,7 +69,7 @@ function seedEnterpriseWorkspace(role: OrgRole) {
   clientServer.on(`GET /billing-accounts/${acctId}/wallet`, () => ({
     body: {
       billing_account_id: acctId,
-      currency: 'CNY',
+      currency,
       enterprise_managed: true,
       available_atoms: '500000000000000000000',
       assignable_atoms: '500000000000000000000',
@@ -265,67 +265,124 @@ describe('front-client enterprise and bug regressions', () => {
     await expect.element(charge.getByText(/12\.00\s*CNY/)).toBeVisible()
   })
 
-  it('symptom: KeySpendSheet read wrong field names instead of spend_limit_window/spend_limit_atoms/currency', async () => {
-    seedEnterpriseWorkspace('OWNER')
-    const keyId = '50000000-0000-4000-8000-000000000099'
-    clientServer.on(`GET /orgs/${orgId}/members`, () => ({
-      body: { items: [] },
-    }))
-    clientServer.on(`GET /billing-accounts/${acctId}/api-keys`, () => ({
-      body: {
-        items: [
-          {
-            id: keyId,
-            billingAccountId: acctId,
-            name: 'Enterprise Key',
-            keyPrefix: 'sk-stg-ent',
-            role: 'INVOKER',
-            allowedCidrs: [],
-            models: [],
-            operations: [],
-            rpm: null,
-            tpm: null,
-            tags: ['ent'],
-            spendLimitAtoms: '100000000000000000000',
-            spendLimitWindow: 'DAILY',
-            enabled: true,
-            expiresAt: null,
-            revokedAt: null,
-            syncStatus: 'SYNCED',
-            createdAt: '2026-12-01T00:00:00.000Z',
-            updatedAt: '2026-12-01T00:00:00.000Z',
-          },
-        ],
-      },
-    }))
-    clientServer.on(
-      `GET /billing-accounts/${acctId}/api-keys/${keyId}/spend`,
-      () => ({
+  it.each([
+    {
+      period: 'DAILY',
+      label: '按天',
+      currency: 'CNY',
+      limit: 100,
+      spent: 25,
+      reserved: 0,
+      remaining: 75,
+    },
+    {
+      period: 'MONTHLY',
+      label: '按月',
+      currency: 'USD',
+      limit: 81,
+      spent: 56,
+      reserved: 25,
+      remaining: 0,
+    },
+    {
+      period: 'LIFETIME',
+      label: '总计',
+      currency: 'USD',
+      limit: null,
+      spent: 12,
+      reserved: 7,
+      remaining: null,
+    },
+  ] as const)(
+    'symptom: KeySpendSheet misreports the $period spend window, reserved funds or remaining $currency limit',
+    async ({ period, label, currency, limit, spent, reserved, remaining }) => {
+      seedEnterpriseWorkspace('OWNER', currency)
+      function atoms(amount: number) {
+        return String(BigInt(amount) * 10n ** 18n)
+      }
+      const limitAtoms = limit === null ? null : atoms(limit)
+      const keyId = '50000000-0000-4000-8000-000000000099'
+      clientServer.on(`GET /orgs/${orgId}/members`, () => ({
+        body: { items: [] },
+      }))
+      clientServer.on(`GET /billing-accounts/${acctId}/api-keys`, () => ({
         body: {
-          id: keyId,
-          billing_account_id: acctId,
-          currency: 'CNY',
-          spend_limit_window: 'DAILY',
-          spend_window_start: '2026-12-03T00:00:00.000Z',
-          spent_atoms: '25000000000000000000',
-          spent_decimal: '25',
-          reserved_atoms: '0',
-          reserved_decimal: '0',
-          spend_limit_atoms: '100000000000000000000',
-          spend_limit_decimal: '100',
-          remaining_atoms: '75000000000000000000',
-          remaining_decimal: '75',
+          items: [
+            {
+              id: keyId,
+              billingAccountId: acctId,
+              name: 'Enterprise Key',
+              keyPrefix: 'sk-stg-ent',
+              role: 'INVOKER',
+              allowedCidrs: [],
+              models: [],
+              operations: [],
+              rpm: null,
+              tpm: null,
+              tags: ['ent'],
+              spendLimitAtoms: limitAtoms,
+              spendLimitWindow: period,
+              enabled: true,
+              expiresAt: null,
+              revokedAt: null,
+              syncStatus: 'SYNCED',
+              createdAt: '2026-12-01T00:00:00.000Z',
+              updatedAt: '2026-12-01T00:00:00.000Z',
+            },
+          ],
         },
-      })
-    )
+      }))
+      clientServer.on(
+        `GET /billing-accounts/${acctId}/api-keys/${keyId}/spend`,
+        () => ({
+          body: {
+            id: keyId,
+            billing_account_id: acctId,
+            currency,
+            spend_limit_window: period,
+            spend_window_start:
+              period === 'LIFETIME'
+                ? null
+                : period === 'MONTHLY'
+                  ? '2026-12-01T00:00:00.000Z'
+                  : '2026-12-03T00:00:00.000Z',
+            spent_atoms: atoms(spent),
+            spent_decimal: String(spent),
+            reserved_atoms: atoms(reserved),
+            reserved_decimal: String(reserved),
+            spend_limit_atoms: limitAtoms,
+            spend_limit_decimal: limit?.toString() ?? null,
+            remaining_atoms: remaining === null ? null : atoms(remaining),
+            remaining_decimal: remaining?.toString() ?? null,
+          },
+        })
+      )
 
-    const { screen } = await renderApp('/api-keys')
-    await expect.element(screen.getByText('Enterprise Key')).toBeVisible()
-    await userEvent.click(screen.getByRole('button', { name: '更多操作' }))
-    await userEvent.click(screen.getByRole('menuitem', { name: '查看消费' }))
-    await expect.element(screen.getByText(/25\.00\s*CNY/)).toBeVisible()
-    await expect.element(screen.getByText(/75\.00\s*CNY/)).toBeVisible()
-  })
+      const { screen } = await renderApp('/api-keys')
+      await expect.element(screen.getByText('Enterprise Key')).toBeVisible()
+      await userEvent.click(screen.getByRole('button', { name: '更多操作' }))
+      await userEvent.click(screen.getByRole('menuitem', { name: '查看消费' }))
+      const sheet = screen.getByRole('dialog', { name: /消费统计/ })
+      await expect
+        .element(sheet.getByText(label, { exact: true }))
+        .toBeVisible()
+      for (const [field, amount] of [
+        ['当前周期已用', spent],
+        ['预扣中', reserved],
+        ['消费上限', limit],
+        ['剩余可用额度', remaining],
+      ] as const) {
+        const value = amount === null ? '不限' : `${amount}\\.00\\s*${currency}`
+        if (amount !== null)
+          await expect
+            .element(sheet.getByText(new RegExp(`^${value}$`)))
+            .toBeVisible()
+        await expect
+          .element(sheet)
+          .toHaveTextContent(new RegExp(`${field}\\s*${value}`))
+      }
+    }
+  )
 
   it('symptom: a developer cannot create a key with the inherited account spend limit', async () => {
     seedEnterpriseWorkspace('DEVELOPER')
@@ -555,76 +612,111 @@ describe('front-client enterprise and bug regressions', () => {
     await expect.element(screen.getByText('SUCCEEDED')).toBeVisible()
   })
 
-  it('symptom: BillingPage sent name field for FINANCE role causing 403', async () => {
-    seedEnterpriseWorkspace('FINANCE')
-    clientServer.on(`GET /billing-accounts/${acctId}`, () => ({
-      body: {
-        id: acctId,
-        orgId,
-        name: 'Acme CNY Wallet',
-        currency: 'CNY',
-        rpm: 1000,
-        tpm: 2_000_000,
-        concurrency: 50,
-        developerKeySpendLimitAtoms: null,
-        developerMaxActiveKeys: 5,
-        enabled: true,
-        enterpriseManaged: true,
-        createdAt: '2026-12-01T00:00:00.000Z',
-        updatedAt: '2026-12-01T00:00:00.000Z',
-      },
-    }))
-    clientServer.on(`GET /billing-accounts/${acctId}/charges`, () => ({
-      body: { items: [] },
-    }))
-    clientServer.on(`GET /billing-accounts/${acctId}/transactions`, () => ({
-      body: { items: [] },
-    }))
-    clientServer.on(`GET /orgs/${orgId}/billing-profile`, () => ({
-      body: {
-        org_id: orgId,
-        legal_name: '',
-        tax_id: '',
-        billing_email: '',
-        address_line1: '',
-        city: '',
-        country: '',
-        updated_at: null,
-      },
-    }))
-    clientServer.on(`PATCH /billing-accounts/${acctId}`, ({ body }) => ({
-      body: {
-        id: acctId,
-        orgId,
-        name: 'Acme CNY Wallet',
-        currency: 'CNY',
-        rpm: 1000,
-        tpm: 2_000_000,
-        concurrency: 50,
-        developerKeySpendLimitAtoms:
-          (body as Record<string, unknown>).developer_key_spend_limit_atoms ??
-          null,
-        developerMaxActiveKeys:
-          (body as Record<string, unknown>).developer_max_active_keys ?? null,
-        enabled: true,
-        enterpriseManaged: true,
-        createdAt: '2026-12-01T00:00:00.000Z',
-        updatedAt: '2026-12-03T00:00:00.000Z',
-      },
-    }))
+  it.each([
+    { role: 'FINANCE', amount: '', atoms: null, max: '5' },
+    { role: 'FINANCE', amount: '0', atoms: '0', max: '1' },
+    {
+      role: 'FINANCE',
+      amount: '1.25',
+      atoms: '1250000000000000000',
+      max: '1000',
+    },
+    {
+      role: 'OWNER',
+      amount: '1.25',
+      atoms: '1250000000000000000',
+      max: '1000',
+    },
+  ] as const)(
+    'symptom: BillingPage sends disallowed account names or loses quota fields for $role with limit "$amount"',
+    async ({ role, amount, atoms, max }) => {
+      seedEnterpriseWorkspace(role)
+      clientServer.on(`GET /billing-accounts/${acctId}`, () => ({
+        body: {
+          id: acctId,
+          orgId,
+          name: 'Acme CNY Wallet',
+          currency: 'CNY',
+          rpm: 1000,
+          tpm: 2_000_000,
+          concurrency: 50,
+          developerKeySpendLimitAtoms: null,
+          developerMaxActiveKeys: 5,
+          enabled: true,
+          enterpriseManaged: true,
+          createdAt: '2026-12-01T00:00:00.000Z',
+          updatedAt: '2026-12-01T00:00:00.000Z',
+        },
+      }))
+      clientServer.on(`GET /billing-accounts/${acctId}/charges`, () => ({
+        body: { items: [] },
+      }))
+      clientServer.on(`GET /billing-accounts/${acctId}/transactions`, () => ({
+        body: { items: [] },
+      }))
+      clientServer.on(`GET /orgs/${orgId}/billing-profile`, () => ({
+        body: {
+          org_id: orgId,
+          legal_name: '',
+          tax_id: '',
+          billing_email: '',
+          address_line1: '',
+          city: '',
+          country: '',
+          updated_at: null,
+        },
+      }))
+      clientServer.on(`PATCH /billing-accounts/${acctId}`, ({ body }) => ({
+        body: {
+          id: acctId,
+          orgId,
+          name: 'Acme CNY Wallet',
+          currency: 'CNY',
+          rpm: 1000,
+          tpm: 2_000_000,
+          concurrency: 50,
+          developerKeySpendLimitAtoms:
+            (body as Record<string, unknown>).developer_key_spend_limit_atoms ??
+            null,
+          developerMaxActiveKeys:
+            (body as Record<string, unknown>).developer_max_active_keys ?? null,
+          enabled: true,
+          enterpriseManaged: true,
+          createdAt: '2026-12-01T00:00:00.000Z',
+          updatedAt: '2026-12-03T00:00:00.000Z',
+        },
+      }))
 
-    const { screen } = await renderApp('/billing')
-    await userEvent.click(screen.getByRole('tab', { name: '账户配额设置' }))
-    await userEvent.click(screen.getByRole('button', { name: '保存设置' }))
-    await vi.waitFor(() =>
-      expect(
-        clientServer.requestsTo(`PATCH /billing-accounts/${acctId}`)
-      ).toHaveLength(1)
-    )
-    const sent = clientServer.requestsTo(`PATCH /billing-accounts/${acctId}`)[0]
-      ?.body as Record<string, unknown>
-    expect('name' in sent).toBe(false)
-  })
+      const { screen } = await renderApp('/billing')
+      await userEvent.click(screen.getByRole('tab', { name: '账户配额设置' }))
+      const name = screen.getByLabelText('计费账户名称')
+      if (role === 'FINANCE') await expect.element(name).toBeDisabled()
+      else await userEvent.fill(name, 'Renamed wallet')
+      await userEvent.fill(
+        screen.getByLabelText(/开发者单 Key 消费上限/),
+        amount
+      )
+      await userEvent.fill(
+        screen.getByLabelText(/开发者最多活跃 Key 数量/),
+        max
+      )
+      await userEvent.click(screen.getByRole('button', { name: '保存设置' }))
+      await vi.waitFor(() =>
+        expect(
+          clientServer.requestsTo(`PATCH /billing-accounts/${acctId}`)
+        ).toHaveLength(1)
+      )
+      const sent = clientServer.requestsTo(
+        `PATCH /billing-accounts/${acctId}`
+      )[0]?.body as Record<string, unknown>
+      expect(sent).toMatchObject({
+        developer_key_spend_limit_atoms: atoms,
+        developer_max_active_keys: Number(max),
+      })
+      if (role === 'FINANCE') expect('name' in sent).toBe(false)
+      else expect(sent.name).toBe('Renamed wallet')
+    }
+  )
 
   it('hides member tables on personal workspace /organization and uses compact rename dialog', async () => {
     const personalOrgId = '20000000-0000-4000-8000-000000000091'

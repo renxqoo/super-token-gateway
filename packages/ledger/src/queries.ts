@@ -18,6 +18,7 @@ import {
   type SQL as DrizzleSQL,
 } from "drizzle-orm";
 import { billingCharges, billingHolds, createDrizzle, ledgerEntries, wallets } from "./schema.ts";
+import { chargeSettlementBasisSelect } from "./charge-settlement-basis.ts";
 import { reviewedSupplierCost, reviewedSupplierCostDrizzle } from "./supplier-overrun.ts";
 import { getFinanceSummary, type FinanceSummaryFilter } from "./finance-summary.ts";
 import { getCustomerPeriodStatement, getSupplierPeriodStatement } from "./finance-statements.ts";
@@ -193,6 +194,7 @@ export function createLedgerQueries(db: SQL) {
       billing_account_id?: string;
       api_key_id?: string;
       request_id?: string;
+      includeSettlementBasis?: boolean;
       member_id?: string;
       outcome?: "SETTLED" | "RELEASED" | "DEBT" | "MODERATION_BLOCKED" | "UNKNOWN_RESOLVED";
       from?: string;
@@ -226,6 +228,9 @@ export function createLedgerQueries(db: SQL) {
         orm
           .select({
             ...getTableColumns(billingCharges),
+            ...(input.includeSettlementBasis
+              ? { settlementBasis: chargeSettlementBasisSelect() }
+              : {}),
             memberId: billingHolds.enterpriseMemberId,
             reviewedSupplierCostAtoms: sql<
               string | null
@@ -529,7 +534,7 @@ export function createLedgerQueries(db: SQL) {
       return { items, total: Number(countRows[0]?.total ?? 0), limit, offset };
     },
 
-    async getRequestBilling(requestId: string) {
+    async getRequestBilling(requestId: string, includeSettlementBasis = false) {
       const [holds, charges] = await Promise.all([
         orm
           .select({ ...getTableColumns(billingHolds), currency: wallets.currency })
@@ -539,6 +544,7 @@ export function createLedgerQueries(db: SQL) {
         orm
           .select({
             ...getTableColumns(billingCharges),
+            ...(includeSettlementBasis ? { settlementBasis: chargeSettlementBasisSelect() } : {}),
             reviewedSupplierCostAtoms: sql<
               string | null
             >`${reviewedSupplierCostExpression()}::text`,

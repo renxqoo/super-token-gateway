@@ -241,9 +241,12 @@ export function selectInferenceRoutes(
   accounting?: Pick<InferenceAccounting, "estimateCustomerAtoms">,
 ) {
   const { deps, state, snap, model, operation, billingAccount } = request;
+  if (deps.routeQuarantine && !deps.routeQuarantine.isFresh())
+    throw new GatewayError(503, "configuration_stale", "Gateway configuration is stale");
   let acquiredProbes: Map<string, symbol> | undefined;
   const baseHydrated = catalogCandidates(request);
   const hydrated: HydratedCandidate[] = [];
+  let quarantined: Set<string> | undefined;
   let revokedRoute: AbortSignal | undefined;
   let hasMissingFx = false;
   let hasCurrencyMatch = false;
@@ -260,6 +263,11 @@ export function selectInferenceRoutes(
       continue;
     }
     hydrated.push(item);
+    if (
+      enabled &&
+      deps.routeQuarantine?.blocks({ route: item.route, channel: item.channel, operation })
+    )
+      (quarantined ??= new Set()).add(item.id);
   }
 
   const nowEpochMs = Date.now();
@@ -267,6 +275,9 @@ export function selectInferenceRoutes(
   const filteredHydrated = request.providerPrefs
     ? filterCandidatesByPreferences(hydrated, request.providerPrefs)
     : hydrated;
+  const selectable = quarantined
+    ? filteredHydrated.filter((candidate) => !quarantined.has(candidate.id))
+    : filteredHydrated;
 
   let stickyChannelId: string | undefined;
   let unavailableStickyChannelId: string | undefined;
@@ -285,9 +296,13 @@ export function selectInferenceRoutes(
     const pinned = state.getStickyChannel(stickyKey, nowEpochMs);
     if (pinned) {
       stickyChannelId = pinned;
-      if (!deps.router.peekAvailable(pinned)) unavailableStickyChannelId = pinned;
+      if (
+        !deps.router.peekAvailable(pinned) ||
+        (quarantined && !selectable.some((candidate) => candidate.channel_id === pinned))
+      )
+        unavailableStickyChannelId = pinned;
     } else if (request.stickyAffinity && model.routing_strategy === "WEIGHTED") {
-      const healthy = filteredHydrated.filter(
+      const healthy = selectable.filter(
         (c) =>
           c.enabled &&
           c.channel_enabled &&
@@ -324,7 +339,7 @@ export function selectInferenceRoutes(
     }
     if (
       stickyChannelId &&
-      shouldBreakStickyPin(request, stickyChannelId, filteredHydrated, runtimeOverrides, nowEpochMs)
+      shouldBreakStickyPin(request, stickyChannelId, selectable, runtimeOverrides, nowEpochMs)
     ) {
       stickyChannelId = undefined;
     }
@@ -332,27 +347,21 @@ export function selectInferenceRoutes(
 
   const extendedHydrated =
     request.providerPrefs || stickyChannelId
-      ? applyRoutingExtensions(
-          filteredHydrated,
-          request.providerPrefs,
-          stickyChannelId,
-          deps.router,
-          {
-            ...(request.providerPrefs?.sort === "throughput"
-              ? {
-                  throughput: (channelId: string) =>
-                    state.providerThroughput(model.name, operation, channelId),
-                }
-              : {}),
-            ...(request.providerPrefs?.sort === "price" && accounting
-              ? {
-                  price: (candidate: HydratedCandidate) =>
-                    accounting.estimateCustomerAtoms(candidate),
-                }
-              : {}),
-          },
-        )
-      : filteredHydrated;
+      ? applyRoutingExtensions(selectable, request.providerPrefs, stickyChannelId, deps.router, {
+          ...(request.providerPrefs?.sort === "throughput"
+            ? {
+                throughput: (channelId: string) =>
+                  state.providerThroughput(model.name, operation, channelId),
+              }
+            : {}),
+          ...(request.providerPrefs?.sort === "price" && accounting
+            ? {
+                price: (candidate: HydratedCandidate) =>
+                  accounting.estimateCustomerAtoms(candidate),
+              }
+            : {}),
+        })
+      : selectable;
 
   const ordering =
     request.providerPrefs?.order?.length || request.providerPrefs?.sort || stickyChannelId
@@ -410,7 +419,7 @@ export function selectInferenceRoutes(
     throw new GatewayError(503, "no_route", "No healthy channel available for this model");
   }
   const preferred = selected[0]!.route;
-  const bypassedPreferredRoute = extendedHydrated.some(
+  const bypassedPreferredRoute = filteredHydrated.some(
     (candidate) =>
       candidate.enabled &&
       candidate.channel_enabled &&
@@ -456,6 +465,14 @@ export function selectInferenceRoutes(
   const ensureProbeFor = (index: number): boolean => {
     const entry = selected[index];
     if (!entry) return false;
+    if (
+      deps.routeQuarantine?.blocks({
+        route: entry.route.route,
+        channel: entry.route.channel,
+        operation,
+      })
+    )
+      return false;
     const channelId = entry.route.channel_id;
     if (entry.probe) {
       return deps.router.peekAvailable(channelId, entry.probe);

@@ -1,3 +1,4 @@
+import { requestLogWriterStub } from "./proxy-fixture.ts";
 import { expect, test } from "bun:test";
 import { Hono } from "hono";
 import { prepareFlatProviderUsage } from "@gateway/kernel";
@@ -613,6 +614,7 @@ test("symptom: Bedrock mid-stream exception frame triggers estimated customer se
 
 test("symptom: Gemini ingress throws 500 on invalid percent-encoding and misroutes unknown methods as generateContent", async () => {
   const app = createGatewayRuntime({
+    requestLogWriter: requestLogWriterStub,
     db: {} as never,
     config: makeConfig(),
   });

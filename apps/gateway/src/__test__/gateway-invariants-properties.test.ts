@@ -4,7 +4,7 @@ import type { HostedToolDimension } from "@gateway/ai/values";
 import type { DeclarativeProviderConfig } from "@gateway/ai";
 import { createGatewayRuntime } from "../app.ts";
 import { chatStream, sourceFrames } from "./conversation-moderation-fixture.ts";
-import { makeConfig } from "./proxy-fixture.ts";
+import { makeConfig, requestLogWriterStub } from "./proxy-fixture.ts";
 import { invokeInference } from "./proxy-response-harness.ts";
 
 test.each([
@@ -164,7 +164,11 @@ test("property: stream-prelude ignores error_rules targeting non-200 statuses on
 });
 
 test("property: Gemini public ingress returns 400 invalid_request for every malformed encoding or unsupported RPC method", async () => {
-  const runtime = createGatewayRuntime({ db: {} as never, config: makeConfig() });
+  const runtime = createGatewayRuntime({
+    db: {} as never,
+    config: makeConfig(),
+    requestLogWriter: requestLogWriterStub,
+  });
   const badPaths = [
     "/v1beta/models/no-colon",
     "/v1beta/models/:generateContent",

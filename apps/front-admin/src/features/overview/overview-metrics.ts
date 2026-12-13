@@ -5,6 +5,7 @@ import {
   type ChannelHealthSummaryResponse,
 } from '@/api/parity'
 import { atomsToDecimal, compareAtoms } from '@/lib/money'
+import { summarizePromptCache } from '@/lib/usage-metrics'
 import { failureBreakdownRows } from '@/features/monitoring/channel-health-format'
 import { rankByRevenue } from './summary'
 
@@ -150,11 +151,11 @@ export function buildTokenMix(items: AdminTimeseriesPoint[]): TokenMixSummary {
     totalTokens += totalUsageTokens(item)
   }
 
-  const totalInputTokens = inputTokens + cachedInputTokens + cacheWriteTokens
-  const cacheHitRate =
-    totalInputTokens > 0n
-      ? Number((cachedInputTokens * 1000n) / totalInputTokens) / 10
-      : null
+  const { totalInputTokens, cacheHitRate } = summarizePromptCache(
+    inputTokens,
+    cachedInputTokens,
+    cacheWriteTokens
+  )
   const reasoningShareOfOutput =
     outputTokens > 0n
       ? Number((reasoningTokens * 1000n) / outputTokens) / 10

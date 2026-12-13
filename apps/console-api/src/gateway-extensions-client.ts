@@ -5,6 +5,7 @@ import type {
   SupplierReceiptDecision,
 } from "@gateway/contracts";
 import type { GatewayClient } from "./gateway-client.ts";
+import type { RequestLogUserScope } from "./request-log-users.ts";
 import { z } from "zod";
 import {
   GATEWAY_CONSOLE_CONTRACT_PATH,
@@ -33,23 +34,20 @@ type WalletLotBalance = {
   expired: boolean;
 };
 
-type WalletSummary = {
-  id: string;
-  billing_account_id: string;
-  currency: string;
-  policy: string;
-  available_atoms: string;
-  reserved_atoms: string;
-  spent_atoms: string;
-  expired_atoms: string;
-  debt_atoms: string;
-  credit_limit_atoms: string;
-  credit_reserved_atoms: string;
-  credit_policy_version: string;
-  manual_frozen: boolean;
-  evidence_disputed: boolean;
-  freeze_reason: string | null;
-};
+const walletAtoms = z.string().regex(/^-?[0-9]+$/);
+const walletSummarySchema = z.object({
+  billing_account_id: z.uuid(),
+  currency: z.string().min(1),
+  available_atoms: walletAtoms,
+  reserved_atoms: walletAtoms,
+  spent_atoms: walletAtoms,
+  debt_atoms: walletAtoms,
+  credit_limit_atoms: walletAtoms,
+  manual_frozen: z.boolean(),
+  evidence_disputed: z.boolean(),
+  freeze_reason: z.string().nullable(),
+});
+const walletSummaryPageSchema = z.object({ items: z.array(walletSummarySchema) });
 
 function buildQuery(query?: Record<string, string | undefined>): string {
   if (!query) return "";
@@ -62,6 +60,18 @@ function buildQuery(query?: Record<string, string | undefined>): string {
 
 export function createGatewayExtensionsClient(gateway: GatewayClient) {
   return {
+    searchRequestLogsByUser(query: Record<string, string | undefined>, user: RequestLogUserScope) {
+      const filters = Object.fromEntries(Object.entries(query).filter(([, value]) => value !== ""));
+      return gateway.request<Record<string, unknown>>(
+        "auditor",
+        "POST",
+        "/internal/v1/request-logs/search",
+        {
+          query: filters,
+          user,
+        },
+      );
+    },
     listSupplierAccountingSummaries(accountIds: string[]) {
       return gateway.request<{
         items: {
@@ -191,15 +201,23 @@ export function createGatewayExtensionsClient(gateway: GatewayClient) {
     },
     async queryWallets(billingAccountIds: readonly string[]) {
       const uniqueIds = Array.from(new Set(billingAccountIds));
-      const items: WalletSummary[] = [];
+      const items: z.output<typeof walletSummarySchema>[] = [];
       for (let offset = 0; offset < uniqueIds.length; offset += 200) {
-        const page = await gateway.request<{ items: WalletSummary[] }>(
+        const raw = await gateway.request<unknown>(
           "auditor",
           "POST",
           "/internal/v1/wallets/query",
           { billing_account_ids: uniqueIds.slice(offset, offset + 200) },
         );
-        items.push(...page.items);
+        const page = walletSummaryPageSchema.safeParse(raw);
+        if (!page.success) {
+          throw new GatewayError(
+            502,
+            "gateway_invalid_response",
+            "Gateway wallet summary is invalid",
+          );
+        }
+        items.push(...page.data.items);
       }
       return new Map(
         items.map((wallet) => [`${wallet.billing_account_id}:${wallet.currency}`, wallet]),
@@ -366,6 +384,8 @@ export function createGatewayExtensionsClient(gateway: GatewayClient) {
       body: {
         mode?: "models" | "chat_minimal" | "balance" | undefined;
         verify_connection?: boolean;
+        route_id?: string | undefined;
+        incident_id?: string | undefined;
         upstream_model?: string | undefined;
         operation?: string | undefined;
         timeout_ms?: number | undefined;

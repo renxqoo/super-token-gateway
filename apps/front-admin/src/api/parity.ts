@@ -23,6 +23,12 @@ export type AdminOrgSummary = {
   updated_at: string
 }
 
+export type AdminMemberQuota = {
+  available_atoms: string
+  spent_atoms: string
+  total_granted_atoms: string
+}
+
 export type AdminOrgMember = {
   user_id: string
   member_id: string
@@ -30,11 +36,7 @@ export type AdminOrgMember = {
   display_name: string
   role: string
   joined_at: string
-  quota?: {
-    available_atoms: string
-    spent_atoms: string
-    total_granted_atoms: string
-  }
+  quota?: AdminMemberQuota
 }
 
 export type AdminOrgAccount = {
@@ -229,6 +231,18 @@ export type ChannelRouteHealthSlaItem = {
   timeline?: ChannelHealthStatusSlot[]
 }
 
+export type RouteQuarantine = {
+  route_id: string
+  incident_id: string
+  can_verify: boolean
+  model: string
+  operation: string
+  reason: string
+  scope: string
+  retry_at_ms: number
+  verification_in_progress: boolean
+}
+
 export type ChannelHealthSummaryItem = ChannelHealth &
   ChannelHealthMetrics & {
     channel_name: string
@@ -236,6 +250,7 @@ export type ChannelHealthSummaryItem = ChannelHealth &
     adapter_name: string | null
     channel_state: 'ACTIVE' | 'PAUSED' | 'DRAFT'
     effective_status: ChannelEffectiveStatus
+    route_quarantines?: RouteQuarantine[]
     supplier_funding_cooldowns?: {
       currency: string
       minimum_atoms: string
@@ -422,6 +437,8 @@ export const parityApi = {
     body?: {
       mode?: 'live' | 'dry_run'
       probe_mode?: 'models' | 'chat_minimal' | 'balance'
+      route_id?: string
+      incident_id?: string
       upstream_model?: string
       operation?: string
       timeout_ms?: number

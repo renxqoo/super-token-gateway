@@ -1,7 +1,57 @@
+import { freezePriceDigests } from "./settlement-pricing.ts";
 import type { SQL } from "bun";
 import { CELL_COUNT, cellKey, parseAtoms, type SupplierCellRow } from "./funds.ts";
 import type { CellTarget } from "./supplier-cell-locks.ts";
-import type { SupplierHoldEntry } from "./types.ts";
+import type { AcquireHoldInput, SupplierHoldEntry } from "./types.ts";
+
+export function initialSupplierHold(
+  item: AcquireHoldInput,
+  cell: number,
+  supplierAtoms: bigint,
+  effectiveOutputBound?: number,
+): SupplierHoldEntry {
+  return {
+    attempt_id: item.attempt_id,
+    ...(item.pricing_terms && {
+      price_digests: freezePriceDigests(
+        item.pricing_terms,
+        item.customer_pricing_snapshot,
+        item.supplier_pricing_snapshot,
+      ),
+    }),
+    ...(item.usage_authorization && {
+      usage_authorization: {
+        ...item.usage_authorization,
+        ...(effectiveOutputBound !== undefined && {
+          output_tokens: String(effectiveOutputBound),
+        }),
+      },
+    }),
+    ...(item.supplier_cost_version_id ? { cost_version_id: item.supplier_cost_version_id } : {}),
+    ...(item.customer_price_version_id
+      ? {
+          customer_price_version_id: item.customer_price_version_id,
+          customer_price_adjustment: {
+            override_id: item.pricing_override_id ?? null,
+            discount_numerator: item.discount_numerator ?? null,
+            discount_denominator: item.discount_denominator ?? null,
+          },
+        }
+      : {}),
+    ...(item.customer_pricing_snapshot
+      ? { customer_pricing_snapshot: item.customer_pricing_snapshot }
+      : {}),
+    ...(item.supplier_pricing_snapshot
+      ? { supplier_pricing_snapshot: item.supplier_pricing_snapshot }
+      : {}),
+    account_id: item.supplier_account_id,
+    channel_id: item.supplier_channel_id,
+    currency: item.supplier_currency,
+    cell,
+    held_atoms: supplierAtoms.toString(),
+    state: "HELD",
+  };
+}
 
 export type SupplierLeaseReservation = CellTarget & {
   state: string;
@@ -139,31 +189,11 @@ export async function readSupplierReserves(
   scopes: readonly CellTarget[],
 ): Promise<Map<string, bigint | null>> {
   if (scopes.length === 0) return new Map();
-  const scopeValues = tx`lower(jsonb_path_query_array(h.supplier_holds,
-    '$[*] ? (@.state == "HELD" || @.state == "UNKNOWN").keyvalue() ? (@.key == "account_id" || @.key == "currency" || @.key == "cell").value')::text)::jsonb`;
   const rows = await tx<(CellTarget & { reserved_atoms: string | null })[]>`
-    SELECT s.account_id, s.currency, s.cell, (leases.atoms + direct.atoms)::text AS reserved_atoms
+    SELECT s.account_id, s.currency, s.cell, public.required_supplier_atoms(s.account_id,s.currency,s.cell)::text AS reserved_atoms
     FROM (SELECT DISTINCT * FROM unnest(${scopes.map((s) => s.account_id)}::uuid[],
       ${scopes.map((s) => s.currency)}::text[], ${scopes.map((s) => s.cell)}::smallint[])
       AS targets(account_id, currency, cell)) s
-    CROSS JOIN LATERAL (
-      SELECT coalesce(sum(l.remaining_atoms + l.spent_atoms), 0) AS atoms
-      FROM public.supplier_leases l
-      WHERE l.account_id = s.account_id AND l.currency = s.currency AND l.cell = s.cell AND l.state = 'ACTIVE'
-    ) leases
-    CROSS JOIN LATERAL (
-      SELECT CASE WHEN count(*) = count(claim.atoms) THEN coalesce(sum(claim.atoms), 0) END AS atoms
-      FROM public.billing_holds h
-      CROSS JOIN LATERAL jsonb_array_elements(h.supplier_holds) AS entry
-      CROSS JOIN LATERAL (SELECT CASE WHEN jsonb_typeof(entry->'held_atoms') = 'string'
-        AND entry->>'held_atoms' ~ '^(0|[1-9][0-9]{0,37})$' THEN (entry->>'held_atoms')::numeric END AS atoms) claim
-      WHERE h.supplier_lease_id IS NULL
-        AND (h.supplier_holds @> '[{"state":"HELD"}]'::jsonb OR h.supplier_holds @> '[{"state":"UNKNOWN"}]'::jsonb)
-        AND (${scopeValues} @> jsonb_build_array(s.account_id::text, lower(s.currency), s.cell)
-          OR ${scopeValues} @> jsonb_build_array(s.account_id::text, lower(s.currency), s.cell::text))
-        AND entry->>'state' IN ('HELD', 'UNKNOWN') AND lower(entry->>'account_id') = s.account_id::text
-        AND entry->>'currency' = s.currency AND entry->'cell' IN (to_jsonb(s.cell), to_jsonb(s.cell::text))
-    ) direct
   `;
   return new Map(
     rows.map((row) => [
@@ -187,6 +217,17 @@ export function backedSupplierCells(
     if (supplierCellBacked(cell.reserved_atoms, required.get(key))) backed.add(key);
   }
   return backed;
+}
+
+export function firstUnlockedCell(
+  attempts: StoredSupplierHoldEntry[],
+  locked: ReadonlyMap<string, SupplierCellRow>,
+) {
+  for (const attempt of attempts) {
+    const target = readSupplierAttemptFunding(attempt);
+    if (target && !locked.has(cellKey(target.account_id, target.currency, target.cell)))
+      return target;
+  }
 }
 
 export function readSupplierDebits(

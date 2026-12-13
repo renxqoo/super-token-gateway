@@ -133,11 +133,47 @@ export async function dispatchInferenceAttempt(
   );
   let prepared: Awaited<ReturnType<typeof prepareUpstreamRequest>>;
   const outboundBound = options.outputBound ?? request.outputBound;
+  const checkContext = (plan: Pick<typeof prepared, "inputTokenEstimate" | "outputLimit">) => {
+    const estimate = plan.inputTokenEstimate;
+    assertModelContextWindow(request.model, plan, outboundBound, (input, output, window) => {
+      if (estimate) {
+        const customerPriceCeiling = (
+          candBilling.customerSnapshot?.effective_card.ceilings ?? candBilling.price.ceilings
+        ).input_tokens;
+        const supplierPriceCeiling = (
+          candBilling.supplierSnapshot?.effective_card.ceilings ?? cand.costPrice.ceilings
+        ).input_tokens;
+        const wireEstimate = preparedAttempt?.estimatedInputTokens;
+        telemetry.observeAttempt({
+          input_reservation: {
+            ...(window !== undefined && { context_length: window }),
+            context_input_tokens: input,
+            context_output_tokens: output,
+            visible_tokens: estimate.visibleTokens,
+            ...(estimate.tokenizerInputTokens !== undefined && {
+              tokenizer_input_tokens: estimate.tokenizerInputTokens,
+            }),
+            ...(estimate.providerInputTokens !== undefined && {
+              provider_input_tokens: estimate.providerInputTokens,
+            }),
+            media_estimate_tokens: estimate.mediaEstimateTokens,
+            ...(wireEstimate !== undefined && { wire_text_estimate_tokens: wireEstimate }),
+            ...(customerPriceCeiling !== undefined && {
+              customer_price_ceiling: customerPriceCeiling,
+            }),
+            ...(supplierPriceCeiling !== undefined && {
+              supplier_price_ceiling: supplierPriceCeiling,
+            }),
+          },
+        });
+      }
+    });
+  };
   try {
     pluginSignal.throwIfAborted();
     if (resources.interrupted(true)) throw resources.admissionError(resources.quotaLost(true));
     if (preparedAttempt) {
-      assertModelContextWindow(request.model, preparedAttempt, outboundBound);
+      checkContext(preparedAttempt);
       prepared =
         "authorize" in preparedAttempt
           ? await preparedAttempt.authorize(attempt.signal())
@@ -159,7 +195,7 @@ export async function dispatchInferenceAttempt(
       });
       const measured = meterPreparedInput(cand, prepared, attempt.signal());
       if (measured) await measured;
-      assertModelContextWindow(request.model, prepared, outboundBound);
+      checkContext(prepared);
       if (prepared.inputTokenEstimate)
         accounting.quote(
           cand,
@@ -184,7 +220,7 @@ export async function dispatchInferenceAttempt(
           "Prepared request does not match the reserved supplier price",
         );
     }
-    if (prepared.tokenCount || conditionalBody) {
+    if (prepared.tokenCount || conditionalBody || outboundBound < request.outputBound) {
       const quote = accounting.quote(
         cand,
         candBilling,
@@ -265,30 +301,6 @@ export async function dispatchInferenceAttempt(
   }
 
   telemetry.observePreparedOutput(prepared.outputLimit, options.outputBound);
-  if (prepared.inputTokenEstimate) {
-    const customerPriceCeiling = (
-      candBilling.customerSnapshot?.effective_card.ceilings ?? candBilling.price.ceilings
-    ).input_tokens;
-    const supplierPriceCeiling = (
-      candBilling.supplierSnapshot?.effective_card.ceilings ?? cand.costPrice.ceilings
-    ).input_tokens;
-    const wireEstimate = preparedAttempt?.estimatedInputTokens;
-    telemetry.observeAttempt({
-      input_reservation: {
-        visible_tokens: prepared.inputTokenEstimate.visibleTokens,
-        ...(prepared.inputTokenEstimate.tokenizerInputTokens !== undefined && {
-          tokenizer_input_tokens: prepared.inputTokenEstimate.tokenizerInputTokens,
-        }),
-        ...(prepared.inputTokenEstimate.providerInputTokens !== undefined && {
-          provider_input_tokens: prepared.inputTokenEstimate.providerInputTokens,
-        }),
-        media_estimate_tokens: prepared.inputTokenEstimate.mediaEstimateTokens,
-        ...(wireEstimate !== undefined && { wire_text_estimate_tokens: wireEstimate }),
-        ...(customerPriceCeiling !== undefined && { customer_price_ceiling: customerPriceCeiling }),
-        ...(supplierPriceCeiling !== undefined && { supplier_price_ceiling: supplierPriceCeiling }),
-      },
-    });
-  }
   const provider = prepared.resolvedProvider;
   telemetry.observeAttempt({
     provider_name: provider.name,
@@ -310,15 +322,18 @@ export async function dispatchInferenceAttempt(
     accounting,
     attempt,
     candidate: cand,
-    pricing: createAttemptPricing(
-      operation,
-      request.state,
-      cand,
-      candBilling,
-      prepared.outputLimit,
-      telemetry,
-    ),
+    pricing: createAttemptPricing(operation, request.state, cand, candBilling, prepared, telemetry),
     routing: {
+      persistQuarantine: deps.routeQuarantine
+        ? (reason, scope, delayMs) =>
+            deps.routeQuarantine!.record(
+              { route: cand.route, channel: cand.channel, operation },
+              reason,
+              scope,
+              delayMs,
+              request.isStream,
+            )
+        : undefined,
       rejectedOutcome,
       releaseBackups,
       channel,
@@ -351,7 +366,7 @@ export async function dispatchInferenceAttempt(
       options.previousFailedChannelId !== cand.channel.id,
     firstContentDeadlineRequired: options.firstContentDeadlineRequired,
     firstContentDeadlineMs: options.firstContentDeadlineMs,
-    unaryClientAbortGraceMs: deps.config.unaryClientAbortGraceMs ?? 600_000,
+    unaryClientAbortGraceMs: deps.config.unaryClientAbortGraceMs ?? 1000,
     requireExecutionEvidence,
     supplierRequiresEvidence: requiresEvidence,
     retryBeforeStreamOutput:
@@ -370,7 +385,10 @@ export async function dispatchInferenceAttempt(
     markProviderSend: () => resources.markProviderSend(activeAttemptId),
     markProviderNotSent: () => resources.markProviderNotSent(activeAttemptId),
     admitDispatch() {
-      if (!deps.router.peekAvailable(cand.channel.id, entry.probe)) {
+      if (
+        !deps.router.peekAvailable(cand.channel.id, entry.probe) ||
+        deps.routeQuarantine?.blocks({ route: cand.route, channel: cand.channel, operation })
+      ) {
         throw new GatewayError(503, "no_route", "No healthy channel available for this model");
       }
       const unavailablePolicy = admitOutputPolicy(cand);
@@ -379,6 +397,7 @@ export async function dispatchInferenceAttempt(
         return rejectOutputPolicy(unavailablePolicy);
       }
       if (!resources.interrupted(true) && !attempt.aborted) {
+        reservation.detachDispatch();
         if (!options.fallbackMargin) return undefined;
         return reserveFallbackSubsidyBudget({
           request,
@@ -406,7 +425,12 @@ export async function dispatchInferenceAttempt(
       });
     },
     startDispatch() {
-      if (!deps.router.peekAvailable(cand.channel.id, entry.probe)) {
+      if (deps.routeQuarantine && !deps.routeQuarantine.isFresh())
+        throw new GatewayError(503, "configuration_stale", "Gateway configuration is stale");
+      if (
+        !deps.router.peekAvailable(cand.channel.id, entry.probe) ||
+        deps.routeQuarantine?.blocks({ route: cand.route, channel: cand.channel, operation })
+      ) {
         throw new GatewayError(503, "no_route", "No healthy channel available for this model");
       }
       const retry = options.ambiguousRetry?.pending;

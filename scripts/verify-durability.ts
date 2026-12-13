@@ -353,7 +353,11 @@ try {
           ? {
               action: "SETTLE",
               billing_price_id: custPrice.id,
-              usage: { input_tokens: String(input), output_tokens: String(output) },
+              usage: {
+                input_tokens: String(input),
+                cached_input_tokens: "0",
+                output_tokens: String(output),
+              },
               supplier_cost_atoms: String(supplier),
               reason: "sigkill_verified_billed",
             }
@@ -361,15 +365,29 @@ try {
         return { requestId, body, customer, supplier, state: settle ? "SETTLED" : "RELEASED" };
       });
     for (const item of [...resolutions, ...resolutions.toReversed()]) {
-      await callInternal("POST", `/internal/v1/requests/${item.requestId}/resolve`, item.body);
+      const path = `/internal/v1/requests/${item.requestId}`;
+      await callInternal("POST", `${path}/resolve`, item.body);
+      if (item.state === "RELEASED") {
+        const [hold] =
+          await checkDb`SELECT supplier_holds->0->>'attempt_id' AS attempt_id FROM public.billing_holds WHERE request_id=${item.requestId}`;
+        if (!hold?.attempt_id) throw new Error("Missing recovered supplier identity");
+        await callInternal("POST", `${path}/attempts/${hold.attempt_id}/resolve`, {
+          action: "RELEASE",
+          evidence_ref: `unbilled-${item.requestId}`,
+          reason: "simulated provider confirmed nonexecution",
+        });
+      }
     }
     async function verifyRecoveredRequests(db: ReturnType<typeof createDatabase>) {
       for (const { requestId, customer, supplier, state } of resolutions) {
-        const [row] = await db`SELECT h.state, coalesce(c.customer_atoms,0)::text AS customer,
+        const [row] = await db`SELECT h.state, h.supplier_holds->0->>'state' AS supplier_state,
+          h.delivery_review->>'decision' AS decision, coalesce(c.customer_atoms,0)::text AS customer,
           coalesce(c.supplier_cost_atoms,0)::text AS supplier FROM public.billing_holds h
           LEFT JOIN public.billing_charges c ON c.request_id=h.request_id WHERE h.request_id=${requestId}::uuid`;
         if (
           row?.state !== state ||
+          row.supplier_state !== state ||
+          row.decision !== (state === "SETTLED" ? "SETTLE" : "RELEASE") ||
           row.customer !== String(customer) ||
           row.supplier !== String(supplier)
         )
@@ -439,6 +457,29 @@ try {
       );
     }
 
+    const liveId = crypto.randomUUID();
+    const liveLedger = createLedgerEngine(checkDb, { enableLeases: false });
+    try {
+      const hold = await liveLedger.acquireHold({
+        request_id: liveId,
+        attempt_id: crypto.randomUUID(),
+        billing_account_id: String(billingAccount.id),
+        currency: "USD",
+        operation: "chat",
+        model: committedModel,
+        idempotency_key: liveId,
+        fingerprint: liveId,
+        customer_atoms: "47",
+        supplier_account_id: String(acc.id),
+        supplier_channel_id: String(ch.id),
+        supplier_currency: "USD",
+        supplier_atoms: "13",
+        expires_at: new Date(Date.now() + 300000).toISOString(),
+      });
+      if (!hold.ok || hold.replayed) throw Error("Failed to stage a live direct reservation");
+    } finally {
+      await liveLedger.drain();
+    }
     const dumpFile = join(tempDir, "backup.sql");
     await runCommand(join(pgToolsDir, "pg_dump"), [
       "--dbname",
@@ -461,7 +502,14 @@ try {
     const restoredDb = createDatabase(restoredUrl.toString(), 4);
     try {
       await verifyRecoveredRequests(restoredDb);
-      const restoredLedger = createLedgerEngine(restoredDb);
+      const restoredLedger = createLedgerEngine(restoredDb, { enableLeases: false });
+      const liveAudit = await restoredLedger.auditConservation();
+      const balance = await restoredLedger.getSupplierBalance(String(acc.id), "USD");
+      if (!liveAudit.ok || liveAudit.open_holds !== 1 || balance?.reserved_atoms !== "13")
+        throw Error("Live supplier obligation was lost or counted twice during restore");
+      if (!(await restoredLedger.releaseHold(liveId)))
+        throw Error("Failed to release restored reservation");
+      await restoredLedger.drain();
       const restoredAudit = await restoredLedger.auditConservation();
       const restoredWallet = await restoredLedger.getWallet(String(billingAccount.id), "USD");
       if (
@@ -485,6 +533,7 @@ try {
           resolved_settled: 8,
           post_commit_replay_verified: true,
           pg_dump_restore_verified: true,
+          restored_direct_hold_released: true,
           conservation: restoredAudit,
         }),
       );

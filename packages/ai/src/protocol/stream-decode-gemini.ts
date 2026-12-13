@@ -1,4 +1,5 @@
 import { ModelError, providerObject as object, optionalObject, text } from "../values/errors.ts";
+import { geminiMediaKind } from "./usage-modalities.ts";
 import { signedGeminiCallId } from "./gemini-call-id.ts";
 import { stringifyExact } from "./json.ts";
 import { blockedPrompt, finishReason, hasConversationCompletion } from "./finish.ts";
@@ -22,6 +23,7 @@ export function createGeminiStreamDecoder({
         ? "content_filter"
         : undefined;
       let hasSourceText = false;
+      let hasNamedTool = false;
       let nonTextOutput: StreamNonTextOutput | undefined;
       let addsThought = false;
       const candidates = Array.isArray(body.candidates) ? body.candidates : [];
@@ -56,6 +58,7 @@ export function createGeminiStreamDecoder({
               const known = (calls ??= new Map());
               const nativeId = text(call.id);
               const callName = text(call.name);
+              if (!callName.trim() && !convert) continue;
               const signature = text(part.thoughtSignature ?? part.thought_signature);
               const candidateIndex = Number(candidate.index ?? 0);
               const identity = nativeId
@@ -89,6 +92,7 @@ export function createGeminiStreamDecoder({
                   "Gemini tool snapshot aggregate exceeds limit",
                 );
               known.set(identity, { args, name: callName, ...(signature ? { signature } : {}) });
+              hasNamedTool ||= Boolean(callName.trim());
               observePlaintext(observed, callName, "tool_name", callIndex);
               observePlaintext(observed, args, "tool_arguments", callIndex);
               pushDelta({
@@ -104,14 +108,8 @@ export function createGeminiStreamDecoder({
               observed.capture?.invalidate();
               if (convert)
                 throw new ModelError(502, "conversion_loss", "Unsupported Gemini stream part");
-              const media = optionalObject(
-                part.inlineData ?? part.inline_data ?? part.fileData ?? part.file_data,
-              );
-              const mimeType = text(media.mimeType ?? media.mime_type);
-              const output = (nonTextOutput ??= {});
-              if (mimeType.startsWith("audio/")) output.audio = true;
-              else if (mimeType.startsWith("image/")) output.image = true;
-              else output.other = true;
+              const kind = geminiMediaKind(part);
+              if (kind) (nonTextOutput ??= {})[kind] = true;
             }
           }
         if (candidate.finishReason && convert)
@@ -120,6 +118,7 @@ export function createGeminiStreamDecoder({
       return {
         terminal,
         hasSourceText,
+        hasNamedTool,
         ...(nonTextOutput && { nonTextOutput }),
         addsThought,
         finish,

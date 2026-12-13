@@ -5,7 +5,8 @@ import {
   closeSupplierLease,
   closeWalletLease,
 } from "./lease-closure.ts";
-import type { AcquireHoldInput } from "./types.ts";
+import { initialSupplierHold } from "./supplier-reservations.ts";
+import type { AcquireHoldInput, SupplierHoldEntry } from "./types.ts";
 import { walletKey, supplierKey, walletLane } from "./funds.ts";
 
 type HoldAttachments = {
@@ -29,6 +30,7 @@ export type LeaseOptions = {
 
 export type FastHoldRequest = {
   input: AcquireHoldInput;
+  attempt: SupplierHoldEntry;
   customerAtoms: bigint;
   supplierAtoms: bigint;
   walletLease: ActiveWalletLease;
@@ -161,15 +163,10 @@ export function createLeaseManager(db: SQL, options: LeaseOptions, walletCloseBa
     notifyLocalSide(requestId, "supplier", detachedSupplierLeaseId, detachedSupplierAtoms);
   }
 
-  function rebindHoldAttempt(
-    requestId: string,
-    nextAttemptId: string,
-    nextChannelId: string,
-  ): void {
+  function rebindHoldAttempt(requestId: string, attempt: SupplierHoldEntry): void {
     const meta = leasedHolds.get(requestId)?.meta;
     if (!meta) return;
-    meta.attemptId = nextAttemptId;
-    meta.channelId = nextChannelId;
+    meta.attempt = attempt;
   }
 
   function forgetClosedWalletLease(leaseId: string): void {
@@ -439,6 +436,7 @@ export function createLeaseManager(db: SQL, options: LeaseOptions, walletCloseBa
       activeWl.freeInMemory >= cust &&
       activeSl.freeInMemory >= sup
     ) {
+      const attempt = initialSupplierHold(input, activeSl.cell, sup);
       activeWl.freeInMemory -= cust;
       activeWl.inFlightHolds++;
       activeWl.lastUsedAtMs = nowMs;
@@ -449,6 +447,7 @@ export function createLeaseManager(db: SQL, options: LeaseOptions, walletCloseBa
         input,
         customerAtoms: cust,
         supplierAtoms: sup,
+        attempt,
         walletLease: activeWl,
         supplierLease: activeSl,
       };

@@ -1,3 +1,4 @@
+import { MicroBatchQueue } from "./micro-batch.ts";
 import type { SQL } from "bun";
 import {
   detachHoldFromLeaseTx,
@@ -6,11 +7,21 @@ import {
   readWalletReserves,
   walletBacksSharedReservation,
 } from "./leases.ts";
-import type { HoldLotAllocation, SwitchSupplierInput, SwitchSupplierResult } from "./types.ts";
+import { resolveSupplierAttemptInTx } from "./supplier-attempt-resolution.ts";
+import { matchesSettlementAuthorization, priceSettlement } from "./settlement-pricing.ts";
+import type {
+  CommitTerminalInput,
+  DeliveryReview,
+  HoldLotAllocation,
+  SwitchSupplierInput,
+  SwitchSupplierResult,
+} from "./types.ts";
 import type { LeaseManager } from "./lease-manager.ts";
 import { releaseKeyReservationInTx } from "./key-spend.ts";
 import {
   isTransientPgConcurrencyError,
+  postgresState,
+  holdTemporarilyUnavailable,
   parseAtoms,
   readWalletLotReservations,
   withPgConcurrencyRetry,
@@ -29,7 +40,12 @@ import {
 } from "./funds.ts";
 import { createSupplierSwitchQueues } from "./supplier-switch-queues.ts";
 import { createSupplierSwitch } from "./supplier-switch.ts";
-import { lockExactCells, type CellTarget } from "./supplier-cell-locks.ts";
+import {
+  lockAvailableCells,
+  lockExactCells,
+  retryOutsideCustomerLocks,
+  type CellTarget,
+} from "./supplier-cell-locks.ts";
 import {
   allSupplierAttemptsKnown,
   backedSupplierCells,
@@ -109,6 +125,7 @@ export async function releaseHoldInTx(
   requestId: string,
   scope: "ALL" | "CUSTOMER" = "ALL",
   providerRequestIds?: ReadonlyMap<string, string>,
+  cellMode: "wait" | "defer" = "wait",
 ): Promise<HoldRelease> {
   const rows = await tx`
           SELECT request_id, wallet_id, api_key_id, key_reserved_atoms::text, held_atoms::text, credit_atoms::text, lot_allocations, supplier_holds::text, wallet_lease_id, supplier_lease_id, state
@@ -198,7 +215,10 @@ export async function releaseHoldInTx(
   const lotsById = await lockLotsById(tx, neededLotIds);
   const sharedReserves = (await readWalletReserves(tx, [wallet.id])).get(wallet.id);
 
-  const cells = await lockExactCells(tx, allCellTargets);
+  const cells =
+    cellMode === "defer"
+      ? await lockAvailableCells(tx, allCellTargets)
+      : await lockExactCells(tx, allCellTargets);
   const cellsByKey = new Map<string, SupplierCellRow>();
   for (const c of cells) cellsByKey.set(cellKey(c.account_id, c.currency, c.cell), c);
   const required = await readSupplierReserves(tx, cells);
@@ -311,10 +331,8 @@ export async function releaseHoldInTx(
   await insertJournalLines(tx, journals);
   await tx`
           UPDATE public.billing_holds
-          SET state = 'RELEASED', supplier_holds = ${updatedSup}::jsonb, closed_at = now(),
-            reconciliation_started_at = CASE
-              WHEN ${scope === "CUSTOMER"} AND ${updatedSup.some((entry) => entry?.state === "UNKNOWN")}
-              THEN COALESCE(reconciliation_started_at, now()) ELSE reconciliation_started_at END
+          SET state = 'RELEASED', supplier_holds = ${updatedSup}::jsonb, closed_at = now()
+            ${scope === "CUSTOMER" && hold.state === "HELD" && updatedSup.some((entry) => entry?.state === "UNKNOWN") ? tx`,reconciliation_started_at=COALESCE(reconciliation_started_at,now())` : tx``}
           WHERE request_id = ${requestId}
         `;
   return { released: true, ...(detachment ? { detachment } : {}) };
@@ -350,13 +368,21 @@ export function createHoldTransitions(
   leases: HoldTransitionLeaseHooks & Pick<LeaseManager, "trackHoldDetachment">,
   batchWindowMs = 2,
   maxBatchSize = 256,
+  maxBatchConcurrency = 4,
 ) {
   const { executeSingleSwitch } = createSupplierSwitch({ db, leases });
+  const singles = new MicroBatchQueue<Parameters<typeof executeSingleSwitch>, SwitchSupplierResult>(
+    async (jobs) => [await executeSingleSwitch(...jobs[0]!)],
+    1,
+    0,
+    maxBatchConcurrency,
+  );
+  const queueSingle = (...args: Parameters<typeof executeSingleSwitch>) => singles.enqueue(args);
 
   const { fastSwitchQueue, unknownSwitchQueue } = createSupplierSwitchQueues({
     db,
     leases,
-    executeSingleSwitch,
+    executeSingleSwitch: queueSingle,
     maxBatchSize,
     batchWindowMs,
   });
@@ -401,13 +427,19 @@ export function createHoldTransitions(
           message: "Invalid customer atoms",
         });
       }
-      const run = leases.trackHoldDetachment(input.request_id, () => {
-        if (reqCust === null && input.next_model === undefined) {
-          const queue = input.failed_outcome === "FAILED" ? fastSwitchQueue : unknownSwitchQueue;
-          return queue.enqueue({ input, nextSup });
-        }
-        return executeSingleSwitch(input, nextSup, reqCust);
-      });
+      const run = leases
+        .trackHoldDetachment(input.request_id, () => {
+          if (reqCust === null && input.next_model === undefined) {
+            const queue = input.failed_outcome === "FAILED" ? fastSwitchQueue : unknownSwitchQueue;
+            return queue.enqueue({ input, nextSup });
+          }
+          return queueSingle(input, nextSup, reqCust);
+        })
+        .catch((error: unknown) => {
+          if (isTransientPgConcurrencyError(error) || postgresState(error) === "57014")
+            return holdTemporarilyUnavailable();
+          throw error;
+        });
       pendingSwitches.add(run);
       const cleanup = () => {
         pendingSwitches.delete(run);
@@ -417,6 +449,7 @@ export function createHoldTransitions(
     },
     async drain(): Promise<void> {
       await Promise.all([
+        singles.drain(),
         fastSwitchQueue.drain(),
         unknownSwitchQueue.drain(),
         Promise.allSettled(pendingSwitches),
@@ -430,12 +463,23 @@ export function createHoldTransitions(
       diagnostics?: InferenceAttemptWrite,
     ): Promise<boolean> {
       const result = await runHoldTransition(requestId, () =>
-        withPgConcurrencyRetry(() =>
-          db.begin(async (tx) => {
-            const result = await releaseHoldInTx(tx, requestId, scope, providerRequestIds);
-            if (diagnostics) await writeInferenceAttempts(tx, [diagnostics]);
-            return result;
-          }),
+        retryOutsideCustomerLocks(
+          db,
+          () =>
+            withPgConcurrencyRetry(() =>
+              db.begin(async (tx) => {
+                const result = await releaseHoldInTx(
+                  tx,
+                  requestId,
+                  scope,
+                  providerRequestIds,
+                  "defer",
+                );
+                if (diagnostics) await writeInferenceAttempts(tx, [diagnostics]);
+                return result;
+              }),
+            ),
+          performance.now() + 12_000,
         ),
       );
       return result.released;
@@ -462,19 +506,25 @@ export function createHoldTransitions(
       reason?: ReconciliationReason,
       diagnostics?: InferenceAttemptWrite,
       rejectedAttemptId?: string,
+      delivery?: { reason: DeliveryReview["reason"]; measured?: CommitTerminalInput },
     ): Promise<boolean> {
       const result = await runHoldTransition(requestId, () =>
         withPgConcurrencyRetry(() =>
           db.begin(async (tx) => {
             const rows = await tx`
-            SELECT request_id, wallet_id, held_atoms::text, credit_atoms::text, lot_allocations, supplier_holds::text, wallet_lease_id, supplier_lease_id, state
+            SELECT request_id,billing_account_id,api_key_id, wallet_id, held_atoms::text, credit_atoms::text, lot_allocations, supplier_holds::text, wallet_lease_id, supplier_lease_id, state
             FROM public.billing_holds WHERE request_id = ${requestId} FOR NO KEY UPDATE
           `;
+            if (delivery && rows[0]?.state === "SETTLED") {
+              await tx`UPDATE public.billing_holds SET delivery_review=COALESCE(delivery_review,'{"reason":"UNCONFIRMED"}'::jsonb),
+                reconciliation_started_at=COALESCE(reconciliation_started_at,now()) WHERE request_id=${requestId}`;
+              return { marked: true };
+            }
             if (
               !rows.length ||
               (rows[0]!.state !== "HELD" &&
                 (rows[0]!.state !== "UNKNOWN" ||
-                  !(providerRequestIds?.size || reason || diagnostics)))
+                  !(providerRequestIds?.size || reason || diagnostics || delivery)))
             )
               return { marked: false };
             const h = rows[0]!;
@@ -505,6 +555,29 @@ export function createHoldTransitions(
               await flushDirtyCells(tx, cells);
               rejected.state = "RELEASED";
             }
+            const measured = delivery?.measured;
+            const last = supHolds.at(-1);
+            const confirmed =
+              measured &&
+              last &&
+              h.state === "HELD" &&
+              last.state === "HELD" &&
+              measured.request_id === requestId &&
+              measured.selected_attempt_id === last.attempt_id &&
+              measured.channel_id === last.channel_id &&
+              measured.supplier_currency === last.currency &&
+              matchesSettlementAuthorization(
+                measured,
+                last,
+                String(h.billing_account_id),
+                h.api_key_id ? String(h.api_key_id) : null,
+              );
+            if (measured && !confirmed)
+              throw new HoldFundingError("Delivery review does not match the authorized attempt");
+            if (last?.price_digests?.tiers && measured?.supplier_pricing_snapshot) {
+              last.cost_version_id = measured.cost_version_id;
+              last.supplier_pricing_snapshot = measured.supplier_pricing_snapshot;
+            }
             const unknown = supHolds.map((attempt) => {
               if (!attempt || (attempt.state !== "HELD" && attempt.state !== "UNKNOWN"))
                 return attempt;
@@ -517,16 +590,41 @@ export function createHoldTransitions(
                 state: "UNKNOWN",
               };
             });
+            const review = delivery
+              ? {
+                  reason: delivery.reason,
+                  ...(measured && {
+                    usage:
+                      (measured.customer_pricing_snapshot?.basis ?? measured.billing_basis) ===
+                        "INPUT_CHARACTERS" && measured.input_characters !== undefined
+                        ? { ...measured.usage, characters: measured.input_characters }
+                        : measured.usage,
+                  }),
+                }
+              : undefined;
             const reasonUpdate = reason
               ? tx`reconciliation_reason = COALESCE(reconciliation_reason, ${reason}),`
               : tx``;
             await tx`
             UPDATE public.billing_holds SET state = 'UNKNOWN', supplier_holds = ${unknown}::jsonb,
               ${reasonUpdate}
+              ${review ? tx`delivery_review=COALESCE(delivery_review,${review}::jsonb),` : tx``}
               reconciliation_started_at = COALESCE(reconciliation_started_at, now())
             WHERE request_id = ${requestId} AND state IN ('HELD','UNKNOWN')
           `;
             if (diagnostics) await writeInferenceAttempts(tx, [diagnostics]);
+            if (measured) {
+              const result = await resolveSupplierAttemptInTx(tx, {
+                request_id: requestId,
+                attempt_id: measured.selected_attempt_id,
+                action: "SETTLE",
+                supplier_cost_atoms: priceSettlement(measured).supplierAtoms.toString(),
+                evidence_ref: "usage:" + measured.selected_attempt_id,
+                actor: "gateway",
+                reason: "Measured supplier usage before delivery",
+              });
+              if (!result.ok) throw new HoldFundingError(result.code);
+            }
             return { marked: true, detachment };
           }),
         ),
@@ -535,6 +633,11 @@ export function createHoldTransitions(
     },
 
     async sweepTimedOutHolds(limit = 100): Promise<number> {
+      const deliveryReview = (
+        sql: SQL,
+      ) => sql`CASE WHEN h.operation<>'videos' AND h.delivery_review IS NULL AND EXISTS (
+        SELECT 1 FROM public.inference_request_logs l WHERE l.request_id=h.request_id AND (l.status IS NULL OR l.status>=400) AND (l.diagnostics->>'business_output') IS DISTINCT FROM 'true'
+      ) THEN '{"reason":"UNCONFIRMED"}'::jsonb ELSE h.delivery_review END`;
       const unleasedRows = await db<{ request_id: string }[]>`
         WITH expired AS MATERIALIZED (
           SELECT request_id
@@ -548,7 +651,8 @@ export function createHoldTransitions(
           FOR NO KEY UPDATE SKIP LOCKED
         )
         UPDATE public.billing_holds AS h
-        SET state = 'UNKNOWN', reconciliation_started_at = now(), reconciliation_reason = 'hold_expired'
+        SET state = 'UNKNOWN', reconciliation_started_at = now(), reconciliation_reason = 'hold_expired',
+            delivery_review=${deliveryReview(db)}
         FROM expired
         WHERE h.request_id = expired.request_id AND h.state = 'HELD'
         RETURNING h.request_id
@@ -611,8 +715,9 @@ export function createHoldTransitions(
                   { nowait: true },
                 );
                 await tx`
-                UPDATE public.billing_holds
-                SET state = 'UNKNOWN', reconciliation_started_at = now(), reconciliation_reason = 'hold_expired'
+                UPDATE public.billing_holds AS h
+                SET state = 'UNKNOWN', reconciliation_started_at = now(), reconciliation_reason = 'hold_expired',
+                    delivery_review=${deliveryReview(tx)}
                 WHERE request_id = ${requestId} AND state = 'HELD'
               `;
                 return { marked: true, detachment };

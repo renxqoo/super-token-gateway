@@ -3,11 +3,11 @@ import { GatewayError } from "@gateway/contracts";
 import type { Protocol } from "@gateway/ai/values";
 import {
   evaluateErrorRules,
+  classifyProviderResponseError,
   hasSseSubstantiveContent,
   isNamedStreamFailure,
   matchesMediaStreamTerminal,
   type MatchedProviderError,
-  parseProviderJson,
   parseProviderSseObject,
   requireWasmHooks,
   SSEParser,
@@ -103,9 +103,8 @@ export async function inspectStreamPrelude(
     let wasmState = "";
     let remainingWasmBytes = 1024 * 1024;
 
-    function checkRule(frame: SSEEvent, tolerateNonJson: boolean): boolean {
+    function checkProviderError(frame: SSEEvent, tolerateNonJson: boolean): boolean {
       if (
-        !checksProviderError ||
         !frame.data ||
         frame.data === "[DONE]" ||
         (matchesMediaStreamTerminal(mediaTerminal, frame.event) &&
@@ -118,7 +117,9 @@ export async function inspectStreamPrelude(
       } catch (error) {
         if (!tolerateNonJson) throw error;
       }
-      const match = evaluateErrorRules(upstreamStatus, data, errorRules);
+      const match =
+        evaluateErrorRules(upstreamStatus, data, errorRules) ??
+        classifyProviderResponseError(upstreamStatus, data, frame.event);
       if (!match) return false;
       observed.logicalError = match;
       observed.providerError = describeFailure?.(data);
@@ -134,7 +135,7 @@ export async function inspectStreamPrelude(
           if (namedFailure) return event;
           continue;
         }
-        if (checkRule(event, true)) return event;
+        if (checkProviderError(event, true)) return event;
         const failureBody = namedFailure ? parseProviderSseObject(event) : undefined;
         if (namedFailure) observeResponse(failureBody, event.event);
         const adaptationStarted = telemetry.routingProcessingStart;
@@ -204,20 +205,13 @@ export async function inspectStreamPrelude(
             }
             const frame = events.find((event) => {
               if (
+                checkProviderError(event, false) ||
                 isNamedStreamFailure(event.event) ||
                 matchesMediaStreamTerminal(mediaTerminal, event.event)
               )
                 return true;
               if (!event.data) return false;
               if (event.data === "[DONE]" || !tracedUpstreamProtocol) return true;
-              if (checksProviderError && event.data.trimStart().startsWith("{")) {
-                try {
-                  const parsed = parseProviderJson(event.data);
-                  if (evaluateErrorRules(upstreamStatus, parsed, errorRules)) return true;
-                } catch {
-                  return true;
-                }
-              }
               if (conversion && clientProtocol) {
                 try {
                   const frame = conversion.stream.consume(event, false);
@@ -254,7 +248,6 @@ export async function inspectStreamPrelude(
           "Upstream ended before sending a stream frame",
         );
       }
-      if (!isWasmStreamProvider && first) checkRule(first, false);
     } catch (err) {
       attempt.dispose();
       await upstreamBody?.cancel().catch(() => undefined);
@@ -331,7 +324,7 @@ export async function inspectStreamPrelude(
     if (logicalError) {
       const rejection = upstreamRejection(logicalError.retry_kind);
       telemetry.recordAttemptFailure(rejection.code, logicalError.retry_kind, providerError);
-      const failureKind = observeLogicalRejection(context, logicalError, rejection.code);
+      const failureKind = await observeLogicalRejection(context, logicalError, rejection.code);
       const outcome = rejectedOutcome(logicalError.execution === "NOT_EXECUTED");
       attempt.dispose();
       await upstreamBody?.cancel().catch(() => undefined);

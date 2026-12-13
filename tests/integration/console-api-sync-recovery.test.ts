@@ -1,7 +1,10 @@
 import { localConsoleTokenEnvironment } from "../../scripts/local-internal-auth.ts";
 import { SQL } from "bun";
 import { expect, test } from "bun:test";
-import { GATEWAY_CONSOLE_CONTRACT_REVISION } from "@gateway/contracts";
+import {
+  GATEWAY_CONSOLE_CONTRACT_PATH,
+  GATEWAY_CONSOLE_CONTRACT_REVISION,
+} from "@gateway/contracts";
 import {
   CONSOLE_SCHEMA_VERSION,
   assertConsoleSchemaVersion,
@@ -218,23 +221,32 @@ test("Console initializes an empty database and rejects an incompatible target",
   }
 });
 
-test("Console SIGTERM finishes even while a slow Gateway request is in flight", async () => {
-  const configured = await h.adminApi("POST", "/admin/v1/routes", adminAccess, {
-    model_name: "sync-gpt",
-    upstream_model: "shutdown",
-    channel_id: channelId,
-    operation_allowlist: ["chat"],
-    billing_price_id: customerPriceId,
-    cost_version_id: supplierPriceId,
-  });
-  expect(configured.status).toBe(201);
-  const started = Promise.withResolvers<void>();
+test.each([
+  ["SIGINT", "ready"],
+  ["SIGTERM", "ready"],
+  ["SIGTERM", "inflight"],
+] as const)("Console %s shuts down cleanly at %s", async (signal, stage) => {
+  if (stage === "inflight") {
+    const configured = await h.adminApi("POST", "/admin/v1/routes", adminAccess, {
+      model_name: "sync-gpt",
+      upstream_model: "shutdown",
+      channel_id: channelId,
+      operation_allowlist: ["chat"],
+      billing_price_id: customerPriceId,
+      cost_version_id: supplierPriceId,
+    });
+    expect(configured.status).toBe(201);
+  }
+  const started = Promise.withResolvers<string>();
   const releaseGateway = Promise.withResolvers<Response>();
   const upstream = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
-    fetch() {
-      started.resolve();
+    fetch(request) {
+      const { pathname } = new URL(request.url);
+      if (pathname === GATEWAY_CONSOLE_CONTRACT_PATH)
+        return Response.json({ console_contract_revision: GATEWAY_CONSOLE_CONTRACT_REVISION });
+      started.resolve(pathname);
       return releaseGateway.promise;
     },
   });
@@ -258,18 +270,22 @@ test("Console SIGTERM finishes even while a slow Gateway request is in flight", 
   try {
     const { value } = await reader.read();
     const { client_port } = JSON.parse(new TextDecoder().decode(value)) as { client_port: number };
-    pending = fetch(
-      `http://127.0.0.1:${client_port}/api/v1/models/sync-gpt?billing_account_id=${billingAccountId}`,
-      {
-        headers: { authorization: `Bearer ${customerAccess}` },
-      },
-    )
-      .then((response) => response.body?.cancel())
-      .catch(() => undefined);
-    expect(await Promise.race([started.promise.then(() => true), pending.then(() => false)])).toBe(
-      true,
-    );
-    child.kill("SIGTERM");
+    if (stage === "inflight") {
+      pending = fetch(
+        `http://127.0.0.1:${client_port}/api/v1/models/sync-gpt?billing_account_id=${billingAccountId}`,
+        {
+          headers: { authorization: `Bearer ${customerAccess}` },
+        },
+      )
+        .then((response) => response.body?.cancel())
+        .catch(() => undefined);
+      const path = await Promise.race([started.promise, pending.then(() => null)]);
+      if (!path) throw new Error("Console request ended before reaching Gateway");
+      expect(["/internal/v1/pricing/point-quotes", "/internal/v1/pricing-overrides"]).toContain(
+        path,
+      );
+    }
+    child.kill(signal);
     expect(await Promise.race([child.exited, Bun.sleep(6500).then(() => null)])).toBe(0);
   } finally {
     releaseGateway.resolve(Response.json({ items: [] }));

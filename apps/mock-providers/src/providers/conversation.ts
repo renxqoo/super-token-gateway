@@ -308,7 +308,13 @@ export function createConversationFixture(
                 type: "message",
                 role: "assistant",
                 status: "completed",
-                content: [{ type: "output_text", text: output, annotations: [] }],
+                content: [
+                  {
+                    type: "output_text",
+                    text: body.stream === true ? output.repeat(scenario.repeat ?? 1) : output,
+                    annotations: [],
+                  },
+                ],
               },
             ],
         ...(scenario.omitUsage

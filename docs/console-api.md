@@ -51,6 +51,12 @@ Console 创建和轮换计费账户的 API Key 时，Gateway 签发 `sk_` 加 43
 
 `GET /api/v1/meta` 的 `self_service_billing_unit` 返回自助开户单位。配置为 `POINTS` 时，个人工作空间的所有者可调用 `POST /api/v1/orgs/:orgId/billing-accounts` 并提交 `{"currency":"POINTS"}` 增开积分账户：首次开通返回 HTTP 201，已有积分账户时返回 HTTP 200 和该账户；未启用积分自助开户返回 HTTP 409 `points_unavailable`。积分账户不接受授信配置，授信接口返回 HTTP 409 `points_credit_unsupported`。Key 固定扣其所属账户。积分账户在模型市场读取按锚定价换算或显式配置的积分参考价。[积分与原币计费](../funds-and-billing.md#积分与原币计费)
 
+### 请求预扣策略
+
+`GET /admin/v1/finance/credit-policy/request-reservation` 返回生效版本、平台默认和范围规则。`PUT` 提交 `expected_revision`、`reason`、`default_policy` 和规则集合。设置 `dry_run` 时，返回计费账户、路由及渠道的匹配范围预览。版本冲突返回 `409 request_reservation_policy_conflict`。
+
+规则可同时约束计费账户、模型、操作、上游账户及渠道。`scope.operation` 和 `scope.channel_id` 均接受单值或非空、无重复的数组，例如 `["chat", "messages"]` 或多个渠道 UUID。每个字段内命中任一选项即可，字段之间须同时满足。省略字段时匹配该字段的全部选项。指定上游账户时，所选渠道必须全部属于该账户。预览中每条匹配路由只计一次。无匹配时使用平台默认。同一请求匹配多条范围规则时取交集，严格模式优先。常规模式可配置触发降额的资金侧和降额后的输出上限。可选的 `fit_omitted_output_to_context` 在全部命中规则同意时，让未指定上限的纯文本请求适配剩余窗口，显式超窗则提前拒绝。诊断中 `CONTEXT` 表示窗口，`SUPPLIER_RESERVE_LIMIT` 表示路由预扣上限，两者可同时出现。请求详情记录使用的版本、规则、降额原因及实际发送的输出上限。开发者可通过响应头 `x-gateway-clamped-max-tokens` 读取缩短后的输出上限。
+
 ### 积分锚定价、商品与订单
 
 管理端「积分运营」菜单提供积分订单、商品与定价、销售与预收三个页面，接口均位于 `/admin/v1/finance`，需要平台管理员。
@@ -148,12 +154,15 @@ Console 创建和轮换计费账户的 API Key 时，Gateway 签发 `sk_` 加 43
 - `PUT /admin/v1/channels/:id/runtime-override`：设置渠道运行时覆盖（`NORMAL` / `DRAINED` / `DEWEIGHTED`、`weight_factor`、`expires_at`、`reason`），不改动静态 `channels.enabled`，经配置纪元广播全节点即时生效。
 - `POST /admin/v1/channels/:id/test` 支持可选 `probe_mode`（`models` / `chat_minimal`）与 `recover_on_success`（探测成功时将 `OPEN` / 隔离渠道平滑切入慢启动恢复）。
 - `GET /admin/v1/request-logs` 新增按 `channel_id` 与 `failure_kind` 筛选，便于从渠道健康监控面板一键钻取失败请求。
+- `GET /admin/v1/request-logs` 支持用完整的 `user_id` 筛选。筛选在游标分页前执行，个人 Key 按经核实的账户所有者归属，企业 Key 按绑定成员归属。结果中的 `request_user.id` 对应管理端用户详情。
 
 Outbox 推送成功时返回 `ok`、`received` 和 `ingested`，告警结果随后写入告警记录。`CONSOLE_ALERT_EVALUATION_INTERVAL_MS` 控制评估周期，`CONSOLE_ALERT_DELIVERY_INTERVAL_MS` 控制 Webhook 投递周期。关闭 Webhook 投递时，后台仍默认每 5 秒评估一次。
 
 平台可按渠道启用上游用量监控。策略配置、运维告警和人工处置接口见 [ADR 0014](decisions/0014-upstream-usage-monitoring.md#配置和发布)。
 
 构建产物包含 `dist/console-api/main.js` 和 `dist/tools/console-migrate.js`。为 Console 准备独立数据库，配置 `CONSOLE_DATABASE_URL`、Gateway 内部 URL 和服务凭证、`OUTBOX_WEBHOOK_TOKEN`。先执行迁移，再启动 Console。源码运行入口分别为 `bun run console:migrate` 和 `bun run console`。Gateway 对外 URL 通过 `GATEWAY_PUBLIC_URL` 提供给客户端示例。
+
+Console 在注册 `SIGINT` 和 `SIGTERM` 处理器后公布监听端口。收到停机信号后，服务器等待在途请求最多 4 秒，再强制关闭剩余连接，继续回收运行时资源。
 
 Gateway 和 Console 使用同一源码版本或同一批构建产物。先启动 Gateway，再启动 Console。Console 用已有运维凭证读取 Gateway 的 `GET /internal/v1/console-contract`，校验 `console_contract_revision`。发现契约版本不匹配时，Console 启动失败并报告 `gateway_incompatible_api`。两个 Console 监听的 `/readyz` 要求 Console 数据库可写且 Gateway 契约探测成功。暂时无法连接 Gateway 时，进程可以启动并在连接恢复后就绪。变更 Console 依赖的不兼容内网契约时，应在共享定义中递增版本。
 
@@ -165,7 +174,7 @@ Gateway 私网目录使用 `PUT /internal/v1/billing-accounts`。账单、Outbox
 
 - 客户用 `POST /api/v1/enterprise-applications` 提交企业名称、币种和用途。平台通过 `/admin/v1/enterprise-applications/:id/decision` 审批，通过并完成同步后开通企业。客户直接创建组织的旧路由已删除。
 - 管理员通过 `POST /admin/v1/users` 直接创建待激活客户账号，通过 `POST /admin/v1/user-invitations` 向新邮箱或待激活客户发送激活邮件。用户设置自己的密码，激活时保留已创建的账号 ID。通过 `POST /admin/v1/enterprise-openings` 可为活跃用户代开，或指定邮箱并等用户激活。对于已激活或已停用账号，平台管理员可通过 `POST /admin/v1/users/:userId/reset-password`（不可重置当前登录管理员自身）或运维命令行 `bun run console:reset-password -- --email <email> --password <password>` 重置密码并立即撤销该用户全部现有登录会话，同时记录审计日志。
-- 管理员通过 `GET /admin/v1/users/:userId` 查询账号概览及按组织分组的计费账户和成员资格。成员离开后保留历史资格 ID，重新加入时原记录仍可查询。管理端以计费账户和 `member_id` 查询逐笔分配及该资格在账户中的累计发放额度。累计包含已收回和已过期的原始发放金额，与分页大小无关。
+- 管理员通过 `GET /admin/v1/users/:userId` 查询账号概览及按组织分组的计费账户和成员资格。个人计费账户的 `wallet.available_atoms` 来自网关钱包。托管企业账户的 `member_quota` 按当前成员资格和计费账户返回可用、已用和累计发放额度，标记 `ASSIGNED`、`UNASSIGNED` 或 `UNAVAILABLE`。没有当前托管成员资格的账户返回 `null`，历史资格的逐笔记录通过计费账户和历史 `member_id` 查询。累计发放包含已收回和已过期的原始发放金额，与分页大小无关。
 - 管理员可为 `GET /admin/v1/orgs/:orgId/members` 传入该组织的托管 `billing_account_id`，企业 `OWNER` 与 `FINANCE` 也可为客户侧 `GET /api/v1/orgs/:orgId/members` 传入 `include_quotas=true`（及可选 `billing_account_id`），按所选账户查询当前页成员的额度摘要。可用额度扣除在途预扣并排除已收回和过期金额，已用为账本已消费金额，总额度为该成员资格的累计发放金额。当前页通过一次只读 Gateway 查询取得摘要。
   Gateway 暂不可用或计费币种与 Console 不一致时，响应保留成员列表并标记额度暂不可用。
 - 企业 `OWNER` 邀请成员。成员以受邀邮箱登录确认并完成 Gateway 同步后才进入可分配名单。成员邀请有效期 7 天，账号激活邮件 24 小时有效。过期邀请可重发，同一链接只完成一次加入或激活。企业成员接受邀请可重试，响应始终引用原成员资格。邮箱存在有效激活邀请时，从邀请链接激活。
@@ -277,9 +286,11 @@ Worker 按账户、渠道、币种和上游请求 ID 唯一匹配。已知歧义
 
 在发布前可以用 `POST /admin/v1/upstream-accounts/:id/accounting-connections/:source/test` 检查配置。检查按已选方式验证余额、回执样本或只读查询。填写原始回执正文和签名头可验证签名。实时查单测试所使用的只读凭据需要同时部署到 Gateway 和 Worker。测试不启用连接，也不写入回执或账本。
 
-轮询提供逐单查询和账单批量补拉两种方式。批量补拉用 `poll.page.items_path` 指定记录列表。可用 `poll.page.filter` 按字段与值筛选消费记录。接口提供游标时，同时映射 `next_cursor_path` 和 `cursor_parameter`。每页最多 1000 条和 1 MiB，Worker 在整页持久化后推进游标。没有游标的接口只能补拉该接口持续保留且返回的记录。通知后取证使用按请求 ID 查单。平台保存每个连接版本的检查结果、游标及回执处理进度。
+Worker 独立调度外部查询与本地回执入账。对同类任务按应查时间排序，逐单查询可在 `WORKER_RECONCILIATION_BATCH` 预算内继续查同一来源的其他待查单。整数型供应商请求 ID 按原始 JSON 数字字面量匹配。轮询提供逐单查询和账单批量补拉两种方式。批量补拉用 `poll.page.items_path` 指定记录列表。可用 `poll.page.filter` 按字段与值筛选消费记录。接口提供游标时，同时映射 `next_cursor_path` 和 `cursor_parameter`。每页最多 1000 条和 1 MiB，Worker 在整页持久化后推进游标。没有游标的接口只能补拉该接口持续保留且返回的记录。通知后取证使用按请求 ID 查单。平台保存每个连接版本的检查结果、游标及回执处理进度。
 
 自动匹配要求上游在账户和渠道范围内提供稳定、唯一的供应商请求 ID，并支持逐笔确认。汇总额度保留原始单位，账户页区分最后成功观测、数据过期和最近一次失败。中转站如果以整数额度给出逐笔费用，可使用 `scaled_integer` 和 `cost_divisor` 按双方确认的原币种比例精确转换。先用实际请求核对响应标识与账单中的请求 ID。只提供账单导出的上游可按结算币种导入 CSV，字段为 `provider_request_id`、`evidence_ref` 和 `amount`。
+
+`GET /admin/v1/finance/reconciliation/cases` 的 `review` 筛选和 `counts.review` 同时纳入凭证复核、交付复核、已达 15 分钟的待对账。每项返回 `delivery_review` 和 `overdue`，请求详情的预扣对象使用 `deliveryReview`。概览沿用 `receipt_reviews_pending` 返回这一分类的请求数。`POST /admin/v1/finance/requests/:requestId/resolve` 接受 `OPEN_REVIEW` 登记已扣款请求的客户侧交付证据。`reason` 填证据摘要。仅适用于未复核的非视频、非策略阻断账单，相同操作者和证据重试返回原结果，不能改写证据或重新开启已结束的复核。`deliveryReview.report` 保存 `actor`、`reason` 和 `reported_at`。已扣款交付复核接受 `CONFIRM_CHARGE` 和 `REFUND_REMAINDER`，只传 `action` 和 `reason`。未扣款的 `RELEASE`、`SETTLE` 及[交付复核流程](inference-errors-and-reconciliation.md#待对账怎么处理)由账本校验。
 
 财务人员可在账户详情重试已过期的匹配、核对并关联实际请求与尝试，或归档回执。关联冲突时显式选择采用的证据。处置绑定回执版本并记录操作者、原因和当时的冲突内容。已处置的相同证据重投可幂等处理，后续新冲突仍进入复核。归档不产生扣款。
 
@@ -303,6 +314,8 @@ Worker 按账户、渠道、币种和上游请求 ID 唯一匹配。已知歧义
 - Playground 自动签发的 Key 使用计费账户的开发者 Key 数量与消费上限。临时 Key 30 分钟到期，可从计费账户的 Key 列表吊销。已到期的 Key 不计入活动上限。
 - **新增管理侧接口（`routes/admin-parity.ts`、`admin-reconciliation.ts`、`admin-finance-export.ts`）**：`GET /admin/v1/gateway/health`、`GET/PUT /admin/v1/pricing-modifiers`、`GET/POST /admin/v1/fx-rates`、`POST /admin/v1/pricing/simulate`、`POST /admin/v1/finance/reconciliation/receipts(/:attemptId/review)`、`GET /admin/v1/finance/statements/suppliers`、`GET /admin/v1/finance/statements/customers`、`GET /admin/v1/finance/export`、`GET /admin/v1/plugin-releases/:releaseId`、`POST /admin/v1/plugins/:pluginId/test`、`GET /admin/v1/orgs(/:orgId)`、`GET /admin/v1/enterprise-openings`、`GET/PATCH/DELETE /admin/v1/api-keys`、`GET /admin/v1/analytics/timeseries`、`POST /admin/v1/channels/:id/test` 与 `POST /admin/v1/playground/completions`。
 - **财务对账工作台增强**：`GET /admin/v1/finance/reconciliation/cases` 支持服务端分页（`limit`/`offset`）、分类筛选（`filter=all|unknown|overrun|review|released`）以及按 `billing_account_id`、`account_id`、`channel_id`、`request_id`、`min_age_days` 筛选，并返回上游账户/渠道名称与精确分类计数 `counts`（同时用于 `GET /admin/v1/overview/action-items` 的 `reconciliation_pending`、`supplier_overruns_pending`、`receipt_reviews_pending`）。`GET /admin/v1/finance/statements/suppliers` 与 `GET /admin/v1/finance/statements/customers` 基于复式账本按原币种/计费单位提供期初到期末勾稽对账单；`GET /admin/v1/finance/export` 支持按当前筛选条件流式导出 `charges`、`transactions`、`ledger_entries`、`supplier_statement`、`customer_statement` 与 `enterprise_overruns` 全量 CSV；`GET /admin/v1/finance/enterprise-overruns` 支持 `from`/`to` 筛选并附带归属成员姓名、邮箱与按币种汇总。
+
+开发者门户 Playground 按目录顺序从支持当前操作的模型中选取默认值，清空输入后沿用同一规则。双模型对比优先选择另一个兼容型号。没有兼容项时不自动填入其他协议的型号。手填名称和显式选择仍然有效。界面、预设和调用使用同一基础模型名，调用时再应用路由后缀。
 
 开发者门户与管理端的 Playground 优先使用顶层 `stream` 选择流式或非流式响应。缺省时读取 `body.stream`。Gemini 流式调用转发到 `streamGenerateContent`，普通调用转发到 `generateContent`。Gemini 转发时从原生请求体移除 `stream`。客户端断开连接后，Console 会取消到 Gateway 的转发。开发者门户切换计费账户时清空当前对话和手工输入的密钥。
 

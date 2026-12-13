@@ -1,3 +1,4 @@
+import { publicRequestLog } from "./inference-request-log.ts";
 import type { Hono, Context } from "hono";
 import type { SQL } from "bun";
 import { GatewayError } from "@gateway/contracts";
@@ -169,16 +170,26 @@ async function authenticatePublicMetadata(
     peerOf(c),
     proxyDeps.state,
   );
+  const requestLog = publicRequestLog(c.req.raw);
+  if (requestLog) {
+    requestLog.identity = {
+      billingAccountId: auth.billingAccount.id,
+      apiKeyId: auth.key.id,
+      memberId: auth.key.enterprise_member_id ?? null,
+    };
+  }
   const check = proxyDeps.checkConsoleAdmission(auth.billingAccount, auth.key);
   if (check) await check;
   return { snap, ...auth };
 }
 
 function metadataErrorResponse(c: Context, operation: Operation, err: unknown) {
-  const requestId = crypto.randomUUID();
+  const requestLog = publicRequestLog(c.req.raw);
+  const requestId = requestLog?.id ?? crypto.randomUUID();
   const status = err instanceof ModelError ? err.status : 500;
   const code = err instanceof ModelError ? err.code : "internal_error";
   const message = err instanceof ModelError ? err.message : "Internal gateway error";
+  if (requestLog) requestLog.error = { code, message };
   return c.json(formatProtocolError(operation, status, code, message, requestId), status as 400, {
     "x-request-id": requestId,
   });
@@ -576,7 +587,7 @@ export function registerPublicMetadataRoutes(publicApp: Hono, deps: PublicMetada
           provider_name: logEntry?.channel ?? null,
           operation: charge?.operation ?? hold?.operation ?? null,
           status: charge?.outcome ?? hold?.state ?? "UNKNOWN",
-          latency_ms: logEntry?.duration_ms ?? null,
+          latency_ms: typeof logEntry?.status !== "number" ? null : logEntry.duration_ms,
           tokens_prompt: Number(usage.input_tokens ?? 0),
           tokens_completion: Number(usage.output_tokens ?? 0),
           tokens_cached: Number(usage.cached_input_tokens ?? 0),

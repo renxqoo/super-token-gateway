@@ -14,6 +14,7 @@ import {
 } from "../protocol/usage.ts";
 import {
   applyResponseTransforms,
+  classifyProviderResponseError,
   evaluateErrorRules,
   mergeUsageWithAliases,
   type MatchedProviderError,
@@ -39,7 +40,9 @@ export function inspectProviderUnaryResponse(
   wasmContext?: () => WasmCallContext,
 ): Inspection | Promise<Inspection> {
   const provider = prepared.resolvedProvider;
-  const error = evaluateErrorRules(raw.status, raw.body, prepared.mergedOverrides.error_rules);
+  const error =
+    evaluateErrorRules(raw.status, raw.body, prepared.mergedOverrides.error_rules) ??
+    classifyProviderResponseError(raw.status, raw.body);
   if (error || provider.kind !== "WASM" || !provider.config.hooks.includes("adapt_response")) {
     return { error };
   }
@@ -127,7 +130,13 @@ export function createProviderUnaryBody(
           chatReasoningPath,
           thinkingDisplay,
         );
-        body = encodeResponse(completion, operation, model);
+        body = encodeResponse(
+          completion,
+          operation,
+          model,
+          undefined,
+          prepared.responsesToolBindings,
+        );
         modified = true;
       } else {
         if (isReviewedOperation(operation)) assertSuccessfulResponse(adaptedBody, operation);
@@ -144,6 +153,7 @@ export function createProviderUnaryBody(
           adaptedBody,
           wasm?.body === undefined ? (upstreamProtocol ?? operation) : operation,
           chatReasoningPath,
+          usage,
         )
       )
         throw new ModelError(

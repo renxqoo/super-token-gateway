@@ -310,13 +310,23 @@ export function registerGatewayRoutingCases() {
       expect(probeJson.choices[0]!.message.content).toBe("from-primary");
       expect(primaryCalls).toBe(4);
 
+      const afterRecovery = await invokeChat();
+      const followupBody = await afterRecovery.text();
+      expect(afterRecovery.status, followupBody).toBe(200);
+      expect(afterRecovery.headers.get("x-gateway-channel")).toBe("primary-ch");
+      expect(JSON.parse(followupBody)).toMatchObject({
+        choices: [{ message: { content: "from-primary" } }],
+      });
+      expect(primaryCalls).toBe(5);
+      expect(backupCalls).toBe(4);
+
       const { data: wallet } = await internalCall(
         runtime.internalApp,
         "GET",
         `/internal/v1/wallets/${billingAccountId}?currency=PTS`,
       );
       expect(wallet.reserved_atoms).toBe("0");
-      expect(wallet.spent_atoms).toBe(String(4 * (10 * 15 + 5 * 30) + 1 * (10 * 10 + 5 * 20)));
+      expect(wallet.spent_atoms).toBe(String(4 * (10 * 15 + 5 * 30) + 2 * (10 * 10 + 5 * 20)));
 
       const { data: primarySup } = await internalCall(
         runtime.internalApp,
@@ -324,7 +334,7 @@ export function registerGatewayRoutingCases() {
         `/internal/v1/upstream-accounts/${accPrimary.id}/balance?currency=USD`,
       );
       expect(primarySup.reserved_atoms).toBe("0");
-      expect(primarySup.spent_atoms).toBe(String(10 * 2 + 5 * 4));
+      expect(primarySup.spent_atoms).toBe(String(2 * (10 * 2 + 5 * 4)));
 
       const { data: backupSup } = await internalCall(
         runtime.internalApp,

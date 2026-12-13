@@ -71,6 +71,11 @@ export function createSupplierFundingCooldowns(publish: (event: SupplierFundingE
         (denial) => denial.expires_at_epoch_ms > now && BigInt(denial.rejected_atoms) <= requested,
       );
     },
+    discardHint(hint: FundingDenial, heldAtoms: bigint) {
+      if (heldAtoms < BigInt(hint.rejected_atoms)) return;
+      const scope = accounts.get(hint.account_id)?.get(hint.currency);
+      if (scope) scope.denials = scope.denials.filter((denial) => denial !== hint);
+    },
     activeForAccount(accountId: string, now = Date.now()) {
       prune(now);
       return [...(accounts.get(accountId)?.values() ?? [])].flatMap(({ denials }) => {

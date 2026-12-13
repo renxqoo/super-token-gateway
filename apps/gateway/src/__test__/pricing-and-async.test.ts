@@ -606,7 +606,7 @@ test("published multiplier changes take effect in reservation quotes while in-fl
           3,
           effective.cacheKey,
         );
-        expect(quote, `epoch=${snapshot.epoch} account=${id}`).toBe(expected);
+        expect(quote.amount_atoms, `epoch=${snapshot.epoch} account=${id}`).toBe(expected);
       }
     }
   } finally {

@@ -1,7 +1,10 @@
-import { authorizationForPrice } from "./authorization.ts";
+import {
+  authorizeMeasurement,
+  reservationAuthorization,
+  supplierSettlementSnapshot,
+} from "./authorization.ts";
 import {
   hasMessagePricingMismatch,
-  hostedToolCallLimit,
   inspectMeteredRequestSignals,
   measureReservationInput,
 } from "@gateway/ai";
@@ -19,9 +22,10 @@ import {
   quoteSnapshotReservation,
   type Rational,
   type ReservationMeasurement,
+  type ReservationQuote,
   type ReservationOutputBound,
 } from "@gateway/kernel";
-import { isConversationalOperation, type Dimension, ModelError } from "@gateway/ai/values";
+import { type Dimension, ModelError } from "@gateway/ai/values";
 import { resolveAttemptPricing, type EffectiveCustomerPrice } from "../pricing.ts";
 import { fastUuid, type HydratedCandidate } from "../proxy-state.ts";
 import type { InferenceRequest } from "./types.ts";
@@ -42,7 +46,7 @@ export function mapHoldError(code: string, message: string): GatewayError {
     return new GatewayError(403, code, message);
   }
   if (code === "idempotency_conflict") return new GatewayError(409, code, message);
-  if (code === "ledger_busy" || code === "hold_not_active") {
+  if (["ledger_busy", "hold_not_active", "risk_budget_exhausted"].includes(code)) {
     return new GatewayError(503, code, message);
   }
   if (code === "supplier_unavailable" || code === "supplier_insufficient_balance") {
@@ -96,33 +100,15 @@ function validateProviderPrice(
   }
 }
 
-type AttemptQuote = {
+export type AttemptQuote = {
   candidate: HydratedCandidate;
   customer: EffectiveCustomerPrice;
   customerAtoms: string;
   supplierAtoms: string;
+  customerQuote?: ReservationQuote;
+  supplierQuote?: ReservationQuote;
   outputBound?: ReservationOutputBound;
 };
-
-function authorizeMeasurement(
-  customer: EffectiveCustomerPrice,
-  measurement: ReservationMeasurement,
-): ReservationMeasurement {
-  const authorizedHostedTools = customer.meteredAllowedHostedTools ?? null;
-  const maxToolCalls: ReservationMeasurement["maxToolCalls"] = {};
-  if (customer.hostedToolLimits && authorizedHostedTools) {
-    for (const dimension of authorizedHostedTools) {
-      const cap = hostedToolCallLimit(customer.hostedToolLimits, dimension);
-      if (cap !== undefined) maxToolCalls[dimension] = cap;
-    }
-  }
-  return {
-    ...measurement,
-    authorizedHostedTools,
-    maxToolCalls,
-    maxTotalToolCalls: customer.hostedToolLimits?.total,
-  };
-}
 
 function fundingCooldownMsFor(channelPolicy: Record<string, unknown> | undefined): number {
   const q =
@@ -141,13 +127,42 @@ function fundingScope(quote: AttemptQuote) {
   };
 }
 
-type HoldDisposition = "release" | "release_customer" | "unknown";
+type HoldDisposition = "release" | "unknown";
 
 export class InferenceAccounting {
+  private reviewMeasured: CommitTerminalInput | undefined;
+  private reviewPending = false;
+  private exemptFromReview = false;
+  get hasBusinessOutput() {
+    return this.telemetry.businessOutput;
+  }
+  noteBusinessOutput() {
+    this.telemetry.businessOutput = true;
+  }
+  async reviewUnconfirmedDelivery() {
+    if (
+      this.hold !== "settled" ||
+      this.telemetry.businessOutput ||
+      this.exemptFromReview ||
+      this.reviewPending
+    )
+      return;
+    this.reviewPending = true;
+    const { requestId, deps } = this.request;
+    try {
+      await deps.ledger.markUnknown(requestId, undefined, undefined, undefined, undefined, {
+        reason: "UNCONFIRMED",
+      });
+    } catch (error) {
+      this.reviewPending = false;
+      deps.metrics.ledgerCommitFailures++;
+      throw error;
+    }
+  }
   private heldCustomerAtoms = 0n;
   private heldSupplierAtoms = 0n;
   private acquired = false;
-  private hold: "none" | "held" | "settled" | "deferred" = "none";
+  private hold: "none" | "held" | "settled" | "finalized" | "deferred" = "none";
   private finalizing: Promise<boolean> | undefined;
   private dispatched = false;
   private _unknownAttempt = false;
@@ -163,6 +178,7 @@ export class InferenceAccounting {
   constructor(
     private request: InferenceRequest,
     private readonly telemetry: InferenceTelemetry,
+    private readonly admissionSignal: AbortSignal,
   ) {}
 
   useModelRequest(request: InferenceRequest): void {
@@ -194,15 +210,15 @@ export class InferenceAccounting {
             reason,
             diagnostics,
             knownFailedAttempt,
+            this.telemetry.businessOutput || this.request.operation === "videos"
+              ? undefined
+              : {
+                  reason: reason === "ledger_commit_unconfirmed" ? "UNCONFIRMED" : "NO_OUTPUT",
+                  ...(attempt === 0 && this.reviewMeasured && { measured: this.reviewMeasured }),
+                },
           );
-        else
-          await ledger.releaseHold(
-            requestId,
-            mode === "release_customer" ? "CUSTOMER" : "ALL",
-            this.providerRequestIds,
-            diagnostics,
-          );
-        this.hold = "settled";
+        else await ledger.releaseHold(requestId, "ALL", this.providerRequestIds, diagnostics);
+        this.hold = "finalized";
         return true;
       } catch {
         if (attempt === 0) await Bun.sleep(15);
@@ -213,7 +229,8 @@ export class InferenceAccounting {
   }
 
   finalizeHold(mode: HoldDisposition): Promise<boolean> {
-    if (this.hold === "none" || this.hold === "settled") return Promise.resolve(true);
+    if (this.hold === "none" || this.hold === "settled" || this.hold === "finalized")
+      return Promise.resolve(true);
     return (this.finalizing ??= this.finalize(mode).finally(() => {
       this.finalizing = undefined;
     }));
@@ -272,14 +289,14 @@ export class InferenceAccounting {
     try {
       const customer = this.resolvePrice(candidate);
       return BigInt(
-        this.quoteCustomerAtoms(
+        this.quoteCustomer(
           customer,
           authorizeMeasurement(customer, {
             ...measureReservationInput(operation, clientBody, initialChars),
             estimatedInputTokens:
               initialChars === undefined ? undefined : Math.max(1, Math.ceil(initialChars / 4)),
           }),
-        ),
+        ).amount_atoms,
       );
     } catch (error) {
       if (
@@ -292,14 +309,14 @@ export class InferenceAccounting {
     }
   }
 
-  private quoteCustomerAtoms(
+  private quoteCustomer(
     customer: EffectiveCustomerPrice,
     measurement: ReservationMeasurement,
     outputBound: ReservationOutputBound = this.request.outputBound,
   ) {
     const { state, snap } = this.request;
     return customer.customerSnapshot
-      ? quoteSnapshotReservation(customer.customerSnapshot, measurement, outputBound).amount_atoms
+      ? quoteSnapshotReservation(customer.customerSnapshot, measurement, outputBound)
       : state.quoteForPrice(
           snap.epoch,
           customer.price,
@@ -318,20 +335,24 @@ export class InferenceAccounting {
     const { state, snap } = this.request;
     const authorizedMeasurement = authorizeMeasurement(customer, measurement);
     const quoteSnapshot = (snapshot: NonNullable<EffectiveCustomerPrice["supplierSnapshot"]>) =>
-      quoteSnapshotReservation(snapshot, authorizedMeasurement, outputBound).amount_atoms;
-    let supplierAtoms = customer.supplierSnapshot
+      quoteSnapshotReservation(snapshot, authorizedMeasurement, outputBound);
+    let supplierQuote = customer.supplierSnapshot
       ? quoteSnapshot(customer.supplierSnapshot)
       : state.quoteForPrice(snap.epoch, candidate.costPrice, authorizedMeasurement, outputBound);
     for (const snapshot of customer.supplierTierSnapshots?.values() ?? []) {
       const alternative = quoteSnapshot(snapshot);
-      if (BigInt(alternative) > BigInt(supplierAtoms)) supplierAtoms = alternative;
+      if (BigInt(alternative.amount_atoms) > BigInt(supplierQuote.amount_atoms))
+        supplierQuote = alternative;
     }
+    const customerQuote = this.quoteCustomer(customer, authorizedMeasurement, outputBound);
     return {
       candidate,
       customer,
       outputBound,
-      customerAtoms: this.quoteCustomerAtoms(customer, authorizedMeasurement, outputBound),
-      supplierAtoms,
+      customerQuote,
+      supplierQuote,
+      customerAtoms: customerQuote.amount_atoms,
+      supplierAtoms: supplierQuote.amount_atoms,
     };
   }
 
@@ -356,18 +377,19 @@ export class InferenceAccounting {
     );
   }
 
-  private recordFundingDenial(
-    quote: AttemptQuote,
-    funding: SupplierFundingObservation | undefined,
-  ) {
+  recordFundingDenial(quote: AttemptQuote, funding: SupplierFundingObservation | undefined) {
     if (!funding) return;
     const { accountId, currency } = fundingScope(quote);
-    this.request.deps.cluster.supplierFunding.record({
+    const cooldowns = this.request.deps.cluster.supplierFunding;
+    if (cooldowns.hint(accountId, currency, funding.rejected_atoms)?.revision === funding.revision)
+      return;
+    cooldowns.record({
       kind: "denied",
       account_id: accountId,
       currency,
       channel_id: quote.candidate.channel.id,
-      ...funding,
+      revision: funding.revision,
+      rejected_atoms: funding.rejected_atoms,
       expires_at_epoch_ms:
         Date.now() + fundingCooldownMsFor(quote.candidate.channel.routing_policy),
     });
@@ -381,12 +403,11 @@ export class InferenceAccounting {
   ) {
     const { deps, requestId, operation, billingAccount, key, model } = this.request;
     const { candidate, customer, customerAtoms, supplierAtoms } = quote;
-    const usageAuthorization = authorizationForPrice(
+    const { usageAuthorization, pricingTerms } = reservationAuthorization(
       customer,
       candidate.costPrice,
-      typeof quote.outputBound === "number" && isConversationalOperation(operation)
-        ? String(quote.outputBound)
-        : undefined,
+      operation,
+      quote.outputBound,
     );
     let clampedSupplierAtoms: string | undefined;
     const trackedClamp: AcquireHoldInput["clamp_to_budget"] = clampToBudget
@@ -399,9 +420,14 @@ export class InferenceAccounting {
     const { accountId, currency } = fundingScope(quote);
     const hint = deps.cluster.supplierFunding.hint(accountId, currency, supplierAtoms);
     const result = await deps.ledger.acquireHold({
+      admission: {
+        signal: this.admissionSignal,
+        deadline: this.request.firstByteDeadlineMs ?? undefined,
+      },
       request_id: requestId,
       attempt_id: attemptId,
       usage_authorization: usageAuthorization,
+      pricing_terms: pricingTerms,
       billing_account_id: billingAccount.id,
       api_key_id: key.id,
       pricing_override_id: customer.overrideId,
@@ -453,9 +479,8 @@ export class InferenceAccounting {
           ? clampedSupplierAtoms
           : supplierAtoms,
       );
+      if (hint) deps.cluster.supplierFunding.discardHint(hint, this.heldSupplierAtoms);
     }
-    if (!result.ok && result.code === "supplier_insufficient_balance")
-      this.recordFundingDenial(quote, result.funding);
     return result;
   }
 
@@ -482,12 +507,11 @@ export class InferenceAccounting {
   ) {
     const { deps, requestId, model, operation } = this.request;
     const { candidate, customer, customerAtoms, supplierAtoms } = quote;
-    const usageAuthorization = authorizationForPrice(
+    const { usageAuthorization, pricingTerms } = reservationAuthorization(
       customer,
       candidate.costPrice,
-      typeof quote.outputBound === "number" && isConversationalOperation(operation)
-        ? String(quote.outputBound)
-        : undefined,
+      operation,
+      quote.outputBound,
     );
     const switchingModel = this.heldModel !== model.name;
     const providerRequestId = this.providerRequestIds?.get(previous.attemptId);
@@ -501,6 +525,7 @@ export class InferenceAccounting {
         }
       : undefined;
     const { accountId, currency } = fundingScope(quote);
+    const hint = deps.cluster.supplierFunding.hint(accountId, currency, supplierAtoms);
     const result = await deps.ledger.switchSupplierAttempt({
       request_id: requestId,
       failed_attempt_id: previous.attemptId,
@@ -508,6 +533,7 @@ export class InferenceAccounting {
       ...(diagnostics && { failed_diagnostics: diagnostics }),
       next_attempt_id: nextAttemptId,
       next_usage_authorization: usageAuthorization,
+      next_pricing_terms: pricingTerms,
       ...(switchingModel ? { next_model: model.name } : {}),
       next_account_id: accountId,
       next_channel_id: candidate.channel.id,
@@ -544,9 +570,8 @@ export class InferenceAccounting {
           ? clampedSupplierAtoms
           : supplierAtoms,
       );
+      if (hint) deps.cluster.supplierFunding.discardHint(hint, this.heldSupplierAtoms);
     }
-    if (!result.ok && result.code === "supplier_insufficient_balance")
-      this.recordFundingDenial(quote, result.funding);
     return result;
   }
 
@@ -635,12 +660,10 @@ export class InferenceAccounting {
           "Provider reported pricing options outside the frozen quote",
         );
       }
-      const actualTier = diagnostics?.details.upstream_service_tier;
-      const supplierSnapshot =
-        (actualTier
-          ? (customer.supplierTierSnapshots?.get(actualTier) ??
-            customer.supplierTierSnapshots?.get(undefined))
-          : undefined) ?? customer.supplierSnapshot;
+      const supplierSnapshot = supplierSettlementSnapshot(
+        customer,
+        diagnostics?.details.upstream_service_tier,
+      );
       const input: CommitTerminalInput = {
         request_id: requestId,
         billing_account_id: billingAccount.id,
@@ -690,6 +713,19 @@ export class InferenceAccounting {
             adapter_config: candidate.channel.adapter_config,
           },
         };
+      }
+      this.exemptFromReview = Boolean(details.async_task || details.moderation_blocked);
+      if (
+        !this.telemetry.businessOutput &&
+        !this.exemptFromReview &&
+        (details.noBusinessOutput || c.req.raw.signal.aborted)
+      ) {
+        if (diagnostics?.details.billing_usage?.source === "observed") this.reviewMeasured = input;
+        if (!(await this.finalizeHold("unknown")))
+          throw new GatewayError(503, "ledger_commit_failed", "Could not record delivery review");
+        if (c.req.raw.signal.aborted)
+          throw new GatewayError(499, "client_aborted", "Client disconnected");
+        return undefined;
       }
       const observedAt = conversationalStartedAt === undefined ? undefined : performance.now();
       const result = await deps.ledger.commitTerminal(input).catch(() => null);
@@ -757,6 +793,7 @@ export class InferenceAccounting {
 export function createInferenceAccounting(
   request: InferenceRequest,
   telemetry: InferenceTelemetry,
+  signal: AbortSignal,
 ): InferenceAccounting {
-  return new InferenceAccounting(request, telemetry);
+  return new InferenceAccounting(request, telemetry, signal);
 }

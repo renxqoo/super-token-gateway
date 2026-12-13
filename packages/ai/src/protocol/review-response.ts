@@ -1,12 +1,13 @@
 import { ModelError, optionalObject } from "../values/errors.ts";
-import { protocols, type Operation, type Protocol } from "../values/vocabulary.ts";
+import { geminiMediaKind, hasMediaUsage } from "./usage-modalities.ts";
+import { isExtendedClientToolCall } from "./responses-tools.ts";
+import { protocols, type Operation, type Protocol, type Usage } from "../values/vocabulary.ts";
 import { copyExact } from "./json.ts";
 import {
   customChatReasoningPath,
   mapChatReasoning,
   readChatReasoning,
 } from "./conversation-text.ts";
-import { hasChatToolDelta } from "./sse.ts";
 
 export type ReviewedOperation = Protocol | "completions";
 
@@ -160,14 +161,19 @@ function mapChatChoice(
     const withReasoning = customPath
       ? mapChatReasoning(withStandardReasoning, customPath, map)
       : withStandardReasoning;
+    let edited = false;
+    const mapContent = (value: string) => {
+      const replacement = map(value);
+      edited ||= replacement !== value;
+      return replacement;
+    };
     const content: JsonObject = Array.isArray(withReasoning.content)
       ? copyExact(withReasoning, {
           ...withReasoning,
-          content: mapObjects(withReasoning.content, (part) => mapText(part, "text", map)),
+          content: mapObjects(withReasoning.content, (part) => mapText(part, "text", mapContent)),
         })
-      : mapText(withReasoning, "content", map);
-    if (typeof withReasoning.content === "string" && content.content !== withReasoning.content)
-      delete content.annotations;
+      : mapText(withReasoning, "content", mapContent);
+    if (edited) delete content.annotations;
     const spoken = mapText(content, "refusal", map);
     const [audio] = mapObjects([spoken.audio], (sound) => {
       const transcribed = mapText(sound, "transcript", map);
@@ -277,31 +283,47 @@ export function hasGeneratedResponseOutput(
   body: JsonObject,
   operation: ReviewedOperation,
   reasoningPath?: readonly string[],
+  usage?: Usage,
 ): boolean {
   const has = (items: unknown, matches: (item: JsonObject) => boolean) =>
     Array.isArray(items) && items.some((item) => matches(optionalObject(item)));
+  const named = (name: unknown) => typeof name === "string" && name.trim().length > 0;
   if (extractResponseText(body, operation, reasoningPath)) return true;
   if (operation === "chat") {
     return has(body.choices, (choice) => {
       const message = optionalObject(choice.message);
-      return hasChatToolDelta(message) || Boolean(readChatReasoning(message, reasoningPath));
+      const data = optionalObject(message.audio).data;
+      return (
+        named(optionalObject(message.function_call).name) ||
+        has(message.tool_calls, (call) => named(optionalObject(call.function).name)) ||
+        Boolean(readChatReasoning(message, reasoningPath)) ||
+        (typeof data === "string" && data.length > 0 && !hasMediaUsage("audio", usage))
+      );
     });
   }
   if (operation === "responses")
     return has(
       body.output,
-      (item) => item.type === "function_call" || item.type === "custom_tool_call",
+      (item) =>
+        (item.type === "function_call" && named(item.name)) || isExtendedClientToolCall(item),
     );
   if (operation === "messages")
     return has(
       body.content,
-      (part) => part.type === "tool_use" || Boolean(part.type === "thinking" && part.thinking),
+      (part) =>
+        (part.type === "tool_use" && named(part.name)) ||
+        Boolean(part.type === "thinking" && part.thinking),
     );
   if (operation === "gemini")
     return has(body.candidates, (candidate) =>
-      has(optionalObject(candidate.content).parts, (part) =>
-        Boolean(part.functionCall || (part.thought && part.text)),
-      ),
+      has(optionalObject(candidate.content).parts, (part) => {
+        const media = geminiMediaKind(part);
+        return Boolean(
+          named(optionalObject(part.functionCall ?? part.function_call).name) ||
+          (part.thought && part.text) ||
+          (media && !hasMediaUsage(media, usage)),
+        );
+      }),
     );
   return false;
 }

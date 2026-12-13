@@ -33,6 +33,10 @@ type WorkerRunnerOptions = {
   outboxConsumerName?: string;
   leaseKey?: number;
   fetchImpl?: typeof fetch;
+  supplierPoll?: {
+    env: Record<string, string | undefined>;
+    transport: Parameters<typeof import("@gateway/runtime").fetchSupplierAccountingBody>[0];
+  };
   healthDb?: SQL;
   probeChannels?: (signal: AbortSignal) => Promise<number>;
   probeIntervalMs?: number;
@@ -77,6 +81,7 @@ export function createWorkerRunner(options: WorkerRunnerOptions) {
     outbox: Promise.resolve(),
     monitoring: Promise.resolve(),
     reconciliation: Promise.resolve(),
+    supplierPolling: Promise.resolve(),
     probing: Promise.resolve(),
   };
   let leadershipCheck: Promise<boolean> | null = null;
@@ -96,10 +101,15 @@ export function createWorkerRunner(options: WorkerRunnerOptions) {
   let reconciliationStop = new AbortController();
   const supplierInbox = createSupplierReceiptInbox(db, ledger);
   const accounting = createSupplierAccountingRepository(db);
-  let receiptPoller = createReconciliationPoller(ledger, accounting, supplierInbox);
+  let receiptPoller = createReconciliationPoller(
+    ledger,
+    accounting,
+    supplierInbox,
+    options.supplierPoll?.env,
+    options.supplierPoll?.transport,
+  );
 
-  async function reconcileEvidence() {
-    await supplierInbox.apply(reconciliationBatch, reconciliationStop.signal);
+  async function pollEvidence() {
     const { requested, imported } = await receiptPoller
       .run(reconciliationBatch, reconciliationStop.signal)
       .catch((error: unknown) => {
@@ -113,6 +123,10 @@ export function createWorkerRunner(options: WorkerRunnerOptions) {
       });
     reconciliationLookupsTotal += requested;
     reconciliationImportsTotal += imported;
+  }
+
+  async function reconcileEvidence() {
+    await supplierInbox.apply(reconciliationBatch, reconciliationStop.signal);
     if (reconciliationStop.signal.aborted) return;
     const { receipts, waivers } = await ledger.processReconciliation(reconciliationBatch);
     reconciledReceiptsTotal += receipts;
@@ -337,6 +351,7 @@ export function createWorkerRunner(options: WorkerRunnerOptions) {
     const swept_holds = swept.holds;
     const swept_leases = swept.leases;
     lastSuccessfulSweep = new Date().toISOString();
+    await pollEvidence();
     await reconcileEvidence();
     const maintenance = await maintainLedger();
     const delivered_outbox_events = await deliverOutboxBatch();
@@ -428,7 +443,13 @@ export function createWorkerRunner(options: WorkerRunnerOptions) {
       if (running) return;
       if (reconciliationStop.signal.aborted) {
         reconciliationStop = new AbortController();
-        receiptPoller = createReconciliationPoller(ledger, accounting, supplierInbox);
+        receiptPoller = createReconciliationPoller(
+          ledger,
+          accounting,
+          supplierInbox,
+          options.supplierPoll?.env,
+          options.supplierPoll?.transport,
+        );
       }
       running = true;
       stopped = false;
@@ -444,6 +465,13 @@ export function createWorkerRunner(options: WorkerRunnerOptions) {
           if (hasLeadership) lastSuccessfulSweep = new Date().toISOString();
         }
       }, sweepIntervalMs);
+      scheduleTask(
+        async () => {
+          if (await ensureLeadership()) await pollEvidence();
+        },
+        reconciliationInterval,
+        "supplierPolling",
+      );
       scheduleTask(
         async () => {
           if (await ensureLeadership()) await reconcileEvidence();

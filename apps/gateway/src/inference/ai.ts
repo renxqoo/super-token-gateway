@@ -1,7 +1,7 @@
-import { authorizationForPrice } from "./authorization.ts";
+import { authorizationForPrice, supplierSettlementSnapshot } from "./authorization.ts";
 import { createHash } from "node:crypto";
 import { type Operation, type Usage } from "@gateway/ai/values";
-import type { ChannelRecord } from "@gateway/ledger";
+import type { ChannelRecord, InferenceAttemptDiagnostic } from "@gateway/ledger";
 import { missingSnapshotUsageDimensions } from "@gateway/kernel";
 import { GatewayError } from "@gateway/contracts";
 import {
@@ -17,7 +17,7 @@ import {
   observeProviderResponse,
   observedProviderServiceTier,
   observedMessagePricingAttributes,
-  observedResponsesHostedToolCalls,
+  createResponsesHostedToolObserver,
   parseProviderSseObject,
   providerReconciliationIdFromBody,
   safeProviderIdentifier,
@@ -120,41 +120,60 @@ export function createAttemptPricing(
   state: ProxyRuntimeState,
   candidate: HydratedCandidate,
   customer: EffectiveCustomerPrice,
-  outputLimit: string | undefined,
-  telemetry: Pick<InferenceTelemetry, "observeAttempt">,
+  prepared: PreparedUpstreamRequest,
+  telemetry: Pick<InferenceTelemetry, "observeAttempt" | "attemptSnapshot">,
 ): AttemptPricing {
+  const { outputLimit, inputTokenEstimate } = prepared;
   const authorization = authorizationForPrice(customer, candidate.costPrice, outputLimit);
-  const usesProviderUsage =
+  const currentSupplierSnapshot = () =>
+    customer.supplierTierSnapshots
+      ? supplierSettlementSnapshot(
+          customer,
+          telemetry.attemptSnapshot()?.details.upstream_service_tier,
+        )
+      : customer.supplierSnapshot;
+  const usesProviderUsage = () =>
     (customer.customerSnapshot?.basis ?? customer.price.basis) === "PROVIDER_USAGE" ||
-    (customer.supplierSnapshot?.basis ?? candidate.costPrice.basis) === "PROVIDER_USAGE";
+    (currentSupplierSnapshot()?.basis ?? candidate.costPrice.basis) === "PROVIDER_USAGE";
   const authorizeUsage = (
     usage: Usage | null | undefined,
     source: "observed" | "estimated" = "observed",
     checkOutput = true,
   ): void => {
-    if (!usage || !usesProviderUsage) return;
+    if (!usage || !usesProviderUsage()) return;
     const violation = usageAuthorizationViolation(usage, authorization, checkOutput);
     if (violation) {
       telemetry.observeAttempt({ usage_outside_authorization: { usage, source } });
       throw new GatewayError(502, "invalid_upstream_usage", violation);
     }
   };
-  const pricingInput = () => ({
-    operation,
-    customerPrice: customer.price,
-    supplierPrice: candidate.costPrice,
-    customerPricing: state.pricingOf(customer.price),
-    supplierPricing: state.pricingOf(candidate.costPrice),
-    ...(customer.customerSnapshot ? { customerSnapshot: customer.customerSnapshot } : {}),
-    ...(customer.supplierSnapshot ? { supplierSnapshot: customer.supplierSnapshot } : {}),
-    authorizedHostedTools: customer.meteredAllowedHostedTools ?? null,
-  });
+  const pricingInput = () => {
+    const supplierSnapshot = currentSupplierSnapshot();
+    return {
+      operation,
+      preparedBody: prepared.body,
+      onEstimate: (
+        settlement_estimate: NonNullable<InferenceAttemptDiagnostic["settlement_estimate"]>,
+      ) => telemetry.observeAttempt({ settlement_estimate }),
+      allowInputEstimation: prepared.textInputCanBeEstimated === true,
+      ...(inputTokenEstimate?.mediaEstimateTokens === 0 && {
+        visibleInputTokens: inputTokenEstimate.visibleTokens,
+      }),
+      customerPrice: customer.price,
+      supplierPrice: candidate.costPrice,
+      customerPricing: state.pricingOf(customer.price),
+      supplierPricing: state.pricingOf(candidate.costPrice),
+      ...(customer.customerSnapshot ? { customerSnapshot: customer.customerSnapshot } : {}),
+      ...(supplierSnapshot && { supplierSnapshot }),
+      authorizedHostedTools: customer.meteredAllowedHostedTools ?? null,
+    };
+  };
   return {
     missingUsageDimensions: (usage) => {
       const missing = new Set<string>();
       for (const [price, snapshot] of [
         [customer.price, customer.customerSnapshot],
-        [candidate.costPrice, customer.supplierSnapshot],
+        [candidate.costPrice, currentSupplierSnapshot()],
       ] as const) {
         if ((snapshot?.basis ?? price.basis) !== "PROVIDER_USAGE") continue;
         const tokens = snapshot
@@ -187,7 +206,7 @@ export function createAttemptPricing(
         deliveredImages,
         authorizedImages,
         customer.customerSnapshot,
-        customer.supplierSnapshot,
+        currentSupplierSnapshot(),
         customer.meteredAllowedHostedTools,
       );
     },
@@ -233,6 +252,8 @@ export function createResponseDiagnostics(
   operation: Operation,
   bodyCorrelation?: { path: readonly string[]; remember: (id: string) => void },
 ): ResponseDiagnostics {
+  let messageAttributes: Record<string, string> | undefined;
+  let observeCalls: ReturnType<typeof createResponsesHostedToolObserver> | undefined;
   const logDiagnostics = deps.recordInferenceRequest !== undefined;
   const diagnostics =
     deps.traceQueue || logDiagnostics ? prepared.mergedOverrides.error_diagnostics : undefined;
@@ -329,12 +350,16 @@ export function createResponseDiagnostics(
           const tier = observedProviderServiceTier(protocol, body);
           if (tier) telemetry.observeAttempt({ upstream_service_tier: tier });
           if (protocol === "responses") {
-            const calls = observedResponsesHostedToolCalls(body);
+            observeCalls ??= createResponsesHostedToolObserver();
+            const calls = observeCalls(body, event);
             if (calls) telemetry.observeAttempt({ upstream_hosted_tool_calls: calls });
           }
           if (prepared.usageDialect === "anthropic") {
-            const attrs = observedMessagePricingAttributes(body);
-            if (attrs) telemetry.observeAttempt({ upstream_pricing_attributes: attrs });
+            const attrs = observedMessagePricingAttributes(body, messageAttributes);
+            if (attrs && attrs !== messageAttributes) {
+              messageAttributes = attrs;
+              telemetry.observeAttempt({ upstream_pricing_attributes: attrs });
+            }
           }
         }
       }

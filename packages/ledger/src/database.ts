@@ -1,3 +1,4 @@
+import { recordedChargeSettlementBasisSelect } from "./charge-settlement-basis.ts";
 import { SQL } from "bun";
 import { and, asc, getTableColumns, gte, lt, sql } from "drizzle-orm";
 import { createHash } from "node:crypto";
@@ -297,6 +298,7 @@ export async function exportLedgerArchive(
         orm
           .select({
             ...getTableColumns(billingCharges),
+            settlementBasis: recordedChargeSettlementBasisSelect(),
             createdAt: sql<string>`to_char(${billingCharges.createdAt} AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`,
           })
           .from(billingCharges)

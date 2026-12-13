@@ -1,3 +1,6 @@
+import { start, textBlock, sourceFrames } from "./conversation-moderation-fixture.ts";
+import { makeGatewayFixture } from "./output-clamping-fixture.ts";
+import { probeChannelConnectivity } from "../channel-probe.ts";
 import { expect, test } from "bun:test";
 import { getBuiltinProvider } from "@gateway/plugin-engine";
 import { getProviderStreamFraming, SSEParser, prepareUpstreamRequest } from "@gateway/ai";
@@ -556,5 +559,66 @@ test("Bedrock rejects corrupt terminal frames without settling and cancels upstr
   } finally {
     deps.transport.close();
     deps.state?.close();
+  }
+});
+
+test("symptom: Bedrock recovery rejects valid binary results but accepts the wrong framing", async () => {
+  const { snap, route, channelId } = makeGatewayFixture({
+    model: "claude",
+    provider: "bedrock",
+    baseUrl: "https://bedrock-runtime.us-east-1.amazonaws.com",
+    maxOutputTokens: 100,
+    customerRates: {},
+    supplierRates: {},
+  });
+  const frames = [
+    start,
+    ...textBlock(0, "hello"),
+    { type: "message_delta", delta: { stop_reason: "end_turn" }, usage: { output_tokens: 3 } },
+    { type: "message_stop" },
+  ];
+  const wire = Buffer.concat(frames.map((frame) => encodeBedrockEventFrame(frame)));
+  const bad = Buffer.from(wire);
+  bad[bad.length - 1]! ^= 1;
+  for (const [payload, valid] of [
+    [wire, true],
+    [wire.subarray(0, -1), false],
+    [Buffer.concat([wire, wire.subarray(0, 9)]), false],
+    [bad, false],
+    [sourceFrames(frames), false],
+  ] as const) {
+    const result = await probeChannelConnectivity(
+      {
+        config: { allowPrivateUpstreams: false, privateUpstreamCidrs: [] },
+        snapshot: {
+          isLoaded: () => true,
+          get: () => snap,
+          load: async () => snap,
+          decryptChannelSecret: () =>
+            JSON.stringify({
+              accessKeyId: "AKIAEXAMPLE123",
+              secretAccessKey: "secretKeyExample123",
+              region: "us-east-1",
+            }),
+        },
+        transport: {
+          async fetch() {
+            return new Response(payload, {
+              headers: {
+                "content-type":
+                  typeof payload === "string"
+                    ? "text/event-stream"
+                    : "application/vnd.amazon.eventstream",
+              },
+            });
+          },
+        },
+      },
+      channelId,
+      { operation: "messages", mode: "chat_minimal", execution_stream: true, timeout_ms: 1000 },
+      undefined,
+      route,
+    );
+    expect(result).toMatchObject({ recoverable: valid, body: { http_status: 200, ok: valid } });
   }
 });

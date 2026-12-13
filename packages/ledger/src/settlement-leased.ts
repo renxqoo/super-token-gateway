@@ -1,3 +1,9 @@
+import {
+  chargeSettlementBasis,
+  insertFastChargeSettlementBases,
+  recordLeasedChargeEvidence,
+  type ChargeBasisRow,
+} from "./charge-settlement-basis.ts";
 import type { SQL } from "bun";
 import { carveFromLeaseLots, earliestExpiryOf, type LeasedHoldMeta } from "./leases.ts";
 import type {
@@ -8,8 +14,8 @@ import type {
   SupplierHoldEntry,
 } from "./types.ts";
 import type { LeaseManager } from "./lease-manager.ts";
-import { lockExactCells } from "./supplier-cell-locks.ts";
-import { inferenceAttemptInsert, writeInferenceAttempts } from "./inference-attempt-diagnostics.ts";
+import { tryLockAllCells } from "./supplier-cell-locks.ts";
+import { inferenceAttemptInsert } from "./inference-attempt-diagnostics.ts";
 import {
   cellKey,
   fastUuid,
@@ -47,6 +53,7 @@ export async function commitLeasedBatch(
   const renewThresholdIso = new Date(nowMs + renewalWindowMs).toISOString();
 
   const pChargeIds: string[] = [];
+  const pChargeBases: ChargeBasisRow[] = [];
   const pEventIds: string[] = [];
   const pRequestIds: string[] = [];
   const pBillingAccountIds: string[] = [];
@@ -76,15 +83,12 @@ export async function commitLeasedBatch(
     const cand = candidates[i]!;
     const { item, meta } = cand;
     const usageInfo = usageCanonicalAndDigest(item.usage);
-    const audit = item.plugin_audit;
     const chargeId = fastUuid();
     const eventId = fastUuid();
-    const usageJson = usageInfo.json;
-    const usageDigest = usageInfo.digest;
-    const pluginAuditJson = !audit || audit.length === 0 ? "[]" : JSON.stringify(audit);
     const customerAtomsText = cand.customerAtoms.toString();
     const supplierAtomsText = cand.supplierAtoms.toString();
     pChargeIds.push(chargeId);
+    pChargeBases.push({ charge_id: chargeId, ...chargeSettlementBasis(item) });
     pEventIds.push(eventId);
     pRequestIds.push(item.request_id);
     pBillingAccountIds.push(meta.billingAccountId);
@@ -110,12 +114,12 @@ export async function commitLeasedBatch(
     pCurrencies.push(meta.currency);
     pBillingPriceIds.push(item.billing_price_id ?? null);
     pCostVersionIds.push(item.cost_version_id ?? null);
-    pUsages.push(usageJson);
-    pUsageDigests.push(usageDigest);
+    pUsages.push(usageInfo.json);
+    pUsageDigests.push(usageInfo.digest);
     pCustomerAtoms.push(customerAtomsText);
     pSupplierAtoms.push(supplierAtomsText);
     pSupplierCurrencies.push(item.supplier_currency);
-    pPluginAudits.push(pluginAuditJson);
+    pPluginAudits.push(JSON.stringify(item.plugin_audit ?? []));
     pChargePolicies.push(item.charge_policy ?? "CHARGE_CUSTOMER");
   }
 
@@ -160,7 +164,7 @@ export async function commitLeasedBatch(
       ${nextExpIso}::timestamptz,
       ${renewThresholdIso}::timestamptz,
       ${nowIso}::timestamptz
-    ) AS res)
+    ) AS res), charge_basis AS (${insertFastChargeSettlementBases(db, pChargeBases)})
     ${
       diagnostics.length
         ? db`, recorded AS (${inferenceAttemptInsert(
@@ -205,8 +209,9 @@ export async function commitLeasedBatch(
   const slowSerialized = candidates.map((cand, i) => ({
     cand,
     chargeId: pChargeIds[i]!,
+    chargeBasis: pChargeBases[i]!,
     eventId: pEventIds[i]!,
-    usageJson: JSON.stringify(cand.item.usage),
+    usageJson: pUsages[i]!,
     usageDigest: pUsageDigests[i]!,
     pluginAuditJson: pPluginAudits[i]!,
     customerAtomsText: pCustomerAtoms[i]!,
@@ -336,7 +341,10 @@ export async function commitLeasedBatch(
       if (wl.spentLotId) allLotIds.add(wl.spentLotId);
     }
     const lockedLots = await lockLotsById(tx, [...allLotIds]);
-    await lockExactCells(tx, [...slById.values()]);
+    if (!(await tryLockAllCells(tx, [...slById.values()]))) {
+      fallback.push(...candidates);
+      return;
+    }
     const fundedRows = await tx<{ request_id: string }[]>`
       SELECT * FROM public.funded_leased_settlements(
         ${pRequestIds}::uuid[], ${pWalletIds}::uuid[], ${pWalletLeaseIds}::uuid[], ${pSupplierLeaseIds}::uuid[],
@@ -760,10 +768,7 @@ export async function commitLeasedBatch(
       )
     `;
 
-    await writeInferenceAttempts(
-      tx,
-      prepared.flatMap(({ cand: { item } }) => (item.diagnostics ? [item.diagnostics] : [])),
-    );
+    await recordLeasedChargeEvidence(tx, prepared);
     for (const p of prepared) {
       results[p.cand.index] = {
         ok: true,

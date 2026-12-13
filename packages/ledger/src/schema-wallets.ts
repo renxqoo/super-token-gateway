@@ -52,6 +52,9 @@ export const wallets = pgTable(
       .default(sql`now()`),
   },
   (t) => [
+    index("wallets_collect_debt_idx")
+      .on(t.id)
+      .where(sql`${t.debtAtoms} > 0`),
     unique("wallets_billing_account_id_currency_key").on(t.billingAccountId, t.currency),
     check(
       "wallets_lifetime_atoms_integer_check",

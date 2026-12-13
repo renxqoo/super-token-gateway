@@ -65,6 +65,7 @@ export {
   applyBodyTransforms,
   describeProviderError,
   evaluateErrorRules,
+  classifyProviderResponseError,
   extractUsageAliases,
   type MatchedProviderError,
   matchesMediaStreamTerminal,
@@ -81,7 +82,11 @@ export {
   isProviderRuleHeader,
   sanitizeProviderHeaders,
 } from "./provider/guards.ts";
-export { countImageArtifacts, createProviderMediaStream } from "./provider/media.ts";
+export {
+  countImageArtifacts,
+  createProviderMediaStream,
+  hasProviderResult,
+} from "./provider/media.ts";
 export { createProviderRelayStream } from "./provider/relay-stream.ts";
 export {
   createProviderUnaryBody,
@@ -91,7 +96,7 @@ export {
   observeProviderResponse,
   observedProviderServiceTier,
   observedMessagePricingAttributes,
-  observedResponsesHostedToolCalls,
+  createResponsesHostedToolObserver,
   providerTaskQueryError,
   providerReconciliationId,
   providerReconciliationIdFromBody,
@@ -114,6 +119,7 @@ export {
   ProviderCapacityError,
   ProviderPluginFaultError,
   type ProviderRetryKind,
+  type ProviderHealthScope,
   requireWasmHooks,
   type WasmProvider,
   type WasmProviderHooks,
@@ -141,7 +147,12 @@ export {
   type UsageAliasRule,
   type WasmProviderConfig,
 } from "./provider/config.ts";
-export { planChannelProbe, type PreparedProbe } from "./probe.ts";
+export {
+  planChannelProbe,
+  planInferenceProbe,
+  supportsInferenceProbe,
+  type PreparedProbe,
+} from "./probe.ts";
 export { type HeaderAuthScheme, type RequestSigner, type StaticAuthHeader } from "./signer.ts";
 export { planTaskQuery } from "./task-query.ts";
 export { defaultReasoningFields, requestsExplicitReasoning } from "./protocol/request-reasoning.ts";
@@ -154,6 +165,7 @@ export { transformRequestTexts } from "./protocol/review-request.ts";
 export {
   extractResponseText,
   isReviewedOperation,
+  hasGeneratedResponseOutput,
   replaceResponseText,
   type ReviewedOperation,
 } from "./protocol/review-response.ts";

@@ -1,5 +1,14 @@
-export type SupplierFundingObservation = { revision: string; rejected_atoms: string };
-export type SupplierFundingHint = SupplierFundingObservation & { expires_at_epoch_ms: number };
+export type SupplierFundingHint = {
+  revision: string;
+  rejected_atoms: string;
+  expires_at_epoch_ms: number;
+};
+export type SupplierFundingObservation = {
+  revision: string;
+  rejected_atoms: string;
+  available_atoms?: string;
+  customer_clamped?: true;
+};
 
 export type RechargeSupplierInput = {
   account_id: string;

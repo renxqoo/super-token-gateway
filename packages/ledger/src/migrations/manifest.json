@@ -583,6 +583,114 @@
           "checksum": "1e17d7117b293d16bad77a0b4801fa26e751e8484c99ce5b9ab0535384b59088"
         }
       ]
+    },
+    {
+      "version": 2026121102,
+      "files": [
+        {
+          "path": "./migrations/0064_deepseek_text_input_controls.sql",
+          "checksum": "dcf010ee3f17534992d6361b1e7d2c1279003cee838d1a111f95fbac7ce4d45c"
+        }
+      ]
+    },
+    {
+      "version": 2026121103,
+      "files": [
+        {
+          "path": "./migrations/0065_request_reservation_policy.sql",
+          "checksum": "a31d866967dbeee8026aa313a38a5e48bb9dae8f7a4a4626ccb9a8a2adb95a37"
+        }
+      ]
+    },
+    {
+      "version": 2026121104,
+      "files": [
+        {
+          "path": "./migrations/0066_request_log_lifecycle.sql",
+          "checksum": "d722aae07d4e1270134a6a95a4fbb6de9b05c4e8ca90fe381d5c669b5d858c40"
+        }
+      ]
+    },
+    {
+      "version": 2026121105,
+      "files": [
+        {
+          "path": "./migrations/0067_request_log_client_ip.sql",
+          "checksum": "01a5f3bdfec4a389ee5fa6791e63836c99d9a0742caee75edd9a7fcc7746aad2"
+        }
+      ]
+    },
+    {
+      "version": 2026121201,
+      "files": [
+        {
+          "path": "./migrations/0068_charge_settlement_basis.sql",
+          "checksum": "b34063a7c65e4660c4e412c395b6191a48c539b7cdfdfeb2b8d81c3294f3379c"
+        }
+      ]
+    },
+    {
+      "version": 2026121202,
+      "files": [
+        {
+          "path": "./migrations/0069_reconciliation_worker_usage_evidence.sql",
+          "checksum": "8d2e86c8d29a0daab9380cf009f813a665ee822e3b4c3a18e632dfcc54e1c181"
+        }
+      ]
+    },
+    {
+      "version": 2026121203,
+      "files": [
+        {
+          "path": "./migrations/0070_route_quarantines.sql",
+          "checksum": "8d46ceaf7ae6328386b9e0bf529a19537ed0da8973fc70589bf81f1ce31adfe9"
+        }
+      ]
+    },
+    {
+      "version": 2026121301,
+      "files": [
+        {
+          "path": "./migrations/0071_delivery_review.sql",
+          "checksum": "92c17507a25e9a131799ec2aab4640e406869a84dfbc1b881f50e87361e3dff3"
+        }
+      ]
+    },
+    {
+      "version": 2026121302,
+      "files": [
+        {
+          "path": "./migrations/0072_direct_supplier_obligations.sql",
+          "checksum": "82e4e6c745b15fb48a9ce4a629769810ef85587b12f8af4b0cce10d570b5a64c"
+        }
+      ]
+    },
+    {
+      "version": 2026121303,
+      "files": [
+        {
+          "path": "./migrations/0073_direct_supplier_totals.sql",
+          "checksum": "af614a86ce3227f137d6e16b5e4d9daa6a30bfe05f5fa79e3237dbb0672e73be"
+        }
+      ]
+    },
+    {
+      "version": 2026121304,
+      "files": [
+        {
+          "path": "./migrations/0074_inference_risk_limits.sql",
+          "checksum": "9a7a59ba1bdd21304593a7b9057932e5132ac452be204c3b2116f01aba0e8bfb"
+        }
+      ]
+    },
+    {
+      "version": 2026121305,
+      "files": [
+        {
+          "path": "./migrations/0075_inference_risk_totals.sql",
+          "checksum": "90613b521e70fa85124dfe93e687701c502871650efcd5b23e33ad81a518dbe9"
+        }
+      ]
     }
   ]
 }

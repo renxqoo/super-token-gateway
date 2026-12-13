@@ -1,6 +1,7 @@
 import { and, asc, desc, eq, gt, isNull, lte, ne, or, sql } from "drizzle-orm";
 import {
   canonical,
+  flatPriceTerms,
   SERVICE_POINTS,
   DomainError,
   validateFxRateVersion,
@@ -17,7 +18,6 @@ import {
   type StackingPolicy,
   type TimeWindow,
 } from "@gateway/kernel";
-import { dimensions } from "@gateway/ai/values";
 import {
   configEpoch,
   fxRateVersions,
@@ -68,20 +68,7 @@ export function rateCardFromPriceVersion(price: PriceVersionRecord): RateCard {
     if (spec.min_charge_atoms !== undefined) card.min_charge_atoms = spec.min_charge_atoms;
     if (spec.max_charge_atoms !== undefined) card.max_charge_atoms = spec.max_charge_atoms;
   } else {
-    card.rates = {};
-    card.ceilings = {};
-    for (const dim of dimensions) {
-      if (
-        price.basis !== "PROVIDER_USAGE" &&
-        dim !== "requests" &&
-        !(price.basis === "INPUT_CHARACTERS" && dim === "characters")
-      )
-        continue;
-      const rate = price.rates[dim];
-      if (rate !== undefined) card.rates[dim] = rate;
-      const ceiling = price.ceilings[dim];
-      if (ceiling !== undefined) card.ceilings[dim] = ceiling;
-    }
+    Object.assign(card, flatPriceTerms(price));
   }
   return card;
 }

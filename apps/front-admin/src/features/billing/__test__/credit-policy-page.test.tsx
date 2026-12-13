@@ -330,3 +330,240 @@ describe('credit policy page per-currency defaults', () => {
     ).toBeNull()
   })
 })
+
+it('previews and publishes multiple operations and channels in one supplier reservation rule', async () => {
+  adminServer.reset()
+  useAuthStore.getState().setSession(testSession)
+  const writes: Array<Record<string, unknown>> = []
+  const accountId = '50000000-0000-4000-8000-000000000020'
+  const openaiId = '50000000-0000-4000-8000-000000000021'
+  const anthropicId = '50000000-0000-4000-8000-000000000022'
+  adminServer.on('GET /channels', () => ({
+    body: {
+      total: 2,
+      items: [
+        { id: openaiId, name: 'DeepSeek · OpenAI', accountId },
+        { id: anthropicId, name: 'DeepSeek · Anthropic', accountId },
+      ],
+    },
+  }))
+  adminServer.on('GET /finance/credit-policy/defaults', () => ({
+    body: { scale: 18, items: [] },
+  }))
+  adminServer.on('GET /finance/credit-policy/request-reservation', () => ({
+    body: { revision: 0, default_policy: { mode: 'STRICT' }, rules: [] },
+  }))
+  adminServer.on(
+    'PUT /finance/credit-policy/request-reservation',
+    ({ body }) => {
+      const payload = body as {
+        rules: { id: string }[]
+        default_policy: unknown
+        dry_run: boolean
+      }
+      writes.push(payload)
+      return {
+        body: {
+          policy: {
+            revision: 1,
+            default_policy: payload.default_policy,
+            rules: payload.rules,
+          },
+          billing_account_count: 5,
+          scopes: [
+            {
+              id: payload.rules[0]?.id,
+              billing_account_count: 5,
+              route_count: 2,
+              channel_count: 2,
+            },
+          ],
+        },
+      }
+    }
+  )
+  const { screen } = await renderApp('/credit-policy')
+  await userEvent.click(screen.getByRole('button', { name: '添加规则' }))
+  await userEvent.fill(screen.getByLabelText('规则名称'), '对话试点')
+  await userEvent.click(screen.getByRole('button', { name: 'API 操作' }))
+  await userEvent.click(
+    screen.getByRole('option', { name: 'chat', exact: true })
+  )
+  await userEvent.click(
+    screen.getByRole('option', { name: 'responses', exact: true })
+  )
+  await userEvent.click(
+    screen.getByRole('option', { name: 'messages', exact: true })
+  )
+  await userEvent.keyboard('{Escape}')
+  await expect
+    .element(screen.getByRole('button', { name: '移除 chat' }))
+    .toBeVisible()
+  await expect
+    .element(screen.getByRole('button', { name: '移除 messages' }))
+    .toBeVisible()
+  await userEvent.click(
+    screen.getByRole('button', { name: '渠道', exact: true })
+  )
+  await userEvent.click(
+    screen.getByRole('option', { name: 'DeepSeek · OpenAI' })
+  )
+  await userEvent.click(
+    screen.getByRole('option', { name: 'DeepSeek · Anthropic' })
+  )
+  await userEvent.keyboard('{Escape}')
+  await expect
+    .element(screen.getByRole('button', { name: '移除 DeepSeek · Anthropic' }))
+    .toBeVisible()
+  await userEvent.click(
+    screen.getByRole('button', { name: '预扣模式', exact: true }).last()
+  )
+  await userEvent.click(
+    screen.getByRole('option', { name: '常规模式 · 允许缩短输出' })
+  )
+  await userEvent.click(screen.getByRole('button', { name: '允许降额的条件' }))
+  await userEvent.click(
+    screen.getByRole('option', { name: '上游资金不足时', exact: true })
+  )
+  await userEvent.fill(
+    screen.getByLabelText('降额后输出上限（Token，可选）'),
+    '16384'
+  )
+  await userEvent.fill(
+    screen.getByLabelText('变更原因', { exact: true }),
+    '先试点对话'
+  )
+  await userEvent.click(
+    screen.getByRole('checkbox', {
+      name: '纯文本未指定上限时适配剩余窗口，显式超窗时提前拒绝',
+    })
+  )
+  const save = screen.getByRole('button', { name: '保存请求预扣策略' })
+  await expect.element(save).toBeDisabled()
+  await userEvent.click(
+    screen.getByRole('button', { name: '预览影响', exact: true })
+  )
+  await expect
+    .element(screen.getByText('对话试点 · 5 个账户 · 2 条路由 · 2 个渠道'))
+    .toBeVisible()
+  await userEvent.click(save)
+  await expect.poll(() => writes.length).toBe(2)
+  expect(writes.map((write) => write.dry_run)).toEqual([true, false])
+  expect(writes[0]).toMatchObject({
+    rules: [
+      {
+        scope: {
+          operation: ['chat', 'responses', 'messages'],
+          channel_id: [openaiId, anthropicId],
+        },
+      },
+    ],
+  })
+  expect(writes[1]).toMatchObject({
+    expected_revision: 0,
+    default_policy: { mode: 'STRICT' },
+    reason: '先试点对话',
+    rules: [
+      {
+        name: '对话试点',
+        scope: {
+          operation: ['chat', 'responses', 'messages'],
+          channel_id: [openaiId, anthropicId],
+        },
+        policy: {
+          mode: 'REGULAR',
+          trigger: 'SUPPLIER',
+          max_clamped_output_tokens: 16384,
+          fit_omitted_output_to_context: true,
+        },
+      },
+    ],
+  })
+})
+
+it('keeps selected channels when the upstream account is chosen before the channel list loads', async () => {
+  adminServer.reset()
+  useAuthStore.getState().setSession(testSession)
+  const accountId = '50000000-0000-4000-8000-000000000030'
+  const first = '50000000-0000-4000-8000-000000000031'
+  const second = '50000000-0000-4000-8000-000000000032'
+  let releaseChannels!: () => void
+  const pending = new Promise<void>((resolve) => {
+    releaseChannels = resolve
+  })
+  const writes: unknown[] = []
+  const initial = {
+    revision: 1,
+    default_policy: { mode: 'STRICT' },
+    rules: [
+      {
+        id: '50000000-0000-4000-8000-000000000033',
+        name: '选定渠道',
+        scope: { channel_id: [first, second] },
+        policy: { mode: 'STRICT' },
+      },
+    ],
+  }
+  adminServer.on('GET /finance/credit-policy/defaults', () => ({
+    body: { scale: 18, items: [] },
+  }))
+  adminServer.on('GET /finance/credit-policy/request-reservation', () => ({
+    body: initial,
+  }))
+  adminServer.on('GET /upstream-accounts', () => ({
+    body: { total: 1, items: [{ id: accountId, name: 'DeepSeek 官方' }] },
+  }))
+  adminServer.on('GET /channels', async () => {
+    await pending
+    return {
+      body: {
+        total: 2,
+        items: [
+          { id: first, name: 'OpenAI 渠道', accountId },
+          { id: second, name: 'Anthropic 渠道', accountId },
+        ],
+      },
+    }
+  })
+  adminServer.on(
+    'PUT /finance/credit-policy/request-reservation',
+    ({ body }) => {
+      writes.push(body)
+      return { body: { policy: initial, scopes: [], billing_account_count: 1 } }
+    }
+  )
+
+  try {
+    const { screen } = await renderApp('/credit-policy')
+    await expect
+      .element(screen.getByRole('button', { name: '渠道', exact: true }))
+      .toBeDisabled()
+    await userEvent.click(
+      screen.getByRole('button', { name: '上游账户', exact: true })
+    )
+    await userEvent.click(screen.getByRole('option', { name: 'DeepSeek 官方' }))
+    await userEvent.fill(
+      screen.getByLabelText('变更原因', { exact: true }),
+      '限定上游账户'
+    )
+    await userEvent.click(
+      screen.getByRole('button', { name: '预览影响', exact: true })
+    )
+    await expect
+      .poll(() => writes)
+      .toMatchObject([
+        {
+          rules: [
+            {
+              scope: {
+                upstream_account_id: accountId,
+                channel_id: [first, second],
+              },
+            },
+          ],
+        },
+      ])
+  } finally {
+    releaseChannels()
+  }
+})

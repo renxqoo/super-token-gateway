@@ -19,6 +19,8 @@ const cases = [
   {
     provider: "deepseek",
     customerCurrency: "USD",
+    interruptedCustomerAtoms: "113250000000000",
+    interruptedSupplierAtoms: "755000000000000",
     uncached: "126",
     cached: "0",
     output: "422",
@@ -29,6 +31,8 @@ const cases = [
   {
     provider: "minimax",
     customerCurrency: "CNY",
+    interruptedCustomerAtoms: "451000000000000",
+    interruptedSupplierAtoms: "451000000000000",
     uncached: "42",
     cached: "256",
     output: "371",
@@ -138,7 +142,12 @@ async function withRecordedProvider(
           side,
           currency,
           rates: rates satisfies Pricing["rates"],
-          ceilings: { input_tokens: "1000", cached_input_tokens: "1000", output_tokens: "512" },
+          ceilings: {
+            input_tokens: "1000",
+            cached_input_tokens: "1000",
+            output_tokens: "512",
+            ...("cache_write_tokens" in rates && { cache_write_tokens: "1000" }),
+          },
         }),
       ),
     );
@@ -495,15 +504,36 @@ for (const expected of cases) {
                 hold: { state: "SETTLED", supplierHolds: [{ state: "SETTLED" }] },
                 charge: {
                   outcome: "SETTLED",
-                  customerAtoms: charge.customer_atoms,
-                  supplierCostAtoms: charge.supplier_cost_atoms,
+                  customerAtoms: expected.interruptedCustomerAtoms,
+                  supplierCostAtoms: expected.interruptedSupplierAtoms,
                   currency: charge.currency,
                   supplierCurrency: charge.supplier_currency,
                 },
               });
-              expect(bill.charge?.usage).toEqual(charge.usage);
+              expect(bill.charge?.usage).toEqual({
+                input_tokens: "103",
+                output_tokens: charge.usage.output_tokens,
+              });
             } else {
               expect(bill).toMatchObject({
+                hold: {
+                  state: "UNKNOWN",
+                  deliveryReview: { reason: "NO_OUTPUT" },
+                  supplierHolds: [{ state: "UNKNOWN" }],
+                },
+                charge: null,
+              });
+              const [frozen] =
+                await db`SELECT reserved_atoms::text,spent_atoms::text FROM public.wallets WHERE id=${bill.hold!.walletId}`;
+              expect(BigInt(bill.hold!.heldAtoms)).toBeGreaterThan(0n);
+              expect(frozen).toEqual({ reserved_atoms: bill.hold!.heldAtoms, spent_atoms: "0" });
+              await runtime.ledger.resolveRequest({
+                request_id: bill.hold!.requestId,
+                action: "RELEASE",
+                actor: "finance",
+                reason: "no delivery in recorded exchange",
+              });
+              expect(await runtime.queries.getRequestBilling(bill.hold!.requestId)).toMatchObject({
                 hold: { state: "RELEASED", supplierHolds: [{ state: "UNKNOWN" }] },
                 charge: null,
               });
@@ -515,7 +545,7 @@ for (const expected of cases) {
               FROM public.wallets WHERE id = ${bill.hold!.walletId}`;
             expect(wallet).toEqual({
               reserved_atoms: "0",
-              spent_atoms: wire ? record.mid_output.gateway_charge.customer_atoms : "0",
+              spent_atoms: wire ? expected.interruptedCustomerAtoms : "0",
             });
             expect(await runtime.ledger.auditConservation()).toMatchObject({
               ok: true,

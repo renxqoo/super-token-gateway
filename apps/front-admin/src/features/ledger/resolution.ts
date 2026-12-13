@@ -1,7 +1,11 @@
 import { type Hold, type SupplierHold } from '@/api/finance'
 
 export function canResolveRequest(hold: Hold) {
-  return hold.state === 'UNKNOWN'
+  return (
+    hold.state === 'UNKNOWN' ||
+    (hold.state === 'SETTLED' &&
+      Boolean(hold.deliveryReview && !hold.deliveryReview.decision))
+  )
 }
 
 export function canResolveAttempt(hold: Hold, attempt: SupplierHold) {

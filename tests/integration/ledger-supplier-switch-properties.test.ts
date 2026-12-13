@@ -1,7 +1,6 @@
 import { expect, test } from "bun:test";
-import type { PricingSnapshot, RateCard } from "@gateway/kernel";
+import { createOutputBudgetClamper, type PricingSnapshot, type RateCard } from "@gateway/kernel";
 import { type SupplierHoldEntry } from "@gateway/ledger";
-import { createOutputBudgetClamper } from "../../apps/gateway/src/inference/output-clamping.ts";
 import { seedFixture, seedLegacyCashCredit, withLedgerDb } from "./ledger-fixture.ts";
 
 function snapshot(card: RateCard): PricingSnapshot {
@@ -21,6 +20,78 @@ function snapshot(card: RateCard): PricingSnapshot {
     combined_multiplier: { numerator: "1", denominator: "1" },
   };
 }
+
+test.each(["FAILED", "UNKNOWN"] as const)(
+  "symptom: supplier switch with previous outcome %s rejects pooled funds or duplicates the reservation",
+  (failedOutcome) =>
+    withLedgerDb(async (db) => {
+      const f = await seedFixture(db);
+      await f.ledger.creditWallet({
+        billing_account_id: f.billingAccount.id,
+        currency: "PTS",
+        external_ref: "supplier-switch-pooled",
+        amount_atoms: "500",
+        kind: "CASH",
+      });
+      const requestId = crypto.randomUUID();
+      const failedAttempt = crypto.randomUUID();
+      const nextAttempt = crypto.randomUUID();
+      const acquired = await f.ledger.acquireHold({
+        request_id: requestId,
+        attempt_id: failedAttempt,
+        billing_account_id: f.billingAccount.id,
+        currency: "PTS",
+        operation: "chat",
+        model: "gpt-4o",
+        idempotency_key: null,
+        fingerprint: "",
+        customer_atoms: "100",
+        supplier_account_id: f.accountA.id,
+        supplier_channel_id: f.channelA.id,
+        supplier_currency: "USD",
+        supplier_atoms: "37",
+        expires_at: new Date(Date.now() + 30_000).toISOString(),
+      });
+      expect(acquired).toMatchObject({ ok: true });
+      const switchTo = (next_supplier_atoms: string) =>
+        f.ledger.switchSupplierAttempt({
+          request_id: requestId,
+          failed_attempt_id: failedAttempt,
+          failed_outcome: failedOutcome,
+          next_attempt_id: nextAttempt,
+          next_account_id: f.accountB.id,
+          next_channel_id: f.channelB.id,
+          next_currency: "USD",
+          next_supplier_atoms,
+        });
+      const reservations = async () => {
+        const [row] = await db<{ supplier_holds: SupplierHoldEntry[] }[]>`
+        SELECT supplier_holds FROM public.billing_holds WHERE request_id = ${requestId}
+      `;
+        return row!.supplier_holds;
+      };
+      expect(await switchTo("1000001")).toMatchObject({
+        ok: false,
+        code: "supplier_insufficient_balance",
+      });
+      expect(await reservations()).toMatchObject([{ attempt_id: failedAttempt, state: "HELD" }]);
+
+      const sameSwitch = await Promise.all([switchTo("600000"), switchTo("600000")]);
+      expect(sameSwitch.some((result) => result.ok)).toBe(true);
+      expect(await reservations()).toMatchObject([
+        { attempt_id: failedAttempt, state: failedOutcome === "FAILED" ? "RELEASED" : "UNKNOWN" },
+        { attempt_id: nextAttempt, state: "HELD", held_atoms: "600000" },
+      ]);
+      expect(
+        await db`
+      SELECT sum(balance_atoms)::text AS total, sum(reserved_atoms)::text AS held
+      FROM public.supplier_cells WHERE account_id = ${f.accountB.id} AND currency = 'USD'
+    `,
+      ).toEqual([{ total: "1000000", held: "600000" }]);
+      expect(await f.ledger.releaseHold(requestId)).toBe(true);
+      expect(await f.ledger.auditConservation()).toMatchObject({ ok: true, open_holds: 0 });
+    }),
+);
 
 test("symptom: a stale supplier switch reserves a second active attempt and can change the held model", () =>
   withLedgerDb(async (db) => {
@@ -400,8 +471,6 @@ test.each([
           ...fallback,
           next_attempt_id: crypto.randomUUID(),
           clamp_to_budget: createOutputBudgetClamper({
-            operation: "chat",
-            body: { max_tokens: Number(held + 1n) },
             requestedOutputBound: Number(held + 1n),
             minClampedOutputTokens: 512,
             originalSupplierAtoms: 100n,
@@ -495,8 +564,6 @@ test.each(["reserved", "available"] as const)(
           ...(clamp
             ? {
                 clamp_to_budget: createOutputBudgetClamper({
-                  operation: "chat",
-                  body: { max_tokens: Number(amount) },
                   requestedOutputBound: Number(amount),
                   minClampedOutputTokens: 1,
                   originalSupplierAtoms: 73n,

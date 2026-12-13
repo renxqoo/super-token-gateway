@@ -2,6 +2,7 @@ import { ModelError, object, providerObject } from "../values/errors.ts";
 import type { Protocol, Usage, UsageDialect } from "../values/vocabulary.ts";
 import { copyExact, parseProviderJson, stringifyExact } from "../protocol/json.ts";
 import type { ThinkingDisplay } from "../protocol/request.ts";
+import type { ResponsesToolBindings } from "../protocol/responses-tools.ts";
 import type { SSEEvent } from "../protocol/sse.ts";
 import { isNamedStreamFailure } from "../protocol/finish.ts";
 import { StreamTranslator } from "../protocol/stream.ts";
@@ -18,6 +19,7 @@ import {
 } from "../protocol/usage.ts";
 import {
   evaluateErrorRules,
+  classifyProviderResponseError,
   mergeUsageSources,
   mergeUsageWithAliases,
   type MatchedProviderError,
@@ -43,6 +45,7 @@ export type ProviderStreamOptions = {
   overrides: MergedProviderOverrides;
   upstreamStatus: number;
   eagerInputTools?: ReadonlySet<string> | undefined;
+  responsesToolBindings?: ResponsesToolBindings | undefined;
   thinkingDisplay?: ThinkingDisplay | undefined;
   includeChatUsage: boolean;
   pluginUsage: boolean;
@@ -390,6 +393,7 @@ export function createProviderStream(options: ProviderStreamOptions) {
       cachePartition: overrides.usage_cache_partition,
       reasoningPath: overrides.chatReasoningPath,
       eagerInputTools: options.eagerInputTools,
+      responsesToolBindings: options.responsesToolBindings,
       thinkingDisplay: options.thinkingDisplay,
       includeChatUsage: options.includeChatUsage,
       meterFrames: !pluginUsage,
@@ -400,6 +404,7 @@ export function createProviderStream(options: ProviderStreamOptions) {
   const usageAliases = pluginUsage ? [] : overrides.usage_aliases;
   const plugin = pluginUsage ? createPluginStreamUsage(translator) : undefined;
   let pluginDone = false;
+  let hasTargetOutput = false;
   let aliases: StreamAliasedUsage | undefined;
   let failedFrame: Record<string, unknown> | undefined;
 
@@ -412,7 +417,15 @@ export function createProviderStream(options: ProviderStreamOptions) {
     const eventName =
       event.data === "[DONE]" && !isNamedStreamFailure(event.event) ? "[DONE]" : event.event;
     if (observe && (!event.data || event.data === "[DONE]")) observe(undefined, eventName);
-    if ((!errorRules.length && !usageAliases.length) || !event.data || event.data === "[DONE]") {
+    if (
+      (!errorRules.length &&
+        !usageAliases.length &&
+        !isNamedStreamFailure(event.event) &&
+        !event.data.includes('"error"') &&
+        !event.data.includes('"response.failed"')) ||
+      !event.data ||
+      event.data === "[DONE]"
+    ) {
       if (observe && event.data && event.data !== "[DONE]") {
         if (isNamedStreamFailure(event.event)) {
           parsedBody ??= parseProviderSseObject(event);
@@ -433,7 +446,9 @@ export function createProviderStream(options: ProviderStreamOptions) {
       observe?.(undefined, eventName);
       return translator.consume(event, trackSourceContent);
     }
-    const error = evaluateErrorRules(upstreamStatus, providerBody, errorRules);
+    const error =
+      evaluateErrorRules(upstreamStatus, providerBody, errorRules) ??
+      classifyProviderResponseError(upstreamStatus, providerBody, event.event);
     observe?.(providerBody, eventName, error ?? undefined);
     if (error) {
       failedFrame = providerBody;
@@ -489,6 +504,7 @@ export function createProviderStream(options: ProviderStreamOptions) {
       if (usageError !== previousUsageError) options.observeTerminalUsageError?.(usageError);
       return { chunks: [], terminal: frame.terminal };
     }
+    if (frame.hasTargetContent) hasTargetOutput = true;
     if (frame.hasNewOutput) plugin?.resetOutput(frame.nonTextOutput);
     return frame;
   }
@@ -504,6 +520,14 @@ export function createProviderStream(options: ProviderStreamOptions) {
 
   return {
     observedOutput: translator.observedOutput,
+    targetOutput: translator.targetOutput,
+    get hasTargetOutput() {
+      return (
+        hasTargetOutput ||
+        (translator.targetOutput !== translator.observedOutput &&
+          translator.targetOutput.chunks > 0)
+      );
+    },
     get terminal(): boolean {
       return translator.terminal;
     },

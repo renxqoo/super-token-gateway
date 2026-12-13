@@ -1,5 +1,6 @@
 import { isConversationalOperation } from "./values/vocabulary.ts";
 import type { ThinkingDisplay } from "./protocol/request-policy.ts";
+import type { ResponsesToolBindings } from "./protocol/responses-tools.ts";
 import type { Operation, Protocol, UsageDialect } from "./values/vocabulary.ts";
 import type { DeclarativeProviderConfig } from "./provider/config.ts";
 import type { ResolvedProvider, WasmProviderHooks } from "./provider/resolved.ts";
@@ -52,6 +53,7 @@ export type PreparedUpstreamRequest = {
   droppedFields: string[];
   parameterAliases?: { source: string; target: string }[];
   eagerInputTools?: ReadonlySet<string>;
+  responsesToolBindings?: ResponsesToolBindings;
   thinkingDisplay?: ThinkingDisplay;
 };
 

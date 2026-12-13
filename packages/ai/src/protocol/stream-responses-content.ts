@@ -3,6 +3,7 @@ import type { StreamDelta } from "./stream-encode.ts";
 import { ModelError, optionalObject, text } from "../values/errors.ts";
 import type { Protocol } from "../values/vocabulary.ts";
 import type { PlaintextStats } from "./plaintext.ts";
+import { requireResponseText } from "./conversation-text.ts";
 import { readUpstreamRefusal } from "./response.ts";
 import type { ThinkingDisplay } from "./request.ts";
 import {
@@ -129,7 +130,8 @@ export class ResponsesStreamContent {
   ): void {
     const content = Number(body.content_index ?? 0);
     if (type === "response.output_text.delta") {
-      const value = text(body.delta);
+      const value =
+        this.target === "responses" ? text(body.delta) : requireResponseText(body.delta);
       if (value) {
         this.observeText(output, content, value);
         onContent({ type: "text", index: output, text: value }, content);
@@ -302,7 +304,10 @@ export class ResponsesStreamContent {
     value: unknown,
     onContent: OnResponsesContent,
   ): void {
-    if (typeof value !== "string") return;
+    if (typeof value !== "string") {
+      if (this.target !== "responses" && value !== undefined) requireResponseText(value);
+      return;
+    }
     const lane = value ? this.lane(output, content) : this.lanes.get(`${output}:${content}`);
     if (!lane) return;
     const start = lane.length;

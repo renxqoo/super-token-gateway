@@ -15,6 +15,7 @@ export type DecodedStreamEvent = {
   terminal: boolean;
   hasSourceText: boolean;
   hasChatTool?: boolean;
+  hasNamedTool?: boolean;
   addsThought: boolean;
   nonTextOutput?: StreamNonTextOutput;
   ignoreOutputUsage?: boolean;

@@ -7,6 +7,11 @@ import {
   type Usage,
 } from "./values/vocabulary.ts";
 import { numberLiteral } from "./protocol/json.ts";
+import {
+  isClientToolSearch,
+  isResponsesNamespace,
+  responsesToolLists,
+} from "./protocol/responses-tools.ts";
 
 const clientMessageTools = /^(?:custom|(?:bash|text_editor|computer|memory)_\d{8})$/;
 const clientResponseTools = new Set([
@@ -237,6 +242,7 @@ function classifyHostedTool(
   }
   if (operation === "responses") {
     const type = String(tool.type ?? "");
+    if (isResponsesNamespace(tool) || isClientToolSearch(tool)) return "client";
     if (type === "shell") {
       return optionalObject(tool.environment).type === "local" ? "client" : "unknown";
     }
@@ -400,11 +406,14 @@ export function inspectMeteredRequestSignals(
   if (hasValue(body.web_search_options) && !toolsDisabled) {
     hostedTools.add("web_search_calls");
   }
-  if (hasValue(body.tools)) {
-    if (!Array.isArray(body.tools)) {
+  const toolLists =
+    operation === "responses" ? responsesToolLists(body) : hasValue(body.tools) ? [body.tools] : [];
+  for (const tools of toolLists) {
+    if (!Array.isArray(tools)) {
       hasUnknownServerTool = true;
+      break;
     } else {
-      for (const tool of body.tools) {
+      for (const tool of tools) {
         const classified = classifyHostedTool(tool, operation);
         if (classified === "unknown") {
           hasUnknownServerTool = true;
@@ -533,6 +542,23 @@ export function measureReservationInput(
   };
 }
 
+function reusesInterpreterContainer(body: Record<string, unknown>): boolean {
+  for (const list of responsesToolLists(body)) {
+    if (!Array.isArray(list)) continue;
+    for (const raw of list) {
+      const tool = optionalObject(raw);
+      if (tool.type !== "code_interpreter") continue;
+      if (
+        typeof tool.container === "string" ||
+        (Array.isArray(body.input) &&
+          body.input.some((item) => optionalObject(item).type === "code_interpreter_call"))
+      )
+        return true;
+    }
+  }
+  return false;
+}
+
 export function validateMeterableContext(
   body: Record<string, unknown>,
   operation: Operation,
@@ -548,18 +574,7 @@ export function validateMeterableContext(
       const { type } = optionalObject(edit);
       return typeof type === "string" && (type === "compaction" || /^compact_\d{8}$/.test(type));
     });
-  const reusesInterpreterSession =
-    operation === "responses" &&
-    Array.isArray(body.tools) &&
-    body.tools.some((raw) => {
-      const tool = optionalObject(raw);
-      return (
-        tool.type === "code_interpreter" &&
-        (typeof tool.container === "string" ||
-          (Array.isArray(body.input) &&
-            body.input.some((item) => optionalObject(item).type === "code_interpreter_call")))
-      );
-    });
+  const reusesInterpreterSession = operation === "responses" && reusesInterpreterContainer(body);
   if (
     compacts ||
     reusesInterpreterSession ||

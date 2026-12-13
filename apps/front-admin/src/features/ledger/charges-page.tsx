@@ -9,7 +9,6 @@ import { Amount } from '@/components/display/amount'
 import { CopyableText } from '@/components/display/copyable-text'
 import { DetailList } from '@/components/display/detail-list'
 import { DetailSheet } from '@/components/display/detail-sheet'
-import { JsonView } from '@/components/display/json-view'
 import { StatusBadge } from '@/components/display/status-badge'
 import { PageLayout } from '@/components/page/page-layout'
 import {
@@ -21,6 +20,7 @@ import { BillingAccountFilter } from '@/features/shared/entity-filter'
 import { BillingAccountName, ChannelName } from '@/features/shared/entity-name'
 import { FinanceExportButton } from '@/features/shared/finance-export-button'
 import { ChargeAdjustDialog, RefundDialog } from './charge-dialogs'
+import { ChargeBasis, ChargeUsageDetails } from './charge-usage-details'
 
 type ChargeAction = { name: 'detail' | 'refund' | 'adjust'; charge: Charge }
 
@@ -70,6 +70,12 @@ export function ChargeDetails({ charge }: { charge: Charge }) {
                 currency={charge.currency}
               />
             ),
+          },
+          {
+            label: charge.booked_supplier_cost_atoms
+              ? '原始结算依据'
+              : '结算依据',
+            value: <ChargeBasis basis={charge.settlement_basis} />,
           },
           { label: '渠道', value: <ChannelName id={charge.channel_id} /> },
           { label: '模型', value: charge.model },
@@ -157,10 +163,7 @@ export function ChargeDetails({ charge }: { charge: Charge }) {
           { label: '创建时间', value: formatDateTime(charge.created_at) },
         ]}
       />
-      <div className='space-y-2'>
-        <h3 className='font-medium'>用量</h3>
-        <JsonView value={charge.usage} />
-      </div>
+      <ChargeUsageDetails charge={charge} />
     </>
   )
 }

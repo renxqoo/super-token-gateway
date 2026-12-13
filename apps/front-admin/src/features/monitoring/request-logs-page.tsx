@@ -27,6 +27,7 @@ import { ChannelFilter, ModelFilter } from '@/features/shared/entity-filter'
 
 const filters: FilterField[] = [
   { key: 'request_id', label: '请求 ID' },
+  { key: 'user_id', label: '用户 ID' },
   { key: 'model', label: '模型', control: ModelFilter },
   { key: 'channel_id', label: '命中渠道', control: ChannelFilter },
   {
@@ -49,24 +50,32 @@ const filters: FilterField[] = [
   },
 ]
 
+function logText(value: string | null | undefined) {
+  return value?.trim() || '—'
+}
+
 const attemptColumns: ColumnDef<RequestLogAttempt>[] = [
-  { accessorKey: 'channel', header: '渠道' },
+  {
+    accessorKey: 'channel',
+    header: '渠道',
+    cell: ({ row }) => logText(row.original.channel),
+  },
   {
     accessorKey: 'status',
     header: '上游状态',
-    cell: ({ row }) => row.original.status ?? '未收到响应',
+    cell: ({ row }) => row.original.status ?? '—',
   },
   {
     accessorKey: 'error_code',
     header: '错误码',
-    cell: ({ row }) => row.original.error_code ?? '—',
+    cell: ({ row }) => logText(row.original.error_code),
   },
   {
     accessorKey: 'error_message',
     header: '错误详情',
     cell: ({ row }) => (
       <div className='min-w-36 break-words whitespace-normal'>
-        {row.original.error_message ?? '—'}
+        {logText(row.original.error_message)}
       </div>
     ),
   },
@@ -77,21 +86,22 @@ function RequestUser({ record }: { record: RequestLog }) {
   if (user) {
     return (
       <span title={user.email ?? user.id}>
-        {user.display_name || user.email || user.id}
+        {logText(user.display_name?.trim() || user.email?.trim() || user.id)}
       </span>
     )
   }
-  if (record.api_key_id) {
+  if (record.api_key_id?.trim()) {
     return (
       <span title={record.api_key_id}>
-        API Key · {record.api_key_name ?? record.api_key_id}
+        API Key · {record.api_key_name?.trim() || record.api_key_id}
       </span>
     )
   }
-  return <span className='text-muted-foreground'>未识别</span>
+  return <span className='text-muted-foreground'>—</span>
 }
 
 function RequestLogDetails({ record }: { record: RequestLog }) {
+  const userId = record.request_user?.id
   const billingId = record.billing_link_id ?? record.billing_request_id
   return (
     <>
@@ -104,6 +114,10 @@ function RequestLogDetails({ record }: { record: RequestLog }) {
             ),
           },
           { label: '请求用户', value: <RequestUser record={record} /> },
+          {
+            label: '用户 ID',
+            value: userId ? <CopyableText value={userId} /> : '—',
+          },
           ...(record.request_user
             ? [
                 {
@@ -139,10 +153,11 @@ function RequestLogDetails({ record }: { record: RequestLog }) {
               ]
             : []),
           { label: '开始时间', value: formatDateTime(record.started_at) },
+          { label: '客户端 IP', value: record.client_ip ?? '—' },
           { label: '模型', value: record.model ?? '—' },
           { label: '操作', value: record.operation },
           { label: '渠道', value: record.channel ?? '—' },
-          { label: '网关终止状态', value: record.status },
+          { label: '网关终止状态', value: record.status ?? '未记录终态' },
           ...(record.diagnostics
             ? [
                 {
@@ -162,7 +177,10 @@ function RequestLogDetails({ record }: { record: RequestLog }) {
                   : []),
               ]
             : []),
-          { label: '耗时', value: `${record.duration_ms} ms` },
+          {
+            label: '耗时',
+            value: record.status === null ? '—' : `${record.duration_ms} ms`,
+          },
           ...(record.failure_kind
             ? [
                 {
@@ -184,6 +202,13 @@ function RequestLogDetails({ record }: { record: RequestLog }) {
         ]}
       />
       <div className='flex flex-wrap gap-2'>
+        {userId && (
+          <Button variant='outline' asChild>
+            <Link to='/users/$userId' params={{ userId }}>
+              查看用户详情
+            </Link>
+          </Button>
+        )}
         {billingId !== record.request_id && (
           <Button variant='outline' asChild>
             <Link
@@ -222,6 +247,7 @@ export function RequestLogsPage() {
   const str = (key: string) =>
     typeof rawSearch[key] === 'string' ? (rawSearch[key] as string) : undefined
   const request_id = str('request_id')
+  const user_id = str('user_id')?.trim() || undefined
   const model = str('model')
   const channel = str('channel')
   const channel_id = str('channel_id')
@@ -230,6 +256,7 @@ export function RequestLogsPage() {
   const outcome = str('outcome')
   const search = {
     request_id,
+    user_id,
     model,
     channel,
     channel_id,
@@ -238,28 +265,9 @@ export function RequestLogsPage() {
     outcome,
   }
   const query = useInfiniteQuery({
-    queryKey: [
-      'request-logs',
-      request_id,
-      model,
-      channel,
-      channel_id,
-      failure_kind,
-      failed_channel_id,
-      outcome,
-    ],
+    queryKey: ['request-logs', search],
     queryFn: ({ pageParam }) =>
-      monitoringApi.listRequestLogs({
-        ...pageParam,
-        limit: 50,
-        request_id,
-        model,
-        channel,
-        channel_id,
-        failure_kind,
-        failed_channel_id,
-        outcome,
-      }),
+      monitoringApi.listRequestLogs({ ...pageParam, ...search, limit: 50 }),
     initialPageParam: null as RequestLogCursor | null,
     getNextPageParam: (page) => page.next_cursor,
   })
@@ -267,53 +275,101 @@ export function RequestLogsPage() {
     {
       accessorKey: 'started_at',
       header: '开始时间',
-      cell: ({ row }) => formatDateTime(row.original.started_at),
+      cell: ({ row }) => formatDateTime(row.original.started_at?.trim()),
     },
     {
       accessorKey: 'request_id',
       header: '请求 ID',
-      cell: ({ row }) => (
-        <Button
-          variant='link'
-          className='h-auto p-0 font-mono underline underline-offset-4'
-          onClick={() => setDetail(row.original)}
-        >
-          {row.original.request_id}
-        </Button>
-      ),
+      cell: ({ row }) =>
+        row.original.request_id?.trim() ? (
+          <Button
+            variant='link'
+            className='h-auto p-0 font-mono underline underline-offset-4'
+            onClick={() => setDetail(row.original)}
+          >
+            {row.original.request_id}
+          </Button>
+        ) : (
+          '—'
+        ),
     },
     {
       id: 'request-user',
       header: '请求用户',
       cell: ({ row }) => <RequestUser record={row.original} />,
     },
-    { accessorKey: 'model', header: '模型' },
-    { accessorKey: 'operation', header: '操作' },
-    { accessorKey: 'channel', header: '渠道' },
+    {
+      id: 'user-id',
+      header: '用户 ID',
+      cell: ({ row }) => {
+        const userId = row.original.request_user?.id
+        return userId ? (
+          <Button variant='link' className='h-auto p-0 font-mono' asChild>
+            <Link to='/users/$userId' params={{ userId }} title='查看用户详情'>
+              {userId}
+            </Link>
+          </Button>
+        ) : (
+          '—'
+        )
+      },
+    },
+    {
+      accessorKey: 'client_ip',
+      header: '客户端 IP',
+      cell: ({ row }) =>
+        row.original.client_ip?.trim() ? (
+          <span className='font-mono'>{row.original.client_ip}</span>
+        ) : (
+          '—'
+        ),
+    },
+    {
+      accessorKey: 'model',
+      header: '模型',
+      cell: ({ row }) => logText(row.original.model),
+    },
+    {
+      accessorKey: 'operation',
+      header: '操作',
+      cell: ({ row }) => logText(row.original.operation),
+    },
+    {
+      accessorKey: 'channel',
+      header: '渠道',
+      cell: ({ row }) => logText(row.original.channel),
+    },
     {
       accessorKey: 'status',
       header: '网关状态',
-      cell: ({ row: { original } }) => (
-        <Badge
-          variant={
-            original.status >= 400 || original.error_code
-              ? 'destructive'
-              : 'secondary'
-          }
-        >
-          {original.status}
-        </Badge>
-      ),
+      cell: ({ row: { original } }) =>
+        typeof original.status === 'number' ? (
+          <Badge
+            variant={
+              original.status >= 400 || original.error_code
+                ? 'destructive'
+                : 'secondary'
+            }
+          >
+            {original.status}
+          </Badge>
+        ) : (
+          '—'
+        ),
     },
     {
       accessorKey: 'error_code',
       header: '错误码',
-      cell: ({ row }) => row.original.error_code ?? '—',
+      cell: ({ row }) => logText(row.original.error_code),
     },
     {
       accessorKey: 'duration_ms',
       header: '耗时',
-      cell: ({ row }) => `${row.original.duration_ms} ms`,
+      cell: ({ row }) =>
+        typeof row.original.status === 'number' &&
+        typeof row.original.duration_ms === 'number'
+          ? `${row.original.duration_ms} ms`
+          : '—',
     },
   ]
 

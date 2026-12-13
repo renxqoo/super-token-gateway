@@ -18,7 +18,13 @@ function serveRequest(
   attemptState: string,
   supplierLeaseId: string | null = null,
   overrun?: SupplierHold['overrun'],
-  diagnostics?: RequestDiagnostics
+  diagnostics?: RequestDiagnostics,
+  deliveryReview?: {
+    reason: string
+    decision?: string
+    report?: { reason: string }
+  },
+  charged = false
 ) {
   adminServer.on(`GET /finance/requests/${requestId}`, () => ({
     body: {
@@ -43,13 +49,29 @@ function serveRequest(
           },
         ],
         state: holdState,
+        deliveryReview,
         expiresAt: '2026-05-06T07:08:09.000Z',
         createdAt: '2026-05-06T07:08:09.000Z',
         closedAt: null,
         reconciliationStartedAt: null,
         reconciliationReason: diagnostics ? 'usage_missing' : null,
       },
-      charge: null,
+      charge: charged
+        ? {
+            id: attemptId,
+            currency: 'EUR',
+            supplier_currency: 'USD',
+            operation: 'chat',
+            model: 'demo',
+            outcome: 'COMPLETE',
+            customer_atoms: '100',
+            refunded_atoms: '0',
+            funded_atoms: '100',
+            debt_atoms: '0',
+            supplier_cost_atoms: '20',
+            usage: { output_tokens: '1' },
+          }
+        : null,
       entries: [],
       diagnostics,
     },
@@ -199,6 +221,99 @@ describe('resolving an upstream attempt', () => {
       .toBeVisible()
   })
 
+  it.each([0, 1024])(
+    'shows %i tokens of context left and explains the two reserved input quantities',
+    async (remaining) => {
+      serveRequest('SETTLED', 'SETTLED', null, undefined, {
+        request: { outcome: 'succeeded', status: 200 },
+        attempts: [
+          {
+            attempt_id: attemptId,
+            order: 1,
+            channel: 'long-text',
+            upstream_status: 200,
+            input_reservation: {
+              visible_tokens: 20000,
+              media_estimate_tokens: 0,
+              provider_input_tokens: 20000,
+              tokenizer_input_tokens: 19320,
+              context_input_tokens: 20000,
+              context_output_tokens: 18,
+              context_length: 20018 + remaining,
+              wire_text_estimate_tokens: 80250,
+              customer_price_ceiling: '100000',
+              supplier_price_ceiling: '32768',
+            },
+            reservation_policy: {
+              revision: 1,
+              mode: 'REGULAR',
+              rule_ids: [],
+              rule_names: [],
+              clamp_reasons: ['CONTEXT', 'SUPPLIER_RESERVE_LIMIT'],
+              customer_quote: {
+                currency: 'EUR',
+                amount_atoms: '160554',
+                rate_card_id: 'long-context-eur',
+                matched_cliff_tier_index: 1,
+                text_input_source: 'wire',
+                worst_case_usage: {
+                  input_tokens: '80250',
+                  output_tokens: '18',
+                },
+              },
+              supplier_quote: {
+                currency: 'USD',
+                amount_atoms: '65590',
+                text_input_source: 'ceiling',
+                worst_case_usage: {
+                  input_tokens: '32768',
+                  output_tokens: '18',
+                },
+              },
+            },
+            billing_usage: {
+              status: 'complete',
+              source: 'estimated',
+              estimated_dimensions: ['output_tokens'],
+            },
+            settlement_estimate: {
+              output_tokens: {
+                method: 'plaintext',
+                initial: 20,
+                limited: 18,
+                fitted: '14',
+              },
+            },
+          },
+        ],
+      })
+      const { screen } = await renderApp(`/requests/${requestId}`)
+      await screen.getByText('long-text · HTTP 200', { exact: true }).click()
+      expect(screen.getByText('降额原因', { exact: true }).all()).toHaveLength(
+        1
+      )
+      for (const text of [
+        `输入 20000 + 输出上限 18 = 20018 · 窗口 ${20018 + remaining} · 剩余 ${remaining} Token`,
+        '默认输出上限超过剩余上下文窗口',
+        '超过路由的供应商预扣上限',
+        '出站文本估算 · 输入 Token 80250 · 输出 Token 18',
+        'long-context-eur · 全量阶梯第 2 档',
+        '价卡上限 · 输入 Token 32768 · 输出 Token 18',
+        '本地分词器计数',
+        '19320 Token',
+        '供应商输入计数',
+        '结算估算维度',
+        '输出 Token',
+        '输出正文估算 20 → 限额后 18 → 预扣内 14 Token',
+        /^0\.000000000000160554\s*EUR$/,
+        /^0\.00000000000006559\s*USD$/,
+      ])
+        await expect
+          .element(screen.getByText(text, { exact: true }).first())
+          .toBeVisible()
+    }
+  )
+
   it('does not show a token reservation when the price has no token ceiling', async () => {
     serveRequest('SETTLED', 'SETTLED', null, undefined, {
       request: { outcome: 'succeeded', status: 200 },
@@ -289,6 +404,76 @@ describe('resolving an upstream attempt', () => {
       .element(screen.getByText('fixture_block', { exact: true }))
       .toBeVisible()
   })
+
+  it('can report client delivery evidence after a successful charge without issuing a refund', async () => {
+    const endpoint = `POST /finance/requests/${requestId}/resolve`
+    const reason = '客户工单 42 显示超时且没有收到响应头'
+    const serve = (reported: boolean) =>
+      serveRequest(
+        'SETTLED',
+        'SETTLED',
+        null,
+        undefined,
+        undefined,
+        reported ? { reason: 'UNCONFIRMED', report: { reason } } : undefined,
+        true
+      )
+    serve(false)
+    adminServer.on(endpoint, () => {
+      serve(true)
+      return { body: { state: 'SETTLED', replayed: false } }
+    })
+    const { screen } = await renderApp(`/requests/${requestId}`)
+    const open = screen.getByRole('button', { name: '发起交付复核' })
+    await userEvent.click(open)
+    await userEvent.fill(screen.getByLabelText('客户侧证据'), reason)
+    await userEvent.click(screen.getByRole('button', { name: '提交复核' }))
+    await expect
+      .element(screen.getByText(reason, { exact: true }))
+      .toBeVisible()
+    await expect.element(open).not.toBeInTheDocument()
+    await expect
+      .element(screen.getByRole('button', { name: '处理请求', exact: true }))
+      .toBeEnabled()
+    expect(adminServer.requestsTo(endpoint).map((r) => r.body)).toEqual([
+      { action: 'OPEN_REVIEW', reason },
+    ])
+  })
+
+  it.each([
+    ['确认保留原扣款', 'CONFIRM_CHARGE'],
+    ['退还剩余可退金额', 'REFUND_REMAINDER'],
+  ] as const)(
+    'can %s only once for a charged request awaiting delivery review',
+    async (label, decision) => {
+      const serve = (completed: boolean) =>
+        serveRequest('SETTLED', 'SETTLED', null, undefined, undefined, {
+          reason: 'UNCONFIRMED',
+          ...(completed && { decision }),
+        })
+      serve(false)
+      const endpoint = `POST /finance/requests/${requestId}/resolve`
+      adminServer.on(endpoint, () => {
+        serve(true)
+        return { body: { state: 'SETTLED', replayed: false } }
+      })
+      const { screen } = await renderApp(`/requests/${requestId}`)
+      const button = screen.getByRole('button', {
+        name: '处理请求',
+        exact: true,
+      })
+      await expect.element(button).toBeEnabled()
+      await userEvent.click(button)
+      await userEvent.click(screen.getByRole('combobox', { name: '处理方式' }))
+      await userEvent.click(screen.getByRole('option', { name: label }))
+      await userEvent.fill(screen.getByLabelText('原因'), '已核对本次交付记录')
+      await userEvent.click(screen.getByRole('button', { name: '确认处理' }))
+      await expect.element(button).toBeDisabled()
+      expect(adminServer.requestsTo(endpoint).map((r) => r.body)).toEqual([
+        { action: decision, reason: '已核对本次交付记录' },
+      ])
+    }
+  )
 
   it('shows and confirms a supplier overrun on an already settled request', async () => {
     const overrun = {

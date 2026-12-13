@@ -1,6 +1,6 @@
+import { createOutputBudgetClamper } from "@gateway/kernel";
 import { expect, test } from "bun:test";
 import { createLedgerEngine } from "@gateway/ledger";
-import { createOutputBudgetClamper } from "../../apps/gateway/src/inference/output-clamping.ts";
 import { seedFixture, withLedgerDb } from "./ledger-fixture.ts";
 
 test("symptom: model-restricted grant or zero eligible balance allows pure credit calls on an unfunded model", () =>
@@ -509,8 +509,6 @@ test("property: cash-only clamping and credit-buffered admission respect the wal
       supplier_atoms: "1000",
       expires_at: expires,
       clamp_to_budget: createOutputBudgetClamper({
-        operation: "chat",
-        body: { max_tokens: 2000 },
         requestedOutputBound: 2000,
         minClampedOutputTokens: 512,
         originalSupplierAtoms: 1000n,
@@ -554,8 +552,6 @@ test("property: cash-only clamping and credit-buffered admission respect the wal
       supplier_atoms: "1000",
       expires_at: expires,
       clamp_to_budget: createOutputBudgetClamper({
-        operation: "chat",
-        body: { max_tokens: 2000 },
         requestedOutputBound: 2000,
         minClampedOutputTokens: 512,
         originalSupplierAtoms: 1000n,

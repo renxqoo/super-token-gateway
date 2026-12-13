@@ -1,11 +1,5 @@
-import type { Pricing } from "../values.ts";
-import type {
-  AttrValue,
-  Dimension,
-  HostedToolDimension,
-  Operation,
-  Usage,
-} from "@gateway/ai/values";
+import type { Pricing, ReservationQuote } from "../values.ts";
+import type { AttrValue, Dimension, HostedToolDimension, Operation } from "@gateway/ai/values";
 
 export type Rational = {
   numerator: string;
@@ -208,12 +202,9 @@ export type SnapshotReservationMeasurement = {
   durationSeconds?: Partial<Record<"audio_seconds" | "video_seconds", string>> | undefined;
 };
 
-export type SnapshotReservationQuote = {
-  currency: string;
+export type SnapshotReservationQuote = ReservationQuote & {
   rate_card_id: string;
-  amount_atoms: string;
   matched_cliff_tier_index: number | null;
-  worst_case_usage: Usage;
 };
 
 export type MarginPolicy = {

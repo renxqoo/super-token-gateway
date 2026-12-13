@@ -109,6 +109,7 @@ const queryParameters: Record<string, string[]> = {
     "pagination",
     "before_created_at",
     "before_id",
+    "include_settlement_basis",
   ],
   "/internal/v1/async-tasks": [
     "billing_account_id",
@@ -401,7 +402,8 @@ const spec = {
         headers: { "Retry-After": { schema: { type: "integer", minimum: 1 } } },
       },
       IngressUnavailable: {
-        description: "An admission dependency or resource is unavailable",
+        description:
+          "An admission dependency or resource is unavailable. Inference cost limits return risk_budget_exhausted.",
         headers: { "Retry-After": { schema: { type: "integer", minimum: 1 } } },
       },
     },

@@ -178,12 +178,16 @@ test("health rollups, timeseries, runtime overrides, probe recovery and retentio
     );
 
     primaryFail = false;
-    const probeRes = await call("POST", `/internal/v1/channels/${chPrimary.id}/probe`, {
+    const diagnostic = await call("POST", `/internal/v1/channels/${chPrimary.id}/probe`, {
       mode: "models",
       recover_on_success: true,
     });
-    expect(probeRes.ok).toBe(true);
-    expect(probeRes.recovered).toBe(true);
+    expect(diagnostic).toMatchObject({ ok: true, recovered: false });
+    const probeRes = await call("POST", `/internal/v1/channels/${chPrimary.id}/probe`, {
+      mode: "chat_minimal",
+      recover_on_success: true,
+    });
+    expect(probeRes).toMatchObject({ ok: true, recovered: true });
     await runtime.healthCollector.flush();
 
     const snapAfterProbe = runtime.router.snapshotChannelById(String(chPrimary.id));
@@ -390,9 +394,23 @@ test("quota depletion quarantine and funding cooldown with recharge recovery", a
       ((await r1.json()) as { choices: { message: { content: string } }[] }).choices[0]!.message
         .content,
     ).toBe("backup-ok");
-    const quotaSnap = runtime.router.snapshotChannelById(String(chQuota.id));
-    expect(quotaSnap?.cooldown_reason).toBe("quota_quarantine");
-    expect(quotaSnap?.cooldown_remaining_ms).toBeGreaterThan(60_000);
+    const quotaSummary = await call(
+      "GET",
+      "/internal/v1/health/channels/summary?channel_id=" + chQuota.id,
+    );
+    expect(quotaSummary.channels).toEqual([
+      expect.objectContaining({
+        route_quarantines: [
+          expect.objectContaining({
+            reason: "upstream_quota_depleted",
+            model: quotaModel,
+            operation: "chat",
+            scope: "route",
+            retry_at_ms: expect.any(Number),
+          }),
+        ],
+      }),
+    ]);
 
     const quotaCallsAfterFirst = quotaUp.calls();
     expect((await send(quotaModel)).status).toBe(200);
@@ -595,10 +613,22 @@ test("multi-node Redis health Pub/Sub, cold-start active anomaly replay, and clu
     await waitUntil(() => nodeB.router.snapshotChannelById(String(chFail.id))?.state === "OPEN");
 
     nodeA.router.recordCooldown(String(chFail.id), "quota_quarantine", 7_200_000);
-    await waitUntil(
-      () =>
-        nodeB.router.snapshotChannelById(String(chFail.id))?.cooldown_reason === "quota_quarantine",
-    );
+    const importedIsolation = async (runtime: typeof nodeB) => {
+      const health = await internalCall(
+        runtime.internalApp,
+        "GET",
+        "/internal/v1/health/channels/summary?channel_id=" + chFail.id,
+      );
+      const [channel] = health.data.channels as {
+        route_quarantines: { reason: string; scope: string }[];
+      }[];
+      return (
+        channel?.route_quarantines.some(
+          (item) => item.reason === "upstream_quota_depleted" && item.scope === "channel",
+        ) === true
+      );
+    };
+    await waitUntil(() => importedIsolation(nodeB));
 
     nodeB.router.recordCooldown(String(chFail.id), "quota_quarantine", 10_000);
     const sentinel = crypto.randomUUID();
@@ -615,11 +645,10 @@ test("multi-node Redis health Pub/Sub, cold-start active anomaly replay, and clu
     });
     await nodeC.start();
     await waitUntil(
-      () =>
+      async () =>
         nodeC!.cluster.isRedisConnected() &&
         nodeC!.router.snapshotChannelById(String(chFail.id))?.state === "OPEN" &&
-        nodeC!.router.snapshotChannelById(String(chFail.id))?.cooldown_reason ===
-          "quota_quarantine",
+        (await importedIsolation(nodeC!)),
     );
 
     await waitUntil(async () => {

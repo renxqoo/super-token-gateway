@@ -1,7 +1,9 @@
-import { UpstreamPreDispatchError } from "@gateway/contracts";
+import { readInferenceResponse, type BridgeCancellation } from "./stream-cancellation-fixture.ts";
+import { publicInferencePaths, UpstreamPreDispatchError } from "@gateway/contracts";
 import { createKey, SmartRouter } from "@gateway/runtime";
 import type {
   AdapterOverrides,
+  AcquireHoldInput,
   CommitTerminalInput,
   FxRateVersionRecord,
   PriceVersionRecord,
@@ -12,7 +14,8 @@ import type { DeclarativeProviderConfig, WasmProviderConfig } from "@gateway/ai"
 import { getBuiltinProvider, PluginPipelineEngine } from "@gateway/plugin-engine";
 import type { GatewayConfig } from "../config.ts";
 import type { PricingSpec } from "@gateway/kernel";
-import type { Usage } from "@gateway/ai/values";
+import type { Operation, Usage } from "@gateway/ai/values";
+import { parseGeminiActionPath } from "../inference/http.ts";
 import { handleInferenceRequest } from "../proxy.ts";
 import type { ProxyDependencies } from "../inference/types.ts";
 import {
@@ -73,7 +76,7 @@ export async function invokeInference(
     supplierBasis = "PROVIDER_USAGE",
     skipPrepareDispatch = false,
     upstreamServer,
-    emitTiming = "none",
+    emitTiming = "connection_ready",
     streamBody = false,
     streamBodyEnd,
     headerFailure,
@@ -82,6 +85,7 @@ export async function invokeInference(
     streamChunks,
     cancelAfterChunks,
     cancelResponseReader = false,
+    cancelBridgeAt,
     upstreamKind,
     upstreamConfig,
     upstreamModel,
@@ -117,18 +121,7 @@ export async function invokeInference(
     cancel?: boolean;
     cancelBeforeDispatch?: boolean;
     delayMs?: number;
-    operation?:
-      | "chat"
-      | "completions"
-      | "responses"
-      | "gemini"
-      | "messages"
-      | "images"
-      | "image_edits"
-      | "speech"
-      | "transcription"
-      | "translation"
-      | "batches";
+    operation?: Operation;
     fields?: Record<string, unknown>;
     requestPolicy?: Record<string, unknown>;
     attemptTimeoutMs?: number;
@@ -161,6 +154,7 @@ export async function invokeInference(
     streamChunks?: readonly Uint8Array[];
     cancelAfterChunks?: number;
     cancelResponseReader?: boolean;
+    cancelBridgeAt?: BridgeCancellation;
     upstreamKind?: "openai" | "anthropic" | "gemini" | "deepseek";
     upstreamConfig?: DeclarativeProviderConfig;
     upstreamModel?: string;
@@ -177,7 +171,7 @@ export async function invokeInference(
     outputCapacity?: boolean;
     failSettlement?: boolean;
     beforeSettlementAck?: (abortClient: () => void) => Promise<void>;
-    beforeUnknownAck?: (abortClient: () => void) => Promise<void>;
+    beforeUnknownAck?: (abortClient: () => void, responseReady: Promise<void>) => Promise<void>;
     recordRequest?: ProxyDependencies["recordInferenceRequest"];
     repeatBody?: string;
     repeatHeaders?: Record<string, string>;
@@ -287,6 +281,19 @@ export async function invokeInference(
           : operation === "images" || operation === "image_edits"
             ? { images: "10" }
             : { input_tokens: "1000", output_tokens: String(Math.max(1000, modelMaxOutputTokens)) };
+    for (const dimension of [
+      "video_input_tokens",
+      "audio_input_tokens",
+      "image_input_tokens",
+      "search_units",
+      "pages",
+      "audio_ms",
+      "video_ms",
+      "audio_seconds",
+      "video_seconds",
+    ]) {
+      if (explicitRates?.[dimension]) ceilings[dimension] = "50";
+    }
     if (rates.cache_write_tokens) ceilings.cache_write_tokens = "1000";
     if (rates.cache_write_5m_tokens) ceilings.cache_write_5m_tokens = "1000";
     if (rates.cache_write_1h_tokens) ceilings.cache_write_1h_tokens = "1000";
@@ -422,7 +429,9 @@ export async function invokeInference(
     deps.snapshot.pluginSignal = (route, channel) =>
       channel.adapter_version_id === revokedRevision ? revoked : pluginSignal(route, channel);
   }
-  if (recordRequest) deps.recordInferenceRequest = recordRequest;
+  if (cancelBridgeAt === "committed" || cancelBridgeAt === "delivered")
+    deps.recordInferenceRequest = () => atDisconnect.resolve();
+  else if (recordRequest) deps.recordInferenceRequest = recordRequest;
   if (circuitFailures !== undefined)
     deps.router = new SmartRouter({ failureThreshold: circuitFailures });
   if (channelLatencies)
@@ -482,23 +491,22 @@ export async function invokeInference(
   const controller = new AbortController();
   let transportCancelled = false;
   const finalized: string[] = [];
+  const deliveryReviews: NonNullable<Parameters<ProxyDependencies["ledger"]["markUnknown"]>[5]>[] =
+    [];
   const settledUsages: Usage[] = [];
   const settledInputs: CommitTerminalInput[] = [];
   let dispatches = 0;
   let holds = 0;
   let requestedCustomerAtoms: string | undefined;
+  let requestedSupplierAtoms: string | undefined;
+  let holdAuthorization: AcquireHoldInput["usage_authorization"];
   let priorHold: { key: string; fingerprint: string; requestId: string } | undefined;
   let checkedIdentity: { account: string; fingerprint: string } | undefined;
   let holdExpiresAt: string | undefined;
   const dispatchedBodies: string[] = [];
   deps.ledger = {
-    async acquireHold(input: {
-      customer_atoms: string;
-      expires_at: string;
-      idempotency_key: string | null;
-      fingerprint: string;
-      request_id: string;
-    }) {
+    async acquireHold(input: AcquireHoldInput) {
+      holdAuthorization = input.usage_authorization;
       if (input.idempotency_key)
         priorHold = {
           key: input.idempotency_key,
@@ -507,6 +515,7 @@ export async function invokeInference(
         };
       holds++;
       requestedCustomerAtoms = input.customer_atoms;
+      requestedSupplierAtoms = input.supplier_atoms;
       holdExpiresAt = input.expires_at;
       if (cancelBeforeDispatch) {
         controller.abort(new Error("Client disconnected before upstream dispatch"));
@@ -533,15 +542,21 @@ export async function invokeInference(
       finalized.push("SETTLED");
       settledUsages.push(input.usage);
       settledInputs.push(input);
+      if (cancelBridgeAt === "settlement") {
+        atDisconnect.resolve();
+        await resumeUpstream.promise;
+      }
       await beforeSettlementAck?.(() =>
         controller.abort(new Error("Client disconnected during settlement")),
       );
       return { ok: true, charge_id: "charge", supplier_cost_atoms: "5" };
     },
-    async markUnknown() {
-      finalized.push("UNKNOWN");
-      await beforeUnknownAck?.(() =>
-        controller.abort(new Error("Client disconnected during reconciliation")),
+    async markUnknown(...args: Parameters<ProxyDependencies["ledger"]["markUnknown"]>) {
+      if (args[5]) deliveryReviews.push(args[5]);
+      if (!finalized.includes("SETTLED")) finalized.push("UNKNOWN");
+      await beforeUnknownAck?.(
+        () => controller.abort(new Error("Client disconnected during reconciliation")),
+        responseReady.promise,
       );
     },
     async switchSupplierAttempt() {
@@ -555,6 +570,8 @@ export async function invokeInference(
   const bytes = new TextEncoder().encode(body);
   const upstreamClosed = Promise.withResolvers<void>();
   const atDisconnect = Promise.withResolvers<void>();
+  const resumeUpstream = Promise.withResolvers<void>();
+  const responseReady = Promise.withResolvers<void>();
   let upstreamCancelled = false;
   const disconnectingUpstream = (chunks: readonly Uint8Array[], limit: number) => {
     let sent = 0;
@@ -565,7 +582,7 @@ export async function invokeInference(
             source.enqueue(chunks[sent++]!);
             return;
           }
-          if (cancelResponseReader) atDisconnect.resolve();
+          if (cancelResponseReader || cancelBridgeAt) atDisconnect.resolve();
           else controller.abort(new Error("Client disconnected between upstream chunks"));
           await upstreamClosed.promise;
         },
@@ -585,6 +602,7 @@ export async function invokeInference(
       dispatchedBodies.push(new TextDecoder().decode(init.body));
     }
     if (headerFailure) throw headerFailure;
+    if (cancelBridgeAt && cancelBridgeAt !== "settlement") await resumeUpstream.promise;
     if (stream && !fast) {
       let sentChunks = 0;
       const response = new Response(
@@ -608,6 +626,7 @@ export async function invokeInference(
       return { fast: false, response };
     }
     if (streamBody) {
+      init.onTiming?.("response_headers", performance.now());
       const response = new Response(
         new ReadableStream<Uint8Array>({
           async start(streamCtrl) {
@@ -664,19 +683,12 @@ export async function invokeInference(
     });
   }
   if (!upstreamServer) deps.transport.fetchFast = fetchFast;
-  const path = {
-    chat: "/v1/chat/completions",
-    completions: "/v1/completions",
-    responses: "/v1/responses",
-    messages: "/v1/messages",
-    gemini: `/v1beta/models/${model}:generateContent`,
-    images: "/v1/images/generations",
-    image_edits: "/v1/images/edits",
-    speech: "/v1/audio/speech",
-    transcription: "/v1/audio/transcriptions",
-    translation: "/v1/audio/translations",
-    batches: "/v1/batches",
-  }[operation];
+  const { model: clientModel, ...geminiFields } = fields;
+  const geminiAction =
+    encodeURIComponent(typeof clientModel === "string" ? clientModel : model) +
+    (stream ? ":streamGenerateContent" : ":generateContent");
+  const path =
+    operation === "gemini" ? `/v1beta/models/${geminiAction}` : publicInferencePaths[operation];
   const raw = multipartBody
     ? new Request(`http://gateway.test${path}`, {
         method: "POST",
@@ -691,14 +703,17 @@ export async function invokeInference(
         body:
           rawJsonBody ??
           JSON.stringify({
-            model,
-            ...(operation === "images" || operation === "image_edits" || operation === "speech"
+            ...(operation === "gemini" ? {} : { model }),
+            ...(operation === "gemini" ||
+            operation === "images" ||
+            operation === "image_edits" ||
+            operation === "speech"
               ? {}
               : { stream }),
             ...(operation === "chat" || operation === "messages"
               ? { messages: [{ role: "user", content: "Hi" }] }
               : {}),
-            ...fields,
+            ...(operation === "gemini" ? geminiFields : fields),
           }),
       });
   try {
@@ -710,8 +725,10 @@ export async function invokeInference(
         },
         deps,
         operation,
+        operation === "gemini" ? parseGeminiActionPath(geminiAction)! : undefined,
       );
     const response = await invoke(raw);
+    responseReady.resolve();
     const repeat =
       repeatBody === undefined
         ? undefined
@@ -729,31 +746,18 @@ export async function invokeInference(
           requestId: repeat.headers.get("x-request-id"),
         }
       : undefined;
-    let wire = "";
-    if (cancelResponseReader && response.body) {
-      const reader = response.body.getReader();
-      const decoder = new TextDecoder("utf-8", { ignoreBOM: true });
-      const read = async () => {
-        for (;;) {
-          const chunk = await reader.read();
-          if (chunk.done) break;
-          wire += decoder.decode(chunk.value, { stream: true });
-        }
-        wire += decoder.decode();
-      };
-      const consumed = read();
-      try {
-        await Promise.race([atDisconnect.promise, consumed]);
-        await reader.cancel("downstream closed");
-        await consumed;
-      } finally {
-        reader.releaseLock();
-      }
-    } else {
-      wire = new TextDecoder("utf-8", { ignoreBOM: true }).decode(await response.arrayBuffer());
-    }
+    const wire = await readInferenceResponse(
+      response,
+      controller,
+      cancelResponseReader,
+      cancelBridgeAt,
+      atDisconnect.promise,
+      resumeUpstream.resolve,
+    );
     const drained =
-      cancelAfterChunks === undefined ? undefined : await deps.lifecycle.drain(2000, 0);
+      cancelAfterChunks === undefined && !cancelBridgeAt
+        ? undefined
+        : await deps.lifecycle.drain(2000, 0);
     return {
       status: response.status,
       drained,
@@ -762,12 +766,15 @@ export async function invokeInference(
       responseHeaders: response.headers,
       wire,
       finalized,
+      deliveryReviews,
       settledUsages,
       settledInputs,
       transportCancelled,
       dispatches,
       holds,
       requestedCustomerAtoms,
+      requestedSupplierAtoms,
+      holdAuthorization,
       checkedIdentity,
       holdExpiresAt,
       dispatchedBodies,

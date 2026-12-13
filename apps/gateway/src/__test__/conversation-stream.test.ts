@@ -142,6 +142,7 @@ for (const coalesced of [false, true]) {
       }).getReader();
       const reader = createStreamChunkReader(source, 1000, () => stop.abort(), stop.signal);
       const context = {
+        accounting: { noteBusinessOutput() {} },
         request: {
           deps: { config: { streamEstimatedSettlement: false } },
           operation: "messages",

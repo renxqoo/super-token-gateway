@@ -1,6 +1,64 @@
 import { expect, test } from "bun:test";
 import { createLedgerEngine } from "@gateway/ledger";
-import { withLedgerDb, seedFixture } from "./ledger-fixture.ts";
+import { acquireChatHold, withLedgerDb, seedFixture } from "./ledger-fixture.ts";
+
+test("property: two wallets racing for fragmented supplier funds reserve only one full quote", () =>
+  withLedgerDb(async (db) => {
+    const f = await seedFixture(db);
+    const other = await f.catalog.upsertBillingAccount({
+      name: "concurrent-pool-wallet",
+      currency: "PTS",
+      rpm: 1000,
+      tpm: 100000,
+      concurrency: 500,
+    });
+    const accounts = [f.billingAccount, other];
+    for (const account of accounts) {
+      await f.ledger.creditWallet({
+        billing_account_id: account.id,
+        currency: "PTS",
+        kind: "CASH",
+        external_ref: "concurrent-pool-credit",
+        amount_atoms: "1000",
+      });
+    }
+    const results = await Promise.all(
+      accounts.map((account) =>
+        f.ledger.acquireHold({
+          request_id: crypto.randomUUID(),
+          attempt_id: crypto.randomUUID(),
+          billing_account_id: account.id,
+          currency: "PTS",
+          operation: "chat",
+          model: "gpt-4o",
+          idempotency_key: "pool-race",
+          fingerprint: "same-request-shape",
+          customer_atoms: "100",
+          supplier_account_id: f.accountA.id,
+          supplier_channel_id: f.channelA.id,
+          supplier_currency: "USD",
+          supplier_atoms: "600000",
+          expires_at: new Date(Date.now() + 30_000).toISOString(),
+        }),
+      ),
+    );
+    const accepted = results.filter((result) => result.ok);
+    expect(accepted).toHaveLength(1);
+    expect(results.find((result) => !result.ok)).toMatchObject({
+      code: "supplier_insufficient_balance",
+    });
+    expect(
+      await db`
+      SELECT sum(balance_atoms)::text AS total, sum(reserved_atoms)::text AS held
+      FROM public.supplier_cells WHERE account_id = ${f.accountA.id} AND currency = 'USD'
+    `,
+    ).toEqual([{ total: "1000000", held: "600000" }]);
+    expect(
+      await db`SELECT held_atoms::text FROM public.billing_holds WHERE idempotency_key = 'pool-race'`,
+    ).toEqual([{ held_atoms: "100" }]);
+    expect(await f.ledger.releaseHold(accepted[0]!.request_id)).toBe(true);
+    expect(await f.ledger.auditConservation()).toMatchObject({ ok: true, open_holds: 0 });
+  }));
 
 test.each([
   { states: ["DISABLED"] },
@@ -109,11 +167,13 @@ test.each([
 );
 
 test.each([
-  [0, 1],
-  [1, 0],
-])(
-  "symptom: a hold waiting for funded cell %i blocks a settlement on reserved cell %i",
-  (blockedCell, reservedCell) =>
+  [0, 1, false],
+  [1, 0, false],
+  [0, 1, true],
+  [1, 0, true],
+] as const)(
+  "symptom: a hold waiting for funded cell %i blocks a settlement on reserved cell %i (same wallet=%s)",
+  (blockedCell, reservedCell, same) =>
     withLedgerDb(async (db) => {
       const f = await seedFixture(db);
       const other = await f.catalog.upsertBillingAccount({
@@ -167,7 +227,7 @@ test.each([
         await db.begin(async (tx) => {
           const [blocker] = await tx`SELECT pg_backend_pid() AS pid FROM public.supplier_cells
             WHERE account_id = ${f.accountA.id} AND currency = 'USD' AND cell = ${blockedCell} FOR NO KEY UPDATE`;
-          pending = acquire(other.id, waiting, crypto.randomUUID());
+          pending = acquire(same ? f.billingAccount.id : other.id, waiting, crypto.randomUUID());
           const deadline = performance.now() + 2000;
           for (;;) {
             const [row] = await db`SELECT EXISTS (
@@ -218,5 +278,79 @@ test.each([
         open_holds: 0,
         unknown_holds: 0,
       });
+    }),
+);
+
+test.each([0, 1])(
+  "a second contender taking funded cell %i exhausts admission before the deadline",
+  (cell) =>
+    withLedgerDb(async (db) => {
+      const f = await seedFixture(db);
+      const account = f.billingAccount.id;
+      await f.ledger.creditWallet({
+        billing_account_id: account,
+        currency: "PTS",
+        kind: "CASH",
+        external_ref: "credit",
+        amount_atoms: "1000",
+      });
+      await db`UPDATE public.supplier_cells SET balance_atoms=CASE WHEN cell=${cell} THEN 1000000 ELSE 0 END WHERE account_id=${f.accountA.id} AND currency='USD'`;
+      const deadline = performance.now() + 4000;
+      let pending: ReturnType<typeof acquireChatHold> | undefined;
+      let completed = false;
+      const waitForBlock = async (pid: number) => {
+        while (!completed && performance.now() < deadline) {
+          const [state] =
+            await db`SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND ${pid}::int=ANY(pg_blocking_pids(pid))) AS waiting`;
+          if (state?.waiting) return;
+          await Bun.sleep(2);
+        }
+        if (completed) throw new Error(JSON.stringify((await pending)?.res));
+        throw new Error("admission did not reach the expected row lock");
+      };
+      const lockCell = async (tx: import("bun").SQL) => {
+        const [owner] =
+          await tx`SELECT pg_backend_pid() AS pid FROM public.supplier_cells WHERE account_id=${f.accountA.id} AND currency='USD' AND cell=${cell} FOR NO KEY UPDATE`;
+        return Number(owner!.pid);
+      };
+      try {
+        await db.begin(async (second) => {
+          let secondPid = 0;
+          await db.begin(async (wallet) => {
+            let walletPid = 0;
+            await db.begin(async (first) => {
+              const firstPid = await lockCell(first);
+              pending = acquireChatHold(
+                f.ledger,
+                f,
+                account,
+                new Date(Date.now() + 60000).toISOString(),
+                { admission: { signal: new AbortController().signal, deadline } },
+              );
+              void pending.then(
+                () => {
+                  completed = true;
+                },
+                () => {
+                  completed = true;
+                },
+              );
+              await waitForBlock(firstPid);
+              const [owner] =
+                await wallet`SELECT pg_backend_pid() AS pid FROM public.wallets WHERE billing_account_id=${account} FOR NO KEY UPDATE NOWAIT`;
+              walletPid = Number(owner!.pid);
+            });
+            await waitForBlock(walletPid);
+            secondPid = await lockCell(second);
+          });
+          await waitForBlock(secondPid);
+        });
+      } finally {
+        await pending;
+      }
+      const result = await pending;
+      expect(result?.res).toMatchObject({ ok: true, supplier_cell: cell, held_atoms: "200" });
+      expect(await f.ledger.releaseHold(result!.requestId)).toBe(true);
+      expect(await f.ledger.auditConservation()).toMatchObject({ ok: true, open_holds: 0 });
     }),
 );

@@ -523,6 +523,17 @@ test.each([
   },
 );
 
+function expectThoughtsWithoutDelivery(result: Awaited<ReturnType<typeof invokeInference>>) {
+  expect(result.finalized).toEqual(["UNKNOWN"]);
+  expect(result.settledUsages).toEqual([]);
+  expect(result.deliveryReviews).toMatchObject([
+    {
+      reason: "NO_OUTPUT",
+      measured: { usage: { input_tokens: "50", output_tokens: "128", reasoning_tokens: "128" } },
+    },
+  ]);
+}
+
 test.each([false, true])(
   "symptom: Gemini drops exact output usage when zero candidate count is omitted and input usage is split (buffered=%s)",
   async (fast) => {
@@ -543,10 +554,7 @@ test.each([false, true])(
       },
     );
     expect(result.wire).not.toContain("invalid_upstream_usage");
-    expect(result.finalized).toEqual(["SETTLED"]);
-    expect(result.settledUsages).toEqual([
-      { input_tokens: "50", output_tokens: "128", reasoning_tokens: "128" },
-    ]);
+    expectThoughtsWithoutDelivery(result);
     expect(result.estimatedStreamSettlements).toBe(0);
   },
 );
@@ -566,10 +574,7 @@ test.each([false, true])(
       { ...options, fast, operation: "gemini", fields: geminiFields, modelMaxOutputTokens: 250 },
     );
     expect(result.wire).not.toContain("invalid_upstream_usage");
-    expect(result.finalized).toEqual(["SETTLED"]);
-    expect(result.settledUsages).toEqual([
-      { input_tokens: "50", output_tokens: "128", reasoning_tokens: "128" },
-    ]);
+    expectThoughtsWithoutDelivery(result);
   },
 );
 
@@ -583,10 +588,7 @@ test("symptom: Gemini rejects a terminal total before its trailer replaces provi
     { ...options, operation: "gemini", fields: geminiFields, modelMaxOutputTokens: 250 },
   );
   expect(result.wire).not.toContain("usage_alias_conflict");
-  expect(result.finalized).toEqual(["SETTLED"]);
-  expect(result.settledUsages).toEqual([
-    { input_tokens: "50", output_tokens: "128", reasoning_tokens: "128" },
-  ]);
+  expectThoughtsWithoutDelivery(result);
 });
 
 test.each([

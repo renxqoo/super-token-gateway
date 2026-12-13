@@ -1,3 +1,4 @@
+import { recordHardRejection } from "./quarantine.ts";
 import { ModelError, isConversationalOperation } from "@gateway/ai/values";
 import type { RequestFailureKind } from "@gateway/kernel";
 import {
@@ -9,6 +10,7 @@ import {
 } from "@gateway/contracts";
 import {
   classifyUpstreamErrorSubcode,
+  classifyProviderResponseError,
   classifyUpstreamSemanticError,
   formatProtocolError,
   inspectProviderUnaryResponse,
@@ -116,18 +118,13 @@ export async function executeAttempt(input: AttemptExecution): Promise<Response 
     pluginSignal,
     startedAt,
   } = input;
-  const { c, deps, operation, isStream } = request;
-  const releaseCustomerBeforeHeaders =
-    isStream &&
-    isConversationalOperation(operation) &&
-    deps.config.streamEstimatedSettlement !== false;
+  const { deps, operation, isStream } = request;
   const dispatchDeadline = Math.min(
     startedAt + input.attemptTimeoutMs,
     input.firstContentDeadlineMs ?? Infinity,
   );
   let fastResult: FastUpstreamResult;
   let transportStarted = false;
-  let receivedResponseHeaders = false;
   let connected = false;
   let connectTimedOut = false;
   let cancelConnectTimer: (() => void) | undefined;
@@ -152,9 +149,6 @@ export async function executeAttempt(input: AttemptExecution): Promise<Response 
     }
     input.markProviderSend?.();
     const unaryGraceMs = isStream ? 0 : input.unaryClientAbortGraceMs;
-    if (unaryGraceMs > 0 && input.dispatch) {
-      attempt.enablePostDispatchClientAbortGrace(unaryGraceMs);
-    }
     const upstreamRequest: OutboundRequest = {
       method: "POST",
       headers: prepared.headers,
@@ -184,14 +178,9 @@ export async function executeAttempt(input: AttemptExecution): Promise<Response 
       });
     }
     const baseObserver =
-      unaryGraceMs > 0 && !input.dispatch
+      unaryGraceMs > 0
         ? graceTimingObserver(attempt, unaryGraceMs, timingObserver)
-        : releaseCustomerBeforeHeaders
-          ? (phase: Parameters<UpstreamTimingObserver>[0], at: number) => {
-              if (phase === "response_headers") receivedResponseHeaders = true;
-              timingObserver?.(phase, at);
-            }
-          : timingObserver;
+        : timingObserver;
     if (hasConnectTimer || baseObserver) {
       upstreamRequest.onTiming = (phase, at) => {
         if (
@@ -247,19 +236,8 @@ export async function executeAttempt(input: AttemptExecution): Promise<Response 
     if (resources.interrupted(true)) {
       routing.channel.release();
       routing.releaseBackups();
-      const releaseCustomer =
-        transportStarted &&
-        !isPreDispatch &&
-        releaseCustomerBeforeHeaders &&
-        !receivedResponseHeaders &&
-        c.req.raw.signal.aborted &&
-        !resources.serverInterrupted(true);
       await accounting.finalizeHold(
-        isPreDispatch && !accounting.unknownAttempt
-          ? "release"
-          : releaseCustomer
-            ? "release_customer"
-            : "unknown",
+        isPreDispatch && !accounting.unknownAttempt ? "release" : "unknown",
       );
       throw resources.admissionError(quotaLost);
     }
@@ -385,6 +363,7 @@ export async function executeAttempt(input: AttemptExecution): Promise<Response 
     authorizedImages: input.authorizedImages,
     preRequestAudit: input.preRequestAudit,
     settle: input.settle,
+    persistQuarantine: routing.persistQuarantine,
     rejectedOutcome: routing.rejectedOutcome,
     releaseBackups: routing.releaseBackups,
     channel: routing.channel,
@@ -470,7 +449,9 @@ async function rejectUpstreamStatus(
   const contentType = getHeaderValue(upstreamHeaders, "content-type") ?? "";
   const jsonError = jsonContentType.test(contentType);
   const rules = prepared.mergedOverrides.error_rules;
-  const hasApplicableRules = rules.some((rule) => rule.when_http_status?.includes(upstreamStatus));
+  const hasApplicableRules = rules.some(
+    (rule) => !rule.when_http_status?.length || rule.when_http_status.includes(upstreamStatus),
+  );
   const hasWasmHook =
     prepared.resolvedProvider.kind === "WASM" &&
     prepared.resolvedProvider.config.hooks.includes("adapt_response");
@@ -489,6 +470,7 @@ async function rejectUpstreamStatus(
     upstreamStatus === 401 ||
     upstreamStatus === 402 ||
     upstreamStatus === 403 ||
+    upstreamStatus === 404 ||
     upstreamStatus === 413 ||
     upstreamStatus === 422 ||
     upstreamStatus === 429;
@@ -572,16 +554,18 @@ async function rejectUpstreamStatus(
     subcode === null && (!matched?.retry_kind || matched.retry_kind === "client_error")
       ? classifyUpstreamSemanticError(upstreamStatus, parsedErrorBody)
       : null;
+  const structuredRejection = classifyProviderResponseError(upstreamStatus, parsedErrorBody);
   const { kind, retryKind, failureKind } = classifyUpstreamHttpRejection(
     upstreamStatus,
     subcode === "upstream_quota_depleted"
       ? "quota_depleted"
-      : (matched?.retry_kind ?? (semanticError ? "client_error" : undefined)),
+      : (matched?.retry_kind ??
+          structuredRejection?.retry_kind ??
+          (semanticError ? "client_error" : subcode === "auth_error" ? "auth_error" : undefined)),
   );
   const canSemanticFallback =
     (semanticError === "context_window_exceeded" && request.hasContextWindowFallback === true) ||
     (semanticError === "content_policy_violation" && request.hasContentPolicyFallback === true);
-  if (canSemanticFallback) confirmedNotExecuted = true;
   const adaptiveThinkingMessage =
     kind === "client_error" && operation === "messages" && upstreamStatus === 400
       ? publicAdaptiveThinkingMessage(detail, candidate.route.upstream_model)
@@ -611,11 +595,6 @@ async function rejectUpstreamStatus(
             ? "rate_limited_429"
             : "upstream_5xx";
     telemetry.setFailureKind?.(healthFailureKind);
-    const quarantine =
-      candidate.channel.routing_policy?.quarantine &&
-      typeof candidate.channel.routing_policy.quarantine === "object"
-        ? (candidate.channel.routing_policy.quarantine as Record<string, unknown>)
-        : undefined;
     const retryAfterMs =
       matched?.retry_after_ms ?? parseRetryAfterMs(getHeaderValue(upstreamHeaders, "retry-after"));
     deps.metrics.recordUpstreamError(candidate.channel.name, `http_${upstreamStatus}`);
@@ -626,14 +605,16 @@ async function rejectUpstreamStatus(
       failureKind: healthFailureKind,
     });
     request.state?.adaptiveRouting?.observeChannel(candidate.channel.id, false);
-    if (retryKind === "quota_depleted") {
-      const quotaMs =
-        typeof quarantine?.quota_depleted_ms === "number" ? quarantine.quota_depleted_ms : 300_000;
-      routing.channel.fail("quota_depleted", quotaMs, latencyMs);
-    } else if (retryKind === "auth_error") {
-      const authMs =
-        typeof quarantine?.auth_error_ms === "number" ? quarantine.auth_error_ms : undefined;
-      routing.channel.fail("auth_error", authMs, latencyMs);
+    const quarantine = recordHardRejection(
+      routing,
+      candidate.channel,
+      retryKind,
+      matched?.health_scope,
+      upstreamStatus,
+      latencyMs,
+    );
+    if (quarantine) {
+      await quarantine;
     } else if (retryKind === "rate_limit") {
       if (!input.deferRateLimitCooldown) {
         routing.channel.fail("rate_limit", retryAfterMs, latencyMs);

@@ -133,7 +133,7 @@ export function createReconciliationDiscovery(db: SQL) {
             AND a->>'attempt_id' ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
             AND (p.next_at IS NULL OR p.next_at<=now())
             AND NOT EXISTS (SELECT 1 FROM public.billing_reconciliation_receipts r WHERE r.attempt_id::text=a->>'attempt_id')
-          ORDER BY p.next_at NULLS FIRST, h.created_at, h.request_id
+          ORDER BY COALESCE(p.next_at, h.reconciliation_started_at, h.created_at), h.created_at, h.request_id
           LIMIT 1 FOR NO KEY UPDATE OF h SKIP LOCKED
         `
           : [];
@@ -169,7 +169,7 @@ export function createReconciliationDiscovery(db: SQL) {
             WHERE i.status = 'PENDING' AND i.supplier_cost_atoms IS NULL
               AND i.account_id = ${scope.account_id}::uuid AND i.channel_id = ${scope.channel_id}::uuid
               AND i.currency = ${scope.currency} AND i.provider_request_id = a->>'provider_request_id'
-          ) DESC, p.next_at NULLS FIRST, h.created_at, h.request_id
+          ) DESC, COALESCE(p.next_at, h.reconciliation_started_at, h.created_at), h.created_at, h.request_id
           LIMIT 1 FOR NO KEY UPDATE OF h SKIP LOCKED
         `;
         const candidate = notified ?? pending;

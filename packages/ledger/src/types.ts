@@ -1,14 +1,16 @@
+import type { ReservationTerms, FrozenPriceDigests } from "./settlement-pricing.ts";
 import type { SupplierAttemptAction, SupplierOverrun } from "./supplier-overrun.ts";
-import type { BudgetClampResult } from "./hold-clamping.ts";
 import type { InferenceAttemptWrite } from "./inference-attempt-diagnostics.ts";
 import type {
   AdaptiveRoutingSetting,
+  BudgetClampResult,
   ModifierKind,
   ModifierLayer,
   ModifierMatch,
   Pricing,
   PricingSnapshot,
   PricingSpec,
+  PublishedRequestReservationPolicy,
   StackingPolicy,
   TimeWindow,
 } from "@gateway/kernel";
@@ -36,6 +38,24 @@ export type PriceSide = "CUSTOMER" | "SUPPLIER";
 export type PriceBasis = "PROVIDER_USAGE" | "REQUEST_COMPLETION" | "INPUT_CHARACTERS";
 
 export type ChargePolicy = "CHARGE_CUSTOMER" | "PLATFORM_ABSORB";
+
+export type EstimatedTokenDimension = "input_tokens" | "output_tokens";
+
+export type SettlementBasis =
+  | "observed"
+  | "estimated"
+  | "observed_partial"
+  | "request_completion"
+  | "input_characters"
+  | "receipt"
+  | "manual"
+  | "unrecorded";
+
+export type ChargeSettlementBasis = {
+  customer: SettlementBasis;
+  supplier: SettlementBasis;
+  estimated_dimensions: EstimatedTokenDimension[] | null;
+};
 
 export type PluginCapability = "CONTENT" | "PROVIDER" | "TOKENIZER";
 
@@ -314,6 +334,7 @@ export type EpochStamp = {
 
 export type ConfigSnapshot = {
   epoch: number;
+  requestReservationPolicy?: PublishedRequestReservationPolicy;
   lineageToken?: string;
   billingAccounts: Map<string, BillingAccountRecord>;
   keysByVerifier: Map<string, ApiKeyRecord>;
@@ -350,6 +371,7 @@ export type ChargeLotAllocation = {
 export type SupplierHoldEntry = {
   attempt_id: string;
   usage_authorization?: UsageAuthorization;
+  price_digests?: FrozenPriceDigests;
   model?: string;
   cost_version_id?: string;
   customer_price_version_id?: string;
@@ -405,9 +427,11 @@ export type PluginAuditEntry = {
 };
 
 export type AcquireHoldInput = {
+  admission?: { signal: AbortSignal; deadline?: number | undefined };
   request_id: string;
   attempt_id: string;
   usage_authorization?: UsageAuthorization;
+  pricing_terms?: ReservationTerms;
   billing_account_id: string;
   api_key_id?: string | null;
   pricing_override_id?: string | null;
@@ -455,6 +479,7 @@ export type AcquireHoldResult =
         | "member_allocation_insufficient"
         | "member_not_active"
         | "idempotency_conflict"
+        | "risk_budget_exhausted"
         | "supplier_unavailable"
         | "ledger_busy"
         | "invalid_amount"
@@ -470,6 +495,7 @@ export type SwitchSupplierInput = {
   failed_outcome: "FAILED" | "UNKNOWN";
   next_attempt_id: string;
   next_usage_authorization?: UsageAuthorization;
+  next_pricing_terms?: ReservationTerms;
   next_model?: string;
   next_account_id: string;
   next_channel_id: string;
@@ -502,8 +528,10 @@ export type SwitchSupplierResult =
         | "key_spend_limit_exceeded"
         | "member_allocation_insufficient"
         | "wallet_frozen"
+        | "risk_budget_exhausted"
         | "supplier_unavailable"
-        | "supplier_insufficient_balance";
+        | "supplier_insufficient_balance"
+        | "ledger_busy";
       message: string;
       funding?: SupplierFundingObservation;
     };
@@ -604,17 +632,6 @@ export type SetWalletFreezeInput = {
   frozen: boolean;
   reason: string;
   actor?: string;
-};
-
-export type ResolveRequestInput = {
-  request_id: string;
-  action: "SETTLE" | "RELEASE";
-  billing_price_id?: string;
-  usage?: Usage;
-  supplier_cost_atoms?: string;
-  supplier_cost_version_id?: string;
-  reason: string;
-  actor: string;
 };
 
 export type ReconciliationReceipt = {

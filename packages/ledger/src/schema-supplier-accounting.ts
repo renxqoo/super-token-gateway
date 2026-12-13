@@ -9,10 +9,64 @@ import {
   pgTable,
   pgView,
   primaryKey,
+  smallint,
   text,
   uuid,
 } from "drizzle-orm/pg-core";
 import { channels, pgJsonb, pgTimestamptz, upstreamAccounts } from "./schema-catalog.ts";
+
+export const inferenceRiskLimits = pgTable(
+  "inference_risk_limits",
+  {
+    scope: text("scope").$type<"PLATFORM" | "BILLING_ACCOUNT" | "SUPPLIER">().notNull(),
+    scopeId: text("scope_id").notNull(),
+    currency: text("currency").notNull(),
+    mode: text("mode").$type<"SHADOW" | "ENFORCE">().notNull(),
+    costSince: pgTimestamptz("cost_since")
+      .notNull()
+      .default(sql`'-infinity'`),
+    maxExposureAtoms: numeric("max_exposure_atoms", { precision: 38, scale: 0 }).notNull(),
+    maxRequestAtoms: numeric("max_request_atoms", { precision: 38, scale: 0 }).notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.scope, t.scopeId, t.currency] })],
+);
+
+export const inferenceRiskTotals = pgTable(
+  "inference_risk_totals",
+  {
+    scope: text("scope").notNull(),
+    scopeId: text("scope_id").notNull(),
+    currency: text("currency").notNull(),
+    pendingAtoms: numeric("pending_atoms").notNull(),
+    bookedAtoms: numeric("booked_atoms").notNull(),
+    invalidClaims: bigint("invalid_claims", { mode: "bigint" }).notNull(),
+  },
+  (t) => [
+    primaryKey({ columns: [t.scope, t.scopeId, t.currency] }),
+    foreignKey({
+      columns: [t.scope, t.scopeId, t.currency],
+      foreignColumns: [
+        inferenceRiskLimits.scope,
+        inferenceRiskLimits.scopeId,
+        inferenceRiskLimits.currency,
+      ],
+    })
+      .onUpdate("cascade")
+      .onDelete("cascade"),
+  ],
+);
+
+export const directSupplierTotals = pgTable(
+  "direct_supplier_totals",
+  {
+    accountId: uuid("account_id").notNull(),
+    currency: text("currency").notNull(),
+    cell: smallint("cell").notNull(),
+    heldAtoms: numeric("held_atoms").notNull(),
+    invalidClaims: bigint("invalid_claims", { mode: "bigint" }).notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.accountId, t.currency, t.cell] })],
+);
 
 const supplierAccountingColumns = () => ({
   id: text("id").notNull(),

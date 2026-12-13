@@ -283,6 +283,18 @@ export function registerStandardizedPricingFxRolesCases() {
       const processed = await runtime.ledger.processReconciliation(10);
       expect(processed.receipts).toBeGreaterThanOrEqual(1);
 
+      expect(
+        await db`SELECT 1 FROM public.billing_charges WHERE request_id=${unknownReqId}`,
+      ).toHaveLength(0);
+      await runtime.ledger.resolveRequest({
+        request_id: unknownReqId,
+        action: "SETTLE",
+        billing_price_id: usdCustPrice.id as string,
+        usage: { input_tokens: "100", output_tokens: "50" },
+        supplier_cost_atoms: "1000",
+        reason: "delivery verified after final receipt",
+        actor: "ops",
+      });
       const manualRes = await runtime.ledger.resolveRequest({
         request_id: unknownReqId2,
         action: "SETTLE",

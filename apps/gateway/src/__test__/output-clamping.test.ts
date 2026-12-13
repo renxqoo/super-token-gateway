@@ -1,6 +1,10 @@
 import { expect, test } from "bun:test";
 import { rmSync } from "node:fs";
-import { quoteReservation, type ReservationPrice } from "@gateway/kernel";
+import {
+  createOutputBudgetClamper,
+  quoteReservation,
+  type ReservationPrice,
+} from "@gateway/kernel";
 import type { AcquireHoldInput } from "@gateway/ledger";
 import { parseClientJson, explicitThinkingMinOutputTokens } from "@gateway/ai";
 import {
@@ -8,11 +12,7 @@ import {
   DEFAULT_OMITTED_MAX_OUTPUT_TOKENS,
   loadConfigFromEnv,
 } from "../config.ts";
-import {
-  createOutputBudgetClamper,
-  routeEnforcesOutputBound,
-  routeMinOutputTokens,
-} from "../inference/output-clamping.ts";
+import { routeEnforcesOutputBound, routeMinOutputTokens } from "../inference/output-clamping.ts";
 import { sourceFrames } from "./conversation-moderation-fixture.ts";
 import { makeConfig, makeFakeDeps } from "./proxy-fixture.ts";
 
@@ -39,7 +39,7 @@ test("createOutputBudgetClamper finds exact affordable bound for MiniMax-M4 and 
     currency: "USD",
     basis: "PROVIDER_USAGE",
     rates: minimaxCustomerRates,
-    ceilings: { output_tokens: "128000" },
+    ceilings: { input_tokens: "357", output_tokens: "128000" },
   };
   const supPrice: ReservationPrice = {
     provider_id: "ch",
@@ -47,7 +47,7 @@ test("createOutputBudgetClamper finds exact affordable bound for MiniMax-M4 and 
     currency: "CNY",
     basis: "PROVIDER_USAGE",
     rates: minimaxSupplierRates,
-    ceilings: { output_tokens: "128000" },
+    ceilings: { input_tokens: "357", output_tokens: "128000" },
   };
   const quoteForBound = (bound: number) => ({
     customerAtoms: quoteReservation([custPrice], "USD", {}, bound === 0 ? "zero" : bound)
@@ -57,8 +57,6 @@ test("createOutputBudgetClamper finds exact affordable bound for MiniMax-M4 and 
   });
   const full = quoteForBound(128_000);
   const clamp = createOutputBudgetClamper({
-    operation: "messages",
-    body: { max_tokens: 128_000 },
     requestedOutputBound: 128_000,
     minClampedOutputTokens: 512,
     originalSupplierAtoms: BigInt(full.supplierAtoms),
@@ -66,14 +64,15 @@ test("createOutputBudgetClamper finds exact affordable bound for MiniMax-M4 and 
   })!;
 
   const budget = 311223439999999931n;
+  expect(quoteForBound(125401).customerAtoms).toBe("311222960000000051");
   expect(clamp(budget)).toEqual({
     clamped: true,
-    output_bound: 125493,
-    customer_atoms: quoteForBound(125493).customerAtoms,
-    supplier_atoms: quoteForBound(125493).supplierAtoms,
+    output_bound: 125401,
+    customer_atoms: quoteForBound(125401).customerAtoms,
+    supplier_atoms: quoteForBound(125401).supplierAtoms,
   });
-  expect(BigInt(quoteForBound(125493).customerAtoms)).toBeLessThanOrEqual(budget);
-  expect(BigInt(quoteForBound(125494).customerAtoms)).toBeGreaterThan(budget);
+  expect(BigInt(quoteForBound(125401).customerAtoms)).toBeLessThanOrEqual(budget);
+  expect(BigInt(quoteForBound(125402).customerAtoms)).toBeGreaterThan(budget);
 
   expect(clamp(BigInt(quoteForBound(210).customerAtoms))).toEqual({
     clamped: false,
@@ -84,8 +83,10 @@ test("createOutputBudgetClamper finds exact affordable bound for MiniMax-M4 and 
   });
 
   const thinkingClamp = createOutputBudgetClamper({
-    operation: "messages",
-    body: { max_tokens: 128_000, thinking: { type: "enabled", budget_tokens: 4096 } },
+    requiredOutputTokens: explicitThinkingMinOutputTokens("messages", {
+      max_tokens: 128_000,
+      thinking: { type: "enabled", budget_tokens: 4096 },
+    }),
     requestedOutputBound: 128_000,
     minClampedOutputTokens: 512,
     originalSupplierAtoms: BigInt(full.supplierAtoms),
@@ -104,8 +105,9 @@ test("createOutputBudgetClamper finds exact affordable bound for MiniMax-M4 and 
   });
 
   const geminiThinkingClamp = createOutputBudgetClamper({
-    operation: "gemini",
-    body: { generationConfig: { thinkingConfig: { thinkingBudget: 2048 } } },
+    requiredOutputTokens: explicitThinkingMinOutputTokens("gemini", {
+      generationConfig: { thinkingConfig: { thinkingBudget: 2048 } },
+    }),
     requestedOutputBound: 16_384,
     minClampedOutputTokens: 512,
     originalSupplierAtoms: BigInt(quoteForBound(16_384).supplierAtoms),
@@ -120,8 +122,6 @@ test("createOutputBudgetClamper finds exact affordable bound for MiniMax-M4 and 
   });
 
   const inputClamp = createOutputBudgetClamper({
-    operation: "chat",
-    body: { max_tokens: 1000 },
     requestedOutputBound: 1000,
     minClampedOutputTokens: 512,
     originalSupplierAtoms: 7000n,
@@ -139,8 +139,6 @@ test("createOutputBudgetClamper finds exact affordable bound for MiniMax-M4 and 
   });
 
   const singleBoundNoInput = createOutputBudgetClamper({
-    operation: "chat",
-    body: { max_tokens: 1 },
     requestedOutputBound: 1,
     minClampedOutputTokens: 512,
     originalSupplierAtoms: 5n,
@@ -156,8 +154,6 @@ test("createOutputBudgetClamper finds exact affordable bound for MiniMax-M4 and 
   });
 
   const singleBoundWithInput = createOutputBudgetClamper({
-    operation: "chat",
-    body: { max_tokens: 1 },
     requestedOutputBound: 1,
     minClampedOutputTokens: 512,
     originalSupplierAtoms: 505n,
@@ -173,8 +169,6 @@ test("createOutputBudgetClamper finds exact affordable bound for MiniMax-M4 and 
   });
 
   const quantizedSmallQuote = createOutputBudgetClamper({
-    operation: "chat",
-    body: { max_tokens: 1000 },
     requestedOutputBound: 1000,
     minClampedOutputTokens: 512,
     originalSupplierAtoms: 200n,
@@ -250,6 +244,8 @@ test.each([
       customerRates: minimaxCustomerRates,
       supplierRates: minimaxSupplierRates,
     });
+    for (const id of [fx.custPriceId, fx.supPriceId])
+      fx.snap.prices.get(id)!.ceilings.input_tokens = "128";
     const deps = makeFakeDeps(fx.snap, makeConfig());
     const dispatched: string[] = [];
     const upstreamBody = stream
@@ -355,9 +351,9 @@ test.each([
     });
     const text = await response.text();
     expect(response.status, text).toBe(200);
-    expect(response.headers.get("x-gateway-clamped-max-tokens")).toBe("125493");
+    expect(response.headers.get("x-gateway-clamped-max-tokens")).toBe("125460");
     expect(dispatched).toHaveLength(1);
-    expect(JSON.parse(dispatched[0]!).max_tokens).toBe(125493);
+    expect(JSON.parse(dispatched[0]!).max_tokens).toBe(125460);
     expect(settled).toBe(true);
     expect(deps.metrics.reservationOutputClampsTotal).toBe(1);
   },
@@ -641,8 +637,6 @@ test.each([
       return { customerAtoms: String(input + (weighted + 1n) / 2n), supplierAtoms: String(output) };
     };
     const clamp = createOutputBudgetClamper({
-      operation: "chat",
-      body: { max_tokens: 10 },
       requestedOutputBound: 10,
       minClampedOutputTokens: 2,
       originalSupplierAtoms: 10n,
@@ -653,5 +647,29 @@ test.each([
       affordable_output_tokens: 0,
       covers_input: fits,
     });
+  },
+);
+
+test.each(["customer", "supplier"])(
+  "symptom: Gateway dispatches without a ceiling for priced %s input",
+  async (side) => {
+    const fx = makeGatewayFixture({
+      model: "MiniMax-M4",
+      maxOutputTokens: 128_000,
+      supplierCurrency: "CNY",
+      customerRates: minimaxCustomerRates,
+      supplierRates: minimaxSupplierRates,
+    });
+    for (const id of [fx.custPriceId, fx.supPriceId])
+      fx.snap.prices.get(id)!.ceilings.input_tokens = "128";
+    delete fx.snap.prices.get(side === "customer" ? fx.custPriceId : fx.supPriceId)!.ceilings
+      .input_tokens;
+    const deps = makeFakeDeps(fx.snap, makeConfig());
+    const response = await postBudgetRequest(deps, fx.rawKey, {
+      model: "MiniMax-M4",
+      max_tokens: 128_000,
+      messages: [{ role: "user", content: "Hi" }],
+    });
+    expect(await response.text()).toContain("invalid_tariff");
   },
 );

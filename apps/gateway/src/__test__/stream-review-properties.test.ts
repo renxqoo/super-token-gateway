@@ -317,7 +317,8 @@ test.each(rawStreams)(
       outputPolicy: "on_stream_end",
       transformStreamContent: (text) => `${text}notice`,
     });
-    expect(result.finalized, result.wire).toEqual(["SETTLED"]);
+    expect(result.finalized, result.wire).toEqual(["UNKNOWN"]);
+    expect(result.deliveryReviews).toMatchObject([{ reason: "NO_OUTPUT" }]);
     const choices = jsonFrames(result.wire).flatMap((frame) => frame.choices);
     const texts = choices.map((choice) => choice.text ?? choice.delta?.content ?? "");
     expect(texts.join("")).toBe("notice");
@@ -653,5 +654,48 @@ test.each(surfaces.flatMap((item) => hooks.map((hook) => ({ ...item, hook }))))(
       expect(result.wire, label).not.toContain("sound-");
     }
     expect(split).toBeGreaterThan(0);
+  },
+);
+
+test.each(
+  [
+    ...rawStreams,
+    {
+      name: "Chat",
+      request: { operation: "chat" } as const,
+      body: chatStream({ content: "fine" }),
+    },
+    {
+      name: "Gemini",
+      request: { operation: "gemini", fields: geminiFields } as const,
+      body: sourceFrames([gemini([{ text: "fine" }], "STOP")]),
+    },
+    {
+      name: "Messages",
+      request: { operation: "messages" } as const,
+      body: sourceFrames([start, ...textBlock(0, "fine"), ...messageEnd]),
+    },
+  ].flatMap((item) => hooks.map((hook) => ({ ...item, hook }))),
+)(
+  "symptom: removing all $name text in $hook still charges the customer",
+  async ({ body, hook, request }) => {
+    for (const replacement of ["kept", ""]) {
+      const result = await review(body, {
+        ...request,
+        outputPolicy: hook,
+        transformStreamContent: (text) => text.replaceAll("fine", replacement),
+      });
+      expect(result.wire).not.toContain("fine");
+      if (replacement) {
+        expect(result.wire).toContain(replacement);
+        expect(result.settledUsages, result.wire).toEqual([usage]);
+      } else {
+        expect(result.finalized, result.wire).toEqual(["UNKNOWN"]);
+        expect(result.settledInputs).toEqual([]);
+        expect(result.deliveryReviews).toMatchObject([
+          { reason: "NO_OUTPUT", measured: { usage } },
+        ]);
+      }
+    }
   },
 );

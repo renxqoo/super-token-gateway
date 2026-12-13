@@ -1,5 +1,6 @@
+import { recordHardRejection } from "../quarantine.ts";
 import { ModelError, type Protocol, type Usage } from "@gateway/ai/values";
-import type { PluginAuditEntry } from "@gateway/ledger";
+import type { EstimatedTokenDimension, PluginAuditEntry } from "@gateway/ledger";
 import {
   formatProtocolSseError,
   UpstreamStreamError,
@@ -27,7 +28,12 @@ export type StreamAttempt = {
   confirmProbe(): void;
   succeed(): void;
   settle: AttemptSettle;
-  complete(usage: Usage, audit: PluginAuditEntry[], estimated: boolean | undefined): Promise<void>;
+  complete(
+    usage: Usage,
+    audit: PluginAuditEntry[],
+    estimatedDimensions?: EstimatedTokenDimension[],
+    noBusinessOutput?: boolean,
+  ): Promise<void>;
   failMissingUsage(writer: StreamWriter, evidence?: StreamBillingEvidence): Promise<void>;
   concludeCancelled(estimate?: () => Promise<boolean> | boolean): Promise<void>;
   stopFrame(canEnqueue: boolean): Uint8Array;
@@ -124,13 +130,19 @@ function streamLifecycle(
     },
     succeed,
     settle,
-    async complete(usage, audit, estimated) {
+    async complete(usage, audit, estimatedDimensions, noBusinessOutput) {
+      const estimated = Boolean(estimatedDimensions?.length);
       telemetry.noteRoutingOutcome("complete");
       telemetry.observeAttempt({
-        billing_usage: { status: "complete", source: estimated ? "estimated" : "observed" },
+        billing_usage: {
+          status: "complete",
+          source: estimated ? "estimated" : "observed",
+          ...(estimatedDimensions && { estimated_dimensions: estimatedDimensions }),
+        },
       });
       await settle({
         usage,
+        noBusinessOutput: Boolean(noBusinessOutput || control.clientCancelled()),
         plugin_audit: audit,
         charge_policy: "CHARGE_CUSTOMER",
         moderation_blocked: false,
@@ -259,7 +271,21 @@ function streamLifecycle(
         telemetry.observeAttempt({
           billing_usage: { status: code === "usage_alias_conflict" ? "conflict" : "invalid" },
         });
+      const kind = provider?.retry_kind ?? "retryable";
+      const hardRejection =
+        !control.clientCancelled() && !control.stopped() && !localFault
+          ? recordHardRejection(
+              { ...context, channel },
+              candidate.channel,
+              kind,
+              provider?.health_scope,
+              undefined,
+              performance.now() - context.startedAt,
+            )
+          : undefined;
+      if (hardRejection) await hardRejection;
       if (accounting.isSettled || usageMissing) {
+        await accounting.reviewUnconfirmedDelivery();
         if (control.clientCancelled()) {
           telemetry.emitAccessLog(499, "client_aborted");
           return true;
@@ -273,7 +299,6 @@ function streamLifecycle(
         canEstimateStreamSettlementError(code) &&
         (await evidence.estimate?.()) === true;
       if (!estimated) await accounting.finalizeHold("unknown");
-      const kind = provider?.retry_kind ?? "retryable";
       if (
         !control.clientCancelled() &&
         !control.stopped() &&
@@ -292,12 +317,13 @@ function streamLifecycle(
           failureKind: healthFailureKind,
         });
         context.request.state?.adaptiveRouting?.observeChannel(candidate.channel.id, false);
-        failChannel(
-          kind === "retryable" && healthFailureKind === "stream_interrupted"
-            ? "stream_interrupted"
-            : kind,
-          provider?.retry_after_ms,
-        );
+        if (!hardRejection && kind !== "model_unavailable")
+          failChannel(
+            kind === "retryable" && healthFailureKind === "stream_interrupted"
+              ? "stream_interrupted"
+              : kind,
+            provider?.retry_after_ms,
+          );
       }
       if (control.clientCancelled()) {
         telemetry.emitAccessLog(499, "client_aborted");
@@ -354,7 +380,7 @@ function openStreamControl(context: AttemptContext, firstContentSignal?: AbortSi
       ? state.deadlines.scheduleCoarse(maxStreamDurationMs, expireDuration)
       : state.deadlines.schedule(maxStreamDurationMs, expireDuration);
   let cancelled = false;
-  const clientCancelled = () => cancelled || c.req.raw.signal.aborted;
+  const clientCancelled = () => cancelled || resources.clientCancelled();
   return {
     signal,
     durationTimeout: () => durationTimeout,
@@ -376,7 +402,15 @@ function openStreamControl(context: AttemptContext, firstContentSignal?: AbortSi
 export function openBufferedStreamAttempt(context: AttemptContext) {
   context.attempt.finishExchange();
   const control = openStreamControl(context);
-  return { ...streamLifecycle(context, control), durationTimeout: control.durationTimeout };
+  const lifecycle = streamLifecycle(context, control);
+  return {
+    ...lifecycle,
+    durationTimeout: control.durationTimeout,
+    signal: control.signal,
+    cancel: control.cancel,
+    abortedFrame: (canEnqueue: boolean) =>
+      control.clientCancelled() ? undefined : lifecycle.stopFrame(canEnqueue),
+  };
 }
 
 export function openRelayedStreamAttempt(
@@ -384,12 +418,7 @@ export function openRelayedStreamAttempt(
   tracedUpstreamProtocol: Protocol | null,
   waitForFirstContent: boolean,
 ): RelayedStreamAttempt {
-  const {
-    request: { c },
-    resources,
-    telemetry,
-    pluginSignal,
-  } = context;
+  const { resources, telemetry, pluginSignal } = context;
   const attempt = context.attempt;
   let waiting = waitForFirstContent;
   if (!waiting) attempt.cancelTimeout();
@@ -436,7 +465,6 @@ export function openRelayedStreamAttempt(
       if (waiting) attempt.cancelTimeout();
       lifecycle.end();
     },
-    abortedFrame: (canEnqueue) =>
-      c.req.raw.signal.aborted ? undefined : lifecycle.stopFrame(canEnqueue),
+    abortedFrame: (canEnqueue) => (clientCancelled() ? undefined : lifecycle.stopFrame(canEnqueue)),
   };
 }

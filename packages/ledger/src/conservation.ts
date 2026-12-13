@@ -167,7 +167,12 @@ export async function auditConservation(db: SQL): Promise<ConservationAudit> {
           (SELECT count(*) FROM public.supplier_cells s
             FULL OUTER JOIN supplier_claims c USING (account_id, currency, cell)
             FULL OUTER JOIN supplier_grants g USING (account_id, currency, cell)
-            WHERE s.account_id IS NULL OR c.invalid_amount
+            FULL OUTER JOIN (
+              SELECT account_id, currency, cell, held_atoms, invalid_claims FROM public.direct_supplier_totals
+              WHERE held_atoms <> 0 OR invalid_claims <> 0
+            ) d USING (account_id, currency, cell)
+            WHERE s.account_id IS NULL OR c.invalid_amount OR d.invalid_claims <> 0
+               OR coalesce(d.held_atoms, 0) <> coalesce(c.reserved, 0)
                OR s.reserved_atoms <> coalesce(c.reserved, 0) + coalesce(g.reserved, 0)) +
           (SELECT count(DISTINCT request_id) FROM supplier_attempts
             WHERE (supplier_lease_id IS NULL

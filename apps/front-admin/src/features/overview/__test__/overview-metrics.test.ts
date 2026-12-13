@@ -295,3 +295,44 @@ describe('overview-metrics', () => {
     ).toBeCloseTo(100, 1)
   })
 })
+
+it.each([
+  [3n, 2n, 33.3],
+  [1n, 4n, 66.6],
+] as const)(
+  'preserves total input and cache share for %s ordinary and %s cached tokens when buckets are reordered, merged or scaled',
+  (ordinaryTokens, cachedTokens, rate) => {
+    for (const scale of [1n, 9007199254740993n]) {
+      const point = (
+        bucket: string,
+        ordinary: bigint,
+        cached: bigint,
+        writes: bigint,
+        output: bigint
+      ): AdminTimeseriesPoint => ({
+        bucket,
+        currency: 'USD',
+        request_count: 1,
+        customer_atoms: '0',
+        customer_decimal: '0',
+        input_tokens: String(ordinary * scale),
+        cached_input_tokens: String(cached * scale),
+        cache_write_tokens: String(writes * scale),
+        output_tokens: String(output * scale),
+        reasoning_tokens: String(scale),
+      })
+      const a = point('2026-12-01', ordinaryTokens, cachedTokens, 0n, 1n)
+      const b = point('2026-12-02', 0n, 0n, 1n, 4n)
+      for (const points of [
+        [a, b],
+        [b, a],
+        [point('2026-12-01', ordinaryTokens, cachedTokens, 1n, 5n)],
+      ]) {
+        const mix = buildTokenMix(points)
+        expect(mix.totalInputTokens).toBe(6n * scale)
+        expect(mix.totalTokens).toBe(11n * scale)
+        expect(mix.cacheHitRate).toBe(rate)
+      }
+    }
+  }
+)

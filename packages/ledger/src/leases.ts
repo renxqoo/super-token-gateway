@@ -1,5 +1,5 @@
 import type { SQL } from "bun";
-import type { HoldLotAllocation, LeaseLotAllocation } from "./types.ts";
+import type { HoldLotAllocation, LeaseLotAllocation, SupplierHoldEntry } from "./types.ts";
 import {
   cellKey,
   lockLotsById,
@@ -121,29 +121,31 @@ export async function readWalletReserves(
       FROM lease_rows l
       LEFT JOIN raw_allocs a ON a.lease_id = l.id
       GROUP BY l.id, l.wallet_id, l.remaining_atoms
+    ), lease_totals AS (
+      SELECT l.wallet_id, sum(l.remaining_atoms + l.spent_atoms) AS reserved,
+        bool_or((l.spent_atoms > 0 AND l.spent_lot_id IS NULL) OR ls.alloc_sum <> l.remaining_atoms) AS invalid
+      FROM lease_rows l JOIN lease_alloc_sums ls ON ls.lease_id = l.id
+      GROUP BY l.wallet_id
+    ), hold_totals AS (
+      SELECT wallet_id, sum(held_atoms - credit_atoms) AS reserved, sum(credit_atoms) AS credit
+      FROM direct_holds GROUP BY wallet_id
+    ), lot_totals AS (
+      SELECT wallet_id, lot_id, sum(atoms) AS total, bool_or(lot_id IS NULL OR atoms IS NULL) AS invalid
+      FROM raw_allocs GROUP BY wallet_id, lot_id
+    ), allocations AS (
+      SELECT wallet_id, bool_or(invalid) AS invalid,
+        jsonb_object_agg(lot_id::text, total::text) FILTER (WHERE NOT invalid) AS lots
+      FROM lot_totals GROUP BY wallet_id
     )
     SELECT tw.id AS wallet_id,
-      (
-        coalesce((SELECT sum(l.remaining_atoms + l.spent_atoms) FROM lease_rows l WHERE l.wallet_id = tw.id), 0)
-        + coalesce((SELECT sum(h.held_atoms - h.credit_atoms) FROM direct_holds h WHERE h.wallet_id = tw.id), 0)
-      )::text AS reserved_atoms,
-      coalesce((SELECT sum(h.credit_atoms) FROM direct_holds h WHERE h.wallet_id = tw.id), 0)::text AS credit_atoms,
-      (
-        EXISTS (SELECT 1 FROM lease_rows l WHERE l.wallet_id = tw.id AND l.spent_atoms > 0 AND l.spent_lot_id IS NULL)
-        OR EXISTS (SELECT 1 FROM lease_alloc_sums ls WHERE ls.wallet_id = tw.id AND ls.alloc_sum <> ls.remaining_atoms)
-        OR EXISTS (SELECT 1 FROM raw_allocs a WHERE a.wallet_id = tw.id AND (a.lot_id IS NULL OR a.atoms IS NULL))
-      ) AS invalid,
-      coalesce(
-        (SELECT jsonb_object_agg(lot_id::text, total::text)
-         FROM (
-           SELECT lot_id, sum(atoms) AS total
-           FROM raw_allocs r
-           WHERE r.wallet_id = tw.id AND r.lot_id IS NOT NULL AND r.atoms IS NOT NULL
-           GROUP BY lot_id
-         ) grouped),
-        '{}'::jsonb
-      ) AS lots
+      (coalesce(l.reserved,0)+coalesce(h.reserved,0))::text AS reserved_atoms,
+      coalesce(h.credit,0)::text AS credit_atoms,
+      coalesce(l.invalid,false) OR coalesce(a.invalid,false) AS invalid,
+      coalesce(a.lots,'{}'::jsonb) AS lots
     FROM target_wallets tw
+    LEFT JOIN lease_totals l ON l.wallet_id=tw.id
+    LEFT JOIN hold_totals h ON h.wallet_id=tw.id
+    LEFT JOIN allocations a ON a.wallet_id=tw.id
   `;
   const result = new Map<string, WalletReserveRequirement | null>();
   for (const row of rows) {
@@ -372,11 +374,7 @@ export type LeasedHoldMeta = {
   model: string;
   heldCustomerAtoms: bigint;
   heldSupplierAtoms: bigint;
-  attemptId: string;
-  accountId: string;
-  channelId: string;
-  supplierCurrency: string;
-  cell: number;
+  attempt: SupplierHoldEntry;
 };
 
 export function carveFromLeaseLots(

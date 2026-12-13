@@ -5,8 +5,6 @@ import type {
   WasmPluginManifest,
   PluginRecord,
   ConfigSnapshot,
-  BillingAccountRecord,
-  ApiKeyRecord,
   UpstreamAccountRecord,
   ChannelRecord,
   ChannelRuntimeOverrideRecord,
@@ -37,7 +35,7 @@ import {
   pluginRevocations,
   type LedgerDrizzle,
 } from "./schema.ts";
-import { and, eq, isNull, asc, desc, inArray } from "drizzle-orm";
+import { and, eq, gt, isNull, asc, desc, inArray } from "drizzle-orm";
 import {
   apiKeyRecord,
   billingAccountRecord,
@@ -90,6 +88,28 @@ function pluginRecord(row: typeof plugins.$inferSelect): PluginRecord {
     ...pluginMetaRecord(row),
     wasm_bytes: row.wasmBytes ? new Uint8Array(row.wasmBytes) : null,
   };
+}
+
+async function loadSnapshotIndex<Row extends { id: string }, Value>(
+  previous: ReadonlyMap<string, Value> | undefined,
+  page: (after: string | undefined, limit: number) => Promise<Row[]>,
+  keyOf: (row: Row) => string,
+  record: (row: Row) => Value,
+) {
+  const limit = 2048;
+  const index = new Map<string, Value>();
+  let after: string | undefined;
+  for (;;) {
+    const rows = await page(after, limit);
+    for (const row of rows) {
+      const key = keyOf(row);
+      const value = record(row);
+      const prior = previous?.get(key);
+      index.set(key, prior !== undefined && Bun.deepEquals(prior, value, true) ? prior : value);
+    }
+    if (rows.length < limit) return index;
+    after = rows.at(-1)!.id;
+  }
 }
 
 export function createPluginCatalogOperations({ orm }: { orm: LedgerDrizzle }) {
@@ -199,8 +219,8 @@ export function createPluginCatalogOperations({ orm }: { orm: LedgerDrizzle }) {
     async loadSnapshot(previous?: ConfigSnapshot): Promise<ConfigSnapshot> {
       const {
         epochRows,
-        billingAccountRows,
-        keyRows,
+        billingAccountMap,
+        keysByVerifier,
         accountRows,
         channelRows,
         modelRows,
@@ -217,8 +237,8 @@ export function createPluginCatalogOperations({ orm }: { orm: LedgerDrizzle }) {
         async (tx) => {
           const [
             epochRows,
-            billingAccountRows,
-            keyRows,
+            billingAccountMap,
+            keysByVerifier,
             accountRows,
             channelRows,
             modelRows,
@@ -232,11 +252,37 @@ export function createPluginCatalogOperations({ orm }: { orm: LedgerDrizzle }) {
             runtimeOverrideRows,
           ] = await Promise.all([
             tx
-              .select({ version: configEpoch.version, lineageToken: configEpoch.lineageToken })
+              .select({
+                version: configEpoch.version,
+                lineageToken: configEpoch.lineageToken,
+                requestReservationPolicy: configEpoch.requestReservationPolicy,
+              })
               .from(configEpoch)
               .where(eq(configEpoch.id, 1)),
-            tx.select().from(billingAccounts),
-            tx.select().from(apiKeys),
+            loadSnapshotIndex(
+              previous?.billingAccounts,
+              (after, limit) =>
+                tx
+                  .select()
+                  .from(billingAccounts)
+                  .where(after ? gt(billingAccounts.id, after) : undefined)
+                  .orderBy(asc(billingAccounts.id))
+                  .limit(limit),
+              (row) => row.id,
+              (row) => ({ ...billingAccountRecord(row), source_revision: row.sourceRevision }),
+            ),
+            loadSnapshotIndex(
+              previous?.keysByVerifier,
+              (after, limit) =>
+                tx
+                  .select()
+                  .from(apiKeys)
+                  .where(after ? gt(apiKeys.id, after) : undefined)
+                  .orderBy(asc(apiKeys.id))
+                  .limit(limit),
+              (row) => row.verifier,
+              apiKeyRecord,
+            ),
             tx.select().from(upstreamAccounts),
             tx.select().from(channels),
             tx.select().from(models),
@@ -292,8 +338,8 @@ export function createPluginCatalogOperations({ orm }: { orm: LedgerDrizzle }) {
           }
           return {
             epochRows,
-            billingAccountRows,
-            keyRows,
+            billingAccountMap,
+            keysByVerifier,
             accountRows,
             channelRows,
             modelRows,
@@ -310,16 +356,6 @@ export function createPluginCatalogOperations({ orm }: { orm: LedgerDrizzle }) {
         },
         { isolationLevel: "repeatable read", accessMode: "read only" },
       );
-
-      const billingAccountMap = new Map<string, BillingAccountRecord>();
-      for (const r of billingAccountRows)
-        billingAccountMap.set(r.id, {
-          ...billingAccountRecord(r),
-          source_revision: r.sourceRevision,
-        });
-
-      const keysByVerifier = new Map<string, ApiKeyRecord>();
-      for (const r of keyRows) keysByVerifier.set(r.verifier, apiKeyRecord(r));
 
       const accountMap = new Map<string, UpstreamAccountRecord>();
       for (const r of accountRows) accountMap.set(r.id, upstreamAccountRecord(r));
@@ -430,6 +466,9 @@ export function createPluginCatalogOperations({ orm }: { orm: LedgerDrizzle }) {
 
       return {
         epoch: epochRows[0]?.version ?? 0,
+        ...(epochRows[0]?.requestReservationPolicy && {
+          requestReservationPolicy: epochRows[0].requestReservationPolicy,
+        }),
         lineageToken: epochRows[0]?.lineageToken ?? "",
         billingAccounts: billingAccountMap,
         keysByVerifier,

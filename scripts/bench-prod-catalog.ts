@@ -42,29 +42,41 @@ export async function seedProductionBenchmarkCatalog({
     external_ref: "bprod-sup-1",
     amount_atoms: "100000000000000",
   });
-  const primaryChannels = await Promise.all(
-    mockPorts.map((port, idx) =>
-      callInternal("PUT", "/internal/v1/channels", {
-        account_id: acc.id,
-        name: idx === 0 ? "bprod-primary" : `bprod-primary-${idx + 1}`,
-        adapter_version_id: builtinAdapterVersionId("openai"),
-        base_url: `http://127.0.0.1:${port}/openai`,
-        api_key: `sk-bprod-p-${idx}`,
-        rpm: 10_000_000,
-        concurrency: Math.max(10_000, maxInFlight),
-      }),
-    ),
-  );
+  async function provisionChannel(name: string, port: number, apiKey: string) {
+    const config = {
+      account_id: acc.id,
+      name,
+      adapter_version_id: builtinAdapterVersionId("openai"),
+      base_url: `http://127.0.0.1:${port}/openai`,
+      rpm: 10_000_000,
+      concurrency: Math.max(10_000, maxInFlight),
+    };
+    const { id } = await callInternal("PUT", "/internal/v1/channels", {
+      ...config,
+      api_key: apiKey,
+    });
+    const probe = await callInternal("POST", `/internal/v1/channels/${id}/probe`, {
+      mode: "models",
+      verify_connection: true,
+    });
+    if (!probe.verified_connection_revision) {
+      throw new Error(`Benchmark channel ${name} failed verification (HTTP ${probe.http_status})`);
+    }
+    return callInternal("PUT", "/internal/v1/channels", {
+      ...config,
+      id,
+      state: "ACTIVE",
+      expected_connection_revision: probe.verified_connection_revision,
+    });
+  }
+
+  const primaryChannels = [];
+  for (const [idx, port] of mockPorts.entries()) {
+    const name = idx === 0 ? "bprod-primary" : `bprod-primary-${idx + 1}`;
+    primaryChannels.push(await provisionChannel(name, port, `sk-bprod-p-${idx}`));
+  }
   const chPrimary = primaryChannels[0]!;
-  const chBackup = await callInternal("PUT", "/internal/v1/channels", {
-    account_id: acc.id,
-    name: "bprod-backup",
-    adapter_version_id: builtinAdapterVersionId("openai"),
-    base_url: `http://127.0.0.1:${mockPorts[0]}/openai`,
-    api_key: "sk-bprod-b",
-    rpm: 10_000_000,
-    concurrency: Math.max(10_000, maxInFlight),
-  });
+  const chBackup = await provisionChannel("bprod-backup", mockPorts[0]!, "sk-bprod-b");
 
   await callInternal("PUT", "/internal/v1/models", {
     name: "bprod-fast",

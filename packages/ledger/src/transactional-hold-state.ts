@@ -6,8 +6,6 @@ import {
   type LotRow,
   sortLots,
   SUPPLIER_CELLS_PER_LANE,
-  CELL_COUNT,
-  preferredCell,
   walletLane,
   type SupplierCellRow,
   toCellRow,
@@ -17,50 +15,34 @@ import {
 } from "./funds.ts";
 import type { AcquireHoldInput } from "./types.ts";
 import { readStoredSupplierCell } from "./supplier-reservations.ts";
+import { lockWalletTurns } from "./wallet-batches.ts";
+import { lockSupplierFunding } from "./supplier-coverage.ts";
 import type { SQL } from "bun";
 
-export async function lockFundedSupplierCell(
-  tx: SQL,
-  item: AcquireHoldInput,
-  supplierAtoms: bigint,
-) {
-  const select = tx`
-    SELECT account_id, currency, cell, balance_atoms::text, reserved_atoms::text,
-      spent_atoms::text, revision::text
-    FROM public.supplier_cells
-    WHERE account_id = ${item.supplier_account_id} AND currency = ${item.supplier_currency}
-      AND balance_atoms - reserved_atoms >= ${supplierAtoms.toString()}::numeric
-    ORDER BY (cell - ${preferredCell(item.attempt_id)} + ${CELL_COUNT}) % ${CELL_COUNT}
-    LIMIT 1 FOR NO KEY UPDATE
-  `;
-  const available = await tx`${select} SKIP LOCKED`;
-  return available.length ? available : await select;
-}
+export type SupplierFundingLock = "lane" | "funded_cell" | "account";
 
 export async function lockTransactionalHoldState({
   keyIds,
   tx,
   billingAccountIds,
   supplierAccounts,
-  batchCellCursor,
   cellOffsets,
   items,
-  retryContended,
-  idempotencyKeys,
+  fundingLock,
 }: {
   keyIds: string[];
   tx: SQL;
   billingAccountIds: string[];
   supplierAccounts: string[];
-  batchCellCursor: () => number;
   cellOffsets: Buffer<ArrayBufferLike>;
   items: AcquireHoldInput[];
-  retryContended: boolean;
-  idempotencyKeys: string[];
+  fundingLock: SupplierFundingLock;
 }) {
-  if (idempotencyKeys.length > 0) {
-    const intentScopes = items.flatMap(({ billing_account_id, operation, idempotency_key }) =>
-      idempotency_key === null ? [] : [`${billing_account_id}:${operation}:${idempotency_key}`],
+  const intents = items.filter((item) => item.idempotency_key !== null);
+  if (intents.length > 0) {
+    const intentScopes = intents.map(
+      ({ billing_account_id, operation, idempotency_key }) =>
+        `${billing_account_id}:${operation}:${idempotency_key}`,
     );
     await tx`
       SELECT pg_advisory_xact_lock(lock_id)
@@ -71,6 +53,42 @@ export async function lockTransactionalHoldState({
       ) ordered_intents
     `;
   }
+  const existingIdem = new Map<
+    string,
+    {
+      request_id: string;
+      wallet_id: string;
+      fingerprint: string;
+      held_atoms: string;
+      credit_atoms: string;
+      state: string;
+      supplier_cell: number | null;
+    }
+  >();
+  if (intents.length > 0) {
+    const rows = await tx`
+          SELECT request_id, billing_account_id, operation, idempotency_key, wallet_id, fingerprint,
+            held_atoms::text, credit_atoms::text, state, (supplier_holds->0->'cell')::text AS supplier_cell
+          FROM unnest(${intents.map((i) => i.billing_account_id)}::uuid[],${intents.map((i) => i.operation)}::text[],${intents.map((i) => i.idempotency_key)}::text[]) AS requested(billing_account_id,operation,idempotency_key)
+          JOIN public.billing_holds USING (billing_account_id,operation,idempotency_key)
+        `;
+    for (const r of rows) {
+      existingIdem.set(`${r.billing_account_id}:${r.operation}:${r.idempotency_key}`, {
+        request_id: String(r.request_id),
+        wallet_id: String(r.wallet_id),
+        fingerprint: String(r.fingerprint),
+        held_atoms: String(r.held_atoms),
+        credit_atoms: String(r.credit_atoms),
+        state: String(r.state),
+        supplier_cell: readStoredSupplierCell(r.supplier_cell),
+      });
+    }
+  }
+
+  await lockWalletTurns(
+    tx,
+    items.map((item) => walletKey(item.billing_account_id, item.currency)),
+  );
   const keySpendsById = new Map<string, KeySpendRow>();
   const enterpriseKeys = new Map<string, string>();
   if (keyIds.length > 0) {
@@ -149,23 +167,20 @@ export async function lockTransactionalHoldState({
     if (r.state === "ACTIVE") activeAccounts.add(String(r.id));
   }
 
-  const cursor = batchCellCursor() % SUPPLIER_CELLS_PER_LANE;
   const neededLanes = [...new Set(items.map((item) => walletLane(item.billing_account_id)))].sort(
     (a, b) => a - b,
   );
-  const laneOffsets = neededLanes.map(
-    (lane) => (cellOffsets[lane]! + cursor) % SUPPLIER_CELLS_PER_LANE,
-  );
-  const lockLaneCells = async (skipLocked: boolean) =>
+  const laneOffsets = neededLanes.map((lane) => cellOffsets[lane]! % SUPPLIER_CELLS_PER_LANE);
+  const lockLaneCells = async () =>
     tx`
       SELECT c.account_id, c.currency, c.cell, c.balance_atoms::text, c.reserved_atoms::text, c.spent_atoms::text, c.revision::text
       FROM (
-        SELECT DISTINCT account_id, currency
-        FROM public.supplier_cells
-        WHERE account_id = ANY(${supplierAccounts}::uuid[])
-        ORDER BY account_id, currency
+        SELECT DISTINCT account_id, currency, lane
+        FROM unnest(${items.map((item) => item.supplier_account_id)}::uuid[], ${items.map((item) => item.supplier_currency)}::text[], ${items.map((item) => walletLane(item.billing_account_id))}::smallint[])
+          AS requested(account_id, currency, lane)
+        ORDER BY account_id, currency, lane
       ) pairs
-      CROSS JOIN unnest(${neededLanes}::smallint[], ${laneOffsets}::smallint[]) AS ln(lane, cell_offset)
+      JOIN unnest(${neededLanes}::smallint[], ${laneOffsets}::smallint[]) AS ln(lane, cell_offset) USING (lane)
       CROSS JOIN LATERAL (
         SELECT c.account_id, c.currency, c.cell, c.balance_atoms, c.reserved_atoms, c.spent_atoms, c.revision
         FROM public.supplier_cells c
@@ -184,61 +199,42 @@ export async function lockTransactionalHoldState({
               AND sl.state = 'ACTIVE'
               AND sl.expires_at > clock_timestamp()
           ) ASC,
+          ((c.cell - ln.cell_offset + ${SUPPLIER_CELLS_PER_LANE}::int) % ${SUPPLIER_CELLS_PER_LANE}::int) / 2,
           (c.reserved_atoms > 0) ASC,
-          c.revision ASC,
-          (((c.cell % ${SUPPLIER_CELLS_PER_LANE}) - ln.cell_offset + ${SUPPLIER_CELLS_PER_LANE}) % ${SUPPLIER_CELLS_PER_LANE}) ASC
+          c.revision ASC, c.cell
         LIMIT 1
-        FOR NO KEY UPDATE OF c ${skipLocked ? tx`SKIP LOCKED` : tx``}
+        FOR NO KEY UPDATE OF c SKIP LOCKED
       ) c
       ORDER BY c.account_id, c.currency, c.cell
     `;
-  let cellRowsRaw = retryContended ? [] : await lockLaneCells(true);
-  if (!retryContended && cellRowsRaw.length === 0 && supplierAccounts.length > 0) {
-    cellRowsRaw = await lockLaneCells(false);
-  }
-  const targetCells = [...new Set(cellRowsRaw.map((r: Record<string, unknown>) => Number(r.cell)))];
+  const { roots, cells: allCells } =
+    fundingLock === "account"
+      ? await lockSupplierFunding(
+          tx,
+          items.flatMap((item) =>
+            activeAccounts.has(item.supplier_account_id)
+              ? [{ account_id: item.supplier_account_id, currency: item.supplier_currency }]
+              : [],
+          ),
+          "defer",
+        )
+      : {
+          roots: [],
+          cells:
+            fundingLock === "lane"
+              ? ((await lockLaneCells()).map(toCellRow) as SupplierCellRow[])
+              : [],
+        };
+  const rootsByAcctCur = new Map(
+    roots.map((root) => [supplierKey(root.account_id, root.currency), root]),
+  );
+  const targetCells = [...new Set(allCells.map((cell) => cell.cell))];
   const cellsByAcctCur = new Map<string, SupplierCellRow[]>();
-  const allCells: SupplierCellRow[] = [];
-  for (const r of cellRowsRaw) {
-    const c = toCellRow(r);
-    allCells.push(c);
+  for (const c of allCells) {
     const k = supplierKey(c.account_id, c.currency);
     const list = cellsByAcctCur.get(k);
     if (list) list.push(c);
     else cellsByAcctCur.set(k, [c]);
-  }
-
-  const existingIdem = new Map<
-    string,
-    {
-      request_id: string;
-      wallet_id: string;
-      fingerprint: string;
-      held_atoms: string;
-      credit_atoms: string;
-      state: string;
-      supplier_cell: number | null;
-    }
-  >();
-  if (idempotencyKeys.length > 0) {
-    const rows = await tx`
-          SELECT request_id, billing_account_id, operation, idempotency_key, wallet_id, fingerprint,
-            held_atoms::text, credit_atoms::text, state, (supplier_holds->0->'cell')::text AS supplier_cell
-          FROM public.billing_holds
-          WHERE billing_account_id = ANY(${billingAccountIds}::uuid[])
-            AND idempotency_key = ANY(${idempotencyKeys}::text[])
-        `;
-    for (const r of rows) {
-      existingIdem.set(`${r.billing_account_id}:${r.operation}:${r.idempotency_key}`, {
-        request_id: String(r.request_id),
-        wallet_id: String(r.wallet_id),
-        fingerprint: String(r.fingerprint),
-        held_atoms: String(r.held_atoms),
-        credit_atoms: String(r.credit_atoms),
-        state: String(r.state),
-        supplier_cell: readStoredSupplierCell(r.supplier_cell),
-      });
-    }
   }
 
   return {
@@ -250,6 +246,7 @@ export async function lockTransactionalHoldState({
     activeAccounts,
     keySpendsById,
     cellsByAcctCur,
+    rootsByAcctCur,
     targetCells,
     allCells,
     allLots,

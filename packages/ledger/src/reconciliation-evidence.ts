@@ -1,3 +1,4 @@
+import { createReconciliationCases } from "./reconciliation-cases.ts";
 import type { SQL } from "bun";
 import { canonical, hasCompleteSnapshotUsage, SERVICE_POINTS, type Pricing } from "@gateway/kernel";
 import type { Usage } from "@gateway/ai/values";
@@ -5,28 +6,27 @@ import type {
   CommitTerminalInput,
   CommitTerminalResult,
   PriceBasis,
-  ReconciliationCaseCounts,
-  ReconciliationCaseQuery,
   ReconciliationPolicy,
   ReconciliationReceipt,
   SupplierHoldEntry,
 } from "./types.ts";
 import { notifyHoldRelease, releaseHoldInTx } from "./hold-transitions.ts";
 import { HoldFundingError } from "./leases.ts";
-import { applyDirectSettlements } from "./settlement-direct.ts";
+import { applyReviewedSettlement } from "./settlement-dispatch.ts";
 import { findSupplierAttempt } from "./supplier-overrun.ts";
 import {
   allSupplierAttemptsKnown,
   decodeSupplierHolds,
   type StoredSupplierHoldEntry,
 } from "./supplier-reservations.ts";
-import { priceSettlement } from "./settlement-pricing.ts";
+import { priceSettlement, samePriceVersion } from "./settlement-pricing.ts";
 import {
   completeFlatReceiptUsage,
   hasValidPriceAdjustment,
   receiptUsageAuthorized,
 } from "./reconciliation-usage.ts";
-import { resolveSupplierAttemptInTx, scalePricingRates } from "./reconciliation.ts";
+import { resolveSupplierAttemptInTx } from "./supplier-attempt-resolution.ts";
+import { scalePricingRates } from "./reconciliation.ts";
 import {
   createReconciliationDiscovery,
   discoverSupplierReceiptTarget,
@@ -34,7 +34,13 @@ import {
   type SupplierReceiptTarget,
 } from "./reconciliation-discovery.ts";
 import type { LeaseManager } from "./lease-manager.ts";
-import { postgresState, UUID_PATTERN, withPgConcurrencyRetry } from "./funds.ts";
+import {
+  isTransientPgConcurrencyError,
+  postgresState,
+  UUID_PATTERN,
+  withPgConcurrencyRetry,
+} from "./funds.ts";
+import { SupplierCellBlocked } from "./supplier-cell-locks.ts";
 
 const RECEIPT_CONSTRAINT_SQLSTATES = new Set(["22003", "23514", "23503", "22P02", "23505"]);
 
@@ -55,6 +61,7 @@ type ReceiptRow = {
 };
 
 type UnknownHold = {
+  delivery_review: import("./types.ts").DeliveryReview | null;
   request_id: string;
   state: string;
   supplier_holds: StoredSupplierHoldEntry[];
@@ -84,7 +91,7 @@ function identifiesAttempt(
 }
 
 async function settleAuthorizedCustomer(
-  tx: SQL,
+  tx: Bun.TransactionSQL,
   hold: UnknownHold,
   attempt: StoredSupplierHoldEntry,
   evidence: ReceiptRow,
@@ -117,11 +124,12 @@ async function settleAuthorizedCustomer(
     WHERE id = ANY(${[attempt.customer_price_version_id, attempt.cost_version_id]}::uuid[])
   `;
   const customer = prices.find(
-    (price) => price.id === attempt.customer_price_version_id && price.side === "CUSTOMER",
+    (price) =>
+      samePriceVersion(price.id, attempt.customer_price_version_id) && price.side === "CUSTOMER",
   );
   const supplier = prices.find(
     (price) =>
-      price.id === attempt.cost_version_id &&
+      samePriceVersion(price.id, attempt.cost_version_id) &&
       price.side === "SUPPLIER" &&
       (price.currency === attempt.currency ||
         (attempt.supplier_pricing_snapshot !== undefined &&
@@ -197,7 +205,7 @@ async function settleAuthorizedCustomer(
     return "invalid_customer_usage";
   }
   const results: CommitTerminalResult[] = [];
-  await applyDirectSettlements(tx, [{ index: 0, item, source: "receipt" }], results, true);
+  await applyReviewedSettlement(tx, item, "receipt", results);
   if (!results[0]?.ok) return "settlement_rejected";
   return "settled";
 }
@@ -208,7 +216,7 @@ type ReceiptApplication = {
 };
 
 async function applyReceipt(
-  tx: SQL,
+  tx: Bun.TransactionSQL,
   hold: UnknownHold,
   evidence: ReceiptRow,
 ): Promise<ReceiptApplication> {
@@ -219,6 +227,7 @@ async function applyReceipt(
   if (
     evidence.verdict === "FINAL" &&
     evidence.customer_usage &&
+    !hold.delivery_review &&
     hold.state === "UNKNOWN" &&
     hold.supplier_holds.at(-1) === attempt
   ) {
@@ -231,24 +240,27 @@ async function applyReceipt(
     actor: evidence.actor,
     reason: "verified supplier receipt",
   };
+  const releaseCustomer =
+    evidence.verdict === "NOT_EXECUTED" &&
+    hold.state === "UNKNOWN" &&
+    hold.supplier_holds.every(
+      (entry) => entry?.attempt_id === attempt.attempt_id || entry?.state === "RELEASED",
+    );
+  const release = releaseCustomer
+    ? await releaseHoldInTx(tx, hold.request_id, "CUSTOMER")
+    : undefined;
+  if (release && !release.released) throw new HoldFundingError("Reconciliation release failed");
   const outcome = await resolveSupplierAttemptInTx(
     tx,
     evidence.verdict === "FINAL"
       ? { ...common, action: "SETTLE", supplier_cost_atoms: evidence.supplier_cost_atoms! }
       : { ...common, action: "RELEASE" },
   );
-  if (!outcome.ok) return { result: outcome.code };
-  if (
-    evidence.verdict === "NOT_EXECUTED" &&
-    hold.state === "UNKNOWN" &&
-    hold.supplier_holds.every(
-      (entry) => entry?.attempt_id === attempt.attempt_id || entry?.state === "RELEASED",
-    )
-  ) {
-    const release = await releaseHoldInTx(tx, hold.request_id);
-    if (!release.released) throw Error("Reconciliation release failed");
-    return { result: "released", release };
+  if (!outcome.ok) {
+    if (release) throw new HoldFundingError("Supplier resolution failed after customer release");
+    return { result: outcome.code };
   }
+  if (release) return { result: "released", release };
   return { result: evidence.verdict === "FINAL" ? "supplier_settled" : "supplier_released" };
 }
 
@@ -343,15 +355,70 @@ export async function submitReceiptInTx(
   return { status: "receipt_conflict" as const };
 }
 
+function undispatchedCancellations(sql: SQL) {
+  return sql`SELECT h.request_id,h.expires_at::text FROM public.billing_holds h
+    JOIN public.inference_request_logs l USING (request_id)
+    JOIN public.inference_attempt_diagnostics d USING (request_id)
+    WHERE h.state='HELD' AND h.expires_at>now() AND h.operation<>'videos'
+      AND h.delivery_review IS NULL AND h.reconciliation_reason IS NULL
+      AND h.supplier_holds->1 IS NULL AND h.supplier_holds->0->>'state'='HELD'
+      AND h.supplier_holds->0->>'provider_request_id' IS NULL
+      AND lower(h.supplier_holds->0->>'attempt_id')=d.attempt_id::text
+      AND lower(h.supplier_holds->0->>'channel_id')=lower(d.details->>'channel_id')
+      AND l.status=499 AND l.diagnostics->>'outcome'='cancelled'
+      AND NOT (l.diagnostics ? 'business_output')
+      AND d.details @> '{"order":1,"dispatch":"not_sent","gateway_error":{"code":"client_aborted","stage":"request_prepare"}}'
+      AND d.details - ARRAY['order','dispatch','gateway_error','channel','channel_id','route_id','upstream_model',
+        'provider_name','provider_version','provider_plugin_id','reservation_policy','input_reservation',
+        'requested_output_tokens','reserved_output_tokens','output_limit_source']='{}'::jsonb
+      AND NOT EXISTS (SELECT 1 FROM public.inference_attempt_diagnostics a
+        WHERE a.request_id=h.request_id AND a.attempt_id<>d.attempt_id)
+      AND NOT EXISTS (SELECT 1 FROM public.billing_reconciliation_receipts r WHERE r.request_id=h.request_id)
+      AND NOT EXISTS (SELECT 1 FROM public.billing_charges c WHERE c.request_id=h.request_id)`;
+}
+
 export function createEvidenceReconciliation(
   db: SQL,
   notifyDetachedLocal: LeaseManager["notifyDetachedLocal"],
 ) {
+  type CancellationCursor = { request_id: string; expires_at: string };
+  let cancellationAfter: CancellationCursor | undefined;
+
+  async function releaseUndispatched(limit: number) {
+    const after = cancellationAfter;
+    const batchSize = Math.min(limit, 16);
+    const candidates = await db<CancellationCursor[]>`${undispatchedCancellations(db)}
+      ORDER BY ${after ? db`(h.expires_at,h.request_id) <= (${after.expires_at}::timestamptz,${after.request_id}::uuid),` : db``}
+        h.expires_at,h.request_id LIMIT ${batchSize}`;
+    cancellationAfter = candidates.length === batchSize ? candidates.at(-1) : undefined;
+    for (const { request_id } of candidates) {
+      try {
+        const release = await db.begin(async (tx) => {
+          await tx`SET LOCAL lock_timeout='40ms'`;
+          const [locked] = await tx`SELECT request_id FROM public.billing_holds
+            WHERE request_id=${request_id} AND state='HELD' FOR NO KEY UPDATE SKIP LOCKED`;
+          if (!locked) return;
+          const [confirmed] =
+            await tx`${undispatchedCancellations(tx)} AND h.request_id=${request_id}`;
+          if (confirmed) return releaseHoldInTx(tx, request_id, "ALL", undefined, "defer");
+        });
+        if (release) notifyHoldRelease(notifyDetachedLocal, request_id, release);
+      } catch (error) {
+        if (!(
+          error instanceof SupplierCellBlocked ||
+          error instanceof HoldFundingError ||
+          isTransientPgConcurrencyError(error)
+        ))
+          throw error;
+      }
+    }
+  }
+
   async function processReceipt() {
     const outcome = await withPgConcurrencyRetry(() =>
       db.begin(async (tx) => {
         const [holdRow] = await tx<UnknownHoldRow[]>`
-        SELECT h.request_id, h.state, h.supplier_holds::text, h.supplier_lease_id, h.wallet_lease_id,
+        SELECT h.request_id,h.delivery_review, h.state, h.supplier_holds::text, h.supplier_lease_id, h.wallet_lease_id,
           h.held_atoms::text, h.enterprise_member_id
         FROM public.billing_reconciliation_receipts r JOIN public.billing_holds h USING (request_id)
         WHERE r.state='PENDING' AND h.state<>'HELD'
@@ -429,7 +496,7 @@ export function createEvidenceReconciliation(
           LIMIT 1
         ) p ON true
         JOIN public.billing_reconciliation_budgets b ON b.currency=p.supplier_currency
-        WHERE h.state='UNKNOWN' AND h.wallet_lease_id IS NULL AND h.supplier_lease_id IS NULL
+        WHERE h.state='UNKNOWN' AND h.delivery_review IS NULL AND h.wallet_lease_id IS NULL AND h.supplier_lease_id IS NULL
           ${after ? tx`AND (h.created_at, h.request_id) > (${after.created_at}::timestamptz, ${after.request_id}::uuid)` : tx``}
           AND jsonb_array_length(h.supplier_holds)=1 AND h.supplier_holds->0->>'state' IN ('HELD','UNKNOWN')
           AND parsed.attempt_id IS NOT NULL
@@ -528,6 +595,18 @@ export function createEvidenceReconciliation(
     },
 
     async processReconciliation(limit: number) {
+      await releaseUndispatched(limit);
+      await db`WITH overdue AS (
+        SELECT h.request_id FROM public.inference_request_logs l
+        JOIN public.billing_holds h ON h.request_id=l.request_id
+        WHERE (l.status IS NULL OR l.status>=400) AND (l.diagnostics->>'business_output') IS DISTINCT FROM 'true'
+          AND NOT EXISTS (SELECT 1 FROM public.billing_charges b WHERE b.request_id=h.request_id AND b.outcome='MODERATION_BLOCKED')
+          AND l.started_at<=now()-interval '15 minutes'
+          AND h.state='SETTLED' AND h.delivery_review IS NULL AND h.operation<>'videos'
+          AND h.closed_at<=now()-interval '15 minutes'
+        ORDER BY l.started_at,l.request_id LIMIT ${limit} FOR NO KEY UPDATE OF h SKIP LOCKED
+      ) UPDATE public.billing_holds h SET delivery_review='{"reason":"UNCONFIRMED"}'::jsonb
+          FROM overdue o WHERE h.request_id=o.request_id`;
       let receipts = 0;
       let waivers = 0;
       while (receipts < limit && (await processReceipt())) receipts++;
@@ -660,131 +739,6 @@ export function createEvidenceReconciliation(
       `;
     },
 
-    async queryReconciliationCases(input: ReconciliationCaseQuery = {}) {
-      const limit = Math.min(500, Math.max(1, input.limit ?? 100));
-      const offset = Math.max(0, input.offset ?? 0);
-      const days = Math.min(36500, Math.max(0, input.min_age_days ?? 0));
-      const filter = input.filter ?? "all";
-      const billingAccountId = input.billing_account_id ?? null;
-      const accountId = input.account_id ? input.account_id.toLowerCase() : null;
-      const channelId = input.channel_id ? input.channel_id.toLowerCase() : null;
-      const requestId = input.request_id ?? null;
-
-      const isUnknown = db`(h.state = 'UNKNOWN' OR (h.state IN ('SETTLED','RELEASED') AND h.supplier_holds @> '[{"state":"UNKNOWN"}]'))`;
-      const isOverrun = db`h.supplier_holds @> '[{"overrun":{"state":"PENDING"}}]'::jsonb`;
-      const isReview = db`EXISTS (SELECT 1 FROM public.billing_reconciliation_receipts r WHERE r.request_id = h.request_id AND r.state = 'REVIEW')`;
-      const candidatesCte = db`
-        WITH candidates AS (
-          SELECT request_id FROM public.billing_holds WHERE state = 'UNKNOWN'
-          UNION
-          SELECT request_id FROM public.billing_holds
-          WHERE state IN ('SETTLED', 'RELEASED') AND supplier_holds @> '[{"state":"UNKNOWN"}]'
-          UNION
-          SELECT request_id FROM public.billing_holds
-          WHERE supplier_holds @> '[{"overrun":{"state":"PENDING"}}]'::jsonb
-          UNION
-          SELECT request_id FROM public.billing_reconciliation_receipts WHERE state = 'REVIEW'
-        )
-      `;
-      const baseScope = db`
-        WHERE (h.created_at <= now() - ${days} * interval '1 day')
-          AND (${billingAccountId}::uuid IS NULL OR h.billing_account_id = ${billingAccountId}::uuid)
-          AND (${requestId}::uuid IS NULL OR h.request_id = ${requestId}::uuid)
-          AND (${accountId}::text IS NULL OR EXISTS (
-            SELECT 1 FROM jsonb_array_elements(h.supplier_holds) a
-            WHERE lower(a->>'account_id') = ${accountId}
-          ))
-          AND (${channelId}::text IS NULL OR EXISTS (
-            SELECT 1 FROM jsonb_array_elements(h.supplier_holds) a
-            WHERE lower(a->>'channel_id') = ${channelId}
-          ))
-      `;
-      const filterClause =
-        filter === "overrun"
-          ? db`AND ${isOverrun}`
-          : filter === "unknown"
-            ? db`AND ${isUnknown}`
-            : filter === "review"
-              ? db`AND ${isReview}`
-              : filter === "released"
-                ? db`AND h.state = 'RELEASED'`
-                : db``;
-
-      const [data, [summary]] = await Promise.all([
-        db<
-          {
-            request_id: string;
-            billing_account_id: string;
-            model: string;
-            operation: string;
-            state: string;
-            created_at: Date;
-            reconciliation_started_at: Date | null;
-            reconciliation_reason: string | null;
-            held_atoms: string;
-            supplier_holds: SupplierHoldEntry[];
-            waived_at: Date | null;
-            receipts: {
-              attempt_id: string;
-              state: string;
-              result: string | null;
-              evidence_ref: string;
-            }[];
-          }[]
-        >`${candidatesCte}
-          SELECT h.request_id, h.billing_account_id, h.model, h.operation, h.state, h.created_at,
-            h.reconciliation_started_at, h.reconciliation_reason,
-            h.held_atoms::text, h.supplier_holds, w.created_at AS waived_at,
-            COALESCE((SELECT jsonb_agg(jsonb_build_object('attempt_id', r.attempt_id, 'state', r.state,
-              'result', r.result, 'evidence_ref', r.evidence_ref)) FROM public.billing_reconciliation_receipts r WHERE r.request_id=h.request_id), '[]') AS receipts
-          FROM candidates c
-          JOIN public.billing_holds h USING (request_id)
-          LEFT JOIN public.billing_reconciliation_waivers w USING (request_id)
-          ${baseScope}
-          ${filterClause}
-          ORDER BY h.created_at, h.request_id
-          LIMIT ${limit} OFFSET ${offset}`,
-        db<
-          {
-            total: number;
-            filtered_total: number;
-            unknown: number;
-            overrun: number;
-            review: number;
-            released: number;
-          }[]
-        >`${candidatesCte}
-          SELECT
-            count(*)::int AS total,
-            count(*) FILTER (WHERE true ${filterClause})::int AS filtered_total,
-            count(*) FILTER (WHERE ${isUnknown})::int AS unknown,
-            count(*) FILTER (WHERE ${isOverrun})::int AS overrun,
-            count(*) FILTER (WHERE ${isReview})::int AS review,
-            count(*) FILTER (WHERE h.state = 'RELEASED')::int AS released
-          FROM candidates c
-          JOIN public.billing_holds h USING (request_id)
-          ${baseScope}`,
-      ]);
-
-      const counts: ReconciliationCaseCounts = {
-        total: Number(summary?.total ?? 0),
-        unknown: Number(summary?.unknown ?? 0),
-        overrun: Number(summary?.overrun ?? 0),
-        review: Number(summary?.review ?? 0),
-        released: Number(summary?.released ?? 0),
-      };
-      return {
-        data,
-        total: Number(summary?.filtered_total ?? 0),
-        limit,
-        offset,
-        counts,
-      };
-    },
-
-    async listReconciliationCases(limit: number, days: number) {
-      const res = await this.queryReconciliationCases({ limit, min_age_days: days });
-      return res.data;
-    },
+    ...createReconciliationCases(db),
   };
 }

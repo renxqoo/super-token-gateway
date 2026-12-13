@@ -730,3 +730,54 @@ test("cascade: primary 503 -> secondary 429 -> tertiary healthy; one request suc
 
 registerDiagnosticsCases();
 registerFailoverCases();
+
+test.each([false, true].flatMap((stream) => [0, 10001].map((elapsed) => ({ stream, elapsed }))))(
+  "a healthy probe is followed by a spurious 503 on the only channel (stream=$stream, elapsed=$elapsed)",
+  async ({ stream, elapsed }) => {
+    let now = 10000;
+    const provider = fakeUpstream("recovered", { status: 503 });
+    const runtime = createGatewayRuntime({
+      config: makeConfig(),
+      db,
+      routerOptions: { failureThreshold: 3, baseOpenMs: 10000, now: () => now },
+    });
+    try {
+      await runtime.start();
+      const ctx = await setup(runtime, [provider], { maxAttempts: 1 });
+      const channel = String(ctx.channels[0]!.id);
+      for (let i = 0; i < 3; i++) {
+        const failed = await ctx.chat();
+        expect(failed.status).toBe(502);
+        expect(await failed.json()).toMatchObject({ error: { code: "upstream_error" } });
+      }
+      expect(await ctx.charges()).toEqual({ n: 0, u: 0, atoms: "0" });
+      expect((await ctx.health())[channel]).toMatchObject({
+        state: "OPEN",
+        consecutive_failures: 3,
+      });
+      provider.set({});
+      expect(provider.calls()).toBe(3);
+      now += elapsed;
+      for (const streaming of [stream, !stream]) {
+        const response = await ctx.chat(streaming);
+        const body = await response.text();
+        expect(response.status, body).toBe(200);
+        expect(body).toContain("recovered");
+        if (streaming) expect(body).toContain("[DONE]");
+        expect((await ctx.health())[channel]).toMatchObject({
+          state: "SLOW_START",
+          consecutive_failures: 0,
+          probe_in_flight: false,
+        });
+      }
+      await ctx.settle();
+      expect(provider.calls()).toBe(5);
+      expect(await ctx.charges()).toEqual({ n: 2, u: 2, atoms: "30" });
+      await ctx.resolveUnknownHolds();
+      expect((await ctx.audit()).ok).toBe(true);
+    } finally {
+      await runtime.close();
+      await provider.server.stop(true);
+    }
+  },
+);

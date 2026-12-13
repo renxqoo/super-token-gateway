@@ -467,6 +467,7 @@ export function registerInternalFinanceRoutes({
       "pagination",
       "before_created_at",
       "before_id",
+      "include_settlement_basis",
     );
     const apiKeyId = c.req.query("api_key_id");
     const memberId = c.req.query("member_id");
@@ -475,6 +476,7 @@ export function registerInternalFinanceRoutes({
     const from = c.req.query("from");
     const to = c.req.query("to");
     const res = await deps.queries.listCharges({
+      includeSettlementBasis: c.req.query("include_settlement_basis") === "true",
       ...(billingAccountId ? { billing_account_id: billingAccountId } : {}),
       ...(apiKeyId ? { api_key_id: parseUuid(apiKeyId, "api_key_id") } : {}),
       ...(memberId ? { member_id: parseUuid(memberId, "member_id") } : {}),
@@ -697,7 +699,7 @@ export function registerInternalFinanceRoutes({
   route("GET", "/internal/v1/requests/:requestId", "auditor", async (c) => {
     const requestId = parseUuid(c.req.param("requestId"), "requestId");
     const [billing, diagnostics] = await Promise.all([
-      deps.queries.getRequestBilling(requestId),
+      deps.queries.getRequestBilling(requestId, true),
       createInferenceRequestLogReader(deps.db).diagnostics(requestId),
     ]);
     if (!billing.hold && !billing.charge && !diagnostics) {

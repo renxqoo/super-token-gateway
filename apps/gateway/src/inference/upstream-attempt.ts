@@ -51,13 +51,15 @@ export function assertModelContextWindow(
   model: InferenceRequest["model"],
   prepared: Pick<PreparedUpstreamRequest, "inputTokenEstimate" | "outputLimit">,
   outputBound: number,
+  observe?: (input: number, output: number, window: number | undefined) => void,
 ): void {
   const window = model.context_length;
   const estimate = prepared.inputTokenEstimate;
-  if (typeof window !== "number" || !estimate) return;
+  if (!estimate) return;
   const input = estimatedTotalInputTokens(estimate);
   const output = prepared.outputLimit === undefined ? outputBound : Number(prepared.outputLimit);
-  if (input + output <= window) return;
+  observe?.(input, output, window ?? undefined);
+  if (typeof window !== "number" || input + output <= window) return;
   throw new GatewayError(
     400,
     "context_length_exceeded",
@@ -288,6 +290,7 @@ export function createDispatchReservation(
       );
       if (fast) {
         activeDispatch = fast;
+        watchDispatch();
         if (telemetry.requestTrace) {
           const timing = createTransportTiming();
           timing.values.connection_reused = true;
@@ -335,6 +338,7 @@ export function createDispatchReservation(
         deps.config.privateUpstreamCidrs,
       );
       activeDispatchTiming = timing;
+      watchDispatch();
     } catch (error) {
       if (error instanceof UpstreamPreDispatchError && !linked.signal.aborted) {
         telemetry.recordPreDispatchFailure(
@@ -362,7 +366,15 @@ export function createDispatchReservation(
       );
     }
   };
+  function watchDispatch() {
+    if (resources.admissionSignal.aborted) releaseDispatch();
+    else resources.admissionSignal.addEventListener("abort", releaseDispatch, { once: true });
+  }
+  function detachDispatch() {
+    resources.admissionSignal.removeEventListener("abort", releaseDispatch);
+  }
   const releaseDispatch = () => {
+    detachDispatch();
     activeDispatch?.release();
     activeDispatch = undefined;
     activeDispatchTiming = undefined;
@@ -379,6 +391,7 @@ export function createDispatchReservation(
   };
   return {
     reserveDispatch,
+    detachDispatch,
     releaseDispatch,
     preDispatchGatewayError,
     get timing() {

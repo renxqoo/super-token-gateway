@@ -285,12 +285,13 @@ async function withReplay(
   }
 }
 
-async function assertChargedRound(
+async function assertReplayRound(
   runtime: ReturnType<typeof createGatewayRuntime>,
   response: Response,
   protocol: ReplayProtocol,
   events: Record<string, unknown>[],
   usage: RecordedUsage,
+  hasOutput = true,
 ): Promise<Record<string, unknown>[]> {
   if (response.status !== 200) {
     expect(response.status, (await response.text()).slice(0, 500)).toBe(200);
@@ -303,6 +304,19 @@ async function assertChargedRound(
   expect(data.map(normalizeResponseId)).toEqual(events.map(normalizeResponseId));
   const billed = await runtime.queries.getRequestBilling(response.headers.get("x-request-id")!);
   const expected = quote(protocol, usage);
+  if (!hasOutput) {
+    expect(billed).toMatchObject({
+      charge: null,
+      hold: {
+        state: "UNKNOWN",
+        deliveryReview: { reason: "NO_OUTPUT", usage: expected.usage },
+        supplierHolds: [
+          { state: "SETTLED", resolution: { supplier_cost_atoms: expected.supplier } },
+        ],
+      },
+    });
+    return data;
+  }
   expect(billed).toMatchObject({
     hold: { state: "SETTLED" },
     charge: {
@@ -340,7 +354,14 @@ for (const selected of trajectories as ReplayConversation[]) {
         for (const [index, round] of selected.rounds.entries()) {
           const usage = round.usage ?? geminiTestUsage;
           const { response, events } = await dispatch(history, { round, usage, index });
-          const received = await assertChargedRound(runtime, response, protocol, events, usage);
+          const received = await assertReplayRound(
+            runtime,
+            response,
+            protocol,
+            events,
+            usage,
+            round.parts.length > 0,
+          );
           extendReplayHistory(
             protocol,
             history,
@@ -350,7 +371,9 @@ for (const selected of trajectories as ReplayConversation[]) {
         }
         const [charges] = await db`SELECT count(*)::int AS count FROM public.billing_charges
         WHERE billing_account_id = ${accountId}::uuid`;
-        expect(charges?.count).toBe(selected.rounds.length);
+        expect(charges?.count).toBe(
+          selected.rounds.filter((round) => round.parts.length > 0).length,
+        );
       },
     );
   });
@@ -389,7 +412,7 @@ test.each([
             usage,
             signToolCalls: true,
           });
-          const observed = await assertChargedRound(runtime, response, protocol, events, usage);
+          const observed = await assertReplayRound(runtime, response, protocol, events, usage);
           const id = response.headers.get("x-request-id");
           expect(id).toBeTruthy();
           requests.add(id!);
@@ -422,7 +445,7 @@ test("replays Gemini image work interrupted before stream completion, then settl
       const usage = geminiTestUsage;
       for (const [index, round] of selected.rounds.slice(0, 2).entries()) {
         const { response, events } = await dispatch(history, { round, usage, index });
-        const received = await assertChargedRound(runtime, response, protocol, events, usage);
+        const received = await assertReplayRound(runtime, response, protocol, events, usage);
         extendReplayHistory(
           protocol,
           history,
@@ -452,7 +475,7 @@ test("replays Gemini image work interrupted before stream completion, then settl
         usage,
         index: 3,
       });
-      await assertChargedRound(runtime, response, protocol, events, usage);
+      await assertReplayRound(runtime, response, protocol, events, usage);
       const [charges] = await db`SELECT count(*)::int AS count FROM public.billing_charges
       WHERE billing_account_id = ${accountId}::uuid`;
       expect(charges?.count).toBe(3);

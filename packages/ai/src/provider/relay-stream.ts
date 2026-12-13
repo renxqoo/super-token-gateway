@@ -5,6 +5,7 @@ import { observeCompletionsPlaintext, type PlaintextStats } from "../protocol/pl
 import type { SSEEvent } from "../protocol/sse.ts";
 import {
   evaluateErrorRules,
+  classifyProviderResponseError,
   matchesMediaStreamTerminal,
   type MatchedProviderError,
   UpstreamStreamError,
@@ -14,7 +15,11 @@ import { parseProviderSseObject } from "./stream.ts";
 import { safeProviderIdentifier } from "./response-observation.ts";
 import type { MergedProviderOverrides } from "./request-config.ts";
 
-export type RelayedFrame = { parsed: Record<string, unknown> | undefined; hold: boolean };
+export type RelayedFrame = {
+  parsed: Record<string, unknown> | undefined;
+  hold: boolean;
+  businessOutput: boolean;
+};
 
 export type ProviderRelayStream = ReturnType<typeof createProviderRelayStream>;
 
@@ -40,7 +45,9 @@ export function createProviderRelayStream(
 
   function parseFrame(event: SSEEvent): Record<string, unknown> {
     const parsed = parseProviderSseObject(event);
-    const providerError = evaluateErrorRules(upstreamStatus, parsed, errorRules);
+    const providerError =
+      evaluateErrorRules(upstreamStatus, parsed, errorRules) ??
+      classifyProviderResponseError(upstreamStatus, parsed, event.event);
     observeResponse?.(parsed, event.event, providerError ?? undefined);
     if (
       !parsed ||
@@ -94,8 +101,9 @@ export function createProviderRelayStream(
       } else if (event.data && (!namedTerminal || event.data.trimStart().startsWith("{"))) {
         parsed = parseFrame(event);
       }
+      const before = outputStats.chunks;
       if (parsed && operation === "completions") observeCompletionsPlaintext(outputStats, parsed);
-      const { completed, imageResult } = media.observe(event, parsed);
+      const { completed, imageResult, businessOutput } = media.observe(event, parsed);
       terminal ||= completed;
       if (completed)
         terminalEvent ??= safeProviderIdentifier(
@@ -105,9 +113,24 @@ export function createProviderRelayStream(
         terminal ||
         imageResult ||
         (operation === "completions" && !!parsed && hasChoiceFinishReason(parsed));
-      return { parsed, hold: holding };
+      return {
+        parsed,
+        hold: holding,
+        businessOutput: businessOutput || outputStats.chunks > before,
+      };
     },
     assertComplete(incompleteFrame: boolean): void {
+      if (
+        operation === "completions" &&
+        outputStats.chunks > 0 &&
+        media.usage?.output_tokens === "0"
+      ) {
+        throw new ModelError(
+          502,
+          "usage_alias_conflict",
+          "Final zero usage conflicts with streamed output",
+        );
+      }
       if (!terminal || incompleteFrame) {
         throw new ModelError(
           502,

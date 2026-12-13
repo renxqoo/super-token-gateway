@@ -23,6 +23,7 @@ import { SectionCard } from '@/components/page/section-card'
 import { DataGrid, Pager } from '@/components/resource-table'
 import { ChannelName } from '@/features/shared/entity-name'
 import { optionLabel, walletPolicyOptions } from '@/features/shared/options'
+import { RequestReservationAccountSummary } from './request-reservation-policy-card'
 import { CreditDialog, ReconcileCreditDialog } from './wallet-dialogs'
 
 const chargeColumns: ColumnDef<Charge>[] = [
@@ -450,6 +451,11 @@ export function AccountCreditTab({
 
   return (
     <div className='space-y-4'>
+      {wallet.gateway_billing_account_id && (
+        <RequestReservationAccountSummary
+          accountId={wallet.gateway_billing_account_id}
+        />
+      )}
       {isPoints && (
         <Alert>
           <AlertTitle>积分账户仅支持预付扣款</AlertTitle>

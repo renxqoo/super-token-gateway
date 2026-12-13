@@ -130,6 +130,11 @@ async function invokeWasmProviderResponse(options: {
       ? { usage: raw.usage as Record<string, unknown> }
       : {}),
     ...(isRetryKind(raw.retry_kind) ? { retry_kind: raw.retry_kind } : {}),
+    ...(raw.health_scope === "route" ||
+    raw.health_scope === "channel" ||
+    raw.health_scope === "account"
+      ? { health_scope: raw.health_scope }
+      : {}),
     ...(typeof raw.retry_after_ms === "number" ? { retry_after_ms: raw.retry_after_ms } : {}),
     ...(typeof raw.error_message === "string" ? { error_message: raw.error_message } : {}),
   };
@@ -181,6 +186,11 @@ async function invokeWasmProviderStreamEvent(options: {
     ...(typeof raw.done === "boolean" ? { done: raw.done } : {}),
     ...(typeof raw.state === "string" ? { state: raw.state } : {}),
     ...(isRetryKind(raw.retry_kind) ? { retry_kind: raw.retry_kind } : {}),
+    ...(raw.health_scope === "route" ||
+    raw.health_scope === "channel" ||
+    raw.health_scope === "account"
+      ? { health_scope: raw.health_scope }
+      : {}),
     ...(typeof raw.retry_after_ms === "number" ? { retry_after_ms: raw.retry_after_ms } : {}),
     ...(typeof raw.error_message === "string" ? { error_message: raw.error_message } : {}),
   };
@@ -191,6 +201,8 @@ function isRetryKind(value: unknown): value is ProviderRetryKind {
     value === "retryable" ||
     value === "rate_limit" ||
     value === "auth_error" ||
+    value === "quota_depleted" ||
+    value === "model_unavailable" ||
     value === "client_error"
   );
 }

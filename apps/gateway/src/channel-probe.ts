@@ -1,13 +1,17 @@
+import { utf8FatalDecoder } from "./inference/body.ts";
 import { isConversationalOperation, type Operation } from "@gateway/ai/values";
 import {
   classifyUpstreamErrorSubcode,
   evaluateErrorRules,
   parseProviderJson,
   planChannelProbe,
+  planInferenceProbe,
   type PreparedProbe,
 } from "@gateway/ai";
+import type { RouteRecord } from "@gateway/ledger";
 import { resolvePinnedProviderPlugin } from "@gateway/plugin-engine";
 import { VertexTokens } from "@gateway/runtime";
+import { routeBinding, providerHooks } from "./inference/provider-binding.ts";
 import { createChannelSigner } from "./inference/ai.ts";
 import type { InternalApiDeps } from "./internal-route-types.ts";
 
@@ -15,12 +19,16 @@ const probeExcerptLength = 500;
 const probeBodyLimitBytes = 256 * 1024;
 
 type ChannelProbeDeps = {
-  config: Pick<InternalApiDeps["config"], "allowPrivateUpstreams" | "privateUpstreamCidrs">;
+  config: Pick<
+    InternalApiDeps["config"],
+    "allowPrivateUpstreams" | "privateUpstreamCidrs" | "pluginSigningPublicKeyPem"
+  >;
   snapshot: Pick<InternalApiDeps["snapshot"], "isLoaded" | "get" | "load" | "decryptChannelSecret">;
   transport?: Pick<NonNullable<InternalApiDeps["transport"]>, "fetch">;
   vertexTokens?: InternalApiDeps["vertexTokens"];
   router?: Pick<InternalApiDeps["router"], "probeRecoveryVersion" | "markProbeRecovered">;
   healthCollector?: InternalApiDeps["healthCollector"];
+  wasmExecutor?: InternalApiDeps["wasmExecutor"];
 };
 
 function modelListOverride(baseUrl: string, auth: PreparedProbe["auth"]) {
@@ -39,30 +47,37 @@ function modelListOverride(baseUrl: string, auth: PreparedProbe["auth"]) {
   };
 }
 
-async function readProbeBody(body: ReadableStream<Uint8Array> | null, signal: AbortSignal) {
-  if (!body) return { text: "", complete: true };
+async function readProbeBody(
+  body: ReadableStream<Uint8Array> | null,
+  signal: AbortSignal,
+  stream = false,
+) {
+  if (!body) return { bytes: new Uint8Array(), complete: true };
   const reader = body.getReader();
-  const decoder = new TextDecoder();
   const abort = () => {
     void reader.cancel().catch(() => undefined);
   };
   signal.addEventListener("abort", abort, { once: true });
   try {
-    let remaining = probeBodyLimitBytes;
-    let text = "";
+    const bytes = new Uint8Array(probeBodyLimitBytes);
+    let length = 0;
     for (;;) {
       signal.throwIfAborted();
       const { value, done } = await reader.read();
       signal.throwIfAborted();
-      if (done) return { text: text + decoder.decode(), complete: true };
-      if (value.byteLength > remaining) {
-        return { text: text + decoder.decode(value.subarray(0, remaining)), complete: false };
-      }
-      remaining -= value.byteLength;
-      text += decoder.decode(value, { stream: true });
-      if (text.length >= probeExcerptLength && !/^[{[]/.test(text.trimStart())) {
-        return { text, complete: false };
-      }
+      if (done) return { bytes: bytes.subarray(0, length), complete: true };
+      const remaining = bytes.byteLength - length;
+      bytes.set(value.subarray(0, remaining), length);
+      if (value.byteLength > remaining) return { bytes, complete: false };
+      const previous = length;
+      length += value.byteLength;
+      if (
+        !stream &&
+        previous < probeExcerptLength &&
+        length >= probeExcerptLength &&
+        !/^[{[]/.test(new TextDecoder().decode(bytes.subarray(0, length)).trimStart())
+      )
+        return { bytes: bytes.subarray(0, length), complete: false };
     }
   } finally {
     signal.removeEventListener("abort", abort);
@@ -81,8 +96,11 @@ export async function probeChannelConnectivity(
     timeout_ms: number;
     recover_on_success?: boolean | undefined;
     verify_connection?: boolean | undefined;
+    execution_sample?: Record<string, unknown> | undefined;
+    execution_stream?: boolean | undefined;
   },
   signal?: AbortSignal,
+  route?: RouteRecord,
 ) {
   const snap = deps.snapshot.isLoaded() ? deps.snapshot.get() : await deps.snapshot.load();
   const channel = snap.channels.get(channelId);
@@ -148,14 +166,29 @@ export async function probeChannelConnectivity(
   const recoveryVersion = deps.router?.probeRecoveryVersion(channelId);
   let probe: PreparedProbe | undefined;
   try {
-    probe = await planChannelProbe(
-      channel,
-      resolved,
-      effectiveUpstreamModel,
-      effectiveOperation,
-      modelListOverride(channel.base_url, resolved.config.auth),
-      probeSignal,
-    );
+    const binding = route ? routeBinding(snap, channel, route) : undefined;
+    if (route && (!binding || !effectiveOperation))
+      throw new Error("The configured route cannot be probed");
+    probe =
+      binding && effectiveOperation
+        ? await planInferenceProbe(binding, effectiveOperation, probeSignal, {
+            sample: body.execution_sample,
+            stream: body.execution_stream,
+            wasmHooks: providerHooks(resolved, {
+              executor: deps.wasmExecutor ?? null,
+              ...(deps.config.pluginSigningPublicKeyPem
+                ? { signingPublicKeyPem: deps.config.pluginSigningPublicKeyPem }
+                : {}),
+            }),
+          })
+        : await planChannelProbe(
+            channel,
+            resolved,
+            effectiveUpstreamModel,
+            effectiveOperation,
+            modelListOverride(channel.base_url, resolved.config.auth),
+            probeSignal,
+          );
     const { method, url, headers, auth, payload } = probe;
     if (effectiveMode === "chat_minimal" && method !== "POST") {
       return {
@@ -168,7 +201,10 @@ export async function probeChannelConnectivity(
         },
       };
     }
-    const bodyBytes = payload ? new TextEncoder().encode(payload) : new Uint8Array();
+    const bodyBytes =
+      typeof payload === "string"
+        ? new TextEncoder().encode(payload)
+        : (payload ?? new Uint8Array());
     await createChannelSigner(secret, vertexTokens).sign(
       auth,
       { method, url, headers, body: bodyBytes },
@@ -181,7 +217,7 @@ export async function probeChannelConnectivity(
           {
             method,
             headers,
-            ...(payload ? { body: payload } : {}),
+            ...(payload ? { body: payload as BodyInit } : {}),
             signal: probeSignal,
           },
           deps.config.allowPrivateUpstreams,
@@ -190,22 +226,38 @@ export async function probeChannelConnectivity(
       : await fetch(url, {
           method,
           headers,
-          ...(payload ? { body: payload } : {}),
+          ...(payload ? { body: payload as BodyInit } : {}),
           signal: probeSignal,
         });
     const latencyMs = Math.round(performance.now() - started);
-    const { text, complete } = await readProbeBody(resp.body, probeSignal);
+    const contentType = resp.headers.get("content-type") ?? "";
+    const { bytes, complete } = await readProbeBody(
+      resp.body,
+      probeSignal,
+      Boolean(probe.confirmsStream || probe.confirmsAudio),
+    );
+    const audioVerified =
+      resp.ok && complete && probe.confirmsAudio?.(bytes.subarray(0, 12), contentType);
+    const streamVerified =
+      resp.ok && complete && probe.confirmsStream
+        ? await probe.confirmsStream(bytes, resp.status, contentType).catch(() => false)
+        : false;
+    let text = "";
     probeSignal.throwIfAborted();
     const reachable = resp.status < 500 && resp.status !== 401 && resp.status !== 403;
     let parsedProbeBody: unknown;
-    let classified = complete;
-    if (classified && (resp.ok || /^[{[]/.test(text.trimStart()))) {
-      try {
+    let classified = complete && (!probe.confirmsStream || !resp.ok);
+    try {
+      text =
+        classified && !audioVerified
+          ? utf8FatalDecoder.decode(bytes)
+          : new TextDecoder().decode(bytes);
+      if (classified && (resp.ok || /^[{[]/.test(text.trimStart()))) {
         parsedProbeBody = parseProviderJson(text);
         classified = parsedProbeBody !== null && typeof parsedProbeBody === "object";
-      } catch {
-        classified = false;
       }
+    } catch {
+      classified = false;
     }
     const declaredError =
       parsedProbeBody !== null &&
@@ -216,12 +268,18 @@ export async function probeChannelConnectivity(
     const probeSubcode = classifyUpstreamErrorSubcode(resp.status, parsedProbeBody);
     const providerRejection = evaluateErrorRules(resp.status, parsedProbeBody, probe.errorRules);
     const accepted = resp.ok && classified && !declaredError && !probeSubcode && !providerRejection;
-    const invalidEvidence =
-      accepted && body.verify_connection && !probe.confirmsService(parsedProbeBody);
-    const recoverable = accepted && !invalidEvidence;
+    const invalidEvidence = probe.confirmsStream
+      ? resp.ok && !streamVerified
+      : accepted &&
+        (method === "POST" || body.verify_connection) &&
+        !(await probe.confirmsService(parsedProbeBody, resp.status, resp.headers));
+    const recoverable = probe.confirmsStream
+      ? streamVerified
+      : Boolean(audioVerified || (accepted && !invalidEvidence));
     let recovered = false;
     if (
       body.recover_on_success &&
+      method === "POST" &&
       recoverable &&
       recoveryVersion !== undefined &&
       deps.router?.probeRecoveryVersion(channelId) === recoveryVersion &&
@@ -235,7 +293,9 @@ export async function probeChannelConnectivity(
       event_type: recoverable ? "PROBE_SUCCEEDED" : "PROBE_FAILED",
       severity: recoverable ? "info" : "warn",
       reason: recoverable
-        ? "probe_reachable"
+        ? method === "POST"
+          ? "probe_execution_verified"
+          : "probe_reachable"
         : (probeSubcode ??
           providerRejection?.retry_kind ??
           (invalidEvidence ? "probe_invalid_service_response" : `probe_http_${resp.status}`)),
@@ -261,7 +321,10 @@ export async function probeChannelConnectivity(
         probe_method: method,
         probe_path: url.pathname,
         ...(invalidEvidence && { error: "The upstream response did not confirm this service" }),
-        response_excerpt: text.slice(0, probeExcerptLength),
+        ...(!audioVerified &&
+        !contentType.toLowerCase().includes("application/vnd.amazon.eventstream")
+          ? { response_excerpt: text.slice(0, probeExcerptLength) }
+          : {}),
       },
     };
   } catch (err) {

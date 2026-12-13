@@ -1,3 +1,4 @@
+import { requestLogWriterStub } from "./proxy-fixture.ts";
 import { fileURLToPath } from "node:url";
 import { expect, test } from "bun:test";
 import { createGatewayRuntime } from "../app.ts";
@@ -108,6 +109,7 @@ test("ingress enforcement requires explicit limits and ordered pressure threshol
 
 test("public JSON and Gemini routes reject request coding or declared size before pulling the body", async () => {
   const runtime = createGatewayRuntime({
+    requestLogWriter: requestLogWriterStub,
     config: loadConfigFromEnv({ ...baseEnv, MAX_BODY_BYTES: "64" }, []),
     wasmExecutor: null,
   });
@@ -263,6 +265,7 @@ test("body budget can be reused after one release without increasing its capacit
 test("symptom: allowed browser preflight is followed by inference POST missing CORS headers", async () => {
   const origin = "https://portal.fixture.test";
   const runtime = createGatewayRuntime({
+    requestLogWriter: requestLogWriterStub,
     config: loadConfigFromEnv(
       { ...baseEnv, MAX_BODY_BYTES: "64", PUBLIC_CORS_ORIGINS: origin },
       [],
@@ -312,6 +315,46 @@ test("symptom: allowed browser preflight is followed by inference POST missing C
       expect(foreignOrigin.headers.get("vary")).toBe("Origin");
     }
   } finally {
+    await runtime.close();
+  }
+});
+
+test("a blocked request log bypasses the gateway in-flight limit", async () => {
+  const entered = Promise.withResolvers<void>();
+  const gate = Promise.withResolvers<void>();
+  let entries = 0;
+  const runtime = createGatewayRuntime({
+    config: { ...loadConfigFromEnv(baseEnv, []), maxInFlight: 1 },
+    requestLogWriter: {
+      ...requestLogWriterStub,
+      async start() {
+        entries++;
+        if (entries === 1) {
+          entered.resolve();
+          await gate.promise;
+        }
+      },
+    },
+    wasmExecutor: null,
+  });
+  const request = () =>
+    runtime.fetchPublic(
+      new Request("http://gateway.test/v1/chat/completions", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: "{}",
+      }),
+    );
+  const first = request();
+  try {
+    await entered.promise;
+    const later = await request();
+    expect(later.status).toBe(503);
+    expect(await later.json()).toMatchObject({ error: { code: "overloaded" } });
+    expect(entries).toBe(1);
+  } finally {
+    gate.resolve();
+    await first;
     await runtime.close();
   }
 });

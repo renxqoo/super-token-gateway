@@ -91,7 +91,7 @@ test.each([
   { status: 200, code: "body_timeout" },
   { status: 200, code: "long_insufficient_quota" },
 ])(
-  "symptom: a reachable $status probe counts as recovery while the channel still rejects requests",
+  "symptom: model-list probes lift a quota quarantine while inference is unverified after a $status probe",
   async ({ status, code }) => {
     let probeResponse = () =>
       code === "body_timeout"
@@ -168,8 +168,7 @@ test.each([
       expect(runtime.router.peekAvailable(channelId)).toBe(false);
       clock += 5000;
       await probe(1);
-      expect(runtime.router.snapshotChannelById(channelId)?.state).toBe("SLOW_START");
-      expect(runtime.router.peekAvailable(channelId)).toBe(true);
+      expect(runtime.router.peekAvailable(channelId)).toBe(false);
     } finally {
       time.mockRestore();
       await runtime.close();

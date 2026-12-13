@@ -95,6 +95,8 @@ export const upsertApiKeySchema = z
 export const probeChannelSchema = z
   .object({
     mode: z.enum(["models", "chat_minimal", "balance"]).optional(),
+    route_id: z.string().uuid().optional(),
+    incident_id: z.string().uuid().optional(),
     verify_connection: z.boolean().optional(),
     upstream_model: z.string().trim().min(1).max(200).optional(),
     operation: operationEnum.optional(),

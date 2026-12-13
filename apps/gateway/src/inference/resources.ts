@@ -165,6 +165,52 @@ class AttemptLifetime {
 
 export class InferenceResources {
   private drainAborted = false;
+  private readonly admissionStop = new AbortController();
+  private admissionLink?: AbortSignal;
+  private bridgeStop: (() => void) | undefined;
+  private readerCancelled = false;
+  private bridgeOutputs: WeakMap<Uint8Array, () => void> | undefined;
+  private bufferedOutput: (() => void) | undefined;
+
+  onDelivery(chunk: Uint8Array | "buffered", delivered: () => void) {
+    if (!this.bridgeStop) delivered();
+    else if (chunk === "buffered") this.bufferedOutput = delivered;
+    else (this.bridgeOutputs ??= new WeakMap()).set(chunk, delivered);
+  }
+
+  forwardBridgeOutput(chunk: Uint8Array) {
+    const delivered = this.bufferedOutput ?? this.bridgeOutputs?.get(chunk);
+    this.bufferedOutput = undefined;
+    this.bridgeOutputs?.delete(chunk);
+    delivered?.();
+  }
+
+  get admissionSignal() {
+    return (this.admissionLink ??= AbortSignal.any([
+      this.requestSignal,
+      this.admissionStop.signal,
+    ]));
+  }
+
+  retainBridge(stop: () => void) {
+    this.bridgeStop = stop;
+    const release = this.retainAsyncOwner();
+    if (this.drainAborted) stop();
+    return () => {
+      this.bridgeStop = undefined;
+      this.bridgeOutputs = undefined;
+      this.bufferedOutput = undefined;
+      release();
+    };
+  }
+
+  cancelReader() {
+    if (this.readerCancelled || this.drainAborted) return;
+    this.readerCancelled = true;
+    const error = new GatewayError(499, "client_aborted", "Client disconnected");
+    this.admissionStop.abort(error);
+    this.activeAbortNotify?.(error);
+  }
   private billingAccountPermitRevoked = false;
   private channelPermitRevoked = false;
   private activeAbortNotify: ((reason: unknown) => void) | null = null;
@@ -196,6 +242,8 @@ export class InferenceResources {
   enter(): void {
     this.releaseGuard = this.deps.lifecycle.enterCallback(() => {
       this.drainAborted = true;
+      this.admissionStop.abort();
+      this.bridgeStop?.();
       this.activeAbortNotify?.(new Error("Gateway shutting down"));
     }).release;
   }
@@ -318,8 +366,12 @@ export class InferenceResources {
     return this.billingAccountPermitRevoked || (includeChannel && this.channelPermitRevoked);
   }
 
+  clientCancelled(): boolean {
+    return this.readerCancelled || this.requestSignal.aborted;
+  }
+
   interrupted(includeChannel = false): boolean {
-    return this.requestSignal.aborted || this.drainAborted || this.quotaLost(includeChannel);
+    return this.clientCancelled() || this.serverInterrupted(includeChannel);
   }
 
   serverInterrupted(includeChannel = false): boolean {
@@ -327,7 +379,7 @@ export class InferenceResources {
   }
 
   admissionError(quotaLost: boolean): GatewayError {
-    return this.requestSignal.aborted
+    return this.clientCancelled()
       ? new GatewayError(499, "client_aborted", "Client disconnected")
       : this.serverAdmissionError(quotaLost);
   }

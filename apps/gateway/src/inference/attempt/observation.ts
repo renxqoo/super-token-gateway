@@ -17,6 +17,8 @@ export type ChannelFailureKind =
   | "supplier_funding"
   | "rate_limit"
   | "auth_error"
+  | "quota_depleted"
+  | "model_unavailable"
   | "client_error"
   | "retryable"
   | "protocol"
@@ -83,3 +85,12 @@ export type TokenizerObservation = {
     | "profile_mismatch"
     | "revision_unavailable";
 };
+export function preparedOutputLimitSource(
+  sent: string,
+  requested: string | undefined,
+  reserved: number | undefined,
+) {
+  const matchesReserve = sent === String(reserved);
+  if (sent === requested) return matchesReserve ? "request_or_gateway" : "request";
+  return matchesReserve ? "gateway" : "provider_adapter";
+}

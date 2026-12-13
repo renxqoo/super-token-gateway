@@ -10,6 +10,7 @@ import { decodeGeminiThinking, readGeminiGenerationConfig } from "../protocol/re
 import { decodeRequest } from "../protocol/request.ts";
 import { wireReasoningEffort } from "../protocol/request-reasoning.ts";
 import { encodeRequest } from "../protocol/request-encode.ts";
+import type { ResponsesToolBindings } from "../protocol/responses-tools.ts";
 import { validateConditionalParameters, validateRequestPolicy } from "../protocol/policy.ts";
 import type {
   ConversionMode,
@@ -43,13 +44,13 @@ type ParameterPreservation = {
   aliases?: ReturnType<typeof captureAliasedParameters>;
 };
 
-export function providerProbeSample(protocol: Protocol, model: string) {
+export function providerProbeSample(protocol: Protocol, model: string, stream = false) {
   const outputBound = 16;
   const clientBody = encodeRequest(
     {
       messages: [{ role: "user", parts: [{ type: "text", text: "ping" }] }],
       tools: [],
-      stream: false,
+      stream,
       maxTokens: outputBound,
     },
     protocol,
@@ -294,10 +295,9 @@ function validateGeminiReasoning(
     throw new ModelError(422, "unsupported_capability", "Target model cannot accept thinkingLevel");
   }
   if (
-    profile.kind === "budget" &&
-    (level !== undefined ||
-      (budget !== undefined &&
-        ((budget === 0 && !profile.can_disable) || (budget > 0 && budget < profile.minimum))))
+    (budget === 0 && !supportsExplicitThinkingOff(profile, "gemini")) ||
+    (profile.kind === "budget" &&
+      (level !== undefined || (budget !== undefined && budget > 0 && budget < profile.minimum)))
   ) {
     throw new ModelError(
       422,
@@ -325,7 +325,10 @@ function validateWireEffort(
   const reasoning = protocol === "responses" ? optionalObject(body.reasoning) : undefined;
   const effort = wireReasoningEffort(protocol, body);
   const thinking = protocol === "messages" ? optionalObject(body.thinking) : undefined;
-  const mode = thinking?.type;
+  const mode =
+    protocol === "chat" && profile.kind === "effort" && profile.can_disable === false
+      ? optionalObject(body.thinking).type
+      : thinking?.type;
   const budget = thinking?.budget_tokens;
   const values = profile.kind === "effort" ? profile.values : undefined;
   if (
@@ -522,6 +525,7 @@ export function prepareProviderPayload(options: {
   pricingInput?: Record<string, unknown>;
   droppedFields: string[];
   eagerInputTools?: ReadonlySet<string>;
+  responsesToolBindings?: ResponsesToolBindings;
   thinkingDisplay?: ThinkingDisplay;
   aliases?: { source: string; target: string }[];
   preservation?: ParameterPreservation;
@@ -529,6 +533,7 @@ export function prepareProviderPayload(options: {
   const { resolved, merged, operation, upstreamProtocol, upstreamModel, isStream } = options;
   const droppedFields: string[] = [];
   let eagerInputTools: Set<string> | undefined;
+  let responsesToolBindings: ResponsesToolBindings | undefined;
   let thinkingDisplay: ThinkingDisplay | undefined;
   let payload: Record<string, unknown>;
   let ruleHeaders: Record<string, string> | undefined;
@@ -580,6 +585,7 @@ export function prepareProviderPayload(options: {
           merged.chatReasoningPath[0] === "reasoning_content",
       });
       normalized.stream = isStream;
+      responsesToolBindings = normalized.responsesToolBindings;
       payload = encodeRequest(normalized, upstreamProtocol, upstreamModel, conversion);
       if (
         upstreamProtocol === "chat" &&
@@ -662,6 +668,15 @@ export function prepareProviderPayload(options: {
   ) {
     capKnownOutput(payload, protocol, options.outputBound);
   }
+  const requestUsage =
+    resolved.kind === "DECLARATIVE" ? resolved.config.include_stream_usage_option : undefined;
+  if (
+    isStream &&
+    upstreamProtocol === "chat" &&
+    (requestUsage ?? (!clientWire && operation !== upstreamProtocol))
+  ) {
+    payload.stream_options = { ...optionalObject(payload.stream_options), include_usage: true };
+  }
   if (resolved.kind === "DECLARATIVE") {
     const cfg = resolved.config;
     if (cfg.model_field === null) {
@@ -676,12 +691,6 @@ export function prepareProviderPayload(options: {
     } else if (typeof cfg.stream_field === "string" && cfg.stream_field !== "stream") {
       payload[cfg.stream_field] = isStream;
       delete payload.stream;
-    }
-    if (cfg.include_stream_usage_option && isStream && upstreamProtocol === "chat") {
-      payload.stream_options = {
-        ...optionalObject(payload.stream_options),
-        include_usage: true,
-      };
     }
     if (hasTransforms) {
       payload = applyBodyTransforms(payload, merged.request_transforms);
@@ -749,6 +758,7 @@ export function prepareProviderPayload(options: {
     ...(pricingInput && { pricingInput }),
     droppedFields,
     ...(eagerInputTools && { eagerInputTools }),
+    ...(responsesToolBindings && { responsesToolBindings }),
     ...(thinkingDisplay && { thinkingDisplay }),
     ...(normalizedParameters && { aliases: normalizedParameters.aliases }),
     ...((reasoningOff || aliasedValues) && {

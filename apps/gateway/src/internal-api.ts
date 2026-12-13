@@ -1,3 +1,4 @@
+import { DEFAULT_MAX_BODY_BYTES } from "./config.ts";
 import { Hono, type Handler, type MiddlewareHandler } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { z } from "zod";
@@ -33,6 +34,7 @@ import { authenticateInternal, type InternalRole } from "./internal-auth.ts";
 import { registerInternalSupplierAccountingRoutes } from "./internal-supplier-accounting-routes.ts";
 import { registerInternalFinanceReceiptRoutes } from "./internal-finance-receipt-routes.ts";
 import { registerInternalFinanceRoutes } from "./internal-finance-routes.ts";
+import { registerInternalReservationPolicy } from "./internal-reservation-policy.ts";
 import { registerInternalEnterpriseRoutes } from "./internal-enterprise-routes.ts";
 import { registerInternalHealthRoutes } from "./internal-health-routes.ts";
 import { registerInternalPluginRoutes } from "./internal-plugin-routes.ts";
@@ -89,14 +91,16 @@ export function createInternalApi(deps: InternalApiDeps) {
   const requestBodies = new Map<string, { schema: z.ZodType; required: boolean }>();
   const routeRoles = new Map<string, InternalRole>();
 
-  const checkBodySize = bodyLimit({
-    maxSize: deps.config.maxBodyBytes,
-    onError: (c) =>
-      c.json(
-        { error: { code: "body_too_large", message: "Payload exceeds the configured limit" } },
-        413,
-      ),
-  });
+  const limitBody = (maxSize: number) =>
+    bodyLimit({
+      maxSize,
+      onError: (c) =>
+        c.json(
+          { error: { code: "body_too_large", message: "Payload exceeds the configured limit" } },
+          413,
+        ),
+    });
+  const checkBodySize = limitBody(deps.config.maxBodyBytes);
 
   function authorize(
     method: string,
@@ -172,10 +176,11 @@ export function createInternalApi(deps: InternalApiDeps) {
     role: InternalRole,
     schema: z.ZodType<T>,
     handle: (c: AdminContext, body: T) => ReturnType<Handler<AdminEnv>>,
-    { audit, restoreExact }: InternalJsonRouteOptions<T> = {},
+    { audit, maxBodyBytes, restoreExact }: InternalJsonRouteOptions<T> = {},
   ): void {
     requestBodies.set(`${method} ${path}`, { schema, required: true });
-    app.on(method, path, authorize(method, path, role, audit), checkBodySize, async (c) => {
+    const checkSize = maxBodyBytes === undefined ? checkBodySize : limitBody(maxBodyBytes);
+    app.on(method, path, authorize(method, path, role, audit), checkSize, async (c) => {
       const raw = restoreExact ? parseClientJson(await c.req.text(), true) : await c.req.json();
       const body = parseBody(schema, raw);
       restoreExact?.(body, raw);
@@ -318,6 +323,23 @@ export function createInternalApi(deps: InternalApiDeps) {
   const requestLogs = createInferenceRequestLogReader(deps.db);
   route("GET", "/internal/v1/request-logs", "auditor", async (c) =>
     c.json(await requestLogs.list(parseBody(requestLogQuery, c.req.query()))),
+  );
+
+  jsonRoute(
+    "POST",
+    "/internal/v1/request-logs/search",
+    "auditor",
+    z.strictObject({
+      query: requestLogQuery,
+      user: z.strictObject({
+        user_id: z.uuid(),
+        personal_keys: z.array(
+          z.strictObject({ billing_account_id: z.uuid(), api_key_id: z.uuid() }),
+        ),
+      }),
+    }),
+    async (c, { query, user }) => c.json(await requestLogs.list(query, user)),
+    { audit: false, maxBodyBytes: Math.max(deps.config.maxBodyBytes, DEFAULT_MAX_BODY_BYTES) },
   );
 
   registerInternalHealthRoutes({ deps, route, jsonRoute, onConfigUpdated });
@@ -674,6 +696,7 @@ export function createInternalApi(deps: InternalApiDeps) {
   registerInternalFinanceReceiptRoutes({ jsonRoute, deps });
   registerInternalSupplierAccountingRoutes({ deps, route, jsonRoute });
   registerInternalFinanceRoutes({ jsonRoute, deps, route, onConfigUpdated });
+  registerInternalReservationPolicy(deps, route, jsonRoute, onConfigUpdated);
   registerInternalEnterpriseRoutes({ jsonRoute, route, ledger: deps.ledger });
 
   return { app, requestBodies, routeRoles };

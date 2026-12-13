@@ -1,6 +1,10 @@
 import { and, asc, eq, inArray, isNull, or, sql, type SQL as DrizzleSQL } from "drizzle-orm";
 import { Hono } from "hono";
-import { fiatCurrencySchema, GatewayError } from "@gateway/contracts";
+import {
+  fiatCurrencySchema,
+  GatewayError,
+  requestReservationPolicyInputSchema,
+} from "@gateway/contracts";
 import { AMOUNT_DECIMALS, SERVICE_POINTS } from "@gateway/kernel";
 import { recordAuditLog } from "../auth.ts";
 import {
@@ -37,6 +41,7 @@ import {
 } from "./shared.ts";
 
 const DEFAULT_SYNC_BATCH_LIMIT = 100;
+const requestReservationPath = "/internal/v1/request-reservation-policy";
 
 function formatDefaultSummary(item: PlatformDefaultSummary) {
   return {
@@ -71,6 +76,29 @@ export function registerAdminCreditPolicyRoutes({
   app: Hono<ConsoleEnv>;
   deps: ConsoleDeps;
 }) {
+  app.get("/finance/credit-policy/request-reservation", async (c) => {
+    return c.json(await deps.gateway.request("finance", "GET", requestReservationPath));
+  });
+  app.put("/finance/credit-policy/request-reservation", async (c) => {
+    const body = await parseJsonBody(c, requestReservationPolicyInputSchema);
+    const saved = await deps.gateway.request("finance", "PUT", requestReservationPath, body);
+    if (!body.dry_run) {
+      await recordAuditLog(deps.orm, {
+        actor: c.get("user"),
+        action: "admin.finance.request_reservation_policy",
+        targetType: "request_reservation_policy",
+        targetId: "platform",
+        metadata: {
+          reason: body.reason,
+          revision: body.expected_revision + 1,
+          default_policy: body.default_policy,
+          rules: body.rules,
+        },
+      });
+    }
+    return c.json(saved);
+  });
+
   app.post("/finance/billing-accounts/:billingAccountId/credit-policy", async (c) => {
     const actor = c.get("user");
     const billingAccountId = parseUuid(c.req.param("billingAccountId"), "billingAccountId");

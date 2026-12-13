@@ -17,6 +17,7 @@ import {
 } from "./usage.ts";
 import { geminiOutputTokens } from "./token-usage-evidence.ts";
 
+import { createHostedToolHistory } from "./usage-tool-outputs.ts";
 import { createOpenAIStreamTotals } from "./stream-openai-totals.ts";
 
 const FINAL_USAGE_FRAME = { finalUsageFrame: true } as const;
@@ -94,6 +95,7 @@ export class StreamUsage {
   private geminiTerminalCounts: GeminiTerminalCounts = {};
   private pendingGeminiTotal: string | undefined;
   private openAITotals: ReturnType<typeof createOpenAIStreamTotals> | undefined;
+  private completedTools: ReturnType<typeof createHostedToolHistory> | undefined;
   private usesAliasedCacheWrites = false;
   private geminiTotalConflict = false;
   private chatCompleted = false;
@@ -226,6 +228,7 @@ export class StreamUsage {
   consume(
     body: Record<string, unknown>,
     event: {
+      type?: string;
       terminal: boolean;
       messageStopUsage: boolean;
       ignoreOutputUsage: boolean;
@@ -251,8 +254,16 @@ export class StreamUsage {
       !hasAliasedCache &&
       this.source === "chat" &&
       this.outputUsageFinality === "explicit";
-    const { payload, usage } = extractStreamUsage(
-      body,
+    const usageBody =
+      this.source === "responses" && this.kind === "openai"
+        ? (this.completedTools ??= createHostedToolHistory())(
+            body,
+            event.type ?? "",
+            event.terminal,
+          )
+        : body;
+    const { payload, usage, envelope } = extractStreamUsage(
+      usageBody,
       this.source,
       this.kind,
       this.usage,
@@ -268,6 +279,7 @@ export class StreamUsage {
         event.aliasedCacheWrites,
         this.usage,
         this.options.cachePartition,
+        envelope,
       );
       if (cacheWrites) {
         reported ??= this.usage ? retainInputEvidence(this.usage, { ...this.usage }) : {};
@@ -288,7 +300,7 @@ export class StreamUsage {
     const hasFinalUsage = finalUsageFrame || inlineChatUsageFrame;
     const fresh =
       hasFinalUsage || event.reportChatOutputSample
-        ? extractUsage(payload, this.kind, undefined, this.options.cachePartition)
+        ? extractUsage(payload, this.kind, undefined, this.options.cachePartition, true, envelope)
         : undefined;
     if (hasFinalUsage && this.kind === "openai") {
       const total = openAIStreamUsageTotal(body, this.source);

@@ -328,15 +328,25 @@ test("complex 6-turn long-context streaming agent failover with mock-providers a
     appendToolTurn(t5.toolCall!, "step5");
 
     await mockPrimary.setProbeStatus(200);
-    await mockPrimary.setScenario(upstreamModel, baseScenario("primary-A", 72_000));
-    const probeRes = await call("POST", `/internal/v1/channels/${chPrimary.id}/probe`, {
+    const probePath = `/internal/v1/channels/${chPrimary.id}/probe`;
+    const connectivity = await call("POST", probePath, {
       mode: "models",
       recover_on_success: true,
     });
-    expect(probeRes.ok).toBe(true);
-    expect(probeRes.recovered).toBe(true);
+    expect(connectivity).toMatchObject({ ok: true, recovered: false });
+    expect(runtime.router.snapshotChannelById(String(chPrimary.id))?.state).toBe("OPEN");
+
+    await mockPrimary.setScenario(upstreamModel, { outputTokens: 8 });
+    const execution = await call("POST", probePath, {
+      mode: "chat_minimal",
+      upstream_model: upstreamModel,
+      operation: "chat",
+      recover_on_success: true,
+    });
+    expect(execution).toMatchObject({ ok: true, recovered: true });
     expect(runtime.router.snapshotChannelById(String(chPrimary.id))?.state).toBe("SLOW_START");
 
+    await mockPrimary.setScenario(upstreamModel, baseScenario("primary-A", 72_000));
     await mockBackup.setScenario(upstreamModel, baseScenario("backup-B", 72_000));
     const t6 = await runAgentTurn();
     expect(t6.done).toBe(true);

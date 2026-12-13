@@ -1,10 +1,13 @@
 import { ModelError } from "../values/errors.ts";
 import type { Protocol } from "../values/vocabulary.ts";
 import { encodeSSE } from "./sse.ts";
+import { trackExactChild } from "./json.ts";
 import { citationBytes, type chatCitation, type UrlCitation } from "./response-citations.ts";
-import { OrderedStreamOutput } from "./stream-ordered-output.ts";
+import { observePlaintext, type PlaintextStats } from "./plaintext.ts";
+import { OrderedStreamOutput, observeRenderedTool } from "./stream-ordered-output.ts";
 import { newCallId, type Completion } from "./response.ts";
 import type { StreamUsage } from "./stream-usage.ts";
+import type { ResponsesToolBindings } from "./responses-tools.ts";
 import {
   encodeChatStreamChunk,
   encodeChatStreamDelta,
@@ -20,6 +23,7 @@ export type ClosedStreamBlock = { index: number; untracked: boolean };
 
 export class StreamConverter {
   finish: Completion["finish"] = "stop";
+  readonly renderedOutput: PlaintextStats = { asciiChars: 0, nonAsciiChars: 0, chunks: 0 };
   private started = false;
   private sequence = 0;
   private tools: Map<number, ConvertedTool> | undefined;
@@ -44,6 +48,7 @@ export class StreamConverter {
     private readonly maxAggregate: number,
     private readonly eagerInputTools: ReadonlySet<string> | undefined,
     private readonly includeChatUsage: boolean,
+    private readonly responsesToolBindings: ResponsesToolBindings | undefined,
   ) {}
 
   private get identity() {
@@ -81,6 +86,13 @@ export class StreamConverter {
       for (const delta of deltas) {
         const rendered = this.delta(delta);
         chunks.push(...rendered);
+        if (rendered.length && !this.orderedOutput) {
+          if (delta.type !== "tool") observePlaintext(this.renderedOutput, delta.text);
+          else if (this.renderedTool(delta.index)?.name.trim()) {
+            if (delta.name) observePlaintext(this.renderedOutput, delta.name);
+            observePlaintext(this.renderedOutput, delta.text);
+          }
+        }
         hasText ||=
           rendered.length > 0 &&
           (delta.type === "text" || delta.type === "refusal") &&
@@ -113,6 +125,7 @@ export class StreamConverter {
       for (const [, tool] of deferred) {
         const index = this.nextTargetIndex++;
         this.tools.set(index, { ...tool, id: tool.id || newCallId() });
+        observeRenderedTool(this.renderedOutput, tool);
         (this.openBlocks ??= new Set()).add(index);
       }
       this.deferredResponseToolCount = 0;
@@ -129,6 +142,7 @@ export class StreamConverter {
         usage,
         nextEvent: (type, body) => this.event(type, body),
         bufferResponseTools: this.source === "chat",
+        responsesToolBindings: this.responsesToolBindings,
         openBlocks: this.openBlocks,
         tools: this.tools,
         textBlocks: this.textBlocks,
@@ -141,7 +155,11 @@ export class StreamConverter {
   }
 
   private event(type: string, body: Record<string, unknown>): Uint8Array {
-    return encodeSSE({ type, sequence_number: this.sequence++, ...body }, type);
+    const event = { type, sequence_number: this.sequence++, ...body };
+    const payload = body.item ?? body.response;
+    if (this.responsesToolBindings && payload && typeof payload === "object")
+      trackExactChild(event, payload);
+    return encodeSSE(event, type);
   }
 
   private start(): Uint8Array[] {
@@ -165,7 +183,11 @@ export class StreamConverter {
       return [encodeChatStreamDelta(this.identity, delta, false, undefined)];
     const ordered =
       this.target === "messages" || this.target === "gemini"
-        ? (this.orderedOutput ??= new OrderedStreamOutput(this.target, this.eagerInputTools))
+        ? (this.orderedOutput ??= new OrderedStreamOutput(
+            this.target,
+            this.renderedOutput,
+            this.eagerInputTools,
+          ))
         : undefined;
     const deferTool =
       this.source === "chat" && this.target === "responses" && delta.type === "tool";
@@ -231,6 +253,12 @@ export class StreamConverter {
     const tool = this.tools?.get(delta.index);
     if (this.target === "chat")
       return [encodeChatStreamDelta(this.identity, delta, first, tool?.id)];
-    return encodeResponsesStreamDelta(delta, first, tool, (type, body) => this.event(type, body));
+    return encodeResponsesStreamDelta(
+      delta,
+      first,
+      tool,
+      (type, body) => this.event(type, body),
+      this.responsesToolBindings,
+    );
   }
 }

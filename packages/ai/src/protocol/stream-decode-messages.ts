@@ -1,3 +1,4 @@
+import { stringifyExact } from "./json.ts";
 import { readMessagesText } from "./conversation-text.ts";
 import { ModelError, optionalObject, providerObject as object, text } from "../values/errors.ts";
 import { finishReason } from "./finish.ts";
@@ -9,24 +10,32 @@ export function createMessagesStreamDecoder({
   convert,
   observed,
 }: StreamDecoderContext): StreamDecoder {
+  let toolInputs: Map<number, "complete" | "empty"> | undefined;
   return {
     providerError: () => undefined,
     chatCitations: () => undefined,
     decode(_event, body, type, _trackSourceContent, pushDelta) {
       let hasSourceText = false;
+      let hasNamedTool = false;
       let addsThought = false;
       let finish: Completion["finish"] | undefined;
       const index = Number(body.index ?? 0);
       if (type === "content_block_start") {
         const block = object(body.content_block);
-        const content = readMessagesText(block);
+        const content = readMessagesText(block, false, convert);
         if (block.type === "tool_use") {
           const toolName = text(block.name);
+          if (!toolName.trim() && !convert) return { terminal: false, hasSourceText, addsThought };
+          hasNamedTool = Boolean(toolName.trim());
           observePlaintext(observed, toolName, "tool_name", index);
+          const input = block.input === undefined ? undefined : object(block.input);
+          const args = input && Object.keys(input).length ? stringifyExact(input) : "";
+          if (args) observePlaintext(observed, args, "tool_arguments", index);
+          (toolInputs ??= new Map()).set(index, args ? "complete" : "empty");
           pushDelta({
             type: "tool",
             index,
-            text: "",
+            text: args,
             id: text(block.id),
             name: toolName,
           });
@@ -45,7 +54,7 @@ export function createMessagesStreamDecoder({
       }
       if (type === "content_block_delta") {
         const delta = object(body.delta);
-        const content = readMessagesText(delta, true);
+        const content = readMessagesText(delta, true, convert);
         if (content) {
           if (content.type === "text") {
             hasSourceText = content.value.length > 0;
@@ -59,11 +68,26 @@ export function createMessagesStreamDecoder({
           void 0;
         } else if (delta.type === "input_json_delta") {
           const dt = text(delta.partial_json);
+          if (convert && dt && toolInputs?.get(index) === "complete")
+            throw new ModelError(
+              502,
+              "conversion_loss",
+              "Tool input contains both a complete object and JSON deltas",
+            );
+          if (dt) toolInputs?.delete(index);
           observePlaintext(observed, dt, "tool_arguments", index);
           pushDelta({ type: "tool", index, text: dt });
         } else {
           observed.capture?.invalidate();
           if (convert) throw new ModelError(502, "conversion_loss", "Unsupported Anthropic delta");
+        }
+      }
+      if (type === "content_block_stop") {
+        const input = toolInputs?.get(index);
+        toolInputs?.delete(index);
+        if (input === "empty") {
+          observePlaintext(observed, "{}", "tool_arguments", index);
+          if (convert) pushDelta({ type: "tool", index, text: "{}" });
         }
       }
       if (type === "message_delta" && convert) {
@@ -72,6 +96,7 @@ export function createMessagesStreamDecoder({
       return {
         terminal: type === "message_stop",
         hasSourceText,
+        hasNamedTool,
         addsThought,
         finish,
         ignoreOutputUsage: type === "message_start",

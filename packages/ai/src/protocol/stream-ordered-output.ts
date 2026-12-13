@@ -1,4 +1,5 @@
 import { ModelError } from "../values/errors.ts";
+import { observePlaintext, type PlaintextStats } from "./plaintext.ts";
 import { encodeSSE } from "./sse.ts";
 import {
   encodeGeminiStreamDelta,
@@ -15,6 +16,12 @@ import {
 type PendingDelta = { delta: StreamDelta; bytes: number };
 type OrderedFrames = { chunks: Uint8Array[]; hasText: boolean };
 
+export function observeRenderedTool(stats: PlaintextStats, tool: StreamTool) {
+  if (!tool.name.trim()) return;
+  observePlaintext(stats, tool.name);
+  observePlaintext(stats, tool.args);
+}
+
 export class OrderedStreamOutput {
   private incoming: PendingDelta[] = [];
   private incompleteTools = new Map<number, "streaming" | "truncated">();
@@ -23,6 +30,7 @@ export class OrderedStreamOutput {
 
   constructor(
     private readonly target: "messages" | "gemini",
+    private readonly output: PlaintextStats,
     private readonly eagerInputTools?: ReadonlySet<string>,
   ) {}
 
@@ -34,9 +42,9 @@ export class OrderedStreamOutput {
   ): Uint8Array[] {
     if (delta.type === "tool") {
       if (!firstToolDelta) {
-        return this.messageOpen === delta.index && delta.text
-          ? [encodeMessagesToolArguments(delta.index, delta.text)]
-          : [];
+        if (this.messageOpen !== delta.index || !delta.text) return [];
+        observePlaintext(this.output, delta.text);
+        return [encodeMessagesToolArguments(delta.index, delta.text)];
       }
       if (!toolComplete) this.incompleteTools.set(delta.index, "streaming");
     }
@@ -111,6 +119,7 @@ export class OrderedStreamOutput {
         if (this.messageOpen !== delta.index) {
           this.closeMessageBlock(chunks);
           chunks.push(encodeMessagesToolStart(delta.index, tool));
+          observeRenderedTool(this.output, tool);
           if (tool.args) chunks.push(encodeMessagesToolArguments(delta.index, tool.args));
           this.messageOpen = delta.index;
         }
@@ -142,6 +151,8 @@ export class OrderedStreamOutput {
     truncated = false,
   ): Uint8Array[] {
     const tool = delta.type === "tool" ? tools!.get(delta.index)! : undefined;
+    if (tool) observeRenderedTool(this.output, tool);
+    else observePlaintext(this.output, delta.text);
     if (this.target === "gemini")
       return [tool ? encodeGeminiStreamTool(tool) : encodeGeminiStreamDelta(delta)];
 

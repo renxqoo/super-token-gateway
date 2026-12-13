@@ -76,6 +76,7 @@ export type RequestLogAttempt = {
 
 export type RequestLog = {
   request_id: string
+  client_ip: string | null
   billing_request_id: string | null
   billing_link_id?: string | null
   billing_account_id: string | null
@@ -93,7 +94,7 @@ export type RequestLog = {
   model: string | null
   channel_id?: string | null
   channel: string | null
-  status: number
+  status: number | null
   error_code: string | null
   error_message: string | null
   failure_kind?: string | null
@@ -111,6 +112,7 @@ export const monitoringApi = {
     query: {
       limit: number
       request_id?: string
+      user_id?: string
       model?: string
       channel?: string
       channel_id?: string

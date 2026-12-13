@@ -3,32 +3,18 @@ import { SERVICE_POINTS } from "@gateway/kernel";
 import type { AcquireHoldInput, AcquireHoldResult } from "./types.ts";
 import type { LeaseManager, FastHoldRequest } from "./lease-manager.ts";
 import { MicroBatchQueue } from "./micro-batch.ts";
+import { createWalletBatches } from "./wallet-batches.ts";
 import { createTransactionalHoldBatch } from "./transactional-holds.ts";
 import {
   holdTemporarilyUnavailable,
   isRetryableLedgerTransactionError,
-  jsonNullable,
-  jsonQuote,
   LedgerStatementCancelled,
   parseAtoms,
   postgresState,
+  riskBudgetRefusal,
   SETTLEMENT_LANES,
   walletLane,
 } from "./funds.ts";
-
-function serializeSupplierHold(item: FastHoldRequest): string {
-  const inp = item.input;
-  const supAtoms = item.supplierAtoms.toString();
-  const overrideId = jsonNullable(inp.pricing_override_id);
-  const discNum = jsonNullable(inp.discount_numerator);
-  const discDen = jsonNullable(inp.discount_denominator);
-  let sh = `[{"attempt_id":"${inp.attempt_id}"`;
-  if (inp.supplier_cost_version_id) sh += `,"cost_version_id":"${inp.supplier_cost_version_id}"`;
-  if (inp.customer_price_version_id) {
-    sh += `,"customer_price_version_id":"${inp.customer_price_version_id}","customer_price_adjustment":{"override_id":${overrideId},"discount_numerator":${discNum},"discount_denominator":${discDen}}`;
-  }
-  return `${sh},"account_id":"${inp.supplier_account_id}","channel_id":"${inp.supplier_channel_id}","currency":${jsonQuote(inp.supplier_currency)},"cell":${item.supplierLease.cell},"held_atoms":"${supAtoms}","state":"HELD"}]`;
-}
 
 export function createHoldAcquirer(
   db: SQL,
@@ -37,6 +23,28 @@ export function createHoldAcquirer(
   maxBatchSize: number,
   maxBatchConcurrency: number,
 ) {
+  const restorePendingReservation = (item: FastHoldRequest) => {
+    item.walletLease.inFlightHolds--;
+    item.supplierLease.inFlightHolds--;
+    item.walletLease.freeInMemory += item.customerAtoms;
+    item.supplierLease.freeInMemory += item.supplierAtoms;
+  };
+  function admission(input: AcquireHoldInput, reserved?: FastHoldRequest) {
+    if (!input.admission) return undefined;
+    return {
+      ...input.admission,
+      capacity: maxBatchSize * maxBatchConcurrency,
+      onDrop(): AcquireHoldResult {
+        if (reserved) restorePendingReservation(reserved);
+        return {
+          ok: false,
+          code: "ledger_busy",
+          message: "Reservation queue is full or request expired",
+        };
+      },
+    };
+  }
+
   async function runFastHoldBatch(
     items: FastHoldRequest[],
     retry = false,
@@ -46,12 +54,6 @@ export function createHoldAcquirer(
       if (item.supplierLease.inFlightHolds > 0) item.supplierLease.inFlightHolds--;
       leases.retireWalletLease(item.walletLease);
       leases.retireSupplierLease(item.supplierLease);
-    };
-    const restorePendingReservation = (item: FastHoldRequest) => {
-      item.walletLease.inFlightHolds--;
-      item.supplierLease.inFlightHolds--;
-      item.walletLease.freeInMemory += item.customerAtoms;
-      item.supplierLease.freeInMemory += item.supplierAtoms;
     };
     let admitted: Set<string>;
     const requiresTransactional = new Set<string>();
@@ -94,7 +96,7 @@ export function createHoldAcquirer(
         models.push(inp.model);
         fingerprints.push(inp.fingerprint);
         heldAtoms.push(x.customerAtoms.toString());
-        supplierHolds.push(serializeSupplierHold(x));
+        supplierHolds.push(JSON.stringify([x.attempt]));
         itemWalletLeaseIds.push(wlId);
         itemSupplierLeaseIds.push(slId);
         expiresAts.push(inp.expires_at);
@@ -166,11 +168,13 @@ export function createHoldAcquirer(
       }
     } catch (err) {
       const error = postgresState(err) === "57014" ? new LedgerStatementCancelled(err) : err;
-      if (isRetryableLedgerTransactionError(error)) {
-        if (!retry) return items.map((item) => contendedFastQueue.enqueue(item));
+      const refusal = riskBudgetRefusal(error);
+      if (refusal || isRetryableLedgerTransactionError(error)) {
+        if (!retry && (!refusal || items.length > 1))
+          return items.map((item) => contendedFastQueue.enqueue(item, admission(item.input, item)));
         return items.map((item) => {
           restorePendingReservation(item);
-          return holdTemporarilyUnavailable();
+          return refusal ?? holdTemporarilyUnavailable();
         });
       }
       for (const item of items) retireLeases(item);
@@ -206,11 +210,7 @@ export function createHoldAcquirer(
         model: x.input.model,
         heldCustomerAtoms: x.customerAtoms,
         heldSupplierAtoms: x.supplierAtoms,
-        attemptId: x.input.attempt_id,
-        accountId: x.input.supplier_account_id,
-        channelId: x.input.supplier_channel_id,
-        supplierCurrency: x.input.supplier_currency,
-        cell: x.supplierLease.cell,
+        attempt: x.attempt,
       });
       out[i] = {
         ok: true,
@@ -237,23 +237,28 @@ export function createHoldAcquirer(
     batchWindowMs,
     maxBatchConcurrency,
   );
-  const acquireQueues = Array.from(
-    { length: SETTLEMENT_LANES },
-    () =>
-      new MicroBatchQueue(
-        createTransactionalHoldBatch(db, leases, (input) => contendedQueue.enqueue(input)),
-        maxBatchSize,
-        batchWindowMs,
-        1,
-        "collect-bursts",
-      ),
+  const retryBatches = new MicroBatchQueue(
+    createTransactionalHoldBatch(db, leases, (input) =>
+      contendedQueue.enqueue(input, admission(input)),
+    ),
+    maxBatchSize,
+    batchWindowMs,
+    1,
+    "collect-bursts",
+  );
+  const acquireQueues = createWalletBatches(
+    createTransactionalHoldBatch(db, leases, (input) =>
+      retryBatches.enqueue(input, admission(input)),
+    ),
+    maxBatchSize,
+    batchWindowMs,
   );
   const fastHoldQueues = Array.from(
     { length: SETTLEMENT_LANES },
     () =>
       new MicroBatchQueue(
         (items: FastHoldRequest[]) => runFastHoldBatch(items),
-        Math.max(maxBatchSize, 1024),
+        maxBatchSize,
         batchWindowMs,
         1,
         "collect-bursts",
@@ -281,7 +286,7 @@ export function createHoldAcquirer(
   }
 
   function enqueueTransactional(input: AcquireHoldInput): Promise<AcquireHoldResult> {
-    const lane = walletLane(input.billing_account_id);
+    const queue = acquireQueues.forAccount(input.billing_account_id);
     const closingReclaim = leases.reclaimIdleWalletLease(
       input.billing_account_id,
       input.currency,
@@ -289,13 +294,13 @@ export function createHoldAcquirer(
     );
     const hasIdleActive = leases.hasIdleActiveWalletLease(input.billing_account_id, input.currency);
     if (!closingReclaim && !hasIdleActive) {
-      return acquireQueues[lane]!.enqueue(input);
+      return queue.enqueue(input, admission(input));
     }
     return trackPending(
       (async () => {
         if (closingReclaim) await closingReclaim;
         if (!leases.hasIdleActiveWalletLease(input.billing_account_id, input.currency)) {
-          return acquireQueues[lane]!.enqueue(input);
+          return queue.enqueue(input, admission(input));
         }
         const strippedClamp = input.clamp_to_budget !== undefined;
         const firstInput: AcquireHoldInput = strippedClamp
@@ -304,7 +309,7 @@ export function createHoldAcquirer(
               return rest;
             })()
           : input;
-        const first = await acquireQueues[lane]!.enqueue(firstInput);
+        const first = await queue.enqueue(firstInput, admission(firstInput));
         if (!isBudgetShortfall(first)) return first;
         const reclaimed = leases.reclaimIdleWalletLease(
           input.billing_account_id,
@@ -313,7 +318,7 @@ export function createHoldAcquirer(
         );
         if (reclaimed) await reclaimed;
         if (reclaimed || strippedClamp) {
-          return acquireQueues[lane]!.enqueue(input);
+          return queue.enqueue(input, admission(input));
         }
         return first;
       })(),
@@ -353,7 +358,10 @@ export function createHoldAcquirer(
         if (customerAtoms !== null && supplierAtoms !== null) {
           const reserved = leases.reserveHold(input, customerAtoms, supplierAtoms);
           if (reserved)
-            return fastHoldQueues[walletLane(input.billing_account_id)]!.enqueue(reserved);
+            return fastHoldQueues[walletLane(input.billing_account_id)]!.enqueue(
+              reserved,
+              admission(input, reserved),
+            );
         }
       }
       return enqueueTransactional(input);
@@ -366,7 +374,8 @@ export function createHoldAcquirer(
           await Promise.allSettled(pendingReclaims);
           continue;
         }
-        await Promise.all(acquireQueues.map((queue) => queue.drain()));
+        await acquireQueues.drain();
+        await retryBatches.drain();
         await contendedQueue.drain();
         if (pendingReclaims.size === 0) break;
       }

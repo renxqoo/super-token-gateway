@@ -1,5 +1,5 @@
 import { isPlainObject } from "@gateway/ai/values";
-import { numberLiteral } from "@gateway/ai";
+import { numberLiteral, providerReconciliationIdFromBody } from "@gateway/ai";
 import {
   normalizeSupplierReceiptCost,
   supplierCostAtomsPattern,
@@ -67,7 +67,7 @@ export function createReconciliationReceiptAdapter(
     raw: unknown,
     expected: { providerRequestId?: string; currency: string },
   ): Receipt | undefined {
-    const id = getField(raw, requestIdPath);
+    const id = providerReconciliationIdFromBody(raw, requestIdPath);
     if (
       typeof id !== "string" ||
       !referencePattern.test(id) ||
@@ -116,7 +116,10 @@ export function createReconciliationReceiptAdapter(
 }
 
 export function readReconciliationNotification(raw: unknown, config: Record<string, unknown>) {
-  const id = getField(raw, fieldPath(config.request_id_path, "provider_request_id"));
+  const id = providerReconciliationIdFromBody(
+    raw,
+    fieldPath(config.request_id_path, "provider_request_id"),
+  );
   const evidence = getField(raw, fieldPath(config.evidence_path, "evidence_ref"));
   if (
     typeof id !== "string" ||

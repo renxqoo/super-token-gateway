@@ -486,7 +486,9 @@ sequenceDiagram
 
 当上游的输入总量包含缓存命中量时，用 `usage_cache_partition` 声明 `usage` 内的命中字段及可选的未命中字段，路径相对于 `usage`。如果总输入也包含缓存写入，用 `writes.total_fields` 声明等价的合计字段，用 `ttl_5m_field` 和 `ttl_1h_field` 声明供应商返回的期限分项。普通输入等于输入总量减去命中和写入，流式分帧遵循相同规则。两个期限分项都存在时可以推导合计，只有一个期限分项时需要同时提供写入合计。路径供应商明确证明包含关系后才应配置。`usage_aliases` 用于独立计量值，含于输入总量的写入字段应迁移到 `usage_cache_partition.writes`。
 
-OpenAI 兼容 Chat 的声明式插件可以通过 `text_input_controls` 声明允许进入文本估算的额外顶层控制参数。值类型为 `boolean` 或 `nonnegative_integer`，路由和渠道可以按此顺序替换插件默认声明。该声明只影响对最终出站正文的估算，正文保留这些参数，其序列化字节参与估算。未知字段、类型不符和无法计量的内容形状继续使用价卡上限。DashScope 内置 Qwen 1.1.0 使用该机制声明思考开关和预算，并声明缓存写入路径。Gateway 迁移 `2026121101` 登记该修订，沿用旧内置修订的启用与撤销状态来确定是否启用新修订。已有渠道继续使用固定修订，核对客户和供应商价卡的缓存写入费率后可按现行流程重新绑定。
+OpenAI 兼容 Chat 的声明式插件可以通过 `text_input_controls` 声明允许进入文本估算的额外顶层控制参数。每个参数可声明为 `boolean`、`nonnegative_integer`，或由 `null` 和带固定字段值的浅层对象组成的列表。对象必须精确匹配声明的字段和值。路由和渠道可以按此顺序替换插件默认声明。该声明用于估算最终出站正文，保留转发的控制参数并计入其序列化字节。未知字段、类型不符和无法计量的内容形状继续使用价卡上限。
+
+DashScope 内置 Qwen 1.1.0 以该机制声明思考开关和预算，并声明缓存写入路径。内置 DeepSeek 1.4.0 声明 `thinking` 支持 `null`、`{"type":"enabled"}` 和 `{"type":"disabled"}`。Gateway 迁移 `2026121101` 和 `2026121102` 分别登记这两个修订，沿用旧内置修订的启用与撤销状态来确定是否启用新修订。已有渠道保持其发布时绑定的修订。自定义 DeepSeek Chat 渠道可在新版插件或渠道适配配置中声明相同的 `text_input_controls`。
 
 标准 OpenAI 和 Gemini 方言从原生用量中保留音频、图像及已支持的视频 Token 明细。原生模态数量属于对应协议总量的子集，价卡可按配置将这些用量用于单独计费。流式读取允许总量与明细分帧，终态校验会验证已观察到的明细合计和协议总量。Gemini 候选输出的模态分项只与候选输出比较，思考 Token 独立用于总输出下界。相关代数约束和反例见 [推理计量不变量](../reviews/2026-12-11-inference-metering-invariants.smt2)。
 
@@ -657,9 +659,9 @@ OpenAI 兼容 Chat 的声明式插件可以通过 `text_input_controls` 声明�
 
 ## 12. 媒体 SSE 终态
 
-媒体和原样转发 SSE 在收到完成帧、确认用量并提交结算后，才向客户端发送完成帧。`[DONE]`、`done`、`completed` 和各操作的标准完整终态作为成功标记。图片生成使用 `image_generation.completed`，图片编辑使用 `image_edit.completed`，语音合成使用 `speech.audio.done`，转写使用 `transcript.text.done`。缺少完整终态、收到错误或缺少必需用量时，返回 SSE 错误并保留 `UNKNOWN` 预扣。
+媒体和非对话原样转发 SSE 在收到完成帧、确认用量并提交结算后，才向客户端发送完成帧。`[DONE]`、`done`、`completed` 和各操作的标准完整终态作为成功标记。图片生成使用 `image_generation.completed`，图片编辑使用 `image_edit.completed`，语音合成使用 `speech.audio.done`，转写使用 `transcript.text.done`。缺少完整终态、收到错误或缺少必需用量时，返回 SSE 错误并保留 `UNKNOWN` 预扣。
 
-非标准流可在声明式 `provider_config`、渠道 `adapter_config` 或模型路由 `adapter_overrides` 设置 `media_stream_terminal`。使用 `{"event":"vendor_finished"}` 匹配 SSE 事件名，或用 `{"path":"payload.status","equals":"ready"}` 匹配业务状态。优先级为路由、渠道、Provider，配置的匹配规则替代通用事件名判断。Chat 及通用媒体流支持 `[DONE]`。原样转发的 Messages 以 `message_stop` 完成，Gemini 以候选结束原因或屏蔽提示完成。Gemini 完成后可接用量尾帧和 `[DONE]`。单独的 `[DONE]` 不能确认这两个协议完成。Responses 需要协议的完成事件或明确配置的业务终态，完成后出现数据会使该次调用进入待核账。Responses 终态用量在合并同帧别名后验证合计。宿主复用缓存的路由计划解析字段路径，并通过 `usage_aliases` 读取非标准计量。
+非标准流可在声明式 `provider_config`、渠道 `adapter_config` 或模型路由 `adapter_overrides` 设置 `media_stream_terminal`。使用 `{"event":"vendor_finished"}` 匹配 SSE 事件名，或用 `{"path":"payload.status","equals":"ready"}` 匹配业务状态。优先级为路由、渠道、Provider，配置的匹配规则替代通用事件名判断。对话协议始终按自身终态判定，不受媒体配置影响。只有 Chat 接受 `[DONE]`。Messages 以 `message_stop` 完成，Gemini 以候选结束原因或屏蔽提示完成，允许用量尾帧。Responses 需要协议的完成事件，完成后出现数据会使该次调用进入待核账。Responses 终态用量在合并同帧别名后验证合计。宿主复用缓存的路由计划解析字段路径，并通过 `usage_aliases` 读取非标准计量。
 
 标准图片接口按响应中实际交付的图片计量，最高为本次授权的张数。非流式计算 `data` 中有有效 Base64 或 HTTP(S) URL 的成品，流式只计算标准完成帧中的成品。非标准渠道可通过 `usage_aliases` 提供厂商计量。重复成品、成品数超出授权、别名与标准成品数冲突或按张计价缺少证据时，保留 `UNKNOWN` 待核账。
 
@@ -679,34 +681,43 @@ Gateway 把可获得的供应商请求 ID 记到尝试记录，逐尝试保留�
 
 Worker 从上游账户已发布的查单配置读取账户、渠道、币种、请求映射和调度参数。查询地址与只读凭据的部署配置见 [Console API 的上游对账回调](../console-api.md#上游对账回调)。上游的明确逐笔结果可提交为回执。请求不匹配、金额不明确、接口超时或只返回账户汇总时，保留待核账状态。
 
+常驻 Worker 将外部轮询和本地收件箱处理分别调度。查单按连接轮转，逐单成功后将来源排到本轮队尾，失败的来源等待下轮。通知优先，同一优先级的候选按到期时间选择，避免新请求持续挤占逾期重试。大整数请求 ID 保留原始十进制文本。没有已发布的对应配置或可用只读凭据时，按未确认处理。等待满 15 分钟仍未解决的预扣进入人工复核筛选，后续仍可接收可信回执。
+
 供应商推送回执使用 [Console 上游对账回调](../console-api.md#上游对账回调)。每个来源独立配置验签密钥、账户、渠道、币种和字段映射。Console 先验证完整正文的签名，Gateway 按已记录的上游请求 ID 匹配待核尝试，持久化继续使用已有回执表。Worker 应用回执，Webhook 只提交供应商成本。找不到尝试时返回可重试状态，当前批次未被受理，原有轮询和人工导入保留为恢复入口。
 
 仅覆盖任务 ID 等部分字段的签名可以认证通知身份，其金额证据须来自独立回查。特殊签名和账单协议可由适配器转换为标准证据，资金操作继续由 Ledger 执行。现有内容 `WEBHOOK` 插件负责网关主动调用外部内容钩子。
 
+逐单查单的发布请求示例。示例地址须替换为供应商提供的实际账单接口。`credential` 是渠道与站点绑定的只读凭据标识。仅提供账户余额或缺少唯一请求 ID 时无法自动核销单笔费用。
+
 ```json
-[
-  {
-    "account_id": "00000000-0000-4000-8000-000000000001",
-    "channel_id": "00000000-0000-4000-8000-000000000002",
+{
+  "account_id": "00000000-0000-4000-8000-000000000001",
+  "channel_id": "00000000-0000-4000-8000-000000000002",
+  "active": true,
+  "expected_revision": 0,
+  "poll": {
     "currency": "USD",
     "endpoint": "https://receipts.example.com/v1/lookup",
-    "token_env": "SUPPLIER_RECEIPTS_TOKEN",
+    "credential": "INVOICES",
     "request_id_parameter": "request_id",
-    "status_path": "result.state",
-    "request_id_path": "result.request_id",
-    "evidence_path": "result.receipt_id",
-    "currency_path": "result.currency",
-    "cost_path": "result.supplier_cost_atoms",
-    "final_value": "settled",
-    "not_executed_value": "rejected_without_charge",
+    "receipt": {
+      "status_path": "result.state",
+      "request_id_path": "result.request_id",
+      "evidence_path": "result.receipt_id",
+      "currency_path": "result.currency",
+      "cost_path": "result.supplier_cost_atoms",
+      "cost_format": "atoms",
+      "final_value": "settled",
+      "not_executed_value": "rejected_without_charge"
+    },
     "timeout_ms": 2500,
     "interval_ms": 60000,
     "max_interval_ms": 900000
   }
-]
+}
 ```
 
-平台兜底默认关闭。财务配置供应商币种的累计风险预算，再按项目、渠道和供应商币种启用策略，配置等待时间、单笔客户预扣上限和作用域累计预算。等待时间从进入待核账开始，旧记录缺时间戳时使用原预扣到期时间。自动豁免限于单一未结供应商尝试且缺少回执的记录，预算和客户解冻同事务；供应商预扣继续占用。迟到回执只闭合供应商侧，客户豁免持续有效。多次派发、金额超限和已存在争议证据的记录继续进入财务队列。只有显式启用 `include_historical` 的策略才考虑策略启用前的数据。
+平台兜底默认关闭。财务配置供应商币种的累计风险预算，再按项目、渠道和供应商币种启用策略，配置等待时间、单笔客户预扣上限和作用域累计预算。等待时间从进入待核账开始，旧记录缺时间戳时使用原预扣到期时间。自动豁免排除交付复核，仅适用于单一未结供应商尝试且缺少回执的记录，预算和客户解冻同事务；供应商预扣继续占用。迟到回执只闭合供应商侧，客户豁免持续有效。多次派发、金额超限和已存在争议证据的记录继续进入财务队列。只有显式启用 `include_historical` 的策略才考虑策略启用前的数据。
 
 旧 MiniMax 待核账由 `GET /internal/v1/reconciliation/cases` 列出。迁移仅新增元数据、索引和核账表。历史账务由实际回执驱动，或者由已经批准并指定适用历史范围的兜底策略处理。部署步骤沿用拆分角色配置和单版本数据库升级，迁移后重新应用 `infra/postgres/roles.sql`。
 

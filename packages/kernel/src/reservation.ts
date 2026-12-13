@@ -1,7 +1,12 @@
 import { DomainError } from "./errors.ts";
 import { calculateCompiledCostAtoms, compilePricing } from "./cost.ts";
 import type { BillingQuote, Pricing } from "./values.ts";
-import { hostedToolDimensions, type HostedToolDimension, type Usage } from "@gateway/ai/values";
+import {
+  dimensions,
+  hostedToolDimensions,
+  type HostedToolDimension,
+  type Usage,
+} from "@gateway/ai/values";
 import { compareRational, parseRational, ZERO_RATIONAL } from "./pricing/rational.ts";
 import type { ExactRational } from "./pricing/types.ts";
 export interface ReservationPrice {
@@ -11,6 +16,24 @@ export interface ReservationPrice {
   rates: Pricing["rates"];
   ceilings: Usage;
   basis: "PROVIDER_USAGE" | "INPUT_CHARACTERS" | "REQUEST_COMPLETION";
+}
+
+export function flatPriceTerms(price: Pick<ReservationPrice, "basis" | "rates" | "ceilings">) {
+  const rates: Pricing["rates"] = {};
+  const ceilings: Usage = {};
+  for (const dim of dimensions) {
+    if (
+      price.basis !== "PROVIDER_USAGE" &&
+      dim !== "requests" &&
+      !(price.basis === "INPUT_CHARACTERS" && dim === "characters")
+    )
+      continue;
+    const rate = price.rates[dim];
+    if (rate !== undefined) rates[dim] = rate;
+    const ceiling = price.ceilings[dim];
+    if (ceiling !== undefined) ceilings[dim] = ceiling;
+  }
+  return { rates, ceilings };
 }
 
 export type ReservationMeasurement = {
@@ -81,17 +104,18 @@ function quoteTextInput(
   row: ReservationPrice,
   estimatedInputTokens: number | undefined,
   usage: Usage,
-): void {
+): BillingQuote["text_input_source"] {
+  if (row.basis !== "PROVIDER_USAGE" || !textInputMetrics.some((metric) => row.rates[metric]))
+    return;
   if (
-    row.basis !== "PROVIDER_USAGE" ||
     estimatedInputTokens === undefined ||
     !Number.isSafeInteger(estimatedInputTokens) ||
     estimatedInputTokens <= 0 ||
     !row.rates.input_tokens
   )
-    return;
+    return "ceiling";
   const est = BigInt(estimatedInputTokens);
-  if (est > BigInt(usage.input_tokens ?? "0")) return;
+  if (est > BigInt(usage.input_tokens ?? "0")) return "ceiling";
   let maxMetric: TextInputMetric = "input_tokens";
   let maxRate = row.rates.input_tokens;
   for (let i = 1; i < textInputMetrics.length; i++) {
@@ -106,11 +130,12 @@ function quoteTextInput(
       maxRate = rate;
     }
   }
-  if (est > BigInt(usage[maxMetric] ?? "0")) return;
+  if (est > BigInt(usage[maxMetric] ?? "0")) return "ceiling";
   for (const metric of textInputMetrics) {
     delete usage[metric];
   }
   usage[maxMetric] = String(estimatedInputTokens);
+  return "wire";
 }
 
 export type ReservationOutputBound = number | "zero";
@@ -131,9 +156,17 @@ export function quoteReservation(
   );
   const inputCharacters = needsCharacters ? measurement.inputCharacters : "0";
   const prices: Record<string, string> = {};
-  let amount = 0n;
+  let amount = -1n;
+  let worstCase: Usage = {};
+  let source: BillingQuote["text_input_source"];
   let visibleInputRejected = false;
-  for (const row of rows) {
+  for (const price of rows) {
+    const row = price.basis === "PROVIDER_USAGE" ? price : { ...price, ...flatPriceTerms(price) };
+    const compiled = compilePricing({ currency: row.currency, rates: row.rates });
+    for (const { dimension } of compiled.entries) {
+      if (row.ceilings[dimension] === undefined)
+        throw new DomainError("invalid_tariff", `Missing reservation ceiling for ${dimension}`);
+    }
     if (
       row.basis === "PROVIDER_USAGE" &&
       row.rates.input_tokens &&
@@ -156,7 +189,7 @@ export function quoteReservation(
       }
       usage[dimension] = String(cap);
     }
-    quoteTextInput(row, measurement.estimatedInputTokens, usage);
+    const inputSource = quoteTextInput(row, measurement.estimatedInputTokens, usage);
     if (row.rates.requests) {
       if (BigInt(usage.requests ?? "0") < 1n)
         throw new DomainError(
@@ -193,11 +226,15 @@ export function quoteReservation(
       const rate = row.rates[dimension];
       return rate ? parseRational(rate) : undefined;
     });
-    const cost = calculateCompiledCostAtoms(
-      bounded,
-      compilePricing({ currency: row.currency, rates: row.rates }),
-    );
-    if (cost > amount) amount = cost;
+    const cost = calculateCompiledCostAtoms(bounded, compiled);
+    if (cost > amount) {
+      amount = cost;
+      source = inputSource;
+      worstCase = {};
+      for (const dimension of dimensions)
+        if (row.rates[dimension] && bounded[dimension] !== undefined)
+          worstCase[dimension] = bounded[dimension];
+    }
     prices[row.provider_id] = row.id;
   }
   if (!Object.keys(prices).length) {
@@ -217,6 +254,8 @@ export function quoteReservation(
   return {
     currency,
     amount_atoms: amount.toString(),
+    worst_case_usage: worstCase,
+    ...(source && { text_input_source: source }),
     input_characters: String(inputCharacters ?? 0),
     prices,
   };

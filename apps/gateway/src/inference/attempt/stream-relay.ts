@@ -3,7 +3,11 @@ import { GatewayError } from "@gateway/contracts";
 const STREAM_QUEUING_STRATEGY = new ByteLengthQueuingStrategy({ highWaterMark: 64 * 1024 });
 
 export type StreamWriter = {
-  enqueue(chunk: Uint8Array, knownHasText?: boolean): void | Promise<void>;
+  enqueue(
+    chunk: Uint8Array,
+    knownHasText?: boolean,
+    businessOutput?: boolean | (() => void),
+  ): void | Promise<void>;
   close(): void;
 };
 
@@ -17,6 +21,7 @@ export function createStreamRelay(
     finish: () => void;
     onEnqueued?: (chunk: Uint8Array) => boolean;
     onFirstTextEnqueued?: () => void;
+    onBusinessOutput?: (chunk: Uint8Array, progress?: () => void) => void;
   },
 ): ReadableStream<Uint8Array> {
   let resume: (() => void) | undefined;
@@ -78,23 +83,25 @@ export function createStreamRelay(
           controller.close();
         };
         running = execute({
-          enqueue(chunk, knownHasText) {
+          enqueue(chunk, knownHasText, businessOutput) {
+            const send = () => {
+              if (cancelled || options.signal.aborted) {
+                throw options.signal.reason ?? new Error("Client cancelled the stream");
+              }
+              controller.enqueue(chunk);
+              if (businessOutput)
+                options.onBusinessOutput?.(
+                  chunk,
+                  businessOutput === true ? undefined : businessOutput,
+                );
+              notifyEnqueued(chunk, knownHasText);
+            };
             if (!cancelled && !options.signal.aborted && (controller.desiredSize ?? 0) <= 0) {
               return new Promise<void>((resolve) => {
                 resume = resolve;
-              }).then(() => {
-                if (cancelled || options.signal.aborted) {
-                  throw options.signal.reason ?? new Error("Client cancelled the stream");
-                }
-                controller.enqueue(chunk);
-                notifyEnqueued(chunk, knownHasText);
-              });
+              }).then(send);
             }
-            if (cancelled || options.signal.aborted) {
-              throw options.signal.reason ?? new Error("Client cancelled the stream");
-            }
-            controller.enqueue(chunk);
-            notifyEnqueued(chunk, knownHasText);
+            send();
           },
           close,
         })

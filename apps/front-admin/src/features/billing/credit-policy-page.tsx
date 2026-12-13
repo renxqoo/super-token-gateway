@@ -32,6 +32,7 @@ import { useBillingAccounts, useUsers } from '@/features/shared/entity-options'
 import { optionLabel, walletPolicyOptions } from '@/features/shared/options'
 import { DefaultCreditPoliciesCard } from './credit-policy-defaults-card'
 import { freezeReasonLabel } from './freeze-reason'
+import { RequestReservationPolicyCard } from './request-reservation-policy-card'
 
 const policySchema = z.enum(['GIFT_FIRST', 'CASH_FIRST', 'EARLIEST_EXPIRY'])
 
@@ -433,6 +434,7 @@ export function CreditPolicyPage() {
       title='信用策略'
       description='按币种设置平台默认信用策略（个人覆写优先、平台默认兜底），或批量调整账户额度。'
     >
+      <RequestReservationPolicyCard />
       <DefaultCreditPoliciesCard />
       <BatchPolicyCard />
     </PageLayout>

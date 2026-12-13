@@ -606,6 +606,7 @@ export async function seedRoutingProperty(
   return {
     model,
     channels,
+    apiKey: String(key.key),
     request: (
       fields: Record<string, unknown>,
       headers: Record<string, string>,

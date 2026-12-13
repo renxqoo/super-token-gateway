@@ -150,6 +150,30 @@ const summaryPayload = {
     {
       channel_id: openChannelId,
       channel_name: 'Backup Anthropic',
+      route_quarantines: [
+        {
+          route_id: 'aaaaaaa1-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+          incident_id: 'aaaaaaa2-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+          can_verify: true,
+          model: 'isolated-model',
+          operation: 'messages',
+          reason: 'upstream_quota_depleted',
+          scope: 'route',
+          retry_at_ms: Date.parse('2026-12-07T01:00:00.000Z'),
+          verification_in_progress: false,
+        },
+        {
+          route_id: 'aaaaaaa3-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+          incident_id: 'aaaaaaa4-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+          can_verify: false,
+          model: 'cooling-model',
+          operation: 'chat',
+          reason: 'upstream_quota_depleted',
+          scope: 'channel',
+          retry_at_ms: Date.parse('2026-12-07T01:05:00.000Z'),
+          verification_in_progress: false,
+        },
+      ],
       account_id: '44444444-4444-4444-8444-444444444444',
       adapter_name: 'anthropic',
       enabled: true,
@@ -342,6 +366,16 @@ it('renders SLA card grid and table view, opens trend/events/node drawer, and su
   await expect.element(screen.getByText('占用 80.0%')).toBeVisible()
   await expect.element(screen.getByText('实时 P99 6.20 s')).toBeVisible()
 
+  await userEvent.click(
+    screen.getByRole('button', { name: '更多操作' }).first()
+  )
+  await expect
+    .element(screen.getByRole('menuitem', { name: '检查连通性' }))
+    .toBeVisible()
+  await expect
+    .element(screen.getByRole('menuitem', { name: '重置软故障' }))
+    .toBeVisible()
+  await userEvent.keyboard('{Escape}')
   await userEvent.click(screen.getByRole('button', { name: '卡片' }))
 
   await userEvent.click(
@@ -367,9 +401,7 @@ it('renders SLA card grid and table view, opens trend/events/node drawer, and su
   await userEvent.click(drawer.getByRole('tab', { name: '多节点实时视图' }))
   await expect.element(drawer.getByText('gw-node-a')).toBeVisible()
 
-  await userEvent.click(
-    drawer.getByRole('button', { name: '立即探测并尝试恢复' })
-  )
+  await userEvent.click(drawer.getByRole('button', { name: '检查连通性' }))
   await vi.waitFor(() =>
     expect(
       adminServer.requestsTo(`POST /channels/${openChannelId}/test`)
@@ -377,7 +409,29 @@ it('renders SLA card grid and table view, opens trend/events/node drawer, and su
   )
   expect(
     adminServer.requestsTo(`POST /channels/${openChannelId}/test`)[0]?.body
-  ).toMatchObject({ mode: 'live', recover_on_success: true })
+  ).toMatchObject({ mode: 'live', probe_mode: 'models' })
+
+  await expect
+    .element(drawer.getByText('isolated-model · messages'))
+    .toBeVisible()
+  await expect.element(drawer.getByText(/路由隔离.*上游额度耗尽/)).toBeVisible()
+  await expect.element(drawer.getByText('cooling-model · chat')).toBeVisible()
+  await expect.element(drawer.getByText(/渠道隔离.*暂不可验证/)).toBeVisible()
+  await userEvent.click(drawer.getByRole('button', { name: '运行推理验证' }))
+  await vi.waitFor(() =>
+    expect(
+      adminServer.requestsTo(`POST /channels/${openChannelId}/test`)
+    ).toHaveLength(2)
+  )
+  expect(
+    adminServer.requestsTo(`POST /channels/${openChannelId}/test`)[1]?.body
+  ).toMatchObject({
+    probe_mode: 'chat_minimal',
+    route_id: 'aaaaaaa1-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+    incident_id: 'aaaaaaa2-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+    operation: 'messages',
+    recover_on_success: true,
+  })
 
   await userEvent.click(drawer.getByRole('button', { name: '人工排空 / 降权' }))
   const overrideDialog = screen.getByRole('dialog', {

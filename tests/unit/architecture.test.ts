@@ -74,7 +74,7 @@ test("apps keep strict responsibility boundaries and never reference legacy arti
       /@gateway\/(?:console-api|gateway|ai(?!\/values$)|protocol|plugin-engine(?!\/operations$)|storage|core-client)|drizzle-orm/,
     "mock-providers": /@gateway\//,
     "front-admin":
-      /@gateway\/(?!(?:kernel|ai\/values|ai\/playground|contracts\/(?:public-inference|supplier-receipt-review))$)/,
+      /@gateway\/(?!(?:kernel|ai\/values|ai\/playground|contracts\/(?:public-inference|request-reservation-policy|supplier-receipt-review))$)/,
     "front-client":
       /@gateway\/(?!(?:kernel|ai\/values|ai\/playground|contracts\/public-inference)$)/,
   };
@@ -410,6 +410,7 @@ test("provider and Playground entry points delegate to the shared request and re
   }
   for (const file of [
     "packages/ai/src/preview.ts",
+    "packages/ai/src/probe.ts",
     "apps/gateway/src/inference/attempt/response/unary.ts",
   ]) {
     const source = await Bun.file(file).text();

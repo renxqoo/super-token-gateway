@@ -58,6 +58,7 @@ export type ProxyDependencies = {
   ledger: LedgerEngine;
   asyncTasks?: AsyncTasksRepo;
   router: SmartRouter;
+  routeQuarantine?: import("../route-quarantine.ts").RouteQuarantines;
   cluster: ClusterCoordinator;
   transport: Transport;
   vertexTokens: VertexTokens;

@@ -43,6 +43,8 @@ export const channelHealthProbeConfigSchema = z
     interval_ms: z.number().int().min(5_000).max(3_600_000).optional(),
     mode: z.enum(["models", "chat_minimal"]).optional(),
     upstream_model: z.string().trim().min(1).max(200).optional(),
+    stream: z.boolean().optional(),
+    samples: z.record(z.string(), z.record(z.string(), z.unknown())).optional(),
     success_threshold: z.number().int().min(1).max(10).optional(),
     timeout_ms: z.number().int().min(500).max(30_000).optional(),
   })

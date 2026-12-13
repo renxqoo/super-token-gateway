@@ -272,8 +272,8 @@ test("G7 Cross-node publication confirms applied snapshots and revokes pending a
       async () => peer.snapshot.get().channels.get(String(channel.id))?.state === "ACTIVE",
     );
 
-    const request = (model: string, stream = false) =>
-      peer.publicApp.fetch(
+    const request = (model: string, stream = false, node = peer) =>
+      node.publicApp.fetch(
         new Request("http://gw.local/v1/chat/completions", {
           method: "POST",
           headers: { authorization: `Bearer ${key.key}`, "content-type": "application/json" },
@@ -419,6 +419,20 @@ test("G7 Cross-node publication confirms applied snapshots and revokes pending a
     await waitFor(
       async () => peer.snapshot.get().channels.get(String(channel.id))?.state === "ACTIVE",
     );
+    const beforeReactivation = upstreamCalls;
+    const recoveredIds = new Set<string>();
+    for (const node of [admin, peer, peer, admin]) {
+      const response = await request("revoke-after", false, node);
+      const body = await response.text();
+      expect(response.status, body).toBe(200);
+      expect(response.headers.get("x-gateway-channel")).toBe("revoke-primary");
+      const requestId = response.headers.get("x-request-id")!;
+      const record = await call("GET", `/internal/v1/requests/${requestId}`);
+      expect(record.charge).toMatchObject({ channelId: channel.id, customerAtoms: "3" });
+      recoveredIds.add(requestId);
+    }
+    expect(recoveredIds.size).toBe(4);
+    expect(upstreamCalls - beforeReactivation).toBe(4);
     const originalCommit = peer.ledger.commitTerminal;
     const settlementCommitted = Promise.withResolvers<void>();
     peer.ledger.commitTerminal = async (input) => {
@@ -442,6 +456,7 @@ test("G7 Cross-node publication confirms applied snapshots and revokes pending a
       "GET",
       `/internal/v1/requests/${suppressed.headers.get("x-request-id")}`,
     );
+    expect(settled.hold).toMatchObject({ deliveryReview: { reason: "UNCONFIRMED" } });
     expect(settled.charge).toMatchObject({
       outcome: "SETTLED",
       channelId: channel.id,

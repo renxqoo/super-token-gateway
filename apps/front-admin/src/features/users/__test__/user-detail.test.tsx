@@ -20,6 +20,7 @@ const user = {
 }
 
 const personalAccount = '20000000-0000-4000-8000-000000000010'
+const secondPersonalAccount = '20000000-0000-4000-8000-000000000020'
 const firstOrg = '30000000-0000-4000-8000-000000000011'
 const secondOrg = '30000000-0000-4000-8000-000000000012'
 const firstMember = '40000000-0000-4000-8000-000000000011'
@@ -34,6 +35,73 @@ function points(value: number) {
   return String(BigInt(value) * 10n ** 18n)
 }
 
+const userOrganizations = [
+  {
+    id: '30000000-0000-4000-8000-000000000010',
+    name: '个人工作区',
+    kind: 'PERSONAL',
+    billing_accounts: [
+      {
+        id: personalAccount,
+        name: '个人美元钱包',
+        currency: 'USD',
+        enabled: true,
+        enterprise_managed: false,
+        wallet: { available_atoms: '0' },
+        member_quota: null,
+      },
+      {
+        id: secondPersonalAccount,
+        name: '个人人民币钱包',
+        currency: 'CNY',
+        enabled: false,
+        enterprise_managed: false,
+        wallet: null,
+        member_quota: null,
+      },
+    ],
+  },
+  ...[
+    [firstOrg, '第一企业', firstAccount, firstMember],
+    [secondOrg, '第二企业', secondAccount, secondMember],
+  ].map(([id, name, account, member]) => ({
+    id,
+    name,
+    kind: 'ENTERPRISE',
+    status: 'ACTIVE',
+    memberships: [
+      {
+        member_id: member,
+        role: 'DEVELOPER',
+        status: 'ACTIVE',
+        joined_at: timestamp,
+      },
+      ...(id === secondOrg
+        ? [{ member_id: formerMember, role: null, status: 'FORMER' }]
+        : []),
+    ],
+    billing_accounts: [
+      {
+        id: account,
+        name: `${name}积分钱包`,
+        currency: 'POINTS',
+        enabled: true,
+        enterprise_managed: true,
+        wallet: null,
+        member_quota:
+          id === firstOrg
+            ? { status: 'UNASSIGNED' }
+            : {
+                status: 'ASSIGNED',
+                available_atoms: '0',
+                spent_atoms: points(13),
+                total_granted_atoms: points(113),
+              },
+      },
+    ],
+  })),
+]
+
 beforeEach(() => {
   adminServer.reset()
   useAuthStore.getState().setSession(testSession)
@@ -41,51 +109,7 @@ beforeEach(() => {
   adminServer.on(`GET /users/${user.id}`, () => ({
     body: {
       user,
-      organizations: [
-        {
-          id: '30000000-0000-4000-8000-000000000010',
-          name: '个人工作区',
-          kind: 'PERSONAL',
-          billing_accounts: [
-            {
-              id: personalAccount,
-              name: '个人美元钱包',
-              currency: 'USD',
-              enabled: true,
-              enterprise_managed: false,
-            },
-          ],
-        },
-        ...[
-          [firstOrg, '第一企业', firstAccount, firstMember],
-          [secondOrg, '第二企业', secondAccount, secondMember],
-        ].map(([id, name, account, member]) => ({
-          id,
-          name,
-          kind: 'ENTERPRISE',
-          status: 'ACTIVE',
-          memberships: [
-            {
-              member_id: member,
-              role: 'DEVELOPER',
-              status: 'ACTIVE',
-              joined_at: timestamp,
-            },
-            ...(id === secondOrg
-              ? [{ member_id: formerMember, role: null, status: 'FORMER' }]
-              : []),
-          ],
-          billing_accounts: [
-            {
-              id: account,
-              name: `${name}积分钱包`,
-              currency: 'POINTS',
-              enabled: true,
-              enterprise_managed: true,
-            },
-          ],
-        })),
-      ],
+      organizations: userOrganizations,
     },
   }))
   adminServer.on(`GET /orgs/${secondOrg}`, () => ({
@@ -148,50 +172,103 @@ beforeEach(() => {
   }
 })
 
-it('opens user details from the user list and keeps personal and enterprise account values distinct', async () => {
+it('lists both personal accounts and each enterprise with its own quota and missing-value treatment', async () => {
   const { screen, router } = await renderApp('/users')
   await userEvent.click(screen.getByRole('link', { name: user.display_name }))
   await expect
-    .element(screen.getByRole('link', { name: '个人美元钱包' }))
-    .toHaveAttribute('href', `/billing-accounts/${personalAccount}`)
-  await expect.element(screen.getByText('第一企业发放')).toBeVisible()
-  await expect
-    .element(screen.getByRole('cell', { name: /2\.00积分/ }))
+    .element(screen.getByRole('heading', { name: user.display_name }))
     .toBeVisible()
-  await expect.element(screen.getByText(/102\.00积分/)).toBeVisible()
+  await expect
+    .element(screen.getByText(user.email, { exact: true }))
+    .toBeVisible()
+  await expect
+    .element(screen.getByRole('button', { name: '复制 ' + user.id }))
+    .toBeVisible()
+  const usd = screen.getByRole('row', { name: /个人美元钱包/ })
+  await expect
+    .element(usd.getByRole('link', { name: '个人美元钱包' }))
+    .toHaveAttribute('href', `/billing-accounts/${personalAccount}`)
+  await expect
+    .element(usd.getByRole('cell', { name: '0.00', exact: true }))
+    .toBeVisible()
+  const cny = screen.getByRole('row', { name: /个人人民币钱包/ })
+  await expect
+    .element(cny.getByRole('link', { name: '个人人民币钱包' }))
+    .toHaveAttribute('href', `/billing-accounts/${secondPersonalAccount}`)
+  await expect
+    .element(cny.getByRole('cell', { name: '—', exact: true }))
+    .toBeVisible()
+  await expect.element(cny.getByText('停用', { exact: true })).toBeVisible()
+
+  const first = screen.getByRole('row', { name: /第一企业积分钱包/ })
+  await expect.element(first.getByText('未分配额度')).toBeVisible()
+  expect(
+    first.getByRole('cell', { name: '—', exact: true }).all()
+  ).toHaveLength(3)
+  const second = screen.getByRole('row', { name: /第二企业积分钱包/ })
+  await expect
+    .element(second.getByRole('link', { name: '第二企业', exact: true }))
+    .toHaveAttribute('href', `/organizations/${secondOrg}`)
+  await expect
+    .element(second.getByRole('link', { name: '第二企业积分钱包' }))
+    .toHaveAttribute('href', `/billing-accounts/${secondAccount}`)
+  await expect.element(second.getByText('可用额度为零')).toBeVisible()
+  for (const [header, amount] of [
+    ['当前可用额度', '0.00'],
+    ['已用额度', '13.00'],
+    ['累计发放额度', '113.00'],
+  ]) {
+    const column = screen.getByText(header, { exact: true })
+    const cell = column.element() as HTMLTableCellElement
+    await expect
+      .element(second.getByRole('cell').nth(cell.cellIndex))
+      .toHaveTextContent(amount + '积分')
+  }
   expect(router.state.location.pathname).toBe(`/users/${user.id}`)
   expect(adminServer.requestsTo(allocationQuery(personalAccount))).toHaveLength(
     0
   )
+  expect(adminServer.requestsTo(allocationQuery(firstAccount))).toHaveLength(0)
   expect(adminServer.requestsTo(allocationQuery(secondAccount))).toHaveLength(0)
 
-  await userEvent.click(screen.getByRole('combobox', { name: '选择企业' }))
-  await userEvent.click(screen.getByRole('option', { name: '第二企业' }))
+  await userEvent.click(second.getByRole('button', { name: '额度明细' }))
   await expect.element(screen.getByText('第二企业发放')).toBeVisible()
-  await expect.element(screen.getByText('第一企业发放')).not.toBeInTheDocument()
   expect(
     adminServer.requestsTo(allocationQuery(secondAccount)).at(-1)?.params
       .member_id
   ).toBe(secondMember)
 })
 
-it('opens the same user from an enterprise with that enterprise selected and can show a former membership', async () => {
+it('prioritizes the enterprise used to open the user and queries former allocations by the original membership', async () => {
   const { screen, router } = await renderApp(
     `/organizations/${secondOrg}?tab=members`
   )
   await userEvent.click(screen.getByRole('link', { name: user.display_name }))
-  await expect.element(screen.getByText('第二企业发放')).toBeVisible()
-  await expect
-    .element(screen.getByRole('combobox', { name: '选择企业' }))
-    .toHaveTextContent('第二企业')
+  const second = screen.getByRole('row', { name: /第二企业积分钱包/ })
+  await expect.element(second).toBeVisible()
+  const currentRows = second
+    .getByRole('link', { name: '第二企业', exact: true })
+    .element()
+    .closest('tbody')!
+  expect(currentRows.rows[0]?.textContent).toContain('第二企业')
   expect(router.state.location.pathname).toBe(`/users/${user.id}`)
   expect(router.state.location.search).toMatchObject({ orgId: secondOrg })
-  expect(adminServer.requestsTo(allocationQuery(firstAccount))).toHaveLength(0)
+  await expect
+    .element(screen.getByRole('row', { name: new RegExp(formerMember) }))
+    .not.toBeInTheDocument()
 
-  await userEvent.click(screen.getByRole('combobox', { name: '成员资格' }))
+  await userEvent.click(screen.getByText('历史资格', { exact: true }))
+  const former = screen.getByRole('row', { name: new RegExp(formerMember) })
   await userEvent.click(
-    screen.getByRole('option', { name: `历史资格 ${formerMember}` })
+    former.getByRole('button', { name: `额度明细 · 历史资格 ${formerMember}` })
   )
+  await expect
+    .element(
+      screen
+        .getByRole('dialog')
+        .getByText(`历史资格 ${formerMember}`, { exact: true })
+    )
+    .toBeVisible()
   await expect.element(screen.getByText('第二企业历史发放')).toBeVisible()
   await expect
     .element(screen.getByRole('cell', { name: '已收回' }))
@@ -236,12 +313,13 @@ it('lets administrators distinguish enterprises with identical display names bef
   }))
   const { screen } = await renderApp(`/users/${user.id}`)
   await expect
-    .element(screen.getByRole('combobox', { name: '选择企业' }))
-    .toHaveTextContent('同名团队（team-north）')
-  await userEvent.click(screen.getByRole('combobox', { name: '选择企业' }))
-  await userEvent.click(
-    screen.getByRole('option', { name: '同名团队（team-south）' })
-  )
+    .element(screen.getByRole('link', { name: '同名团队（team-north）' }))
+    .toHaveAttribute('href', `/organizations/${firstOrg}`)
+  const south = screen.getByRole('row', { name: /team-south/ })
+  await expect
+    .element(south.getByRole('link', { name: '同名团队（team-south）' }))
+    .toHaveAttribute('href', `/organizations/${secondOrg}`)
+  await userEvent.click(south.getByRole('button', { name: '额度明细' }))
   await expect.element(screen.getByText('第二企业发放')).toBeVisible()
 })
 
@@ -303,6 +381,7 @@ it('shows legacy non-managed enterprise account links, normalizes uppercase orgI
               currency: 'POINTS',
               enabled: true,
               enterprise_managed: true,
+              member_quota: { status: 'UNAVAILABLE' },
             },
             {
               id: altAccount,
@@ -310,6 +389,12 @@ it('shows legacy non-managed enterprise account links, normalizes uppercase orgI
               currency: 'USD',
               enabled: true,
               enterprise_managed: true,
+              member_quota: {
+                status: 'ASSIGNED',
+                available_atoms: points(7),
+                spent_atoms: '0',
+                total_granted_atoms: points(7),
+              },
             },
           ],
         },
@@ -377,7 +462,12 @@ it('shows legacy non-managed enterprise account links, normalizes uppercase orgI
   const { screen, router } = await renderApp(
     `/users/${user.id}?orgId=${legacyOrg.toUpperCase()}`
   )
-  await expect.element(screen.getByText('该企业暂无托管计费账户')).toBeVisible()
+  await expect
+    .element(
+      screen.getByRole('row', { name: /传统企业美元钱包/ }).getByText('未托管')
+    )
+    .toBeVisible()
+  expect(router.state.location.search).toMatchObject({ orgId: legacyOrg })
   await expect
     .element(screen.getByRole('link', { name: '传统企业美元钱包' }))
     .toHaveAttribute('href', `/billing-accounts/${legacyAccount}`)
@@ -387,11 +477,19 @@ it('shows legacy non-managed enterprise account links, normalizes uppercase orgI
     params: { userId: user.id },
     search: { orgId: secondOrg.toUpperCase() },
   })
-  await expect.element(screen.getByText('第二企业发放')).toBeVisible()
-  await userEvent.click(screen.getByRole('combobox', { name: '企业计费账户' }))
-  await userEvent.click(
-    screen.getByRole('option', { name: '第二企业辅钱包（USD）' })
+  const main = screen.getByRole('row', { name: /第二企业主钱包/ })
+  const alt = screen.getByRole('row', { name: /第二企业辅钱包/ })
+  await expect.element(main.getByText('积分', { exact: true })).toBeVisible()
+  await expect.element(main.getByText('额度暂不可用')).toBeVisible()
+  expect(main.getByRole('cell', { name: '—', exact: true }).all()).toHaveLength(
+    3
   )
+  const availableColumn = screen.getByText('当前可用额度', { exact: true })
+  const availableCell = availableColumn.element() as HTMLTableCellElement
+  await expect
+    .element(alt.getByRole('cell').nth(availableCell.cellIndex))
+    .toHaveTextContent('7.00USD')
+  await userEvent.click(alt.getByRole('button', { name: '额度明细' }))
   await expect.element(screen.getByText('辅钱包发放')).toBeVisible()
 
   await router.navigate({
@@ -399,8 +497,41 @@ it('shows legacy non-managed enterprise account links, normalizes uppercase orgI
     params: { userId: secondUser.id },
     search: { orgId: secondOrg },
   })
-  await expect.element(screen.getByText('第二企业发放')).toBeVisible()
   await expect
-    .element(screen.getByRole('combobox', { name: '企业计费账户' }))
-    .toHaveTextContent('第二企业主钱包（积分）')
+    .element(screen.getByRole('heading', { name: secondUser.display_name }))
+    .toBeVisible()
+  await expect.element(screen.getByText('辅钱包发放')).not.toBeInTheDocument()
+  await userEvent.click(main.getByRole('button', { name: '额度明细' }))
+  await expect.element(screen.getByText('第二企业发放')).toBeVisible()
+})
+
+it('shows preserved quota as unusable after a user is promoted to platform administrator', async () => {
+  const organization = userOrganizations.find((item) => item.id === secondOrg)!
+  adminServer.on(`GET /users/${user.id}`, () => ({
+    body: {
+      user: { ...user, is_platform_admin: true },
+      organizations: [
+        {
+          ...organization,
+          billing_accounts: [
+            {
+              ...organization.billing_accounts[0],
+              member_quota: {
+                status: 'ASSIGNED',
+                available_atoms: points(100),
+                spent_atoms: points(13),
+                total_granted_atoms: points(113),
+              },
+            },
+          ],
+        },
+      ],
+    },
+  }))
+  const { screen } = await renderApp(`/users/${user.id}`)
+  const account = screen.getByRole('row', { name: /第二企业积分钱包/ })
+  await expect.element(account.getByText('平台管理员不可使用')).toBeVisible()
+  await expect
+    .element(account.getByRole('cell', { name: '100.00积分', exact: true }))
+    .toBeVisible()
 })

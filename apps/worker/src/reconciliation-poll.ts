@@ -73,6 +73,7 @@ export function createReconciliationPoller(
   accounting: Pick<Accounting, "polls" | "claimPollPage" | "recordPoll">,
   inbox: Inbox,
   env: Record<string, string | undefined> = process.env,
+  transportOverride?: Parameters<typeof fetchSupplierAccountingBody>[0],
 ) {
   let transport: ReturnType<typeof createTransport> | undefined;
   let cursor = 0;
@@ -83,9 +84,12 @@ export function createReconciliationPoller(
       const connections = await accounting.polls();
       let requested = 0;
       let imported = 0;
-      for (let count = 0; count < Math.min(limit, connections.length) && !stop.aborted; count++) {
-        const connection = connections[cursor % connections.length]!;
-        cursor = (cursor + 1) % connections.length;
+      const queue = connections.map((_, index) => (cursor + index) % connections.length);
+      const seen = new Set<string>();
+      for (let count = 0; count < limit && count < queue.length && !stop.aborted; count++) {
+        const index = queue[count]!;
+        const connection = connections[index]!;
+        cursor = (index + 1) % connections.length;
         const record = (error: string | null) =>
           accounting.recordPoll(connection.id, connection.revision, error ? "FAILED" : "OK", error);
         const connector = connectorFor(connection, env);
@@ -110,16 +114,20 @@ export function createReconciliationPoller(
             )
           : null;
         if ((!page && !attempt) || stop.aborted) continue;
+        if (attempt) {
+          if (seen.has(attempt.attempt_id)) continue;
+          seen.add(attempt.attempt_id);
+        }
         const url = new URL(endpoint);
         if (page && page.cursor !== null && settings.page)
           url.searchParams.set(settings.page.cursor_parameter, page.cursor);
         if (attempt)
           url.searchParams.set(settings.request_id_parameter, attempt.provider_request_id);
         requested++;
-        transport ??= createTransport();
+        const client = transportOverride ?? (transport ??= createTransport());
         try {
           const body = await fetchSupplierAccountingBody(
-            transport,
+            client,
             url,
             token,
             settings.timeout_ms,
@@ -165,6 +173,12 @@ export function createReconciliationPoller(
               attempt,
             );
             if (result.status === "accepted") imported++;
+            if (
+              result.status === "accepted" ||
+              result.status === "replayed" ||
+              result.status === "matched_terminal"
+            )
+              queue.push(index);
             await record(
               result.status === "accepted" ||
                 result.status === "replayed" ||

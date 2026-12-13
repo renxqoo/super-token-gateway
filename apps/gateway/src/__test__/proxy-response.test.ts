@@ -11,13 +11,17 @@ import { GatewayError } from "@gateway/contracts";
 import type { AdapterOverrides } from "@gateway/ledger";
 import { invokeInference, jsonBody } from "./proxy-response-harness.ts";
 
-test("unary post-dispatch client disconnect settles within grace window and returns 499", async () => {
+test("unary post-dispatch client disconnect preserves cost for review within grace window and returns 499", async () => {
   const response = await invokeInference(jsonBody, { cancel: true, delayMs: 25 });
   expect({ status: response.status, finalized: response.finalized }, response.wire).toEqual({
     status: 499,
-    finalized: ["SETTLED"],
+    finalized: ["UNKNOWN"],
   });
-  expect(response.settledUsages).toEqual([{ input_tokens: "3", output_tokens: "2" }]);
+  expect(response.settledUsages).toEqual([]);
+  expect(response.deliveryReviews[0]).toMatchObject({
+    reason: "NO_OUTPUT",
+    measured: { usage: { input_tokens: "3", output_tokens: "2" } },
+  });
   expect(response.transportCancelled).toBe(false);
 });
 
@@ -319,7 +323,7 @@ test.each(chatStreamUsageCases)(
   },
 );
 
-test("an explicit zero metered output settles for an empty single choice", async () => {
+test("an empty single choice with explicit zero output retains provider usage for review", async () => {
   const response = await invokeInference(
     jsonBody
       .replace('"completion_tokens":2', '"completion_tokens":0')
@@ -329,7 +333,11 @@ test("an explicit zero metered output settles for an empty single choice", async
     },
   );
   expect(response.status, response.wire).toBe(200);
-  expect(response.finalized).toEqual(["SETTLED"]);
+  expect(response.finalized).toEqual(["UNKNOWN"]);
+  expect(response.deliveryReviews[0]).toMatchObject({
+    reason: "NO_OUTPUT",
+    measured: { usage: { input_tokens: "3", output_tokens: "0" } },
+  });
 });
 
 test("symptom: Anthropic SSE ignores provisional output_tokens in strict mode and estimates plaintext output while keeping input_tokens by default", async () => {
@@ -451,7 +459,11 @@ test("Responses accepts an explicitly local shell", async () => {
     },
   );
   expect(response.status, response.wire).toBe(200);
-  expect(response.finalized).toEqual(["SETTLED"]);
+  expect(response.finalized).toEqual(["UNKNOWN"]);
+  expect(response.deliveryReviews[0]).toMatchObject({
+    reason: "NO_OUTPUT",
+    measured: { usage: { input_tokens: "3", output_tokens: "0" } },
+  });
 });
 
 test.each([false, true])(

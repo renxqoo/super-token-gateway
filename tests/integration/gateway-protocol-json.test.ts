@@ -250,3 +250,57 @@ test("symptom: public JSON object requests lose their object constraint between 
     }
   });
 });
+
+test("property: Gemini resource routes dispatch a supported thinking level once and reject zero budget without a hold", async () => {
+  await withBuiltinProviderFixture(async ({ runtime, key, addModel, requests }) => {
+    for (const provider of ["gemini", "vertex"]) {
+      const model = "resource-" + provider;
+      await addModel(
+        model,
+        [{ provider, upstreamModel: "models/gemini-3.8-flash", scenario: {} }],
+        ["gemini"],
+      );
+      for (const method of ["generateContent", "streamGenerateContent"]) {
+        for (const allowed of [true, false]) {
+          const before = requests.length;
+          const thinkingConfig = allowed ? { thinkingLevel: "LOW" } : { thinkingBudget: 0 };
+          const response = await runtime.publicApp.fetch(
+            new Request("http://gw.local/v1beta/models/" + model + ":" + method, {
+              method: "POST",
+              headers: { authorization: "Bearer " + key, "content-type": "application/json" },
+              body: JSON.stringify({
+                contents: [{ role: "user", parts: [{ text: "Hi" }] }],
+                generationConfig: { thinkingConfig },
+              }),
+            }),
+          );
+          const wire = await response.text();
+          const label = JSON.stringify({ provider, method, thinkingConfig, wire });
+          const id = response.headers.get("x-request-id");
+          expect(id, label).toBeTruthy();
+          const billing = await runtime.queries.getRequestBilling(id!);
+          if (allowed) {
+            expect(response.status, label).toBe(200);
+            expect(requests, label).toHaveLength(before + 1);
+            const sent = requests.at(-1)!;
+            expect(sent.path, label).toEndWith("/models/gemini-3.8-flash:" + method);
+            expect(sent.body.generationConfig, label).toMatchObject({ thinkingConfig });
+            expect(billing.hold?.state, label).toBe("SETTLED");
+            expect(billing.charge?.usage.output_tokens, label).toBe("5");
+          } else {
+            expect(response.status, label).toBe(422);
+            expect(wire, label).toContain("unsupported_capability");
+            expect(requests, label).toHaveLength(before);
+            expect(billing.hold, label).toBeNull();
+            expect(billing.charge, label).toBeNull();
+          }
+        }
+      }
+    }
+    expect(await runtime.ledger.auditConservation()).toMatchObject({
+      ok: true,
+      open_holds: 0,
+      unknown_holds: 0,
+    });
+  });
+});

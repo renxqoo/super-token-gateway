@@ -1,3 +1,5 @@
+import { SupplierCellBlocked, retryOutsideCustomerLocks } from "./supplier-cell-locks.ts";
+import { initialSupplierHold } from "./supplier-reservations.ts";
 import type { SQL } from "bun";
 import { SERVICE_POINTS } from "@gateway/kernel";
 import { earliestExpiryOf, type ActiveSupplierLease, type ActiveWalletLease } from "./leases.ts";
@@ -11,7 +13,6 @@ import type {
 import type { LeaseManager } from "./lease-manager.ts";
 import { flushDirtyKeySpends } from "./key-spend.ts";
 import {
-  CELL_COUNT,
   SETTLEMENT_LANES,
   SUPPLIER_CELLS_PER_LANE,
   MAX_ATOMS,
@@ -24,6 +25,7 @@ import {
   toCellRow,
   insertJournalLines,
   holdTemporarilyUnavailable,
+  riskBudgetRefusal,
   classifyLedgerStatementCancellation,
   isRetryableLedgerTransactionError,
   expireLotsInMemory,
@@ -34,9 +36,17 @@ import {
   lotExpired,
 } from "./funds.ts";
 
-import { lockFundedSupplierCell, lockTransactionalHoldState } from "./transactional-hold-state.ts";
+import {
+  lockTransactionalHoldState,
+  type SupplierFundingLock,
+} from "./transactional-hold-state.ts";
 import { readEnterpriseFunding } from "./enterprise-allocations.ts";
-import { readSupplierFundingRevision, validateSupplierFundingHint } from "./supplier-funds.ts";
+import { readSupplierFundingRevision } from "./supplier-funds.ts";
+import {
+  gatherSupplierCell,
+  pickFundedSupplierCell,
+  supplierFundingShortfall,
+} from "./supplier-coverage.ts";
 import { allocateOrClampCustomerHold } from "./hold-clamping.ts";
 
 const DEMAND_WINDOW_MS = 2000;
@@ -67,7 +77,6 @@ export function createTransactionalHoldBatch(
   enqueueContended?: (input: AcquireHoldInput) => Promise<AcquireHoldResult>,
 ) {
   const cellOffsets = new Bun.CryptoHasher("sha256").update(leases.nodeId).digest();
-  let batchCellCursor = 0;
   const recentWalletHits = new Map<string, { count: number; windowStart: number }>();
   const recentSupplierHits = new Map<string, { count: number; windowStart: number }>();
   const demandWindowMs =
@@ -77,7 +86,7 @@ export function createTransactionalHoldBatch(
 
   let pruneDemandAt = 0;
 
-  async function acquireBatch(items: AcquireHoldInput[], retryContended: boolean) {
+  async function acquireBatch(items: AcquireHoldInput[], fundingLock: SupplierFundingLock) {
     const retry: number[] = [];
     const results = Array.from<AcquireHoldResult>({ length: items.length });
     const parsed = items.map((item) => ({
@@ -91,9 +100,6 @@ export function createTransactionalHoldBatch(
       ...new Set(items.flatMap((item) => (item.api_key_id ? [item.api_key_id] : []))),
     ].sort();
     const supplierAccounts = [...new Set(items.map((i) => i.supplier_account_id))];
-    const idempotencyKeys = items
-      .filter((i) => i.idempotency_key !== null)
-      .map((i) => i.idempotency_key!);
 
     const createdWalletLeases: ActiveWalletLease[] = [];
     const createdSupplierLeases: ActiveSupplierLease[] = [];
@@ -119,6 +125,7 @@ export function createTransactionalHoldBatch(
         activeAccounts,
         keySpendsById,
         cellsByAcctCur,
+        rootsByAcctCur,
         targetCells,
         allCells,
         allLots,
@@ -128,11 +135,9 @@ export function createTransactionalHoldBatch(
         tx,
         billingAccountIds,
         supplierAccounts,
-        batchCellCursor: () => batchCellCursor++,
         cellOffsets,
         items,
-        retryContended,
-        idempotencyKeys,
+        fundingLock,
       });
 
       const nowMs = Date.now();
@@ -289,52 +294,45 @@ export function createTransactionalHoldBatch(
         const sameLane = (cell: SupplierCellRow) =>
           cell.cell >= firstCell && cell.cell < firstCell + SUPPLIER_CELLS_PER_LANE;
         const acctCells = cellsByAcctCur.get(acctCurKey) ?? [];
-        const pickCell = (list: SupplierCellRow[]): SupplierCellRow | undefined => {
-          if (list.length === 0) return undefined;
-          const start = preferredCell(item.attempt_id);
-          for (let offset = 0; offset < list.length; offset++) {
-            const candidate = list[(start + offset) % list.length]!;
-            if (candidate.balance_atoms - candidate.reserved_atoms >= supplierAtoms) {
-              return candidate;
-            }
-          }
-          return undefined;
-        };
-        let chosenCell = pickCell(acctCells.filter(sameLane)) ?? pickCell(acctCells);
+        const preferred = preferredCell(item.attempt_id);
+        let chosenCell =
+          fundingLock === "account"
+            ? await gatherSupplierCell(
+                tx,
+                acctCells,
+                rootsByAcctCur.get(acctCurKey),
+                supplierAtoms,
+                preferred,
+              )
+            : (pickFundedSupplierCell(acctCells.filter(sameLane), supplierAtoms, preferred) ??
+              pickFundedSupplierCell(acctCells, supplierAtoms, preferred));
         const hint = item.supplier_funding_hint;
-        const funding =
+        const recentDenial =
           hint &&
-          (await validateSupplierFundingHint(
-            tx,
-            item.supplier_account_id,
-            item.supplier_currency,
-            supplierAtoms,
-            hint,
-          ));
-        if (!chosenCell && funding && !funding.funded && funding.revision === hint?.revision) {
-          results[i] = {
-            ok: false,
-            code: "supplier_insufficient_balance",
-            message: "Supplier funding cells lack sufficient balance",
-          };
-          continue;
-        }
+          hint.expires_at_epoch_ms > Date.now() &&
+          supplierAtoms >= BigInt(hint.rejected_atoms);
         const priorUnfundedQuote = smallestUnfundedQuote.get(acctCurKey);
         if (
           !chosenCell &&
-          (retryContended || priorUnfundedQuote === undefined || supplierAtoms < priorUnfundedQuote)
+          (fundingLock === "funded_cell" ||
+            (fundingLock === "lane" &&
+              !recentDenial &&
+              (priorUnfundedQuote === undefined || supplierAtoms < priorUnfundedQuote)))
         ) {
-          const [extra] = retryContended
-            ? await lockFundedSupplierCell(tx, item, supplierAtoms)
-            : await tx`
+          const select = tx`
             SELECT account_id, currency, cell, balance_atoms::text, reserved_atoms::text, spent_atoms::text, revision::text
             FROM public.supplier_cells
             WHERE account_id = ${item.supplier_account_id} AND currency = ${item.supplier_currency}
               AND cell <> ALL(${[...targetCells, ...acctCells.map((cell) => cell.cell)]}::smallint[])
               AND balance_atoms - reserved_atoms >= ${supplierAtoms.toString()}::numeric
             ORDER BY (cell < ${firstCell} OR cell >= ${firstCell + SUPPLIER_CELLS_PER_LANE}), cell
-            LIMIT 1 FOR NO KEY UPDATE SKIP LOCKED
+            LIMIT 1
           `;
+          const [extra] = await tx`${select} FOR NO KEY UPDATE SKIP LOCKED`;
+          if (!extra && fundingLock === "funded_cell") {
+            const [busy] = await select;
+            if (busy) throw new SupplierCellBlocked(toCellRow(busy));
+          }
           if (extra) {
             chosenCell = toCellRow(extra);
             allCells.push(chosenCell);
@@ -344,23 +342,25 @@ export function createTransactionalHoldBatch(
             smallestUnfundedQuote.set(acctCurKey, supplierAtoms);
           }
         }
-        if (!chosenCell) {
-          const defer = !retryContended && acctCells.length < CELL_COUNT;
-          if (defer) retry.push(i);
+        if (
+          !chosenCell ||
+          (fundingLock === "funded_cell" && plan.some(({ lot }) => lotExpired(lot)))
+        ) {
+          if (fundingLock !== "account") {
+            retry.push(i);
+            results[i] = holdTemporarilyUnavailable();
+            continue;
+          }
           results[i] = {
             ok: false,
             code: "supplier_insufficient_balance",
-            message: "Supplier funding cells lack sufficient balance",
-            ...(!defer && {
-              funding: {
-                revision: await readSupplierFundingRevision(
-                  tx,
-                  item.supplier_account_id,
-                  item.supplier_currency,
-                ),
-                rejected_atoms: supplierAtoms.toString(),
-              },
-            }),
+            message: "Supplier account lacks sufficient available balance",
+            funding: supplierFundingShortfall(
+              acctCells,
+              rootsByAcctCur.get(acctCurKey),
+              supplierAtoms,
+              effectiveOutputBound,
+            ),
           };
           continue;
         }
@@ -388,42 +388,12 @@ export function createTransactionalHoldBatch(
         chosenCell.revision += 1n;
         chosenCell.dirty = true;
 
-        const supplierHold: SupplierHoldEntry = {
-          attempt_id: item.attempt_id,
-          ...(item.usage_authorization && {
-            usage_authorization: {
-              ...item.usage_authorization,
-              ...(effectiveOutputBound !== undefined && {
-                output_tokens: String(effectiveOutputBound),
-              }),
-            },
-          }),
-          ...(item.supplier_cost_version_id
-            ? { cost_version_id: item.supplier_cost_version_id }
-            : {}),
-          ...(item.customer_price_version_id
-            ? {
-                customer_price_version_id: item.customer_price_version_id,
-                customer_price_adjustment: {
-                  override_id: item.pricing_override_id ?? null,
-                  discount_numerator: item.discount_numerator ?? null,
-                  discount_denominator: item.discount_denominator ?? null,
-                },
-              }
-            : {}),
-          ...(item.customer_pricing_snapshot
-            ? { customer_pricing_snapshot: item.customer_pricing_snapshot }
-            : {}),
-          ...(item.supplier_pricing_snapshot
-            ? { supplier_pricing_snapshot: item.supplier_pricing_snapshot }
-            : {}),
-          account_id: item.supplier_account_id,
-          channel_id: item.supplier_channel_id,
-          currency: item.supplier_currency,
-          cell: chosenCell.cell,
-          held_atoms: supplierAtoms.toString(),
-          state: "HELD",
-        };
+        const supplierHold = initialSupplierHold(
+          item,
+          chosenCell.cell,
+          supplierAtoms,
+          effectiveOutputBound,
+        );
 
         newHolds.push({
           request_id: item.request_id,
@@ -513,7 +483,13 @@ export function createTransactionalHoldBatch(
           held_atoms: customerAtoms.toString(),
           credit_atoms: creditPart.toString(),
           supplier_cell: chosenCell.cell,
-          ...(funding && { funding_revision: funding.revision }),
+          ...(hint && {
+            funding_revision: await readSupplierFundingRevision(
+              tx,
+              item.supplier_account_id,
+              item.supplier_currency,
+            ),
+          }),
           ...(effectiveOutputBound !== undefined
             ? { effective_output_bound: effectiveOutputBound }
             : {}),
@@ -761,14 +737,36 @@ export function createTransactionalHoldBatch(
     items: AcquireHoldInput[],
   ): Promise<(AcquireHoldResult | Promise<AcquireHoldResult>)[]> => {
     try {
-      const { results, retry } = await acquireBatch(items, !enqueueContended);
-      if (!enqueueContended || !retry.length) return results;
+      if (!enqueueContended) {
+        const { admission } = items[0]!;
+        const deadline = Math.min(performance.now() + 5000, admission?.deadline ?? Infinity);
+        return await retryOutsideCustomerLocks(
+          db,
+          async () => {
+            const single = await acquireBatch(items, "funded_cell");
+            if (!single.retry.length || admission?.signal.aborted || performance.now() >= deadline)
+              return single.results;
+            return (await acquireBatch(items, "account")).results;
+          },
+          deadline,
+          admission?.signal,
+        );
+      }
+      const { results, retry } = await acquireBatch(items, "lane");
+      if (!retry.length) return results;
       const deferred = new Set(retry);
       return results.map((result, index) =>
         deferred.has(index) ? enqueueContended(items[index]!) : result,
       );
     } catch (error) {
-      if (!isRetryableLedgerTransactionError(error)) throw error;
+      const refusal = riskBudgetRefusal(error);
+      if (refusal && items.length === 1) return [refusal];
+      if (
+        !refusal &&
+        !(error instanceof SupplierCellBlocked) &&
+        !isRetryableLedgerTransactionError(error)
+      )
+        throw error;
       return items.map((item) =>
         enqueueContended ? enqueueContended(item) : holdTemporarilyUnavailable(),
       );

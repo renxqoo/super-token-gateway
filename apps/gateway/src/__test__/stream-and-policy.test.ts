@@ -10,7 +10,7 @@ import { handleInferenceRequest } from "../proxy.ts";
 import { resolveInferenceRoutingPolicy } from "../inference/routing-policy.ts";
 import { createRouteInput } from "../inference/policy.ts";
 import { createInferenceResources } from "../inference/resources.ts";
-import { createInferenceTelemetry } from "../inference/telemetry.ts";
+import { InferenceTelemetry } from "../inference/telemetry.ts";
 import { createChannelSigner } from "../inference/ai.ts";
 import type { InferenceRequest, ProxyDependencies } from "../inference/types.ts";
 import { MeteredRequestError, planDeclarativeRequest } from "@gateway/ai";
@@ -108,7 +108,7 @@ test("createRouteInput skips resources.link and transformRequestTexts synchronou
     flags: "01",
     traceparent: `00-${"0".repeat(32)}-${"0".repeat(16)}-01`,
   };
-  const telemetry = createInferenceTelemetry(deps, "chat", "req-1", trace, performance.now());
+  const telemetry = new InferenceTelemetry(deps, "chat", "req-1", trace, performance.now());
   const request: InferenceRequest = {
     c: {
       req: { raw, query: () => undefined },

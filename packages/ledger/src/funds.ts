@@ -21,21 +21,6 @@ export function pgTextArray(items: readonly (string | null)[]): string {
   return encoded + "}";
 }
 
-const jsonStringCache = new Map<string, string>();
-
-export function jsonQuote(value: string): string {
-  if (value.length === 0) return '""';
-  const cached = jsonStringCache.get(value);
-  if (cached !== undefined) return cached;
-  const quoted = JSON.stringify(value);
-  if (jsonStringCache.size >= 2048) jsonStringCache.clear();
-  jsonStringCache.set(value, quoted);
-  return quoted;
-}
-
-export function jsonNullable(value: string | null | undefined): string {
-  return value === null || value === undefined ? "null" : `"${value}"`;
-}
 export type WalletRow = {
   id: string;
   billing_account_id: string;
@@ -183,6 +168,15 @@ export function postgresState(error: unknown): string | undefined {
   return error instanceof Error && "errno" in error && typeof error.errno === "string"
     ? error.errno
     : undefined;
+}
+
+export function riskBudgetRefusal(error: unknown) {
+  if (postgresState(error) !== "PGR01") return null;
+  return {
+    ok: false,
+    code: "risk_budget_exhausted",
+    message: "Inference cost budget exhausted",
+  } as const;
 }
 
 const TRANSIENT_PG_STATES = new Set(["40P01", "40001", "55P03"]);

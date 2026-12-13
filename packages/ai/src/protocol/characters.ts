@@ -4,6 +4,7 @@ import { stringifyExact } from "./json.ts";
 import { geminiAudioFormat, inlineAudioTokenEstimate } from "./request-audio.ts";
 import { isMessageExtension, messageEnvelopeFields } from "./request-policy.ts";
 import { openAITextHistoryMetadata, textPartHistoryMetadata } from "./request-text-history.ts";
+import { isResponsesToolResult } from "./responses-tools.ts";
 function textCharacters(value: unknown): number | undefined {
   if (typeof value !== "string") return undefined;
   let characters = 0;
@@ -102,7 +103,7 @@ export function requestCharacters(
         textCharacters(rawInput) ??
         sumCharacters(rawInput, (entry) => {
           const item = optionalObject(entry);
-          if (item.type === "function_call_output") return contentCharacters(item.output);
+          if (isResponsesToolResult(item.type)) return contentCharacters(item.output);
           if (["function_call", "item_reference", "reasoning"].includes(String(item.type)))
             return 0;
           return contentCharacters(item.content);
@@ -182,6 +183,28 @@ function collectTokenUnits(value: unknown): number {
   return total;
 }
 
+function geminiPartTokenUnits(entry: unknown): number {
+  const part = optionalObject(entry);
+  const call = part.functionCall ?? part.function_call;
+  const response = part.functionResponse ?? part.function_response;
+  if (!call && !response) return collectTokenUnits(entry);
+  let total = 0;
+  for (const child of Object.values(part)) {
+    if (child !== call && child !== response) {
+      total += collectTokenUnits(child);
+      continue;
+    }
+    const payload = child === call ? "args" : "response";
+    for (const [key, value] of Object.entries(optionalObject(child))) {
+      total +=
+        key === payload && value !== null && value !== undefined
+          ? estimateTextTokens(stringifyExact(value))
+          : collectTokenUnits(value);
+    }
+  }
+  return total;
+}
+
 function attachmentDataTokenUnits(value: unknown): number {
   let total = 0;
   for (const [key, child] of Object.entries(optionalObject(value))) {
@@ -224,7 +247,7 @@ function contentTokenUnits(
         const mime = inline.mimeType ?? inline.mime_type;
         const format = typeof mime === "string" ? geminiAudioFormat(mime) : undefined;
         media.tokens += format ? inlineAudioTokenEstimate(format, inline.data) : 256;
-      } else total += collectTokenUnits(entry);
+      } else total += geminiPartTokenUnits(entry);
       continue;
     }
     if (part.type === "image" || part.type === "image_url" || part.type === "input_image") {
@@ -247,6 +270,14 @@ function contentTokenUnits(
         (part.type === "tool_result" || part.type === "search_result")
       ) {
         total += contentTokenUnits(child, protocol, media, omitMessageExtensions);
+      } else if (
+        protocol === "messages" &&
+        (part.type === "tool_use" || part.type === "server_tool_use") &&
+        key === "input" &&
+        child !== null &&
+        child !== undefined
+      ) {
+        total += estimateTextTokens(stringifyExact(child));
       } else if (part.type === "input_audio" && key === "input_audio") {
         const audio = optionalObject(child);
         media.tokens += inlineAudioTokenEstimate(
@@ -291,7 +322,7 @@ function turnTokenUnits(
       continue;
     if (
       (protocol === "gemini" ? key === "parts" : key === "content") ||
-      (protocol === "responses" && turn.type === "function_call_output" && key === "output")
+      (protocol === "responses" && isResponsesToolResult(turn.type) && key === "output")
     )
       total += contentTokenUnits(child, protocol, media, omitMessageExtensions);
     else total += collectTokenUnits(child);
@@ -311,23 +342,33 @@ function requestTurnTokenUnits(
   return total;
 }
 
-function structuredOutputSchema(operation: Operation, body: Record<string, unknown>): unknown {
-  if (operation === "chat")
-    return optionalObject(optionalObject(body.response_format).json_schema).schema;
-  if (operation === "responses") return optionalObject(optionalObject(body.text).format).schema;
+function structuredOutputTokens(operation: Operation, body: Record<string, unknown>): number {
+  if (operation === "chat" || operation === "responses") {
+    const format =
+      operation === "chat"
+        ? optionalObject(optionalObject(body.response_format).json_schema)
+        : optionalObject(optionalObject(body.text).format);
+    if (format.schema === undefined || format.schema === null) return 0;
+    return (
+      estimateTextTokens(stringifyExact(format.schema)) +
+      collectTokenUnits(format.name) +
+      collectTokenUnits(format.description)
+    );
+  }
+  let schema: unknown;
   if (operation === "messages")
-    return optionalObject(optionalObject(body.output_config).format).schema;
+    schema = optionalObject(optionalObject(body.output_config).format).schema;
   if (operation === "gemini") {
     const config = optionalObject(body.generationConfig ?? body.generation_config);
     const format = optionalObject(config.responseFormat ?? config.response_format);
-    return (
+    schema =
       optionalObject(format.text).schema ??
       config.responseJsonSchema ??
       config.response_json_schema ??
       config.responseSchema ??
-      config.response_schema
-    );
+      config.response_schema;
   }
+  return schema === undefined || schema === null ? 0 : estimateTextTokens(stringifyExact(schema));
 }
 
 export function measureRequestInputTokens(
@@ -353,8 +394,9 @@ export function measureRequestInputTokens(
   if (isConversationalOperation(operation) && Array.isArray(body.tools) && body.tools.length > 0) {
     total += estimateTextTokens(stringifyExact(body.tools));
   }
-  const schema = structuredOutputSchema(operation, body);
-  if (schema !== undefined && schema !== null) total += estimateTextTokens(stringifyExact(schema));
+  if (operation === "chat" && Array.isArray(body.functions) && body.functions.length > 0)
+    total += estimateTextTokens(stringifyExact(body.functions));
+  total += structuredOutputTokens(operation, body);
   return { visibleTokens: total, mediaEstimateTokens: media.tokens };
 }
 

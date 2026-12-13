@@ -50,6 +50,12 @@ test.each(transitions)(
         apply(target, receiver, args) {
           const query: PromiseLike<unknown> = Reflect.apply(target, receiver, args);
           if (!parkNext || initial !== "settle") return query;
+          const template = args[0];
+          if (
+            !Array.isArray(template) ||
+            !String(template[0]).includes("public.commit_leased_batch")
+          )
+            return query;
           parkNext = false;
           return parkAfterCommit(query);
         },

@@ -52,13 +52,35 @@ type RunResult = {
   running: boolean
 }
 
+function playgroundModels(
+  models: MarketplaceModel[],
+  protocol: PlaygroundOperation,
+  selectedA: string | undefined,
+  modelB: string
+) {
+  const compatible = models.filter((item) => item.operations.includes(protocol))
+  const options =
+    compatible.length === 0
+      ? models
+      : [
+          ...compatible,
+          ...models.filter((item) => !item.operations.includes(protocol)),
+        ]
+  const defaultA = compatible[0]?.name ?? ''
+  const modelA = selectedA ?? defaultA
+  const targetA = modelA.trim() || defaultA
+  const defaultB =
+    compatible.find((item) => item.name !== targetA)?.name ?? defaultA
+  const targetB = modelB.trim() || defaultB || targetA
+  return { options, modelA, defaultA, defaultB, targetA, targetB }
+}
+
 function ModelPickerField({
   id,
   label,
   value,
   placeholder,
   models,
-  protocol,
   onChange,
 }: {
   id: string
@@ -66,25 +88,14 @@ function ModelPickerField({
   value: string
   placeholder: string
   models: MarketplaceModel[]
-  protocol: PlaygroundOperation
   onChange: (next: string) => void
 }) {
-  const compatible = models.filter((item) => item.operations.includes(protocol))
-  const ordered =
-    compatible.length > 0
-      ? [
-          ...compatible,
-          ...models.filter((item) => !item.operations.includes(protocol)),
-        ]
-      : models
-  const matchedOption = ordered.some((item) => item.name === value)
-    ? value
-    : undefined
+  const matchedOption = models.some((item) => item.name === value) ? value : ''
 
   return (
     <div className='grid min-w-0 gap-1.5'>
       <Label htmlFor={id}>{label}</Label>
-      {ordered.length > 0 && (
+      {models.length > 0 && (
         <Select value={matchedOption} onValueChange={onChange}>
           <SelectTrigger
             aria-label={`选择在线${label}`}
@@ -93,7 +104,7 @@ function ModelPickerField({
             <SelectValue placeholder='从在线模型目录选择…' />
           </SelectTrigger>
           <SelectContent>
-            {ordered.map((item) => (
+            {models.map((item) => (
               <SelectItem key={item.name} value={item.name}>
                 <span>
                   {item.display_name || item.name}（{item.name}）
@@ -151,10 +162,8 @@ function AccountPlayground({
     enabled: Boolean(accountId),
   })
 
-  const modelOptions = modelsQuery.data?.items ?? []
   const [protocol, setProtocol] = useState<PlaygroundOperation>('chat')
-  const [modelA, setModelA] = useState(initialModel ?? '')
-  const [touchedA, setTouchedA] = useState(Boolean(initialModel))
+  const [selectedA, setModelA] = useState(initialModel || undefined)
   const [modelB, setModelB] = useState('')
   const [compareMode, setCompareMode] = useState(false)
   const [suffix, setSuffix] = useState<RoutingSuffix>('')
@@ -185,15 +194,19 @@ function AccountPlayground({
   useEffect(() => () => abortRef.current?.abort(), [])
   const audioA = paneA.audioUrl
   const audioB = paneB.audioUrl
-  const defaultModelName =
-    modelOptions.find((item) => item.operations.includes(protocol))?.name ??
-    modelOptions[0]?.name ??
-    ''
-  useEffect(() => {
-    if (!touchedA && defaultModelName) {
-      setModelA(defaultModelName)
-    }
-  }, [touchedA, defaultModelName])
+  const {
+    options: modelOptions,
+    modelA,
+    defaultA,
+    defaultB,
+    targetA,
+    targetB,
+  } = playgroundModels(
+    modelsQuery.data?.items ?? [],
+    protocol,
+    selectedA,
+    modelB
+  )
   useEffect(() => {
     if (audioA) return () => URL.revokeObjectURL(audioA)
   }, [audioA])
@@ -279,7 +292,6 @@ function AccountPlayground({
       toast.error('当前没有可用的计费账户')
       return
     }
-    const targetA = modelA.trim() || modelOptions[0]?.name || ''
     if (!targetA) {
       toast.error('请选择或填写模型')
       return
@@ -294,11 +306,6 @@ function AccountPlayground({
       runSingle(targetA, setPaneA, controller.signal),
     ]
     if (compareMode && canStream) {
-      const targetB =
-        modelB.trim() ||
-        modelOptions[1]?.name ||
-        modelOptions[0]?.name ||
-        targetA
       tasks.push(runSingle(targetB, setPaneB, controller.signal))
     }
     try {
@@ -382,13 +389,9 @@ function AccountPlayground({
               id='cpg-model-a'
               label={compareMode && canStream ? '模型 A' : '模型'}
               value={modelA}
-              placeholder={defaultModelName || '选择或输入模型名'}
+              placeholder={defaultA || '选择或输入模型名'}
               models={modelOptions}
-              protocol={protocol}
-              onChange={(next) => {
-                setTouchedA(true)
-                setModelA(next)
-              }}
+              onChange={setModelA}
             />
             <datalist id='client-pg-models'>
               {modelOptions.map((item) => (
@@ -400,9 +403,8 @@ function AccountPlayground({
                 id='cpg-model-b'
                 label='模型 B'
                 value={modelB}
-                placeholder={modelOptions[1]?.name ?? '对比模型名'}
+                placeholder={defaultB || targetA || '对比模型名'}
                 models={modelOptions}
-                protocol={protocol}
                 onChange={setModelB}
               />
             )}
@@ -501,6 +503,7 @@ function AccountPlayground({
                     variant='outline'
                     disabled={
                       !accountId ||
+                      !targetA ||
                       !presetName.trim() ||
                       savePresetMutation.isPending
                     }
@@ -510,7 +513,7 @@ function AccountPlayground({
                         id: crypto.randomUUID(),
                         name: presetName.trim(),
                         protocol,
-                        model: modelA.trim() || modelOptions[0]?.name || '',
+                        model: targetA,
                         system_prompt: systemPrompt,
                         temperature: Number.isFinite(parsedTemp)
                           ? parsedTemp
@@ -536,7 +539,6 @@ function AccountPlayground({
                           className='cursor-pointer'
                           onClick={() => {
                             setProtocol(preset.protocol)
-                            setTouchedA(true)
                             setModelA(preset.model)
                             setSystemPrompt(preset.system_prompt)
                             setTemperature(String(preset.temperature))
@@ -606,14 +608,14 @@ function AccountPlayground({
               {
                 title:
                   compareMode && canStream
-                    ? `模型 A：${modelA || modelOptions[0]?.name || '未选择'}`
+                    ? `模型 A：${targetA || '未选择'}`
                     : '模型响应',
                 result: paneA,
               },
               ...(compareMode && canStream
                 ? [
                     {
-                      title: `模型 B：${modelB || modelOptions[1]?.name || modelOptions[0]?.name || '未选择'}`,
+                      title: `模型 B：${targetB || '未选择'}`,
                       result: paneB,
                     },
                   ]

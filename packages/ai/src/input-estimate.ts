@@ -111,6 +111,24 @@ function hasOnlyFields(record: Record<string, unknown>, allowed: ReadonlySet<str
   return true;
 }
 
+function matchesTextInputControl(
+  value: unknown,
+  control: NonNullable<TextInputControls[string]>,
+): boolean {
+  if (control === "boolean") return typeof value === "boolean";
+  if (control === "nonnegative_integer")
+    return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+  return control.some((allowed) => {
+    if (allowed === null) return value === null;
+    if (!isPlainObject(value)) return false;
+    const fields = Object.keys(allowed);
+    return (
+      Object.keys(value).length === fields.length &&
+      fields.every((key) => Object.hasOwn(value, key) && value[key] === allowed[key])
+    );
+  });
+}
+
 export function estimateTextChatInput(
   payload: Record<string, unknown>,
   body?: string,
@@ -128,19 +146,13 @@ export function estimateTextChatInput(
     return undefined;
   for (const key of Object.keys(payload)) {
     if (textChatFields.has(key)) continue;
-    if (!controls || !Object.hasOwn(controls, key)) return undefined;
-    const value = payload[key];
-    const type = controls[key];
-    if (type === "boolean" && typeof value === "boolean") continue;
+    const control = controls && Object.hasOwn(controls, key) ? controls[key] : undefined;
     if (
-      type === "nonnegative_integer" &&
-      typeof value === "number" &&
-      Number.isSafeInteger(value) &&
-      numberLiteral(payload, key) === undefined &&
-      value >= 0
+      control === undefined ||
+      numberLiteral(payload, key) !== undefined ||
+      !matchesTextInputControl(payload[key], control)
     )
-      continue;
-    return undefined;
+      return undefined;
   }
   const tools = payload.tools;
   let toolsLen = 0;

@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import {
+  responseAnswer,
   chat,
   gemini,
   geminiFields,
@@ -297,7 +298,7 @@ test.each([
   },
   {
     operation: "responses",
-    healthy: '{"object":"response","status":"completed","output":[]}',
+    healthy: JSON.stringify({ object: "response", status: "completed", output: [responseAnswer] }),
     fields: { input: "Hi" },
     failure: { object: "response", status: "failed", output: [] },
   },
@@ -342,6 +343,7 @@ test.each(["unary", "buffered", "realtime"] as const)(
         id: "resp_search",
         status: "completed",
         output: [
+          responseAnswer,
           ...Array.from({ length: searches + 1 }, () => ({
             type: "web_search_call",
             action: { type: "search" },
@@ -380,7 +382,7 @@ test.each([
   [
     "responses",
     { input: "Hi" },
-    { status: "completed", output: [] },
+    { status: "completed", output: [responseAnswer] },
     [
       { status: "completed", output: {} },
       { status: "completed", output: [{}] },
@@ -390,14 +392,14 @@ test.each([
   [
     "messages",
     {},
-    { content: [] },
+    { content: [{ type: "text", text: "ok" }] },
     [{ content: {} }, { content: [{}] }],
     { input_tokens: 5, output_tokens: 2 },
   ],
   [
     "gemini",
     geminiFields,
-    { promptFeedback: { blockReason: "SAFETY" } },
+    { candidates: [{ content: { parts: [{ text: "ok" }] }, finishReason: "STOP" }] },
     [{ candidates: [] }, { candidates: [{ finishReason: "" }] }],
     { promptTokenCount: 5, candidatesTokenCount: 2 },
   ],
@@ -517,7 +519,12 @@ test.each(["chat", "responses"] as const)(
             }
           : {}),
       });
-      expect(result.finalized).toEqual([content ? "UNKNOWN" : "SETTLED"]);
+      expect(result.finalized).toEqual(["UNKNOWN"]);
+      expect(result.settledUsages).toEqual([]);
+      if (!content)
+        expect(result.deliveryReviews).toMatchObject([
+          { reason: "NO_OUTPUT", measured: { usage: { input_tokens: "8", output_tokens: "0" } } },
+        ]);
       expect(result.status).toBe(content ? 502 : 200);
     }
   },

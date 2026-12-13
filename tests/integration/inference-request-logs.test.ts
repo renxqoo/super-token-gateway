@@ -18,11 +18,17 @@ const upstreamMessage =
   "claude-opus-5-5 requires adaptive thinking; omit thinking or use thinking.type=adaptive and output_config.effort";
 
 test("inference logs paginate newest first and retain diagnostics for a released request and an ingress rejection", async () => {
+  const upstreamStarted = Promise.withResolvers<void>();
+  const finishUpstream = Promise.withResolvers<void>();
   const upstream = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
     async fetch(request) {
       const payload = (await request.json()) as { messages: { content: string }[] };
+      if (payload.messages[0]?.content === "private-prompt") {
+        upstreamStarted.resolve();
+        await finishUpstream.promise;
+      }
       if (payload.messages[0]?.content === "fail") {
         return Response.json(
           {
@@ -73,10 +79,27 @@ test("inference logs paginate newest first and retain diagnostics for a released
     const invoke = (content: string, stream: boolean) =>
       runtime.fetchPublic(
         chatRequest(key, model, { messages: [{ role: "user", content }], stream }),
+        "198.51.100.40",
       );
-    const success = await invoke("private-prompt", false);
+    const inFlight = invoke("private-prompt", false);
+    await upstreamStarted.promise;
+    const started = await call("GET", "/internal/v1/request-logs");
+    const [entry] = started.items as InferenceRequestLog[];
+    expect(entry).toMatchObject({ operation: "chat", status: null, client_ip: "198.51.100.40" });
+    expect(started.items).toHaveLength(1);
+    const startedId = entry!.request_id;
+    for (const outcome of ["success", "failed"]) {
+      const page = await call(
+        "GET",
+        `/internal/v1/request-logs?request_id=${startedId}&outcome=${outcome}`,
+      );
+      expect(page.items).toEqual([]);
+    }
+    finishUpstream.resolve();
+    const success = await inFlight;
     const successfulId = success.headers.get("x-request-id")!;
     expect(success.status).toBe(200);
+    expect(successfulId).toBe(startedId);
     await success.text();
 
     const failure = await invoke("fail", true);
@@ -100,7 +123,8 @@ test("inference logs paginate newest first and retain diagnostics for a released
 
     await waitFor(async () => {
       const page = await call("GET", "/internal/v1/request-logs");
-      return (page.items as unknown[]).length === 3;
+      const rows = page.items as InferenceRequestLog[];
+      return rows.length === 3 && rows.every((row) => row.status !== null);
     });
 
     const diagnosticOnly = await internalCall(
@@ -142,7 +166,9 @@ test("inference logs paginate newest first and retain diagnostics for a released
 
     const cursor = new URLSearchParams(page.next_cursor as Record<string, string>);
     const remaining = await call("GET", `/internal/v1/request-logs?limit=2&${cursor}`);
-    expect(remaining.items).toMatchObject([{ request_id: successfulId, status: 200 }]);
+    expect(remaining.items).toMatchObject([
+      { request_id: successfulId, status: 200, client_ip: "198.51.100.40" },
+    ]);
     expect((remaining.items as unknown[]).length).toBe(1);
     expect(JSON.stringify(remaining)).not.toContain("private-prompt");
     expect(remaining.next_cursor).toBeNull();
@@ -192,6 +218,7 @@ test("inference logs paginate newest first and retain diagnostics for a released
       return true;
     });
   } finally {
+    finishUpstream.resolve();
     await runtime.close();
     upstream.stop(true);
   }
@@ -377,8 +404,10 @@ test("symptom: a length-limited Chat response with missing usage only shows an u
     expect(await sse.text()).toContain("upstream_error");
     await waitFor(async () => {
       const detail = await call("GET", `/internal/v1/requests/${sse.headers.get("x-request-id")}`);
-      const diagnostics = detail.diagnostics as { request: unknown } | null;
-      if (!diagnostics?.request) return false;
+      const diagnostics = detail.diagnostics as {
+        request: { status: number | null } | null;
+      } | null;
+      if (typeof diagnostics?.request?.status !== "number") return false;
       expect(detail).toMatchObject({
         hold: { state: "UNKNOWN", reconciliationReason: "upstream_fee_unconfirmed" },
         diagnostics: {
@@ -475,9 +504,10 @@ test("only a platform admin can query Gateway request logs through Console", asy
       }>("GET", path, admin.accessToken);
       expect(result.status).toBe(200);
       const item = result.data.items.find((item) => item.request_id === requestId);
-      if (!item) return false;
+      if (typeof item?.status !== "number") return false;
       expect(item).toMatchObject({
         status: 401,
+        client_ip: "127.0.0.1",
         error_message: "Missing API key",
         attempts: [],
         api_key_id: null,
@@ -485,115 +515,6 @@ test("only a platform admin can query Gateway request logs through Console", asy
       });
       return true;
     });
-  } finally {
-    await harness.close();
-  }
-});
-
-test("Console shows the personal Key owner and the enterprise Key’s bound member even before billing", async () => {
-  const harness = await createConsoleTestHarness({ enableWorker: false });
-  try {
-    const admin = await harness.bootstrapAdmin();
-    const personal = await harness.registerUser(
-      "personal-log@example.test",
-      "UserPassword123!",
-      "Personal Caller",
-    );
-    const member = await harness.registerUser(
-      "member-log@example.test",
-      "UserPassword123!",
-      "Bound Member",
-    );
-    const personalKey = await harness.clientApi<{ id: string; key: string }>(
-      "POST",
-      `/api/v1/billing-accounts/${personal.defaultBillingAccountId}/api-keys`,
-      personal.accessToken,
-      { name: "Personal request-log key" },
-    );
-    expect(personalKey.status).toBe(201);
-    const applicationId = crypto.randomUUID();
-    const submitted = await harness.clientApi(
-      "POST",
-      "/api/v1/enterprise-applications",
-      member.accessToken,
-      {
-        id: applicationId,
-        name: "Request-log enterprise",
-        billing_currency: "USD",
-        purpose: "Check bound member attribution",
-      },
-    );
-    expect(submitted.status).toBe(201);
-    const enterprise = await harness.adminApi<{ billing_account_id: string; status: string }>(
-      "POST",
-      `/admin/v1/enterprise-applications/${applicationId}/decision`,
-      admin.accessToken,
-      { operation_id: crypto.randomUUID(), decision: "APPROVE", reason: "Approved test account" },
-    );
-    expect(enterprise).toMatchObject({ status: 200, data: { status: "OPEN" } });
-    const enterpriseKey = await harness.clientApi<{ id: string; key: string }>(
-      "POST",
-      `/api/v1/billing-accounts/${enterprise.data.billing_account_id}/api-keys`,
-      member.accessToken,
-      { name: "Member request-log key" },
-    );
-    expect(enterpriseKey.status).toBe(201);
-
-    for (const [key, expected] of [
-      [
-        personalKey.data,
-        {
-          id: personal.user.id,
-          display_name: "Personal Caller",
-          email: personal.user.email,
-          source: "personal_key",
-        },
-      ],
-      [
-        enterpriseKey.data,
-        {
-          id: member.user.id,
-          display_name: "Bound Member",
-          email: member.user.email,
-          source: "enterprise_member",
-        },
-      ],
-    ] as const) {
-      const response = await fetch(`${harness.gatewayPublicUrl}/v1/messages`, {
-        method: "POST",
-        headers: { "content-type": "application/json", "x-api-key": key.key },
-        body: "{}",
-      });
-      expect(response.status).toBe(400);
-      const requestId = response.headers.get("x-request-id");
-      await waitFor(async () => {
-        const result = await harness.adminApi<{ items: Record<string, unknown>[] }>(
-          "GET",
-          `/admin/v1/request-logs?request_id=${requestId}`,
-          admin.accessToken,
-        );
-        expect(result.status).toBe(200);
-        if (!result.data.items.length) return false;
-        expect(result.data.items).toMatchObject([
-          { request_id: requestId, api_key_id: key.id, request_user: expected },
-        ]);
-        return true;
-      });
-      const billing = await harness.adminApi(
-        "GET",
-        `/admin/v1/finance/requests/${requestId}`,
-        admin.accessToken,
-      );
-      expect(billing).toMatchObject({
-        status: 200,
-        data: {
-          hold: null,
-          charge: null,
-          entries: [],
-          diagnostics: { request: { request_id: requestId, status: 400 }, attempts: [] },
-        },
-      });
-    }
   } finally {
     await harness.close();
   }
@@ -611,15 +532,13 @@ test("a transient table lock delays a request log which is still queryable after
   try {
     await Promise.race([locked.promise, blocker]);
     await runtime.start();
-    const response = await runtime.fetchPublic(
+    const pendingResponse = runtime.fetchPublic(
       new Request("http://gateway.local/v1/messages", {
         method: "POST",
         headers: { "content-type": "application/json" },
         body: "{}",
       }),
     );
-    expect(response.status).toBe(401);
-    const requestId = response.headers.get("x-request-id");
     await waitFor(async () =>
       (await (await runtime.metricsResponse()).text()).includes(
         "gateway_inference_request_log_write_retries_total 1",
@@ -627,6 +546,9 @@ test("a transient table lock delays a request log which is still queryable after
     );
     release.resolve();
     await blocker;
+    const response = await pendingResponse;
+    expect(response.status).toBe(401);
+    const requestId = response.headers.get("x-request-id");
     await waitFor(async () => {
       const page = await internalCall(
         runtime.internalApp,
@@ -643,5 +565,89 @@ test("a transient table lock delays a request log which is still queryable after
     } finally {
       await runtime.close();
     }
+  }
+});
+
+test("public non-inference errors are searchable by the returned request ID", async () => {
+  const runtime = createGatewayRuntime({ config: makeConfig(), db, wasmExecutor: null });
+  try {
+    await runtime.start();
+    const cases = [
+      { path: "/v1/models", method: "GET", status: 401, operation: "model_catalog" },
+      {
+        path: "/v1/messages/count_tokens",
+        method: "POST",
+        status: 401,
+        operation: "count_tokens",
+      },
+      { path: "/v1/not-a-route", method: "GET", status: 404, operation: "gateway_http" },
+    ];
+    for (const { path, method, status, operation } of cases) {
+      const request = new Request(`http://gateway.local${path}`, { method });
+      const response =
+        operation === "count_tokens"
+          ? await runtime.publicApp.fetch(request)
+          : await runtime.fetchPublic(request);
+      expect(response.status).toBe(status);
+      const id = response.headers.get("x-request-id");
+      expect(id).toBeString();
+      await waitFor(async () => {
+        const { data } = await internalCall(
+          runtime.internalApp,
+          "GET",
+          `/internal/v1/request-logs?request_id=${id}`,
+        );
+        return (data.items as InferenceRequestLog[]).some(
+          (row) => row.request_id === id && row.status === status && row.operation === operation,
+        );
+      });
+    }
+  } finally {
+    await runtime.close();
+  }
+});
+
+test("request logs retain the socket IP or the first untrusted hop behind a configured proxy", async () => {
+  const runtime = createGatewayRuntime({
+    config: makeConfig({ trustedProxyCidrs: ["10.0.0.0/8"] }),
+    db,
+    wasmExecutor: null,
+  });
+  try {
+    await runtime.start();
+    const cases = [
+      { peer: "192.0.2.8", forwarded: "203.0.113.9", expected: "192.0.2.8" },
+      {
+        peer: "10.0.0.1",
+        forwarded: "203.0.113.9, 198.51.100.3, 10.0.0.2",
+        expected: "198.51.100.3",
+      },
+      { peer: "2001:db8::20", forwarded: "", expected: "2001:db8::20" },
+      { peer: "10.0.0.1", forwarded: "invalid", expected: null },
+      { peer: undefined, forwarded: "203.0.113.9", expected: null },
+    ];
+    for (const { peer, forwarded, expected } of cases) {
+      const request = new Request("http://gateway.local/v1/chat/completions", {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-forwarded-for": forwarded },
+        body: "{}",
+      });
+      const env = { getPeerAddress: () => peer };
+      const response = peer?.includes(":")
+        ? await runtime.publicApp.fetch(request, env)
+        : await runtime.fetchPublic(request, env);
+      expect(response.status).toBe(401);
+      const id = response.headers.get("x-request-id");
+      const { data } = await internalCall(
+        runtime.internalApp,
+        "GET",
+        `/internal/v1/request-logs?request_id=${id}`,
+      );
+      expect(data.items, `peer=${peer}, forwarded=${forwarded}`).toMatchObject([
+        { request_id: id, status: 401, client_ip: expected },
+      ]);
+    }
+  } finally {
+    await runtime.close();
   }
 });

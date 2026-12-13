@@ -686,7 +686,9 @@ test.each(reasoningEvents.flatMap((source) => reviewHooks.map((hook) => ({ ...so
       ],
     ]);
     const reviewed = await invokeInference(wire, { ...stream, outputPolicy: hook });
-    expect(reviewed.finalized, reviewed.wire).toEqual(["SETTLED"]);
+    expect(reviewed.finalized, reviewed.wire).toEqual(["UNKNOWN"]);
+    expect(reviewed.settledInputs).toEqual([]);
+    expect(reviewed.deliveryReviews).toMatchObject([{ reason: "NO_OUTPUT" }]);
     expect(readResponses(reviewed.wire).map((frame) => frame.kind)).toEqual([
       `${kind}.delta`,
       `${kind}.done`,
@@ -697,5 +699,52 @@ test.each(reasoningEvents.flatMap((source) => reviewHooks.map((hook) => ({ ...so
     expect(reviewed.wire).not.toContain(secret);
     const unreviewed = await invokeInference(wire, stream);
     expect(unreviewed.wire.split(secret)).toHaveLength(6);
+  },
+);
+
+test.each(reviewHooks)(
+  "symptom: a Responses terminal snapshot without any approved text is charged (%s)",
+  async (hook) => {
+    const item = {
+      id: "m",
+      type: "message",
+      role: "assistant",
+      status: "completed",
+      content: [{ type: "output_text", text: "fine", annotations: [] }],
+    };
+    const wire = numberedFrames([
+      [
+        "response.output_text.delta",
+        { item_id: "m", output_index: 0, content_index: 0, delta: "fine" },
+      ],
+      [
+        "response.completed",
+        {
+          response: {
+            id: "resp",
+            status: "completed",
+            output: [item],
+            output_text: "fine",
+            usage: { input_tokens: 3, output_tokens: 7 },
+          },
+        },
+      ],
+    ]);
+    for (const replacement of ["kept", ""]) {
+      const result = await invokeInference(wire, {
+        ...stream,
+        outputPolicy: hook,
+        transformStreamContent: () => replacement,
+      });
+      expect(result.wire).not.toContain("fine");
+      if (replacement) {
+        expect(result.wire).toContain(replacement);
+        expect(result.finalized, result.wire).toEqual(["SETTLED"]);
+      } else {
+        expect(result.finalized, result.wire).toEqual(["UNKNOWN"]);
+        expect(result.deliveryReviews).toMatchObject([{ reason: "NO_OUTPUT" }]);
+        expect(result.settledInputs).toEqual([]);
+      }
+    }
   },
 );

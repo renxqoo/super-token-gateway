@@ -4,8 +4,9 @@ import { extractFinalUsage } from "./usage.ts";
 import { stringifyExact, parseProviderJson, trackExactChild } from "./json.ts";
 import { finishReason, blockedPrompt, responsesIncompleteFinish } from "./finish.ts";
 import type { Part, ThinkingDisplay } from "./request.ts";
-import { readChatContent, readChatReasoning } from "./conversation-text.ts";
+import { readChatContent, readChatReasoning, requireResponseText } from "./conversation-text.ts";
 import { signedGeminiCallId } from "./gemini-call-id.ts";
+import { responsesToolItem, type ResponsesToolBindings } from "./responses-tools.ts";
 import {
   chatCitation,
   offsetCitation,
@@ -131,8 +132,8 @@ export function decodeResponse(
     usage: usage ?? undefined,
   };
   const addText = (value: unknown) => {
-    if (typeof value === "string" && value.length > 0)
-      result.parts.push({ type: "text", text: value });
+    const content = requireResponseText(value);
+    if (content) result.parts.push({ type: "text", text: content });
   };
   const addRefusal = (value: unknown) => {
     const refusal = readUpstreamRefusal(value);
@@ -409,6 +410,7 @@ export function encodeResponse(
   target: Protocol,
   model: string,
   created = Math.floor(Date.now() / 1000),
+  responsesToolBindings?: ResponsesToolBindings,
 ): Record<string, unknown> {
   const parts = result.parts;
   const hasAnnotations = parts.some((part) => part.type === "text" && part.annotations?.length);
@@ -447,8 +449,8 @@ export function encodeResponse(
       ],
       ...(result.usage ? { usage } : {}),
     };
-  if (target === "responses")
-    return {
+  if (target === "responses") {
+    const response = {
       id: result.id,
       object: "response",
       created_at: created,
@@ -462,14 +464,14 @@ export function encodeResponse(
             : null,
       output: parts.map((part, index) =>
         part.type === "call"
-          ? {
-              id: `fc_${index}`,
-              type: "function_call",
-              call_id: part.id,
-              name: part.name,
-              arguments: part.arguments,
-              status: "completed",
-            }
+          ? responsesToolItem(
+              part.name,
+              part.id,
+              part.arguments,
+              index,
+              responsesToolBindings,
+              ["length", "content_filter"].includes(result.finish) ? "incomplete" : "completed",
+            )
           : part.type === "reasoning"
             ? {
                 id: `rs_${index}`,
@@ -494,6 +496,9 @@ export function encodeResponse(
       ),
       ...(result.usage ? { usage } : {}),
     };
+    if (responsesToolBindings) for (const item of response.output) trackExactChild(response, item);
+    return response;
+  }
   if (target === "messages") {
     const exactInputs: object[] = [];
     const encoded = {

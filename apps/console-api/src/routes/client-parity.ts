@@ -218,7 +218,7 @@ export function createClientParityRoutes(deps: ConsoleDeps) {
         operation: item.operation ?? null,
         channel: item.channel ?? null,
         started_at: item.started_at ?? null,
-        duration_ms: item.duration_ms ?? null,
+        duration_ms: typeof item.status !== "number" ? null : (item.duration_ms ?? null),
         status: item.status ?? null,
         error_code: item.error_code ?? null,
         error_message: item.error_message ?? null,

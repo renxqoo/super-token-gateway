@@ -1,6 +1,11 @@
 import { type DeclarativeProviderConfig, SSEParser } from "@gateway/ai";
 
 const encoder = new TextEncoder();
+export const responseAnswer = {
+  type: "message",
+  role: "assistant",
+  content: [{ type: "output_text", text: "ok" }],
+};
 export const usage = { input_tokens: "11", output_tokens: "8" };
 export const chatUsage = { prompt_tokens: 11, completion_tokens: 8 };
 export const geminiUsage = { promptTokenCount: 11, candidatesTokenCount: 8, totalTokenCount: 19 };

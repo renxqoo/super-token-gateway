@@ -206,9 +206,11 @@ export function applyRemoteCircuitEvent(
     helpers.recomputeCooldownUntil(st);
   }
 
-  if (event.track === "probe_recovered") {
-    clearTrack("auth_quarantine");
-    clearTrack("quota_quarantine");
+  if (event.track === "probe_recovered" || event.track === "execution_probe_recovered") {
+    if (event.track === "execution_probe_recovered") {
+      clearTrack("auth_quarantine");
+      clearTrack("quota_quarantine");
+    }
     helpers.recomputeCooldownUntil(st);
     if (issuedAt <= st.circuitClearedAt) return;
     st.circuitClearedAt = issuedAt;

@@ -16,9 +16,14 @@ import {
 } from "drizzle-orm";
 import { z } from "zod";
 import { GatewayError } from "@gateway/contracts";
+import { listAdminUserOrganizations } from "../admin-user-accounts.ts";
 import { hashPassword, recordAuditLog } from "../auth.ts";
 import { listPendingSyncItems, type PendingSyncEntityType } from "../pending-sync.ts";
-import { identifyRequestLogUsers, type GatewayRequestLogPage } from "../request-log-users.ts";
+import {
+  identifyRequestLogUsers,
+  resolveRequestLogUserScope,
+  type GatewayRequestLogPage,
+} from "../request-log-users.ts";
 import { syncEnterpriseMember } from "../enterprise-members.ts";
 import {
   consoleAuditLogs,
@@ -197,7 +202,14 @@ export function createAdminOpsRoutes(deps: ConsoleDeps) {
   });
 
   app.get("/request-logs", async (c) => {
-    const page = (await deps.gateway.listRequestLogs(c.req.query())) as GatewayRequestLogPage;
+    const { user_id, ...query } = c.req.query();
+    const user = user_id?.trim();
+    const scope = user
+      ? await resolveRequestLogUserScope(deps.db, parseUuid(user, "user_id"))
+      : undefined;
+    const page = (await (scope
+      ? deps.gateway.ext.searchRequestLogsByUser(query, scope)
+      : deps.gateway.listRequestLogs(query))) as GatewayRequestLogPage;
     return c.json({ ...page, items: await identifyRequestLogUsers(deps.db, page.items) });
   });
 
@@ -283,38 +295,7 @@ export function createAdminOpsRoutes(deps: ConsoleDeps) {
     const userId = parseUuid(c.req.param("userId"), "userId");
     const [user] = await deps.orm.select(adminUserFields).from(users).where(eq(users.id, userId));
     if (!user) throw new GatewayError(404, "not_found", "User not found");
-    const organizations = await deps.db`
-      WITH memberships AS (
-        SELECT m.org_id, m.scope_id AS member_id, m.role, m.created_at AS joined_at,
-          CASE WHEN m.enterprise_removal_pending THEN 'REMOVAL_PENDING'
-            WHEN NOT m.enterprise_synced AND EXISTS (
-              SELECT 1 FROM public.billing_accounts a
-              WHERE a.org_id = m.org_id AND a.enterprise_managed
-            ) THEN 'SYNCING'
-            ELSE 'ACTIVE' END AS status
-        FROM public.org_members m
-        WHERE m.user_id = ${userId}::uuid
-        UNION ALL
-        SELECT h.org_id, h.id, NULL, NULL, 'FORMER'
-        FROM public.enterprise_membership_history h
-        WHERE h.user_id = ${userId}::uuid
-          AND NOT EXISTS (SELECT 1 FROM public.org_members m WHERE m.scope_id = h.id)
-      )
-      SELECT o.id, o.slug, o.name, o.kind, o.status,
-        jsonb_agg(jsonb_build_object(
-          'member_id', m.member_id, 'role', m.role, 'joined_at', m.joined_at, 'status', m.status
-        ) ORDER BY (m.status = 'FORMER'), m.joined_at DESC NULLS LAST, m.member_id) AS memberships,
-        coalesce((
-          SELECT jsonb_agg(jsonb_build_object(
-            'id', ba.id, 'name', ba.name, 'currency', ba.currency,
-            'enabled', ba.enabled, 'enterprise_managed', ba.enterprise_managed
-          ) ORDER BY ba.name, ba.id)
-          FROM public.billing_accounts ba WHERE ba.org_id = o.id
-        ), '[]'::jsonb) AS billing_accounts
-      FROM memberships m JOIN public.organizations o ON o.id = m.org_id
-      GROUP BY o.id
-      ORDER BY o.kind, lower(o.name), o.id
-    `;
+    const organizations = await listAdminUserOrganizations(deps, userId);
     return c.json({ user, organizations });
   });
 

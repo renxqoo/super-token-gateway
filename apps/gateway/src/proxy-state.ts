@@ -1,5 +1,6 @@
 import {
   type Pricing,
+  type ReservationQuote,
   quoteReservation,
   type ReservationMeasurement,
   type ReservationOutputBound,
@@ -164,7 +165,7 @@ export class ProxyRuntimeState {
     { tokensPerSecond: number; expiresAt: number }
   >(4096);
   private readonly verifiedKeyCache: LruMap<string, ApiKeyRecord>;
-  private readonly quoteCache: LruMap<string, string>;
+  private readonly quoteCache: LruMap<string, ReservationQuote>;
   private readonly stickyRoutes = new LruMap<
     string,
     { channelId: string; expiresAt: number; faultMigrated?: boolean }
@@ -183,7 +184,7 @@ export class ProxyRuntimeState {
 
   constructor(cacheSize = 4096) {
     this.verifiedKeyCache = new LruMap<string, ApiKeyRecord>(cacheSize);
-    this.quoteCache = new LruMap<string, string>(cacheSize);
+    this.quoteCache = new LruMap<string, ReservationQuote>(cacheSize);
   }
 
   lookupVerifiedKey(
@@ -212,7 +213,7 @@ export class ProxyRuntimeState {
     measurement: ReservationMeasurement,
     outputBound: ReservationOutputBound,
     cacheKey?: string,
-  ): string {
+  ): ReservationQuote {
     if (this.quoteCacheEpoch !== snapEpoch) {
       this.quoteCacheEpoch = snapEpoch;
       this.quoteCache.clear();
@@ -246,8 +247,9 @@ export class ProxyRuntimeState {
       measurement,
       outputBound,
     );
-    if (ck !== null) this.quoteCache.set(ck, quote.amount_atoms);
-    return quote.amount_atoms;
+    const { prices: _prices, input_characters: _characters, ...reservation } = quote;
+    if (ck !== null) this.quoteCache.set(ck, reservation);
+    return reservation;
   }
 
   tryEnterBillingAccount(billingAccountId: string, concurrency: number): (() => void) | null {

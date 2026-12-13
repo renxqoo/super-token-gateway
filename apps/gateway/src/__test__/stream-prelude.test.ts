@@ -49,8 +49,11 @@ test.each([
           operation === "responses" ? "response.completed" : "SAFETY",
         );
         expect(response.dispatches).toBe(1);
-        expect(response.finalized).toEqual(["SETTLED"]);
-        expect(response.settledUsages).toEqual([{ input_tokens: "10", output_tokens: "0" }]);
+        expect(response.finalized).toEqual(["UNKNOWN"]);
+        expect(response.settledUsages).toEqual([]);
+        expect(response.deliveryReviews).toMatchObject([
+          { reason: "NO_OUTPUT", measured: { usage: { input_tokens: "10", output_tokens: "0" } } },
+        ]);
       }
     }
   },
@@ -152,7 +155,12 @@ test("symptom: a Chat finish reason without DONE lets a truncated empty stream c
       attemptTimeoutMs: 1_000,
     });
     expect(response.status, response.wire).toBe(complete ? 200 : 502);
-    expect(response.finalized).toEqual(complete ? ["SETTLED"] : ["UNKNOWN"]);
+    expect(response.finalized).toEqual(["UNKNOWN"]);
+    expect(response.settledUsages).toEqual([]);
+    if (complete)
+      expect(response.deliveryReviews).toMatchObject([
+        { reason: "NO_OUTPUT", measured: { usage: { input_tokens: "10", output_tokens: "0" } } },
+      ]);
   }
 });
 
@@ -370,6 +378,38 @@ test.each([
       expect(result.dispatches).toBe(1);
       expect(result.wire).toContain(output);
       expect(result.finalized).toEqual(complete ? ["SETTLED"] : ["UNKNOWN"]);
+    }
+  },
+);
+
+test.each([true, false])(
+  "completion streams with only usage still debit the customer (buffered=%s)",
+  async (fast) => {
+    for (const text of ["ok", ""]) {
+      const result = await invokeInference(
+        sourceFrames(
+          [
+            { choices: [{ index: 0, text, finish_reason: "stop" }] },
+            {
+              choices: [],
+              usage: {
+                prompt_tokens: 10,
+                completion_tokens: text ? 1 : 0,
+                total_tokens: text ? 11 : 10,
+              },
+            },
+          ],
+          true,
+        ),
+        { operation: "completions", fields: { prompt: "hi", max_tokens: 10 }, stream: true, fast },
+      );
+      expect(result.status, result.wire).toBe(200);
+      expect(result.finalized).toEqual([text ? "SETTLED" : "UNKNOWN"]);
+      if (!text)
+        expect(result.deliveryReviews).toMatchObject([
+          { reason: "NO_OUTPUT", measured: { usage: { input_tokens: "10", output_tokens: "0" } } },
+        ]);
+      else expect(result.settledUsages).toEqual([{ input_tokens: "10", output_tokens: "1" }]);
     }
   },
 );

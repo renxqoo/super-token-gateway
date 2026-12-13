@@ -1,3 +1,4 @@
+import type { PublicRequestLog } from "../inference-request-log.ts";
 import { safeProviderIdentifier } from "@gateway/ai";
 import { isConversationalOperation, type Operation, type Protocol } from "@gateway/ai/values";
 import { generationResponseIdDigest, type ApiKeyRecord } from "@gateway/ledger";
@@ -10,6 +11,7 @@ import type { adaptiveOrdering } from "./adaptive-routing.ts";
 import { createRequestTrace, createTransportTiming } from "../first-text-trace.ts";
 import {
   channelFailureKind,
+  preparedOutputLimitSource,
   type ChannelFailureKind,
   type ChannelFailureStage,
   type RoutingDispatch,
@@ -25,6 +27,7 @@ import type {
   InferenceAttemptWrite,
   InferenceRequestDiagnostic,
   ReconciliationReason,
+  ReservationPolicyDiagnostic,
 } from "@gateway/ledger";
 
 type InferenceTelemetryDependencies = Pick<
@@ -34,10 +37,12 @@ type InferenceTelemetryDependencies = Pick<
 
 export class InferenceTelemetry {
   private readonly attempts = new Map<string, InferenceAttemptDiagnostic>();
+  private readonly reservationPolicies = new Map<string, ReservationPolicyDiagnostic>();
   private activeAttemptId: string | undefined;
   private preparedOutputLimit: string | undefined;
   private readonly snapshots = new WeakMap<InferenceAttemptDiagnostic, InferenceAttemptWrite>();
   private attemptWriteVersion = 0;
+  businessOutput = false;
   private clientSse: "buffered" | "relayed" | undefined;
   private clientTerminalError: string | undefined;
   private requestedOutputLimit: string | undefined;
@@ -71,6 +76,7 @@ export class InferenceTelemetry {
   private channelStage: ChannelFailureStage = "request_prepare";
   private waitingForFirstText = false;
   private logged = false;
+  private awaitingBridgeResponse = false;
   private routingModel: string | undefined;
   private routingTargetMs: number | undefined;
   adaptiveFeedback: NonNullable<ReturnType<typeof adaptiveOrdering>>["feedback"] | undefined;
@@ -94,6 +100,7 @@ export class InferenceTelemetry {
     private readonly requestId: string,
     private readonly trace: TraceContext,
     private readonly requestStart: number,
+    private readonly publicLog?: PublicRequestLog,
   ) {}
 
   get trackFirstText(): boolean {
@@ -154,6 +161,10 @@ export class InferenceTelemetry {
     this.requestedOutputLimit = value;
   }
 
+  setReservationPolicy(attemptId: string, policy: ReservationPolicyDiagnostic) {
+    this.reservationPolicies.set(attemptId, policy);
+  }
+
   observePreparedOutput(sent: string | undefined, reserved: number | undefined): void {
     this.preparedOutputLimit = sent;
     const requested = this.requestedOutputLimit;
@@ -161,14 +172,7 @@ export class InferenceTelemetry {
       ...(requested && { requested_output_tokens: requested }),
       ...(reserved !== undefined && { reserved_output_tokens: reserved }),
       ...(sent && {
-        output_limit_source:
-          sent === requested
-            ? sent === String(reserved)
-              ? "request_or_gateway"
-              : "request"
-            : sent === String(reserved)
-              ? "gateway"
-              : "provider_adapter",
+        output_limit_source: preparedOutputLimitSource(sent, requested, reserved),
       }),
     });
   }
@@ -181,7 +185,6 @@ export class InferenceTelemetry {
       adapted_finish_reasons,
       provider_error,
       response_body_limit,
-      upstream_pricing_attributes,
       upstream_hosted_tool_calls,
       ...fields
     } = observation;
@@ -192,11 +195,6 @@ export class InferenceTelemetry {
         active.upstream_hosted_tool_calls ?? 0,
         upstream_hosted_tool_calls,
       );
-    if (upstream_pricing_attributes)
-      active.upstream_pricing_attributes = {
-        ...active.upstream_pricing_attributes,
-        ...upstream_pricing_attributes,
-      };
     if (provider_error) {
       active.provider_error = { ...active.provider_error, ...provider_error };
     }
@@ -243,8 +241,10 @@ export class InferenceTelemetry {
     if (!active?.gateway_error) this.observeGatewayError(code, message);
   }
 
-  noteClientSse(kind: "buffered" | "relayed"): void {
-    this.clientSse = kind;
+  noteClientSse(kind: "buffered" | "relayed" | "bridge"): void {
+    this.awaitingBridgeResponse = kind === "bridge";
+    if (kind === "bridge") kind = "relayed";
+    if (this.clientSse !== "relayed") this.clientSse = kind;
   }
 
   noteClientTerminalError(code: string): void {
@@ -367,12 +367,14 @@ export class InferenceTelemetry {
     this.channelStage = "request_prepare";
     this.activeAttemptId = id;
     this.preparedOutputLimit = undefined;
+    const policy = this.reservationPolicies.get(id);
     this.attempts.set(id, {
       order: this.attempts.get(id)?.order ?? this.attempts.size + 1,
       channel,
       ...(this.logChannelId && { channel_id: this.logChannelId }),
       route_id: routeId,
       dispatch: "not_sent",
+      ...(policy && { reservation_policy: policy }),
     });
     this.requestTrace?.beginAttempt(startedAt, { id, number, channel }, timing);
   }
@@ -561,12 +563,14 @@ export class InferenceTelemetry {
     if ((!this.deps.traceQueue && !this.deps.recordInferenceRequest) || !this.requestTrace) return;
     const at = performance.now();
     const attemptId = id ?? fastUuid();
+    const policy = this.reservationPolicies.get(attemptId);
     if (this.deps.recordInferenceRequest)
       this.attempts.set(attemptId, {
         order: this.attempts.get(attemptId)?.order ?? this.attempts.size + 1,
         channel: channel.name,
         channel_id: channel.id,
         dispatch: "not_sent",
+        ...(policy && { reservation_policy: policy }),
         gateway_error: { code: logErrorCode(code) ?? "request_failed", stage: "pre_dispatch" },
       });
     this.requestTrace.recordPreDispatchFailure(
@@ -586,6 +590,8 @@ export class InferenceTelemetry {
     errorMessage: string | null = null,
   ): void {
     if (this.logged) return;
+    if (this.awaitingBridgeResponse && status >= 400 && status !== 499 && !this.clientTerminalError)
+      return;
     this.logged = true;
     const ended = performance.now();
     const durationMs = ended - this.requestStart;
@@ -674,7 +680,7 @@ export class InferenceTelemetry {
     } catch {
       this.deps.metrics.traceCaptureFailures++;
     }
-    const record = this.deps.recordInferenceRequest;
+    const record = this.publicLog?.record ?? this.deps.recordInferenceRequest;
     if (record) {
       const attempts = this.requestTrace?.completedAttempts.attempts ?? [];
       const lastAttempt = attempts.at(-1);
@@ -742,6 +748,7 @@ export class InferenceTelemetry {
                   ? 200
                   : status,
             client_transport: this.clientSse ? "sse" : "http",
+            ...(this.businessOutput && { business_output: true }),
             ...(this.videoTask && { video_task: this.videoTask }),
             ...(terminalErrorCode &&
               !clientCancelled && { terminal_error_code: terminalErrorCode }),
@@ -783,14 +790,4 @@ export class InferenceTelemetry {
       error_code: errorCode,
     });
   }
-}
-
-export function createInferenceTelemetry(
-  deps: InferenceTelemetryDependencies,
-  operation: Operation,
-  requestId: string,
-  trace: TraceContext,
-  requestStart: number,
-): InferenceTelemetry {
-  return new InferenceTelemetry(deps, operation, requestId, trace, requestStart);
 }

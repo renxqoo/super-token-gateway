@@ -21,6 +21,7 @@ export function createChatStreamDecoder({
     decode(_event, body, _rawType, trackSourceContent, pushDelta) {
       let hasSourceText = false;
       let hasChatTool = false;
+      let hasNamedTool = false;
       let nonTextOutput: StreamNonTextOutput | undefined;
       let addsThought = false;
       let finish: Completion["finish"] | undefined;
@@ -42,6 +43,7 @@ export function createChatStreamDecoder({
           }
           if (trackSourceContent && !hasChatTool) hasChatTool = hasChatToolDelta(d);
           reasoningDelta = readChatReasoning(d, reasoningPath, convert);
+          if (!convert && !reasoningDelta) reasoningDelta = text(d.reasoning_content);
           if (reasoningDelta) {
             addsThought = true;
             observePlaintext(observed, reasoningDelta, "reasoning", index);
@@ -56,17 +58,16 @@ export function createChatStreamDecoder({
             typeof d.function_call === "object" &&
             !Array.isArray(d.function_call)
           ) {
-            observeToolPlaintext(observed, d.function_call as Record<string, unknown>, index, 0);
+            const fn = optionalObject(d.function_call);
+            hasNamedTool ||= Boolean(text(fn.name).trim());
+            observeToolPlaintext(observed, fn, index, 0);
           }
           if (Array.isArray(d.tool_calls)) {
             for (const rawCall of d.tool_calls) {
               const call = optionalObject(rawCall);
-              observeToolPlaintext(
-                observed,
-                optionalObject(call.function),
-                index,
-                Number(call.index ?? 0),
-              );
+              const fn = optionalObject(call.function);
+              hasNamedTool ||= Boolean(text(fn.name).trim());
+              observeToolPlaintext(observed, fn, index, Number(call.index ?? 0));
             }
           }
         }
@@ -110,6 +111,7 @@ export function createChatStreamDecoder({
         terminal: false,
         hasSourceText,
         hasChatTool,
+        hasNamedTool,
         ...(nonTextOutput && { nonTextOutput }),
         addsThought,
         finish,

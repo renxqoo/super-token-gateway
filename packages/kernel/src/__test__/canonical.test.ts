@@ -24,3 +24,18 @@ test("canonical JSON preserves nested key-order equivalence and distinguishes ex
     expect(canonical(distinct)).not.toBe(ordered);
   }
 });
+
+test("canonical nested keys compare UTF-16 code units across BMP and supplementary characters", () => {
+  const fields = [
+    ["A", 1],
+    ["\u{1F600}", 2],
+    ["\uE000", 3],
+  ] as const;
+  for (const first of [0, 1, 2]) {
+    const rest = [0, 1, 2].filter((index) => index !== first);
+    for (const order of [rest, rest.toReversed()]) {
+      const payload = Object.fromEntries([first, ...order].map((index) => fields[index]!));
+      expect(canonical({ payload })).toBe('{"payload":{"A":1,"\u{1F600}":2,"\uE000":3}}');
+    }
+  }
+});

@@ -1,6 +1,7 @@
 import { ModelError, optionalObject } from "../values/errors.ts";
 import type { Operation } from "../values/vocabulary.ts";
 import { copyExact } from "./json.ts";
+import { isResponsesToolResult } from "./responses-tools.ts";
 
 function copyRequestObject(value: unknown): Record<string, unknown> {
   const source = optionalObject(value);
@@ -206,7 +207,7 @@ export async function transformRequestTexts(
       const items = body.input.map(copyRequestObject);
       let inputChanged = false;
       for (const item of items) {
-        const field = item.type === "function_call_output" ? "output" : "content";
+        const field = isResponsesToolResult(item.type) ? "output" : "content";
         const content = item[field];
         if (typeof content === "string" && content.length > 0) {
           const res = await transform(content);

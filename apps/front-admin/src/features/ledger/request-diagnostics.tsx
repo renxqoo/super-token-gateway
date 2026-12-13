@@ -1,11 +1,13 @@
 import { Link } from '@tanstack/react-router'
 import {
+  type AttemptReservationQuote,
   type Hold,
   type RequestAttemptDiagnostic,
   type RequestDiagnosticSummary,
   type RequestDiagnostics,
 } from '@/api/finance'
 import { reconciliationReasonLabel } from '@/lib/status'
+import { Amount } from '@/components/display/amount'
 import { CopyableText } from '@/components/display/copyable-text'
 import { DetailList } from '@/components/display/detail-list'
 import { StatusBadge } from '@/components/display/status-badge'
@@ -26,6 +28,13 @@ const usageStates: Record<string, string> = {
   conflict: '用量冲突',
 }
 
+const clampReasonLabels = {
+  CUSTOMER: '客户资金或 API Key 额度不足',
+  SUPPLIER: '上游可用资金不足',
+  CONTEXT: '默认输出上限超过剩余上下文窗口',
+  SUPPLIER_RESERVE_LIMIT: '超过路由的供应商预扣上限',
+}
+
 const limitSources: Record<string, string> = {
   request: '客户端请求',
   gateway: '网关上限',
@@ -44,6 +53,67 @@ const usageLabels: Record<string, string> = {
   web_search_calls: '网页搜索',
   code_interpreter_sessions: '代码执行会话',
   file_search_calls: '文件搜索',
+}
+
+const estimateMethods = {
+  tokenizer: '分词器计数',
+  prepared_text: '出站可见文本',
+  request_body: '请求体估算',
+  plaintext: '输出正文估算',
+}
+
+function contextItems(
+  input: NonNullable<RequestAttemptDiagnostic['input_reservation']>
+) {
+  const {
+    context_input_tokens: tokens,
+    context_output_tokens: output,
+    context_length: window,
+  } = input
+  if (tokens === undefined || output === undefined) return []
+  const total = tokens + output
+  const remaining =
+    window === undefined
+      ? '未配置窗口上限'
+      : `窗口 ${window} · ${total <= window ? `剩余 ${window - total}` : `超出 ${total - window}`} Token`
+  return [
+    {
+      label: '上下文预算',
+      value: `输入 ${tokens} + 输出上限 ${output} = ${total} · ${remaining}`,
+    },
+  ]
+}
+
+function quoteItems(side: string, quote: AttemptReservationQuote | undefined) {
+  if (!quote) return []
+  const source =
+    quote.text_input_source &&
+    { wire: '出站文本估算', ceiling: '价卡上限' }[quote.text_input_source]
+  const quantities = Object.entries(quote.worst_case_usage).map(
+    ([key, value]) => `${usageLabels[key] ?? key} ${value}`
+  )
+  return [
+    {
+      label: `${side}本次预扣报价`,
+      value: <Amount atoms={quote.amount_atoms} currency={quote.currency} />,
+    },
+    ...('rate_card_id' in quote
+      ? [
+          {
+            label: `${side}预扣价卡`,
+            value:
+              quote.matched_cliff_tier_index === null
+                ? quote.rate_card_id
+                : `${quote.rate_card_id} · 全量阶梯第 ${quote.matched_cliff_tier_index + 1} 档`,
+          },
+        ]
+      : []),
+    {
+      label: `${side}报价用量`,
+      value:
+        [source, ...quantities].filter(Boolean).join(' · ') || '无计价用量',
+    },
+  ]
 }
 
 function reconciliationReason(reason: string | null | undefined) {
@@ -281,6 +351,16 @@ function AttemptDetails({
                       },
                     ]
                   : []),
+                ...(usage.estimated_dimensions?.length
+                  ? [
+                      {
+                        label: '结算估算维度',
+                        value: usage.estimated_dimensions
+                          .map((key) => usageLabels[key] ?? key)
+                          .join('、'),
+                      },
+                    ]
+                  : []),
                 ...(usage.missing_dimensions?.length
                   ? [
                       {
@@ -291,6 +371,12 @@ function AttemptDetails({
                   : []),
               ]
             : []),
+          ...Object.entries(attempt.settlement_estimate ?? {}).map(
+            ([key, trace]) => ({
+              label: `${usageLabels[key] ?? key} 估算过程`,
+              value: `${estimateMethods[trace.method]} ${trace.initial} → 限额后 ${trace.limited} → 预扣内 ${trace.fitted} Token`,
+            })
+          ),
           ...(rejectedUsage
             ? [
                 {
@@ -312,6 +398,23 @@ function AttemptDetails({
                   label: '出站可见输入估算',
                   value: `${input.visible_tokens} Token`,
                 },
+                ...contextItems(input),
+                ...(input.tokenizer_input_tokens !== undefined
+                  ? [
+                      {
+                        label: '本地分词器计数',
+                        value: `${input.tokenizer_input_tokens} Token`,
+                      },
+                    ]
+                  : []),
+                ...(input.provider_input_tokens !== undefined
+                  ? [
+                      {
+                        label: '供应商输入计数',
+                        value: `${input.provider_input_tokens} Token`,
+                      },
+                    ]
+                  : []),
                 ...(input.media_estimate_tokens > 0
                   ? [
                       {
@@ -345,6 +448,40 @@ function AttemptDetails({
                       {
                         label: '上游价卡输入上限',
                         value: `${input.supplier_price_ceiling} Token`,
+                      },
+                    ]
+                  : []),
+              ]
+            : []),
+          ...(attempt.reservation_policy
+            ? [
+                {
+                  label: '请求预扣策略',
+                  value: `${attempt.reservation_policy.mode === 'STRICT' ? '严格模式' : '常规模式'} · ${attempt.reservation_policy.rule_names.join('、') || '平台默认'}`,
+                },
+                ...quoteItems(
+                  '客户',
+                  attempt.reservation_policy.customer_quote
+                ),
+                ...quoteItems(
+                  '供应商',
+                  attempt.reservation_policy.supplier_quote
+                ),
+                ...(attempt.reservation_policy.clamp_reasons.length
+                  ? [
+                      {
+                        label: '降额原因',
+                        value: (
+                          <div className='grid gap-1'>
+                            {attempt.reservation_policy.clamp_reasons.map(
+                              (reason) => (
+                                <span key={reason}>
+                                  {clampReasonLabels[reason]}
+                                </span>
+                              )
+                            )}
+                          </div>
+                        ),
                       },
                     ]
                   : []),

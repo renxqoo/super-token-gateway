@@ -1,8 +1,20 @@
-import type { PluginAuditEntry } from "@gateway/ledger";
+import type { EstimatedTokenDimension, PluginAuditEntry } from "@gateway/ledger";
 import type { Usage } from "@gateway/ai/values";
-import { withoutOutputUsage, type PlaintextStats, type StreamBillingEvidence } from "@gateway/ai";
+import {
+  streamUsageForSettlement,
+  withoutOutputUsage,
+  type PlaintextStats,
+  type StreamBillingEvidence,
+} from "@gateway/ai";
 import { estimateStreamTokens } from "./stream-tokenizer.ts";
 import type { AttemptContext } from "../host.ts";
+
+export function estimatedTokenDimensions(usage: Usage, observed: Usage | undefined) {
+  const candidates: EstimatedTokenDimension[] = ["input_tokens", "output_tokens"];
+  return candidates.filter(
+    (dimension) => usage[dimension] !== undefined && observed?.[dimension] === undefined,
+  );
+}
 
 export async function resolveConversationUsage(
   context: AttemptContext,
@@ -15,13 +27,17 @@ export async function resolveConversationUsage(
   }: StreamBillingEvidence,
   outputStats: PlaintextStats,
   streamCompleted: boolean,
-): Promise<{ usage: Usage; estimated: boolean; audit?: PluginAuditEntry } | null> {
+): Promise<{
+  usage: Usage;
+  estimated: boolean;
+  estimatedDimensions?: EstimatedTokenDimension[];
+  audit?: PluginAuditEntry;
+} | null> {
   const {
     request: { deps },
     accounting,
     candidate,
     pricing,
-    prepared,
     chars,
   } = context;
   const allowEstimation =
@@ -41,17 +57,10 @@ export async function resolveConversationUsage(
     if (!allowEstimation) return null;
   }
   const limits = accounting.heldLimits;
-  const input = prepared.inputTokenEstimate;
   const result = pricing.estimatedStreamUsage({
     observedUsage,
     outputTokenFloor,
-    preparedBody: prepared.body,
     inputChars: chars,
-    allowInputEstimation: prepared.textInputCanBeEstimated === true,
-    ...(streamCompleted &&
-      input?.mediaEstimateTokens === 0 && {
-        visibleInputTokens: input.visibleTokens,
-      }),
     outputStats,
     ...(tokenizer ? { tokenizerEstimate: tokenizer.counts } : {}),
     streamCompleted,
@@ -61,7 +70,30 @@ export async function resolveConversationUsage(
     heldSupplierAtoms: limits.supplierAtoms,
   });
   if (result) validateUsage?.(result.usage);
-  return result?.estimated && tokenizer ? { ...result, audit: tokenizer.audit } : result;
+  if (!result?.estimated) return result;
+  return {
+    ...result,
+    estimatedDimensions: estimatedTokenDimensions(
+      result.usage,
+      streamUsageForSettlement(observedUsage, finalOutputUsage, streamCompleted),
+    ),
+    ...(tokenizer ? { audit: tokenizer.audit } : {}),
+  };
+}
+
+export function deliveredPlaintext(
+  observed: PlaintextStats,
+  delivered: PlaintextStats,
+): PlaintextStats {
+  return observed.chunks === delivered.chunks ? observed : delivered;
+}
+
+export function snapshotPlaintext({
+  asciiChars,
+  nonAsciiChars,
+  chunks,
+}: PlaintextStats): PlaintextStats {
+  return { asciiChars, nonAsciiChars, chunks };
 }
 
 export async function settleInterruptedStream(
@@ -79,6 +111,8 @@ export async function settleInterruptedStream(
     telemetry.observeAttempt({
       billing_usage: {
         status: "complete",
+        ...(!evidence.finalOutputUsage && { partial_observation: true as const }),
+        ...(result.estimatedDimensions && { estimated_dimensions: result.estimatedDimensions }),
         source: result.estimated
           ? "estimated"
           : evidence.finalOutputUsage

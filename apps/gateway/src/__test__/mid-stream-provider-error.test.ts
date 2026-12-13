@@ -372,3 +372,46 @@ test("symptom: a faulty WASM hook erases the named provider failure observed on 
     gateway_error: { code: "provider_plugin_fault" },
   });
 });
+
+test.each([
+  ["insufficient_quota", "upstream_quota_depleted"],
+  ["invalid_api_key", "upstream_auth_error"],
+  ["model_not_found", "upstream_model_unavailable"],
+] as const)(
+  "symptom: Responses loses %s when an SSE error is flat or nested",
+  async (code, expected) => {
+    for (const fast of [false, true]) {
+      for (const [event, payload] of [
+        ["error", { code }],
+        ["message", { type: "error", code }],
+        ["response.failed", { response: { status: "failed", error: { code } } }],
+        ["message", { type: "response.failed", response: { status: "failed", error: { code } } }],
+        ["error", { error: { code } }],
+      ] as const) {
+        const wire = `event: ${event}\ndata: ${JSON.stringify(payload)}\n\n`;
+        const result = await invokeInference(wire, {
+          stream: true,
+          fast,
+          operation: "responses",
+          fields: { input: "hi" },
+        });
+        expect(result.wire, JSON.stringify({ fast, event, payload })).toContain(expected);
+        expect(result.finalized).toEqual(["UNKNOWN"]);
+        expect(result.settledUsages).toEqual([]);
+        if (code !== "model_not_found") expect(result.channelAvailable).toBe(false);
+      }
+    }
+  },
+);
+
+test.each([400, 404, 422])(
+  "symptom: explicit model_unavailable on HTTP %i is treated as a bad client parameter",
+  async (upstreamStatus) => {
+    const result = await invokeInference(JSON.stringify({ error: { code: "model_not_found" } }), {
+      upstreamStatus,
+    });
+    expect(result.status).toBe(502);
+    expect(JSON.parse(result.wire).error.code).toBe("upstream_model_unavailable");
+    expect(result.finalized).toEqual(["RELEASED"]);
+  },
+);

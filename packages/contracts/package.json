@@ -5,6 +5,7 @@
   "exports": {
     ".": "./src/index.ts",
     "./public-inference": "./src/public-inference.ts",
+    "./request-reservation-policy": "./src/request-reservation-policy.ts",
     "./supplier-receipt-review": "./src/supplier-receipt-review.ts"
   },
   "dependencies": {

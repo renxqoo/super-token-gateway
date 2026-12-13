@@ -463,3 +463,49 @@ test("symptom: Messages :thinking request drops reasoning when routing to a Chat
   expect(JSON.parse(res.dispatchedBodies[0]!).reasoning_effort).toBe("medium");
   expect(res.finalized).toEqual(["SETTLED"]);
 });
+
+test.each([true, false])(
+  "symptom: hidden reasoning alone counts as delivered Messages output (fast=%s)",
+  async (fast) => {
+    for (const visible of [true, false]) {
+      const wire = sourceFrames(
+        [
+          { choices: [{ delta: { reasoning_content: "private" } }] },
+          ...(visible ? [{ choices: [{ delta: { content: "answer" } }] }] : []),
+          {
+            choices: [{ delta: {}, finish_reason: "stop" }],
+            usage: {
+              prompt_tokens: 5,
+              completion_tokens: 8,
+              completion_tokens_details: { reasoning_tokens: visible ? 3 : 8 },
+            },
+          },
+        ],
+        true,
+      );
+      const result = await invokeInference(wire, {
+        operation: "messages",
+        stream: true,
+        fast,
+        upstreamKind: "openai",
+        upstreamConfig: {
+          ...getBuiltinProvider("openai")!.provider_config,
+          reasoning_field: "reasoning_content",
+        },
+        requestPolicy: { conversion_mode: "compat" },
+        fields: { thinking: { type: "adaptive", display: "omitted" } },
+      });
+      expect(result.wire).not.toContain("private");
+      if (visible) {
+        expect(result.wire).toContain("answer");
+        expect(result.finalized).toEqual(["SETTLED"]);
+      } else {
+        expect(result.finalized, result.wire).toEqual(["UNKNOWN"]);
+        expect(result.settledInputs).toEqual([]);
+        expect(result.deliveryReviews).toMatchObject([
+          { reason: "NO_OUTPUT", measured: { usage: { output_tokens: "8" } } },
+        ]);
+      }
+    }
+  },
+);

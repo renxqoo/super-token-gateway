@@ -40,6 +40,7 @@ export type InternalApiDeps = {
   asyncTasks: AsyncTasksRepo;
   snapshot: SnapshotManager;
   router: SmartRouter;
+  routeQuarantine?: import("./route-quarantine.ts").RouteQuarantines;
   cluster: ClusterCoordinator;
   pluginEngine: PluginPipelineEngine;
   wasmExecutor: WasmRuntimeExecutor | null;
@@ -65,6 +66,7 @@ export type InternalRoute = (
 
 export type InternalJsonRouteOptions<T> = {
   audit?: false;
+  maxBodyBytes?: number;
   restoreExact?: (body: T, parsed: unknown) => void;
 };
 

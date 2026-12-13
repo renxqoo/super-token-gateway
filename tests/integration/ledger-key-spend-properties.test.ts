@@ -1,7 +1,7 @@
+import { createOutputBudgetClamper } from "@gateway/kernel";
 import { expect, test } from "bun:test";
 import type { SQL } from "bun";
 import { getApiKeySpend, resetApiKeySpend, type SpendLimitWindow } from "@gateway/ledger";
-import { createOutputBudgetClamper } from "../../apps/gateway/src/inference/output-clamping.ts";
 import { withLedgerDb, seedFixture } from "./ledger-fixture.ts";
 
 test("symptom: removing a key cap lets fallback overflow its outstanding reservation", () =>
@@ -66,8 +66,6 @@ test("symptom: removing a key cap lets fallback overflow its outstanding reserva
         ...(clamp
           ? {
               clamp_to_budget: createOutputBudgetClamper({
-                operation: "chat",
-                body: { max_tokens: Number(amount) },
                 requestedOutputBound: Number(amount),
                 minClampedOutputTokens: 1,
                 originalSupplierAtoms: 73n,

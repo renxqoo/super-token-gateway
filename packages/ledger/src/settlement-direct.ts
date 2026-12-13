@@ -1,5 +1,16 @@
+import { inferenceAttemptInsert, writeInferenceAttempts } from "./inference-attempt-diagnostics.ts";
+import {
+  chargeSettlementBasis,
+  insertChargeSettlementBases,
+  type ChargeBasisRow,
+} from "./charge-settlement-basis.ts";
+import type { CellTarget } from "./supplier-cell-locks.ts";
 import { restoreSupplierCoverage } from "./supplier-coverage.ts";
-import { readSupplierDebits, type StoredSupplierHoldEntry } from "./supplier-reservations.ts";
+import {
+  firstUnlockedCell,
+  readSupplierDebits,
+  type StoredSupplierHoldEntry,
+} from "./supplier-reservations.ts";
 import { settleSupplierAttempt } from "./supplier-overrun.ts";
 import type { SQL } from "bun";
 import { returnClosedEnterpriseAllocations } from "./enterprise-allocations.ts";
@@ -26,7 +37,6 @@ import {
 import { priceSettlement } from "./settlement-pricing.ts";
 import { countKeySpend, flushDirtyKeySpends } from "./key-spend.ts";
 import { registerAdmittedTask } from "./async-tasks.ts";
-
 import {
   loadDirectSettlementState,
   type DirectSettlementEntry,
@@ -40,6 +50,7 @@ export async function applyDirectSettlements(
   directEntries: DirectSettlementEntry[],
   results: CommitTerminalResult[],
   lockAccounts: boolean,
+  deferred?: Map<number, CellTarget>,
 ): Promise<DetachedHold[]> {
   const detachedNotifications: DetachedHold[] = [];
   const {
@@ -70,6 +81,7 @@ export async function applyDirectSettlements(
     state: string;
     supplier_holds: StoredSupplierHoldEntry[];
   }[] = [];
+  const newChargeBases: ChargeBasisRow[] = [];
   const newCharges: {
     id: string;
     request_id: string;
@@ -242,13 +254,17 @@ export async function applyDirectSettlements(
       continue;
     }
 
-    const supplierDebits = readSupplierDebits(
-      hold.supplier_holds.filter(
-        (sh) => sh.state === "HELD" || (sh === selectedAttempt && sh.state === "UNKNOWN"),
-      ),
-      cellsByKey,
-      backedCells,
+    const suppliers = hold.supplier_holds.filter(
+      (sh) => sh.state === "HELD" || (sh === selectedAttempt && sh.state === "UNKNOWN"),
     );
+    if (!lockAccounts && deferred) {
+      const busy = firstUnlockedCell(suppliers, cellsByKey);
+      if (busy) {
+        deferred.set(i, busy);
+        continue;
+      }
+    }
+    const supplierDebits = readSupplierDebits(suppliers, cellsByKey, backedCells);
     if (!supplierDebits) {
       results[i] = {
         ok: false,
@@ -537,11 +553,14 @@ export async function applyDirectSettlements(
           }
         : null;
 
+    if (hold.pendingDeliveryReview && !entry.source)
+      await tx`UPDATE public.billing_holds SET delivery_review=NULL WHERE request_id=${item.request_id}`;
     holdUpdates.push({
       request_id: item.request_id,
       state: "SETTLED",
       supplier_holds: updatedSupplierHolds,
     });
+    newChargeBases.push({ charge_id: chargeId, ...chargeSettlementBasis(item, entry.source) });
     newCharges.push({
       id: chargeId,
       request_id: item.request_id,
@@ -662,18 +681,9 @@ export async function applyDirectSettlements(
     underfundedAccounts = await restoreSupplierCoverage(tx, supplierRoots, cellsByKey.values());
   }
   const dirtyCells = [...cellsByKey.values()].filter((c) => c.dirty);
-  const outboxJson =
-    outboxBatch.length > 0
-      ? JSON.stringify(
-          outboxBatch.map((o) => ({
-            event_id: o.event_id,
-            kind: o.kind,
-            request_id: o.request_id,
-            billing_account_id: o.billing_account_id,
-            payload: o.payload,
-          })),
-        )
-      : "[]";
+  const diagnostics = directEntries.flatMap(({ index, item, source }) =>
+    !source && results[index]?.ok && item.diagnostics ? [item.diagnostics] : [],
+  );
   if (
     dirtyWallets.length > 0 ||
     dirtyLots.length > 0 ||
@@ -755,16 +765,12 @@ export async function applyDirectSettlements(
             lot_allocations, plugin_audit, charge_policy, outcome, customer_journal_id, supplier_journal_id
           )
         ),
-        ins_ob AS (
-          INSERT INTO public.outbox_events (event_id, kind, request_id, billing_account_id, payload)
-          SELECT u.event_id, u.kind, u.request_id, u.billing_account_id, u.payload
-          FROM jsonb_to_recordset(${outboxJson}::text::jsonb) AS u(
-            event_id uuid, kind text, request_id uuid, billing_account_id uuid, payload jsonb
-          )
-          ORDER BY public.outbox_shard(u.billing_account_id) ASC, u.request_id ASC
-        )
+        ins_charge_basis AS (${insertChargeSettlementBases(tx, newChargeBases)})
+        ${diagnostics.length ? tx`, recorded AS (${inferenceAttemptInsert(tx, diagnostics)})` : tx.unsafe("")}
       SELECT 1
     `;
+  } else {
+    await writeInferenceAttempts(tx, diagnostics);
   }
   await isolateSupplierAccounts(tx, underfundedAccounts);
   for (const { index, input } of taskRegistrations) {
@@ -778,5 +784,15 @@ export async function applyDirectSettlements(
     ),
   ];
   await returnClosedEnterpriseAllocations(tx, enterpriseWalletIds);
+  if (outboxBatch.length) {
+    await tx`
+      INSERT INTO public.outbox_events (event_id, kind, request_id, billing_account_id, payload)
+      SELECT u.event_id, u.kind, u.request_id, u.billing_account_id, u.payload
+      FROM jsonb_to_recordset(${JSON.stringify(outboxBatch)}::text::jsonb) AS u(
+        event_id uuid, kind text, request_id uuid, billing_account_id uuid, payload jsonb
+      )
+      ORDER BY public.outbox_shard(u.billing_account_id), u.request_id
+    `;
+  }
   return detachedNotifications;
 }

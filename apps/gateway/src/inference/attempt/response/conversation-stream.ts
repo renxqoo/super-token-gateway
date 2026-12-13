@@ -20,7 +20,12 @@ import {
   openProviderStream,
 } from "./provider-stream.ts";
 import { openStreamReview, settleBlockedStream } from "./stream-review.ts";
-import { resolveConversationUsage, settleInterruptedStream } from "./stream-settlement.ts";
+import {
+  deliveredPlaintext,
+  snapshotPlaintext,
+  resolveConversationUsage,
+  settleInterruptedStream,
+} from "./stream-settlement.ts";
 import type { WasmPrelude } from "./stream-prelude.ts";
 import type { RelayedStreamAttempt } from "./stream-attempt.ts";
 
@@ -64,6 +69,9 @@ export async function relayConversationStream(
   let blockedEarly = false;
   let batchOut: Uint8Array[] | undefined;
   let batchBytes = 0;
+  let delivered = { asciiChars: 0, nonAsciiChars: 0, chunks: 0 };
+  let batchContent: ReturnType<typeof snapshotPlaintext> | undefined;
+  let approvedOutput = false;
   let batchHasText: boolean | undefined = false;
 
   async function flushBatchOut() {
@@ -73,12 +81,21 @@ export async function relayConversationStream(
     batchOut = undefined;
     batchBytes = 0;
     batchHasText = false;
-    const pending = controller.enqueue(out, hasText);
+    const progress = batchContent;
+    const pending = controller.enqueue(
+      out,
+      hasText,
+      progress &&
+        (() => {
+          delivered = progress;
+        }),
+    );
     if (pending) {
       const gatewayStarted = telemetry.routingProcessingStart;
       await pending;
       telemetry.excludeRoutingProcessing(gatewayStarted);
     }
+    batchContent = undefined;
   }
 
   async function handleStreamChunk(chunk: Uint8Array, isTerminal: boolean) {
@@ -89,7 +106,14 @@ export async function relayConversationStream(
         blockedEarly = true;
         return;
       }
-      for (const frame of result.output) await controller.enqueue(frame.chunk, frame.hasText);
+      for (const frame of result.output) {
+        approvedOutput ||= frame.hasText || moderation.hasOutput(frame.chunk);
+        await controller.enqueue(
+          frame.chunk,
+          frame.hasText,
+          providerStream.hasTargetOutput && approvedOutput,
+        );
+      }
       return;
     }
     if (isTerminal) heldTerminalChunks.push(chunk);
@@ -102,6 +126,7 @@ export async function relayConversationStream(
     event: SSEEvent,
     finalStep: boolean,
     adapted?: Record<string, unknown>,
+    progress = providerStream.targetOutput,
   ) {
     if (frame.hasSourceText) telemetry.requestTrace?.markUpstreamFirstText();
     const upstreamContent =
@@ -132,9 +157,9 @@ export async function relayConversationStream(
         else {
           if (knownHasText === true || (knownHasText === undefined && batchHasText === false))
             batchHasText = knownHasText;
+          if (frame.hasTargetContent) batchContent = snapshotPlaintext(progress);
           (batchOut ??= []).push(chunk);
           batchBytes += chunk.byteLength;
-          if (batchOut.length >= 3 || batchBytes >= 1024) await flushBatchOut();
         }
       } else {
         const gatewayStarted = telemetry.routingProcessingStart;
@@ -143,6 +168,7 @@ export async function relayConversationStream(
         if (blockedEarly) break;
       }
     }
+    if (batchOut && (batchOut.length >= 3 || batchBytes >= 1024)) await flushBatchOut();
   }
 
   async function processWasmEvent(ev: SSEEvent, finalStep: boolean) {
@@ -209,22 +235,28 @@ export async function relayConversationStream(
         chunk,
         stream.awaitingFirstContent || telemetry.waitingForRoutingContent,
       );
-      return { frame, held: providerStream.holdTerminal, chunk };
+      return {
+        frame,
+        held: providerStream.holdTerminal,
+        chunk,
+        progress: snapshotPlaintext(providerStream.targetOutput),
+      };
     });
     const closing = providerStream.reportPluginUsage(out.usage, out.done === true);
-    for (const { frame, held, chunk } of frames) {
-      await emit(frame, held, ev, finalStep, chunk);
+    for (const { frame, held, chunk, progress } of frames) {
+      await emit(frame, held, ev, finalStep, chunk, progress);
       if (blockedEarly) return;
     }
     if (closing) await emit(closing, true, ev, finalStep);
   }
 
   function trySettleObservedStream(): Promise<boolean> | false {
-    if (moderation || providerStream.failed) return false;
+    if (moderation || providerStream.failed || !stream.context.accounting.hasBusinessOutput)
+      return false;
     return settleInterruptedStream(
       stream.context,
       () => providerStream.billingEvidence(),
-      providerStream.observedOutput,
+      deliveredPlaintext(providerStream.targetOutput, delivered),
     );
   }
 
@@ -330,7 +362,13 @@ export async function relayConversationStream(
 
     if (!moderation) heldTerminalChunks.push(...providerStream.finalize(await terminalUsage()));
 
+    const hasOutput = providerStream.hasTargetOutput;
     const moderatedTerminal = moderation?.prepareTerminal();
+    const firstTerminalOutput =
+      moderatedTerminal && hasOutput && !approvedOutput
+        ? moderation?.firstTerminalOutput(moderatedTerminal)
+        : undefined;
+    approvedOutput ||= firstTerminalOutput !== undefined;
 
     const settledUsage = await settlementUsage();
     if (!settledUsage) {
@@ -345,14 +383,16 @@ export async function relayConversationStream(
         : preRequestAudit.length === 0
           ? streamPluginAudit
           : [...preRequestAudit, ...streamPluginAudit],
-      settledUsage.estimated,
+      settledUsage.estimatedDimensions,
+      !hasOutput || Boolean(moderation && !approvedOutput),
     );
     if (moderatedTerminal) {
-      for (const chunk of moderatedTerminal) await controller.enqueue(chunk);
+      for (const chunk of moderatedTerminal)
+        await controller.enqueue(chunk, undefined, chunk === firstTerminalOutput);
     } else if (heldTerminalChunks.length > 1) {
-      await controller.enqueue(Buffer.concat([...heldTerminalChunks]));
+      await controller.enqueue(Buffer.concat([...heldTerminalChunks]), undefined, hasOutput);
     } else {
-      for (const chunk of heldTerminalChunks) await controller.enqueue(chunk);
+      for (const chunk of heldTerminalChunks) await controller.enqueue(chunk, undefined, hasOutput);
     }
     telemetry.emitAccessLog(200, null);
     controller.close();

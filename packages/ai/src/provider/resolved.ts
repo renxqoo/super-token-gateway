@@ -1,6 +1,14 @@
 import type { DeclarativeProviderConfig, WasmProviderConfig } from "./config.ts";
 
-export type ProviderRetryKind = "retryable" | "rate_limit" | "auth_error" | "client_error";
+export type ProviderRetryKind =
+  | "retryable"
+  | "rate_limit"
+  | "auth_error"
+  | "quota_depleted"
+  | "model_unavailable"
+  | "client_error";
+
+export type ProviderHealthScope = "route" | "channel" | "account";
 
 export type WasmProviderRequestInput = {
   operation: string;
@@ -32,6 +40,7 @@ export type WasmProviderResponseOutput = {
   body?: Record<string, unknown>;
   usage?: Record<string, unknown>;
   retry_kind?: ProviderRetryKind;
+  health_scope?: ProviderHealthScope;
   retry_after_ms?: number;
   error_message?: string;
 };
@@ -51,6 +60,7 @@ export type WasmProviderStreamOutput = {
   done?: boolean;
   state?: string;
   retry_kind?: ProviderRetryKind;
+  health_scope?: ProviderHealthScope;
   retry_after_ms?: number;
   error_message?: string;
 };

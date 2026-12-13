@@ -3,6 +3,7 @@ import type { Protocol } from "../values/vocabulary.ts";
 import { numberLiteral, stringifyExact } from "./json.ts";
 import { decodeSamplingParameters } from "./request-sampling.ts";
 import { decodeOutputFormat } from "./request-output-format.ts";
+import { bridgeResponsesTools } from "./responses-tools.ts";
 import { createOpenAIContentDecoder, isValidToolResultImageUrl } from "./request-openai-content.ts";
 import {
   anthropicTextHistoryMetadata,
@@ -63,7 +64,7 @@ function isDshPluginInventory(value: unknown): boolean {
 }
 
 export function decodeRequest(
-  body: Record<string, unknown>,
+  sourceBody: Record<string, unknown>,
   source: Protocol,
   options: DecodeRequestOptions = {},
 ): NormalRequest {
@@ -71,7 +72,7 @@ export function decodeRequest(
   const deepSeekMessages =
     source === "messages" &&
     options.deepSeekMessages &&
-    isDshPluginInventory(body[DSH_PLUGIN_PACKAGES_FIELD]);
+    isDshPluginInventory(sourceBody[DSH_PLUGIN_PACKAGES_FIELD]);
   let dropped: Set<string> | undefined;
   const recordDrop = (field: string, metricField?: string) => {
     if (!dropped?.has(field)) {
@@ -87,6 +88,8 @@ export function decodeRequest(
       `Cross-protocol conversion cannot preserve ${field}`,
     );
   };
+  const bridge = source === "responses" ? bridgeResponsesTools(sourceBody, unsupported) : undefined;
+  const body = bridge?.body ?? sourceBody;
   const list = (value: unknown): unknown[] => {
     if (!Array.isArray(value)) return unsupported("non-array content");
     return value;
@@ -254,6 +257,10 @@ export function decodeRequest(
 
   for (const key of Object.keys(body)) {
     if (requestFields[source].has(key)) continue;
+    if (source === "responses" && key === "client_metadata") {
+      recordDrop(key);
+      continue;
+    }
     if (deepSeekMessages && key === DSH_PLUGIN_PACKAGES_FIELD) {
       recordDrop(key);
       continue;
@@ -276,6 +283,7 @@ export function decodeRequest(
   }
 
   const result: NormalRequest = { messages: [], tools: [], stream: body.stream === true };
+  if (bridge?.bindings) result.responsesToolBindings = bridge.bindings;
   if (body.prompt_cache_key !== undefined) {
     if (typeof body.prompt_cache_key !== "string" && body.prompt_cache_key !== null)
       unsupported("prompt_cache_key");
@@ -387,18 +395,31 @@ export function decodeRequest(
   }
 
   const calls = new Map<string, string>();
+  const answered = new Set<string>();
   const add = (role: unknown, parts: Part[], coalesceMode?: "assistant" | "tool_results") => {
     if (!["user", "assistant", "system", "developer", "model", "tool"].includes(text(role)))
       unsupported("message role");
     const normalized = (
       role === "model" ? "assistant" : role === "tool" ? "user" : role
     ) as Message["role"];
-    for (const part of parts) {
-      if (part.type === "call") calls.set(part.id, part.name);
-      if (part.type === "result" && !part.name && part.id) {
-        part.name = calls.get(part.id) ?? "";
+    if (source !== "gemini")
+      for (const part of parts) {
+        if (part.type === "call") {
+          if (!part.id.trim()) unsupported("tool call without ID");
+          if (calls.has(part.id)) unsupported("duplicate tool call ID");
+          calls.set(part.id, part.name);
+          answered.delete(part.id);
+        }
+        if (part.type === "result") {
+          if (!part.id.trim()) unsupported("tool result without call ID");
+          const name = calls.get(part.id);
+          if (name === undefined && (calls.size || answered.has(part.id)))
+            unsupported("tool result without matching call");
+          if (name !== undefined) part.name = name;
+          calls.delete(part.id);
+          answered.add(part.id);
+        }
       }
-    }
     const last = result.messages.at(-1);
     if (
       coalesceMode === "assistant" &&
@@ -451,7 +472,7 @@ export function decodeRequest(
         parts.push({
           type: "result",
           id: text(message.tool_call_id),
-          name: calls.get(text(message.tool_call_id)) ?? text(message.name),
+          name: text(message.name),
           ...toolResultContent(message.content ?? ""),
         });
       } else {
@@ -521,7 +542,7 @@ export function decodeRequest(
               {
                 type: "result",
                 id,
-                name: calls.get(id) ?? "",
+                name: "",
                 ...content,
               },
             ],
@@ -706,7 +727,12 @@ export function decodeRequest(
       if (name || hasFn) unsupported("tool_choice");
       result.toolChoice = "required";
     } else if (c.type === "function" || c.type === "tool") {
-      if (!name) unsupported("tool_choice");
+      if (
+        !name ||
+        (c.name !== undefined && hasFn) ||
+        !result.tools.some((tool) => tool.name === name)
+      )
+        unsupported("tool_choice");
       result.toolChoice = { name };
     } else {
       unsupported("tool_choice");

@@ -1,10 +1,12 @@
-import { ModelError, providerObject as object, text } from "../values/errors.ts";
+import { ModelError, optionalObject, providerObject as object, text } from "../values/errors.ts";
 import type { Protocol, Usage, UsageCachePartition, UsageDialect } from "../values/vocabulary.ts";
 import { encodeSSE, type SSEEvent } from "./sse.ts";
+import { hasMediaUsage } from "./usage-modalities.ts";
 import { StreamUsage } from "./stream-usage.ts";
 import { parseProviderJson } from "./json.ts";
 import { createNativeChatUsageTail, encodeSameProtocolEvent } from "./stream-passthrough.ts";
 import type { ThinkingDisplay } from "./request.ts";
+import type { ResponsesToolBindings } from "./responses-tools.ts";
 import { isConversationTrailer, isNamedStreamFailure, streamFinishMarker } from "./finish.ts";
 import type { StreamDelta } from "./stream-encode.ts";
 import type { PlaintextStats } from "./plaintext.ts";
@@ -24,9 +26,28 @@ const streamDecoders: Record<Protocol, (context: StreamDecoderContext) => Stream
 
 export type { StreamDelta } from "./stream-encode.ts";
 
+function hasNativePayload(source: Protocol, type: string, body: Record<string, unknown>): boolean {
+  if (source === "chat") {
+    return (
+      Array.isArray(body.choices) &&
+      body.choices.some((choice) => {
+        const delta = optionalObject(optionalObject(choice).delta);
+        return Boolean(text(optionalObject(delta.audio).transcript));
+      })
+    );
+  }
+  if (source !== "responses") return false;
+  if (type === "response.code_interpreter_call_code.delta") return Boolean(text(body.delta));
+  if (type === "response.code_interpreter_call_code.done") return Boolean(text(body.code));
+  if (type !== "response.output_item.done") return false;
+  const item = optionalObject(body.item);
+  return item.type === "code_interpreter_call" && Boolean(text(item.code));
+}
+
 export class StreamTranslator {
   private readonly metering: StreamUsage;
   private readonly decoder: StreamDecoder;
+  private hasNamedTool = false;
   private readonly converter: StreamConverter | undefined;
   get usage(): Usage | undefined {
     return this.metering.usage;
@@ -36,6 +57,9 @@ export class StreamTranslator {
   }
   get finalOutputUsage(): boolean {
     return this.metering.outputUsageFinality !== undefined;
+  }
+  get targetOutput(): PlaintextStats {
+    return this.converter?.renderedOutput ?? this.observedOutput;
   }
   readonly observedOutput: PlaintextStats = { asciiChars: 0, nonAsciiChars: 0, chunks: 0 };
   private readonly nonTextOutput: StreamNonTextOutput = {};
@@ -61,6 +85,7 @@ export class StreamTranslator {
       cachePartition?: UsageCachePartition | undefined;
       reasoningPath?: readonly string[] | undefined;
       eagerInputTools?: ReadonlySet<string> | undefined;
+      responsesToolBindings?: ResponsesToolBindings | undefined;
       thinkingDisplay?: ThinkingDisplay | undefined;
       includeChatUsage?: boolean;
       meterFrames?: boolean;
@@ -79,6 +104,7 @@ export class StreamTranslator {
           maxAggregate,
           options.eagerInputTools,
           options.includeChatUsage === true,
+          options.responsesToolBindings,
         )
       : undefined;
     this.decoder = streamDecoders[source]({
@@ -134,12 +160,8 @@ export class StreamTranslator {
   hasUnmeteredNonTextOutput(usage: Usage | undefined): boolean {
     return Boolean(
       this.nonTextOutput.other ||
-      (this.nonTextOutput.image &&
-        ![usage?.image_output_tokens, usage?.images].some((n) => Number(n) > 0)) ||
-      (this.nonTextOutput.audio &&
-        ![usage?.audio_output_tokens, usage?.audio_ms, usage?.audio_seconds].some(
-          (n) => Number(n) > 0,
-        )),
+      (this.nonTextOutput.image && !hasMediaUsage("image", usage)) ||
+      (this.nonTextOutput.audio && !hasMediaUsage("audio", usage)),
     );
   }
 
@@ -157,6 +179,7 @@ export class StreamTranslator {
     hasSourceText?: boolean;
     hasSourceContent?: boolean;
     hasTargetText?: boolean;
+    hasTargetContent?: boolean;
     hasNewOutput?: true;
     nonTextOutput?: StreamNonTextOutput;
     outputUsageBoundary?: "replace" | "ignore";
@@ -244,6 +267,7 @@ export class StreamTranslator {
       if (delta.type !== "tool" && delta.text.length === 0) return;
       (deltas ??= []).push(delta);
     });
+    this.hasNamedTool ||= decoded.hasNamedTool === true;
     const nonTextOutput = decoded.nonTextOutput;
     const hasNewOutput =
       nonTextOutput !== undefined || this.observedOutput.chunks !== previousOutputChunks;
@@ -254,6 +278,7 @@ export class StreamTranslator {
     if (replaceOutputUsage)
       this.metering.resetOutput(decoded.addsThought, chatWasCompleted, nonTextOutput);
     const metering = this.meter(body, {
+      type: rawType,
       terminal: decoded.terminal,
       messageStopUsage: decoded.usageDelta === true && this.holdTerminal,
       ignoreOutputUsage: decoded.ignoreOutputUsage === true,
@@ -263,6 +288,7 @@ export class StreamTranslator {
       aliasedUsage,
     });
     if (this.terminalChatUsageError) return { chunks: [], terminal: decoded.terminal };
+    const previousTargetChunks = this.targetOutput.chunks;
     let hasTargetText = decoded.hasSourceText;
     if (this.converter) {
       hasTargetText = this.converter.render(
@@ -280,23 +306,34 @@ export class StreamTranslator {
         this.options.includeChatUsage === true,
         event,
         body,
+        this.kind === "openai" && (metering?.inlineChatUsageFrame || decoded.terminal)
+          ? this.metering.usage
+          : undefined,
       );
       if (encoded) chunks.push(encoded);
     }
     this.terminal = decoded.terminal;
+    const nativePayload = !this.converter && hasNativePayload(this.source, rawType, body);
     return {
       chunks,
       terminal: decoded.terminal,
       hasSourceText: decoded.hasSourceText,
       hasTargetText,
+      hasTargetContent: this.converter
+        ? this.targetOutput.chunks !== previousTargetChunks
+        : decoded.hasSourceText ||
+          nativePayload ||
+          nonTextOutput !== undefined ||
+          (hasNewOutput && (decoded.addsThought || this.hasNamedTool)),
       ...(hasNewOutput ? { hasNewOutput: true } : {}),
       ...(nonTextOutput && { nonTextOutput }),
-      ...(trackSourceContent &&
-      (decoded.hasSourceText ||
-        decoded.hasChatTool ||
-        deltas?.some(
-          (delta) => delta.type === "tool" && Boolean(delta.text || delta.id || delta.name),
-        ))
+      ...(nativePayload ||
+      (trackSourceContent &&
+        (decoded.hasSourceText ||
+          decoded.hasChatTool ||
+          deltas?.some(
+            (delta) => delta.type === "tool" && Boolean(delta.text || delta.id || delta.name),
+          )))
         ? { hasSourceContent: true }
         : {}),
       ...(replaceOutputUsage ? { outputUsageBoundary: "replace" } : {}),

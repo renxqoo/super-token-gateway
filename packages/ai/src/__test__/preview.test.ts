@@ -567,3 +567,50 @@ test.each([
     expect(preview.prepared_request.url).toBe(baseUrl + expectedPath);
   },
 );
+
+test("property: Gemini count and generation paths share a single model resource prefix", async () => {
+  for (const upstreamModel of ["gemini-2.5-flash", "models/gemini-2.5-flash"]) {
+    for (const action of ["generateContent", "streamGenerateContent", "countTokens"]) {
+      const path = "/v1beta/models/${encoded_model}:";
+      const binding = compileProviderBinding(
+        {
+          ...provider,
+          config: {
+            base_dialect: "gemini",
+            usage_dialect: "gemini",
+            auth: { scheme: "none" },
+            model_field: null,
+            stream_field: null,
+            endpoints: {
+              default: {
+                path: path + "generateContent",
+                stream_path: path + "streamGenerateContent",
+              },
+            },
+            token_count: { gemini: { path: path + action, input_tokens_path: "totalTokens" } },
+          },
+        },
+        {
+          baseUrl,
+          upstreamModel,
+          channelAdapterConfig: undefined,
+          routeAdapterOverrides: undefined,
+          requestPolicy: undefined,
+        },
+      );
+      const plan = planDeclarativeRequest({
+        binding,
+        signer,
+        operation: "gemini",
+        clientBody: { contents: [{ role: "user", parts: [{ text: "Hi" }] }] },
+        isStream: true,
+      })!;
+      const request =
+        "authorize" in plan ? await plan.authorize(new AbortController().signal) : plan;
+      expect(request.url.pathname).toBe("/v1beta/models/gemini-2.5-flash:streamGenerateContent");
+      expect(plan.tokenCount?.url.pathname).toBe(
+        action === "countTokens" ? "/v1beta/models/gemini-2.5-flash:countTokens" : undefined,
+      );
+    }
+  }
+});

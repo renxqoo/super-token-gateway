@@ -34,7 +34,7 @@ test.each(["reset", "probe"] as const)(
       const topic = namespace + ":circuit";
       await observer.subscribe(topic, (message) => {
         const event = JSON.parse(message);
-        if (["manual_reset", "probe_recovered"].includes(event.track)) ready.resolve();
+        if (["manual_reset", "execution_probe_recovered"].includes(event.track)) ready.resolve();
       });
       if (clearance === "reset") source.resetChannel("ch");
       else source.markProbeRecovered("ch");
@@ -54,7 +54,7 @@ test.each(["reset", "probe"] as const)(
   },
 );
 
-test.each(["manual_reset", "probe_recovered"] as const)(
+test.each(["manual_reset", "execution_probe_recovered"] as const)(
   "symptom: a delayed %s leaves the older long cooldown attached to a newer short one",
   async (track) => {
     const topicNamespace = crypto.randomUUID();

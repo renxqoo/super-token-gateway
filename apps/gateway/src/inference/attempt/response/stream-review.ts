@@ -1,3 +1,4 @@
+import { estimatedTokenDimensions } from "./stream-settlement.ts";
 import type { Usage } from "@gateway/ai/values";
 import type { PluginAuditEntry } from "@gateway/ledger";
 import {
@@ -66,7 +67,6 @@ export async function settleBlockedStream(
       accounting,
       telemetry,
       pricing,
-      prepared,
       chars,
     },
   } = stream;
@@ -80,20 +80,18 @@ export async function settleBlockedStream(
   const usage = observed.requiresReportedOutput
     ? null
     : pricing.moderationFallback(observed.usage, chars ?? 0, observed.outputChars, {
-        preparedBody: prepared.body,
-        allowInputEstimation: prepared.textInputCanBeEstimated === true,
         outputStats: observed.outputStats,
         heldCustomerAtoms: limits.customerAtoms,
         heldSupplierAtoms: limits.supplierAtoms,
       });
   if (usage) {
+    const estimatedDimensions = estimatedTokenDimensions(usage, observed.usage);
     telemetry.observeAttempt({
       billing_usage: {
         status: "complete",
-        source:
-          observed.usage?.input_tokens === undefined || observed.usage.output_tokens === undefined
-            ? "estimated"
-            : "observed_partial",
+        source: estimatedDimensions.length ? "estimated" : "observed_partial",
+        estimated_dimensions: estimatedDimensions,
+        partial_observation: true,
       },
     });
     const committed = await stream.settle({
@@ -102,7 +100,7 @@ export async function settleBlockedStream(
       charge_policy: classified.isContentDecision ? decision.charge_policy : "PLATFORM_ABSORB",
       moderation_blocked: true,
     });
-    if (!classified.isContentDecision)
+    if (committed && !classified.isContentDecision)
       deps.metrics.recordPlatformAbsorb(billingAccount.id, committed.supplier_cost_atoms);
   } else {
     telemetry.observeAttempt({

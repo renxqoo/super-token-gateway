@@ -2,7 +2,11 @@ import { z } from 'zod'
 import { financeApi } from '@/api'
 import { type Hold, type SupplierHold } from '@/api/finance'
 import { atomsToDecimal, decimalToAtoms } from '@/lib/money'
-import { rowsToQuantities, usageRowsSchema } from '@/lib/pricing'
+import {
+  quantitiesToRows,
+  rowsToQuantities,
+  usageRowsSchema,
+} from '@/lib/pricing'
 import {
   amount,
   optionalUuid,
@@ -108,10 +112,82 @@ const refresh = [
 
 type ResolveRequestDialogProps = { hold: Hold; onClose: () => void }
 
-export function ResolveRequestDialog({
+const reportSchema = z.object({ reason: reasonSchema })
+
+export function OpenDeliveryReviewDialog({
   hold,
   onClose,
 }: ResolveRequestDialogProps) {
+  return (
+    <FormDialog
+      title='发起交付复核'
+      description='请填写工单编号和交付异常摘要，避免录入密钥或完整请求内容。提交后保留原账单，等待财务复核。'
+      schema={reportSchema}
+      defaultValues={{ reason: '' }}
+      submitText='提交复核'
+      successText='已登记交付复核'
+      refresh={refresh}
+      onClose={onClose}
+      onSubmit={({ reason }) =>
+        financeApi.resolveRequest(hold.requestId, {
+          action: 'OPEN_REVIEW',
+          reason,
+        })
+      }
+    >
+      {({ control }) => (
+        <TextareaField control={control} name='reason' label='客户侧证据' />
+      )}
+    </FormDialog>
+  )
+}
+
+const deliveryActions = [
+  { value: 'CONFIRM_CHARGE', label: '确认保留原扣款' },
+  { value: 'REFUND_REMAINDER', label: '退还剩余可退金额' },
+]
+const deliverySchema = z.object({
+  action: z.string().pipe(
+    z.enum(['CONFIRM_CHARGE', 'REFUND_REMAINDER'], {
+      error: '请选择处理方式',
+    })
+  ),
+  reason: reasonSchema,
+})
+
+export function ResolveRequestDialog(props: ResolveRequestDialogProps) {
+  if (props.hold.state !== 'SETTLED') return <ResolveHoldDialog {...props} />
+  return (
+    <FormDialog
+      title='复核已扣款请求'
+      description='请核对业务交付记录。退款会保留原始账单和供应商成本，已退金额不会重复退还。'
+      schema={deliverySchema}
+      defaultValues={{ action: '', reason: '' }}
+      submitText='确认处理'
+      destructive
+      successText='交付复核已完成'
+      refresh={refresh}
+      onClose={props.onClose}
+      onSubmit={(values) =>
+        financeApi.resolveRequest(props.hold.requestId, values)
+      }
+    >
+      {({ control }) => (
+        <>
+          <SelectField
+            control={control}
+            name='action'
+            label='处理方式'
+            options={deliveryActions}
+          />
+          <TextareaField control={control} name='reason' label='原因' />
+        </>
+      )}
+    </FormDialog>
+  )
+}
+
+function ResolveHoldDialog({ hold, onClose }: ResolveRequestDialogProps) {
   const customerPrices = usePricingTemplates('CUSTOMER')
   const supplierPrices = usePricingTemplates('SUPPLIER')
   const latestAttempt = [...(hold.supplierHolds ?? [])]
@@ -126,14 +202,20 @@ export function ResolveRequestDialog({
   return (
     <FormDialog
       title='处理请求'
-      description='直接处理客户预扣并写入账本（不可撤销）。请先与供应商账单核对确认。'
+      description={
+        hold.deliveryReview
+          ? '先核对交付和供应商账单。释放仅解除客户预扣，供应商费用独立对账。'
+          : '直接处理客户预扣并写入账本（不可撤销）。请先与供应商账单核对确认。'
+      }
       wide
       schema={requestSchema}
       defaultValues={{
         action: 'RELEASE',
         billing_price_id: matchedCustomerPriceId,
-        usage: [],
-        supplier_cost: '',
+        usage: quantitiesToRows(hold.deliveryReview?.usage),
+        supplier_cost: latestAttempt?.resolution?.supplier_cost_atoms
+          ? atomsToDecimal(latestAttempt.resolution.supplier_cost_atoms)
+          : '',
         supplier_cost_version_id: matchedSupplierCostVersionId,
         reason: '',
       }}

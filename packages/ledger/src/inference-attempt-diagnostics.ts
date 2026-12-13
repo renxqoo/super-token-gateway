@@ -1,6 +1,8 @@
 import type { SQL } from "bun";
 import type { ProviderResponseObservation } from "@gateway/ai";
 import type { Usage } from "@gateway/ai/values";
+import type { ReservationFundingSide, ReservationQuote } from "@gateway/kernel";
+import type { EstimatedTokenDimension } from "./types.ts";
 
 export type ReconciliationReason =
   | "usage_missing"
@@ -12,6 +14,16 @@ export type ReconciliationReason =
   | "upstream_fee_unconfirmed"
   | "ledger_commit_unconfirmed"
   | "hold_expired";
+
+export type ReservationPolicyDiagnostic = {
+  revision: number;
+  mode: "REGULAR" | "STRICT";
+  rule_ids: string[];
+  rule_names: string[];
+  clamp_reasons: (ReservationFundingSide | "CONTEXT" | "SUPPLIER_RESERVE_LIMIT")[];
+  customer_quote?: ReservationQuote;
+  supplier_quote?: ReservationQuote;
+};
 
 export type InferenceAttemptDiagnostic = ProviderResponseObservation & {
   provider_error?: NonNullable<ProviderResponseObservation["provider_error"]> & {
@@ -39,8 +51,12 @@ export type InferenceAttemptDiagnostic = ProviderResponseObservation & {
   sent_output_tokens?: string;
   reserved_output_tokens?: number;
   output_limit_source?: "request" | "gateway" | "request_or_gateway" | "provider_adapter";
+  reservation_policy?: ReservationPolicyDiagnostic;
   input_reservation?: {
     visible_tokens: number;
+    context_length?: number;
+    context_input_tokens?: number;
+    context_output_tokens?: number;
     tokenizer_input_tokens?: number;
     provider_input_tokens?: number;
     media_estimate_tokens: number;
@@ -48,6 +64,17 @@ export type InferenceAttemptDiagnostic = ProviderResponseObservation & {
     customer_price_ceiling?: string;
     supplier_price_ceiling?: string;
   };
+  settlement_estimate?: Partial<
+    Record<
+      EstimatedTokenDimension,
+      {
+        method: "tokenizer" | "prepared_text" | "request_body" | "plaintext";
+        initial: number;
+        limited: number;
+        fitted: string;
+      }
+    >
+  >;
   response_body_limit?: {
     limit_bytes: number;
     observed_bytes_at_least?: number;
@@ -56,6 +83,8 @@ export type InferenceAttemptDiagnostic = ProviderResponseObservation & {
   billing_usage?: {
     status: "complete" | "missing" | "incomplete" | "invalid" | "conflict";
     source?: "observed" | "estimated" | "observed_partial";
+    estimated_dimensions?: EstimatedTokenDimension[];
+    partial_observation?: true;
     missing_dimensions?: string[];
   };
   usage_outside_authorization?: { usage: Usage; source: "observed" | "estimated" };

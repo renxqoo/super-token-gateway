@@ -21,7 +21,7 @@ function mapTransitionToEvent(
   if (event.track === "quota_quarantine")
     return { event_type: "QUOTA_QUARANTINE", severity: "critical" };
   if (event.track === "rate_limit") return { event_type: "RATE_LIMIT_COOLDOWN", severity: "warn" };
-  if (event.track === "probe_recovered")
+  if (event.track === "probe_recovered" || event.track === "execution_probe_recovered")
     return { event_type: "CIRCUIT_SLOW_START", severity: "info" };
   if (event.state === "OPEN") return { event_type: "CIRCUIT_OPEN", severity: "critical" };
   if (event.state === "CLOSED") return { event_type: "CIRCUIT_CLOSED", severity: "info" };

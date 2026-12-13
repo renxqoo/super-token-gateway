@@ -16,11 +16,66 @@
 
 中断的流允许按既有规则估算已交付输出，估算不得超过实际出站的输出上限。上游已回报的最终数量超过上限时，保留用量并进入待对账。
 
-派发前先估算实际出站内容中可见文字、系统提示词和工具声明的用量。工具声明的估算包含参数 Schema 的字段名和值。该估算超过客户或供应商价卡的输入上限时，当前渠道不派发。媒体用量单独估算，有媒体的请求仍按价卡预留无法在网关确认的输入用量。短文本的字节估算可用于收紧预扣，价卡上限仍适用于字节估算不可用或无法收紧的请求。公开 Token 计数使用客户端请求估算，响应头 `X-Gateway-Token-Count-Source: client-estimate` 标明口径。
+派发前先估算实际出站内容中可见文字、系统提示词和工具声明的用量。工具声明的估算包含参数 Schema 的字段名和值，包括原生 Chat 的 `functions`。Chat 和 Responses 的结构化输出格式还计入名称和说明。Messages 的工具输入（含服务端工具）、Gemini 的函数参数与结构化结果按实际 JSON 估算，容器、键名、数字和布尔值都占用输入。该估算超过客户或供应商价卡的输入上限时，当前渠道不派发。媒体用量单独估算，有媒体的请求仍按价卡预留无法在网关确认的输入用量。符合条件的纯文本请求可用字节估算收紧预扣。公开 `count_tokens` 的响应头 `x-gateway-token-count-source` 区分上游原生计数 `upstream-native`、路由分词器 `route-tokenizer` 和入口估算 `client-estimate`。实际选路或出站内容不同时，网关按具体尝试重新计算。
 
 设有 `context_length` 的对话模型，派发前比较出站输入估算与有效输出上限之和。输入取本地可见文本与媒体估算之和、以及可用的供应商原生输入计数中的较大值。两者之和等于上下文总长时可派发，超出时尝试合格备用模型，最终无可用模型时返回 `400 context_length_exceeded`。供应商仍负责验证实际上下文用量。
 
-正常完成的流式和非流式对话优先使用上游完整用量。`STREAM_ESTIMATED_SETTLEMENT` 默认开启，具备可信文本或客户端工具调用证据的回复可补估缺失的 Token，并在客户和供应商预扣范围内结算。纯文本输入共用可见输入估算口径。混合媒体缺少必要输入或输出总量时保留待对账。请求详情标记估算来源。关闭开关或证据不足时，缺少必要用量的请求进入 `UNKNOWN`。
+仅有空工具占位或没有函数名的参数片段，不能独立证明业务交付。已确认工具名后，后续分片可以省略名称。Responses 自定义工具允许独立的文本输入事件，关联有效 `item_id` 的非空输入增量也可作为交付证据。
+
+正常完成的流式和非流式对话优先使用上游完整用量。`STREAM_ESTIMATED_SETTLEMENT` 默认开启，具备可信文本或客户端工具调用证据的回复可补估缺失的 Token，并在客户和供应商预扣范围内结算。正常结束、中断和审核阻断的纯文本请求共用同一份出站可见输入估算，不能因响应中断把用户标识、协议封装等非提示字段计入输入。混合媒体缺少必要输入或输出总量时保留待对账。请求详情标记估算来源。关闭开关或证据不足时，缺少必要用量的请求进入 `UNKNOWN`。
+
+## 长上下文如何复算
+
+用响应头 `x-request-id` 打开管理后台的「请求日志」，在请求详情里展开具体尝试。先看「上下文预算」，再看客户和供应商各自的报价用量、金额及降额原因，最后核对账单用量和结算依据。旧记录可能没有这些诊断字段。窗口检查发生在预扣之前且被拒绝时，可能没有尝试记录，此时看错误中的输入量、输出上限和窗口大小。
+
+### 为什么请求能进入模型
+
+- 入口账户和 Key 的每分钟 Token 额度（TPM）按入口输入估算加可选模型的最大有效输出上限占用。渠道 TPM 使用该次准备好的输入和输出上限。两种额度都与钱包预扣分开计算。
+- 对话按本轮提交的完整历史计算，包括系统提示、工具定义及结果等。普通文本分段计算，每段按 `ceil(指定中日韩字符数 × 1.5 + 其余字符数 ÷ 4)` 估算，字符范围见[输入计量](../packages/ai/src/protocol/characters.ts)。纯文本取可见估算、可用的路由分词器和供应商计数中的最大值。含媒体时，比较本地文本（至少 1）加媒体占位与供应商总数，取较大者。缓存命中也占上下文。
+- `input_reservation` 中的 `context_input_tokens + context_output_tokens` 与 `context_length` 比较。等于窗口时剩余为零，超出时不自动删除旧消息。未配窗口上限时，网关无法计算剩余量。资金策略允许降额且未启用窗口适配时，预检按最低可接受输出排除必然超窗的请求，派发前仍按实际出站上限复核。默认不主动缩短输出以适配窗口。
+
+例如窗口为 128,000、输入为 120,000 时，可用输出空间为 8,000。省略输出上限时，默认配置按 16,384 计算，还要受模型上限、显式思考预算和路由约束影响。[实库回归](../tests/integration/gateway-input-reservation.test.ts)在模型输出上限为 32,768、允许资金降额且余额充足的条件下观察到以下结果。
+
+| 请求的输出上限 | 最终检查                     | 资金与派发                     |
+| -------------- | ---------------------------- | ------------------------------ |
+| 省略           | 120,000 + 16,384，超出 8,384 | 返回 400，释放两侧预扣，未派发 |
+| 8,000          | 120,000 + 8,000，剩余 0      | 派发，按上游可信用量结算       |
+| 8,001          | 120,000 + 8,001，超出 1      | 返回 400，释放两侧预扣，未派发 |
+
+在管理端的请求预扣策略中，常规模式可启用 `fit_omitted_output_to_context`。多个规则命中时，所有规则都须同意，且存在共同允许的资金降额条件。表中是未启用时的结果。启用后有以下区别。
+
+- 仅当客户端省略上限、出站协议能执行上限、输入可以按纯文本计量且没有计费托管工具时，才尝试适配。窗口不足时，取剩余窗口和已配置降额上限中的较小值，同时满足最低输出、显式思考预算和路由下限。未配窗口或计数不可用时不能据此降额。
+- 例中默认 16,384 被限制为 8,000，客户和供应商两侧均按 8,000 重新报价。资金还能进一步限制输出。最终出站参数仍须通过窗口复核。请求详情中 `CONTEXT` 表示窗口限制，`CUSTOMER` 和 `SUPPLIER` 分别表示两侧资金限制。`SUPPLIER_RESERVE_LIMIT` 表示路由的供应商预扣上限。例如窗口容纳 8,000，但路由只允许供应商预扣 5,000 个输出 Token 对应的金额时，记录窗口和路由两种限制，实际发送 5,000。测试中上游实报 119,800 输入、3 输出，费率为输入 2、输出 3 个原子单位，结算为 `119800 × 2 + 3 × 3 = 239609`。
+- 显式超窗的 8,001 不自动缩小。若最低输出为 512 而只剩 511，同样在预扣前拒绝。仍可选择有授权且能容纳该请求的备用模型。原本能放入窗口的显式输出仍允许按资金策略降额。
+
+早期检查已经能判定超窗时，不需要建立预扣。预扣后才发现超窗时，请求详情保留 `RELEASED` 记录，账单没有扣款。
+
+### 为什么两侧预扣可能不同
+
+- 先检查可见文本是否越过该侧输入价卡上限。若当前候选因此被拒且无适用备选，返回 `422 billing_ceiling`。另算适用的纯文本预扣候选值。单条、无工具和额外控制项的 Messages 请求取出站 JSON 的 UTF-8 字节数加 `128 + 32`。多条消息、工具、思考模式及协议的额外开销见[出站估算](../packages/ai/src/input-estimate.ts)。纯文本可用的分词器或上游计数可提高该值。
+- `reservation_policy.customer_quote` 和 `supplier_quote` 分别记录成功预扣的本次报价。`text_input_source` 的 `wire` 表示按出站文本估算收紧，`ceiling` 表示保留价卡上限。仅候选值大于上限时仍可使用上限。媒体、无法可靠估算的隐藏上下文及部分复杂价卡也会保留上限。`worst_case_usage` 列出所选报价的各维度数量，金额见 `amount_atoms`。互斥输入和缓存维度按适用的最高成本情形预留。全量阶梯价卡按可达档位中的最高金额预留，结算按实际命中的档位。管理后台档位从 1 起算。
+- 严格模式要求足额预扣。常规模式按配置的资金侧触发输出降额，默认仅客户侧。降额还要满足路由可强制限制输出、保留显式思考预算和最低输出等条件。降额后看 `x-gateway-clamped-max-tokens`。切换渠道可能沿用较高的客户预扣，实际冻结金额以「资金预扣」为准。详见[资金规则](../funds-and-billing.md#金额价格与资金来源)。
+
+### 为什么最终扣款会变化
+
+有完整可信用量时按计价维度结算，区分普通输入、缓存读写、输出等。只有缺少且允许估算的维度才出现在 `billing_usage.estimated_dimensions`。在 `settlement_estimate` 中逐项核对以下三个值。
+
+1. `initial` 记录分词器或文本估算的起点。补估输入扣除已知缓存读写，输出保留已观察到的下界。可见正文的输出估算取 `max(1, ceil(ASCII 单元数 ÷ 4 + 非 ASCII 单元数))`，按 UTF-16 代码单元统计。
+2. `limited` 记录适用的价卡上限及中断输出授权限制处理后的数量。已实报的数量不会因估算被缩小。
+3. `fitted` 记录满足客户和供应商两侧预扣的候选数量。估算部分可按万分比等比下调并向下取整，保留已知下界，跨全量阶梯时分档查找。无法满足条件时转待核。最终是否扣款及实际扣款以账单为准。
+
+### 单条 Messages 请求算例
+
+[实库回归](../tests/integration/gateway-input-reservation.test.ts)使用窗口 20,018、输出上限 18、客户和供应商输入价卡上限分别为 100,000 和 32,768。两侧每输入 Token 计 2 个原子单位，每输出 Token 计 3 个，无缓存或其他费用。两个请求的模型名均为 8 个 ASCII 字符。
+
+| 本轮正文        | 上下文输入 | 出站字节加 160 | 客户预扣 | 供应商预扣 |
+| --------------- | ---------: | -------------: | -------: | ---------: |
+| 80,000 个 `a`   |     20,000 |         80,238 |  160,530 |     65,590 |
+| 13,333 个「汉」 |     20,000 |         40,237 |   80,528 |     65,590 |
+
+两者都剩余 0 Token。再增加一个相同字符且没有备用模型时，输入变为 20,001，返回 `400 context_length_exceeded`，没有预扣或派发。窗口恰好用满时，上游若实报 17,800 输入、3 输出，两侧各计 `17,800 × 2 + 3 × 3 = 35,609`。上游若只回复 `OK` 且无用量，允许估算时两侧各计 `20,000 × 2 + 1 × 3 = 40,003`。未用的预扣在结算时释放。
+
+用 `z3 docs/reviews/2026-12-13-long-context-invariants.smt2` 可复算[整数模型](reviews/2026-12-13-long-context-invariants.smt2)。模型限于以上单条纯文本模板、普通汉字和无需转义的 ASCII、固定线性单价、两侧价卡均覆盖可见输入。三个不可满足查询验证准入覆盖已知计数、再加一个 Token 即超窗时余量为零，以及按该输入与不超过上限的输出计价时两侧预扣足够。另三个可满足查询给出中英文预扣不同和初检通过但最终超窗的反例。模型不覆盖真实分词误差或全部价卡规则。
 
 ## 客户端错误码
 
@@ -29,36 +84,39 @@
 - Chat 等 OpenAI 兼容接口以及 Messages 在 `error.code` 返回网关错误码。Gemini 在 `error.gateway_code` 返回网关码，`error.code` 是数字 HTTP 状态。
 - Responses 的 SSE 错误事件在顶层 `code` 返回错误码。其他协议使用各自的错误对象。实时 SSE 已提交 HTTP `200` 时，网关仍可用错误帧结束响应，此时以错误帧和请求日志的终止状态判断。
 - `499 client_aborted` 表示网关观察到客户端断开。客户端可能已经无法接收错误对象。供应商返回 HTTP `499` 时，客户端收到 `502 upstream_error`，原状态保留在上游尝试。
+- 派发前取消且同步释放未完成时，Worker 在对账时复查尚未过期的非视频预扣。仅当终态为 `499` 且明确取消，唯一尝试与预扣中的尝试、渠道均一致，准备阶段记录 `client_aborted` 和 `not_sent`，且无正文、上游执行、回执、扣费或既有复核证据时，才一起释放客户和供应商预留。复查遇到资金锁竞争时让出本轮。仅凭状态码或缺少计量不能提前释放。
 
 [客户端错误格式](../packages/ai/src/protocol/errors.ts) · [请求终止状态的记录](../apps/gateway/src/inference/telemetry.ts)
 
-| HTTP 或终止状态      | 网关错误码                                                                                                                                                                                                                                                                             | 含义                                                                                                                    |
-| -------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
-| `400`                | `invalid_request`、`invalid_amount`、`upstream_client_error`                                                                                                                                                                                                                           | 请求体、参数、模型参数或预扣金额无效。                                                                                  |
-| `400`                | `context_length_exceeded`                                                                                                                                                                                                                                                              | 可见输入估算和有效输出上限之和超出已配置的模型上下文总长。                                                              |
-| `400`                | `invalid_client_ip`、`invalid_forwarded_ip`、`invalid_cidr`                                                                                                                                                                                                                            | 无法识别客户端地址、可信代理地址链无效，或用于检查的网段配置无效。                                                      |
-| `401`                | `unauthorized`、`key_expired`                                                                                                                                                                                                                                                          | Key 缺失、无效、停用或已过期。                                                                                          |
-| `402`                | `insufficient_balance`、`key_spend_limit_exceeded`、`member_allocation_insufficient`                                                                                                                                                                                                   | 钱包资金、Key 支出额度或成员分配额度不足。                                                                              |
-| `403`                | `forbidden`、`ip_not_allowed`、`operation_not_allowed`、`model_not_allowed`、`billing_account_disabled`、`billing_account_not_allowed`、`org_suspended`、`wallet_frozen`、`wallet_not_found`、`member_not_active`                                                                      | 角色、IP、操作、模型、组织、计费账户、钱包或成员状态限制。                                                              |
-| `404`                | `model_not_found`、`not_found`                                                                                                                                                                                                                                                         | 模型不可用，或视频任务、Generation 记录不存在或对当前 Key 不可见。                                                      |
-| `408`                | `request_timeout`                                                                                                                                                                                                                                                                      | 网关读取客户端请求体超时。                                                                                              |
-| `409`                | `idempotency_conflict`、`idempotency_in_progress`、`idempotency_replayed`                                                                                                                                                                                                              | 同一个幂等键对应不同请求、原请求正在处理，或原请求已结束。                                                              |
-| `413`                | `body_too_large`                                                                                                                                                                                                                                                                       | 客户端请求体过大。                                                                                                      |
-| `415`                | `unsupported_content_encoding`                                                                                                                                                                                                                                                         | 客户端请求的内容编码不受支持。                                                                                          |
-| `422`                | `unsupported_capability`、`conversion_loss`、`billing_ceiling`、`unmetered_context`、`unmetered_tool`、`price_limit_exceeded`、`invalid_cloud_credentials`                                                                                                                             | 能力不受支持、转换会丢失语义、超出预扣或价格限制、上下文或工具缺少计费配置，或云凭证无效。                              |
-| `422`，报价阶段      | `invalid_request`、`invalid_tariff`、`tariff_unavailable`、`ambiguous_pricing`                                                                                                                                                                                                         | 报价输入或价卡无效、没有匹配价卡，或存在多个同优先级的匹配。此阶段会保留计费领域原码。                                  |
-| `429`，账户和渠道    | `ip_rate_limited`、`rate_limit_rpm`、`rate_limit_tpm`、`rate_limit_concurrency`、`rate_limit_async_tasks`、`channel_saturated`、`upstream_rate_limited`                                                                                                                                | IP、账户速率、并发、视频任务或渠道准入受限。                                                                            |
-| `429`，API Key       | `key_rate_limit_rpm`、`key_rate_limit_tpm`、`key_rate_limit_concurrency`、`key_rate_limit_unavailable`                                                                                                                                                                                 | Key 的限流条件触发，或 Key 配额检查不可用。                                                                             |
-| `499`                | `client_aborted`                                                                                                                                                                                                                                                                       | 网关观察到客户端断开。                                                                                                  |
-| `500`                | `internal_error`、`plugin_execution_failed`                                                                                                                                                                                                                                            | 网关内部异常，或内容策略插件执行失败。                                                                                  |
-| `502`，响应和计量    | `invalid_upstream`、`invalid_upstream_json`、`invalid_upstream_usage`、`usage_alias_conflict`、`invalid_upstream_task`、`conversion_loss`、`conversion_limit`、`json_limit`、`numeric_limit`、`invalid_numeric_literal`、`unsupported_upstream_upgrade`                                | 上游响应类型、格式、字节数、用量、任务 ID、协议转换或升级异常。上游响应体超限归入 `invalid_upstream`。                  |
-| `502`，流与 Provider | `empty_stream`、`stream_interrupted`、`stream_truncated`、`unexpected_trailing_event`、`upstream_stream_error`、`provider_failed`、`provider_adapter_failed`、`provider_plugin_fault`、`invalid_provider_config`                                                                       | 流为空、断流、缺终止标记、收到非法尾帧、Provider 报错或适配异常。                                                       |
-| `502`，调用失败      | `upstream_error`、`upstream_failed`、`upstream_auth_error`                                                                                                                                                                                                                             | 调用上游、所有候选、视频轮询或上游鉴权失败。                                                                            |
-| `503`，网关与配置    | `overloaded`、`config_unavailable`、`config_diverged`、`ingress_capacity_unavailable`、`ingress_quota_unavailable`、`request_body_capacity_unavailable`、`rate_limit_unavailable`、`no_route`、`fx_rate_unavailable`                                                                   | 网关过载或排空、配置异常、入口或配额资源不足、无可用路由或缺汇率。                                                      |
-| `503`，账务与插件    | `ledger_busy`、`hold_not_active`、`ledger_commit_failed`、`supplier_unavailable`、`supplier_insufficient_balance`、`supplier_reserve_limit`、`plugin_capacity_unavailable`、`plugin_revoked`、`invalid_plugin_binding`、`provider_capacity_unavailable`、`provider_plugin_unavailable` | 账本提交、预扣、供应商资金、内容策略或 Provider 插件不可用。                                                            |
-| `503`，出站连接      | `upstream_capacity`、`upstream_unreachable`、`upstream_transport_closed`、`cloud_auth_failed`、`cloud_auth_overloaded`                                                                                                                                                                 | 出站队列、连接、传输器或云鉴权不可用。                                                                                  |
-| `504`                | `upstream_timeout`                                                                                                                                                                                                                                                                     | 上游派发、响应等待或调用期限耗尽。                                                                                      |
-| 随路径或配置         | `content_blocked`                                                                                                                                                                                                                                                                      | 内容审核默认 `400`。撤销流的准入许可或中止网关时，也可能出现 `503 stream_interrupted` 或 `503 rate_limit_unavailable`。 |
+| HTTP 或终止状态      | 网关错误码                                                                                                                                                                                                                                                                                                      | 含义                                                                                                                    |
+| -------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
+| `400`                | `invalid_request`、`invalid_amount`、`upstream_client_error`                                                                                                                                                                                                                                                    | 请求体、参数、模型参数或预扣金额无效。                                                                                  |
+| `400`                | `context_length_exceeded`                                                                                                                                                                                                                                                                                       | 可见输入估算和有效输出上限之和超出已配置的模型上下文总长。                                                              |
+| `400`                | `invalid_client_ip`、`invalid_forwarded_ip`、`invalid_cidr`                                                                                                                                                                                                                                                     | 无法识别客户端地址、可信代理地址链无效，或用于检查的网段配置无效。                                                      |
+| `401`                | `unauthorized`、`key_expired`                                                                                                                                                                                                                                                                                   | Key 缺失、无效、停用或已过期。                                                                                          |
+| `402`                | `insufficient_balance`、`key_spend_limit_exceeded`、`member_allocation_insufficient`                                                                                                                                                                                                                            | 钱包资金、Key 支出额度或成员分配额度不足。                                                                              |
+| `403`                | `forbidden`、`ip_not_allowed`、`operation_not_allowed`、`model_not_allowed`、`billing_account_disabled`、`billing_account_not_allowed`、`org_suspended`、`wallet_frozen`、`wallet_not_found`、`member_not_active`                                                                                               | 角色、IP、操作、模型、组织、计费账户、钱包或成员状态限制。                                                              |
+| `404`                | `model_not_found`、`not_found`                                                                                                                                                                                                                                                                                  | 模型不可用，或视频任务、Generation 记录不存在或对当前 Key 不可见。                                                      |
+| `408`                | `request_timeout`                                                                                                                                                                                                                                                                                               | 网关读取客户端请求体超时。                                                                                              |
+| `409`                | `idempotency_conflict`、`idempotency_in_progress`、`idempotency_replayed`                                                                                                                                                                                                                                       | 同一个幂等键对应不同请求、原请求正在处理，或原请求已结束。                                                              |
+| `413`                | `body_too_large`                                                                                                                                                                                                                                                                                                | 客户端请求体过大。                                                                                                      |
+| `415`                | `unsupported_content_encoding`                                                                                                                                                                                                                                                                                  | 客户端请求的内容编码不受支持。                                                                                          |
+| `422`                | `unsupported_capability`、`conversion_loss`、`billing_ceiling`、`unmetered_context`、`unmetered_tool`、`price_limit_exceeded`、`invalid_cloud_credentials`                                                                                                                                                      | 能力不受支持、转换会丢失语义、超出预扣或价格限制、上下文或工具缺少计费配置，或云凭证无效。                              |
+| `422`，报价阶段      | `invalid_request`、`invalid_tariff`、`tariff_unavailable`、`ambiguous_pricing`                                                                                                                                                                                                                                  | 报价输入或价卡无效、没有匹配价卡，或存在多个同优先级的匹配。此阶段会保留计费领域原码。                                  |
+| `429`，账户和渠道    | `ip_rate_limited`、`rate_limit_rpm`、`rate_limit_tpm`、`rate_limit_concurrency`、`rate_limit_async_tasks`、`channel_saturated`、`upstream_rate_limited`                                                                                                                                                         | IP、账户速率、并发、视频任务或渠道准入受限。                                                                            |
+| `429`，API Key       | `key_rate_limit_rpm`、`key_rate_limit_tpm`、`key_rate_limit_concurrency`、`key_rate_limit_unavailable`                                                                                                                                                                                                          | Key 的限流条件触发，或 Key 配额检查不可用。                                                                             |
+| `499`                | `client_aborted`                                                                                                                                                                                                                                                                                                | 网关观察到客户端断开。                                                                                                  |
+| `500`                | `internal_error`、`plugin_execution_failed`                                                                                                                                                                                                                                                                     | 网关内部异常，或内容策略插件执行失败。                                                                                  |
+| `502`，响应和计量    | `invalid_upstream`、`invalid_upstream_json`、`invalid_upstream_usage`、`usage_alias_conflict`、`invalid_upstream_task`、`conversion_loss`、`conversion_limit`、`json_limit`、`numeric_limit`、`invalid_numeric_literal`、`unsupported_upstream_upgrade`                                                         | 上游响应类型、格式、字节数、用量、任务 ID、协议转换或升级异常。上游响应体超限归入 `invalid_upstream`。                  |
+| `502`，流与 Provider | `empty_stream`、`stream_interrupted`、`stream_truncated`、`unexpected_trailing_event`、`upstream_stream_error`、`provider_failed`、`provider_adapter_failed`、`provider_plugin_fault`、`invalid_provider_config`                                                                                                | 流为空、断流、缺终止标记、收到非法尾帧、Provider 报错或适配异常。                                                       |
+| `502`，调用失败      | `upstream_error`、`upstream_failed`、`upstream_auth_error`                                                                                                                                                                                                                                                      | 调用上游、所有候选、视频轮询或上游鉴权失败。                                                                            |
+| `503`，网关与配置    | `overloaded`、`config_unavailable`、`config_diverged`、`ingress_capacity_unavailable`、`ingress_quota_unavailable`、`request_body_capacity_unavailable`、`rate_limit_unavailable`、`no_route`、`fx_rate_unavailable`                                                                                            | 网关过载或排空、配置异常、入口或配额资源不足、无可用路由或缺汇率。                                                      |
+| `503`，账务与插件    | `risk_budget_exhausted`、`ledger_busy`、`hold_not_active`、`ledger_commit_failed`、`supplier_unavailable`、`supplier_insufficient_balance`、`supplier_reserve_limit`、`plugin_capacity_unavailable`、`plugin_revoked`、`invalid_plugin_binding`、`provider_capacity_unavailable`、`provider_plugin_unavailable` | 账本提交、预扣、供应商资金、内容策略或 Provider 插件不可用。                                                            |
+| `503`，出站连接      | `upstream_capacity`、`upstream_unreachable`、`upstream_transport_closed`、`cloud_auth_failed`、`cloud_auth_overloaded`                                                                                                                                                                                          | 出站队列、连接、传输器或云鉴权不可用。                                                                                  |
+| `504`                | `upstream_timeout`                                                                                                                                                                                                                                                                                              | 上游派发、响应等待或调用期限耗尽。                                                                                      |
+| 随路径或配置         | `content_blocked`                                                                                                                                                                                                                                                                                               | 内容审核默认 `400`。撤销流的准入许可或中止网关时，也可能出现 `503 stream_interrupted` 或 `503 rate_limit_unavailable`。 |
+
+`503 risk_budget_exhausted` 表示供应商成本额度不足、未覆盖该币种或相关占用无法核实。给客户充值不能解除该限制。运营可按请求 ID 和[成本额度](decisions/0011-production-operations.md#供应商成本额度)复核。初次准入拒绝没有预扣或账单，切换被拒仍须处理之前已派发的尝试。
 
 出站准备阶段，DNS、TCP、TLS 或地址检查失败通常对用户显示 `503 upstream_unreachable`，未派发超时可显示 `504 upstream_timeout`。尝试诊断可保留 `upstream_dns`、`upstream_connect`、`upstream_tls`、`unsafe_upstream`、`upstream_not_dispatched`。视频任务轮询使用同一公开映射。审核的客户端错误码在 `error.code` 或协议等价字段，审核规则另放在 `rule_code`。 [鉴权](../apps/gateway/src/inference/auth.ts) · [请求准入](../apps/gateway/src/inference/request.ts) · [资金错误映射](../apps/gateway/src/inference/accounting.ts) · [派发归类](../apps/gateway/src/inference/upstream-attempt.ts) · [视频任务查询](../apps/gateway/src/async-tasks.ts)
 
@@ -176,9 +234,26 @@ MiniMax OpenAI 插件还为视频任务定义了轮询证据。`1000`、`1001`�
 
 ## 待对账怎么处理
 
+进入「财务对账 → 待处理异常 → 人工复核」，按请求 ID 查原请求。交付复核、等待达到 15 分钟的未决预扣和需复核的凭证都在此筛选内，同一请求只计一次。计时从进入对账开始，旧记录缺少开始时间时用预扣到期时间。时间本身不会触发扣款、放款或退款。非视频请求有入站日志，且终态缺失或状态码不小于 400，又没有已输出业务内容的记录时，Worker 在预扣到期清扫或已结算满 15 分钟后标记交付待复核。已按内容策略阻断的账单保留独立规则。缺少整条日志的历史请求仍需独立查证。
+
+若原请求在清扫时仍在执行，暂记 `UNCONFIRMED`。当日志尚未结束，原调用携带诊断和匹配的冻结授权返回有效输出时，允许其在没有冲突回执的情况下完成结算，清除这条临时标记。已记录的人工决议优先。按字符计费时，复核用量中的 `characters` 来自原请求的输入字符数。
+
+交付复核区分「未观察到业务输出」和「无法确认交付」。核对下行正文、调用诊断、供应商实际计量和客户侧证据。握手、SSE 心跳、仅计量的帧和上游 HTTP 200 都不能单独确认交付。音频、转录和翻译需有有效载荷，文件和批次创建需有资源标识，向量、审核和重排需有相应结果。HTML 错误页、空 JSON、纯空白音频增量、只有空白的转写或翻译文本及只有终止标记的媒体流均进入交付复核。已交付部分业务内容且用量有效时按实际用量结算。没有可信交付结论时保留待核。
+
+网关日志显示成功而客户报告未收到响应时，财务在请求账务详情中核对请求 ID、时间、工单和下行记录。对尚未进入复核的普通已扣款请求，选择「发起交付复核」登记客户侧证据。仅填写工单编号和必要事实，不要复制密钥或原始请求内容。登记不改动费用。该记录随复核决定保留。视频任务和策略阻断按各自规则处理。
+
+| 客户侧记录                 | 在「资金预扣 → 处理请求」选择 | 影响                                                       |
+| -------------------------- | ----------------------------- | ---------------------------------------------------------- |
+| 交付待复核，尚无账单       | 释放预扣，不收费              | 仅解除客户预扣。已确认供应商费用保留，未确认部分仍可查单。 |
+| 交付待复核，核实有实际输出 | 按实际用量结算                | 按原价卡和授权校验。已存实测量和供应商成本必须一致。       |
+| 交付待复核，已有账单       | 确认保留原扣款                | 留下复核决定，不生成新扣款。                               |
+| 交付待复核，已有账单       | 退还剩余可退金额              | 按原退款规则扣除已退金额，保留原账单和供应商成本。         |
+
+复核时记录依据。上游回执已单独核销供应商成本时，复核列表会补充相应尝试的客户用量。人工结算逐项比对该回执已提供的计量维度，已确认的量不可改写，缺失项需按原价卡补齐。其他尝试的回执不作为这笔客户结算的计量凭证。因写入失败重试时保持同一操作和结算参数。内容审核处置与异步视频任务仍按各自契约执行。
+
 1. **先核对原请求及逐次调用。** 记录请求 ID、调用 ID、渠道、模型、发生时间、上游请求 ID、业务错误码和账本分录。先查是否已有扣费、释放、结算或回执。故障切换成功时，客户按选中的调用结算一次，前次未决供应商成本按对应调用单独核实。
 2. **取得上游凭证。** 已配置回执查询且存在可用的上游请求 ID 时，符合条件的调用可由 Worker 自动查单。渠道或路由可配置原始响应体取值路径 `reconciliation_response_id_path`，例如 `metadata.receipt_id`。同时配置响应头时，合法响应头优先。流式连接在第一段内容前超时时，已读到的 ID 仍可用于查单。数字 ID 支持可精确记录的非负整数。没有该 ID 时，用渠道、调用 ID、时间和模型到供应商侧匹配，取得最终用量、已发生的费用或明确不计费的凭证。结束状态、输出上限和 HTTP 状态都不能单独证明应收金额。[自动回执查询条件](../packages/ledger/src/reconciliation-evidence.ts)
-3. **处理客户及整条请求。** 请求处于「待对账」时，进入「资金预扣 → 处理请求」。「释放预扣，不收费」会释放客户及该请求尚未结算的供应商预扣，提交前需确认两侧均可释放。应按实际用量结算时选「按实际用量结算」，填写请求发生时的客户价格版本、经核实的计费用量、以上游预扣币种计的实际成本及原因。按字符计费必须填写 `characters`。旧预扣缺少供应商成本版本时补填对应版本。仍处于「预扣中」的活跃请求会被账本拒绝人工处理。[整条请求处理规则](../packages/ledger/src/reconciliation.ts)
+3. **处理客户及整条请求。** 请求处于「待对账」时，进入「资金预扣 → 处理请求」。未标记交付复核时，「释放预扣，不收费」会释放客户及该请求尚未结算的供应商预扣，提交前需确认两侧均可释放。应按实际用量结算时选「按实际用量结算」，填写请求发生时的客户价格版本、经核实的计费用量、以上游预扣币种计的实际成本及原因。按字符计费必须填写 `characters`。旧预扣缺少供应商成本版本时补填对应版本。仍处于「预扣中」的活跃请求会被账本拒绝人工处理。[整条请求处理规则](../packages/ledger/src/reconciliation.ts)
 4. **只处理某次供应商费用。** 在「资金预扣」的上游预扣列表找到对应调用，点「处理」。客户预扣已离开「预扣中」且供应商租约已释放时，可以处理待对账的调用。预扣超期后，仍处于「预扣中」的供应商调用也可在客户预扣已进入「待对账」且供应商租约已释放时单独处理。选「未产生成本，释放预扣」或「已产生成本，按金额结算」，填写凭证编号、原因和适用的实际成本。提交后回查该次调用和账本分录。证据还不足时保留待对账。[供应商处理表单](../apps/front-admin/src/features/ledger/resolve-dialogs.tsx)
 
 供应商超额复核确认后，请求账单的上游成本与毛利采用确认金额。确认金额有变化时，账单详情同时列出原始入账成本。

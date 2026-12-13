@@ -4,8 +4,10 @@ import {
   until,
   consoleRequest,
   bootstrapConsoleEnrollment,
-  verifyRestrictedInferenceDiagnostics,
+  createRestrictedInferenceDiagnosticProbe,
   verifyRestrictedPoints,
+  verifyNoOutputReview,
+  activateProductionDrillChannel,
 } from "./verify-production-checks.ts";
 import { generateKeyPairSync } from "node:crypto";
 import { createServer, connect, type Socket } from "node:net";
@@ -21,10 +23,8 @@ import { createDatabase, migrate } from "@gateway/ledger";
 import { createGatewayRuntime } from "../apps/gateway/src/app.ts";
 import { loadConfigFromEnv } from "../apps/gateway/src/config.ts";
 import { createWorkerRunner } from "../apps/worker/src/runner.ts";
-
 import { verifyProductionFailover } from "./verify-production-failover.ts";
 import { cancellationUpstream, startCancellation } from "./verify-production-cancellation.ts";
-
 const pgBin = process.env.PG_TOOLS_DIRECTORY ?? resolve(".local/toolchain/pg17/bin");
 const redisBin =
   process.env.DURABILITY_REDIS_SERVER ?? resolve(".local/toolchain/redis74/bin/redis-server");
@@ -525,7 +525,6 @@ synchronous_commit = on
   );
   verify(privilegeChecks.every(Boolean), "A least-privilege denial failed");
   await auditDb`SELECT count(*) FROM public.admin_audit_events`;
-
   const account = await admin("catalog", "upstream-accounts", "PUT", { name: "drill-upstream" });
   await admin("finance", `upstream-accounts/${account.id}/recharges`, "POST", {
     external_ref: "recharge",
@@ -536,13 +535,16 @@ synchronous_commit = on
     billing_account_id: billingAccount.id,
   });
   let upstreamReceiptId: string | null = null;
+  const diagnosticProbe = createRestrictedInferenceDiagnosticProbe();
   const cancellationMock = cancellationUpstream();
   upstream = Bun.serve({
     port: 0,
     hostname: "127.0.0.1",
     fetch: async (request) => {
+      if (request.method === "GET") return Response.json({ data: [{ id: "upstream" }] });
       const cancellation = await cancellationMock.respond(request);
       if (cancellation) return cancellation;
+      await diagnosticProbe.waitAtUpstream();
       if (upstreamReceiptId)
         return Response.json(
           { error: "dispatch outcome pending" },
@@ -557,7 +559,7 @@ synchronous_commit = on
       });
     },
   });
-  const channel = await admin("catalog", "channels", "PUT", {
+  const channel = await activateProductionDrillChannel(admin, {
     name: "drill",
     account_id: account.id,
     adapter_version_id: builtinAdapterVersionId("openai"),
@@ -598,7 +600,7 @@ synchronous_commit = on
         max_tokens: 8,
       }),
     });
-  await verifyRestrictedInferenceDiagnostics(database(pgUrl(writer.port)), infer, (id) =>
+  await diagnosticProbe.verify(database(pgUrl(writer.port)), infer, (id) =>
     gw.publicApp.request(`/v1/generation?${new URLSearchParams({ id })}`, {
       headers: { authorization: `Bearer ${key.key}` },
     }),
@@ -628,53 +630,46 @@ synchronous_commit = on
     await worker.start();
   }
   verify(workers.filter((item) => item.isLeader()).length === 1, "Expected one Worker leader");
-  upstreamReceiptId = crypto.randomUUID();
-  const uncertainInference = await infer();
-  const uncertainRequestId = uncertainInference.headers.get("x-request-id");
-  await uncertainInference.text();
-  verify(uncertainInference.status >= 400 && uncertainRequestId, "Expected an uncertain inference");
-  const [uncertainHold] = await owner`SELECT state, supplier_holds FROM public.billing_holds
-    WHERE request_id=${uncertainRequestId}`;
-  verify(
-    uncertainHold?.state === "UNKNOWN" &&
-      uncertainHold.supplier_holds[0]?.provider_request_id === upstreamReceiptId,
-    "Data role did not persist the ambiguous attempt and receipt correlation ID",
-  );
-  const receipt = {
-    request_id: uncertainRequestId,
-    attempt_id: uncertainHold.supplier_holds[0].attempt_id,
-    provider_request_id: upstreamReceiptId,
-    account_id: account.id,
-    channel_id: channel.id,
-    currency: "USD",
-    evidence_ref: "drill-final-receipt",
-    verdict: "FINAL",
-    supplier_cost_atoms: "7",
-    customer_usage: { input_tokens: "2", output_tokens: "3" },
-  };
-  upstreamReceiptId = null;
-  verify(
-    (await api("catalog", "reconciliation/receipts", "POST", { receipts: [receipt] })).status ===
-      403,
-    "Catalog role submitted financial evidence",
-  );
-  const submission = await admin("finance", "reconciliation/receipts", "POST", {
-    receipts: [receipt],
-  });
-  verify(
-    (submission.results as { status: string }[])[0]?.status === "accepted",
-    "Control role could not record a verified receipt",
-  );
-  await workers.find((worker) => worker.isLeader())!.runOnce(false);
-  const [reconciledCharge] =
-    await auditDb`SELECT outcome, customer_atoms::text, supplier_cost_atoms::text
-    FROM public.billing_charges WHERE request_id=${uncertainRequestId}`;
-  verify(
-    reconciledCharge?.outcome === "UNKNOWN_RESOLVED" &&
-      reconciledCharge.customer_atoms === "13" &&
-      reconciledCharge.supplier_cost_atoms === "7",
-    "Worker role did not reconcile the exact customer and supplier amounts",
-  );
+  for (const action of ["SETTLE", "RELEASE"] as const) {
+    upstreamReceiptId = crypto.randomUUID();
+    const uncertainInference = await infer();
+    const uncertainRequestId = uncertainInference.headers.get("x-request-id");
+    await uncertainInference.text();
+    verify(
+      uncertainInference.status >= 400 && uncertainRequestId,
+      "Expected an uncertain inference",
+    );
+    const providerRequestId = upstreamReceiptId;
+    upstreamReceiptId = null;
+    await verifyNoOutputReview(
+      limitedWorker,
+      auditDb,
+      {
+        action,
+        requestId: uncertainRequestId,
+        providerRequestId,
+        accountId: String(account.id),
+        channelId: String(channel.id),
+        billingPriceId: String(customerPrice.id),
+      },
+      async (receipt) => {
+        verify(
+          (await api("catalog", "reconciliation/receipts", "POST", { receipts: [receipt] }))
+            .status === 403,
+          "Catalog role submitted financial evidence",
+        );
+        const submission = await admin("finance", "reconciliation/receipts", "POST", {
+          receipts: [receipt],
+        });
+        verify(
+          (submission.results as { status: string }[])[0]?.status === "accepted",
+          "Control role could not record a verified receipt",
+        );
+        await workers.find((worker) => worker.isLeader())!.runOnce(false);
+      },
+      (decision) => admin("finance", `requests/${uncertainRequestId}/resolve`, "POST", decision),
+    );
+  }
   await until(
     async () =>
       workers.some((worker) =>
@@ -744,7 +739,8 @@ synchronous_commit = on
           plugin_release_ack_and_revocation: true,
           console_role_and_inference_admission: true,
           data_role_atoms: "13",
-          reconciliation_worker_customer_atoms: "13",
+          reconciliation_worker_customer_atoms: "0",
+          manual_review_customer_atoms: "13",
           reconciliation_worker_supplier_atoms: "7",
         },
         postgres_failover: {

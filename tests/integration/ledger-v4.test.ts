@@ -498,7 +498,7 @@ test.each(["wallet", "lot", "supplier"])(
       let lock: Promise<unknown> | undefined;
       let admission: Promise<unknown> | undefined;
       try {
-        const expiry = Date.now() + 1000;
+        const expiry = Date.now() + (resource === "supplier" ? 2000 : 1000);
         await ledger.creditWallet({
           billing_account_id: billingAccount.id,
           currency: "PTS",

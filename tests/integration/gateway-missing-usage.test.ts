@@ -108,13 +108,20 @@ test.each([
         expect(wire).toContain(errorCode ?? "OK");
         if (stream) expect(wire.includes("[DONE]")).toBe(settles);
         const requestId = response.headers.get("x-request-id")!;
-        const { hold, charge } = await runtime.queries.getRequestBilling(requestId);
+        const { hold, charge } = await runtime.queries.getRequestBilling(requestId, true);
         expect(hold?.state).toBe(settles ? "SETTLED" : "UNKNOWN");
         if (settles) {
           const [input, output] = expectedTokens!;
           expect(charge).toMatchObject({
             supplierCostAtoms: String(Number(input) + Number(output)),
             usage: { input_tokens: input, output_tokens: output },
+            settlementBasis: {
+              customer: "request_completion",
+              supplier: "estimated",
+              estimated_dimensions: [
+                scenario === "missing-input" ? "input_tokens" : "output_tokens",
+              ],
+            },
           });
           const [attempt] = await fx.db`SELECT details FROM public.inference_attempt_diagnostics
             WHERE request_id = ${requestId}`;
@@ -122,6 +129,38 @@ test.each([
             status: "complete",
             source: "estimated",
           });
+          const { items } = await runtime.queries.listCharges({
+            request_id: requestId,
+            includeSettlementBasis: true,
+          });
+          expect(items).toHaveLength(1);
+          expect(items[0]?.settlementBasis).toEqual(charge?.settlementBasis);
+          const [frozen] = await fx.db`
+            SELECT customer, supplier, estimated_dimensions
+            FROM public.billing_charge_settlement_bases WHERE charge_id = ${charge!.id}
+          `;
+          expect(frozen).toEqual(charge?.settlementBasis);
+          if (scenario === "estimated" && !stream) {
+            const chosenAttempt = charge!.selectedAttemptId;
+            await fx.db`
+              INSERT INTO public.inference_attempt_diagnostics (attempt_id, request_id, write_version, details)
+              VALUES (${crypto.randomUUID()}, ${requestId}, 1, '{"billing_usage":{"status":"complete","source":"observed"}}')
+            `;
+            await fx.db`DELETE FROM public.billing_charge_settlement_bases WHERE charge_id = ${charge!.id}`;
+            const legacy = await runtime.queries.getRequestBilling(requestId, true);
+            expect(legacy.charge?.settlementBasis).toEqual({
+              customer: "request_completion",
+              supplier: "estimated",
+              estimated_dimensions: null,
+            });
+            await fx.db`DELETE FROM public.inference_attempt_diagnostics WHERE attempt_id = ${chosenAttempt}`;
+            const missing = await runtime.queries.getRequestBilling(requestId, true);
+            expect(missing.charge?.settlementBasis).toEqual({
+              customer: "request_completion",
+              supplier: "unrecorded",
+              estimated_dimensions: null,
+            });
+          }
         } else {
           expect(charge).toBeNull();
         }

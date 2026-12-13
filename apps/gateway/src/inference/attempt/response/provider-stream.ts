@@ -29,6 +29,7 @@ export function openProviderStream(
     overrides: prepared.mergedOverrides,
     upstreamStatus,
     eagerInputTools: prepared.eagerInputTools,
+    responsesToolBindings: prepared.responsesToolBindings,
     thinkingDisplay: prepared.thinkingDisplay,
     includeChatUsage,
     pluginUsage,

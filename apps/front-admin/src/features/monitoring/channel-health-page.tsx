@@ -7,6 +7,7 @@ import { toast } from 'sonner'
 import {
   type ChannelHealthEvent,
   type ChannelHealthSummaryItem,
+  type RouteQuarantine,
   type ChannelHealthWindow,
 } from '@/api/parity'
 import { describeError } from '@/lib/api-error'
@@ -184,12 +185,26 @@ export function ChannelHealthPage() {
   }
 
   const probeMutation = useMutation({
-    mutationFn: (channel: ChannelHealthSummaryItem) =>
+    mutationFn: ({
+      channel,
+      quarantine,
+    }: {
+      channel: ChannelHealthSummaryItem
+      quarantine?: RouteQuarantine
+    }) =>
       parityApi.testChannel(channel.channel_id, {
         mode: 'live',
-        recover_on_success: true,
+        ...(quarantine
+          ? {
+              probe_mode: 'chat_minimal',
+              route_id: quarantine.route_id,
+              incident_id: quarantine.incident_id,
+              operation: quarantine.operation,
+              recover_on_success: true,
+            }
+          : { probe_mode: 'models' }),
       }),
-    onSuccess: ({ data: res }, channel) => {
+    onSuccess: ({ data: res }, { channel }) => {
       if (res.probe?.recovered) {
         toast.success(`${channel.channel_name} 探测成功，已进入慢启动恢复`)
       } else if (res.ok) {
@@ -214,7 +229,7 @@ export function ChannelHealthPage() {
         reason: 'manual admin health panel reset',
       }),
     onSuccess: (_, channel) => {
-      toast.success(`${channel.channel_name} 熔断与冷却状态已重置`)
+      toast.success(`${channel.channel_name} 软故障已重置`)
       invalidateAll()
     },
     onError: (error) => {
@@ -378,15 +393,15 @@ export function ChannelHealthPage() {
               onSelect: () => setSelectedChannelId(row.original.channel_id),
             },
             {
-              label: '立即探测并恢复',
-              onSelect: () => probeMutation.mutate(row.original),
+              label: '检查连通性',
+              onSelect: () => probeMutation.mutate({ channel: row.original }),
             },
             {
               label: '人工排空 / 降权',
               onSelect: () => setOverrideTarget(row.original),
             },
             {
-              label: '重置熔断与冷却',
+              label: '重置软故障',
               onSelect: () => resetMutation.mutate(row.original),
             },
             {
@@ -1034,7 +1049,9 @@ export function ChannelHealthPage() {
         nodes={summaryQuery.data?.nodes ?? []}
         probePending={probeMutation.isPending}
         resetPending={resetMutation.isPending}
-        onProbe={(item) => probeMutation.mutate(item)}
+        onProbe={(channel, quarantine) =>
+          probeMutation.mutate({ channel, quarantine })
+        }
         onReset={(item) => resetMutation.mutate(item)}
         onOpenOverride={(item) => setOverrideTarget(item)}
         onClose={() => setSelectedChannelId(null)}

@@ -231,7 +231,15 @@ const errorMatchRuleSchema = z
       .max(64)
       .optional(),
     regex: safeRegexSchema.optional(),
-    retry_kind: z.enum(["retryable", "rate_limit", "auth_error", "client_error"]),
+    retry_kind: z.enum([
+      "retryable",
+      "rate_limit",
+      "auth_error",
+      "quota_depleted",
+      "model_unavailable",
+      "client_error",
+    ]),
+    health_scope: z.enum(["route", "channel", "account"]).optional(),
     execution: z.literal("NOT_EXECUTED").optional(),
     http_status: z.number().int().min(400).max(599).optional(),
     message_path: safeFieldPathSchema.optional(),
@@ -334,9 +342,29 @@ const pricingAttributePathsSchema = z.partialRecord(
 const textInputControlsSchema = z
   .record(
     z.string().regex(/^[A-Za-z][A-Za-z0-9_]{0,63}$/),
-    z.enum(["boolean", "nonnegative_integer"]),
+    z.union([
+      z.enum(["boolean", "nonnegative_integer"]),
+      z
+        .array(
+          z.union([
+            z.null(),
+            z
+              .record(
+                z.string().regex(/^[A-Za-z][A-Za-z0-9_]{0,63}$/),
+                z.union([z.string().max(128), z.boolean(), z.null()]),
+              )
+              .refine(
+                (fields) => Object.keys(fields).length >= 1 && Object.keys(fields).length <= 8,
+              )
+              .meta({ minProperties: 1, maxProperties: 8 }),
+          ]),
+        )
+        .min(1)
+        .max(8),
+    ]),
   )
-  .refine((controls) => Object.keys(controls).length <= 16);
+  .refine((controls) => Object.keys(controls).length <= 16)
+  .meta({ maxProperties: 16 });
 
 const endpointTemplateSchema = z
   .object({

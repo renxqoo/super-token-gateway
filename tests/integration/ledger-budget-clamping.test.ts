@@ -1,7 +1,10 @@
 import { expect, test } from "bun:test";
-import { quoteReservation, type ReservationPrice } from "@gateway/kernel";
+import {
+  createOutputBudgetClamper,
+  quoteReservation,
+  type ReservationPrice,
+} from "@gateway/kernel";
 import { createLedgerEngine } from "@gateway/ledger";
-import { createOutputBudgetClamper } from "../../apps/gateway/src/inference/output-clamping.ts";
 import { seedFixture, withLedgerDb } from "./ledger-fixture.ts";
 
 const minimaxCustPrice: ReservationPrice = {
@@ -13,7 +16,7 @@ const minimaxCustPrice: ReservationPrice = {
     input_tokens: { numerator: "640000000000000100", denominator: "1000000" },
     output_tokens: { numerator: "2480000000000000400", denominator: "1000000" },
   },
-  ceilings: { output_tokens: "128000" },
+  ceilings: { input_tokens: "357", output_tokens: "128000" },
 };
 
 const minimaxSupPrice: ReservationPrice = {
@@ -25,7 +28,7 @@ const minimaxSupPrice: ReservationPrice = {
     input_tokens: { numerator: "5000000000000000000", denominator: "1000000" },
     output_tokens: { numerator: "20000000000000000000", denominator: "1000000" },
   },
-  ceilings: { output_tokens: "128000" },
+  ceilings: { input_tokens: "357", output_tokens: "128000" },
 };
 
 function quoteMinimax(bound: number) {
@@ -70,8 +73,6 @@ test("low-balance restricted grant clamps output atomically, blocks concurrent s
     const full = quoteMinimax(128_000);
     const makeClamp = () =>
       createOutputBudgetClamper({
-        operation: "messages",
-        body: { max_tokens: 128_000 },
         requestedOutputBound: 128_000,
         minClampedOutputTokens: 512,
         originalSupplierAtoms: BigInt(full.supplierAtoms),
@@ -125,14 +126,14 @@ test("low-balance restricted grant clamps output atomically, blocks concurrent s
     const loser = h1.ok ? h2 : h1;
     expect(winner.res.ok).toBe(true);
     if (!winner.res.ok) throw new Error("Expected winner");
-    expect(winner.res.effective_output_bound).toBe(125493);
-    expect(winner.res.held_atoms).toBe(quoteMinimax(125493).customerAtoms);
+    expect(winner.res.effective_output_bound).toBe(125401);
+    expect(winner.res.held_atoms).toBe(quoteMinimax(125401).customerAtoms);
     expect(winner.res.credit_atoms).toBe("0");
 
     expect(loser.ok).toBe(false);
     if (loser.ok) throw new Error("Expected loser");
     expect(loser.code).toBe("insufficient_balance");
-    expect(loser.message).toContain("can afford at most 0 output tokens (minimum required: 512)");
+    expect(loser.message).toContain("current balance cannot cover the request before output");
 
     const settled = await f.ledger.commitTerminal({
       request_id: winner.req,
@@ -170,7 +171,7 @@ test("low-balance restricted grant clamps output atomically, blocks concurrent s
     });
     expect(nextHold.ok).toBe(true);
     if (!nextHold.ok) throw new Error("Expected follow-up hold");
-    expect(nextHold.effective_output_bound).toBeLessThan(125493);
+    expect(nextHold.effective_output_bound).toBeLessThan(125401);
     expect(nextHold.effective_output_bound).toBeGreaterThan(120000);
     await f.ledger.releaseHold(nextReq);
 
@@ -220,8 +221,6 @@ test("credit limit coexists with clamping and unsettled debt rejects without cla
       supplier_atoms: "600",
       expires_at: expires,
       clamp_to_budget: createOutputBudgetClamper({
-        operation: "chat",
-        body: { max_tokens: 1200 },
         requestedOutputBound: 1200,
         minClampedOutputTokens: 512,
         originalSupplierAtoms: 600n,
@@ -253,8 +252,6 @@ test("credit limit coexists with clamping and unsettled debt rejects without cla
       supplier_atoms: "1000",
       expires_at: expires,
       clamp_to_budget: createOutputBudgetClamper({
-        operation: "chat",
-        body: { max_tokens: 2000 },
         requestedOutputBound: 2000,
         minClampedOutputTokens: 512,
         originalSupplierAtoms: 1000n,
@@ -388,8 +385,6 @@ test("failover switchSupplierAttempt clamps pricier backup without overdrawing a
       required_customer_atoms: fullBackup.customerAtoms,
       expires_at: expires,
       clamp_to_budget: createOutputBudgetClamper({
-        operation: "chat",
-        body: { max_tokens: 100_000 },
         requestedOutputBound: 100_000,
         minClampedOutputTokens: 512,
         originalSupplierAtoms: BigInt(fullBackup.supplierAtoms),
@@ -472,8 +467,6 @@ test("failover switchSupplierAttempt clamps pricier backup without overdrawing a
         supplier_atoms: "1000",
         expires_at: expires,
         clamp_to_budget: createOutputBudgetClamper({
-          operation: "chat",
-          body: { max_tokens: 5000 },
           requestedOutputBound: 5000,
           minClampedOutputTokens: 512,
           originalSupplierAtoms: 1000n,
@@ -503,8 +496,6 @@ test("failover switchSupplierAttempt clamps pricier backup without overdrawing a
       const huge = bigQuote(20_000);
       const makeHugeClamp = () =>
         createOutputBudgetClamper({
-          operation: "chat",
-          body: { max_tokens: 20_000 },
           requestedOutputBound: 20_000,
           minClampedOutputTokens: 512,
           originalSupplierAtoms: BigInt(huge.supplierAtoms),
@@ -720,8 +711,6 @@ test("frozen wallet rejects without clamping and enterprise member allocation cl
       supplier_atoms: "2500",
       expires_at: new Date(Date.now() + 60_000).toISOString(),
       clamp_to_budget: createOutputBudgetClamper({
-        operation: "chat",
-        body: { max_tokens: 5000 },
         requestedOutputBound: 5000,
         minClampedOutputTokens: 512,
         originalSupplierAtoms: 2500n,

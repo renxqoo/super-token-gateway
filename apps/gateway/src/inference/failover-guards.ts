@@ -109,6 +109,7 @@ const FALLBACK_RETRYABLE_CODES = new Set([
   "invalid_upstream",
   "upstream_rate_limited",
   "upstream_quota_depleted",
+  "upstream_model_unavailable",
   "upstream_auth_error",
   "upstream_timeout",
   "upstream_capacity",
@@ -489,18 +490,23 @@ export async function runInPlaceCacheRetry(input: {
   accounting.setDispatched(false);
   const retryAttemptId = fastUuid();
   const held = accounting.heldLimits;
+  const retryQuote = {
+    candidate: cand,
+    customer: candBilling,
+    customerAtoms: held.customerAtoms.toString(),
+    supplierAtoms: held.supplierAtoms.toString(),
+    outputBound: activeOutputBound,
+  };
   const switched = await accounting.switchSupplier(
     { attemptId: activeAttemptId, outcome: "FAILED" },
     retryAttemptId,
-    {
-      candidate: cand,
-      customer: candBilling,
-      customerAtoms: held.customerAtoms.toString(),
-      supplierAtoms: held.supplierAtoms.toString(),
-      outputBound: activeOutputBound,
-    },
+    retryQuote,
   );
+  const policy = telemetry.attemptSnapshot(activeAttemptId)?.details.reservation_policy;
+  if (policy) telemetry.setReservationPolicy(retryAttemptId, policy);
   if (!switched.ok) {
+    if (switched.code === "supplier_insufficient_balance")
+      accounting.recordFundingDenial(retryQuote, switched.funding);
     reservation.releaseDispatch();
     resources.clearChannelLimit();
     settleDeferredRateLimitCooldown(request, routes, cand.channel.id, initialResult.retryAfterMs);

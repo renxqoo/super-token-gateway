@@ -401,7 +401,6 @@ export function encodeRequest(
     }
     body.messages = messages;
     if (request.maxTokens !== undefined) body.max_completion_tokens = request.maxTokens;
-    if (request.stream) body.stream_options = { include_usage: true };
     if (request.parallelToolCalls !== undefined)
       body.parallel_tool_calls = request.parallelToolCalls;
   } else if (target === "responses") {

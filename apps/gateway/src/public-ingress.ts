@@ -2,6 +2,7 @@ import { ModelError, type Operation } from "@gateway/ai/values";
 import { GatewayError } from "@gateway/contracts";
 import { formatProtocolError } from "@gateway/ai";
 import { clientAddress, type ClusterCoordinator, type IngressIpCheck } from "@gateway/runtime";
+import { publicRequestLog } from "./inference-request-log.ts";
 import type { GatewayConfig } from "./config.ts";
 import type { createPressureMonitor } from "./resource-pressure.ts";
 
@@ -173,20 +174,14 @@ type Denial = {
   headers?: Record<string, string>;
 };
 
-const denialDetails = new WeakMap<Response, Denial>();
-
-export function getIngressDenial(response: Response): Denial {
-  return denialDetails.get(response)!;
-}
-
-function reject(operation: Operation, denial: Denial): Response {
-  const id = crypto.randomUUID();
-  const response = Response.json(
+function reject(req: Request, operation: Operation, denial: Denial): Response {
+  const log = publicRequestLog(req);
+  if (log) log.error = denial;
+  const id = log?.id ?? crypto.randomUUID();
+  return Response.json(
     formatProtocolError(operation, denial.status, denial.code, denial.message, id),
     { status: denial.status, headers: { "x-request-id": id, ...denial.headers } },
   );
-  denialDetails.set(response, denial);
-  return response;
 }
 
 export function createPublicIngress(
@@ -311,7 +306,7 @@ export function createPublicIngress(
     if (value !== null && value.trim().toLowerCase() !== "identity") {
       count("unsupported_content_encoding", "enforce");
       return {
-        response: reject(operation, {
+        response: reject(req, operation, {
           status: 415,
           code: "unsupported_content_encoding",
           message: "Request content encoding is unsupported",
@@ -326,7 +321,7 @@ export function createPublicIngress(
         if (!(error instanceof ModelError)) throw error;
         count(error.code, "enforce");
         return {
-          response: reject(operation, {
+          response: reject(req, operation, {
             status: error.status,
             code: error.code,
             message: error.message,
@@ -338,7 +333,7 @@ export function createPublicIngress(
     if (raw !== null && raw > config.maxBodyBytes) {
       count("body_too_large", "enforce");
       return {
-        response: reject(operation, {
+        response: reject(req, operation, {
           status: 413,
           code: "body_too_large",
           message: "Payload exceeds the configured size limit",
@@ -379,7 +374,7 @@ export function createPublicIngress(
         if (mode === "enforce") {
           return {
             kind: "deny",
-            response: reject(operation, {
+            response: reject(req, operation, {
               status: 503,
               code: "overloaded",
               message: "Gateway resource pressure",
@@ -421,7 +416,7 @@ export function createPublicIngress(
           count("invalid_client_ip", "enforce");
           return {
             kind: "deny",
-            response: reject(operation, {
+            response: reject(req, operation, {
               status: 400,
               code: "invalid_client_ip",
               message: "Client address is unavailable",
@@ -435,7 +430,7 @@ export function createPublicIngress(
             ? { status: error.status, code: error.code, message: error.message }
             : { status: 400, code: "invalid_client_ip", message: "Client address is invalid" };
         count(denial.code, "enforce");
-        return { kind: "deny", response: reject(operation, denial) };
+        return { kind: "deny", response: reject(req, operation, denial) };
       }
       const now = performance.now();
       if (now >= windowEnd) {
@@ -446,7 +441,7 @@ export function createPublicIngress(
         count("ingress_capacity_unavailable", "enforce");
         return {
           kind: "deny",
-          response: reject(operation, {
+          response: reject(req, operation, {
             status: 503,
             code: "ingress_capacity_unavailable",
             message: "Node ingress capacity unavailable",
@@ -466,7 +461,7 @@ export function createPublicIngress(
         const { mode, sampleMs } = config.ingressPressure;
         count(`pressure_${reason}`, mode);
         if (mode === "enforce")
-          return reject(operation, {
+          return reject(req, operation, {
             status: 503,
             code: "overloaded",
             message: "Gateway resource pressure",
@@ -479,14 +474,14 @@ export function createPublicIngress(
       }
       return checkIp(req, typeof peer === "function" ? peer() : peer).then((denial) => {
         if (req.signal.aborted)
-          return reject(operation, {
+          return reject(req, operation, {
             status: 499,
             code: "client_aborted",
             message: "Client disconnected",
           });
         if (denial) {
           count(denial.code, ipSettings.mode);
-          if (ipSettings.mode === "enforce") return reject(operation, denial);
+          if (ipSettings.mode === "enforce") return reject(req, operation, denial);
         }
         const checked = checkBodyHeadersDirect(req, operation, true);
         return "response" in checked ? checked.response : undefined;

@@ -195,6 +195,7 @@ export function createAdminFinanceRoutes(deps: ConsoleDeps) {
       return c.json(
         enrichWalletDecimals({
           billing_account_id: billingAccount.id,
+          gateway_billing_account_id: billingAccount.gatewayBillingAccountId,
           currency: billingAccount.currency,
           synced: false,
           policy: meta.effective.walletPolicy,
@@ -245,6 +246,7 @@ export function createAdminFinanceRoutes(deps: ConsoleDeps) {
     return c.json(
       enrichWalletDecimals({
         ...toBillingAccountScope(wallet, billingAccountId),
+        gateway_billing_account_id: billingAccount.gatewayBillingAccountId,
         synced: billingAccount.gatewaySynced,
         enterprise_managed: billingAccount.enterpriseManaged,
         ...enrichEnterpriseBalanceFields(enterpriseBalance, { expectedCurrency: walletCurrency }),
@@ -499,6 +501,7 @@ export function createAdminFinanceRoutes(deps: ConsoleDeps) {
   app.get("/finance/charges", async (c) => {
     const { limit, offset } = parseLimitOffset(c, 50, 200);
     const raw = (await deps.gateway.listCharges({
+      include_settlement_basis: "true",
       billing_account_id: await gatewayBillingAccountFilter(
         c,
         "api_key_id",

@@ -1,3 +1,26 @@
+import type { Usage } from "@gateway/ai/values";
+
+export type DeliveryReview = {
+  reason: "NO_OUTPUT" | "UNCONFIRMED";
+  usage?: Usage;
+  report?: { actor: string; reason: string; reported_at: string };
+  decision?: "CONFIRM_CHARGE" | "REFUND_REMAINDER" | "SETTLE" | "RELEASE";
+  actor?: string;
+  explanation?: string;
+  reviewed_at?: string;
+};
+
+export type ResolveRequestInput = {
+  request_id: string;
+  action: "OPEN_REVIEW" | NonNullable<DeliveryReview["decision"]>;
+  billing_price_id?: string;
+  usage?: Usage;
+  supplier_cost_atoms?: string;
+  supplier_cost_version_id?: string;
+  reason: string;
+  actor: string;
+};
+
 export type ReconciliationCaseFilter = "all" | "overrun" | "unknown" | "review" | "released";
 
 export type ReconciliationCaseQuery = {

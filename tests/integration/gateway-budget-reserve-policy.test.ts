@@ -3,6 +3,7 @@ import { createGatewayRuntime } from "@gateway/gateway";
 import {
   db,
   fakeUpstream,
+  internalCall,
   makeConfig,
   registerRoutingFixture,
   setup,
@@ -76,6 +77,19 @@ test.each([
       expect(result.headers.get("x-gateway-clamped-max-tokens")).toBe(String(output));
       expect([primary.calls(), metered.calls()]).toEqual([switching ? 1 : 0, 1]);
       expect(await f.holdsByState()).toEqual({ SETTLED: 1 });
+      const [chosen] = await db`SELECT details FROM public.inference_attempt_diagnostics
+        WHERE request_id = ${result.headers.get("x-request-id")} AND details->>'upstream_status' = '200'`;
+      expect(chosen?.details.reservation_policy).toMatchObject({
+        clamp_reasons: ["SUPPLIER_RESERVE_LIMIT"],
+        customer_quote: {
+          amount_atoms: String(4 * output),
+          worst_case_usage: { output_tokens: String(output) },
+        },
+        supplier_quote: {
+          amount_atoms: String(supplierRate * output),
+          worst_case_usage: { output_tokens: String(output) },
+        },
+      });
       const rows = await db`
         SELECT customer_atoms::text,supplier_cost_atoms::text FROM public.billing_charges
         WHERE billing_account_id = ${f.billingAccountId}
@@ -87,6 +101,80 @@ test.each([
     } finally {
       await runtime.close();
       await Promise.all([primary.server.stop(true), metered.server.stop(true)]);
+    }
+  },
+);
+
+test.each(["SUPPLIER", "CUSTOMER"] as const)(
+  "symptom: a customer clamp overrides the backup's %s policy when switching a live hold",
+  async (trigger) => {
+    const primary = fakeUpstream("primary", { status: 503 });
+    const backup = fakeUpstream("backup");
+    const runtime = createGatewayRuntime({
+      config: makeConfig({ minClampedOutputTokens: 5 }),
+      db,
+      wasmExecutor: null,
+    });
+    try {
+      await runtime.start();
+      const price = (rate: string) => ({
+        rates: { output_tokens: { numerator: rate, denominator: "1" } },
+        ceilings: { output_tokens: "20" },
+      });
+      const f = await setup(runtime, [primary, backup], {
+        strategy: "WEIGHTED",
+        priority: [10, 0],
+        prices: { customer: price("100000000"), supplier: price("2") },
+      });
+      const path = "/internal/v1/request-reservation-policy";
+      const current = await internalCall(runtime.internalApp, "GET", path);
+      expect(current.status).toBe(200);
+      const published = await internalCall(runtime.internalApp, "PUT", path, {
+        expected_revision: current.data.revision,
+        reason: "Verify policy on channel switch",
+        dry_run: false,
+        default_policy: { mode: "REGULAR", trigger: "CUSTOMER" },
+        rules: [
+          {
+            id: crypto.randomUUID(),
+            name: "backup funding",
+            scope: { channel_id: f.channels[1]!.id },
+            policy: { mode: "REGULAR", trigger, max_clamped_output_tokens: 7 },
+          },
+        ],
+      });
+      expect(published.status, JSON.stringify(published.data)).toBe(200);
+      const result = await f.chat();
+      const allowed = trigger === "CUSTOMER";
+      expect(result.status, await result.text()).toBe(allowed ? 200 : 402);
+      expect([primary.calls(), backup.calls()]).toEqual([1, allowed ? 1 : 0]);
+      expect(await f.wallet()).toMatchObject({
+        reserved_atoms: "0",
+        spent_atoms: allowed ? "500000000" : "0",
+      });
+      const holds = await db`
+        SELECT h.state,h.supplier_holds->0->'usage_authorization'->>'output_tokens' AS initial,
+          h.supplier_holds->1->'usage_authorization'->>'output_tokens' AS next_limit,
+          c.supplier_cost_atoms::text AS cost
+        FROM public.billing_holds h LEFT JOIN public.billing_charges c USING (request_id)
+        WHERE h.billing_account_id = ${f.billingAccountId}
+      `;
+      expect([...holds]).toEqual([
+        {
+          state: allowed ? "SETTLED" : "RELEASED",
+          initial: "10",
+          next_limit: allowed ? "7" : null,
+          cost: allowed ? "10" : null,
+        },
+      ]);
+      expect(await runtime.ledger.auditConservation()).toMatchObject({
+        ok: true,
+        open_holds: 0,
+        unknown_holds: 0,
+      });
+    } finally {
+      await runtime.close();
+      await Promise.all([primary.server.stop(true), backup.server.stop(true)]);
     }
   },
 );

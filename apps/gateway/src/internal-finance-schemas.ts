@@ -99,7 +99,7 @@ export const adjustSupplierBalanceSchema = z
 
 export const resolveRequestSchema = z
   .object({
-    action: z.enum(["SETTLE", "RELEASE"]),
+    action: z.enum(["SETTLE", "RELEASE", "OPEN_REVIEW", "CONFIRM_CHARGE", "REFUND_REMAINDER"]),
     billing_price_id: z.uuid().optional(),
     usage: usageSchema.optional(),
     supplier_cost_atoms: nonNegativeAtomsSchema.optional(),

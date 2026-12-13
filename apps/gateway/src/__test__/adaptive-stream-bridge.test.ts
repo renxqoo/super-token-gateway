@@ -153,3 +153,121 @@ test("adaptive stream bridge waits for in-flight work settlement before releasin
   expect(lateStreamCancelled).toBe(true);
   expect(releasedCount).toBe(1);
 });
+
+test("adaptive stream bridge reports a cancelled request when work rejects after the client disconnects", async () => {
+  const { scheduler, flush } = manualScheduler();
+  const deferred = Promise.withResolvers<Response>();
+  const finished = Promise.withResolvers<void>();
+  const controller = new AbortController();
+  const terminal: [number, string][] = [];
+  const response = withAdaptiveStreamKeepAlive(() => deferred.promise, {
+    graceMs: 100,
+    requestId: "req-cancel-before-upstream-headers",
+    trace,
+    operation: "chat",
+    signal: controller.signal,
+    deadlines: scheduler,
+    onBridgeStart: () => finished.resolve,
+    onBridgeError: (status, code) => terminal.push([status, code]),
+  });
+
+  flush();
+  const body = (await response).body!;
+  controller.abort();
+  await body.cancel();
+  deferred.reject(new GatewayError(504, "upstream_timeout", "Upstream timed out"));
+  await finished.promise;
+  expect(terminal).toEqual([[499, "client_aborted"]]);
+});
+
+test.each([false, true])(
+  "request abort strands the bridge owner under backpressure after business frame=%s",
+  async (readContent) => {
+    const { scheduler, flush } = manualScheduler();
+    const deferred = Promise.withResolvers<Response>();
+    const ac = new AbortController();
+    let releases = 0;
+    let cancellations = 0;
+    const response = withAdaptiveStreamKeepAlive(() => deferred.promise, {
+      graceMs: 100,
+      requestId: "req-backpressure",
+      trace,
+      operation: "chat",
+      signal: ac.signal,
+      deadlines: scheduler,
+      onBridgeStart: () => () => {
+        releases++;
+      },
+    });
+    flush();
+    const reader = (await response).body!.getReader();
+    const source = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        controller.enqueue(new TextEncoder().encode("data: hello\n\n"));
+      },
+      cancel() {
+        cancellations++;
+      },
+    });
+    try {
+      deferred.resolve(new Response(source));
+      await deferred.promise;
+      if (readContent) {
+        expect(new TextDecoder().decode((await reader.read()).value)).toContain("keep-alive");
+        expect(new TextDecoder().decode((await reader.read()).value)).toContain("hello");
+      }
+      expect(source.locked).toBe(true);
+      expect(releases).toBe(0);
+      ac.abort();
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      expect({ releases, cancellations, locked: source.locked }).toEqual({
+        releases: 1,
+        cancellations: 1,
+        locked: false,
+      });
+    } finally {
+      await reader.cancel();
+    }
+    expect(releases).toBe(1);
+  },
+);
+
+test.each(["drain", "reader"] as const)(
+  "bridge %s fails to interrupt pending work while the body is backpressured",
+  async (reason) => {
+    const { scheduler, flush } = manualScheduler();
+    const deferred = Promise.withResolvers<Response>();
+    let stop: (() => void) | undefined;
+    let released = 0;
+    let cancelled = 0;
+    const response = withAdaptiveStreamKeepAlive(() => deferred.promise, {
+      graceMs: 100,
+      requestId: "abort-bridge",
+      trace,
+      operation: "chat",
+      signal: new AbortController().signal,
+      deadlines: scheduler,
+      onBridgeStart: (interrupt) => {
+        stop = interrupt;
+        return () => {
+          released++;
+        };
+      },
+      onReaderCancel: () => {
+        cancelled++;
+      },
+    });
+    flush();
+    const body = (await response).body!;
+    try {
+      if (reason === "reader") await body.cancel();
+      else stop?.();
+      deferred.resolve(new Response("late"));
+      await deferred.promise;
+      await Promise.resolve();
+      expect([cancelled, released]).toEqual([reason === "reader" ? 1 : 0, 1]);
+    } finally {
+      await body.cancel();
+    }
+  },
+);

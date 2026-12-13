@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
-import { chat, usage } from "./conversation-moderation-fixture.ts";
+import type { ProxyDependencies } from "../inference/types.ts";
+import { chat, chatStream, sourceFrames, usage } from "./conversation-moderation-fixture.ts";
 import { invokeInference } from "./proxy-response-harness.ts";
 
 type Kind = "meta" | "text" | "final";
@@ -288,7 +289,7 @@ test.each(
         expect(result.upstreamCancelled, label).toBe(true);
 
         const hasText = received.some(({ kind }) => kind === "text");
-        if (received.some(({ kind }) => kind === "final")) {
+        if (hasText && received.some(({ kind }) => kind === "final")) {
           outcomes.exact++;
           expect(result.finalized, label).toEqual(["SETTLED"]);
           expect(result.settledUsages, label).toEqual([final]);
@@ -312,6 +313,86 @@ test.each(
     }
     expect(outcomes.unknown).toBeGreaterThan(0);
     expect(outcomes.partial > 0).toBe(estimates && frames.some(({ kind }) => kind === "text"));
-    expect(outcomes.exact).toBeGreaterThan(0);
+    expect(outcomes.exact > 0).toBe(frames.some(({ kind }) => kind === "text"));
+  },
+);
+
+test("symptom: cancelling a keep-alive reader during buffered settlement loses delivery review", async () => {
+  const records: Parameters<NonNullable<ProxyDependencies["recordInferenceRequest"]>>[0][] = [];
+  const result = await invokeInference(chatStream({ content: "answer" }), {
+    stream: true,
+    fast: true,
+    cancelBridgeAt: "settlement",
+    configOverrides: { defaultFirstContentTimeoutMs: 200 },
+    recordRequest: (record) => records.push(record),
+  });
+  expect(result.wire).toContain(": keep-alive");
+  expect(result.wire).not.toContain("answer");
+  expect(result.drained).toBe(true);
+  expect(result.finalized).toEqual(["SETTLED"]);
+  expect(result.deliveryReviews).toEqual([{ reason: "UNCONFIRMED" }]);
+  expect(records).toMatchObject([{ error_code: "client_aborted" }]);
+});
+
+test.each(["queued", "forwarded"] as const)(
+  "symptom: the keep-alive bridge charges internal buffers as delivery (%s)",
+  async (cancelBridgeAt) => {
+    const chunks = [{ role: "assistant" }, { content: "answer" }].map((delta) =>
+      new TextEncoder().encode(
+        sourceFrames([{ choices: [{ index: 0, delta, finish_reason: null }] }]),
+      ),
+    );
+    const result = await invokeInference("", {
+      stream: true,
+      streamChunks: chunks,
+      cancelAfterChunks: chunks.length,
+      cancelBridgeAt,
+      configOverrides: { defaultFirstContentTimeoutMs: 500, streamEstimatedSettlement: true },
+    });
+    expect(result.drained).toBe(true);
+    expect(result.wire).toContain(": keep-alive");
+    if (cancelBridgeAt === "queued") {
+      expect(result.wire).not.toContain("answer");
+      expect(result.finalized, result.wire).toEqual(["UNKNOWN"]);
+      expect(result.settledUsages).toEqual([]);
+      expect(result.deliveryReviews).toMatchObject([{ reason: "NO_OUTPUT" }]);
+    } else {
+      expect(result.wire).toContain("answer");
+      expect(result.finalized, result.wire).toEqual(["SETTLED"]);
+      expect(result.deliveryReviews).toEqual([]);
+    }
+  },
+);
+
+test.each([
+  { cancelBridgeAt: "committed", fast: false },
+  { cancelBridgeAt: "delivered", fast: false },
+  { cancelBridgeAt: "committed", fast: true },
+  { cancelBridgeAt: "delivered", fast: true },
+] as const)(
+  "symptom: cancelling the bridge after the inner stream finishes misses an unconfirmed debit ($cancelBridgeAt, fast=$fast)",
+  async ({ cancelBridgeAt, fast }) => {
+    const frames = [
+      sourceFrames([chat({ role: "assistant" })]),
+      sourceFrames([chat({ content: "answer" })]),
+      sourceFrames(
+        [{ ...chat({}, "stop"), usage: { prompt_tokens: 11, completion_tokens: 8 } }],
+        true,
+      ),
+    ];
+    const result = await invokeInference(fast ? frames.join("") : "", {
+      stream: true,
+      fast,
+      ...(fast ? {} : { streamChunks: frames.map((frame) => encoder.encode(frame)) }),
+      cancelBridgeAt,
+      configOverrides: { defaultFirstContentTimeoutMs: 500 },
+    });
+    expect(result.drained).toBe(true);
+    expect(result.wire).toContain(": keep-alive");
+    expect(result.wire.includes("answer")).toBe(cancelBridgeAt === "delivered");
+    expect(result.finalized).toEqual(["SETTLED"]);
+    expect(result.deliveryReviews).toEqual(
+      cancelBridgeAt === "committed" ? [{ reason: "UNCONFIRMED" }] : [],
+    );
   },
 );

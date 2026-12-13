@@ -2,6 +2,8 @@ import {
   type RequestPolicy,
   type ParameterPolicy,
   explicitThinkingMinOutputTokens,
+  observedOutputLimit,
+  estimatedTotalInputTokens,
   applyBodyTransforms,
   capKnownOutput,
   knownOutputLimitPath,
@@ -10,18 +12,26 @@ import {
   type UpstreamRequestPlan,
 } from "@gateway/ai";
 import { resolveRouteUpstreamProtocol, routeBinding } from "./provider-binding.ts";
-import { type Operation, ModelError, isConversationalOperation } from "@gateway/ai/values";
-import { DomainError, type ReservationMeasurement } from "@gateway/kernel";
+import { type Operation, isConversationalOperation } from "@gateway/ai/values";
+import {
+  createOutputBudgetClamper,
+  minimumOutputTokens,
+  permitsReservationClamp,
+  resolveRequestReservationPolicy,
+  type ReservationMeasurement,
+} from "@gateway/kernel";
 import type {
-  BudgetClampResult,
   ChannelRecord,
   ConfigSnapshot,
+  ReservationPolicyDiagnostic,
   RouteRecord,
 } from "@gateway/ledger";
 import type { InferenceRequest } from "./types.ts";
 import type { HydratedCandidate } from "../proxy-state.ts";
 import type { EffectiveCustomerPrice } from "../pricing.ts";
-import type { InferenceAccounting } from "./accounting.ts";
+import type { AttemptQuote, InferenceAccounting } from "./accounting.ts";
+import type { InferenceTelemetry } from "./telemetry.ts";
+import type { RequestIdentity } from "./request-identity.ts";
 import { enforceSupplierReserveLimit } from "./failover-policy.ts";
 import { assertModelContextWindow } from "./upstream-attempt.ts";
 
@@ -113,11 +123,10 @@ export function routeMinOutputTokens(
   return min;
 }
 
-export function routeOutputReservation(
+function routeOutputReservation(
   request: InferenceRequest,
   candidate: HydratedCandidate,
   body: Record<string, unknown>,
-  inheritedBound = request.outputBound,
 ) {
   const { snap, operation, isStream, model, outputBound, maxOutputBound } = request;
   const { channel, route } = candidate;
@@ -125,209 +134,247 @@ export function routeOutputReservation(
   if (!enforcesBound) return { bound: model.max_output_tokens, minimum: 0, enforcesBound };
   const minimum = routeMinOutputTokens(snap, channel, route, operation, isStream, body);
   const nominal = Math.min(maxOutputBound, Math.max(outputBound, minimum));
-  const bound = Math.min(nominal, Math.max(inheritedBound, minimum));
-  return { bound, minimum, enforcesBound, nominal };
-}
-
-export type OutputBoundQuote = {
-  customerAtoms: string;
-  supplierAtoms: string;
-};
-
-export function minimumOutputTokensForRequest(
-  operation: Operation,
-  body: Record<string, unknown>,
-  requestedOutputBound: number,
-  minClampedOutputTokens: number,
-  routeMinOutput = 0,
-): number {
-  const baseMin = Math.min(minClampedOutputTokens, requestedOutputBound);
-  const thinkingMin = explicitThinkingMinOutputTokens(operation, body);
-  return Math.max(baseMin, thinkingMin, routeMinOutput);
-}
-
-export function createOutputBudgetClamper(options: {
-  operation: Operation;
-  body: Record<string, unknown>;
-  requestedOutputBound: number;
-  minClampedOutputTokens: number;
-  routeMinOutput?: number;
-  originalSupplierAtoms: bigint;
-  quoteForBound: (outputBound: number) => OutputBoundQuote;
-}): ((maxCustomerAtoms: bigint) => BudgetClampResult | null) | undefined {
-  const {
-    operation,
-    body,
-    requestedOutputBound,
-    minClampedOutputTokens,
-    routeMinOutput = 0,
-    originalSupplierAtoms,
-    quoteForBound,
-  } = options;
-  if (minClampedOutputTokens <= 0 || requestedOutputBound <= 0) return undefined;
-  const minBound = minimumOutputTokensForRequest(
-    operation,
-    body,
-    requestedOutputBound,
-    minClampedOutputTokens,
-    routeMinOutput,
-  );
-
-  const safeQuote = (
-    bound: number,
-  ): { customerAtoms: bigint; supplierAtoms: bigint; raw: OutputBoundQuote } | null => {
-    try {
-      const raw = quoteForBound(bound);
-      return {
-        customerAtoms: BigInt(raw.customerAtoms),
-        supplierAtoms: BigInt(raw.supplierAtoms),
-        raw,
-      };
-    } catch (error) {
-      if (error instanceof ModelError || error instanceof DomainError) return null;
-      throw error;
-    }
-  };
-
-  return (maxCustomerAtoms: bigint): BudgetClampResult | null => {
-    const q1 = safeQuote(1);
-    if (!q1) return null;
-
-    if (q1.customerAtoms > maxCustomerAtoms) {
-      const zero = safeQuote(0);
-      return {
-        clamped: false,
-        affordable_output_tokens: 0,
-        requested_output_tokens: requestedOutputBound,
-        minimum_output_tokens: minBound,
-        covers_input: zero === null || zero.customerAtoms <= maxCustomerAtoms,
-      };
-    }
-
-    let low = 1;
-    let high = requestedOutputBound - 1;
-    let bestBound = 0;
-    let bestQuote: { customerAtoms: bigint; supplierAtoms: bigint; raw: OutputBoundQuote } | null =
-      null;
-    while (low <= high) {
-      const mid = low + Math.floor((high - low) / 2);
-      const candidate = safeQuote(mid);
-      if (
-        candidate &&
-        candidate.customerAtoms <= maxCustomerAtoms &&
-        candidate.supplierAtoms <= originalSupplierAtoms
-      ) {
-        bestBound = mid;
-        bestQuote = candidate;
-        low = mid + 1;
-      } else {
-        high = mid - 1;
-      }
-    }
-
-    if (bestBound >= minBound && bestQuote !== null) {
-      return {
-        clamped: true,
-        output_bound: bestBound,
-        customer_atoms: bestQuote.raw.customerAtoms,
-        supplier_atoms: bestQuote.raw.supplierAtoms,
-      };
-    }
-    return {
-      clamped: false,
-      affordable_output_tokens: bestBound,
-      requested_output_tokens: requestedOutputBound,
-      minimum_output_tokens: minBound,
-      covers_input: true,
-    };
-  };
+  return { bound: nominal, minimum, enforcesBound, nominal };
 }
 
 export function createRouteAttemptQuoter(
   request: InferenceRequest,
   accounting: InferenceAccounting,
   minClampedOutputTokens: number,
+  telemetry: InferenceTelemetry,
 ) {
   const {
     model,
     operation,
     routing: { failover },
   } = request;
+  const published = request.snap.requestReservationPolicy;
+  const policyFor = (candidate: HydratedCandidate) =>
+    resolveRequestReservationPolicy(published, {
+      billing_account_id: request.billingAccount.id,
+      model: model.name,
+      operation,
+      upstream_account_id: candidate.account.id,
+      channel_id: candidate.channel.id,
+    });
+  function outputFor(
+    candidate: HydratedCandidate,
+    body: Record<string, unknown>,
+    customerBound?: number,
+  ) {
+    const policy = policyFor(candidate);
+    const { mode } = policy;
+    const range = routeOutputReservation(request, candidate, body);
+    const output = {
+      ...range,
+      minimum: Math.max(range.minimum, explicitThinkingMinOutputTokens(operation, body)),
+      policy,
+      inherited: false,
+      canClamp: minClampedOutputTokens > 0 && range.enforcesBound && mode.mode === "REGULAR",
+    };
+    if (
+      customerBound === undefined ||
+      !output.canClamp ||
+      customerBound >= output.bound ||
+      mode.mode !== "REGULAR" ||
+      !permitsReservationClamp(mode, "CUSTOMER")
+    )
+      return output;
+    const minimum = minimumOutputTokens(output.bound, minClampedOutputTokens, output.minimum);
+    const ceiling = mode.max_clamped_output_tokens ?? output.bound;
+    if (minimum > ceiling || minimum >= output.bound) return output;
+    return {
+      ...output,
+      bound: Math.min(ceiling, Math.max(minimum, customerBound)),
+      inherited: true,
+    };
+  }
   const buildClamper = (
     cand: HydratedCandidate,
-    body: Record<string, unknown>,
     customer: EffectiveCustomerPrice,
     measurement: ReservationMeasurement,
-    output: ReturnType<typeof routeOutputReservation>,
+    output: ReturnType<typeof outputFor>,
     supplierBudget: bigint,
-  ) =>
-    minClampedOutputTokens > 0 && output.enforcesBound
+    onSelected: (quote: AttemptQuote) => void,
+  ) => {
+    const { mode } = output.policy;
+    return output.canClamp && mode.mode === "REGULAR"
       ? createOutputBudgetClamper({
-          operation,
-          body,
           requestedOutputBound: output.bound,
           minClampedOutputTokens,
-          routeMinOutput: output.minimum,
+          maxClampedOutputTokens: mode.max_clamped_output_tokens,
+          requiredOutputTokens: output.minimum,
           originalSupplierAtoms: supplierBudget,
+          onSelected,
           quoteForBound: (bound) =>
             accounting.quote(cand, customer, measurement, bound === 0 ? "zero" : bound),
         })
       : undefined;
+  };
 
-  const quoteAttempt = (
-    cand: HydratedCandidate,
-    body: Record<string, unknown>,
-    customer: EffectiveCustomerPrice,
-    measurement: ReservationMeasurement,
-    output: ReturnType<typeof routeOutputReservation>,
-    prepared: UpstreamRequestPlan | null,
-  ) => {
-    const canReduceOutput =
-      output.enforcesBound &&
-      minClampedOutputTokens > 0 &&
-      minimumOutputTokensForRequest(
-        operation,
-        body,
-        output.bound,
-        minClampedOutputTokens,
-        output.minimum,
-      ) < output.bound;
-    if (prepared?.inputTokenEstimate)
-      assertModelContextWindow(
-        model,
-        canReduceOutput
-          ? { inputTokenEstimate: prepared.inputTokenEstimate, outputLimit: undefined }
-          : prepared,
-        canReduceOutput ? 1 : output.bound,
-      );
-    const quote = accounting.quote(cand, customer, measurement, output.bound);
-    const currency = customer.supplierSnapshot?.currency ?? cand.costPrice.currency;
-    const limit = failover.supplierReserveLimit;
-    if (!limit) return { quote, bound: output.bound };
-    const budget = BigInt(limit.atoms);
-    if (limit.currency === currency && BigInt(quote.supplierAtoms) > budget) {
-      const lower = buildClamper(
-        cand,
-        body,
+  async function reserveAttempt(options: {
+    attemptId: string;
+    quote: AttemptQuote;
+    initialReasons: ReservationPolicyDiagnostic["clamp_reasons"];
+    measurement: ReservationMeasurement;
+    output: ReturnType<typeof outputFor>;
+    previous?: { attemptId: string; outcome: "FAILED" | "UNKNOWN" } | null;
+    idempotency?: RequestIdentity | null;
+    beforeRetry: () => void;
+  }) {
+    const { attemptId, quote, initialReasons, measurement, output, previous, idempotency } =
+      options;
+    const { candidate, customer } = quote;
+    const policy = output.policy;
+    const reasons = new Set(initialReasons);
+    if (output.inherited) reasons.add("CUSTOMER");
+    let selected = quote;
+    const selectQuote = (value: AttemptQuote) => {
+      selected = value;
+    };
+    const transact = async (current: AttemptQuote, bound: number) => {
+      selected = current;
+      const clamp = permitsReservationClamp(policy.mode, "CUSTOMER")
+        ? buildClamper(
+            candidate,
+            customer,
+            measurement,
+            { ...output, bound },
+            BigInt(current.supplierAtoms),
+            selectQuote,
+          )
+        : undefined;
+      const result = previous
+        ? await accounting.switchSupplier(previous, attemptId, current, clamp)
+        : await accounting.acquire(attemptId, current, idempotency ?? null, clamp);
+      if (result.ok) {
+        if (result.effective_output_bound === undefined) selected = current;
+        else reasons.add("CUSTOMER");
+      }
+      return result;
+    };
+    let result = await transact(quote, output.bound);
+    if (
+      !result.ok &&
+      result.code === "supplier_insufficient_balance" &&
+      result.funding?.available_atoms !== undefined &&
+      permitsReservationClamp(policy.mode, "SUPPLIER")
+    ) {
+      const budget = BigInt(result.funding.available_atoms);
+      const reduced = buildClamper(
+        candidate,
         customer,
         measurement,
         output,
         budget,
+        selectQuote,
+      )?.(BigInt(quote.customerAtoms));
+      if (reduced?.clamped) {
+        options.beforeRetry();
+        const customerClamped = result.funding.customer_clamped;
+        result = await transact(selected, reduced.output_bound);
+        if (result.ok) {
+          if (customerClamped) reasons.add("CUSTOMER");
+          reasons.add("SUPPLIER");
+          if (result.effective_output_bound === undefined)
+            result = { ...result, effective_output_bound: reduced.output_bound };
+        }
+      }
+    }
+    telemetry.setReservationPolicy(attemptId, {
+      revision: published?.revision ?? 0,
+      mode: policy.mode.mode,
+      rule_ids: policy.rule_ids,
+      rule_names: policy.rule_ids.map(
+        (id) => published?.rules.find((rule) => rule.id === id)?.name ?? id,
+      ),
+      clamp_reasons: [...reasons],
+      ...(result.ok &&
+        selected.customerQuote &&
+        selected.supplierQuote && {
+          customer_quote: selected.customerQuote,
+          supplier_quote: selected.supplierQuote,
+        }),
+    });
+    if (!result.ok && result.code === "supplier_insufficient_balance")
+      accounting.recordFundingDenial(quote, result.funding);
+    if (!result.ok) return result;
+    const customerBound =
+      reasons.has("CUSTOMER") && !reasons.has("SUPPLIER")
+        ? (result.effective_output_bound ?? output.bound)
+        : undefined;
+    return { ...result, customerBound };
+  }
+
+  type OutputPlan = ReturnType<typeof outputFor>;
+
+  function contextBound(
+    output: OutputPlan,
+    prepared: UpstreamRequestPlan | null,
+    customer: EffectiveCustomerPrice,
+  ) {
+    const estimate = prepared?.inputTokenEstimate;
+    const window = model.context_length;
+    if (!estimate || typeof window !== "number") return output.bound;
+    const minimum = minimumOutputTokens(output.bound, minClampedOutputTokens, output.minimum);
+    const { mode } = output.policy;
+    const fitOmitted = mode.mode === "REGULAR" && mode.fit_omitted_output_to_context;
+    const available = window - estimatedTotalInputTokens(estimate);
+    if (
+      fitOmitted &&
+      prepared.textInputCanBeEstimated &&
+      !customer.meteredAllowedHostedTools?.size &&
+      output.canClamp &&
+      available < output.bound &&
+      observedOutputLimit(request.clientBody, operation) === undefined
+    ) {
+      const fitted = Math.min(available, mode.max_clamped_output_tokens ?? output.bound);
+      if (fitted >= minimum) return fitted;
+    }
+    const reducible = !fitOmitted && output.canClamp && minimum < output.bound;
+    assertModelContextWindow(
+      model,
+      reducible ? { inputTokenEstimate: estimate, outputLimit: undefined } : prepared,
+      reducible ? minimum : output.bound,
+    );
+    return output.bound;
+  }
+
+  const quoteAttempt = (
+    cand: HydratedCandidate,
+    customer: EffectiveCustomerPrice,
+    measurement: ReservationMeasurement,
+    output: OutputPlan,
+    prepared: UpstreamRequestPlan | null,
+  ) => {
+    const bound = contextBound(output, prepared, customer);
+    const initialReasons: ReservationPolicyDiagnostic["clamp_reasons"] = [];
+    if (bound < output.bound) initialReasons.push("CONTEXT");
+    const quote = accounting.quote(cand, customer, measurement, bound);
+    const currency = customer.supplierSnapshot?.currency ?? cand.costPrice.currency;
+    const limit = failover.supplierReserveLimit;
+    if (!limit) return { quote, bound, initialReasons };
+    const budget = BigInt(limit.atoms);
+    if (limit.currency === currency && BigInt(quote.supplierAtoms) > budget) {
+      let selected = quote;
+      const lower = buildClamper(
+        cand,
+        customer,
+        measurement,
+        { ...output, bound },
+        budget,
+        (value) => {
+          selected = value;
+        },
       )?.(BigInt(quote.customerAtoms));
       if (lower?.clamped) {
-        return {
-          quote: {
-            ...quote,
-            customerAtoms: lower.customer_atoms,
-            supplierAtoms: lower.supplier_atoms,
-          },
-          bound: lower.output_bound,
-        };
+        initialReasons.push("SUPPLIER_RESERVE_LIMIT");
+        return { quote: selected, bound: lower.output_bound, initialReasons };
       }
     }
     enforceSupplierReserveLimit(failover, currency, quote.supplierAtoms);
-    return { quote, bound: output.bound };
+    return { quote, bound, initialReasons };
   };
 
-  return { buildClamper, quoteAttempt };
+  return { outputFor, quoteAttempt, reserveAttempt };
 }

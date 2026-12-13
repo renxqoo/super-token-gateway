@@ -46,6 +46,8 @@ export async function relayMediaStream(
   const heldChunks = createTerminalBuffer(deps.config.maxBodyBytes);
   const review = isReviewedOperation(operation) ? openStreamReview(stream, operation) : null;
   let outputChars = 0;
+  let approvedOutput = false;
+  let heldOutput: Uint8Array | undefined;
   let blockedEarly = false;
   async function reviewEvent(
     moderation: NonNullable<typeof review>,
@@ -60,13 +62,20 @@ export async function relayMediaStream(
     const result = await moderation.consume(encodeSSE(body, name), hold);
     outputChars += result.chars;
     if (result.blocked) blockedEarly = true;
-    else for (const frame of result.output) await controller.enqueue(frame.chunk, frame.hasText);
+    else
+      for (const frame of result.output) {
+        approvedOutput ||= Boolean(frame.hasText && outputStats.chunks > 0);
+        await controller.enqueue(frame.chunk, frame.hasText, approvedOutput);
+      }
   }
   const processEvent = (event: SSEEvent) => {
-    const { parsed, hold } = relay.observe(event);
+    const { parsed, hold, businessOutput } = relay.observe(event);
     if (review) return reviewEvent(review, event, parsed, hold);
     const bytes = utf8Encoder.encode(event.wire);
-    if (!hold) return controller.enqueue(bytes);
+    if (!hold) {
+      return controller.enqueue(bytes, undefined, businessOutput);
+    }
+    if (businessOutput) heldOutput ??= bytes;
     heldChunks.push(bytes);
   };
   try {
@@ -114,13 +123,27 @@ export async function relayMediaStream(
       return;
     }
     const releasedChunks = review?.prepareTerminal() ?? heldChunks;
+    const firstTerminalOutput = !review
+      ? heldOutput
+      : outputStats.chunks && !approvedOutput
+        ? review.firstTerminalOutput(releasedChunks)
+        : undefined;
+    approvedOutput ||= firstTerminalOutput !== undefined;
     const usage = pricing.usageForOperation(media.usage, media.imageCount, authorizedImages);
     if (!usage) {
       await stream.failMissingUsage(controller, { usage: media.usage, finalOutputUsage: true });
       return;
     }
-    await stream.complete(usage, audit, false);
-    for (const ch of releasedChunks) await controller.enqueue(ch);
+    await stream.complete(
+      usage,
+      audit,
+      undefined,
+      media.missingOutput ||
+        (operation === "completions" &&
+          (outputStats.chunks === 0 || Boolean(review && !approvedOutput))),
+    );
+    for (const ch of releasedChunks)
+      await controller.enqueue(ch, undefined, ch === firstTerminalOutput);
     telemetry.emitAccessLog(200, null);
     controller.close();
   } catch (err) {

@@ -2,6 +2,8 @@ import { expect, test } from "bun:test";
 import { parseProviderJson } from "@gateway/ai";
 import {
   configuredReceiptReader,
+  readReconciliationNotification,
+  parseSupplierReceiptJson,
   createReconciliationReceiptAdapter,
   readSupplierReceiptPage,
 } from "../operations/index.ts";
@@ -132,5 +134,35 @@ test.each([
         verdict: "FINAL",
         supplier_cost_atoms: expected,
       });
+  },
+);
+
+test.each(["0", "123", "9007199254740993", "987654321012345678901234567890"])(
+  "numeric provider ID %s cannot be matched to the captured request on poll and notification",
+  (id) => {
+    const config = { request_id_path: "record.id" };
+    const raw = parseSupplierReceiptJson(
+      `{"record":{"id":${id}},"currency":"USD","verdict":"FINAL","evidence_ref":"invoice","supplier_cost_atoms":"8"}`,
+    );
+    const read = configuredReceiptReader(config);
+    expect(read(raw, { providerRequestId: id, currency: "USD" })).toMatchObject({
+      provider_request_id: id,
+      supplier_cost_atoms: "8",
+    });
+    expect(readReconciliationNotification(raw, config)?.provider_request_id).toBe(id);
+    expect(
+      read(raw, { providerRequestId: String(BigInt(id) + 1n), currency: "USD" }),
+    ).toBeUndefined();
+  },
+);
+
+test.each(["-2", "1.0000000000000001", "1e40"])(
+  "non-integer ID literal %s cannot alias an invoice",
+  (literal) => {
+    const raw = parseSupplierReceiptJson(
+      `{"provider_request_id":${literal},"currency":"USD","verdict":"FINAL","evidence_ref":"invoice","supplier_cost_atoms":"8"}`,
+    );
+    expect(configuredReceiptReader({})(raw, { currency: "USD" })).toBeUndefined();
+    expect(readReconciliationNotification(raw, {})).toBeUndefined();
   },
 );

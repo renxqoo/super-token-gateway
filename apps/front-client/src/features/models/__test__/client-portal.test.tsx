@@ -102,6 +102,27 @@ function seedPlayground() {
   }))
 }
 
+function seedModelCatalog(models: string[]) {
+  seedPlayground()
+  clientServer.on('GET /models', () => ({
+    body: {
+      items: models.map((name) => ({
+        name,
+        display_name: name,
+        provider_brand: 'Fixture',
+        description: '',
+        capabilities: name === 'image-only' ? ['image'] : ['text'],
+        context_length: 128000,
+        max_output_tokens: 16384,
+        operations: name === 'image-only' ? ['images'] : ['chat'],
+        tags: [],
+        pricing: null,
+      })),
+      total: models.length,
+    },
+  }))
+}
+
 beforeEach(() => {
   clientServer.reset()
   useAuthStore.getState().clear()
@@ -387,6 +408,94 @@ describe('front-client portal flows', () => {
       clientServer.requestsTo(`POST /billing-accounts/${acctId}/api-keys`)[0]
         ?.body
     ).toMatchObject({ name: 'My App Key', rpm: 120, tags: ['prod'] })
+  })
+
+  it.each(
+    [0, 1, 2].flatMap((index) => [
+      { index, manual: '', expected: ['alpha', 'beta'] },
+      { index, manual: 'beta', expected: ['beta', 'alpha'] },
+      { index, manual: 'custom', expected: ['custom', 'alpha'] },
+    ])
+  )(
+    'symptom: an incompatible model at index $index changes the submitted Playground pair after editing "$manual"',
+    async ({ index, manual, expected }) => {
+      const models = ['alpha', 'beta']
+      models.splice(index, 0, 'image-only')
+      seedModelCatalog(models)
+      const prefs = `/billing-accounts/${acctId}/preferences`
+      clientServer.on(`PUT ${prefs}`, ({ body }) => ({
+        body: {
+          billing_account_id: acctId,
+          ...(body as Record<string, unknown>),
+        },
+      }))
+      const originalFetch = globalThis.fetch
+      const submitted: string[] = []
+      const stub = vi
+        .spyOn(globalThis, 'fetch')
+        .mockImplementation(async (input, init) => {
+          if (input !== `/api/v1/billing-accounts/${acctId}/playground/invoke`)
+            return originalFetch(input, init)
+          const { model } = await new Request(
+            new URL(input, location.origin),
+            init
+          ).json()
+          submitted.push(model)
+          return Response.json({
+            choices: [
+              { message: { role: 'assistant', content: `reply-${model}` } },
+            ],
+          })
+        })
+      try {
+        const { screen } = await renderApp('/playground')
+        await userEvent.click(
+          screen.getByRole('button', { name: '双模型对比' })
+        )
+        const first = screen.getByLabelText('模型 A', { exact: true })
+        await expect.element(first).toHaveValue('alpha')
+        await userEvent.fill(first, manual)
+        await userEvent.click(screen.getByLabelText('流式输出（SSE）'))
+        await userEvent.fill(screen.getByPlaceholder('预设名称'), 'Pair')
+        await userEvent.click(
+          screen.getByRole('button', { name: '保存', exact: true })
+        )
+        await vi.waitFor(() =>
+          expect(clientServer.requestsTo(`PUT ${prefs}`)).toHaveLength(1)
+        )
+        await userEvent.click(screen.getByRole('button', { name: '发送请求' }))
+        await expect.element(screen.getByText(/^reply-/).first()).toBeVisible()
+        await vi.waitFor(() => expect(submitted).toHaveLength(2))
+        expect({
+          submitted: [...submitted].sort(),
+          preset: clientServer.requestsTo(`PUT ${prefs}`)[0]?.body,
+        }).toMatchObject({
+          submitted: [...expected].sort(),
+          preset: { playground_presets: [{ model: expected[0] }] },
+        })
+        for (const model of expected)
+          await expect
+            .element(screen.getByText(`reply-${model}`, { exact: true }))
+            .toBeVisible()
+      } finally {
+        stub.mockRestore()
+      }
+    }
+  )
+
+  it('symptom: a catalog without a compatible Playground model silently chooses an image model for Chat', async () => {
+    seedModelCatalog(['image-only'])
+    const { screen } = await renderApp('/playground')
+    await expect
+      .element(screen.getByRole('combobox', { name: '选择在线模型' }))
+      .toBeVisible()
+    const model = screen.getByLabelText('模型', { exact: true })
+    await userEvent.fill(screen.getByPlaceholder('预设名称'), 'Custom')
+    const save = screen.getByRole('button', { name: '保存', exact: true })
+    await expect.element(model).toHaveValue('')
+    await expect.element(save).toBeDisabled()
+    await userEvent.fill(model, 'other-chat')
+    await expect.element(save).toBeEnabled()
   })
 
   it('invokes playground completion with top-level stream flag and saves temperature 0 preset', async () => {

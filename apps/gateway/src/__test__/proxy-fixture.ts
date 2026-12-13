@@ -18,6 +18,14 @@ import type { SnapshotManager } from "../snapshot.ts";
 
 export const TEST_PEPPER = "test-pepper-0123456789abcdef";
 
+export const requestLogWriterStub = {
+  start: async () => {},
+  record: async () => {},
+  cancelBeforeDelivery: async () => {},
+  metrics: () => [],
+  drain: async () => {},
+};
+
 export function makeConfig(overrides: Partial<GatewayConfig> = {}): GatewayConfig {
   return {
     mode: "gateway",

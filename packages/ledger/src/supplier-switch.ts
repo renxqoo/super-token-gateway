@@ -1,3 +1,4 @@
+import { freezePriceDigests } from "./settlement-pricing.ts";
 import type {
   SwitchSupplierInput,
   SwitchSupplierResult,
@@ -31,6 +32,7 @@ import {
 } from "./key-spend.ts";
 import {
   toWalletRow,
+  riskBudgetRefusal,
   type JournalLine,
   sortLots,
   expireLotsInMemory,
@@ -55,7 +57,12 @@ import {
   readEnterpriseFunding,
   returnClosedEnterpriseAllocations,
 } from "./enterprise-allocations.ts";
-import { readSupplierFundingRevision } from "./supplier-funds.ts";
+import {
+  gatherSupplierCell,
+  lockSupplierRoots,
+  pickFundedSupplierCell,
+  supplierFundingShortfall,
+} from "./supplier-coverage.ts";
 import { allocateOrClampSwitchCustomerHold } from "./hold-clamping.ts";
 
 export function activeSupplierAttemptIndex(
@@ -182,6 +189,13 @@ export function nextSupplierHold(
 ): SupplierHoldEntry {
   return {
     attempt_id: input.next_attempt_id,
+    ...(input.next_pricing_terms && {
+      price_digests: freezePriceDigests(
+        input.next_pricing_terms,
+        input.next_customer_pricing_snapshot,
+        input.next_supplier_pricing_snapshot,
+      ),
+    }),
     ...(input.next_usage_authorization && {
       usage_authorization: {
         ...input.next_usage_authorization,
@@ -252,7 +266,7 @@ export function createSupplierSwitch({
       lockAllNextCells: boolean,
       reclaimedWalletLease: boolean,
     ): Promise<SwitchSupplierResult> => {
-      let reboundAttempt = false;
+      let reboundAttempt: SupplierHoldEntry | undefined;
       let keptWalletLease = false;
       const detached: {
         wlId: string | null;
@@ -322,7 +336,8 @@ export function createSupplierSwitch({
               const failure = rejected.get(input.request_id);
               if (failure) throw new SupplierSwitchRejected(failure);
               supplierHolds[failedIdx] = { ...oldSh, state: "RELEASED" };
-              supplierHolds.push(nextSupplierHold(input, nextSup, previousFunding.cell));
+              reboundAttempt = nextSupplierHold(input, nextSup, previousFunding.cell);
+              supplierHolds.push(reboundAttempt);
               await tx`
                 UPDATE public.billing_holds
                 SET supplier_holds = ${supplierHolds}::jsonb,
@@ -334,7 +349,6 @@ export function createSupplierSwitch({
               `;
               if (input.failed_diagnostics)
                 await writeInferenceAttempts(tx, [input.failed_diagnostics]);
-              reboundAttempt = true;
               return {
                 ok: true,
                 next_cell: previousFunding.cell,
@@ -548,14 +562,12 @@ export function createSupplierSwitch({
             });
           }
 
+          const nextScope = { account_id: input.next_account_id, currency: input.next_currency };
+          const [nextRoot] = lockAllNextCells ? await lockSupplierRoots(tx, [nextScope]) : [];
           const cellTargets: CellTarget[] = [previousFunding];
           if (lockAllNextCells) {
             for (let c = 0; c < CELL_COUNT; c++) {
-              cellTargets.push({
-                account_id: input.next_account_id,
-                currency: input.next_currency,
-                cell: c,
-              });
+              cellTargets.push({ ...nextScope, cell: c });
             }
           } else {
             cellTargets.push({
@@ -618,26 +630,15 @@ export function createSupplierSwitch({
             };
           }
 
-          const pickFromNext = (): SupplierCellRow | undefined => {
-            const nextAcctCells = cells.filter(
-              (c) => c.account_id === input.next_account_id && c.currency === input.next_currency,
-            );
-            if (nextAcctCells.length === 0) return undefined;
-            const start = preferredCell(input.next_attempt_id);
-            for (let offset = 0; offset < nextAcctCells.length; offset++) {
-              const c = nextAcctCells[(start + offset) % nextAcctCells.length]!;
-              if (c.balance_atoms - c.reserved_atoms >= effectiveSup) return c;
-            }
-            return undefined;
-          };
-
-          let chosen = pickFromNext();
+          const nextAcctCells = cells.filter(
+            (c) => c.account_id === input.next_account_id && c.currency === input.next_currency,
+          );
+          const preferred = preferredCell(input.next_attempt_id);
+          let chosen = lockAllNextCells
+            ? await gatherSupplierCell(tx, nextAcctCells, nextRoot, effectiveSup, preferred)
+            : pickFundedSupplierCell(nextAcctCells, effectiveSup, preferred);
           if (!chosen && !lockAllNextCells) {
-            const alreadyLocked = cells
-              .filter(
-                (c) => c.account_id === input.next_account_id && c.currency === input.next_currency,
-              )
-              .map((c) => c.cell);
+            const alreadyLocked = nextAcctCells.map((c) => c.cell);
             const extraRows = await tx`
                 SELECT account_id, currency, cell, balance_atoms::text, reserved_atoms::text, spent_atoms::text, revision::text
                 FROM public.supplier_cells
@@ -650,29 +651,22 @@ export function createSupplierSwitch({
             for (const r of extraRows) {
               const c = toCellRow(r);
               cells.push(c);
-              cellsByKey.set(cellKey(c.account_id, c.currency, c.cell), c);
+              nextAcctCells.push(c);
             }
-            chosen = pickFromNext();
-            const inspectedCount = cells.filter(
-              (c) => c.account_id === input.next_account_id && c.currency === input.next_currency,
-            ).length;
-            if (!chosen && inspectedCount < CELL_COUNT) {
-              throw new RetryWithAllCells();
-            }
+            chosen = pickFundedSupplierCell(nextAcctCells, effectiveSup, preferred);
+            if (!chosen) throw new RetryWithAllCells();
           }
           if (!chosen) {
             throw new SupplierSwitchRejected({
               ok: false,
               code: "supplier_insufficient_balance",
               message: "Fallback supplier account lacks balance",
-              funding: {
-                revision: await readSupplierFundingRevision(
-                  tx,
-                  input.next_account_id,
-                  input.next_currency,
-                ),
-                rejected_atoms: effectiveSup.toString(),
-              },
+              funding: supplierFundingShortfall(
+                nextAcctCells,
+                nextRoot,
+                effectiveSup,
+                effectiveOutputBound,
+              ),
             });
           }
           chosen.reserved_atoms += effectiveSup;
@@ -712,13 +706,15 @@ export function createSupplierSwitch({
           };
         })
         .catch((error: unknown) => {
+          const refusal = riskBudgetRefusal(error);
+          if (refusal) return refusal;
           if (error instanceof SupplierSwitchRejected) return error.result;
           if (error instanceof LeaseFundingMismatch) return inactiveSwitchFunding();
           throw error;
         });
       if (result.ok) {
         if (reboundAttempt) {
-          leases.rebindHoldAttempt(input.request_id, input.next_attempt_id, input.next_channel_id);
+          leases.rebindHoldAttempt(input.request_id, reboundAttempt);
         } else if (keptWalletLease) {
           leases.notifySupplierDetachedLocal(input.request_id, detached.slId, detached.supAtoms);
         } else {

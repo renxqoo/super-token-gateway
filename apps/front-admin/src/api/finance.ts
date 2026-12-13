@@ -1,4 +1,10 @@
 import { AxiosError } from 'axios'
+import type {
+  PublishedRequestReservationPolicy,
+  RequestReservationPolicy,
+  ReservationQuote,
+  SnapshotReservationQuote,
+} from '@gateway/kernel'
 import { http } from './client'
 import { type OffsetPage, type PageQuery } from './pagination'
 import { segment, type JsonObject, type SyncedRow } from './shared'
@@ -10,6 +16,23 @@ export type CreditDefaultDebtPolicy =
 export type CreditSyncStatus = 'SYNCED' | 'PENDING' | 'CONFLICT' | 'FAILED'
 export type CreditReconcileResolution =
   'ADOPT_GATEWAY_AS_CUSTOM' | 'FORCE_INHERIT_DEFAULT'
+
+export type RequestReservationPolicyUpdate = RequestReservationPolicy & {
+  expected_revision: number
+  reason: string
+  dry_run: boolean
+}
+
+export type RequestReservationPolicyPreview = {
+  policy: PublishedRequestReservationPolicy
+  billing_account_count: number
+  scopes: Array<{
+    id: string
+    billing_account_count: number
+    route_count: number
+    channel_count: number
+  }>
+}
 
 type BillingAccountWalletSummary = {
   available_atoms: string
@@ -73,6 +96,7 @@ export type WalletLot = {
 
 export type Wallet = {
   billing_account_id: string
+  gateway_billing_account_id?: string
   synced: boolean
   currency: string
   policy: WalletPolicy
@@ -272,6 +296,22 @@ export type AdminEnterpriseAllocation = {
   reason: string
 }
 
+type SettlementBasis =
+  | 'observed'
+  | 'estimated'
+  | 'observed_partial'
+  | 'request_completion'
+  | 'input_characters'
+  | 'receipt'
+  | 'manual'
+  | 'unrecorded'
+
+export type ChargeSettlementBasis = {
+  customer: SettlementBasis
+  supplier: SettlementBasis
+  estimated_dimensions: ('input_tokens' | 'output_tokens')[] | null
+}
+
 export type Charge = {
   id: string
   request_id: string
@@ -288,6 +328,7 @@ export type Charge = {
   billing_price_id?: string
   cost_version_id: string | null
   usage: JsonObject | null
+  settlement_basis?: ChargeSettlementBasis | null
   customer_atoms: string
   funded_atoms: string
   debt_atoms: string
@@ -351,7 +392,7 @@ export type SupplierHold = {
   customer_price_version_id?: string
   customer_pricing_snapshot?: { rate_card_id?: string } | null
   provider_request_id?: string
-  resolution?: unknown
+  resolution?: { supplier_cost_atoms?: string }
   overrun?: {
     state: 'PENDING' | 'REVIEWED'
     supplier_cost_atoms: string
@@ -361,7 +402,18 @@ export type SupplierHold = {
   }
 }
 
+type DeliveryReview = {
+  reason: 'NO_OUTPUT' | 'UNCONFIRMED'
+  usage?: Record<string, string>
+  report?: { actor: string; reason: string; reported_at: string }
+  decision?: 'RELEASE' | 'SETTLE' | 'CONFIRM_CHARGE' | 'REFUND_REMAINDER'
+  actor?: string
+  explanation?: string
+  reviewed_at?: string
+}
+
 export type Hold = {
+  deliveryReview?: DeliveryReview | null
   currency: string
   requestId: string
   billing_account_id: string
@@ -385,7 +437,7 @@ export type Hold = {
 type FinishReason = { index?: number; reason: string; category?: string }
 
 export type RequestDiagnosticSummary = {
-  status?: number
+  status?: number | null
   outcome?: 'succeeded' | 'truncated' | 'failed' | 'cancelled'
   client_http_status?: number | null
   client_transport?: 'http' | 'sse'
@@ -413,6 +465,9 @@ export type RequestDiagnosticSummary = {
   error_code?: string | null
   error_message?: string | null
 }
+
+export type AttemptReservationQuote =
+  ReservationQuote | SnapshotReservationQuote
 
 export type RequestAttemptDiagnostic = {
   attempt_id: string
@@ -452,8 +507,20 @@ export type RequestAttemptDiagnostic = {
   billing_usage?: {
     status: string
     source?: string
+    estimated_dimensions?: string[]
     missing_dimensions?: string[]
   }
+  settlement_estimate?: Partial<
+    Record<
+      'input_tokens' | 'output_tokens',
+      {
+        method: 'tokenizer' | 'prepared_text' | 'request_body' | 'plaintext'
+        initial: number
+        limited: number
+        fitted: string
+      }
+    >
+  >
   usage_outside_authorization?: {
     usage: Record<string, string>
     source: 'observed' | 'estimated'
@@ -461,8 +528,24 @@ export type RequestAttemptDiagnostic = {
   requested_output_tokens?: string
   sent_output_tokens?: string
   reserved_output_tokens?: number
+  reservation_policy?: {
+    revision: number
+    mode: 'REGULAR' | 'STRICT'
+    rule_ids: string[]
+    rule_names: string[]
+    clamp_reasons: Array<
+      'CUSTOMER' | 'SUPPLIER' | 'CONTEXT' | 'SUPPLIER_RESERVE_LIMIT'
+    >
+    customer_quote?: AttemptReservationQuote
+    supplier_quote?: AttemptReservationQuote
+  }
   input_reservation?: {
     visible_tokens: number
+    context_length?: number
+    context_input_tokens?: number
+    context_output_tokens?: number
+    tokenizer_input_tokens?: number
+    provider_input_tokens?: number
     media_estimate_tokens: number
     wire_text_estimate_tokens?: number
     customer_price_ceiling?: string
@@ -490,7 +573,10 @@ type RequestBilling = {
 }
 
 type ResolveRequestInput =
-  | { action: 'RELEASE'; reason: string }
+  | {
+      action: 'RELEASE' | 'OPEN_REVIEW' | 'CONFIRM_CHARGE' | 'REFUND_REMAINDER'
+      reason: string
+    }
   | {
       action: 'SETTLE'
       reason: string
@@ -535,6 +621,8 @@ export type AsyncTask = {
 }
 
 export type ReconciliationCase = {
+  delivery_review?: DeliveryReview | null
+  overdue?: boolean
   request_id: string
   billing_account_id: string
   billing_account_name?: string | null
@@ -869,6 +957,15 @@ export const financeApi = {
   ) => http.post<Wallet>(`${accountPath(id)}/credit-policy/reconcile`, body),
   getDefaultCreditPolicies: () =>
     http.get<PlatformCreditDefaultsResponse>('/finance/credit-policy/defaults'),
+  getRequestReservationPolicy: () =>
+    http.get<PublishedRequestReservationPolicy>(
+      '/finance/credit-policy/request-reservation'
+    ),
+  saveRequestReservationPolicy: (body: RequestReservationPolicyUpdate) =>
+    http.put<RequestReservationPolicyPreview>(
+      '/finance/credit-policy/request-reservation',
+      body
+    ),
   saveDefaultCreditPolicy: (
     currency: string,
     body: DefaultCreditPolicyUpdateInput

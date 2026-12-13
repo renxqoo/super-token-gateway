@@ -7,6 +7,7 @@ import {
   check,
   foreignKey,
   index,
+  inet,
   integer,
   numeric,
   pgTable,
@@ -30,9 +31,11 @@ import type {
   AdapterOverrides,
   ChargePolicy,
   ChargePricingSnapshot,
+  EstimatedTokenDimension,
   HoldLotAllocation,
   LeaseLotAllocation,
   PluginAuditEntry,
+  SettlementBasis,
   SupplierHoldEntry,
 } from "./types.ts";
 import {
@@ -228,12 +231,16 @@ export const billingHolds = pgTable(
       withTimezone: true,
       mode: "date",
     }),
+    deliveryReview: pgJsonb<import("./types.ts").DeliveryReview>("delivery_review"),
     reconciliationReason: text("reconciliation_reason").$type<ReconciliationReason>(),
   },
   (t) => [
     uniqueIndex("billing_holds_idempotency_idx")
       .on(t.billingAccountId, t.operation, t.idempotencyKey)
       .where(sql`${t.idempotencyKey} IS NOT NULL`),
+    index("billing_holds_delivery_review_idx")
+      .on(t.createdAt, t.requestId)
+      .where(sql`${t.deliveryReview} IS NOT NULL AND NOT (${t.deliveryReview} ? 'decision')`),
     index("billing_holds_open_idx").on(t.expiresAt),
     index("billing_holds_supplier_receipt_identity_idx")
       .using("gin", t.supplierHolds.op("jsonb_path_ops"))
@@ -308,10 +315,20 @@ export const billingCharges = pgTable(
   ],
 );
 
+export const billingChargeSettlementBases = pgTable("billing_charge_settlement_bases", {
+  chargeId: uuid("charge_id")
+    .primaryKey()
+    .references(() => billingCharges.id, { onDelete: "cascade" }),
+  customer: text("customer").$type<SettlementBasis>().notNull(),
+  supplier: text("supplier").$type<SettlementBasis>().notNull(),
+  estimatedDimensions: text("estimated_dimensions").array().$type<EstimatedTokenDimension[]>(),
+});
+
 export const inferenceRequestLogs = pgTable(
   "inference_request_logs",
   {
     requestId: uuid("request_id").primaryKey(),
+    clientIp: inet("client_ip"),
     billingRequestId: uuid("billing_request_id"),
     billingAccountId: uuid("billing_account_id"),
     startedAt: pgTimestamptz("started_at").notNull(),
@@ -321,7 +338,7 @@ export const inferenceRequestLogs = pgTable(
     channel: text("channel"),
     channelId: uuid("channel_id"),
     failureKind: text("failure_kind"),
-    status: smallint("status").notNull(),
+    status: smallint("status"),
     errorCode: text("error_code"),
     errorMessage: text("error_message"),
     apiKeyId: uuid("api_key_id"),
@@ -344,6 +361,11 @@ export const inferenceRequestLogs = pgTable(
     index("inference_request_logs_response_digest_idx")
       .on(t.billingAccountId, t.responseIdDigest)
       .where(sql`${t.responseIdDigest} IS NOT NULL`),
+    index("inference_request_logs_incomplete_idx")
+      .on(t.startedAt, t.requestId)
+      .where(
+        sql`(${t.status} IS NULL OR ${t.status}>=400) AND (${t.diagnostics}->>'business_output') IS DISTINCT FROM 'true'`,
+      ),
     index("inference_request_logs_started_idx").on(t.startedAt.desc(), t.requestId.desc()),
     index("inference_request_logs_billing_request_idx")
       .on(t.billingRequestId)
@@ -697,6 +719,9 @@ import {
   supplierReceiptInbox,
   supplierAccountingPollStatus,
   supplierBalanceObservations,
+  directSupplierTotals,
+  inferenceRiskLimits,
+  inferenceRiskTotals,
 } from "./schema-supplier-accounting.ts";
 
 export const ledgerSchema = {
@@ -739,10 +764,14 @@ export const ledgerSchema = {
   supplierBalanceObservations,
   supplierRootBalances,
   supplierCells,
+  directSupplierTotals,
+  inferenceRiskLimits,
+  inferenceRiskTotals,
   walletLeases,
   supplierLeases,
   billingHolds,
   billingCharges,
+  billingChargeSettlementBases,
   inferenceRequestLogs,
   inferenceAttemptDiagnostics,
   ledgerEntries,

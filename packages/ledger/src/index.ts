@@ -1,5 +1,4 @@
 export * from "./types.ts";
-export type { BudgetClampResult } from "./hold-clamping.ts";
 export * from "./schema.ts";
 export * from "./database.ts";
 export * from "./catalog.ts";
@@ -50,6 +49,7 @@ export {
 } from "./channel-probe-claims.ts";
 export type {
   InferenceAttemptDiagnostic,
+  ReservationPolicyDiagnostic,
   InferenceAttemptWrite,
   ReconciliationReason,
 } from "./inference-attempt-diagnostics.ts";
@@ -57,3 +57,10 @@ export type {
 export { createSupplierAccountingRepository } from "./supplier-accounting.ts";
 
 export { createSupplierReceiptInbox } from "./supplier-receipt-inbox.ts";
+
+export {
+  createRouteQuarantineRepository,
+  type RouteQuarantine,
+  type RouteQuarantineReason,
+  type RouteQuarantineScope,
+} from "./route-quarantines.ts";

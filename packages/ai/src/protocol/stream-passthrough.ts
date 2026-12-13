@@ -1,14 +1,42 @@
-import { optionalObject } from "../values/errors.ts";
+import { isPlainObject, optionalObject } from "../values/errors.ts";
 import type { Protocol, Usage, UsageCachePartition } from "../values/vocabulary.ts";
-import { applyBodyTransforms, getAtPath } from "../provider/declarative.ts";
+import { deleteAtPath, getAtPath, setAtPath } from "../provider/declarative.ts";
 import { assertSafeFieldPath } from "../provider/guards.ts";
-import type { BodyTransformRule } from "../provider/config.ts";
 import { copyExact } from "./json.ts";
 import { encodeSSE, type SSEEvent } from "./sse.ts";
 import { publicPromptTokens, publicUsage } from "./response.ts";
-import { readUsageQuantity } from "./usage.ts";
+import {
+  hasIncludedPromptWrites,
+  openAIIncludedCacheWritePaths,
+  openAIUsageInputDetails,
+  readUsageQuantity,
+} from "./usage.ts";
 
 const passthroughEncoder = new TextEncoder();
+
+function restoreOpenAICacheDetail(
+  source: "chat" | "responses",
+  body: Record<string, unknown>,
+  usage: Usage,
+): boolean {
+  const payload = source === "responses" ? optionalObject(body.response) : body;
+  if (!isPlainObject(payload.usage)) return false;
+  const key = openAIUsageInputDetails[source];
+  const detail = optionalObject(payload.usage[key]);
+  const writes = readUsageQuantity(detail, "cache_write_tokens", "cache_write_tokens");
+  const cached = readUsageQuantity(detail, "cached_tokens", "cached_input_tokens");
+  if (writes === usage.cache_write_tokens && cached === usage.cached_input_tokens) return false;
+  const metered = optionalObject(publicUsage(usage, source)[key]);
+  payload.usage = copyExact(payload.usage, {
+    ...payload.usage,
+    [key]: copyExact(detail, {
+      ...detail,
+      ...(usage.cached_input_tokens === undefined ? {} : { cached_tokens: metered.cached_tokens }),
+      cache_write_tokens: metered.cache_write_tokens,
+    }),
+  });
+  return true;
+}
 
 export function encodeSameProtocolEvent(
   source: Protocol,
@@ -16,6 +44,7 @@ export function encodeSameProtocolEvent(
   includeChatUsage: boolean,
   event: SSEEvent,
   body: Record<string, unknown>,
+  meteredUsage?: Usage,
 ): Uint8Array | undefined {
   let modified = false;
   if (source === "chat" && !includeChatUsage && Object.hasOwn(body, "usage")) {
@@ -30,6 +59,12 @@ export function encodeSameProtocolEvent(
     delete body.usage;
     modified = true;
   }
+  if (
+    meteredUsage &&
+    hasIncludedPromptWrites(meteredUsage) &&
+    (source === "chat" || source === "responses")
+  )
+    modified = restoreOpenAICacheDetail(source, body, meteredUsage) || modified;
   if (typeof body.model === "string" && body.model !== model) {
     body.model = model;
     modified = true;
@@ -70,13 +105,12 @@ export function createNativeChatUsageTail(
 ) {
   const observedDetails = new Set<(typeof chatUsageDetails)[number][2]>();
   const writes = cachePartition?.writes;
-  const configured = writes
-    ? ([
-        ...writes.total_fields.map((path) => [path, "cache_write_tokens"] as const),
-        [writes.ttl_5m_field, "cache_write_5m_tokens"],
-        [writes.ttl_1h_field, "cache_write_1h_tokens"],
-      ] as const)
-    : [];
+  const configured = [
+    ...openAIIncludedCacheWritePaths.map((path) => [path, "cache_write_tokens"] as const),
+    ...(writes?.total_fields ?? []).map((path) => [path, "cache_write_tokens"] as const),
+    [writes?.ttl_5m_field, "cache_write_5m_tokens"],
+    [writes?.ttl_1h_field, "cache_write_1h_tokens"],
+  ] as const;
   const observedWrites = new Map<
     string,
     "cache_write_tokens" | "cache_write_5m_tokens" | "cache_write_1h_tokens"
@@ -110,7 +144,7 @@ export function createNativeChatUsageTail(
     complete(usage: Usage | undefined, nativeFinalUsage: boolean): Uint8Array[] {
       let usageFrame: Uint8Array | undefined;
       const reported = optionalObject(pending?.body.usage);
-      const cacheUpdates: BodyTransformRule[] = [];
+      const cacheUpdates: [readonly string[], unknown][] = [];
       const nativeUsage = observedWrites.size > 0 ? publicUsage(usage, "messages") : {};
       const writeDetails = optionalObject(nativeUsage.cache_creation);
       const cacheValues = {
@@ -126,11 +160,7 @@ export function createNativeChatUsageTail(
           metric,
         );
         if (prior === usage?.[metric]) continue;
-        cacheUpdates.push(
-          usage?.[metric] === undefined
-            ? { op: "drop", path }
-            : { op: "force_set", path, value: cacheValues[metric] },
-        );
+        cacheUpdates.push([parts, usage?.[metric] === undefined ? undefined : cacheValues[metric]]);
       }
       const missingDetails = chatUsageDetails.some(
         ([group, key, metric]) =>
@@ -159,13 +189,17 @@ export function createNativeChatUsageTail(
           const original = optionalObject(reported[key]);
           merged[key] = copyExact(original, { ...original, ...optionalObject(metered[key]) });
         }
+        for (const [parts, value] of cacheUpdates) {
+          if (value === undefined) deleteAtPath(merged, parts);
+          else setAtPath(merged, parts, value);
+        }
         usageFrame = encodeSSE(
           copyExact(base, {
             ...base,
             model,
             object: "chat.completion.chunk",
             choices: [],
-            usage: cacheUpdates.length ? applyBodyTransforms(merged, cacheUpdates) : merged,
+            usage: merged,
           }),
         );
       } else if (pending) {

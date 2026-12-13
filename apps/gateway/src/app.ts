@@ -3,8 +3,6 @@ import type { SQL } from "bun";
 import {
   assertSchemaVersion,
   assertServiceRole,
-  claimBackgroundChannelProbe,
-  completeBackgroundChannelProbe,
   createAsyncTasksRepository,
   createCatalogRepository,
   createChannelHealthStore,
@@ -33,9 +31,10 @@ import {
 } from "@gateway/runtime";
 import { createWorkerRunner } from "@gateway/worker";
 import { createChannelHealthCollector } from "./channel-health-collector.ts";
+import { recoveryTargets } from "./route-recovery-probe.ts";
+import { createBackgroundChannelProbes } from "./background-channel-probes.ts";
+import { createRouteQuarantine } from "./route-quarantine.ts";
 import { createSupplierAccountingRepository } from "@gateway/ledger";
-import { observeProviderBalance } from "./provider-balance.ts";
-import { probeChannelConnectivity } from "./channel-probe.ts";
 import type { GatewayConfig } from "./config.ts";
 import { createConsoleAdmissionCheck } from "./console-admission.ts";
 import type { AsyncTaskHandlerDeps } from "./async-tasks.ts";
@@ -47,13 +46,15 @@ import { ProxyRuntimeState } from "./proxy-state.ts";
 import { createBodyBufferBudget, createPublicIngress } from "./public-ingress.ts";
 import { createPressureMonitor } from "./resource-pressure.ts";
 import { createPublicCors } from "./public-cors.ts";
-import { registerPublicInferenceRoutes } from "./public-inference.ts";
+import { publicRequestLogMiddleware, registerPublicInferenceRoutes } from "./public-inference.ts";
+import { createPublicRequestLogging } from "./inference-request-log.ts";
 import { registerPublicMetadataRoutes } from "./public-metadata.ts";
 import { SnapshotManager } from "./snapshot.ts";
 
 type GatewayRuntimeOptions = {
   config: GatewayConfig;
   db?: SQL;
+  requestLogWriter?: ReturnType<typeof createInferenceRequestLogWriter>;
   wasmExecutor?: WasmRuntimeExecutor | null;
   contentWasmExecutor?: WasmRuntimeExecutor | null;
   providerWasmExecutor?: WasmRuntimeExecutor | null;
@@ -81,8 +82,17 @@ export function createGatewayRuntime(options: GatewayRuntimeOptions) {
     (snapshotDb === db ? catalog : createCatalogRepository(db)).getConsoleAdmission,
   );
   const queries = createLedgerQueries(db);
-  const requestLogDb = createDatabase(config.databaseUrl, 1);
-  const requestLogs = createInferenceRequestLogWriter(requestLogDb);
+  const requestLogDb = options.requestLogWriter ? undefined : createDatabase(config.databaseUrl, 1);
+  const requestLogs =
+    options.requestLogWriter ?? createInferenceRequestLogWriter(requestLogDb ?? db);
+  const cors = createPublicCors(config.publicCorsOrigins);
+  const lifecycle = new Lifecycle(config.maxInFlight);
+  const logPublicRequest = createPublicRequestLogging(
+    requestLogs,
+    lifecycle,
+    config.trustedProxyCidrs,
+    cors?.decorate,
+  );
   const healthDb = config.healthDatabaseUrl
     ? createDatabase(config.healthDatabaseUrl, 1)
     : ownsDb
@@ -213,6 +223,41 @@ export function createGatewayRuntime(options: GatewayRuntimeOptions) {
   );
 
   let clusterRef: ClusterCoordinator | null = null;
+  const routeQuarantine = createRouteQuarantine(
+    db,
+    (channelId) => {
+      clusterRef?.publishCircuitEvent({
+        channel_id: channelId,
+        state: "CLOSED",
+        circuit_id: null,
+        issued_at_ms: Date.now(),
+        open_duration_ms: 0,
+        cooldown_duration_ms: 0,
+        track: "route_quarantine_changed",
+      });
+    },
+    ({ channelId, routeId, operation, scope, reason, recovered }) => {
+      const eventType = recovered
+        ? "CIRCUIT_SLOW_START"
+        : reason === "auth_error"
+          ? "AUTH_QUARANTINE"
+          : reason === "upstream_quota_depleted"
+            ? "QUOTA_QUARANTINE"
+            : "CIRCUIT_OPEN";
+      healthCollector.recordEvent({
+        channel_id: channelId,
+        event_type: eventType,
+        severity: recovered ? "info" : "critical",
+        reason: recovered ? "route_execution_verified" : reason,
+        detail: {
+          route_id: routeId,
+          operation,
+          scope,
+          ...(recovered ? { slow_start_window_ms: 60_000 } : {}),
+        },
+      });
+    },
+  );
   const externalOnStateChange = options.routerOptions?.onStateChange;
   const router = new SmartRouter({
     slowStartWindowMs: 60_000,
@@ -224,17 +269,51 @@ export function createGatewayRuntime(options: GatewayRuntimeOptions) {
     },
   });
 
+  const legacyImports = new Set<Promise<void>>();
+  function importLegacyIsolation(event: import("@gateway/runtime").CircuitTransition) {
+    if (event.track !== "auth_quarantine" && event.track !== "quota_quarantine") return;
+    const track = event.track;
+    const deadline =
+      event.expires_at_epoch_ms ??
+      event.issued_at_ms + Math.max(event.open_duration_ms, event.cooldown_duration_ms);
+    const remaining = deadline - Date.now();
+    if (remaining <= 0 || !snapshot.isLoaded()) return;
+    const target = recoveryTargets(snapshot.get(), event.channel_id, true).next().value;
+    if (!target) return;
+    const pending = routeQuarantine
+      .importLegacy(
+        target,
+        track === "auth_quarantine" ? "auth_error" : "upstream_quota_depleted",
+        remaining,
+        event.issued_at_ms,
+      )
+      .then(() => {
+        router.clearCooldown(event.channel_id, track);
+      })
+      .finally(() => {
+        legacyImports.delete(pending);
+      });
+    legacyImports.add(pending);
+    void pending.catch(() => undefined);
+  }
+
   const cluster = new ClusterCoordinator({
     nodeId,
     ...(config.redisUrl ? { redisUrl: config.redisUrl } : {}),
     ...(config.redisNamespace ? { namespace: config.redisNamespace } : {}),
     ...(config.redisSentinel ? { sentinel: config.redisSentinel } : {}),
     onCircuitEvent(event) {
+      if (event.track === "route_quarantine_changed") {
+        void routeQuarantine.refresh().catch(() => undefined);
+        return;
+      }
       router.applyRemoteEvent(event);
+      importLegacyIsolation(event);
     },
     onSupplierFundingEvent: healthCollector.recordSupplierFunding,
     onActiveHealthReplay(events) {
       router.applyActiveAnomalySnapshot(events);
+      for (const event of events) importLegacyIsolation(event);
     },
     onConfigEpoch(event) {
       void snapshot.refreshTo(event.epoch).catch(() => {
@@ -253,7 +332,7 @@ export function createGatewayRuntime(options: GatewayRuntimeOptions) {
   const ledger = createLedgerEngine(db, {
     batchWindowMs: config.microBatchWindowMs,
     maxBatchSize: config.microBatchMaxSize,
-    maxBatchConcurrency: 4,
+    maxBatchConcurrency: Math.min(4, Math.max(1, Math.floor(config.dbMaxConnections / 4))),
     ...(config.walletLeaseIdleReleaseMs === undefined
       ? {}
       : { walletLeaseIdleReleaseMs: config.walletLeaseIdleReleaseMs }),
@@ -350,7 +429,6 @@ export function createGatewayRuntime(options: GatewayRuntimeOptions) {
       ? { signingPublicKeyPem: config.pluginSigningPublicKeyPem }
       : {}),
   });
-  const lifecycle = new Lifecycle(config.maxInFlight);
   const proxyState = new ProxyRuntimeState();
   const pressure = config.ingressPressure
     ? createPressureMonitor(config.ingressPressure)
@@ -377,6 +455,7 @@ export function createGatewayRuntime(options: GatewayRuntimeOptions) {
     ledger,
     asyncTasks,
     router,
+    routeQuarantine,
     cluster,
     transport,
     vertexTokens,
@@ -409,7 +488,7 @@ export function createGatewayRuntime(options: GatewayRuntimeOptions) {
   };
 
   const publicApp = new Hono();
-  const cors = createPublicCors(config.publicCorsOrigins);
+  publicApp.use("*", publicRequestLogMiddleware(logPublicRequest));
   if (cors) {
     publicApp.use("*", async (c, next) => {
       const req = c.req.raw;
@@ -428,7 +507,7 @@ export function createGatewayRuntime(options: GatewayRuntimeOptions) {
     if (snapshot.isDiverged()) {
       return "config_diverged";
     }
-    if (!lifecycle.accepting || !snapshot.isFresh()) {
+    if (!lifecycle.accepting || !snapshot.isFresh() || !routeQuarantine.isFresh()) {
       return "not_ready";
     }
     if (config.redisUrl && !cluster.isRedisConnected()) {
@@ -438,7 +517,7 @@ export function createGatewayRuntime(options: GatewayRuntimeOptions) {
 
   async function probeDatabase(): Promise<string> {
     try {
-      const [database] = await db`SELECT NOT pg_is_in_recovery()
+      const [database] = await snapshotDb`SELECT NOT pg_is_in_recovery()
         AND current_setting('transaction_read_only') = 'off' AS writable`;
       return database?.writable ? "ready" : "db_read_only";
     } catch {
@@ -516,9 +595,22 @@ export function createGatewayRuntime(options: GatewayRuntimeOptions) {
     proxyDeps,
     asyncTaskDeps,
     ingress,
-    requestLogs.record,
+    logPublicRequest,
     cors,
   );
+
+  const runBackgroundChannelProbes = createBackgroundChannelProbes({
+    db,
+    config,
+    snapshot,
+    transport,
+    vertexTokens,
+    router,
+    healthCollector,
+    accountingObservations,
+    routeQuarantine,
+    wasmExecutor: providerWasmExecutor,
+  });
 
   const {
     app: internalApp,
@@ -544,140 +636,11 @@ export function createGatewayRuntime(options: GatewayRuntimeOptions) {
     healthStore,
     healthCollector,
     runBackgroundChannelProbes,
+    routeQuarantine,
     state: proxyState,
   });
 
   let nodeHealthTimer: ReturnType<typeof setInterval> | undefined;
-  const probeLastAttemptAt = new Map<string, number>();
-  const probeConsecutiveSuccesses = new Map<string, { version: string; count: number }>();
-
-  async function runBackgroundChannelProbes(signal: AbortSignal): Promise<number> {
-    if (!snapshot.isLoaded()) return 0;
-    if (!signal.aborted) {
-      const balances = await accountingObservations.claimBalanceObservations(4);
-      await Promise.allSettled(
-        balances.map((sample) =>
-          observeProviderBalance(
-            { config, snapshot, transport },
-            accountingObservations,
-            sample.account_id,
-            sample.channel_id,
-            signal,
-            sample.attempted_at.toISOString(),
-            sample,
-          ),
-        ),
-      );
-    }
-    const snap = snapshot.get();
-    const nowMs = Date.now();
-    let probed = 0;
-    const dueOrder = router
-      .snapshot()
-      .sort(
-        (left, right) =>
-          (probeLastAttemptAt.get(left.channel_id) ?? 0) -
-          (probeLastAttemptAt.get(right.channel_id) ?? 0),
-      );
-    for (const live of dueOrder) {
-      if (signal.aborted) break;
-      const recoveryVersion = router.probeRecoveryVersion(live.channel_id);
-      if (recoveryVersion === undefined) {
-        probeConsecutiveSuccesses.delete(live.channel_id);
-        continue;
-      }
-      const ch = snap.channels.get(live.channel_id);
-      if (ch?.state !== "ACTIVE" || snap.accounts.get(ch.account_id)?.state !== "ACTIVE") {
-        probeLastAttemptAt.delete(live.channel_id);
-        probeConsecutiveSuccesses.delete(live.channel_id);
-        continue;
-      }
-      const override = snap.channelRuntimeOverrides?.get(ch.id);
-      if (
-        override?.mode === "DRAINED" &&
-        (!override.expires_at || Date.parse(override.expires_at) > nowMs)
-      ) {
-        probeConsecutiveSuccesses.delete(ch.id);
-        continue;
-      }
-      const probeCfg =
-        ch.routing_policy?.health_probe &&
-        typeof ch.routing_policy.health_probe === "object" &&
-        !Array.isArray(ch.routing_policy.health_probe)
-          ? (ch.routing_policy.health_probe as Record<string, unknown>)
-          : undefined;
-      if (probeCfg?.enabled === false) {
-        probeConsecutiveSuccesses.delete(ch.id);
-        continue;
-      }
-      const intervalMs =
-        typeof probeCfg?.interval_ms === "number" && probeCfg.interval_ms >= 5_000
-          ? probeCfg.interval_ms
-          : 30_000;
-      const timeoutMs =
-        typeof probeCfg?.timeout_ms === "number" && probeCfg.timeout_ms >= 500
-          ? probeCfg.timeout_ms
-          : 5_000;
-      const successThreshold =
-        typeof probeCfg?.success_threshold === "number" && probeCfg.success_threshold >= 1
-          ? Math.floor(probeCfg.success_threshold)
-          : 1;
-      const mode =
-        probeCfg?.mode === "chat_minimal" || probeCfg?.mode === "models" ? probeCfg.mode : "models";
-      const leaseMs = Math.max(intervalMs, timeoutMs);
-      const dueCheckStartedAt = performance.now();
-      const version = `${ch.config_revision}:${recoveryVersion}`;
-      const currentRecovery = () =>
-        router.probeRecoveryVersion(ch.id) === recoveryVersion &&
-        snapshot.get().channels.get(ch.id)?.config_revision === ch.config_revision;
-      const claim =
-        mode === "chat_minimal"
-          ? await claimBackgroundChannelProbe(db, ch.id, leaseMs, version)
-          : undefined;
-      if ((mode === "chat_minimal" && !claim) || signal.aborted) continue;
-      if (!claim && Date.now() - (probeLastAttemptAt.get(ch.id) ?? 0) < intervalMs) continue;
-      const budgetMs = claim
-        ? Math.floor(leaseMs - (performance.now() - dueCheckStartedAt))
-        : timeoutMs;
-      if (budgetMs <= 0 || !currentRecovery()) continue;
-      probeLastAttemptAt.set(ch.id, Date.now());
-      const res = await probeChannelConnectivity(
-        { config, snapshot, transport, vertexTokens, router, healthCollector },
-        ch.id,
-        { mode, timeout_ms: Math.min(timeoutMs, budgetMs), recover_on_success: false },
-        signal,
-      );
-      const success = !signal.aborted && currentRecovery() && res.status === 200 && res.recoverable;
-      if (claim) {
-        const recovered = await completeBackgroundChannelProbe(
-          db,
-          ch.id,
-          claim,
-          success,
-          successThreshold,
-        );
-        if (recovered && !signal.aborted && currentRecovery())
-          router.markProbeRecovered(ch.id, 60_000);
-      }
-      if (signal.aborted) continue;
-      probed++;
-      if (claim) continue;
-      if (success) {
-        const previous = probeConsecutiveSuccesses.get(ch.id);
-        const nextCount = (previous?.version === version ? previous.count : 0) + 1;
-        if (nextCount >= successThreshold) {
-          probeConsecutiveSuccesses.delete(ch.id);
-          router.markProbeRecovered(ch.id, 60_000);
-        } else {
-          probeConsecutiveSuccesses.set(ch.id, { version, count: nextCount });
-        }
-      } else {
-        probeConsecutiveSuccesses.delete(ch.id);
-      }
-    }
-    return probed;
-  }
-
   const worker =
     config.mode === "all-in-one"
       ? createWorkerRunner({
@@ -733,7 +696,9 @@ export function createGatewayRuntime(options: GatewayRuntimeOptions) {
         ]);
       }
       await snapshot.load();
+      await routeQuarantine.start();
       await cluster.start();
+      await Promise.all(legacyImports);
       await snapshot.start();
       healthCollector.start();
       const reportMs = config.nodeHealthReportMs ?? 5_000;
@@ -760,7 +725,7 @@ export function createGatewayRuntime(options: GatewayRuntimeOptions) {
       await traceQueue?.close();
       await healthCollector.drain(drainMs);
       await requestLogs.drain(drainMs);
-      await requestLogDb.close();
+      await requestLogDb?.close();
       if (ownsHealthDb) await healthDb.close();
       proxyState.close();
       await snapshot.stop();
@@ -771,6 +736,8 @@ export function createGatewayRuntime(options: GatewayRuntimeOptions) {
       }
       if (worker) await worker.stop();
       await cluster.close();
+      await Promise.allSettled(legacyImports);
+      await routeQuarantine.close();
       await transport.close();
       contentWasmExecutor?.close();
       if (providerWasmExecutor && providerWasmExecutor !== contentWasmExecutor) {

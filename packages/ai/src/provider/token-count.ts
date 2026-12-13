@@ -27,16 +27,16 @@ function knownGenerationPaths(binding: ProviderBinding): ReadonlySet<string> {
     for (const operation of operations) {
       const template = endpoints[operation] ?? endpoints.default;
       for (const isStream of [false, true]) {
+        const options = {
+          config: binding.resolved.config,
+          operation,
+          isStream,
+          upstreamModel: binding.upstreamModel,
+        };
         for (const path of [
-          resolveEndpointPath(template, {
-            operation,
-            isStream,
-            upstreamModel: binding.upstreamModel,
-          }),
+          resolveEndpointPath(template, options),
           resolveEndpointPath(undefined, {
-            operation,
-            isStream,
-            upstreamModel: binding.upstreamModel,
+            ...options,
             ...(binding.overrides.path_override && {
               pathOverride: binding.overrides.path_override,
             }),
@@ -63,6 +63,7 @@ export function planProviderTokenCount(
   const config = binding.overrides.tokenCount?.[protocol ?? operation];
   if (!config) return undefined;
   const path = resolveEndpointPath(config, {
+    ...(binding.resolved.kind === "DECLARATIVE" && { config: binding.resolved.config }),
     operation,
     upstreamModel: binding.upstreamModel,
     isStream: false,

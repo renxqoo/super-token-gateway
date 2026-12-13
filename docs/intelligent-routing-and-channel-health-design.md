@@ -1,7 +1,7 @@
 # 智能路由自动切换与渠道健康监控架构设计
 
-> 状态：方案整理完成，待最终确认默认值后启动一步到位实施（尚未修改产品代码）
-> 基准日期：2026-12-06
+> 状态：多渠道隔离与恢复契约已定，按第 10 节实施与验收
+> 基准日期：2026-12-06，隔离与恢复契约更新于 2026-12-12
 
 ---
 
@@ -15,7 +15,7 @@
 2. **全量异常捕获与精准分类**：记录并区分建连失败、首字超时、流式异常中断、限流（429）、上游鉴权/欠费、本地供应商余额不足、上游 5xx 与首帧逻辑错误；严格隔离客户端错误，杜绝误伤渠道健康。
 3. **渠道级可配超时（默认 60s）与自适应流式保活**：在不增加正常快请求延迟的前提下，把流式切换边界稳定保持到“首个实质内容帧”之前，同时防止长思考模型触发代理/SDK 断连。
 4. **KV Cache 亲和、前缀指纹与经济护栏**：支持显式会话键 + 多协议自动前缀指纹 + 加权 HRW 一致性哈希；支持高缓存长上下文短 429 原地重试、`UNKNOWN` 超时双阈值门控，以及确定失败切换备渠道时的毛利护栏（零倒挂 / 预算内贴钱兜底 / 可用优先 + 客户分组差异化）。
-5. **双轨恢复与渐进式集群协同**：针对 `OPEN` 熔断渠道启用单主后台轻探活，针对降权未熔断渠道保留 2% 真实探索流量，恢复走慢启动爬坡；单机无 Redis 完整可用，集群加 Redis 平滑升级。
+5. **双轨恢复与渐进式集群协同**：故障熔断按退避和半开恢复，鉴权及额度硬隔离按实际执行证据恢复，降权未熔断渠道保留 2% 真实探索流量；单机无 Redis 完整可用，集群加 Redis 平滑升级。
 6. **观测面异步落库与 Admin 渠道健康监控页**：不阻塞热路径、不污染财务 Outbox，提供实时态势、熔断/冷却倒计时、分钟级历史趋势、10 类错误分布、KV Cache 命中率、状态变更事件流及一键探活/隔离/重置/下钻失败日志。
 
 ### 1.2 明确非目标
@@ -121,13 +121,13 @@ flowchart LR
 
 1. **静态配置态**（`channels.enabled`）：仅人工配置修改，运行期自动逻辑**只读不写**。
 2. **人工运维覆盖态**（`channel_runtime_overrides.mode`）：`NORMAL` / `DRAINED`（人工临时隔离，停止新流量但不改配置、不被后台探活误恢复） / `DEWEIGHTED`（人工降权，如乘数 `0.1`），支持可选过期时间 `expires_at`，随目录 `config_epoch` 同步全集群。
-3. **自动运行态**（`SmartRouter` 内存 + Redis 活跃异常 Hash）：拆分为**故障熔断状态机**与**独立冷却轨**（`rate_limit` / `auth_quarantine` / `quota_quarantine` / `dial_backoff` 互不串台）。供应商资金状态按账户和币种单独判断。
+3. **自动运行态**由 `SmartRouter` 和 Redis 同步软熔断、限流和建连退避，由 PostgreSQL 持久化上游凭证、额度和模型配置的硬隔离。账本单独按账户和币种判断供应商资金。下图展示软熔断；硬隔离见第 6 节。
 
 ```mermaid
 stateDiagram-v2
     [*] --> CLOSED
     CLOSED --> OPEN: 连续故障超阈值 OR 滑窗失败率超限 OR 同伴相对异常
-    OPEN --> HALF_OPEN: 退避到期 OR 后台单主探活成功
+    OPEN --> HALF_OPEN: 退避到期，领取试探资格
     HALF_OPEN --> SLOW_START: 试探请求或探活连续成功
     HALF_OPEN --> OPEN: 试探失败（指数退避升级）
     SLOW_START --> CLOSED: 慢启动窗口结束（默认60s）
@@ -139,7 +139,7 @@ stateDiagram-v2
 
 - **慢启动爬坡（Slow Start）**：进入 `SLOW_START`（默认窗口 `60s`，`min_weight = 0.1`，`aggression = 1.0`），权重乘以 $\max(0.1,\ (t / 60\text{s})^{1/\text{aggression}})$ 平滑恢复，防止刚恢复的上游被瞬时流量再次打挂。
 - **同伴相对异常检测（Peer-Relative Breaker）**：同模型多候选竞争时，某渠道近 60s 失败率或 429 率高于同伴中位数 `> 15%` 且样本 `≥ 12`，提前降级或触发熔断。
-- **All-Open Fail-Open 兜底**：模型下全部启用且未人工 `DRAINED` 的渠道均处于 `OPEN`/冷却态时，**绝不死锁全拒**——自动挑选剩余冷却最短（或历史错误率最低）的 1 个候选放行试探（排除明确 `401` 鉴权/`402` 欠费隔离渠道）。
+- **All-Open Fail-Open 兜底**：模型下全部启用且未人工 `DRAINED` 的渠道均处于 `OPEN`/冷却态时，可从软故障候选中挑选 1 个试探。硬隔离、人工摘流及不满足资金和能力约束的候选继续排除。
 
 ---
 
@@ -149,7 +149,7 @@ stateDiagram-v2
 
 ### 4.1 第 1 层：硬过滤
 
-剔除：配置禁用、上游账户非 `ACTIVE`、人工 `DRAINED`、能力/协议/ZDR 不兼容、处于 `OPEN`/有效冷却期、本次请求已尝试过的渠道、以及不满足客户显式 `provider.only`/`ignore`/`max_price` 的渠道（若仅因自动熔断/冷却导致候选为空，触发 All-Open Fail-Open 挑 1 个试探）。
+剔除：配置禁用、上游账户非 `ACTIVE`、人工 `DRAINED`、能力/协议/ZDR 不兼容、处于 `OPEN`/有效冷却期、本次请求已尝试过的渠道、以及不满足客户显式 `provider.only`/`ignore`/`max_price` 的渠道。同时剔除当前操作命中的鉴权、额度或配置隔离。只有软故障可触发 All-Open Fail-Open。
 
 ### 4.2 第 2 层：KV Cache 亲和与前缀指纹（Prefix Fingerprint）
 
@@ -223,7 +223,7 @@ $$\text{Score}(r) = W_{\text{op}} \times W_{\text{override}} \times W_{\text{slo
 
 ---
 
-探活的恢复资格绑定发起时的熔断与鉴权、额度隔离事件。有费探活的连续成功次数只在同一次故障和同一渠道配置版本内累积。`models` 请求只读取模型列表。`chat_minimal` 必须具备可用的推理模型和协议。
+恢复资格绑定故障代次和实际验证的路由配置。连通性观测、故障熔断和硬隔离的恢复条件见第 6 节。
 
 ## 5. 分段超时、流式无感切换与双轨经济护栏
 
@@ -301,24 +301,50 @@ $$\text{expected\_loss} = \max(0,\ \text{estimated\_supplier\_atoms} - \text{est
 
 ---
 
-## 6. 双轨恢复与 Redis 跨节点协同契约
+## 6. 故障隔离与恢复
 
-### 6.1 双轨恢复
+把客户端请求经目录快照、路由准入、Provider 适配、派发和响应解码得到的结果，分别交给路由健康与结算。健康分类影响后续选路。此次调用的重试、释放预留和对账仍使用执行证据、响应提交点及资金策略。
 
-独立 Worker 通过 `POST /internal/v1/health/channels/probe-due` 请求网关执行到期探活，与内置 Worker 共用同一套启用状态、间隔、超时和连续成功门槛。HTTP 402、429 及可识别的欠费响应不计入恢复成功。Redis 7.4 对每条有效异常、清除事件和每个节点快照独立设置字段过期时间。人工重置、充值清除和探活恢复可以在重连时回放。清除事件按作用范围和时间生效。Worker 验证其 PostgreSQL 选主会话并在失去选主锁时取消探活批次。有费的 `chat_minimal` 背景探活在业务主库按渠道持久化发起资格，跨网关沿用同一个探测间隔。资格至少保留一个探测超时，Worker 或数据库会话断开后仍生效。有费探活共用渠道的连续成功次数，失败、中断和未完成的旧资格会打断计数。已经到达供应商的请求仍可能执行和计费。
+Kie 的实际事故提供了一个可复现的验收输入。模型列表一直返回 200，目标模型的推理返回 402。这个序列适用于任何有独立目录、鉴权或计费接口的 Provider。修订后的设计应持续排除该推理路由。
 
-1. **轨道 A — `OPEN` / 欠费隔离渠道后台单主定时探活**：
-   - 单机在 `--mode=all-in-one` 内置 Worker 执行，集群复用 `apps/worker` Leader Election（[runner.ts](file:///Users/wrr/work/super-token-gateway/apps/worker/src/runner.ts#L270-L295)），全集群只发 1 份探活请求。
-   - 默认每 `30s` 扫一次处于 `OPEN` 的渠道，复用 [channel-probe.ts](file:///Users/wrr/work/super-token-gateway/apps/gateway/src/channel-probe.ts#L142-L234)（支持 `models` 零成本轻探与 `chat_minimal` 1-token 探测）；结果写 `channel_health_events`，达 `success_threshold` 后广播恢复并进入 `HALF_OPEN -> SLOW_START`。
-2. **轨道 B — 未熔断降权渠道的 2% 真实探索流量**：
-   - 在第 3 层路由评分中保留 `exploration_rate`（默认 `2%`），零额外探活费用自然探测性能恢复。
+### 6.1 分类与隔离范围
 
-### 6.2 Redis 跨节点协同键（无 Redis 时自动降级零报错）
+| 故障                                     | 隔离与恢复                                                                             |
+| ---------------------------------------- | -------------------------------------------------------------------------------------- |
+| 明确额度耗尽                             | 硬隔离。能够确认共享额度时按供应商账户或凭证范围标记。缺少范围证据时按路由和操作隔离。 |
+| 明确凭证失效                             | 硬隔离当前渠道凭证。模型或操作的权限问题只影响对应路由和操作。                         |
+| 明确模型、操作或路由配置失效             | 隔离对应路由和操作，更新配置后按该操作验证。                                           |
+| 短时限流                                 | 独立冷却，遵守有效的 `Retry-After` 和现有配置上限。额度耗尽按额度类别处理。            |
+| 建连失败、超时、5xx、协议流中断          | 沿用对应阈值、熔断、退避和半开。单节点连接故障只影响该节点。                           |
+| 本地供应商资金不足                       | 按账本中的账户、币种、实际报价和资金版本重新准入。上游自己的额度限制另行处理。         |
+| 客户输入、客户资金、内容策略或派发前取消 | 按各自业务契约结束请求，渠道健康保持其已有状态。                                       |
 
-- **Pub/Sub** `{ns}:circuit`：同步渠道熔断、渠道冷却、探活恢复，以及独立的供应商资金拒绝与充值事件。
-- **Hash（活跃异常快照）** `{ns}:channel_health:active`：按渠道保存健康状态，按供应商账户和币种保存资金事件。新节点启动或重连 Redis 时回放有期限的状态。
-- **Hash（节点实时快照）** `{ns}:channel_health:nodes`：各节点每 5s 上报精简快照，供 Admin 聚合展示集群与分节点状态。
-- **String（小时补贴计数）** `{ns}:subsidy:{scope}:{yyyyMMddHH}`：原子 `INCRBY` + 2h TTL。
+HTTP 状态、响应体和 SSE 错误共同决定分类。显式的 Provider 规则优先。SSE 按事件名或正文类型识别错误，读取普通错误对象、扁平错误和 Responses 失败事件中的 `response.error`。HTTP 400、404、422 中明确的模型不可用错误遵循同一隔离规则。声明式与 WASM Provider 均可报告适配后的业务错误。凭证或账户级分类需要明确的供应商证据或配置授权。即使多个路由属于同一账户，一条路由的执行成功只验证这条路由及其操作。
+
+### 6.2 调度、证据与状态转换
+
+仅故障原路由的原操作继承故障时的流式模式。同一路由的其他操作使用各自的探测样本和显式流式配置。JSON 探测与推理共用严格 UTF-8 解码，非法字节不能作为恢复证据。
+
+- **目录和连通性观测。** `models` 查询可以用于诊断或验证连接配置，结果只表示对应接口可读。确认上游充值或重置额度后，管理员可以请求一次执行验证。渠道接入由其实际支持的操作决定。
+- **硬隔离。** 鉴权和额度默认等待 5 分钟。到期表示可以申请验证，普通选路仍排除受影响的路由。明确的永久配置故障等待配置更新。凭证修订变化允许尽早验证新配置。
+- **受控验证。** 独立 Worker 通过 `POST /internal/v1/health/channels/probe-due` 执行到期验证，内置 Worker 调用同一逻辑。健康摘要的 `can_verify` 按当前快照检查手动验证资格。原模型配置未修正、缺少样本、租约仍有效或同一目标尚在重试间隔内时，不提供执行按钮。首次手动验证或切换目标可以提前申请，最终以数据库原子获取租约的结果为准。租约与故障代次、路由和操作绑定，失败或中断打断连续成功计数。失去 Worker 选主资格后取消在途探测，已经发出的上游请求可能继续执行和计费。
+- **执行证据。** 复用真实路由的模型、操作、Provider 修订、覆盖配置、宿主凭证和传输。成功要求获得适用操作的有效业务结果，单独的 2xx、目录列表、任务状态查询或另一条路由的成功均不能解除隔离。异步提交成功和任务完成分别观察。
+- **配额与慢启动。** 渠道明确启用 `chat_minimal` 后，后台才会用固定样本自动验证对话操作。样本在适配后最多发送 4 KiB，并验证可观察的输出上限不超过 16 Token。每次验证受超时和持久化频率限制，供应商产生的费用由平台承担。非对话操作走手动验证，部分媒体操作须先配置 `health_probe.samples`。验证成功后按范围进入慢启动，恢复中的请求使用并发 1 的渠道许可。
+- **软故障和探索。** 普通熔断按退避和半开处理。可通过选主后台实际执行验证，或者用按正常业务规则准入的单个客户请求试探。降权未熔断渠道保留 `exploration_rate`，硬隔离优先于所有探索与兜底策略。
+
+特殊操作的验证样本写在渠道 `health_probe.samples` 中，键为实际操作。普通样本是该操作的 JSON 请求体。文件、图片编辑和音频转录使用 `multipart` 对象，文本参数保留字符串，文件项提供 `name`、`type` 和 `base64`。适配后的整个请求同样受 4 KiB 边界约束。异步提交探测只确认任务被接受，费用及执行仍可能发生。普通响应复用推理的用量解析、输出校验和图像产物计数。验证不要求提供完整的计费信息，但明确矛盾的用量不能证明服务可用。流式验证按绑定的帧格式读取原始字节并复用实际协议的终态判定。截断帧、错误帧及只有结束标记而无有效输出的流不能解除隔离。来自普通请求的流式失败保留原流式方式，渠道也可以通过 `health_probe.stream` 指定验证用流式请求。
+
+### 6.3 单渠道和无备选
+
+当次上游已经拒绝时，若现有切换规则允许且还有可用备选，则切换。没有可用备选时保留本次真实错误，例如 `502 upstream_quota_depleted`。后续请求所需路由仍硬隔离时返回 `503 no_route`。管理端显示作用范围、原因、验证时间与验证结果。模型配置故障须先更新配置才开放验证入口。检查连通性只请求模型列表，重置软故障不解除硬隔离，定时器到点不视作恢复。
+
+普通熔断或短时限流可在允许的时点放行单个半开请求。此前已受理的异步任务继续使用原渠道连接与 Provider 修订查询，且查询成功只记录查询能力。新任务提交按当前路由状态准入。
+
+### 6.4 集群协同与发布
+
+PostgreSQL 保存硬隔离、验证资格及已有异步观测记录。隔离记录须跨退避到期和网关重启存续。Redis 用于增量传播与活跃状态回放，路由器使用本地最新投影完成准入。新节点在接流量前加载仍有效的隔离。恢复按故障代次和配置版本提交，旧验证、旧清除事件、人工摘流及其他独立限制不能被晚到的结果覆盖。已经派发的业务调用沿用现有完成和结算路径。
+
+既有 `{ns}:circuit` 同步软熔断、冷却、恢复事件和持久化隔离的更新通知，`{ns}:channel_health:active` 供回放，`{ns}:channel_health:nodes` 供聚合展示。供应商资金事件仍使用现有账户、币种与版本契约。硬隔离传播与读取均按作用范围处理。现有 Gateway 以严格数据库版本启动。先排空旧版本，再执行迁移并启动新版本。Redis 回放中仍有效的旧硬隔离以渠道范围导入。投影暂时不可用时，节点在 5 秒新鲜度窗口后拒绝新派发。旧的通用恢复事件只对软故障生效。
 
 ---
 
@@ -344,7 +370,6 @@ $$\text{expected\_loss} = \max(0,\ \text{estimated\_supplier\_atoms} - \text{est
     "enabled": true,
     "interval_ms": 30000,
     "mode": "models",
-    "upstream_model": "gpt-4o-mini",
     "success_threshold": 1
   },
   "quarantine": {
@@ -430,8 +455,8 @@ $$\text{expected\_loss} = \max(0,\ \text{estimated\_supplier\_atoms} - \text{est
 | `GET /channels/health/timeseries`（新增）    | `GET /internal/v1/health/channels/timeseries`    | 按 `from/to` 与 `granularity=minute\|hour` 返回趋势点（完整率、错误率、P50/P95 TTFT、失败堆叠、Cache 命中率、Failover）                                                                                                                                                            |
 | `GET /channels/health/events`（新增）        | `GET /internal/v1/health/channels/events`        | 游标分页查询状态变更/探活/补贴告警事件流                                                                                                                                                                                                                                           |
 | `PUT /channels/:id/runtime-override`（新增） | `PUT /internal/v1/channels/:id/runtime-override` | 设置 `NORMAL` / `DRAINED` / `DEWEIGHTED`、`weight_factor`、`expires_at`、`reason`，同步记录审计与事件                                                                                                                                                                              |
-| `POST /channels/:id/test`（增强）            | `POST /internal/v1/channels/:id/probe`           | 探活同时写入 `PROBE_SUCCEEDED` / `PROBE_FAILED` 事件；`OPEN` 渠道探通可选触发恢复                                                                                                                                                                                                  |
-| `POST /channels/:id/circuit/reset`（增强）   | `POST /internal/v1/channels/:id/circuit/reset`   | 一并清空故障熔断与全部冷却/隔离轨，广播集群并落 `MANUAL_RESET` 事件                                                                                                                                                                                                                |
+| `POST /channels/:id/test`（增强）            | `POST /internal/v1/channels/:id/probe`           | 记录连接观测或受控执行验证。只有匹配隔离范围的有效证据才能触发硬隔离恢复                                                                                                                                                                                                           |
+| `POST /channels/:id/circuit/reset`（增强）   | `POST /internal/v1/channels/:id/circuit/reset`   | 重置软故障熔断和冷却。硬隔离由对应执行验证恢复，广播集群并落 `MANUAL_RESET` 事件                                                                                                                                                                                                   |
 | `GET /request-logs`（增强）                  | `GET /internal/v1/request-logs`                  | 新增 `channel_id` 与 `failure_kind` 查询过滤                                                                                                                                                                                                                                       |
 
 ---
@@ -484,7 +509,8 @@ flowchart TD
     Result -- "客户端错 400/422/499" --> ClientErr["立即 abort 上游\n不切渠道、不惩罚渠道健康"]
     Result -- "上游失败（首字前）" --> Classify{"故障分类"}
 
-    Classify -- "欠费402 / 鉴权401 / 余额不足" --> Quarantine["立刻隔离或30s资金冷却\n广播集群 + 直接切下一个渠道"]
+    Classify -- "上游额度 / 凭证 / 模型配置拒绝" --> Quarantine["持久化受影响范围的硬隔离，通知集群"]
+    Classify -- "本地供应商资金不足" --> Funding["记录账户、币种和资金版本"]
     Classify -- "非欠费 429" --> CacheRetry{"满足高缓存短429\n原地重试5条件?"}
     CacheRetry -- "是" --> WaitRetry["原地等 <=2s 重试1次（保缓存）"]
     WaitRetry --> Exec
@@ -497,6 +523,7 @@ flowchart TD
     AmbPass -- "是" --> MarginGuard
 
     Quarantine --> MarginGuard["5. 切换前毛利护栏\n计算 expected_loss = max(0, 备渠成本 - 客户价)"]
+    Funding --> MarginGuard
     Cooldown429 --> MarginGuard
     MarkFail --> MarginGuard
 
@@ -589,47 +616,18 @@ flowchart TD
 
 ---
 
-### 9.4 场景 4、5、6 联动：欠费/故障隔离、集群联动、人工摘流与双轨恢复
+### 9.4 鉴权、额度隔离与恢复
 
 ```mermaid
 flowchart LR
-    subgraph Trigger["异常触发与运维干预"]
-        T1["场景4: 渠道A连续5xx\n触发熔断 OPEN"]
-        T2["场景5: G1遇余额不足\n或上游402/429/400欠费子码"]
-        T3["场景6: HTTP 200乱码\n或Cache命中率82%->0%"]
-        T4["场景4B: 渠道B未熔断\n但TTFT=8s被降权"]
-    end
-
-    subgraph Sync["控制面与集群协同（无Redis则仅本地生效）"]
-        R1["Redis Pub/Sub广播\n+ 活跃异常Hash(防新节点漏状态)"]
-        R2["channel_runtime_overrides\n写入 DRAINED + 递增 config_epoch\n(绝不修改 channels.enabled)"]
-    end
-
-    subgraph Recover["双轨恢复与人工解除"]
-        P1["轨道A: 单主Worker每30s轻探活\n(默认models / 可配chat_minimal)"]
-        P2["运营充值成功\n广播 FUNDING_CLEARED"]
-        P3["Admin排查失败日志后\n手动点击「恢复」"]
-        P4["轨道B: 2%真实探索流量\n自然观测TTFT恢复"]
-    end
-
-    subgraph Ramp["安全放量"]
-        SS["进入 SLOW_START 60s 爬坡\n权重 10% -> 100% 平滑接回流量"]
-        OK["恢复 CLOSED 正常全量服务"]
-    end
-
-    T1 --> R1
-    T2 -->|"发布同资金范围的冷却提示\n渠道欠费隔离单独同步"| R1
-    T3 -->|"Admin一键临时隔离"| R2
-
-    R1 --> P1
-    R1 --> P2
-    R2 -.->|"隔离期内不被探活误拉起"| P3
-
-    P1 -->|"探通写 PROBE_SUCCEEDED\n广播全集群"| SS
-    P2 -->|"账本核对新资金版本\n清除该范围的旧拒绝"| OK
-    P3 --> SS
-    T4 --> P4 -->|"60s滑窗延迟恢复"| OK
-    SS -->|"60s无复发"| OK
+    E["真实派发返回配额不足或凭证失效"] --> Q["按证据范围持久化隔离"]
+    Q --> R["普通请求走备选或返回 503"]
+    Q --> P["到期或授权操作请求验证"]
+    P --> V["领取资格，执行真实路由探测"]
+    V -->|有效执行结果| S["按路由和故障版本恢复，限制并发"]
+    V -->|失败或结果不全| Q
+    D["目录查询或余额观测"] --> O["记录观测，供管理员诊断"]
+    A["人工摘流"] --> R
 ```
 
 ---
@@ -639,7 +637,7 @@ flowchart LR
 ### 10.1 实施切片（按依赖顺序单次完整交付）
 
 1. **契约与纯计算层**（`packages/contracts`、`packages/kernel`）：扩展 Zod Schema、异常分类枚举、毛利/缓存成本纯函数、前缀指纹归一化与加权 HRW 哈希。
-2. **数据层**（`packages/ledger`）：新增迁移脚本（3 张新表 + `inference_request_logs` 增量列）、异步聚合写入器与聚合/事件/覆盖仓储。
+2. **数据层**（`packages/ledger`）：新增迁移脚本（渠道健康、人工覆盖、持久化硬隔离及 `inference_request_logs` 增量列）、异步聚合写入器与聚合/事件/覆盖仓储。
 3. **运行时路由与集群层**（`packages/runtime`）：升级 `SmartRouter`（独立冷却轨 + 慢启动 + 同伴相对异常 + All-Open Fail-Open + 剩余毫秒快照）与 `ClusterCoordinator`（扩展 Pub/Sub + 活跃异常 Hash + 节点心跳快照 + 小时补贴计数 + fail-open 降级）。
 4. **网关推理热路径与内网接口**（`apps/gateway`）：4 层选路、多协议前缀指纹与滞回、分段超时 + 最后一跳不强杀 + 自适应流式首字保活、高缓存 429 原地重试、`UNKNOWN` 双阈值、毛利护栏、错误体子码解析、流式吞吐采集、0-token 保护、异步分钟聚合写入、Internal API 全套接口。
 5. **后台探活与清理**（`apps/worker`）：Leader 选主定时探活 `OPEN` 渠道 + 过期数据清理。
@@ -648,7 +646,7 @@ flowchart LR
 ### 10.2 已确认的默认配置
 
 1. **未显式配置毛利护栏的模型默认模式**：**`no_loss`**（不配预算绝不自动贴钱，配置高价应急渠道时再按模型开启 `budgeted_subsidy`）。
-2. **`OPEN` 渠道后台探活默认模式**：零 Token 成本的 **`models` 列表轻探**（对不支持 `/models` 的中转渠道可按渠道切 `chat_minimal` 1-token 探测）。
+2. **`OPEN` 渠道后台探活默认模式**：模型列表作为连接观测。硬隔离恢复默认要求人工验证，渠道可以显式启用有界的真实执行验证。
 3. **分钟汇总表与事件表自动保留期**：**30 天**。
 4. **端到端长上下文 Agent 切流与账本成本实测**：详见 [`docs/intelligent-routing-failover-cost-and-ledger.md`](./intelligent-routing-failover-cost-and-ledger.md) 与 [`tests/integration/agent-long-context-failover-ledger.test.ts`](../tests/integration/agent-long-context-failover-ledger.test.ts)。
 
@@ -659,3 +657,31 @@ flowchart LR
 - **超时、流式保活与协议合规**：验证快流零保活零延迟；超过 `grace` 发 `: keep-alive` 保活、上游 ping 不重置 60s 首字计时器、60s 到期无感切备渠道、全失败发协议原生错误帧（Anthropic `event: error` / Responses `response.failed`）、最后一跳不强杀。
 - **经济护栏与账本守恒**：验证 `UNKNOWN` 双阈值拦截 + 立即 `abort` 上游；`no_loss` / `budgeted_subsidy`（单次 + 小时预算 + 80%/100% 告警）/ `availability_first` 按客户分组生效；0-token 错误终态客户免扣费；现有账本资金守恒属性测试全通过。
 - **异常隔离、观测与前端**：验证欠费子码（402/429/400）长隔离、429 不误触 CB、All-Open Fail-Open、人工 `DRAINED` 不被自动覆盖、观测库故障不影响推理延迟；Admin Vitest 组件测试 + 仓库完整 `bun run verify` 门禁通过。
+
+### 10.4 多渠道恢复验收
+
+1. 目录一直返回 200，推理一直返回 402。后台、手动探测、冷却到期和节点重连后，普通请求仍避开该路由。
+2. 同一渠道只有一个模型或操作报额度错误，范围不明时其他路由继续正常工作。明确账户级拒绝时验证一条路由只恢复该路由。
+3. 单渠道硬隔离返回 `503 no_route`，单渠道软故障在退避后可半开试探。唯一渠道慢启动时验证实际并发上限。
+4. 两个 Gateway 同时请求验证时只发送一次上游调用。新故障、配置更新、租约失效或人工摘流先于旧验证完成时，旧结果无法恢复流量。
+5. 覆盖声明式和 WASM、HTTP 和业务错误体、流式成功终态，以及渠道暂停后的既有视频任务查询。
+
+### 10.5 DeepSeek 实模与故障注入验收
+
+[手动验收](../tests/integration/deepseek-live-routing.manual.ts) 从本地目录读取一个启用的官方 DeepSeek Chat 路由。在临时 PostgreSQL 数据库、Redis 实例和回环 HTTP 端口上启动 Gateway 与多个独立的 Mock 渠道。Mock 可在收到请求后返回指定故障，也可用临时 Gateway Key 回调本地直连路由，取得真实模型的 JSON 或 SSE 响应。供应商密钥由临时 Gateway 按实际配置使用，目录库只读。
+
+```bash
+LIVE_DEEPSEEK_MODEL=deepseek-flash bun --env-file=.env.local test ./tests/integration/deepseek-live-routing.manual.ts --timeout 120000
+```
+
+运行需要 `.env.local` 指向本机 PostgreSQL 并提供匹配的 `ENCRYPTION_KEY`，目录中须有同名模型的唯一启用官方 Chat 路由。真模型调用计入供应商用量，每轮最多 18 次，请求体上限 2 KiB，输出上限 24 Token。验收通过或失败后释放临时资源。标准集成门禁使用原有模拟上游。
+
+| 场景                                   | 验收证据                                                                                                                                                                                              |
+| -------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 直连、备路和恢复成功                   | 实际获取 JSON 或完整 SSE。直连侧结算真实用量，路由侧只结算有效的业务尝试，并检查双重账本分录平衡。                                                                                                    |
+| 401、402、模型 404、HTTP 200 配额错误  | 按凭证或路由持久化隔离，备路返回真实 DeepSeek 结果。唯一渠道先返回 `502 upstream_quota_depleted`，随后返回 `503 no_route`。冷启动、目录查询和失败的推理验证均维持隔离。手动与后台真实推理成功后恢复。 |
+| 429、503、HTML 529、响应超时           | 命中软故障或超时规则后，尝试一次备路。该测试开启受限的 `UNKNOWN` 切换。                                                                                                                               |
+| 未识别的 HTTP 200 JSON 结构与截断 JSON | 实测分别返回 `invalid_upstream` 与 `invalid_upstream_json`。保留 `UNKNOWN` 待对账，当次没有派发备路或向客户收费。                                                                                     |
+| 流式额度错误与中途断流                 | 配置可识别的流首帧错误规则时，首字前可以切备。无规则时实测仍形成硬隔离，当次以 SSE 错误帧结束。可见内容送出后中途断流时不向备路重放。                                                                 |
+
+上述实模证据限于配置中的 DeepSeek Chat 路由。跨协议转换、WASM、媒体、缓存亲和、资金与补贴护栏的覆盖以相关集成测试为准。

@@ -18,7 +18,11 @@ import {
   type Operation,
   type Usage,
 } from "@gateway/ai/values";
-import { rateCardFromPriceVersion, type PriceVersionRecord } from "@gateway/ledger";
+import {
+  rateCardFromPriceVersion,
+  type InferenceAttemptDiagnostic,
+  type PriceVersionRecord,
+} from "@gateway/ledger";
 import {
   estimateTokensFromPlaintext,
   estimateUncachedInput,
@@ -247,12 +251,46 @@ function hasReportedMediaOutput(usage: Usage | undefined): boolean {
   ].some((count) => Number(count) > 0);
 }
 
+type EstimateTrace = NonNullable<InferenceAttemptDiagnostic["settlement_estimate"]>;
+type EstimateMethod = NonNullable<EstimateTrace["input_tokens"]>["method"];
+
+function reportEstimate(
+  observe: ((trace: EstimateTrace) => void) | undefined,
+  usage: Usage,
+  inputMethod: EstimateMethod | undefined,
+  initialInput: number,
+  limitedInput: number,
+  outputMethod: EstimateMethod | undefined,
+  initialOutput: number,
+  limitedOutput: number,
+) {
+  if (!observe) return;
+  const trace: EstimateTrace = {};
+  if (inputMethod && usage.input_tokens !== undefined)
+    trace.input_tokens = {
+      method: inputMethod,
+      initial: initialInput,
+      limited: limitedInput,
+      fitted: usage.input_tokens,
+    };
+  if (outputMethod && usage.output_tokens !== undefined)
+    trace.output_tokens = {
+      method: outputMethod,
+      initial: initialOutput,
+      limited: limitedOutput,
+      fitted: usage.output_tokens,
+    };
+  if (trace.input_tokens || trace.output_tokens) observe(trace);
+}
+
 export function buildModerationUsageFallback(
   observed: Usage | undefined,
   inputChars: number,
   outputChars: number,
   options: {
+    onEstimate?: (trace: EstimateTrace) => void;
     preparedBody: string | Uint8Array;
+    visibleInputTokens?: number;
     allowInputEstimation?: boolean;
     outputStats: PlaintextStats;
     customerPrice: PriceVersionRecord;
@@ -286,13 +324,13 @@ export function buildModerationUsageFallback(
   if (estimateOutput && hasReportedMediaOutput(observed)) return null;
   const observedReasoning = estimateOutput ? Number(observed?.reasoning_tokens ?? "0") : 0;
   if (!Number.isSafeInteger(observedReasoning) || observedReasoning < 0) return null;
+  let initialInput = 0;
+  let initialOutput = 0;
   let estInput = 0;
   if (estimateInput) {
-    const uncached = estimatedUncachedInput(
-      estimateInputTokensFromBody(options.preparedBody, inputChars),
-      observed,
-    );
+    const uncached = estimatedUncachedInput(estimateTextInput(options, inputChars), observed);
     if (uncached === undefined) return null;
+    initialInput = uncached;
     const ceiling = minPositiveCeiling(
       customerPrice,
       supplierPrice,
@@ -309,6 +347,7 @@ export function buildModerationUsageFallback(
         ? estimateTokensFromPlaintext(outputStats.asciiChars, outputStats.nonAsciiChars)
         : Math.max(1, Math.ceil(outputChars / 4));
     estOutput = Math.max(estimated, observedReasoning);
+    initialOutput = estOutput;
     const ceiling = minPositiveCeiling(
       customerPrice,
       supplierPrice,
@@ -377,19 +416,39 @@ export function buildModerationUsageFallback(
       held: options.heldSupplierAtoms,
     },
   ];
-  return fitEstimatedUsage(
+  const fitted = fitEstimatedUsage(
     assemble,
     { input: estInput, output: estOutput },
     (usage) => usageFitsHolds(usage, holds),
     customerSnapshot,
     supplierSnapshot,
   );
+  if (fitted)
+    reportEstimate(
+      options.onEstimate,
+      fitted,
+      estimateInput
+        ? options.visibleInputTokens === undefined
+          ? "request_body"
+          : "prepared_text"
+        : undefined,
+      initialInput,
+      estInput,
+      estimateOutput ? "plaintext" : undefined,
+      initialOutput,
+      estOutput,
+    );
+  return fitted;
 }
 
-function estimateInputTokensFromBody(
-  body: string | Uint8Array,
+function estimateTextInput(
+  {
+    preparedBody: body,
+    visibleInputTokens,
+  }: { preparedBody: string | Uint8Array; visibleInputTokens?: number },
   fallbackChars: number | undefined,
 ): number {
+  if (visibleInputTokens !== undefined) return Math.max(1, visibleInputTokens);
   let asciiChars = 0;
   let nonAsciiChars = 0;
   if (typeof body === "string") {
@@ -460,6 +519,7 @@ function estimatedUncachedInput(total: number, observed: Usage | undefined): num
 }
 
 export function buildEstimatedStreamUsage(input: {
+  onEstimate?: (trace: EstimateTrace) => void;
   operation: Operation;
   customerPrice: PriceVersionRecord;
   supplierPrice: PriceVersionRecord;
@@ -493,7 +553,6 @@ export function buildEstimatedStreamUsage(input: {
     supplierSnapshot,
     authorizedHostedTools,
     observedUsage: rawObservedUsage,
-    preparedBody,
     inputChars,
     outputStats,
     tokenizerEstimate,
@@ -578,16 +637,19 @@ export function buildEstimatedStreamUsage(input: {
     : 0;
   if (!Number.isSafeInteger(outputFloor) || outputFloor < 0) return null;
   let estInput = 0;
+  let inputMethod: EstimateMethod | undefined;
   if (estimateInput) {
     const measured = tokenizerEstimate?.input_tokens;
+    const counted =
+      measured !== undefined ? estimatedUncachedInput(measured, observedUsage) : undefined;
     const inputTokens =
-      (measured !== undefined ? estimatedUncachedInput(measured, observedUsage) : undefined) ??
-      estimatedUncachedInput(
-        input.visibleInputTokens === undefined
-          ? estimateInputTokensFromBody(preparedBody, inputChars)
-          : Math.max(1, input.visibleInputTokens),
-        observedUsage,
-      );
+      counted ?? estimatedUncachedInput(estimateTextInput(input, inputChars), observedUsage);
+    inputMethod =
+      counted !== undefined
+        ? "tokenizer"
+        : input.visibleInputTokens !== undefined
+          ? "prepared_text"
+          : "request_body";
     if (inputTokens === undefined) return null;
     estInput = inputTokens;
   }
@@ -598,6 +660,8 @@ export function buildEstimatedStreamUsage(input: {
       : 0
     : 0;
   estOutput = Math.max(estOutput, outputFloor);
+  const initialInput = estInput;
+  const initialOutput = estOutput;
 
   if (estimateInput) {
     const ceiling = minPositiveCeiling(
@@ -658,5 +722,20 @@ export function buildEstimatedStreamUsage(input: {
   } else if (!fitsHold(candidate)) return null;
   const built = build(candidate);
   if (!built) return null;
+  if (estimateInput || estimateOutput)
+    reportEstimate(
+      input.onEstimate,
+      built,
+      inputMethod,
+      initialInput,
+      estInput,
+      estimateOutput
+        ? tokenizerEstimate?.output_tokens !== undefined
+          ? "tokenizer"
+          : "plaintext"
+        : undefined,
+      initialOutput,
+      estOutput,
+    );
   return { usage: built, estimated: estimateInput || estimateOutput };
 }

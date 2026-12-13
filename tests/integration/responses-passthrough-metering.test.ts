@@ -188,6 +188,20 @@ test.each([
         expect(body).not.toContain('"delta":"late"');
         expect(body).toContain(error);
       }
+      if (usage && text === "") {
+        expect(holds).toEqual({ UNKNOWN: 1 });
+        expect([...rows]).toEqual([]);
+        const [review] =
+          await db`SELECT delivery_review, supplier_holds->0->'resolution' AS resolution FROM public.billing_holds WHERE billing_account_id = ${billingAccountId}`;
+        expect(review).toMatchObject({
+          delivery_review: {
+            reason: "NO_OUTPUT",
+            usage: { input_tokens: String(usage[0]), output_tokens: "0" },
+          },
+          resolution: { supplier_cost_atoms: String(usage[0]! * 3) },
+        });
+        return;
+      }
       expect(holds).toEqual(usage ? { SETTLED: 1 } : { UNKNOWN: 1 });
       expect([...rows]).toEqual(
         usage

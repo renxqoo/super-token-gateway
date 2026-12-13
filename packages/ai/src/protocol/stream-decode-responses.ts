@@ -1,4 +1,5 @@
 import { ModelError, providerObject as object, optionalObject } from "../values/errors.ts";
+import { isExtendedClientToolCall } from "./responses-tools.ts";
 import { ResponsesStreamContent } from "./stream-responses-content.ts";
 import {
   readResponsesToolFrame,
@@ -20,6 +21,7 @@ export function createResponsesStreamDecoder({
 }: StreamDecoderContext): StreamDecoder {
   let content: ResponsesStreamContent | undefined;
   let toolArguments: ResponsesToolArguments | undefined;
+  let namedCustomTool = false;
   return {
     providerError: (rawType, body) =>
       responsesStreamError(
@@ -32,6 +34,12 @@ export function createResponsesStreamDecoder({
     decode(_event, body, rawType, _trackSourceContent, pushDelta) {
       const responsesTerminal = isResponsesTerminalEvent(rawType);
       let hasSourceText = false;
+      let hasNamedTool = false;
+      let hasClientToolCall =
+        rawType === "response.custom_tool_call_input.delta" &&
+        (namedCustomTool || (typeof body.item_id === "string" && body.item_id.trim().length > 0)) &&
+        typeof body.delta === "string" &&
+        body.delta.length > 0;
       let addsThought = false;
       let truncatedTools: number[] | undefined;
       const index = Number(body.output_index ?? 0);
@@ -81,6 +89,7 @@ export function createResponsesStreamDecoder({
             (terminalSnapshot && !frame.arguments.startsWith(tool.args)))
         )
           throw new ModelError(502, "conversion_loss", "Responses tool changed after streaming");
+        hasNamedTool ||= Boolean(frame.name?.trim());
         if (startsTool) observePlaintext(observed, frame.name ?? "", "tool_name", outputIndex);
         observePlaintext(observed, addition, "tool_arguments", outputIndex);
         if (startsTool || (tool && addition)) {
@@ -99,6 +108,10 @@ export function createResponsesStreamDecoder({
           lanes.reasoningSnapshot(outputIndex, item, observeContent);
         else {
           observed.capture?.invalidate();
+          if (isExtendedClientToolCall(item)) {
+            hasClientToolCall = true;
+            namedCustomTool ||= item.type === "custom_tool_call";
+          }
           if (convert)
             throw new ModelError(502, "conversion_loss", "Unsupported Responses output item");
         }
@@ -145,7 +158,9 @@ export function createResponsesStreamDecoder({
         );
       return {
         terminal: responsesTerminal,
+        ...(hasClientToolCall && { nonTextOutput: { other: true as const } }),
         hasSourceText,
+        hasNamedTool,
         addsThought,
         finish:
           rawType === "response.incomplete" ? responsesIncompleteFinish(body, convert) : undefined,

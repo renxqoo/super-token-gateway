@@ -479,3 +479,40 @@ test.each(["openai_chat", "openai_responses"] as const)(
     }
   },
 );
+
+test.each([
+  ["gemini", "/v1beta"],
+  ["vertex", "/v1/projects/project/locations/global/publishers/google"],
+] as const)(
+  "symptom: %s duplicates the models segment when the model is a resource name",
+  (provider, prefix) => {
+    const resolved = resolveProviderPlugin(provider, null, null)!;
+    if (resolved.kind !== "DECLARATIVE") throw new Error("Expected a declarative provider");
+    for (const model of ["gemini-2.5-pro", "gemini-3-flash-preview", "private-deployment"]) {
+      for (const isStream of [false, true]) {
+        const endpoint = (upstreamModel: string, pathOverride?: string) =>
+          renderEndpointUrl({
+            config: resolved.config,
+            baseUrl: "https://provider.example.test" + (provider === "vertex" ? prefix : ""),
+            upstreamModel,
+            operation: "gemini",
+            isStream,
+            ...(pathOverride && { pathOverride }),
+          });
+        for (const value of [model, "models/" + model]) {
+          const url = endpoint(value);
+          expect(url.pathname, value).toBe(
+            prefix +
+              "/models/" +
+              model +
+              (isStream ? ":streamGenerateContent" : ":generateContent"),
+          );
+          expect(url.searchParams.get("alt")).toBe(isStream ? "sse" : null);
+        }
+        expect(
+          endpoint("models/" + model, "/deployments/${encoded_model}/invoke").pathname,
+        ).toEndWith("/deployments/models%2F" + model + "/invoke");
+      }
+    }
+  },
+);

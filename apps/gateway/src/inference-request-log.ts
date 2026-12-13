@@ -1,10 +1,13 @@
-import type { Operation } from "@gateway/ai/values";
+import { ModelError, type Operation } from "@gateway/ai/values";
+import { formatProtocolError } from "@gateway/ai";
 import type { InferenceAttemptWrite, InferenceRequestLog } from "@gateway/ledger";
+import { clientAddress, type Lifecycle } from "@gateway/runtime";
+import { fastUuid } from "./proxy-state.ts";
 
-export type RecordInferenceRequest = (
+export type RecordInferenceRequest<Result = void> = (
   record: InferenceRequestLog,
   attempts?: readonly InferenceAttemptWrite[],
-) => void;
+) => Result;
 
 export function logErrorCode(code: string | null): string | null {
   return code && !/^[a-z0-9_.:-]{1,80}$/i.test(code) ? "request_failed" : code;
@@ -34,35 +37,168 @@ export function logGatewayErrorMessage(message: string): string | null {
   return publicGatewayMessages.has(message) ? message : null;
 }
 
-export function recordIngressRejection(
-  record: RecordInferenceRequest,
-  operation: Operation,
-  started: number,
-  response: Response,
-  error: { code: string; message: string },
-): Response {
-  const requestId = response.headers.get("x-request-id")!;
-  record({
-    request_id: requestId,
-    billing_request_id: null,
-    billing_account_id: null,
-    api_key_id: null,
-    enterprise_member_id: null,
-    model: null,
-    channel: null,
-    operation,
-    started_at: new Date(performance.timeOrigin + started).toISOString(),
-    duration_ms: Math.round(performance.now() - started),
-    status: response.status,
-    error_code: error.code,
-    error_message: error.message,
-    attempts: [],
-    diagnostics: {
-      outcome: "failed",
-      client_http_status: response.status,
-      client_transport: "http",
-      terminal_error_code: error.code,
-    },
-  });
-  return response;
+export type PublicRequestLog = {
+  readonly id: string;
+  readonly started: number;
+  record: RecordInferenceRequest;
+  completion?: Promise<void>;
+  reviewUnconfirmedDelivery?: () => Promise<void>;
+  error?: { code: string; message: string };
+  identity?: { billingAccountId: string; apiKeyId: string; memberId: string | null };
+};
+
+const publicRequests = new WeakMap<Request, PublicRequestLog>();
+
+export function publicRequestLog(request: Request): PublicRequestLog | undefined {
+  return publicRequests.get(request);
+}
+
+export type PublicRequestLogRoute = {
+  operation: string;
+  protocol: Operation;
+  probe?: boolean;
+};
+
+export function createPublicRequestLogging(
+  writer: {
+    start: (row: InferenceRequestLog) => Promise<void>;
+    record: RecordInferenceRequest<Promise<void>>;
+    cancelBeforeDelivery: (requestId: string) => Promise<void>;
+  },
+  lifecycle: Lifecycle,
+  trustedProxyCidrs: readonly string[],
+  decorateError?: (request: Request, response: Response) => Response,
+) {
+  return async function logPublicRequest(
+    request: Request,
+    route: PublicRequestLogRoute,
+    dispatch: () => Response | Promise<Response>,
+    peerAddress?: string | (() => string | undefined),
+  ): Promise<Response> {
+    if (publicRequests.has(request)) return dispatch();
+    let ip: string | null = null;
+    try {
+      const peer = typeof peerAddress === "function" ? peerAddress() : peerAddress;
+      const address = clientAddress(
+        peer,
+        request.headers.get("x-forwarded-for"),
+        trustedProxyCidrs,
+      );
+      ip = address?.split("%", 1)[0] ?? null;
+    } catch {
+      ip = null;
+    }
+    const log: PublicRequestLog = {
+      id: fastUuid(),
+      started: performance.now(),
+      record: (row, attempts) => {
+        log.completion = writer.record({ ...row, client_ip: ip }, attempts);
+      },
+    };
+    publicRequests.set(request, log);
+    try {
+      const entry: InferenceRequestLog = {
+        request_id: log.id,
+        client_ip: ip,
+        billing_request_id: null,
+        billing_account_id: null,
+        api_key_id: null,
+        enterprise_member_id: null,
+        operation: route.operation,
+        started_at: new Date(performance.timeOrigin + log.started).toISOString(),
+        duration_ms: 0,
+        status: null,
+        model: null,
+        channel: null,
+        error_code: null,
+        error_message: null,
+        attempts: [],
+      };
+      const errorResponse = (status: number, code: string, message: string) => {
+        log.error = { code, message };
+        const response = Response.json(
+          formatProtocolError(route.protocol, status, code, message, log.id),
+          {
+            status,
+            headers: { "x-request-id": log.id },
+          },
+        );
+        return decorateError?.(request, response) ?? response;
+      };
+      if (!route.probe) {
+        let guard;
+        try {
+          guard = lifecycle.enterCallback(() => {});
+        } catch {
+          return errorResponse(503, "overloaded", "Gateway admission capacity reached");
+        }
+        try {
+          await writer.start(entry);
+        } catch {
+          return errorResponse(503, "request_log_unavailable", "Gateway request log unavailable");
+        } finally {
+          guard.release();
+        }
+      }
+
+      let response: Response;
+      try {
+        response = request.signal.aborted
+          ? errorResponse(499, "client_aborted", "Client disconnected")
+          : await dispatch();
+      } catch (error) {
+        response = request.signal.aborted
+          ? errorResponse(499, "client_aborted", "Client disconnected")
+          : error instanceof ModelError
+            ? errorResponse(error.status, error.code, error.message)
+            : errorResponse(500, "internal_error", "Internal gateway error");
+      }
+
+      const sse = response.headers.get("content-type")?.startsWith("text/event-stream");
+      if (!log.completion && !sse) {
+        const cancelled = request.signal.aborted || response.status === 499;
+        const code = cancelled
+          ? "client_aborted"
+          : (log.error?.code ?? (response.status === 404 ? "not_found" : null));
+        log.record({
+          ...entry,
+          billing_account_id: log.identity?.billingAccountId ?? null,
+          api_key_id: log.identity?.apiKeyId ?? null,
+          enterprise_member_id: log.identity?.memberId ?? null,
+          duration_ms: Math.round(performance.now() - log.started),
+          status: cancelled ? 499 : response.status,
+          error_code: logErrorCode(code),
+          error_message: log.error ? logGatewayErrorMessage(log.error.message) : null,
+          diagnostics: {
+            outcome: cancelled ? "cancelled" : response.status >= 400 ? "failed" : "succeeded",
+            client_http_status: cancelled ? null : response.status,
+            client_transport: "http",
+            ...(code && !cancelled && { terminal_error_code: logErrorCode(code)! }),
+          },
+        });
+      }
+      if (!route.probe && !sse) await log.completion;
+      if (request.signal.aborted && log.reviewUnconfirmedDelivery) {
+        const [logged, reviewed] = await Promise.allSettled([
+          !sse && response.ok ? writer.cancelBeforeDelivery(log.id) : Promise.resolve(),
+          log.reviewUnconfirmedDelivery(),
+        ]);
+        if (logged.status === "rejected") {
+          if (reviewed.status === "rejected") throw reviewed.reason;
+          throw logged.reason;
+        }
+        return errorResponse(499, "client_aborted", "Client disconnected");
+      }
+      if (response.headers.has("x-request-id")) return response;
+      const headers = new Headers(response.headers);
+      headers.set("x-request-id", log.id);
+      return new Response(response.body, {
+        status: response.status,
+        statusText: response.statusText,
+        headers,
+      });
+    } finally {
+      publicRequests.delete(request);
+    }
+  };
 }

@@ -1,5 +1,7 @@
 import {
   bigint,
+  boolean,
+  check,
   index,
   integer,
   numeric,
@@ -20,6 +22,42 @@ export const channelProbeClaims = pgTable("channel_probe_claims", {
   recoveryVersion: text("recovery_version"),
   consecutiveSuccesses: integer("consecutive_successes").notNull().default(0),
 });
+
+const routeQuarantines = pgTable(
+  "route_quarantines",
+  {
+    scope: text("scope").notNull(),
+    scopeId: uuid("scope_id").notNull(),
+    operation: text("operation").notNull(),
+    reason: text("reason").notNull(),
+    originChannelId: uuid("origin_channel_id").notNull(),
+    originRouteId: uuid("origin_route_id").notNull(),
+    originOperation: text("origin_operation").notNull(),
+    originStream: boolean("origin_stream").notNull(),
+    configuration: text("configuration").notNull(),
+    incidentId: uuid("incident_id").notNull().defaultRandom(),
+    retryAt: pgTimestamptz("retry_at").notNull(),
+    observedAt: pgTimestamptz("observed_at").notNull(),
+    leaseId: uuid("lease_id"),
+    leaseUntil: pgTimestamptz("lease_until"),
+    probeTarget: text("probe_target"),
+    consecutiveSuccesses: integer("consecutive_successes").notNull().default(0),
+    verifiedRoutes: pgJsonb<Record<string, number>>("verified_routes")
+      .notNull()
+      .default(sql`'{}'::jsonb`),
+    resolvedAt: pgTimestamptz("resolved_at"),
+  },
+  (t) => [
+    primaryKey({ columns: [t.scope, t.scopeId, t.operation, t.reason] }),
+    check("route_quarantines_scope_check", sql`${t.scope} IN ('route', 'channel', 'account')`),
+    check(
+      "route_quarantines_reason_check",
+      sql`${t.reason} IN ('auth_error', 'upstream_quota_depleted', 'model_unavailable')`,
+    ),
+    check("route_quarantines_check", sql`(${t.scope} = 'route') = (${t.operation} <> '')`),
+    index("route_quarantines_resolved_at_idx").on(t.resolvedAt),
+  ],
+);
 
 export const channelHealthMinuteRollups = pgTable(
   "channel_health_minute_rollups",
@@ -116,4 +154,5 @@ export const channelHealthSchema = {
   channelHealthMinuteRollups,
   channelHealthEvents,
   channelProbeClaims,
+  routeQuarantines,
 };

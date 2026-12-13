@@ -1,9 +1,11 @@
 import { expect, test } from "bun:test";
 import { createGatewayRuntime } from "@gateway/gateway";
+import { createInferenceRequestLogWriter } from "@gateway/ledger";
 import { createWorkerRunner } from "@gateway/worker";
 import {
   db,
   fakeUpstream,
+  internalCall,
   makeConfig,
   registerRoutingFixture,
   setup,
@@ -218,6 +220,248 @@ test.each([1, 2])(
         ...[...fails, served].map((u) => u.server.stop(true)),
       ]);
       expect(cleanup.filter((result) => result.status === "rejected")).toEqual([]);
+    }
+  },
+);
+
+test.each([1, 3])(
+  "a lost commit acknowledgement charges or dispatches again on %i retries",
+  async (retries) => {
+    const provider = fakeUpstream("ack-loss");
+    const runtime = createGatewayRuntime({ config: makeConfig(), db });
+    const commit = runtime.ledger.commitTerminal;
+    try {
+      await runtime.start();
+      const f = await setup(runtime, [provider], { maxAttempts: 1 });
+      runtime.ledger.commitTerminal = async (input) => {
+        const result = await commit(input);
+        if (!result.ok) return result;
+        throw new Error("lost commit result");
+      };
+      const key = crypto.randomUUID();
+      const send = () => f.chat(false, undefined, { key });
+      const first = await send();
+      expect(first.status).toBe(503);
+      expect(await first.json()).toMatchObject({ error: { code: "ledger_commit_failed" } });
+      const request_id = first.headers.get("x-request-id")!;
+      runtime.ledger.commitTerminal = commit;
+      for (const replay of await Promise.all(Array.from({ length: retries }, send))) {
+        expect(replay.status).toBe(409);
+        expect(replay.headers.get("x-request-id")).toBe(request_id);
+        expect(await replay.json()).toMatchObject({ error: { code: "idempotency_replayed" } });
+      }
+      expect(provider.calls()).toBe(1);
+      expect(await f.charges()).toEqual({ n: 1, u: 1, atoms: "15" });
+      const pending = await runtime.ledger.queryReconciliationCases({
+        request_id,
+        filter: "review",
+      });
+      expect(pending.data).toHaveLength(1);
+      expect(pending.data[0]).toMatchObject({
+        request_id,
+        state: "SETTLED",
+        delivery_review: { reason: "UNCONFIRMED" },
+      });
+      expect((await f.audit()).ok).toBe(true);
+    } finally {
+      runtime.ledger.commitTerminal = commit;
+      await runtime.close();
+      await provider.server.stop(true);
+    }
+  },
+);
+
+test.each([false, true])(
+  "abort during terminal logging leaves a false success after a debit (review writer unavailable=%s)",
+  async (offline) => {
+    const provider = fakeUpstream("terminal-disconnect");
+    const writer = createInferenceRequestLogWriter(db);
+    const client = new AbortController();
+    const runtime = createGatewayRuntime({
+      config: makeConfig(),
+      db,
+      requestLogWriter: {
+        ...writer,
+        async record(row, attempts) {
+          await writer.record(row, attempts);
+          if (row.status === 200 && row.operation === "chat") client.abort();
+        },
+      },
+    });
+    const mark = runtime.ledger.markUnknown;
+    try {
+      await runtime.start();
+      const f = await setup(runtime, [provider], { maxAttempts: 1 });
+      if (offline)
+        runtime.ledger.markUnknown = async () => {
+          throw new Error("unavailable");
+        };
+      const response = await f.chat(false, client.signal, { key: crypto.randomUUID() });
+      expect(client.signal.aborted).toBe(true);
+      expect(response.status).toBe(499);
+      const request_id = response.headers.get("x-request-id")!;
+      expect(await f.charges()).toEqual({ n: 1, u: 1, atoms: "15" });
+      const [log] =
+        await db`SELECT status, error_code, diagnostics FROM public.inference_request_logs WHERE request_id=${request_id}`;
+      expect(log).toMatchObject({
+        status: 499,
+        error_code: "client_aborted",
+        diagnostics: { outcome: "cancelled", client_http_status: null, client_transport: "http" },
+      });
+      if (offline) {
+        runtime.ledger.markUnknown = mark;
+        await db`UPDATE public.inference_request_logs SET started_at=now()-interval '16 minutes' WHERE request_id=${request_id}`;
+        await db`UPDATE public.billing_holds SET closed_at=now()-interval '16 minutes' WHERE request_id=${request_id}`;
+        await runtime.ledger.processReconciliation(1);
+      }
+      const cases = await runtime.ledger.queryReconciliationCases({ request_id, filter: "review" });
+      expect(cases.data).toHaveLength(1);
+      expect(cases.data[0]).toMatchObject({
+        request_id,
+        state: "SETTLED",
+        delivery_review: { reason: "UNCONFIRMED" },
+      });
+      expect((await f.audit()).ok).toBe(true);
+    } finally {
+      runtime.ledger.markUnknown = mark;
+      await runtime.close();
+      await provider.server.stop(true);
+    }
+  },
+);
+
+test("cancellation before dispatch with unsuccessful inline release leaves funds frozen until TTL", async () => {
+  const provider = fakeUpstream("cancel-before-dispatch");
+  const runtime = createGatewayRuntime({ config: makeConfig(), db });
+  const client = new AbortController();
+  const acquire = runtime.ledger.acquireHold;
+  const release = runtime.ledger.releaseHold;
+  try {
+    await runtime.start();
+    const f = await setup(runtime, [provider], { maxAttempts: 1 });
+    runtime.ledger.acquireHold = async (input) => {
+      const result = await acquire(input);
+      if (result.ok && !result.replayed) client.abort();
+      return result;
+    };
+    runtime.ledger.releaseHold = async () => {
+      throw new Error("temporarily unavailable");
+    };
+    const response = await f.chat(false, client.signal, { key: crypto.randomUUID() });
+    expect(response.status).toBe(499);
+    const request_id = response.headers.get("x-request-id")!;
+    const state = async () =>
+      (
+        await db`SELECT state, supplier_holds->0->>'state' AS supplier FROM public.billing_holds WHERE request_id=${request_id} AND expires_at>now()`
+      )[0];
+    expect(await state()).toMatchObject({ state: "HELD", supplier: "HELD" });
+    expect(provider.calls()).toBe(0);
+    expect(
+      (
+        await db`SELECT status,details FROM public.inference_request_logs JOIN public.inference_attempt_diagnostics USING (request_id) WHERE request_id=${request_id}`
+      )[0],
+    ).toMatchObject({
+      status: 499,
+      details: {
+        dispatch: "not_sent",
+        gateway_error: { code: "client_aborted", stage: "request_prepare" },
+      },
+    });
+    runtime.ledger.releaseHold = release;
+    await runtime.ledger.processReconciliation(1);
+    expect(await state()).toMatchObject({ state: "RELEASED", supplier: "RELEASED" });
+    expect(await f.charges()).toEqual({ n: 0, u: 0, atoms: "0" });
+    expect(await f.audit()).toMatchObject({ ok: true, open_holds: 0, unknown_holds: 0 });
+  } finally {
+    runtime.ledger.acquireHold = acquire;
+    runtime.ledger.releaseHold = release;
+    await runtime.close();
+    await provider.server.stop(true);
+  }
+});
+
+test.each(["CONFIRM_CHARGE", "REFUND_REMAINDER"])(
+  "a client-side delivery dispute after HTTP 200 cannot enter review before %s",
+  async (decision) => {
+    const upstream = fakeUpstream("client-dispute");
+    const runtime = createGatewayRuntime({ config: makeConfig(), db });
+    try {
+      await runtime.start();
+      const f = await setup(runtime, [upstream], { maxAttempts: 1 });
+      const response = await f.chat(false, undefined, { key: crypto.randomUUID() });
+      expect(response.status).toBe(200);
+      const request_id = response.headers.get("x-request-id")!;
+      await response.body!.cancel();
+      const report = {
+        action: "OPEN_REVIEW",
+        reason: "ticket 4: timeout before receiving headers",
+      };
+      const submit = (body: unknown) =>
+        internalCall(
+          runtime.internalApp,
+          "POST",
+          `/internal/v1/requests/${request_id}/resolve`,
+          body,
+        );
+      const pending = async () =>
+        (await runtime.ledger.queryReconciliationCases({ request_id, filter: "review" })).data;
+      const billing = () => runtime.queries.getRequestBilling(request_id);
+      const original = await billing();
+      expect(original.charge).toMatchObject({
+        customerAtoms: "15",
+        supplierCostAtoms: "15",
+        refundedAtoms: "0",
+      });
+      expect(await pending()).toHaveLength(0);
+      expect(await submit({ ...report, reason: "   " })).toMatchObject({ status: 409 });
+      expect(await submit({ action: decision, reason: "premature decision" })).toMatchObject({
+        status: 409,
+      });
+      const results = await Promise.all([submit(report), submit(report)]);
+      expect(results.map((r) => r.status)).toEqual([200, 200]);
+      expect(results.map((r) => r.data.replayed).sort()).toEqual([false, true]);
+      const cases = await pending();
+      expect(cases).toHaveLength(1);
+      expect(cases[0]).toMatchObject({
+        request_id,
+        delivery_review: {
+          reason: "UNCONFIRMED",
+          report: {
+            reason: report.reason,
+            actor: expect.any(String),
+            reported_at: expect.any(String),
+          },
+        },
+      });
+      const active = await billing();
+      expect(active.charge).toEqual(original.charge);
+      expect(active.entries).toEqual(original.entries);
+      expect(await submit({ ...report, reason: "different evidence" })).toMatchObject({
+        status: 409,
+        data: { error: { code: "reconcile_required_conflict" } },
+      });
+      expect(await submit({ ...report, supplier_cost_atoms: "1" })).toMatchObject({ status: 409 });
+      expect(await submit({ action: decision, reason: "case reviewed" })).toMatchObject({
+        status: 200,
+        data: { replayed: false },
+      });
+      expect(await submit(report)).toMatchObject({ status: 200, data: { replayed: true } });
+      expect(await pending()).toHaveLength(0);
+      const closed = await billing();
+      expect(closed.hold?.deliveryReview).toMatchObject({
+        report: { reason: report.reason },
+        decision,
+        explanation: "case reviewed",
+      });
+      expect(closed.charge).toMatchObject({
+        customerAtoms: "15",
+        supplierCostAtoms: "15",
+        refundedAtoms: decision === "CONFIRM_CHARGE" ? "0" : "15",
+      });
+      expect((await f.audit()).ok).toBe(true);
+    } finally {
+      await runtime.close();
+      await upstream.server.stop(true);
     }
   },
 );

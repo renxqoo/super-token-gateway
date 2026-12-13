@@ -12,6 +12,7 @@ import {
 } from "@gateway/ai";
 
 test("symptom: mid-session switch from MiniMax to DeepSeek fails with 400 when assistant tool turn omits reasoning_content", () => {
+  expect(getBuiltinProvider("deepseek")?.version).toBe("1.4.0");
   const deepseek = resolveProviderPlugin("deepseek", null, null)!;
   if (deepseek.kind !== "DECLARATIVE") throw new Error("Expected declarative deepseek");
   const merged = mergeAdapterOverrides(deepseek.config);
@@ -201,5 +202,4 @@ test("symptom: MiniMax async video status=cancelled hangs indefinitely in PROCES
     },
   );
   expect(res).toEqual({ status: "FAILED", evidence: "system_error", code: "1000" });
-  expect(getBuiltinProvider("deepseek")?.version).toBe("1.3.0");
 });

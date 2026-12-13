@@ -6,6 +6,7 @@ export const Route = createFileRoute('/_authenticated/ops/requests')({
   validateSearch: listSearch(
     'tab',
     'request_id',
+    'user_id',
     'model',
     'channel',
     'channel_id',

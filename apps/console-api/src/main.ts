@@ -32,14 +32,6 @@ try {
   throw err;
 }
 
-console.log(
-  JSON.stringify({
-    service: "console-api",
-    client_port: clientServer.port,
-    admin_port: adminServer.port,
-  }),
-);
-
 let shuttingDown = false;
 async function shutdown(): Promise<void> {
   if (shuttingDown) return;
@@ -64,3 +56,11 @@ async function shutdown(): Promise<void> {
 
 process.on("SIGINT", () => void shutdown());
 process.on("SIGTERM", () => void shutdown());
+
+console.log(
+  JSON.stringify({
+    service: "console-api",
+    client_port: clientServer.port,
+    admin_port: adminServer.port,
+  }),
+);

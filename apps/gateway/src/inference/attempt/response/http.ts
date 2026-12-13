@@ -60,10 +60,7 @@ export function isRetryableStatus(
   return null;
 }
 
-export function classifyUpstreamHttpRejection(
-  status: number,
-  matched?: ProviderRetryKind | "quota_depleted",
-) {
+export function classifyUpstreamHttpRejection(status: number, matched?: ProviderRetryKind) {
   const retryKind = matched ?? isRetryableStatus(status);
   const kind =
     !matched && (status === 408 || status === 504)
@@ -146,6 +143,8 @@ const providerRejection = {
   client_error: ["upstream_client_error", "Upstream rejected the request"],
   rate_limit: ["upstream_rate_limited", "Upstream rate limit exceeded"],
   auth_error: ["upstream_auth_error", "Upstream authentication failed"],
+  quota_depleted: ["upstream_quota_depleted", "Upstream quota depleted"],
+  model_unavailable: ["upstream_model_unavailable", "Upstream model unavailable"],
   retryable: ["upstream_error", "Upstream request failed"],
 } as const satisfies Record<ProviderRetryKind, readonly [string, string]>;
 
@@ -213,14 +212,12 @@ export function classifyRequestFailureKind(
 }
 
 export function upstreamRejection(
-  kind: ProviderRetryKind | "timeout" | "quota_depleted",
+  kind: ProviderRetryKind | "timeout",
   message?: string,
 ): GatewayError {
   if (kind === "timeout") {
     return new GatewayError(504, "upstream_timeout", message ?? "Upstream request timed out");
   }
-  if (kind === "quota_depleted")
-    return new GatewayError(502, "upstream_quota_depleted", message ?? "Upstream quota depleted");
   const [code, fallback] = providerRejection[kind];
   return new GatewayError(providerErrorStatus(kind), code, message ?? fallback);
 }

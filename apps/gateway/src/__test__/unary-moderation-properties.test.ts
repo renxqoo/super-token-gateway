@@ -436,7 +436,11 @@ test.each([
     const result = await moderate(c.operation, c.fields, () => "notice");
     expect(result.status, result.wire).toBe(200);
     expect(c.read(result.body)).toBe("notice");
-    expect(result.settledUsages).toEqual([usage]);
+    if (c.operation === "chat") {
+      expect(result.finalized).toEqual(["UNKNOWN"]);
+      expect(result.deliveryReviews).toMatchObject([{ reason: "NO_OUTPUT", measured: { usage } }]);
+      expect(result.settledUsages).toEqual([]);
+    } else expect(result.settledUsages).toEqual([usage]);
   },
 );
 
@@ -479,12 +483,13 @@ test("property: Chat audio is returned only when review leaves every text unchan
 
 test("property: a review notice fills a Completions choice without text", async () => {
   const choice = { index: 0, text: "", finish_reason: "stop" };
-  const { body, finalized } = await moderate(
+  const { body, finalized, deliveryReviews } = await moderate(
     "completions",
     { choices: [choice] },
     (text) => `${text}notice`,
   );
-  expect(finalized).toEqual(["SETTLED"]);
+  expect(finalized).toEqual(["UNKNOWN"]);
+  expect(deliveryReviews).toMatchObject([{ reason: "NO_OUTPUT", measured: { usage } }]);
   expect(body.choices).toEqual([{ ...choice, text: "notice" }]);
 });
 

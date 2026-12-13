@@ -46,7 +46,9 @@ const channelTracks = new Set<string>([
   "quota_quarantine",
   "dial_backoff",
   "probe_recovered",
+  "execution_probe_recovered",
   "manual_reset",
+  "route_quarantine_changed",
 ]);
 
 export function isChannelHealthEvent(event: unknown): event is ClusterCircuitEvent {
@@ -124,7 +126,10 @@ export async function replayRedisActiveHealth(
 
 function isHealthClearance(event: CircuitTransition): boolean {
   return (
-    event.track === "manual_reset" || event.track === "probe_recovered" || event.state === "CLOSED"
+    event.track === "manual_reset" ||
+    event.track === "probe_recovered" ||
+    event.track === "execution_probe_recovered" ||
+    event.state === "CLOSED"
   );
 }
 
@@ -215,8 +220,12 @@ elseif expires > now and not covered(read('manual_reset'), event) then
     local track = ARGV[i]
     local clearance = nil
     if track == 'funding_depleted' then clearance = read('funding_cleared') end
-    if track == 'auth_quarantine' or track == 'quota_quarantine' or track == 'circuit' then
-      clearance = read('probe_recovered')
+    if track == 'auth_quarantine' or track == 'quota_quarantine' then
+      clearance = read('execution_probe_recovered')
+    end
+    if track == 'circuit' then
+      local soft, execution = read('probe_recovered'), read('execution_probe_recovered')
+      clearance = covered(soft, event) and soft or execution
     end
     local closed = track == 'circuit' and read('circuit_closed:' .. event.circuit_id) or nil
     if not covered(clearance, event) and not (covered(closed, event) and closed.circuit_id == event.circuit_id) then
@@ -266,15 +275,22 @@ export function publishRedisCircuitEvent(
 ): void {
   const payload: ClusterCircuitEvent = { node_id: nodeId, ...event };
   const serialized = JSON.stringify(payload);
+  if (event.track === "route_quarantine_changed") {
+    void redis.send("PUBLISH", [circuitTopic, serialized]).catch(() => undefined);
+    return;
+  }
   const sharedTracks = ["circuit", "auth_quarantine", "quota_quarantine"];
   let fields: string[] = [];
   let marker = "";
   if (event.track === "manual_reset") {
     marker = event.track;
     fields = [...sharedTracks, "rate_limit"];
-  } else if (event.track === "probe_recovered") {
+  } else if (event.track === "execution_probe_recovered") {
     marker = event.track;
     fields = sharedTracks;
+  } else if (event.track === "probe_recovered") {
+    marker = event.track;
+    fields = ["circuit"];
   } else if (event.state === "CLOSED") {
     if (event.circuit_id) marker = `circuit_closed:${event.circuit_id}`;
     fields = marker ? ["circuit"] : [];

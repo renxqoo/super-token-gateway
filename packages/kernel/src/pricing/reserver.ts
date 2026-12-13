@@ -405,6 +405,10 @@ export function quoteCompiledSnapshotReservation(
     amount_atoms: (bestAtoms < 0n ? 0n : bestAtoms).toString(),
     matched_cliff_tier_index: bestCliffIndex,
     worst_case_usage: bestUsage,
+    ...(compiled.snapshot.basis === "PROVIDER_USAGE" &&
+      textInputDimensions.some((dim) => card.activeDimensions.includes(dim)) && {
+        text_input_source: tightened ? "wire" : "ceiling",
+      }),
   };
 }
 

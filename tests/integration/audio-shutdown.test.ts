@@ -12,7 +12,10 @@ registerBillingFixture();
 
 test.each(
   (["fixed", "chunked", "wrapped"] as const).flatMap((framing) =>
-    (["complete", "timeout", "committed"] as const).map((outcome) => ({ framing, outcome })),
+    (["complete", "timeout", "committed", "cancelled"] as const).map((outcome) => ({
+      framing,
+      outcome,
+    })),
   ),
 )(
   "audio shutdown drains or aborts a $framing response ($outcome)",
@@ -93,10 +96,12 @@ test.each(
         return result;
       };
     }
+    const cancelled = Promise.withResolvers<void>();
     const publicServer = Bun.serve({
       hostname: "127.0.0.1",
       port: 0,
       fetch(request, server) {
+        request.signal.addEventListener("abort", () => cancelled.resolve(), { once: true });
         return runtime.fetchPublic(request, {
           getPeerAddress: () => server.requestIP(request)?.address,
         });
@@ -108,13 +113,22 @@ test.each(
       const fixture = await seed(runtime, upstream.url.origin);
       const model = `audio-shutdown-${framing}-${outcome}`;
       await fixture.call("PUT", "/internal/v1/models", { name: model, operations: ["speech"] });
+      const characterPrice = outcome === "cancelled" && framing !== "wrapped";
       const price = (side: string, rate: string) =>
         fixture.call("POST", "/internal/v1/prices", {
           side,
           currency: "USD",
-          basis: "REQUEST_COMPLETION",
-          rates: { requests: { numerator: rate, denominator: "1" } },
-          ceilings: { requests: "1" },
+          ...(characterPrice && side === "CUSTOMER"
+            ? {
+                basis: "INPUT_CHARACTERS",
+                rates: { characters: { numerator: rate, denominator: "1" } },
+                ceilings: { characters: "100" },
+              }
+            : {
+                basis: "REQUEST_COMPLETION",
+                rates: { requests: { numerator: rate, denominator: "1" } },
+                ceilings: { requests: "1" },
+              }),
         });
       const [customer, supplier] = await Promise.all([
         price("CUSTOMER", "11"),
@@ -132,10 +146,12 @@ test.each(
           ...(framing === "wrapped" ? { media_dialect: "minimax" } : {}),
         },
       });
+      const caller = new AbortController();
       const submit = () =>
         fetch(new URL("/v1/audio/speech", publicServer.url), {
           method: "POST",
           headers: { authorization: `Bearer ${fixture.key}`, "content-type": "application/json" },
+          ...(outcome === "cancelled" && { signal: caller.signal }),
           body: JSON.stringify({ model, input: "read this", voice: "alloy" }),
         });
       const pending = submit();
@@ -150,6 +166,57 @@ test.each(
           pending.then(() => "response"),
         ]);
         expect(phase).toBe("headers");
+      }
+      if (outcome === "cancelled") {
+        caller.abort();
+        await expect(pending).rejects.toMatchObject({ name: "AbortError" });
+        await cancelled.promise;
+        releaseTail.resolve();
+        await waitFor(async () => runtime.lifecycle.size === 0);
+        const [row] = await db`SELECT request_id FROM public.billing_holds WHERE model=${model}`;
+        const requestId = String(row!.request_id);
+        const bill = await runtime.queries.getRequestBilling(requestId);
+        expect(bill).toMatchObject({
+          charge: null,
+          hold: {
+            state: "UNKNOWN",
+            deliveryReview: { reason: "NO_OUTPUT" },
+            supplierHolds: [{ state: "SETTLED", resolution: { supplier_cost_atoms: "7" } }],
+          },
+        });
+        const [expense] =
+          await db`SELECT SUM(atoms)::text AS cost FROM public.ledger_entries WHERE request_id=${requestId} AND side='SUPPLIER' AND account='upstream:expense'`;
+        expect(expense?.cost).toBe("7");
+        if (characterPrice) {
+          expect(bill.hold?.deliveryReview?.usage).toMatchObject({ characters: "9" });
+          const decide = (characters: string) =>
+            runtime.ledger.resolveRequest({
+              request_id: requestId,
+              actor: "finance",
+              action: "SETTLE",
+              reason: "delivery verified",
+              billing_price_id: String(customer.id),
+              supplier_cost_atoms: "7",
+              usage: { ...bill.hold!.deliveryReview!.usage, characters },
+            });
+          await expect(decide("10")).rejects.toMatchObject({ code: "reconcile_required_conflict" });
+          await decide("9");
+          expect(await runtime.queries.getRequestBilling(requestId)).toMatchObject({
+            charge: { customerAtoms: "99", supplierCostAtoms: "7" },
+          });
+          return;
+        }
+        await runtime.ledger.resolveRequest({
+          request_id: requestId,
+          actor: "finance",
+          action: "RELEASE",
+          reason: "verified cancellation",
+        });
+        expect(await runtime.queries.getRequestBilling(requestId)).toMatchObject({
+          charge: null,
+          hold: { state: "RELEASED", supplierHolds: [{ state: "SETTLED" }] },
+        });
+        return;
       }
       if (outcome === "committed") {
         releaseTail.resolve();
@@ -188,6 +255,75 @@ test.each(
           ? { hold: { state: "SETTLED" }, charge: { customerAtoms: "11", supplierCostAtoms: "7" } }
           : { hold: { state: "UNKNOWN" }, charge: null },
       );
+      const cases = () =>
+        runtime.ledger.queryReconciliationCases({ filter: "review", request_id: requestId });
+      if (outcome === "complete") expect((await cases()).data).toHaveLength(0);
+      else {
+        const pending = (await cases()).data;
+        expect(pending).toHaveLength(1);
+        expect(pending[0]).toMatchObject({
+          request_id: requestId,
+          delivery_review: { reason: outcome === "committed" ? "UNCONFIRMED" : "NO_OUTPUT" },
+        });
+        if (outcome === "committed") {
+          const action =
+            framing === "fixed" ? ("CONFIRM_CHARGE" as const) : ("REFUND_REMAINDER" as const);
+          if (framing === "wrapped")
+            await runtime.ledger.refundCharge({
+              charge_id: billed.charge!.id,
+              amount_atoms: "3",
+              external_ref: "prior-partial",
+              reason: "partial",
+            });
+          const review = () =>
+            runtime.ledger.resolveRequest({
+              request_id: requestId,
+              action,
+              actor: "finance",
+              reason: "delivery investigation",
+            });
+          if (framing === "wrapped") {
+            await db`ALTER TABLE public.billing_holds ADD CONSTRAINT no_review_yet CHECK(delivery_review->>'decision' IS DISTINCT FROM 'REFUND_REMAINDER') NOT VALID`;
+            try {
+              await expect(review()).rejects.toMatchObject({ errno: "23514" });
+              expect(
+                (await runtime.queries.getRequestBilling(requestId)).charge?.refundedAtoms,
+              ).toBe("3");
+              expect((await cases()).data).toHaveLength(1);
+            } finally {
+              await db`ALTER TABLE public.billing_holds DROP CONSTRAINT no_review_yet`;
+            }
+          }
+          expect((await Promise.all([review(), review()])).map((r) => r.replayed).sort()).toEqual([
+            false,
+            true,
+          ]);
+          expect((await cases()).data).toHaveLength(0);
+          const final = await runtime.queries.getRequestBilling(requestId);
+          expect(final.charge).toMatchObject({
+            customerAtoms: "11",
+            refundedAtoms: framing === "fixed" ? "0" : "11",
+            supplierCostAtoms: "7",
+          });
+          expect(
+            await db`SELECT payload->>'refunded_atoms' AS amount FROM public.outbox_events WHERE request_id=${requestId} AND kind='billing.refunded' ORDER BY seq`,
+          ).toEqual(
+            framing === "fixed"
+              ? []
+              : framing === "wrapped"
+                ? [{ amount: "3" }, { amount: "8" }]
+                : [{ amount: "11" }],
+          );
+          await expect(
+            runtime.ledger.resolveRequest({
+              request_id: requestId,
+              action: framing === "fixed" ? "REFUND_REMAINDER" : "CONFIRM_CHARGE",
+              actor: "other",
+              reason: "conflict",
+            }),
+          ).rejects.toThrow();
+        }
+      }
     } finally {
       releaseTail.resolve();
       releaseAck.resolve();

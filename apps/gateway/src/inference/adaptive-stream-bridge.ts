@@ -15,7 +15,9 @@ export function withAdaptiveStreamKeepAlive(
     operation: Operation;
     signal: AbortSignal;
     deadlines: DeadlineScheduler;
-    onBridgeStart?: () => () => void;
+    onBridgeStart?: (stop: () => void) => () => void;
+    onReaderCancel?: () => void;
+    onForward?: (chunk: Uint8Array) => void;
     onBridgeError?: (status: number, code: string, message: string) => void;
   },
 ): Promise<Response> {
@@ -41,17 +43,16 @@ export function withAdaptiveStreamKeepAlive(
     const cancelGrace = deadlines.schedule(graceMs, () => {
       if (settled || signal.aborted) return;
       settled = true;
-      const releaseBridge = onBridgeStart?.();
+      let releaseBridge: (() => void) | undefined;
       let keepAliveTimer: ReturnType<typeof setInterval> | undefined;
       let upstreamReader: ReadableStreamDefaultReader<Uint8Array> | undefined;
       let readerReadyResolve: (() => void) | undefined;
-      let readerReady = new Promise<void>((res) => {
+      const readerReady = new Promise<void>((res) => {
         readerReadyResolve = res;
       });
       let streamClosed = false;
       let workSettled = false;
       let released = false;
-      let pendingTerminalError: Uint8Array | undefined;
 
       const releaseOnce = () => {
         if (released || !streamClosed || !workSettled) return;
@@ -84,6 +85,7 @@ export function withAdaptiveStreamKeepAlive(
 
       const safeClose = (controller?: ReadableStreamDefaultController<Uint8Array>) => {
         stopKeepAlive();
+        signal.removeEventListener("abort", disconnect);
         if (!streamClosed) {
           streamClosed = true;
           try {
@@ -96,30 +98,46 @@ export function withAdaptiveStreamKeepAlive(
       };
 
       let streamController: ReadableStreamDefaultController<Uint8Array> | undefined;
+      function disconnect() {
+        safeClose(streamController);
+        void cancelReader();
+      }
       const safeEnqueue = (chunk: Uint8Array): boolean => {
         if (streamClosed || !streamController) return false;
         try {
           streamController.enqueue(chunk);
           return true;
         } catch {
-          streamClosed = true;
-          stopKeepAlive();
-          void cancelReader();
-          releaseOnce();
+          disconnect();
           return false;
         }
+      };
+
+      const finishError = (status: number, code: string, message: string) => {
+        workSettled = true;
+        if (
+          !signal.aborted &&
+          safeEnqueue(formatProtocolSseError(operation, status, code, message, requestId))
+        ) {
+          onBridgeError?.(status, code, message);
+        } else {
+          onBridgeError?.(499, "client_aborted", "Client disconnected");
+        }
+        readerReadyResolve?.();
+        safeClose(streamController);
       };
 
       const stream = new ReadableStream<Uint8Array>({
         start(controller) {
           streamController = controller;
+          signal.addEventListener("abort", disconnect, { once: true });
           safeEnqueue(KEEP_ALIVE_FRAME);
           keepAliveTimer = setInterval(() => {
             if (streamClosed || signal.aborted) {
               stopKeepAlive();
               return;
             }
-            safeEnqueue(KEEP_ALIVE_FRAME);
+            if ((controller.desiredSize ?? 0) > 0) safeEnqueue(KEEP_ALIVE_FRAME);
           }, keepAliveIntervalMs);
           keepAliveTimer.unref();
 
@@ -127,6 +145,7 @@ export function withAdaptiveStreamKeepAlive(
             .then(async (resp) => {
               stopKeepAlive();
               if (streamClosed || signal.aborted) {
+                onBridgeError?.(499, "client_aborted", "Client disconnected");
                 void resp.body?.cancel().catch(() => undefined);
                 workSettled = true;
                 readerReadyResolve?.();
@@ -143,41 +162,23 @@ export function withAdaptiveStreamKeepAlive(
               let message = `Upstream returned HTTP ${resp.status}`;
               try {
                 const payload = (await resp.json()) as {
-                  error?: { code?: unknown; message?: unknown };
+                  error?: { code?: unknown; gateway_code?: unknown; message?: unknown };
                 };
-                if (typeof payload?.error?.code === "string") code = payload.error.code;
+                const errorCode =
+                  operation === "gemini" ? payload?.error?.gateway_code : payload?.error?.code;
+                if (typeof errorCode === "string") code = errorCode;
                 if (typeof payload?.error?.message === "string") message = payload.error.message;
               } catch {
                 void 0;
               }
-              onBridgeError?.(resp.status, code, message);
-              pendingTerminalError = formatProtocolSseError(
-                operation,
-                resp.status,
-                code,
-                message,
-                requestId,
-              );
-              workSettled = true;
-              readerReadyResolve?.();
+              finishError(resp.status, code, message);
             })
             .catch((err: unknown) => {
               stopKeepAlive();
-              workSettled = true;
-              if (!streamClosed && !signal.aborted) {
-                const status = err instanceof ModelError ? err.status : 502;
-                const code = err instanceof ModelError ? err.code : "upstream_failed";
-                const message = err instanceof Error ? err.message : "All upstream channels failed";
-                onBridgeError?.(status, code, message);
-                pendingTerminalError = formatProtocolSseError(
-                  operation,
-                  status,
-                  code,
-                  message,
-                  requestId,
-                );
-              }
-              readerReadyResolve?.();
+              const status = err instanceof ModelError ? err.status : 502;
+              const code = err instanceof ModelError ? err.code : "upstream_failed";
+              const message = err instanceof Error ? err.message : "All upstream channels failed";
+              finishError(status, code, message);
             });
         },
         async pull(controller) {
@@ -185,13 +186,6 @@ export function withAdaptiveStreamKeepAlive(
           if (streamClosed || signal.aborted) {
             await cancelReader();
             workSettled = true;
-            safeClose(controller);
-            return;
-          }
-          if (pendingTerminalError) {
-            const frame = pendingTerminalError;
-            pendingTerminalError = undefined;
-            safeEnqueue(frame);
             safeClose(controller);
             return;
           }
@@ -215,7 +209,7 @@ export function withAdaptiveStreamKeepAlive(
                 return;
               }
               if (value && value.byteLength > 0) {
-                safeEnqueue(value);
+                if (safeEnqueue(value)) options.onForward?.(value);
                 return;
               }
             }
@@ -225,13 +219,13 @@ export function withAdaptiveStreamKeepAlive(
           }
         },
         async cancel() {
-          streamClosed = true;
-          stopKeepAlive();
+          if (!streamClosed) options.onReaderCancel?.();
+          safeClose();
           await cancelReader();
-          releaseOnce();
         },
       });
 
+      releaseBridge = onBridgeStart?.(disconnect);
       resolve(
         new Response(stream, {
           status: 200,

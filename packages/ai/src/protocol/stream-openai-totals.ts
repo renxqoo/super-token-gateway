@@ -1,6 +1,7 @@
-import type { Usage } from "../values/vocabulary.ts";
+import { dimensions, type Dimension, type Usage } from "../values/vocabulary.ts";
 import {
   declaredCacheMiss,
+  hasIncludedPromptWrites,
   includedPromptWrites,
   usageTotalConflict,
   usageTotalConflicts,
@@ -12,22 +13,46 @@ const counters = [
   "cached",
   "reasoning",
   "uncached",
+  "ordinary",
+  "nonWrite",
   "visible",
   "writes",
   "cache_write_5m_tokens",
   "cache_write_1h_tokens",
-  "image_input_tokens",
-  "audio_input_tokens",
-  "image_output_tokens",
-  "audio_output_tokens",
 ] as const;
-type Counter = (typeof counters)[number];
+type Counter = (typeof counters)[number] | Dimension;
+
+const partitioned = new Set<Dimension>([
+  "input_tokens",
+  "output_tokens",
+  "cached_input_tokens",
+  "cache_write_tokens",
+  "cache_write_5m_tokens",
+  "cache_write_1h_tokens",
+  "audio_ms",
+  "video_ms",
+  "audio_seconds",
+  "video_seconds",
+]);
+const independent = dimensions.filter((key) => !partitioned.has(key));
+
+function duration(seconds: string | undefined, milliseconds: string | undefined) {
+  if (seconds === undefined)
+    return milliseconds === undefined ? undefined : BigInt(milliseconds) * 10n ** 15n;
+  const [whole, fraction = ""] = seconds.split(".");
+  return BigInt(whole + fraction.padEnd(18, "0"));
+}
 
 export function createOpenAIStreamTotals() {
   let total: string | undefined;
   let verified = false;
   let inlineTotal: string | undefined;
   const previous: Partial<Record<Counter, bigint>> = {};
+  function remember(key: Counter, value: bigint | undefined) {
+    if (value === undefined) return;
+    if (previous[key] !== undefined && value < previous[key]) throw usageTotalConflict("openai");
+    previous[key] = value;
+  }
 
   return {
     get total() {
@@ -59,22 +84,24 @@ export function createOpenAIStreamTotals() {
         reasoning,
         uncached:
           miss !== undefined ? BigInt(miss) + writes : cached === undefined ? undefined : nonHit,
+        nonWrite:
+          hasIncludedPromptWrites(usage) && prompt !== undefined ? prompt - writes : undefined,
+        ordinary: hasIncludedPromptWrites(usage)
+          ? miss !== undefined
+            ? BigInt(miss)
+            : cached === undefined
+              ? undefined
+              : input
+          : undefined,
         visible: output !== undefined && reasoning !== undefined ? output - reasoning : undefined,
         writes,
         cache_write_5m_tokens: writes > 0n ? count(usage.cache_write_5m_tokens) : undefined,
         cache_write_1h_tokens: writes > 0n ? count(usage.cache_write_1h_tokens) : undefined,
-        image_input_tokens: count(usage.image_input_tokens),
-        audio_input_tokens: count(usage.audio_input_tokens),
-        image_output_tokens: count(usage.image_output_tokens),
-        audio_output_tokens: count(usage.audio_output_tokens),
       };
-      for (const key of counters) {
-        const count = counts[key];
-        if (count === undefined) continue;
-        if (previous[key] !== undefined && count < previous[key])
-          throw usageTotalConflict("openai");
-        previous[key] = count;
-      }
+      for (const key of counters) remember(key, counts[key]);
+      for (const key of independent) remember(key, count(usage[key] ?? aliases?.[key]));
+      remember("audio_seconds", duration(usage.audio_seconds, usage.audio_ms ?? aliases?.audio_ms));
+      remember("video_seconds", duration(usage.video_seconds, usage.video_ms ?? aliases?.video_ms));
 
       const complete = prompt !== undefined && output !== undefined;
       if (inline) {

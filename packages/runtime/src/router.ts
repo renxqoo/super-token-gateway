@@ -398,7 +398,7 @@ export class SmartRouter {
       issued_at_ms: epochNow,
       open_duration_ms: 0,
       cooldown_duration_ms: 0,
-      track: "probe_recovered",
+      track: "execution_probe_recovered",
       ...(slowStartWindowMs > 0
         ? {
             slow_start_window_ms: slowStartWindowMs,
@@ -540,6 +540,7 @@ export class SmartRouter {
         if (
           options?.allowAllOpenFailOpen &&
           !this.hasHardQuarantine(st, now) &&
+          (st.tracks.rate_limit ?? 0) <= now &&
           !this.probeIsCurrent(st, st.probe, now)
         ) {
           softBlocked.push({ route: c, st, unblockAt: this.softUnblockAt(st) });

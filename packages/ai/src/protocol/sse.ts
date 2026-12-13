@@ -193,6 +193,8 @@ export function hasSseSubstantiveContent(
         type === "response.refusal.delta" ||
         type === "response.reasoning_summary_text.delta" ||
         type === "response.reasoning_text.delta" ||
+        type === "response.custom_tool_call_input.delta" ||
+        type === "response.code_interpreter_call_code.delta" ||
         type === "response.function_call_arguments.delta") &&
       nonempty(body.delta)
     ) {
