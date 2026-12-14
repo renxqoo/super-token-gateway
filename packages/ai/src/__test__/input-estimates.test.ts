@@ -62,6 +62,42 @@ function textRequest(protocol: Protocol, system: string, turns: string[]) {
 }
 
 test.each(["chat", "responses", "messages", "gemini"] as const)(
+  "symptom: new inline message labels force a %s ceiling while remote references must stay unbounded",
+  (protocol) => {
+    const payload = textRequest(protocol, "", ["hello"]);
+    const turn = (payload.messages ?? payload.contents ?? payload.input)!.at(-1)!;
+    const estimate = () =>
+      estimateTextInputForProtocol(protocol, dialects[protocol], payload, JSON.stringify(payload));
+    const initial = estimate();
+    expect(initial).toBeGreaterThan(0);
+    const bytes = Buffer.byteLength(JSON.stringify(payload));
+    Object.assign(turn, { displayLabel: "雪🌱", timelinePosition: 7, expanded: false });
+    expect(estimate()).toBe(initial! + Buffer.byteLength(JSON.stringify(payload)) - bytes);
+    for (const key of [
+      "previous_response_id",
+      "contextId",
+      "file_id",
+      "imageUrl",
+      "imageUrls",
+      "imageURLs",
+      "images",
+      "fileUuid",
+      "asset_id",
+      "resourceUris",
+      "cachedContent",
+      "cachedContentId",
+      "cached_content_id",
+      "attachment_id",
+      "tool_choice",
+    ]) {
+      Object.assign(turn, { [key]: "remote" });
+      expect(estimate(), key).toBeUndefined();
+      Reflect.deleteProperty(turn, key);
+    }
+  },
+);
+
+test.each(["chat", "responses", "messages", "gemini"] as const)(
   `property: the %s reservation bound covers the published token count (seed ${SEED})`,
   (protocol) => {
     const random = rng(SEED);

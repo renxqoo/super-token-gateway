@@ -29,7 +29,7 @@ import {
   renderMultipartEndpoint,
   type ProviderBinding,
 } from "./binding.ts";
-import { canEstimateTextOnlyInput, estimateTextInputForProtocol } from "./input-estimate.ts";
+import { measureOutboundInput } from "./input-measurement.ts";
 import {
   observedOutputLimit,
   validateMeteredRequest,
@@ -262,9 +262,7 @@ export type UpstreamRequestPlan =
   | (Pick<
       PreparedUpstreamRequest,
       | "usageDialect"
-      | "estimatedInputTokens"
-      | "textInputCanBeEstimated"
-      | "inputTokenEstimate"
+      | "inputMeasurement"
       | "tokenCount"
       | "outputLimit"
       | "resolvedProvider"
@@ -274,11 +272,39 @@ export type UpstreamRequestPlan =
       authorize(signal: AbortSignal): Promise<PreparedUpstreamRequest>;
     });
 
+function imageInputBound(
+  {
+    binding,
+    operation,
+    isStream,
+  }: Pick<PrepareUpstreamOptions, "binding" | "operation" | "isStream">,
+  protocol: Protocol | null,
+  endpoint: URL | undefined,
+  payload: Record<string, unknown>,
+): number | undefined {
+  if (!protocol || !endpoint || binding.resolved.kind !== "DECLARATIVE") return;
+  const rule = binding.overrides.modelProfile?.input_image_tokens?.[protocol];
+  if (!rule || (rule.endpoints && !rule.endpoints.includes(endpoint.origin + endpoint.pathname)))
+    return;
+  const field = binding.resolved.config.model_field;
+  if (field === null) {
+    const endpoints = binding.resolved.config.endpoints;
+    const template = binding.overrides.path_override ?? endpoints[operation] ?? endpoints.default;
+    const path = selectEndpointPath(template, isStream);
+    if (payload.model !== undefined || !path || !/\$\{(?:encoded_)?model\}/.test(path)) return;
+  } else if (payload[field ?? "model"] !== binding.upstreamModel) return;
+  return rule.max_tokens_per_image;
+}
+
 function measurePlannedInput(
-  options: Pick<PrepareUpstreamOptions, "estimateInputTokens" | "operation" | "clientBody">,
+  options: Pick<
+    PrepareUpstreamOptions,
+    "estimateInputTokens" | "operation" | "clientBody" | "binding" | "isStream"
+  >,
   upstreamProtocol: Protocol | null,
+  endpoint?: URL,
 ) {
-  if (!options.estimateInputTokens) return undefined;
+  const { resolved, overrides } = options.binding;
   const protocol = upstreamProtocol ?? options.operation;
   const inputField =
     protocol === "responses" ? "input" : protocol === "gemini" ? "contents" : "messages";
@@ -286,10 +312,17 @@ function measurePlannedInput(
     upstreamProtocol === null && Object.hasOwn(options.clientBody, inputField)
       ? measureRequestInputTokens(protocol, options.clientBody)
       : undefined;
-  return (payload: Record<string, unknown>) =>
-    original && !Object.hasOwn(payload, inputField)
-      ? original
-      : measureRequestInputTokens(protocol, payload);
+  return (payload: Record<string, unknown>, body: string, countBody?: string) =>
+    measureOutboundInput(payload, body, {
+      operation: options.operation,
+      upstreamProtocol,
+      usageDialect: resolved.config.usage_dialect,
+      allowReservation: resolved.kind === "DECLARATIVE" && options.estimateInputTokens === true,
+      controls: overrides.textInputControls,
+      imageTokenLimit: imageInputBound(options, upstreamProtocol, endpoint, payload),
+      original: original && !Object.hasOwn(payload, inputField) ? original : undefined,
+      countBody,
+    });
 }
 
 export function planDeclarativeRequest(
@@ -315,7 +348,7 @@ export function planDeclarativeRequest(
     staticEndpoints.set(endpointKey, url);
   }
 
-  const measureInput = measurePlannedInput(options, upstreamProtocol);
+  const measureInput = measurePlannedInput(options, upstreamProtocol, url);
   const {
     payload,
     droppedFields,
@@ -351,25 +384,7 @@ export function planDeclarativeRequest(
 
   const body = stringifyExact(payload);
   options.onPreparedJson?.(payload);
-  const estimatedInputTokens = options.estimateInputTokens
-    ? estimateTextInputForProtocol(
-        upstreamProtocol,
-        usageDialect,
-        payload,
-        body,
-        mergedOverrides.textInputControls,
-      )
-    : undefined;
-  const textInputCanBeEstimated =
-    estimatedInputTokens !== undefined ||
-    ((!upstreamProtocol || !options.estimateInputTokens || usageDialect === "custom") &&
-      canEstimateTextOnlyInput(
-        upstreamProtocol ?? operation,
-        payload,
-        body,
-        mergedOverrides.textInputControls,
-      ));
-  const inputTokenEstimate = measureInput?.(payload);
+  const inputMeasurement = measureInput(payload, body, tokenCount?.body);
   const request: PreparedUpstreamRequest = {
     url,
     headers,
@@ -377,9 +392,7 @@ export function planDeclarativeRequest(
       extraHeaderEntries.length === 0 && !ruleHeaders && auth.scheme !== "header" && secretValid,
     body,
     outputLimit: observedOutputLimit(payload, upstreamProtocol ?? options.operation),
-    ...(estimatedInputTokens !== undefined ? { estimatedInputTokens } : {}),
-    ...(textInputCanBeEstimated && { textInputCanBeEstimated: true }),
-    ...(inputTokenEstimate && { inputTokenEstimate }),
+    ...(inputMeasurement && { inputMeasurement }),
     ...(tokenCount && { tokenCount }),
     upstreamProtocol,
     usageDialect,
@@ -400,22 +413,15 @@ export function planDeclarativeRequest(
     upstreamProtocol,
     body,
     outputLimit: request.outputLimit,
-    ...(textInputCanBeEstimated && { textInputCanBeEstimated: true }),
-    ...(estimatedInputTokens !== undefined ? { estimatedInputTokens } : {}),
-    ...(inputTokenEstimate && { inputTokenEstimate }),
+    ...(inputMeasurement && { inputMeasurement }),
     ...(tokenCount && { tokenCount }),
     async authorize(signal) {
       const signedUrl = new URL(request.url.href);
       const signedHeaders = new Headers(headers);
       const bytes = encoder.encode(body);
       await signer.sign(auth, { url: signedUrl, headers: signedHeaders, body: bytes }, signal);
-      const { inputTokenEstimate: _initial, estimatedInputTokens: _estimate, ...target } = request;
       return {
-        ...target,
-        ...(deferred.inputTokenEstimate && { inputTokenEstimate: deferred.inputTokenEstimate }),
-        ...(deferred.estimatedInputTokens !== undefined && {
-          estimatedInputTokens: deferred.estimatedInputTokens,
-        }),
+        ...request,
         url: signedUrl,
         headers: signedHeaders,
         headersValidated: false,
@@ -526,12 +532,7 @@ export async function prepareUpstreamRequest(
   }
   const body = stringifyExact(finalBody);
   const bodyBytes = encoder.encode(body);
-  const textInputCanBeEstimated = canEstimateTextOnlyInput(
-    upstreamProtocol ?? operation,
-    finalBody,
-    body,
-    mergedOverrides.textInputControls,
-  );
+  const inputMeasurement = measureInput(finalBody, body);
 
   assertProviderDestination(plan.baseUrl, url);
   await signer.sign(resolved.config.auth, { url, headers, body: bodyBytes }, signal);
@@ -542,8 +543,7 @@ export async function prepareUpstreamRequest(
     headers,
     body: bodyBytes,
     outputLimit: observedOutputLimit(finalBody, upstreamProtocol ?? operation),
-    ...(measureInput && { inputTokenEstimate: measureInput(finalBody) }),
-    ...(textInputCanBeEstimated && { textInputCanBeEstimated: true }),
+    ...(inputMeasurement && { inputMeasurement }),
     upstreamProtocol,
     usageDialect,
     streamFraming,

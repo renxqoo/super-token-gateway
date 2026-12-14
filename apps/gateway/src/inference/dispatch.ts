@@ -138,7 +138,7 @@ export async function dispatchInferenceAttempt(
   let verifiedBound:
     Extract<ReturnType<typeof tokenizerReservationBound>, { tokens: number }> | undefined;
   const checkContext = (plan: UpstreamRequestPlan) => {
-    const estimate = plan.inputTokenEstimate;
+    const estimate = plan.inputMeasurement;
     assertModelContextWindow(request.model, plan, outboundBound, (input, output, window) => {
       if (estimate) {
         const customerPriceCeiling = (
@@ -147,7 +147,7 @@ export async function dispatchInferenceAttempt(
         const supplierPriceCeiling = (
           candBilling.supplierSnapshot?.effective_card.ceilings ?? cand.costPrice.ceilings
         ).input_tokens;
-        const wireEstimate = preparedAttempt?.estimatedInputTokens;
+        const wireEstimate = estimate.wireTokens;
         const bound = tokenizerReservationBound(deps, plan);
         if (bound && "tokens" in bound) {
           verifiedBound = bound;
@@ -206,11 +206,11 @@ export async function dispatchInferenceAttempt(
       const measured = meterPreparedInput(cand, prepared, attempt.signal());
       if (measured) await measured;
       checkContext(prepared);
-      if (prepared.inputTokenEstimate)
+      if (prepared.inputMeasurement)
         accounting.quote(
           cand,
           candBilling,
-          { ...measurement, visibleInputTokens: prepared.inputTokenEstimate.visibleTokens },
+          { ...measurement, visibleInputTokens: prepared.inputMeasurement.visibleTokens },
           options.outputBound,
         );
     }

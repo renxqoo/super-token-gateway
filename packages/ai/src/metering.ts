@@ -562,10 +562,7 @@ function reusesInterpreterContainer(body: Record<string, unknown>): boolean {
   return false;
 }
 
-export function validateMeterableContext(
-  body: Record<string, unknown>,
-  operation: Operation,
-): void {
+export function hasUnmeteredContext(body: Record<string, unknown>, operation: Operation): boolean {
   const edits =
     operation === "messages"
       ? optionalObject(body.context_management).edits
@@ -578,7 +575,7 @@ export function validateMeterableContext(
       return typeof type === "string" && (type === "compaction" || /^compact_\d{8}$/.test(type));
     });
   const reusesInterpreterSession = operation === "responses" && reusesInterpreterContainer(body);
-  if (
+  return (
     compacts ||
     reusesInterpreterSession ||
     (operation === "responses" &&
@@ -589,7 +586,14 @@ export function validateMeterableContext(
           body.input.some((item) => optionalObject(item).type === "item_reference")))) ||
     (operation === "gemini" && (hasValue(body.cachedContent) || hasValue(body.cached_content))) ||
     (operation === "messages" && hasValue(body.container))
-  ) {
+  );
+}
+
+export function validateMeterableContext(
+  body: Record<string, unknown>,
+  operation: Operation,
+): void {
+  if (hasUnmeteredContext(body, operation)) {
     throw new MeteredRequestError(
       "unmetered_context",
       "Server-managed context without a verifiable reservation is not supported",

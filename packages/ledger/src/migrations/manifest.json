@@ -749,6 +749,37 @@
           "checksum": "d5f02eb65ae0081ac9355b5b1666016e50a210ac7c6e1a185b5a445f07c71d86"
         }
       ]
+    },
+    {
+      "version": 2026121407,
+      "files": [
+        {
+          "path": "./migrations/0082_provider_image_bounds.sql",
+          "checksum": "c098f32fc7265c0b492976960231c037f97e637ecccfe4832f2846374a95f140"
+        },
+        {
+          "path": "./migrations/0082_provider_image_bounds.ts",
+          "checksum": "670f6c240fd3fba757f07f63c203a79304255befdf2d474c10fa62a275fed28d"
+        }
+      ]
+    },
+    {
+      "version": 2026121408,
+      "files": [
+        {
+          "path": "./migrations/0083_native_image_bounds.ts",
+          "checksum": "d6a52b678e0ead1cbebe05d132163661d20df9fc995dd4b6b132c8244c0e0f10"
+        }
+      ]
+    },
+    {
+      "version": 2026121409,
+      "files": [
+        {
+          "path": "./migrations/0084_effective_image_bounds.ts",
+          "checksum": "dc9b1116235d67011a9c226127f64746f3010c6a53f7d93767b636214cbace1c"
+        }
+      ]
     }
   ]
 }

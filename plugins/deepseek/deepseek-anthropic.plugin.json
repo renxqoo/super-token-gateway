@@ -1,6 +1,6 @@
 {
   "name": "deepseek-anthropic",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "capability": "PROVIDER",
   "kind": "DECLARATIVE",
   "provider_config": {
@@ -39,6 +39,15 @@
     },
     "model_profiles": {
       "deepseek-flash": {
+        "input_image_tokens": {
+          "messages": {
+            "max_tokens_per_image": 1024,
+            "endpoints": [
+              "https://api.deepseek.com/anthropic/messages",
+              "https://api.deepseek.com/anthropic/v1/messages"
+            ]
+          }
+        },
         "reasoning": {
           "kind": "effort",
           "can_disable": true

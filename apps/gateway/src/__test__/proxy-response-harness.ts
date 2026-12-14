@@ -80,6 +80,8 @@ export async function invokeInference(
     supplierBasis = "PROVIDER_USAGE",
     skipPrepareDispatch = false,
     upstreamServer,
+    mockBaseUrl,
+    inputTokenCeiling = 1000,
     emitTiming = "connection_ready",
     streamBody = false,
     streamBodyEnd,
@@ -149,6 +151,8 @@ export async function invokeInference(
     supplierBasis?: "PROVIDER_USAGE" | "INPUT_CHARACTERS" | "REQUEST_COMPLETION";
     skipPrepareDispatch?: boolean;
     upstreamServer?: { baseUrl: string; secret: string };
+    mockBaseUrl?: string;
+    inputTokenCeiling?: number;
     emitTiming?: "none" | "pre_dispatch" | "connection_ready" | "response_headers";
     streamBody?: boolean;
     streamBodyEnd?: Error | "stall";
@@ -251,7 +255,7 @@ export async function invokeInference(
     account_id: accountId,
     name: "chat-channel",
     adapter_version_id: pluginId,
-    base_url: upstreamServer?.baseUrl ?? "http://127.0.0.1",
+    base_url: upstreamServer?.baseUrl ?? mockBaseUrl ?? "http://127.0.0.1",
     secret_ciphertext: "",
     adapter_config: {},
     rpm: 1000,
@@ -265,26 +269,22 @@ export async function invokeInference(
   const [customerPrice, supplierPrice] = (["CUSTOMER", "SUPPLIER"] as const).map((side) => {
     const basis = side === "CUSTOMER" ? customerBasis : supplierBasis;
     const explicitRates = side === "CUSTOMER" ? customerRates : supplierRates;
-    const rates =
-      explicitRates ??
-      (basis === "INPUT_CHARACTERS"
-        ? { characters: { numerator: "1", denominator: "1" } }
-        : basis === "REQUEST_COMPLETION"
-          ? { requests: { numerator: "10", denominator: "1" } }
-          : operation === "images" || operation === "image_edits"
-            ? { images: { numerator: "10", denominator: "1" } }
-            : {
-                input_tokens: { numerator: "1", denominator: "1" },
-                output_tokens: { numerator: "1", denominator: "1" },
-              });
-    const ceilings: Record<string, string> =
+    const unit = { numerator: "1", denominator: "1" };
+    const ten = { numerator: "10", denominator: "1" };
+    const inputLimit = String(inputTokenCeiling);
+    const outputLimit = String(Math.max(1000, modelMaxOutputTokens));
+    const [defaults, ceilings]: [NonNullable<typeof explicitRates>, Record<string, string>] =
       basis === "INPUT_CHARACTERS"
-        ? { characters: "10000" }
+        ? [{ characters: unit }, { characters: "10000" }]
         : basis === "REQUEST_COMPLETION"
-          ? { requests: "1" }
+          ? [{ requests: ten }, { requests: "1" }]
           : operation === "images" || operation === "image_edits"
-            ? { images: "10" }
-            : { input_tokens: "1000", output_tokens: String(Math.max(1000, modelMaxOutputTokens)) };
+            ? [{ images: ten }, { images: "10" }]
+            : [
+                { input_tokens: unit, output_tokens: unit },
+                { input_tokens: inputLimit, output_tokens: outputLimit },
+              ];
+    const rates = explicitRates ?? defaults;
     for (const dimension of [
       "video_input_tokens",
       "audio_input_tokens",
@@ -298,10 +298,10 @@ export async function invokeInference(
     ]) {
       if (explicitRates?.[dimension]) ceilings[dimension] = "50";
     }
-    if (rates.cache_write_tokens) ceilings.cache_write_tokens = "1000";
-    if (rates.cache_write_5m_tokens) ceilings.cache_write_5m_tokens = "1000";
-    if (rates.cache_write_1h_tokens) ceilings.cache_write_1h_tokens = "1000";
-    if (rates.cached_input_tokens) ceilings.cached_input_tokens = "1000";
+    if (rates.cache_write_tokens) ceilings.cache_write_tokens = inputLimit;
+    if (rates.cache_write_5m_tokens) ceilings.cache_write_5m_tokens = inputLimit;
+    if (rates.cache_write_1h_tokens) ceilings.cache_write_1h_tokens = inputLimit;
+    if (rates.cached_input_tokens) ceilings.cached_input_tokens = inputLimit;
     if (rates.web_search_calls) ceilings.web_search_calls = "10";
     if (rates.code_interpreter_sessions) ceilings.code_interpreter_sessions = "10";
     if (rates.file_search_calls) ceilings.file_search_calls = "10";

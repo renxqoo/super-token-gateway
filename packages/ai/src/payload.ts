@@ -6,7 +6,7 @@ import type { DeclarativeProviderConfig } from "./provider/config.ts";
 import type { ResolvedProvider, WasmProviderHooks } from "./provider/resolved.ts";
 import { type MergedProviderOverrides } from "./provider/request-config.ts";
 import type { ProviderStreamFraming } from "./provider/stream-framing.ts";
-import type { RequestInputTokenEstimate } from "./protocol/characters.ts";
+import type { InputMeasurement } from "./input-measurement.ts";
 import type { ProviderTokenCountPlan } from "./provider/token-count.ts";
 
 export const multipartPaths = {
@@ -40,9 +40,7 @@ export type PreparedUpstreamRequest = {
   headersValidated?: boolean;
   body: string | Uint8Array;
   outputLimit?: string | undefined;
-  estimatedInputTokens?: number;
-  textInputCanBeEstimated?: true;
-  inputTokenEstimate?: RequestInputTokenEstimate;
+  inputMeasurement?: InputMeasurement;
   tokenCount?: ProviderTokenCountPlan;
   upstreamProtocol: Protocol | null;
   usageDialect: UsageDialect;

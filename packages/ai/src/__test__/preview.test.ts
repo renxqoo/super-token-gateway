@@ -322,6 +322,37 @@ test("property: token count never uses another generation endpoint in the provid
   }
 });
 
+test("symptom: a declared provider control masks hosted search when native counting is configured", () => {
+  const binding = compileProviderBinding(provider, {
+    baseUrl,
+    upstreamModel,
+    channelAdapterConfig: {
+      text_input_controls: { web_search_options: [{ search_context_size: "low" }] },
+      token_count: { chat: { path: "/v1/count", input_tokens_path: "total" } },
+    },
+    routeAdapterOverrides: undefined,
+    requestPolicy: undefined,
+  });
+  const plan = (extra: Record<string, unknown>) =>
+    planDeclarativeRequest({
+      binding,
+      signer,
+      operation: "chat",
+      clientBody: { ...clientBody, ...extra },
+      isStream: false,
+      estimateInputTokens: true,
+      meteredValidation: { allowPricedHostedTools: true },
+    });
+  expect(plan({})?.inputMeasurement?.reservationBasis).toBe("wire");
+  const search = plan({ web_search_options: { search_context_size: "low" } });
+  if (typeof search?.body !== "string") throw new Error("Expected a JSON generation request");
+  expect(search.tokenCount?.body).toEqual(search.body);
+  expect(search?.inputMeasurement).toMatchObject({
+    coverage: "hosted_tool",
+    reservationBasis: "ceiling",
+  });
+});
+
 test("property: typed provider controls avoid a full-ceiling quote without allowing undeclared inputs", () => {
   const controls = { vendor_thinking: "boolean", vendor_budget: "nonnegative_integer" } as const;
   function plan(adapterConfig: ProviderAdapterOverrides, extra: Record<string, unknown>) {
@@ -346,18 +377,27 @@ test("property: typed provider controls avoid a full-ceiling quote without allow
       const planned = plan({ text_input_controls: controls }, fields);
       if (!planned || "authorize" in planned) throw new Error("Expected a static request plan");
       expect(JSON.parse(planned.body as string)).toMatchObject(fields);
-      expect(planned.estimatedInputTokens).toBeGreaterThanOrEqual(
+      expect(planned.inputMeasurement).toMatchObject({
+        wireBytes: Buffer.byteLength(planned.body as string),
+        coverage: "complete",
+        reservationBasis: "wire",
+      });
+      expect(planned.inputMeasurement?.wireTokens).toBeGreaterThanOrEqual(
         Buffer.byteLength(planned.body as string),
       );
-      expect(plan({}, fields)?.estimatedInputTokens).toBeUndefined();
+      expect(plan({}, fields)?.inputMeasurement).toMatchObject({
+        coverage: "unknown",
+        reservationBasis: "ceiling",
+      });
       expect(
-        plan({ text_input_controls: controls }, { ...fields, other: 1 })?.estimatedInputTokens,
+        plan({ text_input_controls: controls }, { ...fields, other: 1 })?.inputMeasurement
+          ?.wireTokens,
       ).toBeUndefined();
     }
   }
   for (const vendor_budget of [-1, 1.5, "1", { text: "hidden" }])
     expect(
-      plan({ text_input_controls: controls }, { vendor_budget })?.estimatedInputTokens,
+      plan({ text_input_controls: controls }, { vendor_budget })?.inputMeasurement?.wireTokens,
     ).toBeUndefined();
 });
 

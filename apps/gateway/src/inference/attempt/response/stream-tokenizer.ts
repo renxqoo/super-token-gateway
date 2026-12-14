@@ -74,7 +74,9 @@ export function estimateStreamTokens(
     return;
   const usable = streamUsageForSettlement(observed, finalOutput, completed);
   const requestText =
-    shadow || (context.prepared.textInputCanBeEstimated && usable?.input_tokens === undefined)
+    shadow ||
+    (context.prepared.inputMeasurement?.coverage === "complete" &&
+      usable?.input_tokens === undefined)
       ? readPreparedBodyText(context.prepared.body, context.request.isMultipartOp)
       : undefined;
   const estimateInput = requestText !== undefined;

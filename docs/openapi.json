@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Super Token Gateway",
-    "version": "2026121406",
+    "version": "2026121409",
     "description": "Public and internal routes use separate listeners. Inference payloads and success responses depend on the endpoint protocol and provider adapter."
   },
   "paths": {
@@ -6163,6 +6163,34 @@
                               }
                             ]
                           },
+                          "input_image_tokens": {
+                            "type": "object",
+                            "propertyNames": {
+                              "type": "string",
+                              "enum": ["chat", "responses", "messages", "gemini"]
+                            },
+                            "additionalProperties": {
+                              "type": "object",
+                              "properties": {
+                                "max_tokens_per_image": {
+                                  "type": "integer",
+                                  "exclusiveMinimum": 0,
+                                  "maximum": 2147483647
+                                },
+                                "endpoints": {
+                                  "minItems": 1,
+                                  "maxItems": 32,
+                                  "type": "array",
+                                  "items": {
+                                    "type": "string",
+                                    "maxLength": 2048
+                                  }
+                                }
+                              },
+                              "required": ["max_tokens_per_image"],
+                              "additionalProperties": false
+                            }
+                          },
                           "input_audio_formats": {
                             "type": "object",
                             "propertyNames": {
@@ -10186,6 +10214,34 @@
                               }
                             ]
                           },
+                          "input_image_tokens": {
+                            "type": "object",
+                            "propertyNames": {
+                              "type": "string",
+                              "enum": ["chat", "responses", "messages", "gemini"]
+                            },
+                            "additionalProperties": {
+                              "type": "object",
+                              "properties": {
+                                "max_tokens_per_image": {
+                                  "type": "integer",
+                                  "exclusiveMinimum": 0,
+                                  "maximum": 2147483647
+                                },
+                                "endpoints": {
+                                  "minItems": 1,
+                                  "maxItems": 32,
+                                  "type": "array",
+                                  "items": {
+                                    "type": "string",
+                                    "maxLength": 2048
+                                  }
+                                }
+                              },
+                              "required": ["max_tokens_per_image"],
+                              "additionalProperties": false
+                            }
+                          },
                           "input_audio_formats": {
                             "type": "object",
                             "propertyNames": {
@@ -12948,6 +13004,34 @@
                                         }
                                       ]
                                     },
+                                    "input_image_tokens": {
+                                      "type": "object",
+                                      "propertyNames": {
+                                        "type": "string",
+                                        "enum": ["chat", "responses", "messages", "gemini"]
+                                      },
+                                      "additionalProperties": {
+                                        "type": "object",
+                                        "properties": {
+                                          "max_tokens_per_image": {
+                                            "type": "integer",
+                                            "exclusiveMinimum": 0,
+                                            "maximum": 2147483647
+                                          },
+                                          "endpoints": {
+                                            "minItems": 1,
+                                            "maxItems": 32,
+                                            "type": "array",
+                                            "items": {
+                                              "type": "string",
+                                              "maxLength": 2048
+                                            }
+                                          }
+                                        },
+                                        "required": ["max_tokens_per_image"],
+                                        "additionalProperties": false
+                                      }
+                                    },
                                     "input_audio_formats": {
                                       "type": "object",
                                       "propertyNames": {
@@ -14417,6 +14501,34 @@
                                           "additionalProperties": false
                                         }
                                       ]
+                                    },
+                                    "input_image_tokens": {
+                                      "type": "object",
+                                      "propertyNames": {
+                                        "type": "string",
+                                        "enum": ["chat", "responses", "messages", "gemini"]
+                                      },
+                                      "additionalProperties": {
+                                        "type": "object",
+                                        "properties": {
+                                          "max_tokens_per_image": {
+                                            "type": "integer",
+                                            "exclusiveMinimum": 0,
+                                            "maximum": 2147483647
+                                          },
+                                          "endpoints": {
+                                            "minItems": 1,
+                                            "maxItems": 32,
+                                            "type": "array",
+                                            "items": {
+                                              "type": "string",
+                                              "maxLength": 2048
+                                            }
+                                          }
+                                        },
+                                        "required": ["max_tokens_per_image"],
+                                        "additionalProperties": false
+                                      }
                                     },
                                     "input_audio_formats": {
                                       "type": "object",
@@ -18024,6 +18136,34 @@
                                 }
                               ]
                             },
+                            "input_image_tokens": {
+                              "type": "object",
+                              "propertyNames": {
+                                "type": "string",
+                                "enum": ["chat", "responses", "messages", "gemini"]
+                              },
+                              "additionalProperties": {
+                                "type": "object",
+                                "properties": {
+                                  "max_tokens_per_image": {
+                                    "type": "integer",
+                                    "exclusiveMinimum": 0,
+                                    "maximum": 2147483647
+                                  },
+                                  "endpoints": {
+                                    "minItems": 1,
+                                    "maxItems": 32,
+                                    "type": "array",
+                                    "items": {
+                                      "type": "string",
+                                      "maxLength": 2048
+                                    }
+                                  }
+                                },
+                                "required": ["max_tokens_per_image"],
+                                "additionalProperties": false
+                              }
+                            },
                             "input_audio_formats": {
                               "type": "object",
                               "propertyNames": {
@@ -20649,6 +20789,34 @@
                               }
                             ]
                           },
+                          "input_image_tokens": {
+                            "type": "object",
+                            "propertyNames": {
+                              "type": "string",
+                              "enum": ["chat", "responses", "messages", "gemini"]
+                            },
+                            "additionalProperties": {
+                              "type": "object",
+                              "properties": {
+                                "max_tokens_per_image": {
+                                  "type": "integer",
+                                  "exclusiveMinimum": 0,
+                                  "maximum": 2147483647
+                                },
+                                "endpoints": {
+                                  "minItems": 1,
+                                  "maxItems": 32,
+                                  "type": "array",
+                                  "items": {
+                                    "type": "string",
+                                    "maxLength": 2048
+                                  }
+                                }
+                              },
+                              "required": ["max_tokens_per_image"],
+                              "additionalProperties": false
+                            }
+                          },
                           "input_audio_formats": {
                             "type": "object",
                             "propertyNames": {
@@ -23070,6 +23238,34 @@
                                 "additionalProperties": false
                               }
                             ]
+                          },
+                          "input_image_tokens": {
+                            "type": "object",
+                            "propertyNames": {
+                              "type": "string",
+                              "enum": ["chat", "responses", "messages", "gemini"]
+                            },
+                            "additionalProperties": {
+                              "type": "object",
+                              "properties": {
+                                "max_tokens_per_image": {
+                                  "type": "integer",
+                                  "exclusiveMinimum": 0,
+                                  "maximum": 2147483647
+                                },
+                                "endpoints": {
+                                  "minItems": 1,
+                                  "maxItems": 32,
+                                  "type": "array",
+                                  "items": {
+                                    "type": "string",
+                                    "maxLength": 2048
+                                  }
+                                }
+                              },
+                              "required": ["max_tokens_per_image"],
+                              "additionalProperties": false
+                            }
                           },
                           "input_audio_formats": {
                             "type": "object",

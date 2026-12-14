@@ -127,9 +127,25 @@ const conditionalParameterPolicySchema =
     z.output<typeof rawConditionalParameterPolicySchema>
   >;
 
+const imageEndpointSchema = z
+  .string()
+  .max(2048)
+  .refine((value) => {
+    const url = URL.parse(value);
+    return url?.protocol === "https:" && value === url.origin + url.pathname;
+  }, "Expected a canonical HTTPS endpoint without credentials, query or fragment");
+
+const imageInputBoundSchema = z
+  .object({
+    max_tokens_per_image: z.number().int().positive().max(2147483647),
+    endpoints: z.array(imageEndpointSchema).min(1).max(32).optional(),
+  })
+  .strict();
+
 const rawModelProfileSchema = z
   .object({
     reasoning: reasoningProfileSchema.optional(),
+    input_image_tokens: z.partialRecord(z.enum(protocols), imageInputBoundSchema).optional(),
     input_audio_formats: z
       .partialRecord(
         z.enum(audioInputProtocols),

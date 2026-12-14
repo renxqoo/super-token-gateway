@@ -27,7 +27,7 @@ export function estimateChannelTokens(
   outputBound: number,
   prepared?: UpstreamRequestPlan | null,
 ): number {
-  const measured = prepared?.inputTokenEstimate;
+  const measured = prepared?.inputMeasurement;
   const inputTokens = measured
     ? estimatedTotalInputTokens(measured)
     : isConversationalOperation(request.operation)

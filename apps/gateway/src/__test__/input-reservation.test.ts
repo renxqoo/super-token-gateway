@@ -32,6 +32,162 @@ test("estimateTextChatInput bounds ASCII and UTF-8 bytes, honors pre-serialized 
   ).toBeUndefined();
 });
 
+test.each([
+  ["empty metadata", { metadata: {} }, {}],
+  ["string metadata", { metadata: { label: "雪" } }, {}],
+  ["ephemeral cache control", {}, { cache_control: { type: "ephemeral" } }],
+  ["short cache control", {}, { cache_control: { type: "ephemeral", ttl: "5m" } }],
+  ["both hints", { metadata: { run: "一" } }, { cache_control: { type: "ephemeral", ttl: "1h" } }],
+] as const)("symptom: Chat falls back to the price ceiling with %s", (_, fields, hints) => {
+  const content = [{ type: "text", text: "你好", ...hints }];
+  const payload = { ...fields, messages: [{ role: "user", content }] };
+  const wire = JSON.stringify(payload);
+  expect(estimateTextChatInput(payload)).toBe(Buffer.byteLength(wire) + 160);
+  expect(estimateTextChatInput(payload, wire + "  ")).toBe(Buffer.byteLength(wire) + 162);
+});
+
+test("Chat metadata and cache hints cannot mask unmeasured content or unknown controls", () => {
+  const text = { type: "text", text: "hello", cache_control: { type: "ephemeral" } };
+  const messages = [{ role: "user", content: [text] }];
+  for (const metadata of [{ ref: { id: "remote" } }, { count: 1 }, ["tag"], "tag"]) {
+    expect(estimateTextChatInput({ messages, metadata }), JSON.stringify(metadata)).toBeUndefined();
+  }
+  for (const extra of [
+    { cache_control: "ephemeral" },
+    { cache_control: { type: "persistent" } },
+    { cache_control: { type: "ephemeral", ttl: "unknown" } },
+    { cache_control: { type: "ephemeral", ref: "remote" } },
+    { context_id: "remote" },
+    { type: "image_url", image_url: { url: "https://example.test/image" } },
+  ]) {
+    const content = [text, { ...text, ...extra }];
+    const payload = { metadata: {}, messages: [{ role: "user", content }] };
+    expect(estimateTextChatInput(payload), JSON.stringify(extra)).toBeUndefined();
+  }
+});
+
+test("Chat metadata still respects a provider's narrower input control", () => {
+  const payload = { messages: [{ role: "user", content: "test" }], metadata: { mode: "local" } };
+  const controls = { metadata: [{ mode: "local" }] };
+  expect(estimateTextChatInput(payload, undefined, controls)).toBeGreaterThan(0);
+  expect(
+    estimateTextChatInput({ ...payload, metadata: { mode: "remote" } }, undefined, controls),
+  ).toBeUndefined();
+});
+
+test("symptom: Chat assistant annotations force a ceiling reservation on the next turn", () => {
+  const citation = {
+    type: "url_citation",
+    title: "来源",
+    url: "https://example.test",
+    start_index: 0,
+    end_index: 2,
+  };
+  const payload = (annotations: unknown, role = "assistant") => ({
+    messages: [
+      { role, content: [{ type: "text", text: "你好", annotations }] },
+      { role: "user", content: "next" },
+    ],
+  });
+  for (const annotations of [[], [citation]]) {
+    const body = payload(annotations);
+    expect(estimateTextChatInput(body)).toBe(Buffer.byteLength(JSON.stringify(body)) + 192);
+  }
+  for (const annotations of [
+    "invalid",
+    [null],
+    [{ type: "file_citation", file_id: "remote" }],
+    [{ ...citation, start_index: -1 }],
+    [{ ...citation, file_id: "remote" }],
+  ]) {
+    expect(
+      estimateTextChatInput(payload(annotations)),
+      JSON.stringify(annotations),
+    ).toBeUndefined();
+  }
+  expect(estimateTextChatInput(payload([], "user"))).toBeUndefined();
+  expect(estimateTextMessagesInput({ ...payload([]), max_tokens: 16 })).toBeUndefined();
+});
+
+const turn = { conversationRequestId: "turn-1", agent: "助手" };
+const user = { role: "user", content: "hi", ...turn };
+const step = {
+  conversationRequestId: "turn-1",
+  messageId: "msg-2",
+  stepSeq: 1,
+  model: "m",
+  requestModelId: "m",
+  requestModelName: "Model",
+  traceId: "trace",
+};
+const assistant = {
+  role: "assistant",
+  ...step,
+  reasoning: "check",
+  reasoning_content: "check",
+  tool_calls: [{ id: "c1", type: "function", function: { name: "lookup", arguments: "{}" } }],
+};
+const tool = { role: "tool", ...step, agent: "助手", tool_call_id: "c1", content: "42" };
+const history = {
+  ...assistant,
+  agent: "助手",
+  "codebuddy.ai/toolMode": "auto",
+  argumentsDisplayText: "{}",
+  rawUsage: { prompt_tokens: 500000, prompt_tokens_details: { cached_tokens: 120 } },
+  usage: { requests: 1, inputTokens: 500000, inputTokensDetails: [{ cached_tokens: 120 }] },
+};
+
+test.each([
+  ["initial message", [user]],
+  ["desktop turn", [{ ...user, startsNewUserRequest: true }]],
+  ["desktop continuation", [{ ...user, startsNewUserRequest: false }]],
+  ["tool result", [user, assistant, tool]],
+  ["resumed conversation", [user, history, tool, { ...user, conversationRequestId: "turn-2" }]],
+] as const)("symptom: WorkBuddy %s triggers the full Chat input reservation", (_, messages) => {
+  const payload = { messages, max_tokens: 16384 };
+  const wire = JSON.stringify(payload) + "  ";
+  expect(estimateTextChatInput(payload, wire)).toBe(
+    Buffer.byteLength(wire) + 128 + 32 * messages.length,
+  );
+});
+
+test("symptom: independent scalar message labels require client-specific field combinations", () => {
+  for (const message of [
+    { role: "user", content: "hi", agent: "remote" },
+    { role: "user", content: "hi", conversationRequestId: "other" },
+    { ...user, startsNewUserRequest: "true" },
+    { role: "user", content: "hi", startsNewUserRequest: true },
+  ]) {
+    const payload = { messages: [message] };
+    expect(estimateTextChatInput(payload)).toBe(Buffer.byteLength(JSON.stringify(payload)) + 160);
+  }
+});
+
+test("message metadata cannot authorize unknown billing controls or unmeasured context", () => {
+  for (const message of [
+    { ...user, agent: { id: "remote" } },
+    { ...user, attachment: "remote" },
+    { ...user, fileUri: "remote" },
+    { ...user, audio: "remote" },
+    { ...user, cached_content: "remote" },
+    { ...user, max_tokens: 50 },
+    { ...user, provider_specific_fields: "remote" },
+    { ...user, context_id: "remote" },
+    { ...user, content: [{ type: "image_url", image_url: { url: "https://example.test/a" } }] },
+    { ...assistant, stepSeq: -1 },
+    { ...assistant, reasoning: "different" },
+    { ...tool, previous_response_id: "remote" },
+    { ...history, usage: { inputTokensDetails: [{ cached_tokens: "remote" }] } },
+    { ...history, rawUsage: { prompt_tokens: 10, file_id: "remote" } },
+  ]) {
+    expect(
+      estimateTextChatInput({ messages: [user, message] }),
+      JSON.stringify(message),
+    ).toBeUndefined();
+  }
+  expect(estimateTextChatInput({ messages: [user], ...turn })).toBeUndefined();
+});
+
 test("symptom: Chat text estimation accepts a payload with the MiniMax reasoning extension", () => {
   const payload = { model: "m", messages: [{ role: "user", content: "hi" }] };
   expect(estimateTextChatInput(payload)).toBeGreaterThan(0);
