@@ -1,3 +1,4 @@
+import { agree } from "./usage-quantities.ts";
 import { dimensions, type Dimension, type Usage } from "../values/vocabulary.ts";
 import { completeFinalTokenUsage, usageTotalConflict, usageTotalConflicts } from "./usage.ts";
 import {
@@ -6,6 +7,7 @@ import {
   declaredCacheMiss,
   hasIncludedPromptWrites,
   includedPromptWrites,
+  providerInputs,
 } from "./usage-input.ts";
 
 const counters = [
@@ -44,6 +46,20 @@ function duration(seconds: string | undefined, milliseconds: string | undefined)
   return BigInt(whole + fraction.padEnd(18, "0"));
 }
 
+function snapshotPrompt(
+  usage: Usage | undefined,
+  total: string | undefined,
+  aliases: Usage | undefined,
+) {
+  const prompt = usage && confirmedPromptTokens(usage);
+  const output = agree(usage?.output_tokens, aliases?.output_tokens);
+  if (total === undefined || output === undefined) return count(prompt);
+  const inferred = BigInt(total) - BigInt(output);
+  if (inferred < 0n || (prompt !== undefined && BigInt(prompt) !== inferred))
+    throw usageTotalConflict("openai");
+  return inferred;
+}
+
 export function createOpenAIStreamTotals() {
   let total: string | undefined;
   let verified = false;
@@ -61,28 +77,49 @@ export function createOpenAIStreamTotals() {
     previous[key] = value;
   }
 
+  function observeFloor(key: "prompt" | "cached" | "uncached", value: bigint | undefined) {
+    if (value !== undefined && value > (previous[key] ?? -1n)) previous[key] = value;
+  }
+
   return {
+    observePartitionSample(
+      usage: Usage | undefined,
+      total: string | undefined,
+      aliases: Usage | undefined,
+    ) {
+      const prompt = snapshotPrompt(usage, total, aliases);
+      const hit = count(agree(usage?.cached_input_tokens, aliases?.cached_input_tokens));
+      const miss = count(agree(usage && declaredCacheMiss(usage), aliases?.input_tokens));
+      if (
+        prompt !== undefined &&
+        ((hit ?? 0n) + (miss ?? 0n) > prompt ||
+          (hit !== undefined && miss !== undefined && hit + miss !== prompt))
+      )
+        throw usageTotalConflict("openai");
+      observeFloor("prompt", prompt);
+      observeFloor(
+        "cached",
+        hit ?? (prompt !== undefined && miss !== undefined ? prompt - miss : undefined),
+      );
+      observeFloor(
+        "uncached",
+        miss ?? (prompt !== undefined && hit !== undefined ? prompt - hit : undefined),
+      );
+    },
     preparePartition(
       prior: Usage | undefined,
       fresh: Usage | undefined,
       declared: string | undefined,
       aliases: Usage | undefined,
     ) {
-      const prompt = fresh && confirmedPromptTokens(fresh);
+      const prompt = snapshotPrompt(fresh, declared, aliases);
       const changed =
-        (declared !== undefined && partitionTotal !== undefined && partitionTotal !== declared) ||
-        (prompt !== undefined &&
-          previous.prompt !== undefined &&
-          BigInt(prompt) !== previous.prompt);
+        started &&
+        ((declared !== undefined && partitionTotal !== undefined && partitionTotal !== declared) ||
+          (prompt !== undefined && previous.prompt !== undefined && prompt !== previous.prompt));
       const first = !started;
       started = true;
-      if (first && prior) {
-        const miss = declaredCacheMiss(prior);
-        provisionalMiss = miss !== undefined;
-        remember("uncached", count(miss));
-        remember("cached", count(prior.cached_input_tokens));
-        remember("prompt", count(confirmedPromptTokens(prior)));
-      }
+      if (first && prior) provisionalMiss = declaredCacheMiss(prior) !== undefined;
       if (changed) {
         needsPartition = previous.cached !== undefined || previous.uncached !== undefined;
         hasFinalMiss = false;
@@ -99,7 +136,7 @@ export function createOpenAIStreamTotals() {
       if (first && declared === undefined && completesSplitPrompt(prior, fresh)) return false;
       return first || changed;
     },
-    assertPartition(raw: Usage | undefined, usage: Usage | undefined) {
+    validatePartition(raw: Usage | undefined, usage: Usage | undefined) {
       if (!started) return;
       if (
         needsPartition ||
@@ -116,6 +153,17 @@ export function createOpenAIStreamTotals() {
         prompt < (previous.prompt ?? 0n)
       )
         throw usageTotalConflict("openai");
+      const evidence = providerInputs.get(usage);
+      if (
+        usage.cached_input_tokens === undefined &&
+        evidence &&
+        (previous.cached || previous.uncached)
+      ) {
+        evidence.partitionFloor = {
+          ...(previous.cached && { cached_input_tokens: String(previous.cached) }),
+          ...(previous.uncached && { input_tokens: String(previous.uncached) }),
+        };
+      }
     },
     get total() {
       return total ?? inlineTotal;

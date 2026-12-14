@@ -14,6 +14,15 @@ export type ChatFinishEvidence = { index: number; reason: string };
 
 type Sequence = Omit<TokenizerSequence, "text"> & { fragments: string[] };
 
+export function isPlainChatMessage(message: Record<string, unknown>) {
+  return Object.entries(message).every(
+    ([key, value]) =>
+      (key === "role" && value === "assistant") ||
+      (key === "content" && (value === null || typeof value === "string")) ||
+      (key === "refusal" && value === null),
+  );
+}
+
 export class TokenizerOutputCapture {
   private readonly groups = new Map<string, Sequence>();
   private readonly chatFinish = new Map<number, string | null>();
@@ -28,12 +37,7 @@ export class TokenizerOutputCapture {
 
   observeChatFields(message: Record<string, unknown>) {
     if (!this.plainChat) return;
-    this.plainChat = Object.entries(message).every(
-      ([key, value]) =>
-        (key === "role" && value === "assistant") ||
-        (key === "content" && (value === null || typeof value === "string")) ||
-        (key === "refusal" && value === null),
-    );
+    this.plainChat = isPlainChatMessage(message);
   }
 
   get isPlainChat() {

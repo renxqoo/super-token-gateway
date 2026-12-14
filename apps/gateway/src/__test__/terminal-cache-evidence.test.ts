@@ -337,3 +337,216 @@ test.each(["hit", "miss"])(
       }
   },
 );
+
+test.each(["hit", "miss", "details"])(
+  "symptom: a new total and output cannot replace a prompt-only snapshot with a fresh %s",
+  async (field) => {
+    for (const prompt of [15, 16, 19]) {
+      const hit = prompt - 5;
+      const partition =
+        field === "hit"
+          ? { prompt_cache_hit_tokens: hit }
+          : field === "miss"
+            ? { prompt_cache_miss_tokens: 5 }
+            : { prompt_tokens_details: { cached_tokens: hit } };
+      const result = await invokeInference(
+        sourceFrames(
+          [
+            chat({ content: "ok" }),
+            chat({}, "stop"),
+            chatTail({ prompt_tokens: 16, completion_tokens: 3, prompt_cache_miss_tokens: 5 }),
+            chatTail({ total_tokens: prompt + 4, completion_tokens: 4, ...partition }),
+          ],
+          true,
+        ),
+        { ...options, upstreamKind: "deepseek", customerRates: cacheRates },
+      );
+      if (prompt < 16) {
+        expect(result.finalized).toEqual(["UNKNOWN"]);
+        expect(result.wire).toContain("usage_alias_conflict");
+      } else {
+        expect(result.settledUsages, result.wire).toEqual([
+          { input_tokens: "5", cached_input_tokens: String(hit), output_tokens: "4" },
+        ]);
+      }
+    }
+  },
+);
+
+test.each([
+  { samples: [{ prompt_tokens: 10, prompt_cache_hit_tokens: 6 }], bad: [10, 7], good: [10, 6] },
+  {
+    samples: [{ prompt_tokens: 10, prompt_tokens_details: { cached_tokens: 6 } }],
+    bad: [10, 7],
+    good: [10, 6],
+  },
+  {
+    samples: [{ prompt_cache_miss_tokens: 4 }, { prompt_cache_miss_tokens: 3 }],
+    bad: [10, 7],
+    good: [10, 6],
+  },
+  {
+    samples: [{ prompt_cache_hit_tokens: 7 }, { prompt_cache_hit_tokens: 6 }],
+    bad: [10, 6],
+    good: [10, 7],
+  },
+  { samples: [{ prompt_tokens: 11 }, { prompt_tokens: 10 }], bad: [10, 6], good: [11, 6] },
+] as const)(
+  "symptom: a stream loses cumulative prompt or partition bounds from %j",
+  async ({ samples, bad, good }) => {
+    for (const valid of [true, false]) {
+      const [prompt, hit] = valid ? good : bad;
+      const result = await invokeInference(
+        sourceFrames(
+          [
+            ...samples.map((usage) => ({ ...chat({ content: "text" }), usage })),
+            chat({}, "stop"),
+            chatTail({ prompt_tokens: prompt, prompt_cache_hit_tokens: hit, completion_tokens: 3 }),
+          ],
+          true,
+        ),
+        { ...options, upstreamKind: "deepseek", customerRates: cacheRates },
+      );
+      if (valid) {
+        expect(result.settledUsages, result.wire).toEqual([
+          {
+            input_tokens: String(prompt - hit),
+            cached_input_tokens: String(hit),
+            output_tokens: "3",
+          },
+        ]);
+      } else {
+        expect(result.finalized, result.wire).toEqual(["UNKNOWN"]);
+        expect(result.wire).toContain("usage_alias_conflict");
+        expect(result.settledUsages).toEqual([]);
+      }
+    }
+  },
+);
+
+test.each([false, true])(
+  "symptom: incomplete usage permits pending delivery of non-text or non-assistant replies, stream=%s",
+  async (stream) => {
+    for (const extra of [
+      { refusal: null },
+      { refusal: "blocked" },
+      { audio: { id: "audio", data: "YXNk", expires_at: 7, transcript: "ok" } },
+      { role: "user" },
+    ]) {
+      const message = { role: "assistant", content: "ok", ...extra };
+      const body = stream
+        ? sourceFrames([chat(message), chat({}, "stop")], true)
+        : JSON.stringify({ choices: [{ index: 0, message, finish_reason: "stop" }] });
+      const result = await invokeInference(body, {
+        ...options,
+        stream,
+        upstreamKind: "deepseek",
+        customerRates: cacheRates,
+      });
+      const allowed = extra.refusal === null;
+      if (stream) expect(result.wire.includes("[DONE]"), result.wire).toBe(allowed);
+      else expect(result.status, result.wire).toBe(allowed ? 200 : 502);
+      if (!allowed) expect(result.wire).toContain("invalid_upstream_usage");
+      expect(result.settledUsages).toEqual([]);
+      expect(result.finalized).toEqual(["UNKNOWN"]);
+    }
+  },
+);
+
+test.each([null, "bad", {}, { total_tokens: 0 }, { total_tokens: 15 }].map((usage) => ({ usage })))(
+  "symptom: an unusable Chat usage trailer is treated as omitted and ends successfully, %j",
+  async ({ usage }) => {
+    const result = await invokeInference(
+      sourceFrames([chat({ content: "ok" }), chat({}, "stop"), { choices: [], usage }], true),
+      { ...options, upstreamKind: "deepseek", customerRates: cacheRates },
+    );
+    expect(result.wire.includes("[DONE]"), result.wire).toBe(usage === null);
+    if (usage !== null) expect(result.wire).toContain("invalid_upstream_usage");
+    expect(result.settledUsages).toEqual([]);
+    expect(result.finalized).toEqual(["UNKNOWN"]);
+  },
+);
+
+test.each(["cached_input_tokens", "input_tokens"] as const)(
+  "symptom: clearing the provisional %s alias removes its lower bound",
+  async (target) => {
+    const final = target === "cached_input_tokens" ? 13 : 6;
+    for (const count of [final - 1, final, final + 1]) {
+      const result = await invokeInference(
+        sourceFrames(
+          [
+            { ...chat({ content: "ok" }), billing: { count } },
+            chat({}, "stop"),
+            chatTail({ total_tokens: 23, completion_tokens: 4, miss: 6 }),
+          ],
+          true,
+        ),
+        {
+          ...options,
+          customerRates: cacheRates,
+          upstreamConfig: {
+            ...passthrough,
+            base_dialect: "openai_chat",
+            usage_cache_partition: { hit_field: "hit", miss_field: "miss" },
+            usage_aliases: [{ target, source_path: "billing.count" }],
+          },
+        },
+      );
+      if (count > final) {
+        expect(result.finalized, result.wire).toEqual(["UNKNOWN"]);
+        expect(result.wire).toContain("usage_alias_conflict");
+      } else {
+        expect(result.settledUsages, result.wire).toEqual([
+          { input_tokens: "6", cached_input_tokens: "13", output_tokens: "4" },
+        ]);
+      }
+    }
+  },
+);
+
+test.each([
+  { usage: { prompt_tokens: 10, hit: 6 } },
+  { usage: { prompt_tokens: 10, miss: 4 } },
+  { usage: { prompt_tokens: 10 }, billing: { cached: 6 } },
+  { usage: { total_tokens: 11, completion_tokens: 1, hit: 6 } },
+  { usage: { total_tokens: 11, completion_tokens: 1, miss: 4 } },
+  { usage: { hit: 6, miss: 4 } },
+  { usage: { prompt_tokens: 10 }, billing: { uncached: 4 } },
+  { usage: { total_tokens: 11, completion_tokens: 1 }, billing: { cached: 6 } },
+  { usage: { total_tokens: 11, completion_tokens: 1 }, billing: { uncached: 4 } },
+])("equivalent provisional evidence %j constrains both final cache counters", async (sample) => {
+  for (const hit of [5, 6, 7])
+    for (const miss of [3, 4, 5])
+      for (const total of [{ prompt_tokens: hit + miss }, { total_tokens: hit + miss + 3 }])
+        for (const split of [{ hit }, { miss }]) {
+          const final = { ...total, ...split, completion_tokens: 3 };
+          const result = await invokeInference(
+            sourceFrames(
+              [{ ...chat({ content: "a" }), ...sample }, chat({}, "stop"), chatTail(final)],
+              true,
+            ),
+            {
+              ...options,
+              customerRates: cacheRates,
+              upstreamConfig: {
+                ...passthrough,
+                base_dialect: "openai_chat",
+                usage_cache_partition: { hit_field: "hit", miss_field: "miss" },
+                usage_aliases: [
+                  { target: "cached_input_tokens", source_path: "billing.cached" },
+                  { target: "input_tokens", source_path: "billing.uncached" },
+                ],
+              },
+            },
+          );
+          const detail = JSON.stringify({ sample, final, wire: result.wire });
+          if (hit < 6 || miss < 4) {
+            expect(result.finalized, detail).toEqual(["UNKNOWN"]);
+            expect(result.wire, detail).toContain("usage_alias_conflict");
+          } else {
+            expect(result.settledUsages, detail).toEqual([
+              { input_tokens: String(miss), cached_input_tokens: String(hit), output_tokens: "3" },
+            ]);
+          }
+        }
+});

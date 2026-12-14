@@ -220,6 +220,7 @@ export {
   streamUsageForSettlement,
   withoutOutputUsage,
   confirmedPromptTokens,
+  observedPartitionFloor,
 } from "./protocol/usage-input.ts";
 export {
   encodeTokenCount,

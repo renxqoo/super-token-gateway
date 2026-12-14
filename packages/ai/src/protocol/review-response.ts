@@ -1,3 +1,4 @@
+import { isPlainChatMessage } from "./plaintext.ts";
 import { ModelError, optionalObject } from "../values/errors.ts";
 import { geminiMediaKind, hasMediaUsage } from "./usage-modalities.ts";
 import { isExtendedClientToolCall } from "./responses-tools.ts";
@@ -383,8 +384,7 @@ export function optionalChatUsage(body: Record<string, unknown>, usage: Usage | 
     choice.message?.role !== "assistant" ||
     typeof choice.message?.content !== "string" ||
     !choice.message.content ||
-    choice.message.tool_calls ||
-    choice.message.function_call
+    !isPlainChatMessage(choice.message)
   )
     return false;
   if (!usage) return body.usage === undefined;

@@ -266,3 +266,181 @@ test("symptom: downstream cancellation while registering delivery leaves a known
     await p.close();
   }
 });
+
+test.each([false, true])(
+  "symptom: enabling credit rejects a fully funded cache-priced Chat request, failover=%s",
+  async (failover) => {
+    const fallback = failover ? fakeUpstream("backup") : undefined;
+    const p = await createConversationFixture(fallback ? { fallback } : {});
+    try {
+      if (fallback) p.upstream.set({ status: 429 });
+      const target = fallback ?? p.upstream;
+      const { ledger } = p.runtime;
+      const limits = failover ? ["1"] : ["0", "1", "1000", "0"];
+      for (const [version, limit] of limits.entries()) {
+        await ledger.configureWalletCredit({
+          billing_account_id: p.f.billingAccountId,
+          currency: "USD",
+          expected_version: String(version),
+          credit_limit_atoms: limit,
+        });
+        target.set({
+          unaryBody: {
+            choices: [
+              { index: 0, message: { role: "assistant", content: "reply" }, finish_reason: "stop" },
+            ],
+            usage: { prompt_tokens: 10, prompt_cache_hit_tokens: 6, completion_tokens: 5 },
+          },
+        });
+        const response = await p.f.chat(false);
+        expect(response.status, JSON.stringify({ limit, body: await response.text() })).toBe(200);
+        const id = response.headers.get("x-request-id")!;
+        if (limit === "0") await p.delivered(id);
+        const { charge, hold } = await p.read(id);
+        expect(charge?.customerAtoms).toBe("21");
+        expect(hold?.supplierHolds).toHaveLength(failover ? 2 : 1);
+        expect(hold?.deliveryWrite?.write_result ?? null).toBe(limit === "0" ? "completed" : null);
+      }
+      expect(await p.f.charges()).toMatchObject({
+        n: limits.length,
+        atoms: failover ? "21" : "84",
+      });
+      expect(await ledger.auditConservation()).toMatchObject({ ok: true });
+    } finally {
+      await p.close();
+      await fallback?.server.stop(true);
+    }
+  },
+);
+
+test("symptom: concurrent settlement mixes a pending hold with a committed charge in one billing lookup", async () => {
+  const p = await createConversationFixture();
+  let lookup: ReturnType<typeof p.read> | undefined;
+  try {
+    const response = await p.f.chat(false);
+    expect(response.status, await response.text()).toBe(200);
+    const request_id = response.headers.get("x-request-id")!;
+    const hold = await p.delivered(request_id);
+    const attempt = hold.supplierHolds[0]!;
+    const { ledger } = p.runtime;
+    await db.begin(async (tx) => {
+      await tx`LOCK TABLE public.fx_rate_versions IN ACCESS EXCLUSIVE MODE`;
+      lookup = p.read(request_id);
+      const until = performance.now() + 4000;
+      for (;;) {
+        const [waiting] = await tx`SELECT 1 FROM pg_locks WHERE NOT granted
+          AND relation='public.fx_rate_versions'::regclass AND database=(SELECT oid FROM pg_database WHERE datname=current_database())
+          AND pg_backend_pid()=ANY(pg_blocking_pids(pid))`;
+        if (waiting) break;
+        if (performance.now() >= until) throw new Error("Billing lookup did not reach the FX read");
+      }
+      await ledger.resolveRequest({
+        request_id,
+        action: "SETTLE",
+        actor: "finance",
+        reason: "verified usage",
+        operation_id: crypto.randomUUID(),
+        expected_sequence: hold.meteringSequence,
+        evidence_ref: request_id,
+        billing_price_id: attempt.customer_price_version_id!,
+        supplier_cost_atoms: "9",
+        usage: { input_tokens: "4", cached_input_tokens: "6", output_tokens: "5" },
+      });
+    });
+    const pending = await lookup!;
+    expect(pending.hold?.state).toBe("UNKNOWN");
+    expect(pending.charge).toBeNull();
+    expect(pending.entries).toHaveLength(0);
+    const settled = await p.read(request_id);
+    expect(settled.hold?.state).toBe("SETTLED");
+    expect(settled.charge?.customerAtoms).toBe("21");
+    expect(settled.entries.length).toBeGreaterThan(0);
+    expect(await p.f.charges()).toMatchObject({ n: 1, atoms: "21" });
+  } finally {
+    try {
+      await lookup;
+    } finally {
+      await p.close();
+    }
+  }
+});
+
+test.each(["hit", "miss"])(
+  "symptom: a receipt after pending SSE delivery can understate the observed cache %s",
+  async (field) => {
+    const p = await createConversationFixture();
+    try {
+      const { ledger } = p.runtime;
+      const frames = [
+        {
+          choices: [
+            { index: 0, delta: { role: "assistant", content: "reply" }, finish_reason: null },
+          ],
+          usage: { [`prompt_cache_${field}_tokens`]: 6 },
+        },
+        { choices: [{ index: 0, delta: {}, finish_reason: "stop" }] },
+        { choices: [], usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 } },
+      ];
+      p.upstream.set({
+        streamFrames:
+          frames.map((frame) => "data: " + JSON.stringify(frame) + "\n\n").join("") +
+          "data: [DONE]\n\n",
+      });
+      for (const count of [6, 7, 5]) {
+        const response = await p.f.chat(true);
+        expect((await response.text()).trimEnd()).toEndWith("data: [DONE]");
+        const request_id = response.headers.get("x-request-id")!;
+        const hold = await p.delivered(request_id);
+        const attempt = hold.supplierHolds[0]!;
+        const hit = field === "hit" ? count : 10 - count;
+        const usage = {
+          input_tokens: String(10 - hit),
+          cached_input_tokens: String(hit),
+          output_tokens: "5",
+        };
+        if (count < 6)
+          await expect(
+            ledger.resolveRequest({
+              request_id,
+              actor: "finance",
+              reason: "checked",
+              evidence_ref: request_id,
+              action: "SETTLE",
+              billing_price_id: attempt.customer_price_version_id!,
+              supplier_cost_atoms: "9",
+              usage,
+              operation_id: crypto.randomUUID(),
+              expected_sequence: hold.meteringSequence,
+            }),
+          ).rejects.toMatchObject({ code: "reconcile_required_conflict" });
+        expect(
+          await ledger.submitReconciliationReceipt({
+            request_id,
+            attempt_id: attempt.attempt_id,
+            channel_id: p.channelId,
+            account_id: p.supplierId,
+            currency: "USD",
+            provider_request_id: request_id,
+            match_reason: "verified",
+            actor: "supplier",
+            evidence_ref: request_id,
+            verdict: "FINAL",
+            supplier_cost_atoms: "9",
+            customer_usage: usage,
+          }),
+        ).toMatchObject({ status: "accepted" });
+        await ledger.processReconciliation(5);
+        const bill = await p.read(request_id);
+        if (count < 6) {
+          expect(bill.hold?.state).toBe("UNKNOWN");
+          expect(bill.charge).toBeNull();
+          const cases = await ledger.queryReconciliationCases({ request_id, filter: "review" });
+          expect(cases.data[0]?.receipts[0]?.state).toBe("REVIEW");
+        } else expect(bill.charge?.customerAtoms).toBe(String(15 + hit));
+      }
+      expect(await ledger.auditConservation()).toMatchObject({ ok: true });
+    } finally {
+      await p.close();
+    }
+  },
+);

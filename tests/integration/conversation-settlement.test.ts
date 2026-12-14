@@ -223,16 +223,21 @@ test("concurrent deadline sweeps release only the customer and late supplier evi
   }
 });
 
-test.each(["none", "required", "response id"] as const)(
+test.each(["none", "required", "response id", "channel required"] as const)(
   "a partial release preserves the original waiver threshold and respects supplier evidence (%s)",
   async (evidence) => {
     const p = await createConversationFixture({
+      ...(evidence === "channel required" && {
+        channelConfig: { reconciliation_evidence_required: true },
+      }),
       adapterOverrides:
-        evidence === "required"
-          ? { reconciliation_evidence_required: true }
-          : evidence === "response id"
-            ? { reconciliation_response_id_path: "id", reconciliation_evidence_required: false }
-            : {},
+        evidence === "channel required"
+          ? { reconciliation_evidence_required: false }
+          : evidence === "required"
+            ? { reconciliation_evidence_required: true }
+            : evidence === "response id"
+              ? { reconciliation_response_id_path: "id", reconciliation_evidence_required: false }
+              : {},
     });
     try {
       const { ledger } = p.runtime;
@@ -429,14 +434,15 @@ test("NOT_EXECUTED cannot clear a customer or supplier reservation after deliver
   }
 });
 
-test.each([false, true])(
-  "failover keeps the original customer contract (compatible=%s)",
-  async (compatible) => {
+test.each(["both", "primary only", "backup only"])(
+  "failover keeps the original customer contract when paired evidence is required on %s",
+  async (paired) => {
+    const compatible = paired === "both";
     const backup = fakeUpstream("fallback");
     const p = await createConversationFixture({
       fallback: backup,
       adapterOverrides: (index) =>
-        index === 1 && !compatible
+        (index === 1 && paired === "primary only") || (index === 0 && paired === "backup only")
           ? { usage_cache_partition: { hit_field: "prompt_cache_hit_tokens" } }
           : {},
     });
@@ -587,6 +593,70 @@ test("supplier decisions cannot settle from a stale page or reuse an operation f
     expect((await ledger.getSupplierBalance(p.supplierId, "USD")).spent_atoms).toBe("18");
     expect(await ledger.auditConservation()).toMatchObject({ ok: true });
   } finally {
+    await p.close();
+  }
+});
+
+test("a hot wallet uses its current credit policy even when another ledger changes it during a lease", async () => {
+  const p = await createConversationFixture();
+  const ledger = createLedgerEngine(db, {
+    leaseIdleReleaseMs: 60_000,
+    leaseTtlMs: 60_000,
+    batchWindowMs: 2,
+  });
+  try {
+    const input = () => ({
+      request_id: crypto.randomUUID(),
+      attempt_id: crypto.randomUUID(),
+      billing_account_id: p.f.billingAccountId,
+      currency: "USD",
+      operation: "chat" as const,
+      model: p.f.model,
+      idempotency_key: null,
+      fingerprint: "",
+      customer_atoms: "320",
+      supplier_account_id: p.supplierId,
+      supplier_channel_id: p.channelId,
+      supplier_currency: "USD",
+      supplier_atoms: "320",
+      expires_at: new Date(Date.now() + 60_000).toISOString(),
+      usage_authorization: {
+        hosted_tools: {},
+        cache_evidence: "required" as const,
+        conversation_v1: {
+          transport: "json" as const,
+          adapter_version_id: String(p.f.channels[0]!.adapter_version_id),
+          upstream_model: "m",
+        },
+      },
+    });
+    const warm = Array.from({ length: 16 }, input);
+    const acquired = await Promise.all(warm.map((item) => ledger.acquireHold(item)));
+    for (const result of acquired) expect(result).toMatchObject({ ok: true });
+    await Promise.all(warm.map((item) => ledger.releaseHold(item.request_id)));
+    for (const [index, limit] of ["0", "1", "0"].entries()) {
+      if (index > 0)
+        await p.runtime.ledger.configureWalletCredit({
+          billing_account_id: p.f.billingAccountId,
+          currency: "USD",
+          expected_version: String(index - 1),
+          credit_limit_atoms: limit,
+        });
+      const next = input();
+      const result = await ledger.acquireHold(next);
+      expect(result).toMatchObject({ ok: true, replayed: false });
+      if (!result.ok || result.replayed) throw new Error("Expected a new authorization");
+      const hold = (await p.read(next.request_id)).hold!;
+      if (index === 0) expect(hold.walletLeaseId).toBeTruthy();
+      const auth = hold.supplierHolds[0]!.usage_authorization;
+      expect(auth?.cache_evidence).toBe("required");
+      expect(Boolean(auth?.conversation_v1)).toBe(limit === "0");
+      expect(Boolean(result.conversation_settlement)).toBe(limit === "0");
+      expect(await ledger.releaseHold(next.request_id)).toBe(true);
+    }
+    expect(await ledger.auditConservation()).toMatchObject({ ok: true });
+  } finally {
+    await ledger.drain();
     await p.close();
   }
 });

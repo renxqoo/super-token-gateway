@@ -1,4 +1,15 @@
+import type { UsageAuthorization } from "@gateway/ai";
 import type { Usage } from "@gateway/ai/values";
+
+export type SettlementAuthorization = UsageAuthorization & {
+  cache_evidence?: "required";
+  conversation_v1?: {
+    transport: "json" | "sse";
+    waiver_without_lookup?: true;
+    adapter_version_id: string;
+    upstream_model: string;
+  };
+};
 
 export type DeliveryWrite = {
   attempt_id: string;
@@ -9,6 +20,7 @@ export type DeliveryWrite = {
   due_at: string;
   transport: "json" | "sse";
   prompt_tokens?: string;
+  partition_floor?: Pick<Usage, "input_tokens" | "cached_input_tokens">;
   reasoning_tokens?: string;
   output_tokens?: string;
   missing_dimensions?: string[];

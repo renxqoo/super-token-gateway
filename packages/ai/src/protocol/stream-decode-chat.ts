@@ -4,7 +4,12 @@ import { hasChatToolDelta } from "./sse.ts";
 import { readChatCitations } from "./response-citations.ts";
 import { finishReason } from "./finish.ts";
 import { readUpstreamRefusal, type Completion } from "./response.ts";
-import { observeChatContent, observePlaintext, observeToolPlaintext } from "./plaintext.ts";
+import {
+  isPlainChatMessage,
+  observeChatContent,
+  observePlaintext,
+  observeToolPlaintext,
+} from "./plaintext.ts";
 import type { StreamDecoder, StreamDecoderContext, StreamNonTextOutput } from "./stream-decode.ts";
 
 export function createChatStreamDecoder({
@@ -39,12 +44,7 @@ export function createChatStreamDecoder({
         if (rawDelta !== null && typeof rawDelta === "object" && !Array.isArray(rawDelta)) {
           const d = rawDelta as Record<string, unknown>;
           metering.observeChatDelta(
-            choices.length === 1 &&
-              !d.tool_calls &&
-              !d.function_call &&
-              !d.audio &&
-              !d.refusal &&
-              (d.content === null || d.content === undefined || typeof d.content === "string"),
+            choices.length === 1 && isPlainChatMessage(d),
             typeof d.content === "string" && d.content.length > 0,
           );
           observed.capture?.observeChatFields(d);

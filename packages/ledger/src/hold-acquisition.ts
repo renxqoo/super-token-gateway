@@ -63,6 +63,7 @@ export function createHoldAcquirer(
       const slSet = new Set<string>();
       const keySet = new Set<string>();
       const requestIds: string[] = [];
+      const conversationIds: string[] = [];
       const billingAccountIds: string[] = [];
       const walletIds: string[] = [];
       const apiKeyIds: (string | null)[] = [];
@@ -86,6 +87,7 @@ export function createHoldAcquirer(
         slSet.add(slId);
         if (inp.api_key_id) keySet.add(inp.api_key_id);
         requestIds.push(inp.request_id);
+        if (x.attempt.usage_authorization?.conversation_v1) conversationIds.push(inp.request_id);
         billingAccountIds.push(inp.billing_account_id);
         walletIds.push(x.walletLease.walletId);
         apiKeyIds.push(inp.api_key_id ?? null);
@@ -136,11 +138,18 @@ export function createHoldAcquirer(
             ), checked AS MATERIALIZED (
               SELECT ARRAY(
                 SELECT item.request_id
-                FROM unnest(${requestIds}::uuid[], ${apiKeyIds}::uuid[], ${billingAccountIds}::uuid[])
-                  AS item(request_id, key_id, billing_account_id)
+                FROM unnest(${requestIds}::uuid[], ${apiKeyIds}::uuid[], ${billingAccountIds}::uuid[], ${walletIds}::uuid[])
+                  AS item(request_id, key_id, billing_account_id, wallet_id)
                 LEFT JOIN locked_keys k ON k.id = item.key_id
                 LEFT JOIN public.enterprise_accounts e ON e.billing_account_id = item.billing_account_id
-                WHERE e.billing_account_id IS NOT NULL OR (
+                WHERE e.billing_account_id IS NOT NULL
+                  ${
+                    conversationIds.length
+                      ? db`OR (item.request_id = ANY(${conversationIds}::uuid[])
+                    AND EXISTS (SELECT FROM public.wallets w WHERE w.id=item.wallet_id AND w.credit_limit_atoms>0))`
+                      : db``
+                  }
+                  OR (
                   item.key_id IS NOT NULL
                   AND (k.billing_account_id IS DISTINCT FROM item.billing_account_id OR k.spend_limit_atoms IS NOT NULL)
                 )
@@ -220,6 +229,7 @@ export function createHoldAcquirer(
         held_atoms: x.customerAtoms.toString(),
         credit_atoms: "0",
         supplier_cell: x.supplierLease.cell,
+        ...(x.attempt.usage_authorization?.conversation_v1 && { conversation_settlement: true }),
       };
     }
     return out;

@@ -8,6 +8,7 @@ export type PendingDelivery = Pick<
   | "attempt_id"
   | "leased"
   | "prompt_tokens"
+  | "partition_floor"
   | "output_tokens"
   | "reasoning_tokens"
   | "missing_dimensions"

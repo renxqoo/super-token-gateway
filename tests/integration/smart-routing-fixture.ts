@@ -187,6 +187,7 @@ export async function setup(
     operation?: "chat" | "responses" | "messages" | "speech" | "images" | "image_edits";
     providerKind?: "openai" | "anthropic" | "gemini";
     adapterVersionId?: string;
+    channelConfig?: AdapterOverrides;
     adapterOverrides?: AdapterOverrides | ((index: number) => AdapterOverrides | undefined);
     cachedInputPrice?: boolean;
     prices?: { customer: TestPrice; supplier: TestPrice };
@@ -232,6 +233,7 @@ export async function setup(
     channels.push(
       await call("PUT", "/internal/v1/channels", {
         account_id: account.id,
+        ...(opts.channelConfig && { adapter_config: opts.channelConfig }),
         adapter_version_id: opts.adapterVersionId ?? builtinAdapterVersionId(providerKind),
         name: `${u.label}-${tag}`,
         base_url: `${u.url}/${providerKind}`,

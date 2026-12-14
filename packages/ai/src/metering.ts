@@ -323,13 +323,6 @@ export function hostedToolCallLimit(
 }
 
 export type UsageAuthorization = {
-  cache_evidence?: "required";
-  conversation_v1?: {
-    transport: "json" | "sse";
-    waiver_without_lookup?: true;
-    adapter_version_id: string;
-    upstream_model: string;
-  };
   output_tokens?: string;
   pricing_attributes?: Record<string, string>;
   hosted_tools: Partial<Record<HostedToolDimension, string | null>>;

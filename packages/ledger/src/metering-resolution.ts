@@ -66,6 +66,9 @@ export function matchesDeliveryUsage(
   return (
     usage?.input_tokens !== undefined &&
     usage.cached_input_tokens !== undefined &&
+    BigInt(usage.input_tokens) >= BigInt(write.partition_floor?.input_tokens ?? "0") &&
+    BigInt(usage.cached_input_tokens) >=
+      BigInt(write.partition_floor?.cached_input_tokens ?? "0") &&
     BigInt(usage.input_tokens) + BigInt(usage.cached_input_tokens) === BigInt(write.prompt_tokens)
   );
 }

@@ -18,7 +18,7 @@ import {
 import { getBuiltinProvider, PluginPipelineEngine } from "@gateway/plugin-engine";
 import type { GatewayConfig } from "../config.ts";
 import type { PricingSpec } from "@gateway/kernel";
-import type { Operation, Usage } from "@gateway/ai/values";
+import type { Operation } from "@gateway/ai/values";
 import { handleInferenceRequest } from "../proxy.ts";
 import type { ProxyDependencies } from "../inference/types.ts";
 import {
@@ -497,7 +497,6 @@ export async function invokeInference(
   const finalized: string[] = [];
   const deliveryReviews: NonNullable<Parameters<ProxyDependencies["ledger"]["markUnknown"]>[5]>[] =
     [];
-  const settledUsages: Usage[] = [];
   const settledInputs: CommitTerminalInput[] = [];
   let dispatches = 0;
   let holds = 0;
@@ -521,10 +520,14 @@ export async function invokeInference(
       requestedCustomerAtoms = input.customer_atoms;
       requestedSupplierAtoms = input.supplier_atoms;
       holdExpiresAt = input.expires_at;
-      if (cancelBeforeDispatch) {
-        controller.abort(new Error("Client disconnected before upstream dispatch"));
-      }
-      return { ok: true, replayed: false, request_id: "req", held_atoms: heldAtoms };
+      if (cancelBeforeDispatch) controller.abort(new Error("Client disconnected before dispatch"));
+      return {
+        ok: true,
+        replayed: false,
+        request_id: "req",
+        held_atoms: heldAtoms,
+        conversation_settlement: !!holdAuthorization?.conversation_v1,
+      };
     },
     async findIdempotentHold(
       account: string,
@@ -544,7 +547,6 @@ export async function invokeInference(
     async commitTerminal(input: CommitTerminalInput) {
       if (failSettlement) throw new Error("Settlement unavailable");
       finalized.push("SETTLED");
-      settledUsages.push(input.usage);
       settledInputs.push(input);
       if (cancelBridgeAt === "settlement") {
         atDisconnect.resolve();
@@ -777,7 +779,7 @@ export async function invokeInference(
       wire,
       finalized,
       deliveryReviews,
-      settledUsages,
+      settledUsages: settledInputs.map((input) => input.usage),
       settledInputs,
       transportCancelled,
       dispatches,

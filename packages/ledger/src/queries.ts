@@ -535,47 +535,54 @@ export function createLedgerQueries(db: SQL) {
     },
 
     async getRequestBilling(requestId: string, includeSettlementBasis = false) {
-      const [holds, charges] = await Promise.all([
-        orm
-          .select({ ...getTableColumns(billingHolds), currency: wallets.currency })
-          .from(billingHolds)
-          .innerJoin(wallets, eq(wallets.id, billingHolds.walletId))
-          .where(eq(billingHolds.requestId, requestId)),
-        orm
-          .select({
-            ...getTableColumns(billingCharges),
-            ...(includeSettlementBasis ? { settlementBasis: chargeSettlementBasisSelect() } : {}),
-            reviewedSupplierCostAtoms: sql<
-              string | null
-            >`${reviewedSupplierCostExpression()}::text`,
-            convertedSupplierCostAtoms: convertedSupplierCostExpression(),
-          })
-          .from(billingCharges)
-          .leftJoin(billingHolds, eq(billingHolds.requestId, billingCharges.requestId))
-          .where(eq(billingCharges.requestId, requestId)),
-      ]);
-      const ch = charges[0] ?? null;
-      const jids: string[] = [];
-      if (ch?.customerJournalId) jids.push(ch.customerJournalId);
-      if (ch?.supplierJournalId) jids.push(ch.supplierJournalId);
-      const entryWhere =
-        jids.length > 0
-          ? or(eq(ledgerEntries.requestId, requestId), inArray(ledgerEntries.journalId, jids))
-          : eq(ledgerEntries.requestId, requestId);
-      const entries = await orm
-        .select()
-        .from(ledgerEntries)
-        .where(entryWhere)
-        .orderBy(
-          asc(ledgerEntries.createdAt),
-          asc(ledgerEntries.journalId),
-          asc(ledgerEntries.ordinal),
-        );
-      return {
-        hold: holds[0] ?? null,
-        charge: ch,
-        entries,
-      };
+      return orm.transaction(
+        async (tx) => {
+          const [holds, charges] = await Promise.all([
+            tx
+              .select({ ...getTableColumns(billingHolds), currency: wallets.currency })
+              .from(billingHolds)
+              .innerJoin(wallets, eq(wallets.id, billingHolds.walletId))
+              .where(eq(billingHolds.requestId, requestId)),
+            tx
+              .select({
+                ...getTableColumns(billingCharges),
+                ...(includeSettlementBasis
+                  ? { settlementBasis: chargeSettlementBasisSelect() }
+                  : {}),
+                reviewedSupplierCostAtoms: sql<
+                  string | null
+                >`${reviewedSupplierCostExpression()}::text`,
+                convertedSupplierCostAtoms: convertedSupplierCostExpression(),
+              })
+              .from(billingCharges)
+              .leftJoin(billingHolds, eq(billingHolds.requestId, billingCharges.requestId))
+              .where(eq(billingCharges.requestId, requestId)),
+          ]);
+          const ch = charges[0] ?? null;
+          const jids: string[] = [];
+          if (ch?.customerJournalId) jids.push(ch.customerJournalId);
+          if (ch?.supplierJournalId) jids.push(ch.supplierJournalId);
+          const entryWhere =
+            jids.length > 0
+              ? or(eq(ledgerEntries.requestId, requestId), inArray(ledgerEntries.journalId, jids))
+              : eq(ledgerEntries.requestId, requestId);
+          const entries = await tx
+            .select()
+            .from(ledgerEntries)
+            .where(entryWhere)
+            .orderBy(
+              asc(ledgerEntries.createdAt),
+              asc(ledgerEntries.journalId),
+              asc(ledgerEntries.ordinal),
+            );
+          return {
+            hold: holds[0] ?? null,
+            charge: ch,
+            entries,
+          };
+        },
+        { isolationLevel: "repeatable read", accessMode: "read only" },
+      );
     },
   };
 }

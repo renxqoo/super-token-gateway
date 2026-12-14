@@ -7,6 +7,7 @@ import {
 
 type ProviderInputEvidence = {
   prompt: string | undefined;
+  partitionFloor?: Pick<Usage, "input_tokens" | "cached_input_tokens">;
   tool?: string | undefined;
   hit?: string | undefined;
   miss?: string | undefined;
@@ -81,6 +82,10 @@ export function streamUsageForSettlement(
   )
     return usage;
   return withoutOutputUsage(usage);
+}
+
+export function observedPartitionFloor(usage: Usage) {
+  return providerInputs.get(usage)?.partitionFloor;
 }
 
 export function confirmedPromptTokens(usage: Usage): string | undefined {

@@ -395,6 +395,9 @@ export function createTransactionalHoldBatch(
           effectiveOutputBound,
         );
 
+        if (wallet.credit_limit_atoms > 0n && supplierHold.usage_authorization)
+          delete supplierHold.usage_authorization.conversation_v1;
+
         newHolds.push({
           request_id: item.request_id,
           billing_account_id: item.billing_account_id,
@@ -483,6 +486,9 @@ export function createTransactionalHoldBatch(
           held_atoms: customerAtoms.toString(),
           credit_atoms: creditPart.toString(),
           supplier_cell: chosenCell.cell,
+          ...(supplierHold.usage_authorization?.conversation_v1 && {
+            conversation_settlement: true,
+          }),
           ...(hint && {
             funding_revision: await readSupplierFundingRevision(
               tx,

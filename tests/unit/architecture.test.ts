@@ -43,6 +43,7 @@ test("workspace dependencies remain strictly acyclic with zero legacy dual-track
         );
       }
       if (name === "ai" && !file.includes("__test__/")) {
+        expect(source, file).not.toMatch(/\b(?:conversation_v1|waiver_without_lookup)\b/);
         expect(source, file).not.toMatch(
           /\b(?:gemini-\d|claude-(?:sonnet|opus|haiku)|gpt-\d|o[134]-)/i,
         );
