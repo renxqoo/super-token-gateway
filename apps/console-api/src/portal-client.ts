@@ -231,7 +231,10 @@ export const portalScript = String.raw`
     const node = panel(activation ? "激活客户账号" : admin ? "平台管理员登录" : "登录工作区");
     node.classList.add("narrow");
     if (invite) node.append(el("p", "请使用邀请邮件对应的账号登录。", "muted"));
-    const fields = [["email", "邮箱", "email"], ["password", "密码", "password"]];
+    const fields = [
+      activation ? ["email", "邮箱", "email"] : ["email", "邮箱或用户名", "text"],
+      ["password", "密码", "password"],
+    ];
     if (activation) fields.splice(1, 0, ["display_name", "显示名", "text"]);
     if (activationEnterprise) fields.push([
       "confirm_enterprise_owner", "确认担任「" + activationEnterprise + "」的 OWNER", "checkbox",

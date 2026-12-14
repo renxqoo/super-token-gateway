@@ -170,7 +170,7 @@ describe('front-client portal flows', () => {
     }
   )
 
-  it('redirects unauthenticated visitors to /sign-in and signs in successfully', async () => {
+  it('redirects unauthenticated visitors to /sign-in and signs in with email', async () => {
     clientServer.on('POST /auth/login', () => ({
       body: {
         user: testSession.user,
@@ -183,12 +183,43 @@ describe('front-client portal flows', () => {
     }))
     const { screen, router } = await renderApp('/models')
     expect(router.state.location.pathname).toBe('/sign-in')
-    await userEvent.fill(screen.getByLabelText('邮箱'), 'dev@example.test')
+    await userEvent.fill(
+      screen.getByLabelText('邮箱或用户名'),
+      'dev@example.com'
+    )
     await userEvent.fill(screen.getByLabelText('密码'), 'secret-pass-123')
     await userEvent.click(screen.getByRole('button', { name: '登录' }))
     await vi.waitFor(() =>
       expect(useAuthStore.getState().session?.accessToken).toBe('tok_new')
     )
+    expect(clientServer.requestsTo('POST /auth/login')[0]?.body).toEqual({
+      email: 'dev@example.com',
+      password: 'secret-pass-123',
+    })
+  })
+
+  it('signs in on /sign-in with a non-email username', async () => {
+    clientServer.on('POST /auth/login', () => ({
+      body: {
+        user: testSession.user,
+        session_id: '40000000-0000-4000-8000-000000000002',
+        access_token: 'tok_user',
+        refresh_token: 'ref_user',
+        expires_at: '2026-12-10T00:00:00.000Z',
+        refresh_expires_at: '2027-01-01T00:00:00.000Z',
+      },
+    }))
+    const { screen } = await renderApp('/sign-in')
+    await userEvent.fill(screen.getByLabelText('邮箱或用户名'), 'jyzs-team')
+    await userEvent.fill(screen.getByLabelText('密码'), 'secret-pass-123')
+    await userEvent.click(screen.getByRole('button', { name: '登录' }))
+    await vi.waitFor(() =>
+      expect(useAuthStore.getState().session?.accessToken).toBe('tok_user')
+    )
+    expect(clientServer.requestsTo('POST /auth/login')[0]?.body).toEqual({
+      email: 'jyzs-team',
+      password: 'secret-pass-123',
+    })
   })
 
   it('renders model marketplace with override_applied pricing, endpoints health, and detail calculator', async () => {

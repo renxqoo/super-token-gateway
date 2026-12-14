@@ -57,7 +57,11 @@ function AuthShell({
 }
 
 const signInSchema = z.object({
-  email: emailSchema,
+  email: z
+    .string()
+    .trim()
+    .min(1, '请填写邮箱或用户名')
+    .max(200, '邮箱或用户名过长'),
   password: z.string().min(1, '请填写密码').max(128, '密码过长'),
 })
 
@@ -68,7 +72,7 @@ export function SignInPage({ redirect }: { redirect?: string }) {
   return (
     <AuthShell
       title='登录开发者控制台'
-      description='使用邮箱和密码登录以管理 API Keys、体验多协议 Playground 与查看用量账单。'
+      description='使用邮箱或用户名和密码登录以管理 API Keys、体验多协议 Playground 与查看用量账单。'
     >
       <ApiForm
         schema={signInSchema}
@@ -87,9 +91,9 @@ export function SignInPage({ redirect }: { redirect?: string }) {
               <TextField
                 control={control}
                 name='email'
-                label='邮箱'
-                type='email'
-                autoComplete='email'
+                label='邮箱或用户名'
+                type='text'
+                autoComplete='username'
               />
             </div>
             <div className='full'>

@@ -22,6 +22,25 @@ export function secureEqual(a: string, b: string): boolean {
 
 export const BILLING_ACCOUNT_API_KEY_LENGTH = 46;
 export const BILLING_ACCOUNT_API_KEY_PATTERN = /^sk_[A-Za-z0-9_-]{43}$/;
+export const LEGACY_ONEASTER_PERSONAL_KEY_PATTERN = /^sk-[A-Za-z0-9]{48}$/;
+export const LEGACY_ONEASTER_TEAM_KEY_PATTERN =
+  /^oatk_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}_[A-Za-z0-9_-]{43}$/;
+export const LEGACY_SHA256_VERIFIER_PREFIX = "sha256:";
+
+export function isValidInferenceApiKeyFormat(rawKey: string): boolean {
+  return (
+    BILLING_ACCOUNT_API_KEY_PATTERN.test(rawKey) ||
+    LEGACY_ONEASTER_PERSONAL_KEY_PATTERN.test(rawKey) ||
+    LEGACY_ONEASTER_TEAM_KEY_PATTERN.test(rawKey)
+  );
+}
+
+export function apiKeyVerifierForLookup(rawKey: string, pepper: string): string {
+  if (LEGACY_ONEASTER_TEAM_KEY_PATTERN.test(rawKey)) {
+    return `${LEGACY_SHA256_VERIFIER_PREFIX}${sha256(rawKey)}`;
+  }
+  return verifier(rawKey, pepper);
+}
 
 export function createKey(): string {
   return `sk_${randomBytes(32).toString("base64url")}`;

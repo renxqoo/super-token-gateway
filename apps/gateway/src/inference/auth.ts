@@ -7,10 +7,10 @@ import {
 import type { Operation } from "@gateway/ai/values";
 import type { ApiKeyRecord, ConfigSnapshot, BillingAccountRecord } from "@gateway/ledger";
 import {
+  apiKeyVerifierForLookup,
   clientAddress,
   inCidrs,
-  BILLING_ACCOUNT_API_KEY_PATTERN,
-  verifier,
+  isValidInferenceApiKeyFormat,
 } from "@gateway/runtime";
 import type { GatewayConfig } from "../config.ts";
 import { ProxyRuntimeState } from "../proxy-state.ts";
@@ -63,12 +63,12 @@ export function authenticateRequest(
 ): { key: ApiKeyRecord; billingAccount: BillingAccountRecord } {
   const rawKey = extractApiKey(c, operation);
   if (!rawKey) throw new GatewayError(401, "unauthorized", "Missing API key");
-  if (!BILLING_ACCOUNT_API_KEY_PATTERN.test(rawKey)) {
+  if (!isValidInferenceApiKeyFormat(rawKey)) {
     throw new GatewayError(401, "unauthorized", "Invalid API key");
   }
   const key = state
     ? state.lookupVerifiedKey(rawKey, snap, config.keyPepper)
-    : snap.keysByVerifier.get(verifier(rawKey, config.keyPepper));
+    : snap.keysByVerifier.get(apiKeyVerifierForLookup(rawKey, config.keyPepper));
   if (!key || !key.enabled) throw new GatewayError(401, "unauthorized", "Invalid API key");
   if (key.expires_at && Date.parse(key.expires_at) <= Date.now()) {
     throw new GatewayError(401, "key_expired", "API key has expired");

@@ -4,11 +4,13 @@ import {
   assertPublicWebhookDns,
   constantTimeEquals,
   fetchPublicWebhook,
+  hashPassword,
   isSafePublicWebhookUrl,
   LoginRateLimiter,
   maskSecret,
   normalizeAndValidateCidr,
   resolveClientIp,
+  verifyPassword,
 } from "../auth.ts";
 
 test("maskSecret handles empty, whitespace, short boundary, and standard keys", () => {
@@ -286,3 +288,17 @@ test.each([
     expect(await limiter.runPasswordWork(async () => "drained")).toBe("drained");
   },
 );
+
+test("symptom: verifyPassword against unsupported !locked hash returns false without throwing HTTP 500 and still verifies argon2id and bcrypt", async () => {
+  expect(await verifyPassword("any-password", "!locked")).toBe(false);
+  expect(await verifyPassword("any-password", "")).toBe(false);
+  expect(await verifyPassword("any-password", "plain-text-not-a-hash")).toBe(false);
+
+  const argonHash = await hashPassword("SecretPass123!");
+  expect(await verifyPassword("SecretPass123!", argonHash)).toBe(true);
+  expect(await verifyPassword("WrongPass123!", argonHash)).toBe(false);
+
+  const bcryptHash = await Bun.password.hash("LegacyPass123!", { algorithm: "bcrypt", cost: 4 });
+  expect(await verifyPassword("LegacyPass123!", bcryptHash)).toBe(true);
+  expect(await verifyPassword("WrongPass123!", bcryptHash)).toBe(false);
+});
