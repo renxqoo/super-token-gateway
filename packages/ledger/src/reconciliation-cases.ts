@@ -74,6 +74,7 @@ export function createReconciliationCases(db: SQL) {
             reconciliation_started_at: Date | null;
             reconciliation_reason: string | null;
             delivery_review: DeliveryReview | null;
+            metering_sequence: number | null;
             overdue: boolean;
             held_atoms: string;
             supplier_holds: SupplierHoldEntry[];
@@ -99,6 +100,7 @@ export function createReconciliationCases(db: SQL) {
                     WHERE entry->>'state'<>'RELEASED' ORDER BY n DESC LIMIT 1
                   )
               ),h.delivery_review) ELSE h.delivery_review END AS delivery_review, (${overdue}) AS overdue,
+            CASE WHEN h.supplier_holds->-1->'usage_authorization' ? 'conversation_v1' THEN h.metering_sequence END AS metering_sequence,
             h.held_atoms::text, h.supplier_holds, w.created_at AS waived_at,
             COALESCE((SELECT jsonb_agg(jsonb_build_object('attempt_id', r.attempt_id, 'state', r.state,
               'result', r.result, 'evidence_ref', r.evidence_ref)) FROM public.billing_reconciliation_receipts r WHERE r.request_id=h.request_id), '[]') AS receipts

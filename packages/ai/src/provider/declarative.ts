@@ -12,7 +12,8 @@ import {
   setExactProperty,
   trackExactChild,
 } from "../protocol/json.ts";
-import { readUsageQuantity, retainInputEvidence, validateUsageObject } from "../protocol/usage.ts";
+import { readUsageQuantity, validateUsageObject } from "../protocol/usage.ts";
+import { retainInputEvidence } from "../protocol/usage-input.ts";
 import type {
   BinaryResponseConfig,
   BodyTransformRule,

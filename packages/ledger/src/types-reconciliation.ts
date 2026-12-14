@@ -1,5 +1,19 @@
 import type { Usage } from "@gateway/ai/values";
 
+export type DeliveryWrite = {
+  attempt_id: string;
+  pending_sequence: number;
+  original_held_atoms?: string;
+  leased?: boolean;
+  write_result: "pending" | "completed" | "failed" | "unconfirmed";
+  due_at: string;
+  transport: "json" | "sse";
+  prompt_tokens?: string;
+  reasoning_tokens?: string;
+  output_tokens?: string;
+  missing_dimensions?: string[];
+};
+
 export type DeliveryReview = {
   reason: "NO_OUTPUT" | "UNCONFIRMED";
   usage?: Usage;
@@ -11,6 +25,10 @@ export type DeliveryReview = {
 };
 
 export type ResolveRequestInput = {
+  expected_sequence?: number;
+  operation_id?: string;
+  evidence_ref?: string;
+  scope?: "CUSTOMER" | "ALL";
   request_id: string;
   action: "OPEN_REVIEW" | NonNullable<DeliveryReview["decision"]>;
   billing_price_id?: string;

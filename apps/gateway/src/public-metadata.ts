@@ -12,6 +12,7 @@ import {
 import { formatAtomsToDecimal } from "@gateway/kernel";
 import {
   createInferenceRequestLogReader,
+  explainBilling,
   getApiKeySpend,
   type ModelRecord,
   type PriceVersionRecord,
@@ -546,8 +547,21 @@ export function registerPublicMetadataRoutes(publicApp: Hono, deps: PublicMetada
         throw new GatewayError(404, "not_found", "Generation not found");
       }
       const usage = (charge?.usage ?? {}) as Record<string, string | undefined>;
-      const totalCostAtoms = charge?.customerAtoms ?? hold?.heldAtoms ?? "0";
-      const totalCostDecimal = formatAtomsToDecimal(totalCostAtoms);
+      const prompt =
+        hold?.supplierHolds.at(-1)?.usage_authorization?.cache_evidence === "required" &&
+        usage.input_tokens !== undefined &&
+        usage.cached_input_tokens !== undefined
+          ? String(BigInt(usage.input_tokens) + BigInt(usage.cached_input_tokens))
+          : usage.input_tokens;
+      const pending = !charge && (hold?.state === "UNKNOWN" || !!hold?.deliveryWrite);
+      function count(value: string | undefined) {
+        if (value === undefined) return pending ? null : 0;
+        return Number.isSafeInteger(Number(value)) ? Number(value) : null;
+      }
+      const explanation = hold ? explainBilling(hold, charge) : null;
+      const totalCostAtoms = charge?.customerAtoms ?? explanation?.charged_atoms ?? null;
+      const totalCostDecimal =
+        totalCostAtoms === null ? null : formatAtomsToDecimal(totalCostAtoms);
       const currency = charge?.currency ?? billingAccount.currency;
       const createdAt = charge?.createdAt ?? hold?.createdAt ?? null;
       return c.json({
@@ -559,11 +573,12 @@ export function registerPublicMetadataRoutes(publicApp: Hono, deps: PublicMetada
           operation: charge?.operation ?? hold?.operation ?? null,
           status: charge?.outcome ?? hold?.state ?? "UNKNOWN",
           latency_ms: typeof logEntry?.status !== "number" ? null : logEntry.duration_ms,
-          tokens_prompt: Number(usage.input_tokens ?? 0),
-          tokens_completion: Number(usage.output_tokens ?? 0),
-          tokens_cached: Number(usage.cached_input_tokens ?? 0),
-          tokens_reasoning: Number(usage.reasoning_tokens ?? 0),
-          total_cost: Number(totalCostDecimal),
+          tokens_prompt: count(hold?.deliveryWrite?.prompt_tokens ?? prompt),
+          tokens_completion: count(usage.output_tokens ?? hold?.deliveryWrite?.output_tokens),
+          tokens_cached: count(usage.cached_input_tokens),
+          tokens_reasoning: count(usage.reasoning_tokens ?? hold?.deliveryWrite?.reasoning_tokens),
+          billing_explanation: explanation,
+          total_cost: totalCostDecimal === null ? null : Number(totalCostDecimal),
           total_cost_atoms: totalCostAtoms,
           total_cost_decimal: totalCostDecimal,
           currency,

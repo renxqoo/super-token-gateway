@@ -6,6 +6,7 @@ import type {
   ConfigSnapshot,
   createAsyncTasksRepository,
   createLedgerEngine,
+  createTokenizerBoundStore,
   ModelRecord,
   BillingAccountRecord,
 } from "@gateway/ledger";
@@ -53,6 +54,7 @@ type Transport = ReturnType<typeof createTransport>;
 
 export type ProxyDependencies = {
   config: GatewayConfig;
+  tokenizerBounds?: ReturnType<typeof createTokenizerBoundStore>;
   checkConsoleAdmission: ConsoleAdmissionCheck;
   snapshot: SnapshotManager;
   ledger: LedgerEngine;

@@ -47,6 +47,7 @@ export class InferenceTelemetry {
   private clientTerminalError: string | undefined;
   private requestedOutputLimit: string | undefined;
   private logBillingRequestId: string | null = null;
+  budgetRejection: InferenceRequestDiagnostic["budget_rejection"];
   private videoTask: InferenceRequestDiagnostic["video_task"];
   private logBillingAccountId: string | null = null;
   private logApiKeyId: string | null = null;
@@ -100,7 +101,7 @@ export class InferenceTelemetry {
     private readonly requestId: string,
     private readonly trace: TraceContext,
     private readonly requestStart: number,
-    private readonly publicLog?: PublicRequestLog,
+    readonly publicLog?: PublicRequestLog,
   ) {}
 
   get trackFirstText(): boolean {
@@ -593,6 +594,8 @@ export class InferenceTelemetry {
     if (this.awaitingBridgeResponse && status >= 400 && status !== 499 && !this.clientTerminalError)
       return;
     this.logged = true;
+    if (this.publicLog?.trackDelivery)
+      this.publicLog.successTerminal = status === 200 && !errorCode && !this.clientTerminalError;
     const ended = performance.now();
     const durationMs = ended - this.requestStart;
     const clientCancelled = status === 499 && errorCode === "client_aborted";
@@ -749,6 +752,8 @@ export class InferenceTelemetry {
                   : status,
             client_transport: this.clientSse ? "sse" : "http",
             ...(this.businessOutput && { business_output: true }),
+            ...(status === 402 &&
+              this.budgetRejection && { budget_rejection: this.budgetRejection }),
             ...(this.videoTask && { video_task: this.videoTask }),
             ...(terminalErrorCode &&
               !clientCancelled && { terminal_error_code: terminalErrorCode }),

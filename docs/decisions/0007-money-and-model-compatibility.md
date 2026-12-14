@@ -26,7 +26,9 @@ Messages 显式指定 `adaptive` 时，推理等级仍可交由上游决定。�
 
 跨协议转换只能处理已声明的字段及嵌套语义，不可表达的 effort、严格模式、缓存控制、未知嵌套字段及非图片媒体返回 422/conversion_loss。原生请求保留符合计量限制的扩展字段。在线推理对客户端请求及适配后载荷校验计量限制。同步准备的候选在预扣前检查适配后载荷，动态适配在发送前按已声明的目标协议检查最终载荷。签名插件使用私有线协议时负责其转发参数的语义。请求多个候选或包含多份旧版 Completions 提示词时返回 `422/billing_ceiling`。Responses 的托管会话、存储条目或模板引用，Gemini 的托管缓存及 Anthropic 的容器续用返回 `422/unmetered_context`。无计量维度的服务端工具返回 `422/unmetered_tool`。同步准备路径在候选预留报价和 PG 预扣前完成转换与策略校验，动态准备路径在派发前校验并释放不兼容候选的预扣或切换备选。故障切换复用本次路由快照。
 
-从 Messages 转换到声明了 `messages_compat` 的 Chat 路由（内置 DeepSeek 修订默认配置 `envelope_field="dsh_plugin_packages"`、`effort_values=["low","high","max"]`、`prefix_reasoning_history=true`）时，Gateway 可以省略该版本 1 插件包诊断元数据字段，省略时通过 `x-gateway-dropped-fields` 报告。原生 Messages 请求保留该字段。目标声明单段 `reasoning_field` 且请求携带有效清单时，客户端的 `thinking.type=enabled` 和 `output_config.effort` 转为 Chat 的 `reasoning_effort`。助手轮开头的无签名思考历史经请求审核后映射到同轮的 `reasoning_field`，保留与工具调用的对应关系。畸形清单、无法表示的思考预算和签名历史仍按严格转换契约返回 `422/conversion_loss`。显式关闭推理仍沿用 Provider 型号配置所选的 `thinking.type=disabled`。
+Provider 兼容层负责校验 `messages_compat` 指定的诊断字段和插件清单。字段必须是请求自身的单段安全字段，且不能与已知协议参数重名。公共协议解码器只接收已验证的可省略字段和本次请求允许的思考转换能力。
+
+从 Messages 转换到声明了 `messages_compat` 的 Chat 路由（内置 DeepSeek 修订默认配置 `envelope_field="dsh_plugin_packages"`、`effort_values=["low","high","max"]`、`prefix_reasoning_history=true`）时，Gateway 可以省略该版本 1 插件包诊断元数据字段，省略时通过 `x-gateway-dropped-fields` 报告。原生 Messages 请求保留该字段。目标声明单段 `reasoning_field`、请求携带有效清单且 `output_config.effort` 在配置允许的取值中时，未携带预算和显示选项的 `thinking.type=enabled` 可与该 effort 一起转为 Chat 的 `reasoning_effort`。助手轮开头的无签名思考历史经请求审核后映射到同轮的 `reasoning_field`，保留与工具调用的对应关系。畸形清单、无法表示的思考预算和签名历史仍按严格转换契约返回 `422/conversion_loss`。显式关闭推理仍沿用 Provider 型号配置所选的 `thinking.type=disabled`。
 
 Chat 与 Responses 之间保留 `developer` 角色、JSON 模式以及目标可表达的 schema 名称、描述和严格性。模型是否支持这些字段由出站路由的能力和参数策略约束。Responses 和 Chat 的原生拒答以及 URL 引用按目标协议编码。流式引用使用目标文本的字符位置，并在内容被审核改写时清除过期位置。已配置输出审核时，引用标题也经过审核。
 

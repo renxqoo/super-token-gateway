@@ -400,6 +400,8 @@ export type SupplierHoldEntry = {
 };
 
 export type ResolveSupplierAttemptInput = {
+  operation_id?: string | undefined;
+  expected_sequence?: number | undefined;
   request_id: string;
   attempt_id: string;
   evidence_ref: string;
@@ -537,6 +539,7 @@ export type SwitchSupplierResult =
     };
 
 export type CommitTerminalInput = {
+  confirm_delivery?: boolean;
   diagnostics?: InferenceAttemptWrite;
   provider_request_id?: string;
   request_id: string;
@@ -697,6 +700,7 @@ export type WalletLotSnapshot = {
 };
 
 export type WalletWithLotsSnapshot = WalletSnapshot & {
+  reservation_breakdown?: { executing_atoms: string; pending_atoms: string; other_atoms: string };
   lots: WalletLotSnapshot[];
 };
 

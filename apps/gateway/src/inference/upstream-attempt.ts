@@ -28,7 +28,11 @@ import type { InferenceRequest } from "./types.ts";
 import type { InferenceTelemetry } from "./telemetry.ts";
 import type { InferenceResources } from "./resources.ts";
 import { resolveChannelTimeouts } from "./failover-policy.ts";
-import { countPinnedTokenizerInput } from "./tokenizer-binding.ts";
+import {
+  checkTokenizerBound,
+  countPinnedTokenizerInput,
+  tokenizerReservationBound,
+} from "./tokenizer-binding.ts";
 import { countProviderInput } from "./provider-token-count.ts";
 import { channelTpmLimit } from "./candidates.ts";
 
@@ -188,10 +192,13 @@ export function createUpstreamPreparation(request: InferenceRequest) {
             ),
           )
         : undefined);
+    const bound = tokenizerReservationBound(deps, prepared);
+    const tokens = bound && "tokens" in bound ? bound.tokens : undefined;
     return {
       ...input.measurement,
+      ...(tokens !== undefined && { tokenizerBoundApplied: true }),
       visibleInputTokens: estimated?.visibleTokens,
-      estimatedInputTokens: prepared?.estimatedInputTokens,
+      estimatedInputTokens: tokens ?? prepared?.estimatedInputTokens,
     };
   }
 
@@ -200,10 +207,20 @@ export function createUpstreamPreparation(request: InferenceRequest) {
     prepared: UpstreamRequestPlan | null,
     signal: AbortSignal,
   ): Promise<void> | undefined {
-    if (prepared?.tokenCount && prepared.inputTokenEstimate) {
-      return meterProviderInput(cand, prepared, signal);
-    }
-    return meterLocalInput(cand, prepared, signal);
+    const measured =
+      prepared?.tokenCount && prepared.inputTokenEstimate
+        ? meterProviderInput(cand, prepared, signal)
+        : meterLocalInput(cand, prepared, signal);
+    if (!prepared || !deps.config.tokenizerReservationBounds?.length) return measured;
+    return Promise.resolve(measured).then(() =>
+      checkTokenizerBound(
+        deps,
+        snap,
+        cand,
+        prepared,
+        AbortSignal.any([signal, request.c.req.raw.signal]),
+      ),
+    );
   }
 
   function meterLocalInput(

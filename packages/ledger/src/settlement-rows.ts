@@ -1,0 +1,41 @@
+import type { ChargeLotAllocation, ChargePricingSnapshot } from "./types.ts";
+import type { DirectSettlementEntry } from "./settlement-direct-state.ts";
+
+export type NewCharge = {
+  id: string;
+  request_id: string;
+  billing_account_id: string;
+  wallet_id: string;
+  api_key_id: string | null;
+  selected_attempt_id: string;
+  channel_id: string;
+  model: string;
+  operation: string;
+  currency: string;
+  billing_price_id: string;
+  cost_version_id: string;
+  pricing_override_id: string | null;
+  discount_numerator: string | null;
+  discount_denominator: string | null;
+  pricing_snapshot: ChargePricingSnapshot | null;
+  usage: DirectSettlementEntry["item"]["usage"];
+  usage_digest: string;
+  customer_atoms: string;
+  funded_atoms: string;
+  debt_atoms: string;
+  supplier_cost_atoms: string;
+  supplier_currency: string;
+  lot_allocations: ChargeLotAllocation[];
+  plugin_audit: unknown[];
+  charge_policy: "CHARGE_CUSTOMER" | "PLATFORM_ABSORB";
+  outcome: "SETTLED" | "RELEASED" | "DEBT" | "MODERATION_BLOCKED" | "UNKNOWN_RESOLVED";
+  customer_journal_id: string | null;
+  supplier_journal_id: string | null;
+};
+export type SettlementEvent = {
+  event_id: string;
+  kind: string;
+  request_id: string;
+  billing_account_id: string;
+  payload: Record<string, unknown>;
+};

@@ -24,7 +24,9 @@ function serveRequest(
     decision?: string
     report?: { reason: string }
   },
-  charged = false
+  charged = false,
+  confirmationDueAt?: string,
+  sequence?: number
 ) {
   adminServer.on(`GET /finance/requests/${requestId}`, () => ({
     body: {
@@ -49,6 +51,11 @@ function serveRequest(
           },
         ],
         state: holdState,
+        deliveryConfirmationDueAt: confirmationDueAt,
+        ...(sequence !== undefined && {
+          meteringSequence: sequence,
+          deliveryWrite: { write_result: 'completed' },
+        }),
         deliveryReview,
         expiresAt: '2026-05-06T07:08:09.000Z',
         createdAt: '2026-05-06T07:08:09.000Z',
@@ -314,6 +321,60 @@ describe('resolving an upstream attempt', () => {
     }
   )
 
+  it('distinguishes the certified input bound from the original wire estimate', async () => {
+    serveRequest('SETTLED', 'SETTLED', null, undefined, {
+      request: { outcome: 'succeeded', status: 200 },
+      attempts: [
+        {
+          attempt_id: attemptId,
+          order: 1,
+          channel: 'bound',
+          upstream_status: 200,
+          input_reservation: {
+            visible_tokens: 12,
+            media_estimate_tokens: 0,
+            tokenizer_input_tokens: 12,
+            wire_text_estimate_tokens: 276,
+            tokenizer_bound: {
+              tokens: 15,
+              proof_id: 'b'.repeat(64),
+              max_extra_tokens: 3,
+              plugin_id: 'tok',
+              model_revision: 'v1',
+              template_sha256: 'a'.repeat(64),
+            },
+          },
+          reservation_policy: {
+            revision: 1,
+            mode: 'REGULAR',
+            rule_ids: [],
+            rule_names: [],
+            clamp_reasons: [],
+            customer_quote: {
+              currency: 'USD',
+              amount_atoms: '54',
+              text_input_source: 'tokenizer',
+              worst_case_usage: { input_tokens: '15', output_tokens: '8' },
+            },
+          },
+        },
+      ],
+    })
+    const { screen } = await renderApp(`/requests/${requestId}`)
+    await screen.getByText('bound · HTTP 200', { exact: true }).click()
+    await expect
+      .element(
+        screen.getByText('15 Token · 含额外开销上限 3 Token · 模型修订 v1')
+      )
+      .toBeVisible()
+    await expect
+      .element(screen.getByText('分词器上界 · 输入 Token 15 · 输出 Token 8'))
+      .toBeVisible()
+    await expect
+      .element(screen.getByText('276 Token · 出站文本估算'))
+      .toBeVisible()
+  })
+
   it('does not show a token reservation when the price has no token ceiling', async () => {
     serveRequest('SETTLED', 'SETTLED', null, undefined, {
       request: { outcome: 'succeeded', status: 200 },
@@ -357,6 +418,45 @@ describe('resolving an upstream attempt', () => {
       serveRequest(hold, attempt)
 
       await expect.element(await attemptButton()).toBeDisabled()
+    }
+  )
+
+  it('keeps the customer decision disabled while the response awaits delivery confirmation', async () => {
+    serveRequest(
+      'UNKNOWN',
+      'UNKNOWN',
+      null,
+      undefined,
+      undefined,
+      undefined,
+      false,
+      '2026-12-14T12:10:00Z'
+    )
+    const { screen } = await renderApp(`/requests/${requestId}`)
+    await expect
+      .element(screen.getByRole('button', { name: '处理请求', exact: true }))
+      .toBeDisabled()
+    await expect.element(screen.getByText('写出确认截止')).toBeVisible()
+  })
+
+  it.each(['NO_OUTPUT', 'UNCONFIRMED'])(
+    'shows the delivery result once during %s review',
+    async (reason) => {
+      serveRequest(
+        'UNKNOWN',
+        'UNKNOWN',
+        null,
+        undefined,
+        undefined,
+        { reason },
+        false,
+        undefined,
+        9
+      )
+      const { screen } = await renderApp(`/requests/${requestId}`)
+      await expect
+        .element(screen.getByText('网关写出', { exact: true }))
+        .toBeVisible()
     }
   )
 
@@ -475,41 +575,61 @@ describe('resolving an upstream attempt', () => {
     }
   )
 
-  it('shows and confirms a supplier overrun on an already settled request', async () => {
-    const overrun = {
-      supplier_cost_atoms: '40000000',
-      excess_atoms: '30000000',
-    }
-    serveRequest('SETTLED', 'SETTLED', null, { ...overrun, state: 'PENDING' })
-    const endpoint = `POST /finance/requests/${requestId}/attempts/${attemptId}/resolve`
-    adminServer.on(endpoint, () => {
-      serveRequest('SETTLED', 'SETTLED', null, {
-        ...overrun,
-        state: 'REVIEWED',
-        confirmed_cost_atoms: '40000000',
-        evidence_ref: 'supplier-invoice',
-      })
-      return { body: { replayed: false, state: 'SETTLED' } }
-    })
-    const { screen } = await renderApp(`/requests/${requestId}`)
-    await expect.element(screen.getByText('超预扣待复核')).toBeVisible()
-    await userEvent.click(screen.getByRole('button', { name: '复核超额' }))
-    await userEvent.fill(screen.getByLabelText('凭证编号'), 'supplier-invoice')
-    await userEvent.fill(
-      screen.getByLabelText('原因'),
-      'Matches the supplier invoice'
-    )
-    await userEvent.click(screen.getByRole('button', { name: '确认复核' }))
-    await expect.element(screen.getByText('超预扣已复核')).toBeVisible()
-    expect(adminServer.requestsTo(endpoint).map(({ body }) => body)).toEqual([
-      {
-        action: 'CONFIRM_OVERRUN',
+  it.each([undefined, 9])(
+    'shows and confirms a supplier overrun on an already settled request at sequence %s',
+    async (sequence) => {
+      const overrun = {
         supplier_cost_atoms: '40000000',
-        evidence_ref: 'supplier-invoice',
-        reason: 'Matches the supplier invoice',
-      },
-    ])
-  })
+        excess_atoms: '30000000',
+      }
+      serveRequest(
+        'SETTLED',
+        'SETTLED',
+        null,
+        { ...overrun, state: 'PENDING' },
+        undefined,
+        undefined,
+        false,
+        undefined,
+        sequence
+      )
+      const endpoint = `POST /finance/requests/${requestId}/attempts/${attemptId}/resolve`
+      adminServer.on(endpoint, () => {
+        serveRequest('SETTLED', 'SETTLED', null, {
+          ...overrun,
+          state: 'REVIEWED',
+          confirmed_cost_atoms: '40000000',
+          evidence_ref: 'supplier-invoice',
+        })
+        return { body: { replayed: false, state: 'SETTLED' } }
+      })
+      const { screen } = await renderApp(`/requests/${requestId}`)
+      await expect.element(screen.getByText('超预扣待复核')).toBeVisible()
+      await userEvent.click(screen.getByRole('button', { name: '复核超额' }))
+      await userEvent.fill(
+        screen.getByLabelText('凭证编号'),
+        'supplier-invoice'
+      )
+      await userEvent.fill(
+        screen.getByLabelText('原因'),
+        'Matches the supplier invoice'
+      )
+      await userEvent.click(screen.getByRole('button', { name: '确认复核' }))
+      await expect.element(screen.getByText('超预扣已复核')).toBeVisible()
+      expect(adminServer.requestsTo(endpoint).map(({ body }) => body)).toEqual([
+        {
+          ...(sequence !== undefined && {
+            operation_id: expect.stringMatching(/^[0-9a-f-]{36}$/),
+            expected_sequence: 9,
+          }),
+          action: 'CONFIRM_OVERRUN',
+          supplier_cost_atoms: '40000000',
+          evidence_ref: 'supplier-invoice',
+          reason: 'Matches the supplier invoice',
+        },
+      ])
+    }
+  )
 })
 
 it('shows the customer wallet currency on an unsettled hold with a USD supplier', async () => {

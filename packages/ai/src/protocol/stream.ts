@@ -182,6 +182,7 @@ export class StreamTranslator {
     hasTargetContent?: boolean;
     hasNewOutput?: true;
     nonTextOutput?: StreamNonTextOutput;
+    replaceInputUsage?: true;
     outputUsageBoundary?: "replace" | "ignore";
     finalUsageFrame?: true;
     finalOutputUsageFrame?: true;
@@ -287,6 +288,12 @@ export class StreamTranslator {
       aliasedCacheWrites,
       aliasedUsage,
     });
+    if (
+      this.observedOutput.capture &&
+      (BigInt(this.usage?.reasoning_tokens ?? "0") > 0n ||
+        BigInt(aliasedUsage?.reasoning_tokens ?? "0") > 0n)
+    )
+      this.observedOutput.capture.disallowPlainChat();
     if (this.terminalChatUsageError) return { chunks: [], terminal: decoded.terminal };
     const previousTargetChunks = this.targetOutput.chunks;
     let hasTargetText = decoded.hasSourceText;

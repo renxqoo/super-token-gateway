@@ -373,3 +373,33 @@ export function replaceResponseText(
     ? mapResponseTexts(body, operation, splitApprovedText(source, approved), reasoningPath)
     : appendResponseText(body, operation, approved, requestId);
 }
+
+export function optionalChatUsage(body: Record<string, unknown>, usage: Usage | undefined) {
+  const choice =
+    Array.isArray(body.choices) && body.choices.length === 1 ? body.choices[0] : undefined;
+  if (
+    !choice ||
+    !["stop", "length"].includes(choice.finish_reason) ||
+    choice.message?.role !== "assistant" ||
+    typeof choice.message?.content !== "string" ||
+    !choice.message.content ||
+    choice.message.tool_calls ||
+    choice.message.function_call
+  )
+    return false;
+  if (!usage) return body.usage === undefined;
+  const reported = body.usage as Record<string, unknown> | undefined;
+  if (
+    !reported ||
+    ![reported.prompt_tokens, reported.completion_tokens, reported.total_tokens].every(
+      Number.isSafeInteger,
+    )
+  )
+    return false;
+  return (
+    String(reported.prompt_tokens) === usage.input_tokens &&
+    String(reported.completion_tokens) === usage.output_tokens &&
+    String(reported.total_tokens) ===
+      String(BigInt(usage.input_tokens!) + BigInt(usage.output_tokens!))
+  );
+}

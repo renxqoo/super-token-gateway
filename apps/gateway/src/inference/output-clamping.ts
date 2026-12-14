@@ -185,9 +185,31 @@ export function createRouteAttemptQuoter(
             selectQuote,
           )
         : undefined;
+      telemetry.budgetRejection = undefined;
+      function customerBudget(available: bigint) {
+        const decision = clamp!(available);
+        telemetry.budgetRejection =
+          decision && !decision.clamped && decision.minimum_atoms
+            ? {
+                currency: request.billingAccount.currency,
+                available_atoms: available.toString(),
+                requested_atoms: current.customerAtoms,
+                minimum_atoms: decision.minimum_atoms,
+                minimum_output_tokens: decision.minimum_output_tokens,
+                requested_output_tokens: decision.requested_output_tokens,
+                affordable_output_tokens: decision.affordable_output_tokens,
+              }
+            : undefined;
+        return decision;
+      }
       const result = previous
         ? await accounting.switchSupplier(previous, attemptId, current, clamp)
-        : await accounting.acquire(attemptId, current, idempotency ?? null, clamp);
+        : await accounting.acquire(
+            attemptId,
+            current,
+            idempotency ?? null,
+            clamp ? customerBudget : undefined,
+          );
       if (result.ok) {
         if (result.effective_output_bound === undefined) selected = current;
         else reasons.add("CUSTOMER");

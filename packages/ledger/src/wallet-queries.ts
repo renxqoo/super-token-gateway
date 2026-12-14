@@ -249,13 +249,32 @@ export function createWalletQueryOperations(db: SQL, orm: LedgerDrizzle) {
             created_at: l.createdAt,
           };
         });
+        const reserved = BigInt(w.reservedAtoms) - totalDeferredSpent;
+        const [totals] =
+          lotScope === "all"
+            ? await tx`SELECT
+          coalesce(sum(held_atoms-credit_atoms) FILTER(WHERE state='HELD'),0)::text AS executing_atoms,
+          coalesce(sum(held_atoms-credit_atoms) FILTER(WHERE state='UNKNOWN'),0)::text AS pending_atoms
+          FROM public.billing_holds WHERE wallet_id=${w.id} AND state IN ('HELD','UNKNOWN')`
+            : [];
+        const other = totals
+          ? reserved - BigInt(totals.executing_atoms) - BigInt(totals.pending_atoms)
+          : -1n;
         return {
           id: w.id,
           billing_account_id: w.billingAccountId,
           currency: w.currency,
           policy: w.policy,
           available_atoms: w.availableAtoms,
-          reserved_atoms: (BigInt(w.reservedAtoms) - totalDeferredSpent).toString(),
+          reserved_atoms: reserved.toString(),
+          ...(totals &&
+            other >= 0n && {
+              reservation_breakdown: {
+                executing_atoms: String(totals.executing_atoms),
+                pending_atoms: String(totals.pending_atoms),
+                other_atoms: String(other),
+              },
+            }),
           spent_atoms: (BigInt(w.spentAtoms) + totalDeferredSpent).toString(),
           expired_atoms: w.expiredAtoms,
           debt_atoms: w.debtAtoms,

@@ -323,11 +323,24 @@ export function hostedToolCallLimit(
 }
 
 export type UsageAuthorization = {
+  cache_evidence?: "required";
+  conversation_v1?: {
+    transport: "json" | "sse";
+    waiver_without_lookup?: true;
+    adapter_version_id: string;
+    upstream_model: string;
+  };
   output_tokens?: string;
   pricing_attributes?: Record<string, string>;
   hosted_tools: Partial<Record<HostedToolDimension, string | null>>;
   total_tool_calls?: number;
 };
+
+export function missingPartitionEvidence(usage: Usage | undefined): string[] {
+  return (["input_tokens", "cached_input_tokens", "output_tokens"] as const).filter(
+    (dimension) => usage?.[dimension] === undefined,
+  );
+}
 
 export function hasMessagePricingMismatch(
   reported: Record<string, string> | undefined,

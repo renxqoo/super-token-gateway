@@ -100,6 +100,10 @@ export const adjustSupplierBalanceSchema = z
 export const resolveRequestSchema = z
   .object({
     action: z.enum(["SETTLE", "RELEASE", "OPEN_REVIEW", "CONFIRM_CHARGE", "REFUND_REMAINDER"]),
+    operation_id: z.uuid().optional(),
+    expected_sequence: z.int().nonnegative().optional(),
+    evidence_ref: z.string().trim().min(1).max(512).optional(),
+    scope: z.enum(["CUSTOMER", "ALL"]).optional(),
     billing_price_id: z.uuid().optional(),
     usage: usageSchema.optional(),
     supplier_cost_atoms: nonNegativeAtomsSchema.optional(),
@@ -109,6 +113,8 @@ export const resolveRequestSchema = z
   .strict();
 
 const supplierResolutionFields = {
+  operation_id: resolveRequestSchema.shape.operation_id,
+  expected_sequence: resolveRequestSchema.shape.expected_sequence,
   reason: resolveRequestSchema.shape.reason,
   evidence_ref: z.string().trim().min(1).max(512),
 };

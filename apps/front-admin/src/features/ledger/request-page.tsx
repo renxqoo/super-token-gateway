@@ -10,6 +10,7 @@ import { Button } from '@/components/ui/button'
 import { Amount } from '@/components/display/amount'
 import { CopyableText } from '@/components/display/copyable-text'
 import { DetailList } from '@/components/display/detail-list'
+import { JsonView } from '@/components/display/json-view'
 import { StatusBadge } from '@/components/display/status-badge'
 import { PageLayout } from '@/components/page/page-layout'
 import { QueryContent } from '@/components/page/query-content'
@@ -24,7 +25,11 @@ import { ChargeAdjustDialog, RefundDialog } from './charge-dialogs'
 import { ChargeDetails } from './charges-page'
 import { ledgerEntryColumns, ledgerEntryId } from './entry-columns'
 import { RequestDiagnosticsSection } from './request-diagnostics'
-import { canResolveAttempt, canResolveRequest } from './resolution'
+import {
+  canResolveAttempt,
+  canResolveRequest,
+  decisionSequence,
+} from './resolution'
 import {
   ConfirmSupplierOverrunDialog,
   OpenDeliveryReviewDialog,
@@ -167,6 +172,48 @@ function HoldSection({ hold }: { hold: Hold }) {
             label: '计费账户',
             value: <BillingAccountName id={hold.billing_account_id} />,
           },
+          ...(hold.deliveryWrite
+            ? [
+                {
+                  label: '网关写出',
+                  value: {
+                    pending: '等待确认',
+                    completed: '已完成',
+                    failed: '失败',
+                    unconfirmed: '确认超时',
+                  }[hold.deliveryWrite.write_result],
+                },
+              ]
+            : []),
+          ...(hold.deliveryConfirmationDueAt
+            ? [
+                {
+                  label: '写出确认截止',
+                  value: formatDateTime(hold.deliveryConfirmationDueAt),
+                },
+              ]
+            : []),
+          ...(hold.customerDeadlineAt
+            ? [
+                {
+                  label: '客户核费截止',
+                  value: formatDateTime(hold.customerDeadlineAt),
+                },
+              ]
+            : []),
+          ...(hold.customerOverrunAtoms
+            ? [
+                {
+                  label: '预付封顶差额',
+                  value: (
+                    <Amount
+                      atoms={hold.customerOverrunAtoms}
+                      currency={hold.currency}
+                    />
+                  ),
+                },
+              ]
+            : []),
           ...(hold.deliveryReview
             ? [
                 {
@@ -239,6 +286,7 @@ function HoldSection({ hold }: { hold: Hold }) {
         (attempt.overrun?.state === 'PENDING' ? (
           <ConfirmSupplierOverrunDialog
             requestId={hold.requestId}
+            sequence={decisionSequence(hold)}
             attempt={attempt}
             overrun={attempt.overrun}
             onClose={() => setAttempt(null)}
@@ -246,6 +294,7 @@ function HoldSection({ hold }: { hold: Hold }) {
         ) : (
           <ResolveAttemptDialog
             requestId={hold.requestId}
+            sequence={decisionSequence(hold)}
             attempt={attempt}
             onClose={() => setAttempt(null)}
           />
@@ -286,9 +335,23 @@ export function RequestPage() {
       }
     >
       <QueryContent query={query}>
-        {({ hold, charge, entries, diagnostics }) => (
+        {({ hold, charge, entries, diagnostics, metering_decisions }) => (
           <>
             <RequestDiagnosticsSection diagnostics={diagnostics} hold={hold} />
+            {metering_decisions?.length ? (
+              <SectionCard title='计量与交付记录'>
+                {metering_decisions.map((entry) => (
+                  <details className='py-2' key={entry.sequence}>
+                    <summary className='cursor-pointer text-sm'>
+                      第 {entry.sequence} 次 ·{' '}
+                      {formatDateTime(entry.recorded_at)} ·{' '}
+                      {String(entry.decision.state ?? '')}
+                    </summary>
+                    <JsonView value={entry.decision} />
+                  </details>
+                ))}
+              </SectionCard>
+            ) : null}
             {hold ? (
               <HoldSection key={requestId} hold={hold} />
             ) : (
@@ -303,6 +366,7 @@ export function RequestPage() {
                   <div className='flex flex-wrap gap-2'>
                     {hold?.state === 'SETTLED' &&
                       !hold.deliveryReview &&
+                      !hold.deliveryConfirmationDueAt &&
                       hold.operation !== 'videos' &&
                       charge.outcome !== 'MODERATION_BLOCKED' && (
                         <Button

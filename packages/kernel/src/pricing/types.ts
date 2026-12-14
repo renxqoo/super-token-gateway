@@ -191,6 +191,7 @@ export type CostBreakdown = {
 export type SnapshotReservationMeasurement = {
   inputCharacters?: string | undefined;
   estimatedInputTokens?: number | undefined;
+  tokenizerBoundApplied?: boolean;
   visibleInputTokens?: number | undefined;
   images?: unknown;
   pages?: number | undefined;

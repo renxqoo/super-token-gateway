@@ -26,6 +26,7 @@ export function createChatStreamDecoder({
       let addsThought = false;
       let finish: Completion["finish"] | undefined;
       const choices = Array.isArray(body.choices) ? body.choices : [];
+      if (choices.length > 1) observed.capture?.disallowPlainChat();
       if (convert && choices.length > 1)
         throw new ModelError(502, "conversion_loss", "Multiple stream choices cannot be converted");
       for (const raw of choices) {
@@ -37,6 +38,16 @@ export function createChatStreamDecoder({
         let reasoningDelta: string | undefined;
         if (rawDelta !== null && typeof rawDelta === "object" && !Array.isArray(rawDelta)) {
           const d = rawDelta as Record<string, unknown>;
+          metering.observeChatDelta(
+            choices.length === 1 &&
+              !d.tool_calls &&
+              !d.function_call &&
+              !d.audio &&
+              !d.refusal &&
+              (d.content === null || d.content === undefined || typeof d.content === "string"),
+            typeof d.content === "string" && d.content.length > 0,
+          );
+          observed.capture?.observeChatFields(d);
           if (d.audio) {
             observed.capture?.invalidate();
             if (text(optionalObject(d.audio).data)) (nonTextOutput ??= {}).audio = true;
@@ -74,7 +85,7 @@ export function createChatStreamDecoder({
         if (choice.finish_reason !== undefined && choice.finish_reason !== null) {
           if (typeof choice.finish_reason !== "string" || !choice.finish_reason)
             throw new ModelError(502, "invalid_upstream", "Invalid choice completion reason");
-          metering.markChatCompleted();
+          metering.markChatCompleted(choice.finish_reason);
           observed.capture?.observeChatFinish(index, choice.finish_reason);
         }
         if (convert) {

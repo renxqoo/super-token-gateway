@@ -212,6 +212,13 @@ export function createClientParityRoutes(deps: ConsoleDeps) {
       .map((item) => ({
         request_id: item.request_id,
         billing_request_id: item.billing_request_id ?? null,
+        ...(item.status === 402 && (full || !billingAccount.enterpriseManaged)
+          ? budgetForCustomer.parse(item.diagnostics ?? {})
+          : {}),
+        ...(item.billing_explanation &&
+        (full || enterpriseMemberId || !billingAccount.enterpriseManaged)
+          ? { billing_explanation: customerBilling.parse(item.billing_explanation) }
+          : {}),
         response_id: item.response_id ?? null,
         billing_account_id: billingAccountId,
         api_key_id: item.api_key_id ?? null,
@@ -526,3 +533,31 @@ export function createClientParityRoutes(deps: ConsoleDeps) {
 
   return app;
 }
+
+const budgetForCustomer = z.object({
+  budget_rejection: z
+    .object({
+      currency: z.string(),
+      available_atoms: nonNegativeAtomsSchema,
+      requested_atoms: nonNegativeAtomsSchema,
+      minimum_atoms: nonNegativeAtomsSchema,
+      minimum_output_tokens: z.int().nonnegative(),
+      requested_output_tokens: z.int().nonnegative(),
+      affordable_output_tokens: z.int().nonnegative(),
+    })
+    .optional(),
+});
+
+const customerBilling = z.object({
+  hold_state: z.string(),
+  currency: z.string(),
+  reserved_atoms: nonNegativeAtomsSchema,
+  charged_atoms: nonNegativeAtomsSchema.nullable(),
+  refunded_atoms: nonNegativeAtomsSchema,
+  net_atoms: nonNegativeAtomsSchema.nullable(),
+  released_atoms: nonNegativeAtomsSchema,
+  customer_deadline_at: z.string().nullable(),
+  delivery: z.enum(["pending", "completed", "review", "failed", "unconfirmed"]).nullable(),
+  review_decision: z.enum(["CONFIRM_CHARGE", "REFUND_REMAINDER", "SETTLE", "RELEASE"]).nullable(),
+  reason: z.enum(["usage_missing", "usage_incomplete", "pending_review"]).nullable(),
+});

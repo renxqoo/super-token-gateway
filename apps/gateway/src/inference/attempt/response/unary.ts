@@ -1,3 +1,5 @@
+import { canDeliverPending } from "../../delivery.ts";
+import { optionalChatUsage } from "@gateway/ai";
 import {
   createProviderUnaryBody,
   inspectProviderUnaryResponse,
@@ -43,7 +45,7 @@ import { utf8FatalDecoder } from "../../body.ts";
 import type { AttemptAdmission, AttemptContext, RetryAttempt } from "../host.ts";
 import { localFaultError, respondClientAborted } from "../outcome.ts";
 import { resolveConversationUsage } from "./stream-settlement.ts";
-import { enableStreamTokenizer } from "./stream-tokenizer.ts";
+import { enableStreamTokenizer, estimateStreamTokens } from "./stream-tokenizer.ts";
 
 function invalidVideoTask(): GatewayError {
   return new GatewayError(502, "invalid_upstream_task", "Provider omitted a valid video task ID");
@@ -348,31 +350,36 @@ export async function handleUnaryResponse(
     let imageCount: number | undefined;
     try {
       if (imageResponse) imageCount = countImageArtifacts(clientJson.data);
+      const violation = pricing.observeBoundUsage?.(rawUsage);
+      if (violation) await violation;
       usage = pricing.usageForOperation(rawUsage, imageCount, authorizedImages);
       const protocol = prepared.upstreamProtocol;
-      if (!usage && protocol && deps.config.streamEstimatedSettlement !== false) {
+      const shadow =
+        context.candidate.route.adapter_overrides?.tokenizer?.mode === "shadow" &&
+        deps.metrics.isAccessLogEnabled;
+      const estimate =
+        !usage && !pricing.observeBoundUsage && deps.config.streamEstimatedSettlement !== false;
+      if (protocol && (estimate || shadow)) {
         const stats: PlaintextStats = { asciiChars: 0, nonAsciiChars: 0, chunks: 0 };
         enableStreamTokenizer(context, stats);
-        if (
-          observeUnaryPlaintext(
-            stats,
-            protocol,
-            rawJson,
-            prepared.mergedOverrides.chatReasoningPath,
-          ) &&
-          stats.chunks > 0
-        ) {
-          estimatedUsage = await resolveConversationUsage(
-            context,
-            {
-              usage: rawUsage,
-              finalOutputUsage: rawUsage?.output_tokens !== undefined,
-              validateUsage: unary.assertUsageTotal,
-            },
-            stats,
-            true,
-          );
+        const captured = observeUnaryPlaintext(
+          stats,
+          protocol,
+          rawJson,
+          prepared.mergedOverrides.chatReasoningPath,
+        );
+        if (!captured) stats.capture?.invalidate();
+        const evidence = {
+          usage: rawUsage,
+          finalOutputUsage: rawUsage?.output_tokens !== undefined,
+          validateUsage: unary.assertUsageTotal,
+          ...(shadow && { reportedTotal: unary.reportedTotal }),
+        };
+        if (estimate && captured && stats.chunks > 0) {
+          estimatedUsage = await resolveConversationUsage(context, evidence, stats, true);
           usage = estimatedUsage?.usage ?? null;
+        } else if (shadow) {
+          estimateStreamTokens(context, stats, evidence, true);
         }
       }
     } catch (error) {
@@ -388,6 +395,12 @@ export async function handleUnaryResponse(
       }
       throw error;
     }
+    const pendingUsage =
+      !usage &&
+      canDeliverPending(context, rawUsage) &&
+      optionalChatUsage(clientJson, rawUsage) &&
+      wasmBody === undefined;
+    if (pendingUsage) usage = rawUsage ?? {};
     if (!usage) {
       telemetry.observeAttempt({
         billing_usage: {
@@ -411,15 +424,16 @@ export async function handleUnaryResponse(
       responseModified = true;
     }
     telemetry.noteRoutingOutcome("complete");
-    telemetry.observeAttempt({
-      billing_usage: {
-        status: "complete",
-        source: estimatedUsage?.estimated ? "estimated" : "observed",
-        ...(estimatedUsage?.estimatedDimensions && {
-          estimated_dimensions: estimatedUsage.estimatedDimensions,
-        }),
-      },
-    });
+    if (!pendingUsage)
+      telemetry.observeAttempt({
+        billing_usage: {
+          status: "complete",
+          source: estimatedUsage?.estimated ? "estimated" : "observed",
+          ...(estimatedUsage?.estimatedDimensions && {
+            estimated_dimensions: estimatedUsage.estimatedDimensions,
+          }),
+        },
+      });
 
     let block:
       | (ReturnType<typeof classifyPluginBlock> & {
@@ -527,38 +541,48 @@ export async function handleUnaryResponse(
             : {}),
         })
       : channelJsonHeaders(requestId, trace, cand.channel, prepared.droppedFields);
-    const commitRes = await settle({
-      noBusinessOutput: binaryResponse
-        ? false
-        : (imageResponse && !imageCount) ||
-          !hasProviderResult(operation, clientJson) ||
-          (isReviewedOperation(operation) &&
-            (!hasGeneratedResponseOutput(
-              clientJson,
-              operation,
-              prepared.mergedOverrides.chatReasoningPath,
-            ) ||
-              (beforeReview !== clientJson &&
-                !hasGeneratedResponseOutput(
-                  beforeReview,
-                  operation,
-                  prepared.mergedOverrides.chatReasoningPath,
-                )))),
-      usage,
-      plugin_audit: allAudit,
-      charge_policy: block?.chargePolicy ?? "CHARGE_CUSTOMER",
-      moderation_blocked: block !== undefined,
-      allowAfterClientAbort: allowClientAbortGrace,
-      ...(upstreamTaskId
-        ? {
-            async_task: {
-              upstream_task_id: upstreamTaskId,
-              provider_plugin_id: provider.plugin_id,
-              result_json: clientJson,
-            },
-          }
-        : {}),
-    });
+    if (pendingUsage && !block) {
+      headers["x-gateway-billing-status"] = "pending";
+      headers["x-should-retry"] = "false";
+    }
+    if (pendingUsage && block) await accounting.finalizeHold("unknown");
+    const commitRes =
+      pendingUsage && block
+        ? undefined
+        : await settle({
+            terminalDelivery: true,
+            pendingUsage,
+            noBusinessOutput: binaryResponse
+              ? false
+              : (imageResponse && !imageCount) ||
+                !hasProviderResult(operation, clientJson) ||
+                (isReviewedOperation(operation) &&
+                  (!hasGeneratedResponseOutput(
+                    clientJson,
+                    operation,
+                    prepared.mergedOverrides.chatReasoningPath,
+                  ) ||
+                    (beforeReview !== clientJson &&
+                      !hasGeneratedResponseOutput(
+                        beforeReview,
+                        operation,
+                        prepared.mergedOverrides.chatReasoningPath,
+                      )))),
+            usage,
+            plugin_audit: allAudit,
+            charge_policy: block?.chargePolicy ?? "CHARGE_CUSTOMER",
+            moderation_blocked: block !== undefined,
+            allowAfterClientAbort: allowClientAbortGrace,
+            ...(upstreamTaskId
+              ? {
+                  async_task: {
+                    upstream_task_id: upstreamTaskId,
+                    provider_plugin_id: provider.plugin_id,
+                    result_json: clientJson,
+                  },
+                }
+              : {}),
+          });
     if (estimatedUsage?.estimated) telemetry.noteEstimatedUsage();
     if (commitRes && block && !block.isContentDecision) {
       deps.metrics.recordPlatformAbsorb(billingAccount.id, commitRes.supplier_cost_atoms);

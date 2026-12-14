@@ -1,4 +1,5 @@
 import { ModelError } from "../values/errors.ts";
+import type { Protocol } from "../values/vocabulary.ts";
 import { observePlaintext, type PlaintextStats } from "./plaintext.ts";
 import { encodeSSE } from "./sse.ts";
 import {
@@ -25,10 +26,11 @@ export function observeRenderedTool(stats: PlaintextStats, tool: StreamTool) {
 export class OrderedStreamOutput {
   private incoming: PendingDelta[] = [];
   private incompleteTools = new Map<number, "streaming" | "truncated">();
-  private messageOpen: number | undefined;
+  private messageOpen: { index: number; tool?: StreamTool } | undefined;
   bufferedBytes = 0;
 
   constructor(
+    private readonly source: Protocol,
     private readonly target: "messages" | "gemini",
     private readonly output: PlaintextStats,
     private readonly eagerInputTools?: ReadonlySet<string>,
@@ -38,15 +40,30 @@ export class OrderedStreamOutput {
     delta: StreamDelta,
     tools: Map<number, StreamTool> | undefined,
     firstToolDelta: boolean,
-    toolComplete: boolean,
   ): Uint8Array[] {
     if (delta.type === "tool") {
       if (!firstToolDelta) {
-        if (this.messageOpen !== delta.index || !delta.text) return [];
+        if (this.messageOpen?.index !== delta.index) {
+          if (
+            this.source === "chat" &&
+            this.eagerInputTools?.size &&
+            this.incoming[0]?.delta.index === delta.index
+          )
+            return this.flush(tools).chunks;
+          return [];
+        }
+        const opened = this.messageOpen.tool;
+        if (opened && (delta.name || (delta.id && delta.id !== opened.id)))
+          throw new ModelError(
+            502,
+            "conversion_loss",
+            "Tool identity changed after streaming began",
+          );
+        if (!delta.text) return [];
         observePlaintext(this.output, delta.text);
         return [encodeMessagesToolArguments(delta.index, delta.text)];
       }
-      if (!toolComplete) this.incompleteTools.set(delta.index, "streaming");
+      if (this.source !== "gemini") this.incompleteTools.set(delta.index, "streaming");
     }
     if (this.incompleteTools.size === 0) return this.render(delta, tools);
     const previous = this.incoming.at(-1);
@@ -116,12 +133,13 @@ export class OrderedStreamOutput {
       const pending = delta.type === "tool" ? this.incompleteTools.get(delta.index) : undefined;
       const truncated = pending === "truncated" && terminal?.maxTokens === true;
       if (tool && this.target === "messages" && this.eagerInputTools?.has(tool.name)) {
-        if (this.messageOpen !== delta.index) {
+        if (this.messageOpen?.index !== delta.index) {
+          if (this.source === "chat" && !terminal && (!tool.id || !tool.args)) break;
           this.closeMessageBlock(chunks);
           chunks.push(encodeMessagesToolStart(delta.index, tool));
           observeRenderedTool(this.output, tool);
           if (tool.args) chunks.push(encodeMessagesToolArguments(delta.index, tool.args));
-          this.messageOpen = delta.index;
+          this.messageOpen = { index: delta.index, tool };
         }
         if (pending && !terminal) break;
         this.closeMessageBlock(chunks);
@@ -140,7 +158,10 @@ export class OrderedStreamOutput {
   private closeMessageBlock(chunks: Uint8Array[]): void {
     if (this.messageOpen === undefined) return;
     chunks.push(
-      encodeSSE({ type: "content_block_stop", index: this.messageOpen }, "content_block_stop"),
+      encodeSSE(
+        { type: "content_block_stop", index: this.messageOpen.index },
+        "content_block_stop",
+      ),
     );
     this.messageOpen = undefined;
   }
@@ -157,11 +178,11 @@ export class OrderedStreamOutput {
       return [tool ? encodeGeminiStreamTool(tool) : encodeGeminiStreamDelta(delta)];
 
     const chunks: Uint8Array[] = [];
-    if (this.messageOpen !== delta.index) this.closeMessageBlock(chunks);
+    if (this.messageOpen?.index !== delta.index) this.closeMessageBlock(chunks);
     if (tool) chunks.push(...encodeMessagesStreamTool(delta.index, tool, truncated));
     else {
       chunks.push(...encodeMessagesStreamDelta(delta, this.messageOpen === undefined));
-      this.messageOpen = delta.index;
+      this.messageOpen = { index: delta.index };
     }
     return chunks;
   }

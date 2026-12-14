@@ -1,5 +1,7 @@
 import { expect, test } from "bun:test";
 import { createGatewayRuntime } from "@gateway/gateway";
+import { builtinAdapterVersionId } from "../fixtures/provider-adapters.ts";
+import { waitFor } from "./adversarial-billing-fixture.ts";
 import {
   db,
   fakeUpstream,
@@ -11,6 +13,125 @@ import {
 registerRoutingFixture();
 
 const rate = (value: number) => ({ numerator: String(value), denominator: "1" });
+
+test.each(
+  ["JSON", "SSE"].flatMap((transport) =>
+    [5, 16, undefined].map((misses) => ({ transport, misses })),
+  ),
+)(
+  "symptom: DeepSeek total and output without prompt_tokens misprice cached input ($transport, misses=$misses)",
+  async ({ transport, misses }) => {
+    const stream = transport === "SSE";
+    const usage = { total_tokens: 19, completion_tokens: 3, prompt_cache_miss_tokens: misses };
+    const message = { role: "assistant", content: "OK" };
+    const choice = { index: 0, finish_reason: "stop" };
+    const upstream = fakeUpstream(
+      "deepseek-partition",
+      stream
+        ? {
+            streamFrames:
+              [{ choices: [{ ...choice, delta: message }] }, { choices: [], usage }]
+                .map((frame) => `data: ${JSON.stringify(frame)}\n\n`)
+                .join("") + "data: [DONE]\n\n",
+          }
+        : { unaryBody: { choices: [{ ...choice, message }], usage } },
+    );
+    const runtime = createGatewayRuntime({
+      config: makeConfig({ streamEstimatedSettlement: misses === undefined }),
+      db,
+      wasmExecutor: null,
+    });
+    try {
+      await runtime.start();
+      const card = (input: number, output: number) => ({
+        rates: {
+          input_tokens: rate(input),
+          cached_input_tokens: rate(1),
+          output_tokens: rate(output),
+        },
+        ceilings: { input_tokens: "100", cached_input_tokens: "100", output_tokens: "100" },
+      });
+      const fixture = await setup(runtime, [upstream], {
+        adapterVersionId: builtinAdapterVersionId("deepseek"),
+        prices: { customer: card(7, 13), supplier: card(3, 4) },
+      });
+      const response = await fixture.chat(stream);
+      const wire = await response.text();
+      if (misses === undefined) {
+        const request_id = response.headers.get("x-request-id")!;
+        if (stream) {
+          await waitFor(
+            async () =>
+              (await runtime.queries.getRequestBilling(request_id)).hold?.deliveryWrite
+                ?.write_result === "completed",
+          );
+        }
+        const pending = await runtime.queries.getRequestBilling(request_id, true);
+        try {
+          expect(pending.hold?.state, wire).toBe("UNKNOWN");
+          expect(pending.hold?.customerDeadlineAt).toBeTruthy();
+          expect(pending.charge).toBeNull();
+          expect(response.headers.has("x-gateway-cost-decimal")).toBe(false);
+          if (stream) {
+            expect(response.status, wire).toBe(200);
+            expect(wire).toContain("OK");
+            expect(wire.trimEnd()).toEndWith("data: [DONE]");
+            expect(wire).not.toContain("invalid_upstream_usage");
+            expect(pending.hold).toMatchObject({
+              heldAtoms: "151",
+              deliveryWrite: {
+                prompt_tokens: "16",
+                output_tokens: "3",
+                missing_dimensions: ["cached_input_tokens"],
+              },
+            });
+          } else {
+            expect(response.status).toBe(502);
+            expect(wire).toContain("invalid_upstream_usage");
+            expect(response.headers.get("x-should-retry")).toBe("false");
+            expect(response.headers.has("retry-after")).toBe(false);
+            expect(pending.hold?.deliveryWrite).toBeNull();
+          }
+        } finally {
+          expect(
+            await runtime.ledger.resolveRequest({
+              request_id,
+              operation_id: crypto.randomUUID(),
+              expected_sequence: pending.hold!.meteringSequence,
+              evidence_ref: request_id,
+              action: "RELEASE",
+              scope: "CUSTOMER",
+              actor: "fixture",
+              reason: "verified missing cache partition",
+            }),
+          ).toMatchObject({ state: "RELEASED" });
+        }
+        return;
+      }
+      expect(response.status, wire).toBe(200);
+      expect(wire).toContain("OK");
+      if (stream) expect(wire.trimEnd()).toEndWith("data: [DONE]");
+      const billing = await runtime.queries.getRequestBilling(
+        response.headers.get("x-request-id")!,
+        true,
+      );
+      expect(billing.hold?.state).toBe("SETTLED");
+      expect(billing.charge).toMatchObject({
+        usage: {
+          input_tokens: String(misses),
+          cached_input_tokens: misses === 5 ? "11" : "0",
+          output_tokens: "3",
+        },
+        customerAtoms: misses === 5 ? "85" : "151",
+        supplierCostAtoms: misses === 5 ? "38" : "60",
+        settlementBasis: { customer: "observed", supplier: "observed" },
+      });
+    } finally {
+      await runtime.close();
+      await upstream.server.stop(true);
+    }
+  },
+);
 
 test.each(["customer", "supplier", "neither"] as const)(
   "symptom: changing cache-write reporting source keeps stale TTL evidence (TTL on %s)",

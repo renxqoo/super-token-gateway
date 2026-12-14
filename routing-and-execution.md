@@ -23,7 +23,9 @@ OpenRouter 风格的 `models` 备选沿用请求 ID、幂等身份和首包时�
 
 ## 协议与请求策略
 
-Messages 客户端可在自定义工具上设置布尔字段 `eager_input_streaming`。使用 Responses 上游时，网关将已开启工具的参数分片转换为 `input_json_delta`，客户端可以在参数 JSON 完整前收到分片。并行调用按 Messages 内容块顺序交付。未开启的工具在参数收齐并通过 JSON 校验后交付。上游明确因输出限额截断工具时，Messages 流保留参数前缀，结束原内容块，并发送 `stop_reason: "max_tokens"`。非流式请求忽略该设置。Chat 和 Gemini 上游的流式转换暂不支持开启此选项。
+Messages 客户端可在自定义工具上设置布尔字段 `eager_input_streaming`。使用 Chat 或 Responses 上游时，网关将已开启工具的参数分片转换为 `input_json_delta`，客户端可以在参数 JSON 完整前收到分片。Chat 的工具名可能分帧到达，网关等到收到调用 ID、匹配的工具名和首段非空参数后才开始交付。已经开始交付的工具若改变身份，网关中止转换。并行调用按 Messages 内容块顺序交付。未开启的工具在参数收齐并通过 JSON 校验后交付。Responses 上游明确因输出限额截断工具时，Messages 流保留参数前缀，结束原内容块，并发送 `stop_reason: "max_tokens"`。非流式请求忽略该设置。Gemini 上游的流式转换暂不支持开启此选项。
+
+需要保留 `cache_control` 时应配置原生 Messages 渠道。转至 Chat 时，严格模式会拒绝无法保留的缓存控制，兼容模式会在 `x-gateway-dropped-fields` 中报告省略的缓存字段。工具参数的提前交付在两种模式下均可用。
 
 Provider 计划在出站编码前解析目标协议和型号能力，并按当前目录快照复用。声明式 `model_profiles` 以实际 `upstream_model` 选择配置，`*` 声明该插件的通用配置。优先级依次是插件通用配置、插件型号配置、渠道 `adapter_config.model_profile`、路由 `adapter_overrides.model_profile`。`reasoning` 整体替换，`parameters` 与 `conditional_parameters` 按出站协议覆盖。两者使用与路由出站策略相同的字段与数值约束。条件规则通过 `path` 和 `values` 匹配最终载荷，再执行 `policy`，例如 GPT‑5.2 开启思考时拒绝采样参数。已发布的插件和渠道绑定继续走现有目录发布流程。预览校验入站和出站请求，可传 `output_bound` 和 `request_policy`。发布预检从绑定的型号和路由取得这些约束，并检查声明式对话路由允许的普通和流式模式。预览与发布样例保留精确数字。
 

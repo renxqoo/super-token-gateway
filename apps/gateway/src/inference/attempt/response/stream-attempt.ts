@@ -33,6 +33,7 @@ export type StreamAttempt = {
     audit: PluginAuditEntry[],
     estimatedDimensions?: EstimatedTokenDimension[],
     noBusinessOutput?: boolean,
+    pendingUsage?: boolean,
   ): Promise<void>;
   failMissingUsage(writer: StreamWriter, evidence?: StreamBillingEvidence): Promise<void>;
   concludeCancelled(estimate?: () => Promise<boolean> | boolean): Promise<void>;
@@ -130,17 +131,20 @@ function streamLifecycle(
     },
     succeed,
     settle,
-    async complete(usage, audit, estimatedDimensions, noBusinessOutput) {
+    async complete(usage, audit, estimatedDimensions, noBusinessOutput, pendingUsage = false) {
       const estimated = Boolean(estimatedDimensions?.length);
       telemetry.noteRoutingOutcome("complete");
-      telemetry.observeAttempt({
-        billing_usage: {
-          status: "complete",
-          source: estimated ? "estimated" : "observed",
-          ...(estimatedDimensions && { estimated_dimensions: estimatedDimensions }),
-        },
-      });
+      if (!pendingUsage)
+        telemetry.observeAttempt({
+          billing_usage: {
+            status: "complete",
+            source: estimated ? "estimated" : "observed",
+            ...(estimatedDimensions && { estimated_dimensions: estimatedDimensions }),
+          },
+        });
       await settle({
+        terminalDelivery: true,
+        pendingUsage,
         usage,
         noBusinessOutput: Boolean(noBusinessOutput || control.clientCancelled()),
         plugin_audit: audit,

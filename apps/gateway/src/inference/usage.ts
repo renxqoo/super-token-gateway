@@ -84,13 +84,15 @@ type HoldSide = {
   held: bigint;
 };
 
+export function providerUsageAtoms(usage: Usage, pricing: Pricing, snapshot?: PricingSnapshot) {
+  return snapshot ? evaluateSnapshotAtoms(snapshot, usage) : pricedSettlementCost(usage, pricing);
+}
+
 function usageFitsHolds(usage: Usage, holds: readonly HoldSide[]): boolean {
   try {
     for (const hold of holds) {
       if (hold.basis !== "PROVIDER_USAGE") continue;
-      const atoms = hold.snapshot
-        ? evaluateSnapshotAtoms(hold.snapshot, usage)
-        : pricedSettlementCost(usage, hold.pricing);
+      const atoms = providerUsageAtoms(usage, hold.pricing, hold.snapshot);
       if (atoms > hold.held) return false;
     }
     return true;

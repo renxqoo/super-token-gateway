@@ -38,14 +38,14 @@ bun --env-file=.env.local test tests/integration/gateway-recorded-provider-billi
 
 ## 取消后的真实用量
 
-下表和 `cancellations.json` 保存采集时的历史账单。现行回放按可见消息估算缺报的纯文本输入。四段消息分别有 108、75、11、165 个普通字符和 0、6、2、0 个中日韩文字。每段按普通字符每四个估一个 Token、中日韩文字每个估 1.5 个 Token 再向上取整，合计 27 + 28 + 6 + 42 = 103。输出沿用录制前缀估算的 163 和 87。按 `conversations.json` 的单价，DeepSeek 客户金额为 103 × 150000000000 + 163 × 600000000000 = 113250000000000 atoms，供应商成本为 755000000000000 atoms。MiniMax 双侧各为 451000000000000 atoms。估算无法替代供应商最终用量。
+下表和 `cancellations.json` 保存采集时的历史账单。以下估算展示旧路径和 MiniMax 对照。DeepSeek 当前回放要求可验证的缓存分区，中断且未报告用量时不按字符估算扣款。四段消息分别有 108、75、11、165 个普通字符和 0、6、2、0 个中日韩文字。每段按普通字符每四个估一个 Token、中日韩文字每个估 1.5 个 Token 再向上取整，合计 27 + 28 + 6 + 42 = 103。输出沿用录制前缀估算的 163 和 87。按 `conversations.json` 的单价，若继续用旧估算，DeepSeek 客户金额为 103 × 150000000000 + 163 × 600000000000 = 113250000000000 atoms，供应商成本为 755000000000000 atoms。MiniMax 双侧各为 451000000000000 atoms。估算无法替代供应商最终用量。
 
 | 模型               | 首包前断开        | 中途断开的 Gateway 估算（输入 / 输出） | 同一段已接收输出的 tokenizer 计数 |
 | ------------------ | ----------------- | -------------------------------------: | --------------------------------: |
 | DeepSeek Flash     | `UNKNOWN`，未扣费 |                              157 / 163 |                               194 |
 | MiniMax M3.1 Flash | `UNKNOWN`，未扣费 |                               161 / 87 |                               126 |
 
-请求已派发、首包前断开且无法确认上游是否执行时，[回放用例](../../integration/gateway-recorded-provider-billing.test.ts)要求客户预扣处于 `UNKNOWN`、登记 `NO_OUTPUT` 并保留全部冻结，已扣金额为零。财务复核后执行 `RELEASE` 才解除客户冻结。供应商尝试仍为 `UNKNOWN`，继续独立核对。中途断开回放重放相同多轮请求与实际收到的 SSE 前缀，客户端取消后观察上游关闭，并用同一个幂等 Key 验证只有一次派发和一次扣款。真实前缀独立保存在 `deepseek-cancelled.sse` 和 `minimax-cancelled.sse`。DeepSeek 回放采用有隔离账单增量证据的那笔中途取消。表中 tokenizer 输出含模型边界标记。
+请求已派发、首包前断开且无法确认上游是否执行时，[回放用例](../../integration/gateway-recorded-provider-billing.test.ts)要求客户预扣处于 `UNKNOWN`、登记 `NO_OUTPUT` 并保留全部冻结，已扣金额为零。财务复核后执行 `RELEASE` 才解除客户冻结。供应商尝试仍为 `UNKNOWN`，继续独立核对。中途断开回放重放相同多轮请求与实际收到的 SSE 前缀，客户端取消后观察上游关闭，并用同一个幂等 Key 验证只有一次派发。DeepSeek 分区未知，客户和供应商均待核，客户保留原冻结且零扣款。MiniMax 沿用原有规则，仅扣一次。真实前缀独立保存在 `deepseek-cancelled.sse` 和 `minimax-cancelled.sse`。DeepSeek 回放采用有隔离账单增量证据的那笔中途取消。表中 tokenizer 输出含模型边界标记。
 
 首包前断开时，探针确认请求已写入上游连接，尚未收到上游响应字节。中途断开时，两家均未返回最终 usage。四次取消均由 Gateway 主动结束上游连接，客户端发出取消至连接关闭均小于 3 毫秒。MiniMax 订阅明细按小时合并，本次无法按补全 ID 匹配。
 

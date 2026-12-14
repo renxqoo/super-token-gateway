@@ -1,3 +1,5 @@
+import { matchesDeliveryUsage } from "./metering-resolution.ts";
+import { recoverUnconfirmedDeliveries } from "./conversation-delivery.ts";
 import { createReconciliationCases } from "./reconciliation-cases.ts";
 import type { SQL } from "bun";
 import { canonical, hasCompleteSnapshotUsage, SERVICE_POINTS, type Pricing } from "@gateway/kernel";
@@ -34,13 +36,8 @@ import {
   type SupplierReceiptTarget,
 } from "./reconciliation-discovery.ts";
 import type { LeaseManager } from "./lease-manager.ts";
-import {
-  isTransientPgConcurrencyError,
-  postgresState,
-  UUID_PATTERN,
-  withPgConcurrencyRetry,
-} from "./funds.ts";
-import { SupplierCellBlocked } from "./supplier-cell-locks.ts";
+import { postgresState, UUID_PATTERN, withPgConcurrencyRetry } from "./funds.ts";
+import { createReconciliationReleases } from "./reconciliation-releases.ts";
 
 const RECEIPT_CONSTRAINT_SQLSTATES = new Set(["22003", "23514", "23503", "22P02", "23505"]);
 
@@ -61,6 +58,8 @@ type ReceiptRow = {
 };
 
 type UnknownHold = {
+  delivery_write: import("./types-reconciliation.ts").DeliveryWrite | null;
+  expired: boolean;
   delivery_review: import("./types.ts").DeliveryReview | null;
   request_id: string;
   state: string;
@@ -139,6 +138,7 @@ async function settleAuthorizedCustomer(
   );
   if (!customer || !supplier) return "historical_price_unavailable";
   const rawUsage = evidence.customer_usage;
+  if (!matchesDeliveryUsage(hold.delivery_write, rawUsage)) return "customer_evidence_conflict";
   const adjustment = attempt.customer_price_adjustment;
   const customerSnapshot = attempt.customer_pricing_snapshot;
   const supplierSnapshot = attempt.supplier_pricing_snapshot;
@@ -196,6 +196,7 @@ async function settleAuthorizedCustomer(
   try {
     const { customerAtoms } = priceSettlement(item);
     if (
+      !attempt.usage_authorization?.conversation_v1 &&
       !hold.enterprise_member_id &&
       item.billing_pricing.currency !== SERVICE_POINTS &&
       customerAtoms > BigInt(hold.held_atoms)
@@ -222,14 +223,25 @@ async function applyReceipt(
 ): Promise<ReceiptApplication> {
   const attempt = findSupplierAttempt(hold.supplier_holds, evidence.attempt_id);
   if (!attempt || !identifiesAttempt(attempt, evidence)) return { result: "identity_conflict" };
+  const last = hold.supplier_holds.at(-1);
+  const deliveryAttemptId =
+    hold.delivery_write?.attempt_id ??
+    (hold.delivery_review && last?.usage_authorization?.conversation_v1
+      ? last.attempt_id
+      : undefined);
+  if (evidence.verdict === "NOT_EXECUTED" && deliveryAttemptId === evidence.attempt_id)
+    return { result: "delivery_evidence_conflict" };
   if (!allSupplierAttemptsKnown(hold.supplier_holds))
     return { result: "supplier_attempt_conflict" };
   if (
     evidence.verdict === "FINAL" &&
     evidence.customer_usage &&
     !hold.delivery_review &&
+    !hold.expired &&
+    (!attempt.usage_authorization?.conversation_v1 ||
+      hold.delivery_write?.write_result === "completed") &&
     hold.state === "UNKNOWN" &&
-    hold.supplier_holds.at(-1) === attempt
+    last === attempt
   ) {
     return { result: await settleAuthorizedCustomer(tx, hold, attempt, evidence) };
   }
@@ -242,6 +254,7 @@ async function applyReceipt(
   };
   const releaseCustomer =
     evidence.verdict === "NOT_EXECUTED" &&
+    deliveryAttemptId === undefined &&
     hold.state === "UNKNOWN" &&
     hold.supplier_holds.every(
       (entry) => entry?.attempt_id === attempt.attempt_id || entry?.state === "RELEASED",
@@ -349,76 +362,28 @@ export async function submitReceiptInTx(
   if (existing.length)
     await tx`UPDATE public.billing_reconciliation_receipts SET state='REVIEW',
   result='conflicting_receipt', reviewed_at=now()
-  WHERE attempt_id=ANY(${existing.map((row) => row.attempt_id)}::uuid[]) AND state='PENDING'`;
+  WHERE attempt_id=ANY(${existing.map((row) => row.attempt_id)}::uuid[]) AND (state='PENDING'
+    OR (request_id=${input.request_id} AND ${hold?.state === "UNKNOWN" && !!attempt.usage_authorization?.conversation_v1}
+      AND state='APPLIED' AND result='supplier_settled'))`;
   if (!existing.some((row) => row.attempt_id === input.attempt_id))
     await insertReceipt(tx, input, true);
   return { status: "receipt_conflict" as const };
-}
-
-function undispatchedCancellations(sql: SQL) {
-  return sql`SELECT h.request_id,h.expires_at::text FROM public.billing_holds h
-    JOIN public.inference_request_logs l USING (request_id)
-    JOIN public.inference_attempt_diagnostics d USING (request_id)
-    WHERE h.state='HELD' AND h.expires_at>now() AND h.operation<>'videos'
-      AND h.delivery_review IS NULL AND h.reconciliation_reason IS NULL
-      AND h.supplier_holds->1 IS NULL AND h.supplier_holds->0->>'state'='HELD'
-      AND h.supplier_holds->0->>'provider_request_id' IS NULL
-      AND lower(h.supplier_holds->0->>'attempt_id')=d.attempt_id::text
-      AND lower(h.supplier_holds->0->>'channel_id')=lower(d.details->>'channel_id')
-      AND l.status=499 AND l.diagnostics->>'outcome'='cancelled'
-      AND NOT (l.diagnostics ? 'business_output')
-      AND d.details @> '{"order":1,"dispatch":"not_sent","gateway_error":{"code":"client_aborted","stage":"request_prepare"}}'
-      AND d.details - ARRAY['order','dispatch','gateway_error','channel','channel_id','route_id','upstream_model',
-        'provider_name','provider_version','provider_plugin_id','reservation_policy','input_reservation',
-        'requested_output_tokens','reserved_output_tokens','output_limit_source']='{}'::jsonb
-      AND NOT EXISTS (SELECT 1 FROM public.inference_attempt_diagnostics a
-        WHERE a.request_id=h.request_id AND a.attempt_id<>d.attempt_id)
-      AND NOT EXISTS (SELECT 1 FROM public.billing_reconciliation_receipts r WHERE r.request_id=h.request_id)
-      AND NOT EXISTS (SELECT 1 FROM public.billing_charges c WHERE c.request_id=h.request_id)`;
 }
 
 export function createEvidenceReconciliation(
   db: SQL,
   notifyDetachedLocal: LeaseManager["notifyDetachedLocal"],
 ) {
-  type CancellationCursor = { request_id: string; expires_at: string };
-  let cancellationAfter: CancellationCursor | undefined;
-
-  async function releaseUndispatched(limit: number) {
-    const after = cancellationAfter;
-    const batchSize = Math.min(limit, 16);
-    const candidates = await db<CancellationCursor[]>`${undispatchedCancellations(db)}
-      ORDER BY ${after ? db`(h.expires_at,h.request_id) <= (${after.expires_at}::timestamptz,${after.request_id}::uuid),` : db``}
-        h.expires_at,h.request_id LIMIT ${batchSize}`;
-    cancellationAfter = candidates.length === batchSize ? candidates.at(-1) : undefined;
-    for (const { request_id } of candidates) {
-      try {
-        const release = await db.begin(async (tx) => {
-          await tx`SET LOCAL lock_timeout='40ms'`;
-          const [locked] = await tx`SELECT request_id FROM public.billing_holds
-            WHERE request_id=${request_id} AND state='HELD' FOR NO KEY UPDATE SKIP LOCKED`;
-          if (!locked) return;
-          const [confirmed] =
-            await tx`${undispatchedCancellations(tx)} AND h.request_id=${request_id}`;
-          if (confirmed) return releaseHoldInTx(tx, request_id, "ALL", undefined, "defer");
-        });
-        if (release) notifyHoldRelease(notifyDetachedLocal, request_id, release);
-      } catch (error) {
-        if (!(
-          error instanceof SupplierCellBlocked ||
-          error instanceof HoldFundingError ||
-          isTransientPgConcurrencyError(error)
-        ))
-          throw error;
-      }
-    }
-  }
+  const { releaseExpiredCustomers, releaseUndispatched } = createReconciliationReleases(
+    db,
+    notifyDetachedLocal,
+  );
 
   async function processReceipt() {
     const outcome = await withPgConcurrencyRetry(() =>
       db.begin(async (tx) => {
         const [holdRow] = await tx<UnknownHoldRow[]>`
-        SELECT h.request_id,h.delivery_review, h.state, h.supplier_holds::text, h.supplier_lease_id, h.wallet_lease_id,
+        SELECT h.request_id,h.delivery_review,h.delivery_write, h.customer_deadline_at<=clock_timestamp() AS expired, h.state, h.supplier_holds::text, h.supplier_lease_id, h.wallet_lease_id,
           h.held_atoms::text, h.enterprise_member_id
         FROM public.billing_reconciliation_receipts r JOIN public.billing_holds h USING (request_id)
         WHERE r.state='PENDING' AND h.state<>'HELD'
@@ -486,7 +451,7 @@ export function createEvidenceReconciliation(
         ) parsed
         JOIN LATERAL (
           SELECT p.id, p.enabled, p.include_historical, p.eligible_since, p.age_seconds,
-            p.max_customer_atoms, p.limit_atoms, p.used_atoms, p.supplier_currency
+            p.billing_account_id,p.max_customer_atoms, p.limit_atoms, p.used_atoms, p.supplier_currency
           FROM public.billing_reconciliation_policies p
           WHERE parsed.channel_id IS NOT NULL
             AND p.channel_id=parsed.channel_id
@@ -499,8 +464,15 @@ export function createEvidenceReconciliation(
         WHERE h.state='UNKNOWN' AND h.delivery_review IS NULL AND h.wallet_lease_id IS NULL AND h.supplier_lease_id IS NULL
           ${after ? tx`AND (h.created_at, h.request_id) > (${after.created_at}::timestamptz, ${after.request_id}::uuid)` : tx``}
           AND jsonb_array_length(h.supplier_holds)=1 AND h.supplier_holds->0->>'state' IN ('HELD','UNKNOWN')
+          AND h.delivery_confirmation_due_at IS NULL
           AND parsed.attempt_id IS NOT NULL
           AND parsed.held_atoms IS NOT NULL
+          AND (h.customer_deadline_at IS NULL OR (
+            h.customer_deadline_at>clock_timestamp() AND h.delivery_write->>'write_result'='completed'
+            AND h.reconciliation_reason IN ('usage_missing','usage_incomplete')
+            AND h.supplier_holds->0->'usage_authorization'->'conversation_v1'->>'waiver_without_lookup'='true'
+            AND p.billing_account_id=h.billing_account_id AND NOT p.include_historical AND p.age_seconds IN (300,900)
+            AND (h.delivery_write->>'original_held_atoms')::numeric <= p.max_customer_atoms))
           AND p.enabled AND (p.include_historical OR h.created_at>=p.eligible_since)
           AND COALESCE(h.reconciliation_started_at, h.expires_at) <= now() - p.age_seconds * interval '1 second'
           AND h.held_atoms > 0 AND h.held_atoms <= p.max_customer_atoms
@@ -536,7 +508,13 @@ export function createEvidenceReconciliation(
                     AND exact.supplier_currency=p.supplier_currency
                 )
               ))
-              AND p.enabled AND (p.include_historical OR h.created_at>=p.eligible_since)
+              AND (h.customer_deadline_at IS NULL OR (
+            h.customer_deadline_at>clock_timestamp() AND h.delivery_write->>'write_result'='completed'
+            AND h.reconciliation_reason IN ('usage_missing','usage_incomplete')
+            AND h.supplier_holds->0->'usage_authorization'->'conversation_v1'->>'waiver_without_lookup'='true'
+            AND p.billing_account_id=h.billing_account_id AND NOT p.include_historical AND p.age_seconds IN (300,900)
+            AND (h.delivery_write->>'original_held_atoms')::numeric <= p.max_customer_atoms))
+          AND p.enabled AND (p.include_historical OR h.created_at>=p.eligible_since)
               AND COALESCE(h.reconciliation_started_at, h.expires_at) <= now() - p.age_seconds * interval '1 second'
               AND h.held_atoms <= p.max_customer_atoms AND p.limit_atoms-p.used_atoms >= ${attempt.held_atoms}::numeric
             RETURNING p.id`;
@@ -595,6 +573,8 @@ export function createEvidenceReconciliation(
     },
 
     async processReconciliation(limit: number) {
+      await recoverUnconfirmedDeliveries(db, limit);
+      await releaseExpiredCustomers(limit);
       await releaseUndispatched(limit);
       await db`WITH overdue AS (
         SELECT h.request_id FROM public.inference_request_logs l
@@ -602,7 +582,7 @@ export function createEvidenceReconciliation(
         WHERE (l.status IS NULL OR l.status>=400) AND (l.diagnostics->>'business_output') IS DISTINCT FROM 'true'
           AND NOT EXISTS (SELECT 1 FROM public.billing_charges b WHERE b.request_id=h.request_id AND b.outcome='MODERATION_BLOCKED')
           AND l.started_at<=now()-interval '15 minutes'
-          AND h.state='SETTLED' AND h.delivery_review IS NULL AND h.operation<>'videos'
+          AND h.state='SETTLED' AND h.delivery_review IS NULL AND h.delivery_write IS NULL AND h.operation<>'videos'
           AND h.closed_at<=now()-interval '15 minutes'
         ORDER BY l.started_at,l.request_id LIMIT ${limit} FOR NO KEY UPDATE OF h SKIP LOCKED
       ) UPDATE public.billing_holds h SET delivery_review='{"reason":"UNCONFIRMED"}'::jsonb

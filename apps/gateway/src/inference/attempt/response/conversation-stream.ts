@@ -331,7 +331,12 @@ export async function relayConversationStream(
         providerStream.observedOutput,
         true,
       ));
-    const terminalUsage = async () => (await settlementUsage())?.usage ?? billingEvidence.usage;
+    const terminalUsage = async () => {
+      const result = await settlementUsage();
+      return result?.pendingUsage
+        ? billingEvidence.usage
+        : (result?.usage ?? billingEvidence.usage);
+    };
     if (moderation && !holdResponsesTerminal && !blockedEarly && !moderation.isBlocked()) {
       for (const frame of providerStream.finalize(await terminalUsage())) {
         await handleStreamChunk(frame, true);
@@ -346,8 +351,11 @@ export async function relayConversationStream(
       const finalMod = await moderation.finalize();
       streamPluginAudit.push(...finalMod.audit);
       if (finalMod.blocked) {
+        if (!pendingUsage && billingEvidence.finalInputUsage)
+          await stream.context.pricing.observeBoundUsage?.(billingEvidence.usage);
         await settleBlockedStream(stream, controller, finalMod, {
           usage: billingEvidence.usage,
+          finalOutputUsage: billingEvidence.finalOutputUsage,
           requiresReportedOutput: billingEvidence.requiresReportedOutput,
           outputChars: observedOutputChars,
           outputStats: providerStream.observedOutput,
@@ -382,6 +390,7 @@ export async function relayConversationStream(
           : [...preRequestAudit, ...streamPluginAudit],
       settledUsage.estimatedDimensions,
       !hasOutput || Boolean(moderation && !approvedOutput),
+      settledUsage.pendingUsage,
     );
     if (moderatedTerminal) {
       for (const chunk of moderatedTerminal)

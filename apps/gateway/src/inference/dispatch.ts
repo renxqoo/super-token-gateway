@@ -14,6 +14,7 @@ import {
   type DispatchSubsidy,
   type FallbackMarginEvaluation,
 } from "./fallback-subsidy.ts";
+import { tokenizerReservationBound, observeBoundUsage } from "./tokenizer-binding.ts";
 import { executeAttempt } from "./attempt/execute.ts";
 import { getHeaderValue } from "./attempt/response/http.ts";
 import type { RetryAttempt } from "./attempt/host.ts";
@@ -133,7 +134,10 @@ export async function dispatchInferenceAttempt(
   );
   let prepared: Awaited<ReturnType<typeof prepareUpstreamRequest>>;
   const outboundBound = options.outputBound ?? request.outputBound;
-  const checkContext = (plan: Pick<typeof prepared, "inputTokenEstimate" | "outputLimit">) => {
+  let reservationRevision: AbortSignal | undefined;
+  let verifiedBound:
+    Extract<ReturnType<typeof tokenizerReservationBound>, { tokens: number }> | undefined;
+  const checkContext = (plan: UpstreamRequestPlan) => {
     const estimate = plan.inputTokenEstimate;
     assertModelContextWindow(request.model, plan, outboundBound, (input, output, window) => {
       if (estimate) {
@@ -144,12 +148,18 @@ export async function dispatchInferenceAttempt(
           candBilling.supplierSnapshot?.effective_card.ceilings ?? cand.costPrice.ceilings
         ).input_tokens;
         const wireEstimate = preparedAttempt?.estimatedInputTokens;
+        const bound = tokenizerReservationBound(deps, plan);
+        if (bound && "tokens" in bound) {
+          verifiedBound = bound;
+          reservationRevision = deps.snapshot.pluginRevisionSignal(bound.plugin_id);
+        }
         telemetry.observeAttempt({
           input_reservation: {
             ...(window !== undefined && { context_length: window }),
             context_input_tokens: input,
             context_output_tokens: output,
             visible_tokens: estimate.visibleTokens,
+            ...(bound && { tokenizer_bound: bound }),
             ...(estimate.tokenizerInputTokens !== undefined && {
               tokenizer_input_tokens: estimate.tokenizerInputTokens,
             }),
@@ -223,7 +233,12 @@ export async function dispatchInferenceAttempt(
           "Prepared request does not match the reserved supplier price",
         );
     }
-    if (prepared.tokenCount || conditionalBody || outboundBound < request.outputBound) {
+    if (
+      prepared.tokenCount ||
+      conditionalBody ||
+      outboundBound < request.outputBound ||
+      deps.config.tokenizerReservationBounds?.some((b) => b.routeId === cand.route.id)
+    ) {
       const quote = accounting.quote(
         cand,
         candBilling,
@@ -325,7 +340,17 @@ export async function dispatchInferenceAttempt(
     accounting,
     attempt,
     candidate: cand,
-    pricing: createAttemptPricing(operation, request.state, cand, candBilling, prepared, telemetry),
+    pricing: createAttemptPricing(
+      operation,
+      request.state,
+      cand,
+      candBilling,
+      prepared,
+      telemetry,
+      verifiedBound
+        ? observeBoundUsage(deps, verifiedBound, cand.route.id, request.requestId)
+        : undefined,
+    ),
     routing: {
       persistQuarantine: deps.routeQuarantine
         ? (reason, scope, delayMs) =>
@@ -428,6 +453,13 @@ export async function dispatchInferenceAttempt(
       });
     },
     startDispatch() {
+      reservationRevision?.throwIfAborted();
+      if (verifiedBound && deps.tokenizerBounds?.stopped(verifiedBound.proof_id))
+        throw new GatewayError(
+          503,
+          "configuration_stale",
+          "Tokenizer reservation bound disabled before dispatch",
+        );
       if (deps.routeQuarantine && !deps.routeQuarantine.isFresh())
         throw new GatewayError(503, "configuration_stale", "Gateway configuration is stale");
       if (

@@ -1,11 +1,12 @@
 import { dimensions, type Dimension, type Usage } from "../values/vocabulary.ts";
+import { completeFinalTokenUsage, usageTotalConflict, usageTotalConflicts } from "./usage.ts";
 import {
+  confirmedPromptTokens,
+  completesSplitPrompt,
   declaredCacheMiss,
   hasIncludedPromptWrites,
   includedPromptWrites,
-  usageTotalConflict,
-  usageTotalConflicts,
-} from "./usage.ts";
+} from "./usage-input.ts";
 
 const counters = [
   "prompt",
@@ -47,6 +48,12 @@ export function createOpenAIStreamTotals() {
   let total: string | undefined;
   let verified = false;
   let inlineTotal: string | undefined;
+  let partitionTotal: string | undefined;
+  let hasFinalMiss = false;
+  let hasFinalOutput = false;
+  let started = false;
+  let needsPartition = false;
+  let provisionalMiss = false;
   const previous: Partial<Record<Counter, bigint>> = {};
   function remember(key: Counter, value: bigint | undefined) {
     if (value === undefined) return;
@@ -55,8 +62,66 @@ export function createOpenAIStreamTotals() {
   }
 
   return {
+    preparePartition(
+      prior: Usage | undefined,
+      fresh: Usage | undefined,
+      declared: string | undefined,
+      aliases: Usage | undefined,
+    ) {
+      const prompt = fresh && confirmedPromptTokens(fresh);
+      const changed =
+        (declared !== undefined && partitionTotal !== undefined && partitionTotal !== declared) ||
+        (prompt !== undefined &&
+          previous.prompt !== undefined &&
+          BigInt(prompt) !== previous.prompt);
+      const first = !started;
+      started = true;
+      if (first && prior) {
+        const miss = declaredCacheMiss(prior);
+        provisionalMiss = miss !== undefined;
+        remember("uncached", count(miss));
+        remember("cached", count(prior.cached_input_tokens));
+        remember("prompt", count(confirmedPromptTokens(prior)));
+      }
+      if (changed) {
+        needsPartition = previous.cached !== undefined || previous.uncached !== undefined;
+        hasFinalMiss = false;
+        hasFinalOutput = false;
+      }
+      if (
+        (fresh &&
+          (declaredCacheMiss(fresh) !== undefined || fresh.cached_input_tokens !== undefined)) ||
+        aliases?.cached_input_tokens !== undefined
+      ) {
+        provisionalMiss = false;
+        needsPartition = false;
+      }
+      if (first && declared === undefined && completesSplitPrompt(prior, fresh)) return false;
+      return first || changed;
+    },
+    assertPartition(raw: Usage | undefined, usage: Usage | undefined) {
+      if (!started) return;
+      if (
+        needsPartition ||
+        (provisionalMiss && raw?.input_tokens === undefined && this.total !== undefined)
+      )
+        throw usageTotalConflict("openai");
+      if (usage?.input_tokens === undefined) return;
+      const prompt =
+        BigInt(usage.input_tokens) +
+        BigInt(usage.cached_input_tokens ?? "0") +
+        includedPromptWrites(usage);
+      if (
+        prompt < (previous.uncached ?? 0n) + (previous.cached ?? 0n) ||
+        prompt < (previous.prompt ?? 0n)
+      )
+        throw usageTotalConflict("openai");
+    },
     get total() {
       return total ?? inlineTotal;
+    },
+    get canDeriveCacheHits() {
+      return hasFinalMiss && hasFinalOutput;
     },
     observe(
       usage: Usage,
@@ -66,6 +131,29 @@ export function createOpenAIStreamTotals() {
       fresh: Usage | undefined,
       aliases: Usage | undefined,
     ) {
+      if (declared !== undefined) {
+        if (partitionTotal !== undefined && partitionTotal !== declared) {
+          hasFinalMiss = false;
+          hasFinalOutput = false;
+        }
+        partitionTotal = declared;
+      }
+      const freshOutput =
+        fresh?.output_tokens !== undefined || aliases?.output_tokens !== undefined;
+      if (!inline && (declared !== undefined || freshOutput)) inlineTotal = undefined;
+      hasFinalOutput ||= freshOutput;
+      if (fresh && declaredCacheMiss(fresh) !== undefined) hasFinalMiss = true;
+      if (
+        finalOutput &&
+        (this.canDeriveCacheHits ||
+          (started && usage.cached_input_tokens !== undefined && hasFinalOutput))
+      )
+        usage = completeFinalTokenUsage(
+          usage,
+          declared ?? total ?? inlineTotal,
+          "openai",
+          this.canDeriveCacheHits,
+        )!;
       const input = usage.input_tokens === undefined ? undefined : BigInt(usage.input_tokens);
       const cached =
         usage.cached_input_tokens === undefined ? undefined : BigInt(usage.cached_input_tokens);
@@ -109,12 +197,6 @@ export function createOpenAIStreamTotals() {
         if (usageTotalConflicts(usage, inlineTotal, complete)) throw usageTotalConflict("openai");
         return;
       }
-      if (
-        declared !== undefined ||
-        fresh?.output_tokens !== undefined ||
-        aliases?.output_tokens !== undefined
-      )
-        inlineTotal = undefined;
       if (
         declared === undefined &&
         total !== undefined &&

@@ -12,6 +12,7 @@ export {
   renderMultipartEndpoint,
 } from "./binding.ts";
 export {
+  isPlainTextChatRequest,
   estimateTextChatInput,
   estimateTextGeminiInput,
   estimateTextInputForProtocol,
@@ -29,6 +30,7 @@ export {
   type HostedToolLimits,
   type MeteredValidationOptions,
   type UsageAuthorization,
+  missingPartitionEvidence,
   hasMessagePricingMismatch,
   usageAuthorizationViolation,
   resolveOutputReservationBounds,
@@ -180,6 +182,7 @@ export {
 } from "./protocol/response-citations.ts";
 export { transformRequestTexts } from "./protocol/review-request.ts";
 export {
+  optionalChatUsage,
   extractResponseText,
   isReviewedOperation,
   hasGeneratedResponseOutput,
@@ -210,14 +213,14 @@ export {
   type UpstreamSemanticErrorKind,
 } from "./protocol/sse.ts";
 export { extractConversationPrefixSignal } from "./protocol/prefix-fingerprint.ts";
+export { extractUsage, usageTotalConflicts, validateUsageObject } from "./protocol/usage.ts";
 export {
   estimateUncachedInput,
-  extractUsage,
   retainInputEvidence,
   streamUsageForSettlement,
-  validateUsageObject,
   withoutOutputUsage,
-} from "./protocol/usage.ts";
+  confirmedPromptTokens,
+} from "./protocol/usage-input.ts";
 export {
   encodeTokenCount,
   estimateRequestTokens,

@@ -47,6 +47,7 @@ export async function handleInferenceRequest(
   const trace = parseOrCreateTrace(c.req.raw.headers.get("traceparent") ?? undefined);
   deps.metrics.requestsTotal++;
   const telemetry = new InferenceTelemetry(deps, operation, requestId, trace, started, requestLog);
+  let preventRetry = false;
   const resources = createInferenceResources(
     deps,
     state,
@@ -117,8 +118,11 @@ export async function handleInferenceRequest(
             firstContentDeadlineMs: retry?.firstContentDeadlineMs ?? candidate.firstByteDeadlineMs,
           });
           if (result instanceof Response) {
-            if (result.status >= 400) await accounting.reviewUnconfirmedDelivery();
-            else if (requestLog && accounting.isSettled)
+            if (result.status >= 400) {
+              preventRetry = accounting.mayHaveExecuted;
+              if (preventRetry) preventAutomaticRetry(result);
+              await accounting.reviewUnconfirmedDelivery();
+            } else if (requestLog && accounting.isSettled)
               requestLog.reviewUnconfirmedDelivery = () => accounting.reviewUnconfirmedDelivery();
             return candidate.routedFromFallback
               ? routedResponse(result, candidate.model.name, candidate.fallbackReason)
@@ -138,6 +142,7 @@ export async function handleInferenceRequest(
             error.code,
             logGatewayErrorMessage(error.message) ?? undefined,
           );
+        preventRetry = accounting.mayHaveExecuted;
         if (!resources.streamOwnsRequest) {
           await accounting.rejectOutstandingHold();
           await accounting.reviewUnconfirmedDelivery();
@@ -166,6 +171,8 @@ export async function handleInferenceRequest(
         onReaderCancel: () => resources.cancelReader(),
         onForward: (chunk) => resources.forwardBridgeOutput(chunk),
         onBridgeStart: (stop) => {
+          if (requestLog && operation === "chat" && !accounting.hasAcquiredHold)
+            requestLog.trackDelivery = true;
           telemetry.noteClientSse("bridge");
           const release = resources.retainBridge(stop);
           return () => {
@@ -197,9 +204,16 @@ export async function handleInferenceRequest(
           ? logGatewayErrorMessage(error.message)
           : "Internal gateway error",
     );
-    return errorJson(c, operation, error, requestId, trace);
+    const response = errorJson(c, operation, error, requestId, trace);
+    if (preventRetry || code === "idempotency_conflict") preventAutomaticRetry(response);
+    return response;
   } finally {
     const released = resources.finishRequest();
     if (released) await released;
   }
+}
+
+function preventAutomaticRetry(response: Response) {
+  response.headers.delete("retry-after");
+  response.headers.set("x-should-retry", "false");
 }

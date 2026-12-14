@@ -1,3 +1,4 @@
+import { explainBilling, type ExplanationSource } from "./billing-explanation.ts";
 import type { SQL } from "bun";
 import { createHash } from "node:crypto";
 import { isTransientPgConcurrencyError, postgresState, withPgConcurrencyRetry } from "./funds.ts";
@@ -47,6 +48,15 @@ export type InferenceRequestDiagnostic = {
   client_http_status: number | null;
   client_transport: "http" | "sse";
   business_output?: true;
+  budget_rejection?: {
+    currency: string;
+    available_atoms: string;
+    requested_atoms: string;
+    minimum_atoms: string;
+    minimum_output_tokens: number;
+    requested_output_tokens: number;
+    affordable_output_tokens: number;
+  };
   terminal_error_code?: string;
   video_task?: {
     action: "poll" | "cancel" | "list";
@@ -73,6 +83,9 @@ export type InferenceRequestDiagnostic = {
 type InferenceRequestLogRow = Omit<InferenceRequestLog, "started_at" | "client_ip"> & {
   started_at: Date;
   cursor_started_at: string;
+  billing_source:
+    | (ExplanationSource & { charge: { customerAtoms: string; refundedAtoms: string } | null })
+    | null;
   client_ip: string | null;
   api_key_name: string | null;
   request_user_id: string | null;
@@ -378,16 +391,27 @@ export function createInferenceRequestLogReader(db: SQL) {
                log.channel_id, log.failure_kind,
                log.status, log.error_code, log.error_message, log.attempts,
                log.diagnostics, COALESCE(log.billing_request_id, hold.request_id, charge.request_id) AS billing_link_id,
+               CASE WHEN hold.request_id IS NOT NULL AND (log.enterprise_member_id IS NULL OR hold.enterprise_member_id=log.enterprise_member_id)
+                 THEN jsonb_build_object('state',hold.state,'currency',w.currency,'heldAtoms',hold.held_atoms::text,
+                   'deliveryWrite',hold.delivery_write,'deliveryReview',hold.delivery_review,'customerDeadlineAt',hold.customer_deadline_at,
+                   'reconciliationReason',hold.reconciliation_reason,'charge',CASE WHEN c.id IS NOT NULL THEN
+                     jsonb_build_object('customerAtoms',c.customer_atoms::text,'refundedAtoms',c.refunded_atoms::text) END)
+               END AS billing_source,
                log.response_id, log.app_referer, log.app_title, log.tags,
                ${requestKey} AS api_key_id,
                key.name AS api_key_name, member.user_id AS request_user_id
         FROM page log
         ${identityJoins}
+        LEFT JOIN public.wallets w ON w.id=hold.wallet_id
+        LEFT JOIN public.billing_charges c ON c.request_id=hold.request_id AND c.billing_account_id=log.billing_account_id
         ORDER BY log.started_at DESC, log.request_id DESC`;
       const extra = rows.length > limit;
       if (extra) rows.pop();
-      const items = rows.map(({ cursor_started_at: _cursor, ...row }) => ({
+      const items = rows.map(({ cursor_started_at: _cursor, billing_source, ...row }) => ({
         ...row,
+        ...(billing_source && {
+          billing_explanation: explainBilling(billing_source, billing_source.charge),
+        }),
         started_at: row.started_at.toISOString(),
       }));
       const tail = rows.at(-1);

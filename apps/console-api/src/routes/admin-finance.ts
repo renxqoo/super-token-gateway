@@ -601,6 +601,7 @@ export function createAdminFinanceRoutes(deps: ConsoleDeps) {
       charge?: Record<string, unknown> | null;
       entries?: Record<string, unknown>[];
       diagnostics?: unknown;
+      metering_decisions?: unknown;
     };
     const [hold, charge] = await mapBillingAccounts([raw.hold ?? {}, raw.charge ?? {}]);
     return c.json({
@@ -609,6 +610,7 @@ export function createAdminFinanceRoutes(deps: ConsoleDeps) {
       charge: raw.charge ? enrichAdminChargeDecimals(charge!) : null,
       entries: (raw.entries ?? []).map(enrichLedgerEntryDecimals),
       diagnostics: raw.diagnostics ?? null,
+      metering_decisions: raw.metering_decisions ?? [],
     });
   });
 

@@ -26,6 +26,7 @@ import {
   makeBillingAccount,
   makeConfig,
   makeFakeDeps,
+  makePublicRequestLogging,
   makeSnapshot,
 } from "./proxy-fixture.ts";
 
@@ -561,7 +562,10 @@ export async function invokeInference(
         () => controller.abort(new Error("Client disconnected during reconciliation")),
         responseReady.promise,
       );
+      return true;
     },
+    pendingDeliverySequence: async () => 1,
+    confirmDelivery: async () => true,
     async switchSupplierAttempt() {
       return { ok: true, next_cell: 0, held_atoms: heldAtoms };
     },
@@ -720,15 +724,18 @@ export async function invokeInference(
           }),
       });
   try {
+    const log = makePublicRequestLogging(deps);
     const invoke = (request: Request) =>
-      handleInferenceRequest(
-        {
-          req: { raw: request, query: () => undefined },
-          json: (value, status = 200, headers = {}) => Response.json(value, { status, headers }),
-        },
-        deps,
-        operation,
-        operation === "gemini" ? parseGeminiActionPath(geminiAction)! : undefined,
+      log(request, { operation, protocol: operation }, () =>
+        handleInferenceRequest(
+          {
+            req: { raw: request, query: () => undefined },
+            json: (value, status = 200, headers = {}) => Response.json(value, { status, headers }),
+          },
+          deps,
+          operation,
+          operation === "gemini" ? parseGeminiActionPath(geminiAction)! : undefined,
+        ),
       );
     const response = await invoke(raw);
     responseReady.resolve();

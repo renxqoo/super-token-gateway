@@ -194,13 +194,16 @@ async function respondToFastBufferedSse(
       await stream.failMissingUsage(out, evidence);
       return respond(traced);
     }
-    const finalized = translator.finalize(settledUsage.usage);
+    const finalized = translator.finalize(
+      settledUsage.pendingUsage ? evidence.usage : settledUsage.usage,
+    );
     for (let j = 0; j < finalized.length; j++) terminalChunks.push(finalized[j]!);
     await stream.complete(
       settledUsage.usage,
       settledUsage.audit ? [...preRequestAudit, settledUsage.audit] : preRequestAudit,
       settledUsage.estimatedDimensions,
       !translator.hasTargetOutput,
+      settledUsage.pendingUsage,
     );
     if (stream.clientCancelled() || interrupted()) {
       await accounting.reviewUnconfirmedDelivery();
@@ -208,6 +211,7 @@ async function respondToFastBufferedSse(
       return stop();
     }
     for (let j = 0; j < terminalChunks.length; j++) out.enqueue(terminalChunks[j]!);
+    if (settledUsage.pendingUsage) headers["x-gateway-billing-status"] = "pending";
     const response = respond(true);
     if (translator.hasTargetOutput)
       resources.onDelivery("buffered", () => accounting.noteBusinessOutput());

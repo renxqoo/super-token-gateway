@@ -407,7 +407,11 @@ export function quoteCompiledSnapshotReservation(
     worst_case_usage: bestUsage,
     ...(compiled.snapshot.basis === "PROVIDER_USAGE" &&
       textInputDimensions.some((dim) => card.activeDimensions.includes(dim)) && {
-        text_input_source: tightened ? "wire" : "ceiling",
+        text_input_source: tightened
+          ? measurement.tokenizerBoundApplied
+            ? "tokenizer"
+            : "wire"
+          : "ceiling",
       }),
   };
 }

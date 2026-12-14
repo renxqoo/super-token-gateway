@@ -199,7 +199,7 @@ test("symptom: Codex client tool search cannot load a deferred tool across a Cha
   expect(resumed.finalized).toEqual(["SETTLED"]);
 });
 
-test("native Responses retains its client metadata and namespace declarations", async () => {
+test("symptom: native Responses metadata and namespaces force a full price ceiling hold", async () => {
   const fields = { input: "Hello", client_metadata: { turn_id: "turn-fixture" }, tools };
   const res = await invokeInference(
     JSON.stringify({
@@ -222,6 +222,10 @@ test("native Responses retains its client metadata and namespace declarations", 
   );
   expect([res.status, res.dispatches]).toEqual([200, 1]);
   expect(JSON.parse(res.dispatchedBodies[0]!)).toMatchObject(fields);
+  const wireBytes = Buffer.byteLength(res.dispatchedBodies[0]!);
+  const inputBound = wireBytes + 128 + 32 * (1 + 2 + 2);
+  expect(res.requestedSupplierAtoms).toBe(String(inputBound + 100));
+  expect(res.requestedCustomerAtoms).toBe(String(inputBound + 100));
   expect(res.finalized).toEqual(["SETTLED"]);
 });
 

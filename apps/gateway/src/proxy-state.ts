@@ -220,7 +220,7 @@ export class ProxyRuntimeState {
     }
     const ck =
       price.basis === "PROVIDER_USAGE" && measurement.images === undefined
-        ? `${cacheKey ?? price.id}:${outputBound}:${measurement.estimatedInputTokens ?? ""}:${measurement.visibleInputTokens ?? ""}:${
+        ? `${cacheKey ?? price.id}:${outputBound}:${measurement.tokenizerBoundApplied ? "t" : ""}${measurement.estimatedInputTokens ?? ""}:${measurement.visibleInputTokens ?? ""}:${
             measurement.authorizedHostedTools === undefined
               ? "*"
               : hostedToolDimensions

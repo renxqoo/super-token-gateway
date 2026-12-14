@@ -1,6 +1,7 @@
 import { lockSupplierFunding } from "./supplier-coverage.ts";
 import {
   allSupplierAttemptsKnown,
+  manualSettlementAttempt,
   backedSupplierCells,
   decodeSupplierHolds,
   readSupplierAttemptFunding,
@@ -199,7 +200,7 @@ export async function loadDirectSettlementState({
     if (!allSupplierAttemptsKnown(hold.supplier_holds)) continue;
     const attempt =
       source === "manual"
-        ? hold.supplier_holds.findLast((supplier) => supplier.state !== "RELEASED")
+        ? manualSettlementAttempt(hold.supplier_holds)
         : hold.supplier_holds.at(-1);
     if (
       !attempt ||

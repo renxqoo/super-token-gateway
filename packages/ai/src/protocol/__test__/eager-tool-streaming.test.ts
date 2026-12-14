@@ -29,6 +29,66 @@ test.each([null, 1, "true"])("Messages rejects non-boolean tool streaming flag %
   ).toThrow("tool.eager_input_streaming");
 });
 
+test("Gemini cannot stream eager Messages arguments and must reject the conversion", () => {
+  const request = decodeRequest(
+    { stream: true, messages: [], tools: [{ ...tool, eager_input_streaming: true }] },
+    "messages",
+  );
+  expect(() => encodeRequest(request, "gemini", "model")).toThrow("tool.eager_input_streaming");
+});
+
+function chatToolStream() {
+  const translator = new StreamTranslator("chat", "messages", "openai", "model", {
+    eagerInputTools: new Set(["read", "read_file"]),
+  });
+  const parser = new SSEParser();
+  return (index: number, fn: Record<string, string>, id?: string) => {
+    const delta = { tool_calls: [{ index, id, function: fn }] };
+    const data = JSON.stringify({ choices: [{ index: 0, delta, finish_reason: null }] });
+    const { chunks } = translator.consume({ event: "", id: "", wire: "", data });
+    return parser
+      .feed(Buffer.concat(chunks))
+      .map((e) => JSON.parse(e.data))
+      .filter((f) => f.type !== "message_start");
+  };
+}
+
+test("symptom: an eager Chat tool starts with a name prefix or delays its first arguments until completion", () => {
+  const send = chatToolStream();
+  expect(send(0, { name: "read", arguments: "" }, "call_1")).toEqual([]);
+  expect(send(0, { name: "_file", arguments: '{"path":' })).toEqual([
+    {
+      type: "content_block_start",
+      index: 0,
+      content_block: { type: "tool_use", name: "read_file", id: "call_1", input: {} },
+    },
+    {
+      type: "content_block_delta",
+      index: 0,
+      delta: { type: "input_json_delta", partial_json: '{"path":' },
+    },
+  ]);
+  expect(send(1, { name: "read", arguments: "{}" }, "call_2")).toEqual([]);
+  expect(send(0, { arguments: '"a"}' })).toEqual([
+    {
+      type: "content_block_delta",
+      index: 0,
+      delta: { type: "input_json_delta", partial_json: '"a"}' },
+    },
+  ]);
+});
+
+test("symptom: Chat argument fragments are lost when the eager tool identity arrives late", () => {
+  const send = chatToolStream();
+  expect(send(0, { arguments: '{"path":' })).toEqual([]);
+  expect(send(0, { name: "read" })).toEqual([]);
+  expect(send(0, {}, "real_id")).toMatchObject([
+    { content_block: { id: "real_id", name: "read" } },
+    { delta: { partial_json: '{"path":' } },
+  ]);
+  expect(() => send(0, { arguments: '"other"}' }, "other_id")).toThrow("identity");
+});
+
 function toolStream() {
   const translator = new StreamTranslator("responses", "messages", "openai", "model", {
     eagerInputTools: new Set(["first"]),

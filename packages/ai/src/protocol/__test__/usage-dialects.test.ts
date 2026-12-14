@@ -248,6 +248,38 @@ const partitionFields = {
   miss_field: "prompt_cache_miss_tokens",
 };
 
+test.each([
+  [172, "37120"],
+  [0, "37292"],
+  [37292, "0"],
+] as const)(
+  "symptom: a terminal total and %i cache misses lose the exact cache hit count without prompt_tokens",
+  (miss, cached) => {
+    const usage = { total_tokens: 37293, completion_tokens: 1, prompt_cache_miss_tokens: miss };
+    expect(extractFinalUsage({ usage }, "openai", partitionFields)).toEqual({
+      input_tokens: String(miss),
+      cached_input_tokens: cached,
+      output_tokens: "1",
+    });
+  },
+);
+
+test("symptom: deriving hits from the terminal total counts included cache writes twice", () => {
+  const usage = { total_tokens: 31, completion_tokens: 3, miss: 11, writes: 4 };
+  expect(
+    extractFinalUsage({ usage }, "openai", {
+      hit_field: "hit",
+      miss_field: "miss",
+      writes: { total_fields: ["writes"] },
+    }),
+  ).toEqual({
+    input_tokens: "7",
+    cached_input_tokens: "17",
+    cache_write_tokens: "4",
+    output_tokens: "3",
+  });
+});
+
 test("symptom: a declared cache miss alone can exceed reported prompt or total and cause an incorrect input charge", () => {
   for (const miss of [0, 4, 13]) {
     for (const cached of [0, 2, 7]) {

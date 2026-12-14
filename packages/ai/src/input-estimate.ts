@@ -1,6 +1,7 @@
 import { isPlainObject, optionalObject } from "./values/errors.ts";
 import { isConversationalOperation, type Operation, type Protocol } from "./values/vocabulary.ts";
 import { numberLiteral, stringifyExact } from "./protocol/json.ts";
+import { isResponsesNamespace } from "./protocol/responses-tools.ts";
 import type { TextInputControls } from "./provider/config.ts";
 
 const textChatFields = new Set([
@@ -54,6 +55,7 @@ const textResponsesFields = new Set([
   "text",
   "truncation",
   "metadata",
+  "client_metadata",
   "user",
   "prompt_cache_key",
   "service_tier",
@@ -61,11 +63,21 @@ const textResponsesFields = new Set([
 ]);
 
 const textResponsesMessageFields = new Set(["type", "role", "content", "id", "status"]);
+const textResponsesNamespaceFields = new Set(["type", "name", "description", "tools"]);
+const textResponsesMemberFields = new Set([
+  "type",
+  "name",
+  "description",
+  "parameters",
+  "strict",
+  "defer_loading",
+]);
 const textResponsesFunctionCallFields = new Set([
   "type",
   "id",
   "call_id",
   "name",
+  "namespace",
   "arguments",
   "status",
 ]);
@@ -210,6 +222,11 @@ export function estimateTextResponsesInput(
   body?: string,
 ): number | undefined {
   if (!hasOnlyFields(payload, textResponsesFields)) return undefined;
+  const metadata = payload.client_metadata;
+  if (metadata !== undefined) {
+    if (!isPlainObject(metadata)) return undefined;
+    for (const key in metadata) if (typeof metadata[key] !== "string") return undefined;
+  }
   if (payload.instructions !== undefined && typeof payload.instructions !== "string") {
     return undefined;
   }
@@ -218,8 +235,29 @@ export function estimateTextResponsesInput(
   if (tools !== undefined) {
     if (!Array.isArray(tools)) return undefined;
     toolsLen = tools.length;
-    for (let i = 0; i < toolsLen; i++) {
-      if (optionalObject(tools[i]).type !== "function") return undefined;
+    for (const tool of tools) {
+      if (!isPlainObject(tool)) return undefined;
+      if (tool.type === "function") continue;
+      if (
+        !isResponsesNamespace(tool) ||
+        !hasOnlyFields(tool, textResponsesNamespaceFields) ||
+        typeof tool.name !== "string" ||
+        !tool.name ||
+        (tool.description !== undefined && typeof tool.description !== "string") ||
+        !Array.isArray(tool.tools)
+      )
+        return undefined;
+      for (const member of tool.tools) {
+        if (
+          !isPlainObject(member) ||
+          member.type !== "function" ||
+          !hasOnlyFields(member, textResponsesMemberFields) ||
+          typeof member.name !== "string" ||
+          !member.name
+        )
+          return undefined;
+      }
+      toolsLen += tool.tools.length;
     }
   }
   const input = payload.input;
@@ -247,6 +285,8 @@ export function estimateTextResponsesInput(
           !hasOnlyFields(item, textResponsesFunctionCallFields) ||
           typeof item.call_id !== "string" ||
           typeof item.name !== "string" ||
+          (item.namespace !== undefined &&
+            (typeof item.namespace !== "string" || !item.namespace)) ||
           typeof item.arguments !== "string"
         ) {
           return undefined;
@@ -565,5 +605,62 @@ export function canEstimateTextOnlyInput(
   return (
     typeof prompt === "string" ||
     (Array.isArray(prompt) && prompt.length === 1 && typeof prompt[0] === "string")
+  );
+}
+
+const plainChatFields = new Set([
+  "model",
+  "messages",
+  "stream",
+  "stream_options",
+  "max_tokens",
+  "max_completion_tokens",
+  "temperature",
+  "top_p",
+  "frequency_penalty",
+  "presence_penalty",
+  "seed",
+  "n",
+]);
+
+export function isPlainTextChatRequest(body: string, model: string): boolean {
+  let payload: unknown;
+  try {
+    payload = JSON.parse(body);
+  } catch {
+    return false;
+  }
+  if (
+    !isPlainObject(payload) ||
+    payload.model !== model ||
+    !hasOnlyFields(payload, plainChatFields)
+  )
+    return false;
+  const options = payload.stream_options;
+  if (
+    options !== undefined &&
+    (!isPlainObject(options) ||
+      Object.keys(options).some((key) => key !== "include_usage") ||
+      options.include_usage !== true)
+  )
+    return false;
+  return (
+    (payload.n === undefined || payload.n === 1) &&
+    (payload.stream === undefined || typeof payload.stream === "boolean") &&
+    Object.entries(payload).every(
+      ([key, value]) =>
+        ["model", "messages", "stream", "stream_options"].includes(key) ||
+        (typeof value === "number" && Number.isFinite(value)),
+    ) &&
+    Array.isArray(payload.messages) &&
+    payload.messages.length > 0 &&
+    payload.messages.every(
+      (message) =>
+        isPlainObject(message) &&
+        Object.keys(message).length === 2 &&
+        typeof message.content === "string" &&
+        typeof message.role === "string" &&
+        ["system", "developer", "user", "assistant"].includes(message.role),
+    )
   );
 }

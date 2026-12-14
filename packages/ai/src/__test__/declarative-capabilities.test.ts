@@ -14,7 +14,6 @@ import {
   playgroundProtocolHeaders,
   preparePlaygroundForwardBody,
 } from "../protocol/playground.ts";
-import { decodeRequest, encodeRequest } from "../protocol/request.ts";
 import {
   decodeProviderBinaryResponse,
   prepareProviderBinaryRequest,
@@ -428,77 +427,6 @@ test("applyProviderRequestRules evaluates present, string_fields, absent (null/u
       "m1",
     ).payload,
   ).toEqual({ prompt: 123, meta: null, items: [{ kind: "text" }, { kind: "image" }] });
-});
-
-test("decodeRequest messagesCompat uses own properties only and toggles prefixReasoningHistory", () => {
-  const baseBody = {
-    model: "m1",
-    max_tokens: 64,
-    acme_packages: { version: 1, packages: [{ name: "cli" }] },
-    thinking: { type: "enabled" },
-    output_config: { effort: "high" },
-    messages: [
-      { role: "user", content: "Hi" },
-      {
-        role: "assistant",
-        content: [
-          { type: "text", text: "Answer" },
-          { type: "thinking", thinking: "Trailing thought" },
-        ],
-      },
-      { role: "user", content: "Follow up" },
-    ],
-  };
-  const nonPrefix = decodeRequest(baseBody, "messages", {
-    mode: "strict",
-    messagesCompat: {
-      envelope_field: "acme_packages",
-      effort_values: ["high"],
-      prefix_reasoning_history: false,
-    },
-  });
-  expect(nonPrefix.droppedFields).toEqual(["acme_packages"]);
-  expect(nonPrefix.prefixReasoningHistory).toBeUndefined();
-  const nonPrefixEncoded = encodeRequest(nonPrefix, "chat", "m1", {
-    mode: "strict",
-    reasoningField: "reasoning_content",
-  });
-  expect((nonPrefixEncoded.messages as Record<string, unknown>[])[1]).toMatchObject({
-    role: "assistant",
-    reasoning_content: "Trailing thought",
-  });
-
-  const prefixOnly = decodeRequest(baseBody, "messages", {
-    mode: "strict",
-    messagesCompat: {
-      envelope_field: "acme_packages",
-      effort_values: ["high"],
-      prefix_reasoning_history: true,
-    },
-  });
-  expect(prefixOnly.prefixReasoningHistory).toBe(true);
-  expect(() =>
-    encodeRequest(prefixOnly, "chat", "m1", {
-      mode: "strict",
-      reasoningField: "reasoning_content",
-    }),
-  ).toThrow("Cross-protocol conversion cannot preserve reasoning_history");
-
-  const protoCarrier = Object.create({
-    acme_packages: { version: 1, packages: [{ name: "cli" }] },
-  }) as Record<string, unknown>;
-  protoCarrier.model = "m1";
-  protoCarrier.max_tokens = 64;
-  protoCarrier.messages = [{ role: "user", content: "Hi" }];
-  const inherited = decodeRequest(protoCarrier, "messages", {
-    mode: "strict",
-    messagesCompat: {
-      envelope_field: "acme_packages",
-      effort_values: ["high"],
-      prefix_reasoning_history: false,
-    },
-  });
-  expect(inherited.droppedFields).toBeUndefined();
 });
 
 test("providerTaskQueryError and observeProviderResponse honor ok_values without shadowing task failures", () => {

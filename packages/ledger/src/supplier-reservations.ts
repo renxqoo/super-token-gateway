@@ -122,6 +122,13 @@ export function allSupplierAttemptsKnown(
   return attempts.every((attempt) => isSupplierAttemptState(attempt?.state));
 }
 
+export function manualSettlementAttempt(attempts: readonly StoredSupplierHoldEntry[]) {
+  const last = attempts.at(-1);
+  return last?.usage_authorization?.conversation_v1
+    ? last
+    : attempts.findLast((attempt) => attempt.state !== "RELEASED");
+}
+
 export function readSupplierLeaseClaim(
   lease: SupplierLeaseReservation | undefined,
   attempts: readonly StoredSupplierHoldEntry[],

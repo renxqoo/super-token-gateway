@@ -1,3 +1,4 @@
+import { canDeliverPending } from "../../delivery.ts";
 import type { EstimatedTokenDimension, PluginAuditEntry } from "@gateway/ledger";
 import type { Usage } from "@gateway/ai/values";
 import {
@@ -18,18 +19,13 @@ export function estimatedTokenDimensions(usage: Usage, observed: Usage | undefin
 
 export async function resolveConversationUsage(
   context: AttemptContext,
-  {
-    usage: observedUsage,
-    finalOutputUsage,
-    requiresReportedOutput,
-    validateUsage,
-    outputTokenFloor,
-  }: StreamBillingEvidence,
+  evidence: StreamBillingEvidence,
   outputStats: PlaintextStats,
   streamCompleted: boolean,
 ): Promise<{
   usage: Usage;
   estimated: boolean;
+  pendingUsage?: boolean;
   estimatedDimensions?: EstimatedTokenDimension[];
   audit?: PluginAuditEntry;
 } | null> {
@@ -40,11 +36,22 @@ export async function resolveConversationUsage(
     pricing,
     chars,
   } = context;
+  const {
+    usage: observedUsage,
+    finalOutputUsage,
+    requiresReportedOutput,
+    validateUsage,
+    outputTokenFloor,
+  } = evidence;
   const allowEstimation =
     deps.config.streamEstimatedSettlement !== false && !requiresReportedOutput;
-  const pendingEstimate = candidate.route.adapter_overrides?.tokenizer
-    ? estimateStreamTokens(context, outputStats, observedUsage, finalOutputUsage, streamCompleted)
-    : undefined;
+  const violation =
+    (streamCompleted || evidence.finalInputUsage) && pricing.observeBoundUsage?.(observedUsage);
+  if (violation) await violation;
+  const pendingEstimate =
+    !pricing.observeBoundUsage && candidate.route.adapter_overrides?.tokenizer
+      ? estimateStreamTokens(context, outputStats, evidence, streamCompleted)
+      : undefined;
   const tokenizer = pendingEstimate ? await pendingEstimate : undefined;
   if (streamCompleted) {
     const exactObservedUsage =
@@ -54,6 +61,13 @@ export async function resolveConversationUsage(
       validateUsage?.(usage);
       return { usage, estimated: false };
     }
+    if (
+      context.request.isStream &&
+      evidence.canOmitChatUsage &&
+      (finalOutputUsage || !observedUsage) &&
+      canDeliverPending(context, observedUsage)
+    )
+      return { usage: observedUsage ?? {}, estimated: false, pendingUsage: true };
     if (!allowEstimation) return null;
   }
   const limits = accounting.heldLimits;

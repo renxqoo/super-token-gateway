@@ -1,3 +1,4 @@
+import { useState } from 'react'
 import { z } from 'zod'
 import { financeApi } from '@/api'
 import { type Hold, type SupplierHold } from '@/api/finance'
@@ -28,6 +29,7 @@ import {
   UsageField,
 } from '@/components/form'
 import { usePricingTemplates } from '@/features/shared/entity-options'
+import { decisionSequence } from './resolution'
 
 const actionSchema = z.enum(['RELEASE', 'SETTLE'])
 const costSchema = amount('上游成本', { allowZero: true })
@@ -48,6 +50,8 @@ const requestSchema = z
   .object({
     action: actionSchema,
     billing_price_id: z.string(),
+    evidence_ref: z.string().optional(),
+    scope: z.enum(['CUSTOMER', 'ALL']).optional(),
     usage: usageRowsSchema,
     supplier_cost: z.string().trim(),
     supplier_cost_version_id: optionalUuid,
@@ -112,12 +116,40 @@ const refresh = [
 
 type ResolveRequestDialogProps = { hold: Hold; onClose: () => void }
 
-const reportSchema = z.object({ reason: reasonSchema })
+function useOperation(sequence: number | null | undefined) {
+  const [operation] = useState(() =>
+    sequence == null
+      ? undefined
+      : { operation_id: crypto.randomUUID(), expected_sequence: sequence }
+  )
+  return operation
+}
+
+function useDecision(hold: Hold) {
+  const operation = useOperation(decisionSequence(hold))
+  const enabled = Boolean(operation)
+  return {
+    enabled,
+    metadata: (ref: string | undefined) =>
+      enabled
+        ? {
+            ...operation,
+            evidence_ref: requiredText('凭证编号', 512).parse(ref),
+          }
+        : {},
+  }
+}
+
+const reportSchema = z.object({
+  reason: reasonSchema,
+  evidence_ref: z.string().optional(),
+})
 
 export function OpenDeliveryReviewDialog({
   hold,
   onClose,
 }: ResolveRequestDialogProps) {
+  const decision = useDecision(hold)
   return (
     <FormDialog
       title='发起交付复核'
@@ -128,15 +160,21 @@ export function OpenDeliveryReviewDialog({
       successText='已登记交付复核'
       refresh={refresh}
       onClose={onClose}
-      onSubmit={({ reason }) =>
+      onSubmit={({ reason, evidence_ref }) =>
         financeApi.resolveRequest(hold.requestId, {
+          ...decision.metadata(evidence_ref),
           action: 'OPEN_REVIEW',
           reason,
         })
       }
     >
       {({ control }) => (
-        <TextareaField control={control} name='reason' label='客户侧证据' />
+        <>
+          {decision.enabled && (
+            <TextField control={control} name='evidence_ref' label='凭证编号' />
+          )}
+          <TextareaField control={control} name='reason' label='客户侧证据' />
+        </>
       )}
     </FormDialog>
   )
@@ -147,6 +185,7 @@ const deliveryActions = [
   { value: 'REFUND_REMAINDER', label: '退还剩余可退金额' },
 ]
 const deliverySchema = z.object({
+  evidence_ref: z.string().optional(),
   action: z.string().pipe(
     z.enum(['CONFIRM_CHARGE', 'REFUND_REMAINDER'], {
       error: '请选择处理方式',
@@ -156,6 +195,7 @@ const deliverySchema = z.object({
 })
 
 export function ResolveRequestDialog(props: ResolveRequestDialogProps) {
+  const decision = useDecision(props.hold)
   if (props.hold.state !== 'SETTLED') return <ResolveHoldDialog {...props} />
   return (
     <FormDialog
@@ -169,7 +209,11 @@ export function ResolveRequestDialog(props: ResolveRequestDialogProps) {
       refresh={refresh}
       onClose={props.onClose}
       onSubmit={(values) =>
-        financeApi.resolveRequest(props.hold.requestId, values)
+        financeApi.resolveRequest(props.hold.requestId, {
+          action: values.action,
+          reason: values.reason,
+          ...decision.metadata(values.evidence_ref),
+        })
       }
     >
       {({ control }) => (
@@ -180,6 +224,9 @@ export function ResolveRequestDialog(props: ResolveRequestDialogProps) {
             label='处理方式'
             options={deliveryActions}
           />
+          {decision.enabled && (
+            <TextField control={control} name='evidence_ref' label='凭证编号' />
+          )}
           <TextareaField control={control} name='reason' label='原因' />
         </>
       )}
@@ -188,6 +235,7 @@ export function ResolveRequestDialog(props: ResolveRequestDialogProps) {
 }
 
 function ResolveHoldDialog({ hold, onClose }: ResolveRequestDialogProps) {
+  const decision = useDecision(hold)
   const customerPrices = usePricingTemplates('CUSTOMER')
   const supplierPrices = usePricingTemplates('SUPPLIER')
   const latestAttempt = [...(hold.supplierHolds ?? [])]
@@ -227,9 +275,17 @@ function ResolveHoldDialog({ hold, onClose }: ResolveRequestDialogProps) {
         financeApi.resolveRequest(
           hold.requestId,
           values.action === 'RELEASE'
-            ? { action: 'RELEASE', reason: values.reason }
+            ? {
+                action: 'RELEASE',
+                reason: values.reason,
+                ...decision.metadata(values.evidence_ref),
+                ...(decision.enabled
+                  ? { scope: z.enum(['CUSTOMER', 'ALL']).parse(values.scope) }
+                  : {}),
+              }
             : {
                 action: 'SETTLE',
+                ...decision.metadata(values.evidence_ref),
                 reason: values.reason,
                 billing_price_id: values.billing_price_id,
                 supplier_cost_atoms: toCostAtoms(values.supplier_cost),
@@ -255,6 +311,32 @@ function ResolveHoldDialog({ hold, onClose }: ResolveRequestDialogProps) {
               label='处理方式'
               options={requestActions}
             />
+            {decision.enabled && (
+              <>
+                <TextField
+                  control={control}
+                  name='evidence_ref'
+                  label='凭证编号'
+                />
+                {watch('action') === 'RELEASE' && (
+                  <SelectField
+                    control={control}
+                    name='scope'
+                    label='释放范围'
+                    options={[
+                      {
+                        value: 'CUSTOMER',
+                        label: '只释放客户预扣，保留供应商对账',
+                      },
+                      {
+                        value: 'ALL',
+                        label: '全部释放，须证实所有尝试均未执行',
+                      },
+                    ]}
+                  />
+                )}
+              </>
+            )}
           </div>
           {watch('action') === 'SETTLE' && (
             <>
@@ -313,6 +395,7 @@ function ResolveHoldDialog({ hold, onClose }: ResolveRequestDialogProps) {
 
 type ResolveAttemptDialogProps = {
   requestId: string
+  sequence: number | null | undefined
   attempt: SupplierHold
   onClose: () => void
 }
@@ -326,6 +409,7 @@ function tryParseCostAtoms(raw: string): bigint | null {
 }
 
 export function ConfirmSupplierOverrunDialog({
+  sequence,
   requestId,
   attempt,
   overrun,
@@ -333,6 +417,7 @@ export function ConfirmSupplierOverrunDialog({
 }: ResolveAttemptDialogProps & {
   overrun: NonNullable<SupplierHold['overrun']>
 }) {
+  const operation = useOperation(sequence)
   const adjustmentRef = `supplier-overrun:${requestId.toLowerCase()}:${attempt.attempt_id.toLowerCase()}`
   const recordedAtoms = BigInt(overrun.supplier_cost_atoms)
 
@@ -356,6 +441,7 @@ export function ConfirmSupplierOverrunDialog({
         const confirmedCostAtoms = toCostAtoms(supplier_cost)
         const targetDelta = recordedAtoms - BigInt(confirmedCostAtoms)
         return financeApi.resolveAttempt(requestId, attempt.attempt_id, {
+          ...operation,
           ...values,
           action: 'CONFIRM_OVERRUN',
           supplier_cost_atoms: confirmedCostAtoms,
@@ -492,10 +578,12 @@ export function ConfirmSupplierOverrunDialog({
 }
 
 export function ResolveAttemptDialog({
+  sequence,
   requestId,
   attempt,
   onClose,
 }: ResolveAttemptDialogProps) {
+  const operation = useOperation(sequence)
   return (
     <FormDialog
       title='处理上游调用'
@@ -516,8 +604,9 @@ export function ResolveAttemptDialog({
           requestId,
           attempt.attempt_id,
           action === 'RELEASE'
-            ? { ...values, action }
+            ? { ...operation, ...values, action }
             : {
+                ...operation,
                 ...values,
                 action,
                 supplier_cost_atoms: toCostAtoms(supplier_cost),

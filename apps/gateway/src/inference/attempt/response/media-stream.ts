@@ -116,6 +116,7 @@ export async function relayMediaStream(
     if (decision?.blocked) {
       await settleBlockedStream(stream, controller, decision, {
         usage: streamUsageForSettlement(media.usage, false),
+        finalOutputUsage: false,
         outputChars,
         outputStats,
         audit,

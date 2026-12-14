@@ -1,5 +1,7 @@
+import { trackDelivery, pendingDeliveryEvidence } from "./delivery.ts";
 import {
   authorizeMeasurement,
+  validateProviderPrice,
   reservationAuthorization,
   supplierSettlementSnapshot,
 } from "./authorization.ts";
@@ -18,22 +20,19 @@ import type {
   SupplierFundingObservation,
 } from "@gateway/ledger";
 import {
-  AMOUNT_DECIMALS,
   DomainError,
   quoteSnapshotReservation,
-  type Rational,
   type ReservationMeasurement,
   type ReservationQuote,
   type ReservationOutputBound,
 } from "@gateway/kernel";
-import { type Dimension, ModelError } from "@gateway/ai/values";
+import { ModelError } from "@gateway/ai/values";
 import { resolveAttemptPricing, type EffectiveCustomerPrice } from "../pricing.ts";
 import { fastUuid, type HydratedCandidate } from "../proxy-state.ts";
 import type { InferenceRequest } from "./types.ts";
 import type { InferenceTelemetry } from "./telemetry.ts";
 import type { RequestIdentity } from "./request-identity.ts";
 import { routeAttemptTimeoutMs } from "./failover-policy.ts";
-import type { ProviderRoutingPreferences } from "./routing-extensions.ts";
 
 export function mapHoldError(code: string, message: string): GatewayError {
   if (
@@ -54,51 +53,6 @@ export function mapHoldError(code: string, message: string): GatewayError {
     return new GatewayError(503, code, message);
   }
   return new GatewayError(400, code, message);
-}
-
-function validateProviderPrice(
-  max: NonNullable<ProviderRoutingPreferences["maxPrice"]>,
-  customer: EffectiveCustomerPrice,
-): void {
-  const snapshot = customer.customerSnapshot;
-  const card = snapshot?.effective_card;
-  const rates = card?.rates ?? customer.price.rates;
-  const multiplier = snapshot?.combined_multiplier ?? { numerator: "1", denominator: "1" };
-  const atoms = 10n ** BigInt(AMOUNT_DECIMALS);
-  const dimensions = [
-    ["prompt", "input_tokens", 1_000_000n],
-    ["completion", "output_tokens", 1_000_000n],
-    ["request", "requests", 1n],
-    ["image", "images", 1n],
-  ] as const satisfies ReadonlyArray<readonly [keyof typeof max, Dimension, bigint]>;
-
-  for (const [field, dim, units] of dimensions) {
-    const limit = max[field];
-    if (!limit) continue;
-    const tiers = card?.cliff?.tiers ?? [undefined];
-    const baseRates = card?.progressive?.[dim]?.map((band) => band.rate) ?? [rates[dim]];
-    const candidates: (Rational | undefined)[] = tiers.flatMap((tier) => {
-      const override = tier?.rates[dim];
-      return override ? [override] : baseRates;
-    });
-    if (dim === "output_tokens") {
-      candidates.push(...tiers.map((tier) => tier?.reasoning_rate ?? card?.reasoning_rate));
-    }
-    const denominator = BigInt(multiplier.denominator) * atoms * BigInt(limit.numerator);
-    const numerator = BigInt(multiplier.numerator) * units * BigInt(limit.denominator);
-    if (
-      candidates.some(
-        (rate) =>
-          rate && BigInt(rate.numerator) * numerator > BigInt(rate.denominator) * denominator,
-      )
-    ) {
-      throw new GatewayError(
-        422,
-        "price_limit_exceeded",
-        `Provider exceeds the requested ${field} price limit`,
-      );
-    }
-  }
 }
 
 export type AttemptQuote = {
@@ -132,6 +86,7 @@ type HoldDisposition = "release" | "unknown";
 
 export class InferenceAccounting {
   private reviewMeasured: CommitTerminalInput | undefined;
+  confirmDelivery = false;
   private reviewPending = false;
   private exemptFromReview = false;
   get hasBusinessOutput() {
@@ -406,8 +361,8 @@ export class InferenceAccounting {
     const { candidate, customer, customerAtoms, supplierAtoms } = quote;
     const { usageAuthorization, pricingTerms } = reservationAuthorization(
       customer,
-      candidate.costPrice,
-      operation,
+      candidate,
+      this.request,
       quote.outputBound,
     );
     let clampedSupplierAtoms: string | undefined;
@@ -471,6 +426,9 @@ export class InferenceAccounting {
       }
       this.acquired = true;
       this.hold = "held";
+      this.confirmDelivery = Boolean(usageAuthorization.conversation_v1);
+      if (this.confirmDelivery && this.telemetry.publicLog)
+        this.telemetry.publicLog.trackDelivery = true;
       this.heldModel = model.name;
       this.heldAttemptId = attemptId;
       this.heldAttemptDisposition = "not_sent";
@@ -506,14 +464,20 @@ export class InferenceAccounting {
     quote: AttemptQuote,
     clampToBudget?: AcquireHoldInput["clamp_to_budget"],
   ) {
-    const { deps, requestId, model, operation } = this.request;
+    const { deps, requestId, model } = this.request;
     const { candidate, customer, customerAtoms, supplierAtoms } = quote;
     const { usageAuthorization, pricingTerms } = reservationAuthorization(
       customer,
-      candidate.costPrice,
-      operation,
+      candidate,
+      this.request,
       quote.outputBound,
     );
+    if (this.confirmDelivery !== Boolean(usageAuthorization.conversation_v1))
+      return {
+        ok: false as const,
+        code: "risk_budget_exhausted" as const,
+        message: "The next route is outside the original settlement contract",
+      };
     const switchingModel = this.heldModel !== model.name;
     const providerRequestId = this.providerRequestIds?.get(previous.attemptId);
     const diagnostics = this.telemetry.attemptSnapshot(previous.attemptId);
@@ -590,6 +554,10 @@ export class InferenceAccounting {
     const reason = this.telemetry.reconciliationReason();
     this.pendingReason ??= reason;
     this.telemetry.observeAttempt({ reconciliation_reason: reason });
+  }
+
+  get mayHaveExecuted(): boolean {
+    return this._unknownAttempt || this.heldAttemptDisposition === "at_risk" || this.isSettled;
   }
 
   get unknownAttempt(): boolean {
@@ -728,6 +696,34 @@ export class InferenceAccounting {
           throw new GatewayError(499, "client_aborted", "Client disconnected");
         return undefined;
       }
+      if (
+        this.confirmDelivery &&
+        details.terminalDelivery &&
+        !this.exemptFromReview &&
+        !details.noBusinessOutput &&
+        !c.req.raw.signal.aborted
+      ) {
+        if (details.pendingUsage) {
+          const marked = await this.request.deps.ledger.markUnknown(
+            this.request.requestId,
+            this.providerRequestIds,
+            ...pendingDeliveryEvidence(this.telemetry, attemptId, details.usage),
+          );
+          if (!marked)
+            throw new GatewayError(
+              503,
+              "ledger_commit_failed",
+              "Could not confirm pending billing",
+            );
+          this.hold = "finalized";
+          await trackDelivery(this.request, attemptId, this.telemetry.publicLog);
+          return undefined;
+        }
+        input.confirm_delivery = true;
+      } else if (details.pendingUsage) {
+        await this.finalizeHold("unknown");
+        throw new GatewayError(502, "invalid_upstream_usage", "Could not verify pending response");
+      }
       const observedAt = conversationalStartedAt === undefined ? undefined : performance.now();
       const result = await deps.ledger.commitTerminal(input).catch(() => null);
       if (
@@ -753,6 +749,8 @@ export class InferenceAccounting {
         throw new GatewayError(503, "ledger_commit_failed", "Ledger could not confirm settlement");
       }
       this.hold = "settled";
+      if (input.confirm_delivery)
+        await trackDelivery(this.request, attemptId, this.telemetry.publicLog);
       const { usage } = details;
       if (
         settleTokenQuota &&

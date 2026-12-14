@@ -79,6 +79,7 @@ test("createOutputBudgetClamper finds exact affordable bound for MiniMax-M4 and 
     clamped: false,
     affordable_output_tokens: 210,
     requested_output_tokens: 128_000,
+    minimum_atoms: "1498240000000001",
     minimum_output_tokens: 512,
     covers_input: true,
   });
@@ -97,6 +98,7 @@ test("createOutputBudgetClamper finds exact affordable bound for MiniMax-M4 and 
     clamped: false,
     affordable_output_tokens: 4096,
     requested_output_tokens: 128_000,
+    minimum_atoms: "10389040000000002",
     minimum_output_tokens: 4097,
     covers_input: true,
   });
@@ -118,6 +120,7 @@ test("createOutputBudgetClamper finds exact affordable bound for MiniMax-M4 and 
     clamped: false,
     affordable_output_tokens: 2048,
     requested_output_tokens: 16_384,
+    minimum_atoms: "5310000000000001",
     minimum_output_tokens: 2049,
     covers_input: true,
   });
@@ -135,6 +138,7 @@ test("createOutputBudgetClamper finds exact affordable bound for MiniMax-M4 and 
     clamped: false,
     affordable_output_tokens: 0,
     requested_output_tokens: 1000,
+    minimum_atoms: "10120",
     minimum_output_tokens: 512,
     covers_input: false,
   });

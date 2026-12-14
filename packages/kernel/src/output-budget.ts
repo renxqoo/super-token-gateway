@@ -14,6 +14,7 @@ export type BudgetClampResult =
       requested_output_tokens: number;
       minimum_output_tokens: number;
       covers_input: boolean;
+      minimum_atoms?: string;
     };
 
 type OutputBoundQuote = {
@@ -69,6 +70,18 @@ export function createOutputBudgetClamper<Q extends OutputBoundQuote>(options: {
     }
   };
 
+  function minimumQuote() {
+    if (
+      minBound > requestedOutputBound ||
+      (options.maxClampedOutputTokens !== undefined && minBound > options.maxClampedOutputTokens)
+    )
+      return {};
+    const quote = safeQuote(minBound);
+    return quote && quote.supplierAtoms <= originalSupplierAtoms
+      ? { minimum_atoms: quote.raw.customerAtoms }
+      : {};
+  }
+
   return (maxCustomerAtoms: bigint): BudgetClampResult | null => {
     const q1 = safeQuote(1);
     if (!q1) return null;
@@ -80,6 +93,7 @@ export function createOutputBudgetClamper<Q extends OutputBoundQuote>(options: {
         affordable_output_tokens: 0,
         requested_output_tokens: requestedOutputBound,
         minimum_output_tokens: minBound,
+        ...minimumQuote(),
         covers_input: zero === null || zero.customerAtoms <= maxCustomerAtoms,
       };
     }
@@ -118,6 +132,7 @@ export function createOutputBudgetClamper<Q extends OutputBoundQuote>(options: {
       affordable_output_tokens: bestBound,
       requested_output_tokens: requestedOutputBound,
       minimum_output_tokens: minBound,
+      ...minimumQuote(),
       covers_input: true,
     };
   };

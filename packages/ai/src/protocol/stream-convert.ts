@@ -130,8 +130,11 @@ export class StreamConverter {
       }
       this.deferredResponseToolCount = 0;
     }
-    if (this.orderedOutput)
+    if (this.orderedOutput) {
+      if (this.source === "chat" && this.tools)
+        for (const tool of this.tools.values()) tool.id ||= newCallId();
       chunks.push(...this.orderedOutput.finish(this.tools, this.finish === "length"));
+    }
     const annotations = this.target === "chat" ? chatCitations() : undefined;
     if (annotations?.length) chunks.push(encodeChatStreamChunk(this.identity, { annotations }));
     chunks.push(
@@ -184,6 +187,7 @@ export class StreamConverter {
     const ordered =
       this.target === "messages" || this.target === "gemini"
         ? (this.orderedOutput ??= new OrderedStreamOutput(
+            this.source,
             this.target,
             this.renderedOutput,
             this.eagerInputTools,
@@ -224,8 +228,11 @@ export class StreamConverter {
     if (delta.type === "tool") {
       const tools = (this.tools ??= new Map());
       const previous = tools.get(delta.index);
+      const deferId =
+        deferTool ||
+        (this.source === "chat" && this.target === "messages" && this.eagerInputTools?.size);
       const tool = {
-        id: delta.id ?? previous?.id ?? (deferTool ? "" : newCallId()),
+        id: delta.id ?? previous?.id ?? (deferId ? "" : newCallId()),
         name: (previous?.name ?? "") + (delta.name ?? ""),
         args: (previous?.args ?? "") + delta.text,
       };
@@ -242,7 +249,7 @@ export class StreamConverter {
     }
     if (deferTool) return [];
     if (ordered) {
-      const rendered = ordered.emit(delta, this.tools, firstSourceBlock, this.source === "gemini");
+      const rendered = ordered.emit(delta, this.tools, firstSourceBlock);
       if (this.accumulatedBytes + ordered.bufferedBytes > this.maxAggregate)
         throw new ModelError(502, "conversion_limit", "Converted response aggregate exceeds limit");
       return rendered;

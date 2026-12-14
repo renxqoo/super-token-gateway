@@ -1,3 +1,11 @@
+import {
+  providerInputs,
+  declaredCacheMiss,
+  includedPromptWrites,
+  observedOutputUsageFloor,
+  estimateUncachedInput,
+  retainInputEvidence,
+} from "./usage-input.ts";
 import { countHostedToolOutputs } from "./usage-tool-outputs.ts";
 import { exactInteger, hasExactLiterals } from "./json.ts";
 import { seconds, measureDuration } from "./usage-duration.ts";
@@ -13,93 +21,9 @@ import {
   type Usage,
 } from "../values/vocabulary.ts";
 import { ModelError } from "../values/errors.ts";
-import {
-  minimumMediaOutput,
-  minimumOrdinaryMediaInput,
-  modalityUsageConflicts,
-  readModalityUsage,
-  type NativeMedia,
-} from "./usage-modalities.ts";
+import { modalityUsageConflicts, readModalityUsage } from "./usage-modalities.ts";
 const allowedUsageKeys = new Set<string>([...dimensions, "reasoning_tokens"]);
 const decimalDurationKeys = new Set<string>(["audio_seconds", "video_seconds"]);
-type ProviderInputEvidence = {
-  prompt: string | undefined;
-  tool?: string | undefined;
-  hit?: string | undefined;
-  miss?: string | undefined;
-  includedWrites?: string | undefined;
-  nativeMedia?: NativeMedia | undefined;
-  gemini?: true | undefined;
-  geminiCandidates?: string | undefined;
-};
-const providerInputs = new WeakMap<Usage, ProviderInputEvidence>();
-
-export function declaredCacheMiss(usage: Usage): string | undefined {
-  const input = providerInputs.get(usage);
-  return input?.miss === undefined
-    ? undefined
-    : (BigInt(input.miss) - includedPromptWrites(usage)).toString();
-}
-export function includedPromptWrites(usage: Usage): bigint {
-  return BigInt(providerInputs.get(usage)?.includedWrites ?? "0");
-}
-export function hasIncludedPromptWrites(usage: Usage): boolean {
-  return providerInputs.get(usage)?.includedWrites !== undefined;
-}
-export function observedOutputUsageFloor(usage: Usage): bigint {
-  const input = providerInputs.get(usage);
-  return minimumMediaOutput(usage, input?.nativeMedia, input?.gemini === true);
-}
-export function estimateUncachedInput(
-  usage: Usage | undefined,
-  uncachedPromptEstimate: bigint,
-): bigint {
-  const inputs = usage && providerInputs.get(usage);
-  const miss = usage && declaredCacheMiss(usage);
-  if (miss !== undefined) return BigInt(miss);
-  const mediaFloor =
-    usage && inputs?.nativeMedia
-      ? minimumOrdinaryMediaInput(usage, inputs.nativeMedia, includedPromptWrites(usage))
-      : 0n;
-  return (
-    (mediaFloor > uncachedPromptEstimate ? mediaFloor : uncachedPromptEstimate) +
-    BigInt(inputs?.tool ?? "0")
-  );
-}
-export function hasPositivePromptCache(usage: Usage | undefined): boolean {
-  return [
-    usage?.cached_input_tokens,
-    usage?.cache_write_tokens,
-    usage?.cache_write_5m_tokens,
-    usage?.cache_write_1h_tokens,
-  ].some((value) => value !== undefined && value !== "0");
-}
-export function retainInputEvidence(source: Usage, target: Usage): Usage {
-  const inputs = providerInputs.get(source);
-  if (inputs) providerInputs.set(target, inputs);
-  return target;
-}
-
-export function withoutOutputUsage(usage: Usage): Usage {
-  const { output_tokens: _output, ...observed } = usage;
-  return retainInputEvidence(usage, observed);
-}
-
-export function streamUsageForSettlement(
-  usage: Usage | undefined,
-  finalOutputUsage: boolean,
-  completed = false,
-): Usage | undefined {
-  if (
-    !usage ||
-    finalOutputUsage ||
-    usage.output_tokens === undefined ||
-    (!completed && usage.output_tokens !== "0")
-  )
-    return usage;
-  return withoutOutputUsage(usage);
-}
-
 export function readUsageQuantity(
   source: Record<string, unknown>,
   key: string,
@@ -448,15 +372,40 @@ export function extractFinalUsage(
   if (usageTotalConflicts(usage, total)) throw usageTotalConflict(kind);
   return usage;
 }
+function completeOpenAICachePartition(usage: Usage, total: string | undefined): Usage {
+  const { output_tokens: output, cached_input_tokens: hit } = usage;
+  if (total === undefined || output === undefined || hit !== undefined) return usage;
+  const miss = declaredCacheMiss(usage);
+  if (miss === undefined) return usage;
+  agree(usage.input_tokens, miss);
+  const cached = BigInt(total) - BigInt(output) - BigInt(miss) - includedPromptWrites(usage);
+  if (cached < 0n) throw usageTotalConflict("openai");
+  return retainInputEvidence(usage, {
+    ...usage,
+    input_tokens: miss,
+    cached_input_tokens: String(cached),
+  });
+}
 export function completeFinalTokenUsage(
   usage: Usage | undefined,
   total: string | undefined,
   kind: UsageDialect,
+  canDeriveCacheHits = true,
 ): Usage | undefined {
   if (!usage || total === undefined) return usage;
+  if (kind === "openai" && canDeriveCacheHits) usage = completeOpenAICachePartition(usage, total);
   const missing =
     kind === "openai" && usage.input_tokens === undefined ? "input_tokens" : "output_tokens";
   const known = missing === "input_tokens" ? usage.output_tokens : usage.input_tokens;
+  if (
+    kind === "openai" &&
+    usage.output_tokens !== undefined &&
+    usage.cached_input_tokens === undefined &&
+    usage.input_tokens === "0" &&
+    usage.output_tokens === total
+  ) {
+    providerInputs.set(usage, { ...providerInputs.get(usage), prompt: "0" });
+  }
   if (usage[missing] !== undefined || known === undefined) return usage;
   const derived =
     BigInt(total) -
@@ -465,9 +414,14 @@ export function completeFinalTokenUsage(
     includedPromptWrites(usage);
   const floor =
     missing === "input_tokens" ? estimateUncachedInput(usage, 0n) : observedOutputUsageFloor(usage);
-  return derived < floor
-    ? usage
-    : retainInputEvidence(usage, { ...usage, [missing]: derived.toString() });
+  if (derived < floor) return usage;
+  const completed = retainInputEvidence(usage, { ...usage, [missing]: derived.toString() });
+  if (missing === "input_tokens")
+    providerInputs.set(completed, {
+      ...providerInputs.get(usage),
+      prompt: String(BigInt(total) - BigInt(known)),
+    });
+  return completed;
 }
 export function assertCompleteCacheWriteUsage(
   usage: Usage | undefined,

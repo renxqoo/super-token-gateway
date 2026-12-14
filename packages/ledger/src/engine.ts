@@ -1,4 +1,5 @@
 import type { SQL } from "bun";
+import { createDeliveryConfirmation } from "./conversation-delivery.ts";
 import { createDrizzle } from "./schema.ts";
 import { createLeaseManager, type LeaseOptions } from "./lease-manager.ts";
 import { createHoldAcquirer } from "./hold-acquisition.ts";
@@ -46,6 +47,7 @@ export function createLedgerEngine(db: SQL, options: LedgerOptions = {}) {
     switchSupplierAttempt: holds.switchSupplierAttempt,
     releaseHold: holds.releaseHold,
     markUnknown: holds.markUnknown,
+    ...createDeliveryConfirmation(db),
     rememberProviderRequestId: holds.rememberProviderRequestId,
     sweepTimedOutHolds: holds.sweepTimedOutHolds,
     ...createWalletOperations(db, orm, leases.invalidateWallet),

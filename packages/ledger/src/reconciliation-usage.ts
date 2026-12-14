@@ -3,6 +3,7 @@ import type { StoredSupplierHoldEntry } from "./supplier-reservations.ts";
 import type { SQL } from "bun";
 import {
   hasMessagePricingMismatch,
+  missingPartitionEvidence,
   usageAuthorizationViolation,
   type UsageAuthorization,
 } from "@gateway/ai";
@@ -42,6 +43,8 @@ export async function receiptUsageAuthorized(
     FROM public.inference_attempt_diagnostics
     WHERE attempt_id = ${attemptId} AND request_id = ${requestId}
   `;
+  if (authorization.cache_evidence === "required" && missingPartitionEvidence(usage).length)
+    return false;
   const sent = record?.sent;
   try {
     if (

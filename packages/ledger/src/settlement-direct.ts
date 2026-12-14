@@ -1,3 +1,5 @@
+import type { NewCharge, SettlementEvent } from "./settlement-rows.ts";
+import { registerDelivery } from "./conversation-delivery.ts";
 import { inferenceAttemptInsert, writeInferenceAttempts } from "./inference-attempt-diagnostics.ts";
 import {
   chargeSettlementBasis,
@@ -76,50 +78,15 @@ export async function applyDirectSettlements(
   const journals: JournalLine[] = [];
   const taskRegistrations: { index: number; input: Parameters<typeof registerAdmittedTask>[1] }[] =
     [];
+  const deliveries: DirectSettlementEntry["item"][] = [];
   const holdUpdates: {
     request_id: string;
     state: string;
     supplier_holds: StoredSupplierHoldEntry[];
   }[] = [];
   const newChargeBases: ChargeBasisRow[] = [];
-  const newCharges: {
-    id: string;
-    request_id: string;
-    billing_account_id: string;
-    wallet_id: string;
-    api_key_id: string | null;
-    selected_attempt_id: string;
-    channel_id: string;
-    model: string;
-    operation: string;
-    currency: string;
-    billing_price_id: string;
-    cost_version_id: string;
-    pricing_override_id: string | null;
-    discount_numerator: string | null;
-    discount_denominator: string | null;
-    pricing_snapshot: ChargePricingSnapshot | null;
-    usage: DirectSettlementEntry["item"]["usage"];
-    usage_digest: string;
-    customer_atoms: string;
-    funded_atoms: string;
-    debt_atoms: string;
-    supplier_cost_atoms: string;
-    supplier_currency: string;
-    lot_allocations: ChargeLotAllocation[];
-    plugin_audit: unknown[];
-    charge_policy: "CHARGE_CUSTOMER" | "PLATFORM_ABSORB";
-    outcome: "SETTLED" | "RELEASED" | "DEBT" | "MODERATION_BLOCKED" | "UNKNOWN_RESOLVED";
-    customer_journal_id: string | null;
-    supplier_journal_id: string | null;
-  }[] = [];
-  const outboxBatch: {
-    event_id: string;
-    kind: string;
-    request_id: string;
-    billing_account_id: string;
-    payload: Record<string, unknown>;
-  }[] = [];
+  const newCharges: NewCharge[] = [];
+  const outboxBatch: SettlementEvent[] = [];
 
   for (const entry of directEntries) {
     const { index: i, item } = entry;
@@ -302,9 +269,10 @@ export async function applyDirectSettlements(
     const chargePolicy = item.charge_policy ?? "CHARGE_CUSTOMER";
     const absorbed = Boolean(item.moderation_blocked && chargePolicy === "PLATFORM_ABSORB");
     const prepaidPoints = wallet.currency === SERVICE_POINTS;
+    const capped = !!selectedAttempt.usage_authorization?.conversation_v1;
     const authorizedAtoms = prepaidPoints ? heldFunded : hold.held_atoms;
     const customerOverrun =
-      (hold.enterprise_member_id || prepaidPoints) &&
+      (hold.enterprise_member_id || prepaidPoints || capped) &&
       !absorbed &&
       computedCustomerAtoms > authorizedAtoms
         ? computedCustomerAtoms - authorizedAtoms
@@ -555,6 +523,9 @@ export async function applyDirectSettlements(
 
     if (hold.pendingDeliveryReview && !entry.source)
       await tx`UPDATE public.billing_holds SET delivery_review=NULL WHERE request_id=${item.request_id}`;
+    if (capped && customerOverrun > 0n)
+      await tx`UPDATE public.billing_holds SET customer_overrun_atoms=${customerOverrun.toString()}::numeric WHERE request_id=${item.request_id}`;
+    if (item.confirm_delivery) deliveries.push(item);
     holdUpdates.push({
       request_id: item.request_id,
       state: "SETTLED",
@@ -621,7 +592,9 @@ export async function applyDirectSettlements(
           ? {
               ...(prepaidPoints
                 ? { points_overrun_atoms: customerOverrun.toString() }
-                : { enterprise_overrun_atoms: customerOverrun.toString() }),
+                : capped
+                  ? { prepaid_overrun_atoms: customerOverrun.toString() }
+                  : { enterprise_overrun_atoms: customerOverrun.toString() }),
               quoted_customer_atoms: authorizedAtoms.toString(),
               computed_customer_atoms: computedCustomerAtoms.toString(),
             }
@@ -771,6 +744,9 @@ export async function applyDirectSettlements(
     `;
   } else {
     await writeInferenceAttempts(tx, diagnostics);
+  }
+  for (const item of deliveries) {
+    await registerDelivery(tx, item.request_id, { attempt_id: item.selected_attempt_id });
   }
   await isolateSupplierAccounts(tx, underfundedAccounts);
   for (const { index, input } of taskRegistrations) {

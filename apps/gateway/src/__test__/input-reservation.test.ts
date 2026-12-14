@@ -118,6 +118,38 @@ test("estimateTextResponsesInput bounds text, tools, and function call outputs w
   ).toBeUndefined();
 });
 
+test("symptom: client metadata or namespaced function history disables Responses text reservation", () => {
+  const functions = ["open", "read"].map((name) => ({ type: "function", name }));
+  const namespace = { type: "namespace", name: "files", tools: functions };
+  const history = [
+    { type: "function_call", call_id: "c1", namespace: "files", name: "read", arguments: "{}" },
+    { type: "function_call_output", call_id: "c1", output: "雪" },
+  ];
+  for (const [body, blocks] of [
+    [{ input: "hi", client_metadata: { turn: "二" } }, 1],
+    [{ input: "hi", tools: [namespace] }, 4],
+    [{ input: history, tools: [namespace] }, 5],
+  ] as const) {
+    const wire = JSON.stringify(body) + "  ";
+    expect(estimateTextResponsesInput(body, wire)).toBe(
+      Buffer.byteLength(wire) + 128 + 32 * blocks,
+    );
+  }
+  for (const fields of [
+    { client_metadata: { ref: { id: "remote" } } },
+    { tools: [{ ...namespace, tools: [] }] },
+    { tools: [{ ...namespace, tools: [...functions, { type: "web_search" }] }] },
+    { tools: [{ ...namespace, tools: [namespace] }] },
+    { tools: [{ ...namespace, context_id: "hidden" }] },
+    { tools: [{ ...namespace, tools: [{ ...functions[0], context_id: "hidden" }] }] },
+    { tools: [namespace], previous_response_id: "previous" },
+    { tools: [namespace], input: [{ ...history[0], namespace: 1 }] },
+    { tools: [namespace], input: [{ ...history[1], output: [{ type: "input_image" }] }] },
+  ]) {
+    expect(estimateTextResponsesInput({ input: "hi", ...fields })).toBeUndefined();
+  }
+});
+
 test("estimateTextMessagesInput accounts for Anthropic tool/thinking/output_config prompt overhead and rejects media or server tools", () => {
   const plainToolPayload = {
     model: "claude-sonnet-4-5",
