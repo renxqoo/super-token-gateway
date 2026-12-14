@@ -39,7 +39,13 @@ try {
     >`
       UPDATE public.users
       SET password_hash = ${passwordHash}, updated_at = now()
-      WHERE lower(email) = ${email} AND status <> 'PENDING_ACTIVATION'
+      WHERE id = (
+        SELECT id FROM public.users
+        WHERE (lower(email) = ${email} OR lower(username) = ${email})
+          AND status <> 'PENDING_ACTIVATION'
+        ORDER BY (lower(email) = ${email}) DESC
+        LIMIT 1
+      )
       RETURNING id::text, email, is_platform_admin, status
     `;
     if (!row) return null;

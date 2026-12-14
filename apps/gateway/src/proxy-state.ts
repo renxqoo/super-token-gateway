@@ -15,7 +15,7 @@ import {
   type RouteRecord,
   type UpstreamAccountRecord,
 } from "@gateway/ledger";
-import { verifier } from "@gateway/runtime";
+import { apiKeyVerifierForLookup } from "@gateway/runtime";
 import { AdaptiveRoutingStats } from "./adaptive-routing-stats.ts";
 
 export { fastUuid };
@@ -199,7 +199,7 @@ export class ProxyRuntimeState {
     }
     const hit = this.verifiedKeyCache.get(rawKey);
     if (hit !== undefined) return hit;
-    const digest = verifier(rawKey, keyPepper);
+    const digest = apiKeyVerifierForLookup(rawKey, keyPepper);
     const key = snap.keysByVerifier.get(digest);
     if (key) {
       this.verifiedKeyCache.set(rawKey, key);

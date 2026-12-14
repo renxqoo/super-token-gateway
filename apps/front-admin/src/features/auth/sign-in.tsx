@@ -4,12 +4,15 @@ import { authApi } from '@/api'
 import { toSession } from '@/api/http'
 import { useAuthStore } from '@/stores/auth-store'
 import { safeRedirect } from '@/lib/safe-redirect'
-import { emailSchema } from '@/lib/validation'
 import { ApiForm, PasswordField, TextField } from '@/components/form'
 import { AuthLayout } from './auth-layout'
 
 const schema = z.object({
-  email: emailSchema,
+  email: z
+    .string()
+    .trim()
+    .min(1, '请填写邮箱或用户名')
+    .max(200, '邮箱或用户名不能超过 200 个字符'),
   password: z.string().min(1, '请填写密码').max(128, '密码不能超过 128 个字符'),
 })
 
@@ -50,8 +53,8 @@ export function SignIn() {
               <TextField
                 control={control}
                 name='email'
-                label='邮箱'
-                type='email'
+                label='邮箱或用户名'
+                type='text'
                 autoComplete='username'
               />
             </div>

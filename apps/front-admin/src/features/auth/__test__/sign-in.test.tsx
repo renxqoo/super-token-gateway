@@ -9,9 +9,12 @@ vi.mock('@/api/client', async () => {
   return { http }
 })
 
-async function submitCredentials(path = '/users?page=2') {
+async function submitCredentials(
+  path = '/users?page=2',
+  identifier = 'admin@example.test'
+) {
   const app = await renderApp(path)
-  await userEvent.fill(app.screen.getByLabelText('邮箱'), 'admin@example.test')
+  await userEvent.fill(app.screen.getByLabelText('邮箱或用户名'), identifier)
   await userEvent.fill(
     app.screen.getByLabelText('密码', { exact: true }),
     'secret-password'
@@ -81,9 +84,32 @@ describe('signing in', () => {
     )
     const { screen, router } = await submitCredentials()
 
-    await expect.element(screen.getByText('邮箱或密码错误')).toBeInTheDocument()
+    await expect
+      .element(screen.getByText('邮箱/用户名或密码错误'))
+      .toBeInTheDocument()
     expect(router.state.location.pathname).toBe('/sign-in')
     expect(useAuthStore.getState().session).toBeNull()
     expect(adminServer.requestsTo('POST /auth/refresh')).toHaveLength(0)
+  })
+
+  it('allows signing in with a legacy username without an @ sign', async () => {
+    adminServer.on('POST /auth/login', ({ body }) => ({
+      body: {
+        access_token: 'username-access',
+        refresh_token: 'username-refresh',
+        user: {
+          ...testSession.user,
+          email: `${(body as { email: string }).email}@example.test`,
+        },
+      },
+    }))
+    adminServer.on('GET /users', () => ({ body: { items: [], total: 0 } }))
+    await submitCredentials('/users', 'admin')
+
+    expect(adminServer.requestsTo('POST /auth/login')[0]?.body).toEqual({
+      email: 'admin',
+      password: 'secret-password',
+    })
+    expect(useAuthStore.getState().session?.accessToken).toBe('username-access')
   })
 })

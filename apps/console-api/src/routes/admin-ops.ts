@@ -262,7 +262,13 @@ export function createAdminOpsRoutes(deps: ConsoleDeps) {
     const isAdmin = c.req.query("is_platform_admin")?.trim();
     const conds: DrizzleSQL[] = [];
     if (search) {
-      conds.push(or(ilike(users.email, `%${search}%`), ilike(users.displayName, `%${search}%`))!);
+      conds.push(
+        or(
+          ilike(users.email, `%${search}%`),
+          ilike(users.username, `%${search}%`),
+          ilike(users.displayName, `%${search}%`),
+        )!,
+      );
     }
     if (status === "ACTIVE" || status === "SUSPENDED" || status === "PENDING_ACTIVATION") {
       conds.push(eq(users.status, status));

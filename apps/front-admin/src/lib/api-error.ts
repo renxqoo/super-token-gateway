@@ -8,7 +8,7 @@ type ApiErrorInfo = {
 }
 
 const codeMessages: Record<string, string> = {
-  invalid_credentials: '邮箱或密码错误',
+  invalid_credentials: '邮箱/用户名或密码错误',
   invalid_password: '当前密码不正确',
   too_many_attempts: '尝试次数过多，请稍后再试',
   email_exists: '该邮箱已有账号',

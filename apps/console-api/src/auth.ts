@@ -80,14 +80,19 @@ export async function hashPassword(password: string): Promise<string> {
 }
 
 export async function verifyPassword(password: string, hash: string): Promise<boolean> {
-  return Bun.password.verify(password, hash);
+  try {
+    return await Bun.password.verify(password, hash);
+  } catch {
+    await burnDummyPasswordVerify(password);
+    return false;
+  }
 }
 
 let dummyHashPromise: Promise<string> | null = null;
 export async function burnDummyPasswordVerify(password: string): Promise<void> {
   dummyHashPromise ??= hashPassword("console-dummy-timing-guard-0000");
   const dummy = await dummyHashPromise;
-  await verifyPassword(password, dummy).catch(() => false);
+  await Bun.password.verify(password, dummy).catch(() => false);
 }
 
 export function maskSecret(secret: string): string {

@@ -31,6 +31,7 @@ export type UserStatus = "ACTIVE" | "SUSPENDED" | "PENDING_ACTIVATION";
 export const users = pgTable("users", {
   id: uuid("id").primaryKey(),
   email: text("email").notNull().unique(),
+  username: text("username"),
   passwordHash: text("password_hash"),
   displayName: text("display_name").notNull(),
   isPlatformAdmin: boolean("is_platform_admin").notNull().default(false),

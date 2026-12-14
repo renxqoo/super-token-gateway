@@ -1,7 +1,8 @@
 import { expect, test } from "bun:test";
-import { createKey } from "@gateway/runtime";
+import { createKey, LEGACY_SHA256_VERIFIER_PREFIX, sha256, verifier } from "@gateway/runtime";
 import { authenticateRequest } from "../inference/auth.ts";
 import { handleInferenceRequest } from "../proxy.ts";
+import { ProxyRuntimeState } from "../proxy-state.ts";
 import {
   makeApiKey,
   makeBillingAccount,
@@ -302,4 +303,72 @@ test("expired key, viewer role, disabled billing account, operation scope, and I
       "203.0.113.9",
     ),
   ).toThrow(expect.objectContaining({ status: 403, code: "ip_not_allowed" }));
+});
+
+test("migrated OneAster personal sk- and team oatk_ API keys authenticate via direct and cached lookup while rejecting malformed keys", () => {
+  const proj = makeBillingAccount("11111111-1111-4111-8111-111111111105", 10);
+  const config = makeConfig();
+  const personalLegacyKey = `sk-${"AbCdEf0123456789".repeat(3)}`;
+  const teamLegacyKey = `oatk_11111111-2222-4333-8444-555555555555_${"A".repeat(43)}`;
+  const personalRecord = {
+    ...makeApiKey(createKey(), proj.id),
+    verifier: verifier(personalLegacyKey, config.keyPepper),
+    prefix: personalLegacyKey.slice(0, 12),
+  };
+  const teamRecord = {
+    ...makeApiKey(createKey(), proj.id),
+    verifier: `${LEGACY_SHA256_VERIFIER_PREFIX}${sha256(teamLegacyKey)}`,
+    prefix: teamLegacyKey.slice(0, 12),
+    enterprise_member_id: "33333333-3333-4333-8333-333333333333",
+  };
+  const snap = makeSnapshot(1, [proj], [personalRecord, teamRecord]);
+  const state = new ProxyRuntimeState();
+
+  try {
+    for (const [rawKey, expectedId] of [
+      [personalLegacyKey, personalRecord.id],
+      [teamLegacyKey, teamRecord.id],
+    ] as const) {
+      const direct = authenticateRequest(
+        makeContext("http://127.0.0.1/v1/chat/completions", { authorization: `Bearer ${rawKey}` }),
+        snap,
+        config,
+        "chat",
+      );
+      expect(direct.key.id).toBe(expectedId);
+
+      const cached = authenticateRequest(
+        makeContext("http://127.0.0.1/v1/chat/completions", { authorization: `Bearer ${rawKey}` }),
+        snap,
+        config,
+        "chat",
+        undefined,
+        state,
+      );
+      expect(cached.key.id).toBe(expectedId);
+    }
+
+    for (const invalidKey of [
+      `sk-${"a".repeat(47)}`,
+      `sk-${"a".repeat(49)}`,
+      `oatk_not-a-uuid_${"A".repeat(43)}`,
+      `oatk_11111111-2222-4333-8444-555555555555_${"A".repeat(42)}`,
+      `oatk_11111111-2222-4333-8444-555555555555_${"B".repeat(43)}`,
+    ]) {
+      expect(() =>
+        authenticateRequest(
+          makeContext("http://127.0.0.1/v1/chat/completions", {
+            authorization: `Bearer ${invalidKey}`,
+          }),
+          snap,
+          config,
+          "chat",
+          undefined,
+          state,
+        ),
+      ).toThrow(expect.objectContaining({ status: 401, code: "unauthorized" }));
+    }
+  } finally {
+    state.close();
+  }
 });

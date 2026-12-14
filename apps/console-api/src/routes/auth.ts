@@ -1,5 +1,5 @@
 import { Hono, type Handler, type MiddlewareHandler } from "hono";
-import { and, eq, isNull, ne, sql } from "drizzle-orm";
+import { and, eq, isNull, ne, or, sql } from "drizzle-orm";
 import { z } from "zod";
 import { GatewayError } from "@gateway/contracts";
 import { completePendingEnterpriseOpenings } from "./enterprise-applications.ts";
@@ -63,7 +63,7 @@ const bootstrapAdminSchema = z
 
 const loginSchema = z
   .object({
-    email: z.email().max(200),
+    email: z.string().trim().min(1).max(200),
     password: z.string().min(1).max(128),
   })
   .strict();
@@ -231,33 +231,46 @@ async function changeUserPassword(
 async function loginWithPassword(
   deps: ConsoleDeps,
   scope: SessionScope,
-  email: string,
+  identifier: string,
   password: string,
   userAgent: string | null,
   ip: string | null,
 ) {
   const prefix = scope === "ADMIN" ? "admin-" : "";
-  const emailKey = `${prefix}email:${email}`;
+  const identifierKey = `${prefix}email:${identifier}`;
   const ipKey = ip ? `${prefix}ip:${ip}` : null;
-  const keys = ipKey ? [emailKey, ipKey] : [emailKey];
+  const keys = ipKey ? [identifierKey, ipKey] : [identifierKey];
   const user = await deps.loginLimiter.verifyAttempt(keys, async () => {
-    const [account] = await deps.orm.select().from(users).where(eq(users.email, email)).limit(1);
+    const [account] = await deps.orm
+      .select()
+      .from(users)
+      .where(or(eq(users.email, identifier), sql`lower(${users.username}) = ${identifier}`))
+      .orderBy(sql`(${users.email} = ${identifier}) DESC`)
+      .limit(1);
     if (!account?.passwordHash) {
       await burnDummyPasswordVerify(password);
       return undefined;
     }
-    return (await verifyPassword(password, account.passwordHash))
-      ? { id: account.id, passwordHash: account.passwordHash }
-      : undefined;
+    const accountKey = `${prefix}user:${account.id}`;
+    deps.loginLimiter.check(accountKey);
+    if (!(await verifyPassword(password, account.passwordHash))) {
+      deps.loginLimiter.recordFailure(accountKey);
+      return undefined;
+    }
+    return { id: account.id, passwordHash: account.passwordHash, accountKey };
   });
-  if (!user) throw new GatewayError(401, "invalid_credentials", "Invalid email or password");
+  if (!user) {
+    throw new GatewayError(401, "invalid_credentials", "Invalid email, username, or password");
+  }
   const result = await deps.orm.transaction(async (tx) => {
     const [current] = await tx
       .select()
       .from(users)
       .where(and(eq(users.id, user.id), eq(users.passwordHash, user.passwordHash)))
       .for("update");
-    if (!current) throw new GatewayError(401, "invalid_credentials", "Invalid email or password");
+    if (!current) {
+      throw new GatewayError(401, "invalid_credentials", "Invalid email, username, or password");
+    }
     assertAccountCanUseScope(current, scope);
     const session = await issueSessionInTx(deps, tx, user.id, scope, userAgent, ip);
     return {
@@ -270,7 +283,8 @@ async function loginWithPassword(
       ...session,
     };
   });
-  deps.loginLimiter.reset(emailKey);
+  deps.loginLimiter.reset(identifierKey);
+  deps.loginLimiter.reset(user.accountKey);
   return result;
 }
 
