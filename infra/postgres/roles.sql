@@ -57,6 +57,8 @@ GRANT DELETE ON public.gateway_config_nodes TO stg_worker;
 GRANT INSERT ON public.config_release_acks TO stg_data;
 GRANT INSERT ON public.plugin_revocations TO stg_control;
 GRANT SELECT ON public.funding_operations, public.billing_resolutions, public.config_releases TO stg_control;
+GRANT SELECT, INSERT ON public.wallet_transfers TO stg_control;
+GRANT SELECT ON public.wallet_transfers TO stg_audit;
 GRANT SELECT, INSERT ON public.point_purchase_credit_blocks TO stg_control;
 REVOKE SELECT ON public.point_refund_capacity FROM stg_data, stg_worker;
 GRANT SELECT, INSERT, DELETE ON public.point_refund_capacity TO stg_control;

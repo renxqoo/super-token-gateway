@@ -109,6 +109,7 @@ export function createWalletQueryOperations(db: SQL, orm: LedgerDrizzle) {
           (l.spent_atoms + coalesce(d.spent, 0) + coalesce(ch.spent, 0))::text AS spent_atoms,
           (l.expired_atoms + coalesce(ch.expired, 0))::text AS expired_atoms,
           (l.adjusted_atoms + coalesce(ch.adjusted, 0))::text AS adjusted_atoms,
+          coalesce(transferred.spent,0)::text AS transferred_spent_atoms,
           coalesce(r.atoms, 0)::text AS refund_adjusted_atoms, l.expires_at,
           (l.expires_at IS NOT NULL AND l.expires_at <= statement_timestamp()) AS expired
         FROM public.wallet_lots l
@@ -118,6 +119,14 @@ export function createWalletQueryOperations(db: SQL, orm: LedgerDrizzle) {
           SELECT sum(spent_atoms) AS spent FROM public.wallet_leases
           WHERE wallet_id = l.wallet_id AND spent_lot_id = l.id AND state = 'ACTIVE' AND spent_atoms > 0
         ) d ON true
+        LEFT JOIN LATERAL (
+          SELECT sum(t.spent_atoms + coalesce(m.spent,0)) AS spent
+          FROM public.wallet_lots t
+          LEFT JOIN LATERAL (
+            SELECT sum(c.spent_atoms) AS spent FROM public.wallet_lots c WHERE c.enterprise_source_lot_id=t.id
+          ) m ON true
+          WHERE w.currency = ${SERVICE_POINTS} AND t.transfer_origin_lot_id=l.id
+        ) transferred ON true
         LEFT JOIN LATERAL (
           SELECT -sum(f.amount_atoms) AS atoms FROM public.funding_operations f
           WHERE w.currency = ${SERVICE_POINTS} AND l.kind = 'GRANT'

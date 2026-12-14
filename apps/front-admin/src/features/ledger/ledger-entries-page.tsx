@@ -12,6 +12,7 @@ const filters: FilterField[] = [
     label: '类型',
     options: statusOptions('ledgerEntryKind'),
   },
+  { key: 'journal_id', label: '凭证 ID' },
   { key: 'entity_id', label: '业务对象 ID' },
   { key: 'request_id', label: '请求 ID' },
   { key: 'from', label: '开始时间', type: 'datetime' },

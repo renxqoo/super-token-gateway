@@ -120,14 +120,14 @@ function stubEmptyEndpoints() {
   }))
 }
 
-describe('Admin 6-domain 19-page enterprise IA', () => {
+describe('Admin 6-domain 20-page enterprise IA', () => {
   beforeEach(() => {
     adminServer.reset()
     useAuthStore.getState().setSession(testSession)
     stubEmptyEndpoints()
   })
 
-  it('organizes sidebar navigation into 6 domains and 19 flat pages without 3-level nesting', () => {
+  it('organizes sidebar navigation into 6 domains and 20 flat pages without 3-level nesting', () => {
     expect(navGroups.map((g) => g.title)).toEqual([
       '工作台',
       '客户与组织',
@@ -137,7 +137,10 @@ describe('Admin 6-domain 19-page enterprise IA', () => {
       '运维与审计',
     ])
     const allItems = navGroups.flatMap((g) => g.items)
-    expect(allItems).toHaveLength(19)
+    expect(allItems).toHaveLength(20)
+    expect(allItems).toContainEqual(
+      expect.objectContaining({ url: '/finance/transfers' })
+    )
     expect(allItems.every((item) => !item.items && Boolean(item.url))).toBe(
       true
     )

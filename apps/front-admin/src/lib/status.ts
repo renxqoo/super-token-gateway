@@ -115,6 +115,7 @@ const statuses = {
     SUPPLIER_COST: { label: '上游成本', tone: 'info' },
     CREDIT: { label: '钱包入账', tone: 'success' },
     REFUND: { label: '费用退款', tone: 'warning' },
+    TRANSFER: { label: '资金划转', tone: 'info' },
     ADJUST: { label: '账务调账', tone: 'info' },
     EXPIRE: { label: '额度过期', tone: 'neutral' },
     DEBT_COLLECT: { label: '欠款抵扣', tone: 'info' },

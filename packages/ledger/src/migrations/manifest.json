@@ -740,6 +740,15 @@
           "checksum": "492aa4dff33f825f3e6ae7bceec683f46d857b78b05664de49ec04fe2d6cc92e"
         }
       ]
+    },
+    {
+      "version": 2026121406,
+      "files": [
+        {
+          "path": "./migrations/0081_wallet_transfers.sql",
+          "checksum": "d5f02eb65ae0081ac9355b5b1666016e50a210ac7c6e1a185b5a445f07c71d86"
+        }
+      ]
     }
   ]
 }

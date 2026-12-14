@@ -327,6 +327,7 @@ describe('financial reconciliation workbench upgrades', () => {
             period_consumed_atoms: '4000000000000000000',
             period_refunded_atoms: '1000000000000000000',
             period_expired_atoms: '0',
+            period_transfer_net_atoms: '0',
             period_adjustment_net_atoms: '0',
             closing_balance_atoms: '27000000000000000000',
             closing_debt_atoms: '0',

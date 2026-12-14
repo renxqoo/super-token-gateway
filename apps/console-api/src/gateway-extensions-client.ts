@@ -10,6 +10,9 @@ import { z } from "zod";
 import {
   GATEWAY_CONSOLE_CONTRACT_PATH,
   GATEWAY_CONSOLE_CONTRACT_REVISION,
+  type GatewayTransfer,
+  type TransferReceipt,
+  type TransferBalance,
   GatewayError,
   incompatibleGatewayConsoleApi,
   providerBalanceResponseSchema,
@@ -29,6 +32,7 @@ type WalletLotBalance = {
   spent_atoms: string;
   expired_atoms: string;
   adjusted_atoms: string;
+  transferred_spent_atoms: string;
   refund_adjusted_atoms: string;
   expires_at: string | null;
   expired: boolean;
@@ -186,6 +190,31 @@ export function createGatewayExtensionsClient(gateway: GatewayClient) {
         throw incompatibleGatewayConsoleApi();
       }
     },
+    transferWallet(input: GatewayTransfer) {
+      return gateway.request<TransferReceipt & { replayed: boolean }>(
+        "finance",
+        "POST",
+        "/internal/v1/wallet-transfers",
+        input,
+      );
+    },
+
+    listTransfers(query: Record<string, string | undefined>) {
+      return gateway.request<{ items: TransferReceipt[] }>(
+        "auditor",
+        "GET",
+        `/internal/v1/wallet-transfers${buildQuery(query)}`,
+      );
+    },
+
+    transferBalance(accountId: string, currency: string) {
+      return gateway.request<TransferBalance>(
+        "auditor",
+        "GET",
+        `/internal/v1/wallets/${accountId}/transfer-balance${buildQuery({ currency })}`,
+      );
+    },
+
     async queryWalletLots(lotIds: readonly string[]) {
       const items: WalletLotBalance[] = [];
       for (let offset = 0; offset < lotIds.length; offset += 500) {

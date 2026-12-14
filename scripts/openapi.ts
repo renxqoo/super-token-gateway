@@ -94,6 +94,8 @@ const queryParameters: Record<string, string[]> = {
   "/internal/v1/plugins/builtins": ["capability"],
   "/internal/v1/releases": ["kind", "model_name", "limit", "offset"],
   "/internal/v1/pricing-overrides": ["billing_account_id"],
+  "/internal/v1/wallet-transfers": ["reference", "limit", "offset"],
+  "/internal/v1/wallets/:billingAccountId/transfer-balance": ["currency"],
   "/internal/v1/wallets/:billingAccountId": ["currency"],
   "/internal/v1/upstream-accounts/:accountId/balance": ["currency"],
   "/internal/v1/charges": [
@@ -131,6 +133,7 @@ const queryParameters: Record<string, string[]> = {
   "/internal/v1/ledger-entries": [
     "side",
     "entity_id",
+    "journal_id",
     "request_id",
     "kind",
     "from",
@@ -264,7 +267,10 @@ try {
           parameters.push({
             name,
             in: "query",
-            required: path === "/internal/v1/upstream-accounts/:accountId/provider-balance",
+            required:
+              path === "/internal/v1/upstream-accounts/:accountId/provider-balance" ||
+              (path === "/internal/v1/wallets/:billingAccountId/transfer-balance" &&
+                name === "currency"),
             schema: name.endsWith("_id") ? { type: "string", format: "uuid" } : { type: "string" },
           });
         }

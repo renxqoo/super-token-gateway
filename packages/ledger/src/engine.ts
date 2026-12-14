@@ -4,6 +4,7 @@ import { createDrizzle } from "./schema.ts";
 import { createLeaseManager, type LeaseOptions } from "./lease-manager.ts";
 import { createHoldAcquirer } from "./hold-acquisition.ts";
 import { createSettlementQueue } from "./settlement-dispatch.ts";
+import { createWalletTransfers } from "./wallet-transfers.ts";
 import { createWalletOperations } from "./wallet-operations.ts";
 import { createSupplierFunds } from "./supplier-funds.ts";
 import { createHoldTransitions } from "./hold-transitions.ts";
@@ -50,6 +51,7 @@ export function createLedgerEngine(db: SQL, options: LedgerOptions = {}) {
     ...createDeliveryConfirmation(db),
     rememberProviderRequestId: holds.rememberProviderRequestId,
     sweepTimedOutHolds: holds.sweepTimedOutHolds,
+    ...createWalletTransfers(db, leases.invalidateWallet),
     ...createWalletOperations(db, orm, leases.invalidateWallet),
     ...createEnterpriseAllocationOperations(db),
     ...createSupplierFunds(db),

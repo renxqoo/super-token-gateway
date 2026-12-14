@@ -27,6 +27,8 @@ flowchart LR
 
 用量接口的输入、输出、缓存读取、缓存写入和推理 token 计数按整数累加。客户汇总、按模型或 Key 分组、客户时序及平台时序在 JavaScript 安全整数范围内返回 JSON 数字，超过范围返回十进制字符串。按企业成员分组的接口沿用十进制字符串。小时和日投影使用相同的精度。升级从保留的结算事件恢复计数，来源完整的时间桶重新汇总。缓存写入使用上报总数，未上报总数时汇合两个时长分项。聚合金额以原子整数相加，可超过单笔 38 位上限。
 
+[资金划转](wallet-transfers.md)仅支持不同用户的同币种计费账户之间划转现金和付费积分。客户期间对账与导出新增 `period_transfer_net_decimal`，正数为净转入，负数为净转出。账本分录和导出支持按 `journal_id` 精确查询划转单号。
+
 账户报价读取 Gateway 已应用的价格覆盖。跨币种账单明细分别返回客户收入和供应商成本，`gross_margin_atoms` 与 `gross_margin_decimal` 返回 `null`。平台默认信用策略通过 `GET /admin/v1/finance/credit-policy/defaults` 和 `PUT /admin/v1/finance/credit-policy/defaults/:currency` 按币种配置，支持 `dry_run` 影响范围预览、`expected_revision` 并发校验，以及下调额度必填 `reason` 和欠款超额处置策略（`APPLY_AND_FREEZE` 或 `PIN_INDEBTED_AS_CUSTOM`）；保存后同步收敛最多 100 个同币种跟随账户，其余由 Reconciler 按修订号幂等追平。若 Gateway 钱包版本出现外部漂移，Console 标记 `CONFLICT` 而不覆盖，由管理员通过 `POST /admin/v1/finance/billing-accounts/:billingAccountId/credit-policy/reconcile` 选择 `ADOPT_GATEWAY_AS_CUSTOM` 或 `FORCE_INHERIT_DEFAULT`。批量授信 `POST /admin/v1/finance/credit-policy/batch` 单次最多处理 500 个计费账户，支持 `mode`（`CUSTOM` / `INHERIT`）、按 `currency` 和 `only_inherited` 筛选，并自动跳过企业账户；超出上限返回 HTTP 400，预览会逐项报告钱包查询失败。上游账户显式状态变更保留待应用状态及前置条件，普通改名沿用 Gateway 当前状态。价格模板发布新不可变版本时会更新对应模型的市场展示价。引用历史版本的路由由同步任务追补。任务先原样重放尚未确认的路由写入，再用已确认的版本申请费率更新。路由和模板的提交响应丢失时，原请求的版本及内容可继续重放。
 
 授信写入在 Console 先持久化账户的目标金额、钱包策略及预期 Gateway 版本。响应丢失后，只有下一版本的金额和策略均与该目标一致才能确认。后台随后读取同币种最新修订的额度和欠款策略。预览中的 `will_freeze` 按欠款与授信预留之和判断额度冻结，`pin_eligible` 仅依据实际欠款判断是否可保留原额度。旧企业迁移须确认 Gateway 授信已清零才能完成并恢复启用。即使当前额度已为零，清零仍递增版本，从而拒绝携带旧版本迟到的正额度请求。

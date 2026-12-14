@@ -12,6 +12,7 @@ export const Route = createFileRoute('/_authenticated/finance/ledger')({
     'side',
     'kind',
     'entity_id',
+    'journal_id',
     'request_id',
     'from',
     'to'

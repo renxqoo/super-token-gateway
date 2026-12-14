@@ -26,3 +26,4 @@ export {
   routeAdapterOverridesSchema,
   wasmProviderConfigSchema,
 } from "./provider-schemas.ts";
+export * from "./wallet-transfers.ts";

@@ -21,6 +21,32 @@ import {
 } from "./schema-catalog.ts";
 import type { LotKind, WalletPolicy } from "./types.ts";
 
+export const walletTransfers = pgTable(
+  "wallet_transfers",
+  {
+    id: uuid("id").primaryKey(),
+    externalRef: uuid("external_ref").notNull().unique(),
+    actorId: uuid("actor_id").notNull(),
+    sourceUserId: uuid("source_user_id").notNull(),
+    targetUserId: uuid("target_user_id").notNull(),
+    sourceAccountId: uuid("source_account_id")
+      .notNull()
+      .references(() => billingAccounts.id),
+    targetAccountId: uuid("target_account_id")
+      .notNull()
+      .references(() => billingAccounts.id),
+    currency: text("currency").notNull(),
+    amountAtoms: numeric("amount_atoms", { precision: 38, scale: 0 }).notNull(),
+    sourceBeforeAtoms: numeric("source_before_atoms", { precision: 38, scale: 0 }).notNull(),
+    targetBeforeAtoms: numeric("target_before_atoms", { precision: 38, scale: 0 }).notNull(),
+    reason: text("reason").notNull(),
+    createdAt: pgTimestamptz("created_at")
+      .notNull()
+      .default(sql`clock_timestamp()`),
+  },
+  (t) => [index("wallet_transfers_time_idx").on(t.createdAt.desc(), t.id.desc())],
+);
+
 export const wallets = pgTable(
   "wallets",
   {
@@ -154,6 +180,7 @@ export const walletLots = pgTable(
     enterpriseAllocationId: uuid("enterprise_allocation_id").references(
       () => enterpriseAllocations.id,
     ),
+    transferOriginLotId: uuid("transfer_origin_lot_id"),
     enterpriseSourceLotId: uuid("enterprise_source_lot_id"),
     issuedAtoms: numeric("issued_atoms", { precision: 38, scale: 0 }).notNull(),
     availableAtoms: numeric("available_atoms", { precision: 38, scale: 0 }).notNull(),
@@ -172,6 +199,10 @@ export const walletLots = pgTable(
     index("wallet_lots_enterprise_allocation_idx")
       .on(t.enterpriseAllocationId)
       .where(sql`${t.enterpriseAllocationId} IS NOT NULL`),
+    index("wallet_lots_transfer_origin_idx")
+      .on(t.transferOriginLotId)
+      .where(sql`${t.transferOriginLotId} IS NOT NULL`),
+    foreignKey({ columns: [t.transferOriginLotId], foreignColumns: [t.id] }),
     foreignKey({ columns: [t.enterpriseSourceLotId], foreignColumns: [t.id] }),
     check("wallet_lots_issued_atoms_check", sql`${t.issuedAtoms} >= 0`),
     check("wallet_lots_adjusted_atoms_check", sql`${t.adjustedAtoms} >= 0`),

@@ -41,6 +41,7 @@ export type WalletLotBalance = {
   spent_atoms: string;
   expired_atoms: string;
   adjusted_atoms: string;
+  transferred_spent_atoms: string;
   refund_adjusted_atoms: string;
   expires_at: Date | null;
   expired: boolean;

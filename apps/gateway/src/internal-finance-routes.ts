@@ -22,6 +22,7 @@ import {
   parseUuid,
   parseBody,
   currencySchema,
+  positiveAtomsSchema,
   nonNegativeAtomsSchema,
 } from "./internal-request.ts";
 import type {
@@ -51,6 +52,42 @@ export function registerInternalFinanceRoutes({
   route: InternalRoute;
   onConfigUpdated: (epoch: number) => Promise<void>;
 }) {
+  jsonRoute(
+    "POST",
+    "/internal/v1/wallet-transfers",
+    "finance",
+    z.strictObject({
+      external_ref: z.uuid().toLowerCase(),
+      actor_id: z.uuid().toLowerCase(),
+      source_account_id: z.uuid().toLowerCase(),
+      target_account_id: z.uuid().toLowerCase(),
+      source_user_id: z.uuid().toLowerCase(),
+      target_user_id: z.uuid().toLowerCase(),
+      currency: currencySchema,
+      amount_atoms: positiveAtomsSchema,
+      reason: z.string().trim().min(1).max(500),
+    }),
+    async (c, body) => c.json(await deps.ledger.transferWallet(body)),
+  );
+
+  route("GET", "/internal/v1/wallet-transfers", "auditor", async (c) => {
+    const query = parseBody(
+      z.strictObject({
+        reference: z.uuid().optional(),
+        limit: z.coerce.number().int().min(1).max(200).default(50),
+        offset: z.coerce.number().int().nonnegative().default(0),
+      }),
+      c.req.query(),
+    );
+    return c.json(await deps.ledger.listWalletTransfers(query));
+  });
+
+  route("GET", "/internal/v1/wallets/:billingAccountId/transfer-balance", "auditor", async (c) => {
+    const id = parseUuid(c.req.param("billingAccountId"), "billingAccountId");
+    const { currency } = parseBody(z.strictObject({ currency: currencySchema }), c.req.query());
+    return c.json(await deps.ledger.getTransferBalance(id, currency));
+  });
+
   for (const receiptOnly of [false, true]) {
     jsonRoute(
       "POST",
@@ -654,6 +691,7 @@ export function registerInternalFinanceRoutes({
     assertKnownQueryParameters(c.req.query(), [
       "side",
       "entity_id",
+      "journal_id",
       "request_id",
       "kind",
       "from",
@@ -670,7 +708,9 @@ export function registerInternalFinanceRoutes({
     const requestId = c.req.query("request_id");
     const kind = c.req.query("kind");
     const { from, to } = parseIsoRange(c);
+    const journalId = c.req.query("journal_id");
     const res = await deps.queries.listLedgerEntries({
+      ...(journalId ? { journal_id: parseUuid(journalId, "journal_id") } : {}),
       ...(side ? { side: parseBody(z.enum(["CUSTOMER", "SUPPLIER"]), side) } : {}),
       ...(entityId ? { entity_id: parseUuid(entityId, "entity_id") } : {}),
       ...(requestId ? { request_id: parseUuid(requestId, "request_id") } : {}),

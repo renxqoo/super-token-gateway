@@ -53,6 +53,7 @@ import { Route as AuthenticatedFinanceFlowsRouteImport } from './routes/_authent
 import { Route as AuthenticatedFinanceLedgerRouteImport } from './routes/_authenticated/finance/ledger'
 import { Route as AuthenticatedFinancePointsRouteImport } from './routes/_authenticated/finance/points'
 import { Route as AuthenticatedFinanceReconciliationRouteImport } from './routes/_authenticated/finance/reconciliation'
+import { Route as AuthenticatedFinanceTransfersRouteImport } from './routes/_authenticated/finance/transfers'
 import { Route as AuthenticatedModelsIndexRouteImport } from './routes/_authenticated/models/index'
 import { Route as AuthenticatedModelsOnboardingRouteImport } from './routes/_authenticated/models/onboarding'
 import { Route as AuthenticatedOpsAuditLogsRouteImport } from './routes/_authenticated/ops/audit-logs'
@@ -321,6 +322,12 @@ const AuthenticatedFinanceReconciliationRoute =
     path: '/finance/reconciliation',
     getParentRoute: () => AuthenticatedRouteRoute,
   } as any)
+const AuthenticatedFinanceTransfersRoute =
+  AuthenticatedFinanceTransfersRouteImport.update({
+    id: '/finance/transfers',
+    path: '/finance/transfers',
+    getParentRoute: () => AuthenticatedRouteRoute,
+  } as any)
 const AuthenticatedModelsIndexRoute =
   AuthenticatedModelsIndexRouteImport.update({
     id: '/models/',
@@ -482,6 +489,7 @@ export interface FileRoutesByFullPath {
   '/finance/ledger': typeof AuthenticatedFinanceLedgerRoute
   '/finance/points': typeof AuthenticatedFinancePointsRoute
   '/finance/reconciliation': typeof AuthenticatedFinanceReconciliationRoute
+  '/finance/transfers': typeof AuthenticatedFinanceTransfersRoute
   '/models/onboarding': typeof AuthenticatedModelsOnboardingRoute
   '/ops/audit-logs': typeof AuthenticatedOpsAuditLogsRoute
   '/ops/health': typeof AuthenticatedOpsHealthRoute
@@ -547,6 +555,7 @@ export interface FileRoutesByTo {
   '/finance/ledger': typeof AuthenticatedFinanceLedgerRoute
   '/finance/points': typeof AuthenticatedFinancePointsRoute
   '/finance/reconciliation': typeof AuthenticatedFinanceReconciliationRoute
+  '/finance/transfers': typeof AuthenticatedFinanceTransfersRoute
   '/models/onboarding': typeof AuthenticatedModelsOnboardingRoute
   '/ops/audit-logs': typeof AuthenticatedOpsAuditLogsRoute
   '/ops/health': typeof AuthenticatedOpsHealthRoute
@@ -614,6 +623,7 @@ export interface FileRoutesById {
   '/_authenticated/finance/ledger': typeof AuthenticatedFinanceLedgerRoute
   '/_authenticated/finance/points': typeof AuthenticatedFinancePointsRoute
   '/_authenticated/finance/reconciliation': typeof AuthenticatedFinanceReconciliationRoute
+  '/_authenticated/finance/transfers': typeof AuthenticatedFinanceTransfersRoute
   '/_authenticated/models/onboarding': typeof AuthenticatedModelsOnboardingRoute
   '/_authenticated/ops/audit-logs': typeof AuthenticatedOpsAuditLogsRoute
   '/_authenticated/ops/health': typeof AuthenticatedOpsHealthRoute
@@ -681,6 +691,7 @@ export interface FileRouteTypes {
     | '/finance/ledger'
     | '/finance/points'
     | '/finance/reconciliation'
+    | '/finance/transfers'
     | '/models/onboarding'
     | '/ops/audit-logs'
     | '/ops/health'
@@ -746,6 +757,7 @@ export interface FileRouteTypes {
     | '/finance/ledger'
     | '/finance/points'
     | '/finance/reconciliation'
+    | '/finance/transfers'
     | '/models/onboarding'
     | '/ops/audit-logs'
     | '/ops/health'
@@ -812,6 +824,7 @@ export interface FileRouteTypes {
     | '/_authenticated/finance/ledger'
     | '/_authenticated/finance/points'
     | '/_authenticated/finance/reconciliation'
+    | '/_authenticated/finance/transfers'
     | '/_authenticated/models/onboarding'
     | '/_authenticated/ops/audit-logs'
     | '/_authenticated/ops/health'
@@ -1151,6 +1164,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthenticatedFinanceReconciliationRouteImport
       parentRoute: typeof AuthenticatedRouteRoute
     }
+    '/_authenticated/finance/transfers': {
+      id: '/_authenticated/finance/transfers'
+      path: '/finance/transfers'
+      fullPath: '/finance/transfers'
+      preLoaderRoute: typeof AuthenticatedFinanceTransfersRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
+    }
     '/_authenticated/models/': {
       id: '/_authenticated/models/'
       path: '/models'
@@ -1335,6 +1355,7 @@ interface AuthenticatedRouteRouteChildren {
   AuthenticatedFinanceLedgerRoute: typeof AuthenticatedFinanceLedgerRoute
   AuthenticatedFinancePointsRoute: typeof AuthenticatedFinancePointsRoute
   AuthenticatedFinanceReconciliationRoute: typeof AuthenticatedFinanceReconciliationRoute
+  AuthenticatedFinanceTransfersRoute: typeof AuthenticatedFinanceTransfersRoute
   AuthenticatedModelsOnboardingRoute: typeof AuthenticatedModelsOnboardingRoute
   AuthenticatedOpsAuditLogsRoute: typeof AuthenticatedOpsAuditLogsRoute
   AuthenticatedOpsHealthRoute: typeof AuthenticatedOpsHealthRoute
@@ -1404,6 +1425,7 @@ const AuthenticatedRouteRouteChildren: AuthenticatedRouteRouteChildren = {
   AuthenticatedFinancePointsRoute: AuthenticatedFinancePointsRoute,
   AuthenticatedFinanceReconciliationRoute:
     AuthenticatedFinanceReconciliationRoute,
+  AuthenticatedFinanceTransfersRoute: AuthenticatedFinanceTransfersRoute,
   AuthenticatedModelsOnboardingRoute: AuthenticatedModelsOnboardingRoute,
   AuthenticatedOpsAuditLogsRoute: AuthenticatedOpsAuditLogsRoute,
   AuthenticatedOpsHealthRoute: AuthenticatedOpsHealthRoute,
