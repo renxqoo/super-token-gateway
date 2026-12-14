@@ -11,6 +11,7 @@ import {
 } from "@gateway/runtime";
 import { getBuiltinProvider, PluginPipelineEngine } from "@gateway/plugin-engine";
 import type { GatewayConfig } from "../config.ts";
+import { createPublicRequestLogging } from "../inference-request-log.ts";
 import { GatewayMetrics } from "../observability.ts";
 import type { ProxyDependencies } from "../inference/types.ts";
 import { ProxyRuntimeState } from "../proxy-state.ts";
@@ -25,6 +26,19 @@ export const requestLogWriterStub = {
   metrics: () => [],
   drain: async () => {},
 };
+
+export function makePublicRequestLogging(deps: ProxyDependencies) {
+  return createPublicRequestLogging(
+    {
+      ...requestLogWriterStub,
+      async record(row, attempts) {
+        deps.recordInferenceRequest?.(row, attempts);
+      },
+    },
+    deps.lifecycle,
+    deps.config.trustedProxyCidrs,
+  );
+}
 
 export function makeConfig(overrides: Partial<GatewayConfig> = {}): GatewayConfig {
   return {

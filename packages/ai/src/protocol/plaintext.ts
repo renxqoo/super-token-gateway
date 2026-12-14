@@ -20,6 +20,25 @@ export class TokenizerOutputCapture {
   private length = 0;
   private fragments = 0;
   private overflow = false;
+  private plainChat = true;
+
+  disallowPlainChat() {
+    this.plainChat = false;
+  }
+
+  observeChatFields(message: Record<string, unknown>) {
+    if (!this.plainChat) return;
+    this.plainChat = Object.entries(message).every(
+      ([key, value]) =>
+        (key === "role" && value === "assistant") ||
+        (key === "content" && (value === null || typeof value === "string")) ||
+        (key === "refusal" && value === null),
+    );
+  }
+
+  get isPlainChat() {
+    return this.plainChat && !this.overflow;
+  }
 
   constructor(private readonly protocol?: Protocol) {}
 
@@ -188,6 +207,7 @@ export function observeUnaryPlaintext(
       const choice = optionalObject(raw);
       if (choice.index !== undefined && choice.index !== index) return false;
       const message = optionalObject(choice.message);
+      stats.capture?.observeChatFields(message);
       if (message.audio) return false;
       const reasoning =
         readChatReasoning(message, reasoningPath) ?? message.reasoning_content ?? message.reasoning;

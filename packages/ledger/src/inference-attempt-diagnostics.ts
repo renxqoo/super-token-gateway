@@ -58,6 +58,24 @@ export type InferenceAttemptDiagnostic = ProviderResponseObservation & {
     context_input_tokens?: number;
     context_output_tokens?: number;
     tokenizer_input_tokens?: number;
+    tokenizer_bound?:
+      | {
+          proof_id: string;
+          tokens: number;
+          max_extra_tokens: number;
+          plugin_id: string;
+          model_revision: string;
+          template_sha256: string;
+        }
+      | {
+          fallback:
+            | "profile_mismatch"
+            | "unsupported_request"
+            | "count_unavailable"
+            | "bound_exceeded"
+            | "check_unavailable"
+            | "revision_unavailable";
+        };
     provider_input_tokens?: number;
     media_estimate_tokens: number;
     wire_text_estimate_tokens?: number;

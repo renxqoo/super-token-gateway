@@ -1,3 +1,4 @@
+import { registerDelivery, type PendingDelivery } from "./conversation-delivery.ts";
 import { MicroBatchQueue } from "./micro-batch.ts";
 import type { SQL } from "bun";
 import {
@@ -507,6 +508,7 @@ export function createHoldTransitions(
       diagnostics?: InferenceAttemptWrite,
       rejectedAttemptId?: string,
       delivery?: { reason: DeliveryReview["reason"]; measured?: CommitTerminalInput },
+      pending?: PendingDelivery,
     ): Promise<boolean> {
       const result = await runHoldTransition(requestId, () =>
         withPgConcurrencyRetry(() =>
@@ -612,6 +614,13 @@ export function createHoldTransitions(
               reconciliation_started_at = COALESCE(reconciliation_started_at, now())
             WHERE request_id = ${requestId} AND state IN ('HELD','UNKNOWN')
           `;
+            if (pending)
+              await registerDelivery(tx, requestId, {
+                ...pending,
+                ...(h.state === "HELD" && {
+                  leased: Boolean(h.wallet_lease_id || h.supplier_lease_id),
+                }),
+              });
             if (diagnostics) await writeInferenceAttempts(tx, [diagnostics]);
             if (measured) {
               const result = await resolveSupplierAttemptInTx(tx, {

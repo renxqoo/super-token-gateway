@@ -1,6 +1,17 @@
 import { type Hold, type SupplierHold } from '@/api/finance'
 
+export function decisionSequence(hold: Hold) {
+  return hold.deliveryWrite ||
+    hold.customerDeadlineAt ||
+    hold.supplierHolds?.some(
+      (attempt) => attempt.usage_authorization?.conversation_v1
+    )
+    ? hold.meteringSequence
+    : undefined
+}
+
 export function canResolveRequest(hold: Hold) {
+  if (hold.deliveryConfirmationDueAt) return false
   return (
     hold.state === 'UNKNOWN' ||
     (hold.state === 'SETTLED' &&

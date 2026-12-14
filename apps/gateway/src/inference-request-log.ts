@@ -38,6 +38,10 @@ export function logGatewayErrorMessage(message: string): string | null {
 }
 
 export type PublicRequestLog = {
+  trackDelivery?: boolean;
+  deliveryFailed?: boolean;
+  successTerminal?: boolean;
+  confirmDelivery?: (completed: boolean) => Promise<void>;
   readonly id: string;
   readonly started: number;
   record: RecordInferenceRequest;
@@ -187,7 +191,14 @@ export function createPublicRequestLogging(
           if (reviewed.status === "rejected") throw reviewed.reason;
           throw logged.reason;
         }
+        await log.confirmDelivery?.(false);
         return errorResponse(499, "client_aborted", "Client disconnected");
+      }
+      if (log.trackDelivery) {
+        if (!response.ok || request.signal.aborted) {
+          log.deliveryFailed = true;
+          await log.confirmDelivery?.(false);
+        } else response = observeDownstream(response, log, request.signal);
       }
       if (response.headers.has("x-request-id")) return response;
       const headers = new Headers(response.headers);
@@ -201,4 +212,48 @@ export function createPublicRequestLogging(
       publicRequests.delete(request);
     }
   };
+}
+
+function observeDownstream(response: Response, log: PublicRequestLog, signal: AbortSignal) {
+  if (!response.body || !response.ok) return response;
+  const reader = response.body.getReader();
+  let finished = false;
+  async function finish(success: boolean) {
+    if (finished) return;
+    finished = true;
+    signal.removeEventListener("abort", abort);
+    const completed = success && !signal.aborted && log.successTerminal === true;
+    if (!completed) log.deliveryFailed = true;
+    await log.confirmDelivery?.(completed);
+  }
+  function abort() {
+    void finish(false);
+  }
+  signal.addEventListener("abort", abort, { once: true });
+  const body = new ReadableStream<Uint8Array>(
+    {
+      async pull(controller) {
+        try {
+          const { done, value } = await reader.read();
+          if (!done) controller.enqueue(value);
+          else {
+            controller.close();
+            await finish(true);
+          }
+        } catch (error) {
+          await finish(false);
+          controller.error(error);
+        }
+      },
+      async cancel(reason) {
+        await Promise.all([finish(false), reader.cancel(reason)]);
+      },
+    },
+    { highWaterMark: 0 },
+  );
+  return new Response(body, {
+    status: response.status,
+    statusText: response.statusText,
+    headers: response.headers,
+  });
 }

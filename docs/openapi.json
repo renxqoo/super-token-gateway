@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Super Token Gateway",
-    "version": "2026121401",
+    "version": "2026121405",
     "description": "Public and internal routes use separate listeners. Inference payloads and success responses depend on the endpoint protocol and provider adapter."
   },
   "paths": {
@@ -565,7 +565,19 @@
                   "format": "binary"
                 }
               }
+            },
+            "headers": {
+              "x-gateway-billing-status": {
+                "description": "Pending customer settlement. No final cost is available.",
+                "schema": {
+                  "type": "string",
+                  "const": "pending"
+                }
+              }
             }
+          },
+          "409": {
+            "$ref": "#/components/responses/InferenceConflict"
           },
           "413": {
             "$ref": "#/components/responses/BodyTooLarge"
@@ -575,6 +587,9 @@
           },
           "429": {
             "$ref": "#/components/responses/IngressRateLimited"
+          },
+          "502": {
+            "$ref": "#/components/responses/InferenceUpstreamFailure"
           },
           "503": {
             "$ref": "#/components/responses/IngressUnavailable"
@@ -662,6 +677,9 @@
               }
             }
           },
+          "409": {
+            "$ref": "#/components/responses/InferenceConflict"
+          },
           "413": {
             "$ref": "#/components/responses/BodyTooLarge"
           },
@@ -670,6 +688,9 @@
           },
           "429": {
             "$ref": "#/components/responses/IngressRateLimited"
+          },
+          "502": {
+            "$ref": "#/components/responses/InferenceUpstreamFailure"
           },
           "503": {
             "$ref": "#/components/responses/IngressUnavailable"
@@ -760,6 +781,9 @@
               }
             }
           },
+          "409": {
+            "$ref": "#/components/responses/InferenceConflict"
+          },
           "413": {
             "$ref": "#/components/responses/BodyTooLarge"
           },
@@ -768,6 +792,9 @@
           },
           "429": {
             "$ref": "#/components/responses/IngressRateLimited"
+          },
+          "502": {
+            "$ref": "#/components/responses/InferenceUpstreamFailure"
           },
           "503": {
             "$ref": "#/components/responses/IngressUnavailable"
@@ -855,6 +882,9 @@
               }
             }
           },
+          "409": {
+            "$ref": "#/components/responses/InferenceConflict"
+          },
           "413": {
             "$ref": "#/components/responses/BodyTooLarge"
           },
@@ -863,6 +893,9 @@
           },
           "429": {
             "$ref": "#/components/responses/IngressRateLimited"
+          },
+          "502": {
+            "$ref": "#/components/responses/InferenceUpstreamFailure"
           },
           "503": {
             "$ref": "#/components/responses/IngressUnavailable"
@@ -950,6 +983,9 @@
               }
             }
           },
+          "409": {
+            "$ref": "#/components/responses/InferenceConflict"
+          },
           "413": {
             "$ref": "#/components/responses/BodyTooLarge"
           },
@@ -958,6 +994,9 @@
           },
           "429": {
             "$ref": "#/components/responses/IngressRateLimited"
+          },
+          "502": {
+            "$ref": "#/components/responses/InferenceUpstreamFailure"
           },
           "503": {
             "$ref": "#/components/responses/IngressUnavailable"
@@ -1045,6 +1084,9 @@
               }
             }
           },
+          "409": {
+            "$ref": "#/components/responses/InferenceConflict"
+          },
           "413": {
             "$ref": "#/components/responses/BodyTooLarge"
           },
@@ -1053,6 +1095,9 @@
           },
           "429": {
             "$ref": "#/components/responses/IngressRateLimited"
+          },
+          "502": {
+            "$ref": "#/components/responses/InferenceUpstreamFailure"
           },
           "503": {
             "$ref": "#/components/responses/IngressUnavailable"
@@ -1140,6 +1185,9 @@
               }
             }
           },
+          "409": {
+            "$ref": "#/components/responses/InferenceConflict"
+          },
           "413": {
             "$ref": "#/components/responses/BodyTooLarge"
           },
@@ -1148,6 +1196,9 @@
           },
           "429": {
             "$ref": "#/components/responses/IngressRateLimited"
+          },
+          "502": {
+            "$ref": "#/components/responses/InferenceUpstreamFailure"
           },
           "503": {
             "$ref": "#/components/responses/IngressUnavailable"
@@ -1241,6 +1292,9 @@
               }
             }
           },
+          "409": {
+            "$ref": "#/components/responses/InferenceConflict"
+          },
           "413": {
             "$ref": "#/components/responses/BodyTooLarge"
           },
@@ -1249,6 +1303,9 @@
           },
           "429": {
             "$ref": "#/components/responses/IngressRateLimited"
+          },
+          "502": {
+            "$ref": "#/components/responses/InferenceUpstreamFailure"
           },
           "503": {
             "$ref": "#/components/responses/IngressUnavailable"
@@ -1336,6 +1393,9 @@
               }
             }
           },
+          "409": {
+            "$ref": "#/components/responses/InferenceConflict"
+          },
           "413": {
             "$ref": "#/components/responses/BodyTooLarge"
           },
@@ -1344,6 +1404,9 @@
           },
           "429": {
             "$ref": "#/components/responses/IngressRateLimited"
+          },
+          "502": {
+            "$ref": "#/components/responses/InferenceUpstreamFailure"
           },
           "503": {
             "$ref": "#/components/responses/IngressUnavailable"
@@ -1437,6 +1500,9 @@
               }
             }
           },
+          "409": {
+            "$ref": "#/components/responses/InferenceConflict"
+          },
           "413": {
             "$ref": "#/components/responses/BodyTooLarge"
           },
@@ -1445,6 +1511,9 @@
           },
           "429": {
             "$ref": "#/components/responses/IngressRateLimited"
+          },
+          "502": {
+            "$ref": "#/components/responses/InferenceUpstreamFailure"
           },
           "503": {
             "$ref": "#/components/responses/IngressUnavailable"
@@ -1538,6 +1607,9 @@
               }
             }
           },
+          "409": {
+            "$ref": "#/components/responses/InferenceConflict"
+          },
           "413": {
             "$ref": "#/components/responses/BodyTooLarge"
           },
@@ -1546,6 +1618,9 @@
           },
           "429": {
             "$ref": "#/components/responses/IngressRateLimited"
+          },
+          "502": {
+            "$ref": "#/components/responses/InferenceUpstreamFailure"
           },
           "503": {
             "$ref": "#/components/responses/IngressUnavailable"
@@ -1633,6 +1708,9 @@
               }
             }
           },
+          "409": {
+            "$ref": "#/components/responses/InferenceConflict"
+          },
           "413": {
             "$ref": "#/components/responses/BodyTooLarge"
           },
@@ -1641,6 +1719,9 @@
           },
           "429": {
             "$ref": "#/components/responses/IngressRateLimited"
+          },
+          "502": {
+            "$ref": "#/components/responses/InferenceUpstreamFailure"
           },
           "503": {
             "$ref": "#/components/responses/IngressUnavailable"
@@ -1728,6 +1809,9 @@
               }
             }
           },
+          "409": {
+            "$ref": "#/components/responses/InferenceConflict"
+          },
           "413": {
             "$ref": "#/components/responses/BodyTooLarge"
           },
@@ -1736,6 +1820,9 @@
           },
           "429": {
             "$ref": "#/components/responses/IngressRateLimited"
+          },
+          "502": {
+            "$ref": "#/components/responses/InferenceUpstreamFailure"
           },
           "503": {
             "$ref": "#/components/responses/IngressUnavailable"
@@ -1823,6 +1910,9 @@
               }
             }
           },
+          "409": {
+            "$ref": "#/components/responses/InferenceConflict"
+          },
           "413": {
             "$ref": "#/components/responses/BodyTooLarge"
           },
@@ -1831,6 +1921,9 @@
           },
           "429": {
             "$ref": "#/components/responses/IngressRateLimited"
+          },
+          "502": {
+            "$ref": "#/components/responses/InferenceUpstreamFailure"
           },
           "503": {
             "$ref": "#/components/responses/IngressUnavailable"
@@ -2005,6 +2098,9 @@
               }
             }
           },
+          "409": {
+            "$ref": "#/components/responses/InferenceConflict"
+          },
           "413": {
             "$ref": "#/components/responses/BodyTooLarge"
           },
@@ -2013,6 +2109,9 @@
           },
           "429": {
             "$ref": "#/components/responses/IngressRateLimited"
+          },
+          "502": {
+            "$ref": "#/components/responses/InferenceUpstreamFailure"
           },
           "503": {
             "$ref": "#/components/responses/IngressUnavailable"
@@ -2100,6 +2199,9 @@
               }
             }
           },
+          "409": {
+            "$ref": "#/components/responses/InferenceConflict"
+          },
           "413": {
             "$ref": "#/components/responses/BodyTooLarge"
           },
@@ -2108,6 +2210,9 @@
           },
           "429": {
             "$ref": "#/components/responses/IngressRateLimited"
+          },
+          "502": {
+            "$ref": "#/components/responses/InferenceUpstreamFailure"
           },
           "503": {
             "$ref": "#/components/responses/IngressUnavailable"
@@ -30131,6 +30236,25 @@
                       "REFUND_REMAINDER"
                     ]
                   },
+                  "operation_id": {
+                    "type": "string",
+                    "format": "uuid",
+                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                  },
+                  "expected_sequence": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "evidence_ref": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 512
+                  },
+                  "scope": {
+                    "type": "string",
+                    "enum": ["CUSTOMER", "ALL"]
+                  },
                   "billing_price_id": {
                     "type": "string",
                     "format": "uuid",
@@ -30269,6 +30393,16 @@
                   {
                     "type": "object",
                     "properties": {
+                      "operation_id": {
+                        "type": "string",
+                        "format": "uuid",
+                        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                      },
+                      "expected_sequence": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9007199254740991
+                      },
                       "reason": {
                         "type": "string",
                         "minLength": 1,
@@ -30290,6 +30424,16 @@
                   {
                     "type": "object",
                     "properties": {
+                      "operation_id": {
+                        "type": "string",
+                        "format": "uuid",
+                        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                      },
+                      "expected_sequence": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9007199254740991
+                      },
                       "reason": {
                         "type": "string",
                         "minLength": 1,
@@ -30315,6 +30459,16 @@
                   {
                     "type": "object",
                     "properties": {
+                      "operation_id": {
+                        "type": "string",
+                        "format": "uuid",
+                        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                      },
+                      "expected_sequence": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9007199254740991
+                      },
                       "reason": {
                         "type": "string",
                         "minLength": 1,
@@ -33071,6 +33225,72 @@
   },
   "components": {
     "responses": {
+      "InferenceConflict": {
+        "description": "Idempotency conflict or replay",
+        "content": {
+          "application/json": {
+            "schema": {
+              "type": "object",
+              "required": ["error"],
+              "properties": {
+                "error": {
+                  "type": "object",
+                  "required": ["code", "message"],
+                  "properties": {
+                    "code": {
+                      "type": "string"
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "headers": {
+          "x-should-retry": {
+            "schema": {
+              "type": "string",
+              "const": "false"
+            }
+          }
+        }
+      },
+      "InferenceUpstreamFailure": {
+        "description": "Upstream request or metering failed. Do not repeat an operation when x-should-retry is false.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "type": "object",
+              "required": ["error"],
+              "properties": {
+                "error": {
+                  "type": "object",
+                  "required": ["code", "message"],
+                  "properties": {
+                    "code": {
+                      "type": "string"
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "headers": {
+          "x-should-retry": {
+            "schema": {
+              "type": "string",
+              "const": "false"
+            }
+          }
+        }
+      },
       "BodyTooLarge": {
         "description": "The request exceeds the configured body size limit"
       },

@@ -141,6 +141,7 @@ export type AttemptSignals = {
 };
 
 export type AttemptAccounting = {
+  readonly confirmDelivery?: boolean;
   readonly isSettled: boolean;
   readonly hasBusinessOutput: boolean;
   noteBusinessOutput(): void;
@@ -212,12 +213,21 @@ export type StreamUsageEvidence = {
 };
 
 export type ModerationUsageEvidence = {
+  finalOutputUsage: boolean;
   outputStats: PlaintextStats;
   heldCustomerAtoms: bigint;
   heldSupplierAtoms: bigint;
 };
 
 export type AttemptPricing = {
+  observeBoundUsage?: (usage: Usage | undefined) => Promise<void> | undefined;
+  prepareShadowQuote?(): (
+    usage: Usage,
+    held: AttemptAccounting["heldLimits"],
+  ) => Pick<
+    TokenizerObservation,
+    "validation" | "customer_atoms" | "supplier_atoms" | "customer_currency" | "supplier_currency"
+  >;
   missingUsageDimensions(usage: Usage): string[];
   usageForOperation(
     rawUsage: Usage | undefined,
@@ -245,6 +255,8 @@ export type SettlementDetails = Pick<
   "usage" | "plugin_audit" | "charge_policy" | "moderation_blocked"
 > & {
   async_task?: Omit<NonNullable<CommitTerminalInput["async_task"]>, "id">;
+  terminalDelivery?: boolean;
+  pendingUsage?: boolean;
   allowAfterClientAbort?: boolean;
   noBusinessOutput?: boolean | undefined;
 };

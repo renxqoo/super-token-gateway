@@ -1,3 +1,4 @@
+import { z } from "zod";
 import { createPublicKey } from "node:crypto";
 import { assertProductionPostgresTransport } from "@gateway/ledger";
 import { validateCidr, type TransportOptions } from "@gateway/runtime";
@@ -9,7 +10,39 @@ export const DEFAULT_INFERENCE_TIMEOUT_MS = 30 * 60 * 1_000;
 export const DEFAULT_OMITTED_MAX_OUTPUT_TOKENS = 16_384;
 export const DEFAULT_MIN_CLAMPED_OUTPUT_TOKENS = 512;
 
+const tokenizerReservationBound = z.strictObject({
+  routeId: z.uuid(),
+  channelId: z.uuid(),
+  channelRevision: z.int().nonnegative(),
+  connectionRevision: z.int().nonnegative(),
+  adapterVersionId: z.string().min(1),
+  upstreamModel: z.string().min(1),
+  provider: z.string().min(1),
+  pluginId: z.uuid(),
+  digest: z.string().regex(/^[a-f0-9]{64}$/),
+  modelRevision: z.string().min(1),
+  templateSha256: z.string().regex(/^[a-f0-9]{64}$/),
+  maxExtraTokens: z.int().nonnegative(),
+});
+
+function parseTokenizerBounds(raw: string, signingKey: string | undefined) {
+  let bounds;
+  try {
+    bounds = z.array(tokenizerReservationBound).parse(JSON.parse(raw));
+  } catch {
+    throw new Error(
+      "TOKENIZER_RESERVATION_BOUNDS must contain a JSON array of pinned tokenizer bounds",
+    );
+  }
+  if (bounds.length && !signingKey)
+    throw new Error("TOKENIZER_RESERVATION_BOUNDS requires PLUGIN_SIGNING_PUBLIC_KEY_PEM");
+  if (new Set(bounds.map((b) => b.routeId)).size !== bounds.length)
+    throw new Error("TOKENIZER_RESERVATION_BOUNDS requires unique route IDs");
+  return bounds;
+}
+
 export type GatewayConfig = {
+  tokenizerReservationBounds?: readonly z.infer<typeof tokenizerReservationBound>[];
   mode: "all-in-one" | "gateway";
   host: string;
   port: number;
@@ -446,6 +479,12 @@ export function loadConfigFromEnv(
     ...(env.STG_WASMTIME_LIB ? { wasmLibPath: env.STG_WASMTIME_LIB } : {}),
     contentWasmPoolSize: intFromEnv(env, "CONTENT_WASM_POOL_SIZE", 4, 1, 16),
     providerWasmPoolSize: intFromEnv(env, "PROVIDER_WASM_POOL_SIZE", 4, 1, 16),
+    ...(env.TOKENIZER_RESERVATION_BOUNDS !== undefined && {
+      tokenizerReservationBounds: parseTokenizerBounds(
+        env.TOKENIZER_RESERVATION_BOUNDS,
+        signingKeyPem,
+      ),
+    }),
     ...(signingKeyPem ? { pluginSigningPublicKeyPem: signingKeyPem } : {}),
     platformAbsorbMaxCountPerMinute: intFromEnv(
       env,

@@ -20,6 +20,11 @@ export type WalletLot = {
 }
 
 export type ClientWallet = {
+  reservation_breakdown?: {
+    executing_atoms: string
+    pending_atoms: string
+    other_atoms: string
+  }
   billing_account_id: string
   synced?: boolean
   currency: string
@@ -93,7 +98,31 @@ export type CustomerAsyncTask = {
   updated_at?: string
 } & JsonObject
 
+export type BillingExplanation = {
+  hold_state: string
+  currency: string
+  reserved_atoms: string
+  charged_atoms: string | null
+  released_atoms: string
+  refunded_atoms: string
+  net_atoms: string | null
+  reason: 'usage_missing' | 'usage_incomplete' | 'pending_review' | null
+  customer_deadline_at: string | null
+  delivery: 'pending' | 'completed' | 'review' | 'failed' | 'unconfirmed' | null
+  review_decision: string | null
+}
+
 export type CustomerRequestLog = {
+  budget_rejection?: {
+    currency: string
+    available_atoms: string
+    requested_atoms: string
+    minimum_atoms: string
+    minimum_output_tokens: number
+    requested_output_tokens: number
+    affordable_output_tokens: number
+  }
+  billing_explanation?: BillingExplanation
   request_id: string
   billing_request_id: string | null
   response_id?: string | null

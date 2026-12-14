@@ -84,7 +84,7 @@ export function replayResponse(
   return c.json(
     formatProtocolError(operation, 409, code, message, priorId),
     409,
-    responseHeaders(priorId, trace),
+    responseHeaders(priorId, trace, { "x-should-retry": "false" }),
   );
 }
 

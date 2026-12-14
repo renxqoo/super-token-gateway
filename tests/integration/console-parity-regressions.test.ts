@@ -576,3 +576,58 @@ test("symptom: admin org list reports zero billing accounts and false enterprise
   expect(detail.status).toBe(200);
   expect(enterpriseRow?.billing_account_count).toBe(detail.data.billing_accounts.length);
 });
+
+test("enterprise finance sees the 402 admission budget while the member sees only their own rejection", async () => {
+  const owner = await h.registerUser("budget-logs-owner@example.test");
+  const member = await h.registerUser("budget-logs-member@example.test");
+  const org = await h.seedLegacyOrganization(owner.accessToken, {
+    name: "Budget records",
+    slug: "budget-records",
+  });
+  const account = org.data.default_billing_account_id;
+  const root = `/api/v1/billing-accounts/${account}`;
+  expect(
+    (await h.clientApi("POST", `${root}/api-keys`, owner.accessToken, { name: "Activate" })).status,
+  ).toBe(201);
+  const [memberScope] = await h.conDb<{ scope_id: string }[]>`
+    INSERT INTO public.org_members (org_id,user_id,role,enterprise_synced)
+    VALUES (${org.data.id},${member.user.id},'DEVELOPER',true) RETURNING scope_id`;
+  await h.conDb`UPDATE public.org_members SET enterprise_synced=true WHERE org_id=${org.data.id} AND user_id=${owner.user.id}`;
+  await h.conDb`UPDATE public.billing_accounts SET enterprise_managed=true WHERE id=${account}`;
+  const id = crypto.randomUUID();
+  const diagnostics = {
+    outcome: "failed",
+    client_http_status: 402,
+    client_transport: "http",
+    budget_rejection: {
+      currency: "USD",
+      requested_atoms: "240",
+      minimum_atoms: "60",
+      available_atoms: "50",
+      requested_output_tokens: 20,
+      minimum_output_tokens: 5,
+      affordable_output_tokens: 4,
+      supplier_cost_atoms: "91",
+    },
+  };
+  await h.gwDb`INSERT INTO public.inference_request_logs
+    (request_id,billing_account_id,enterprise_member_id,started_at,duration_ms,operation,status,error_code,attempts,diagnostics)
+    VALUES (${id},${account},${memberScope!.scope_id},now(),1,'chat',402,'key_spend_limit_exceeded','[]'::jsonb,${diagnostics}::jsonb)`;
+  async function item(token: string) {
+    const result = await h.clientApi<{ items: Record<string, unknown>[] }>(
+      "GET",
+      `${root}/request-logs?request_id=${id}`,
+      token,
+    );
+    expect(result.status).toBe(200);
+    expect(result.data.items).toMatchObject([
+      { request_id: id, status: 402, error_code: "key_spend_limit_exceeded" },
+    ]);
+    expect(result.data.items[0]).not.toHaveProperty("diagnostics");
+    return result.data.items[0]!;
+  }
+  const approved = await item(owner.accessToken);
+  expect(approved.budget_rejection).toMatchObject({ available_atoms: "50", minimum_atoms: "60" });
+  expect(approved.budget_rejection).not.toHaveProperty("supplier_cost_atoms");
+  expect(await item(member.accessToken)).not.toHaveProperty("budget_rejection");
+});

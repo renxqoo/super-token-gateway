@@ -3,9 +3,7 @@ import { compileProviderBinding } from "../binding.ts";
 import { planDeclarativeRequest } from "../plan.ts";
 import { providerValidationSample } from "../probe.ts";
 import { parseClientJson, stringifyExact } from "../protocol/json.ts";
-import { isKnownRequestParameter } from "../protocol/request-policy.ts";
 import { buildPlaygroundCurl } from "../protocol/playground.ts";
-import { decodeRequest } from "../protocol/request.ts";
 import {
   decodeProviderBinaryResponse,
   prepareProviderBinaryRequest,
@@ -700,48 +698,6 @@ test("property: buildPlaygroundCurl escapes shell metacharacters in header names
         expect(renderedVal, line).not.toMatch(/(?<!\\)\$/);
       }
     }
-  }
-});
-
-test("property: decodeRequest messagesCompat rejects every known request parameter and prototype key as envelope_field", () => {
-  const knownFields = [
-    "model",
-    "messages",
-    "system",
-    "tools",
-    "tool_choice",
-    "max_tokens",
-    "temperature",
-    "top_p",
-    "top_k",
-    "thinking",
-    "metadata",
-    "output_config",
-    "stream",
-    "__proto__",
-    "constructor",
-    "prototype",
-  ];
-  for (const field of knownFields) {
-    if (!["__proto__", "constructor", "prototype"].includes(field)) {
-      expect(isKnownRequestParameter(field), field).toBe(true);
-    }
-    const payload: Record<string, unknown> = {
-      model: "m1",
-      messages: [{ role: "user", content: "hi" }],
-      max_tokens: 16,
-      metadata: { reasoning_effort: "high" },
-    };
-    const decoded = decodeRequest(payload, "messages", {
-      mode: "compat",
-      messagesCompat: {
-        envelope_field: field,
-        effort_values: ["high"],
-        prefix_reasoning_history: true,
-      },
-    });
-    expect(decoded.reasoningEffort, field).toBeUndefined();
-    expect(decoded.prefixReasoningHistory, field).toBeUndefined();
   }
 });
 

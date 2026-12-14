@@ -310,6 +310,10 @@ export function registerInternalFinanceRoutes({
       const requestId = parseUuid(c.req.param("requestId"), "requestId");
       const res = await deps.ledger.resolveRequest({
         request_id: requestId,
+        ...(body.expected_sequence !== undefined && { expected_sequence: body.expected_sequence }),
+        ...(body.operation_id && { operation_id: body.operation_id }),
+        ...(body.scope && { scope: body.scope }),
+        ...(body.evidence_ref && { evidence_ref: body.evidence_ref }),
         action: body.action,
         ...(body.billing_price_id ? { billing_price_id: body.billing_price_id } : {}),
         ...(body.usage ? { usage: body.usage as Usage } : {}),
@@ -705,7 +709,12 @@ export function registerInternalFinanceRoutes({
     if (!billing.hold && !billing.charge && !diagnostics) {
       return c.json({ error: { code: "not_found", message: "Request not found" } }, 404);
     }
-    return c.json({ ...billing, diagnostics });
+    const metering_decisions = billing.hold?.meteringSequence
+      ? await deps.db`
+      SELECT sequence,attempt_id,recorded_at,decision FROM public.billing_metering_decisions
+      WHERE request_id=${requestId} AND sequence<=${billing.hold.meteringSequence} ORDER BY sequence`
+      : [];
+    return c.json({ ...billing, diagnostics, metering_decisions });
   });
 
   jsonRoute("POST", "/internal/v1/events/claim", "events", claimEventsSchema, async (c, body) => {

@@ -18,6 +18,7 @@ export { createModelOnboardingRepository } from "./model-onboarding.ts";
 export { createRouteReleaseRepository } from "./route-releases.ts";
 export * from "./queries.ts";
 export * from "./engine.ts";
+export { explainBilling } from "./billing-explanation.ts";
 export * from "./key-spend.ts";
 export * from "./async-tasks.ts";
 export { fastUuid } from "./funds.ts";
@@ -47,6 +48,7 @@ export {
   claimBackgroundChannelProbe,
   completeBackgroundChannelProbe,
 } from "./channel-probe-claims.ts";
+export { createTokenizerBoundStore } from "./tokenizer-bounds.ts";
 export type {
   InferenceAttemptDiagnostic,
   ReservationPolicyDiagnostic,

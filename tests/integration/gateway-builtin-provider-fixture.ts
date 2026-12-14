@@ -17,6 +17,7 @@ type FixtureRoute = {
   requestPolicy?: RequestPolicy;
   adapterOverrides?: AdapterOverrides;
   adapterVersionId?: string;
+  reviewPluginId?: string;
   respond?: (
     request: Request,
     body: Record<string, unknown>,
@@ -184,6 +185,11 @@ export async function withBuiltinProviderFixture(
           operation_allowlist: operations,
           priority: route.priority ?? 10,
           ...(route.adapterOverrides ? { adapter_overrides: route.adapterOverrides } : {}),
+          ...(route.reviewPluginId && {
+            plugin_pipeline: [
+              { plugin_id: route.reviewPluginId, priority: 1, charge_policy: "CHARGE_CUSTOMER" },
+            ],
+          }),
           ...(route.requestPolicy ? { request_policy: route.requestPolicy } : {}),
           ...(route.attemptTimeoutMs !== undefined
             ? { retry_policy: { first_content_timeout_ms: route.attemptTimeoutMs } }

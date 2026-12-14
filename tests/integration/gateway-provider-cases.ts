@@ -234,7 +234,11 @@ export function registerGatewayProviderCases() {
               finish_reason: "stop",
             },
           ],
-          usage: { prompt_tokens: 10, completion_tokens: 5 },
+          usage: {
+            prompt_tokens: 10,
+            completion_tokens: 5,
+            ...(body.model === "deepseek-chat" && { prompt_cache_hit_tokens: 0 }),
+          },
         });
       },
     });

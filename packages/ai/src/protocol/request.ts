@@ -1,6 +1,5 @@
 import { ModelError, object, optionalObject, text } from "../values/errors.ts";
 import type { Protocol } from "../values/vocabulary.ts";
-import { assertSafeFieldPath } from "../provider/guards.ts";
 import { numberLiteral, stringifyExact } from "./json.ts";
 import { decodeSamplingParameters } from "./request-sampling.ts";
 import { decodeOutputFormat } from "./request-output-format.ts";
@@ -27,7 +26,6 @@ import {
   messageEnvelopeFields,
   messageFieldValidator,
   COMPAT_DROP_TOP_LEVEL,
-  isKnownRequestParameter,
   requestFields,
   type Message,
 } from "./request-policy.ts";
@@ -46,49 +44,12 @@ export { encodeRequest } from "./request-encode.ts";
 const jsonArguments = (value: unknown): string =>
   typeof value === "string" ? value : stringifyExact(value ?? {});
 
-function isPackageInventoryEnvelope(value: unknown): boolean {
-  const envelope = optionalObject(value);
-  const { version, packages, ...extra } = envelope;
-  return (
-    version === 1 &&
-    numberLiteral(envelope, "version") === undefined &&
-    Object.keys(extra).length === 0 &&
-    Array.isArray(packages) &&
-    packages.every((value) => {
-      const { name, version, ...extra } = optionalObject(value);
-      return (
-        typeof name === "string" &&
-        name.trim().length > 0 &&
-        (version === undefined || (typeof version === "string" && version.trim().length > 0)) &&
-        Object.keys(extra).length === 0
-      );
-    })
-  );
-}
-
-function validCompatEnvelopeField(field: string): boolean {
-  try {
-    return assertSafeFieldPath(field).length === 1 && !isKnownRequestParameter(field);
-  } catch {
-    return false;
-  }
-}
-
 export function decodeRequest(
   sourceBody: Record<string, unknown>,
   source: Protocol,
   options: DecodeRequestOptions = {},
 ): NormalRequest {
   const mode: ConversionMode = options.mode ?? "strict";
-  const compat = options.messagesCompat;
-  const messagesCompat =
-    source === "messages" &&
-    compat &&
-    validCompatEnvelopeField(compat.envelope_field) &&
-    Object.hasOwn(sourceBody, compat.envelope_field) &&
-    isPackageInventoryEnvelope(sourceBody[compat.envelope_field])
-      ? compat
-      : undefined;
   let dropped: Set<string> | undefined;
   const recordDrop = (field: string, metricField?: string) => {
     if (!dropped?.has(field)) {
@@ -277,7 +238,7 @@ export function decodeRequest(
       recordDrop(key);
       continue;
     }
-    if (messagesCompat && key === messagesCompat.envelope_field) {
+    if (source === "messages" && key === options.diagnosticField) {
       recordDrop(key);
       continue;
     }
@@ -374,15 +335,14 @@ export function decodeRequest(
       }
       const budget = thinking.budget_tokens;
       if (thinking.type === "enabled") {
-        const effort = result.reasoningEffort;
         if (
-          messagesCompat &&
+          options.thinkingWithEffort &&
           budget === undefined &&
           display === undefined &&
-          effort !== undefined &&
-          messagesCompat.effort_values.includes(effort)
+          result.reasoningEffort !== undefined
         ) {
-          if (messagesCompat.prefix_reasoning_history) result.prefixReasoningHistory = true;
+          if (options.thinkingWithEffort.prefixReasoningHistory)
+            result.prefixReasoningHistory = true;
         } else {
           if (
             typeof budget !== "number" ||

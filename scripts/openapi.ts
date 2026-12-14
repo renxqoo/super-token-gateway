@@ -347,7 +347,21 @@ try {
                 ? "Task state after local cancellation. A completed task keeps its recorded state."
                 : "Successful response",
             content: responseContent,
+            ...(path === "/v1/chat/completions" && {
+              headers: {
+                "x-gateway-billing-status": {
+                  description: "Pending customer settlement. No final cost is available.",
+                  schema: { type: "string", const: "pending" },
+                },
+              },
+            }),
           },
+          ...(inference
+            ? {
+                "409": { $ref: "#/components/responses/InferenceConflict" },
+                "502": { $ref: "#/components/responses/InferenceUpstreamFailure" },
+              }
+            : {}),
           ...(internal || apiKeyRequired ? { default: jsonError } : {}),
           ...(!internal && apiKeyRequired
             ? {
@@ -392,6 +406,17 @@ const spec = {
   paths,
   components: {
     responses: {
+      InferenceConflict: {
+        ...jsonError,
+        description: "Idempotency conflict or replay",
+        headers: { "x-should-retry": { schema: { type: "string", const: "false" } } },
+      },
+      InferenceUpstreamFailure: {
+        ...jsonError,
+        description:
+          "Upstream request or metering failed. Do not repeat an operation when x-should-retry is false.",
+        headers: { "x-should-retry": { schema: { type: "string", const: "false" } } },
+      },
       BodyTooLarge: { description: "The request exceeds the configured body size limit" },
       UnsupportedRequestEncoding: {
         description: "Unsupported request Content-Encoding",

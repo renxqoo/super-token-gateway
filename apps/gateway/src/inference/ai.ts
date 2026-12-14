@@ -1,4 +1,8 @@
-import { authorizationForPrice, supplierSettlementSnapshot } from "./authorization.ts";
+import {
+  authorizationForPrice,
+  supplierSettlementSnapshot,
+  requiresCacheEvidence,
+} from "./authorization.ts";
 import { createHash } from "node:crypto";
 import { isImageOperation, type Operation, type Usage } from "@gateway/ai/values";
 import type { ChannelRecord, InferenceAttemptDiagnostic } from "@gateway/ledger";
@@ -14,6 +18,8 @@ import {
   type StaticAuthHeader,
   describeProviderError,
   usageAuthorizationViolation,
+  missingPartitionEvidence,
+  confirmedPromptTokens,
   observeProviderResponse,
   observedProviderServiceTier,
   observedMessagePricingAttributes,
@@ -41,6 +47,7 @@ import {
   buildEstimatedStreamUsage,
   buildModerationUsageFallback,
   buildUsageForOperation,
+  providerUsageAtoms,
 } from "./usage.ts";
 
 type CachedSigner = { secret: string; vertexTokens: VertexTokens; signer: RequestSigner };
@@ -122,9 +129,16 @@ export function createAttemptPricing(
   customer: EffectiveCustomerPrice,
   prepared: PreparedUpstreamRequest,
   telemetry: Pick<InferenceTelemetry, "observeAttempt" | "attemptSnapshot">,
+  observeBoundUsage?: AttemptPricing["observeBoundUsage"],
 ): AttemptPricing {
   const { outputLimit, inputTokenEstimate } = prepared;
   const authorization = authorizationForPrice(customer, candidate.costPrice, outputLimit);
+  const required = requiresCacheEvidence(
+    operation,
+    prepared.mergedOverrides.usage_cache_partition,
+    customer,
+    candidate.costPrice,
+  );
   const currentSupplierSnapshot = () =>
     customer.supplierTierSnapshots
       ? supplierSettlementSnapshot(
@@ -169,8 +183,49 @@ export function createAttemptPricing(
     };
   };
   return {
+    ...(observeBoundUsage && { observeBoundUsage }),
+    prepareShadowQuote() {
+      const supplier = currentSupplierSnapshot();
+      const client = customer.customerSnapshot;
+      return (candidateUsage, held) => {
+        if (!outputLimit || usageAuthorizationViolation(candidateUsage, authorization))
+          return { validation: "unauthorized" };
+        if (
+          (client?.basis ?? customer.price.basis) !== "PROVIDER_USAGE" ||
+          (supplier?.basis ?? candidate.costPrice.basis) !== "PROVIDER_USAGE"
+        )
+          return { validation: "unpriced" };
+        const usage = buildUsageForOperation(
+          operation,
+          customer.price,
+          candidate.costPrice,
+          candidateUsage,
+          undefined,
+          undefined,
+          client,
+          supplier,
+          customer.meteredAllowedHostedTools,
+        );
+        if (!usage) return { validation: "unpriced" };
+        const customerAtoms = providerUsageAtoms(usage, state.pricingOf(customer.price), client);
+        const supplierAtoms = providerUsageAtoms(
+          usage,
+          state.pricingOf(candidate.costPrice),
+          supplier,
+        );
+        if (customerAtoms > held.customerAtoms || supplierAtoms > held.supplierAtoms)
+          return { validation: "outside_hold" };
+        return {
+          validation: "candidate",
+          customer_atoms: customerAtoms.toString(),
+          supplier_atoms: supplierAtoms.toString(),
+          customer_currency: client?.currency ?? customer.price.currency,
+          supplier_currency: supplier?.currency ?? candidate.costPrice.currency,
+        };
+      };
+    },
     missingUsageDimensions: (usage) => {
-      const missing = new Set<string>();
+      const missing = new Set<string>(required ? missingPartitionEvidence(usage) : []);
       for (const [price, snapshot] of [
         [customer.price, customer.customerSnapshot],
         [candidate.costPrice, currentSupplierSnapshot()],
@@ -198,6 +253,15 @@ export function createAttemptPricing(
     },
     usageForOperation: (rawUsage, deliveredImages, authorizedImages) => {
       authorizeUsage(rawUsage);
+      if (required) {
+        if (
+          rawUsage?.input_tokens === "0" &&
+          rawUsage.cached_input_tokens === undefined &&
+          confirmedPromptTokens(rawUsage) === "0"
+        )
+          rawUsage = { ...rawUsage, cached_input_tokens: "0" };
+        if (missingPartitionEvidence(rawUsage).length) return null;
+      }
       return buildUsageForOperation(
         operation,
         customer.price,
@@ -212,24 +276,40 @@ export function createAttemptPricing(
     },
     estimatedStreamUsage: (evidence) => {
       authorizeUsage(evidence.observedUsage, "observed", evidence.finalOutputUsage === true);
+      if (
+        required &&
+        (!evidence.finalOutputUsage || missingPartitionEvidence(evidence.observedUsage).length)
+      )
+        return null;
       const interruptedOutputLimit = Number(outputLimit);
       const result = buildEstimatedStreamUsage({
         ...pricingInput(),
         ...evidence,
+        ...(observeBoundUsage && { allowEstimation: false }),
         ...(!evidence.streamCompleted && Number.isSafeInteger(interruptedOutputLimit)
           ? { interruptedOutputLimit }
           : {}),
       });
+      if ((required || observeBoundUsage) && result?.estimated) return null;
       authorizeUsage(result?.usage, result?.estimated ? "estimated" : "observed");
       return result;
     },
     moderationFallback: (observed, inputChars, outputChars, evidence) => {
+      const exactOnly = required || Boolean(observeBoundUsage);
+      if (
+        exactOnly &&
+        (!evidence.finalOutputUsage ||
+          observed?.output_tokens === undefined ||
+          observed.input_tokens === undefined ||
+          (required && missingPartitionEvidence(observed).length))
+      )
+        return null;
       const { operation: _operation, ...pricing } = pricingInput();
       const usage = buildModerationUsageFallback(observed, inputChars, outputChars, {
         ...pricing,
         ...evidence,
       });
-      authorizeUsage(usage, "estimated");
+      authorizeUsage(usage, exactOnly ? "observed" : "estimated");
       return usage;
     },
   };

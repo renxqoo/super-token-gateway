@@ -178,3 +178,54 @@ test.each(["SUPPLIER", "CUSTOMER"] as const)(
     }
   },
 );
+
+test.each([false, true])(
+  "a rejected first reservation records the limiting budget at admission without creating another hold (key=%s)",
+  async (key) => {
+    const runtime = createGatewayRuntime({
+      config: makeConfig({ minClampedOutputTokens: 5 }),
+      db,
+      wasmExecutor: null,
+    });
+    const upstream = fakeUpstream("budget-rejection");
+    let requestId: string;
+    try {
+      await runtime.start();
+      function price(rate: number) {
+        return {
+          rates: { output_tokens: { numerator: String(rate), denominator: "1" } },
+          ceilings: { output_tokens: "100" },
+        };
+      }
+      const f = await setup(runtime, [upstream], {
+        prices: { customer: price(key ? 12 : 250000000), supplier: price(1) },
+      });
+      if (key)
+        await db`UPDATE public.api_keys SET spend_limit_atoms=50 WHERE billing_account_id=${f.billingAccountId}`;
+      const res = await f.chat(false);
+      expect(res.status, await res.clone().text()).toBe(402);
+      expect(await res.json()).toMatchObject({
+        error: { code: key ? "key_spend_limit_exceeded" : "insufficient_balance" },
+      });
+      expect(upstream.calls()).toBe(0);
+      expect(await f.holdsByState()).toEqual({});
+      requestId = res.headers.get("x-request-id")!;
+    } finally {
+      await runtime.close();
+      await upstream.server.stop(true);
+    }
+    const [row] =
+      await db`SELECT diagnostics FROM public.inference_request_logs WHERE request_id=${requestId}`;
+    expect(row?.diagnostics).toMatchObject({
+      budget_rejection: {
+        currency: "USD",
+        available_atoms: key ? "50" : "1000000000",
+        requested_atoms: key ? "240" : "5000000000",
+        minimum_atoms: key ? "60" : "1250000000",
+        affordable_output_tokens: 4,
+        minimum_output_tokens: 5,
+        requested_output_tokens: 20,
+      },
+    });
+  },
+);

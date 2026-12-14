@@ -56,6 +56,7 @@ export async function settleBlockedStream(
   observed: {
     usage: Usage | undefined;
     requiresReportedOutput?: boolean | undefined;
+    finalOutputUsage: boolean;
     outputChars: number;
     outputStats: PlaintextStats;
     audit: PluginAuditEntry[];
@@ -80,6 +81,7 @@ export async function settleBlockedStream(
   const usage = observed.requiresReportedOutput
     ? null
     : pricing.moderationFallback(observed.usage, chars ?? 0, observed.outputChars, {
+        finalOutputUsage: observed.finalOutputUsage,
         outputStats: observed.outputStats,
         heldCustomerAtoms: limits.customerAtoms,
         heldSupplierAtoms: limits.supplierAtoms,

@@ -89,6 +89,13 @@ GRANT UPDATE (state, remaining_atoms, spent_atoms, expires_at, updated_at)
 GRANT UPDATE (state, held_atoms, credit_atoms, key_reserved_atoms, lot_allocations, supplier_holds, wallet_lease_id,
   supplier_lease_id, expires_at, closed_at) ON public.billing_holds TO stg_data, stg_control;
 GRANT UPDATE (model) ON public.billing_holds TO stg_data;
+GRANT UPDATE (delivery_write) ON public.billing_holds TO stg_data, stg_worker;
+GRANT UPDATE (customer_overrun_atoms) ON public.billing_holds TO stg_data, stg_worker, stg_control;
+GRANT SELECT, INSERT ON public.tokenizer_bound_violations TO stg_data;
+GRANT SELECT ON public.tokenizer_bound_violations TO stg_control, stg_audit;
+GRANT SELECT ON public.billing_metering_decisions TO stg_control, stg_audit;
+GRANT SELECT, INSERT ON public.billing_metering_operations TO stg_control;
+GRANT SELECT ON public.billing_metering_operations TO stg_audit;
 GRANT UPDATE (delivery_review) ON public.billing_holds TO stg_data, stg_control;
 GRANT UPDATE (state, lot_allocations, wallet_lease_id, supplier_lease_id)
   ON public.billing_holds TO stg_worker;
@@ -140,6 +147,7 @@ GRANT EXECUTE ON FUNCTION public.acquire_leased_holds(
   TEXT[], TEXT[], TEXT[], NUMERIC[], TEXT[], UUID[], UUID[], TIMESTAMPTZ[]
 ) TO stg_data;
 
+GRANT SELECT (request_id) ON public.billing_reconciliation_receipts TO stg_data;
 GRANT SELECT ON public.billing_reconciliation_receipts, public.billing_reconciliation_budgets,
   public.billing_reconciliation_policies, public.billing_reconciliation_waivers TO stg_control, stg_worker;
 GRANT INSERT ON public.billing_reconciliation_receipts, public.billing_reconciliation_budgets,

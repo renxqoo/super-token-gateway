@@ -28,7 +28,11 @@ import type { MergedProviderOverrides } from "./request-config.ts";
 import type { ResolvedProvider } from "./resolved.ts";
 import { applyRequestParameterAliases, captureAliasedParameters } from "./request-aliases.ts";
 import { prepareProviderBinaryRequest } from "./binary-response.ts";
-import { backfillMissingReasoningOnToolTurns, stripCustomToolType } from "./compatibility.ts";
+import {
+  backfillMissingReasoningOnToolTurns,
+  resolveMessagesCompatibility,
+  stripCustomToolType,
+} from "./compatibility.ts";
 import {
   isUnset,
   rejectGeminiField,
@@ -309,6 +313,10 @@ export function prepareProviderPayload(options: {
     options.requestPolicy,
   );
   const clientBody = normalizedParameters?.body ?? options.clientBody;
+  const streamMessageTools =
+    isStream &&
+    operation === "messages" &&
+    (upstreamProtocol === "responses" || upstreamProtocol === "chat");
   const needsOriginalClientBody =
     merged.binary_response?.operation === operation ||
     Boolean(
@@ -348,16 +356,18 @@ export function prepareProviderPayload(options: {
         conversion.reasoningField = resolved.config.reasoning_field;
       }
       const messagesCompat =
+        operation === "messages" &&
         upstreamProtocol === "chat" &&
         resolved.kind === "DECLARATIVE" &&
         merged.messages_compat &&
         merged.chatReasoningPath?.length === 1
-          ? merged.messages_compat
+          ? resolveMessagesCompatibility(clientBody, merged.messages_compat)
           : undefined;
-      const normalized = decodeRequest(clientBody, operation, {
-        ...conversion,
-        ...(messagesCompat ? { messagesCompat } : {}),
-      });
+      const normalized = decodeRequest(
+        clientBody,
+        operation,
+        messagesCompat ? { ...conversion, ...messagesCompat } : conversion,
+      );
       normalized.stream = isStream;
       responsesToolBindings = normalized.responsesToolBindings;
       payload = encodeRequest(normalized, upstreamProtocol, upstreamModel, conversion);
@@ -370,7 +380,7 @@ export function prepareProviderPayload(options: {
         reasoningOff = true;
       }
       thinkingDisplay = normalized.thinkingDisplay;
-      if (isStream && operation === "messages" && upstreamProtocol === "responses") {
+      if (streamMessageTools) {
         for (const tool of normalized.tools) {
           if (tool.eagerInputStreaming) (eagerInputTools ??= new Set()).add(tool.name);
         }
@@ -390,7 +400,7 @@ export function prepareProviderPayload(options: {
       if (operation === "messages") {
         const display = optionalObject(clientBody.thinking).display;
         if (display === "summarized" || display === "omitted") thinkingDisplay = display;
-        if (isStream && upstreamProtocol === "responses" && Array.isArray(clientBody.tools)) {
+        if (streamMessageTools && Array.isArray(clientBody.tools)) {
           for (const rawTool of clientBody.tools) {
             const tool = optionalObject(rawTool);
             if (tool.eager_input_streaming === true && typeof tool.name === "string" && tool.name) {

@@ -19,8 +19,8 @@ const cases = [
   {
     provider: "deepseek",
     customerCurrency: "USD",
-    interruptedCustomerAtoms: "113250000000000",
-    interruptedSupplierAtoms: "755000000000000",
+    interruptedCustomerAtoms: null,
+    interruptedSupplierAtoms: null,
     uncached: "126",
     cached: "0",
     output: "422",
@@ -498,7 +498,20 @@ for (const expected of cases) {
             const bill = await runtime.queries.getRequestBilling(
               replay.headers.get("x-request-id")!,
             );
-            if (wire) {
+            expect(requests).toHaveLength(1);
+            const pendingEvidence = wire && expected.interruptedCustomerAtoms === null;
+            if (pendingEvidence) {
+              expect(bill).toMatchObject({
+                hold: {
+                  state: "UNKNOWN",
+                  supplierHolds: [
+                    { state: "UNKNOWN", usage_authorization: { cache_evidence: "required" } },
+                  ],
+                },
+                charge: null,
+              });
+              expect(BigInt(bill.hold!.heldAtoms)).toBeGreaterThan(0n);
+            } else if (wire) {
               const charge = record.mid_output.gateway_charge;
               expect(bill).toMatchObject({
                 hold: { state: "SETTLED", supplierHolds: [{ state: "SETTLED" }] },
@@ -532,6 +545,12 @@ for (const expected of cases) {
                 action: "RELEASE",
                 actor: "finance",
                 reason: "no delivery in recorded exchange",
+                ...(expected.provider === "deepseek" && {
+                  operation_id: crypto.randomUUID(),
+                  expected_sequence: bill.hold!.meteringSequence,
+                  evidence_ref: bill.hold!.requestId,
+                  scope: "CUSTOMER" as const,
+                }),
               });
               expect(await runtime.queries.getRequestBilling(bill.hold!.requestId)).toMatchObject({
                 hold: { state: "RELEASED", supplierHolds: [{ state: "UNKNOWN" }] },
@@ -540,12 +559,12 @@ for (const expected of cases) {
             }
             const [charges] = await db`SELECT count(*)::int AS count FROM public.billing_charges
               WHERE request_id = ${bill.hold!.requestId}`;
-            expect(charges?.count).toBe(wire ? 1 : 0);
+            expect(charges?.count).toBe(wire && !pendingEvidence ? 1 : 0);
             const [wallet] = await db`SELECT reserved_atoms::text, spent_atoms::text
               FROM public.wallets WHERE id = ${bill.hold!.walletId}`;
             expect(wallet).toEqual({
-              reserved_atoms: "0",
-              spent_atoms: wire ? expected.interruptedCustomerAtoms : "0",
+              reserved_atoms: pendingEvidence ? bill.hold!.heldAtoms : "0",
+              spent_atoms: wire ? (expected.interruptedCustomerAtoms ?? "0") : "0",
             });
             expect(await runtime.ledger.auditConservation()).toMatchObject({
               ok: true,

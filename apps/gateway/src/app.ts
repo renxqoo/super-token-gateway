@@ -11,6 +11,7 @@ import {
   createInferenceRequestLogWriter,
   createLedgerEngine,
   createLedgerQueries,
+  createTokenizerBoundStore,
   type ConfigSnapshot,
 } from "@gateway/ledger";
 import {
@@ -451,6 +452,10 @@ export function createGatewayRuntime(options: GatewayRuntimeOptions) {
   const proxyDeps: ProxyDependencies = {
     config,
     checkConsoleAdmission,
+    tokenizerBounds: createTokenizerBoundStore(
+      db,
+      Math.max(1, Math.floor(config.dbMaxConnections / 4)),
+    ),
     snapshot,
     ledger,
     asyncTasks,

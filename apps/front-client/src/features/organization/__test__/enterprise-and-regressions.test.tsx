@@ -581,6 +581,85 @@ describe('front-client enterprise and bug regressions', () => {
     ).toHaveLength(0)
   })
 
+  it('shows the original Key budget when the minimum reservation failed', async () => {
+    seedEnterpriseWorkspace('OWNER')
+    clientServer.on(`GET /billing-accounts/${acctId}/request-logs`, () => ({
+      body: {
+        items: [
+          {
+            request_id: 'reject-1',
+            status: 402,
+            error_code: 'key_spend_limit_exceeded',
+            started_at: '2026-12-14T01:00:00Z',
+            budget_rejection: {
+              currency: 'CNY',
+              requested_atoms: '20000000000000000000',
+              minimum_atoms: '5000000000000000000',
+              available_atoms: '4000000000000000000',
+              requested_output_tokens: 20,
+              minimum_output_tokens: 5,
+              affordable_output_tokens: 4,
+            },
+          },
+        ],
+        next_cursor: null,
+      },
+    }))
+    clientServer.on(`GET /billing-accounts/${acctId}/tasks`, () => ({
+      body: { items: [] },
+    }))
+    const { screen } = await renderApp('/logs')
+    await userEvent.click(screen.getByRole('button', { name: 'reject-1' }))
+    await expect.element(screen.getByText('API Key 限额不足')).toBeVisible()
+    await expect
+      .element(screen.getByText(/最多可支持 4 个，最低要求为 5 个/))
+      .toBeVisible()
+    await expect.element(screen.getByText('最低预扣')).toBeVisible()
+    await expect.element(screen.getByText('请求时可用')).toBeVisible()
+  })
+
+  it('shows pending money separately from the HTTP result without requesting a nonexistent charge', async () => {
+    seedEnterpriseWorkspace('OWNER')
+    clientServer.on(`GET /billing-accounts/${acctId}/request-logs`, () => ({
+      body: {
+        items: [
+          {
+            request_id: 'request-1',
+            billing_request_id: 'billing-1',
+            status: 200,
+            started_at: '2026-12-14T01:00:00Z',
+            billing_explanation: {
+              hold_state: 'UNKNOWN',
+              currency: 'CNY',
+              reserved_atoms: '1500000000000000000',
+              charged_atoms: null,
+              released_atoms: '0',
+              net_atoms: null,
+              refunded_atoms: '0',
+              delivery: 'completed',
+              reason: 'usage_incomplete',
+            },
+          },
+        ],
+        next_cursor: null,
+      },
+    }))
+    clientServer.on(`GET /billing-accounts/${acctId}/tasks`, () => ({
+      body: { items: [] },
+    }))
+    const { screen } = await renderApp('/logs')
+    await expect.element(screen.getByText('费用待核')).toBeVisible()
+    await userEvent.click(screen.getByRole('button', { name: 'request-1' }))
+    await expect.element(screen.getByText('网关已写出')).toBeVisible()
+    await expect.element(screen.getByText('仍冻结')).toBeVisible()
+    await expect.element(screen.getByText(/计费用量不完整/)).toBeVisible()
+    expect(
+      clientServer.requestsTo(
+        `GET /billing-accounts/${acctId}/charges/by-request/billing-1`
+      )
+    ).toHaveLength(0)
+  })
+
   it('symptom: LogsPage read task.state instead of task.status and hid logs error state', async () => {
     seedEnterpriseWorkspace('OWNER')
     clientServer.on(`GET /billing-accounts/${acctId}/request-logs`, () => ({

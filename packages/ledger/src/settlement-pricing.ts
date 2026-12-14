@@ -10,7 +10,7 @@ import {
 import { cacheWritePartitionMatches, type Usage } from "@gateway/ai/values";
 import { parseAtoms, sha256Hex, UUID_PATTERN } from "./funds.ts";
 import type { CommitTerminalInput, PriceBasis } from "./types.ts";
-import { usageAuthorizationViolation } from "@gateway/ai";
+import { missingPartitionEvidence, usageAuthorizationViolation } from "@gateway/ai";
 import type { StoredSupplierHoldEntry } from "./supplier-reservations.ts";
 
 type FlatTerms = Pricing & { basis: PriceBasis };
@@ -107,6 +107,8 @@ export function matchesSettlementAuthorization(
   )
     return false;
   const authorization = attempt.usage_authorization;
+  if (authorization?.cache_evidence === "required" && missingPartitionEvidence(item.usage).length)
+    return false;
   if (
     !authorization ||
     ((customer?.basis ?? item.billing_basis) !== "PROVIDER_USAGE" &&

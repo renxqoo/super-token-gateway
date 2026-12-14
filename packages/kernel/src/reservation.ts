@@ -39,6 +39,7 @@ export function flatPriceTerms(price: Pick<ReservationPrice, "basis" | "rates" |
 export type ReservationMeasurement = {
   inputCharacters?: string | undefined;
   estimatedInputTokens?: number | undefined;
+  tokenizerBoundApplied?: boolean;
   visibleInputTokens?: number | undefined;
   images?: unknown;
   authorizedHostedTools?: ReadonlySet<HostedToolDimension> | null | undefined;
@@ -229,7 +230,8 @@ export function quoteReservation(
     const cost = calculateCompiledCostAtoms(bounded, compiled);
     if (cost > amount) {
       amount = cost;
-      source = inputSource;
+      source =
+        inputSource === "wire" && measurement.tokenizerBoundApplied ? "tokenizer" : inputSource;
       worstCase = {};
       for (const dimension of dimensions)
         if (row.rates[dimension] && bounded[dimension] !== undefined)

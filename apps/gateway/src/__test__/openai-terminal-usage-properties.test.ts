@@ -1,5 +1,11 @@
 import { expect, test } from "bun:test";
-import { chat, geminiFields, sourceFrames } from "./conversation-moderation-fixture.ts";
+import {
+  chat,
+  geminiFields,
+  options,
+  passthrough,
+  sourceFrames,
+} from "./conversation-moderation-fixture.ts";
 import { invokeInference } from "./proxy-response-harness.ts";
 
 const chatTail = (usage: Record<string, unknown>, billing?: Record<string, number>) => ({
@@ -7,6 +13,142 @@ const chatTail = (usage: Record<string, unknown>, billing?: Record<string, numbe
   usage,
   billing,
 });
+
+test.each([
+  ["growing totals", 23, 4, 6, "13"],
+  ["more misses at fixed total", 19, 3, 6, null],
+  ["more output at fixed total", 19, 4, 5, null],
+  ["new total without current misses", 23, 4, undefined, null],
+  ["new total without current output", 23, undefined, 6, null],
+] as const)(
+  "symptom: derived DeepSeek cache hits bypass cumulative validation (%s)",
+  async (_, total, output, miss, hits) => {
+    const tail = (
+      total_tokens: number,
+      completion_tokens: number | undefined,
+      prompt_cache_miss_tokens: number | undefined,
+    ) => chatTail({ total_tokens, completion_tokens, prompt_cache_miss_tokens });
+    const source = sourceFrames(
+      [chat({ content: "ok" }), chat({}, "stop"), tail(19, 3, 5), tail(total, output, miss)],
+      true,
+    );
+    const result = await invokeInference(source, { ...options, upstreamKind: "deepseek" });
+    if (hits === null) {
+      expect(result.finalized, result.wire).toEqual(["UNKNOWN"]);
+      expect(result.settledUsages).toEqual([]);
+      expect(result.wire).toContain("usage_alias_conflict");
+      expect(result.wire).not.toContain("[DONE]");
+    } else {
+      expect(result.settledUsages, result.wire).toEqual([
+        { input_tokens: "6", cached_input_tokens: hits, output_tokens: "4" },
+      ]);
+      expect(result.wire).toContain("[DONE]");
+    }
+  },
+);
+
+test("split terminal frames can confirm misses for the same final total", async () => {
+  const source = sourceFrames(
+    [
+      chat({ content: "ok" }),
+      chat({}, "stop"),
+      chatTail({ prompt_cache_miss_tokens: 5 }),
+      chatTail({ total_tokens: 19, completion_tokens: 3 }),
+    ],
+    true,
+  );
+  const result = await invokeInference(source, { ...options, upstreamKind: "deepseek" });
+  expect(result.settledUsages, result.wire).toEqual([
+    { input_tokens: "5", cached_input_tokens: "11", output_tokens: "3" },
+  ]);
+});
+
+test("symptom: a provisional zero miss count turns an unpartitioned final total into a cache hit", async () => {
+  const source = sourceFrames(
+    [
+      { ...chat({ content: "ok" }), usage: { prompt_cache_miss_tokens: 0 } },
+      chat({}, "stop"),
+      chatTail({ total_tokens: 19, completion_tokens: 3 }),
+    ],
+    true,
+  );
+  const result = await invokeInference(source, { ...options, upstreamKind: "deepseek" });
+  expect(result.finalized, result.wire).toEqual(["UNKNOWN"]);
+  expect(result.settledUsages).toEqual([]);
+  expect(result.wire).toContain("usage_alias_conflict");
+});
+
+test.each(["JSON", "SSE"])(
+  "symptom: an agreeing uncached input alias blocks exact cache hit derivation on %s",
+  async (transport) => {
+    const stream = transport === "SSE";
+    for (const count of [5, 7]) {
+      const evidence = {
+        usage: { total_tokens: 19, completion_tokens: 3, miss: 5 },
+        billing: { count },
+      };
+      const source = stream
+        ? sourceFrames(
+            [chat({ content: "ok" }), chat({}, "stop"), { choices: [], ...evidence }],
+            true,
+          )
+        : JSON.stringify({
+            choices: [
+              { index: 0, message: { role: "assistant", content: "ok" }, finish_reason: "stop" },
+            ],
+            ...evidence,
+          });
+      const result = await invokeInference(source, {
+        ...options,
+        stream,
+        upstreamConfig: {
+          ...passthrough,
+          base_dialect: "openai_chat",
+          usage_cache_partition: { hit_field: "hit", miss_field: "miss" },
+          usage_aliases: [{ target: "input_tokens", source_path: "billing.count" }],
+        },
+      });
+      if (count === 5) {
+        expect(result.settledUsages, result.wire).toEqual([
+          { input_tokens: "5", cached_input_tokens: "11", output_tokens: "3" },
+        ]);
+      } else {
+        expect(result.finalized, result.wire).toEqual(["UNKNOWN"]);
+        expect(result.wire).toContain("usage_alias_conflict");
+      }
+    }
+  },
+);
+
+test.each([
+  ["same total", { total_tokens: 19 }, true],
+  ["missing misses", { total_tokens: 23, completion_tokens: 4 }, false],
+  ["missing output", { total_tokens: 23, prompt_cache_miss_tokens: 6 }, false],
+  ["total alone", { total_tokens: 23 }, false],
+] as const)(
+  "symptom: repeated output lets a later total reuse a stale inline partition (%s)",
+  async (_, usage, valid) => {
+    const inline = { total_tokens: 19, completion_tokens: 3, prompt_cache_miss_tokens: 5 };
+    const source = sourceFrames(
+      [
+        chat({ content: "ok" }),
+        { ...chat({}, "stop"), usage: inline },
+        chatTail({ completion_tokens: 3 }),
+        chatTail(usage),
+      ],
+      true,
+    );
+    const result = await invokeInference(source, { ...options, upstreamKind: "deepseek" });
+    if (valid) {
+      expect(result.settledUsages, result.wire).toEqual([
+        { input_tokens: "5", cached_input_tokens: "11", output_tokens: "3" },
+      ]);
+    } else {
+      expect(result.finalized, result.wire).toEqual(["UNKNOWN"]);
+      expect(result.wire).toContain("usage_alias_conflict");
+    }
+  },
+);
 
 test.each(["chat", "responses", "messages", "gemini"] as const)(
   "symptom: %s settles modified OpenAI counts after a terminal total was reported",

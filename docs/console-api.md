@@ -323,6 +323,12 @@ Worker 独立调度外部查询与本地回执入账。对同类任务按应查�
 
 Playground 仅允许 `OWNER`、`ADMIN` 和 `DEVELOPER` 调用。自动签发的短期密钥遵守常规角色、额度与数量策略，关联当前用户和企业成员，并可在密钥管理界面停用。账户路由与 ZDR 偏好由 `OWNER` 或 `ADMIN` 管理，同步至 Gateway，应用于该账户的推理请求。ZDR 仅允许管理员已核实并在渠道 `routing_policy` 中设置 `zdr: true` 的渠道。
 
+客户请求日志 `GET /api/v1/billing-accounts/:billingAccountId/request-logs` 在有权限且能关联账本时增加 `billing_explanation`。同币种金额均为最小单位的十进制字符串。当前冻结、已释放、原实扣、退款、净扣款分别是 `reserved_atoms`、`released_atoms`、`charged_atoms`、`refunded_atoms`、`net_atoms`。尚未扣款且待核时原实扣和净扣款为 `null`。另有 `hold_state`、`customer_deadline_at`、`delivery`、`review_decision` 和归类后的 `reason`。客户侧不返回供应商成本、回执或操作人。钱包完整视图可在同一快照内拆分资金时返回 `reservation_breakdown`，三个字段为 `executing_atoms`、`pending_atoms` 和 `other_atoms`，合计等于现金和批次的预占。
+
+首次准入因预算失败且完成降额计算的 402 请求，具备账户资金查看权限时可见 `budget_rejection`。其中 `requested_atoms`、`minimum_atoms`、`available_atoms` 是请求时的预扣报价、最低报价及可用额度，输出数量分别为 `requested_output_tokens`、`minimum_output_tokens` 和 `affordable_output_tokens`。按错误码区分钱包、Key 和成员额度。缺少记录时不使用当前余额反推当时的原因。
+
+管理端 `GET /admin/v1/finance/requests/:requestId` 返回与预扣序号对应的 `metering_decisions`。会话结算整单 `POST /admin/v1/finance/requests/:requestId/resolve` 必须传 `operation_id`、`expected_sequence`、`evidence_ref` 和理由。释放须显式选择 `CUSTOMER` 或 `ALL`。原样重放不重复入账，变更内容复用操作 ID 或使用旧序号会被拒绝。单次供应商尝试及超额复核在 `POST /admin/v1/finance/requests/:requestId/attempts/:attemptId/resolve` 同样提交操作 ID、预期序号、凭证和理由，不传整单释放范围。会话结算对账列表的 `metering_sequence` 和请求详情预扣的 `meteringSequence` 表示同一序号。普通订单保持原契约。
+
 客户请求日志在分页前按计费账户筛选，普通企业成员只读取自己的记录。CSV 按导出时的时间上界和最后一条记录的 PostgreSQL 微秒时间、UUID 查找后续记录。扫描经过游标后才提交的较新记录归入下一次导出。消费导出支持 `api_key_id`、`request_id`、`outcome`、`from` 和 `to`，流水导出支持 `kind`、`from` 和 `to`。信用策略的 `expected_version` 过期时返回 `409 credit_policy_version_conflict`。
 
 账户默认排序在请求未指定 `provider.sort` 且模型没有显式路由后缀时生效。Gateway 使用计费账户上已同步的路由偏好，分别匹配账户和请求对每个候选渠道的限制。开发者门户 Playground 的手工 Key 必须属于所选计费账户。配置了 CIDR 白名单的 Key 只能直接调用 Gateway，因为 Playground 代理连接上的地址属于转发服务。Console 转发到 Gateway 的链路须保留 `X-Gateway-Playground-Proxy`。

@@ -88,7 +88,9 @@ function quoteItems(side: string, quote: AttemptReservationQuote | undefined) {
   if (!quote) return []
   const source =
     quote.text_input_source &&
-    { wire: '出站文本估算', ceiling: '价卡上限' }[quote.text_input_source]
+    { wire: '出站文本估算', ceiling: '价卡上限', tokenizer: '分词器上界' }[
+      quote.text_input_source
+    ]
   const quantities = Object.entries(quote.worst_case_usage).map(
     ([key, value]) => `${usageLabels[key] ?? key} ${value}`
   )
@@ -405,6 +407,26 @@ function AttemptDetails({
                         label: '本地分词器计数',
                         value: `${input.tokenizer_input_tokens} Token`,
                       },
+                    ]
+                  : []),
+                ...(input.tokenizer_bound
+                  ? [
+                      'fallback' in input.tokenizer_bound
+                        ? {
+                            label: '未使用分词器上界',
+                            value: {
+                              profile_mismatch: '渠道、模型或分词器版本不匹配',
+                              unsupported_request: '请求超出已验证范围',
+                              count_unavailable: '未取得有效计数',
+                              bound_exceeded: '实报曾超过上界，已停用',
+                              check_unavailable: '无法确认上界是否仍有效',
+                              revision_unavailable: '插件版本不可用',
+                            }[input.tokenizer_bound.fallback],
+                          }
+                        : {
+                            label: '分词器输入上界',
+                            value: `${input.tokenizer_bound.tokens} Token · 含额外开销上限 ${input.tokenizer_bound.max_extra_tokens} Token · 模型修订 ${input.tokenizer_bound.model_revision}`,
+                          },
                     ]
                   : []),
                 ...(input.provider_input_tokens !== undefined

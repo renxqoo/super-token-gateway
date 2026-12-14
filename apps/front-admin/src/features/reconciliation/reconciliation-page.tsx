@@ -133,6 +133,7 @@ function Cases() {
   } | null>(null)
   const [overrunTarget, setOverrunTarget] = useState<{
     requestId: string
+    sequence: number | null | undefined
     attempt: SupplierHold & { overrun: NonNullable<SupplierHold['overrun']> }
   } | null>(null)
   const [batchImporting, setBatchImporting] = useState(false)
@@ -396,6 +397,7 @@ function Cases() {
                         setOverrunTarget({
                           requestId: row.original.request_id,
                           attempt: pendingOverrun,
+                          sequence: row.original.metering_sequence,
                         }),
                     },
                   ]
@@ -589,6 +591,7 @@ function Cases() {
       {overrunTarget !== null && (
         <ConfirmSupplierOverrunDialog
           requestId={overrunTarget.requestId}
+          sequence={overrunTarget.sequence}
           attempt={overrunTarget.attempt}
           overrun={overrunTarget.attempt.overrun}
           onClose={() => setOverrunTarget(null)}

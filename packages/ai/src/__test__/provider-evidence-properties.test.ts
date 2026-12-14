@@ -4,12 +4,16 @@ import {
   createProviderRelayStream,
   describeProviderError,
   evaluateErrorRules,
+  isKnownRequestParameter,
   mergeAdapterOverrides,
+  mergeOverridesForResolved,
   observeProviderResponse,
   parseClientJson,
   parseProviderJson,
+  prepareProviderPayload,
   previewProviderRequest,
   type DeclarativeProvider,
+  type MessagesCompatConfig,
   providerTaskQueryError,
   stringifyExact,
   type DeclarativeProviderConfig,
@@ -239,6 +243,128 @@ const compatRequest = {
     ],
   },
 };
+
+function prepareMessages(
+  clientBody: Record<string, unknown>,
+  overrides: Partial<MessagesCompatConfig> = {},
+  conversionMode: "strict" | "compat" = "strict",
+) {
+  const { resolved, operation, upstreamModel } = compatRequest;
+  return prepareProviderPayload({
+    resolved,
+    merged: mergeOverridesForResolved(resolved, upstreamModel, undefined, {
+      messages_compat: { ...resolved.config.messages_compat, ...overrides },
+    }),
+    operation,
+    upstreamModel,
+    upstreamProtocol: "chat",
+    conversionMode,
+    isStream: false,
+    clientBody,
+  });
+}
+
+const trailingHistory = [
+  { role: "user", content: "Hi" },
+  {
+    role: "assistant",
+    content: [
+      { type: "text", text: "Answer" },
+      { type: "thinking", thinking: "Trailing thought" },
+    ],
+  },
+  { role: "user", content: "Follow up" },
+];
+
+test("Messages compatibility limits trailing reasoning only when prefix history is required", () => {
+  const clientBody = { ...compatRequest.clientBody, messages: trailingHistory };
+  const prepared = prepareMessages(clientBody, { prefix_reasoning_history: false });
+  expect(prepared.droppedFields).toEqual(["acme_packages"]);
+  expect(prepared.payload).not.toHaveProperty("acme_packages");
+  expect(prepared.payload.reasoning_effort).toBe("high");
+  expect(prepared.payload.messages).toContainEqual({
+    role: "assistant",
+    content: [{ type: "text", text: "Answer" }],
+    thought: "Trailing thought",
+  });
+  expect(() => prepareMessages(clientBody)).toThrow(
+    "Cross-protocol conversion cannot preserve reasoning_history",
+  );
+});
+
+test("inherited package inventory cannot enable thinking without a budget", () => {
+  const { acme_packages, thinking, output_config, ...body } = compatRequest.clientBody;
+  const inherited = Object.assign(Object.create({ acme_packages }), body);
+  const prepared = prepareMessages(inherited);
+  expect(prepared.droppedFields).toEqual([]);
+  expect(prepared.payload).not.toHaveProperty("reasoning_effort");
+  Object.assign(inherited, { thinking, output_config });
+  expect(() => prepareMessages(inherited)).toThrow(
+    "Cross-protocol conversion cannot preserve thinking.budget_tokens",
+  );
+  expect(prepareMessages(compatRequest.clientBody).payload.reasoning_effort).toBe("high");
+});
+
+test("reserved envelope names cannot make ordinary metadata configure effort or history", () => {
+  const knownFields = [
+    "model",
+    "messages",
+    "system",
+    "tools",
+    "tool_choice",
+    "max_tokens",
+    "temperature",
+    "top_p",
+    "top_k",
+    "thinking",
+    "metadata",
+    "output_config",
+    "stream",
+  ];
+  const body = {
+    model: upstreamModel,
+    messages: trailingHistory,
+    max_tokens: 16,
+    metadata: { reasoning_effort: "high" },
+  };
+  for (const field of knownFields) {
+    expect(isKnownRequestParameter(field), field).toBe(true);
+  }
+  for (const field of [...knownFields, "__proto__", "constructor", "prototype"]) {
+    const prepared = prepareMessages(body, { envelope_field: field }, "compat");
+    expect(prepared.payload, field).not.toHaveProperty("reasoning_effort");
+    expect(prepared.payload.messages, field).toContainEqual({
+      role: "assistant",
+      content: [{ type: "text", text: "Answer" }],
+      thought: "Trailing thought",
+    });
+    expect(prepared.droppedFields, field).toEqual(["metadata"]);
+  }
+});
+
+test.each([
+  "metadata",
+  "input",
+  "__proto__",
+  "constructor",
+  "prototype",
+  "acme.packages",
+  "bad key",
+])(
+  "Messages compatibility cannot discard a reserved or unsafe field %s even with a valid inventory",
+  (field) => {
+    const { acme_packages, ...body } = compatRequest.clientBody;
+    expect(() =>
+      prepareMessages({ ...body, [field]: acme_packages }, { envelope_field: field }),
+    ).toThrow(`Cross-protocol conversion cannot preserve ${field}`);
+  },
+);
+
+test("Messages compatibility requires the configured effort for thinking without a budget", () => {
+  expect(() => prepareMessages(compatRequest.clientBody, { effort_values: ["low"] })).toThrow(
+    "Cross-protocol conversion cannot preserve thinking.budget_tokens",
+  );
+});
 
 test("Messages conversion must not replace Chat content, role or tool fields with reasoning history", async () => {
   const result = await previewProviderRequest(compatRequest);

@@ -1,4 +1,4 @@
-import type { MessagesCompatConfig, ReasoningProfile } from "../provider/config.ts";
+import type { ReasoningProfile } from "../provider/config.ts";
 import type { AudioInputFormat, Protocol } from "../values/vocabulary.ts";
 import type { AudioInputPart } from "./request-audio.ts";
 import type { GeminiThinkingConfig } from "./request-reasoning.ts";
@@ -297,7 +297,8 @@ export function isKnownRequestParameter(field: string, extraFields?: readonly st
 }
 
 export type DecodeRequestOptions = {
-  messagesCompat?: MessagesCompatConfig;
+  diagnosticField?: string;
+  thinkingWithEffort?: { prefixReasoningHistory: boolean };
   mode?: ConversionMode;
   onFieldDropped?: (field: string, metricField?: string) => void;
   onFieldRejected?: (field: string) => void;

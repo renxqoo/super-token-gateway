@@ -71,6 +71,8 @@ import {
   walletLots,
   wallets,
 } from "./schema-wallets.ts";
+import * as auditSchema from "./schema-audit.ts";
+export { adminAuditEvents, adminAuditPending } from "./schema-audit.ts";
 import { channelHealthSchema } from "./schema-health.ts";
 import { fundingOperations, ledgerEntries } from "./schema-journal.ts";
 export { wallets, walletLots } from "./schema-wallets.ts";
@@ -231,6 +233,11 @@ export const billingHolds = pgTable(
       withTimezone: true,
       mode: "date",
     }),
+    meteringSequence: integer("metering_sequence").notNull().default(0),
+    deliveryWrite: pgJsonb<import("./types-reconciliation.ts").DeliveryWrite>("delivery_write"),
+    deliveryConfirmationDueAt: pgTimestamptz("delivery_confirmation_due_at"),
+    customerDeadlineAt: pgTimestamptz("customer_deadline_at"),
+    customerOverrunAtoms: numeric("customer_overrun_atoms", { precision: 38, scale: 0 }),
     deliveryReview: pgJsonb<import("./types.ts").DeliveryReview>("delivery_review"),
     reconciliationReason: text("reconciliation_reason").$type<ReconciliationReason>(),
   },
@@ -241,6 +248,13 @@ export const billingHolds = pgTable(
     index("billing_holds_delivery_review_idx")
       .on(t.createdAt, t.requestId)
       .where(sql`${t.deliveryReview} IS NOT NULL AND NOT (${t.deliveryReview} ? 'decision')`),
+    check("billing_holds_customer_overrun_atoms_check", sql`${t.customerOverrunAtoms}>=0`),
+    index("billing_delivery_confirmation_idx")
+      .on(t.deliveryConfirmationDueAt, t.requestId)
+      .where(sql`${t.deliveryConfirmationDueAt} IS NOT NULL`),
+    index("billing_customer_deadline_idx")
+      .on(t.customerDeadlineAt, t.requestId)
+      .where(sql`${t.customerDeadlineAt} IS NOT NULL AND ${t.state}='UNKNOWN'`),
     index("billing_holds_open_idx").on(t.expiresAt),
     index("billing_holds_supplier_receipt_identity_idx")
       .using("gin", t.supplierHolds.op("jsonb_path_ops"))
@@ -446,33 +460,6 @@ export const outboxConsumerShards = pgTable(
       .default(sql`now()`),
   },
   (t) => [primaryKey({ columns: [t.name, t.shard] })],
-);
-
-export const adminAuditEvents = pgTable(
-  "admin_audit_events",
-  {
-    requestId: uuid("request_id").notNull(),
-    phase: text("phase").notNull(),
-    actor: text("actor").notNull(),
-    action: text("action").notNull(),
-    target: text("target").notNull(),
-    status: smallint("status"),
-    createdAt: timestamp("created_at", { withTimezone: true })
-      .notNull()
-      .default(sql`clock_timestamp()`),
-  },
-  (t) => [primaryKey({ columns: [t.requestId, t.phase] })],
-);
-
-export const adminAuditPending = pgTable(
-  "admin_audit_pending",
-  {
-    requestId: uuid("request_id").primaryKey(),
-    createdAt: timestamp("created_at", { withTimezone: true })
-      .notNull()
-      .default(sql`clock_timestamp()`),
-  },
-  (t) => [index("admin_audit_pending_created_idx").on(t.createdAt)],
 );
 
 export const billingAccountPricingOverrides = pgTable(
@@ -725,8 +712,7 @@ import {
 } from "./schema-supplier-accounting.ts";
 
 export const ledgerSchema = {
-  adminAuditEvents,
-  adminAuditPending,
+  ...auditSchema,
   schemaMigrations,
   configEpoch,
   billingAccounts,

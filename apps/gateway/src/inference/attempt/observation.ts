@@ -77,6 +77,30 @@ export type TokenizerObservation = {
   provider_total_input_tokens?: string;
   scope?: "completed" | "interrupted";
   provider_output_tokens?: string;
+  version?: string;
+  model_revision?: string;
+  template_sha256?: string;
+  latency_us?: number;
+  input_delta_tokens?: string;
+  output_delta_tokens?: string;
+  validation?:
+    | "match"
+    | "mismatch"
+    | "candidate"
+    | "incomplete_input"
+    | "interrupted"
+    | "unsupported"
+    | "missing_count"
+    | "below_floor"
+    | "conflict"
+    | "unauthorized"
+    | "outside_hold"
+    | "unpriced"
+    | "unverified";
+  customer_atoms?: string;
+  supplier_atoms?: string;
+  customer_currency?: string;
+  supplier_currency?: string;
   fallback?:
     | "interrupted"
     | "deadline"

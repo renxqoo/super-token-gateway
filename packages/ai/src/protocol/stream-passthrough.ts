@@ -6,11 +6,11 @@ import { copyExact } from "./json.ts";
 import { encodeSSE, type SSEEvent } from "./sse.ts";
 import { publicPromptTokens, publicUsage } from "./response.ts";
 import {
-  hasIncludedPromptWrites,
   openAIIncludedCacheWritePaths,
   openAIUsageInputDetails,
   readUsageQuantity,
 } from "./usage.ts";
+import { hasIncludedPromptWrites } from "./usage-input.ts";
 
 const passthroughEncoder = new TextEncoder();
 
@@ -167,6 +167,8 @@ export function createNativeChatUsageTail(
           (observedDetails.has(metric) || usage?.[metric] !== undefined) &&
           readUsageQuantity(optionalObject(reported[group]), key, metric) !== usage?.[metric],
       );
+      const missingPartition =
+        cachePartition?.miss_field && !writes && usage?.cached_input_tokens === undefined;
       const staleCounts =
         metersOpenAI &&
         pending?.complete &&
@@ -179,7 +181,12 @@ export function createNativeChatUsageTail(
       if (
         usage?.output_tokens !== undefined &&
         (pending
-          ? !pending.complete || missingDetails || staleCounts || cacheUpdates.length > 0
+          ? !pending.complete ||
+            (missingPartition &&
+              (reported.total_tokens === null || reported.total_tokens === undefined)) ||
+            missingDetails ||
+            staleCounts ||
+            cacheUpdates.length > 0
           : !nativeFinalUsage)
       ) {
         const base = pending?.body ?? identity ?? {};
@@ -187,7 +194,14 @@ export function createNativeChatUsageTail(
         const merged = copyExact(reported, { ...reported, ...metered });
         for (const key of ["prompt_tokens_details", "completion_tokens_details"]) {
           const original = optionalObject(reported[key]);
-          merged[key] = copyExact(original, { ...original, ...optionalObject(metered[key]) });
+          const details = copyExact(original, { ...original, ...optionalObject(metered[key]) });
+          if (missingPartition) {
+            if (key === "prompt_tokens_details") delete details.cached_tokens;
+            if (key === "completion_tokens_details" && usage.reasoning_tokens === undefined)
+              delete details.reasoning_tokens;
+          }
+          if (Object.keys(details).length) merged[key] = details;
+          else delete merged[key];
         }
         for (const [parts, value] of cacheUpdates) {
           if (value === undefined) deleteAtPath(merged, parts);

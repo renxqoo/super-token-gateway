@@ -1,6 +1,14 @@
-import type { Usage } from "@gateway/ai/values";
+import type { TokenizerObservation } from "../observation.ts";
 import { invokeTokenizer, WasmCapacityError, type TokenizerCounts } from "@gateway/plugin-engine";
-import { streamUsageForSettlement, TokenizerOutputCapture, type PlaintextStats } from "@gateway/ai";
+import {
+  isPlainTextChatRequest,
+  retainInputEvidence,
+  type StreamBillingEvidence,
+  streamUsageForSettlement,
+  usageTotalConflicts,
+  TokenizerOutputCapture,
+  type PlaintextStats,
+} from "@gateway/ai";
 import type { AttemptContext } from "../host.ts";
 import { observedPromptCacheTokens } from "../usage.ts";
 import { resolveTokenizerBinding } from "../../tokenizer-binding.ts";
@@ -39,10 +47,10 @@ function readPreparedBodyText(
 export function estimateStreamTokens(
   context: AttemptContext,
   stats: PlaintextStats,
-  observed: Usage | undefined,
-  finalOutput: boolean,
+  evidence: StreamBillingEvidence,
   completed: boolean,
 ) {
+  const { usage: observed, finalOutputUsage: finalOutput } = evidence;
   const resolved = tokenizerBinding(context);
   if (!resolved) return;
   const { binding, plugin, fallback } = resolved;
@@ -75,6 +83,69 @@ export function estimateStreamTokens(
   const chatFinish = output?.length ? stats.capture?.chatFinishReasons() : undefined;
   const promptCache = observedPromptCacheTokens(usable);
   if (!estimateInput && !output?.length) return;
+  const profile = plugin.manifest.tokenizer as Record<string, unknown>;
+  const held = shadow ? context.accounting.heldLimits : undefined;
+  const quote = shadow ? context.pricing.prepareShadowQuote?.() : undefined;
+  const providerInput =
+    completed && usable?.input_tokens !== undefined && promptCache !== undefined
+      ? BigInt(usable.input_tokens) + promptCache
+      : undefined;
+  const providerOutput =
+    finalOutput && usable?.output_tokens !== undefined ? BigInt(usable.output_tokens) : undefined;
+  function validate(counts: TokenizerCounts): Partial<TokenizerObservation> {
+    const { output_tokens } = counts;
+    if (!completed) return { validation: "interrupted" };
+    if (
+      !requestText ||
+      context.prepared.upstreamProtocol !== "chat" ||
+      context.prepared.usageDialect !== "openai" ||
+      context.prepared.resolvedProvider.kind !== "DECLARATIVE" ||
+      !isPlainTextChatRequest(requestText, context.candidate.route.upstream_model) ||
+      !stats.capture?.isPlainChat ||
+      context.prepared.mergedOverrides.response_transforms.length > 0 ||
+      !output ||
+      output.length !== 1 ||
+      output[0]?.kind !== "text" ||
+      output[0].index !== 0 ||
+      output[0].part !== 0 ||
+      chatFinish?.length !== 1 ||
+      chatFinish[0]?.index !== 0 ||
+      !["stop", "length"].includes(chatFinish[0].reason) ||
+      evidence.requiresReportedOutput ||
+      BigInt(usable?.reasoning_tokens ?? "0") > 0n
+    )
+      return { validation: "unsupported" };
+    if (!output_tokens) return { validation: "missing_count" };
+    if (providerOutput !== undefined)
+      return { validation: BigInt(output_tokens) === providerOutput ? "match" : "mismatch" };
+    if (!usable || providerInput === undefined || usable.cached_input_tokens === undefined)
+      return { validation: "incomplete_input" };
+    if (evidence.reportedTotal !== undefined) return { validation: "conflict" };
+    if (
+      Object.keys(usable).some(
+        (key) =>
+          !["input_tokens", "cached_input_tokens", "reasoning_tokens", "requests"].includes(key),
+      )
+    )
+      return { validation: "unsupported" };
+    if (!deps.config.pluginSigningPublicKeyPem || !plugin?.signature)
+      return { validation: "unverified" };
+    if (
+      BigInt(output_tokens) < BigInt(evidence.outputTokenFloor ?? "0") ||
+      BigInt(output_tokens) < BigInt(observed?.output_tokens ?? "0")
+    )
+      return { validation: "below_floor" };
+    const candidate = retainInputEvidence(usable, {
+      ...usable,
+      output_tokens: String(output_tokens),
+    });
+    if (usageTotalConflicts(candidate, undefined)) return { validation: "conflict" };
+    try {
+      return quote && held ? quote(candidate, held) : { validation: "unpriced" };
+    } catch {
+      return { validation: "unpriced" };
+    }
+  }
   const started = performance.now();
   const deadline = AbortSignal.timeout(shadow ? 2000 : 75);
   const cancel = AbortSignal.any([
@@ -105,12 +176,28 @@ export function estimateStreamTokens(
         scope,
         ...(input_tokens !== undefined ? { input_tokens } : {}),
         ...(output_tokens !== undefined ? { output_tokens } : {}),
-        ...(completed && usable?.input_tokens !== undefined && promptCache !== undefined
-          ? { provider_total_input_tokens: (BigInt(usable.input_tokens) + promptCache).toString() }
-          : {}),
-        ...(finalOutput && usable?.output_tokens !== undefined
-          ? { provider_output_tokens: usable.output_tokens }
-          : {}),
+        ...(providerInput !== undefined && { provider_total_input_tokens: String(providerInput) }),
+        ...(providerOutput !== undefined && { provider_output_tokens: String(providerOutput) }),
+        ...(shadow && {
+          version: plugin.version,
+          latency_us: Math.round((performance.now() - started) * 1000),
+          ...(typeof profile.model_revision === "string" && {
+            model_revision: profile.model_revision,
+          }),
+          ...(typeof profile.template_sha256 === "string" && {
+            template_sha256: profile.template_sha256,
+          }),
+          ...(providerInput !== undefined &&
+            input_tokens !== undefined && {
+              input_delta_tokens: String(BigInt(input_tokens) - providerInput),
+            }),
+          ...(completed &&
+            providerOutput !== undefined &&
+            output_tokens !== undefined && {
+              output_delta_tokens: String(BigInt(output_tokens) - providerOutput),
+            }),
+          ...validate(counts),
+        }),
       });
       if (shadow) return;
       const estimated: TokenizerCounts = {};

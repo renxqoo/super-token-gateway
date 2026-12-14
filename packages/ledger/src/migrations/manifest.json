@@ -704,6 +704,42 @@
           "checksum": "ac9080d13d81237c6c5823a76f7d795a277e15620f96c8c0e3774f7afacdec55"
         }
       ]
+    },
+    {
+      "version": 2026121402,
+      "files": [
+        {
+          "path": "./migrations/0077_conversation_metering.sql",
+          "checksum": "fffe52d237394e5d47cada77b6a2593fa9087ef14d8b9df8da363775e8d2101b"
+        }
+      ]
+    },
+    {
+      "version": 2026121403,
+      "files": [
+        {
+          "path": "./migrations/0078_tokenizer_bound_violations.sql",
+          "checksum": "f42f643c773403486fed839ec0d6c07c848a720e23c8842899fb43510223ae08"
+        }
+      ]
+    },
+    {
+      "version": 2026121404,
+      "files": [
+        {
+          "path": "./migrations/0079_conversation_attempt_audit.sql",
+          "checksum": "4e4c6e45e5c77d69458bc35a7a42038de129a3a2de7250112552846c2d867a92"
+        }
+      ]
+    },
+    {
+      "version": 2026121405,
+      "files": [
+        {
+          "path": "./migrations/0080_conversation_settlement.sql",
+          "checksum": "492aa4dff33f825f3e6ae7bceec683f46d857b78b05664de49ec04fe2d6cc92e"
+        }
+      ]
     }
   ]
 }

@@ -380,6 +380,7 @@ export type LedgerEntry = {
 }
 
 export type SupplierHold = {
+  usage_authorization?: { conversation_v1?: unknown }
   attempt_id: string
   account_id: string
   account_name?: string | null
@@ -413,6 +414,14 @@ type DeliveryReview = {
 }
 
 export type Hold = {
+  meteringSequence?: number
+  customerDeadlineAt?: string | null
+  deliveryConfirmationDueAt?: string | null
+  customerOverrunAtoms?: string | null
+  deliveryWrite?: {
+    write_result: 'pending' | 'completed' | 'failed' | 'unconfirmed'
+    missing_dimensions?: string[]
+  } | null
   deliveryReview?: DeliveryReview | null
   currency: string
   requestId: string
@@ -545,6 +554,24 @@ export type RequestAttemptDiagnostic = {
     context_input_tokens?: number
     context_output_tokens?: number
     tokenizer_input_tokens?: number
+    tokenizer_bound?:
+      | {
+          tokens: number
+          proof_id: string
+          max_extra_tokens: number
+          plugin_id: string
+          model_revision: string
+          template_sha256: string
+        }
+      | {
+          fallback:
+            | 'profile_mismatch'
+            | 'unsupported_request'
+            | 'count_unavailable'
+            | 'bound_exceeded'
+            | 'check_unavailable'
+            | 'revision_unavailable'
+        }
     provider_input_tokens?: number
     media_estimate_tokens: number
     wire_text_estimate_tokens?: number
@@ -566,13 +593,23 @@ export type RequestDiagnostics = {
 }
 
 type RequestBilling = {
+  metering_decisions?: {
+    sequence: number
+    recorded_at: string
+    decision: Record<string, unknown>
+  }[]
   hold: Hold | null
   charge: Charge | null
   entries: LedgerEntry[]
   diagnostics?: RequestDiagnostics | null
 }
 
-type ResolveRequestInput =
+type ResolveRequestInput = {
+  operation_id?: string
+  expected_sequence?: number
+  scope?: 'CUSTOMER' | 'ALL'
+  evidence_ref?: string
+} & (
   | {
       action: 'RELEASE' | 'OPEN_REVIEW' | 'CONFIRM_CHARGE' | 'REFUND_REMAINDER'
       reason: string
@@ -585,8 +622,10 @@ type ResolveRequestInput =
       supplier_cost_atoms: string
       supplier_cost_version_id?: string
     }
-
+)
 type ResolveAttemptInput = {
+  operation_id?: string
+  expected_sequence?: number
   reason: string
   evidence_ref: string
 } & (
@@ -621,6 +660,7 @@ export type AsyncTask = {
 }
 
 export type ReconciliationCase = {
+  metering_sequence?: number | null
   delivery_review?: DeliveryReview | null
   overdue?: boolean
   request_id: string

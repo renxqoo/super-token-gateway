@@ -643,6 +643,33 @@ function BillingContent() {
                 />
                 <StatCard
                   label='预扣中'
+                  hint={
+                    wallet.reservation_breakdown && (
+                      <div className='grid gap-1'>
+                        <span>
+                          执行中{' '}
+                          <Amount
+                            atoms={wallet.reservation_breakdown.executing_atoms}
+                            currency={wallet.currency}
+                          />
+                        </span>
+                        <span>
+                          费用待核{' '}
+                          <Amount
+                            atoms={wallet.reservation_breakdown.pending_atoms}
+                            currency={wallet.currency}
+                          />
+                        </span>
+                        <span>
+                          其他预留{' '}
+                          <Amount
+                            atoms={wallet.reservation_breakdown.other_atoms}
+                            currency={wallet.currency}
+                          />
+                        </span>
+                      </div>
+                    )
+                  }
                   value={
                     <Amount
                       atoms={wallet.reserved_atoms}

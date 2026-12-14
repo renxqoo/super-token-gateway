@@ -475,12 +475,7 @@ export function encodeRequest(
   }
   if (request.tools.length) {
     for (const tool of request.tools) {
-      if (
-        request.stream &&
-        tool.eagerInputStreaming &&
-        target !== "responses" &&
-        target !== "messages"
-      )
+      if (request.stream && tool.eagerInputStreaming && target === "gemini")
         unsupported("tool.eager_input_streaming");
       if (tool.strict === true && target !== "chat" && target !== "responses") {
         unsupported("strict tool validation");

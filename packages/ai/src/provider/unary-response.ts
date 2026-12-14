@@ -93,6 +93,9 @@ export function createProviderUnaryBody(
   };
   return {
     adaptedBody,
+    get reportedTotal() {
+      return wasm?.usage === undefined ? providerUsageTotal(usageBody, usageDialect) : undefined;
+    },
     assertUsageTotal,
     readUsage(): Usage | undefined {
       if (wasm?.usage !== undefined) return validateUsageObject(wasm.usage);

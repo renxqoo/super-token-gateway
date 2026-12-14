@@ -79,8 +79,7 @@ test("property: estimateStreamTokens passes identical JSON request text for stri
     const pending = estimateStreamTokens(
       ctx,
       { asciiChars: 5, nonAsciiChars: 0, chunks: 1 },
-      undefined,
-      false,
+      { usage: undefined, finalOutputUsage: false },
       false,
     );
     if (pending) await pending;

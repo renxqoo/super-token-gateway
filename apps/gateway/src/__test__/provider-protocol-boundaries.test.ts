@@ -1,12 +1,67 @@
 import { expect, test } from "bun:test";
 import {
   chat,
+  chatUsage,
   gemini,
   geminiFields,
   jsonFrames,
   sourceFrames,
 } from "./conversation-moderation-fixture.ts";
 import { invokeInference, jsonBody, messagesOkBody } from "./proxy-response-harness.ts";
+
+test.each(["strict", "compat"] as const)(
+  "symptom: Messages eager tool calls are rejected or buffered by a Chat route in %s mode",
+  async (conversion_mode) => {
+    const pieces = ['{"note":"', '雪"}'];
+    const wire = sourceFrames(
+      [
+        chat({
+          tool_calls: [
+            { index: 0, id: "c1", type: "function", function: { name: "read", arguments: "" } },
+          ],
+        }),
+        ...pieces.map((args) =>
+          chat({ tool_calls: [{ index: 0, function: { arguments: args } }] }),
+        ),
+        { ...chat({}, "tool_calls"), usage: chatUsage },
+      ],
+      true,
+    );
+    const tool = { name: "read", input_schema: { type: "object" }, eager_input_streaming: true };
+    const invoke = (cache: boolean) =>
+      invokeInference(wire, {
+        stream: true,
+        operation: "messages",
+        upstreamKind: "deepseek",
+        requestPolicy: { conversion_mode },
+        fields: {
+          max_tokens: 32,
+          tools: [cache ? { ...tool, cache_control: { type: "ephemeral" } } : tool],
+        },
+      });
+    const res = await invoke(conversion_mode === "compat");
+    expect(res.status, res.wire).toBe(200);
+    expect(res.responseHeaders.get("x-gateway-dropped-fields")).toBe(
+      conversion_mode === "compat" ? "tools.cache_control" : null,
+    );
+    expect(res.dispatchedBodies[0]).not.toContain("eager_input_streaming");
+    const frames = jsonFrames(res.wire);
+    expect(frames.filter((f) => f.type === "content_block_start")).toMatchObject([
+      { index: 0, content_block: { type: "tool_use", id: "c1", name: "read" } },
+    ]);
+    expect(
+      frames.filter((f) => f.delta?.type === "input_json_delta").map((f) => f.delta.partial_json),
+    ).toEqual(pieces);
+    expect(frames.at(-2)?.delta.stop_reason).toBe("tool_use");
+    expect(res.finalized).toEqual(["SETTLED"]);
+    if (conversion_mode === "strict") {
+      const denied = await invoke(true);
+      expect(denied.status).toBe(422);
+      expect(denied.wire).toContain("cache_control");
+      expect([denied.dispatches, denied.holds]).toEqual([0, 0]);
+    }
+  },
+);
 
 const dshInventory = {
   version: 1,

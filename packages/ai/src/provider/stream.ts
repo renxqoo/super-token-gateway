@@ -8,15 +8,13 @@ import { isNamedStreamFailure } from "../protocol/finish.ts";
 import { StreamTranslator } from "../protocol/stream.ts";
 import type { StreamNonTextOutput } from "../protocol/stream-decode.ts";
 import { clearStreamMediaUsage } from "../protocol/stream-usage.ts";
+import { cacheWriteUsage, clearCacheWriteUsage, validateUsageObject } from "../protocol/usage.ts";
 import {
-  cacheWriteUsage,
-  clearCacheWriteUsage,
   hasPositivePromptCache,
   observedOutputUsageFloor,
   streamUsageForSettlement,
-  validateUsageObject,
   withoutOutputUsage,
-} from "../protocol/usage.ts";
+} from "../protocol/usage-input.ts";
 import {
   evaluateErrorRules,
   classifyProviderResponseError,
@@ -28,10 +26,13 @@ import {
 import type { MergedProviderOverrides } from "./request-config.ts";
 
 export type StreamBillingEvidence = {
+  finalInputUsage?: boolean;
+  canOmitChatUsage?: boolean;
   usage: Usage | undefined;
   finalOutputUsage: boolean;
   requiresReportedOutput?: true;
   outputTokenFloor?: string | undefined;
+  reportedTotal?: string | undefined;
   validateUsage?: (usage: Usage | undefined) => void;
 };
 
@@ -73,6 +74,7 @@ function mergeStreamUsageAliases(
   previous: StreamAliasedUsage | undefined,
   reported: Usage | undefined,
   frame: {
+    replaceInputUsage?: true;
     outputUsageBoundary?: "replace" | "ignore";
     nonTextOutput?: StreamNonTextOutput;
     finalUsageFrame?: true;
@@ -90,6 +92,10 @@ function mergeStreamUsageAliases(
   )
     return undefined;
   const priorUsage = previous?.usage;
+  if (frame.replaceInputUsage && priorUsage) {
+    delete priorUsage.input_tokens;
+    delete priorUsage.cached_input_tokens;
+  }
   const boundary = frame.outputUsageBoundary;
   if (boundary === "replace" && priorUsage) {
     delete priorUsage.output_tokens;
@@ -188,7 +194,8 @@ function mergeStreamUsageAliases(
       (boundary === undefined && previous?.inlineChatOutputUsage),
     ),
     finalInputUsage: Boolean(
-      previous?.finalInputUsage || (frame.finalUsageFrame && reported?.input_tokens !== undefined),
+      (!frame.replaceInputUsage && previous?.finalInputUsage) ||
+      (frame.finalUsageFrame && reported?.input_tokens !== undefined),
     ),
   };
 }
@@ -291,6 +298,9 @@ function readNativeBillingEvidence(
   validateUsage(usage && !finalOutputUsage ? withoutOutputUsage(usage) : usage);
   return {
     ...streamOutputEvidence(translator, usage, finalOutputUsage, outputTokenFloor),
+    finalInputUsage: native.finalInputUsage,
+    canOmitChatUsage: native.canOmitChatUsage,
+    reportedTotal: native.reportedTotal,
     validateUsage,
   };
 }
