@@ -780,6 +780,15 @@
           "checksum": "dc9b1116235d67011a9c226127f64746f3010c6a53f7d93767b636214cbace1c"
         }
       ]
+    },
+    {
+      "version": 2026121410,
+      "files": [
+        {
+          "path": "./migrations/0085_transfer_journal_pairs.sql",
+          "checksum": "a68bc00cc66f123928baad412f482e03c679b5f8b788d638f1414e62b648ae23"
+        }
+      ]
     }
   ]
 }

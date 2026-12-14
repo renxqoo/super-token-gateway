@@ -228,3 +228,62 @@ test("symptom: disabled billing accounts still show transferable funds until sub
     await db`UPDATE public.billing_accounts SET enabled=false WHERE id=${input.source_account_id}`;
     await expect(preview()).rejects.toMatchObject({ code: "account_disabled" });
   }));
+
+test("symptom: a transfer at the 16,384-lot limit times out while checking the balanced journal", () =>
+  withLedgerDb(async (db) => {
+    const { input, ledger } = await setup(db);
+    await db.begin(async (tx) => {
+      const [wallet] =
+        await tx`UPDATE wallets SET available_atoms=16385 WHERE billing_account_id=${input.source_account_id} RETURNING id`;
+      await tx`
+        WITH issued AS (
+          INSERT INTO wallet_lots(id,wallet_id,external_ref,kind,issued_atoms,available_atoms)
+          SELECT gen_random_uuid(),${wallet!.id},'legacy-credit:'||i,'CASH',1,1 FROM generate_series(1,16385) i
+          RETURNING id,wallet_id,external_ref
+        ), journals AS MATERIALIZED (
+          SELECT gen_random_uuid() AS journal_id,* FROM issued
+        )
+        INSERT INTO ledger_entries(journal_id,ordinal,side,entity_id,reference,kind,currency,account,atoms)
+        SELECT journal_id,ordinal,'CUSTOMER',wallet_id,external_ref,'CREDIT','USD',
+          CASE ordinal WHEN 0 THEN 'lot:'||id||':available' ELSE 'system:funding' END,1-2*ordinal
+        FROM journals CROSS JOIN generate_series(0,1) ordinal
+      `;
+    });
+    expect(await ledger.getTransferBalance(input.source_account_id, "USD")).toMatchObject({
+      available_atoms: "16385",
+      transferable_atoms: "16384",
+    });
+    await expect(ledger.transferWallet({ ...input, amount_atoms: "16385" })).rejects.toMatchObject({
+      code: "insufficient_balance",
+    });
+    const transfer = await ledger.transferWallet({ ...input, amount_atoms: "16384" });
+    expect(transfer).toMatchObject({ source_after_atoms: "1", target_after_atoms: "16384" });
+    const [journal] =
+      await db`SELECT count(*)::int AS lines,sum(atoms)::text AS net FROM ledger_entries WHERE journal_id=${transfer.id}`;
+    expect(journal).toMatchObject({ lines: 32768, net: "0" });
+    expect(await ledger.auditConservation()).toMatchObject({ ok: true });
+  }));
+
+test("symptom: offsetting transfer errors pass a journal-wide balance check despite mismatched lot pairs", () =>
+  withLedgerDb(async (db) => {
+    const from = crypto.randomUUID();
+    const to = crypto.randomUUID();
+    const insert = (values: number[]) =>
+      db.begin(async (tx) => {
+        const journal = crypto.randomUUID();
+        await tx`
+        INSERT INTO ledger_entries(journal_id,ordinal,side,entity_id,reference,kind,currency,account,atoms)
+        SELECT ${journal},n-1,'CUSTOMER',CASE WHEN n%2=1 THEN ${from}::uuid ELSE ${to}::uuid END,
+          ${"transfer:" + journal},'TRANSFER','USD','lot:'||gen_random_uuid()||':available',amount
+        FROM unnest(${values}::numeric[]) WITH ORDINALITY AS pair(amount,n)
+      `;
+      });
+    await insert([-2, 2, -3, 3]);
+    for (const amounts of [
+      [-2, 3, -3, 2],
+      [-2, 2, -3],
+      [-2, 2, -3, 4],
+    ]) {
+      await expect(insert(amounts)).rejects.toThrow("unbalanced ledger journal");
+    }
+  }));

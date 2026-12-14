@@ -199,6 +199,9 @@ export const walletLots = pgTable(
     index("wallet_lots_enterprise_allocation_idx")
       .on(t.enterpriseAllocationId)
       .where(sql`${t.enterpriseAllocationId} IS NOT NULL`),
+    index("wallet_lots_enterprise_source_idx")
+      .on(t.enterpriseSourceLotId)
+      .where(sql`${t.enterpriseSourceLotId} IS NOT NULL`),
     index("wallet_lots_transfer_origin_idx")
       .on(t.transferOriginLotId)
       .where(sql`${t.transferOriginLotId} IS NOT NULL`),
