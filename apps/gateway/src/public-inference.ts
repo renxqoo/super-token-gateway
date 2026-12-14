@@ -63,6 +63,57 @@ const publicMetadataOperations = new Map([
   ["/v1/generation", "generation_lookup"],
 ]);
 
+const httpMethods = new Set(["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"]);
+const publicPathSegments = new Set(
+  [
+    ...staticInferenceRoutes.keys(),
+    ...publicMetadataOperations.keys(),
+    ...geminiModelRoutePrefixes,
+    "/v1/messages/count_tokens",
+    "/v1/responses/input_tokens",
+    "/v1/generations",
+    "/livez",
+    "/readyz",
+    "/metrics",
+    "/api",
+    "/favicon.ico",
+    "/robots.txt",
+  ].flatMap((path) => path.split("/")),
+);
+
+function httpPathSummary(pathname: string) {
+  const parts = pathname.split("/", 14);
+  const path = parts
+    .slice(0, 13)
+    .map((part) => (publicPathSegments.has(part) ? part : ":redacted"));
+  if (parts.length > 13) path.push("…");
+  return path.join("/");
+}
+
+const httpClients: [RegExp, string][] = [
+  [/^curl\//i, "curl"],
+  [/^wget\//i, "Wget"],
+  [/^PostmanRuntime\//i, "Postman"],
+  [/^python-requests\//i, "Python Requests"],
+  [/^python-httpx\//i, "HTTPX"],
+  [/^Go-http-client\//i, "Go"],
+  [/^Bun\//i, "Bun"],
+  [/^(node|undici)(?:\/|$)/i, "Node.js"],
+  [/^OpenAI\//i, "OpenAI SDK"],
+  [/^Anthropic\//i, "Anthropic SDK"],
+  [/^codex(?:_cli_rs)?\//i, "Codex"],
+  [/\bEdg(?:A|iOS)?\//i, "Edge"],
+  [/\b(?:Firefox|FxiOS)\//i, "Firefox"],
+  [/\b(?:Chrome|CriOS)\//i, "Chrome"],
+  [/\bSafari\//i, "Safari"],
+];
+
+function httpClientSummary(request: Request) {
+  const agent = request.headers.get("user-agent")?.slice(0, 512).trim();
+  if (!agent) return null;
+  return httpClients.find(([pattern]) => pattern.test(agent))?.[1] ?? "Other";
+}
+
 function publicRequestLogRoute(request: Request, pathname: string): PublicRequestLogRoute {
   if (pathname === "/livez" || pathname === "/readyz" || pathname === "/metrics") {
     return { operation: pathname.slice(1), protocol: "chat", probe: true };
@@ -92,14 +143,24 @@ function publicRequestLogRoute(request: Request, pathname: string): PublicReques
       ? "model_catalog"
       : pathname.startsWith("/v1/generations/")
         ? "generation_lookup"
-        : "gateway_http");
-  return { operation: metadataOperation, protocol: "chat" };
+        : undefined);
+  if (metadataOperation) return { operation: metadataOperation, protocol: "chat" };
+  return {
+    operation: "gateway_http",
+    protocol: "chat",
+    gatewayHttp: {
+      method: httpMethods.has(request.method) ? request.method : "OTHER",
+      path: httpPathSummary(pathname),
+      client: httpClientSummary(request),
+    },
+  };
 }
 
 export function publicRequestLogMiddleware(
   logRequest: ReturnType<typeof createPublicRequestLogging>,
 ): MiddlewareHandler {
   return async (c, next) => {
+    if (publicRequestLog(c.req.raw)) return next();
     c.res = await logRequest(
       c.req.raw,
       publicRequestLogRoute(c.req.raw, new URL(c.req.url).pathname),

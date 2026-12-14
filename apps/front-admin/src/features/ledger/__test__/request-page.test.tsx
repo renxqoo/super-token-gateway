@@ -129,6 +129,36 @@ describe('resolving an upstream attempt', () => {
     await expect.element(screen.getByText(/^0\.70\s*USD$/)).toBeVisible()
   })
 
+  it('shows client parameters on a request without a billing hold', async () => {
+    adminServer.on(`GET /finance/requests/${requestId}`, () => ({
+      body: {
+        hold: null,
+        charge: null,
+        entries: [],
+        diagnostics: {
+          request: {
+            outcome: 'failed',
+            status: 503,
+            client_http_status: 503,
+            client_parameters: {
+              'reasoning.effort': 'high',
+              max_output_tokens: 512,
+            },
+          },
+          attempts: [],
+        },
+      },
+    }))
+    const { screen } = await renderApp(`/requests/${requestId}`)
+    const params = screen.getByRole('region', { name: '客户端参数' })
+    await expect
+      .element(params.getByText('reasoning.effort=high'))
+      .toBeVisible()
+    await expect
+      .element(params.getByText('max_output_tokens=512'))
+      .toBeVisible()
+  })
+
   it('shows the video poll outcome and links the original charge separately', async () => {
     const originalId = '66666666-6666-4666-8666-666666666666'
     adminServer.on(`GET /finance/requests/${requestId}`, () => ({

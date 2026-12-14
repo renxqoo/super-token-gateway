@@ -47,6 +47,7 @@ export class InferenceTelemetry {
   private clientTerminalError: string | undefined;
   private requestedOutputLimit: string | undefined;
   private logBillingRequestId: string | null = null;
+  clientParameters: InferenceRequestDiagnostic["client_parameters"];
   budgetRejection: InferenceRequestDiagnostic["budget_rejection"];
   private videoTask: InferenceRequestDiagnostic["video_task"];
   private logBillingAccountId: string | null = null;
@@ -751,6 +752,7 @@ export class InferenceTelemetry {
                   ? 200
                   : status,
             client_transport: this.clientSse ? "sse" : "http",
+            ...(this.clientParameters && { client_parameters: this.clientParameters }),
             ...(this.businessOutput && { business_output: true }),
             ...(status === 402 &&
               this.budgetRejection && { budget_rejection: this.budgetRejection }),

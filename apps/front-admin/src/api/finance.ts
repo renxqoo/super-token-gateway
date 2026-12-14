@@ -450,6 +450,8 @@ export type RequestDiagnosticSummary = {
   outcome?: 'succeeded' | 'truncated' | 'failed' | 'cancelled'
   client_http_status?: number | null
   client_transport?: 'http' | 'sse'
+  gateway_http?: { method: string; path: string; client: string | null }
+  client_parameters?: Record<string, boolean | number | string>
   terminal_error_code?: string
   video_task?: {
     action: 'poll' | 'cancel' | 'list'

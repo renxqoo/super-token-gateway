@@ -83,7 +83,12 @@ test("Console searches personal and enterprise request logs by user before pagin
       const response = await fetch(`${harness.gatewayPublicUrl}/v1/messages`, {
         method: "POST",
         headers: { "content-type": "application/json", "x-api-key": key.key },
-        body: "{}",
+        body: JSON.stringify({
+          system: "private-system",
+          messages: [{ role: "user", content: "private-prompt" }],
+          thinking: { type: "enabled", budget_tokens: 1024 },
+          max_tokens: 2048,
+        }),
       });
       expect(response.status).toBe(400);
       const requestId = response.headers.get("x-request-id");
@@ -103,8 +108,16 @@ test("Console searches personal and enterprise request logs by user before pagin
             api_key_id: key.id,
             request_user: expected,
             client_ip: "127.0.0.1",
+            diagnostics: {
+              client_parameters: {
+                "thinking.type": "enabled",
+                "thinking.budget_tokens": 1024,
+                max_tokens: 2048,
+              },
+            },
           },
         ]);
+        expect(JSON.stringify(result.data)).not.toContain("private-");
         return true;
       });
       if (key.id === personalKey.data.id) {
@@ -116,6 +129,7 @@ test("Console searches personal and enterprise request logs by user before pagin
         expect(visible.status).toBe(200);
         expect(visible.data.items).toHaveLength(1);
         expect(visible.data.items[0]).not.toHaveProperty("client_ip");
+        expect(JSON.stringify(visible.data)).not.toContain("client_parameters");
       }
       const billing = await harness.adminApi(
         "GET",
@@ -128,7 +142,14 @@ test("Console searches personal and enterprise request logs by user before pagin
           hold: null,
           charge: null,
           entries: [],
-          diagnostics: { request: { request_id: requestId, status: 400 }, attempts: [] },
+          diagnostics: {
+            request: {
+              request_id: requestId,
+              status: 400,
+              client_parameters: { max_tokens: 2048 },
+            },
+            attempts: [],
+          },
         },
       });
     }

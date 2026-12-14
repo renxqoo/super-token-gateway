@@ -153,6 +153,8 @@ Console 创建和轮换计费账户的 API Key 时，Gateway 签发 `sk_` 加 43
 - `GET /admin/v1/channels/health/events`：返回熔断、多轨冷却、主动探测、人工覆盖及补贴预算告警等状态事件流。
 - `PUT /admin/v1/channels/:id/runtime-override`：设置渠道运行时覆盖（`NORMAL` / `DRAINED` / `DEWEIGHTED`、`weight_factor`、`expires_at`、`reason`），不改动静态 `channels.enabled`，经配置纪元广播全节点即时生效。
 - `POST /admin/v1/channels/:id/test` 支持可选 `probe_mode`（`models` / `chat_minimal`）与 `recover_on_success`（探测成功时将 `OPEN` / 隔离渠道平滑切入慢启动恢复）。
+- `GET /admin/v1/request-logs` 对 `operation=gateway_http` 的新记录返回 `diagnostics.gateway_http`。管理端请求列表的「操作」列直接显示 HTTP 方法和脱敏路径，「客户端 IP」列附带由 User-Agent 识别的客户端类型。旧记录缺少该对象时显示「未记录」。客户端类型由调用方自报，仅供定位请求来源。客户侧接口不返回这些诊断字段。
+- 对话和文本补全请求结束后，管理端请求日志可通过 `diagnostics.client_parameters` 查看客户端显式传入的调试参数。列表「操作」列优先显示输出上限和流式开关，点击请求 ID 可查看全部已记录参数。账务详情接口 `GET /admin/v1/finance/requests/:requestId` 通过 `diagnostics.request.client_parameters` 返回同一摘要。参数按[固定白名单](inference-errors-and-reconciliation.md)提取，未采集时省略。客户侧请求日志不返回该字段。
 - `GET /admin/v1/request-logs` 新增按 `channel_id` 与 `failure_kind` 筛选，便于从渠道健康监控面板一键钻取失败请求。
 - `GET /admin/v1/request-logs` 支持用完整的 `user_id` 筛选。筛选在游标分页前执行，个人 Key 按经核实的账户所有者归属，企业 Key 按绑定成员归属。结果中的 `request_user.id` 对应管理端用户详情。
 

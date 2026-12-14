@@ -194,7 +194,13 @@ MiniMax OpenAI 插件还为视频任务定义了轮询证据。`1000`、`1001`�
 
 普通推理日志保存结构化标识和允许记录的摘要。完整请求或响应正文、凭证、完整请求头和堆栈不进入这两张诊断表。未配置可用摘要、未读到字段、没有派发上游或历史记录缺乏采集能力时，对应字段可为空或缺省。自动查单另有已配置的请求 ID 及费用证据要求。 [请求日志表](../packages/ledger/src/schema.ts) · [请求日志类型及历史回读](../packages/ledger/src/inference-request-logs.ts) · [尝试诊断类型](../packages/ledger/src/inference-attempt-diagnostics.ts) · [上游字段提取](../apps/gateway/src/inference/ai.ts) · [自动查单](../packages/ledger/src/reconciliation-evidence.ts)
 
+`inference_request_logs.diagnostics.client_parameters` 在 Chat、Responses、Messages、Gemini 和文本补全的 JSON 请求解析成功后，按[固定字段和取值白名单](../apps/gateway/src/inference/client-parameters.ts)提取客户端显式传入的参数。输出上限、采样参数和推理预算仅保留数值，流式及存储等开关仅保留布尔值，推理强度、思考模式、输出格式和服务等级仅保留已知枚举。嵌套字段用点分路径表示，例如 `reasoning.effort`。保留显式的 `0` 和 `false`。不采集消息、工具及调用、提示词、输入输出内容、停止词、格式定义、元数据、任意字符串或未知字段名。
+
+摘要在补默认值、协议转换、路由和预扣前提取，随请求终态写入，包含未派发就失败的请求。它不表示上游实际接收的参数。无可记录项、未解析请求体或历史记录缺少采集时省略整个字段。
+
 `inference_request_logs.diagnostics.video_task` 记录 `action`、已授权访问的 `task_id`、`submission_request_id` 和任务状态。提交请求的关联放在 `submission_request_id`，由管理端链接到原账务。真实轮询的 `poll` 可包含 `id`（共享轮询 ID）、渠道 ID、Provider 修订、原 HTTP 状态、允许存储的请求 ID 和业务错误，以及读取完成与规则摘要。查询失败不会更新 `async_tasks`。取消不写上游轮询证据。若客户端在轮询结束前断开，其日志仍记录共享轮询 ID 和断开前已观察的证据。共享轮询可以继续提交任务终态，后续浏览任务时读取已提交状态。
+
+`inference_request_logs.diagnostics.gateway_http` 仅用于网关通用 HTTP 请求。它包含 `method`、`path` 和 `client`。常用 HTTP 方法以外的值统一为 `OTHER`。路径仅记录公开路由词汇和常用静态路径段，未知段替换为 `:redacted`，超过 12 段的部分合并为省略号。保留重复的版本前缀和斜杠以便排查拼接错误。客户端类型使用固定名称，无法识别时为 `Other`，未提供时为 `null`。不记录原始 User-Agent、主机、查询参数或片段，不反推历史请求。
 
 ### 账务和视频任务
 

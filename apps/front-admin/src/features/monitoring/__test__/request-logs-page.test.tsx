@@ -52,6 +52,97 @@ beforeEach(() => {
   useAuthStore.getState().setSession(testSession)
 })
 
+it('shows the gateway method, path and client in the row without guessing historical paths', async () => {
+  const gateway = {
+    ...failed,
+    operation: 'gateway_http',
+    status: 404,
+    model: null,
+    channel: null,
+    client_ip: '127.0.0.1',
+    billing_account_id: null,
+    request_user: null,
+    api_key_id: null,
+    api_key_name: null,
+    error_code: 'not_found',
+    error_message: null,
+    attempts: [],
+  }
+  adminServer.on(endpoint, () => ({
+    body: {
+      items: [
+        {
+          ...gateway,
+          diagnostics: {
+            gateway_http: {
+              method: 'GET',
+              path: '/favicon.ico',
+              client: 'Chrome',
+            },
+          },
+        },
+        { ...gateway, request_id: successId },
+      ],
+      next_cursor: null,
+    },
+  }))
+
+  const { screen } = await renderApp('/ops/requests')
+  const current = screen.getByRole('row').filter({ hasText: failedId })
+  await expect.element(current.getByText('GET /favicon.ico')).toBeVisible()
+  await expect.element(current.getByText('Chrome')).toBeVisible()
+  await expect.element(current.getByText('127.0.0.1')).toBeVisible()
+  const historical = screen.getByRole('row').filter({ hasText: successId })
+  await expect.element(historical.getByText('gateway_http')).toBeVisible()
+  await expect.element(historical.getByText('未记录')).toBeVisible()
+  await userEvent.click(current.getByRole('button', { name: failedId }))
+  const details = screen.getByRole('dialog', { name: '请求日志详情' })
+  await expect.element(details.getByText('/favicon.ico')).toBeVisible()
+  await expect.element(details.getByText('Chrome')).toBeVisible()
+})
+
+it('shows original client parameters for a pre-dispatch 503 without inventing historical values', async () => {
+  adminServer.on(endpoint, () => ({
+    body: {
+      items: [
+        {
+          ...failed,
+          operation: 'chat',
+          status: 503,
+          error_code: 'supplier_insufficient_balance',
+          error_message: null,
+          attempts: [],
+          diagnostics: {
+            client_transport: 'http',
+            client_parameters: {
+              temperature: 0,
+              'stream_options.include_usage': false,
+              max_tokens: 16384,
+              stream: true,
+            },
+          },
+        },
+        { ...failed, request_id: successId, status: 200 },
+      ],
+      next_cursor: null,
+    },
+  }))
+
+  const { screen } = await renderApp('/ops/requests')
+  const current = screen.getByRole('row').filter({ hasText: failedId })
+  await expect.element(current).toHaveTextContent('max_tokens=16384')
+  await expect.element(current).toHaveTextContent('stream=true')
+  const historical = screen.getByRole('row').filter({ hasText: successId })
+  await expect.element(historical).not.toHaveTextContent('stream=')
+  await userEvent.click(current.getByRole('button', { name: failedId }))
+  const details = screen.getByRole('dialog', { name: '请求日志详情' })
+  const params = details.getByRole('region', { name: '客户端参数' })
+  await expect.element(params.getByText('temperature=0')).toBeVisible()
+  await expect
+    .element(params.getByText('stream_options.include_usage=false'))
+    .toBeVisible()
+})
+
 it('shows dashes in empty request log cells and preserves a measured zero duration', async () => {
   adminServer.on(endpoint, () => ({
     body: {
