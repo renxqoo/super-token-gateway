@@ -6,3 +6,4 @@ export {
   createConsoleDatabase,
   migrateConsoleDb,
 } from "./db/migrate.ts";
+export { verifyConsoleDeployment, type ConsoleDeployment } from "./verify-deployment.ts";

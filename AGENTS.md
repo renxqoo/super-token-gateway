@@ -3,6 +3,7 @@
 ## 项目目录结构
 
 - `apps/` 存放应用入口。
+  - `apps/ops-cli` 提供基于 `@renxqoo/toolkit` 的 `stg` 发布与运维 CLI/TUI/MCP 工具，支持 AOT 默认发布与非 AOT 兜底双风味安装、配置、更新、回滚与资金核查。
   - `apps/gateway` 提供公开推理和内网管理 API，经账本包直连 PostgreSQL，支持独立网关和内置 Worker 模式。
   - `apps/worker` 负责选主、资金清扫、维护和业务事件投递。
   - `apps/console-api` 提供客户与平台管理 API，负责组织权限、模型市场、账务查询、用量投影和告警，使用独立 PostgreSQL 数据库。

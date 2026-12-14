@@ -1,7 +1,9 @@
 import { localConsoleTokenEnvironment, writeLocalInternalAuth } from "./local-internal-auth.ts";
 import { chmod, mkdir } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
-if (Bun.version !== "1.4.5") throw new Error("Use Bun 1.4.5");
+if (Bun.version !== "1.4.5" && Bun.version !== "1.5.0") {
+  throw new Error(`Use Bun 1.4.5 or 1.5.0 (found ${Bun.version})`);
+}
 const file = new URL("../.env.local", import.meta.url);
 const localDir = new URL("../.local/", import.meta.url);
 const authFile = new URL("internal-auth.json", localDir);

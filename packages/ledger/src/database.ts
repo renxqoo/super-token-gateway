@@ -3,7 +3,7 @@ import { SQL } from "bun";
 import { and, asc, getTableColumns, gte, lt, sql } from "drizzle-orm";
 import { createHash } from "node:crypto";
 import { createGzip } from "node:zlib";
-import { createReadStream, createWriteStream } from "node:fs";
+import { createReadStream, createWriteStream, existsSync } from "node:fs";
 import { lstat, mkdir, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { Readable } from "node:stream";
@@ -131,6 +131,25 @@ export async function assertServiceRole(
   if (!record?.allowed) throw new Error(`PostgreSQL login must have isolated ${role} privileges`);
 }
 
+async function readLedgerMigrationFile(entryPath: string): Promise<string> {
+  const normalized = entryPath.replace(/^\.\/migrations\//, "");
+  const envDir = process.env.STG_LEDGER_MIGRATIONS_DIR;
+  if (envDir) {
+    const candidate = resolve(envDir, normalized);
+    if (existsSync(candidate)) return Bun.file(candidate).text();
+  }
+  const urlCandidate = new URL(entryPath, import.meta.url);
+  if (existsSync(urlCandidate)) return Bun.file(urlCandidate).text();
+  const execDir = dirname(process.execPath);
+  for (const candidate of [
+    resolve(execDir, "../migrations", normalized),
+    resolve(execDir, "migrations", normalized),
+  ]) {
+    if (existsSync(candidate)) return Bun.file(candidate).text();
+  }
+  return Bun.file(urlCandidate).text();
+}
+
 export async function migrate(db: SQL, throughVersion = SCHEMA_VERSION): Promise<void> {
   const target = manifest.migrations.findIndex((entry) => entry.version === throughVersion) + 1;
   if (!target) throw new Error("Unknown Gateway migration version");
@@ -140,7 +159,7 @@ export async function migrate(db: SQL, throughVersion = SCHEMA_VERSION): Promise
       checksum: migrationDigest(migration),
       files: await Promise.all(
         migration.files.map(async (entry) => {
-          const source = await Bun.file(new URL(entry.path, import.meta.url)).text();
+          const source = await readLedgerMigrationFile(entry.path);
           const checksum = new Bun.CryptoHasher("sha256").update(source).digest("hex");
           if (checksum !== entry.checksum)
             throw new Error(`Migration checksum mismatch: ${entry.path}`);

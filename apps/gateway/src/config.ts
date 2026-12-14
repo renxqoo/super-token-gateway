@@ -317,7 +317,10 @@ export function loadConfigFromEnv(
       assertProductionPostgresTransport(env.HEALTH_DATABASE_URL, env.NODE_TLS_REJECT_UNAUTHORIZED);
     }
   }
-  const signingKeyPem = env.PLUGIN_SIGNING_PUBLIC_KEY_PEM?.trim();
+  const rawSigningKeyPem = env.PLUGIN_SIGNING_PUBLIC_KEY_PEM?.trim();
+  const signingKeyPem = rawSigningKeyPem?.includes("\\n")
+    ? rawSigningKeyPem.replaceAll("\\n", "\n")
+    : rawSigningKeyPem;
   if (production && !signingKeyPem) {
     throw new Error("Production requires PLUGIN_SIGNING_PUBLIC_KEY_PEM");
   }

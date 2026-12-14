@@ -1,3 +1,5 @@
+import { existsSync } from "node:fs";
+import { dirname, resolve } from "node:path";
 import { SQL } from "bun";
 import manifest from "./migrations/manifest.json";
 
@@ -27,10 +29,26 @@ export function createConsoleDatabase(url: string, maxConnections = 16): SQL {
 }
 
 async function readMigrationSql(relativePath: string): Promise<string> {
+  const normalized = relativePath.replace(/^\.\/migrations\//, "");
+  const envDir = process.env.STG_CONSOLE_MIGRATIONS_DIR;
+  if (envDir) {
+    const candidate = resolve(envDir, normalized);
+    if (existsSync(candidate)) return Bun.file(candidate).text();
+  }
   const path = import.meta.path.endsWith(".ts")
     ? relativePath
     : relativePath.replace("./migrations/", "./console-migrations/");
-  return Bun.file(new URL(path, import.meta.url)).text();
+  const urlCandidate = new URL(path, import.meta.url);
+  if (existsSync(urlCandidate)) return Bun.file(urlCandidate).text();
+  const execDir = dirname(process.execPath);
+  for (const candidate of [
+    resolve(execDir, "../console-migrations", normalized),
+    resolve(execDir, "console-migrations", normalized),
+    resolve(execDir, "../migrations", normalized),
+  ]) {
+    if (existsSync(candidate)) return Bun.file(candidate).text();
+  }
+  return Bun.file(urlCandidate).text();
 }
 
 type AppliedRow = { version: number; checksum: string };

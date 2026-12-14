@@ -1,5 +1,10 @@
 import { createConsoleRuntime } from "./app.ts";
+import { maybeRunConsoleTool } from "./cli-tools.ts";
 import { loadConsoleConfigFromEnv } from "./config.ts";
+
+if (await maybeRunConsoleTool(process.argv.slice(2))) {
+  process.exit(0);
+}
 
 const config = loadConsoleConfigFromEnv();
 const runtime = createConsoleRuntime({ config });

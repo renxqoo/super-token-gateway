@@ -1,5 +1,10 @@
+import { maybeRunGatewayTool } from "./cli-tools.ts";
 import { loadConfigFromEnv } from "./config.ts";
 import { createGatewayRuntime } from "./app.ts";
+
+if (await maybeRunGatewayTool(process.argv.slice(2))) {
+  process.exit(0);
+}
 
 const config = loadConfigFromEnv();
 const runtime = createGatewayRuntime({ config });
