@@ -210,3 +210,10 @@ const streamFramings: Record<StreamFraming, ProviderStreamFraming> = {
 export function getProviderStreamFraming(framing: StreamFraming = "sse"): ProviderStreamFraming {
   return streamFramings[framing];
 }
+
+export function isBinaryStreamContentType(contentType: string): boolean {
+  const normalized = contentType.toLowerCase();
+  return Object.values(streamFramings).some(
+    (framing) => framing.binary && normalized.includes(framing.accept),
+  );
+}

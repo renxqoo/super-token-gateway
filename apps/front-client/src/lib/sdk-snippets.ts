@@ -1,4 +1,8 @@
-import { publicInferencePaths } from '@gateway/contracts/public-inference'
+import { buildPlaygroundCurl } from '@gateway/ai/playground'
+import {
+  publicApiKeyHeaders,
+  publicInferencePath,
+} from '@gateway/contracts/public-inference'
 
 export type SdkTab = {
   id: string
@@ -12,6 +16,26 @@ export function generateSdkTabs(
   operations: string[]
 ): SdkTab[] {
   const base = (gatewayBaseUrl || 'http://127.0.0.1:8080').replace(/\/+$/, '')
+  const curlFor = (
+    operation:
+      | 'chat'
+      | 'images'
+      | 'videos'
+      | 'speech'
+      | 'music'
+      | 'embeddings'
+      | 'rerank',
+    body: Record<string, unknown>,
+    outputFile?: string
+  ) =>
+    buildPlaygroundCurl({
+      url: `${base}${publicInferencePath(operation, model, false)}`,
+      authHeaders: publicApiKeyHeaders(operation, '$STG_API_KEY'),
+      operation,
+      model,
+      body,
+      ...(outputFile ? { outputFile } : {}),
+    })
   const tabs: (SdkTab & { operation: string })[] = [
     {
       id: 'openai-ts',
@@ -127,16 +151,13 @@ console.log(res.text);`,
       id: 'curl',
       operation: 'chat',
       label: 'cURL (Routing)',
-      code: `curl ${base}${publicInferencePaths.chat} \\
-  -H "Authorization: Bearer $STG_API_KEY" \\
-  -H "Content-Type: application/json" \\
-  -d '{
-    "model": "${model}:nitro",
-    "models": ["${model}"],
-    "provider": {"sort": "throughput", "allow_fallbacks": true},
-    "usage": {"include": true},
-    "messages": [{"role": "user", "content": "Hello!"}]
-  }'`,
+      code: curlFor('chat', {
+        model: `${model}:nitro`,
+        models: [model],
+        provider: { sort: 'throughput', allow_fallbacks: true },
+        usage: { include: true },
+        messages: [{ role: 'user', content: 'Hello!' }],
+      }),
     },
   ]
 
@@ -145,10 +166,10 @@ console.log(res.text);`,
       id: 'images',
       operation: 'images',
       label: 'Images',
-      code: `curl ${base}${publicInferencePaths.images} \\
-  -H "Authorization: Bearer $STG_API_KEY" \\
-  -H "Content-Type: application/json" \\
-  -d '{"model": "${model}", "prompt": "A serene sunrise over alpine mountains"}'`,
+      code: curlFor('images', {
+        model,
+        prompt: 'A serene sunrise over alpine mountains',
+      }),
     })
   }
   if (operations.includes('videos')) {
@@ -156,10 +177,11 @@ console.log(res.text);`,
       id: 'videos',
       operation: 'videos',
       label: 'Videos',
-      code: `curl ${base}${publicInferencePaths.videos} \\
-  -H "Authorization: Bearer $STG_API_KEY" \\
-  -H "Content-Type: application/json" \\
-  -d '{"model": "${model}", "prompt": "Calm waves at golden hour", "ratio": "16:9"}'`,
+      code: curlFor('videos', {
+        model,
+        prompt: 'Calm waves at golden hour',
+        ratio: '16:9',
+      }),
     })
   }
   if (operations.includes('speech')) {
@@ -167,10 +189,14 @@ console.log(res.text);`,
       id: 'speech',
       operation: 'speech',
       label: 'Speech TTS',
-      code: `curl ${base}${publicInferencePaths.speech} \\
-  -H "Authorization: Bearer $STG_API_KEY" \\
-  -H "Content-Type: application/json" \\
-  -d '{"model": "${model}", "input": "Hello from Super Token Gateway"}' --output speech.mp3`,
+      code: curlFor(
+        'speech',
+        {
+          model,
+          input: 'Hello from Super Token Gateway',
+        },
+        'speech.mp3'
+      ),
     })
   }
   if (operations.includes('music')) {
@@ -178,10 +204,10 @@ console.log(res.text);`,
       id: 'music',
       operation: 'music',
       label: 'Music',
-      code: `curl ${base}${publicInferencePaths.music} \\
-  -H "Authorization: Bearer $STG_API_KEY" \\
-  -H "Content-Type: application/json" \\
-  -d '{"model": "${model}", "prompt": "Upbeat ambient synthwave"}'`,
+      code: curlFor('music', {
+        model,
+        prompt: 'Upbeat ambient synthwave',
+      }),
     })
   }
   if (operations.includes('embeddings')) {
@@ -189,10 +215,10 @@ console.log(res.text);`,
       id: 'embeddings',
       operation: 'embeddings',
       label: 'Embeddings',
-      code: `curl ${base}${publicInferencePaths.embeddings} \\
-  -H "Authorization: Bearer $STG_API_KEY" \\
-  -H "Content-Type: application/json" \\
-  -d '{"model": "${model}", "input": "Super Token Gateway"}'`,
+      code: curlFor('embeddings', {
+        model,
+        input: 'Super Token Gateway',
+      }),
     })
   }
   if (operations.includes('rerank')) {
@@ -200,10 +226,11 @@ console.log(res.text);`,
       id: 'rerank',
       operation: 'rerank',
       label: 'Rerank',
-      code: `curl ${base}${publicInferencePaths.rerank} \\
-  -H "Authorization: Bearer $STG_API_KEY" \\
-  -H "Content-Type: application/json" \\
-  -d '{"model": "${model}", "query": "gateway routing", "documents": ["Multi-provider routing", "Static files"]}'`,
+      code: curlFor('rerank', {
+        model,
+        query: 'gateway routing',
+        documents: ['Multi-provider routing', 'Static files'],
+      }),
     })
   }
   return tabs.filter((tab) => operations.includes(tab.operation))

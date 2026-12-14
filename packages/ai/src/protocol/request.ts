@@ -1,5 +1,6 @@
 import { ModelError, object, optionalObject, text } from "../values/errors.ts";
 import type { Protocol } from "../values/vocabulary.ts";
+import { assertSafeFieldPath } from "../provider/guards.ts";
 import { numberLiteral, stringifyExact } from "./json.ts";
 import { decodeSamplingParameters } from "./request-sampling.ts";
 import { decodeOutputFormat } from "./request-output-format.ts";
@@ -26,7 +27,7 @@ import {
   messageEnvelopeFields,
   messageFieldValidator,
   COMPAT_DROP_TOP_LEVEL,
-  DSH_PLUGIN_PACKAGES_FIELD,
+  isKnownRequestParameter,
   requestFields,
   type Message,
 } from "./request-policy.ts";
@@ -45,10 +46,12 @@ export { encodeRequest } from "./request-encode.ts";
 const jsonArguments = (value: unknown): string =>
   typeof value === "string" ? value : stringifyExact(value ?? {});
 
-function isDshPluginInventory(value: unknown): boolean {
-  const { version, packages, ...extra } = optionalObject(value);
+function isPackageInventoryEnvelope(value: unknown): boolean {
+  const envelope = optionalObject(value);
+  const { version, packages, ...extra } = envelope;
   return (
     version === 1 &&
+    numberLiteral(envelope, "version") === undefined &&
     Object.keys(extra).length === 0 &&
     Array.isArray(packages) &&
     packages.every((value) => {
@@ -63,16 +66,29 @@ function isDshPluginInventory(value: unknown): boolean {
   );
 }
 
+function validCompatEnvelopeField(field: string): boolean {
+  try {
+    return assertSafeFieldPath(field).length === 1 && !isKnownRequestParameter(field);
+  } catch {
+    return false;
+  }
+}
+
 export function decodeRequest(
   sourceBody: Record<string, unknown>,
   source: Protocol,
   options: DecodeRequestOptions = {},
 ): NormalRequest {
   const mode: ConversionMode = options.mode ?? "strict";
-  const deepSeekMessages =
+  const compat = options.messagesCompat;
+  const messagesCompat =
     source === "messages" &&
-    options.deepSeekMessages &&
-    isDshPluginInventory(sourceBody[DSH_PLUGIN_PACKAGES_FIELD]);
+    compat &&
+    validCompatEnvelopeField(compat.envelope_field) &&
+    Object.hasOwn(sourceBody, compat.envelope_field) &&
+    isPackageInventoryEnvelope(sourceBody[compat.envelope_field])
+      ? compat
+      : undefined;
   let dropped: Set<string> | undefined;
   const recordDrop = (field: string, metricField?: string) => {
     if (!dropped?.has(field)) {
@@ -261,7 +277,7 @@ export function decodeRequest(
       recordDrop(key);
       continue;
     }
-    if (deepSeekMessages && key === DSH_PLUGIN_PACKAGES_FIELD) {
+    if (messagesCompat && key === messagesCompat.envelope_field) {
       recordDrop(key);
       continue;
     }
@@ -360,12 +376,13 @@ export function decodeRequest(
       if (thinking.type === "enabled") {
         const effort = result.reasoningEffort;
         if (
-          deepSeekMessages &&
+          messagesCompat &&
           budget === undefined &&
           display === undefined &&
-          (effort === "low" || effort === "high" || effort === "max")
+          effort !== undefined &&
+          messagesCompat.effort_values.includes(effort)
         ) {
-          result.deepSeekReasoningHistory = true;
+          if (messagesCompat.prefix_reasoning_history) result.prefixReasoningHistory = true;
         } else {
           if (
             typeof budget !== "number" ||

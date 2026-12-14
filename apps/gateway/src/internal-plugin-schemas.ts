@@ -1,16 +1,13 @@
 import { z } from "zod";
-import { requestPolicySchema } from "@gateway/contracts";
-import { protocols } from "@gateway/ai/values";
-import { DEFAULT_WEBHOOK_BUFFER_BYTES } from "@gateway/plugin-engine";
 import {
+  declarativeProviderConfigSchema,
   headerNameSchema,
   headerValueSchema,
   providerNameSchema,
-  declarativeProviderConfigSchema,
   wasmProviderConfigSchema,
-  channelAdapterConfigSchema,
-  routeAdapterOverridesSchema,
-} from "./internal-provider-schemas.ts";
+} from "@gateway/contracts";
+import { protocols } from "@gateway/ai/values";
+import { DEFAULT_WEBHOOK_BUFFER_BYTES } from "@gateway/plugin-engine";
 import { pluginStepSchema } from "./internal-catalog-schemas.ts";
 import { operationEnum } from "./internal-request.ts";
 
@@ -68,7 +65,7 @@ const tokenizerProfileSchema = z
     provider: providerNameSchema,
     upstream_model: z.string().min(1).max(200),
     model_revision: z.string().min(1).max(200),
-    protocol: z.enum(["chat", "messages", "responses", "gemini"]),
+    protocol: z.enum(protocols),
     template_sha256: z.string().regex(/^[a-f0-9]{64}$/),
   })
   .strict();
@@ -242,42 +239,3 @@ export const testPluginSchema = z
     operation: operationEnum.default("chat"),
   })
   .strict();
-
-export const previewProviderSchema = z
-  .object({
-    provider: providerNameSchema.optional(),
-    adapter_version_id: z.uuid().optional(),
-    base_url: z.url().max(1000),
-    operation: operationEnum.default("chat"),
-    upstream_model: z.string().min(1).max(200),
-    stream: z.boolean().default(false),
-    client_body: z.record(z.string(), z.unknown()).optional(),
-    probe_sample: z
-      .literal(true)
-      .describe("Generate a probe request instead of supplying client_body")
-      .optional(),
-    channel_adapter_config: channelAdapterConfigSchema.optional(),
-    adapter_overrides: routeAdapterOverridesSchema.optional(),
-    output_bound: z.number().int().positive().optional(),
-    request_policy: requestPolicySchema.optional(),
-    mock_upstream_response: z
-      .object({
-        status: z.number().int().min(100).max(599).default(200),
-        headers: z.record(z.string(), z.string()).optional(),
-        body: z.record(z.string(), z.unknown()),
-      })
-      .strict()
-      .optional(),
-  })
-  .strict()
-  .refine(
-    ({ provider, adapter_version_id }) =>
-      (provider !== undefined) !== (adapter_version_id !== undefined),
-    {
-      message: "Choose an adapter version or a built-in preview preset",
-    },
-  )
-  .refine((body) => (body.client_body !== undefined) !== (body.probe_sample === true), {
-    message: "Supply either client_body or probe_sample",
-  })
-  .meta({ oneOf: [{ required: ["client_body"] }, { required: ["probe_sample"] }] });

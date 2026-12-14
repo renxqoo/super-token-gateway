@@ -143,7 +143,28 @@ test.each(
         cost_version_id: supplier.id,
         adapter_overrides: {
           reconciliation_response_id_header: "x-provider-request-id",
-          ...(framing === "wrapped" ? { media_dialect: "minimax" } : {}),
+          ...(framing === "wrapped"
+            ? {
+                binary_response: {
+                  operation: "speech",
+                  when_request_strings: ["input"],
+                  when_request_absent: ["text"],
+                  data_path: "data.audio",
+                  encoding: "hex",
+                  request_format_path: "response_format",
+                  default_format: "mp3",
+                  upstream_format_path: "audio_setting.format",
+                  upstream_encoding_path: "output_format",
+                  reported_format_path: "extra_info.audio_format",
+                  formats: {
+                    mp3: "audio/mpeg",
+                    wav: "audio/wav",
+                    flac: "audio/flac",
+                    pcm: "audio/pcm",
+                  },
+                },
+              }
+            : {}),
         },
       });
       const caller = new AbortController();

@@ -1,13 +1,21 @@
 import { useEffect, useRef, useState } from 'react'
 import { Link } from '@tanstack/react-router'
 import { parityApi } from '@/api'
-import { playgroundLabels, runPlayground } from '@gateway/ai/playground'
+import {
+  buildPlaygroundCurl,
+  playgroundLabels,
+  runPlayground,
+} from '@gateway/ai/playground'
 import {
   isConversationalOperation,
   playgroundOperations,
   type PlaygroundOperation,
 } from '@gateway/ai/values'
-import { publicInferenceDisplayPath } from '@gateway/contracts/public-inference'
+import {
+  publicApiKeyHeaders,
+  publicInferenceDisplayPath,
+  publicInferencePath,
+} from '@gateway/contracts/public-inference'
 import { Copy, Eye, EyeOff, Play, Square } from 'lucide-react'
 import { toast } from 'sonner'
 import { describeError } from '@/lib/api-error'
@@ -70,26 +78,24 @@ export function AdminPlaygroundPage() {
   const canStream = isConversationalOperation(protocol)
 
   function copyCurl() {
-    const chosenModel = model.trim() || models.options[0]?.value || 'gpt-4o'
-    const path = publicInferenceDisplayPath(protocol)
-    const payload = canStream
-      ? {
-          model: chosenModel,
-          stream,
-          messages: [
-            ...(systemPrompt.trim()
-              ? [{ role: 'system', content: systemPrompt }]
-              : []),
-            { role: 'user', content: userPrompt },
-          ],
-        }
-      : { model: chosenModel, input: userPrompt }
-    const curl = [
-      `curl -X POST "${window.location.origin}${path}"`,
-      `  -H "Authorization: Bearer ${apiKey.trim() ? 'YOUR_API_KEY' : 'sk_...'}"`,
-      `  -H "Content-Type: application/json"`,
-      `  -d '${JSON.stringify(payload).replaceAll("'", "'\\''")}'`,
-    ].join(' \\\n')
+    const chosenModel = model.trim() || models.options[0]?.value || 'your-model'
+    const streaming = canStream && stream
+    const parsedTemperature = Number(temperature)
+    const curl = buildPlaygroundCurl({
+      url: `${window.location.origin}${publicInferencePath(protocol, chosenModel, streaming)}`,
+      authHeaders: publicApiKeyHeaders(
+        protocol,
+        apiKey.trim() ? 'YOUR_API_KEY' : 'sk_...'
+      ),
+      operation: protocol,
+      model: chosenModel,
+      systemPrompt: systemPrompt.trim(),
+      userPrompt,
+      maxTokens: Math.max(1, Number(maxTokens) || 512),
+      temperature: Number.isFinite(parsedTemperature) ? parsedTemperature : 0.7,
+      stream: streaming,
+      ...(protocol === 'speech' ? { outputFile: 'speech.mp3' } : {}),
+    })
     void navigator.clipboard.writeText(curl)
     toast.success('cURL 命令已复制（已自动脱敏密钥）')
   }

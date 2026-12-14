@@ -2,7 +2,7 @@ import type { BuiltinProviderDefinition } from "./types.ts";
 
 export const minimax = {
   name: "minimax",
-  version: "1.1.0",
+  version: "1.2.0",
   description: "MiniMax chatcompletion_v2 provider with base_resp.status_code error detection.",
   provider_config: {
     base_dialect: "openai_chat",
@@ -16,6 +16,10 @@ export const minimax = {
       { op: "drop", path: "max_completion_tokens" },
       { op: "clamp", path: "temperature", min: 0.01, max: 1 },
     ],
+    error_diagnostics: {
+      code_path: "base_resp.status_code",
+      ok_values: [0, "0"],
+    },
     error_rules: [
       {
         when_http_status: [200],

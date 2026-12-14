@@ -193,7 +193,10 @@ describe("Console API regressions and parity", () => {
     expect(geminiStream.url).toBe(
       "https://gw.example/v1beta/models/google%2Fgemini-2.5-flash:streamGenerateContent?alt=sse",
     );
-    expect(geminiStream.injectModel).toBe(false);
+    expect(geminiStream.headers("sk-test")).toEqual({
+      "content-type": "application/json",
+      "x-goog-api-key": "sk-test",
+    });
 
     const images = resolvePlaygroundTarget(
       "https://gw.example",

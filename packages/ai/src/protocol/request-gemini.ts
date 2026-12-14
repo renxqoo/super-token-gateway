@@ -593,3 +593,28 @@ export function extractGeminiToolChoice(
   );
   return fcc === undefined ? undefined : object(fcc);
 }
+
+export function parseGeminiActionPath(action: string): { model: string; stream: boolean } | null {
+  const colon = action.lastIndexOf(":");
+  if (colon <= 0) return null;
+  const method = action.slice(colon + 1);
+  if (method !== "generateContent" && method !== "streamGenerateContent") return null;
+  try {
+    const model = decodeURIComponent(action.slice(0, colon));
+    return model ? { model, stream: method === "streamGenerateContent" } : null;
+  } catch {
+    return null;
+  }
+}
+
+export function parseGeminiCountTokensModel(action: string): string | null {
+  const colon = action.lastIndexOf(":");
+  if (colon <= 0) return null;
+  if (action.slice(colon + 1) !== "countTokens") return null;
+  try {
+    const model = decodeURIComponent(action.slice(0, colon));
+    return model || null;
+  } catch {
+    return null;
+  }
+}

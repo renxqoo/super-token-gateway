@@ -2,11 +2,11 @@ import { GatewayError } from "@gateway/contracts";
 import { optionalObject, normalizedNumber, type Operation } from "@gateway/ai/values";
 import { hashStringHex16, type Rational } from "@gateway/kernel";
 import {
+  compactConversationMiddle,
   copyExact,
   defaultReasoningFields,
   extractConversationPrefixSignal,
   numberLiteral,
-  stringifyExact,
 } from "@gateway/ai";
 import type { BillingAccountRoutingPreferences, ConfigSnapshot } from "@gateway/ledger";
 import type { ChannelHealthSnapshot, SmartRouter } from "@gateway/runtime";
@@ -416,15 +416,6 @@ export function parseUsageIncludeFlag(clientBody: Record<string, unknown>): bool
   return usage.include === true;
 }
 
-function startsUserTurn(raw: unknown): boolean {
-  const { role, content } = optionalObject(raw);
-  return (
-    role === "user" &&
-    (!Array.isArray(content) ||
-      !content.some((part) => optionalObject(part).type === "tool_result"))
-  );
-}
-
 export function applyMiddleOutTransform(
   operation: Operation,
   clientBody: Record<string, unknown>,
@@ -432,31 +423,7 @@ export function applyMiddleOutTransform(
 ): Record<string, unknown> {
   const transforms = stringList(clientBody.transforms);
   if (!transforms?.includes("middle-out")) return clientBody;
-  if (operation !== "chat" && operation !== "messages") return clientBody;
-  if (!Array.isArray(clientBody.messages) || clientBody.messages.length <= 4) return clientBody;
-  const messages = clientBody.messages;
-  if (stringifyExact(messages).length <= maxTotalChars) return clientBody;
-
-  let firstUser = 0;
-  while (firstUser < messages.length) {
-    const role = optionalObject(messages[firstUser]).role;
-    if (role !== "system" && role !== "developer") break;
-    firstUser++;
-  }
-  if (!startsUserTurn(messages[firstUser])) return clientBody;
-  const prefix = messages.slice(0, firstUser + 1);
-  let used = stringifyExact(prefix).length;
-  let suffixStart: number | undefined;
-  for (let i = messages.length - 1; i > firstUser; i--) {
-    used += stringifyExact(messages[i]).length + 1;
-    if (used > maxTotalChars && suffixStart !== undefined) break;
-    if (startsUserTurn(messages[i])) suffixStart = i;
-  }
-  if (suffixStart === undefined || suffixStart === prefix.length) return clientBody;
-  return copyExact(clientBody, {
-    ...clientBody,
-    messages: [...prefix, ...messages.slice(suffixStart)],
-  });
+  return compactConversationMiddle(operation, clientBody, maxTotalChars);
 }
 
 export function stripRoutingExtensionFields(

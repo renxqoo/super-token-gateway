@@ -1,12 +1,22 @@
-import type { ProviderHealthScope, ProviderRetryKind } from "./resolved.ts";
 import type {
   AudioInputFormat,
   AudioInputProtocol,
+  AuthSchemeConfig,
+  BinaryResponseOperation,
   Operation,
+  PricingAttributeKey,
   Protocol,
+  ProviderHealthScope,
+  ProviderRetryKind,
+  StreamFraming,
+  UsageAliasTarget,
   UsageCachePartition,
   UsageDialect,
+  WasmProviderHook,
+  WireDialect,
 } from "../values/vocabulary.ts";
+
+export type { AuthSchemeConfig, StreamFraming, UsageAliasTarget, WireDialect };
 
 export type ParameterPolicy = {
   allowed_parameters?: string[] | undefined;
@@ -64,42 +74,71 @@ export type RequestPolicy = RequestParameterPolicy & {
   upstream?: Partial<Record<Protocol, ParameterPolicy>> | undefined;
 };
 
-export type WireDialect =
-  "openai_chat" | "openai_responses" | "anthropic_messages" | "gemini" | "passthrough";
-
-export type StreamFraming = "sse" | "bedrock_eventstream";
-
-export type AuthSchemeConfig =
-  | { scheme: "none" }
-  | { scheme: "bearer" }
-  | { scheme: "header"; header_name: string; prefix?: string }
-  | { scheme: "query"; param_name: string }
-  | { scheme: "azure_key"; default_api_version?: string }
-  | { scheme: "aws_sigv4"; service: string }
-  | { scheme: "gcp_vertex_oauth" }
-  | {
-      scheme: "hmac_sha256";
-      signature_header: string;
-      timestamp_header: string;
-      key_id_header?: string;
-      signature_prefix?: string;
-      encoding?: "hex" | "base64";
-    };
+export type BodyTransformArrayItem = {
+  from: string;
+  template: Record<string, unknown>;
+  value_path: string;
+  trim?: boolean;
+  optional?: boolean;
+};
 
 export type BodyTransformRule =
   | { op: "rename"; from: string; to: string; overwrite?: boolean }
   | { op: "drop"; path: string }
   | { op: "set_default"; path: string; value: unknown }
   | { op: "force_set"; path: string; value: unknown }
-  | { op: "clamp"; path: string; min?: number; max?: number }
+  | {
+      op: "clamp";
+      path: string;
+      to?: string;
+      min?: number;
+      max?: number;
+      default?: number;
+      overwrite?: boolean;
+    }
   | { op: "move_to"; from: string; to: string; overwrite?: boolean }
-  | { op: "delete_if_equals"; path: string; value: unknown };
+  | { op: "delete_if_equals"; path: string; value: unknown }
+  | {
+      op: "map_value";
+      from: string;
+      to: string;
+      map: Record<string, string | number | boolean>;
+      case_insensitive?: boolean;
+      fallback?: "none" | "source" | "default";
+      default?: string | number | boolean;
+      overwrite?: boolean;
+    }
+  | {
+      op: "coerce_integer";
+      from: string;
+      to: string;
+      min?: number;
+      max?: number;
+      round?: boolean;
+      overwrite?: boolean;
+    }
+  | {
+      op: "build_array";
+      to: string;
+      overwrite?: boolean;
+      items: BodyTransformArrayItem[];
+    };
+
+export type ProviderRequestRuleArrayAll = {
+  path: string;
+  field: string;
+  equals: string | number | boolean;
+};
 
 export type ProviderRequestRule = {
   match: {
     operation?: Operation | undefined;
     upstream_model?: string | undefined;
     fields?: Record<string, string | number | boolean | null> | undefined;
+    present?: string[] | undefined;
+    string_fields?: string[] | undefined;
+    absent?: string[] | undefined;
+    array_all?: ProviderRequestRuleArrayAll | undefined;
   };
   headers?: Record<string, string> | undefined;
   body_transforms?: BodyTransformRule[] | undefined;
@@ -136,37 +175,38 @@ export type ErrorMatchRule = {
 
 export type ProviderErrorDiagnostics = {
   code_path?: string;
+  ok_values?: (string | number)[];
   code_header?: string;
   request_id_header?: string;
   summaries?: Record<string, string>;
 };
 
-export type UsageAliasTarget =
-  | "input_tokens"
-  | "output_tokens"
-  | "cached_input_tokens"
-  | "cache_write_tokens"
-  | "cache_write_5m_tokens"
-  | "cache_write_1h_tokens"
-  | "reasoning_tokens"
-  | "requests"
-  | "images"
-  | "audio_ms"
-  | "audio_seconds"
-  | "video_ms"
-  | "video_seconds"
-  | "music_ms"
-  | "characters"
-  | "web_search_calls"
-  | "code_interpreter_sessions"
-  | "file_search_calls"
-  | "search_units"
-  | "pages"
-  | "image_input_tokens"
-  | "image_output_tokens"
-  | "audio_input_tokens"
-  | "audio_output_tokens"
-  | "video_input_tokens";
+export type MessagesCompatConfig = {
+  envelope_field: string;
+  effort_values: string[];
+  prefix_reasoning_history: boolean;
+};
+
+export type BinaryResponseConfig = {
+  operation: BinaryResponseOperation;
+  when_request_present?: string[] | undefined;
+  when_request_strings?: string[] | undefined;
+  when_request_absent?: string[] | undefined;
+  data_path: string;
+  encoding: "hex" | "base64";
+  request_format_path?: string | undefined;
+  default_format: string;
+  upstream_format_path?: string | undefined;
+  upstream_encoding_path?: string | undefined;
+  reported_format_path?: string | undefined;
+  formats: Record<string, string>;
+};
+
+export type ModelListProbeConfig = {
+  path: string;
+  origin_relative?: boolean | undefined;
+  auth?: AuthSchemeConfig | undefined;
+};
 
 export type UsageAliasRule = {
   target: UsageAliasTarget;
@@ -241,7 +281,7 @@ export type DeclarativeProviderConfig = {
   request_transforms?: BodyTransformRule[];
   request_rules?: ProviderRequestRule[];
   token_count?: ProviderTokenCountConfig;
-  pricing_attribute_paths?: Record<string, string>;
+  pricing_attribute_paths?: Partial<Record<PricingAttributeKey, string>>;
   text_input_controls?: TextInputControls;
   model_profiles?: Record<string, ProviderModelProfile>;
   response_transforms?: ResponseTransformRule[];
@@ -254,7 +294,9 @@ export type DeclarativeProviderConfig = {
   reasoning_field?: string;
   backfill_missing_reasoning_on_tool_turns?: boolean;
   strip_custom_tool_type?: boolean;
-  media_dialect?: "minimax";
+  messages_compat?: MessagesCompatConfig;
+  binary_response?: BinaryResponseConfig;
+  model_list_probe?: ModelListProbeConfig;
   async_task_config?: AsyncTaskProviderConfig;
 };
 
@@ -265,7 +307,7 @@ export type WasmProviderConfig = {
   auth: AuthSchemeConfig;
   extra_headers?: Record<string, string>;
   error_diagnostics?: ProviderErrorDiagnostics;
-  hooks: ("adapt_request" | "adapt_response" | "adapt_stream_event")[];
+  hooks: WasmProviderHook[];
   request_input?: "client";
   model_profiles?: Record<string, ProviderModelProfile>;
   async_task_config?: AsyncTaskProviderConfig;
@@ -285,7 +327,7 @@ export type ProviderAdapterOverrides = {
   request_transforms?: BodyTransformRule[];
   request_rules?: ProviderRequestRule[];
   token_count?: ProviderTokenCountConfig;
-  pricing_attribute_paths?: Record<string, string>;
+  pricing_attribute_paths?: Partial<Record<PricingAttributeKey, string>>;
   text_input_controls?: TextInputControls;
   model_profile?: ProviderModelProfile;
   response_transforms?: ResponseTransformRule[];
@@ -297,5 +339,7 @@ export type ProviderAdapterOverrides = {
   media_stream_image?: MediaStreamImageRule;
   backfill_missing_reasoning_on_tool_turns?: boolean;
   strip_custom_tool_type?: boolean;
-  media_dialect?: "minimax";
+  messages_compat?: MessagesCompatConfig;
+  binary_response?: BinaryResponseConfig;
+  model_list_probe?: ModelListProbeConfig;
 };

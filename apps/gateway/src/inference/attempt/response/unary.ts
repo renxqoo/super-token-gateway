@@ -1,5 +1,4 @@
 import {
-  adaptMinimaxSpeechResponse,
   createProviderUnaryBody,
   inspectProviderUnaryResponse,
   isProviderFailureResponse,
@@ -22,7 +21,13 @@ import {
   replaceResponseText,
 } from "@gateway/ai";
 import { GatewayError } from "@gateway/contracts";
-import { object, optionalObject, type Usage, ModelError } from "@gateway/ai/values";
+import {
+  isImageOperation,
+  object,
+  optionalObject,
+  type Usage,
+  ModelError,
+} from "@gateway/ai/values";
 import { formatAtomsToDecimal } from "@gateway/kernel";
 import {
   channelJsonHeaders,
@@ -283,7 +288,7 @@ export async function handleUnaryResponse(
     if (isProviderFailureResponse(rawJson, source)) {
       return rejectUnclassifiedProviderFailure(rawJson);
     }
-    const unary = createProviderUnaryBody(prepared, rawJson, outcome.wasm);
+    const unary = createProviderUnaryBody(prepared, rawJson, clientBody, outcome.wasm);
     if (
       unary.adaptedBody !== rawJson &&
       isProviderFailureResponse(unary.adaptedBody, wasmBody === undefined ? source : operation)
@@ -322,10 +327,12 @@ export async function handleUnaryResponse(
 
     let clientJson: Record<string, unknown>;
     let responseModified: boolean;
+    let binaryResponse: ReturnType<typeof unary.render>["binaryResponse"];
     try {
       const rendered = unary.render(operation, model.name, rawUsage);
       clientJson = rendered.body;
       responseModified = rendered.modified;
+      binaryResponse = rendered.binaryResponse;
     } catch (err) {
       if (err instanceof ModelError && err.code === "usage_alias_conflict") {
         telemetry.observeAttempt({ billing_usage: { status: "conflict" } });
@@ -335,13 +342,9 @@ export async function handleUnaryResponse(
       throw err;
     }
 
-    const speechAudio =
-      operation === "speech" && prepared.mergedOverrides.media_dialect === "minimax"
-        ? adaptMinimaxSpeechResponse(clientBody, clientJson)
-        : null;
     let usage: Usage | null;
     let estimatedUsage: Awaited<ReturnType<typeof resolveConversationUsage>> = null;
-    const imageResponse = operation === "images" || operation === "image_edits";
+    const imageResponse = isImageOperation(operation);
     let imageCount: number | undefined;
     try {
       if (imageResponse) imageCount = countImageArtifacts(clientJson.data);
@@ -431,6 +434,7 @@ export async function handleUnaryResponse(
     const beforeReview = clientJson;
 
     if (
+      !binaryResponse &&
       cand.route.plugin_pipeline.length > 0 &&
       isReviewedOperation(operation) &&
       deps.pluginEngine.hasActiveHook("on_response", cand.route.plugin_pipeline, snap.plugins)
@@ -524,21 +528,22 @@ export async function handleUnaryResponse(
         })
       : channelJsonHeaders(requestId, trace, cand.channel, prepared.droppedFields);
     const commitRes = await settle({
-      noBusinessOutput:
-        (imageResponse && !imageCount) ||
-        (!speechAudio && !hasProviderResult(operation, clientJson)) ||
-        (isReviewedOperation(operation) &&
-          (!hasGeneratedResponseOutput(
-            clientJson,
-            operation,
-            prepared.mergedOverrides.chatReasoningPath,
-          ) ||
-            (beforeReview !== clientJson &&
-              !hasGeneratedResponseOutput(
-                beforeReview,
-                operation,
-                prepared.mergedOverrides.chatReasoningPath,
-              )))),
+      noBusinessOutput: binaryResponse
+        ? false
+        : (imageResponse && !imageCount) ||
+          !hasProviderResult(operation, clientJson) ||
+          (isReviewedOperation(operation) &&
+            (!hasGeneratedResponseOutput(
+              clientJson,
+              operation,
+              prepared.mergedOverrides.chatReasoningPath,
+            ) ||
+              (beforeReview !== clientJson &&
+                !hasGeneratedResponseOutput(
+                  beforeReview,
+                  operation,
+                  prepared.mergedOverrides.chatReasoningPath,
+                )))),
       usage,
       plugin_audit: allAudit,
       charge_policy: block?.chargePolicy ?? "CHARGE_CUSTOMER",
@@ -580,7 +585,7 @@ export async function handleUnaryResponse(
       headers["x-gateway-cost-decimal"] = costDecimal;
       headers["x-gateway-cost-currency"] = billingAccount.currency;
     }
-    if (includeUsageCost && !block && costDecimal !== undefined) {
+    if (includeUsageCost && !block && !binaryResponse && costDecimal !== undefined) {
       const existingUsage = optionalObject(clientJson.usage);
       clientJson = copyExact(clientJson, {
         ...clientJson,
@@ -637,11 +642,11 @@ export async function handleUnaryResponse(
         headers,
       );
     }
-    if (speechAudio) assertDeliveryAllowed();
+    if (binaryResponse) assertDeliveryAllowed();
     telemetry.emitAccessLog(200, null);
-    if (speechAudio) {
-      headers["content-type"] = speechAudio.contentType;
-      return new Response(speechAudio.bytes as BodyInit, { status: 200, headers });
+    if (binaryResponse) {
+      headers["content-type"] = binaryResponse.contentType;
+      return new Response(binaryResponse.bytes as BodyInit, { status: 200, headers });
     }
     if (respBytes[0] === 0xef && respBytes[1] === 0xbb && respBytes[2] === 0xbf) {
       respBytes = respBytes.subarray(3);

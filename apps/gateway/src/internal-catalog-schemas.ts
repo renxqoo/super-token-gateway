@@ -1,15 +1,17 @@
-import { channelStateSchema } from "@gateway/contracts";
 import { z } from "zod";
 import {
   adaptiveRoutingSchema,
+  channelAdapterConfigSchema,
   channelRoutingPolicySchema,
   channelRuntimeOverrideInputSchema,
+  channelStateSchema,
+  operationListSchema,
   pricingSchema,
   quantityStringSchema,
   requestPolicySchema,
-  routeRetryPolicySchema,
+  routeAdapterOverridesSchema,
   routeOperationAllowlistSchema,
-  operationListSchema,
+  routeRetryPolicySchema,
 } from "@gateway/contracts";
 import { BILLING_ACCOUNT_API_KEY_LENGTH, BILLING_ACCOUNT_API_KEY_PATTERN } from "@gateway/runtime";
 import {
@@ -18,10 +20,6 @@ import {
   nonNegativeAtomsSchema,
   multiplierIntSchema,
 } from "./internal-request.ts";
-import {
-  channelAdapterConfigSchema,
-  routeAdapterOverridesSchema,
-} from "./internal-provider-schemas.ts";
 import { pricingSpecSchema } from "./internal-pricing-schemas.ts";
 
 const sourceRevisionSchema = z.number().int().min(1).max(2_147_483_647).optional();

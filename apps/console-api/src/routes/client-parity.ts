@@ -2,6 +2,7 @@ import { Hono } from "hono";
 import { and, desc, eq, gt, ilike, isNull, sql, type SQL as DrizzleSQL } from "drizzle-orm";
 import { z } from "zod";
 import { GatewayError } from "@gateway/contracts";
+import { protocols } from "@gateway/ai/values";
 import { createBillingExportRoutes } from "./billing-export.ts";
 import {
   canReadEnterpriseFinance,
@@ -81,7 +82,7 @@ export function createClientParityRoutes(deps: ConsoleDeps) {
   app.get("/meta", (c) =>
     c.json({
       gateway_public_url: deps.config.gatewayPublicUrl,
-      protocols: ["chat", "responses", "messages", "gemini"],
+      protocols: [...protocols],
       registration_enabled: Boolean(deps.config.registrationSigningSecret),
       mail_enabled: Boolean(deps.config.mail),
       self_service_billing_unit: deps.config.selfServiceBillingUnit,

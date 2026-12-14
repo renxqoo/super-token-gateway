@@ -49,29 +49,34 @@ const EXPECTED_PRESETS = [
   "openrouter",
 ];
 
-test("symptom: a rounded JSON error number could falsely confirm that a paid request did not execute", () => {
-  const rules = [
-    {
+test.each([1, 1004, 2049])(
+  "property: rounded JSON near error %i cannot certify non-execution or shadow the fallback",
+  (code) => {
+    const common = {
       path: "error.code",
-      equals: 1,
       when_http_status: [503],
-      retry_kind: "retryable",
-      execution: "NOT_EXECUTED",
-    },
-  ] as const;
-  const [rule] = rules;
-  const match = (code: string) =>
-    evaluateErrorRules(503, parseProviderJson(`{"error":{"code":${code}}}`), [
-      { ...rule, when_http_status: [503] },
-    ]);
-  expect(match("1")).toEqual({
-    code: 1,
-    retry_kind: "retryable",
-    execution: "NOT_EXECUTED",
-    rule_index: 0,
-  });
-  expect(match("1.00000000000000001")).toEqual({ retry_kind: "retryable", rule_index: 0 });
-});
+      retry_kind: "retryable" as const,
+    };
+    const rule = { ...common, equals: code, execution: "NOT_EXECUTED" as const };
+    const fallback = { ...common, not_equals: 0 };
+    const body = (raw: string) => parseProviderJson(`{"error":{"code":${raw}}}`);
+    for (const raw of [String(code), `${code}0e-1`]) {
+      expect(evaluateErrorRules(503, body(raw), [rule, fallback])).toEqual({
+        code,
+        retry_kind: "retryable",
+        execution: "NOT_EXECUTED",
+        rule_index: 0,
+      });
+    }
+    for (const raw of [`${code}.00000000000000001`, `${code - 1}.99999999999999999`]) {
+      expect(evaluateErrorRules(503, body(raw), [rule])).toBeNull();
+      expect(evaluateErrorRules(503, body(raw), [rule, fallback])).toEqual({
+        retry_kind: "retryable",
+        rule_index: 1,
+      });
+    }
+  },
+);
 
 test("G7.2 all 15 built-in provider presets are exposed cleanly and match protocol/auth contracts", () => {
   const presets = listBuiltinProviders();

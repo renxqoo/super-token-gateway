@@ -90,6 +90,10 @@ export function registerBillingFixture(usageMonitor?: ConsoleConfig["usageMonito
           chat: { path: "/v1/chat/completions" },
           videos: { path: "/v2/video_generation" },
         },
+        error_diagnostics: {
+          code_path: "base_resp.status_code",
+          ok_values: [0, "0"],
+        },
         error_rules: [
           {
             when_http_status: [200, 503],
@@ -118,6 +122,7 @@ export function registerBillingFixture(usageMonitor?: ConsoleConfig["usageMonito
       account_id: accountId,
       name: "bill-video",
       adapter_version_id: builtinAdapterVersionId("minimax"),
+      adapter_config: { error_diagnostics: { request_id_header: "x-video-request-id" } },
       base_url: h.mockUrl,
       api_key: "sk-bill-video",
     });

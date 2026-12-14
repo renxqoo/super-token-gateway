@@ -55,27 +55,43 @@ export function isProviderRuleHeader(
   return true;
 }
 
+export function isForbiddenPathSegment(segment: string): boolean {
+  return FORBIDDEN_SEGMENTS.has(segment);
+}
+
 export function assertSafeFieldPath(path: string): string[] {
   if (!SAFE_PATH_RE.test(path)) {
     throw new Error(`Invalid field path: ${path}`);
   }
   const parts = path.split(".");
   for (const seg of parts) {
-    if (FORBIDDEN_SEGMENTS.has(seg)) {
+    if (isForbiddenPathSegment(seg)) {
       throw new Error(`Forbidden field path segment: ${seg}`);
     }
   }
   return parts;
 }
 
+function hasAsciiControlChar(value: string): boolean {
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i);
+    if (code < 0x20 || code === 0x7f) return true;
+  }
+  return false;
+}
+
+const UNSAFE_ENCODED_PATH_RE =
+  /(?:^|\/)(?:%2e|(?:%2e|\.)(?:%2e|\.))(?=\/|$|[?#])|%5c|%(?:0[0-9a-f]|1[0-9a-f]|7f)/i;
+
 export function assertSafeRelativePath(path: string): string {
   if (
     !path.startsWith("/") ||
     path.includes("://") ||
     path.includes("..") ||
-    path.includes("\r") ||
-    path.includes("\n") ||
-    path.includes("\0") ||
+    path.includes("\\") ||
+    path.includes("#") ||
+    hasAsciiControlChar(path) ||
+    UNSAFE_ENCODED_PATH_RE.test(path) ||
     path.startsWith("//")
   ) {
     throw new Error(`Unsafe provider relative path: ${path}`);

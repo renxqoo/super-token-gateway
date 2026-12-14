@@ -1,5 +1,10 @@
 import { ModelError, optionalObject } from "../values/errors.ts";
-import type { Operation, Usage, UsageDialect } from "../values/vocabulary.ts";
+import {
+  isAudioResponse,
+  type Operation,
+  type Usage,
+  type UsageDialect,
+} from "../values/vocabulary.ts";
 import { createOpenAIStreamTotals } from "../protocol/stream-openai-totals.ts";
 import { extractStreamUsage, openAIStreamUsageTotal } from "../protocol/usage.ts";
 import type { SSEEvent } from "../protocol/sse.ts";
@@ -69,7 +74,7 @@ export function hasProviderResult(
     switch (operation) {
       case "speech":
       case "music":
-        return mime.startsWith("audio/") || mime === "application/octet-stream";
+        return isAudioResponse(operation, mime);
       case "images":
       case "image_edits":
         return mime.startsWith("image/") || mime === "application/octet-stream";

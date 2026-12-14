@@ -1,6 +1,6 @@
 {
   "name": "deepseek-anthropic",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "capability": "PROVIDER",
   "kind": "DECLARATIVE",
   "provider_config": {
@@ -13,6 +13,13 @@
     },
     "extra_headers": {
       "anthropic-version": "2023-06-01"
+    },
+    "model_list_probe": {
+      "path": "/models",
+      "origin_relative": true,
+      "auth": {
+        "scheme": "bearer"
+      }
     },
     "backfill_missing_reasoning_on_tool_turns": true,
     "strip_custom_tool_type": true,

@@ -4,6 +4,7 @@ import type { Protocol } from "@gateway/ai/values";
 import {
   evaluateErrorRules,
   classifyProviderResponseError,
+  hasAdaptedStreamContent,
   hasSseSubstantiveContent,
   isNamedStreamFailure,
   matchesMediaStreamTerminal,
@@ -21,7 +22,7 @@ import { observeLogicalRejection } from "./logical-rejection.ts";
 import type { AttemptContext, RetryAttempt } from "../host.ts";
 import type { ProviderErrorDetail } from "../observation.ts";
 import { localFaultError } from "../outcome.ts";
-import { hasAdaptedStreamContent, openProviderStream } from "./provider-stream.ts";
+import { openProviderStream } from "./provider-stream.ts";
 
 export type WasmPrelude = {
   event: string;

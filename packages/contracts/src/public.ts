@@ -6,14 +6,14 @@ import {
   type AdaptiveRoutingSetting,
 } from "@gateway/kernel";
 import type { RequestPolicy } from "@gateway/ai";
-import { dimensions } from "@gateway/ai/values";
+import { dimensions, protocols, usageAliasTargets } from "@gateway/ai/values";
 import { atomsSchema, currencySchema, quantityStringSchema } from "./billing.ts";
 
 export const PLAYGROUND_PROXY_HEADER = "x-gateway-playground-proxy";
 export const ADMIN_PLAYGROUND_SCOPE = "admin";
 
 const positiveInteger = z.string().regex(/^[1-9][0-9]{0,37}$/);
-const adaptiveRoutingOperationEnum = z.enum(["chat", "responses", "messages", "gemini"]);
+const adaptiveRoutingOperationEnum = z.enum(protocols);
 const adaptiveRoutingPresetEnum = z.enum([
   "agent_cache_shield",
   "balanced",
@@ -190,15 +190,10 @@ export const upstreamParameterPolicySchema = parameterPolicySchema.extend({
 });
 export const requestPolicySchema = parameterPolicySchema.extend({
   conversion_mode: z.enum(["strict", "compat"]).optional(),
-  upstream: z
-    .partialRecord(
-      z.enum(["chat", "responses", "messages", "gemini"]),
-      upstreamParameterPolicySchema,
-    )
-    .optional(),
+  upstream: z.partialRecord(z.enum(protocols), upstreamParameterPolicySchema).optional(),
 }) satisfies z.ZodType<RequestPolicy>;
 export const usageSchema = z
-  .partialRecord(z.enum([...dimensions, "reasoning_tokens"]), quantityStringSchema)
+  .partialRecord(z.enum(usageAliasTargets), quantityStringSchema)
   .superRefine((usage, context) => {
     try {
       validateUsage(usage);

@@ -1,4 +1,4 @@
-import type { ReasoningProfile } from "../provider/config.ts";
+import type { MessagesCompatConfig, ReasoningProfile } from "../provider/config.ts";
 import type { AudioInputFormat, Protocol } from "../values/vocabulary.ts";
 import type { AudioInputPart } from "./request-audio.ts";
 import type { GeminiThinkingConfig } from "./request-reasoning.ts";
@@ -6,8 +6,6 @@ import type { ResponsesToolBindings } from "./responses-tools.ts";
 
 export type ConversionMode = "strict" | "compat";
 export type ThinkingDisplay = "summarized" | "omitted";
-
-export const DSH_PLUGIN_PACKAGES_FIELD = "dsh_plugin_packages";
 
 const chatMessageFields = [
   "role",
@@ -18,6 +16,15 @@ const chatMessageFields = [
   "reasoning_content",
 ];
 const chatAssistantMessageFields = [...chatMessageFields, "refusal", "annotations", "logprobs"];
+
+export function isChatReasoningField(field: string | undefined): field is string {
+  return (
+    !!field &&
+    !field.includes(".") &&
+    (field === "reasoning_content" || !chatAssistantMessageFields.includes(field))
+  );
+}
+
 const messagesFields = ["role", "content"];
 const geminiFields = ["role", "parts"];
 const responsesMessageFields = ["type", "id", "role", "content", "status"];
@@ -281,16 +288,16 @@ export const COMPAT_DROP_TOP_LEVEL: Record<Protocol, ReadonlySet<string>> = {
   ]),
 };
 
-export function isKnownRequestParameter(field: string): boolean {
+export function isKnownRequestParameter(field: string, extraFields?: readonly string[]): boolean {
   return (
-    field === DSH_PLUGIN_PACKAGES_FIELD ||
+    Boolean(extraFields?.includes(field)) ||
     Object.values(requestFields).some((fields) => fields.has(field)) ||
     Object.values(COMPAT_DROP_TOP_LEVEL).some((fields) => fields.has(field))
   );
 }
 
 export type DecodeRequestOptions = {
-  deepSeekMessages?: boolean;
+  messagesCompat?: MessagesCompatConfig;
   mode?: ConversionMode;
   onFieldDropped?: (field: string, metricField?: string) => void;
   onFieldRejected?: (field: string) => void;
@@ -346,7 +353,7 @@ type OutputFormat =
     };
 
 export interface NormalRequest {
-  deepSeekReasoningHistory?: true;
+  prefixReasoningHistory?: true;
   responsesToolBindings?: ResponsesToolBindings;
   messages: Message[];
   tools: Tool[];

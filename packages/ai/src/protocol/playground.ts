@@ -1,5 +1,6 @@
 import { optionalObject, text } from "../values/errors.ts";
 import {
+  isAudioResponse,
   isConversationalOperation,
   type Operation,
   type PlaygroundOperation,
@@ -257,6 +258,123 @@ export const playgroundLabels = {
   rerank: "语义重排",
 } as const satisfies Record<PlaygroundOperation, string>;
 
+export function playgroundProtocolHeaders(operation: Operation): Record<string, string> {
+  return operation === "messages" ? { "anthropic-version": "2023-06-01" } : {};
+}
+
+export function preparePlaygroundForwardBody(
+  operation: PlaygroundOperation,
+  model: string,
+  body: Record<string, unknown>,
+  stream?: boolean,
+): Record<string, unknown> {
+  if (operation === "gemini") {
+    const { stream: _, model: _model, ...geminiBody } = body;
+    return geminiBody;
+  }
+  return {
+    ...body,
+    ...(isConversationalOperation(operation) && stream !== undefined ? { stream } : {}),
+    model,
+  };
+}
+
+export function playgroundExampleBody(operation: Operation): Record<string, unknown> {
+  switch (operation) {
+    case "chat":
+      return { messages: [{ role: "user", content: "你好" }] };
+    case "responses":
+      return { input: "你好" };
+    case "messages":
+      return { max_tokens: 256, messages: [{ role: "user", content: "你好" }] };
+    case "gemini":
+      return { contents: [{ role: "user", parts: [{ text: "你好" }] }] };
+    case "completions":
+      return { prompt: "你好", max_tokens: 64 };
+    case "embeddings":
+    case "moderations":
+      return { input: "你好" };
+    case "images":
+    case "image_edits":
+    case "music":
+      return { prompt: "你好" };
+    case "videos":
+      return { prompt: "你好", ratio: "16:9" };
+    case "speech":
+      return { input: "你好", response_format: "mp3" };
+    case "rerank":
+      return { query: "你好", documents: ["示例文档"] };
+    default:
+      return {};
+  }
+}
+
+function shellSingleQuote(value: string): string {
+  const clean = value.replace(/[\r\n\0]/g, "");
+  return `'${clean.replaceAll("'", "'\\''")}'`;
+}
+
+function shellDoubleQuoteLiteral(input: string): string {
+  return input.replace(/[\r\n\0]/g, "").replace(/[\\"`$]/g, "\\$&");
+}
+
+const AUTH_PLACEHOLDER_HEADERS = new Set(["authorization", "x-api-key", "x-goog-api-key"]);
+
+function shellDoubleQuoteHeader(name: string, value: string): string {
+  const cleanValue = value.replace(/[\r\n\0]/g, "");
+  const formattedValue =
+    AUTH_PLACEHOLDER_HEADERS.has(name.toLowerCase()) &&
+    /^(?:Bearer )?\$[A-Z_][A-Z0-9_]*$/.test(cleanValue)
+      ? cleanValue
+      : shellDoubleQuoteLiteral(cleanValue);
+  return `"${shellDoubleQuoteLiteral(name)}: ${formattedValue}"`;
+}
+
+export function buildPlaygroundCurl(options: {
+  url: string;
+  authHeaders: Record<string, string>;
+  operation: PlaygroundOperation;
+  model: string;
+  systemPrompt?: string;
+  history?: readonly PlaygroundTurn[];
+  userPrompt?: string;
+  maxTokens?: number;
+  temperature?: number;
+  stream?: boolean;
+  body?: Record<string, unknown>;
+  outputFile?: string;
+}): string {
+  const payload =
+    options.body ??
+    buildPlaygroundRequest({
+      operation: options.operation,
+      model: options.model,
+      systemPrompt: options.systemPrompt ?? "",
+      ...(options.history ? { history: options.history } : {}),
+      userPrompt: options.userPrompt ?? "",
+      maxTokens: options.maxTokens ?? 512,
+      temperature: options.temperature ?? 0.7,
+      stream: options.stream === true && isConversationalOperation(options.operation),
+    });
+  const headers: Record<string, string> = {};
+  for (const [name, value] of Object.entries(options.authHeaders)) {
+    headers[name.toLowerCase() === "authorization" ? "Authorization" : name] = value;
+  }
+  for (const [name, value] of Object.entries(playgroundProtocolHeaders(options.operation))) {
+    headers[name] = value;
+  }
+  headers["Content-Type"] = "application/json";
+  const lines = [
+    `curl -X POST ${shellSingleQuote(options.url)}`,
+    ...Object.entries(headers).map(
+      ([name, value]) => `  -H ${shellDoubleQuoteHeader(name, value)}`,
+    ),
+    `  -d ${shellSingleQuote(JSON.stringify(payload))}`,
+    ...(options.outputFile ? [`  --output ${shellSingleQuote(options.outputFile)}`] : []),
+  ];
+  return lines.join(" \\\n");
+}
+
 export type PlaygroundRequest = {
   protocol: PlaygroundOperation;
   model: string;
@@ -358,9 +476,9 @@ export async function runPlayground(options: {
     } catch {}
     throw new Error(`HTTP ${response.status}: ${message}`);
   }
-  if (operation === "speech") {
+  if (isAudioResponse(operation, response.headers.get("content-type") ?? "")) {
     const audio = await response.blob();
-    signal.throwIfAborted();
+    requestSignal.throwIfAborted();
     return {
       meta,
       elapsedMs: elapsed(),

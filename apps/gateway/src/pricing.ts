@@ -27,13 +27,13 @@ import {
   type RouteRecord,
 } from "@gateway/ledger";
 import {
-  plannedProtocol,
+  bindingExtractsHostedTool,
   MeteredRequestError,
   type HostedToolLimits,
   type MeteredRequestSignals,
   type MeteredValidationOptions,
 } from "@gateway/ai";
-import { routeBinding } from "./inference/provider-binding.ts";
+import { tryRouteBinding } from "./inference/provider-binding.ts";
 import { LruMap, type HydratedCandidate } from "./proxy-state.ts";
 
 export type EffectiveCustomerPrice = {
@@ -256,30 +256,8 @@ function routeExtractsHostedTool(
   toolDim: HostedToolDimension,
   isStream?: boolean,
 ): boolean {
-  const binding = channel ? routeBinding(snap, channel, route) : undefined;
-  if (!binding) return false;
-  const { resolved, overrides } = binding;
-  if (resolved.kind === "WASM") {
-    if (!resolved.config.grants?.includes("extract_usage")) return false;
-    if (isStream === true) return resolved.config.hooks.includes("adapt_stream_event");
-    if (isStream === false) return resolved.config.hooks.includes("adapt_response");
-    return (
-      resolved.config.hooks.includes("adapt_response") &&
-      resolved.config.hooks.includes("adapt_stream_event")
-    );
-  }
-  if (overrides.usage_aliases.some((alias) => alias.target === toolDim)) return true;
-  const upstreamProto = plannedProtocol(binding, operation, isStream ?? false);
-  const usageDialect = resolved.config.usage_dialect;
-  if (upstreamProto === "responses" && usageDialect === "openai") return true;
-  if (
-    upstreamProto === "messages" &&
-    usageDialect === "anthropic" &&
-    toolDim !== "file_search_calls"
-  ) {
-    return true;
-  }
-  return false;
+  const binding = channel ? tryRouteBinding(snap, channel, route) : undefined;
+  return binding !== undefined && bindingExtractsHostedTool(binding, operation, toolDim, isStream);
 }
 
 export function hasPricedDimensionInPriceVersion(

@@ -16,7 +16,7 @@ import type { AdaptiveRoutingStats } from "../adaptive-routing-stats.ts";
 import type { ChannelHealthCollector } from "../channel-health-collector.ts";
 import type { HydratedCandidate } from "../proxy-state.ts";
 import type { AdaptiveDecision } from "../routing-metrics.ts";
-import { estimateTextChatInput, requestCharacters } from "@gateway/ai";
+import { estimateTextChatInput, estimateTokensFromChars, requestCharacters } from "@gateway/ai";
 import { adaptiveRouteProfile } from "./provider-binding.ts";
 import {
   defaultRouteAttempts,
@@ -223,7 +223,7 @@ export function adaptiveOrdering(
           } else {
             estimate = initialChars ?? requestCharacters(operation, clientBody);
           }
-          inputTokensNum = estimate === undefined ? null : Math.max(1, Math.ceil(estimate / 4));
+          inputTokensNum = estimate === undefined ? null : estimateTokensFromChars(estimate);
         }
         if (inputTokensNum === null) {
           observe("incomparable");

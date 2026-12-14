@@ -3,7 +3,7 @@ import type { BuiltinProviderDefinition } from "./types.ts";
 
 export const deepseek = {
   name: "deepseek",
-  version: "1.4.0",
+  version: "1.5.0",
   description:
     "DeepSeek provider converting max_completion_tokens to max_tokens with cache hit usage mapping and tool-turn reasoning backfill.",
   provider_config: {
@@ -17,6 +17,11 @@ export const deepseek = {
       thinking: [null, { type: "disabled" }, { type: "enabled" }],
     },
     backfill_missing_reasoning_on_tool_turns: true,
+    messages_compat: {
+      envelope_field: "dsh_plugin_packages",
+      effort_values: ["low", "high", "max"],
+      prefix_reasoning_history: true,
+    },
     model_profiles: {
       "deepseek-flash": {
         reasoning_by_protocol: {

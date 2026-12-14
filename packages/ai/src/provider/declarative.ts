@@ -4,6 +4,7 @@ import { ModelError, isPlainObject, optionalObject } from "../values/errors.ts";
 import { isNamedStreamFailure } from "../protocol/finish.ts";
 import type { Protocol, Usage, UsageCachePartition } from "../values/vocabulary.ts";
 import { compareExactNumber } from "../protocol/policy.ts";
+import { coerceInteger } from "../values/numbers.ts";
 import {
   clearExactProperty,
   copyExact,
@@ -13,10 +14,12 @@ import {
 } from "../protocol/json.ts";
 import { readUsageQuantity, retainInputEvidence, validateUsageObject } from "../protocol/usage.ts";
 import type {
+  BinaryResponseConfig,
   BodyTransformRule,
   DeclarativeProviderConfig,
   EndpointTemplate,
   ErrorMatchRule,
+  MessagesCompatConfig,
   ProviderAdapterOverrides,
   ProviderErrorDiagnostics,
   ResponseTransformRule,
@@ -33,6 +36,20 @@ export function getAtPath(obj: unknown, parts: readonly string[]): unknown {
     cur = (cur as Record<string, unknown>)[seg];
   }
   return cur;
+}
+
+export function literalAtPath(body: unknown, path: readonly string[]): string | undefined {
+  const parent = getAtPath(body, path.slice(0, -1));
+  return parent !== null && typeof parent === "object"
+    ? numberLiteral(parent, path.at(-1)!)
+    : undefined;
+}
+
+export function matchesField(body: unknown, path: readonly string[], expected: unknown): boolean {
+  if (getAtPath(body, path) !== expected) return false;
+  if (typeof expected !== "number") return true;
+  const literal = literalAtPath(body, path);
+  return literal === undefined || compareExactNumber(literal, expected) === 0;
 }
 
 export function setAtPath(
@@ -85,6 +102,18 @@ export function deleteAtPath(root: Record<string, unknown>, parts: readonly stri
   delete cur[key];
 }
 
+function isUnset(value: unknown): boolean {
+  return value === undefined || value === null;
+}
+
+function isStrictPathPrefix(prefix: readonly string[], target: readonly string[]): boolean {
+  if (prefix.length >= target.length) return false;
+  for (let i = 0; i < prefix.length; i++) {
+    if (prefix[i] !== target[i]) return false;
+  }
+  return true;
+}
+
 function moveAtPath(
   root: Record<string, unknown>,
   from: string,
@@ -96,15 +125,16 @@ function moveAtPath(
   if (from === to) return;
   const value = getAtPath(root, fromParts);
   if (value === undefined) return;
-  if (overwrite || getAtPath(root, toParts) === undefined) {
-    const parent = getAtPath(root, fromParts.slice(0, -1));
-    const literal =
-      typeof value === "number" && parent !== null && typeof parent === "object"
-        ? numberLiteral(parent, fromParts.at(-1)!)
-        : undefined;
+  const willWrite = overwrite || isUnset(getAtPath(root, toParts));
+  if (willWrite) {
+    const literal = typeof value === "number" ? literalAtPath(root, fromParts) : undefined;
+    deleteAtPath(root, fromParts);
     setAtPath(root, toParts, value, literal);
+    return;
   }
-  deleteAtPath(root, fromParts);
+  if (!isStrictPathPrefix(fromParts, toParts)) {
+    deleteAtPath(root, fromParts);
+  }
 }
 
 type MediaStreamTerminal =
@@ -118,7 +148,20 @@ export function matchesMediaStreamTerminal(
   if (!terminal) return false;
   return "event" in terminal
     ? terminal.event === event
-    : getAtPath(body, terminal.parts) === terminal.equals;
+    : matchesField(body, terminal.parts, terminal.equals);
+}
+
+export function mergeErrorDiagnostics(
+  base: ProviderErrorDiagnostics | undefined,
+  override: ProviderErrorDiagnostics | undefined,
+): ProviderErrorDiagnostics | undefined {
+  if (!base || !override) return override ?? base;
+  const merged = { ...base, ...override };
+  if (override.code_path && override.code_path !== base.code_path) {
+    if (!override.ok_values) delete merged.ok_values;
+    if (!override.summaries) delete merged.summaries;
+  }
+  return merged;
 }
 
 export function mergeAdapterOverrides(
@@ -142,7 +185,8 @@ export function mergeAdapterOverrides(
   media_stream_image?: { event: string; parts?: string[] };
   backfill_missing_reasoning_on_tool_turns?: boolean;
   strip_custom_tool_type?: boolean;
-  media_dialect?: "minimax";
+  messages_compat?: MessagesCompatConfig;
+  binary_response?: BinaryResponseConfig;
 } {
   const extra_headers: Record<string, string> = {
     ...base.extra_headers,
@@ -178,8 +222,10 @@ export function mergeAdapterOverrides(
     ...(channelConfig?.error_rules ?? []),
     ...(routeOverrides?.error_rules ?? []),
   ];
-  const errorDiagnostics =
-    routeOverrides?.error_diagnostics ?? channelConfig?.error_diagnostics ?? base.error_diagnostics;
+  const errorDiagnostics = mergeErrorDiagnostics(
+    mergeErrorDiagnostics(base.error_diagnostics, channelConfig?.error_diagnostics),
+    routeOverrides?.error_diagnostics,
+  );
   const usage_aliases: UsageAliasRule[] = [
     ...(base.usage_aliases ?? []),
     ...(channelConfig?.usage_aliases ?? []),
@@ -207,13 +253,22 @@ export function mergeAdapterOverrides(
     routeOverrides?.strip_custom_tool_type ??
     channelConfig?.strip_custom_tool_type ??
     base.strip_custom_tool_type;
-  const mediaDialect =
-    routeOverrides?.media_dialect ?? channelConfig?.media_dialect ?? base.media_dialect;
-  const pricingPaths = Object.entries({
-    ...base.pricing_attribute_paths,
-    ...channelConfig?.pricing_attribute_paths,
-    ...routeOverrides?.pricing_attribute_paths,
-  });
+  const messagesCompat =
+    routeOverrides?.messages_compat ?? channelConfig?.messages_compat ?? base.messages_compat;
+  const binaryResponse =
+    routeOverrides?.binary_response ?? channelConfig?.binary_response ?? base.binary_response;
+  const mergedPricingPaths: Record<string, string> = {};
+  for (const source of [
+    base.pricing_attribute_paths,
+    channelConfig?.pricing_attribute_paths,
+    routeOverrides?.pricing_attribute_paths,
+  ]) {
+    if (!source) continue;
+    for (const [attribute, path] of Object.entries(source)) {
+      if (path !== undefined) mergedPricingPaths[attribute] = path;
+    }
+  }
+  const pricingPaths = Object.entries(mergedPricingPaths);
   return {
     extra_headers,
     query_params,
@@ -248,7 +303,8 @@ export function mergeAdapterOverrides(
       : {}),
     ...(backfillMissingReasoning ? { backfill_missing_reasoning_on_tool_turns: true } : {}),
     ...(stripCustomTool ? { strip_custom_tool_type: true } : {}),
-    ...(mediaDialect ? { media_dialect: mediaDialect } : {}),
+    ...(messagesCompat ? { messages_compat: messagesCompat } : {}),
+    ...(binaryResponse ? { binary_response: binaryResponse } : {}),
   };
 }
 
@@ -271,7 +327,7 @@ export function applyBodyTransforms(
       }
       case "set_default": {
         const parts = assertSafeFieldPath(rule.path);
-        if (getAtPath(out, parts) === undefined) {
+        if (isUnset(getAtPath(out, parts))) {
           setAtPath(out, parts, structuredClone(rule.value));
         }
         break;
@@ -283,33 +339,113 @@ export function applyBodyTransforms(
       }
       case "clamp": {
         const parts = assertSafeFieldPath(rule.path);
+        const targetParts = rule.to ? assertSafeFieldPath(rule.to) : parts;
+        if (
+          rule.overwrite === false &&
+          rule.to !== undefined &&
+          rule.to !== rule.path &&
+          !isUnset(getAtPath(out, targetParts))
+        ) {
+          break;
+        }
         const cur = getAtPath(out, parts);
         if (typeof cur === "number" && Number.isFinite(cur)) {
-          const parent = parts.length === 1 ? out : getAtPath(out, parts.slice(0, -1));
-          const literal =
-            parent !== null && typeof parent === "object"
-              ? numberLiteral(parent, parts.at(-1)!)
-              : undefined;
+          const literal = literalAtPath(out, parts);
           if (literal !== undefined) {
             if (rule.min !== undefined && compareExactNumber(literal, rule.min) < 0) {
-              setAtPath(out, parts, rule.min);
+              setAtPath(out, targetParts, rule.min);
             } else if (rule.max !== undefined && compareExactNumber(literal, rule.max) > 0) {
-              setAtPath(out, parts, rule.max);
+              setAtPath(out, targetParts, rule.max);
+            } else if (rule.to) {
+              setAtPath(out, targetParts, cur, literal);
             }
           } else {
             let next = cur;
             if (rule.min !== undefined && next < rule.min) next = rule.min;
             if (rule.max !== undefined && next > rule.max) next = rule.max;
-            if (next !== cur) setAtPath(out, parts, next);
+            if (rule.to || next !== cur) setAtPath(out, targetParts, next);
           }
+        } else if (rule.default !== undefined) {
+          let fallback = rule.default;
+          if (rule.min !== undefined && fallback < rule.min) fallback = rule.min;
+          if (rule.max !== undefined && fallback > rule.max) fallback = rule.max;
+          setAtPath(out, targetParts, fallback);
         }
         break;
       }
       case "delete_if_equals": {
         const parts = assertSafeFieldPath(rule.path);
-        if (getAtPath(out, parts) === rule.value) {
+        if (matchesField(out, parts, rule.value)) {
           deleteAtPath(out, parts);
         }
+        break;
+      }
+      case "map_value": {
+        const fromParts = assertSafeFieldPath(rule.from);
+        const toParts = assertSafeFieldPath(rule.to);
+        if (rule.overwrite === false && !isUnset(getAtPath(out, toParts))) break;
+        const raw = getAtPath(out, fromParts);
+        if (typeof raw === "string") {
+          const trimmed = raw.trim();
+          const key = rule.case_insensitive ? trimmed.toLowerCase() : trimmed;
+          let mapped: string | number | boolean | undefined;
+          if (Object.hasOwn(rule.map, key)) {
+            mapped = rule.map[key];
+          } else if (rule.case_insensitive) {
+            for (const [entryKey, entryValue] of Object.entries(rule.map)) {
+              if (entryKey.toLowerCase() === key) {
+                mapped = entryValue;
+                break;
+              }
+            }
+          }
+          if (mapped !== undefined) {
+            setAtPath(out, toParts, mapped);
+          } else if (rule.fallback === "source") {
+            const next = trimmed || rule.default;
+            if (next !== undefined) setAtPath(out, toParts, next);
+          } else if (rule.fallback === "default" && rule.default !== undefined) {
+            setAtPath(out, toParts, rule.default);
+          }
+        } else if (
+          (rule.fallback === "default" || rule.fallback === "source") &&
+          rule.default !== undefined
+        ) {
+          setAtPath(out, toParts, rule.default);
+        }
+        break;
+      }
+      case "coerce_integer": {
+        const fromParts = assertSafeFieldPath(rule.from);
+        const toParts = assertSafeFieldPath(rule.to);
+        if (rule.overwrite === false && !isUnset(getAtPath(out, toParts))) break;
+        const raw = getAtPath(out, fromParts);
+        const literal = typeof raw === "number" ? literalAtPath(out, fromParts) : undefined;
+        const value = coerceInteger(raw, literal, rule.round !== false);
+        if (value === undefined) break;
+        if (rule.min !== undefined && value < rule.min) break;
+        if (rule.max !== undefined && value > rule.max) break;
+        setAtPath(out, toParts, value);
+        break;
+      }
+      case "build_array": {
+        const toParts = assertSafeFieldPath(rule.to);
+        if (rule.overwrite === false && !isUnset(getAtPath(out, toParts))) break;
+        const built: Record<string, unknown>[] = [];
+        let valid = true;
+        for (const item of rule.items) {
+          const raw = getAtPath(out, assertSafeFieldPath(item.from));
+          const str = typeof raw === "string" ? (item.trim ? raw.trim() : raw) : "";
+          if (typeof raw !== "string" || (item.trim && str.length === 0)) {
+            if (item.optional) continue;
+            valid = false;
+            break;
+          }
+          const entry = structuredClone(item.template);
+          setAtPath(entry, assertSafeFieldPath(item.value_path), str);
+          built.push(entry);
+        }
+        if (valid && built.length > 0) setAtPath(out, toParts, built);
         break;
       }
     }
@@ -502,9 +638,11 @@ export function describeProviderError(
     Object.hasOwn(summaries, code) ? { code, summary: summaries[code]! } : undefined;
   const fromHeader = typeof headerCode === "string" ? lookup(headerCode) : undefined;
   if (fromHeader || !config.code_path) return fromHeader;
-  const value = getAtPath(body, assertSafeFieldPath(config.code_path));
+  const path = assertSafeFieldPath(config.code_path);
+  const value = getAtPath(body, path);
   if (typeof value === "string") return lookup(value);
-  if (typeof value === "number" && Number.isSafeInteger(value)) return lookup(String(value));
+  if (typeof value === "number" && Number.isSafeInteger(value) && !literalAtPath(body, path))
+    return lookup(String(value));
   return undefined;
 }
 
@@ -522,12 +660,15 @@ export function evaluateErrorRules(
     const path = assertSafeFieldPath(rule.path);
     const val = getAtPath(body, path);
     if (val === undefined) continue;
-    let matched = false;
-    if (rule.equals !== undefined && val === rule.equals) matched = true;
-    else if (rule.not_equals !== undefined && val !== rule.not_equals) matched = true;
-    else if (rule.in !== undefined && rule.in.includes(val as string | number)) matched = true;
-    else if (rule.regex !== undefined && typeof val === "string") {
-      if (rule.regex.length <= 128 && new RegExp(rule.regex).test(val)) matched = true;
+    const exactMatch =
+      (rule.equals !== undefined && matchesField(body, path, rule.equals)) ||
+      (rule.in?.includes(val as string | number) && matchesField(body, path, val));
+    let matched =
+      exactMatch ||
+      (rule.not_equals !== undefined && val !== null && !matchesField(body, path, rule.not_equals));
+    if (!matched && rule.regex !== undefined && typeof val === "string") {
+      if (rule.regex.length <= 128 && val.length <= 4096 && new RegExp(rule.regex).test(val))
+        matched = true;
     }
     if (!matched) continue;
     const msgVal = rule.message_path
@@ -543,17 +684,10 @@ export function evaluateErrorRules(
           ? Math.round(Number(raVal.trim()) * 1000)
           : undefined;
     const retryAfterMs = rawMs !== undefined && Number.isFinite(rawMs) ? rawMs : undefined;
-    const evidenceParent = typeof val === "number" ? getAtPath(body, path.slice(0, -1)) : null;
     const exactEvidence =
       typeof val !== "number" ||
-      (Number.isSafeInteger(val) &&
-        typeof evidenceParent === "object" &&
-        evidenceParent !== null &&
-        numberLiteral(evidenceParent, path.at(-1)!) === undefined);
-    const configuredCode =
-      val === rule.equals ||
-      rule.in?.includes(val as string | number) ||
-      (rule.path === "base_resp.status_code" && typeof val === "number");
+      (Number.isSafeInteger(val) && literalAtPath(body, path) === undefined);
+    const configuredCode = exactMatch || (rule.not_equals !== undefined && typeof val === "number");
     return {
       retry_kind: rule.retry_kind,
       ...(rule.health_scope ? { health_scope: rule.health_scope } : {}),

@@ -19,6 +19,7 @@ export function annotateProviderParameterError(
   revision: string,
   stage: "request_prepare" | "outbound_validation",
   rejectedField?: string,
+  extraKnownFields?: readonly string[],
 ): unknown {
   if (
     !target ||
@@ -40,7 +41,8 @@ export function annotateProviderParameterError(
   )
     return error;
   const root = field?.split(".")[0];
-  const safeField = root && isKnownRequestParameter(root) ? `; field=${root}` : "";
+  const safeField =
+    root && isKnownRequestParameter(root, extraKnownFields) ? `; field=${root}` : "";
   return new ProviderParameterError(
     error,
     `Parameter compatibility; source=${source}; target=${target}; revision=${revision}; stage=${stage}${safeField}`,

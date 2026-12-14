@@ -13,6 +13,7 @@ import {
   loadConfigFromEnv,
 } from "../config.ts";
 import { routeEnforcesOutputBound, routeMinOutputTokens } from "../inference/output-clamping.ts";
+import { usesSharedMessageConversion } from "../inference/provider-binding.ts";
 import { sourceFrames } from "./conversation-moderation-fixture.ts";
 import { makeConfig, makeFakeDeps } from "./proxy-fixture.ts";
 
@@ -228,6 +229,20 @@ test("explicitThinkingMinOutputTokens ignores extended literals, MAX_SAFE_INTEGE
     },
   };
   expect(routeMinOutputTokens(fx.snap, channel, rangedRoute, "chat", false, {})).toBe(1024);
+
+  const malformedRoute = {
+    ...fx.route,
+    adapter_overrides: {
+      pricing_attribute_paths: { voice: "__proto__.bad" },
+    },
+  };
+  expect(usesSharedMessageConversion(fx.snap, channel, malformedRoute, "chat", false)).toBe(false);
+  expect(routeEnforcesOutputBound(fx.snap, channel, malformedRoute, "chat", false)).toBe(false);
+  expect(routeEnforcesOutputBound(fx.snap, channel, malformedRoute, "embeddings", false)).toBe(
+    false,
+  );
+  expect(routeMinOutputTokens(fx.snap, channel, malformedRoute, "chat", false, {})).toBe(0);
+  expect(routeMinOutputTokens(fx.snap, channel, malformedRoute, "embeddings", false, {})).toBe(0);
 });
 
 test.each([

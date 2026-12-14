@@ -481,6 +481,23 @@ export const encodeSSE = (data: unknown, event?: string): Uint8Array =>
         `${event ? `event: ${event}\n` : ""}data: ${typeof data === "string" ? data : stringifyExact(data)}\n\n`,
       );
 
+export function hasAdaptedStreamContent(
+  chunk: Record<string, unknown>,
+  protocol: Protocol,
+  chatReasoningPath?: readonly string[],
+): boolean {
+  return hasSseSubstantiveContent(
+    {
+      event: typeof chunk.type === "string" ? chunk.type : "message",
+      data: stringifyExact(chunk),
+      id: "",
+      wire: "",
+    },
+    protocol,
+    { chatReasoningPath },
+  );
+}
+
 export const STREAM_TERMINAL_BUFFER_BYTES = 2 * 1024 * 1024;
 
 export function createTerminalBuffer(maxBytes = STREAM_TERMINAL_BUFFER_BYTES) {

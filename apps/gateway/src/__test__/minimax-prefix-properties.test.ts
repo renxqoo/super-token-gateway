@@ -3,7 +3,7 @@ import { expect, test } from "bun:test";
 import type { DeclarativeProviderConfig } from "@gateway/ai";
 import anthropic from "../../../../plugins/minimax/minimax-anthropic.plugin.json";
 import openai from "../../../../plugins/minimax/minimax-openai.plugin.json";
-import { declarativeProviderConfigSchema } from "../internal-provider-schemas.ts";
+import { declarativeProviderConfigSchema } from "@gateway/contracts";
 import { invokeInference, jsonBody, messagesOkBody } from "./proxy-response-harness.ts";
 
 const configs = {

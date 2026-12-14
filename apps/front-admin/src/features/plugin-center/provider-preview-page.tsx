@@ -1,6 +1,14 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { z } from 'zod'
+import {
+  type Control,
+  type UseFormGetValues,
+  type UseFormSetValue,
+  useWatch,
+} from 'react-hook-form'
 import { pluginsApi } from '@/api'
+import { playgroundExampleBody } from '@gateway/ai/playground'
+import { type Operation } from '@gateway/ai/values'
 import { type JsonObject } from '@/api/shared'
 import {
   httpUrlSchema,
@@ -56,11 +64,35 @@ const optionalJsonKeys = [
   'mock_upstream_response',
 ] as const
 
-const exampleBody = JSON.stringify(
-  { messages: [{ role: 'user', content: '你好' }] },
-  null,
-  2
-)
+function formatExampleBody(operation: string): string {
+  return JSON.stringify(playgroundExampleBody(operation as Operation), null, 2)
+}
+
+const exampleBody = formatExampleBody('chat')
+
+function SyncOperationExampleBody({
+  control,
+  getValues,
+  setValue,
+}: {
+  control: Control<z.input<typeof schema>, unknown, z.output<typeof schema>>
+  getValues: UseFormGetValues<z.input<typeof schema>>
+  setValue: UseFormSetValue<z.input<typeof schema>>
+}) {
+  const operation = useWatch({ control, name: 'operation' })
+  const lastExample = useRef(exampleBody)
+  useEffect(() => {
+    const next = formatExampleBody(operation)
+    if (
+      getValues('client_body') === lastExample.current &&
+      next !== lastExample.current
+    ) {
+      setValue('client_body', next, { shouldDirty: false })
+    }
+    lastExample.current = next
+  }, [operation, getValues, setValue])
+  return null
+}
 
 function toPreviewInput(values: z.output<typeof schema>): JsonObject {
   const body: JsonObject = { ...values }
@@ -104,8 +136,13 @@ export function ProviderPreviewPage() {
             }}
             onDone={({ data }) => setResult(data)}
           >
-            {({ control }) => (
+            {({ control, getValues, setValue }) => (
               <>
+                <SyncOperationExampleBody
+                  control={control}
+                  getValues={getValues}
+                  setValue={setValue}
+                />
                 <TextField
                   control={control}
                   name='provider'

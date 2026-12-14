@@ -1,5 +1,6 @@
 import { ModelError, optionalObject, providerObject, text } from "../values/errors.ts";
-import { copyExact } from "./json.ts";
+import type { Operation } from "../values/vocabulary.ts";
+import { copyExact, stringifyExact } from "./json.ts";
 
 export function requireResponseText(value: unknown): string {
   if (typeof value !== "string")
@@ -105,4 +106,45 @@ export function readMessagesText(part: Record<string, unknown>, delta = false, c
     } as const;
   if (part.type === (delta ? "thinking_delta" : "thinking"))
     return { type: "reasoning", value: text(part.thinking) } as const;
+}
+
+function startsConversationUserTurn(raw: unknown): boolean {
+  const { role, content } = optionalObject(raw);
+  return (
+    role === "user" &&
+    (!Array.isArray(content) ||
+      !content.some((part) => optionalObject(part).type === "tool_result"))
+  );
+}
+
+export function compactConversationMiddle(
+  operation: Operation,
+  clientBody: Record<string, unknown>,
+  maxTotalChars = 160_000,
+): Record<string, unknown> {
+  if (operation !== "chat" && operation !== "messages") return clientBody;
+  if (!Array.isArray(clientBody.messages) || clientBody.messages.length <= 4) return clientBody;
+  const messages = clientBody.messages;
+  if (stringifyExact(messages).length <= maxTotalChars) return clientBody;
+
+  let firstUser = 0;
+  while (firstUser < messages.length) {
+    const role = optionalObject(messages[firstUser]).role;
+    if (role !== "system" && role !== "developer") break;
+    firstUser++;
+  }
+  if (!startsConversationUserTurn(messages[firstUser])) return clientBody;
+  const prefix = messages.slice(0, firstUser + 1);
+  let used = stringifyExact(prefix).length;
+  let suffixStart: number | undefined;
+  for (let i = messages.length - 1; i > firstUser; i--) {
+    used += stringifyExact(messages[i]).length + 1;
+    if (used > maxTotalChars && suffixStart !== undefined) break;
+    if (startsConversationUserTurn(messages[i])) suffixStart = i;
+  }
+  if (suffixStart === undefined || suffixStart === prefix.length) return clientBody;
+  return copyExact(clientBody, {
+    ...clientBody,
+    messages: [...prefix, ...messages.slice(suffixStart)],
+  });
 }

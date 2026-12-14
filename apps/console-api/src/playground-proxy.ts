@@ -5,11 +5,8 @@ import {
   publicApiKeyHeaders,
   publicInferencePath,
 } from "@gateway/contracts";
-import {
-  isConversationalOperation,
-  playgroundOperations,
-  type PlaygroundOperation,
-} from "@gateway/ai/values";
+import { playgroundProtocolHeaders, preparePlaygroundForwardBody } from "@gateway/ai/playground";
+import { playgroundOperations, type PlaygroundOperation } from "@gateway/ai/values";
 import { z } from "zod";
 
 export const playgroundKeySchema = z.string().trim().min(1).max(256);
@@ -41,15 +38,14 @@ export function resolvePlaygroundTarget(
   protocol: PlaygroundOperation,
   model: string,
   stream: boolean,
-): { url: string; headers: (apiKey: string) => Record<string, string>; injectModel: boolean } {
+): { url: string; headers: (apiKey: string) => Record<string, string> } {
   return {
     url: gatewayBaseUrl.replace(/\/+$/, "") + publicInferencePath(protocol, model, stream),
     headers: (apiKey) => ({
       ...publicApiKeyHeaders(protocol, apiKey),
-      ...(protocol === "messages" ? { "anthropic-version": "2023-06-01" } : {}),
+      ...playgroundProtocolHeaders(protocol),
       "content-type": "application/json",
     }),
-    injectModel: protocol !== "gemini",
   };
 }
 
@@ -71,16 +67,12 @@ export async function forwardPlaygroundRequest(input: {
     stream,
   );
   const started = performance.now();
-  const { stream: _, ...geminiBody } = input.body;
-  const payload = target.injectModel
-    ? {
-        ...input.body,
-        ...(isConversationalOperation(input.protocol) && input.stream !== undefined
-          ? { stream }
-          : {}),
-        model: input.model,
-      }
-    : geminiBody;
+  const payload = preparePlaygroundForwardBody(
+    input.protocol,
+    input.model,
+    input.body,
+    input.stream,
+  );
   const resp = await fetch(target.url, {
     method: "POST",
     headers: {

@@ -3,10 +3,10 @@ import { readFileSync } from "node:fs";
 import type { InferenceRequestLog } from "@gateway/ledger";
 import { type DeclarativeProviderConfig, previewProviderRequest } from "@gateway/ai";
 import {
-  adapterOverridesSchema,
+  channelAdapterConfigSchema,
   declarativeProviderConfigSchema,
   wasmProviderConfigSchema,
-} from "../internal-provider-schemas.ts";
+} from "@gateway/contracts";
 import { pluginReleaseSchema, upsertPluginSchema } from "../internal-plugin-schemas.ts";
 import { validatePluginRelease } from "../plugin-release-validation.ts";
 import { makeSnapshot } from "./proxy-fixture.ts";
@@ -427,7 +427,7 @@ test("registered aliases cannot replace protected semantics or bypass WASM's cli
     model_profile: profile(source, target),
   });
   expect(
-    adapterOverridesSchema.safeParse(overrides("sampling_temperature", "temperature")).success,
+    channelAdapterConfigSchema.safeParse(overrides("sampling_temperature", "temperature")).success,
   ).toBe(true);
   for (const [source, target] of [
     ["model", "temperature"],
@@ -436,7 +436,7 @@ test("registered aliases cannot replace protected semantics or bypass WASM's cli
     ["vendor_limit", "max_tokens"],
     ["vendor_tools", "tools"],
   ] as const) {
-    expect(adapterOverridesSchema.safeParse(overrides(source, target)).success).toBe(false);
+    expect(channelAdapterConfigSchema.safeParse(overrides(source, target)).success).toBe(false);
   }
   expect(
     wasmProviderConfigSchema.safeParse({

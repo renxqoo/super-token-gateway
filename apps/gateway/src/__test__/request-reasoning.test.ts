@@ -3,12 +3,12 @@ import {
   type DeclarativeProviderConfig,
   numberLiteral,
   parseClientJson,
+  parseGeminiActionPath,
   stringifyExact,
 } from "@gateway/ai";
 import { getBuiltinProvider } from "@gateway/plugin-engine";
-import { parseGeminiActionPath } from "../inference/http.ts";
 import { bodyForModel } from "../inference/routing-extensions.ts";
-import { declarativeProviderConfigSchema } from "../internal-provider-schemas.ts";
+import { declarativeProviderConfigSchema } from "@gateway/contracts";
 import { sourceFrames } from "./conversation-moderation-fixture.ts";
 import { invokeInference } from "./proxy-response-harness.ts";
 

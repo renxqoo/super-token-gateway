@@ -4,6 +4,7 @@ import {
   supplierSettlementSnapshot,
 } from "./authorization.ts";
 import {
+  estimateTokensFromChars,
   hasMessagePricingMismatch,
   inspectMeteredRequestSignals,
   measureReservationInput,
@@ -294,7 +295,7 @@ export class InferenceAccounting {
           authorizeMeasurement(customer, {
             ...measureReservationInput(operation, clientBody, initialChars),
             estimatedInputTokens:
-              initialChars === undefined ? undefined : Math.max(1, Math.ceil(initialChars / 4)),
+              initialChars === undefined ? undefined : estimateTokensFromChars(initialChars),
           }),
         ).amount_atoms,
       );

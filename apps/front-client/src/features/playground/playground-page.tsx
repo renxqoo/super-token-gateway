@@ -125,7 +125,13 @@ function ModelPickerField({
   )
 }
 
-export function PlaygroundPage({ initialModel }: { initialModel?: string }) {
+export function PlaygroundPage({
+  initialModel,
+  initialOperation,
+}: {
+  initialModel?: string
+  initialOperation?: PlaygroundOperation
+}) {
   const { billingAccountId, org } = useWorkspace()
   return (
     <AccountPlayground
@@ -133,6 +139,7 @@ export function PlaygroundPage({ initialModel }: { initialModel?: string }) {
       accountId={billingAccountId}
       role={org?.role ?? 'VIEWER'}
       initialModel={initialModel}
+      initialOperation={initialOperation}
     />
   )
 }
@@ -141,10 +148,12 @@ function AccountPlayground({
   accountId,
   role,
   initialModel,
+  initialOperation,
 }: {
   accountId: string | null
   role: string
   initialModel?: string
+  initialOperation?: PlaygroundOperation
 }) {
   const queryClient = useQueryClient()
   const canInvoke = ['OWNER', 'ADMIN', 'DEVELOPER'].includes(role)
@@ -162,7 +171,9 @@ function AccountPlayground({
     enabled: Boolean(accountId),
   })
 
-  const [protocol, setProtocol] = useState<PlaygroundOperation>('chat')
+  const [protocol, setProtocol] = useState<PlaygroundOperation>(
+    initialOperation ?? 'chat'
+  )
   const [selectedA, setModelA] = useState(initialModel || undefined)
   const [modelB, setModelB] = useState('')
   const [compareMode, setCompareMode] = useState(false)

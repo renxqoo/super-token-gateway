@@ -1,13 +1,19 @@
 import { isMultipartOperation, type PreparedUpstreamRequest } from "./payload.ts";
-import { adaptMinimaxSpeechResponse } from "./provider/compatibility.ts";
 import { isPlainObject, ModelError } from "./values/errors.ts";
+import { parseProviderJson } from "./protocol/json.ts";
 import { hasGeneratedResponseOutput } from "./protocol/review-response.ts";
-import { hasSseSubstantiveContent, type SSEEvent } from "./protocol/sse.ts";
+import {
+  classifyUpstreamErrorSubcode,
+  hasSseSubstantiveContent,
+  type SSEEvent,
+} from "./protocol/sse.ts";
 import { countImageArtifacts } from "./provider/media.ts";
 import { createProviderRelayStream } from "./provider/relay-stream.ts";
 import { isProviderFailureResponse } from "./protocol/response.ts";
 import { createProviderStream } from "./provider/stream.ts";
-import { wasmProviderError } from "./provider/declarative.ts";
+import { evaluateErrorRules, wasmProviderError } from "./provider/declarative.ts";
+import { assertSafeRelativePath } from "./provider/guards.ts";
+import { isBinaryStreamContentType } from "./provider/stream-framing.ts";
 import { extractUpstreamTaskId, interpretAsyncTaskPoll } from "./provider/async-tasks.ts";
 import {
   createProviderUnaryBody,
@@ -19,8 +25,17 @@ import type { Operation } from "./values/vocabulary.ts";
 import type { ProviderAdapterOverrides } from "./provider/config.ts";
 import { providerProbeSample } from "./provider/request.ts";
 import type { MergedProviderOverrides } from "./provider/request-config.ts";
-import type { ResolvedProvider, WasmProviderHooks } from "./provider/resolved.ts";
-import { compileProviderBinding, plannedProtocol, type ProviderBinding } from "./binding.ts";
+import {
+  hasWasmProviderHook,
+  type ResolvedProvider,
+  type WasmProviderHooks,
+} from "./provider/resolved.ts";
+import {
+  assertProviderDestination,
+  compileProviderBinding,
+  plannedProtocol,
+  type ProviderBinding,
+} from "./binding.ts";
 import { prepareUpstreamRequest } from "./plan.ts";
 import type { RequestSigner } from "./signer.ts";
 
@@ -61,12 +76,21 @@ const unsignedProbe: RequestSigner = {
   async sign() {},
 };
 
+export function resolveModelListProbe(
+  resolved: ResolvedProvider,
+  channel: ProviderAdapterOverrides | undefined,
+) {
+  return (
+    channel?.model_list_probe ??
+    (resolved.kind === "DECLARATIVE" ? resolved.config.model_list_probe : undefined)
+  );
+}
+
 export async function planChannelProbe(
   channel: { base_url: string; adapter_config: ProviderAdapterOverrides | undefined },
   resolved: ResolvedProvider,
   upstreamModel: string | undefined,
   requestedOperation: Operation | undefined,
-  modelListOverride?: { url: URL; auth: PreparedProbe["auth"] },
   signal = new AbortController().signal,
 ): Promise<PreparedProbe> {
   const binding = compileProviderBinding(resolved, {
@@ -91,14 +115,22 @@ export async function planChannelProbe(
     }
   }
   const headers = new Headers(Object.fromEntries(binding.extraHeaderEntries));
-  if (modelListOverride)
+  const modelListProbe = resolveModelListProbe(resolved, channel.adapter_config);
+  if (modelListProbe) {
+    const safePath = assertSafeRelativePath(modelListProbe.path);
+    const url = modelListProbe.origin_relative
+      ? new URL(safePath, new URL(channel.base_url).origin)
+      : joinBase(channel.base_url, safePath);
+    assertProviderDestination(channel.base_url, url);
     return {
       method: "GET",
       headers,
       errorRules,
       confirmsService: confirmsModelList,
-      ...modelListOverride,
+      url,
+      auth: modelListProbe.auth ?? auth,
     };
+  }
   return {
     method: "GET",
     confirmsService: confirmsModelList,
@@ -115,6 +147,29 @@ const smallSamples: Partial<Record<Operation, Record<string, unknown>>> = {
   moderations: { input: "ping" },
   rerank: { query: "ping", documents: ["ping"], top_n: 1 },
 };
+
+export function providerValidationSample(
+  operation: Operation,
+  outputBound?: number,
+): Record<string, unknown> {
+  if (operation === "responses") return { input: "plugin validation" };
+  if (operation === "gemini") {
+    return { contents: [{ role: "user", parts: [{ text: "plugin validation" }] }] };
+  }
+  if (operation === "chat" || operation === "messages") {
+    return {
+      messages: [{ role: "user", content: "plugin validation" }],
+      ...(operation === "messages" && outputBound === undefined ? { max_tokens: 16 } : {}),
+    };
+  }
+  if (smallSamples[operation]) return structuredClone(smallSamples[operation]!);
+  if (operation === "images" || operation === "image_edits" || operation === "music") {
+    return { prompt: "plugin validation" };
+  }
+  if (operation === "videos") return { prompt: "plugin validation", ratio: "16:9" };
+  if (operation === "speech") return { input: "plugin validation" };
+  return {};
+}
 
 export function supportsInferenceProbe(
   operation: Operation,
@@ -366,9 +421,7 @@ export async function planInferenceProbe(
           return confirmsRelayStream(operation, prepared, binding, sample, status, signal, events);
         const source = prepared.upstreamProtocol ?? operation;
         const plugin = Boolean(
-          options.wasmHooks &&
-          binding.resolved.kind === "WASM" &&
-          binding.resolved.config.hooks.includes("adapt_stream_event"),
+          options.wasmHooks && hasWasmProviderHook(binding.resolved, "adapt_stream_event"),
         );
         const translator = createProviderStream({
           source: plugin ? operation : source,
@@ -427,18 +480,17 @@ export async function planInferenceProbe(
         );
         const source = prepared.upstreamProtocol ?? operation;
         if (inspected.error || isProviderFailureResponse(response, source)) return false;
-        const unary = createProviderUnaryBody(prepared, response, inspected.wasm);
+        const unary = createProviderUnaryBody(prepared, response, sample, inspected.wasm);
         if (
           unary.adaptedBody !== response &&
           isProviderFailureResponse(unary.adaptedBody, inspected.wasm?.body ? operation : source)
         )
           return false;
         const usage = unary.readUsage();
-        const { body: rendered } = unary.render(operation, model, usage);
+        const { body: rendered, binaryResponse } = unary.render(operation, model, usage);
+        if (binaryResponse) return binaryResponse.bytes.byteLength > 0;
         if (operation === "images" || operation === "image_edits")
           return confirmsImages(sample, countImageArtifacts(rendered.data), usage?.images);
-        if (operation === "speech" && prepared.mergedOverrides.media_dialect === "minimax")
-          return (adaptMinimaxSpeechResponse(sample, rendered)?.bytes.byteLength ?? 0) > 0;
         return hasProbeResult(operation, rendered, binding);
       } catch {
         return false;
@@ -446,4 +498,79 @@ export async function planInferenceProbe(
     },
     payload: body,
   };
+}
+
+const utf8FatalProbeDecoder = new TextDecoder("utf-8", { fatal: true });
+const utf8LenientProbeDecoder = new TextDecoder("utf-8");
+
+export async function evaluateProbeResponse(
+  probe: PreparedProbe,
+  response: {
+    status: number;
+    ok: boolean;
+    contentType: string;
+    headers: Headers;
+    bytes: Uint8Array;
+    complete: boolean;
+    verifyConnection?: boolean | undefined;
+    excerptLength?: number | undefined;
+    signal?: AbortSignal | undefined;
+  },
+): Promise<{
+  recoverable: boolean;
+  invalidEvidence: boolean;
+  failureReason: string | undefined;
+  responseExcerpt: string | undefined;
+}> {
+  const { status, ok, contentType, headers, bytes, complete } = response;
+  const excerptLength = response.excerptLength ?? 500;
+  const audioVerified =
+    ok && complete && Boolean(probe.confirmsAudio?.(bytes.subarray(0, 12), contentType));
+  const streamVerified =
+    ok && complete && probe.confirmsStream
+      ? await probe.confirmsStream(bytes, status, contentType).catch(() => false)
+      : false;
+  response.signal?.throwIfAborted();
+  let text = "";
+  let parsedProbeBody: unknown;
+  let classified = complete && (!probe.confirmsStream || !ok);
+  try {
+    text =
+      classified && !audioVerified
+        ? utf8FatalProbeDecoder.decode(bytes)
+        : utf8LenientProbeDecoder.decode(bytes);
+    if (classified && (ok || /^[{[]/.test(text.trimStart()))) {
+      parsedProbeBody = parseProviderJson(text);
+      classified = parsedProbeBody !== null && typeof parsedProbeBody === "object";
+    }
+  } catch {
+    classified = false;
+  }
+  const declaredError =
+    parsedProbeBody !== null &&
+    typeof parsedProbeBody === "object" &&
+    "error" in parsedProbeBody &&
+    (parsedProbeBody as { error?: unknown }).error !== null &&
+    (parsedProbeBody as { error?: unknown }).error !== undefined;
+  const probeSubcode = classifyUpstreamErrorSubcode(status, parsedProbeBody);
+  const providerRejection = evaluateErrorRules(status, parsedProbeBody, probe.errorRules);
+  const accepted = ok && classified && !declaredError && !probeSubcode && !providerRejection;
+  const invalidEvidence = probe.confirmsStream
+    ? ok && !streamVerified
+    : accepted &&
+      (probe.method === "POST" || Boolean(response.verifyConnection)) &&
+      !(await probe.confirmsService(parsedProbeBody, status, headers));
+  const recoverable = probe.confirmsStream
+    ? streamVerified
+    : Boolean(audioVerified || (accepted && !invalidEvidence));
+  const failureReason = recoverable
+    ? undefined
+    : (probeSubcode ??
+      providerRejection?.retry_kind ??
+      (invalidEvidence ? "probe_invalid_service_response" : `probe_http_${status}`));
+  const responseExcerpt =
+    !audioVerified && !isBinaryStreamContentType(contentType)
+      ? text.slice(0, excerptLength)
+      : undefined;
+  return { recoverable, invalidEvidence, failureReason, responseExcerpt };
 }

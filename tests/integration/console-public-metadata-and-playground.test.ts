@@ -15,7 +15,7 @@ import {
 
 registerEnterpriseFixture({ reconcileIntervalMs: 0 });
 
-test("symptom: marketplace publishes an upstream route before Gateway applies the edit", async () => {
+test("property: marketplace and inference follow only applied upstream models through edits and reversals", async () => {
   const listed = await h.adminApi<{
     items: { id: string; modelName: string; upstreamModel: string }[];
   }>("GET", "/admin/v1/routes", adminAccess);
@@ -28,7 +28,7 @@ test("symptom: marketplace publishes an upstream route before Gateway applies th
         "POST",
         `/admin/v1/finance/billing-accounts/${billingAccountId}/topups`,
         adminAccess,
-        { external_ref: "marketplace-route-recovery", amount_atoms: atoms(100) },
+        { external_ref: "marketplace-route-recovery", amount_atoms: atoms(200) },
       )
     ).status,
   ).toBe(200);
@@ -43,43 +43,51 @@ test("symptom: marketplace publishes an upstream route before Gateway applies th
     return response.data.endpoints[0]?.upstream_model;
   };
   const routed = async (stage: string) => {
-    expect((await inference(apiKeyRaw, stage)).status).toBe(200);
+    const response = await inference(apiKeyRaw, stage);
+    expect(response.status).toBe(200);
+    await response.json();
     return h.getLastUpstreamChatModel();
   };
-  const initial = route!.upstreamModel;
-  const replacement = "audit-gpt-up-after-recovery";
-  expect(await marketplace()).toBe(initial);
-  expect(await routed("before-catalog-edit")).toBe(initial);
-  const started = Promise.withResolvers<void>();
-  const release = Promise.withResolvers<void>();
-  h.setGatewayInterceptor(async (url, init, forward) => {
-    if (init?.method === "PUT" && new URL(url).pathname === "/internal/v1/routes") {
-      started.resolve();
-      await release.promise;
-      return new Response("Gateway unavailable", { status: 503 });
+  const original = route!.upstreamModel;
+  const changed = "audit-gpt-up-after-recovery";
+  expect(original).not.toBe(changed);
+  for (const [initial, replacement] of [
+    [original, changed],
+    [changed, original],
+  ] as const) {
+    expect(await marketplace()).toBe(initial);
+    expect(await routed(`before-catalog-edit-${replacement}`)).toBe(initial);
+    const started = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    h.setGatewayInterceptor(async (url, init, forward) => {
+      if (init?.method === "PUT" && new URL(url).pathname === "/internal/v1/routes") {
+        started.resolve();
+        await release.promise;
+        return new Response("Gateway unavailable", { status: 503 });
+      }
+      return forward();
+    });
+    const update = h.adminApi("PATCH", `/admin/v1/routes/${route!.id}`, adminAccess, {
+      upstream_model: replacement,
+    });
+    try {
+      await started.promise;
+      const pending = await marketplace();
+      expect(await routed(`pending-catalog-edit-${replacement}`)).toBe(initial);
+      release.resolve();
+      expect((await update).status).toBe(503);
+      const failed = await marketplace();
+      expect(await routed(`failed-catalog-edit-${replacement}`)).toBe(initial);
+      expect({ pending, failed }).toEqual({ pending: initial, failed: initial });
+    } finally {
+      release.resolve();
+      await Promise.allSettled([update]);
+      h.setGatewayInterceptor(null);
     }
-    return forward();
-  });
-  const update = h.adminApi("PATCH", `/admin/v1/routes/${route!.id}`, adminAccess, {
-    upstream_model: replacement,
-  });
-  try {
-    await started.promise;
-    const pending = await marketplace();
-    expect(await routed("pending-catalog-edit")).toBe(initial);
-    release.resolve();
-    expect((await update).status).toBe(503);
-    const failed = await marketplace();
-    expect(await routed("failed-catalog-edit")).toBe(initial);
-    expect({ pending, failed }).toEqual({ pending: initial, failed: initial });
-  } finally {
-    release.resolve();
-    await Promise.allSettled([update]);
-    h.setGatewayInterceptor(null);
+    await h.consoleRuntime.sync.reconcilePending();
+    expect(await marketplace()).toBe(replacement);
+    expect(await routed(`applied-catalog-edit-${replacement}`)).toBe(replacement);
   }
-  await h.consoleRuntime.sync.reconcilePending();
-  expect(await marketplace()).toBe(replacement);
-  expect(await routed("applied-catalog-edit")).toBe(replacement);
 });
 
 test("symptom: automatic playground credentials bypass the developer's active key limit", async () => {

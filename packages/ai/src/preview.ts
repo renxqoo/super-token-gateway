@@ -210,7 +210,7 @@ export async function previewProviderRequest(options: {
         extracted_usage: null,
       };
     } else {
-      const unary = createProviderUnaryBody(request, mock.body, wasm);
+      const unary = createProviderUnaryBody(request, mock.body, clientBody, wasm);
       const usage = unary.readUsage();
       const clientModel =
         typeof clientBody.model === "string" ? clientBody.model : options.upstreamModel;

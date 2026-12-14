@@ -1,6 +1,11 @@
 import type { SQL } from "bun";
 import type { ConsoleDrizzle } from "./db/schema.ts";
-import { applyChannelBindings, readChannelBindings } from "./channel-bindings.ts";
+import {
+  applyChannelBindings,
+  applyChannelBindingSnapshots,
+  readChannelBindings,
+  readChannelBindingSnapshots,
+} from "./channel-bindings.ts";
 import type { GatewayClient } from "./gateway-client.ts";
 import { createConsoleCatalogSync } from "./sync-catalog.ts";
 import { createConsoleAdmissionSync } from "./sync-admission.ts";
@@ -39,6 +44,8 @@ export function createConsoleSync(
     catalog,
     refreshChannelBindings: (bindings: unknown) =>
       applyChannelBindings(db, readChannelBindings(bindings)),
+    refreshChannelBindingSnapshots: (snapshots: unknown) =>
+      applyChannelBindingSnapshots(db, readChannelBindingSnapshots(snapshots)),
     reconcilePending: createConsoleReconciler(db, orm, admission, catalog, creditPolicy),
   };
 }

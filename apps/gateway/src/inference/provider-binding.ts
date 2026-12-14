@@ -1,19 +1,25 @@
+import { GatewayError } from "@gateway/contracts";
 import { canonical } from "@gateway/kernel";
 import type { ChannelRecord, ConfigSnapshot, PluginRecord, RouteRecord } from "@gateway/ledger";
 import {
   annotateProviderParameterError,
   assertProviderDestination,
+  bindingUsesSharedConversion,
   compileProviderBinding,
   declaresProviderOperation,
   inspectMeteredRequestSignals,
+  isChatReasoningField,
   isMultipartOperation,
+  isProviderRuleHeader,
   normalizeProviderRequestParameters,
   plannedProtocol,
   prepareProviderPayload,
   renderDeclarativeEndpoint,
   renderMultipartEndpoint,
+  resolveModelListProbe,
   supportsProviderTaskQuery,
   type AuthSchemeConfig,
+  type ProviderAdapterOverrides,
   type ProviderBinding,
   type WasmProviderHooks,
 } from "@gateway/ai";
@@ -74,6 +80,18 @@ export function routeBinding(
   const binding = compileRouteBinding(snapshot, channel, route);
   if (binding) bindings.set(route, { snapshot, channel, binding });
   return binding;
+}
+
+export function tryRouteBinding(
+  snapshot: Pick<ConfigSnapshot, "plugins">,
+  channel: ChannelRecord,
+  route: RouteRecord,
+): ProviderBinding<PinnedProvider> | undefined {
+  try {
+    return routeBinding(snapshot, channel, route);
+  } catch {
+    return undefined;
+  }
 }
 
 export function bindProvider(
@@ -160,7 +178,12 @@ export function dispatchedPricingSignals(
   const conversational = isConversationalOperation(operation);
   if (
     conversational &&
-    !binding.overrides.requestRules?.some((rule) => rule.body_transforms?.length)
+    !binding.overrides.requestRules?.some(
+      (rule) =>
+        Boolean(rule.body_transforms?.length) &&
+        (rule.operation === undefined || rule.operation === operation) &&
+        (rule.upstreamModel === undefined || rule.upstreamModel === route.upstream_model),
+    )
   )
     return undefined;
   const protocol = conversational ? plannedProtocol(binding, operation, stream) : null;
@@ -202,18 +225,8 @@ export function usesSharedMessageConversion(
   stream: boolean,
 ): boolean {
   if (!channel) return false;
-  try {
-    const binding = routeBinding(snapshot, channel, route);
-    if (
-      !binding ||
-      (binding.resolved.kind === "WASM" && binding.resolved.config.request_input === "client")
-    )
-      return false;
-    const protocol = plannedProtocol(binding, operation, stream);
-    return protocol !== null && protocol !== operation;
-  } catch {
-    return false;
-  }
+  const binding = tryRouteBinding(snapshot, channel, route);
+  return binding !== undefined && bindingUsesSharedConversion(binding, operation, stream);
 }
 
 export function adaptiveRouteProfile(
@@ -284,6 +297,36 @@ export function adaptiveRouteProfile(
   }
 }
 
+export function assertCompatibleProviderOverrides(
+  resolved: ProviderPlugin,
+  overrides: ProviderAdapterOverrides | undefined,
+): void {
+  if (!overrides) return;
+  if (
+    overrides.request_rules?.some((rule) =>
+      Object.keys(rule.headers ?? {}).some(
+        (header) => !isProviderRuleHeader(header, resolved.config.auth),
+      ),
+    )
+  ) {
+    throw new GatewayError(
+      400,
+      "validation_error",
+      "Conditional request rules cannot change the provider authentication headers",
+    );
+  }
+  if (
+    overrides.messages_compat &&
+    (resolved.kind !== "DECLARATIVE" || !isChatReasoningField(resolved.config.reasoning_field))
+  ) {
+    throw new GatewayError(
+      400,
+      "validation_error",
+      "messages_compat requires a declarative provider with a single-segment reasoning_field",
+    );
+  }
+}
+
 export function validateRouteBinding(
   snapshot: ConfigSnapshot,
   channel: ChannelRecord,
@@ -299,7 +342,11 @@ export function validateRouteBinding(
   if (channel.adapter_version_id && snapshot.revokedPlugins.has(channel.adapter_version_id)) {
     throw new Error("Provider revision is revoked");
   }
+  assertCompatibleProviderOverrides(resolved, channel.adapter_config);
+  assertCompatibleProviderOverrides(resolved, route.adapter_overrides);
   options.validateCredentials(resolved.config.auth);
+  const probeAuth = resolveModelListProbe(resolved, channel.adapter_config)?.auth;
+  if (probeAuth) options.validateCredentials(probeAuth);
   if (route.operations.includes("videos") && !supportsProviderTaskQuery(resolved.config))
     throw new Error("Video adapter does not query by task ID");
   if (resolved.kind === "WASM") {

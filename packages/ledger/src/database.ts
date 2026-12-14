@@ -12,6 +12,7 @@ import manifest from "./migrations/manifest.json";
 import { repairProviderRevisionDigests } from "./migrations/0020_provider_revision_digests.ts";
 import { migrateRouteTimeoutDigests } from "./migrations/0053_route_first_content_timeout_digests.ts";
 import { migrateRouteAllowlistDigests } from "./migrations/0055_route_operation_allowlist_digests.ts";
+import { repairDeclarativeProviderSpecializations } from "./migrations/0076_declarative_provider_specializations.ts";
 import { billingCharges, createDrizzle, ledgerEntries } from "./schema.ts";
 
 const databases = new WeakMap<SQL, string>();
@@ -177,6 +178,8 @@ export async function migrate(db: SQL, throughVersion = SCHEMA_VERSION): Promise
           await migrateRouteTimeoutDigests(tx);
         else if (file.path === "./migrations/0055_route_operation_allowlist_digests.ts")
           await migrateRouteAllowlistDigests(tx);
+        else if (file.path === "./migrations/0076_declarative_provider_specializations.ts")
+          await repairDeclarativeProviderSpecializations(tx);
         else await tx.unsafe(file.source);
       }
       await tx`INSERT INTO public.schema_migrations(version,checksum,manifest) VALUES(${entry.migration.version},${entry.checksum},${entry.migration}::jsonb)`;

@@ -400,6 +400,10 @@ export function measureRequestInputTokens(
   return { visibleTokens: total, mediaEstimateTokens: media.tokens };
 }
 
+export function estimateTokensFromChars(chars: number): number {
+  return Math.max(1, Math.ceil(chars / 4));
+}
+
 export function estimateRequestTokens(
   operation: Operation,
   body: Record<string, unknown>,

@@ -1,6 +1,6 @@
 {
   "name": "minimax-openai",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "capability": "PROVIDER",
   "kind": "DECLARATIVE",
   "provider_config": {
@@ -12,7 +12,29 @@
     },
     "include_stream_usage_option": true,
     "reasoning_field": "reasoning_content",
-    "media_dialect": "minimax",
+    "pricing_attribute_paths": {
+      "voice": "voice_setting.voice_id",
+      "response_format": "audio_setting.format",
+      "aspect_ratio": "ratio"
+    },
+    "binary_response": {
+      "operation": "speech",
+      "when_request_strings": ["input"],
+      "when_request_absent": ["text"],
+      "data_path": "data.audio",
+      "encoding": "hex",
+      "request_format_path": "response_format",
+      "default_format": "mp3",
+      "upstream_format_path": "audio_setting.format",
+      "upstream_encoding_path": "output_format",
+      "reported_format_path": "extra_info.audio_format",
+      "formats": {
+        "mp3": "audio/mpeg",
+        "wav": "audio/wav",
+        "flac": "audio/flac",
+        "pcm": "audio/pcm"
+      }
+    },
     "request_transforms": [
       {
         "op": "rename",
@@ -31,6 +53,249 @@
         "max": 1
       }
     ],
+    "request_rules": [
+      {
+        "match": {
+          "operation": "speech",
+          "string_fields": ["input"],
+          "absent": ["text", "voice_setting"]
+        },
+        "body_transforms": [
+          {
+            "op": "map_value",
+            "from": "voice",
+            "to": "voice_setting.voice_id",
+            "case_insensitive": true,
+            "fallback": "source",
+            "default": "male-qn-qingse",
+            "overwrite": false,
+            "map": {
+              "alloy": "male-qn-qingse",
+              "echo": "male-qn-jingying",
+              "fable": "female-yujie",
+              "onyx": "male-qn-badao",
+              "nova": "female-shaonv",
+              "shimmer": "female-tianmei",
+              "ash": "male-qn-qingse",
+              "coral": "female-shaonv",
+              "sage": "female-yujie"
+            }
+          },
+          {
+            "op": "clamp",
+            "path": "speed",
+            "to": "voice_setting.speed",
+            "min": 0.5,
+            "max": 2,
+            "default": 1,
+            "overwrite": false
+          },
+          {
+            "op": "set_default",
+            "path": "voice_setting.vol",
+            "value": 1
+          },
+          {
+            "op": "set_default",
+            "path": "voice_setting.pitch",
+            "value": 0
+          }
+        ]
+      },
+      {
+        "match": {
+          "operation": "speech",
+          "string_fields": ["input"],
+          "absent": ["text"]
+        },
+        "body_transforms": [
+          {
+            "op": "set_default",
+            "path": "audio_setting.sample_rate",
+            "value": 32000
+          },
+          {
+            "op": "set_default",
+            "path": "audio_setting.bitrate",
+            "value": 128000
+          },
+          {
+            "op": "set_default",
+            "path": "audio_setting.channel",
+            "value": 1
+          },
+          {
+            "op": "move_to",
+            "from": "input",
+            "to": "text",
+            "overwrite": false
+          },
+          {
+            "op": "drop",
+            "path": "voice"
+          },
+          {
+            "op": "drop",
+            "path": "response_format"
+          },
+          {
+            "op": "drop",
+            "path": "speed"
+          },
+          {
+            "op": "drop",
+            "path": "instructions"
+          }
+        ]
+      },
+      {
+        "match": {
+          "operation": "videos",
+          "string_fields": ["prompt"],
+          "absent": ["content"]
+        },
+        "body_transforms": [
+          {
+            "op": "build_array",
+            "to": "content",
+            "overwrite": false,
+            "items": [
+              {
+                "from": "prompt",
+                "template": {
+                  "type": "text"
+                },
+                "value_path": "text"
+              },
+              {
+                "from": "input_reference",
+                "template": {
+                  "type": "image_url"
+                },
+                "value_path": "image_url.url",
+                "trim": true,
+                "optional": true
+              }
+            ]
+          },
+          {
+            "op": "drop",
+            "path": "prompt"
+          },
+          {
+            "op": "drop",
+            "path": "input_reference"
+          }
+        ]
+      },
+      {
+        "match": {
+          "operation": "videos"
+        },
+        "body_transforms": [
+          {
+            "op": "coerce_integer",
+            "from": "seconds",
+            "to": "duration",
+            "min": 1,
+            "overwrite": false
+          },
+          {
+            "op": "drop",
+            "path": "seconds"
+          },
+          {
+            "op": "map_value",
+            "from": "size",
+            "to": "ratio",
+            "case_insensitive": true,
+            "overwrite": false,
+            "map": {
+              "1280x720": "16:9",
+              "1920x1080": "16:9",
+              "1792x1024": "16:9",
+              "720x1280": "9:16",
+              "1080x1920": "9:16",
+              "1024x1792": "9:16",
+              "1024x1024": "1:1",
+              "512x512": "1:1",
+              "1024x768": "4:3",
+              "768x1024": "3:4",
+              "1680x720": "21:9"
+            }
+          },
+          {
+            "op": "drop",
+            "path": "size"
+          },
+          {
+            "op": "set_default",
+            "path": "resolution",
+            "value": "768P"
+          }
+        ]
+      },
+      {
+        "match": {
+          "operation": "videos",
+          "absent": ["ratio"],
+          "array_all": {
+            "path": "content",
+            "field": "type",
+            "equals": "text"
+          }
+        },
+        "body_transforms": [
+          {
+            "op": "set_default",
+            "path": "ratio",
+            "value": "16:9"
+          }
+        ]
+      },
+      {
+        "match": {
+          "operation": "videos",
+          "absent": ["ratio", "content"]
+        },
+        "body_transforms": [
+          {
+            "op": "set_default",
+            "path": "ratio",
+            "value": "16:9"
+          }
+        ]
+      },
+      {
+        "match": {
+          "operation": "images",
+          "string_fields": ["size"],
+          "absent": ["aspect_ratio"]
+        },
+        "body_transforms": [
+          {
+            "op": "map_value",
+            "from": "size",
+            "to": "aspect_ratio",
+            "case_insensitive": true,
+            "overwrite": false,
+            "map": {
+              "1280x720": "16:9",
+              "1920x1080": "16:9",
+              "1792x1024": "16:9",
+              "720x1280": "9:16",
+              "1080x1920": "9:16",
+              "1024x1792": "9:16",
+              "1024x1024": "1:1",
+              "512x512": "1:1",
+              "1024x768": "4:3",
+              "768x1024": "3:4",
+              "1680x720": "21:9"
+            }
+          }
+        ]
+      }
+    ],
     "model_profiles": {
       "MiniMax-M3.1-Flash": {
         "reasoning": {
@@ -39,6 +304,10 @@
           "values": ["none", "low", "medium", "high", "xhigh", "max"]
         }
       }
+    },
+    "error_diagnostics": {
+      "code_path": "base_resp.status_code",
+      "ok_values": [0]
     },
     "error_rules": [
       {

@@ -10,12 +10,15 @@ import type {
   PricingModifierRecord,
   RouteRecord,
 } from "@gateway/ledger";
-import type { DeclarativeProviderConfig, WasmProviderConfig } from "@gateway/ai";
+import {
+  type DeclarativeProviderConfig,
+  type WasmProviderConfig,
+  parseGeminiActionPath,
+} from "@gateway/ai";
 import { getBuiltinProvider, PluginPipelineEngine } from "@gateway/plugin-engine";
 import type { GatewayConfig } from "../config.ts";
 import type { PricingSpec } from "@gateway/kernel";
 import type { Operation, Usage } from "@gateway/ai/values";
-import { parseGeminiActionPath } from "../inference/http.ts";
 import { handleInferenceRequest } from "../proxy.ts";
 import type { ProxyDependencies } from "../inference/types.ts";
 import {

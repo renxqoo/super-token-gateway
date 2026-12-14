@@ -380,3 +380,27 @@ test("the shared Playground runner cancels a non-SSE body and preserves operator
     }),
   ).rejects.toThrow("HTTP 403: fixture denied");
 });
+
+test.each(["speech", "music"] as const)(
+  "Playground must preserve both binary and JSON %s responses",
+  async (operation) => {
+    const bytes = Uint8Array.of(73, 68, 51, 0, 255);
+    for (const type of ["audio/mpeg", "audio/wav", "application/octet-stream"]) {
+      const result = await runPlayground({
+        ...invocation,
+        operation,
+        send: async () => new Response(bytes, { headers: { "content-type": type } }),
+      });
+      expect(result.audio?.type).toBe(type);
+      expect(await result.audio?.bytes()).toEqual(bytes);
+    }
+    const data = { audio: "SUQzAP8=" };
+    const json = await runPlayground({
+      ...invocation,
+      operation,
+      send: async () => Response.json({ data }),
+    });
+    expect(json.audio).toBeUndefined();
+    expect(json.raw).toEqual({ data });
+  },
+);

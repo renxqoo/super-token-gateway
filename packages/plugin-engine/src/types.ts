@@ -1,7 +1,8 @@
+import type { WasmProviderHook } from "@gateway/ai/values";
 import type { ChargePolicy, PluginAuditEntry } from "@gateway/ledger";
 
 export type PluginHook = "on_request" | "on_response" | "on_stream_chunk" | "on_stream_end";
-export type ProviderHook = "adapt_request" | "adapt_response" | "adapt_stream_event";
+export type ProviderHook = WasmProviderHook;
 export type WasmCallableHook = PluginHook | ProviderHook | "count_tokens";
 
 export type PluginOutcomeKind = "content_decision" | "plugin_fault" | "host_capacity";

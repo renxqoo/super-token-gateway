@@ -228,6 +228,8 @@ export function registerChannelBindingCases() {
     "negative_revision",
     "fractional_revision",
     "unsafe_revision",
+    "active_without_proof",
+    "outdated_proof",
   ] as const)(
     "property: a Gateway channel acknowledgment with %s must leave the sync unconfirmed",
     async (variant) => {
@@ -255,6 +257,8 @@ export function registerChannelBindingCases() {
           negative_revision: { config_revision: -1 },
           fractional_revision: { config_revision: 1.5 },
           unsafe_revision: { config_revision: Number.MAX_SAFE_INTEGER + 1 },
+          active_without_proof: { state: "ACTIVE", verified_connection_revision: null },
+          outdated_proof: { connection_revision: 2, verified_connection_revision: 1 },
         }[variant];
         return Response.json({ ...binding, ...invalidBinding });
       });
@@ -282,7 +286,7 @@ export function registerChannelBindingCases() {
     },
   );
 
-  test("a Console without periodic pulls records an authoritative channel snapshot through the same projection", async () => {
+  test("property: a Console without periodic pulls applies a published channel revision only with a complete snapshot", async () => {
     const created = await h.adminApi<{ id: string; providerBindingRevision: number }>(
       "POST",
       "/admin/v1/channels",
@@ -297,10 +301,39 @@ export function registerChannelBindingCases() {
     );
     expect(created.status).toBe(201);
     const id = created.data.id;
-    const provider = crypto.randomUUID();
+    const provider = builtinAdapterVersionId("anthropic");
     const revision = created.data.providerBindingRevision + 1;
+    await createPluginReleaseRepository(h.gwDb).publish({
+      id: crypto.randomUUID(),
+      actor: "catalog-fixture",
+      expected_epoch: await h.gateway.catalog.getEpoch(),
+      request_digest: "a".repeat(64),
+      rollback_of: null,
+      changes: [
+        {
+          before: { channel_id: id, adapter_version_id: builtinAdapterVersionId("openai") },
+          after: { channel_id: id, adapter_version_id: provider },
+        },
+      ],
+    });
+    const read = async () => {
+      const list = await h.adminApi<{ items: { id: string }[] }>(
+        "GET",
+        "/admin/v1/channels",
+        adminAccess,
+      );
+      expect(list.status).toBe(200);
+      return list.data.items.find((item) => item.id === id);
+    };
+    let partial = true;
+    const delivered: string[] = [];
     h.setGatewayInterceptor(async (url, init, forward) => {
-      if (init?.method === "GET" && new URL(url).pathname === "/internal/v1/channels") {
+      const { pathname } = new URL(url);
+      if (pathname === "/internal/v1/catalog/inventory")
+        return new Response("Inventory unavailable", { status: 503 });
+      if (init?.method === "GET" && pathname === "/internal/v1/channels") {
+        delivered.push(partial ? "partial" : "complete");
+        if (!partial) return forward();
         return Response.json({
           items: [{ id, adapter_version_id: provider, config_revision: revision }],
         });
@@ -308,23 +341,26 @@ export function registerChannelBindingCases() {
       return forward();
     });
     try {
-      const list = await h.adminApi<{ items: { id: string }[] }>(
-        "GET",
-        "/admin/v1/channels",
-        adminAccess,
-      );
-      expect(list.data.items.find((item) => item.id === id)).toMatchObject({
+      expect(await read()).toMatchObject({
+        adapterVersionId: builtinAdapterVersionId("openai"),
+        providerBindingRevision: created.data.providerBindingRevision,
+      });
+      partial = false;
+      expect(await read()).toMatchObject({
         adapterVersionId: provider,
         providerBindingRevision: revision,
+        connectionRevision: 2,
+        verifiedConnectionRevision: null,
       });
-      const [saved] = await h.conDb`
-        SELECT adapter_version_id, provider_binding_revision::float8 AS revision
-        FROM public.channels WHERE id = ${id}
-      `;
-      expect(saved).toEqual({ adapter_version_id: provider, revision });
+      expect(delivered).toEqual(["partial", "complete"]);
     } finally {
       h.setGatewayInterceptor(null);
     }
+    const [saved] = await h.conDb`
+      SELECT adapter_version_id, provider_binding_revision::float8 AS revision
+      FROM public.channels WHERE id = ${id}
+    `;
+    expect(saved).toEqual({ adapter_version_id: provider, revision });
   });
 
   test("property: Console lists the highest projected channel revision regardless of event order or replay", async () => {

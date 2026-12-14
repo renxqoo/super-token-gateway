@@ -19,7 +19,7 @@ import {
   type SpendLimitWindow,
 } from "@gateway/ledger";
 import { resolvePinnedProviderPlugin } from "@gateway/plugin-engine";
-import { parseClientJson } from "@gateway/ai";
+import { parseClientJson, resolveModelListProbe } from "@gateway/ai";
 import {
   createKey,
   encrypt,
@@ -29,6 +29,7 @@ import {
   verifier,
 } from "@gateway/runtime";
 import { currentSnapshot } from "./inference/auth.ts";
+import { assertCompatibleProviderOverrides } from "./inference/provider-binding.ts";
 import { routableModelEndpoints } from "./model-endpoints.ts";
 import { authenticateInternal, type InternalRole } from "./internal-auth.ts";
 import { registerInternalSupplierAccountingRoutes } from "./internal-supplier-accounting-routes.ts";
@@ -505,15 +506,35 @@ export function createInternalApi(deps: InternalApiDeps) {
         "Adapter version is not published and enabled",
       );
     }
+    const adapterConfig = body.adapter_config as AdapterOverrides;
+    assertCompatibleProviderOverrides(resolved, adapterConfig);
+    const probeAuth = resolveModelListProbe(resolved, adapterConfig)?.auth;
     let secretCiphertext: string | undefined;
+    let credentialForProbe: string | undefined;
     if (body.api_key !== undefined) {
       validateAuthCredentials(resolved.config.auth, body.api_key);
+      credentialForProbe = body.api_key;
       secretCiphertext = encrypt(body.api_key, deps.config.encryptionKey, id);
     } else if (!body.id) {
       validateAuthCredentials(resolved.config.auth, "");
+      credentialForProbe = "";
       secretCiphertext = encrypt("", deps.config.encryptionKey, id);
     } else if (existingAdapterId === undefined && resolved.config.auth.scheme === "none") {
+      credentialForProbe = "";
       secretCiphertext = encrypt("", deps.config.encryptionKey, id);
+    } else if (probeAuth) {
+      if (deps.catalog.getEpochStamp && deps.snapshot.refreshTo) {
+        const stamp = await deps.catalog.getEpochStamp();
+        await deps.snapshot.refreshTo(stamp.version);
+        snap = deps.snapshot.get();
+      }
+      const existingChannel = snap?.channels.get(id);
+      if (existingChannel) {
+        credentialForProbe = deps.snapshot.decryptChannelSecret(existingChannel);
+      }
+    }
+    if (probeAuth && credentialForProbe !== undefined) {
+      validateAuthCredentials(probeAuth, credentialForProbe);
     }
     const rec = await deps.catalog.upsertChannel({
       id,
@@ -526,7 +547,7 @@ export function createInternalApi(deps: InternalApiDeps) {
       concurrency: body.concurrency,
       ...(body.state !== undefined ? { state: body.state } : {}),
       routing_policy: body.routing_policy,
-      adapter_config: body.adapter_config as AdapterOverrides,
+      adapter_config: adapterConfig,
       ...(body.source_revision !== undefined ? { source_revision: body.source_revision } : {}),
       ...(body.expected_connection_revision !== undefined
         ? { expected_connection_revision: body.expected_connection_revision }

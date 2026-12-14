@@ -1,6 +1,7 @@
 import { GatewayError } from "@gateway/contracts";
 import {
   isConversationalOperation,
+  isImageOperation,
   object,
   optionalObject,
   type Operation,
@@ -58,7 +59,7 @@ function validateImageRequestCount(
   isMultipartOp: boolean,
   multipartEntries?: readonly [string, string | File][],
 ): void {
-  if (operation !== "images" && operation !== "image_edits") return;
+  if (!isImageOperation(operation)) return;
   if (isMultipartOp && multipartEntries) {
     let nCount = 0;
     for (const [key] of multipartEntries) {

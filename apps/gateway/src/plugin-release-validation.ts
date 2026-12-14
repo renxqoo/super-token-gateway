@@ -13,7 +13,10 @@ import {
   validateUsageObject,
   declaresProviderOperation,
   previewProviderRequest,
+  providerValidationSample,
+  resolveModelListProbe,
   extractUpstreamTaskId,
+  hasWasmProviderHook,
   requireWasmHooks,
 } from "@gateway/ai";
 import { GatewayError } from "@gateway/contracts";
@@ -23,7 +26,7 @@ import {
   verifyPluginIntegrity,
   type WasmRuntimeExecutor,
 } from "@gateway/plugin-engine";
-import { providerHooks } from "./inference/provider-binding.ts";
+import { assertCompatibleProviderOverrides, providerHooks } from "./inference/provider-binding.ts";
 import { validateAuthCredentials } from "@gateway/runtime";
 import type { Operation } from "@gateway/ai/values";
 
@@ -102,8 +105,17 @@ export async function validatePluginRelease(options: {
     const resolved = resolvePinnedProviderPlugin(revisionId, { plugins: revisions });
     if (!resolved) throw invalid("Provider configuration is unavailable");
     const wasmHooks = providerHooks(resolved, { executor, signingPublicKeyPem });
-    if (channel) validateAuthCredentials(resolved.config.auth, options.decrypt(channel));
+    if (channel) {
+      assertCompatibleProviderOverrides(resolved, channel.adapter_config);
+      const secret = options.decrypt(channel);
+      validateAuthCredentials(resolved.config.auth, secret);
+      const probeAuth = resolveModelListProbe(resolved, channel.adapter_config)?.auth;
+      if (probeAuth) validateAuthCredentials(probeAuth, secret);
+    }
     const consumers = channel ? routes.filter((route) => route.channel_id === channel.id) : [];
+    for (const route of consumers) {
+      assertCompatibleProviderOverrides(resolved, route.adapter_overrides);
+    }
     const sample = options.samples[revisionId];
     const parameterCases =
       consumers.length || !revisionsWithBoundRoutes.has(revisionId)
@@ -150,23 +162,8 @@ export async function validatePluginRelease(options: {
         const outputBound = route
           ? snapshot.models.get(route.model_name)?.max_output_tokens
           : undefined;
-        const clientBody =
-          sample?.request ??
-          (operation === "responses"
-            ? { input: "plugin validation" }
-            : operation === "gemini"
-              ? { contents: [{ role: "user", parts: [{ text: "plugin validation" }] }] }
-              : {
-                  messages: [{ role: "user", content: "plugin validation" }],
-                  ...(operation === "messages" && outputBound === undefined
-                    ? { max_tokens: 16 }
-                    : {}),
-                });
-        if (
-          resolved.kind === "WASM" &&
-          resolved.config.hooks.includes("adapt_response") &&
-          !sample?.response
-        ) {
+        const clientBody = sample?.request ?? providerValidationSample(operation, outputBound);
+        if (hasWasmProviderHook(resolved, "adapt_response") && !sample?.response) {
           throw invalid("A WASM provider release requires a response sample");
         }
         const requestPolicy = sample?.request
@@ -255,7 +252,7 @@ export async function validatePluginRelease(options: {
         ) {
           throw invalid("The response sample must establish metered usage");
         }
-        if (resolved.kind === "WASM" && resolved.config.hooks.includes("adapt_stream_event")) {
+        if (hasWasmProviderHook(resolved, "adapt_stream_event")) {
           if (!sample?.event)
             throw invalid("A WASM provider release requires a terminal stream event sample");
           const result = await requireWasmHooks(wasmHooks).adaptStreamEvent(

@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { compileProviderBinding } from "../binding.ts";
+import { bindingMinOutputTokens, compileProviderBinding } from "../binding.ts";
 import { planDeclarativeRequest } from "../plan.ts";
 import { previewProviderRequest } from "../preview.ts";
 import { planChannelProbe } from "../probe.ts";
@@ -71,7 +71,6 @@ const provider: DeclarativeProvider = {
   source: "builtin",
   plugin_id: null,
   kind: "DECLARATIVE",
-  deepSeekMessages: false,
   config: {
     base_dialect: "openai_chat",
     usage_dialect: "openai",
@@ -104,6 +103,66 @@ const signer: RequestSigner = {
   staticHeader: () => ({ name: "authorization", value: "Bearer sk-live", valid: true }),
   sign: async () => {},
 };
+
+test("reservation minimum follows the final output field after conditional renames", () => {
+  for (const operation of ["chat", "messages"] as const) {
+    for (const stream of [false, true]) {
+      for (const match of [true, false]) {
+        const binding = compileProviderBinding(
+          {
+            ...provider,
+            config: {
+              ...provider.config,
+              endpoints: { default: { path: "/v1/chat/completions" } },
+            },
+          },
+          {
+            baseUrl,
+            upstreamModel,
+            channelAdapterConfig: undefined,
+            routeAdapterOverrides: {
+              request_rules: [
+                {
+                  match: { operation, fields: { model: match ? upstreamModel : "other" } },
+                  body_transforms: [
+                    { op: "rename", from: "max_completion_tokens", to: "max_tokens" },
+                  ],
+                },
+              ],
+            },
+            requestPolicy: {
+              upstream: {
+                chat: {
+                  parameter_ranges: {
+                    max_tokens: { minimum: 1024 },
+                    max_completion_tokens: { minimum: 256 },
+                  },
+                },
+              },
+            },
+          },
+        );
+        const body = { ...clientBody, stream };
+        const floor = match ? 1024 : 256;
+        const plan = (outputBound: number) =>
+          planDeclarativeRequest({
+            binding,
+            signer,
+            operation,
+            isStream: stream,
+            clientBody: body,
+            outputBound,
+          });
+        const planned = plan(floor);
+        expect(planned?.outputLimit).toBe(String(floor));
+        expect(() => plan(floor - 1)).toThrow(
+          expect.objectContaining({ code: "unsupported_capability" }),
+        );
+        expect(bindingMinOutputTokens(binding, operation, stream, body)).toBe(floor);
+      }
+    }
+  }
+});
 
 test("property: request rules match the outbound model and parameters before signing", () => {
   for (const upstream of ["route-a", "route-b"]) {

@@ -13,6 +13,7 @@ import {
   classifyProviderResponseError,
   classifyUpstreamSemanticError,
   formatProtocolError,
+  hasWasmProviderHook,
   inspectProviderUnaryResponse,
   isReviewedOperation,
   parseProviderJson,
@@ -380,8 +381,7 @@ export async function executeAttempt(input: AttemptExecution): Promise<Response 
   }
 
   const isWasmStreamProvider =
-    prepared.resolvedProvider.kind === "WASM" &&
-    prepared.resolvedProvider.config.hooks.includes("adapt_stream_event") &&
+    hasWasmProviderHook(prepared.resolvedProvider, "adapt_stream_event") &&
     isConversationalOperation(operation);
   const tracedUpstreamProtocol =
     prepared.upstreamProtocol ??
@@ -452,9 +452,7 @@ async function rejectUpstreamStatus(
   const hasApplicableRules = rules.some(
     (rule) => !rule.when_http_status?.length || rule.when_http_status.includes(upstreamStatus),
   );
-  const hasWasmHook =
-    prepared.resolvedProvider.kind === "WASM" &&
-    prepared.resolvedProvider.config.hooks.includes("adapt_response");
+  const hasWasmHook = hasWasmProviderHook(prepared.resolvedProvider, "adapt_response");
   const needsClassification = hasApplicableRules || hasWasmHook;
   const needsEvidence =
     input.requireExecutionEvidence ||

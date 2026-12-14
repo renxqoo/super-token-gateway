@@ -1,18 +1,13 @@
 import {
-  type RequestPolicy,
-  type ParameterPolicy,
+  bindingEnforcesOutputBound,
+  bindingMinOutputTokens,
   explicitThinkingMinOutputTokens,
   observedOutputLimit,
   estimatedTotalInputTokens,
-  applyBodyTransforms,
-  capKnownOutput,
-  knownOutputLimitPath,
-  normalizeProviderRequestParameters,
-  requestsExplicitReasoning,
   type UpstreamRequestPlan,
 } from "@gateway/ai";
-import { resolveRouteUpstreamProtocol, routeBinding } from "./provider-binding.ts";
-import { type Operation, isConversationalOperation } from "@gateway/ai/values";
+import { tryRouteBinding } from "./provider-binding.ts";
+import { isConversationalOperation, type Operation } from "@gateway/ai/values";
 import {
   createOutputBudgetClamper,
   minimumOutputTokens,
@@ -35,11 +30,6 @@ import type { RequestIdentity } from "./request-identity.ts";
 import { enforceSupplierReserveLimit } from "./failover-policy.ts";
 import { assertModelContextWindow } from "./upstream-attempt.ts";
 
-function outputRangeMinimum(policy: ParameterPolicy | undefined, path: string): number {
-  const bound = policy?.parameter_ranges?.[path]?.minimum;
-  return typeof bound === "number" && Number.isFinite(bound) && bound > 0 ? Math.ceil(bound) : 0;
-}
-
 export function routeEnforcesOutputBound(
   snapshot: Pick<ConfigSnapshot, "plugins">,
   channel: ChannelRecord,
@@ -47,12 +37,9 @@ export function routeEnforcesOutputBound(
   operation: Operation,
   isStream: boolean,
 ): boolean {
-  if (operation === "completions") {
-    const binding = routeBinding(snapshot, channel, route);
-    return binding !== undefined && binding.resolved.config.base_dialect !== "passthrough";
-  }
-  if (!isConversationalOperation(operation)) return false;
-  return resolveRouteUpstreamProtocol(snapshot, channel, route, operation, isStream) !== null;
+  if (operation !== "completions" && !isConversationalOperation(operation)) return false;
+  const binding = tryRouteBinding(snapshot, channel, route);
+  return binding !== undefined && bindingEnforcesOutputBound(binding, operation, isStream);
 }
 
 export function routeMinOutputTokens(
@@ -62,65 +49,11 @@ export function routeMinOutputTokens(
   operation: Operation,
   isStream: boolean,
   body: Record<string, unknown>,
+  outputBound?: number,
 ): number {
   if (!isConversationalOperation(operation)) return 0;
-  const upstreamProtocol = resolveRouteUpstreamProtocol(
-    snapshot,
-    channel,
-    route,
-    operation,
-    isStream,
-  );
-  if (!upstreamProtocol) return 0;
-  const requestPolicy = route.request_policy as RequestPolicy | undefined;
-  const binding = routeBinding(snapshot, channel, route);
-  if (!binding) return 0;
-  const { resolved, overrides: merged } = binding;
-  const { modelProfile } = merged;
-  const routePolicy = requestPolicy?.upstream?.[upstreamProtocol];
-  const providerPolicy = modelProfile?.parameters?.[upstreamProtocol];
-  const hasRanges =
-    routePolicy?.parameter_ranges !== undefined || providerPolicy?.parameter_ranges !== undefined;
-  const reasoningProfile =
-    modelProfile?.reasoning_by_protocol?.[upstreamProtocol] ?? modelProfile?.reasoning;
-  const needsReasoning =
-    reasoningProfile?.kind === "budget" &&
-    reasoningProfile.minimum > 0 &&
-    (upstreamProtocol === "gemini" || upstreamProtocol === "messages");
-  if (!hasRanges && !needsReasoning) return 0;
-  let effectiveBody = body;
-  if (modelProfile?.request_aliases?.[operation]?.length) {
-    try {
-      effectiveBody =
-        normalizeProviderRequestParameters(
-          resolved,
-          modelProfile,
-          operation,
-          upstreamProtocol,
-          body,
-          requestPolicy,
-        )?.body ?? body;
-    } catch {}
-  }
-  let min = 0;
-  if (hasRanges) {
-    const wire = operation === upstreamProtocol ? effectiveBody : {};
-    let outputPath = knownOutputLimitPath(wire, upstreamProtocol);
-    if (merged.request_transforms.length) {
-      const sample = structuredClone(wire);
-      capKnownOutput(sample, upstreamProtocol, Number.MAX_SAFE_INTEGER);
-      const transformed = applyBodyTransforms(sample, merged.request_transforms);
-      outputPath = knownOutputLimitPath(transformed, upstreamProtocol);
-    }
-    min = Math.max(
-      outputRangeMinimum(routePolicy, outputPath),
-      outputRangeMinimum(providerPolicy, outputPath),
-    );
-  }
-  if (needsReasoning && requestsExplicitReasoning(operation, effectiveBody)) {
-    min = Math.max(min, reasoningProfile.minimum + 1);
-  }
-  return min;
+  const binding = tryRouteBinding(snapshot, channel, route);
+  return binding ? bindingMinOutputTokens(binding, operation, isStream, body, outputBound) : 0;
 }
 
 function routeOutputReservation(
@@ -132,7 +65,15 @@ function routeOutputReservation(
   const { channel, route } = candidate;
   const enforcesBound = routeEnforcesOutputBound(snap, channel, route, operation, isStream);
   if (!enforcesBound) return { bound: model.max_output_tokens, minimum: 0, enforcesBound };
-  const minimum = routeMinOutputTokens(snap, channel, route, operation, isStream, body);
+  const minimum = routeMinOutputTokens(
+    snap,
+    channel,
+    route,
+    operation,
+    isStream,
+    body,
+    outputBound,
+  );
   const nominal = Math.min(maxOutputBound, Math.max(outputBound, minimum));
   return { bound: nominal, minimum, enforcesBound, nominal };
 }

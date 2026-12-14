@@ -1,6 +1,7 @@
 import { ModelError } from "../values/errors.ts";
 import { isConversationalOperation, type Operation, type Usage } from "../values/vocabulary.ts";
 import type { PreparedUpstreamRequest } from "../payload.ts";
+import { decodeProviderBinaryResponse } from "./binary-response.ts";
 import { copyExact } from "../protocol/json.ts";
 import { assertSuccessfulResponse, decodeResponse, encodeResponse } from "../protocol/response.ts";
 import { hasGeneratedResponseOutput, isReviewedOperation } from "../protocol/review-response.ts";
@@ -21,6 +22,7 @@ import {
   wasmProviderError,
 } from "./declarative.ts";
 import {
+  hasWasmProviderHook,
   requireWasmHooks,
   type WasmCallContext,
   type WasmProviderResponseOutput,
@@ -43,7 +45,7 @@ export function inspectProviderUnaryResponse(
   const error =
     evaluateErrorRules(raw.status, raw.body, prepared.mergedOverrides.error_rules) ??
     classifyProviderResponseError(raw.status, raw.body);
-  if (error || provider.kind !== "WASM" || !provider.config.hooks.includes("adapt_response")) {
+  if (error || !hasWasmProviderHook(provider, "adapt_response")) {
     return { error };
   }
   return (async () => {
@@ -66,6 +68,7 @@ export function inspectProviderUnaryResponse(
 export function createProviderUnaryBody(
   prepared: PreparedUpstreamRequest,
   rawBody: Record<string, unknown>,
+  clientBody: Record<string, unknown>,
   wasm?: WasmProviderResponseOutput,
 ) {
   const {
@@ -161,7 +164,13 @@ export function createProviderUnaryBody(
           "usage_alias_conflict",
           "Final zero usage conflicts with response content",
         );
-      return { body, modified };
+      const binaryResponse = decodeProviderBinaryResponse(
+        prepared.mergedOverrides.binary_response,
+        operation,
+        clientBody,
+        body,
+      );
+      return { body, modified, binaryResponse };
     },
   };
 }

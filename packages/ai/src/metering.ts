@@ -1,6 +1,8 @@
 import { ModelError, optionalObject } from "./values/errors.ts";
 import {
   hostedToolDimensions,
+  isConversationalOperation,
+  isImageOperation,
   type AttrValue,
   type HostedToolDimension,
   type Operation,
@@ -458,7 +460,7 @@ export function inspectMeteredRequestSignals(
     if (typeof val === "boolean") attrs[key] = val;
   };
 
-  if (operation === "images" || operation === "image_edits") {
+  if (isImageOperation(operation)) {
     copyStringAttr("size");
     copyStringAttr("quality");
     copyStringAttr("background");
@@ -477,12 +479,7 @@ export function inspectMeteredRequestSignals(
   ) {
     copyStringAttr("response_format");
     copyStringAttr("voice");
-  } else if (
-    operation === "chat" ||
-    operation === "responses" ||
-    operation === "messages" ||
-    operation === "gemini"
-  ) {
+  } else if (isConversationalOperation(operation)) {
     if (typeof body.reasoning_effort === "string" && body.reasoning_effort.length > 0) {
       attrs.reasoning_effort = body.reasoning_effort;
     } else {

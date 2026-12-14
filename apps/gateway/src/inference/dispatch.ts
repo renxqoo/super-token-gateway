@@ -205,7 +205,10 @@ export async function dispatchInferenceAttempt(
         );
     }
     const conditionalBody = prepared.mergedOverrides.requestRules?.some(
-      (rule) => rule.body_transforms?.length,
+      (rule) =>
+        Boolean(rule.body_transforms?.length) &&
+        (rule.operation === undefined || rule.operation === operation) &&
+        (rule.upstreamModel === undefined || rule.upstreamModel === cand.route.upstream_model),
     );
     if (conditionalBody) {
       const sentPricing = accounting.customerPrice(cand, attemptBody, outboundBound);

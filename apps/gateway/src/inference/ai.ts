@@ -1,6 +1,6 @@
 import { authorizationForPrice, supplierSettlementSnapshot } from "./authorization.ts";
 import { createHash } from "node:crypto";
-import { type Operation, type Usage } from "@gateway/ai/values";
+import { isImageOperation, type Operation, type Usage } from "@gateway/ai/values";
 import type { ChannelRecord, InferenceAttemptDiagnostic } from "@gateway/ledger";
 import { missingSnapshotUsageDimensions } from "@gateway/kernel";
 import { GatewayError } from "@gateway/contracts";
@@ -186,7 +186,7 @@ export function createAttemptPricing(
             );
         for (const dimension of tokens) missing.add(dimension);
         if (
-          (operation === "images" || operation === "image_edits") &&
+          isImageOperation(operation) &&
           usage.images === undefined &&
           (snapshot
             ? cardPricesDimension(snapshot.effective_card, "images")
@@ -369,7 +369,7 @@ export function createResponseDiagnostics(
           adapted ?? prepared.upstreamProtocol ?? operation,
           body,
           event,
-          adapted ? undefined : diagnostics?.code_path,
+          adapted ? undefined : diagnostics,
           error,
           status >= 400,
         );

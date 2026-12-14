@@ -1,6 +1,7 @@
 import { z } from "zod";
 import {
   requestPolicySchema,
+  routeAdapterOverridesSchema,
   routeOperationAllowlistSchema,
   routeRetryPolicySchema,
 } from "@gateway/contracts";
@@ -18,7 +19,7 @@ export const createRouteSchema = z
     billing_template_id: z.uuid().optional(),
     cost_template_id: z.uuid().optional(),
     request_policy: requestPolicySchema.default({}),
-    adapter_overrides: z.record(z.string(), z.unknown()).default({}),
+    adapter_overrides: routeAdapterOverridesSchema.default({}),
     retry_policy: routeRetryPolicySchema.default({}),
     enabled: z.boolean().default(true),
   })
@@ -37,7 +38,7 @@ export const updateRouteSchema = z
     billing_template_id: z.uuid().optional(),
     cost_template_id: z.uuid().optional(),
     request_policy: requestPolicySchema.optional(),
-    adapter_overrides: z.record(z.string(), z.unknown()).optional(),
+    adapter_overrides: routeAdapterOverridesSchema.optional(),
     retry_policy: routeRetryPolicySchema.optional(),
     enabled: z.boolean().optional(),
   })

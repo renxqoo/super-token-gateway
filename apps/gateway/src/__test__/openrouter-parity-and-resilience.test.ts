@@ -1,10 +1,11 @@
 import { describe, expect, test } from "bun:test";
+import { type DeclarativeProviderConfig, parseGeminiCountTokensModel } from "@gateway/ai";
+import minimaxOpenai from "../../../../plugins/minimax/minimax-openai.plugin.json";
 import { isRetryableStatus } from "../inference/attempt/response/http.ts";
 import type { ConfigSnapshot } from "@gateway/ledger";
 import { SmartRouter } from "@gateway/runtime";
 import { makeCandidate, makeConfig, requestLogWriterStub } from "./proxy-fixture.ts";
 import { createGatewayRuntime } from "../app.ts";
-import { parseGeminiCountTokensModel } from "../inference/http.ts";
 import {
   applyMiddleOutTransform,
   applyRoutingExtensions,
@@ -389,10 +390,15 @@ describe("Gateway OpenRouter/LiteLLM parity and resilience", () => {
     }
   });
 
-  test("property: MiniMax speech never settles invalid audio as a successful download", async () => {
+  const wrappedSpeechOverrides = {
+    binary_response: (minimaxOpenai.provider_config as unknown as DeclarativeProviderConfig)
+      .binary_response!,
+  };
+
+  test("property: wrapped binary speech never settles invalid audio as a successful download", async () => {
     const options = {
       operation: "speech" as const,
-      overrides: { media_dialect: "minimax" as const },
+      overrides: wrappedSpeechOverrides,
       customerBasis: "REQUEST_COMPLETION" as const,
       supplierBasis: "REQUEST_COMPLETION" as const,
       customerRates: { requests: { numerator: "1", denominator: "1" } },
@@ -426,12 +432,12 @@ describe("Gateway OpenRouter/LiteLLM parity and resilience", () => {
     }
   });
 
-  test("property: MiniMax rejects unsupported OpenAI audio formats before dispatch or authorization", async () => {
+  test("property: wrapped binary speech rejects unsupported audio formats before dispatch or authorization", async () => {
     for (const response_format of ["aac", "opus", "__proto__", 42]) {
       const result = await invokeInference(JSON.stringify({ data: { audio: "4142" } }), {
         operation: "speech",
         fields: { input: "hello", response_format },
-        overrides: { media_dialect: "minimax" },
+        overrides: wrappedSpeechOverrides,
         customerBasis: "REQUEST_COMPLETION",
         supplierBasis: "REQUEST_COMPLETION",
         customerRates: { requests: { numerator: "1", denominator: "1" } },

@@ -15,7 +15,7 @@ import {
   type SQL as DrizzleSQL,
 } from "drizzle-orm";
 import { z } from "zod";
-import { GatewayError } from "@gateway/contracts";
+import { GatewayError, previewProviderSchema } from "@gateway/contracts";
 import { listAdminUserOrganizations } from "../admin-user-accounts.ts";
 import { hashPassword, recordAuditLog } from "../auth.ts";
 import { listPendingSyncItems, type PendingSyncEntityType } from "../pending-sync.ts";
@@ -197,7 +197,7 @@ export function createAdminOpsRoutes(deps: ConsoleDeps) {
   });
 
   app.post("/providers/preview", async (c) => {
-    const body = await parseJsonBody(c, jsonObjectSchema);
+    const body = await parseJsonBody(c, previewProviderSchema);
     return c.json(await deps.gateway.previewProvider(body));
   });
 

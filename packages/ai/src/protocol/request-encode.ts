@@ -4,6 +4,7 @@ import { stringifyExact, parseClientJson, trackExactChild } from "./json.ts";
 import { encodeRequestReasoning } from "./request-reasoning.ts";
 import { readSignedGeminiCallId } from "./gemini-call-id.ts";
 import { encodeSamplingParameters } from "./request-sampling.ts";
+import { isChatReasoningField } from "./request-policy.ts";
 import type {
   NormalRequest,
   EncodeRequestOptions,
@@ -22,6 +23,14 @@ export function encodeRequest(
   options: EncodeRequestOptions = {},
 ): Record<string, unknown> {
   const mode: ConversionMode = options.mode ?? "strict";
+  const reasoningKey = options.reasoningField?.includes(".") ? undefined : options.reasoningField;
+  if (target === "chat" && reasoningKey && !isChatReasoningField(reasoningKey)) {
+    throw new ModelError(
+      502,
+      "invalid_provider_config",
+      "Reasoning field conflicts with a Chat message field",
+    );
+  }
   let dropped = request.droppedFields ? new Set(request.droppedFields) : undefined;
   const recordDrop = (field: string) => {
     if (!dropped?.has(field)) {
@@ -120,11 +129,6 @@ export function encodeRequest(
       let calls: unknown[] = [];
       let refusal: string | undefined;
       let reasoningText: string | undefined;
-      const reasoningKey = request.deepSeekReasoningHistory
-        ? "reasoning_content"
-        : options.reasoningField && !options.reasoningField.includes(".")
-          ? options.reasoningField
-          : undefined;
       const flush = () => {
         if (refusal !== undefined && !content.length && !calls.length) {
           messages.push({
@@ -157,7 +161,8 @@ export function encodeRequest(
       for (const part of message.parts) {
         if (part.type === "reasoning") {
           if (
-            request.deepSeekReasoningHistory &&
+            request.prefixReasoningHistory &&
+            reasoningKey &&
             message.role === "assistant" &&
             part.signature === undefined &&
             content.length === 0 &&
@@ -166,7 +171,7 @@ export function encodeRequest(
           ) {
             reasoningText = (reasoningText ?? "") + part.text;
           } else if (
-            !request.deepSeekReasoningHistory &&
+            !request.prefixReasoningHistory &&
             reasoningKey &&
             message.role === "assistant"
           ) {

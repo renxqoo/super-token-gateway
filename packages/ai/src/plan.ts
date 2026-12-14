@@ -4,11 +4,8 @@ import { ModelError } from "./values/errors.ts";
 import type { Operation, Protocol } from "./values/vocabulary.ts";
 import { supportsProviderTaskQuery } from "./provider/config.ts";
 import { getProviderStreamFraming } from "./provider/stream-framing.ts";
-import {
-  prepareProviderPayload,
-  prepareWasmProviderPayload,
-  validateProviderPayload,
-} from "./provider/request.ts";
+import { prepareProviderPayload, prepareWasmProviderPayload } from "./provider/request.ts";
+import { validateProviderPayload } from "./provider/request-validation.ts";
 import { sanitizeProviderHeaders } from "./provider/guards.ts";
 import { selectEndpointPath } from "./provider/declarative.ts";
 import { planProviderTokenCount } from "./provider/token-count.ts";
@@ -110,6 +107,9 @@ function draftProviderPayload(
   try {
     return prepareProviderPayload(payloadOpts);
   } catch (error) {
+    const extraKnownFields = binding.overrides.messages_compat
+      ? [binding.overrides.messages_compat.envelope_field]
+      : undefined;
     throw annotateProviderParameterError(
       error,
       input.operation,
@@ -117,6 +117,7 @@ function draftProviderPayload(
       binding.resolved.plugin_id ?? `builtin:${binding.resolved.name}`,
       "request_prepare",
       rejectedField,
+      extraKnownFields,
     );
   }
 }

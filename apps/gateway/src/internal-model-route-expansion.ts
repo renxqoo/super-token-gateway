@@ -6,8 +6,13 @@ import type {
   ValidateExpandedModelRoutes,
   ValidateRouteWrite,
 } from "@gateway/ledger";
+import { resolvePinnedProviderPlugin } from "@gateway/plugin-engine";
 import { credentialValidator } from "./inference/ai.ts";
-import { compileRouteBinding, validateRouteBinding } from "./inference/provider-binding.ts";
+import {
+  assertCompatibleProviderOverrides,
+  compileRouteBinding,
+  validateRouteBinding,
+} from "./inference/provider-binding.ts";
 import type { InternalApiDeps } from "./internal-route-types.ts";
 
 async function catalogValidationSnapshot(deps: InternalApiDeps) {
@@ -109,8 +114,15 @@ async function validateRouteOperations(deps: InternalApiDeps): Promise<ValidateR
     const model = snapshot.models.get(route.model_name);
     const wasEnabled = previous?.enabled && model?.enabled && (!route.enabled || changedAdapter);
     const binding = route.enabled ? route.adapter_overrides.tokenizer : undefined;
-    if (!binding && !checkAdapter && !wasEnabled) return;
+    if (!binding && !checkAdapter && !wasEnabled && !changedAdapter) return;
     const stamp = confirmStamp();
+    if (changedAdapter) {
+      const channel = snapshot.channels.get(route.channel_id);
+      const resolved = channel
+        ? resolvePinnedProviderPlugin(channel.adapter_version_id, snapshot)
+        : undefined;
+      if (resolved) assertCompatibleProviderOverrides(resolved, route.adapter_overrides);
+    }
     if (checkAdapter) assertRouteAdapter(deps, snapshot, route);
     if (wasEnabled) assertRetainedCoverage(deps, snapshot, route);
     if (binding) {

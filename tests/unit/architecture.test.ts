@@ -42,8 +42,13 @@ test("workspace dependencies remain strictly acyclic with zero legacy dual-track
           /(?:from\s*["'](?:node:|bun)|\b(?:fetch|setTimeout|setInterval|Bun|process)\b)/,
         );
       }
-      if (name === "ai" && file.startsWith("protocol/") && !file.includes("__test__/")) {
-        expect(source, file).not.toMatch(/\b(?:gemini-\d|claude-(?:sonnet|opus|haiku)|gpt-\d)/i);
+      if (name === "ai" && !file.includes("__test__/")) {
+        expect(source, file).not.toMatch(
+          /\b(?:gemini-\d|claude-(?:sonnet|opus|haiku)|gpt-\d|o[134]-)/i,
+        );
+        expect(source, file).not.toMatch(
+          /(?:api\.deepseek\.com|api\.openai\.com|api\.anthropic\.com|generativelanguage\.googleapis\.com|openrouter\.ai|api\.minimax\.)/i,
+        );
       }
     }
   }
@@ -67,7 +72,7 @@ test("workspace dependencies remain strictly acyclic with zero legacy dual-track
 test("apps keep strict responsibility boundaries and never reference legacy artifacts", async () => {
   const forbidden: Record<string, RegExp> = {
     "console-api":
-      /@gateway\/(?:ledger|gateway|worker|ai(?!\/values$)|plugin-engine(?!\/operations$)|protocol|runtime|storage|core-client)/,
+      /@gateway\/(?:ledger|gateway|worker|ai(?!\/(?:values|playground)$)|plugin-engine(?!\/operations$)|protocol|runtime|storage|core-client)/,
     gateway:
       /@gateway\/(?:console-api|storage|core-client|plugin-host|plugin-sdk|adapters)|drizzle-orm/,
     worker:
@@ -284,7 +289,16 @@ test("G7.1 provider plugin architecture eliminates hardcoded vendor enums and ch
     expect(source, file).not.toMatch(
       /channel\.kind\s*===\s*["'](?:deepseek|ollama|openai|anthropic|gemini|azure|bedrock|vertex)["']/,
     );
+    expect(source, file).not.toMatch(
+      /\b(?:minimax|deepseek|media_dialect|base_resp|dsh_plugin_packages)\b/i,
+    );
   }
+
+  const resolveSource = await Bun.file("packages/plugin-engine/src/providers/resolve.ts").text();
+  expect(resolveSource).not.toMatch(/\b(?:minimax|deepseek)\b/i);
+
+  const probeSource = await Bun.file("apps/gateway/src/channel-probe.ts").text();
+  expect(probeSource).not.toMatch(/api\.deepseek\.com|application\/vnd\.amazon\.eventstream/i);
 
   const root = "apps/gateway/src";
   const internalFiles = new Bun.Glob("internal-*.ts");
@@ -298,9 +312,9 @@ test("G7.1 provider plugin architecture eliminates hardcoded vendor enums and ch
 test("ai entry points export an explicit list in which every name has a production consumer", async () => {
   const testOnlyExports = new Set(
     [
-      "adaptMinimaxMediaRequest",
+      "applyBodyTransforms",
       "backfillMissingReasoningOnToolTurns",
-      "BodyTransformRule",
+      "capKnownOutput",
       "createProviderMediaStream",
       "estimateTextGeminiInput",
       "estimateTextInputForProtocol",
@@ -316,7 +330,6 @@ test("ai entry points export an explicit list in which every name has a producti
       "StreamTranslator",
       "stripCustomToolType",
       "upstreamProtocolFor",
-      "UsageAliasRule",
       "validateProviderPayload",
     ].map((name) => `@gateway/ai:${name}`),
   );

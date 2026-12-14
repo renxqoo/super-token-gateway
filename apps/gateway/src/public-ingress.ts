@@ -1,6 +1,6 @@
 import { ModelError, type Operation } from "@gateway/ai/values";
 import { GatewayError } from "@gateway/contracts";
-import { formatProtocolError } from "@gateway/ai";
+import { formatProtocolError, isMultipartOperation } from "@gateway/ai";
 import { clientAddress, type ClusterCoordinator, type IngressIpCheck } from "@gateway/runtime";
 import { publicRequestLog } from "./inference-request-log.ts";
 import type { GatewayConfig } from "./config.ts";
@@ -390,12 +390,7 @@ export function createPublicIngress(
           : { kind: "allow", declaredSize: checked.declaredSize };
       }
       if (ipSettings.mode !== "enforce") return { kind: "fallback" };
-      if (
-        operation === "transcription" ||
-        operation === "translation" ||
-        operation === "image_edits" ||
-        operation === "files"
-      ) {
+      if (isMultipartOperation(operation)) {
         const ct = req.headers.get("content-type");
         if (ct && ct.toLowerCase().includes("multipart/form-data")) return { kind: "fallback" };
       }

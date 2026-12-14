@@ -1,6 +1,6 @@
 import { createHmac, createPrivateKey, sign } from "node:crypto";
 import { GatewayError, readBounded } from "@gateway/contracts";
-import { providerObject, text } from "@gateway/ai/values";
+import { providerObject, text, type AuthSchemeConfig } from "@gateway/ai/values";
 import { sha256 } from "./crypto.ts";
 import { isValidHttpHeaderValue, safeFetch } from "./network.ts";
 
@@ -35,23 +35,6 @@ function awsCredentials(secret: string): AwsCredentials {
     ...(value.sessionToken ? { sessionToken: text(value.sessionToken) } : {}),
   };
 }
-type HostAuthScheme =
-  | { scheme: "none" }
-  | { scheme: "bearer" }
-  | { scheme: "header"; header_name: string; prefix?: string }
-  | { scheme: "query"; param_name: string }
-  | { scheme: "azure_key"; default_api_version?: string }
-  | { scheme: "aws_sigv4"; service: string }
-  | { scheme: "gcp_vertex_oauth" }
-  | {
-      scheme: "hmac_sha256";
-      signature_header: string;
-      timestamp_header: string;
-      key_id_header?: string;
-      signature_prefix?: string;
-      encoding?: "hex" | "base64";
-    };
-
 function azureCredentials(
   secret: string,
   defaultApiVersion?: string,
@@ -79,30 +62,36 @@ function hmacCredentials(secret: string): { keyId?: string; secretKey: string } 
   return { secretKey: secret };
 }
 
-export function validateAuthCredentials(auth: HostAuthScheme, secret: string): void {
-  if (auth.scheme === "bearer" || auth.scheme === "header") {
-    if (secret && !isValidHttpHeaderValue(secret)) throw invalid();
-    return;
-  }
-  if (auth.scheme === "azure_key") {
-    azureCredentials(secret, auth.default_api_version);
-    return;
-  }
-  if (auth.scheme === "aws_sigv4") {
-    awsCredentials(secret);
-    return;
-  }
-  if (auth.scheme === "hmac_sha256") {
-    hmacCredentials(secret);
-    return;
-  }
-  if (auth.scheme === "gcp_vertex_oauth") {
-    vertexCredentials(secret);
+export function validateAuthCredentials(auth: AuthSchemeConfig, secret: string): void {
+  switch (auth.scheme) {
+    case "none":
+    case "query":
+      return;
+    case "bearer":
+    case "header":
+      if (secret && !isValidHttpHeaderValue(secret)) throw invalid();
+      return;
+    case "azure_key":
+      azureCredentials(secret, auth.default_api_version);
+      return;
+    case "aws_sigv4":
+      awsCredentials(secret);
+      return;
+    case "hmac_sha256":
+      hmacCredentials(secret);
+      return;
+    case "gcp_vertex_oauth":
+      vertexCredentials(secret);
+      return;
+    default: {
+      const unreachable: never = auth;
+      return unreachable;
+    }
   }
 }
 
 export async function applyAuthToRequest(options: {
-  auth: HostAuthScheme;
+  auth: AuthSchemeConfig;
   secret: string;
   method?: string;
   url: URL;
@@ -176,6 +165,10 @@ export async function applyAuthToRequest(options: {
         headers.set(auth.key_id_header, creds.keyId);
       }
       return;
+    }
+    default: {
+      const unreachable: never = auth;
+      return unreachable;
     }
   }
 }

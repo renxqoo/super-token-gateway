@@ -4,14 +4,9 @@ import {
   pluginReleaseSchema,
   rollbackPluginReleaseSchema,
   installBuiltinPluginSchema,
-  previewProviderSchema,
   testPluginSchema,
 } from "./internal-plugin-schemas.ts";
 import { parseBody, parseUuid, type AdminEnv } from "./internal-request.ts";
-import {
-  completeDeclarativeProviderConfigSchema,
-  wasmProviderConfigSchema,
-} from "./internal-provider-schemas.ts";
 import {
   type PluginCapability,
   type PluginKind,
@@ -30,7 +25,12 @@ import {
   previewProviderRequest,
   providerProbeSample,
 } from "@gateway/ai";
-import { GatewayError } from "@gateway/contracts";
+import {
+  completeDeclarativeProviderConfigSchema,
+  GatewayError,
+  previewProviderSchema,
+  wasmProviderConfigSchema,
+} from "@gateway/contracts";
 import {
   optionalObject,
   type Operation,
@@ -50,7 +50,7 @@ import {
   type PluginHook,
 } from "@gateway/plugin-engine";
 import { validatePluginRelease } from "./plugin-release-validation.ts";
-import { providerHooks } from "./inference/provider-binding.ts";
+import { assertCompatibleProviderOverrides, providerHooks } from "./inference/provider-binding.ts";
 import { Hono, type MiddlewareHandler } from "hono";
 import type {
   InternalApiDeps,
@@ -538,6 +538,14 @@ export function registerInternalPluginRoutes({
           `Provider plugin not found: ${body.adapter_version_id ?? body.provider}`,
         );
       }
+      assertCompatibleProviderOverrides(
+        resolved,
+        body.channel_adapter_config as AdapterOverrides | undefined,
+      );
+      assertCompatibleProviderOverrides(
+        resolved,
+        body.adapter_overrides as AdapterOverrides | undefined,
+      );
       const wasmHooks = providerHooks(resolved, {
         executor: deps.wasmExecutor,
         signingPublicKeyPem: deps.config.pluginSigningPublicKeyPem,

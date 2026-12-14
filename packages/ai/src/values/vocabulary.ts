@@ -1,4 +1,57 @@
-export type UsageDialect = "openai" | "anthropic" | "gemini" | "custom";
+export const usageDialects = ["openai", "anthropic", "gemini", "custom"] as const;
+export type UsageDialect = (typeof usageDialects)[number];
+export const wireDialects = [
+  "openai_chat",
+  "openai_responses",
+  "anthropic_messages",
+  "gemini",
+  "passthrough",
+] as const;
+export type WireDialect = (typeof wireDialects)[number];
+export const streamFramings = ["sse", "bedrock_eventstream"] as const;
+export type StreamFraming = (typeof streamFramings)[number];
+export type AuthSchemeConfig =
+  | { scheme: "none" }
+  | { scheme: "bearer" }
+  | { scheme: "header"; header_name: string; prefix?: string }
+  | { scheme: "query"; param_name: string }
+  | { scheme: "azure_key"; default_api_version?: string }
+  | { scheme: "aws_sigv4"; service: string }
+  | { scheme: "gcp_vertex_oauth" }
+  | {
+      scheme: "hmac_sha256";
+      signature_header: string;
+      timestamp_header: string;
+      key_id_header?: string;
+      signature_prefix?: string;
+      encoding?: "hex" | "base64";
+    };
+export const providerRetryKinds = [
+  "retryable",
+  "rate_limit",
+  "auth_error",
+  "quota_depleted",
+  "model_unavailable",
+  "client_error",
+] as const;
+export type ProviderRetryKind = (typeof providerRetryKinds)[number];
+export const providerHealthScopes = ["route", "channel", "account"] as const;
+export type ProviderHealthScope = (typeof providerHealthScopes)[number];
+export const wasmProviderHooks = ["adapt_request", "adapt_response", "adapt_stream_event"] as const;
+export type WasmProviderHook = (typeof wasmProviderHooks)[number];
+export const pricingAttributeKeys = [
+  "size",
+  "quality",
+  "background",
+  "style",
+  "resolution",
+  "mode",
+  "aspect_ratio",
+  "has_audio",
+  "response_format",
+  "voice",
+] as const;
+export type PricingAttributeKey = (typeof pricingAttributeKeys)[number];
 export type UsageCachePartition = {
   hit_field: string;
   miss_field?: string | undefined;
@@ -43,6 +96,14 @@ export const operations = [
   "completions",
 ] as const;
 export type Operation = (typeof operations)[number];
+export const binaryResponseOperations = ["speech", "music"] as const;
+export type BinaryResponseOperation = (typeof binaryResponseOperations)[number];
+
+export function isAudioResponse(operation: Operation, contentType: string): boolean {
+  if (!binaryResponseOperations.some((candidate) => candidate === operation)) return false;
+  const mime = contentType.split(";", 1)[0]!.trim().toLowerCase();
+  return mime.startsWith("audio/") || mime === "application/octet-stream";
+}
 
 export const modelCapabilities = [
   "text",
@@ -112,7 +173,9 @@ export const dimensions = [
   "pages",
 ] as const;
 export type Dimension = (typeof dimensions)[number];
-export type Usage = Partial<Record<Dimension | "reasoning_tokens", string>>;
+export const usageAliasTargets = [...dimensions, "reasoning_tokens"] as const;
+export type UsageAliasTarget = (typeof usageAliasTargets)[number];
+export type Usage = Partial<Record<UsageAliasTarget, string>>;
 export type AttrValue = string | number | boolean;
 export const hostedToolDimensions = [
   "web_search_calls",
@@ -123,4 +186,52 @@ export type HostedToolDimension = (typeof hostedToolDimensions)[number];
 
 export function isConversationalOperation(op: Operation): op is Protocol {
   return op === "chat" || op === "responses" || op === "messages" || op === "gemini";
+}
+
+export function isImageOperation(op: Operation): boolean {
+  return op === "images" || op === "image_edits";
+}
+
+export function modalitiesForOperations(modelOperations: readonly Operation[]): {
+  input: string[];
+  output: string[];
+} {
+  const input: string[] = [];
+  const output: string[] = [];
+  const isConv = modelOperations.some(isConversationalOperation);
+  if (
+    isConv ||
+    modelOperations.includes("completions") ||
+    modelOperations.includes("embeddings") ||
+    modelOperations.includes("rerank") ||
+    modelOperations.includes("moderations")
+  ) {
+    input.push("text");
+  }
+  if (isConv || modelOperations.includes("completions")) {
+    output.push("text");
+  }
+  if (isConv || modelOperations.includes("image_edits")) {
+    input.push("image");
+  }
+  if (modelOperations.includes("images")) {
+    if (!input.includes("text")) input.push("text");
+    output.push("image");
+  }
+  if (modelOperations.includes("image_edits")) {
+    if (!output.includes("image")) output.push("image");
+  }
+  if (modelOperations.includes("transcription") || modelOperations.includes("translation")) {
+    input.push("audio");
+    if (!output.includes("text")) output.push("text");
+  }
+  if (modelOperations.includes("speech") || modelOperations.includes("music")) {
+    if (!input.includes("text")) input.push("text");
+    output.push("audio");
+  }
+  if (modelOperations.includes("videos")) {
+    if (!input.includes("text")) input.push("text");
+    output.push("video");
+  }
+  return { input, output };
 }

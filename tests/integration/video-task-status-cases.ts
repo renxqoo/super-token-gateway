@@ -4,6 +4,7 @@ import { customerAccess, h, submitFundedVideo } from "./console-billing-fixture.
 import { getAsyncTaskFixture } from "./ledger-fixture.ts";
 
 export function registerVideoTaskStatusCases() {
+  const { rawJSON } = JSON as JSON & { rawJSON(source: string): unknown };
   test.each([
     { rawStatus: 429, vendorCode: "vendor_throttle", status: 429, code: "upstream_rate_limited" },
     {
@@ -111,6 +112,12 @@ export function registerVideoTaskStatusCases() {
     {
       name: "independent business code",
       queryError: { base_resp: { status_code: 1002 } },
+      status: 502,
+      code: "upstream_error",
+    },
+    {
+      name: "nonzero status rounded to zero",
+      queryError: { base_resp: { status_code: rawJSON("1e-325") } },
       status: 502,
       code: "upstream_error",
     },

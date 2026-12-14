@@ -1,14 +1,11 @@
 import type { DeclarativeProviderConfig, WasmProviderConfig } from "./config.ts";
+import type {
+  ProviderHealthScope,
+  ProviderRetryKind,
+  WasmProviderHook,
+} from "../values/vocabulary.ts";
 
-export type ProviderRetryKind =
-  | "retryable"
-  | "rate_limit"
-  | "auth_error"
-  | "quota_depleted"
-  | "model_unavailable"
-  | "client_error";
-
-export type ProviderHealthScope = "route" | "channel" | "account";
+export type { ProviderHealthScope, ProviderRetryKind };
 
 export type WasmProviderRequestInput = {
   operation: string;
@@ -92,7 +89,6 @@ export type DeclarativeProvider = ProviderIdentity & {
   plugin_id: string | null;
   kind: "DECLARATIVE";
   config: DeclarativeProviderConfig;
-  deepSeekMessages: boolean;
 };
 
 export type WasmProvider = ProviderIdentity & {
@@ -122,6 +118,10 @@ export class ProviderPluginFaultError extends Error {
     super(message);
     this.name = "ProviderPluginFaultError";
   }
+}
+
+export function hasWasmProviderHook(provider: ResolvedProvider, hook: WasmProviderHook): boolean {
+  return provider.kind === "WASM" && provider.config.hooks.includes(hook);
 }
 
 export function requireWasmHooks(hooks: WasmProviderHooks | undefined): WasmProviderHooks {

@@ -691,6 +691,19 @@
           "checksum": "90613b521e70fa85124dfe93e687701c502871650efcd5b23e33ad81a518dbe9"
         }
       ]
+    },
+    {
+      "version": 2026121401,
+      "files": [
+        {
+          "path": "./migrations/0076_declarative_provider_specializations.sql",
+          "checksum": "7513cecc04fb3eecada1f7868421bf25b05e809535a40c84ba7521543c8d73b6"
+        },
+        {
+          "path": "./migrations/0076_declarative_provider_specializations.ts",
+          "checksum": "ac9080d13d81237c6c5823a76f7d795a277e15620f96c8c0e3774f7afacdec55"
+        }
+      ]
     }
   ]
 }

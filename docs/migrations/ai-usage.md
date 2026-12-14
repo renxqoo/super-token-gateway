@@ -6,11 +6,11 @@
 
 ## 1. 入口
 
-| 导入路径                 | 内容                                                                                                   | 使用方                                                                                                                                             |
-| ------------------------ | ------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `@gateway/ai`            | 协议转换与流解析、文本审阅结构、Provider 配置类型与声明式适配、Binding、请求计划、预览、探测、任务查询 | `apps/gateway`、`plugin-engine`、`ledger`（Provider 配置类型与 `supportsProviderTaskQuery`）、`contracts`（`RequestPolicy` 类型）、`kernel` 的测试 |
-| `@gateway/ai/values`     | `Operation`、`Protocol`、`Usage`、用量维度、`AttrValue`、精确数字规范化、`ModelError`                  | 所有包与应用，包括 `console-api`、`worker` 与前端                                                                                                  |
-| `@gateway/ai/playground` | Playground 请求构造、响应与流文本读取、流读取                                                          | 前端                                                                                                                                               |
+| 导入路径                 | 内容                                                                                                   | 使用方                                                                                                                                                                         |
+| ------------------------ | ------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `@gateway/ai`            | 协议转换与流解析、文本审阅结构、Provider 配置类型与声明式适配、Binding、请求计划、预览、探测、任务查询 | `apps/gateway`、`plugin-engine`、`ledger`（Provider 配置类型与 `supportsProviderTaskQuery`）、`contracts`（Provider 配置类型与字段/模板/请求头/参数校验原语）、`kernel` 的测试 |
+| `@gateway/ai/values`     | `Operation`、`Protocol`、`Usage`、用量维度、`AttrValue`、精确数字规范化、`ModelError`                  | 所有包与应用，包括 `console-api`、`worker` 与前端                                                                                                                              |
+| `@gateway/ai/playground` | Playground 请求构造、cURL 生成、响应与流文本读取、流读取                                               | `console-api` 与前端                                                                                                                                                           |
 
 `ai` 包的 `package.json` 没有依赖，源码不导入任何 `@gateway/*`。公开接口以 [index.ts](../../packages/ai/src/index.ts) 的显式导出为准。
 
@@ -72,7 +72,15 @@ const wasmHooks = providerHooks(binding.resolved, {
 - `providerHooks` 对声明式 Provider 返回 `undefined`；对 WASM Provider 以插件记录为键缓存 `createWasmProviderHooks` 的结果，执行器或签名公钥变化时重建。钩子在每次调用时校验插件完整性。
 - 路由校验（`validateRouteBinding`）、自适应路由档案、路由计价输入规范化也在该模块，基于 Binding 计算。
 
-`ResolvedProvider` 只含数据。厂商相关的差异由解析方算成数据字段，例如 `DeclarativeProvider.deepSeekMessages` 在内置 DeepSeek 修订上为真；`ai` 包只读取字段，不按 Provider 名称判断。
+`ResolvedProvider` 只含数据。厂商差异统一表达为 `DeclarativeProviderConfig` 或 `ProviderAdapterOverrides` 的声明式配置项（如 `messages_compat`、`binary_response`、`error_diagnostics.ok_values` 与条件 `request_rules`），`plugin-engine` 与 `ai` 包均不按 Provider 名称判断厂商。
+
+### 3.1 配置覆盖和请求证据
+
+- `model_list_probe` 只在 Provider 和渠道上配置。渠道整项替换 Provider 的探测配置，未指定探测认证时使用主认证。路由覆盖中原先被忽略的该字段现在会被拒绝，升级时应将需要的探测配置移至渠道。
+- `error_diagnostics` 按 Provider、渠道、路由逐层覆盖。只改诊断头时保留业务码判断。更换 `code_path` 时需为新路径重新声明成功值和摘要。查询异步任务时，独立业务错误优先于可退款的任务失败。
+- 通过 `parseClientJson` 和 `parseProviderJson` 保留数字精度。条件匹配、错误码和媒体终帧按十进制值判等。不能用舍入后的整数作为上游错误码或未执行证据。`coerce_integer` 仅接受安全整数范围内的数值，默认就近取整且半值向正无穷方向取整，`round: false` 向零截断。
+- 输出预留按条件改写后的上游字段查找路由和模型的最低限制。Messages 清单版本必须精确等于 1。写入思考历史的 `reasoning_field` 必须为单段扩展字段或 `reasoning_content`，不得覆盖正文、角色或工具信息。
+- `binary_response` 仅用于语音和音乐。格式与编码的写入路径不能相同或互为祖先，响应数据与报告格式的读取路径同理。条件改写后仍须满足协商结果，已有标量不能被换成嵌套对象。格式表只接受 `audio/*` 或 `application/octet-stream`。预览、推理探测和线上响应都通过 `createProviderUnaryBody` 校验编码与报告格式，Playground 按响应类型读取音频或 JSON。
 
 ## 4. 签名器
 
@@ -283,7 +291,7 @@ const { method, url, headers } = planTaskQuery({
 ## 8. 扩展
 
 - **新增 Provider**：通过声明式配置或 WASM 插件，不改 `ai` 包。内置预设放在 `plugin-engine/src/providers/builtins/`。
-- **新增厂商差异**：优先表达为 `DeclarativeProviderConfig` 的配置项；只能由插件身份判断的差异，在 `plugin-engine` 的解析函数中算成 `DeclarativeProvider` 的数据字段（参照 `deepSeekMessages`）。`ai` 包不按 Provider 名称或渠道类型分支，架构检查拦截 `channel.kind` 比较。
+- **新增厂商差异**：统一表达为 `DeclarativeProviderConfig` 的声明式配置项（如 `request_rules`、`binary_response`、`messages_compat`、`error_diagnostics`）或 WASM 插件；`plugin-engine/src/providers/resolve.ts` 与 `ai` 包均不按 Provider 名称、厂商字段名或渠道类型分支，由架构检查拦截。
 - **新增操作**：在 `ai/values` 的 `operations`、`contracts` 的入参校验和 Gateway 公开入口之外，`ai` 包侧在 `payload.ts`（请求形态）、`metering.ts`（计量信号）与对话协议转换补充分支，Gateway 侧在 `attempt/response/unary.ts` 或 `attempt/response/stream.ts`（响应形态）与 `usage.ts`（按操作归一化用量）补充分支，并为新操作补公开入口用例。新的流式帧来源只产出帧与用量证据，结局调用 `StreamAttempt`，不另写探针、结算与失败记录；对话协议的新来源接入 `createProviderStream`，不另写协议校验与明文计数。
 - **新增对话协议**：在 `ai/protocol` 增加该协议的流解码器 `stream-decode-<protocol>.ts`（校验、终止判定、明文计数、增量提取）并登记到 `stream.ts` 的解码器表，跨协议渲染在 `StreamConverter` 与 `stream-encode.ts` 补充目标分支。
 - **新增宿主能力**：在 `ai` 包声明最小接口（参照 `RequestSigner`、`WasmProviderHooks`），由 `plugin-engine` 或 Gateway 实现并按调用传入；`ai` 包不导入任何 `@gateway/*` 包。
@@ -301,9 +309,9 @@ const { method, url, headers } = planTaskQuery({
 
 - `ai` 的 `package.json` 没有 `@gateway/*` 依赖，源码与测试不导入任何 `@gateway/*`。
 - `ai` 的入口不使用 `export *`；`@gateway/ai` 与 `@gateway/ai/values` 逐个列出导出名，每个名字须有包外生产代码导入，只服务包外测试的名字登记在 `testOnlyExports`。新增导出时同时新增生产调用方；调用方不再使用某个导出时从入口删除。
-- `kernel` 的非测试代码不导入 `ai` 包主入口；`console-api`、`worker` 只能导入 `@gateway/ai/values`，前端另可导入 `@gateway/ai/playground`。
+- `kernel` 的非测试代码不导入 `ai` 包主入口；`worker` 只能导入 `@gateway/ai/values`，`console-api` 与前端另可导入 `@gateway/ai/playground`。
 - 应用代码中，`applyAuthToRequest` 只出现在 `inference/ai.ts`，`createWasmProviderHooks` 只出现在 `inference/provider-binding.ts`；Provider 载荷组装与端点渲染不出现在应用代码中。
-- `ai` 包的 `protocol/` 不出现具体模型名，`ai` 包源码不比较 `channel.kind`。
+- `ai` 包的非测试源码不出现具体模型名或厂商域名，`ai` 包源码不比较 `channel.kind`。
 - 应用非测试源码不出现协议事件名与对象名字面量（`response.*`、`message_*`、`content_block_*`、`chat.completion.chunk`、`text_completion`）。
 - Gateway 与 Console 非测试源码不写公开推理路径字面量，从 `contracts` 的 `publicInferencePaths` 取得。
 - Gateway、Console 与 Worker 非测试源码不读取协议体字段（推理与思考配置、`generationConfig`、`systemInstruction`、`choices`、`tool_calls` 等）。

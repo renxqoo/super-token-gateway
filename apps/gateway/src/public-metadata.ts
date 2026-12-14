@@ -2,7 +2,13 @@ import { publicRequestLog } from "./inference-request-log.ts";
 import type { Hono, Context } from "hono";
 import type { SQL } from "bun";
 import { GatewayError } from "@gateway/contracts";
-import { object, type Operation, ModelError } from "@gateway/ai/values";
+import {
+  isConversationalOperation,
+  modalitiesForOperations,
+  object,
+  type Operation,
+  ModelError,
+} from "@gateway/ai/values";
 import { formatAtomsToDecimal } from "@gateway/kernel";
 import {
   createInferenceRequestLogReader,
@@ -72,45 +78,10 @@ function decimalPerUnit(
 }
 
 function buildPublicModelObject(model: ModelRecord, price: PriceVersionRecord) {
-  const inputModalities: string[] = [];
-  const outputModalities: string[] = [];
-  const isConv = model.operations.some(
-    (op) => op === "chat" || op === "responses" || op === "messages" || op === "gemini",
+  const isConv = model.operations.some(isConversationalOperation);
+  const { input: inputModalities, output: outputModalities } = modalitiesForOperations(
+    model.operations,
   );
-  if (
-    isConv ||
-    model.operations.includes("completions") ||
-    model.operations.includes("embeddings") ||
-    model.operations.includes("rerank") ||
-    model.operations.includes("moderations")
-  ) {
-    inputModalities.push("text");
-  }
-  if (isConv || model.operations.includes("completions")) {
-    outputModalities.push("text");
-  }
-  if (isConv || model.operations.includes("image_edits")) {
-    inputModalities.push("image");
-  }
-  if (model.operations.includes("images")) {
-    if (!inputModalities.includes("text")) inputModalities.push("text");
-    outputModalities.push("image");
-  }
-  if (model.operations.includes("image_edits")) {
-    if (!outputModalities.includes("image")) outputModalities.push("image");
-  }
-  if (model.operations.includes("transcription") || model.operations.includes("translation")) {
-    inputModalities.push("audio");
-    if (!outputModalities.includes("text")) outputModalities.push("text");
-  }
-  if (model.operations.includes("speech") || model.operations.includes("music")) {
-    if (!inputModalities.includes("text")) inputModalities.push("text");
-    outputModalities.push("audio");
-  }
-  if (model.operations.includes("videos")) {
-    if (!inputModalities.includes("text")) inputModalities.push("text");
-    outputModalities.push("video");
-  }
   const supportedParameters = isConv
     ? [
         "temperature",

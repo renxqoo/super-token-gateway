@@ -1,6 +1,7 @@
 import { useQuery } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
 import { authApi, marketplaceApi } from '@/api'
+import { protocols, type Protocol } from '@gateway/ai/values'
 import { Terminal } from 'lucide-react'
 import { atomsToDecimal, billingUnitLabel } from '@/lib/money'
 import { generateSdkTabs } from '@/lib/sdk-snippets'
@@ -35,9 +36,11 @@ export function ModelDetailPage({ modelName }: { modelName: string }) {
     queryFn: () => marketplaceApi.getModelEndpoints(modelName),
   })
 
-  const canPlayground = query.data?.operations.some((operation) =>
-    ['chat', 'responses', 'messages', 'gemini'].includes(operation)
+  const defaultPlaygroundOperation = query.data?.operations.find(
+    (operation): operation is Protocol =>
+      (protocols as readonly string[]).includes(operation)
   )
+  const canPlayground = defaultPlaygroundOperation !== undefined
 
   return (
     <PageLayout
@@ -50,7 +53,13 @@ export function ModelDetailPage({ modelName }: { modelName: string }) {
           </Button>
           {canPlayground && (
             <Button asChild>
-              <Link to='/playground' search={{ model: modelName }}>
+              <Link
+                to='/playground'
+                search={{
+                  model: modelName,
+                  operation: defaultPlaygroundOperation,
+                }}
+              >
                 <Terminal /> 在 Playground 中试用
               </Link>
             </Button>

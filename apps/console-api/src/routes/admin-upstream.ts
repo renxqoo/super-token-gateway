@@ -1,5 +1,4 @@
 import { z } from "zod";
-import { fiatCurrencySchema } from "@gateway/contracts";
 import {
   positiveAtomsSchema,
   positiveDecimalSchema,
@@ -26,8 +25,10 @@ import {
 } from "drizzle-orm";
 import { recordAuditLog, maskSecret } from "../auth.ts";
 import {
+  channelAdapterConfigSchema as sharedChannelAdapterConfigSchema,
   channelRoutingPolicySchema,
   channelStateSchema,
+  fiatCurrencySchema,
   GatewayError,
   supplierAccountingId,
   supplierReceiptReviewOffset,
@@ -80,10 +81,22 @@ const adjustSupplierSchema = z
   .strict();
 
 const channelAdapterConfigSchema = z
-  .record(z.string(), z.unknown())
-  .refine((value) => !Object.hasOwn(value, "balance_query"), {
-    message: "Configure balance queries in the account accounting connections",
-  });
+  .unknown()
+  .superRefine((value, ctx) => {
+    if (
+      value &&
+      typeof value === "object" &&
+      !Array.isArray(value) &&
+      Object.hasOwn(value, "balance_query")
+    ) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["balance_query"],
+        message: "Configure balance queries in the account accounting connections",
+      });
+    }
+  })
+  .pipe(sharedChannelAdapterConfigSchema);
 
 const createChannelSchema = z
   .object({
@@ -527,7 +540,7 @@ export function registerAdminUpstreamRoutes({
     if (deps.config.outboxPullIntervalMs === 0) {
       await deps.gateway
         .readChannelBindingSnapshot()
-        .then((snapshot) => deps.sync.refreshChannelBindings(snapshot?.items))
+        .then((snapshot) => deps.sync.refreshChannelBindingSnapshots(snapshot?.items))
         .catch(() => undefined);
     }
     const [items, countRows] = await Promise.all([

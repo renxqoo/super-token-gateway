@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
-import { parseClientJson, requestsExplicitReasoning, stringifyExact } from "../../index.ts";
+import { parseClientJson, stringifyExact } from "../../index.ts";
+import { requestsExplicitReasoning } from "../request-reasoning.ts";
 import { decodeRequest, encodeRequest } from "../request.ts";
 
 const conversation = { messages: [{ role: "user", content: "Solve it" }] };

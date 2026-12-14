@@ -5,7 +5,9 @@ import {
   requireWasmHooks,
   createTerminalBuffer,
   evaluateErrorRules,
+  hasAdaptedStreamContent,
   hasSseSubstantiveContent,
+  hasWasmProviderHook,
   isNamedStreamFailure,
   parseProviderJson,
   type ProviderStreamFrame,
@@ -14,11 +16,7 @@ import {
   wasmProviderError,
 } from "@gateway/ai";
 import { createStreamChunkReader, type StreamWriter } from "../stream-relay.ts";
-import {
-  describeStreamFailure,
-  hasAdaptedStreamContent,
-  openProviderStream,
-} from "./provider-stream.ts";
+import { describeStreamFailure, openProviderStream } from "./provider-stream.ts";
 import { openStreamReview, settleBlockedStream } from "./stream-review.ts";
 import {
   deliveredPlaintext,
@@ -53,8 +51,7 @@ export async function relayConversationStream(
     signal: streamSignal,
   } = stream;
   const provider = prepared.resolvedProvider;
-  const wasmStream =
-    provider.kind === "WASM" && provider.config.hooks.includes("adapt_stream_event");
+  const wasmStream = hasWasmProviderHook(provider, "adapt_stream_event");
   const providerStream = openProviderStream(stream.context, clientProtocol, wasmStream);
   const decoder = prepared.streamFraming.createDecoder();
   let translating: SSEEvent | undefined;

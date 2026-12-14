@@ -1,9 +1,6 @@
-import { utf8FatalDecoder } from "./inference/body.ts";
 import { isConversationalOperation, type Operation } from "@gateway/ai/values";
 import {
-  classifyUpstreamErrorSubcode,
-  evaluateErrorRules,
-  parseProviderJson,
+  evaluateProbeResponse,
   planChannelProbe,
   planInferenceProbe,
   type PreparedProbe,
@@ -30,22 +27,6 @@ type ChannelProbeDeps = {
   healthCollector?: InternalApiDeps["healthCollector"];
   wasmExecutor?: InternalApiDeps["wasmExecutor"];
 };
-
-function modelListOverride(baseUrl: string, auth: PreparedProbe["auth"]) {
-  const base = new URL(baseUrl);
-  if (
-    base.origin !== "https://api.deepseek.com" ||
-    base.pathname.replace(/\/+$/, "") !== "/anthropic"
-  )
-    return undefined;
-  return {
-    url: new URL("/models", base),
-    auth:
-      auth.scheme === "header" && auth.header_name.toLowerCase() === "x-api-key"
-        ? { scheme: "bearer" as const }
-        : auth,
-  };
-}
 
 async function readProbeBody(
   body: ReadableStream<Uint8Array> | null,
@@ -186,7 +167,6 @@ export async function probeChannelConnectivity(
             resolved,
             effectiveUpstreamModel,
             effectiveOperation,
-            modelListOverride(channel.base_url, resolved.config.auth),
             probeSignal,
           );
     const { method, url, headers, auth, payload } = probe;
@@ -236,46 +216,19 @@ export async function probeChannelConnectivity(
       probeSignal,
       Boolean(probe.confirmsStream || probe.confirmsAudio),
     );
-    const audioVerified =
-      resp.ok && complete && probe.confirmsAudio?.(bytes.subarray(0, 12), contentType);
-    const streamVerified =
-      resp.ok && complete && probe.confirmsStream
-        ? await probe.confirmsStream(bytes, resp.status, contentType).catch(() => false)
-        : false;
-    let text = "";
-    probeSignal.throwIfAborted();
     const reachable = resp.status < 500 && resp.status !== 401 && resp.status !== 403;
-    let parsedProbeBody: unknown;
-    let classified = complete && (!probe.confirmsStream || !resp.ok);
-    try {
-      text =
-        classified && !audioVerified
-          ? utf8FatalDecoder.decode(bytes)
-          : new TextDecoder().decode(bytes);
-      if (classified && (resp.ok || /^[{[]/.test(text.trimStart()))) {
-        parsedProbeBody = parseProviderJson(text);
-        classified = parsedProbeBody !== null && typeof parsedProbeBody === "object";
-      }
-    } catch {
-      classified = false;
-    }
-    const declaredError =
-      parsedProbeBody !== null &&
-      typeof parsedProbeBody === "object" &&
-      "error" in parsedProbeBody &&
-      parsedProbeBody.error !== null &&
-      parsedProbeBody.error !== undefined;
-    const probeSubcode = classifyUpstreamErrorSubcode(resp.status, parsedProbeBody);
-    const providerRejection = evaluateErrorRules(resp.status, parsedProbeBody, probe.errorRules);
-    const accepted = resp.ok && classified && !declaredError && !probeSubcode && !providerRejection;
-    const invalidEvidence = probe.confirmsStream
-      ? resp.ok && !streamVerified
-      : accepted &&
-        (method === "POST" || body.verify_connection) &&
-        !(await probe.confirmsService(parsedProbeBody, resp.status, resp.headers));
-    const recoverable = probe.confirmsStream
-      ? streamVerified
-      : Boolean(audioVerified || (accepted && !invalidEvidence));
+    const evaluation = await evaluateProbeResponse(probe, {
+      status: resp.status,
+      ok: resp.ok,
+      contentType,
+      headers: resp.headers,
+      bytes,
+      complete,
+      verifyConnection: body.verify_connection,
+      excerptLength: probeExcerptLength,
+      signal: probeSignal,
+    });
+    const { recoverable, invalidEvidence, failureReason, responseExcerpt } = evaluation;
     let recovered = false;
     if (
       body.recover_on_success &&
@@ -296,9 +249,7 @@ export async function probeChannelConnectivity(
         ? method === "POST"
           ? "probe_execution_verified"
           : "probe_reachable"
-        : (probeSubcode ??
-          providerRejection?.retry_kind ??
-          (invalidEvidence ? "probe_invalid_service_response" : `probe_http_${resp.status}`)),
+        : (failureReason ?? `probe_http_${resp.status}`),
       detail: {
         http_status: resp.status,
         latency_ms: latencyMs,
@@ -321,10 +272,7 @@ export async function probeChannelConnectivity(
         probe_method: method,
         probe_path: url.pathname,
         ...(invalidEvidence && { error: "The upstream response did not confirm this service" }),
-        ...(!audioVerified &&
-        !contentType.toLowerCase().includes("application/vnd.amazon.eventstream")
-          ? { response_excerpt: text.slice(0, probeExcerptLength) }
-          : {}),
+        ...(responseExcerpt !== undefined ? { response_excerpt: responseExcerpt } : {}),
       },
     };
   } catch (err) {

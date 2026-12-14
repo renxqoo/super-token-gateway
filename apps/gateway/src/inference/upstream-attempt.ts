@@ -8,6 +8,7 @@ import {
 } from "../pricing.ts";
 import type { HydratedCandidate } from "../proxy-state.ts";
 import {
+  bindingPartitionsCacheWrites,
   measureRequestInputTokens,
   estimatedTotalInputTokens,
   MeteredRequestError,
@@ -149,10 +150,7 @@ export function createUpstreamPreparation(request: InferenceRequest) {
           typeof request.model.context_length === "number" ||
           Boolean(opts.binding.overrides.tokenCount));
       const prepared = planDeclarativeRequest(opts);
-      const cacheWritesPartitioned =
-        prepared?.usageDialect === "anthropic" ||
-        (prepared?.usageDialect === "openai" &&
-          opts.binding.overrides.usage_cache_partition?.writes !== undefined);
+      const cacheWritesPartitioned = bindingPartitionsCacheWrites(opts.binding);
       if (
         prepared &&
         prepared.estimatedInputTokens !== undefined &&

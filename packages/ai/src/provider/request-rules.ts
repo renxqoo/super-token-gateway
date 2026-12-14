@@ -1,8 +1,7 @@
+import { ModelError } from "../values/errors.ts";
 import type { Operation } from "../values/vocabulary.ts";
-import { numberLiteral } from "../protocol/json.ts";
-import { compareExactNumber } from "../protocol/policy.ts";
 import type { AuthSchemeConfig, ProviderRequestRule } from "./config.ts";
-import { applyBodyTransforms, getAtPath } from "./declarative.ts";
+import { applyBodyTransforms, getAtPath, matchesField } from "./declarative.ts";
 import { assertSafeFieldPath, isProviderRuleHeader } from "./guards.ts";
 
 export function compileProviderRequestRules(
@@ -16,10 +15,26 @@ export function compileProviderRequestRules(
       path: assertSafeFieldPath(path),
       value,
     })),
+    present: (match.present ?? []).map((path) => assertSafeFieldPath(path)),
+    stringFields: (match.string_fields ?? []).map((path) => assertSafeFieldPath(path)),
+    absent: (match.absent ?? []).map((path) => assertSafeFieldPath(path)),
+    ...(match.array_all
+      ? {
+          arrayAll: {
+            path: assertSafeFieldPath(match.array_all.path),
+            field: assertSafeFieldPath(match.array_all.field),
+            equals: match.array_all.equals,
+          },
+        }
+      : {}),
     headers: Object.fromEntries(
       Object.entries(headers ?? {}).map(([header, value]) => {
         if (!isProviderRuleHeader(header, auth) || !/^[\t\x20-\x7e]{0,2048}$/.test(value)) {
-          throw new Error("Invalid conditional provider request header");
+          throw new ModelError(
+            502,
+            "provider_adapter_failed",
+            "Invalid conditional provider request header",
+          );
         }
         return [header.toLowerCase(), value];
       }),
@@ -38,17 +53,32 @@ export function applyProviderRequestRules(
   for (const rule of rules) {
     if (rule.operation !== undefined && rule.operation !== operation) continue;
     if (rule.upstreamModel !== undefined && rule.upstreamModel !== upstreamModel) continue;
+    if (!rule.fields.every(({ path, value }) => matchesField(payload, path, value))) continue;
     if (
-      !rule.fields.every(({ path, value }) => {
-        const field = path.at(-1)!;
-        const parent = getAtPath(payload, path.slice(0, -1));
-        if (getAtPath(parent, [field]) !== value) return false;
-        if (typeof value !== "number" || parent === null || typeof parent !== "object") return true;
-        const literal = numberLiteral(parent, field);
-        return literal === undefined || compareExactNumber(literal, value) === 0;
+      !rule.present.every((path) => {
+        const value = getAtPath(payload, path);
+        return value !== undefined && value !== null;
       })
     )
       continue;
+    if (!rule.stringFields.every((path) => typeof getAtPath(payload, path) === "string")) continue;
+    if (
+      !rule.absent.every((path) => {
+        const value = getAtPath(payload, path);
+        return value === undefined || value === null;
+      })
+    )
+      continue;
+    if (rule.arrayAll) {
+      const arr = getAtPath(payload, rule.arrayAll.path);
+      const { field, equals } = rule.arrayAll;
+      if (
+        !Array.isArray(arr) ||
+        arr.length === 0 ||
+        !arr.every((item) => matchesField(item, field, equals))
+      )
+        continue;
+    }
     if (rule.body_transforms) payload = applyBodyTransforms(payload, rule.body_transforms);
     Object.assign(headers, rule.headers);
   }

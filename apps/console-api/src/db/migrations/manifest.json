@@ -204,6 +204,11 @@
       "version": 2026121012,
       "path": "./migrations/0040_pending_model_configuration.sql",
       "checksum": "682a8ac21c11439545ac10f9faeeab0c903f2807abdfacfaf2fb8cf12f5f9971"
+    },
+    {
+      "version": 2026121401,
+      "path": "./migrations/0041_provider_specialization_bindings.sql",
+      "checksum": "a42d23d9b93ff49f01e61eb18b414ed3e8628316306f29efc710d7436c8f7fa3"
     }
   ]
 }

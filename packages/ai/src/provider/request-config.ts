@@ -6,8 +6,11 @@ import type {
 import type { ResolvedProvider } from "./resolved.ts";
 import { mergeAdapterOverrides } from "./declarative.ts";
 import { assertSafeFieldPath } from "./guards.ts";
+import { isCompatibleBinaryResponse } from "./binary-response.ts";
 import { resolveModelProfile } from "./model-profiles.ts";
 import { compileProviderRequestRules } from "./request-rules.ts";
+import { isChatReasoningField } from "../protocol/request-policy.ts";
+import { ModelError } from "../values/errors.ts";
 
 export type MergedProviderOverrides = ReturnType<typeof mergeAdapterOverrides> & {
   modelProfile?: ProviderModelProfile;
@@ -44,6 +47,8 @@ export function mergeOverridesForResolved(
     routeOverrides,
     resolved.kind === "DECLARATIVE",
   );
+  if (merged.binary_response && !isCompatibleBinaryResponse(merged.binary_response))
+    throw new ModelError(502, "invalid_provider_config", "Incompatible binary response settings");
   const modelProfile = resolveModelProfile(resolved, upstreamModel, channelConfig, routeOverrides);
   if (modelProfile !== undefined) merged.modelProfile = modelProfile;
   if (resolved.kind === "DECLARATIVE") {
@@ -64,7 +69,14 @@ export function mergeOverridesForResolved(
         ...routeOverrides?.token_count,
       };
   }
-  if (base.reasoning_field !== undefined)
+  if (base.reasoning_field !== undefined) {
     merged.chatReasoningPath = assertSafeFieldPath(base.reasoning_field);
+    if (merged.chatReasoningPath.length === 1 && !isChatReasoningField(base.reasoning_field))
+      throw new ModelError(
+        502,
+        "invalid_provider_config",
+        "Reasoning field conflicts with a Chat message field",
+      );
+  }
   return merged;
 }

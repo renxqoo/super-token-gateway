@@ -6,7 +6,6 @@ import type {
   WasmProviderConfig,
 } from "@gateway/ai";
 import { getBuiltinProviderReadonly, type BuiltinProviderPreset } from "./builtins.ts";
-import { deepseek } from "./builtins/deepseek.ts";
 
 export type PinnedProvider =
   | (DeclarativeProvider & { source: "db_pinned"; plugin_id: string; plugin: PluginRecord })
@@ -37,7 +36,6 @@ function resolveRegisteredProvider(plugin: PluginRecord | undefined): PinnedProv
       ...revision,
       kind: "DECLARATIVE",
       config: plugin.provider_config as DeclarativeProviderConfig,
-      deepSeekMessages: plugin.builtin === true && plugin.name === deepseek.name,
     };
   }
   return null;
@@ -68,7 +66,6 @@ export function resolveProviderPlugin(
     plugin_id: null,
     kind: "DECLARATIVE",
     config: builtin.provider_config,
-    deepSeekMessages: builtin.name === deepseek.name,
     preset: builtin,
   };
 }

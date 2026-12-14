@@ -7,12 +7,16 @@ import { makeGatewayFixture } from "./output-clamping-fixture.ts";
 import { probeChannelConnectivity } from "../channel-probe.ts";
 import { addBuiltinPlugin, makeSnapshot } from "./proxy-fixture.ts";
 
-function channelFixture(baseUrl: string, status: number) {
+function channelFixture(
+  baseUrl: string,
+  status: number,
+  adapterConfig: Record<string, unknown> = {},
+) {
   const snapshot = makeSnapshot(1, [], []);
   snapshot.channels.set("channel", {
     id: "channel",
     account_id: "account",
-    name: "DeepSeek Anthropic",
+    name: "Compatible Anthropic",
     adapter_version_id: addBuiltinPlugin(snapshot, "anthropic"),
     base_url: baseUrl,
     secret_ciphertext: "fixture-ciphertext",
@@ -22,7 +26,7 @@ function channelFixture(baseUrl: string, status: number) {
     connection_revision: 1,
     verified_connection_revision: 1,
     routing_policy: {},
-    adapter_config: {},
+    adapter_config: adapterConfig,
     config_revision: 1,
   });
   const requests: Request[] = [];
@@ -53,10 +57,18 @@ test("a channel probe rejects an unavailable bound adapter without making a requ
   expect(requests).toHaveLength(0);
 });
 
-test.each(["https://api.deepseek.com/anthropic", "https://api.deepseek.com/anthropic/"])(
-  "symptom: %s model-list probe uses the Anthropic prefix and the wrong auth",
+const originRelativeBearerProbe = {
+  model_list_probe: {
+    path: "/models",
+    origin_relative: true,
+    auth: { scheme: "bearer" },
+  },
+};
+
+test.each(["https://proxy.example.test/anthropic", "https://proxy.example.test/anthropic/"])(
+  "declarative model_list_probe resolves origin-relative path and auth override for %s",
   async (base) => {
-    const { deps, requests } = channelFixture(base, 200);
+    const { deps, requests } = channelFixture(base, 200, originRelativeBearerProbe);
     const result = await probeChannelConnectivity(deps, "channel", { timeout_ms: 1000 });
 
     expect(
@@ -69,7 +81,7 @@ test.each(["https://api.deepseek.com/anthropic", "https://api.deepseek.com/anthr
     ).toEqual([
       {
         method: "GET",
-        url: "https://api.deepseek.com/models",
+        url: "https://proxy.example.test/models",
         authorization: "Bearer fixture-key",
         apiKey: null,
       },
@@ -80,7 +92,7 @@ test.each(["https://api.deepseek.com/anthropic", "https://api.deepseek.com/anthr
 
 test.each([
   ["https://proxy.example.test/anthropic", "https://proxy.example.test/anthropic/v1/models"],
-  ["https://api.deepseek.com/custom", "https://api.deepseek.com/custom/v1/models"],
+  ["https://proxy.example.test/custom", "https://proxy.example.test/custom/v1/models"],
 ] as const)(
   "an ordinary compatible channel keeps its configured model-list target at %s",
   async (base, url) => {
@@ -94,20 +106,24 @@ test.each([
   },
 );
 
-test("a model-specific probe keeps the official Anthropic inference endpoint and auth", async () => {
-  const { deps, requests } = channelFixture("https://api.deepseek.com/anthropic", 404);
+test("a model-specific probe keeps the official Anthropic inference endpoint and auth even when model_list_probe is configured", async () => {
+  const { deps, requests } = channelFixture(
+    "https://proxy.example.test/anthropic",
+    404,
+    originRelativeBearerProbe,
+  );
   const result = await probeChannelConnectivity(deps, "channel", {
     timeout_ms: 1000,
     operation: "messages",
-    upstream_model: "deepseek-chat",
+    upstream_model: "test-chat-model",
   });
 
   expect(requests).toHaveLength(1);
-  expect(requests[0]!.url).toBe("https://api.deepseek.com/anthropic/v1/messages");
+  expect(requests[0]!.url).toBe("https://proxy.example.test/anthropic/v1/messages");
   expect(requests[0]!.method).toBe("POST");
   expect(requests[0]!.headers.get("x-api-key")).toBe("fixture-key");
   expect(requests[0]!.headers.get("authorization")).toBeNull();
-  expect(await requests[0]!.json()).toMatchObject({ model: "deepseek-chat" });
+  expect(await requests[0]!.json()).toMatchObject({ model: "test-chat-model" });
   expect(result.body).toMatchObject({ ok: false, http_status: 404, probe_method: "POST" });
 });
 
@@ -124,10 +140,14 @@ test.each([404, 405])(
   },
 );
 
-test.each([undefined, "deepseek-chat"])(
+test.each([undefined, "test-chat-model"])(
   "models mode sends an unbilled GET with model %s",
   async (upstream_model) => {
-    const { deps, requests } = channelFixture("https://api.deepseek.com/anthropic", 200);
+    const { deps, requests } = channelFixture(
+      "https://proxy.example.test/anthropic",
+      200,
+      originRelativeBearerProbe,
+    );
     const result = await probeChannelConnectivity(deps, "channel", {
       timeout_ms: 1000,
       mode: "models",
@@ -136,7 +156,7 @@ test.each([undefined, "deepseek-chat"])(
     });
     expect(result.status).toBe(200);
     expect(requests.map(({ method, url }) => [method, url])).toEqual([
-      ["GET", "https://api.deepseek.com/models"],
+      ["GET", "https://proxy.example.test/models"],
     ]);
   },
 );

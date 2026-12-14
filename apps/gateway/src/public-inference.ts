@@ -2,7 +2,11 @@ import type { PublicCors } from "./public-cors.ts";
 import type { Context, Hono, MiddlewareHandler } from "hono";
 import type { ContentfulStatusCode } from "hono/utils/http-status";
 import type { Operation } from "@gateway/ai/values";
-import { formatProtocolError } from "@gateway/ai";
+import {
+  formatProtocolError,
+  parseGeminiActionPath,
+  parseGeminiCountTokensModel,
+} from "@gateway/ai";
 import { geminiModelRoutePrefixes, publicInferencePaths } from "@gateway/contracts";
 import {
   handleCancelAsyncTask,
@@ -18,7 +22,6 @@ import {
 } from "./inference-request-log.ts";
 import type { InferenceContext, ProxyDependencies } from "./inference/types.ts";
 import { authenticateRequest, peerOf } from "./inference/auth.ts";
-import { parseGeminiActionPath, parseGeminiCountTokensModel } from "./inference/http.ts";
 import { handleGeminiCountTokens } from "./public-metadata.ts";
 import type { createPublicIngress } from "./public-ingress.ts";
 import { registerPublicRequestSocket, type PublicRequestSocket } from "./public-request-socket.ts";

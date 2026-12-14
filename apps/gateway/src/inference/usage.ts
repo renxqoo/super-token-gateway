@@ -14,6 +14,7 @@ import {
 import {
   cacheWritePartitionMatches,
   hostedToolDimensions,
+  isImageOperation,
   type HostedToolDimension,
   type Operation,
   type Usage,
@@ -121,7 +122,7 @@ export function buildUsageForOperation(
   const supplierBasis = supplierSnapshot?.basis ?? supplierPrice.basis;
   const customerUsesProviderUsage = customerBasis === "PROVIDER_USAGE";
   const supplierUsesProviderUsage = supplierBasis === "PROVIDER_USAGE";
-  if (operation === "images" || operation === "image_edits") {
+  if (isImageOperation(operation)) {
     const declared = rawUsage?.images;
     const measured = deliveredImages === undefined ? undefined : String(deliveredImages);
     if (declared !== undefined && measured !== undefined && declared !== measured) {

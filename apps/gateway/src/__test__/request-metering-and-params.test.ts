@@ -499,7 +499,6 @@ test("prepareProviderPayload re-caps output tokens raised by request_transforms,
     plugin_id: null,
     kind: "DECLARATIVE" as const,
     config: openaiPreset.provider_config,
-    deepSeekMessages: false,
     preset: openaiPreset,
   };
   const chatTransform = mergeOverridesForResolved(openaiResolved, "m", undefined, {
@@ -538,7 +537,6 @@ test("prepareProviderPayload re-caps output tokens raised by request_transforms,
     plugin_id: null,
     kind: "DECLARATIVE" as const,
     config: geminiPreset.provider_config,
-    deepSeekMessages: false,
     preset: geminiPreset,
   };
   const rawGemini = parseClientJson(

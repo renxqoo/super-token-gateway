@@ -7,7 +7,8 @@ import {
 } from "../protocol/finish.ts";
 import { numberLiteral } from "../protocol/json.ts";
 import { countHostedToolOutputs } from "../protocol/usage-tool-outputs.ts";
-import { getAtPath, type MatchedProviderError } from "./declarative.ts";
+import type { ProviderErrorDiagnostics } from "./config.ts";
+import { getAtPath, literalAtPath, type MatchedProviderError } from "./declarative.ts";
 import { assertSafeFieldPath } from "./guards.ts";
 
 export type ProviderFinishObservation = {
@@ -128,22 +129,37 @@ function finishObservations(
   return finishes;
 }
 
-function isProviderBusinessError(statusCode: unknown): boolean {
-  return statusCode !== undefined && statusCode !== 0 && statusCode !== "0";
+type ErrorObservationDiagnostics = Pick<ProviderErrorDiagnostics, "code_path" | "ok_values">;
+
+function observedCode(fields: Record<string, unknown>, key: string) {
+  return numberLiteral(fields, key) === undefined ? safeProviderIdentifier(fields[key]) : undefined;
+}
+
+function businessStatus(body: Record<string, unknown>, diagnostics?: ErrorObservationDiagnostics) {
+  if (!diagnostics?.code_path) return;
+  const path = assertSafeFieldPath(diagnostics.code_path);
+  const value = getAtPath(body, path);
+  if (value === undefined || value === null) return;
+  const rounded = typeof value === "number" && literalAtPath(body, path) !== undefined;
+  const allowed = diagnostics.ok_values;
+  return {
+    code: rounded ? undefined : safeProviderIdentifier(value),
+    failed: Boolean(allowed?.length && (rounded || !allowed.includes(value as string | number))),
+  };
 }
 
 export function providerTaskQueryError(
   body: Record<string, unknown>,
   taskFailurePath: string | undefined,
+  diagnostics?: ErrorObservationDiagnostics,
 ): { code?: string } | undefined {
   if (body.type === "error" || (body.error && !taskFailurePath?.startsWith("error."))) {
-    const code = safeProviderIdentifier(optionalObject(body.error).code);
+    const code = observedCode(optionalObject(body.error), "code");
     return code ? { code } : {};
   }
-  const businessCode = optionalObject(body.base_resp).status_code;
-  if (taskFailurePath !== "base_resp.status_code" && isProviderBusinessError(businessCode)) {
-    const code = safeProviderIdentifier(businessCode);
-    return code ? { code } : {};
+  if (taskFailurePath !== diagnostics?.code_path) {
+    const status = businessStatus(body, diagnostics);
+    if (status?.failed) return status.code ? { code: status.code } : {};
   }
   return undefined;
 }
@@ -152,7 +168,7 @@ export function observeProviderResponse(
   protocol: Operation,
   body: Record<string, unknown> | undefined,
   event: string | undefined,
-  codePath?: string,
+  diagnostics?: ErrorObservationDiagnostics,
   matchedError?: MatchedProviderError,
   httpRejected = false,
 ): ProviderResponseObservation {
@@ -161,26 +177,25 @@ export function observeProviderResponse(
   const error = optionalObject(response.error ?? fields.error);
   const eventType = safeProviderIdentifier(fields.type ?? event);
   const failureEvent = isNamedStreamFailure(eventType) || isNamedStreamFailure(event);
-  const minimaxStatus = optionalObject(fields.base_resp).status_code;
-  const configuredCode = codePath
-    ? safeProviderIdentifier(getAtPath(fields, assertSafeFieldPath(codePath)))
-    : undefined;
-  const businessCode = configuredCode ?? safeProviderIdentifier(minimaxStatus);
-  const minimaxError = isProviderBusinessError(minimaxStatus);
+  const business = businessStatus(fields, diagnostics);
+  const businessCode = business?.code;
   const errorContext = Boolean(
     matchedError ||
     failureEvent ||
     httpRejected ||
     response.error ||
     fields.error ||
-    minimaxError ||
+    business?.failed ||
     statusIsFailure(response.status),
   );
+  const codeField = error.code !== null && error.code !== undefined ? "code" : "status";
   const providerCode =
     safeProviderIdentifier(matchedError?.code) ??
-    safeProviderIdentifier(
-      error.code ?? error.status ?? (failureEvent || httpRejected ? fields.code : undefined),
-    ) ??
+    (error[codeField] !== null && error[codeField] !== undefined
+      ? observedCode(error, codeField)
+      : failureEvent || httpRejected
+        ? observedCode(fields, "code")
+        : undefined) ??
     (errorContext ? businessCode : undefined);
   const errorType = safeProviderIdentifier(error.type);
   const finish = finishObservations(protocol, fields, response);

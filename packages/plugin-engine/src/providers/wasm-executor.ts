@@ -4,6 +4,7 @@ import {
   sanitizeProviderHeaders,
   stringifyExact,
   trackExactChild,
+  type ProviderHealthScope,
   type ProviderRetryKind,
   type WasmProviderConfig,
   type WasmProviderHooks,
@@ -14,6 +15,7 @@ import {
   type WasmProviderStreamInput,
   type WasmProviderStreamOutput,
 } from "@gateway/ai";
+import { providerHealthScopes, providerRetryKinds } from "@gateway/ai/values";
 import type { PluginRecord } from "@gateway/ledger";
 import type { ProviderHook, WasmRuntimeExecutor } from "../types.ts";
 import { verifyCachedPluginIntegrity } from "../wasm-integrity.ts";
@@ -130,11 +132,7 @@ async function invokeWasmProviderResponse(options: {
       ? { usage: raw.usage as Record<string, unknown> }
       : {}),
     ...(isRetryKind(raw.retry_kind) ? { retry_kind: raw.retry_kind } : {}),
-    ...(raw.health_scope === "route" ||
-    raw.health_scope === "channel" ||
-    raw.health_scope === "account"
-      ? { health_scope: raw.health_scope }
-      : {}),
+    ...(isHealthScope(raw.health_scope) ? { health_scope: raw.health_scope } : {}),
     ...(typeof raw.retry_after_ms === "number" ? { retry_after_ms: raw.retry_after_ms } : {}),
     ...(typeof raw.error_message === "string" ? { error_message: raw.error_message } : {}),
   };
@@ -186,25 +184,21 @@ async function invokeWasmProviderStreamEvent(options: {
     ...(typeof raw.done === "boolean" ? { done: raw.done } : {}),
     ...(typeof raw.state === "string" ? { state: raw.state } : {}),
     ...(isRetryKind(raw.retry_kind) ? { retry_kind: raw.retry_kind } : {}),
-    ...(raw.health_scope === "route" ||
-    raw.health_scope === "channel" ||
-    raw.health_scope === "account"
-      ? { health_scope: raw.health_scope }
-      : {}),
+    ...(isHealthScope(raw.health_scope) ? { health_scope: raw.health_scope } : {}),
     ...(typeof raw.retry_after_ms === "number" ? { retry_after_ms: raw.retry_after_ms } : {}),
     ...(typeof raw.error_message === "string" ? { error_message: raw.error_message } : {}),
   };
 }
 
+const retryKindSet = new Set<string>(providerRetryKinds);
+const healthScopeSet = new Set<string>(providerHealthScopes);
+
 function isRetryKind(value: unknown): value is ProviderRetryKind {
-  return (
-    value === "retryable" ||
-    value === "rate_limit" ||
-    value === "auth_error" ||
-    value === "quota_depleted" ||
-    value === "model_unavailable" ||
-    value === "client_error"
-  );
+  return typeof value === "string" && retryKindSet.has(value);
+}
+
+function isHealthScope(value: unknown): value is ProviderHealthScope {
+  return typeof value === "string" && healthScopeSet.has(value);
 }
 
 async function invokeWasmProviderRaw(

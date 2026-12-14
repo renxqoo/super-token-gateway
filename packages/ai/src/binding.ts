@@ -1,20 +1,32 @@
 import { joinBase } from "./provider/endpoint-url.ts";
 import type {
   DeclarativeProviderConfig,
+  ParameterPolicy,
   ProviderAdapterOverrides,
   RequestPolicy,
 } from "./provider/config.ts";
 import { ModelError } from "./values/errors.ts";
-import type { Operation, Protocol } from "./values/vocabulary.ts";
+import {
+  isConversationalOperation,
+  type HostedToolDimension,
+  type Operation,
+  type Protocol,
+} from "./values/vocabulary.ts";
 import { getProviderStreamFraming, type ProviderStreamFraming } from "./provider/stream-framing.ts";
 import {
   mergeOverridesForResolved,
   type MergedProviderOverrides,
 } from "./provider/request-config.ts";
-import { upstreamProtocolFor } from "./provider/request.ts";
+import {
+  knownOutputLimitPath,
+  normalizeProviderRequestParameters,
+  prepareProviderPayload,
+  upstreamProtocolFor,
+} from "./provider/request.ts";
 import { renderEndpointUrl, selectEndpointPath } from "./provider/declarative.ts";
 import { sanitizeProviderHeaders } from "./provider/guards.ts";
-import type { ResolvedProvider } from "./provider/resolved.ts";
+import { hasWasmProviderHook, type ResolvedProvider } from "./provider/resolved.ts";
+import { requestsExplicitReasoning } from "./protocol/request-reasoning.ts";
 import { multipartPaths } from "./payload.ts";
 
 export type ProviderTarget = {
@@ -58,6 +70,7 @@ export function compileProviderBinding<P extends ResolvedProvider>(
     cfg !== null &&
     overrides.request_transforms.length === 0 &&
     !overrides.requestRules?.some((rule) => rule.body_transforms?.length) &&
+    overrides.binary_response === undefined &&
     (cfg.model_field === undefined || cfg.model_field === null || cfg.model_field === "model") &&
     (cfg.stream_field === undefined || cfg.stream_field === null || cfg.stream_field === "stream");
   const policy = target.requestPolicy;
@@ -158,4 +171,152 @@ export function renderMultipartEndpoint(
     binding.baseUrl,
     selectEndpointPath(overrides.path_override, isStream) ?? multipartPaths[operation],
   );
+}
+
+function tryPlannedProtocol(
+  binding: ProviderBinding<ResolvedProvider>,
+  operation: Operation,
+  isStream: boolean,
+): Protocol | null {
+  try {
+    return plannedProtocol(binding, operation, isStream);
+  } catch {
+    return null;
+  }
+}
+
+function outputRangeMinimum(policy: ParameterPolicy | undefined, path: string): number {
+  const bound = policy?.parameter_ranges?.[path]?.minimum;
+  return typeof bound === "number" && Number.isFinite(bound) && bound > 0 ? Math.ceil(bound) : 0;
+}
+
+export function bindingEnforcesOutputBound(
+  binding: ProviderBinding<ResolvedProvider>,
+  operation: Operation,
+  isStream: boolean,
+): boolean {
+  if (operation === "completions") {
+    return binding.resolved.config.base_dialect !== "passthrough";
+  }
+  if (!isConversationalOperation(operation)) return false;
+  return tryPlannedProtocol(binding, operation, isStream) !== null;
+}
+
+export function bindingMinOutputTokens(
+  binding: ProviderBinding<ResolvedProvider>,
+  operation: Operation,
+  isStream: boolean,
+  body: Record<string, unknown>,
+  outputBound = Number.MAX_SAFE_INTEGER,
+): number {
+  if (!isConversationalOperation(operation)) return 0;
+  const upstreamProtocol = tryPlannedProtocol(binding, operation, isStream);
+  if (!upstreamProtocol) return 0;
+  const { resolved, overrides: merged, requestPolicy } = binding;
+  const { modelProfile } = merged;
+  const routePolicy = requestPolicy?.upstream?.[upstreamProtocol];
+  const providerPolicy = modelProfile?.parameters?.[upstreamProtocol];
+  const hasRanges =
+    routePolicy?.parameter_ranges !== undefined || providerPolicy?.parameter_ranges !== undefined;
+  const reasoningProfile =
+    modelProfile?.reasoning_by_protocol?.[upstreamProtocol] ?? modelProfile?.reasoning;
+  const needsReasoning =
+    reasoningProfile?.kind === "budget" &&
+    reasoningProfile.minimum > 0 &&
+    (upstreamProtocol === "gemini" || upstreamProtocol === "messages");
+  if (!hasRanges && !needsReasoning) return 0;
+  let effectiveBody = body;
+  if (modelProfile?.request_aliases?.[operation]?.length) {
+    try {
+      effectiveBody =
+        normalizeProviderRequestParameters(
+          resolved,
+          modelProfile,
+          operation,
+          upstreamProtocol,
+          body,
+          requestPolicy,
+        )?.body ?? body;
+    } catch {}
+  }
+  let min = 0;
+  if (hasRanges) {
+    let wire = operation === upstreamProtocol ? effectiveBody : {};
+    if (
+      merged.request_transforms.length ||
+      merged.requestRules?.some((rule) => rule.body_transforms?.length)
+    ) {
+      wire = prepareProviderPayload({
+        resolved,
+        merged,
+        operation,
+        upstreamProtocol,
+        upstreamModel: binding.upstreamModel,
+        clientBody: body,
+        isStream,
+        outputBound,
+        conversionMode: requestPolicy?.conversion_mode ?? "strict",
+        ...(requestPolicy && { requestPolicy }),
+      }).payload;
+    }
+    const outputPath = knownOutputLimitPath(wire, upstreamProtocol);
+    min = Math.max(
+      outputRangeMinimum(routePolicy, outputPath),
+      outputRangeMinimum(providerPolicy, outputPath),
+    );
+  }
+  if (needsReasoning && requestsExplicitReasoning(operation, effectiveBody)) {
+    min = Math.max(min, reasoningProfile.minimum + 1);
+  }
+  return min;
+}
+
+export function bindingExtractsHostedTool(
+  binding: ProviderBinding<ResolvedProvider>,
+  operation: Operation,
+  toolDim: HostedToolDimension,
+  isStream?: boolean,
+): boolean {
+  const { resolved, overrides } = binding;
+  if (resolved.kind === "WASM") {
+    if (!resolved.config.grants?.includes("extract_usage")) return false;
+    if (isStream === true) return hasWasmProviderHook(resolved, "adapt_stream_event");
+    if (isStream === false) return hasWasmProviderHook(resolved, "adapt_response");
+    return (
+      hasWasmProviderHook(resolved, "adapt_response") &&
+      hasWasmProviderHook(resolved, "adapt_stream_event")
+    );
+  }
+  if (overrides.usage_aliases.some((alias) => alias.target === toolDim)) return true;
+  const upstreamProto = tryPlannedProtocol(binding, operation, isStream ?? false);
+  const usageDialect = resolved.config.usage_dialect;
+  if (upstreamProto === "responses" && usageDialect === "openai") return true;
+  if (
+    upstreamProto === "messages" &&
+    usageDialect === "anthropic" &&
+    toolDim !== "file_search_calls"
+  ) {
+    return true;
+  }
+  return false;
+}
+
+export function bindingPartitionsCacheWrites(binding: ProviderBinding<ResolvedProvider>): boolean {
+  const dialect = binding.resolved.config.usage_dialect;
+  return (
+    dialect === "anthropic" ||
+    (dialect === "openai" && binding.overrides.usage_cache_partition?.writes !== undefined)
+  );
+}
+
+export function bindingUsesSharedConversion(
+  binding: ProviderBinding<ResolvedProvider>,
+  operation: Operation,
+  isStream: boolean,
+): boolean {
+  if (binding.resolved.kind === "WASM" && binding.resolved.config.request_input === "client") {
+    return false;
+  }
+  const protocol = tryPlannedProtocol(binding, operation, isStream);
+  return protocol !== null && protocol !== operation;
 }

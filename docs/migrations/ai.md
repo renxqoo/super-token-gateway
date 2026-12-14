@@ -49,7 +49,7 @@ ai                  模型词汇、协议、文本审阅结构、Provider 适配
 
 - `ai` 的 `package.json` 没有 `@gateway/*` 依赖，源码不导入任何 `@gateway/*`。
 - `ai` 的入口（`@gateway/ai`、`@gateway/ai/values`、`@gateway/ai/playground`）不使用 `export *`；两个再导出入口逐个列出导出名，每个名字须有包外生产代码导入，只服务包外测试的导出列在架构检查的 `testOnlyExports` 中，且须仍被测试导入、未被生产代码导入。包内模块之间直接按文件导入，包内测试可直接导入未公开的模块。
-- 其余包可以依赖 `ai`。`console-api`、`worker` 与前端只能导入 `@gateway/ai/values`（模型词汇，纯值与类型），前端另可导入 `@gateway/ai/playground`。
+- 其余包可以依赖 `ai`。`worker` 只能导入 `@gateway/ai/values`（模型词汇，纯值与类型），`console-api` 与前端另可导入 `@gateway/ai/playground`。
 - WASM Provider 钩子由 `plugin-engine` 的 `createWasmProviderHooks` 实现，应用中只有 `apps/gateway/src/inference/provider-binding.ts` 装配钩子；其余代码经 `ai` 包的 `WasmProviderHooks` 接口调用。
 - 应用非测试源码不出现协议事件名与对象名字面量（`response.*`、`message_start|delta|stop`、`content_block_start|delta|stop`、`chat.completion.chunk`、`text_completion`），这些结构只在 `ai` 包中出现。
 - Gateway 与 Console 非测试源码不写公开推理路径字面量，路径从 `contracts` 的 `publicInferencePaths` 取得。
@@ -160,7 +160,6 @@ type ResolvedProvider = DeclarativeProvider | WasmProvider;
 type DeclarativeProvider = ProviderIdentity & {
   kind: "DECLARATIVE";
   config: DeclarativeProviderConfig;
-  deepSeekMessages: boolean;
 };
 type WasmProvider = ProviderIdentity & { kind: "WASM"; config: WasmProviderConfig };
 type WasmProviderHooks = {
@@ -188,7 +187,7 @@ const binding = compileProviderBinding(resolved, {
 });
 ```
 
-`ResolvedProvider` 是纯数据，不携带运行时对象，Binding 因此可以长期缓存。`plugin-engine` 把插件记录解析为 `ResolvedProvider` 的超集（附带插件记录或内置预设），并计算 `deepSeekMessages`（内置 DeepSeek 修订为真），`ai` 包据此决定是否使用 DeepSeek 消息兼容规则，不再按名称判断厂商。
+`ResolvedProvider` 是纯数据，不携带运行时对象，Binding 因此可以长期缓存。`plugin-engine` 把插件记录解析为 `ResolvedProvider` 的超集（附带插件记录或内置预设），不再按厂商名称计算特判布尔字段；所有厂商差异均由声明式 `config`（如 `messages_compat`、`binary_response`、`error_diagnostics`、`request_rules`）或 WASM 插件表达。
 
 WASM 钩子按调用传入：`prepareUpstreamRequest` 与 `previewProviderRequest` 接收可选的 `wasmHooks`，WASM Provider 缺少钩子时抛出 `ProviderCapacityError("wasm_queue_full")`，与执行器缺失时的行为一致。`prepareUpstreamRequest` 把钩子随请求计划返回，响应与流处理复用同一组钩子。钩子抛出的容量不足与插件故障错误继承 `ai` 包的 `ProviderCapacityError`、`ProviderPluginFaultError`，执行入口映射为 503 `provider_capacity_unavailable` 与 502 `provider_plugin_fault`，预览保留原始错误。
 

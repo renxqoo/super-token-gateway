@@ -13,6 +13,7 @@ import {
   planTaskQuery,
   describeProviderError,
   evaluateErrorRules,
+  mergeErrorDiagnostics,
   observeProviderResponse,
   providerTaskQueryError,
   safeProviderIdentifier,
@@ -248,7 +249,10 @@ async function pollUpstreamTaskOnce(
     }
     diagnostic.dispatch = "sent";
     diagnostic.upstream_status = response.status;
-    const errorConfig = connection.adapterConfig?.error_diagnostics ?? config.error_diagnostics;
+    const errorConfig = mergeErrorDiagnostics(
+      config.error_diagnostics,
+      connection.adapterConfig?.error_diagnostics,
+    );
     const requestIdHeader = errorConfig?.request_id_header;
     const upstreamRequestId = safeProviderIdentifier(
       (requestIdHeader && response.headers.get(requestIdHeader)) ||
@@ -273,10 +277,18 @@ async function pollUpstreamTaskOnce(
     const failedTask = observation?.status === "FAILED";
     const failureCodePath = failedTask && body ? taskFailureCodePath(body, asyncCfg) : undefined;
     const matched = evaluateErrorRules(response.status, body, rules, failureCodePath);
-    const independentQueryError = body && providerTaskQueryError(body, failureCodePath);
+    const independentQueryError =
+      body && providerTaskQueryError(body, failureCodePath, errorConfig);
+    const taskFailureOnly = failedTask && !matched && !independentQueryError;
+    const observationCodePath = taskFailureOnly
+      ? (failureCodePath ?? asyncCfg.error_code_path ?? errorConfig?.code_path ?? "error_code")
+      : (errorConfig?.code_path ?? asyncCfg.error_code_path ?? "error_code");
     const observedError = observeVideoProviderError(
       body,
-      errorConfig?.code_path ?? asyncCfg.error_code_path ?? "error_code",
+      {
+        code_path: observationCodePath,
+        ...(!taskFailureOnly && errorConfig?.ok_values ? { ok_values: errorConfig.ok_values } : {}),
+      },
       matched ?? undefined,
       !response.ok || failedTask,
     );
@@ -333,12 +345,12 @@ async function pollUpstreamTaskOnce(
 
 function observeVideoProviderError(
   body: Record<string, unknown> | undefined,
-  codePath: string,
+  diagnostics: Parameters<typeof observeProviderResponse>[3],
   matched: Parameters<typeof observeProviderResponse>[4],
   failed: boolean,
 ) {
   try {
-    return observeProviderResponse("videos", body, undefined, codePath, matched, failed)
+    return observeProviderResponse("videos", body, undefined, diagnostics, matched, failed)
       .provider_error;
   } catch {
     return observeProviderResponse("videos", body, undefined, undefined, matched, failed)

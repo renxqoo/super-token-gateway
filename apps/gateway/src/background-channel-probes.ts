@@ -1,4 +1,5 @@
 import type { SQL } from "bun";
+import { isConversationalOperation } from "@gateway/ai/values";
 import {
   claimBackgroundChannelProbe,
   completeBackgroundChannelProbe,
@@ -139,10 +140,7 @@ export function createBackgroundChannelProbes(
         mode === "chat_minimal"
           ? [...recoveryTargets(snap, ch.id)].find(
               (item) =>
-                (item.operation === "chat" ||
-                  item.operation === "messages" ||
-                  item.operation === "responses" ||
-                  item.operation === "gemini") &&
+                isConversationalOperation(item.operation) &&
                 (!probeCfg?.upstream_model ||
                   probeCfg.upstream_model === item.route.upstream_model),
             )

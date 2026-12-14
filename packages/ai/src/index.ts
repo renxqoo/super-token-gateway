@@ -1,5 +1,10 @@
 export {
   assertProviderDestination,
+  bindingEnforcesOutputBound,
+  bindingExtractsHostedTool,
+  bindingMinOutputTokens,
+  bindingPartitionsCacheWrites,
+  bindingUsesSharedConversion,
   compileProviderBinding,
   plannedProtocol,
   type ProviderBinding,
@@ -50,14 +55,13 @@ export {
   type UpstreamRequestPlan,
 } from "./plan.ts";
 export { previewProviderRequest } from "./preview.ts";
+export { isCompatibleBinaryResponse } from "./provider/binary-response.ts";
 export {
   extractUpstreamTaskId,
   interpretAsyncTaskPoll,
   taskFailureCodePath,
 } from "./provider/async-tasks.ts";
 export {
-  adaptMinimaxMediaRequest,
-  adaptMinimaxSpeechResponse,
   backfillMissingReasoningOnToolTurns,
   stripCustomToolType,
 } from "./provider/compatibility.ts";
@@ -70,6 +74,7 @@ export {
   type MatchedProviderError,
   matchesMediaStreamTerminal,
   mergeAdapterOverrides,
+  mergeErrorDiagnostics,
   providerErrorStatus,
   renderEndpointUrl,
   UpstreamStreamError,
@@ -79,6 +84,7 @@ export {
   assertSafeEndpointTemplate,
   assertSafeFieldPath,
   assertSafeRelativePath,
+  isForbiddenPathSegment,
   isProviderRuleHeader,
   sanitizeProviderHeaders,
 } from "./provider/guards.ts";
@@ -105,17 +111,17 @@ export {
 } from "./provider/response-observation.ts";
 export {
   capKnownOutput,
-  knownOutputLimitPath,
   normalizeProviderRequestParameters,
   prepareProviderPayload,
   providerProbeSample,
   upstreamProtocolFor,
-  validateProviderPayload,
 } from "./provider/request.ts";
+export { validateProviderPayload } from "./provider/request-validation.ts";
 export { mergeOverridesForResolved } from "./provider/request-config.ts";
 export { validRequestParameterAlias } from "./provider/request-aliases.ts";
 export {
   type DeclarativeProvider,
+  hasWasmProviderHook,
   ProviderCapacityError,
   ProviderPluginFaultError,
   type ProviderRetryKind,
@@ -134,28 +140,39 @@ export { getProviderStreamFraming } from "./provider/stream-framing.ts";
 export { readProviderTokenCount } from "./provider/token-count.ts";
 export {
   type AuthSchemeConfig,
+  type BinaryResponseConfig,
   type BodyTransformRule,
   type DeclarativeProviderConfig,
-  type ParameterPolicy,
-  type ProviderAdapterOverrides,
+  type EndpointTemplate,
   type ErrorMatchRule,
+  type MessagesCompatConfig,
+  type ProviderAdapterOverrides,
+  type ProviderErrorDiagnostics,
   type ProviderModelProfile,
   type ProviderPluginConfig,
+  type ProviderRequestRule,
   type ReasoningProfile,
   type RequestPolicy,
+  type ResponseTransformRule,
   supportsProviderTaskQuery,
   type UsageAliasRule,
   type WasmProviderConfig,
 } from "./provider/config.ts";
 export {
+  evaluateProbeResponse,
   planChannelProbe,
   planInferenceProbe,
+  providerValidationSample,
+  resolveModelListProbe,
   supportsInferenceProbe,
   type PreparedProbe,
 } from "./probe.ts";
+export { compactConversationMiddle } from "./protocol/conversation-text.ts";
 export { type HeaderAuthScheme, type RequestSigner, type StaticAuthHeader } from "./signer.ts";
 export { planTaskQuery } from "./task-query.ts";
-export { defaultReasoningFields, requestsExplicitReasoning } from "./protocol/request-reasoning.ts";
+export { defaultReasoningFields } from "./protocol/request-reasoning.ts";
+export { parseGeminiActionPath, parseGeminiCountTokensModel } from "./protocol/request-gemini.ts";
+export { isChatReasoningField, isKnownRequestParameter } from "./protocol/request-policy.ts";
 export {
   createCitationTitleRewrites,
   mapChatResponseCitationTitles,
@@ -185,6 +202,7 @@ export {
   classifyUpstreamSemanticError,
   createTerminalBuffer,
   encodeSSE,
+  hasAdaptedStreamContent,
   hasSseSubstantiveContent,
   hasSseText,
   type SSEEvent,
@@ -204,6 +222,7 @@ export {
   encodeTokenCount,
   estimateRequestTokens,
   estimatedTotalInputTokens,
+  estimateTokensFromChars,
   measureRequestInputTokens,
   requestCharacters,
 } from "./protocol/characters.ts";
