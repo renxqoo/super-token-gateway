@@ -1,0 +1,163 @@
+{
+  "dashboard": {
+    "eyebrow": "Votre espace de travail en un coup d’œil",
+    "title": "Tableau de bord"
+  },
+  "usage": {
+    "eyebrow": "Chaque jeton est comptabilisé",
+    "title": "Utilisation et activité",
+    "requests": "Historique des requêtes",
+    "count": "{count, plural, =0 {Aucune requête ne correspond à vos filtres} one {# requête correspondante} other {# requêtes correspondantes}}",
+    "note": "Activité de démonstration · Heures en UTC · L’export inclut toutes les requêtes correspondantes, sur toutes les pages."
+  },
+  "balance": {
+    "label": "Solde disponible",
+    "hint": "Un seul solde. Tous les modèles. Prêt quand vous l’êtes.",
+    "add": "Recharger le solde"
+  },
+  "metrics": {
+    "requests": "Nombre total de requêtes",
+    "tokens": "Jetons utilisés",
+    "spend": "Dépenses totales",
+    "success": "Taux de réussite",
+    "period": "Sur les {days} derniers jours",
+    "tokensHint": "Total des jetons en entrée et en sortie",
+    "spendHint": "Payez uniquement ce que vous utilisez",
+    "latency": "Temps de réponse moyen : {seconds} s"
+  },
+  "filters": {
+    "date": "Période",
+    "days": "{days} derniers jours",
+    "model": "Filtrer par modèle",
+    "status": "Filtrer par statut",
+    "allModels": "Tous les modèles",
+    "allStatuses": "Tous les statuts"
+  },
+  "chart": {
+    "title": "Activité des jetons",
+    "description": "Votre utilisation quotidienne sur les {days} derniers jours",
+    "input": "Entrée",
+    "output": "Sortie",
+    "accessible": "Activité quotidienne des jetons en entrée et en sortie sur {days} jours"
+  },
+  "models": {
+    "title": "Dépenses par modèle",
+    "description": "Votre répartition des modèles en détail",
+    "spendUsd": "Dépenses (USD)",
+    "total": "Dépenses totales"
+  },
+  "recent": {
+    "title": "Requêtes récentes",
+    "viewAll": "Tout afficher"
+  },
+  "table": {
+    "caption": "Détails des requêtes API",
+    "model": "Modèle",
+    "request": "ID de requête",
+    "tokens": "Jetons",
+    "cost": "Coût",
+    "latency": "Latence",
+    "status": "Statut",
+    "time": "Heure",
+    "tokenDetail": "{input} en entrée / {output} en sortie"
+  },
+  "status": {
+    "success": "Réussite",
+    "error": "Échec"
+  },
+  "quickStart": {
+    "title": "Votre prochaine idée commence par une requête.",
+    "description": "Une API pour tous vos modèles préférés. Connectez-vous en quelques minutes.",
+    "keys": "Gérer les clés API",
+    "docs": "Lire la documentation"
+  },
+  "empty": {
+    "title": "Aucune requête à afficher",
+    "description": "Essayez un autre modèle, un autre statut ou une autre période pour retrouver votre activité.",
+    "reset": "Réinitialiser les filtres"
+  },
+  "export": {
+    "button": "Exporter en CSV",
+    "success": "Votre CSV inclut toutes les requêtes correspondant aux filtres actuels.",
+    "error": "Le CSV n’a pas pu être téléchargé. Veuillez réessayer."
+  },
+  "core": {
+    "requests": "Entrées de consommation",
+    "completed": "Terminées",
+    "tokens": "Tokens agrégés",
+    "charge": "Dépenses enregistrées",
+    "held": "Fonds réservés",
+    "unknown": "Exécution inconnue",
+    "date": "Heure",
+    "model": "Modèle",
+    "execution": "État d’exécution",
+    "billing": "État comptable",
+    "input": "Tokens en entrée",
+    "output": "Tokens en sortie",
+    "duration": "Durée",
+    "requestId": "ID de requête",
+    "unavailable": "Indisponible",
+    "empty": "Aucune entrée correspondante",
+    "refresh": "Actualiser",
+    "modelPlaceholder": "ID exact du modèle",
+    "all": "Tous",
+    "apply": "Appliquer les filtres",
+    "export": "Exporter CSV",
+    "loading": "Chargement…",
+    "trend": "Évolution des tokens agrégés",
+    "attribution": "La consommation et les dépenses couvrent la période sélectionnée. Les tokens sont agrégés par jour UTC à partir des heures complètes de cette période et peuvent être retardés ou incomplets. Leur période est affichée séparément.",
+    "states": {
+      "reserved": "Réservée",
+      "forwarding": "Transmission",
+      "completed": "Terminée",
+      "unknown": "Inconnue",
+      "rejected": "Rejetée"
+    },
+    "billingStates": {
+      "reserved": "Réservé",
+      "settled": "Réglé",
+      "released": "Libéré"
+    },
+    "totalTokens": "Total des jetons",
+    "usdEquivalent": "≈ {amount} USD",
+    "presetToday": "Aujourd’hui",
+    "presetYesterday": "Hier",
+    "preset7d": "7 derniers jours",
+    "preset30d": "30 derniers jours",
+    "presetThisMonth": "Ce mois-ci",
+    "presetLastMonth": "Le mois dernier",
+    "presetCustom": "Personnalisé",
+    "customStart": "Date de début",
+    "customEnd": "Date de fin",
+    "maxRangeHint": "Jusqu’à 31 jours par requête",
+    "tabLogs": "Journaux de jetons",
+    "tabBreakdown": "Tendances et répartition",
+    "chartTokens": "Jetons",
+    "chartSpend": "Dépenses",
+    "pageSubtotal": "Sous-total de la page ({count})",
+    "queryTotal": "Total filtré ({count})",
+    "modelBreakdown": "Utilisation par modèle",
+    "share": "Part",
+    "viewLogs": "Voir les détails",
+    "details": "Détails",
+    "recordDetailTitle": "Détails du journal de jetons",
+    "recordId": "ID d’enregistrement",
+    "utcTime": "Heure UTC",
+    "localTime": "Heure locale",
+    "rawMicro": "Micro-crédits",
+    "copySummary": "Copier le résumé",
+    "copiedSummary": "Résumé copié",
+    "openTicket": "Ouvrir un ticket",
+    "exportDialogTitle": "Exporter les données de rapprochement",
+    "exportLogsOption": "Journaux complets des jetons (CSV)",
+    "exportModelsOption": "Récapitulatif par modèle (CSV)",
+    "exportPreviewRows": "Enregistrements correspondants",
+    "exportPreviewCharge": "Montant correspondant",
+    "exportLimitWarning": "Plus de 10 000 lignes. Réduisez la période ou filtrez par modèle.",
+    "exportConfirm": "Télécharger le CSV",
+    "exportSuccess": "CSV exporté",
+    "resetFilters": "Réinitialiser",
+    "pageSize": "Lignes par page",
+    "requestIdFilter": "Filtrer par ID de requête"
+  }
+}

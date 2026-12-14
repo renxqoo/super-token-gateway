@@ -1,0 +1,23 @@
+{
+  "modelsLabel": "Model yang diizinkan",
+  "chooseModels": "Pilih model",
+  "selectedModels": "{count} model dipilih",
+  "moreModels": "+{count} lainnya",
+  "removeModel": "Hapus {model}",
+  "modelHelp": "Tanpa pilihan, semua model diizinkan. Anda juga dapat memilih hingga 50 model.",
+  "pickerTitle": "Pilih model yang diizinkan",
+  "back": "Kembali ke detail kunci",
+  "search": "Cari ID model",
+  "onlySelected": "Pilih semua",
+  "clearSelection": "Hapus pilihan",
+  "confirmSelection": "Konfirmasi pilihan ({count})",
+  "selectionCount": "{count} dipilih",
+  "loading": "Memuat model…",
+  "empty": "Tidak ada model yang tersedia.",
+  "noMatches": "Tidak ada model yang cocok.",
+  "available": "Tersedia",
+  "unavailable": "Saat ini tidak tersedia",
+  "limit": "Pilih hingga 50 model. Hapus satu model untuk memilih model lain.",
+  "budgetCharacters": "Gunakan angka dan titik, dengan maksimal 4 angka desimal, misalnya 10.5",
+  "budgetInvalid": "Masukkan jumlah di atas 0 hingga saldo dompet, dengan maksimal 4 angka desimal, atau kosongkan agar tidak dibatasi"
+}

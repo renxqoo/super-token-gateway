@@ -1,0 +1,28 @@
+{
+  "title": "Desenvolva com {model}",
+  "intro": "Da sua chave de API à primeira solicitação em três etapas.",
+  "manageKeys": "Gerenciar chaves de API",
+  "language": "Linguagem do exemplo",
+  "languages": {
+    "curl": "cURL",
+    "javascript": "JavaScript",
+    "python": "Python"
+  },
+  "copy": "Copiar código",
+  "keyNotice": "Mantenha sua chave de API em uma variável de ambiente no servidor. Nunca a exponha no código do navegador.",
+  "steps": {
+    "key": {
+      "title": "Criar uma chave de API",
+      "description": "Abra o console e crie uma chave para sua aplicação."
+    },
+    "configure": {
+      "title": "Configurar sua solicitação",
+      "description": "Escolha sua linguagem e substitua o marcador da chave de API no exemplo pela sua própria chave."
+    },
+    "request": {
+      "title": "Enviar sua primeira mensagem",
+      "description": "Execute o exemplo com este ID de modelo e adapte a mensagem ao seu fluxo de trabalho."
+    }
+  },
+  "fullDocs": "Ler a documentação completa"
+}

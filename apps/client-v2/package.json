@@ -1,0 +1,79 @@
+{
+  "name": "oneaster",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "bun --bun next build",
+    "deploy:docker": "bun deploy/docker.ts",
+    "deploy:release": "bun scripts/release-local.ts",
+    "dev": "ONEASTER_APP_ORIGIN=https://127.0.0.1:9090 bun scripts/start-dev-server.ts",
+    "dev:prod": "ONEASTER_APP_ORIGIN=https://127.0.0.1:9090 bun --env-file=.env.prod run dev",
+    "format": "oxfmt --write src scripts e2e deploy *.ts postcss.config.mjs package.json tsconfig.json components.json deploy/README.md",
+    "lint": "bun --bun next typegen && bun scripts/check-architecture.ts && oxlint --type-aware --deny-warnings src scripts e2e deploy *.ts postcss.config.mjs && oxfmt --check src scripts e2e deploy *.ts postcss.config.mjs package.json tsconfig.json components.json deploy/README.md",
+    "lint-staged": "lint-staged",
+    "start": "bun --bun next start --hostname 127.0.0.1 --port 9090",
+    "test": "bun run test:unit && bun run test:smoke",
+    "test:e2e": "bun scripts/e2e.ts",
+    "test:smoke": "bun scripts/smoke.ts",
+    "test:unit": "bunx --bun vitest run --coverage",
+    "typecheck": "bun --bun next typegen && tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.deploy.json"
+  },
+  "dependencies": {
+    "@ai-sdk/openai": "4.0.108",
+    "@ai-sdk/provider": "4.0.35",
+    "@ai-sdk/react": "4.0.166",
+    "@base-ui/react": "1.9.0",
+    "@formatjs/icu-messageformat-parser": "3.5.22",
+    "@tanstack/react-query": "5.107.1",
+    "ai": "7.0.162",
+    "class-variance-authority": "0.7.1",
+    "clsx": "2.1.1",
+    "lucide-react": "1.63.0",
+    "next": "16.4.6",
+    "next-intl": "4.14.9",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "react-markdown": "10.1.0",
+    "recharts": "3.10.1",
+    "remark-gfm": "4.0.1",
+    "tailwind-merge": "3.7.0",
+    "tailwindcss": "4.3.3",
+    "zod": "4.6.7",
+    "zustand": "5.0.15"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.64.1",
+    "@tailwindcss/postcss": "4.3.3",
+    "@testing-library/jest-dom": "7.0.1",
+    "@testing-library/react": "16.3.3",
+    "@testing-library/user-event": "14.6.8",
+    "@types/bun": "^1.4.4",
+    "@types/node": "^26.6.5",
+    "@types/react": "19.3.0",
+    "@types/react-dom": "19.3.0",
+    "@vitest/coverage-v8": "5.0.5",
+    "happy-dom": "21.0.3",
+    "husky": "^9.1.7",
+    "lint-staged": "^17.6.0",
+    "oxc-parser": "0.155.0",
+    "oxfmt": "0.74.0",
+    "oxlint": "1.89.0",
+    "oxlint-tsgolint": "7.0.2004",
+    "postcss-pxtorem": "6.1.0",
+    "typescript": "7.0.2",
+    "vitest": "5.0.5"
+  },
+  "lint-staged": {
+    "*.{ts,tsx,js,jsx,mjs,cjs}": [
+      "oxlint --type-aware --deny-warnings",
+      "oxfmt --write"
+    ],
+    "*.{json,md,css}": [
+      "oxfmt --write --no-error-on-unmatched-pattern"
+    ]
+  },
+  "engines": {
+    "bun": "1.4.5"
+  },
+  "packageManager": "bun@1.4.5"
+}

@@ -1,0 +1,225 @@
+{
+  "herotitle": {
+    "label": "Uma API. Acesse os principais modelos de IA.",
+    "api": "Uma API",
+    "symbol": ". ",
+    "models": "Acesse os principais modelos de IA."
+  },
+  "routingillustration": {
+    "openai": "OpenAI",
+    "gptSeries": "Série GPT",
+    "anthropic": "Anthropic",
+    "claudeSeries": "Série Claude",
+    "google": "Google",
+    "geminiSeries": "Série Gemini"
+  },
+  "routingcard": {
+    "1Of3UnifiedModelAccess": "1 de 3: acesso unificado a modelos",
+    "modelRouting": "ROTEAMENTO DE MODELOS",
+    "oneApi": "Uma API.",
+    "moreModelChoices": "Mais modelos para escolher.",
+    "aFamiliarApiForLeadingModels": "Uma API familiar para os principais modelos.",
+    "findTheRightFitForYourNext": "Encontre o modelo ideal para sua próxima tarefa.",
+    "tryUnifiedAccess": "Experimentar o acesso unificado"
+  },
+  "keyscard": {
+    "2Of3ApiKeyManagement": "2 de 3: gerenciamento de chaves de API",
+    "apiKeyManagement": "GERENCIAMENTO DE CHAVES DE API",
+    "yourApiKeys": "Suas chaves de API.",
+    "underYourControl": "Sob seu controle.",
+    "separateKeysAndBudgetsByProject": "Separe chaves e orçamentos por projeto.",
+    "fromExperimentsToProduction": "Dos experimentos à produção.",
+    "exploreApiKeys": "Explorar chaves de API"
+  },
+  "usagecard": {
+    "3Of3UsageAndSpending": "3 de 3: uso e gastos",
+    "usageInsights": "USO E ANÁLISES",
+    "seeYourUsage": "Veja seu uso.",
+    "knowYourCosts": "Conheça seus custos.",
+    "requestsUsageAndSpending": "Requisições, uso e gastos.",
+    "aClearerViewOfWhatDrivesYour": "Uma visão mais clara do que gera seus custos.",
+    "exploreUsage": "Explorar o uso"
+  },
+  "providerstrip": {
+    "openai": "OpenAI",
+    "anthropic": "ANTHROPIC",
+    "gemini": "Gemini",
+    "deepseek": "deepseek",
+    "qwen": "Qwen"
+  },
+  "closingsection": {
+    "oneApiYourNextProject": "Uma API. Seu próximo projeto.",
+    "findYourModelMakeYourFirstCall": "Encontre seu modelo. Faça sua primeira chamada. Mantenha uma visão completa.",
+    "startBuilding": "Começar a desenvolver",
+    "exploreModels": "Explorar modelos",
+    "symbol": "↗"
+  },
+  "quickstart": {
+    "yourFirstCallStartsWithThreeThings": "Sua primeira chamada começa com três etapas.",
+    "1": "1",
+    "createAnApiKey": "Criar uma chave de API",
+    "2": "2",
+    "chooseAModel": "Escolher um modelo",
+    "3": "3",
+    "makeYourFirstRequest": "Fazer sua primeira requisição",
+    "readQuickstart": "Ler o guia de início rápido",
+    "symbol": "↗"
+  },
+  "usecase1": {
+    "buildAnAiFeature": "Desenvolva um recurso de IA.",
+    "bringModelCallsIntoYourApplicationWith": "Integre chamadas de modelos ao seu aplicativo com um formato de requisição familiar e um ID de modelo para cada tarefa.",
+    "startWithTheApi": "Começar com a API",
+    "symbol": "↗"
+  },
+  "usecase2": {
+    "connectYourAiTools": "Conecte suas ferramentas de IA.",
+    "learnHowACustomBaseUrlApi": "Saiba como configurar uma URL base personalizada, uma chave de API e um ID de modelo nas configurações de conexão de um cliente compatível.",
+    "seeTheConnectionFormat": "Ver o formato de conexão",
+    "symbol": "↗"
+  },
+  "usecase3": {
+    "keepProjectsOrganized": "Mantenha os projetos organizados.",
+    "separateYourExperimentsFromProductionWithNamed": "Separe seus experimentos de Production com chaves nomeadas e confira a atividade de cada uma.",
+    "exploreProjectKeys": "Explorar chaves de projeto",
+    "symbol": "↗"
+  },
+  "hero": {
+    "subtitle": "Alterne entre modelos, gerencie chaves de API e acompanhe os custos em um só lugar.",
+    "copyEndpoint": "Copiar URL base da API de exemplo",
+    "startBuilding": "Começar a desenvolver"
+  },
+  "carousel": {
+    "label": "Recursos da plataforma",
+    "previous": "Recurso anterior",
+    "next": "Próximo recurso"
+  },
+  "keys": {
+    "apiKeys": "Chaves de API",
+    "newKey": "＋ Nova chave",
+    "monthlyBudget": "Orçamento mensal"
+  },
+  "usage": {
+    "monthlyRequests": "Requisições mensais",
+    "monthlySpend": "Gasto mensal",
+    "sampleData": "Dados de exemplo"
+  },
+  "featured": {
+    "title": "Modelos populares",
+    "description": "Escolha um modelo para cada tarefa. Continue com a mesma API.",
+    "explore": "Explorar todos os modelos",
+    "input": "Entrada",
+    "output": "Saída",
+    "viewModel": "Ver modelo",
+    "viewDetails": "Ver detalhes de {model}",
+    "uses": {
+      "general": "Uso geral",
+      "coding": "Programação e análise",
+      "long": "Tarefas de contexto longo",
+      "everyday": "Programação do dia a dia",
+      "writing": "Escrita e raciocínio",
+      "light": "Tarefas leves"
+    }
+  },
+  "useCases": {
+    "eyebrow": "Coloque em prática",
+    "title": "Feito para seu jeito de desenvolver.",
+    "description": "De um experimento pessoal a um projeto compartilhado."
+  },
+  "faq": {
+    "eyebrow": "Algumas respostas úteis",
+    "title": "Antes de começar.",
+    "description": "Acesso aos modelos, configurações de conexão e o conteúdo desta prévia.",
+    "documentation": "Ler a documentação",
+    "prices": {
+      "question": "Como funcionam os preços dos modelos?",
+      "answer": "O catálogo apresenta tarifas de entrada e saída separadas por milhão de tokens, em USD. A página de detalhes de cada modelo inclui uma calculadora de custo de tokens. As tarifas deste site são dados ilustrativos de exemplo, e não cotações em tempo real. ",
+      "href": "/models",
+      "link": "Explorar o catálogo",
+      "afterLink": "."
+    },
+    "clients": {
+      "question": "Posso usar um aplicativo ou SDK existente?",
+      "answer": "Os exemplos usam uma requisição de conclusão de chat com URL base, chave de API Bearer, ID de modelo e mensagens. Verifique se seu cliente oferece suporte a essas configurações e aos recursos de requisição de que você precisa. ",
+      "href": "/docs#request-format",
+      "link": "Ver o formato da requisição",
+      "afterLink": "."
+    },
+    "keys": {
+      "question": "Como posso gerenciar minhas chaves de API?",
+      "answer": "O console permite nomear e criar chaves de exemplo para esta sessão do navegador. O guia do espaço de trabalho mostra a relação entre as chaves de projeto e o uso. Chaves de exemplo não podem autorizar requisições reais.",
+      "href": "/docs"
+    },
+    "errors": {
+      "question": "O que devo verificar quando uma requisição falha?",
+      "answer": "Comece pelo endpoint, pela variável de ambiente, pelo ID do modelo e pelo corpo da requisição. A documentação inclui uma lista de verificação da configuração e explica como inspecionar uma resposta HTTP. ",
+      "href": "/docs#troubleshooting",
+      "link": "Ler o guia de solução de problemas",
+      "afterLink": "."
+    },
+    "privacy": {
+      "question": "Esta prévia envia prompts a um provedor?",
+      "answer": "Não. Os exemplos interativos são executados localmente no navegador. Nenhuma API real de modelo nem serviço de login ou pagamento está conectado. O tratamento de dados e a cobrança em produção dependem do serviço implantado e das políticas do provedor.",
+      "href": "/docs"
+    }
+  },
+  "workspace": {
+    "views": {
+      "overview": "Painel de controle",
+      "keys": "Chaves de API",
+      "usage": "Detalhes de uso"
+    },
+    "sampleLabel": "Exemplo de {title} para o projeto Production",
+    "demoWorkspace": "Espaço de trabalho de demonstração",
+    "overview": "Visão geral",
+    "apiKeys": "Chaves de API",
+    "usage": "Uso",
+    "date": "1 a 20 de outubro de 2026",
+    "illustrative": "Atividade ilustrativa · USD",
+    "totalRequests": "Total de requisições",
+    "acrossKeys": "Em {count} chaves de projeto",
+    "totalSpend": "Gasto total",
+    "sampleActivity": "USD · Atividade de exemplo",
+    "requestsOverTime": "Requisições ao longo do tempo",
+    "shortDate": "1–20 out.",
+    "oct1": "1 out.",
+    "oct10": "10 out.",
+    "oct20": "20 out.",
+    "spendByProject": "Gasto por projeto",
+    "projectKeys": "Chaves de projeto",
+    "activeKeys": "{count} chaves ativas",
+    "active": "Ativa",
+    "monthlyBudget": "Orçamento mensal de exemplo",
+    "ofBudget": "de ${budget} USD",
+    "budgetNote": "Uma chave para este projeto. Um lugar para consultar seus gastos.",
+    "latestRequests": "Últimas requisições",
+    "time": "Horário",
+    "model": "Modelo",
+    "tokens": "Tokens",
+    "cost": "Custo",
+    "recentRequests": "{count} requisições recentes · {key}",
+    "requestNote": "Os tokens de entrada e saída são exibidos juntos. Os custos usam as tarifas de exemplo do catálogo."
+  },
+  "walkthrough": {
+    "label": "Explorar o espaço de trabalho OneAster",
+    "titleLine1": "Da primeira chamada",
+    "titleLine2": "à visão completa.",
+    "description": "Desenvolva com uma visão clara de suas chaves de API, requisições e gastos.",
+    "navigation": "Visualizações do espaço de trabalho",
+    "openConsole": "Abrir console",
+    "overview": {
+      "title": "Saiba onde você está.",
+      "description": "Veja requisições e gastos juntos e compare a atividade entre seus projetos.",
+      "nav": "Visão geral do espaço de trabalho"
+    },
+    "keys": {
+      "title": "Uma chave para cada projeto.",
+      "description": "Separe os experimentos de Production com chaves nomeadas e orçamentos de exemplo.",
+      "nav": "Chaves de API de projeto"
+    },
+    "usage": {
+      "title": "Veja o custo de cada chamada.",
+      "description": "Identifique o modelo, a quantidade de tokens e o custo de exemplo de cada requisição.",
+      "nav": "Detalhes da requisição"
+    }
+  }
+}

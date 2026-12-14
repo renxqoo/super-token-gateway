@@ -1,0 +1,128 @@
+{
+  "contractVersion": "oneaster-public.v3",
+  "locale": "en",
+  "revision": "b86c85c8061bfbb5ba77136b3c63bbec67e06ce0f42e051d1997e147ff4de5ef",
+  "data": {
+    "model": {
+      "id": "7cc204f3-c95c-4253-ad36-a134a4dd519f",
+      "versionId": "66fca31e-8b78-45dd-bcd8-a52cd7c82b7b",
+      "modelId": "fixture-video-text-to-video",
+      "slug": "fixture-video-text-to-video",
+      "title": "Isolated model",
+      "summary": "Isolated contract fixture",
+      "version": null,
+      "versionKind": null,
+      "releaseDate": null,
+      "officialUrl": null,
+      "modelKind": "video",
+      "contentLocales": ["en"],
+      "developer": null,
+      "family": null,
+      "tags": [],
+      "technicalCapabilities": {
+        "inputs": ["text", "image"],
+        "outputs": ["video"],
+        "tasks": ["video-generation"],
+        "features": []
+      },
+      "specifications": {},
+      "parameterReference": null,
+      "content": {
+        "useCases": []
+      },
+      "showcase": [
+        {
+          "id": "43fb641d-1e6e-4de1-8376-c2f699d4ecd9",
+          "key": "synthetic-contract-work",
+          "title": "Synthetic video.text-to-video contract fixture",
+          "description": "",
+          "mediaType": "video",
+          "media": "8ba178dc-ea39-44f2-90eb-8453c15aac43",
+          "poster": "6fd6e05e-3fbb-481d-8729-ed531bb659a0",
+          "alt": "Isolated generated pattern",
+          "outputText": null,
+          "usage": "remix",
+          "previewContext": null,
+          "recipe": {
+            "operation": "video.text-to-video",
+            "prompt": "  A silver portrait\n银色肖像  ",
+            "settings": {
+              "resolution": "720p",
+              "durationSeconds": 5,
+              "generateAudio": false
+            },
+            "references": []
+          },
+          "recipeHash": "30a1ba10ff4e82a276b1126d5965bac05da5df656de208ca023f5129515a44bb",
+          "reuseNotice": "Isolated test notice",
+          "provenance": {
+            "kind": "illustration",
+            "sourceLabel": "Test fixture; no real rights or trial evidence",
+            "sourceUrl": null,
+            "createdAt": null
+          }
+        }
+      ],
+      "presentation": {
+        "sortOrder": 0
+      },
+      "cover": null,
+      "logo": null,
+      "media": {
+        "showcase.43fb641d-1e6e-4de1-8376-c2f699d4ecd9.media": {
+          "bindingId": "8ba178dc-ea39-44f2-90eb-8453c15aac43",
+          "mediaDocumentId": "73606bb5-a485-4fd4-9bce-2fd4f9dffd40",
+          "url": "http://127.0.0.1:55446/v1/public/media/8ba178dc-ea39-44f2-90eb-8453c15aac43",
+          "mimeType": "video/mp4",
+          "bytes": 24,
+          "digest": "4379cd1a23193fc2a0226914a083f4a887289e3ee3a48bf7c9724b78d6deb9d8",
+          "width": null,
+          "height": null,
+          "alt": "Isolated generated pattern"
+        },
+        "showcase.43fb641d-1e6e-4de1-8376-c2f699d4ecd9.poster": {
+          "bindingId": "6fd6e05e-3fbb-481d-8729-ed531bb659a0",
+          "mediaDocumentId": "2fe892c0-59e1-4e76-9cc4-1f0e6dbc7e24",
+          "url": "http://127.0.0.1:55446/v1/public/media/6fd6e05e-3fbb-481d-8729-ed531bb659a0",
+          "mimeType": "image/webp",
+          "bytes": 1114,
+          "digest": "9e7e04633ff8d792a82968f0d18eaad7fee82ddf5af075efc75ec448c30e9a9a",
+          "width": 960,
+          "height": 600,
+          "alt": ""
+        }
+      },
+      "relations": {},
+      "seo": {
+        "title": "Isolated model",
+        "description": "Isolated contract fixture",
+        "canonicalPath": "/en/models/fixture-video-text-to-video",
+        "allowIndex": true,
+        "image": null
+      },
+      "translations": [
+        {
+          "locale": "en",
+          "slug": "fixture-video-text-to-video",
+          "canonicalPath": "/en/models/fixture-video-text-to-video",
+          "updatedAt": "2026-11-12T03:49:14.040Z",
+          "allowIndex": true
+        }
+      ],
+      "updatedAt": "2026-11-12T03:49:14.040Z",
+      "category": {
+        "key": "video",
+        "name": "Video",
+        "id": "00000000-0000-4000-8000-000000000517"
+      },
+      "preview": null,
+      "requestExamples": [],
+      "integrationGuide": null,
+      "specificationRows": []
+    },
+    "related": [],
+    "variants": [],
+    "comparisons": [],
+    "comparisonDimensions": []
+  }
+}

@@ -1,0 +1,163 @@
+{
+  "dashboard": {
+    "eyebrow": "Your workspace, at a glance",
+    "title": "Dashboard"
+  },
+  "usage": {
+    "eyebrow": "Every token, accounted for",
+    "title": "Usage & activity",
+    "requests": "Request history",
+    "count": "{count, plural, =0 {No requests match your filters} one {# matching request} other {# matching requests}}",
+    "note": "Demo activity · Times shown in UTC · Export includes all matching requests, across every page."
+  },
+  "balance": {
+    "label": "Available balance",
+    "hint": "One balance. Every model. Ready when you are.",
+    "add": "Add credits"
+  },
+  "metrics": {
+    "requests": "Total requests",
+    "tokens": "Tokens used",
+    "spend": "Total spend",
+    "success": "Success rate",
+    "period": "Across the last {days} days",
+    "tokensHint": "Input and output tokens combined",
+    "spendHint": "Pay only for what you use",
+    "latency": "{seconds}s average response time"
+  },
+  "filters": {
+    "date": "Date range",
+    "days": "Last {days} days",
+    "model": "Filter by model",
+    "status": "Filter by status",
+    "allModels": "All models",
+    "allStatuses": "All statuses"
+  },
+  "chart": {
+    "title": "Token activity",
+    "description": "Your daily usage over the last {days} days",
+    "input": "Input",
+    "output": "Output",
+    "accessible": "Daily input and output token activity over {days} days"
+  },
+  "models": {
+    "title": "Spend by model",
+    "description": "A closer look at your model mix",
+    "spendUsd": "Spend (USD)",
+    "total": "Total spend"
+  },
+  "recent": {
+    "title": "Recent requests",
+    "viewAll": "View all"
+  },
+  "table": {
+    "caption": "API request details",
+    "model": "Model",
+    "request": "Request ID",
+    "tokens": "Tokens",
+    "cost": "Cost",
+    "latency": "Latency",
+    "status": "Status",
+    "time": "Time",
+    "tokenDetail": "{input} in / {output} out"
+  },
+  "status": {
+    "success": "Success",
+    "error": "Failed"
+  },
+  "quickStart": {
+    "title": "Your next idea starts with one request.",
+    "description": "One API, all your favorite models. Get connected in minutes.",
+    "keys": "Manage API keys",
+    "docs": "Read the docs"
+  },
+  "empty": {
+    "title": "No requests to show",
+    "description": "Try another model, status, or date range to find your activity.",
+    "reset": "Reset filters"
+  },
+  "export": {
+    "button": "Export CSV",
+    "success": "Your CSV includes all requests matching the current filters.",
+    "error": "The CSV could not be downloaded. Please try again."
+  },
+  "core": {
+    "requests": "Consumption records",
+    "completed": "Completed",
+    "tokens": "Aggregated tokens",
+    "charge": "Recorded spend",
+    "held": "Funds held",
+    "unknown": "Unknown execution",
+    "date": "Time",
+    "model": "Model",
+    "execution": "Execution state",
+    "billing": "Billing state",
+    "input": "Input tokens",
+    "output": "Output tokens",
+    "duration": "Duration",
+    "requestId": "Request ID",
+    "unavailable": "Unavailable",
+    "empty": "No matching records",
+    "refresh": "Refresh",
+    "modelPlaceholder": "Exact model ID",
+    "all": "All",
+    "apply": "Apply filters",
+    "export": "Export CSV",
+    "loading": "Loading…",
+    "trend": "Aggregated token activity",
+    "attribution": "Consumption records and spend use the selected range. Tokens are aggregated by UTC day from complete hours within the range and may be delayed or incomplete. The Token range is shown separately.",
+    "states": {
+      "reserved": "Reserved",
+      "forwarding": "Forwarding",
+      "completed": "Completed",
+      "unknown": "Unknown",
+      "rejected": "Rejected"
+    },
+    "billingStates": {
+      "reserved": "Reserved",
+      "settled": "Settled",
+      "released": "Released"
+    },
+    "totalTokens": "Total tokens",
+    "usdEquivalent": "≈ {amount} USD",
+    "presetToday": "Today",
+    "presetYesterday": "Yesterday",
+    "preset7d": "Last 7 days",
+    "preset30d": "Last 30 days",
+    "presetThisMonth": "This month",
+    "presetLastMonth": "Last month",
+    "presetCustom": "Custom range",
+    "customStart": "Start date",
+    "customEnd": "End date",
+    "maxRangeHint": "Up to 31 days per query",
+    "tabLogs": "Token usage records",
+    "tabBreakdown": "Trends & breakdown",
+    "chartTokens": "Tokens",
+    "chartSpend": "Spend",
+    "pageSubtotal": "Page subtotal ({count})",
+    "queryTotal": "Matched total ({count})",
+    "modelBreakdown": "Usage by model",
+    "share": "Share",
+    "viewLogs": "View records",
+    "details": "Details",
+    "recordDetailTitle": "Token usage record details",
+    "recordId": "Record ID",
+    "utcTime": "UTC time",
+    "localTime": "Local time",
+    "rawMicro": "Micro credits",
+    "copySummary": "Copy summary",
+    "copiedSummary": "Reconciliation summary copied",
+    "openTicket": "Open support ticket",
+    "exportDialogTitle": "Export reconciliation data",
+    "exportLogsOption": "Full token usage records (CSV)",
+    "exportModelsOption": "Model summary statement (CSV)",
+    "exportPreviewRows": "Matched records",
+    "exportPreviewCharge": "Matched charge",
+    "exportLimitWarning": "Matches exceed the 10,000-row export limit. Narrow the date range or filter by model before exporting.",
+    "exportConfirm": "Download CSV",
+    "exportSuccess": "CSV exported",
+    "resetFilters": "Reset",
+    "pageSize": "Rows per page",
+    "requestIdFilter": "Filter page by request ID"
+  }
+}

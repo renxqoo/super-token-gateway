@@ -1,0 +1,50 @@
+{
+  "createdAt": "2026-10-23",
+  "licenseNote": "Generated for OneAster in this task; no competitor media copied.",
+  "assets": [
+    {
+      "key": "video",
+      "generator": "OpenAI ImageGen built-in tool",
+      "purpose": "Editorial product illustration, not an output from the model being documented",
+      "prompt": "Use case: photorealistic-natural. Asset type: editorial illustration for OneAster AI video model product pages, NOT a model-generated output claim. Create a premium cinematic still: a lone cyclist in a burnt-orange jacket traveling on a winding coastal road above a dark turquoise ocean at sunrise, soft mist, layered cliffs, dramatic natural light, subtle film grain. Wide 16:9 composition, cyclist small with expansive atmosphere, beautifully restrained palette, believable camera image. No text, no logos, no UI, no collage. High production quality, vivid but refined.",
+      "source": "docs/model-artwork/video-source.png",
+      "publicFiles": [
+        "public/assets/model-artwork/video.webp",
+        "public/assets/model-artwork/video-small.webp"
+      ]
+    },
+    {
+      "key": "image",
+      "generator": "OpenAI ImageGen built-in tool",
+      "purpose": "Editorial product illustration, not an output from the model being documented",
+      "prompt": "Use case: product-mockup. Asset type: editorial concept illustration for OneAster AI image model product pages. A beautiful unbranded matte ivory ceramic skincare bottle and a small brushed aluminum cap on terracotta stone, a narrow curved sage-green leaf, warm natural studio light casting long precise shadows on a pale warm-gray cyclorama. High-end campaign photography, tactile surfaces, calm contemporary composition, warm cream and sage palette. Single wide 16:9 image, balanced full-bleed composition. No text, no logo, no label, no watermark, no interface.",
+      "source": "docs/model-artwork/image-source.png",
+      "publicFiles": [
+        "public/assets/model-artwork/image.webp",
+        "public/assets/model-artwork/image-small.webp"
+      ]
+    },
+    {
+      "key": "audio",
+      "generator": "OpenAI ImageGen built-in tool",
+      "purpose": "Editorial product illustration, not an output from the model being documented",
+      "prompt": "Use case: stylized-concept. Asset type: editorial illustration of audio creation for OneAster product pages. A sculptural continuous ribbon of brushed copper and smoked glass forming an elegant sound wave in a dark graphite studio, gentle amber light behind the wave and subtle teal reflections. Physical three-dimensional sculpture, premium editorial photography/rendering, beautifully detailed materials, restrained luxury, wide horizontal 16:9 composition. No text, no logos, no UI controls, no music notes, no watermark.",
+      "source": "docs/model-artwork/audio-source.png",
+      "publicFiles": [
+        "public/assets/model-artwork/audio.webp",
+        "public/assets/model-artwork/audio-small.webp"
+      ]
+    },
+    {
+      "key": "text",
+      "generator": "OpenAI ImageGen built-in tool",
+      "purpose": "Editorial product illustration, not an output from the model being documented",
+      "prompt": "Use case: stylized-concept. Asset type: editorial concept illustration of language and multimodal reasoning for OneAster product pages. A precise architectural composition of layered translucent glass panels, folded ivory paper sheets and one small polished chrome sphere suspended over a pale warm-gray surface, each plane catches subtle indigo and warm amber refractions. Tactile, luminous, premium conceptual product photography, calm visual hierarchy, generous negative space, wide 16:9 composition. No text, letters, numbers, logos or UI.",
+      "source": "docs/model-artwork/text-source.png",
+      "publicFiles": [
+        "public/assets/model-artwork/text.webp",
+        "public/assets/model-artwork/text-small.webp"
+      ]
+    }
+  ]
+}

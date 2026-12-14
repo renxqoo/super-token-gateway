@@ -126,7 +126,8 @@ export function registerOrgInvitationRoutes(app: Hono<ConsoleEnv>, deps: Console
         items: z.array(inviteMemberSchema).min(1).max(200),
       }),
     );
-    const mail = enterpriseManaged ? requireMail(deps.config) : undefined;
+    const resolvedMail = await deps.settings.resolveRuntimeMail();
+    const mail = enterpriseManaged ? requireMail(deps.config, resolvedMail) : undefined;
     const [organization] = await deps.orm
       .select({ name: organizations.name })
       .from(organizations)
@@ -276,7 +277,8 @@ export function registerOrgInvitationRoutes(app: Hono<ConsoleEnv>, deps: Console
     }
     const rawToken = generateOpaqueToken("stg_inv_");
     const inviteId = crypto.randomUUID();
-    const mail = enterpriseManaged ? requireMail(deps.config) : undefined;
+    const resolvedMail = await deps.settings.resolveRuntimeMail();
+    const mail = enterpriseManaged ? requireMail(deps.config, resolvedMail) : undefined;
     const expiresAt = await deps.db.begin(async (connection) => {
       const tx = createConsoleDrizzle(connection);
       await tx
@@ -380,7 +382,10 @@ export function registerOrgInvitationRoutes(app: Hono<ConsoleEnv>, deps: Console
       "OWNER",
       "ADMIN",
     ]);
-    const mail = enterpriseManaged ? requireMail(deps.config) : deps.config.mail;
+    const resolvedMail = await deps.settings.resolveRuntimeMail();
+    const mail = enterpriseManaged
+      ? requireMail(deps.config, resolvedMail)
+      : (resolvedMail ?? deps.config.mail);
     const token = generateOpaqueToken("stg_inv_");
     const result = await deps.db.begin(async (tx) => {
       const [invitation] = await tx<

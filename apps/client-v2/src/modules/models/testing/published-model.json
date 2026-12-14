@@ -1,0 +1,177 @@
+{
+  "id": "00000000-0000-4000-8000-000000000001",
+  "versionId": "00000000-0000-4000-8000-000000000101",
+  "modelId": "local-demo/demo-orion-text-v1",
+  "slug": "demo-orion-text-v1",
+  "title": "Local Demo Orion",
+  "summary": "A local integration fixture, not a real model specification or benchmark.",
+  "contentLocales": ["en", "zh"],
+  "developer": {
+    "id": "00000000-0000-4000-8000-000000000201",
+    "title": "OneAster Local Demo",
+    "website": null,
+    "logo": null
+  },
+  "family": null,
+  "version": "v1",
+  "versionKind": "snapshot",
+  "releaseDate": null,
+  "officialUrl": null,
+  "technicalCapabilities": {
+    "inputs": ["text"],
+    "outputs": ["text"],
+    "tasks": ["chat", "coding"],
+    "features": ["tool-use"]
+  },
+  "specifications": {
+    "text": {
+      "contextWindowTokens": 32000,
+      "maxOutputTokens": 4096,
+      "parameterCountBillions": null,
+      "licenseName": null,
+      "licenseUrl": null
+    }
+  },
+  "parameterReference": null,
+  "content": {
+    "overview": {
+      "version": 1,
+      "children": [
+        {
+          "type": "paragraph",
+          "children": [
+            {
+              "type": "text",
+              "text": "Verifies independent translation publishing and server rendering."
+            }
+          ]
+        }
+      ]
+    },
+    "strengths": null,
+    "limitations": null,
+    "useCases": [],
+    "selectionAdvice": null,
+    "faq": [
+      {
+        "question": "Is this a real model?",
+        "answer": "This is a fixture in an isolated local database.",
+        "sourceUrl": null
+      }
+    ],
+    "sources": [
+      {
+        "title": "Local integration fixture, not a real model specification",
+        "url": "https://example.com",
+        "kind": "first-party",
+        "accessedAt": "2026-10-22T00:00:00.000Z",
+        "supports": ["facts"],
+        "id": "00000000-0000-4000-8000-000000000650"
+      }
+    ]
+  },
+  "showcase": [
+    {
+      "key": "usage-0",
+      "title": "Example",
+      "description": "Saved example.",
+      "mediaType": "text",
+      "media": null,
+      "poster": null,
+      "alt": "",
+      "outputText": "Hello!",
+      "provenance": {
+        "kind": "model-output",
+        "sourceLabel": "Published fixture",
+        "sourceUrl": null,
+        "createdAt": null
+      },
+      "id": "00000000-0000-4000-8000-000000000701",
+      "previewContext": {
+        "prompt": "  Hello\n",
+        "settings": {}
+      },
+      "usage": "preview",
+      "recipe": null,
+      "recipeHash": null,
+      "reuseNotice": null
+    }
+  ],
+  "presentation": {
+    "sortOrder": 0
+  },
+  "logo": null,
+  "media": {},
+  "relations": {},
+  "seo": {
+    "title": "Local Demo Orion | OneAster",
+    "description": "A local integration fixture, not a real model specification or benchmark.",
+    "allowIndex": true,
+    "canonicalPath": "/en/models/demo-orion-text-v1",
+    "image": null
+  },
+  "translations": [
+    {
+      "locale": "en",
+      "slug": "demo-orion-text-v1",
+      "canonicalPath": "/en/models/demo-orion-text-v1",
+      "allowIndex": true,
+      "updatedAt": "2026-10-22T16:10:43.216Z"
+    },
+    {
+      "locale": "zh",
+      "slug": "demo-orion-text-v1",
+      "canonicalPath": "/zh/models/demo-orion-text-v1",
+      "allowIndex": true,
+      "updatedAt": "2026-10-22T16:10:43.252Z"
+    }
+  ],
+  "updatedAt": "2026-10-22T16:10:43.216Z",
+  "cover": null,
+  "tags": [],
+  "category": {
+    "key": "text",
+    "name": "Text",
+    "id": "00000000-0000-4000-8000-000000000517"
+  },
+  "modelKind": "text",
+  "preview": null,
+  "requestExamples": [
+    {
+      "title": "JSON request",
+      "description": "A deliberate text request.",
+      "flowKey": "chat.json",
+      "requestValues": {
+        "messages": [
+          {
+            "role": "user",
+            "content": "Hello"
+          }
+        ],
+        "max_tokens": 100,
+        "stream": false
+      },
+      "id": "10000000-0000-4000-8000-000000000001",
+      "recipeKeys": ["core.http"]
+    },
+    {
+      "title": "Stream",
+      "description": "An SSE text request.",
+      "flowKey": "chat.sse",
+      "requestValues": {
+        "messages": [
+          {
+            "role": "user",
+            "content": "Hello"
+          }
+        ],
+        "max_tokens": 100,
+        "stream": true
+      },
+      "id": "10000000-0000-4000-8000-000000000002",
+      "recipeKeys": ["core.http"]
+    }
+  ],
+  "integrationGuide": null,
+  "specificationRows": []
+}

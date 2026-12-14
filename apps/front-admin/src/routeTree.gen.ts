@@ -42,6 +42,7 @@ import { Route as AuthenticatedProviderPreviewRouteImport } from './routes/_auth
 import { Route as AuthenticatedReconciliationRouteImport } from './routes/_authenticated/reconciliation'
 import { Route as AuthenticatedRequestLogsRouteImport } from './routes/_authenticated/request-logs'
 import { Route as AuthenticatedRouteReleasesRouteImport } from './routes/_authenticated/route-releases'
+import { Route as AuthenticatedSupportRouteImport } from './routes/_authenticated/support'
 import { Route as AuthenticatedSyncRouteImport } from './routes/_authenticated/sync'
 import { Route as AuthenticatedTransactionsRouteImport } from './routes/_authenticated/transactions'
 import { Route as AuthenticatedUpstreamAccountsRouteImport } from './routes/_authenticated/upstream-accounts'
@@ -50,6 +51,7 @@ import { Route as AuthenticatedlegacyPricingTemplatesRouteImport } from './route
 import { Route as AuthenticatedBillingAccountsIndexRouteImport } from './routes/_authenticated/billing-accounts/index'
 import { Route as AuthenticatedBillingAccountsAccountIdRouteImport } from './routes/_authenticated/billing-accounts/$accountId'
 import { Route as AuthenticatedFinanceFlowsRouteImport } from './routes/_authenticated/finance/flows'
+import { Route as AuthenticatedFinanceInvoicesRouteImport } from './routes/_authenticated/finance/invoices'
 import { Route as AuthenticatedFinanceLedgerRouteImport } from './routes/_authenticated/finance/ledger'
 import { Route as AuthenticatedFinancePointsRouteImport } from './routes/_authenticated/finance/points'
 import { Route as AuthenticatedFinanceReconciliationRouteImport } from './routes/_authenticated/finance/reconciliation'
@@ -59,6 +61,7 @@ import { Route as AuthenticatedModelsOnboardingRouteImport } from './routes/_aut
 import { Route as AuthenticatedOpsAuditLogsRouteImport } from './routes/_authenticated/ops/audit-logs'
 import { Route as AuthenticatedOpsHealthRouteImport } from './routes/_authenticated/ops/health'
 import { Route as AuthenticatedOpsRequestsRouteImport } from './routes/_authenticated/ops/requests'
+import { Route as AuthenticatedOpsSettingsRouteImport } from './routes/_authenticated/ops/settings'
 import { Route as AuthenticatedOrganizationsIndexRouteImport } from './routes/_authenticated/organizations/index'
 import { Route as AuthenticatedOrganizationsOrgIdRouteImport } from './routes/_authenticated/organizations/$orgId'
 import { Route as AuthenticatedPointsIndexRouteImport } from './routes/_authenticated/points/index'
@@ -257,6 +260,11 @@ const AuthenticatedRouteReleasesRoute =
     path: '/route-releases',
     getParentRoute: () => AuthenticatedRouteRoute,
   } as any)
+const AuthenticatedSupportRoute = AuthenticatedSupportRouteImport.update({
+  id: '/support',
+  path: '/support',
+  getParentRoute: () => AuthenticatedRouteRoute,
+} as any)
 const AuthenticatedSyncRoute = AuthenticatedSyncRouteImport.update({
   id: '/sync',
   path: '/sync',
@@ -302,6 +310,12 @@ const AuthenticatedFinanceFlowsRoute =
   AuthenticatedFinanceFlowsRouteImport.update({
     id: '/finance/flows',
     path: '/finance/flows',
+    getParentRoute: () => AuthenticatedRouteRoute,
+  } as any)
+const AuthenticatedFinanceInvoicesRoute =
+  AuthenticatedFinanceInvoicesRouteImport.update({
+    id: '/finance/invoices',
+    path: '/finance/invoices',
     getParentRoute: () => AuthenticatedRouteRoute,
   } as any)
 const AuthenticatedFinanceLedgerRoute =
@@ -355,6 +369,12 @@ const AuthenticatedOpsRequestsRoute =
   AuthenticatedOpsRequestsRouteImport.update({
     id: '/ops/requests',
     path: '/ops/requests',
+    getParentRoute: () => AuthenticatedRouteRoute,
+  } as any)
+const AuthenticatedOpsSettingsRoute =
+  AuthenticatedOpsSettingsRouteImport.update({
+    id: '/ops/settings',
+    path: '/ops/settings',
     getParentRoute: () => AuthenticatedRouteRoute,
   } as any)
 const AuthenticatedOrganizationsIndexRoute =
@@ -479,6 +499,7 @@ export interface FileRoutesByFullPath {
   '/reconciliation': typeof AuthenticatedReconciliationRoute
   '/request-logs': typeof AuthenticatedRequestLogsRoute
   '/route-releases': typeof AuthenticatedRouteReleasesRoute
+  '/support': typeof AuthenticatedSupportRoute
   '/sync': typeof AuthenticatedSyncRoute
   '/transactions': typeof AuthenticatedTransactionsRoute
   '/upstream-accounts': typeof AuthenticatedUpstreamAccountsRoute
@@ -486,6 +507,7 @@ export interface FileRoutesByFullPath {
   '/pricing-templates': typeof AuthenticatedlegacyPricingTemplatesRoute
   '/billing-accounts/$accountId': typeof AuthenticatedBillingAccountsAccountIdRoute
   '/finance/flows': typeof AuthenticatedFinanceFlowsRoute
+  '/finance/invoices': typeof AuthenticatedFinanceInvoicesRoute
   '/finance/ledger': typeof AuthenticatedFinanceLedgerRoute
   '/finance/points': typeof AuthenticatedFinancePointsRoute
   '/finance/reconciliation': typeof AuthenticatedFinanceReconciliationRoute
@@ -494,6 +516,7 @@ export interface FileRoutesByFullPath {
   '/ops/audit-logs': typeof AuthenticatedOpsAuditLogsRoute
   '/ops/health': typeof AuthenticatedOpsHealthRoute
   '/ops/requests': typeof AuthenticatedOpsRequestsRoute
+  '/ops/settings': typeof AuthenticatedOpsSettingsRoute
   '/organizations/$orgId': typeof AuthenticatedOrganizationsOrgIdRoute
   '/points/products': typeof AuthenticatedPointsProductsRoute
   '/points/sales': typeof AuthenticatedPointsSalesRoute
@@ -544,6 +567,7 @@ export interface FileRoutesByTo {
   '/reconciliation': typeof AuthenticatedReconciliationRoute
   '/request-logs': typeof AuthenticatedRequestLogsRoute
   '/route-releases': typeof AuthenticatedRouteReleasesRoute
+  '/support': typeof AuthenticatedSupportRoute
   '/sync': typeof AuthenticatedSyncRoute
   '/transactions': typeof AuthenticatedTransactionsRoute
   '/upstream-accounts': typeof AuthenticatedUpstreamAccountsRoute
@@ -552,6 +576,7 @@ export interface FileRoutesByTo {
   '/pricing-templates': typeof AuthenticatedlegacyPricingTemplatesRoute
   '/billing-accounts/$accountId': typeof AuthenticatedBillingAccountsAccountIdRoute
   '/finance/flows': typeof AuthenticatedFinanceFlowsRoute
+  '/finance/invoices': typeof AuthenticatedFinanceInvoicesRoute
   '/finance/ledger': typeof AuthenticatedFinanceLedgerRoute
   '/finance/points': typeof AuthenticatedFinancePointsRoute
   '/finance/reconciliation': typeof AuthenticatedFinanceReconciliationRoute
@@ -560,6 +585,7 @@ export interface FileRoutesByTo {
   '/ops/audit-logs': typeof AuthenticatedOpsAuditLogsRoute
   '/ops/health': typeof AuthenticatedOpsHealthRoute
   '/ops/requests': typeof AuthenticatedOpsRequestsRoute
+  '/ops/settings': typeof AuthenticatedOpsSettingsRoute
   '/organizations/$orgId': typeof AuthenticatedOrganizationsOrgIdRoute
   '/points/products': typeof AuthenticatedPointsProductsRoute
   '/points/sales': typeof AuthenticatedPointsSalesRoute
@@ -612,6 +638,7 @@ export interface FileRoutesById {
   '/_authenticated/reconciliation': typeof AuthenticatedReconciliationRoute
   '/_authenticated/request-logs': typeof AuthenticatedRequestLogsRoute
   '/_authenticated/route-releases': typeof AuthenticatedRouteReleasesRoute
+  '/_authenticated/support': typeof AuthenticatedSupportRoute
   '/_authenticated/sync': typeof AuthenticatedSyncRoute
   '/_authenticated/transactions': typeof AuthenticatedTransactionsRoute
   '/_authenticated/upstream-accounts': typeof AuthenticatedUpstreamAccountsRoute
@@ -620,6 +647,7 @@ export interface FileRoutesById {
   '/_authenticated/(legacy)/pricing-templates': typeof AuthenticatedlegacyPricingTemplatesRoute
   '/_authenticated/billing-accounts/$accountId': typeof AuthenticatedBillingAccountsAccountIdRoute
   '/_authenticated/finance/flows': typeof AuthenticatedFinanceFlowsRoute
+  '/_authenticated/finance/invoices': typeof AuthenticatedFinanceInvoicesRoute
   '/_authenticated/finance/ledger': typeof AuthenticatedFinanceLedgerRoute
   '/_authenticated/finance/points': typeof AuthenticatedFinancePointsRoute
   '/_authenticated/finance/reconciliation': typeof AuthenticatedFinanceReconciliationRoute
@@ -628,6 +656,7 @@ export interface FileRoutesById {
   '/_authenticated/ops/audit-logs': typeof AuthenticatedOpsAuditLogsRoute
   '/_authenticated/ops/health': typeof AuthenticatedOpsHealthRoute
   '/_authenticated/ops/requests': typeof AuthenticatedOpsRequestsRoute
+  '/_authenticated/ops/settings': typeof AuthenticatedOpsSettingsRoute
   '/_authenticated/organizations/$orgId': typeof AuthenticatedOrganizationsOrgIdRoute
   '/_authenticated/points/products': typeof AuthenticatedPointsProductsRoute
   '/_authenticated/points/sales': typeof AuthenticatedPointsSalesRoute
@@ -681,6 +710,7 @@ export interface FileRouteTypes {
     | '/reconciliation'
     | '/request-logs'
     | '/route-releases'
+    | '/support'
     | '/sync'
     | '/transactions'
     | '/upstream-accounts'
@@ -688,6 +718,7 @@ export interface FileRouteTypes {
     | '/pricing-templates'
     | '/billing-accounts/$accountId'
     | '/finance/flows'
+    | '/finance/invoices'
     | '/finance/ledger'
     | '/finance/points'
     | '/finance/reconciliation'
@@ -696,6 +727,7 @@ export interface FileRouteTypes {
     | '/ops/audit-logs'
     | '/ops/health'
     | '/ops/requests'
+    | '/ops/settings'
     | '/organizations/$orgId'
     | '/points/products'
     | '/points/sales'
@@ -746,6 +778,7 @@ export interface FileRouteTypes {
     | '/reconciliation'
     | '/request-logs'
     | '/route-releases'
+    | '/support'
     | '/sync'
     | '/transactions'
     | '/upstream-accounts'
@@ -754,6 +787,7 @@ export interface FileRouteTypes {
     | '/pricing-templates'
     | '/billing-accounts/$accountId'
     | '/finance/flows'
+    | '/finance/invoices'
     | '/finance/ledger'
     | '/finance/points'
     | '/finance/reconciliation'
@@ -762,6 +796,7 @@ export interface FileRouteTypes {
     | '/ops/audit-logs'
     | '/ops/health'
     | '/ops/requests'
+    | '/ops/settings'
     | '/organizations/$orgId'
     | '/points/products'
     | '/points/sales'
@@ -813,6 +848,7 @@ export interface FileRouteTypes {
     | '/_authenticated/reconciliation'
     | '/_authenticated/request-logs'
     | '/_authenticated/route-releases'
+    | '/_authenticated/support'
     | '/_authenticated/sync'
     | '/_authenticated/transactions'
     | '/_authenticated/upstream-accounts'
@@ -821,6 +857,7 @@ export interface FileRouteTypes {
     | '/_authenticated/(legacy)/pricing-templates'
     | '/_authenticated/billing-accounts/$accountId'
     | '/_authenticated/finance/flows'
+    | '/_authenticated/finance/invoices'
     | '/_authenticated/finance/ledger'
     | '/_authenticated/finance/points'
     | '/_authenticated/finance/reconciliation'
@@ -829,6 +866,7 @@ export interface FileRouteTypes {
     | '/_authenticated/ops/audit-logs'
     | '/_authenticated/ops/health'
     | '/_authenticated/ops/requests'
+    | '/_authenticated/ops/settings'
     | '/_authenticated/organizations/$orgId'
     | '/_authenticated/points/products'
     | '/_authenticated/points/sales'
@@ -1087,6 +1125,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthenticatedRouteReleasesRouteImport
       parentRoute: typeof AuthenticatedRouteRoute
     }
+    '/_authenticated/support': {
+      id: '/_authenticated/support'
+      path: '/support'
+      fullPath: '/support'
+      preLoaderRoute: typeof AuthenticatedSupportRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
+    }
     '/_authenticated/sync': {
       id: '/_authenticated/sync'
       path: '/sync'
@@ -1141,6 +1186,13 @@ declare module '@tanstack/react-router' {
       path: '/finance/flows'
       fullPath: '/finance/flows'
       preLoaderRoute: typeof AuthenticatedFinanceFlowsRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
+    }
+    '/_authenticated/finance/invoices': {
+      id: '/_authenticated/finance/invoices'
+      path: '/finance/invoices'
+      fullPath: '/finance/invoices'
+      preLoaderRoute: typeof AuthenticatedFinanceInvoicesRouteImport
       parentRoute: typeof AuthenticatedRouteRoute
     }
     '/_authenticated/finance/ledger': {
@@ -1204,6 +1256,13 @@ declare module '@tanstack/react-router' {
       path: '/ops/requests'
       fullPath: '/ops/requests'
       preLoaderRoute: typeof AuthenticatedOpsRequestsRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
+    }
+    '/_authenticated/ops/settings': {
+      id: '/_authenticated/ops/settings'
+      path: '/ops/settings'
+      fullPath: '/ops/settings'
+      preLoaderRoute: typeof AuthenticatedOpsSettingsRouteImport
       parentRoute: typeof AuthenticatedRouteRoute
     }
     '/_authenticated/organizations/': {
@@ -1344,6 +1403,7 @@ interface AuthenticatedRouteRouteChildren {
   AuthenticatedReconciliationRoute: typeof AuthenticatedReconciliationRoute
   AuthenticatedRequestLogsRoute: typeof AuthenticatedRequestLogsRoute
   AuthenticatedRouteReleasesRoute: typeof AuthenticatedRouteReleasesRoute
+  AuthenticatedSupportRoute: typeof AuthenticatedSupportRoute
   AuthenticatedSyncRoute: typeof AuthenticatedSyncRoute
   AuthenticatedTransactionsRoute: typeof AuthenticatedTransactionsRoute
   AuthenticatedUpstreamAccountsRoute: typeof AuthenticatedUpstreamAccountsRoute
@@ -1352,6 +1412,7 @@ interface AuthenticatedRouteRouteChildren {
   AuthenticatedlegacyPricingTemplatesRoute: typeof AuthenticatedlegacyPricingTemplatesRoute
   AuthenticatedBillingAccountsAccountIdRoute: typeof AuthenticatedBillingAccountsAccountIdRoute
   AuthenticatedFinanceFlowsRoute: typeof AuthenticatedFinanceFlowsRoute
+  AuthenticatedFinanceInvoicesRoute: typeof AuthenticatedFinanceInvoicesRoute
   AuthenticatedFinanceLedgerRoute: typeof AuthenticatedFinanceLedgerRoute
   AuthenticatedFinancePointsRoute: typeof AuthenticatedFinancePointsRoute
   AuthenticatedFinanceReconciliationRoute: typeof AuthenticatedFinanceReconciliationRoute
@@ -1360,6 +1421,7 @@ interface AuthenticatedRouteRouteChildren {
   AuthenticatedOpsAuditLogsRoute: typeof AuthenticatedOpsAuditLogsRoute
   AuthenticatedOpsHealthRoute: typeof AuthenticatedOpsHealthRoute
   AuthenticatedOpsRequestsRoute: typeof AuthenticatedOpsRequestsRoute
+  AuthenticatedOpsSettingsRoute: typeof AuthenticatedOpsSettingsRoute
   AuthenticatedOrganizationsOrgIdRoute: typeof AuthenticatedOrganizationsOrgIdRoute
   AuthenticatedPointsProductsRoute: typeof AuthenticatedPointsProductsRoute
   AuthenticatedPointsSalesRoute: typeof AuthenticatedPointsSalesRoute
@@ -1411,6 +1473,7 @@ const AuthenticatedRouteRouteChildren: AuthenticatedRouteRouteChildren = {
   AuthenticatedReconciliationRoute: AuthenticatedReconciliationRoute,
   AuthenticatedRequestLogsRoute: AuthenticatedRequestLogsRoute,
   AuthenticatedRouteReleasesRoute: AuthenticatedRouteReleasesRoute,
+  AuthenticatedSupportRoute: AuthenticatedSupportRoute,
   AuthenticatedSyncRoute: AuthenticatedSyncRoute,
   AuthenticatedTransactionsRoute: AuthenticatedTransactionsRoute,
   AuthenticatedUpstreamAccountsRoute: AuthenticatedUpstreamAccountsRoute,
@@ -1421,6 +1484,7 @@ const AuthenticatedRouteRouteChildren: AuthenticatedRouteRouteChildren = {
   AuthenticatedBillingAccountsAccountIdRoute:
     AuthenticatedBillingAccountsAccountIdRoute,
   AuthenticatedFinanceFlowsRoute: AuthenticatedFinanceFlowsRoute,
+  AuthenticatedFinanceInvoicesRoute: AuthenticatedFinanceInvoicesRoute,
   AuthenticatedFinanceLedgerRoute: AuthenticatedFinanceLedgerRoute,
   AuthenticatedFinancePointsRoute: AuthenticatedFinancePointsRoute,
   AuthenticatedFinanceReconciliationRoute:
@@ -1430,6 +1494,7 @@ const AuthenticatedRouteRouteChildren: AuthenticatedRouteRouteChildren = {
   AuthenticatedOpsAuditLogsRoute: AuthenticatedOpsAuditLogsRoute,
   AuthenticatedOpsHealthRoute: AuthenticatedOpsHealthRoute,
   AuthenticatedOpsRequestsRoute: AuthenticatedOpsRequestsRoute,
+  AuthenticatedOpsSettingsRoute: AuthenticatedOpsSettingsRoute,
   AuthenticatedOrganizationsOrgIdRoute: AuthenticatedOrganizationsOrgIdRoute,
   AuthenticatedPointsProductsRoute: AuthenticatedPointsProductsRoute,
   AuthenticatedPointsSalesRoute: AuthenticatedPointsSalesRoute,

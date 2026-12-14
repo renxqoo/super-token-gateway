@@ -1,0 +1,225 @@
+{
+  "herotitle": {
+    "label": "One API. Access leading AI models.",
+    "api": "One API",
+    "symbol": ". ",
+    "models": "Access leading AI models."
+  },
+  "routingillustration": {
+    "openai": "OpenAI",
+    "gptSeries": "GPT series",
+    "anthropic": "Anthropic",
+    "claudeSeries": "Claude series",
+    "google": "Google",
+    "geminiSeries": "Gemini series"
+  },
+  "routingcard": {
+    "1Of3UnifiedModelAccess": "1 of 3: Unified model access",
+    "modelRouting": "MODEL ROUTING",
+    "oneApi": "One API.",
+    "moreModelChoices": "More model choices.",
+    "aFamiliarApiForLeadingModels": "A familiar API for leading models.",
+    "findTheRightFitForYourNext": "Find the right fit for your next task.",
+    "tryUnifiedAccess": "Try unified access"
+  },
+  "keyscard": {
+    "2Of3ApiKeyManagement": "2 of 3: API key management",
+    "apiKeyManagement": "API KEY MANAGEMENT",
+    "yourApiKeys": "Your API keys.",
+    "underYourControl": "Under your control.",
+    "separateKeysAndBudgetsByProject": "Separate keys and budgets by project.",
+    "fromExperimentsToProduction": "From experiments to production.",
+    "exploreApiKeys": "Explore API keys"
+  },
+  "usagecard": {
+    "3Of3UsageAndSpending": "3 of 3: Usage and spending",
+    "usageInsights": "USAGE & INSIGHTS",
+    "seeYourUsage": "See your usage.",
+    "knowYourCosts": "Know your costs.",
+    "requestsUsageAndSpending": "Requests, usage and spending.",
+    "aClearerViewOfWhatDrivesYour": "A clearer view of what drives your costs.",
+    "exploreUsage": "Explore usage"
+  },
+  "providerstrip": {
+    "openai": "OpenAI",
+    "anthropic": "ANTHROPIC",
+    "gemini": "Gemini",
+    "deepseek": "deepseek",
+    "qwen": "Qwen"
+  },
+  "closingsection": {
+    "oneApiYourNextProject": "One API. Your next project.",
+    "findYourModelMakeYourFirstCall": "Find your model. Make your first call. Keep the full picture.",
+    "startBuilding": "Start building",
+    "exploreModels": "Explore models",
+    "symbol": "↗"
+  },
+  "quickstart": {
+    "yourFirstCallStartsWithThreeThings": "Your first call starts with three things.",
+    "1": "1",
+    "createAnApiKey": "Create an API key",
+    "2": "2",
+    "chooseAModel": "Choose a model",
+    "3": "3",
+    "makeYourFirstRequest": "Make your first request",
+    "readQuickstart": "Read quickstart",
+    "symbol": "↗"
+  },
+  "usecase1": {
+    "buildAnAiFeature": "Build an AI feature.",
+    "bringModelCallsIntoYourApplicationWith": "Bring model calls into your application with a familiar request format and a model ID for each task.",
+    "startWithTheApi": "Start with the API",
+    "symbol": "↗"
+  },
+  "usecase2": {
+    "connectYourAiTools": "Connect your AI tools.",
+    "learnHowACustomBaseUrlApi": "Learn how a custom base URL, API key, and model ID fit into a compatible client’s connection settings.",
+    "seeTheConnectionFormat": "See the connection format",
+    "symbol": "↗"
+  },
+  "usecase3": {
+    "keepProjectsOrganized": "Keep projects organized.",
+    "separateYourExperimentsFromProductionWithNamed": "Separate your experiments from Production with named keys, then review the activity behind each one.",
+    "exploreProjectKeys": "Explore project keys",
+    "symbol": "↗"
+  },
+  "hero": {
+    "subtitle": "Switch models, manage API keys, and track costs in one place.",
+    "copyEndpoint": "Copy example API base URL",
+    "startBuilding": "Start building"
+  },
+  "carousel": {
+    "label": "Platform capabilities",
+    "previous": "Previous capability",
+    "next": "Next capability"
+  },
+  "keys": {
+    "apiKeys": "API keys",
+    "newKey": "＋ New key",
+    "monthlyBudget": "Monthly budget"
+  },
+  "usage": {
+    "monthlyRequests": "Monthly requests",
+    "monthlySpend": "Monthly spend",
+    "sampleData": "Sample data"
+  },
+  "featured": {
+    "title": "Popular models",
+    "description": "Choose a model for the task. Keep the same API.",
+    "explore": "Explore all models",
+    "input": "Input",
+    "output": "Output",
+    "viewModel": "View model",
+    "viewDetails": "View {model} details",
+    "uses": {
+      "general": "General purpose",
+      "coding": "Coding & analysis",
+      "long": "Long-context tasks",
+      "everyday": "Everyday coding",
+      "writing": "Writing & reasoning",
+      "light": "Lightweight tasks"
+    }
+  },
+  "useCases": {
+    "eyebrow": "Put it to work",
+    "title": "Made for the way you build.",
+    "description": "From a personal experiment to a shared project."
+  },
+  "faq": {
+    "eyebrow": "A few useful answers",
+    "title": "Before you begin.",
+    "description": "Model access, connection settings, and what this preview includes.",
+    "documentation": "Read the documentation",
+    "prices": {
+      "question": "How do model prices work?",
+      "answer": "The catalog lists separate input and output rates per million tokens, in USD. Each model’s detail view includes a token-cost calculator. The rates on this site are illustrative sample data, rather than live quotes. ",
+      "href": "/models",
+      "link": "Explore the catalog",
+      "afterLink": "."
+    },
+    "clients": {
+      "question": "Can I use an existing application or SDK?",
+      "answer": "The examples use a chat-completions request with a base URL, Bearer API key, model ID, and messages. Check whether your client supports those settings and the request features you need. ",
+      "href": "/docs#request-format",
+      "link": "View the request format",
+      "afterLink": "."
+    },
+    "keys": {
+      "question": "How can I manage my API keys?",
+      "answer": "The console lets you name and create sample keys for this browser session. The workspace walkthrough shows how project keys and usage fit together. Sample keys cannot authorize live requests.",
+      "href": "/docs"
+    },
+    "errors": {
+      "question": "What should I check when a request fails?",
+      "answer": "Start with the endpoint, environment variable, model ID, and request body. The documentation includes a configuration checklist and shows how to inspect an HTTP response. ",
+      "href": "/docs#troubleshooting",
+      "link": "Read the troubleshooting guide",
+      "afterLink": "."
+    },
+    "privacy": {
+      "question": "Does this preview send prompts to a provider?",
+      "answer": "No. The interactive examples run locally in your browser. No live model API, sign-in, or payment service is connected. Production data handling and billing depend on the deployed service and provider policies.",
+      "href": "/docs"
+    }
+  },
+  "workspace": {
+    "views": {
+      "overview": "Dashboard",
+      "keys": "API keys",
+      "usage": "Usage details"
+    },
+    "sampleLabel": "Sample {title} for the Production project",
+    "demoWorkspace": "Demo workspace",
+    "overview": "Overview",
+    "apiKeys": "API keys",
+    "usage": "Usage",
+    "date": "Oct 1–20, 2026",
+    "illustrative": "Illustrative activity · USD",
+    "totalRequests": "Total requests",
+    "acrossKeys": "Across {count} project keys",
+    "totalSpend": "Total spend",
+    "sampleActivity": "USD · Sample activity",
+    "requestsOverTime": "Requests over time",
+    "shortDate": "Oct 1–20",
+    "oct1": "Oct 1",
+    "oct10": "Oct 10",
+    "oct20": "Oct 20",
+    "spendByProject": "Spend by project",
+    "projectKeys": "Project keys",
+    "activeKeys": "{count} active keys",
+    "active": "Active",
+    "monthlyBudget": "Sample monthly budget",
+    "ofBudget": "of ${budget} USD",
+    "budgetNote": "One key for this project. One place to see its spend.",
+    "latestRequests": "Latest requests",
+    "time": "Time",
+    "model": "Model",
+    "tokens": "Tokens",
+    "cost": "Cost",
+    "recentRequests": "{count} recent requests · {key}",
+    "requestNote": "Input and output tokens shown together. Costs use the catalog’s sample rates."
+  },
+  "walkthrough": {
+    "label": "Explore the OneAster workspace",
+    "titleLine1": "From the first call",
+    "titleLine2": "to the full picture.",
+    "description": "Build with a clear view of your API keys, requests, and spend.",
+    "navigation": "Workspace views",
+    "openConsole": "Open console",
+    "overview": {
+      "title": "Know where you stand.",
+      "description": "See requests and spend together, then compare activity across your projects.",
+      "nav": "Workspace overview"
+    },
+    "keys": {
+      "title": "A key for every project.",
+      "description": "Keep experiments separate from Production with named keys and sample budgets.",
+      "nav": "Project API keys"
+    },
+    "usage": {
+      "title": "See what each call costs.",
+      "description": "Trace a request to its model, token count, and sample cost.",
+      "nav": "Request details"
+    }
+  }
+}

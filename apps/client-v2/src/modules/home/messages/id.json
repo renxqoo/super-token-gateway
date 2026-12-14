@@ -1,0 +1,225 @@
+{
+  "herotitle": {
+    "label": "Satu API. Akses model AI terkemuka.",
+    "api": "Satu API",
+    "symbol": ". ",
+    "models": "Akses model AI terkemuka."
+  },
+  "routingillustration": {
+    "openai": "OpenAI",
+    "gptSeries": "Seri GPT",
+    "anthropic": "Anthropic",
+    "claudeSeries": "Seri Claude",
+    "google": "Google",
+    "geminiSeries": "Seri Gemini"
+  },
+  "routingcard": {
+    "1Of3UnifiedModelAccess": "1 dari 3: akses model terpadu",
+    "modelRouting": "PERUTEAN MODEL",
+    "oneApi": "Satu API.",
+    "moreModelChoices": "Lebih banyak pilihan model.",
+    "aFamiliarApiForLeadingModels": "API yang familier untuk model terkemuka.",
+    "findTheRightFitForYourNext": "Temukan model yang tepat untuk tugas berikutnya.",
+    "tryUnifiedAccess": "Coba akses terpadu"
+  },
+  "keyscard": {
+    "2Of3ApiKeyManagement": "2 dari 3: pengelolaan kunci API",
+    "apiKeyManagement": "PENGELOLAAN KUNCI API",
+    "yourApiKeys": "Kunci API Anda.",
+    "underYourControl": "Dalam kendali Anda.",
+    "separateKeysAndBudgetsByProject": "Pisahkan kunci dan anggaran berdasarkan proyek.",
+    "fromExperimentsToProduction": "Dari eksperimen hingga produksi.",
+    "exploreApiKeys": "Jelajahi kunci API"
+  },
+  "usagecard": {
+    "3Of3UsageAndSpending": "3 dari 3: penggunaan dan pengeluaran",
+    "usageInsights": "PENGGUNAAN DAN ANALISIS",
+    "seeYourUsage": "Lihat penggunaan Anda.",
+    "knowYourCosts": "Ketahui biaya Anda.",
+    "requestsUsageAndSpending": "Permintaan, penggunaan, dan pengeluaran.",
+    "aClearerViewOfWhatDrivesYour": "Gambaran yang lebih jelas tentang sumber biaya Anda.",
+    "exploreUsage": "Jelajahi penggunaan"
+  },
+  "providerstrip": {
+    "openai": "OpenAI",
+    "anthropic": "ANTHROPIC",
+    "gemini": "Gemini",
+    "deepseek": "deepseek",
+    "qwen": "Qwen"
+  },
+  "closingsection": {
+    "oneApiYourNextProject": "Satu API. Proyek Anda berikutnya.",
+    "findYourModelMakeYourFirstCall": "Temukan model Anda. Lakukan panggilan pertama. Pantau gambaran lengkapnya.",
+    "startBuilding": "Mulai mengembangkan",
+    "exploreModels": "Jelajahi model",
+    "symbol": "↗"
+  },
+  "quickstart": {
+    "yourFirstCallStartsWithThreeThings": "Panggilan pertama Anda dimulai dengan tiga langkah.",
+    "1": "1",
+    "createAnApiKey": "Buat kunci API",
+    "2": "2",
+    "chooseAModel": "Pilih model",
+    "3": "3",
+    "makeYourFirstRequest": "Kirim permintaan pertama",
+    "readQuickstart": "Baca panduan mulai cepat",
+    "symbol": "↗"
+  },
+  "usecase1": {
+    "buildAnAiFeature": "Kembangkan fitur AI.",
+    "bringModelCallsIntoYourApplicationWith": "Integrasikan panggilan model ke aplikasi Anda dengan format permintaan yang familier dan ID model untuk setiap tugas.",
+    "startWithTheApi": "Mulai dengan API",
+    "symbol": "↗"
+  },
+  "usecase2": {
+    "connectYourAiTools": "Hubungkan alat AI Anda.",
+    "learnHowACustomBaseUrlApi": "Pelajari cara mengatur URL dasar khusus, kunci API, dan ID model dalam pengaturan koneksi klien yang kompatibel.",
+    "seeTheConnectionFormat": "Lihat format koneksi",
+    "symbol": "↗"
+  },
+  "usecase3": {
+    "keepProjectsOrganized": "Jaga proyek tetap teratur.",
+    "separateYourExperimentsFromProductionWithNamed": "Pisahkan eksperimen Anda dari Production dengan kunci bernama, lalu tinjau aktivitas di balik setiap kunci.",
+    "exploreProjectKeys": "Jelajahi kunci proyek",
+    "symbol": "↗"
+  },
+  "hero": {
+    "subtitle": "Beralih model, kelola kunci API, dan lacak biaya di satu tempat.",
+    "copyEndpoint": "Salin contoh URL dasar API",
+    "startBuilding": "Mulai mengembangkan"
+  },
+  "carousel": {
+    "label": "Kemampuan platform",
+    "previous": "Kemampuan sebelumnya",
+    "next": "Kemampuan berikutnya"
+  },
+  "keys": {
+    "apiKeys": "Kunci API",
+    "newKey": "＋ Kunci baru",
+    "monthlyBudget": "Anggaran bulanan"
+  },
+  "usage": {
+    "monthlyRequests": "Permintaan bulanan",
+    "monthlySpend": "Pengeluaran bulanan",
+    "sampleData": "Data contoh"
+  },
+  "featured": {
+    "title": "Model populer",
+    "description": "Pilih model yang sesuai dengan tugas. Gunakan API yang sama.",
+    "explore": "Jelajahi semua model",
+    "input": "Masukan",
+    "output": "Keluaran",
+    "viewModel": "Lihat model",
+    "viewDetails": "Lihat detail {model}",
+    "uses": {
+      "general": "Keperluan umum",
+      "coding": "Pemrograman dan analisis",
+      "long": "Tugas dengan konteks panjang",
+      "everyday": "Pemrograman sehari-hari",
+      "writing": "Penulisan dan penalaran",
+      "light": "Tugas ringan"
+    }
+  },
+  "useCases": {
+    "eyebrow": "Terapkan dalam pekerjaan",
+    "title": "Dirancang untuk cara Anda mengembangkan.",
+    "description": "Dari eksperimen pribadi hingga proyek bersama."
+  },
+  "faq": {
+    "eyebrow": "Beberapa jawaban bermanfaat",
+    "title": "Sebelum Anda mulai.",
+    "description": "Akses model, pengaturan koneksi, dan isi pratinjau ini.",
+    "documentation": "Baca dokumentasi",
+    "prices": {
+      "question": "Bagaimana cara kerja harga model?",
+      "answer": "Katalog mencantumkan tarif masukan dan keluaran secara terpisah per juta token dalam USD. Tampilan detail setiap model menyertakan kalkulator biaya token. Tarif di situs ini adalah data contoh ilustratif, bukan penawaran harga langsung. ",
+      "href": "/models",
+      "link": "Jelajahi katalog",
+      "afterLink": "."
+    },
+    "clients": {
+      "question": "Bisakah saya menggunakan aplikasi atau SDK yang sudah ada?",
+      "answer": "Contoh menggunakan permintaan pelengkapan percakapan dengan URL dasar, kunci API Bearer, ID model, dan pesan. Periksa apakah klien Anda mendukung pengaturan tersebut dan fitur permintaan yang Anda perlukan. ",
+      "href": "/docs#request-format",
+      "link": "Lihat format permintaan",
+      "afterLink": "."
+    },
+    "keys": {
+      "question": "Bagaimana cara mengelola kunci API saya?",
+      "answer": "Konsol memungkinkan Anda memberi nama dan membuat kunci contoh untuk sesi peramban ini. Panduan ruang kerja menunjukkan hubungan antara kunci proyek dan penggunaan. Kunci contoh tidak dapat mengotorisasi permintaan nyata.",
+      "href": "/docs"
+    },
+    "errors": {
+      "question": "Apa yang harus diperiksa saat permintaan gagal?",
+      "answer": "Mulailah dari endpoint, variabel lingkungan, ID model, dan isi permintaan. Dokumentasi menyertakan daftar periksa konfigurasi dan menunjukkan cara memeriksa respons HTTP. ",
+      "href": "/docs#troubleshooting",
+      "link": "Baca panduan pemecahan masalah",
+      "afterLink": "."
+    },
+    "privacy": {
+      "question": "Apakah pratinjau ini mengirim prompt ke penyedia?",
+      "answer": "Tidak. Contoh interaktif berjalan secara lokal di peramban Anda. Tidak ada API model nyata, layanan masuk, atau layanan pembayaran yang terhubung. Penanganan data dan penagihan produksi bergantung pada layanan yang diterapkan dan kebijakan penyedia.",
+      "href": "/docs"
+    }
+  },
+  "workspace": {
+    "views": {
+      "overview": "Dasbor",
+      "keys": "Kunci API",
+      "usage": "Detail penggunaan"
+    },
+    "sampleLabel": "Contoh {title} untuk proyek Production",
+    "demoWorkspace": "Ruang kerja demo",
+    "overview": "Ringkasan",
+    "apiKeys": "Kunci API",
+    "usage": "Penggunaan",
+    "date": "1–20 Oktober 2026",
+    "illustrative": "Aktivitas ilustratif · USD",
+    "totalRequests": "Total permintaan",
+    "acrossKeys": "Di seluruh {count} kunci proyek",
+    "totalSpend": "Total pengeluaran",
+    "sampleActivity": "USD · Aktivitas contoh",
+    "requestsOverTime": "Permintaan dari waktu ke waktu",
+    "shortDate": "1–20 Okt",
+    "oct1": "1 Okt",
+    "oct10": "10 Okt",
+    "oct20": "20 Okt",
+    "spendByProject": "Pengeluaran menurut proyek",
+    "projectKeys": "Kunci proyek",
+    "activeKeys": "{count} kunci aktif",
+    "active": "Aktif",
+    "monthlyBudget": "Contoh anggaran bulanan",
+    "ofBudget": "dari ${budget} USD",
+    "budgetNote": "Satu kunci untuk proyek ini. Satu tempat untuk melihat pengeluarannya.",
+    "latestRequests": "Permintaan terbaru",
+    "time": "Waktu",
+    "model": "Model",
+    "tokens": "Token",
+    "cost": "Biaya",
+    "recentRequests": "{count} permintaan terbaru · {key}",
+    "requestNote": "Token masukan dan keluaran ditampilkan bersama. Biaya menggunakan tarif contoh dari katalog."
+  },
+  "walkthrough": {
+    "label": "Jelajahi ruang kerja OneAster",
+    "titleLine1": "Dari panggilan pertama",
+    "titleLine2": "hingga gambaran lengkap.",
+    "description": "Kembangkan dengan gambaran yang jelas tentang kunci API, permintaan, dan pengeluaran Anda.",
+    "navigation": "Tampilan ruang kerja",
+    "openConsole": "Buka konsol",
+    "overview": {
+      "title": "Ketahui posisi Anda.",
+      "description": "Lihat permintaan dan pengeluaran bersama, lalu bandingkan aktivitas di seluruh proyek Anda.",
+      "nav": "Ringkasan ruang kerja"
+    },
+    "keys": {
+      "title": "Satu kunci untuk setiap proyek.",
+      "description": "Pisahkan eksperimen dari Production dengan kunci bernama dan anggaran contoh.",
+      "nav": "Kunci API proyek"
+    },
+    "usage": {
+      "title": "Lihat biaya setiap panggilan.",
+      "description": "Lacak model, jumlah token, dan biaya contoh untuk setiap permintaan.",
+      "nav": "Detail permintaan"
+    }
+  }
+}

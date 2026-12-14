@@ -1,0 +1,16 @@
+{
+  "keys": [
+    "title",
+    "description",
+    "reject",
+    "accept",
+    "settings",
+    "cookie",
+    "privacy",
+    "gpc",
+    "unavailable",
+    "close"
+  ],
+  "parameters": {},
+  "richTags": {}
+}

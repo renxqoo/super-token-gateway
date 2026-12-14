@@ -1,0 +1,37 @@
+{
+  "keys": [
+    "modelCount",
+    "featured",
+    "tryModel",
+    "all",
+    "providers",
+    "showProvider",
+    "exploreProvider",
+    "pricing",
+    "viewPricing",
+    "news",
+    "articles",
+    "article",
+    "playVideo",
+    "pauseVideo",
+    "requirements",
+    "discover",
+    "playbackPosition",
+    "volume",
+    "audioPreview",
+    "fullScreen",
+    "getApiKey"
+  ],
+  "parameters": {
+    "modelCount": {
+      "count": ["plural"]
+    },
+    "showProvider": {
+      "provider": ["argument"]
+    },
+    "exploreProvider": {
+      "provider": ["argument"]
+    }
+  },
+  "richTags": {}
+}

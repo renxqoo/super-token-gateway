@@ -13,6 +13,7 @@ import {
 } from "drizzle-orm";
 import { z } from "zod";
 import { GatewayError } from "@gateway/contracts";
+import { applyApiKeyStatusAndModelFilters, fetchApiKeySpendBatch } from "./api-key-filters.ts";
 import {
   createApiKeySchema,
   lockClientKeyScope,
@@ -305,6 +306,9 @@ export function createApiKeyRoutes(deps: ConsoleDeps) {
     const { limit, offset } = parseLimitOffset(c, 50, 200);
     const search = c.req.query("search")?.trim();
     const memberFilter = c.req.query("member_id")?.trim();
+    const statusFilter = c.req.query("status")?.trim();
+    const modelFilter = c.req.query("model")?.trim();
+    const includeSpend = c.req.query("include_spend") === "true";
     const includeRevoked = c.req.query("include_revoked") === "true";
     const conds: DrizzleSQL[] = [eq(apiKeyRecords.billingAccountId, billingAccountId)];
     if (enterpriseMemberId && role !== "OWNER" && role !== "ADMIN") {
@@ -312,9 +316,10 @@ export function createApiKeyRoutes(deps: ConsoleDeps) {
     } else if (memberFilter) {
       conds.push(eq(apiKeyRecords.enterpriseMemberId, parseUuid(memberFilter, "member_id")));
     }
-    if (!includeRevoked && c.req.query("include_revoked") !== undefined) {
+    if (statusFilter || modelFilter)
+      applyApiKeyStatusAndModelFilters(conds, statusFilter, modelFilter);
+    else if (!includeRevoked && c.req.query("include_revoked") !== undefined)
       conds.push(isNull(apiKeyRecords.revokedAt));
-    }
     if (search) {
       conds.push(
         or(
@@ -337,22 +342,21 @@ export function createApiKeyRoutes(deps: ConsoleDeps) {
         .from(apiKeyRecords)
         .where(where),
     ]);
-    const memberMap = await resolveEnterpriseMemberDirectory(
-      deps.db,
-      items.map((item) => item.enterpriseMemberId),
-    );
+    const [memberMap, spendMap] = await Promise.all([
+      resolveEnterpriseMemberDirectory(
+        deps.db,
+        items.map((item) => item.enterpriseMemberId),
+      ),
+      includeSpend ? fetchApiKeySpendBatch(deps.gateway, items) : Promise.resolve(null),
+    ]);
     return c.json({
       items: items.map((item) => {
         const sanitized = sanitizeApiKeyForClient(item);
         const owner = item.enterpriseMemberId ? memberMap.get(item.enterpriseMemberId) : undefined;
         return {
           ...sanitized,
-          ...(owner
-            ? {
-                member_display_name: owner.display_name,
-                member_email: owner.email,
-              }
-            : {}),
+          ...spendMap?.get(item.id),
+          ...(owner ? { member_display_name: owner.display_name, member_email: owner.email } : {}),
         };
       }),
       total: Number(countRows[0]?.total ?? 0),

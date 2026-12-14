@@ -7,7 +7,12 @@
     "bun": "1.4.5"
   },
   "workspaces": [
-    "apps/*",
+    "apps/console-api",
+    "apps/front-admin",
+    "apps/front-client",
+    "apps/gateway",
+    "apps/mock-providers",
+    "apps/worker",
     "packages/*"
   ],
   "scripts": {

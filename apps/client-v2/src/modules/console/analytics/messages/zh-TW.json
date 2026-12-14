@@ -1,0 +1,163 @@
+{
+  "dashboard": {
+    "eyebrow": "工作區概況，一目瞭然",
+    "title": "儀表板"
+  },
+  "usage": {
+    "eyebrow": "每個 Token，都有紀錄",
+    "title": "用量與活動",
+    "requests": "請求紀錄",
+    "count": "{count, plural, =0 {沒有符合篩選條件的請求} one {# 筆符合的請求} other {# 筆符合的請求}}",
+    "note": "示範活動 · 時間以 UTC 顯示 · 匯出包含所有頁面中符合條件的請求。"
+  },
+  "balance": {
+    "label": "可用餘額",
+    "hint": "一份餘額，支援所有模型，隨時開始。",
+    "add": "儲值"
+  },
+  "metrics": {
+    "requests": "請求總數",
+    "tokens": "已用 Token",
+    "spend": "總支出",
+    "success": "成功率",
+    "period": "過去 {days} 天",
+    "tokensHint": "輸入與輸出 Token 總計",
+    "spendHint": "僅為實際用量付費",
+    "latency": "平均回應時間 {seconds} 秒"
+  },
+  "filters": {
+    "date": "日期範圍",
+    "days": "最近 {days} 天",
+    "model": "依模型篩選",
+    "status": "依狀態篩選",
+    "allModels": "所有模型",
+    "allStatuses": "所有狀態"
+  },
+  "chart": {
+    "title": "Token 活動",
+    "description": "過去 {days} 天的每日用量",
+    "input": "輸入",
+    "output": "輸出",
+    "accessible": "{days} 天內每日輸入與輸出 Token 活動"
+  },
+  "models": {
+    "title": "各模型支出",
+    "description": "深入瞭解您的模型使用組合",
+    "spendUsd": "支出（USD）",
+    "total": "總支出"
+  },
+  "recent": {
+    "title": "最近請求",
+    "viewAll": "查看全部"
+  },
+  "table": {
+    "caption": "API 請求詳情",
+    "model": "模型",
+    "request": "請求 ID",
+    "tokens": "Token",
+    "cost": "費用",
+    "latency": "延遲",
+    "status": "狀態",
+    "time": "時間",
+    "tokenDetail": "輸入 {input} / 輸出 {output}"
+  },
+  "status": {
+    "success": "成功",
+    "error": "失敗"
+  },
+  "quickStart": {
+    "title": "下一個點子，從一次請求開始。",
+    "description": "透過一個 API 使用所有喜愛的模型，幾分鐘即可完成串接。",
+    "keys": "管理 API 金鑰",
+    "docs": "閱讀文件"
+  },
+  "empty": {
+    "title": "沒有可顯示的請求",
+    "description": "請嘗試其他模型、狀態或日期範圍，以尋找活動紀錄。",
+    "reset": "重設篩選條件"
+  },
+  "export": {
+    "button": "匯出 CSV",
+    "success": "CSV 包含符合目前篩選條件的所有請求。",
+    "error": "無法下載 CSV，請重試。"
+  },
+  "core": {
+    "requests": "消費記錄數",
+    "completed": "已完成",
+    "tokens": "已彙總 Token",
+    "charge": "已記錄消費",
+    "held": "占用金額",
+    "unknown": "執行未知",
+    "date": "時間",
+    "model": "模型",
+    "execution": "執行狀態",
+    "billing": "帳務狀態",
+    "input": "輸入 Token",
+    "output": "輸出 Token",
+    "duration": "耗時",
+    "requestId": "請求 ID",
+    "unavailable": "暫無資料",
+    "empty": "暫無符合的記錄",
+    "refresh": "重新整理",
+    "modelPlaceholder": "完整模型 ID",
+    "all": "全部",
+    "apply": "套用篩選",
+    "export": "匯出 CSV",
+    "loading": "載入中…",
+    "trend": "Token 彙總趨勢",
+    "attribution": "消費記錄與金額依所選範圍統計。Token 依 UTC 日彙總，僅包含區間內的完整小時，可能存在延遲或缺漏；Token 統計範圍在此另行顯示。",
+    "states": {
+      "reserved": "已預留",
+      "forwarding": "轉發中",
+      "completed": "已完成",
+      "unknown": "未知",
+      "rejected": "已拒絕"
+    },
+    "billingStates": {
+      "reserved": "已占用",
+      "settled": "已結算",
+      "released": "已釋放"
+    },
+    "totalTokens": "總 Token",
+    "usdEquivalent": "≈ {amount} USD",
+    "presetToday": "今天",
+    "presetYesterday": "昨天",
+    "preset7d": "近 7 天",
+    "preset30d": "近 30 天",
+    "presetThisMonth": "本月",
+    "presetLastMonth": "上月",
+    "presetCustom": "自訂",
+    "customStart": "開始日期",
+    "customEnd": "結束日期",
+    "maxRangeHint": "單次最長支援 31 天",
+    "tabLogs": "逐筆 Token 明細",
+    "tabBreakdown": "趨勢與彙總",
+    "chartTokens": "Token 趨勢",
+    "chartSpend": "消費金額",
+    "pageSubtotal": "本頁小計（{count} 筆）",
+    "queryTotal": "篩選全量合計（{count} 筆）",
+    "modelBreakdown": "按模型彙總",
+    "share": "佔比",
+    "viewLogs": "查看明細",
+    "details": "詳情",
+    "recordDetailTitle": "Token 使用記錄詳情",
+    "recordId": "記錄編號",
+    "utcTime": "UTC 時間",
+    "localTime": "本地時間",
+    "rawMicro": "微積分原值",
+    "copySummary": "複製對帳摘要",
+    "copiedSummary": "對帳摘要已複製",
+    "openTicket": "發起關聯工單",
+    "exportDialogTitle": "匯出對帳資料",
+    "exportLogsOption": "Token 逐筆使用明細（伺服器全量 CSV）",
+    "exportModelsOption": "按模型彙總對帳單（CSV）",
+    "exportPreviewRows": "預計匯出筆數",
+    "exportPreviewCharge": "匹配金額合計",
+    "exportLimitWarning": "目前符合的記錄超過單次 10,000 筆匯出上限，建議縮小日期範圍或依模型篩選後再匯出。",
+    "exportConfirm": "確認匯出 CSV",
+    "exportSuccess": "CSV 已匯出",
+    "resetFilters": "重設",
+    "pageSize": "每頁筆數",
+    "requestIdFilter": "按請求 ID 篩查目前頁"
+  }
+}

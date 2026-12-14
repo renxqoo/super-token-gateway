@@ -1,0 +1,276 @@
+{
+  "schemaVersion": 1,
+  "review": "independent-round-2-accessibility-follow-up",
+  "date": "2026-10-23",
+  "status": "passed",
+  "origin": "http://127.0.0.1:4193",
+  "viewport": {
+    "width": 390,
+    "height": 844
+  },
+  "browser": "installed Playwright Chromium headless",
+  "scope": "Six targeted locale routes; preserved original axe incomplete nodes with actual geometry/contrast/media evidence. Not a full manual accessibility certification.",
+  "evidenceDirectory": "/tmp/oneaster-a11y-recheck",
+  "locales": [
+    {
+      "locale": "zh",
+      "route": "/zh/veo-3-1",
+      "originalViolations": 0,
+      "originalIncompleteNodes": 34,
+      "scrollableReviewed": 31,
+      "scrollableResolved": 31,
+      "unresolved": 0,
+      "manualReviewed": 3,
+      "solidContrastChecks": 0,
+      "contrastRatios": [],
+      "requiredContrast": 4.5,
+      "videoChecks": 3,
+      "videoAlternative": "六秒无声镜头示意：数字镜头缓缓推进，在阳光照入的工作室中，一双陶艺师的手正在陶轮上塑造浅色陶碗。",
+      "audioStreams": 0,
+      "reports": [
+        {
+          "path": "/tmp/oneaster-a11y-recheck/zh-original-axe.json",
+          "sha256": "263030226f3f48b2a6a5764eaef5a9e7988784e19924f26103ac40bede0cc807"
+        },
+        {
+          "path": "/tmp/oneaster-a11y-recheck/zh-scrollable-contrast-review.json",
+          "sha256": "5191baec732fc126abfd42e410142baed9091197f6b21f22fa6e654175293721"
+        },
+        {
+          "path": "/tmp/oneaster-a11y-recheck/zh-manual-accessibility-review.json",
+          "sha256": "909c96269749daa84413855739a2931cd43aef1ffd368f0666a79c68b6659df5"
+        }
+      ]
+    },
+    {
+      "locale": "ar",
+      "route": "/ar/gpt-image-2",
+      "originalViolations": 0,
+      "originalIncompleteNodes": 38,
+      "scrollableReviewed": 38,
+      "scrollableResolved": 38,
+      "unresolved": 0,
+      "manualReviewed": 0,
+      "solidContrastChecks": 0,
+      "contrastRatios": [],
+      "requiredContrast": 4.5,
+      "videoChecks": 0,
+      "videoAlternative": null,
+      "audioStreams": null,
+      "reports": [
+        {
+          "path": "/tmp/oneaster-a11y-recheck/ar-original-axe.json",
+          "sha256": "4696777f6cb73aa14f3030171fd3f435f2b98b8cd9d3767e12625f6f06ae4c95"
+        },
+        {
+          "path": "/tmp/oneaster-a11y-recheck/ar-scrollable-contrast-review.json",
+          "sha256": "052827f64d54c4cbf6c8713691bb66e0800226680192e3593c23ff739de06ae2"
+        },
+        {
+          "path": "/tmp/oneaster-a11y-recheck/ar-manual-accessibility-review.json",
+          "sha256": "18e1ca62f97f8e3bfdc9574c3fc52b9c509f9929d9b1cf88b8efadc45e42c577"
+        }
+      ]
+    },
+    {
+      "locale": "hi",
+      "route": "/hi/veo-3-1",
+      "originalViolations": 0,
+      "originalIncompleteNodes": 37,
+      "scrollableReviewed": 34,
+      "scrollableResolved": 34,
+      "unresolved": 0,
+      "manualReviewed": 3,
+      "solidContrastChecks": 1,
+      "contrastRatios": [
+        5.859392565945134
+      ],
+      "requiredContrast": 4.5,
+      "videoChecks": 3,
+      "videoAlternative": "छह सेकंड का मूक कैमरा अध्ययन: धूप वाले स्टूडियो में चाक पर हल्के रंग का कटोरा गढ़ते कुम्हार के हाथों की ओर धीरे-धीरे डिजिटल ज़ूम।",
+      "audioStreams": 0,
+      "reports": [
+        {
+          "path": "/tmp/oneaster-a11y-recheck/hi-original-axe.json",
+          "sha256": "9db5c51e3e9b72acfab2fea9d9f866ad40801fcb35d0f8b989954da842f87a1c"
+        },
+        {
+          "path": "/tmp/oneaster-a11y-recheck/hi-scrollable-contrast-review.json",
+          "sha256": "d1295b58ece9184e955c1eac5ac99fe5375f74365eb18d31546b9d49ba01bef4"
+        },
+        {
+          "path": "/tmp/oneaster-a11y-recheck/hi-manual-accessibility-review.json",
+          "sha256": "d4b4d7ecf9367ed461f05bbe7f1ce9fbcccef2b34a9a03ef61425a177cc6029c"
+        }
+      ]
+    },
+    {
+      "locale": "ko",
+      "route": "/ko/gemini-3-8-flash-tts",
+      "originalViolations": 0,
+      "originalIncompleteNodes": 16,
+      "scrollableReviewed": 15,
+      "scrollableResolved": 15,
+      "unresolved": 0,
+      "manualReviewed": 1,
+      "solidContrastChecks": 1,
+      "contrastRatios": [
+        17.581691183046004
+      ],
+      "requiredContrast": 4.5,
+      "videoChecks": 0,
+      "videoAlternative": null,
+      "audioStreams": null,
+      "reports": [
+        {
+          "path": "/tmp/oneaster-a11y-recheck/ko-original-axe.json",
+          "sha256": "de8cb4948cbfd5a6836df6cf64202a3a829ca37c5f68a904daca5a7f1d0cc28a"
+        },
+        {
+          "path": "/tmp/oneaster-a11y-recheck/ko-scrollable-contrast-review.json",
+          "sha256": "6d946ca6c0f8ce24b406419aeefd98cf59e77e2a1dca0c449ad360646ad026c3"
+        },
+        {
+          "path": "/tmp/oneaster-a11y-recheck/ko-manual-accessibility-review.json",
+          "sha256": "84f2ea57e7487a6020a2480562d3a634ceb8cf1d8224b87671f6f2c46122c3b5"
+        }
+      ]
+    },
+    {
+      "locale": "ru",
+      "route": "/ru/gemini-3-8-flash-tts",
+      "originalViolations": 0,
+      "originalIncompleteNodes": 20,
+      "scrollableReviewed": 19,
+      "scrollableResolved": 19,
+      "unresolved": 0,
+      "manualReviewed": 1,
+      "solidContrastChecks": 1,
+      "contrastRatios": [
+        17.581691183046004
+      ],
+      "requiredContrast": 4.5,
+      "videoChecks": 0,
+      "videoAlternative": null,
+      "audioStreams": null,
+      "reports": [
+        {
+          "path": "/tmp/oneaster-a11y-recheck/ru-original-axe.json",
+          "sha256": "ddbb5e02c494e4a2b5a5156f49cfc1e8c807ef18103e033b32d8576266f272e0"
+        },
+        {
+          "path": "/tmp/oneaster-a11y-recheck/ru-scrollable-contrast-review.json",
+          "sha256": "23d32cd80acb8584dd83ab2512f15ed556ecc883a059bad57f15fbb9e0a7d799"
+        },
+        {
+          "path": "/tmp/oneaster-a11y-recheck/ru-manual-accessibility-review.json",
+          "sha256": "9344d0032a0099f47e69f3bcc8762331b80623870d0e7942fc4ab8f3d9a10f17"
+        }
+      ]
+    },
+    {
+      "locale": "pl",
+      "route": "/pl/gemini-3-8-flash-tts",
+      "originalViolations": 0,
+      "originalIncompleteNodes": 20,
+      "scrollableReviewed": 19,
+      "scrollableResolved": 19,
+      "unresolved": 0,
+      "manualReviewed": 1,
+      "solidContrastChecks": 1,
+      "contrastRatios": [
+        17.581691183046004
+      ],
+      "requiredContrast": 4.5,
+      "videoChecks": 0,
+      "videoAlternative": null,
+      "audioStreams": null,
+      "reports": [
+        {
+          "path": "/tmp/oneaster-a11y-recheck/pl-original-axe.json",
+          "sha256": "3bfe964e835caa068a6d0bdf035b3f4f745c2dcc54fbdd3394b8cefce7b8932c"
+        },
+        {
+          "path": "/tmp/oneaster-a11y-recheck/pl-scrollable-contrast-review.json",
+          "sha256": "1c03f3a9747e382104282e26ff7d12b7ee04e5d5d61729fef8f032573c009790"
+        },
+        {
+          "path": "/tmp/oneaster-a11y-recheck/pl-manual-accessibility-review.json",
+          "sha256": "5f7fa133c3a4e9a2b0a88527fce5b2590548e5a4c447407b5d544464cf0490c8"
+        }
+      ]
+    }
+  ],
+  "controls": [
+    {
+      "name": "low-contrast",
+      "fixture": "color:#aaa;background:white",
+      "expected": "assert.rejects(reviewSolidTextContrast)",
+      "observed": "rejected",
+      "passed": true
+    },
+    {
+      "name": "gradient",
+      "fixture": "color:black;background:linear-gradient(white,white)",
+      "expected": "assert.rejects(reviewSolidTextContrast)",
+      "observed": "rejected",
+      "passed": true
+    },
+    {
+      "name": "opacity",
+      "fixture": "color:black;background:white;opacity:.5",
+      "expected": "assert.rejects(reviewSolidTextContrast)",
+      "observed": "rejected",
+      "passed": true
+    },
+    {
+      "name": "clipped",
+      "fixture": "color:black;background:white;display:block;width:20px;overflow:hidden;white-space:nowrap",
+      "expected": "assert.rejects(reviewSolidTextContrast)",
+      "observed": "rejected",
+      "passed": true
+    },
+    {
+      "name": "occluded",
+      "fixture": "position:fixed;inset:0;background:white overlay covering target",
+      "expected": "assert.rejects(reviewSolidTextContrast)",
+      "observed": "rejected",
+      "passed": true
+    }
+  ],
+  "positiveControl": {
+    "fixture": "color:#191919;background:white",
+    "observed": "accepted",
+    "passed": true
+  },
+  "controlEvidence": {
+    "runner": "/tmp/oneaster-a11y-recheck.mjs",
+    "sha256": "a0182e782eb35a7eaacb0137eced8a12d6124c1931cb2e42816791d2bf4c2f7a",
+    "execution": "Ran full six-locale scan then positive and five assert.rejects controls; process exited 0. Each guard printed PASS. Tool execution session 75147; no separate control log file was captured."
+  },
+  "helperLint": {
+    "command": "oxlint --type-aware --deny-warnings docs/verification/review-release-accessibility.mjs docs/verification/review-scrollable-contrast.mjs docs/verification/review-solid-text-contrast.mjs",
+    "exitCode": 0,
+    "helpers": [
+      {
+        "path": "docs/verification/review-release-accessibility.mjs",
+        "sha256": "65521bc518fdac6662b2fa430566f1675f76418ca75bce69b523fc82dff9e387"
+      },
+      {
+        "path": "docs/verification/review-scrollable-contrast.mjs",
+        "sha256": "56c48dd5fcf72bc7cd1b1637cea619eec433c7c7107e416b5e84233b0efda45e"
+      },
+      {
+        "path": "docs/verification/review-solid-text-contrast.mjs",
+        "sha256": "e0542b5bde5942d5f45c17a8bde202254c9d7cb8b04e77fe8882cb294372a2bd"
+      }
+    ]
+  },
+  "method": [
+    "Original whole-page axe violation list must be empty; every incomplete node retained.",
+    "Keyboard focus and scrolling must reveal legally clipped targets; exact-target axe rerun must have no violations/incomplete.",
+    "If axe reports inapplicable: actual grapheme range rectangles/hit tests, all clipping ancestors, no unsupported visual effects, explicit opaque solid background, WCAG normal-text contrast >=4.5.",
+    "Video alternative must exactly match reviewed source alt, differ from title and be nonempty; ffprobe must confirm one video and zero audio streams.",
+    "No axe exclusions or disabled rules."
+  ]
+}

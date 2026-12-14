@@ -91,6 +91,7 @@ const modelSettingsSchema = z
     market_price_version_id: z.uuid().nullable().optional(),
     is_public: z.boolean().optional(),
     enabled: z.boolean().optional(),
+    catalog_metadata: z.record(z.string(), z.unknown()).optional(),
   })
   .strict();
 
@@ -451,13 +452,25 @@ export function createAdminCatalogRoutes(deps: ConsoleDeps) {
       ...(body.is_public !== undefined ? { isPublic: body.is_public } : {}),
       ...(body.enabled !== undefined ? { enabled: body.enabled } : {}),
     });
+    let finalModel = model;
+    if (body.catalog_metadata !== undefined) {
+      const [updatedMeta] = await deps.orm
+        .update(modelCatalog)
+        .set({ catalogMetadata: body.catalog_metadata, updatedAt: sql`now()` })
+        .where(eq(modelCatalog.name, write.name))
+        .returning();
+      if (updatedMeta) {
+        const { creationId: _cid, pendingConfiguration: _pc, ...cleanMeta } = updatedMeta;
+        finalModel = cleanMeta;
+      }
+    }
     await recordAuditLog(deps.orm, {
       actor,
       action: write.kind === "create" ? "admin.model.create" : "admin.model.update",
       targetType: "model",
       targetId: write.name,
     });
-    return c.json(model, write.kind === "create" ? 201 : 200);
+    return c.json(finalModel, write.kind === "create" ? 201 : 200);
   }
 
   app.post("/models", async (c) => {

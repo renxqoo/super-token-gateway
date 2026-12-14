@@ -6,6 +6,7 @@ import { publicInferencePaths } from "@gateway/contracts";
 test("workspace dependencies remain strictly acyclic with zero legacy dual-track modules", async () => {
   const apps = (await readdir("apps")).filter((name) => !name.startsWith(".")).sort();
   expect(apps).toEqual([
+    "client-v2",
     "console-api",
     "front-admin",
     "front-client",

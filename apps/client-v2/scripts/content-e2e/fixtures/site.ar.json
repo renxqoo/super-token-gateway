@@ -1,0 +1,93 @@
+{
+  "version": "site-content.v1",
+  "locale": "ar",
+  "translations": [],
+  "revision": "0000000000000000000000000000000000000000000000000000000000000000",
+  "contentUpdatedAt": "2026-10-23T00:00:00.000Z",
+  "brand": {
+    "name": "OneAster",
+    "tagline": "نماذج الذكاء الاصطناعي، متصلة.",
+    "logo": null
+  },
+  "title": "OneAster",
+  "description": "نماذج الذكاء الاصطناعي، متصلة.",
+  "apiBaseUrl": null,
+  "header": {
+    "docsUrl": "https://docs.oneaster.ai/ar",
+    "consoleLink": {
+      "kind": "action",
+      "label": "لوحة التحكم",
+      "action": "console"
+    }
+  },
+  "footer": {
+    "groups": [
+      {
+        "id": "explore",
+        "title": "استكشاف",
+        "links": [
+          {
+            "kind": "internal",
+            "label": "المنصة",
+            "path": "/",
+            "anchor": "capabilities"
+          },
+          {
+            "kind": "internal",
+            "label": "النماذج",
+            "path": "/models"
+          }
+        ]
+      },
+      {
+        "id": "developers",
+        "title": "المطورون",
+        "links": [
+          {
+            "kind": "internal",
+            "label": "التوثيق",
+            "path": "/docs"
+          },
+          {
+            "kind": "internal",
+            "label": "البدء السريع",
+            "path": "/docs",
+            "anchor": "quickstart"
+          }
+        ]
+      },
+      {
+        "id": "workspace",
+        "title": "مساحة العمل",
+        "links": [
+          {
+            "kind": "action",
+            "label": "لوحة التحكم",
+            "action": "console"
+          }
+        ]
+      }
+    ],
+    "copyright": "تواصل مع الإمكانات.",
+    "disclaimer": "Interactive demo · Sample usage and pricing"
+  },
+  "ui": {
+    "homeLabel": "صفحة OneAster الرئيسية",
+    "skip": "انتقل إلى المحتوى",
+    "language": "اللغة",
+    "openNavigation": "فتح قائمة التنقل",
+    "closeNavigation": "إغلاق قائمة التنقل",
+    "mainNavigationLabel": "التنقل الرئيسي",
+    "mobileNavigationLabel": "التنقل على الهاتف",
+    "statusPreview": "معاينة الحالة",
+    "backToTop": "العودة إلى الأعلى",
+    "account": "الحساب",
+    "register": "إنشاء حساب"
+  },
+  "seo": {
+    "title": "OneAster",
+    "description": "نماذج الذكاء الاصطناعي، متصلة.",
+    "canonicalPath": "/ar",
+    "allowIndex": true
+  }
+}

@@ -1,0 +1,28 @@
+{
+  "title": "Bangun dengan {model}",
+  "intro": "Dari kunci API hingga permintaan pertama dalam tiga langkah.",
+  "manageKeys": "Kelola kunci API",
+  "language": "Bahasa contoh",
+  "languages": {
+    "curl": "cURL",
+    "javascript": "JavaScript",
+    "python": "Python"
+  },
+  "copy": "Salin kode",
+  "keyNotice": "Simpan kunci API dalam variabel lingkungan di server. Jangan pernah menampilkannya dalam kode browser.",
+  "steps": {
+    "key": {
+      "title": "Buat kunci API",
+      "description": "Buka konsol dan buat kunci untuk aplikasi Anda."
+    },
+    "configure": {
+      "title": "Konfigurasikan permintaan Anda",
+      "description": "Pilih bahasa dan ganti penanda kunci API dalam contoh dengan kunci Anda."
+    },
+    "request": {
+      "title": "Kirim pesan pertama Anda",
+      "description": "Jalankan contoh dengan ID model ini, lalu sesuaikan pesannya dengan alur kerja Anda."
+    }
+  },
+  "fullDocs": "Baca dokumentasi lengkap"
+}

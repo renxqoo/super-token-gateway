@@ -1,0 +1,58 @@
+{
+  "playgroundPreview": {
+    "kicker": "统一接口 / 本地模拟",
+    "intro": "切换模型查看请求和示例响应，接口与密钥保持一致。",
+    "replay": "重播示例",
+    "notice": "示例提示：说明统一 AI API 的价值。响应、耗时、用量和费用均为本地示例，未连接真实模型服务。",
+    "modelLabel": "选择演示模型"
+  },
+  "statusPreview": {
+    "kicker": "服务状态 / 预览",
+    "intro": "尚未连接实时监控。这是状态页面预览。",
+    "monitoring": "未连接实时监控",
+    "notice": "此预览不进行健康检查，也不代表供应商的可用状态。"
+  },
+  "titles": {
+    "playground": "体验统一模型接入",
+    "status": "服务状态",
+    "close": "关闭对话框"
+  },
+  "copySuccess": "已复制到剪贴板",
+  "copyFailure": "无法复制，请手动选择文本复制。",
+  "labels": {
+    "name": "名称",
+    "apiKey": "API 密钥",
+    "usedBudget": "用量 / 预算",
+    "status": "状态",
+    "active": "可用",
+    "model": "模型",
+    "tokens": "Token 数",
+    "latency": "响应耗时",
+    "cost": "费用",
+    "success": "成功",
+    "tokensUsed": "已用 Token",
+    "spend": "费用",
+    "share": "占比",
+    "inputTokens": "输入 Token",
+    "outputTokens": "输出 Token",
+    "inputRate": "输入 / 百万 Token",
+    "outputRate": "输出 / 百万 Token",
+    "sampleCredential": "示例凭据",
+    "responseTime": "响应耗时",
+    "sampleCost": "示例费用",
+    "requesting": "请求中 · 本地模拟",
+    "responseOk": "200 OK · 模拟响应",
+    "preparing": "正在准备示例响应…",
+    "application": "你的应用",
+    "gateway": "统一网关",
+    "oneEndpoint": "统一接口",
+    "oneFormat": "统一请求格式",
+    "selectedModel": "所选模型"
+  },
+  "responses": {
+    "gpt41": "通过一个 API 连接多个模型。沿用熟悉的接入方式，在统一工作区管理密钥、用量和费用。",
+    "claude": "统一 API 将模型接入整合到一起。为不同任务选择模型，整理项目密钥，无需切换工具即可了解用量。",
+    "gemini": "只需接入一次，即可用一致的请求格式探索不同模型。共享工作区让请求活动、API 密钥和费用一目了然。"
+  },
+  "endpointCopied": "已复制示例接口地址，请替换成实际服务地址。"
+}

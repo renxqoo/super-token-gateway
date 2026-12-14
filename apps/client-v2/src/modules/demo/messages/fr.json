@@ -1,0 +1,58 @@
+{
+  "playgroundPreview": {
+    "kicker": "UN POINT D’ACCÈS / SIMULATION LOCALE",
+    "intro": "Changez de modèle pour voir évoluer la requête et la réponse d’exemple. Votre point d’accès et votre clé API restent identiques.",
+    "replay": "Rejouer l’exemple",
+    "notice": "Consigne d’exemple : expliquer l’intérêt d’une API d’IA unifiée. Les réponses, durées, utilisations et coûts sont des exemples locaux. Aucun service de modèle réel n’est connecté.",
+    "modelLabel": "Choisir un modèle d’exemple"
+  },
+  "statusPreview": {
+    "kicker": "ÉTAT DU SERVICE / APERÇU",
+    "intro": "La surveillance en temps réel n’est pas connectée. Ceci est un aperçu de la page d’état.",
+    "monitoring": "Surveillance en temps réel non connectée",
+    "notice": "Aucun contrôle de santé n’est effectué. Cet aperçu n’indique pas la disponibilité des fournisseurs."
+  },
+  "titles": {
+    "playground": "Essayer l’accès unifié aux modèles",
+    "status": "État du service",
+    "close": "Fermer la boîte de dialogue"
+  },
+  "copySuccess": "Copié dans le presse-papiers",
+  "copyFailure": "Copie indisponible. Sélectionnez le texte pour le copier manuellement.",
+  "labels": {
+    "name": "Nom",
+    "apiKey": "Clé API",
+    "usedBudget": "Utilisé / Budget",
+    "status": "État",
+    "active": "Actif",
+    "model": "Modèle",
+    "tokens": "Jetons",
+    "latency": "Latence",
+    "cost": "Coût",
+    "success": "Réussite",
+    "tokensUsed": "Jetons utilisés",
+    "spend": "Dépenses",
+    "share": "Part",
+    "inputTokens": "Jetons d’entrée",
+    "outputTokens": "Jetons de sortie",
+    "inputRate": "Entrée / 1 M de jetons",
+    "outputRate": "Sortie / 1 M de jetons",
+    "sampleCredential": "Identifiants d’exemple",
+    "responseTime": "Temps de réponse",
+    "sampleCost": "Coût de l’exemple",
+    "requesting": "REQUÊTE EN COURS · Simulation locale",
+    "responseOk": "200 OK · Réponse simulée",
+    "preparing": "Préparation de la réponse d’exemple…",
+    "application": "VOTRE APPLICATION",
+    "gateway": "PASSERELLE UNIFIÉE",
+    "oneEndpoint": "Un point d’accès",
+    "oneFormat": "Un format de requête",
+    "selectedModel": "Modèle sélectionné"
+  },
+  "responses": {
+    "gpt41": "Une API relie votre application à plusieurs modèles. Conservez une intégration familière et gérez les clés, l’utilisation et les dépenses dans un seul espace de travail.",
+    "claude": "Une API unifiée regroupe l’accès aux modèles dans une seule intégration. Choisissez un modèle pour chaque tâche, organisez les clés de vos projets et suivez votre utilisation sans changer d’outil.",
+    "gemini": "Connectez-vous une fois, puis explorez différents modèles avec un format de requête cohérent. Un espace partagé offre une vision plus claire de l’activité, des clés API et des coûts."
+  },
+  "endpointCopied": "URL de base d’exemple copiée. Remplacez-la par votre véritable point d’accès."
+}

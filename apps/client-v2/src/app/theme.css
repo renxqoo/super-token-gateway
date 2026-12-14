@@ -1,0 +1,388 @@
+:root {
+  color-scheme: light;
+  --canvas: #f5f6f8;
+  --background: #f5f6f8;
+  --header-background: #ffffff;
+  --foreground: #0b0d12;
+  --on-surface: #2e3336;
+  --on-surface-variant: #5a6063;
+  --card: #ffffff;
+  --card-foreground: #0b0d12;
+  --popover: #ffffff;
+  --popover-foreground: #0b0d12;
+  --surface: #f8f9fb;
+  --surface-lowest: #ffffff;
+  --surface-low: #f2f4f6;
+  --surface-tonal: #eceef2;
+  --surface-container: #ebeef1;
+  --surface-high: #e5e9ec;
+  --surface-highest: #dee3e7;
+  --surface-dim: #d5dbdf;
+  --surface-subtle: #f8fafc;
+  --obsidian: #090b10;
+  --obsidian-elevated: #0d1017;
+  --obsidian-ink: #0b0d12;
+  --inverse-surface: #0c0f10;
+  --inverse-on-surface: #9b9d9f;
+  --inverse-primary: #f0f0f8;
+  --primary: #0b0d12;
+  --primary-foreground: #ffffff;
+  --primary-hover: #1e293b;
+  --secondary: #f2f4f6;
+  --secondary-foreground: #0b0d12;
+  --secondary-hover: #e5e9ec;
+  --muted: #f2f4f6;
+  --muted-foreground: #475569;
+  --text-tertiary: #94a3b8;
+  --accent: #ebeef1;
+  --accent-foreground: #0b0d12;
+  --brand: #0e7490;
+  --brand-teal: #0e7490;
+  --brand-sky: #0ea5e9;
+  --brand-secondary: #006592;
+  --brand-secondary-dim: #005980;
+  --secondary-container: #c9e6ff;
+  --on-secondary-container: #00577e;
+  --secondary-fixed-dim: #aadaff;
+  --brand-amber: #f59e0b;
+  --brand-amber-deep: #ea580c;
+  --tertiary: #865400;
+  --tertiary-container: #fea619;
+  --tertiary-dim: #764900;
+  --on-tertiary-container: #4f3000;
+  --highlight: #006592;
+  --outline: #767b7f;
+  --outline-variant: #adb3b6;
+  --savings: #059669;
+  --savings-bright: #10b981;
+  --savings-surface: #ecfdf5;
+  --savings-foreground: #047857;
+  --success: #047857;
+  --success-foreground: #ffffff;
+  --success-surface: #ecfdf5;
+  --warning: #b45309;
+  --warning-surface: #fef3c7;
+  --destructive: #ac3434;
+  --destructive-foreground: #fff7f6;
+  --destructive-surface: #fef2f2;
+  --border: #e5e9ec;
+  --border-strong: #cbd5e1;
+  --divider: #eef0f4;
+  --input: #e5e9ec;
+  --focus-outline: #0ea5e9;
+  --field-focus: rgba(14, 165, 233, 0.35);
+  --ring: #0ea5e9;
+  --action-surface: #0b0d12;
+  --action-foreground: #ffffff;
+  --action-hover: #1e293b;
+  --selection-surface: #c9e6ff;
+  --selection-foreground: #00577e;
+  --media-surface: #0d1017;
+  --media-foreground: #ffffff;
+  --media-overlay: #090b10;
+  --media-shade: #090b10;
+  --media-edge: #0d1017;
+  --hero-glow: #0e7490;
+  --closing-glow: #006592;
+  --closing-surface: #090b10;
+  --diagram-surface: #0d1017;
+  --diagram-dot: rgba(255, 255, 255, 0.16);
+  --diagram-shadow: 0 24px 60px rgba(9, 11, 16, 0.28);
+  --code-panel-shadow: 0 20px 60px -24px rgba(9, 11, 16, 0.45);
+  --code-surface: #0d1017;
+  --code-subtle: #141923;
+  --code-foreground: #f8fafc;
+  --code-muted: #94a3b8;
+  --code-text: #aadaff;
+  --code-string: #6ee7b7;
+  --code-keyword: #fea619;
+  --code-scrollbar: #334155;
+  --usage-accent: #0e7490;
+  --usage-accent-strong: #0ea5e9;
+  --usage-accent-soft: #e0f2fe;
+  --chart-1: #0e7490;
+  --chart-2: #38bdf8;
+  --chart-3: #f59e0b;
+  --chart-4: #10b981;
+  --chart-5: #6366f1;
+  --sidebar: #ffffff;
+  --sidebar-foreground: #0b0d12;
+  --sidebar-primary: #0b0d12;
+  --sidebar-primary-foreground: #ffffff;
+  --sidebar-accent: #f2f4f6;
+  --sidebar-accent-foreground: #0b0d12;
+  --sidebar-border: #eef0f4;
+  --sidebar-ring: #0ea5e9;
+  --footer-background: #090b10;
+  --footer-foreground: #f8fafc;
+  --footer-muted: #9b9d9f;
+  --footer-border: rgba(255, 255, 255, 0.08);
+  --cover-text: #161310;
+  --cover-text-foreground: #f8fafc;
+  --cover-image: #0d1017;
+  --cover-image-foreground: #f8fafc;
+  --cover-video: #0d1017;
+  --cover-video-foreground: #f8fafc;
+  --cover-audio: #0b1320;
+  --cover-audio-foreground: #f8fafc;
+  --cover-embedding: #0d101e;
+  --cover-embedding-foreground: #f8fafc;
+  --cover-anthropic: #1b150e;
+  --cover-anthropic-foreground: #f8fafc;
+  --cover-openai: #0d1017;
+  --cover-openai-foreground: #f8fafc;
+  --cover-google: #0b1320;
+  --cover-google-foreground: #f8fafc;
+  --cover-deepseek: #0d101e;
+  --cover-deepseek-foreground: #f8fafc;
+  --cover-minimax: #0b1320;
+  --cover-minimax-foreground: #f8fafc;
+  --cover-default: #0d1017;
+  --cover-default-foreground: #f8fafc;
+  --preview-blue: #0ea5e9;
+  --preview-purple: #6366f1;
+  --preview-green: #10b981;
+  --preview-amber: #f59e0b;
+  --brand-gradient: linear-gradient(135deg, #0e7490 0%, #0ea5e9 55%, #10b981 100%);
+  --radius: 0.75rem;
+  --control-radius: 0.75rem;
+  --radius-control: var(--control-radius);
+  --card-radius: 1.25rem;
+  --panel-radius: 1.5rem;
+  --sheet-radius: 1.75rem;
+  --action-radius: 9999px;
+  --tab-radius: 9999px;
+  --font-body-stack: Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  --font-heading-stack: Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  --font-code-stack: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+  --font-body: var(--font-body-stack);
+  --font-heading: var(--font-heading-stack);
+  --font-code: var(--font-code-stack);
+  --button-shadow: 0 4px 16px rgba(15, 23, 42, 0.06);
+  --pill-shadow: 0 4px 20px rgba(15, 23, 42, 0.05);
+  --bar-shadow: 0 10px 32px rgba(15, 23, 42, 0.07);
+  --ambient-shadow: 0 8px 30px rgba(15, 23, 42, 0.05);
+  --card-shadow: 0 12px 36px -8px rgba(12, 15, 16, 0.08), 0 4px 14px -2px rgba(12, 15, 16, 0.04);
+  --card-shadow-lg: 0 20px 50px rgba(15, 23, 42, 0.1);
+  --glass-pill-bg: rgba(255, 255, 255, 0.85);
+  --dock-shadow:
+    inset 0 1px 0 0 rgba(255, 255, 255, 0.96), 0 24px 48px -12px rgba(12, 15, 16, 0.12),
+    0 4px 16px -2px rgba(12, 15, 16, 0.05);
+  --popover-shadow: 0 24px 70px rgba(15, 23, 42, 0.16);
+  --dialog-shadow: 0 32px 90px rgba(9, 11, 16, 0.32);
+  --sidebar-shadow: 4px 0 24px rgba(15, 23, 42, 0.035);
+  --shadow-button: var(--button-shadow);
+  --shadow-card: var(--card-shadow);
+  --ease: cubic-bezier(0.16, 1, 0.3, 1);
+  --duration-hover: 180ms;
+  --content-home: 1240px;
+  --content-catalog: 1240px;
+  --content-shell: 1240px;
+  --type-hero-size: clamp(2.5rem, 5vw, 3.75rem);
+  --type-hero-leading: 1.04;
+  --type-hero-tracking: -0.04em;
+  --type-section-size: clamp(1.875rem, 3vw, 2.5rem);
+  --type-section-leading: 1.12;
+  --type-closing-size: clamp(2rem, 3.8vw, 3rem);
+  --type-heading-weight: 800;
+  --type-heading-tracking: -0.03em;
+  --glass-truth-bg: rgba(255, 255, 255, 0.76);
+  --glass-truth-shadow: 0 12px 36px rgba(15, 23, 42, 0.07);
+  --keycap-shadow: 0 1px 0 1px rgba(15, 23, 42, 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.9);
+  --hero-shader:
+    radial-gradient(ellipse 65% 80% at 15% 20%, rgba(254, 166, 25, 0.28), transparent 60%),
+    radial-gradient(ellipse 55% 75% at 85% 25%, rgba(0, 101, 146, 0.3), transparent 60%),
+    linear-gradient(180deg, #0c0f10 0%, #121619 78%, var(--surface) 100%);
+  --hero-shader-image:
+    radial-gradient(
+      circle at 22% 30%,
+      rgba(254, 166, 25, 0.26) 0%,
+      rgba(238, 152, 0, 0.08) 38%,
+      transparent 68%
+    ),
+    radial-gradient(
+      circle at 78% 25%,
+      rgba(0, 101, 146, 0.34) 0%,
+      rgba(170, 218, 255, 0.08) 40%,
+      transparent 70%
+    ),
+    #0c0f10;
+  --hero-shader-video:
+    radial-gradient(circle at 18% 22%, rgba(0, 101, 146, 0.36) 0%, transparent 58%),
+    radial-gradient(circle at 84% 25%, rgba(254, 166, 25, 0.22) 0%, transparent 56%), #0c0f10;
+  --hero-shader-audio:
+    radial-gradient(65% 85% at 18% 22%, rgba(0, 101, 146, 0.42) 0%, rgba(12, 15, 16, 0) 68%),
+    radial-gradient(50% 70% at 84% 18%, rgba(254, 166, 25, 0.22) 0%, rgba(12, 15, 16, 0) 65%),
+    radial-gradient(80% 60% at 50% 100%, rgba(14, 165, 233, 0.18) 0%, rgba(12, 15, 16, 0) 70%),
+    #0c0f10;
+  --dark-band-shader:
+    radial-gradient(ellipse 50% 60% at 20% 10%, rgba(254, 166, 25, 0.14), transparent 60%),
+    radial-gradient(ellipse 50% 60% at 80% 90%, rgba(0, 101, 146, 0.18), transparent 60%), #0c0f10;
+  --dark-band-audio:
+    radial-gradient(45% 60% at 15% 25%, rgba(0, 101, 146, 0.28) 0%, rgba(12, 15, 16, 0) 70%),
+    radial-gradient(40% 55% at 85% 75%, rgba(254, 166, 25, 0.16) 0%, rgba(12, 15, 16, 0) 70%),
+    #0c0f10;
+  --cta-shader:
+    radial-gradient(ellipse 60% 90% at 15% 50%, rgba(254, 166, 25, 0.32), transparent 65%),
+    radial-gradient(ellipse 60% 90% at 85% 50%, rgba(0, 101, 146, 0.35), transparent 65%), #0c0f10;
+  --obsidian-glow:
+    radial-gradient(
+      circle at 85% 15%,
+      rgba(16, 185, 129, 0.16) 0%,
+      rgba(14, 165, 233, 0.08) 38%,
+      transparent 75%
+    ),
+    #0b0e14;
+  --wallet-obsidian-glow:
+    radial-gradient(circle at 82% 14%, rgba(245, 158, 11, 0.22) 0%, transparent 52%),
+    radial-gradient(circle at 14% 88%, rgba(14, 116, 144, 0.28) 0%, transparent 56%), #0b0d12;
+  --hero-shader-bg:
+    radial-gradient(
+      circle at 14% 45%,
+      rgba(254, 166, 25, 0.26) 0%,
+      rgba(134, 84, 0, 0.1) 35%,
+      transparent 62%
+    ),
+    radial-gradient(
+      circle at 86% 32%,
+      rgba(0, 101, 146, 0.34) 0%,
+      rgba(0, 89, 128, 0.14) 38%,
+      transparent 66%
+    ),
+    radial-gradient(circle at 52% 88%, rgba(254, 166, 25, 0.08) 0%, transparent 45%), #090b10;
+  --dark-bento-glow:
+    radial-gradient(circle at 12% 20%, rgba(254, 166, 25, 0.16) 0%, transparent 45%),
+    radial-gradient(circle at 88% 78%, rgba(0, 101, 146, 0.22) 0%, transparent 50%), #090b10;
+}
+
+.dark {
+  color-scheme: dark;
+  --canvas: #000000;
+  --background: var(--canvas);
+  --header-background: var(--canvas);
+  --foreground: #ffffff;
+  --on-surface: #ededed;
+  --on-surface-variant: #b8b8b8;
+  --card: #141414;
+  --card-foreground: var(--foreground);
+  --popover: #1c1c1c;
+  --popover-foreground: var(--foreground);
+  --surface: var(--canvas);
+  --surface-lowest: var(--card);
+  --surface-low: #202020;
+  --surface-tonal: #262626;
+  --surface-container: #2c2c2c;
+  --surface-high: #363636;
+  --surface-highest: #444444;
+  --surface-dim: #0a0a0a;
+  --surface-subtle: #191919;
+  --obsidian: var(--canvas);
+  --obsidian-elevated: var(--surface-dim);
+  --obsidian-ink: var(--canvas);
+  --inverse-surface: var(--foreground);
+  --inverse-on-surface: #525252;
+  --inverse-primary: var(--canvas);
+  --primary: var(--foreground);
+  --primary-foreground: var(--canvas);
+  --primary-hover: #dedede;
+  --secondary: var(--surface-low);
+  --secondary-foreground: var(--on-surface);
+  --secondary-hover: var(--surface-high);
+  --muted: var(--surface-low);
+  --muted-foreground: #ababab;
+  --text-tertiary: #999999;
+  --accent: var(--surface-container);
+  --accent-foreground: var(--foreground);
+  --brand: var(--foreground);
+  --brand-teal: var(--brand);
+  --brand-sky: var(--brand);
+  --brand-secondary: var(--brand);
+  --brand-secondary-dim: #d4d4d4;
+  --secondary-container: rgba(255, 255, 255, 0.13);
+  --on-secondary-container: var(--foreground);
+  --secondary-fixed-dim: #aaaaaa;
+  --brand-amber: var(--on-surface);
+  --brand-amber-deep: var(--brand-secondary-dim);
+  --tertiary: var(--on-surface);
+  --tertiary-container: var(--brand-secondary-dim);
+  --tertiary-dim: var(--muted-foreground);
+  --on-tertiary-container: var(--foreground);
+  --highlight: var(--foreground);
+  --outline: #949494;
+  --outline-variant: var(--surface-highest);
+  --savings: #34d399;
+  --savings-bright: #10b981;
+  --savings-surface: rgba(16, 185, 129, 0.16);
+  --savings-foreground: #6ee7b7;
+  --success: #6ee7b7;
+  --success-foreground: #052e16;
+  --success-surface: rgba(16, 185, 129, 0.16);
+  --warning: #fcd34d;
+  --warning-surface: rgba(245, 158, 11, 0.16);
+  --destructive: #f87171;
+  --destructive-foreground: var(--canvas);
+  --destructive-surface: rgba(239, 68, 68, 0.16);
+  --border: rgba(255, 255, 255, 0.12);
+  --border-strong: rgba(255, 255, 255, 0.18);
+  --divider: rgba(255, 255, 255, 0.08);
+  --input: rgba(255, 255, 255, 0.2);
+  --focus-outline: var(--foreground);
+  --field-focus: rgba(255, 255, 255, 0.4);
+  --ring: var(--foreground);
+  --selection-surface: var(--primary);
+  --selection-foreground: var(--primary-foreground);
+  --action-surface: var(--primary);
+  --action-foreground: var(--primary-foreground);
+  --action-hover: var(--primary-hover);
+  --button-shadow: 0 4px 16px rgba(0, 0, 0, 0.3);
+  --dialog-shadow: 0 32px 90px rgba(0, 0, 0, 0.55);
+  --media-surface: var(--surface-dim);
+  --media-overlay: var(--canvas);
+  --media-shade: var(--canvas);
+  --media-edge: var(--surface-dim);
+  --code-surface: var(--surface-dim);
+  --code-subtle: var(--surface-low);
+  --code-foreground: var(--foreground);
+  --code-muted: var(--muted-foreground);
+  --code-scrollbar: var(--surface-highest);
+  --usage-accent: var(--foreground);
+  --usage-accent-strong: var(--on-surface);
+  --usage-accent-soft: var(--surface-container);
+  --footer-background: var(--canvas);
+  --footer-foreground: var(--foreground);
+  --footer-muted: var(--muted-foreground);
+  --sidebar-ring: var(--ring);
+  --sidebar: var(--canvas);
+  --sidebar-foreground: var(--foreground);
+  --sidebar-primary: var(--primary);
+  --sidebar-primary-foreground: var(--primary-foreground);
+  --sidebar-accent: var(--surface-low);
+  --sidebar-accent-foreground: var(--foreground);
+  --sidebar-border: rgba(255, 255, 255, 0.08);
+  --hero-shader:
+    radial-gradient(ellipse 75% 80% at 50% 0%, rgba(255, 255, 255, 0.12), transparent 85%),
+    var(--canvas);
+  --hero-shader-image: var(--hero-shader);
+  --hero-shader-video: var(--hero-shader);
+  --hero-shader-audio: var(--hero-shader);
+  --hero-shader-bg: var(--hero-shader);
+  --dark-band-shader:
+    radial-gradient(ellipse at 90% 100%, rgba(255, 255, 255, 0.06), transparent 70%),
+    var(--surface-dim);
+  --dark-band-audio: var(--dark-band-shader);
+  --dark-bento-glow:
+    radial-gradient(ellipse at 90% 0%, rgba(255, 255, 255, 0.09), transparent 70%), var(--card);
+  --cta-shader: var(--dark-bento-glow);
+  --ambient-shadow: 0 12px 36px rgba(0, 0, 0, 0.36);
+  --card-shadow: 0 16px 40px -10px rgba(0, 0, 0, 0.48);
+  --card-shadow-lg: 0 24px 60px rgba(0, 0, 0, 0.56);
+  --bar-shadow: 0 12px 36px rgba(0, 0, 0, 0.44);
+  --glass-pill-bg: rgba(20, 20, 20, 0.84);
+  --pill-shadow: 0 8px 24px rgba(0, 0, 0, 0.36);
+  --dock-shadow: inset 0 1px 0 0 rgba(255, 255, 255, 0.08), 0 24px 60px -12px rgba(0, 0, 0, 0.65);
+  --popover-shadow: 0 24px 70px rgba(0, 0, 0, 0.62);
+  --sidebar-shadow: 4px 0 28px rgba(0, 0, 0, 0.45);
+  --glass-truth-bg: rgba(24, 24, 24, 0.78);
+  --glass-truth-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08), 0 12px 36px rgba(0, 0, 0, 0.35);
+  --keycap-shadow: 0 1px 0 1px rgba(0, 0, 0, 0.4), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+}

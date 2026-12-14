@@ -1,0 +1,93 @@
+{
+  "version": "site-content.v1",
+  "locale": "de",
+  "translations": [],
+  "revision": "0000000000000000000000000000000000000000000000000000000000000000",
+  "contentUpdatedAt": "2026-10-23T00:00:00.000Z",
+  "brand": {
+    "name": "OneAster",
+    "tagline": "KI-Modelle, verbunden.",
+    "logo": null
+  },
+  "title": "OneAster",
+  "description": "KI-Modelle, verbunden.",
+  "apiBaseUrl": null,
+  "header": {
+    "docsUrl": "https://docs.oneaster.ai/de",
+    "consoleLink": {
+      "kind": "action",
+      "label": "Konsole",
+      "action": "console"
+    }
+  },
+  "footer": {
+    "groups": [
+      {
+        "id": "explore",
+        "title": "Entdecken",
+        "links": [
+          {
+            "kind": "internal",
+            "label": "Plattform",
+            "path": "/",
+            "anchor": "capabilities"
+          },
+          {
+            "kind": "internal",
+            "label": "Modelle",
+            "path": "/models"
+          }
+        ]
+      },
+      {
+        "id": "developers",
+        "title": "Entwickler",
+        "links": [
+          {
+            "kind": "internal",
+            "label": "Dokumentation",
+            "path": "/docs"
+          },
+          {
+            "kind": "internal",
+            "label": "Schnellstart",
+            "path": "/docs",
+            "anchor": "quickstart"
+          }
+        ]
+      },
+      {
+        "id": "workspace",
+        "title": "Arbeitsbereich",
+        "links": [
+          {
+            "kind": "action",
+            "label": "Konsole",
+            "action": "console"
+          }
+        ]
+      }
+    ],
+    "copyright": "Möglichkeiten verbinden.",
+    "disclaimer": "Interactive demo · Sample usage and pricing"
+  },
+  "ui": {
+    "homeLabel": "OneAster Startseite",
+    "skip": "Zum Inhalt springen",
+    "language": "Sprache",
+    "openNavigation": "Navigation öffnen",
+    "closeNavigation": "Navigation schließen",
+    "mainNavigationLabel": "Hauptnavigation",
+    "mobileNavigationLabel": "Mobile Navigation",
+    "statusPreview": "Statusvorschau",
+    "backToTop": "Nach oben",
+    "account": "Konto",
+    "register": "Registrieren"
+  },
+  "seo": {
+    "title": "OneAster",
+    "description": "KI-Modelle, verbunden.",
+    "canonicalPath": "/de",
+    "allowIndex": true
+  }
+}

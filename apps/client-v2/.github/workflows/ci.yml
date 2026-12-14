@@ -1,0 +1,58 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  gate:
+    name: verified Docker release + browser regression
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      ONEASTER_SITE_ORIGIN: https://oneaster.ai
+      ONEASTER_CONTENT_ORIGIN: http://127.0.0.1:9091
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Build and verify Docker release
+        run: bun run deploy:release -- ci-${{ github.sha }}
+
+      - name: Remaining browser regression
+        env:
+          ONEASTER_E2E_EXCLUDE_SMOKE: '1'
+        run: |
+          bunx playwright install --with-deps chromium
+          bun run test:e2e
+
+      - name: Upload verified Docker release
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: oneaster-client-${{ github.sha }}
+          path: output/*.docker.tar.gz*
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload browser failure traces
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: browser-failure-traces
+          path: |
+            test-results/
+            output/release-failure/
+          if-no-files-found: ignore
+          retention-days: 7
+          include-hidden-files: false

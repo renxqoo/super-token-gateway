@@ -1,0 +1,1470 @@
+{
+  "passed": false,
+  "startedAt": "2026-10-23T05:07:21.819Z",
+  "completedAt": "2026-10-23T05:07:21.844Z",
+  "runtime": {
+    "bun": "1.4.3"
+  },
+  "scope": "Read-only real release-source projection and current client helper validation; not browser, live-service, model-execution, or paid-inference acceptance",
+  "transformations": [
+    "CMS normalizeReleasePages",
+    "CMS toPublicModelPage",
+    "client parseModelPageContent",
+    "client resolveDocumentationAssets(page, \"http://127.0.0.1:4194\")"
+  ],
+  "flows": {
+    "defaultApi": [
+      "createModelApiRequest(page)",
+      "validatePlaygroundInputs(page, request.inputs, request.variantKey)"
+    ],
+    "perVariant": [
+      "selectModelApiExample(page, variant.key)",
+      "initialPlaygroundValues(page, matchingExample, variant.key)",
+      "playgroundDraftInputs(page, values, variant.key)",
+      "validatePlaygroundInputs(page, inputs, variant.key)"
+    ]
+  },
+  "manualFieldRemoval": false,
+  "databaseAccess": false,
+  "liveServiceRequests": false,
+  "deliveryOrigin": "http://127.0.0.1:4194",
+  "source": {
+    "client": {
+      "root": "/Users/wr/.codex/worktrees/integrate-model-release/oneaster-client",
+      "head": "c5a8bbe8a6e5814b3b6b483dc4a19bee103fc19b",
+      "dirty": true
+    },
+    "cms": {
+      "root": "/Users/wr/.codex/worktrees/platform-data/oneaster-cms",
+      "head": "648591d484af37d8811e43e3c917879f4d36e537",
+      "dirty": true
+    },
+    "entries": {
+      "normalize": "/Users/wr/.codex/worktrees/platform-data/oneaster-cms/scripts/model-release/normalize.ts",
+      "project": "/Users/wr/.codex/worktrees/platform-data/oneaster-cms/src/modules/model-content/model-page-projection.ts",
+      "parse": "/Users/wr/.codex/worktrees/integrate-model-release/oneaster-client/src/modules/model-content/parse-model-content.ts",
+      "assets": "/Users/wr/.codex/worktrees/integrate-model-release/oneaster-client/src/modules/model-content/resolve-documentation-assets.ts",
+      "api": "/Users/wr/.codex/worktrees/integrate-model-release/oneaster-client/src/modules/model-content/model-api-contract.ts",
+      "validation": "/Users/wr/.codex/worktrees/integrate-model-release/oneaster-client/src/modules/model-content/playground-validation.ts",
+      "variants": "/Users/wr/.codex/worktrees/integrate-model-release/oneaster-client/src/modules/model-content/variant-inputs.ts",
+      "ui": "/Users/wr/.codex/worktrees/integrate-model-release/oneaster-client/src/modules/cms-model-page/playground-request.ts"
+    }
+  },
+  "counts": {
+    "locale": "en",
+    "sourceRecords": 39,
+    "normalizedSubjects": 38,
+    "variants": 47,
+    "matchedExamples": 47,
+    "explicitlyMatchedExamples": 47,
+    "defaultApiPassed": 38,
+    "defaultApiFailed": 0,
+    "variantSamplePassed": 46,
+    "variantSampleFailed": 1
+  },
+  "variantErrorCounts": {
+    "image_url:url": 1,
+    "video_url:url": 1
+  },
+  "defaultApiFailures": [],
+  "variantFailures": [
+    {
+      "slug": "kling-3-0",
+      "variantKey": "motion-control",
+      "exampleKey": "motion-control-brief",
+      "exampleVariantKey": "motion-control",
+      "ok": false,
+      "errors": {
+        "image_url": "url",
+        "video_url": "url"
+      },
+      "urlFields": [
+        {
+          "field": "image_url",
+          "required": true,
+          "disabled": false,
+          "sourceSample": {
+            "present": true,
+            "assetUrl": "/api/content/documentation-assets/662c9fb3ac0093b5aaacb6fd7030111e528f1c1ad402b020d8371dcf31f57bcc.webp"
+          },
+          "resolvedSample": {
+            "present": true,
+            "assetUrl": "http://127.0.0.1:4194/api/content/documentation-assets/662c9fb3ac0093b5aaacb6fd7030111e528f1c1ad402b020d8371dcf31f57bcc.webp"
+          },
+          "effectiveDefault": {
+            "present": false
+          },
+          "draftInput": {
+            "present": true,
+            "assetUrl": "http://127.0.0.1:4194/api/content/documentation-assets/662c9fb3ac0093b5aaacb6fd7030111e528f1c1ad402b020d8371dcf31f57bcc.webp"
+          },
+          "error": "url"
+        },
+        {
+          "field": "video_url",
+          "required": true,
+          "disabled": false,
+          "sourceSample": {
+            "present": true,
+            "assetUrl": "/api/content/documentation-assets/0dd8a722b942807c4bfd38bdcbab4004743c056f7b08b9d7c33fce6cf8fb2e33.mp4"
+          },
+          "resolvedSample": {
+            "present": true,
+            "assetUrl": "http://127.0.0.1:4194/api/content/documentation-assets/0dd8a722b942807c4bfd38bdcbab4004743c056f7b08b9d7c33fce6cf8fb2e33.mp4"
+          },
+          "effectiveDefault": {
+            "present": false
+          },
+          "draftInput": {
+            "present": true,
+            "assetUrl": "http://127.0.0.1:4194/api/content/documentation-assets/0dd8a722b942807c4bfd38bdcbab4004743c056f7b08b9d7c33fce6cf8fb2e33.mp4"
+          },
+          "error": "url"
+        }
+      ]
+    }
+  ],
+  "defaultApiResults": [
+    {
+      "slug": "seedance-2-5",
+      "variantKey": "default",
+      "ok": true,
+      "errors": {}
+    },
+    {
+      "slug": "seedance-2-0",
+      "variantKey": "default",
+      "ok": true,
+      "errors": {}
+    },
+    {
+      "slug": "grok-imagine-video-1-5",
+      "variantKey": "default",
+      "ok": true,
+      "errors": {}
+    },
+    {
+      "slug": "kling-3-0",
+      "variantKey": "default",
+      "ok": true,
+      "errors": {}
+    },
+    {
+      "slug": "kling-3-0-turbo",
+      "variantKey": "default",
+      "ok": true,
+      "errors": {}
+    },
+    {
+      "slug": "wan-3-0",
+      "variantKey": "default",
+      "ok": true,
+      "errors": {}
+    },
+    {
+      "slug": "wan-3-0-prime",
+      "variantKey": "default",
+      "ok": true,
+      "errors": {}
+    },
+    {
+      "slug": "gemini-omni-1-1-flash",
+      "variantKey": "default",
+      "ok": true,
+      "errors": {}
+    },
+    {
+      "slug": "minimax-h3",
+      "variantKey": "default",
+      "ok": true,
+      "errors": {}
+    },
+    {
+      "slug": "happyhorse-1-1",
+      "variantKey": "default",
+      "ok": true,
+      "errors": {}
+    },
+    {
+      "slug": "veo-3-1",
+      "variantKey": "default",
+      "ok": true,
+      "errors": {}
+    },
+    {
+      "slug": "vidu-q4",
+      "variantKey": "default",
+      "ok": true,
+      "errors": {}
+    },
+    {
+      "slug": "nano-banana-pro",
+      "variantKey": "default",
+      "ok": true,
+      "errors": {}
+    },
+    {
+      "slug": "nano-banana-2-1",
+      "variantKey": "default",
+      "ok": true,
+      "errors": {}
+    },
+    {
+      "slug": "gpt-image-2",
+      "variantKey": "default",
+      "ok": true,
+      "errors": {}
+    },
+    {
+      "slug": "gpt-image-2-5",
+      "variantKey": "default",
+      "ok": true,
+      "errors": {}
+    },
+    {
+      "slug": "seedream-5-0-pro",
+      "variantKey": "default",
+      "ok": true,
+      "errors": {}
+    },
+    {
+      "slug": "seedream-5-0-flash",
+      "variantKey": "default",
+      "ok": true,
+      "errors": {}
+    },
+    {
+      "slug": "flux-3-klein",
+      "variantKey": "default",
+      "ok": true,
+      "errors": {}
+    },
+    {
+      "slug": "seedream-4-5",
+      "variantKey": "default",
+      "ok": true,
+      "errors": {}
+    },
+    {
+      "slug": "nano-banana",
+      "variantKey": "default",
+      "ok": true,
+      "errors": {}
+    },
+    {
+      "slug": "suno-api",
+      "variantKey": "default",
+      "ok": true,
+      "errors": {}
+    },
+    {
+      "slug": "gemini-3-8-flash-tts",
+      "variantKey": "default",
+      "ok": true,
+      "errors": {}
+    },
+    {
+      "slug": "gemini-4-argon",
+      "variantKey": "default",
+      "ok": true,
+      "errors": {}
+    },
+    {
+      "slug": "gpt-6-astra",
+      "variantKey": "default",
+      "ok": true,
+      "errors": {}
+    },
+    {
+      "slug": "gpt-6-sol",
+      "variantKey": "default",
+      "ok": true,
+      "errors": {}
+    },
+    {
+      "slug": "gpt-6-luna",
+      "variantKey": "default",
+      "ok": true,
+      "errors": {}
+    },
+    {
+      "slug": "gpt-6-1-sol",
+      "variantKey": "default",
+      "ok": true,
+      "errors": {}
+    },
+    {
+      "slug": "gpt-5-6",
+      "variantKey": "sol",
+      "ok": true,
+      "errors": {}
+    },
+    {
+      "slug": "claude-opus-5-5",
+      "variantKey": "default",
+      "ok": true,
+      "errors": {}
+    },
+    {
+      "slug": "claude-haiku-5-5",
+      "variantKey": "default",
+      "ok": true,
+      "errors": {}
+    },
+    {
+      "slug": "claude-opus-5",
+      "variantKey": "default",
+      "ok": true,
+      "errors": {}
+    },
+    {
+      "slug": "claude-sonnet-5-5",
+      "variantKey": "default",
+      "ok": true,
+      "errors": {}
+    },
+    {
+      "slug": "gemini-3-8-flash",
+      "variantKey": "default",
+      "ok": true,
+      "errors": {}
+    },
+    {
+      "slug": "gemini-3-1-pro",
+      "variantKey": "default",
+      "ok": true,
+      "errors": {}
+    },
+    {
+      "slug": "grok-4-7",
+      "variantKey": "default",
+      "ok": true,
+      "errors": {}
+    },
+    {
+      "slug": "kimi-k3",
+      "variantKey": "default",
+      "ok": true,
+      "errors": {}
+    },
+    {
+      "slug": "deepseek-v4-1-flash",
+      "variantKey": "default",
+      "ok": true,
+      "errors": {}
+    }
+  ],
+  "variantResults": [
+    {
+      "slug": "seedance-2-5",
+      "variantKey": "default",
+      "exampleKey": "brief",
+      "exampleVariantKey": "default",
+      "ok": true,
+      "errors": {},
+      "urlFields": []
+    },
+    {
+      "slug": "seedance-2-0",
+      "variantKey": "default",
+      "exampleKey": "brief",
+      "exampleVariantKey": "default",
+      "ok": true,
+      "errors": {},
+      "urlFields": []
+    },
+    {
+      "slug": "seedance-2-0",
+      "variantKey": "fast",
+      "exampleKey": "brief-fast",
+      "exampleVariantKey": "fast",
+      "ok": true,
+      "errors": {},
+      "urlFields": []
+    },
+    {
+      "slug": "seedance-2-0",
+      "variantKey": "mini",
+      "exampleKey": "brief-mini",
+      "exampleVariantKey": "mini",
+      "ok": true,
+      "errors": {},
+      "urlFields": []
+    },
+    {
+      "slug": "grok-imagine-video-1-5",
+      "variantKey": "default",
+      "exampleKey": "brief",
+      "exampleVariantKey": "default",
+      "ok": true,
+      "errors": {},
+      "urlFields": [
+        {
+          "field": "image_url",
+          "required": false,
+          "disabled": false,
+          "sourceSample": {
+            "present": false
+          },
+          "resolvedSample": {
+            "present": false
+          },
+          "effectiveDefault": {
+            "present": false
+          },
+          "draftInput": {
+            "present": false
+          },
+          "error": null
+        },
+        {
+          "field": "video_url",
+          "required": false,
+          "disabled": false,
+          "sourceSample": {
+            "present": false
+          },
+          "resolvedSample": {
+            "present": false
+          },
+          "effectiveDefault": {
+            "present": false
+          },
+          "draftInput": {
+            "present": false
+          },
+          "error": null
+        },
+        {
+          "field": "last_frame",
+          "required": false,
+          "disabled": false,
+          "sourceSample": {
+            "present": false
+          },
+          "resolvedSample": {
+            "present": false
+          },
+          "effectiveDefault": {
+            "present": false
+          },
+          "draftInput": {
+            "present": false
+          },
+          "error": null
+        }
+      ]
+    },
+    {
+      "slug": "kling-3-0",
+      "variantKey": "default",
+      "exampleKey": "brief",
+      "exampleVariantKey": "default",
+      "ok": true,
+      "errors": {},
+      "urlFields": [
+        {
+          "field": "image_url",
+          "required": false,
+          "disabled": false,
+          "sourceSample": {
+            "present": false
+          },
+          "resolvedSample": {
+            "present": false
+          },
+          "effectiveDefault": {
+            "present": false
+          },
+          "draftInput": {
+            "present": false
+          },
+          "error": null
+        },
+        {
+          "field": "video_url",
+          "required": false,
+          "disabled": true,
+          "sourceSample": {
+            "present": false
+          },
+          "resolvedSample": {
+            "present": false
+          },
+          "effectiveDefault": {
+            "present": false
+          },
+          "draftInput": {
+            "present": false
+          },
+          "error": null
+        }
+      ]
+    },
+    {
+      "slug": "kling-3-0",
+      "variantKey": "motion-control",
+      "exampleKey": "motion-control-brief",
+      "exampleVariantKey": "motion-control",
+      "ok": false,
+      "errors": {
+        "image_url": "url",
+        "video_url": "url"
+      },
+      "urlFields": [
+        {
+          "field": "image_url",
+          "required": true,
+          "disabled": false,
+          "sourceSample": {
+            "present": true,
+            "assetUrl": "/api/content/documentation-assets/662c9fb3ac0093b5aaacb6fd7030111e528f1c1ad402b020d8371dcf31f57bcc.webp"
+          },
+          "resolvedSample": {
+            "present": true,
+            "assetUrl": "http://127.0.0.1:4194/api/content/documentation-assets/662c9fb3ac0093b5aaacb6fd7030111e528f1c1ad402b020d8371dcf31f57bcc.webp"
+          },
+          "effectiveDefault": {
+            "present": false
+          },
+          "draftInput": {
+            "present": true,
+            "assetUrl": "http://127.0.0.1:4194/api/content/documentation-assets/662c9fb3ac0093b5aaacb6fd7030111e528f1c1ad402b020d8371dcf31f57bcc.webp"
+          },
+          "error": "url"
+        },
+        {
+          "field": "video_url",
+          "required": true,
+          "disabled": false,
+          "sourceSample": {
+            "present": true,
+            "assetUrl": "/api/content/documentation-assets/0dd8a722b942807c4bfd38bdcbab4004743c056f7b08b9d7c33fce6cf8fb2e33.mp4"
+          },
+          "resolvedSample": {
+            "present": true,
+            "assetUrl": "http://127.0.0.1:4194/api/content/documentation-assets/0dd8a722b942807c4bfd38bdcbab4004743c056f7b08b9d7c33fce6cf8fb2e33.mp4"
+          },
+          "effectiveDefault": {
+            "present": false
+          },
+          "draftInput": {
+            "present": true,
+            "assetUrl": "http://127.0.0.1:4194/api/content/documentation-assets/0dd8a722b942807c4bfd38bdcbab4004743c056f7b08b9d7c33fce6cf8fb2e33.mp4"
+          },
+          "error": "url"
+        }
+      ]
+    },
+    {
+      "slug": "kling-3-0-turbo",
+      "variantKey": "default",
+      "exampleKey": "brief",
+      "exampleVariantKey": "default",
+      "ok": true,
+      "errors": {},
+      "urlFields": [
+        {
+          "field": "image_url",
+          "required": false,
+          "disabled": false,
+          "sourceSample": {
+            "present": false
+          },
+          "resolvedSample": {
+            "present": false
+          },
+          "effectiveDefault": {
+            "present": false
+          },
+          "draftInput": {
+            "present": false
+          },
+          "error": null
+        }
+      ]
+    },
+    {
+      "slug": "wan-3-0",
+      "variantKey": "default",
+      "exampleKey": "brief",
+      "exampleVariantKey": "default",
+      "ok": true,
+      "errors": {},
+      "urlFields": [
+        {
+          "field": "first_frame",
+          "required": false,
+          "disabled": false,
+          "sourceSample": {
+            "present": false
+          },
+          "resolvedSample": {
+            "present": false
+          },
+          "effectiveDefault": {
+            "present": false
+          },
+          "draftInput": {
+            "present": false
+          },
+          "error": null
+        },
+        {
+          "field": "last_frame",
+          "required": false,
+          "disabled": false,
+          "sourceSample": {
+            "present": false
+          },
+          "resolvedSample": {
+            "present": false
+          },
+          "effectiveDefault": {
+            "present": false
+          },
+          "draftInput": {
+            "present": false
+          },
+          "error": null
+        }
+      ]
+    },
+    {
+      "slug": "wan-3-0-prime",
+      "variantKey": "default",
+      "exampleKey": "brief",
+      "exampleVariantKey": "default",
+      "ok": true,
+      "errors": {},
+      "urlFields": [
+        {
+          "field": "first_frame",
+          "required": false,
+          "disabled": false,
+          "sourceSample": {
+            "present": false
+          },
+          "resolvedSample": {
+            "present": false
+          },
+          "effectiveDefault": {
+            "present": false
+          },
+          "draftInput": {
+            "present": false
+          },
+          "error": null
+        },
+        {
+          "field": "last_frame",
+          "required": false,
+          "disabled": false,
+          "sourceSample": {
+            "present": false
+          },
+          "resolvedSample": {
+            "present": false
+          },
+          "effectiveDefault": {
+            "present": false
+          },
+          "draftInput": {
+            "present": false
+          },
+          "error": null
+        }
+      ]
+    },
+    {
+      "slug": "gemini-omni-1-1-flash",
+      "variantKey": "default",
+      "exampleKey": "brief",
+      "exampleVariantKey": "default",
+      "ok": true,
+      "errors": {},
+      "urlFields": [
+        {
+          "field": "video",
+          "required": false,
+          "disabled": false,
+          "sourceSample": {
+            "present": false
+          },
+          "resolvedSample": {
+            "present": false
+          },
+          "effectiveDefault": {
+            "present": false
+          },
+          "draftInput": {
+            "present": false
+          },
+          "error": null
+        }
+      ]
+    },
+    {
+      "slug": "minimax-h3",
+      "variantKey": "default",
+      "exampleKey": "brief",
+      "exampleVariantKey": "default",
+      "ok": true,
+      "errors": {},
+      "urlFields": [
+        {
+          "field": "first_frame",
+          "required": false,
+          "disabled": false,
+          "sourceSample": {
+            "present": false
+          },
+          "resolvedSample": {
+            "present": false
+          },
+          "effectiveDefault": {
+            "present": false
+          },
+          "draftInput": {
+            "present": false
+          },
+          "error": null
+        },
+        {
+          "field": "last_frame",
+          "required": false,
+          "disabled": false,
+          "sourceSample": {
+            "present": false
+          },
+          "resolvedSample": {
+            "present": false
+          },
+          "effectiveDefault": {
+            "present": false
+          },
+          "draftInput": {
+            "present": false
+          },
+          "error": null
+        },
+        {
+          "field": "callback_url",
+          "required": false,
+          "disabled": false,
+          "sourceSample": {
+            "present": false
+          },
+          "resolvedSample": {
+            "present": false
+          },
+          "effectiveDefault": {
+            "present": false
+          },
+          "draftInput": {
+            "present": false
+          },
+          "error": null
+        }
+      ]
+    },
+    {
+      "slug": "happyhorse-1-1",
+      "variantKey": "default",
+      "exampleKey": "brief",
+      "exampleVariantKey": "default",
+      "ok": true,
+      "errors": {},
+      "urlFields": [
+        {
+          "field": "image_url",
+          "required": false,
+          "disabled": false,
+          "sourceSample": {
+            "present": false
+          },
+          "resolvedSample": {
+            "present": false
+          },
+          "effectiveDefault": {
+            "present": false
+          },
+          "draftInput": {
+            "present": false
+          },
+          "error": null
+        }
+      ]
+    },
+    {
+      "slug": "veo-3-1",
+      "variantKey": "default",
+      "exampleKey": "brief",
+      "exampleVariantKey": "default",
+      "ok": true,
+      "errors": {},
+      "urlFields": [
+        {
+          "field": "image",
+          "required": false,
+          "disabled": false,
+          "sourceSample": {
+            "present": false
+          },
+          "resolvedSample": {
+            "present": false
+          },
+          "effectiveDefault": {
+            "present": false
+          },
+          "draftInput": {
+            "present": false
+          },
+          "error": null
+        }
+      ]
+    },
+    {
+      "slug": "veo-3-1",
+      "variantKey": "fast",
+      "exampleKey": "brief-fast",
+      "exampleVariantKey": "fast",
+      "ok": true,
+      "errors": {},
+      "urlFields": [
+        {
+          "field": "image",
+          "required": false,
+          "disabled": false,
+          "sourceSample": {
+            "present": false
+          },
+          "resolvedSample": {
+            "present": false
+          },
+          "effectiveDefault": {
+            "present": false
+          },
+          "draftInput": {
+            "present": false
+          },
+          "error": null
+        }
+      ]
+    },
+    {
+      "slug": "veo-3-1",
+      "variantKey": "lite",
+      "exampleKey": "brief-lite",
+      "exampleVariantKey": "lite",
+      "ok": true,
+      "errors": {},
+      "urlFields": [
+        {
+          "field": "image",
+          "required": false,
+          "disabled": true,
+          "sourceSample": {
+            "present": false
+          },
+          "resolvedSample": {
+            "present": false
+          },
+          "effectiveDefault": {
+            "present": false
+          },
+          "draftInput": {
+            "present": false
+          },
+          "error": null
+        }
+      ]
+    },
+    {
+      "slug": "vidu-q4",
+      "variantKey": "default",
+      "exampleKey": "brief",
+      "exampleVariantKey": "default",
+      "ok": true,
+      "errors": {},
+      "urlFields": [
+        {
+          "field": "callback_url",
+          "required": false,
+          "disabled": false,
+          "sourceSample": {
+            "present": false
+          },
+          "resolvedSample": {
+            "present": false
+          },
+          "effectiveDefault": {
+            "present": false
+          },
+          "draftInput": {
+            "present": false
+          },
+          "error": null
+        }
+      ]
+    },
+    {
+      "slug": "nano-banana-pro",
+      "variantKey": "default",
+      "exampleKey": "brief",
+      "exampleVariantKey": "default",
+      "ok": true,
+      "errors": {},
+      "urlFields": []
+    },
+    {
+      "slug": "nano-banana-2-1",
+      "variantKey": "default",
+      "exampleKey": "brief",
+      "exampleVariantKey": "default",
+      "ok": true,
+      "errors": {},
+      "urlFields": []
+    },
+    {
+      "slug": "gpt-image-2",
+      "variantKey": "default",
+      "exampleKey": "brief",
+      "exampleVariantKey": "default",
+      "ok": true,
+      "errors": {},
+      "urlFields": [
+        {
+          "field": "mask",
+          "required": false,
+          "disabled": false,
+          "sourceSample": {
+            "present": false
+          },
+          "resolvedSample": {
+            "present": false
+          },
+          "effectiveDefault": {
+            "present": false
+          },
+          "draftInput": {
+            "present": false
+          },
+          "error": null
+        }
+      ]
+    },
+    {
+      "slug": "gpt-image-2-5",
+      "variantKey": "default",
+      "exampleKey": "brief",
+      "exampleVariantKey": "default",
+      "ok": true,
+      "errors": {},
+      "urlFields": [
+        {
+          "field": "mask",
+          "required": false,
+          "disabled": false,
+          "sourceSample": {
+            "present": false
+          },
+          "resolvedSample": {
+            "present": false
+          },
+          "effectiveDefault": {
+            "present": false
+          },
+          "draftInput": {
+            "present": false
+          },
+          "error": null
+        }
+      ]
+    },
+    {
+      "slug": "seedream-5-0-pro",
+      "variantKey": "default",
+      "exampleKey": "brief",
+      "exampleVariantKey": "default",
+      "ok": true,
+      "errors": {},
+      "urlFields": []
+    },
+    {
+      "slug": "seedream-5-0-flash",
+      "variantKey": "default",
+      "exampleKey": "brief",
+      "exampleVariantKey": "default",
+      "ok": true,
+      "errors": {},
+      "urlFields": []
+    },
+    {
+      "slug": "flux-3-klein",
+      "variantKey": "default",
+      "exampleKey": "brief",
+      "exampleVariantKey": "default",
+      "ok": true,
+      "errors": {},
+      "urlFields": []
+    },
+    {
+      "slug": "seedream-4-5",
+      "variantKey": "default",
+      "exampleKey": "brief",
+      "exampleVariantKey": "default",
+      "ok": true,
+      "errors": {},
+      "urlFields": []
+    },
+    {
+      "slug": "nano-banana",
+      "variantKey": "default",
+      "exampleKey": "brief",
+      "exampleVariantKey": "default",
+      "ok": true,
+      "errors": {},
+      "urlFields": []
+    },
+    {
+      "slug": "suno-api",
+      "variantKey": "default",
+      "exampleKey": "brief",
+      "exampleVariantKey": "default",
+      "ok": true,
+      "errors": {},
+      "urlFields": [
+        {
+          "field": "call_back_url",
+          "required": false,
+          "disabled": false,
+          "sourceSample": {
+            "present": false
+          },
+          "resolvedSample": {
+            "present": false
+          },
+          "effectiveDefault": {
+            "present": false
+          },
+          "draftInput": {
+            "present": false
+          },
+          "error": null
+        }
+      ]
+    },
+    {
+      "slug": "suno-api",
+      "variantKey": "mini",
+      "exampleKey": "brief-mini",
+      "exampleVariantKey": "mini",
+      "ok": true,
+      "errors": {},
+      "urlFields": [
+        {
+          "field": "call_back_url",
+          "required": false,
+          "disabled": false,
+          "sourceSample": {
+            "present": false
+          },
+          "resolvedSample": {
+            "present": false
+          },
+          "effectiveDefault": {
+            "present": false
+          },
+          "draftInput": {
+            "present": false
+          },
+          "error": null
+        }
+      ]
+    },
+    {
+      "slug": "suno-api",
+      "variantKey": "wild",
+      "exampleKey": "brief-wild",
+      "exampleVariantKey": "wild",
+      "ok": true,
+      "errors": {},
+      "urlFields": [
+        {
+          "field": "call_back_url",
+          "required": false,
+          "disabled": false,
+          "sourceSample": {
+            "present": false
+          },
+          "resolvedSample": {
+            "present": false
+          },
+          "effectiveDefault": {
+            "present": false
+          },
+          "draftInput": {
+            "present": false
+          },
+          "error": null
+        }
+      ]
+    },
+    {
+      "slug": "gemini-3-8-flash-tts",
+      "variantKey": "default",
+      "exampleKey": "brief",
+      "exampleVariantKey": "default",
+      "ok": true,
+      "errors": {},
+      "urlFields": []
+    },
+    {
+      "slug": "gemini-4-argon",
+      "variantKey": "default",
+      "exampleKey": "brief",
+      "exampleVariantKey": "default",
+      "ok": true,
+      "errors": {},
+      "urlFields": []
+    },
+    {
+      "slug": "gpt-6-astra",
+      "variantKey": "default",
+      "exampleKey": "brief",
+      "exampleVariantKey": "default",
+      "ok": true,
+      "errors": {},
+      "urlFields": []
+    },
+    {
+      "slug": "gpt-6-sol",
+      "variantKey": "default",
+      "exampleKey": "brief",
+      "exampleVariantKey": "default",
+      "ok": true,
+      "errors": {},
+      "urlFields": []
+    },
+    {
+      "slug": "gpt-6-luna",
+      "variantKey": "default",
+      "exampleKey": "brief",
+      "exampleVariantKey": "default",
+      "ok": true,
+      "errors": {},
+      "urlFields": []
+    },
+    {
+      "slug": "gpt-6-1-sol",
+      "variantKey": "default",
+      "exampleKey": "brief",
+      "exampleVariantKey": "default",
+      "ok": true,
+      "errors": {},
+      "urlFields": []
+    },
+    {
+      "slug": "gpt-5-6",
+      "variantKey": "sol",
+      "exampleKey": "brief",
+      "exampleVariantKey": "sol",
+      "ok": true,
+      "errors": {},
+      "urlFields": []
+    },
+    {
+      "slug": "gpt-5-6",
+      "variantKey": "terra",
+      "exampleKey": "brief-terra",
+      "exampleVariantKey": "terra",
+      "ok": true,
+      "errors": {},
+      "urlFields": []
+    },
+    {
+      "slug": "gpt-5-6",
+      "variantKey": "luna",
+      "exampleKey": "brief-luna",
+      "exampleVariantKey": "luna",
+      "ok": true,
+      "errors": {},
+      "urlFields": []
+    },
+    {
+      "slug": "claude-opus-5-5",
+      "variantKey": "default",
+      "exampleKey": "brief",
+      "exampleVariantKey": "default",
+      "ok": true,
+      "errors": {},
+      "urlFields": []
+    },
+    {
+      "slug": "claude-haiku-5-5",
+      "variantKey": "default",
+      "exampleKey": "brief",
+      "exampleVariantKey": "default",
+      "ok": true,
+      "errors": {},
+      "urlFields": []
+    },
+    {
+      "slug": "claude-opus-5",
+      "variantKey": "default",
+      "exampleKey": "brief",
+      "exampleVariantKey": "default",
+      "ok": true,
+      "errors": {},
+      "urlFields": []
+    },
+    {
+      "slug": "claude-sonnet-5-5",
+      "variantKey": "default",
+      "exampleKey": "brief",
+      "exampleVariantKey": "default",
+      "ok": true,
+      "errors": {},
+      "urlFields": []
+    },
+    {
+      "slug": "gemini-3-8-flash",
+      "variantKey": "default",
+      "exampleKey": "brief",
+      "exampleVariantKey": "default",
+      "ok": true,
+      "errors": {},
+      "urlFields": []
+    },
+    {
+      "slug": "gemini-3-1-pro",
+      "variantKey": "default",
+      "exampleKey": "brief",
+      "exampleVariantKey": "default",
+      "ok": true,
+      "errors": {},
+      "urlFields": []
+    },
+    {
+      "slug": "grok-4-7",
+      "variantKey": "default",
+      "exampleKey": "brief",
+      "exampleVariantKey": "default",
+      "ok": true,
+      "errors": {},
+      "urlFields": []
+    },
+    {
+      "slug": "kimi-k3",
+      "variantKey": "default",
+      "exampleKey": "brief",
+      "exampleVariantKey": "default",
+      "ok": true,
+      "errors": {},
+      "urlFields": []
+    },
+    {
+      "slug": "deepseek-v4-1-flash",
+      "variantKey": "default",
+      "exampleKey": "brief",
+      "exampleVariantKey": "default",
+      "ok": true,
+      "errors": {},
+      "urlFields": []
+    }
+  ],
+  "changedDuringRun": [],
+  "moduleHashes": [
+    {
+      "path": "/Users/wr/.codex/worktrees/integrate-model-release/oneaster-client/src/lib/validation.ts",
+      "bytes": 2476,
+      "sha256": "ab172e58878a3f0f8c6fc1630411cd1e0b3f337870579893a17784e40caa5b56",
+      "repository": "client",
+      "relativePath": "src/lib/validation.ts"
+    },
+    {
+      "path": "/Users/wr/.codex/worktrees/integrate-model-release/oneaster-client/src/modules/cms-model-page/content-utils.ts",
+      "bytes": 6510,
+      "sha256": "664cef34cc2fc51127af875f3e64468c01940cc1ddcb25f39a5e7f51e75f6c05",
+      "repository": "client",
+      "relativePath": "src/modules/cms-model-page/content-utils.ts"
+    },
+    {
+      "path": "/Users/wr/.codex/worktrees/integrate-model-release/oneaster-client/src/modules/cms-model-page/playground-request.ts",
+      "bytes": 3216,
+      "sha256": "d3a61575df75d586bc05c05a71bdff3555b427974c79926d719c2b6380ebea86",
+      "repository": "client",
+      "relativePath": "src/modules/cms-model-page/playground-request.ts"
+    },
+    {
+      "path": "/Users/wr/.codex/worktrees/integrate-model-release/oneaster-client/src/modules/model-content/content-paths.ts",
+      "bytes": 1375,
+      "sha256": "62b88c9e141865d4999e3c3298e731ae65aa4197fbef8d070610503ba662d1c3",
+      "repository": "client",
+      "relativePath": "src/modules/model-content/content-paths.ts"
+    },
+    {
+      "path": "/Users/wr/.codex/worktrees/integrate-model-release/oneaster-client/src/modules/model-content/index.ts",
+      "bytes": 1572,
+      "sha256": "12d010478a9b33576148b9016bff549a512fcdb626809548e95be4a6a7e91a81",
+      "repository": "client",
+      "relativePath": "src/modules/model-content/index.ts"
+    },
+    {
+      "path": "/Users/wr/.codex/worktrees/integrate-model-release/oneaster-client/src/modules/model-content/model-api-contract.ts",
+      "bytes": 8745,
+      "sha256": "bb3394d3ed2b16919355ad166afa1b6ee2f5796d8b9a9346e55f5777a8ec3e60",
+      "repository": "client",
+      "relativePath": "src/modules/model-content/model-api-contract.ts"
+    },
+    {
+      "path": "/Users/wr/.codex/worktrees/integrate-model-release/oneaster-client/src/modules/model-content/model-page-types.ts",
+      "bytes": 4164,
+      "sha256": "cd67499f6e55945f932c8f52d8556fc4d92e9aad5226973e45ef143945d22bc9",
+      "repository": "client",
+      "relativePath": "src/modules/model-content/model-page-types.ts"
+    },
+    {
+      "path": "/Users/wr/.codex/worktrees/integrate-model-release/oneaster-client/src/modules/model-content/parse-model-content.ts",
+      "bytes": 12967,
+      "sha256": "afac7e11d8ea0a0feb87e3ffc742681c0a6cbb359849e4424071bae840d56af7",
+      "repository": "client",
+      "relativePath": "src/modules/model-content/parse-model-content.ts"
+    },
+    {
+      "path": "/Users/wr/.codex/worktrees/integrate-model-release/oneaster-client/src/modules/model-content/playground-field-validation.ts",
+      "bytes": 3215,
+      "sha256": "44a1f88150a2d071312312d684ec598625bda1046699bee3dac01790c58387d1",
+      "repository": "client",
+      "relativePath": "src/modules/model-content/playground-field-validation.ts"
+    },
+    {
+      "path": "/Users/wr/.codex/worktrees/integrate-model-release/oneaster-client/src/modules/model-content/playground-json.ts",
+      "bytes": 2403,
+      "sha256": "5ca6b70af4896b47ffcf0a2498dd3ffa64c373e082225c44e9ddd4e4e147ef22",
+      "repository": "client",
+      "relativePath": "src/modules/model-content/playground-json.ts"
+    },
+    {
+      "path": "/Users/wr/.codex/worktrees/integrate-model-release/oneaster-client/src/modules/model-content/playground-validation.ts",
+      "bytes": 2142,
+      "sha256": "77ee1c143aa5282baf9e109d893ab68587e7ddf4ae0060da70918a79600bf50c",
+      "repository": "client",
+      "relativePath": "src/modules/model-content/playground-validation.ts"
+    },
+    {
+      "path": "/Users/wr/.codex/worktrees/integrate-model-release/oneaster-client/src/modules/model-content/preview-contract.ts",
+      "bytes": 838,
+      "sha256": "c29d1c03a0405e52aff5d1eb722b045c9ebad61311cbf9004ae5e11b126cfc84",
+      "repository": "client",
+      "relativePath": "src/modules/model-content/preview-contract.ts"
+    },
+    {
+      "path": "/Users/wr/.codex/worktrees/integrate-model-release/oneaster-client/src/modules/model-content/resolve-documentation-assets.ts",
+      "bytes": 2564,
+      "sha256": "3d0f172cf226696212b7f5cc2140cbdd0d970e210b2c257a9ac969ca70e65d2f",
+      "repository": "client",
+      "relativePath": "src/modules/model-content/resolve-documentation-assets.ts"
+    },
+    {
+      "path": "/Users/wr/.codex/worktrees/integrate-model-release/oneaster-client/src/modules/model-content/variant-inputs.ts",
+      "bytes": 8129,
+      "sha256": "88ce46db672b86a6fbd19ba88d6015a7452972d6be302d62588ec214f099983b",
+      "repository": "client",
+      "relativePath": "src/modules/model-content/variant-inputs.ts"
+    },
+    {
+      "path": "/Users/wr/.codex/worktrees/platform-data/oneaster-cms/releases/2026-10-23.1/manifest.json",
+      "bytes": 5765,
+      "sha256": "48f4e0ada509dde72e1c1a129916efc2ff50bec5c84c281cbb4195821643d46b",
+      "repository": "cms",
+      "relativePath": "releases/2026-10-23.1/manifest.json"
+    },
+    {
+      "path": "/Users/wr/.codex/worktrees/platform-data/oneaster-cms/scripts/fixtures/model-documentation-migration-copy.v1.json",
+      "bytes": 23370,
+      "sha256": "bfcf9fe7e9cdf809a523bf31487e27b84cf46841fb1537423888ecff16fa26fa",
+      "repository": "cms",
+      "relativePath": "scripts/fixtures/model-documentation-migration-copy.v1.json"
+    },
+    {
+      "path": "/Users/wr/.codex/worktrees/platform-data/oneaster-cms/scripts/model-release/normalize.ts",
+      "bytes": 8908,
+      "sha256": "99d4d0f0c56f5a59680129fadcb708ec7c5b0b0e0fb1d411e1f72c632a4df368",
+      "repository": "cms",
+      "relativePath": "scripts/model-release/normalize.ts"
+    },
+    {
+      "path": "/Users/wr/.codex/worktrees/platform-data/oneaster-cms/src/modules/model-content/index.ts",
+      "bytes": 860,
+      "sha256": "5c0283df5a3ef858f208f655a46167e8cff1fd54e3854543ba557076f466ab55",
+      "repository": "cms",
+      "relativePath": "src/modules/model-content/index.ts"
+    },
+    {
+      "path": "/Users/wr/.codex/worktrees/platform-data/oneaster-cms/src/modules/model-content/model-content-value.ts",
+      "bytes": 503,
+      "sha256": "7fd11ce081757c418d8edcbfbacd420b3ac6664a0f8ed51ec000ae86ac6422dd",
+      "repository": "cms",
+      "relativePath": "src/modules/model-content/model-content-value.ts"
+    },
+    {
+      "path": "/Users/wr/.codex/worktrees/platform-data/oneaster-cms/src/modules/model-content/model-page-binding.ts",
+      "bytes": 1291,
+      "sha256": "3769dcb6a442ea356ead74923e96af51ff9ea3e76137b8e79ceb6a81c314f142",
+      "repository": "cms",
+      "relativePath": "src/modules/model-content/model-page-binding.ts"
+    },
+    {
+      "path": "/Users/wr/.codex/worktrees/platform-data/oneaster-cms/src/modules/model-content/model-page-document.ts",
+      "bytes": 5347,
+      "sha256": "69ef885d8f32ca48b3bd5b701cd84a67584c1847530c262bacf236db93968558",
+      "repository": "cms",
+      "relativePath": "src/modules/model-content/model-page-document.ts"
+    },
+    {
+      "path": "/Users/wr/.codex/worktrees/platform-data/oneaster-cms/src/modules/model-content/model-page-projection.ts",
+      "bytes": 6491,
+      "sha256": "12fdf5ffea1be90204d2a67feb3e4eadc8caf17a0de022b1680501dc5f7b2db2",
+      "repository": "cms",
+      "relativePath": "src/modules/model-content/model-page-projection.ts"
+    },
+    {
+      "path": "/Users/wr/.codex/worktrees/platform-data/oneaster-cms/src/modules/model-content/model-page-rules.ts",
+      "bytes": 23707,
+      "sha256": "e58daae46ed621b7d8577f72ef871e36982e51bc954bd7bb44b696db413b1a90",
+      "repository": "cms",
+      "relativePath": "src/modules/model-content/model-page-rules.ts"
+    },
+    {
+      "path": "/Users/wr/.codex/worktrees/platform-data/oneaster-cms/src/modules/model-content/model-page-types.ts",
+      "bytes": 4060,
+      "sha256": "0cac8df1536ab19b628d616d81b9b0a68236f271b2bad3cae88bdcc63cc2256f",
+      "repository": "cms",
+      "relativePath": "src/modules/model-content/model-page-types.ts"
+    },
+    {
+      "path": "/Users/wr/.codex/worktrees/platform-data/oneaster-cms/src/modules/model-content/model-playground-json.ts",
+      "bytes": 1496,
+      "sha256": "2642a1cfc0ca19dea8fad0816af8901c8c6e0a43720bc9a38d182a2e4ecbd024",
+      "repository": "cms",
+      "relativePath": "src/modules/model-content/model-playground-json.ts"
+    },
+    {
+      "path": "/Users/wr/.codex/worktrees/platform-data/oneaster-cms/src/modules/model-content/model-variant-constraints.ts",
+      "bytes": 9031,
+      "sha256": "c40ed3b33f375a220d2967b003cecf115958508b885d7b4f3df5fb65a424810b",
+      "repository": "cms",
+      "relativePath": "src/modules/model-content/model-variant-constraints.ts"
+    }
+  ],
+  "dataHashes": [
+    {
+      "path": "/Users/wr/.codex/worktrees/platform-data/oneaster-cms/releases/2026-10-23.1/content/en.json",
+      "bytes": 580959,
+      "sha256": "ae1476b73911a8e4458143fdfac8695b431b12289a488c63c641ca0ce956bcd9",
+      "relativePath": "releases/2026-10-23.1/content/en.json"
+    }
+  ]
+}

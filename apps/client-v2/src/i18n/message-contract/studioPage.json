@@ -1,0 +1,20 @@
+{
+  "keys": [
+    "title",
+    "hub",
+    "chat",
+    "api",
+    "account",
+    "logs",
+    "copy",
+    "recent",
+    "queue",
+    "animate",
+    "input",
+    "curl",
+    "extract",
+    "noIntegration"
+  ],
+  "parameters": {},
+  "richTags": {}
+}

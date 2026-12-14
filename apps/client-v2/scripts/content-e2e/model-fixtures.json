@@ -1,0 +1,501 @@
+{
+  "orionEn": {
+    "id": "00000000-0000-4000-8000-000000000001",
+    "versionId": "00000000-0000-4000-8000-000000000101",
+    "modelId": "local-demo/demo-orion-text-v1",
+    "slug": "demo-orion-text-v1",
+    "title": "Local Demo Orion",
+    "summary": "A local integration fixture, not a real model specification or benchmark.",
+    "contentLocales": ["en", "zh", "ar", "de", "fr"],
+    "developer": {
+      "id": "00000000-0000-4000-8000-000000000201",
+      "title": "OneAster Local Demo",
+      "website": null,
+      "logo": {
+        "bindingId": "00000000-0000-4000-8000-000000000301",
+        "mediaDocumentId": "00000000-0000-4000-8000-000000001301",
+        "url": "/v1/public/media/00000000-0000-4000-8000-000000000301",
+        "mimeType": "image/png",
+        "bytes": 99,
+        "digest": "0fa29442e7fc27fda0724ed623404971aa8bc618564ff434b13dcf7fb9152b03",
+        "width": 32,
+        "height": 32,
+        "alt": "CMS developer logo"
+      }
+    },
+    "family": null,
+    "version": "v1",
+    "versionKind": "snapshot",
+    "releaseDate": null,
+    "officialUrl": null,
+    "technicalCapabilities": {
+      "inputs": ["text"],
+      "outputs": ["text"],
+      "tasks": ["chat", "coding"],
+      "features": ["tool-use"]
+    },
+    "specifications": {
+      "text": {
+        "contextWindowTokens": 32000,
+        "maxOutputTokens": 4096,
+        "parameterCountBillions": null,
+        "licenseName": null,
+        "licenseUrl": null
+      }
+    },
+    "parameterReference": null,
+    "content": {
+      "overview": {
+        "version": 1,
+        "children": [
+          {
+            "type": "paragraph",
+            "children": [
+              {
+                "type": "text",
+                "text": "Verifies independent translation publishing and server rendering."
+              }
+            ]
+          }
+        ]
+      },
+      "strengths": null,
+      "limitations": null,
+      "useCases": [],
+      "selectionAdvice": null,
+      "faq": [
+        {
+          "question": "Is this a real model?",
+          "answer": "This is a fixture in an isolated local database.",
+          "sourceUrl": null
+        }
+      ],
+      "sources": [
+        {
+          "title": "Local integration fixture, not a real model specification",
+          "url": "https://example.com",
+          "kind": "first-party",
+          "accessedAt": "2026-10-22T00:00:00.000Z",
+          "supports": ["facts"],
+          "id": "00000000-0000-4000-8000-000000000650"
+        }
+      ]
+    },
+    "showcase": [],
+    "presentation": {
+      "sortOrder": 0
+    },
+    "logo": {
+      "bindingId": "00000000-0000-4000-8000-000000000302",
+      "mediaDocumentId": "00000000-0000-4000-8000-000000001302",
+      "url": "/v1/public/media/00000000-0000-4000-8000-000000000302",
+      "mimeType": "image/png",
+      "bytes": 99,
+      "digest": "48b0476ab350322fcbcdfa0fe665ea61a56a162df900f5e0aa427d123ed1a97a",
+      "width": 32,
+      "height": 32,
+      "alt": "CMS model logo"
+    },
+    "media": {},
+    "relations": {},
+    "seo": {
+      "title": "Local Demo Orion | OneAster",
+      "description": "A local integration fixture, not a real model specification or benchmark.",
+      "allowIndex": true,
+      "canonicalPath": "/en/models/demo-orion-text-v1",
+      "image": null
+    },
+    "translations": [
+      {
+        "locale": "en",
+        "slug": "demo-orion-text-v1",
+        "canonicalPath": "/en/models/demo-orion-text-v1",
+        "allowIndex": true,
+        "updatedAt": "2026-10-22T16:10:43.216Z"
+      },
+      {
+        "locale": "zh",
+        "slug": "demo-orion-text-v1",
+        "canonicalPath": "/zh/models/demo-orion-text-v1",
+        "allowIndex": true,
+        "updatedAt": "2026-10-22T16:10:43.252Z"
+      }
+    ],
+    "updatedAt": "2026-10-22T16:10:43.216Z",
+    "tags": [],
+    "cover": null,
+    "category": {
+      "key": "text",
+      "name": "Text",
+      "id": "00000000-0000-4000-8000-000000000517"
+    },
+    "modelKind": "text",
+    "preview": null,
+    "requestExamples": [
+      {
+        "title": "JSON request",
+        "description": "Text request",
+        "flowKey": "chat.json",
+        "requestValues": {
+          "messages": [
+            {
+              "role": "user",
+              "content": "Hello"
+            }
+          ],
+          "max_tokens": 2048
+        },
+        "id": "10000000-0000-4000-8000-000000000001",
+        "recipeKeys": ["core.http", "core.anthropic", "core.responses"]
+      },
+      {
+        "title": "Streaming request",
+        "description": "Text stream",
+        "flowKey": "chat.sse",
+        "requestValues": {
+          "messages": [
+            {
+              "role": "user",
+              "content": "Hello"
+            }
+          ],
+          "max_tokens": 2048
+        },
+        "id": "10000000-0000-4000-8000-000000000002",
+        "recipeKeys": ["core.http"]
+      }
+    ],
+    "integrationGuide": null,
+    "specificationRows": []
+  },
+  "orionZh": {
+    "id": "00000000-0000-4000-8000-000000000001",
+    "versionId": "00000000-0000-4000-8000-000000000101",
+    "modelId": "local-demo/demo-orion-text-v1",
+    "slug": "demo-orion-text-v1",
+    "title": "Local Demo Orion",
+    "summary": "本地接口联调示例，不代表真实模型规格或评测。",
+    "contentLocales": ["en", "zh", "ar", "de", "fr"],
+    "developer": {
+      "id": "00000000-0000-4000-8000-000000000201",
+      "title": "OneAster Local Demo",
+      "website": null,
+      "logo": {
+        "bindingId": "00000000-0000-4000-8000-000000000301",
+        "mediaDocumentId": "00000000-0000-4000-8000-000000001301",
+        "url": "/v1/public/media/00000000-0000-4000-8000-000000000301",
+        "mimeType": "image/png",
+        "bytes": 99,
+        "digest": "0fa29442e7fc27fda0724ed623404971aa8bc618564ff434b13dcf7fb9152b03",
+        "width": 32,
+        "height": 32,
+        "alt": "CMS developer logo"
+      }
+    },
+    "family": null,
+    "version": "v1",
+    "versionKind": "snapshot",
+    "releaseDate": null,
+    "officialUrl": null,
+    "technicalCapabilities": {
+      "inputs": ["text"],
+      "outputs": ["text"],
+      "tasks": ["chat", "coding"],
+      "features": ["tool-use"]
+    },
+    "specifications": {
+      "text": {
+        "contextWindowTokens": 32000,
+        "maxOutputTokens": 4096,
+        "parameterCountBillions": null,
+        "licenseName": null,
+        "licenseUrl": null
+      }
+    },
+    "parameterReference": null,
+    "content": {
+      "overview": {
+        "version": 1,
+        "children": [
+          {
+            "type": "paragraph",
+            "children": [
+              {
+                "type": "text",
+                "text": "用于验证独立翻译发布与服务端输出。"
+              }
+            ]
+          }
+        ]
+      },
+      "strengths": null,
+      "limitations": null,
+      "useCases": [],
+      "selectionAdvice": null,
+      "faq": [
+        {
+          "question": "这是真实模型吗？",
+          "answer": "这是隔离本地数据库中的接口示例。",
+          "sourceUrl": null
+        }
+      ],
+      "sources": [
+        {
+          "title": "Local integration fixture, not a real model specification",
+          "url": "https://example.com",
+          "kind": "first-party",
+          "accessedAt": "2026-10-22T00:00:00.000Z",
+          "supports": ["facts"],
+          "id": "00000000-0000-4000-8000-000000000650"
+        }
+      ]
+    },
+    "showcase": [],
+    "presentation": {
+      "sortOrder": 0
+    },
+    "logo": {
+      "bindingId": "00000000-0000-4000-8000-000000000302",
+      "mediaDocumentId": "00000000-0000-4000-8000-000000001302",
+      "url": "/v1/public/media/00000000-0000-4000-8000-000000000302",
+      "mimeType": "image/png",
+      "bytes": 99,
+      "digest": "48b0476ab350322fcbcdfa0fe665ea61a56a162df900f5e0aa427d123ed1a97a",
+      "width": 32,
+      "height": 32,
+      "alt": "CMS model logo"
+    },
+    "media": {},
+    "relations": {},
+    "seo": {
+      "title": "Local Demo Orion | OneAster",
+      "description": "本地接口联调示例，不代表真实模型规格或评测。",
+      "allowIndex": true,
+      "canonicalPath": "/zh/models/demo-orion-text-v1",
+      "image": null
+    },
+    "translations": [
+      {
+        "locale": "en",
+        "slug": "demo-orion-text-v1",
+        "canonicalPath": "/en/models/demo-orion-text-v1",
+        "allowIndex": true,
+        "updatedAt": "2026-10-22T16:10:43.216Z"
+      },
+      {
+        "locale": "zh",
+        "slug": "demo-orion-text-v1",
+        "canonicalPath": "/zh/models/demo-orion-text-v1",
+        "allowIndex": true,
+        "updatedAt": "2026-10-22T16:10:43.252Z"
+      }
+    ],
+    "updatedAt": "2026-10-22T16:10:43.252Z",
+    "tags": [],
+    "cover": null,
+    "category": {
+      "key": "text",
+      "name": "Text",
+      "id": "00000000-0000-4000-8000-000000000517"
+    },
+    "modelKind": "text",
+    "preview": null,
+    "requestExamples": [
+      {
+        "title": "JSON request",
+        "description": "Text request",
+        "flowKey": "chat.json",
+        "requestValues": {
+          "messages": [
+            {
+              "role": "user",
+              "content": "Hello"
+            }
+          ],
+          "max_tokens": 2048
+        },
+        "id": "10000000-0000-4000-8000-000000000001",
+        "recipeKeys": ["core.http", "core.anthropic", "core.responses"]
+      },
+      {
+        "title": "Streaming request",
+        "description": "Text stream",
+        "flowKey": "chat.sse",
+        "requestValues": {
+          "messages": [
+            {
+              "role": "user",
+              "content": "Hello"
+            }
+          ],
+          "max_tokens": 2048
+        },
+        "id": "10000000-0000-4000-8000-000000000002",
+        "recipeKeys": ["core.http"]
+      }
+    ],
+    "integrationGuide": null,
+    "specificationRows": []
+  },
+  "lyraEn": {
+    "id": "00000000-0000-4000-8000-000000000002",
+    "versionId": "00000000-0000-4000-8000-000000000102",
+    "modelId": "local-demo/demo-lyra-text-v1",
+    "slug": "demo-lyra-text-v1",
+    "title": "Local Demo Lyra",
+    "summary": "A local integration fixture, not a real model specification or benchmark.",
+    "contentLocales": ["en", "zh", "ar", "de", "fr"],
+    "developer": {
+      "id": "00000000-0000-4000-8000-000000000201",
+      "title": "OneAster Local Demo",
+      "website": null,
+      "logo": null
+    },
+    "family": null,
+    "version": "v1",
+    "versionKind": "snapshot",
+    "releaseDate": null,
+    "officialUrl": null,
+    "technicalCapabilities": {
+      "inputs": ["text"],
+      "outputs": ["text"],
+      "tasks": ["chat", "coding"],
+      "features": ["tool-use"]
+    },
+    "specifications": {
+      "text": {
+        "contextWindowTokens": 32000,
+        "maxOutputTokens": 4096,
+        "parameterCountBillions": null,
+        "licenseName": null,
+        "licenseUrl": null
+      }
+    },
+    "parameterReference": null,
+    "content": {
+      "overview": {
+        "version": 1,
+        "children": [
+          {
+            "type": "paragraph",
+            "children": [
+              {
+                "type": "text",
+                "text": "Verifies independent translation publishing and server rendering."
+              }
+            ]
+          }
+        ]
+      },
+      "strengths": null,
+      "limitations": null,
+      "useCases": [],
+      "selectionAdvice": null,
+      "faq": [
+        {
+          "question": "Is this a real model?",
+          "answer": "This is a fixture in an isolated local database.",
+          "sourceUrl": null
+        }
+      ],
+      "sources": [
+        {
+          "title": "Local integration fixture, not a real model specification",
+          "url": "https://example.com",
+          "kind": "first-party",
+          "accessedAt": "2026-10-22T00:00:00.000Z",
+          "supports": ["facts"],
+          "id": "00000000-0000-4000-8000-000000000650"
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000651",
+          "title": "Lyra-Text-Generation-Extended-Context-Window-Compatibility-Reference",
+          "accessedAt": "2026-10-21T00:00:00.000Z"
+        },
+        {
+          "id": "00000000-0000-4000-8000-000000000652",
+          "title": "Lyra pricing"
+        }
+      ]
+    },
+    "showcase": [],
+    "presentation": {
+      "sortOrder": 0
+    },
+    "logo": {
+      "bindingId": "00000000-0000-4000-8000-000000000302",
+      "mediaDocumentId": "00000000-0000-4000-8000-000000001302",
+      "url": "/v1/public/media/00000000-0000-4000-8000-000000000302",
+      "mimeType": "image/png",
+      "bytes": 99,
+      "digest": "48b0476ab350322fcbcdfa0fe665ea61a56a162df900f5e0aa427d123ed1a97a",
+      "width": 32,
+      "height": 32,
+      "alt": "CMS model logo"
+    },
+    "media": {},
+    "relations": {},
+    "seo": {
+      "title": "Local Demo Lyra | OneAster",
+      "description": "A local integration fixture, not a real model specification or benchmark.",
+      "allowIndex": true,
+      "canonicalPath": "/en/models/demo-lyra-text-v1",
+      "image": null
+    },
+    "translations": [
+      {
+        "locale": "en",
+        "slug": "demo-lyra-text-v1",
+        "canonicalPath": "/en/models/demo-lyra-text-v1",
+        "allowIndex": true,
+        "updatedAt": "2026-10-22T16:10:43.283Z"
+      }
+    ],
+    "updatedAt": "2026-10-22T16:10:43.283Z",
+    "tags": [],
+    "cover": null,
+    "category": {
+      "key": "text",
+      "name": "Text",
+      "id": "00000000-0000-4000-8000-000000000517"
+    },
+    "modelKind": "text",
+    "preview": null,
+    "requestExamples": [
+      {
+        "title": "JSON request",
+        "description": "Text request",
+        "flowKey": "chat.json",
+        "requestValues": {
+          "messages": [
+            {
+              "role": "user",
+              "content": "Hello"
+            }
+          ],
+          "max_tokens": 2048
+        },
+        "id": "10000000-0000-4000-8000-000000000001",
+        "recipeKeys": ["core.http", "core.anthropic", "core.responses"]
+      },
+      {
+        "title": "Streaming request",
+        "description": "Text stream",
+        "flowKey": "chat.sse",
+        "requestValues": {
+          "messages": [
+            {
+              "role": "user",
+              "content": "Hello"
+            }
+          ],
+          "max_tokens": 2048
+        },
+        "id": "10000000-0000-4000-8000-000000000002",
+        "recipeKeys": ["core.http"]
+      }
+    ],
+    "integrationGuide": null,
+    "specificationRows": []
+  }
+}

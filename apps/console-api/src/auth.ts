@@ -20,6 +20,8 @@ import {
 export type AuthUser = {
   id: string;
   email: string;
+  username?: string | null;
+  passwordSet?: boolean;
   displayName: string;
   isPlatformAdmin: boolean;
   status: UserStatus;
@@ -524,6 +526,8 @@ export async function authenticateSession(
       sessionScope: sessions.scope,
       userId: users.id,
       email: users.email,
+      username: users.username,
+      passwordSet: users.passwordSet,
       displayName: users.displayName,
       isPlatformAdmin: users.isPlatformAdmin,
       status: users.status,
@@ -545,6 +549,8 @@ export async function authenticateSession(
   return {
     id: row.userId,
     email: row.email,
+    username: row.username,
+    passwordSet: row.passwordSet,
     displayName: row.displayName,
     isPlatformAdmin: row.isPlatformAdmin,
     status: row.status,
@@ -562,10 +568,11 @@ export async function requireOrgMember(
   userId: string,
   orgId: string,
   allowedRoles?: readonly OrgRole[],
-): Promise<{ role: OrgRole; orgKind: OrgKind; enterpriseManaged: boolean }> {
+): Promise<{ role: OrgRole; orgKind: OrgKind; enterpriseManaged: boolean; scopeId: string }> {
   const rows = await orm
     .select({
       role: orgMembers.role,
+      scopeId: orgMembers.scopeId,
       orgKind: organizations.kind,
       orgStatus: organizations.status,
       enterpriseManaged: sql<boolean>`EXISTS (
@@ -602,6 +609,7 @@ export async function requireOrgMember(
     role: member.role,
     orgKind: member.orgKind,
     enterpriseManaged: member.enterpriseManaged,
+    scopeId: member.scopeId,
   };
 }
 

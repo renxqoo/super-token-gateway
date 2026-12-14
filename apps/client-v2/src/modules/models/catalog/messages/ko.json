@@ -1,0 +1,140 @@
+{
+  "title": "모델 마켓플레이스",
+  "intro": "작업에 맞는 모델을 찾고 기능과 가격을 명확하게 비교하세요.",
+  "search": "모델 또는 제공업체 검색",
+  "provider": "제공업체",
+  "allProviders": "모든 제공업체",
+  "sortBy": "정렬 기준",
+  "capabilityFilters": "모델 기능 필터",
+  "allModels": "모든 모델",
+  "saved": "저장됨",
+  "savedQualifier": "(저장됨)",
+  "resultCount": "{count, plural, one {모델 #개} other {모델 #개}}{saved} · 미리보기 전체 {total}개",
+  "clear": "모든 필터 지우기",
+  "models": "모델 목록",
+  "noscript": "카탈로그를 검색하고 모델 세부 정보를 보려면 JavaScript를 활성화하세요.",
+  "context": "컨텍스트",
+  "maxOutput": "최대 출력",
+  "released": "출시일",
+  "input": "입력",
+  "cachedInput": "캐시된 입력",
+  "output": "출력",
+  "unpublished": "미공개",
+  "unsupported": "지원 안 됨",
+  "priceUnit": "미국 달러 / 100만 토큰",
+  "pricingNotes": {
+    "shortContext": "입력 토큰이 {limit} 개 이하일 때의 요금입니다. 캐시 저장 비용은 별도로 청구됩니다."
+  },
+  "view": "모델 보기",
+  "viewDetails": "{model} 세부 정보 보기",
+  "save": "{model} 저장",
+  "unsave": "{model} 저장 해제",
+  "noMatches": "필터와 일치하는 모델이 없습니다.",
+  "noMatchesHelp": "다른 모델 이름을 검색하거나 필터를 제거해 보세요.",
+  "noSaved": "아직 저장한 모델이 없습니다.",
+  "noSavedHelp": "모델 옆의 북마크를 눌러 현재 브라우저에 저장하세요.",
+  "previewNote": "미리보기 카탈로그입니다. 모델 매개변수와 가격은 예시 데이터이며 실제 서비스 견적이 아닙니다.",
+  "priceNote": "가격은 100만 토큰당 미국 달러로 표시됩니다.",
+  "nextTitle": "원하는 모델을 찾으셨나요?",
+  "nextText": "첫 요청을 보내는 방법을 알아보세요.",
+  "quickstart": "빠른 시작 읽기",
+  "demoNotice": "제품 미리보기용 예시 데이터이며 실제 견적이 아닙니다.",
+  "capabilities": {
+    "text": "텍스트",
+    "vision": "이미지 이해",
+    "reasoning": "추론"
+  },
+  "sort": {
+    "featured": "추천순",
+    "name": "이름: A–Z",
+    "input-asc": "입력 가격: 낮은 순",
+    "output-asc": "출력 가격: 낮은 순",
+    "context-desc": "컨텍스트: 큰 순"
+  },
+  "descriptions": {
+    "gpt41": "개발, 콘텐츠 제작, 복잡한 지시를 지원하는 범용 모델.",
+    "claudeSonnet4": "긴 글 작성, 협업 코딩, 다단계 분석.",
+    "gemini25Pro": "복잡한 문제 해결을 위한 긴 컨텍스트와 이미지 이해.",
+    "deepseekV3": "지식 작업, 정보 처리, 일상적인 코딩 지원.",
+    "qwenPlus": "글쓰기, 지식 작업, 코딩을 지원하는 다목적 모델.",
+    "gpt4oMini": "가벼운 작업 지원, 구조화된 정보 추출, 텍스트 일괄 처리."
+  },
+  "publishedSort": {
+    "order": "게시 순서",
+    "name": "이름: A–Z",
+    "updated": "최근 업데이트"
+  },
+  "publishedFilters": {
+    "task": "작업",
+    "input": "입력 형식",
+    "output": "출력 형식",
+    "capability": "기능",
+    "all": "전체",
+    "category": "분류",
+    "callable": "호출 가능"
+  },
+  "quoteMissing": "이 모델의 Core 공개 요금이 게시되지 않았습니다.",
+  "publicQuoteNotice": "Core 공개 가격은 현재 견적이며 고정 요금이 아닙니다.",
+  "publishedTasks": {
+    "chat": "텍스트 채팅",
+    "reasoning": "추론",
+    "coding": "코딩",
+    "image-generation": "이미지 생성",
+    "video-generation": "동영상 생성",
+    "speech-recognition": "음성 인식",
+    "speech-generation": "음성 생성",
+    "embedding": "임베딩",
+    "reranking": "재순위 지정",
+    "image-editing": "이미지 편집"
+  },
+  "publishedModalities": {
+    "text": "텍스트",
+    "image": "이미지",
+    "audio": "오디오",
+    "video": "동영상",
+    "vector": "벡터"
+  },
+  "publishedCapabilities": {
+    "streaming": "스트리밍",
+    "tool-use": "도구 사용",
+    "structured-output": "구조화된 출력",
+    "local-deployment": "로컬 배포",
+    "prompt-caching": "프롬프트 캐싱"
+  },
+  "publishedCategories": {
+    "text": "텍스트",
+    "image": "이미지",
+    "video": "동영상",
+    "embedding": "임베딩",
+    "audio": "오디오"
+  },
+  "loadMore": "더 불러오기",
+  "loadingMore": "불러오는 중…",
+  "noMore": "더 이상 모델이 없습니다",
+  "quoteUnit": "토큰 100만 개당 {amount} 크레딧",
+  "quoteUnavailable": "현재 Core에서 이 모델을 사용할 수 없습니다.",
+  "views": {
+    "list": "목록",
+    "table": "표"
+  },
+  "directory": {
+    "eyebrow": "ONEASTER / MODEL DIRECTORY",
+    "filterModels": "모델 필터",
+    "clearFilters": "지우기",
+    "availability": "사용 가능 여부",
+    "onlyCallable": "호출 가능한 모델만",
+    "priceNotice": "요금은 모델 상세 정보를 확인하세요.",
+    "referencePrice": "참고 가격",
+    "discount": "할인",
+    "status": "상태",
+    "noPrice": "공개 요금 없음",
+    "off": "할인",
+    "available": "호출 가능",
+    "unavailable": "사용 불가",
+    "perImage": "크레딧 / 이미지부터",
+    "perSecond": "크레딧 / 초부터",
+    "perMillion": "크레딧 / 100만 토큰",
+    "billedPerImage": "이미지당 청구",
+    "billedPerSecond": "초당 청구"
+  }
+}

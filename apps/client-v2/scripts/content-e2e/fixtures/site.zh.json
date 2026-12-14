@@ -1,0 +1,93 @@
+{
+  "version": "site-content.v1",
+  "locale": "zh",
+  "translations": [],
+  "revision": "0000000000000000000000000000000000000000000000000000000000000000",
+  "contentUpdatedAt": "2026-10-23T00:00:00.000Z",
+  "brand": {
+    "name": "OneAster",
+    "tagline": "连接 AI 模型。",
+    "logo": null
+  },
+  "title": "OneAster",
+  "description": "连接 AI 模型。",
+  "apiBaseUrl": null,
+  "header": {
+    "docsUrl": "https://docs.oneaster.ai/cn",
+    "consoleLink": {
+      "kind": "action",
+      "label": "控制台",
+      "action": "console"
+    }
+  },
+  "footer": {
+    "groups": [
+      {
+        "id": "explore",
+        "title": "探索",
+        "links": [
+          {
+            "kind": "internal",
+            "label": "平台",
+            "path": "/",
+            "anchor": "capabilities"
+          },
+          {
+            "kind": "internal",
+            "label": "模型",
+            "path": "/models"
+          }
+        ]
+      },
+      {
+        "id": "developers",
+        "title": "开发者",
+        "links": [
+          {
+            "kind": "internal",
+            "label": "文档",
+            "path": "/docs"
+          },
+          {
+            "kind": "internal",
+            "label": "快速开始",
+            "path": "/docs",
+            "anchor": "quickstart"
+          }
+        ]
+      },
+      {
+        "id": "workspace",
+        "title": "工作区",
+        "links": [
+          {
+            "kind": "action",
+            "label": "控制台",
+            "action": "console"
+          }
+        ]
+      }
+    ],
+    "copyright": "连接无限可能。",
+    "disclaimer": "Interactive demo · Sample usage and pricing"
+  },
+  "ui": {
+    "homeLabel": "OneAster 首页",
+    "skip": "跳至内容",
+    "language": "语言",
+    "openNavigation": "打开导航",
+    "closeNavigation": "关闭导航",
+    "mainNavigationLabel": "主导航",
+    "mobileNavigationLabel": "移动端导航",
+    "statusPreview": "状态预览",
+    "backToTop": "返回顶部",
+    "account": "账户",
+    "register": "注册"
+  },
+  "seo": {
+    "title": "OneAster",
+    "description": "连接 AI 模型。",
+    "canonicalPath": "/zh",
+    "allowIndex": true
+  }
+}

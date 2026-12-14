@@ -1,0 +1,140 @@
+{
+  "title": "模型广场",
+  "intro": "查找适合任务的模型，清楚比较能力与价格。",
+  "search": "搜索模型或提供商",
+  "provider": "提供商",
+  "allProviders": "所有提供商",
+  "sortBy": "排序方式",
+  "capabilityFilters": "模型能力筛选",
+  "allModels": "全部模型",
+  "saved": "已收藏",
+  "savedQualifier": "（已收藏）",
+  "resultCount": "{count} 个模型{saved} · 预览共 {total} 个",
+  "clear": "清除所有筛选",
+  "models": "模型列表",
+  "noscript": "请启用 JavaScript，以搜索模型并打开模型详情。",
+  "context": "上下文",
+  "maxOutput": "最大输出",
+  "released": "发布日期",
+  "input": "输入",
+  "cachedInput": "缓存输入",
+  "output": "输出",
+  "unpublished": "未公布",
+  "unsupported": "不支持",
+  "priceUnit": "美元 / 百万 tokens",
+  "pricingNotes": {
+    "shortContext": "输入 ≤{limit} tokens 的价格；缓存存储另计费。"
+  },
+  "view": "查看模型",
+  "viewDetails": "查看 {model} 详情",
+  "save": "收藏 {model}",
+  "unsave": "取消收藏 {model}",
+  "noMatches": "没有符合筛选条件的模型。",
+  "noMatchesHelp": "请尝试其他模型名称，或移除筛选条件。",
+  "noSaved": "还没有收藏的模型。",
+  "noSavedHelp": "点击模型旁的书签，将模型保存在当前浏览器中。",
+  "previewNote": "预览模型广场。模型参数和价格为样本数据，不代表实时服务报价。",
+  "priceNote": "价格以美元计价，单位为每百万 tokens。",
+  "nextTitle": "找到合适的模型了？",
+  "nextText": "了解如何发送你的第一个请求。",
+  "quickstart": "阅读快速开始",
+  "demoNotice": "此产品预览使用样本数据，不代表实时服务报价。",
+  "capabilities": {
+    "text": "文本",
+    "vision": "视觉",
+    "reasoning": "推理"
+  },
+  "sort": {
+    "featured": "推荐排序",
+    "name": "名称：A–Z",
+    "input-asc": "输入价格：从低到高",
+    "output-asc": "输出价格：从低到高",
+    "context-desc": "上下文：从大到小"
+  },
+  "descriptions": {
+    "gpt41": "适用于开发、内容创作和复杂指令的通用模型。",
+    "claudeSonnet4": "适用于长篇写作、协作编程和多步骤分析。",
+    "gemini25Pro": "通过长上下文和视觉理解能力处理复杂问题。",
+    "deepseekV3": "适用于知识任务、信息处理和日常编程辅助。",
+    "qwenPlus": "适用于写作、知识任务和编程辅助的通用模型。",
+    "gpt4oMini": "适用于轻量辅助、结构化提取和批量文本处理。"
+  },
+  "publishedSort": {
+    "order": "发布顺序",
+    "name": "名称：A–Z",
+    "updated": "最近更新"
+  },
+  "publishedFilters": {
+    "task": "任务",
+    "input": "输入类型",
+    "output": "输出类型",
+    "capability": "能力",
+    "all": "全部",
+    "category": "主要分类",
+    "callable": "可调用"
+  },
+  "quoteMissing": "业务服务尚未公布此模型的公开报价。",
+  "publicQuoteNotice": "业务服务公开价格为当前报价，并非锁定价格。",
+  "publishedTasks": {
+    "chat": "文本对话",
+    "reasoning": "推理",
+    "coding": "编程",
+    "image-generation": "图像生成",
+    "video-generation": "视频生成",
+    "speech-recognition": "语音识别",
+    "speech-generation": "语音生成",
+    "embedding": "向量嵌入",
+    "reranking": "重排序",
+    "image-editing": "图像编辑"
+  },
+  "publishedModalities": {
+    "text": "文本",
+    "image": "图像",
+    "audio": "音频",
+    "video": "视频",
+    "vector": "向量"
+  },
+  "publishedCapabilities": {
+    "streaming": "流式输出",
+    "tool-use": "工具调用",
+    "structured-output": "结构化输出",
+    "local-deployment": "本地部署",
+    "prompt-caching": "提示词缓存"
+  },
+  "publishedCategories": {
+    "text": "文本",
+    "image": "图像",
+    "video": "视频",
+    "embedding": "向量模型",
+    "audio": "音频"
+  },
+  "loadMore": "加载更多",
+  "loadingMore": "加载中…",
+  "noMore": "没有更多模型了",
+  "quoteUnit": "每百万 Token {amount} 积分",
+  "quoteUnavailable": "此模型目前无法通过 Core 调用。",
+  "views": {
+    "list": "列表",
+    "table": "表格"
+  },
+  "directory": {
+    "eyebrow": "ONEASTER / MODEL DIRECTORY",
+    "filterModels": "筛选模型",
+    "clearFilters": "清除",
+    "availability": "可用性",
+    "onlyCallable": "仅显示可调用",
+    "priceNotice": "报价以模型详情为准。",
+    "referencePrice": "参考价格",
+    "discount": "折扣",
+    "status": "状态",
+    "noPrice": "暂无公开报价",
+    "off": "OFF",
+    "available": "可调用",
+    "unavailable": "不可调用",
+    "perImage": "积分 / 张起",
+    "perSecond": "积分 / 秒起",
+    "perMillion": "积分 / 100 万 tokens",
+    "billedPerImage": "按张计费",
+    "billedPerSecond": "按秒计费"
+  }
+}

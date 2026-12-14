@@ -1,0 +1,18 @@
+{
+  "keys": [
+    "search",
+    "theme",
+    "models",
+    "explore",
+    "text",
+    "image",
+    "video",
+    "audio",
+    "all",
+    "endpoint",
+    "copied",
+    "directory"
+  ],
+  "parameters": {},
+  "richTags": {}
+}

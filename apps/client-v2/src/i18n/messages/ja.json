@@ -1,0 +1,72 @@
+{
+  "siteHeader": {
+    "console": "コンソール",
+    "register": "新規登録",
+    "account": "アカウント"
+  },
+  "mainNavigation": {
+    "platform": "プラットフォーム",
+    "models": "モデル",
+    "quickstart": "クイックスタート",
+    "docs": "ドキュメント"
+  },
+  "brandLine": "AIモデルを、ひとつにつなぐ。",
+  "explore": "探す",
+  "developers": "開発者",
+  "workspace": "ワークスペース",
+  "platform": "プラットフォーム",
+  "models": "モデル",
+  "docs": "ドキュメント",
+  "quickstart": "クイックスタート",
+  "statusPreview": "ステータスのプレビュー",
+  "copyright": "可能性をつなぐ。",
+  "demoLabel": "操作デモ · 使用量と料金のサンプル",
+  "backToTop": "ページの先頭へ",
+  "language": "言語",
+  "skip": "コンテンツへ移動",
+  "openNavigation": "ナビゲーションを開く",
+  "closeNavigation": "ナビゲーションを閉じる",
+  "mainNavigationLabel": "メインナビゲーション",
+  "mobileNavigationLabel": "モバイルナビゲーション",
+  "homeLabel": "OneAster ホーム",
+  "console": "コンソール",
+  "dates": {
+    "months": {
+      "1": "1月",
+      "2": "2月",
+      "3": "3月",
+      "4": "4月",
+      "5": "5月",
+      "6": "6月",
+      "7": "7月",
+      "8": "8月",
+      "9": "9月",
+      "10": "10月",
+      "11": "11月",
+      "12": "12月"
+    },
+    "short": "{month}{day}日",
+    "full": "{year}年{month}{day}日"
+  },
+  "languageLoadError": "言語を読み込めませんでした。もう一度お試しください。",
+  "notifications": "通知",
+  "dismissNotification": "通知を閉じる",
+  "contentFeedback": {
+    "unavailableTitle": "コンテンツを読み込めません",
+    "unavailableDescription": "サービスを一時的に利用できません。しばらくしてから再試行してください。",
+    "emptyTitle": "まだコンテンツがありません",
+    "emptyDescription": "公開済みのコンテンツはまだありません。利用可能なモデルをご覧ください。",
+    "notFoundTitle": "ページが見つかりません",
+    "notFoundDescription": "リンクが変更されたか、コンテンツが公開されなくなった可能性があります。",
+    "retry": "再試行",
+    "retrying": "再試行中…",
+    "browseModels": "モデルを見る",
+    "backHome": "ホームに戻る"
+  },
+  "announcements": {
+    "label": "お知らせ",
+    "close": "お知らせを閉じる",
+    "previous": "前のお知らせ",
+    "next": "次のお知らせ"
+  }
+}

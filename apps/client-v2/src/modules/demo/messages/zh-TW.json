@@ -1,0 +1,58 @@
+{
+  "playgroundPreview": {
+    "kicker": "統一端點 / 本機模擬",
+    "intro": "切換模型以查看請求和範例回應，端點與 API 金鑰保持一致。",
+    "replay": "重播範例",
+    "notice": "範例提示：說明統一 AI API 的價值。回應、耗時、用量與費用均為本機範例，未連接實際模型服務。",
+    "modelLabel": "選擇範例模型"
+  },
+  "statusPreview": {
+    "kicker": "服務狀態 / 預覽",
+    "intro": "尚未連接即時監控。這是狀態頁面預覽。",
+    "monitoring": "未連接即時監控",
+    "notice": "此預覽不進行健康檢查，也不代表供應商的可用狀態。"
+  },
+  "titles": {
+    "playground": "體驗統一模型存取",
+    "status": "服務狀態",
+    "close": "關閉對話方塊"
+  },
+  "copySuccess": "已複製到剪貼簿",
+  "copyFailure": "無法複製，請手動選取文字複製。",
+  "labels": {
+    "name": "名稱",
+    "apiKey": "API 金鑰",
+    "usedBudget": "用量 / 預算",
+    "status": "狀態",
+    "active": "啟用",
+    "model": "模型",
+    "tokens": "Token 數",
+    "latency": "延遲",
+    "cost": "費用",
+    "success": "成功",
+    "tokensUsed": "已用 Token",
+    "spend": "支出",
+    "share": "占比",
+    "inputTokens": "輸入 Token",
+    "outputTokens": "輸出 Token",
+    "inputRate": "輸入 / 百萬 tokens",
+    "outputRate": "輸出 / 百萬 tokens",
+    "sampleCredential": "範例憑證",
+    "responseTime": "回應時間",
+    "sampleCost": "範例費用",
+    "requesting": "請求中 · 本機模擬",
+    "responseOk": "200 OK · 模擬回應",
+    "preparing": "正在準備範例回應…",
+    "application": "你的應用程式",
+    "gateway": "統一閘道",
+    "oneEndpoint": "統一端點",
+    "oneFormat": "統一請求格式",
+    "selectedModel": "所選模型"
+  },
+  "responses": {
+    "gpt41": "透過一個 API 將應用程式連接到多個模型。沿用熟悉的整合方式，在同一個工作區管理金鑰、用量與支出。",
+    "claude": "統一 API 將模型存取整合到一起。為每個任務選擇模型、整理專案金鑰，無需切換工具即可掌握用量。",
+    "gemini": "只需連接一次，即可用一致的請求格式探索不同模型。共享工作區讓請求活動、API 金鑰與費用一目瞭然。"
+  },
+  "endpointCopied": "已複製範例基底網址，請替換為實際端點。"
+}

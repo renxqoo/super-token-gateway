@@ -1,0 +1,116 @@
+{
+  "contractVersion": "oneaster-public.v3",
+  "locale": "en",
+  "revision": "7f1ceb31c5dd651f30cc3f4ed34b0e442647960577be15ce7f878b30dbc87e3c",
+  "data": {
+    "model": {
+      "id": "19df8956-167f-4d6c-abed-5f34f04b5b8d",
+      "versionId": "a2a44341-aea1-4dac-8ed6-b921341739da",
+      "modelId": "fixture-image-generate",
+      "slug": "fixture-image-generate",
+      "title": "Isolated model",
+      "summary": "Isolated contract fixture",
+      "version": null,
+      "versionKind": null,
+      "releaseDate": null,
+      "officialUrl": null,
+      "modelKind": "image",
+      "contentLocales": ["en"],
+      "developer": null,
+      "family": null,
+      "tags": [],
+      "technicalCapabilities": {
+        "inputs": ["text", "image"],
+        "outputs": ["image"],
+        "tasks": ["image-generation", "image-editing"],
+        "features": []
+      },
+      "specifications": {},
+      "parameterReference": null,
+      "content": {
+        "useCases": []
+      },
+      "showcase": [
+        {
+          "id": "d03105f0-6d31-47e9-a71b-2eeca42b8e5f",
+          "key": "synthetic-contract-work",
+          "title": "Synthetic image.generate contract fixture",
+          "description": "",
+          "mediaType": "image",
+          "media": "84524ed9-69e4-45b8-821d-ca55c30cc8f3",
+          "poster": null,
+          "alt": "Isolated generated pattern",
+          "outputText": null,
+          "usage": "remix",
+          "previewContext": null,
+          "recipe": {
+            "operation": "image.generate",
+            "prompt": "  A silver portrait\n银色肖像  ",
+            "settings": {
+              "resolution": "2K",
+              "aspectRatio": "16:9"
+            },
+            "references": []
+          },
+          "recipeHash": "615785b6a13d3d20e6c0bc0a303d4627bcfa01a5cbbe45e05499c12d3362b39f",
+          "reuseNotice": "Isolated test notice",
+          "provenance": {
+            "kind": "illustration",
+            "sourceLabel": "Test fixture; no real rights or trial evidence",
+            "sourceUrl": null,
+            "createdAt": null
+          }
+        }
+      ],
+      "presentation": {
+        "sortOrder": 0
+      },
+      "cover": null,
+      "logo": null,
+      "media": {
+        "showcase.d03105f0-6d31-47e9-a71b-2eeca42b8e5f.media": {
+          "bindingId": "84524ed9-69e4-45b8-821d-ca55c30cc8f3",
+          "mediaDocumentId": "2fe892c0-59e1-4e76-9cc4-1f0e6dbc7e24",
+          "url": "http://127.0.0.1:55446/v1/public/media/84524ed9-69e4-45b8-821d-ca55c30cc8f3",
+          "mimeType": "image/png",
+          "bytes": 104,
+          "digest": "eb1770b269eeb13312fa43f25cdaed685c799469bf6acf1e2c726ee1e1c8a294",
+          "width": 16,
+          "height": 12,
+          "alt": "Isolated generated pattern"
+        }
+      },
+      "relations": {},
+      "seo": {
+        "title": "Isolated model",
+        "description": "Isolated contract fixture",
+        "canonicalPath": "/en/models/fixture-image-generate",
+        "allowIndex": true,
+        "image": null
+      },
+      "translations": [
+        {
+          "locale": "en",
+          "slug": "fixture-image-generate",
+          "canonicalPath": "/en/models/fixture-image-generate",
+          "updatedAt": "2026-11-12T03:49:13.898Z",
+          "allowIndex": true
+        }
+      ],
+      "updatedAt": "2026-11-12T03:49:13.898Z",
+      "category": {
+        "key": "image",
+        "name": "Image",
+        "id": "00000000-0000-4000-8000-000000000517"
+      },
+      "preview": null,
+      "requestExamples": [],
+      "integrationGuide": null,
+      "specificationRows": []
+    },
+    "related": [],
+    "variants": [],
+    "comparisons": [],
+    "comparisonDimensions": []
+  }
+}

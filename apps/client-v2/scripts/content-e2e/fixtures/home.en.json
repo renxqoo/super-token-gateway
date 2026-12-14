@@ -1,0 +1,296 @@
+{
+  "hero": {
+    "title": "One AI API for image, video and LLM models",
+    "description": "Compare models, manage your API keys and track usage in one place.",
+    "accent": "image, video and LLM models",
+    "primaryLink": {
+      "kind": "action",
+      "label": "Get an API key",
+      "action": "console"
+    },
+    "secondaryLink": {
+      "kind": "internal",
+      "label": "Explore models",
+      "path": "/models"
+    }
+  },
+  "discovery": {
+    "title": "AI models to get started with",
+    "description": "Explore text, image, video and audio models by task.",
+    "groups": [
+      {
+        "kind": "text",
+        "models": ["00000000-0000-4000-8000-000000000010", "00000000-0000-4000-8000-000000000001"]
+      },
+      {
+        "kind": "image",
+        "models": ["00000000-0000-4000-8000-000000000011"]
+      },
+      {
+        "kind": "video",
+        "models": ["00000000-0000-4000-8000-000000000012", "00000000-0000-4000-8000-000000000016"]
+      },
+      {
+        "kind": "audio",
+        "models": ["00000000-0000-4000-8000-000000000013", "00000000-0000-4000-8000-000000000014"]
+      }
+    ],
+    "allModelsLink": {
+      "kind": "internal",
+      "label": "View all models",
+      "path": "/models"
+    }
+  },
+  "unifiedApi": {
+    "title": "Why build with a unified AI API",
+    "items": [
+      {
+        "id": "8ee1dd75-2f5c-51d8-bb5d-ca8028fc36c0",
+        "title": "Choose the right model for each task",
+        "description": "Compare the inputs and outputs each model supports before you build."
+      },
+      {
+        "id": "b4b53048-f4c1-5a7f-8e7f-5f048b178558",
+        "title": "Work across modalities",
+        "description": "Connect a conversation, an image and a video in one workflow."
+      },
+      {
+        "id": "afd175ff-c9d1-51e8-a479-3b178d93a55e",
+        "title": "Manage keys and usage together",
+        "description": "Create a key for each application and follow requests in the console."
+      }
+    ]
+  },
+  "benefits": {
+    "title": "Why choose OneAster",
+    "items": [
+      {
+        "id": "05e5274f-3516-5ee1-a522-d0639d8067a4",
+        "title": "Explore the model catalog",
+        "description": "Filter by provider, input and task to find the models that fit."
+      },
+      {
+        "id": "593b40a8-de9d-5368-8aa2-cba725afc993",
+        "title": "Understand your costs",
+        "description": "Check the billing unit for each model and review usage by request."
+      },
+      {
+        "id": "93972d6d-3397-5af2-8455-4292a571b0fe",
+        "title": "Pay as you go",
+        "description": "Review published rates in Credits before making an API call."
+      }
+    ]
+  },
+  "providers": {
+    "title": "Browse providers",
+    "groups": [
+      {
+        "developer": "00000000-0000-4000-8000-000000000203",
+        "models": ["00000000-0000-4000-8000-000000000017"]
+      },
+      {
+        "developer": "00000000-0000-4000-8000-000000000202",
+        "models": ["00000000-0000-4000-8000-000000000010"]
+      },
+      {
+        "developer": "00000000-0000-4000-8000-000000000201",
+        "models": ["00000000-0000-4000-8000-000000000001"]
+      },
+      {
+        "developer": "00000000-0000-4000-8000-000000000204",
+        "models": ["00000000-0000-4000-8000-000000000011"]
+      }
+    ]
+  },
+  "walkthrough": {
+    "title": "Make your first API call",
+    "docsLabel": "Read API documentation",
+    "steps": [
+      {
+        "id": "35e6c82b-108b-5cb6-8115-6493e4bdbd0a",
+        "action": "createKey",
+        "title": "Create an API key",
+        "body": "Create a key in the console and keep it in an environment variable.",
+        "screenshot": {
+          "collection": "media",
+          "id": "00000000-0000-4000-8000-000000000803"
+        },
+        "alt": "Create an API key"
+      },
+      {
+        "id": "7d955793-13f9-59e5-a6a1-149d74b25d29",
+        "action": "findModelId",
+        "title": "Choose a model ID",
+        "body": "Copy the exact model ID from its detail page.",
+        "screenshot": {
+          "collection": "media",
+          "id": "00000000-0000-4000-8000-000000000804"
+        },
+        "alt": "Choose a model ID"
+      },
+      {
+        "id": "da12954f-aa1e-5629-9188-5210b8b57348",
+        "action": "setBaseUrl",
+        "title": "Set the base URL",
+        "body": "Use the endpoint and protocol listed in the integration guide.",
+        "screenshot": {
+          "collection": "media",
+          "id": "00000000-0000-4000-8000-000000000803"
+        },
+        "alt": "Set the base URL"
+      },
+      {
+        "id": "5cd85d2b-92b5-594c-b13c-1240307b3118",
+        "action": "sendRequest",
+        "title": "Send a request",
+        "body": "Choose a language, copy the request and inspect the result.",
+        "screenshot": {
+          "collection": "media",
+          "id": "00000000-0000-4000-8000-000000000804"
+        },
+        "alt": "Send a request"
+      },
+      {
+        "id": "5aaa49a2-b40a-5eff-9879-2214744b73ea",
+        "action": "reviewUsage",
+        "title": "Review usage",
+        "body": "Find the request in your console and check the units billed.",
+        "screenshot": {
+          "collection": "media",
+          "id": "00000000-0000-4000-8000-000000000803"
+        },
+        "alt": "Review usage"
+      }
+    ]
+  },
+  "apiExamples": {
+    "title": "API request examples",
+    "description": "Start with a working request for your task.",
+    "languageIntro": "Choose a language and copy the complete example.",
+    "items": [
+      {
+        "kind": "text",
+        "model": "00000000-0000-4000-8000-000000000010"
+      },
+      {
+        "kind": "image",
+        "model": "00000000-0000-4000-8000-000000000011"
+      },
+      {
+        "kind": "video",
+        "model": "00000000-0000-4000-8000-000000000012"
+      },
+      {
+        "kind": "audio",
+        "model": "00000000-0000-4000-8000-000000000013"
+      }
+    ],
+    "primaryLink": {
+      "kind": "action",
+      "action": "console",
+      "section": "keys",
+      "label": "Get API key"
+    }
+  },
+  "pricing": {
+    "title": "Pricing and discounts",
+    "description": "Compare rates in Credits for the same billing unit.",
+    "pricingLink": {
+      "kind": "internal",
+      "label": "View pricing",
+      "path": "/pricing"
+    }
+  },
+  "news": {
+    "title": "Follow the latest news",
+    "description": "New models, API changes and product notes from OneAster."
+  },
+  "faq": {
+    "title": "Frequently asked questions",
+    "items": [
+      {
+        "id": "4f4f7836-2b7f-5926-8e1a-3974ad600e67",
+        "question": "Where can I find a model ID?",
+        "answer": {
+          "version": 1,
+          "children": [
+            {
+              "type": "paragraph",
+              "children": [
+                {
+                  "text": "Open a model in the catalog and copy its API identifier.",
+                  "type": "text"
+                }
+              ]
+            }
+          ]
+        }
+      }
+    ]
+  },
+  "closing": {
+    "title": "Choose a model and start building",
+    "description": "Find your model, get an API key and make your first call.",
+    "primaryLink": {
+      "kind": "action",
+      "label": "Get an API key",
+      "action": "console"
+    },
+    "secondaryLink": {
+      "kind": "external",
+      "label": "Read API documentation",
+      "url": "https://docs.oneaster.ai/"
+    }
+  },
+  "seo": {
+    "title": "AI models, connected.",
+    "description": "Switch models, manage API keys, and track costs in one place.",
+    "canonicalPath": "/en",
+    "allowIndex": true
+  },
+  "explore": {
+    "title": "Explore more",
+    "items": [
+      {
+        "id": "10000000-0000-4000-8000-000000000000",
+        "title": "Browse models",
+        "description": "Compare model capabilities.",
+        "link": {
+          "label": "Explore models",
+          "kind": "internal",
+          "path": "/models"
+        }
+      },
+      {
+        "id": "10000000-0000-4000-8000-000000000001",
+        "title": "Read the documentation",
+        "description": "Find integration guides.",
+        "link": {
+          "label": "Read API documentation",
+          "kind": "external",
+          "url": "https://docs.oneaster.ai/en"
+        }
+      },
+      {
+        "id": "10000000-0000-4000-8000-000000000002",
+        "title": "Review pricing",
+        "description": "Compare billing units.",
+        "link": {
+          "label": "View pricing",
+          "kind": "internal",
+          "path": "/pricing"
+        }
+      },
+      {
+        "id": "10000000-0000-4000-8000-000000000003",
+        "title": "Follow the latest news",
+        "description": "Read product notes.",
+        "link": {
+          "label": "Read the blog",
+          "kind": "internal",
+          "path": "/blog"
+        }
+      }
+    ]
+  }
+}

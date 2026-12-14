@@ -35,7 +35,15 @@ import { createAdminAuthRoutes, createClientAuthRoutes } from "./routes/auth.ts"
 import { createMarketplaceAndBillingRoutes } from "./routes/marketplace-billing.ts";
 import { createClientParityRoutes } from "./routes/client-parity.ts";
 import { createClientPlaygroundRoutes } from "./routes/client-playground.ts";
+import { createClientInvoiceRoutes } from "./routes/invoices.ts";
+import { createReceivedInvitationRoutes } from "./routes/org-received-invitations.ts";
 import { createOrgAndBillingAccountRoutes } from "./routes/orgs.ts";
+import { createPaymentCheckoutRoutes } from "./routes/payment-checkout.ts";
+import { createClientSupportRoutes } from "./routes/support.ts";
+import { createObjectStorage } from "./integrations/object-storage.ts";
+import { createOAuthProviderRegistry } from "./integrations/oauth-providers.ts";
+import { createPaymentProviderRegistry } from "./integrations/payment-providers.ts";
+import { createSystemSettingsStore } from "./integrations/settings-store.ts";
 import {
   createClientPointPurchaseRoutes,
   createPointPaymentIntegrationRoutes,
@@ -191,6 +199,11 @@ export function createConsoleRuntime(options: ConsoleRuntimeOptions) {
   });
   const peerIpMap = new WeakMap<Request, string>();
 
+  const settings = createSystemSettingsStore(db, orm, config);
+  const storage = createObjectStorage(settings);
+  const oauth = createOAuthProviderRegistry(settings);
+  const payments = createPaymentProviderRegistry(settings);
+
   const deps: ConsoleDeps = {
     config,
     db,
@@ -198,6 +211,10 @@ export function createConsoleRuntime(options: ConsoleRuntimeOptions) {
     gateway,
     sync,
     loginLimiter,
+    settings,
+    storage,
+    oauth,
+    payments,
   };
 
   const clientApp = new Hono<ConsoleEnv>();
@@ -223,8 +240,12 @@ export function createConsoleRuntime(options: ConsoleRuntimeOptions) {
   attachConsolePortal(clientApp, "client");
   clientApp.route("/api/v1/auth", createClientAuthRoutes(deps));
   clientApp.route("/api/v1/enterprise-applications", createEnterpriseApplicationRoutes(deps));
+  clientApp.route("/api/v1", createReceivedInvitationRoutes(deps));
   clientApp.route("/api/v1", createOrgAndBillingAccountRoutes(deps));
   clientApp.route("/api/v1", createClientPointPurchaseRoutes(deps));
+  clientApp.route("/api/v1", createPaymentCheckoutRoutes(deps));
+  clientApp.route("/api/v1", createClientInvoiceRoutes(deps));
+  clientApp.route("/api/v1/support", createClientSupportRoutes(deps));
   clientApp.route("/api/v1", createApiKeyRoutes(deps));
   clientApp.route("/api/v1", createEnterpriseAllocationRoutes(deps));
   clientApp.route("/api/v1", createEnterpriseReportingRoutes(deps));
@@ -351,8 +372,9 @@ export function createConsoleRuntime(options: ConsoleRuntimeOptions) {
     },
 
     async deliverMailOnce() {
-      if (!config.mail) return 0;
-      return deliverConsoleMail(db, config.mail, options.mailFetch, stopController.signal);
+      const mail = await settings.resolveRuntimeMail();
+      if (!mail) return 0;
+      return deliverConsoleMail(db, mail, options.mailFetch, stopController.signal);
     },
 
     async start(): Promise<void> {
@@ -366,11 +388,11 @@ export function createConsoleRuntime(options: ConsoleRuntimeOptions) {
       }
       stopController = new AbortController();
       running = true;
-      const mail = config.mail;
-      if (mail)
-        schedule(5_000, "mail_delivery_failed", () =>
-          deliverConsoleMail(db, mail, options.mailFetch, stopController.signal),
-        );
+      schedule(5_000, "mail_delivery_failed", async () => {
+        const mail = await settings.resolveRuntimeMail();
+        if (!mail) return 0;
+        return deliverConsoleMail(db, mail, options.mailFetch, stopController.signal);
+      });
       schedule(config.reconcileIntervalMs, "reconcile_failed", () =>
         sync.reconcilePending(stopController.signal),
       );

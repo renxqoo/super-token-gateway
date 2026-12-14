@@ -1,0 +1,23 @@
+{
+  "modelsLabel": "允許的模型",
+  "chooseModels": "選擇模型",
+  "selectedModels": "已選擇 {count} 個模型",
+  "moreModels": "另 {count} 個",
+  "removeModel": "移除 {model}",
+  "modelHelp": "不選表示允許所有模型，也可選擇最多 50 個模型",
+  "pickerTitle": "選擇允許的模型",
+  "back": "返回建立金鑰",
+  "search": "搜尋模型 ID",
+  "onlySelected": "全選",
+  "clearSelection": "清空已選",
+  "confirmSelection": "確認選擇（{count}）",
+  "selectionCount": "已選 {count}",
+  "loading": "正在載入模型…",
+  "empty": "目前沒有可選模型。",
+  "noMatches": "找不到符合的模型。",
+  "available": "目前可用",
+  "unavailable": "暫時無法使用",
+  "limit": "最多可選 50 個模型。如需選擇其他模型，請先移除一個已選模型。",
+  "budgetCharacters": "請輸入數字，最多支援 4 位小數，例如 10.5",
+  "budgetInvalid": "請輸入大於 0 且不超過錢包餘額的金額，最多 4 位小數；留空則不設上限"
+}

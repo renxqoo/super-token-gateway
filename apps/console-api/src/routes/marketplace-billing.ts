@@ -72,7 +72,14 @@ export function createMarketplaceAndBillingRoutes(deps: ConsoleDeps) {
     }
     const operation = c.req.query("operation")?.trim();
     const search = c.req.query("search")?.trim().toLowerCase();
-    const billingAccountIdParam = parseBillingAccountFilter(c, "capability", "operation", "search");
+    const includeAllOperations = c.req.query("include_all_operations") === "true";
+    const billingAccountIdParam = parseBillingAccountFilter(
+      c,
+      "capability",
+      "operation",
+      "search",
+      "include_all_operations",
+    );
 
     const { overrides, exactPrices, accountCurrency, pointsAccountId } =
       await readMarketplaceAccountPricing(
@@ -146,6 +153,22 @@ export function createMarketplaceAndBillingRoutes(deps: ConsoleDeps) {
         exactPricesById: exactPrices,
         pointQuote: pointQuotes.get(`${m.name}\0${primaryOp}`),
       });
+      const pricingByOp: Record<string, ReturnType<typeof resolveMarketplacePricing>> | undefined =
+        includeAllOperations ? {} : undefined;
+      if (pricingByOp) {
+        for (const op of m.operations) {
+          pricingByOp[op] = resolveMarketplacePricing({
+            modelName: m.name,
+            operation: op,
+            currency: m.marketPrice?.currency ?? "USD",
+            accountCurrency,
+            listRates: m.marketPrice?.rates ?? {},
+            overrides,
+            exactPricesById: exactPrices,
+            pointQuote: pointQuotes.get(`${m.name}\0${op}`),
+          });
+        }
+      }
       return {
         name: m.name,
         display_name: m.displayName,
@@ -156,7 +179,9 @@ export function createMarketplaceAndBillingRoutes(deps: ConsoleDeps) {
         max_output_tokens: m.maxOutputTokens,
         operations: m.operations,
         tags: m.tags,
+        catalog_metadata: m.catalogMetadata ?? {},
         pricing,
+        ...(pricingByOp ? { pricing_by_operation: pricingByOp } : {}),
       };
     });
 
@@ -235,6 +260,7 @@ export function createMarketplaceAndBillingRoutes(deps: ConsoleDeps) {
       max_output_tokens: m.maxOutputTokens,
       operations,
       tags: m.tags,
+      catalog_metadata: m.catalogMetadata ?? {},
       pricing: pricingByOperation[operations[0] ?? "chat"] ?? null,
       pricing_by_operation: pricingByOperation,
       sdk_snippets: buildSdkSnippets(deps.config.gatewayPublicUrl, m.name, operations),
@@ -397,9 +423,11 @@ export function createMarketplaceAndBillingRoutes(deps: ConsoleDeps) {
       limit: String(limit),
       offset: String(offset),
     })) as { items?: Record<string, unknown>[]; total?: number; limit?: number; offset?: number };
-    const sanitized = (raw.items ?? []).map((item) =>
-      sanitizeCustomerCharge(item, billingAccountId),
-    );
+    const modelFilter = c.req.query("model")?.trim();
+    const rawItems = modelFilter
+      ? (raw.items ?? []).filter((item) => item.model === modelFilter)
+      : (raw.items ?? []);
+    const sanitized = rawItems.map((item) => sanitizeCustomerCharge(item, billingAccountId));
     const memberById = billingAccount.enterpriseManaged
       ? await resolveEnterpriseMemberDirectory(
           deps.db,
@@ -467,12 +495,16 @@ export function createMarketplaceAndBillingRoutes(deps: ConsoleDeps) {
   ) {
     const from = parseIsoDateParam(c.req.query("from"), "from");
     const to = parseIsoDateParam(c.req.query("to"), "to");
+    const model = c.req.query("model")?.trim();
+    const apiKeyId = c.req.query("api_key_id")?.trim();
     return and(
       eq(usageDailyRollups.billingAccountId, billingAccountId),
       eq(usageDailyRollups.currency, currency),
       memberUsageScope(usageDailyRollups.apiKeyId, memberId),
       from ? gte(usageDailyRollups.bucketDay, from) : undefined,
       to ? lte(usageDailyRollups.bucketDay, to) : undefined,
+      model ? eq(usageDailyRollups.model, model) : undefined,
+      apiKeyId ? eq(usageDailyRollups.apiKeyId, apiKeyId) : undefined,
     );
   }
 
@@ -536,6 +568,8 @@ export function createMarketplaceAndBillingRoutes(deps: ConsoleDeps) {
     if (granularity === "hour") {
       const from = parseIsoDatetimeParam(c.req.query("from"), "from");
       const to = parseIsoDatetimeParam(c.req.query("to"), "to");
+      const model = c.req.query("model")?.trim();
+      const apiKeyId = c.req.query("api_key_id")?.trim();
       const conds: DrizzleSQL[] = [
         eq(usageHourlyRollups.billingAccountId, billingAccountId),
         eq(usageHourlyRollups.currency, billingAccount.currency),
@@ -544,6 +578,8 @@ export function createMarketplaceAndBillingRoutes(deps: ConsoleDeps) {
       if (memberScope) conds.push(memberScope);
       if (from) conds.push(gte(usageHourlyRollups.bucketHour, from));
       if (to) conds.push(lte(usageHourlyRollups.bucketHour, to));
+      if (model) conds.push(eq(usageHourlyRollups.model, model));
+      if (apiKeyId) conds.push(eq(usageHourlyRollups.apiKeyId, apiKeyId));
       const rows = await deps.orm
         .select({
           bucket: usageHourlyRollups.bucketHour,

@@ -1,0 +1,163 @@
+{
+  "dashboard": {
+    "eyebrow": "작업 공간을 한눈에",
+    "title": "대시보드"
+  },
+  "usage": {
+    "eyebrow": "모든 토큰을 빠짐없이",
+    "title": "사용량 및 활동",
+    "requests": "요청 내역",
+    "count": "{count, plural, =0 {필터에 맞는 요청이 없습니다} one {조건에 맞는 요청 #개} other {조건에 맞는 요청 #개}}",
+    "note": "데모 활동 · 시간은 UTC로 표시 · 모든 페이지에서 조건에 맞는 요청이 내보내기에 포함됩니다."
+  },
+  "balance": {
+    "label": "사용 가능한 잔액",
+    "hint": "하나의 잔액으로 모든 모델을, 언제든 시작하세요.",
+    "add": "크레딧 충전"
+  },
+  "metrics": {
+    "requests": "총 요청 수",
+    "tokens": "사용한 토큰",
+    "spend": "총 지출",
+    "success": "성공률",
+    "period": "지난 {days}일 동안",
+    "tokensHint": "입력 및 출력 토큰 합계",
+    "spendHint": "사용한 만큼만 결제",
+    "latency": "평균 응답 시간 {seconds}초"
+  },
+  "filters": {
+    "date": "날짜 범위",
+    "days": "최근 {days}일",
+    "model": "모델로 필터링",
+    "status": "상태로 필터링",
+    "allModels": "모든 모델",
+    "allStatuses": "모든 상태"
+  },
+  "chart": {
+    "title": "토큰 활동",
+    "description": "지난 {days}일 동안의 일일 사용량",
+    "input": "입력",
+    "output": "출력",
+    "accessible": "{days}일 동안의 일일 입력 및 출력 토큰 활동"
+  },
+  "models": {
+    "title": "모델별 지출",
+    "description": "모델 사용 구성을 자세히 확인하세요",
+    "spendUsd": "지출 (USD)",
+    "total": "총 지출"
+  },
+  "recent": {
+    "title": "최근 요청",
+    "viewAll": "모두 보기"
+  },
+  "table": {
+    "caption": "API 요청 상세 정보",
+    "model": "모델",
+    "request": "요청 ID",
+    "tokens": "토큰",
+    "cost": "비용",
+    "latency": "지연 시간",
+    "status": "상태",
+    "time": "시간",
+    "tokenDetail": "입력 {input} / 출력 {output}"
+  },
+  "status": {
+    "success": "성공",
+    "error": "실패"
+  },
+  "quickStart": {
+    "title": "다음 아이디어는 하나의 요청에서 시작됩니다.",
+    "description": "하나의 API로 즐겨 쓰는 모든 모델을 이용하세요. 몇 분이면 연결할 수 있습니다.",
+    "keys": "API 키 관리",
+    "docs": "문서 읽기"
+  },
+  "empty": {
+    "title": "표시할 요청이 없습니다",
+    "description": "모델, 상태 또는 날짜 범위를 바꾸어 활동을 찾아보세요.",
+    "reset": "필터 초기화"
+  },
+  "export": {
+    "button": "CSV 내보내기",
+    "success": "현재 필터와 일치하는 모든 요청이 CSV에 포함됩니다.",
+    "error": "CSV를 다운로드할 수 없습니다. 다시 시도하세요."
+  },
+  "core": {
+    "requests": "소비 기록 수",
+    "completed": "완료",
+    "tokens": "집계된 토큰",
+    "charge": "기록된 사용 금액",
+    "held": "예약 금액",
+    "unknown": "실행 상태 알 수 없음",
+    "date": "시간",
+    "model": "모델",
+    "execution": "실행 상태",
+    "billing": "청구 상태",
+    "input": "입력 토큰",
+    "output": "출력 토큰",
+    "duration": "소요 시간",
+    "requestId": "요청 ID",
+    "unavailable": "데이터 없음",
+    "empty": "일치하는 기록이 없습니다",
+    "refresh": "새로 고침",
+    "modelPlaceholder": "정확한 모델 ID",
+    "all": "전체",
+    "apply": "필터 적용",
+    "export": "CSV 내보내기",
+    "loading": "불러오는 중…",
+    "trend": "토큰 집계 추이",
+    "attribution": "소비 기록과 금액은 선택한 기간을 기준으로 합니다. 토큰은 기간 내 완전한 시간만 UTC 날짜별로 집계하며 지연되거나 누락될 수 있습니다. 토큰 집계 기간은 별도로 표시됩니다.",
+    "states": {
+      "reserved": "예약됨",
+      "forwarding": "전달 중",
+      "completed": "완료",
+      "unknown": "알 수 없음",
+      "rejected": "거부됨"
+    },
+    "billingStates": {
+      "reserved": "예약됨",
+      "settled": "정산됨",
+      "released": "해제됨"
+    },
+    "totalTokens": "총 토큰",
+    "usdEquivalent": "≈ {amount} USD",
+    "presetToday": "오늘",
+    "presetYesterday": "어제",
+    "preset7d": "최근 7일",
+    "preset30d": "최근 30일",
+    "presetThisMonth": "이번 달",
+    "presetLastMonth": "지난 달",
+    "presetCustom": "사용자 지정",
+    "customStart": "시작일",
+    "customEnd": "종료일",
+    "maxRangeHint": "조회당 최대 31일",
+    "tabLogs": "토큰 사용 기록",
+    "tabBreakdown": "추세 및 요약",
+    "chartTokens": "토큰",
+    "chartSpend": "소비 금액",
+    "pageSubtotal": "페이지 소계 ({count}건)",
+    "queryTotal": "전체 합계 ({count}건)",
+    "modelBreakdown": "모델별 요약",
+    "share": "비중",
+    "viewLogs": "기록 보기",
+    "details": "상세",
+    "recordDetailTitle": "토큰 사용 기록 상세",
+    "recordId": "기록 ID",
+    "utcTime": "UTC 시간",
+    "localTime": "로컬 시간",
+    "rawMicro": "마이크로 크레딧",
+    "copySummary": "요약 복사",
+    "copiedSummary": "대조 요약이 복사되었습니다",
+    "openTicket": "지원 티켓 생성",
+    "exportDialogTitle": "대조 데이터 내보내기",
+    "exportLogsOption": "전체 토큰 사용 기록 (CSV)",
+    "exportModelsOption": "모델별 요약 내역서 (CSV)",
+    "exportPreviewRows": "일치하는 기록 수",
+    "exportPreviewCharge": "일치 금액 합계",
+    "exportLimitWarning": "1회 내보내기 한도(10,000건)를 초과했습니다. 기간을 줄이거나 모델로 필터링하세요.",
+    "exportConfirm": "CSV 다운로드",
+    "exportSuccess": "CSV를 내보냈습니다",
+    "resetFilters": "초기화",
+    "pageSize": "페이지당 행",
+    "requestIdFilter": "요청 ID로 현재 페이지 필터링"
+  }
+}

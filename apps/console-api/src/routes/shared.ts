@@ -11,6 +11,10 @@ import {
   type AuthUser,
   type LoginRateLimiter,
 } from "../auth.ts";
+import type { SystemSettingsStore } from "../integrations/settings-store.ts";
+import type { ObjectStorage } from "../integrations/object-storage.ts";
+import type { OAuthProviderRegistry } from "../integrations/oauth-providers.ts";
+import type { PaymentProviderRegistry } from "../integrations/payment-providers.ts";
 import type { ConsoleConfig } from "../config.ts";
 import type { apiKeyRecords, ConsoleDrizzle, billingAccounts } from "../db/schema.ts";
 import type { GatewayClient } from "../gateway-client.ts";
@@ -23,6 +27,10 @@ export type ConsoleDeps = {
   gateway: GatewayClient;
   sync: ConsoleSync;
   loginLimiter: LoginRateLimiter;
+  settings: SystemSettingsStore;
+  storage: ObjectStorage;
+  oauth: OAuthProviderRegistry;
+  payments: PaymentProviderRegistry;
 };
 
 export type ConsoleEnv = {

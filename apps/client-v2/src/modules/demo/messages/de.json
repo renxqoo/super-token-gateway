@@ -1,0 +1,58 @@
+{
+  "playgroundPreview": {
+    "kicker": "EIN ENDPUNKT / LOKALE SIMULATION",
+    "intro": "Wechsle das Modell und beobachte, wie sich Anfrage und Beispielantwort ändern. Endpunkt und API-Schlüssel bleiben gleich.",
+    "replay": "Beispiel erneut abspielen",
+    "notice": "Beispielprompt: Erkläre den Nutzen einer einheitlichen KI-API. Antworten, Zeiten, Nutzung und Kosten sind lokale Beispiele. Es ist kein Live-Modelldienst angebunden.",
+    "modelLabel": "Beispielmodell auswählen"
+  },
+  "statusPreview": {
+    "kicker": "DIENSTSTATUS / VORSCHAU",
+    "intro": "Live-Überwachung ist nicht angebunden. Dies ist eine Vorschau der Statusseite.",
+    "monitoring": "Live-Überwachung nicht angebunden",
+    "notice": "Es werden keine Zustandsprüfungen durchgeführt. Diese Vorschau gibt keinen Aufschluss über die Verfügbarkeit der Anbieter."
+  },
+  "titles": {
+    "playground": "Einheitlichen Modellzugriff ausprobieren",
+    "status": "Dienststatus",
+    "close": "Dialog schließen"
+  },
+  "copySuccess": "In die Zwischenablage kopiert",
+  "copyFailure": "Kopieren nicht möglich. Markiere den Text und kopiere ihn manuell.",
+  "labels": {
+    "name": "Name",
+    "apiKey": "API-Schlüssel",
+    "usedBudget": "Verbrauch / Budget",
+    "status": "Status",
+    "active": "Aktiv",
+    "model": "Modell",
+    "tokens": "Tokens",
+    "latency": "Latenz",
+    "cost": "Kosten",
+    "success": "Erfolgreich",
+    "tokensUsed": "Verwendete Tokens",
+    "spend": "Ausgaben",
+    "share": "Anteil",
+    "inputTokens": "Eingabetokens",
+    "outputTokens": "Ausgabetokens",
+    "inputRate": "Eingabe / 1 Mio. Tokens",
+    "outputRate": "Ausgabe / 1 Mio. Tokens",
+    "sampleCredential": "Beispielzugangsdaten",
+    "responseTime": "Antwortzeit",
+    "sampleCost": "Beispielkosten",
+    "requesting": "ANFRAGE LÄUFT · Lokale Simulation",
+    "responseOk": "200 OK · Simulierte Antwort",
+    "preparing": "Beispielantwort wird vorbereitet…",
+    "application": "DEINE ANWENDUNG",
+    "gateway": "EINHEITLICHES GATEWAY",
+    "oneEndpoint": "Ein Endpunkt",
+    "oneFormat": "Ein Anfrageformat",
+    "selectedModel": "Ausgewähltes Modell"
+  },
+  "responses": {
+    "gpt41": "Eine API verbindet deine Anwendung mit mehreren Modellen. Behalte deine vertraute Integration bei und verwalte Schlüssel, Nutzung und Ausgaben in einem Arbeitsbereich.",
+    "claude": "Eine einheitliche API bündelt den Modellzugriff in einer Integration. Wähle für jede Aufgabe ein Modell, organisiere Projektschlüssel und verstehe deine Nutzung, ohne Werkzeuge zu wechseln.",
+    "gemini": "Einmal anbinden und verschiedene Modelle über ein einheitliches Anfrageformat entdecken. Ein gemeinsamer Arbeitsbereich verschafft dir einen klareren Überblick über Aktivitäten, API-Schlüssel und Kosten."
+  },
+  "endpointCopied": "Beispiel-Basis-URL kopiert. Ersetze sie durch deinen tatsächlichen Endpunkt."
+}

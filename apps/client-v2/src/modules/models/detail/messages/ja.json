@@ -1,0 +1,31 @@
+{
+  "breadcrumb": "パンくずリスト",
+  "catalog": "モデルカタログ",
+  "apiAccess": "API 接続",
+  "tryModel": "モデルを試す",
+  "copyId": "モデル ID をコピー",
+  "context": "コンテキスト {value}",
+  "maxOutput": "最大出力 {value}",
+  "unknownOutput": "最大出力は未公開",
+  "sections": "モデルの詳細",
+  "tabs": {
+    "overview": "概要",
+    "integration": "連携ガイド",
+    "playground": "プレイグラウンド"
+  },
+  "notFoundTitle": "モデルが見つかりません",
+  "notFoundDescription": "このモデルはカタログにありません。利用可能なモデルをご覧ください。",
+  "backToCatalog": "モデルカタログに戻る",
+  "tokenCount": "{value} トークン",
+  "relatedModels": "ほかのモデルを探す",
+  "workspace": {
+    "expand": "試用ワークスペースを拡大",
+    "collapse": "拡大表示を終了",
+    "export": "会話をエクスポート",
+    "exportFailed": "会話をエクスポートできませんでした。",
+    "request": "リクエストを表示",
+    "editLast": "最後のメッセージを編集",
+    "platformLimits": "OneAster の実行上限",
+    "regenerateNotice": "再生成すると新しい有料リクエストが送信され、前の会話は保持されます。"
+  }
+}

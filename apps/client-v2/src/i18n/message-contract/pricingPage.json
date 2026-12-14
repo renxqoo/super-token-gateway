@@ -1,0 +1,103 @@
+{
+  "keys": [
+    "badge",
+    "badgeWithSavings",
+    "title",
+    "accent",
+    "description",
+    "start",
+    "browse",
+    "estimatorEyebrow",
+    "estimatorLabel",
+    "selectedModel",
+    "monthlyVolume",
+    "quickPresets",
+    "receiptEyebrow",
+    "savePercent",
+    "modelRate",
+    "referenceRate",
+    "outputPerDollar",
+    "estimatedOnOneAster",
+    "atReferencePricing",
+    "estimatedSavings",
+    "perMonth",
+    "startWithModel",
+    "directoryTitle",
+    "directoryDescription",
+    "directoryDescriptionFallback",
+    "searchPlaceholder",
+    "colModel",
+    "colModality",
+    "colPrice",
+    "colReference",
+    "colSavings",
+    "colOutputPerDollar",
+    "colAction",
+    "tryAction",
+    "tryModel",
+    "priceNote",
+    "controlEyebrow",
+    "controlTitle",
+    "guardrailBudgetTitle",
+    "guardrailBudgetBody",
+    "guardrailTeamTitle",
+    "guardrailTeamBody",
+    "guardrailLedgerTitle",
+    "guardrailLedgerBody",
+    "faqTitle",
+    "docs",
+    "closingTitle",
+    "unavailable",
+    "pricesUnavailable",
+    "retry",
+    "noPrices",
+    "categories",
+    "viewAction",
+    "viewModel",
+    "quoteUnavailable",
+    "kindImage",
+    "kindVideo",
+    "kindText",
+    "kindAudio",
+    "kindEmbedding",
+    "perImage",
+    "perSecond",
+    "perTokens",
+    "perMinute",
+    "perChars",
+    "perRequest",
+    "presetImageSmall",
+    "presetImageMedium",
+    "presetImageLarge",
+    "presetVideoSmall",
+    "presetVideoMedium",
+    "presetVideoLarge",
+    "presetTextSmall",
+    "presetTextMedium",
+    "presetTextLarge",
+    "presetAudioSmall",
+    "presetAudioMedium",
+    "presetAudioLarge"
+  ],
+  "parameters": {
+    "badgeWithSavings": {
+      "percent": ["argument"]
+    },
+    "savePercent": {
+      "percent": ["argument"]
+    },
+    "estimatedSavings": {
+      "amount": ["argument"]
+    },
+    "directoryDescription": {
+      "count": ["argument"]
+    },
+    "tryModel": {
+      "model": ["argument"]
+    },
+    "viewModel": {
+      "model": ["argument"]
+    }
+  },
+  "richTags": {}
+}

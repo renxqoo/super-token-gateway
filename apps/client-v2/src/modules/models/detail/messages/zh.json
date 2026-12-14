@@ -1,0 +1,31 @@
+{
+  "breadcrumb": "面包屑导航",
+  "catalog": "模型广场",
+  "apiAccess": "API 接入",
+  "tryModel": "在线试用",
+  "copyId": "复制模型 ID",
+  "context": "{value} 上下文",
+  "maxOutput": "{value} 最大输出",
+  "unknownOutput": "最大输出未公布",
+  "sections": "模型明细",
+  "relatedModels": "探索其他模型",
+  "tabs": {
+    "overview": "概览",
+    "integration": "接入指南",
+    "playground": "在线测试"
+  },
+  "notFoundTitle": "未找到此模型",
+  "notFoundDescription": "模型广场中暂无此模型，你可以返回查看其他可用模型。",
+  "backToCatalog": "返回模型广场",
+  "tokenCount": "{value} tokens",
+  "workspace": {
+    "expand": "展开试用工作区",
+    "collapse": "退出展开视图",
+    "export": "导出会话",
+    "exportFailed": "无法导出此会话。",
+    "request": "查看请求",
+    "editLast": "编辑上一条消息",
+    "platformLimits": "OneAster 执行上限",
+    "regenerateNotice": "重新生成会发起新的付费请求，并保留原会话。"
+  }
+}

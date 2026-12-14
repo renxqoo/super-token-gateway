@@ -1,0 +1,31 @@
+{
+  "breadcrumb": "مسار التنقل",
+  "catalog": "كتالوج النماذج",
+  "apiAccess": "الوصول عبر API",
+  "tryModel": "جرّب النموذج",
+  "copyId": "نسخ معرّف النموذج",
+  "context": "نافذة السياق: {value}",
+  "maxOutput": "الحد الأقصى للإخراج: {value}",
+  "unknownOutput": "لم يُنشر الحد الأقصى للإخراج",
+  "sections": "تفاصيل النموذج",
+  "tabs": {
+    "overview": "نظرة عامة",
+    "integration": "التكامل",
+    "playground": "ساحة التجربة"
+  },
+  "notFoundTitle": "النموذج غير موجود",
+  "notFoundDescription": "هذا النموذج غير متاح في الكتالوج. استكشف النماذج المتاحة للمتابعة.",
+  "backToCatalog": "العودة إلى كتالوج النماذج",
+  "tokenCount": "{value} رمز",
+  "relatedModels": "استكشاف نماذج أخرى",
+  "workspace": {
+    "expand": "توسيع مساحة التجربة",
+    "collapse": "الخروج من العرض الموسع",
+    "export": "تصدير المحادثة",
+    "exportFailed": "تعذر تصدير هذه المحادثة.",
+    "request": "عرض الطلب",
+    "editLast": "تعديل الرسالة الأخيرة",
+    "platformLimits": "حدود التنفيذ في OneAster",
+    "regenerateNotice": "تؤدي إعادة التوليد إلى طلب مدفوع جديد مع الاحتفاظ بالمحادثة السابقة."
+  }
+}

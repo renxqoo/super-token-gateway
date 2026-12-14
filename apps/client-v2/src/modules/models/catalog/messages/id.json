@@ -1,0 +1,140 @@
+{
+  "title": "Pasar model",
+  "intro": "Temukan model yang sesuai dan bandingkan kemampuan serta harga dengan jelas.",
+  "search": "Cari model atau penyedia",
+  "provider": "Penyedia",
+  "allProviders": "Semua penyedia",
+  "sortBy": "Urutkan menurut",
+  "capabilityFilters": "Filter kemampuan model",
+  "allModels": "Semua model",
+  "saved": "Tersimpan",
+  "savedQualifier": " (tersimpan)",
+  "resultCount": "{count, plural, one {# model} other {# model}}{saved} · {total} dalam pratinjau ini",
+  "clear": "Hapus semua filter",
+  "models": "Model",
+  "noscript": "Aktifkan JavaScript untuk mencari dalam katalog ini dan membuka detail model.",
+  "context": "Konteks",
+  "maxOutput": "Output maksimum",
+  "released": "Tanggal rilis",
+  "input": "Input",
+  "cachedInput": "Input tersimpan di cache",
+  "output": "Output",
+  "unpublished": "Belum dipublikasikan",
+  "unsupported": "Tidak didukung",
+  "priceUnit": "USD / 1 juta token",
+  "pricingNotes": {
+    "shortContext": "Tarif untuk hingga {limit} token input. Penyimpanan cache ditagih terpisah."
+  },
+  "view": "Lihat model",
+  "viewDetails": "Lihat detail {model}",
+  "save": "Simpan {model}",
+  "unsave": "Hapus {model} dari simpanan",
+  "noMatches": "Tidak ada model yang cocok dengan filter ini.",
+  "noMatchesHelp": "Coba nama model lain atau hapus filter.",
+  "noSaved": "Belum ada model tersimpan.",
+  "noSavedHelp": "Gunakan penanda di samping model untuk menyimpannya di browser ini.",
+  "previewNote": "Pratinjau katalog. Parameter dan harga model adalah data contoh, bukan penawaran aktual.",
+  "priceNote": "Harga dalam USD per 1 juta token.",
+  "nextTitle": "Sudah menemukan model Anda?",
+  "nextText": "Pelajari cara mengirim permintaan pertama Anda.",
+  "quickstart": "Baca panduan mulai cepat",
+  "demoNotice": "Data contoh untuk pratinjau produk ini, bukan penawaran harga aktual.",
+  "capabilities": {
+    "text": "Teks",
+    "vision": "Visual",
+    "reasoning": "Penalaran"
+  },
+  "sort": {
+    "featured": "Unggulan",
+    "name": "Nama: A–Z",
+    "input-asc": "Harga input: termurah dahulu",
+    "output-asc": "Harga output: termurah dahulu",
+    "context-desc": "Konteks: terbesar dahulu"
+  },
+  "descriptions": {
+    "gpt41": "Bantuan serbaguna untuk pengembangan, konten, dan instruksi kompleks.",
+    "claudeSonnet4": "Penulisan panjang, kolaborasi pemrograman, dan analisis bertahap.",
+    "gemini25Pro": "Konteks panjang dan pemahaman visual untuk memecahkan masalah kompleks.",
+    "deepseekV3": "Tugas pengetahuan, pemrosesan informasi, dan bantuan pemrograman sehari-hari.",
+    "qwenPlus": "Model serbaguna untuk menulis, tugas pengetahuan, dan bantuan pemrograman.",
+    "gpt4oMini": "Bantuan ringan, ekstraksi terstruktur, dan pemrosesan teks secara batch."
+  },
+  "publishedSort": {
+    "order": "Urutan publikasi",
+    "name": "Nama: A–Z",
+    "updated": "Baru diperbarui"
+  },
+  "publishedFilters": {
+    "task": "Tugas",
+    "input": "Modalitas masukan",
+    "output": "Modalitas keluaran",
+    "capability": "Kemampuan",
+    "all": "Semua",
+    "category": "Kategori",
+    "callable": "Dapat dipanggil"
+  },
+  "quoteMissing": "Belum ada harga publik Core untuk model ini.",
+  "publicQuoteNotice": "Harga publik Core adalah penawaran saat ini, bukan tarif tetap.",
+  "publishedTasks": {
+    "chat": "Obrolan teks",
+    "reasoning": "Penalaran",
+    "coding": "Pemrograman",
+    "image-generation": "Pembuatan gambar",
+    "video-generation": "Pembuatan video",
+    "speech-recognition": "Pengenalan ucapan",
+    "speech-generation": "Pembuatan ucapan",
+    "embedding": "Embedding",
+    "reranking": "Pemeringkatan ulang",
+    "image-editing": "Penyuntingan gambar"
+  },
+  "publishedModalities": {
+    "text": "Teks",
+    "image": "Gambar",
+    "audio": "Audio",
+    "video": "Video",
+    "vector": "Vektor"
+  },
+  "publishedCapabilities": {
+    "streaming": "Streaming",
+    "tool-use": "Penggunaan alat",
+    "structured-output": "Keluaran terstruktur",
+    "local-deployment": "Penerapan lokal",
+    "prompt-caching": "Cache prompt"
+  },
+  "publishedCategories": {
+    "text": "Teks",
+    "image": "Gambar",
+    "video": "Video",
+    "embedding": "Embedding",
+    "audio": "Audio"
+  },
+  "loadMore": "Muat lebih banyak",
+  "loadingMore": "Memuat…",
+  "noMore": "Tidak ada model lainnya",
+  "quoteUnit": "{amount} kredit / 1 juta token",
+  "quoteUnavailable": "Model ini saat ini tidak tersedia melalui Core.",
+  "views": {
+    "list": "Daftar",
+    "table": "Tabel"
+  },
+  "directory": {
+    "eyebrow": "ONEASTER / MODEL DIRECTORY",
+    "filterModels": "Filter model",
+    "clearFilters": "Hapus",
+    "availability": "Ketersediaan",
+    "onlyCallable": "Hanya model yang dapat dipanggil",
+    "priceNotice": "Harga terkini mengacu pada detail model.",
+    "referencePrice": "Harga referensi",
+    "discount": "Diskon",
+    "status": "Status",
+    "noPrice": "Belum ada harga publik",
+    "off": "DISKON",
+    "available": "Dapat dipanggil",
+    "unavailable": "Tidak tersedia",
+    "perImage": "kredit / gambar mulai",
+    "perSecond": "kredit / detik mulai",
+    "perMillion": "kredit / 1 juta token",
+    "billedPerImage": "Per gambar",
+    "billedPerSecond": "Per detik"
+  }
+}

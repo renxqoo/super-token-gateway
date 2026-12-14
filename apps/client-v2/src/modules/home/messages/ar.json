@@ -1,0 +1,225 @@
+{
+  "herotitle": {
+    "label": "واجهة API واحدة. وصول إلى أبرز نماذج الذكاء الاصطناعي.",
+    "api": "واجهة API واحدة",
+    "symbol": ". ",
+    "models": "وصول إلى أبرز نماذج الذكاء الاصطناعي."
+  },
+  "routingillustration": {
+    "openai": "OpenAI",
+    "gptSeries": "سلسلة GPT",
+    "anthropic": "Anthropic",
+    "claudeSeries": "سلسلة Claude",
+    "google": "Google",
+    "geminiSeries": "سلسلة Gemini"
+  },
+  "routingcard": {
+    "1Of3UnifiedModelAccess": "1 من 3: وصول موحّد إلى النماذج",
+    "modelRouting": "توجيه النماذج",
+    "oneApi": "واجهة API واحدة.",
+    "moreModelChoices": "خيارات أكثر من النماذج.",
+    "aFamiliarApiForLeadingModels": "واجهة API مألوفة لأبرز النماذج.",
+    "findTheRightFitForYourNext": "اعثر على النموذج المناسب لمهمتك التالية.",
+    "tryUnifiedAccess": "جرّب الوصول الموحّد"
+  },
+  "keyscard": {
+    "2Of3ApiKeyManagement": "2 من 3: إدارة مفاتيح API",
+    "apiKeyManagement": "إدارة مفاتيح API",
+    "yourApiKeys": "مفاتيح API الخاصة بك.",
+    "underYourControl": "تحت سيطرتك.",
+    "separateKeysAndBudgetsByProject": "افصل المفاتيح والميزانيات حسب المشروع.",
+    "fromExperimentsToProduction": "من التجارب إلى بيئة الإنتاج.",
+    "exploreApiKeys": "استكشف مفاتيح API"
+  },
+  "usagecard": {
+    "3Of3UsageAndSpending": "3 من 3: الاستخدام والإنفاق",
+    "usageInsights": "الاستخدام والتحليلات",
+    "seeYourUsage": "اطّلع على استخدامك.",
+    "knowYourCosts": "اعرف تكاليفك.",
+    "requestsUsageAndSpending": "الطلبات والاستخدام والإنفاق.",
+    "aClearerViewOfWhatDrivesYour": "رؤية أوضح للعوامل التي تؤثر في تكاليفك.",
+    "exploreUsage": "استكشف الاستخدام"
+  },
+  "providerstrip": {
+    "openai": "OpenAI",
+    "anthropic": "ANTHROPIC",
+    "gemini": "Gemini",
+    "deepseek": "deepseek",
+    "qwen": "Qwen"
+  },
+  "closingsection": {
+    "oneApiYourNextProject": "واجهة API واحدة. مشروعك التالي.",
+    "findYourModelMakeYourFirstCall": "اختر نموذجك. أجرِ استدعاءك الأول. واحتفظ برؤية شاملة.",
+    "startBuilding": "ابدأ التطوير",
+    "exploreModels": "استكشف النماذج",
+    "symbol": "↗"
+  },
+  "quickstart": {
+    "yourFirstCallStartsWithThreeThings": "يبدأ استدعاؤك الأول بثلاث خطوات.",
+    "1": "1",
+    "createAnApiKey": "أنشئ مفتاح API",
+    "2": "2",
+    "chooseAModel": "اختر نموذجًا",
+    "3": "3",
+    "makeYourFirstRequest": "أرسل طلبك الأول",
+    "readQuickstart": "اقرأ دليل البدء السريع",
+    "symbol": "↗"
+  },
+  "usecase1": {
+    "buildAnAiFeature": "طوّر ميزة تعمل بالذكاء الاصطناعي.",
+    "bringModelCallsIntoYourApplicationWith": "ادمج استدعاءات النماذج في تطبيقك باستخدام تنسيق طلب مألوف ومعرّف نموذج لكل مهمة.",
+    "startWithTheApi": "ابدأ باستخدام API",
+    "symbol": "↗"
+  },
+  "usecase2": {
+    "connectYourAiTools": "اربط أدوات الذكاء الاصطناعي الخاصة بك.",
+    "learnHowACustomBaseUrlApi": "تعرّف على كيفية إعداد عنوان URL أساسي مخصّص ومفتاح API ومعرّف نموذج ضمن إعدادات الاتصال لعميل متوافق.",
+    "seeTheConnectionFormat": "عرض تنسيق الاتصال",
+    "symbol": "↗"
+  },
+  "usecase3": {
+    "keepProjectsOrganized": "حافظ على تنظيم مشاريعك.",
+    "separateYourExperimentsFromProductionWithNamed": "افصل تجاربك عن Production باستخدام مفاتيح مسمّاة، ثم راجع نشاط كل مفتاح.",
+    "exploreProjectKeys": "استكشف مفاتيح المشاريع",
+    "symbol": "↗"
+  },
+  "hero": {
+    "subtitle": "بدّل بين النماذج وأدر مفاتيح API وتابع التكاليف في مكان واحد.",
+    "copyEndpoint": "نسخ عنوان URL الأساسي لواجهة API التجريبية",
+    "startBuilding": "ابدأ التطوير"
+  },
+  "carousel": {
+    "label": "إمكانات المنصة",
+    "previous": "الإمكانية السابقة",
+    "next": "الإمكانية التالية"
+  },
+  "keys": {
+    "apiKeys": "مفاتيح API",
+    "newKey": "＋ مفتاح جديد",
+    "monthlyBudget": "الميزانية الشهرية"
+  },
+  "usage": {
+    "monthlyRequests": "الطلبات الشهرية",
+    "monthlySpend": "الإنفاق الشهري",
+    "sampleData": "بيانات تجريبية"
+  },
+  "featured": {
+    "title": "النماذج الشائعة",
+    "description": "اختر نموذجًا لكل مهمة. واحتفظ بواجهة API نفسها.",
+    "explore": "استكشف جميع النماذج",
+    "input": "الإدخال",
+    "output": "الإخراج",
+    "viewModel": "عرض النموذج",
+    "viewDetails": "عرض تفاصيل {model}",
+    "uses": {
+      "general": "استخدام عام",
+      "coding": "البرمجة والتحليل",
+      "long": "مهام السياق الطويل",
+      "everyday": "البرمجة اليومية",
+      "writing": "الكتابة والاستدلال",
+      "light": "المهام الخفيفة"
+    }
+  },
+  "useCases": {
+    "eyebrow": "استخدمه عمليًا",
+    "title": "مصمّم لطريقتك في التطوير.",
+    "description": "من تجربة شخصية إلى مشروع مشترك."
+  },
+  "faq": {
+    "eyebrow": "إجابات مفيدة",
+    "title": "قبل أن تبدأ.",
+    "description": "الوصول إلى النماذج وإعدادات الاتصال وما تتضمنه هذه المعاينة.",
+    "documentation": "اقرأ الوثائق",
+    "prices": {
+      "question": "كيف تُحسب أسعار النماذج؟",
+      "answer": "يعرض الدليل أسعارًا منفصلة للإدخال والإخراج لكل مليون توكن بالدولار الأمريكي. تتضمن صفحة تفاصيل كل نموذج حاسبة لتكلفة التوكنات. الأسعار على هذا الموقع بيانات تجريبية توضيحية وليست عروض أسعار مباشرة. ",
+      "href": "/models",
+      "link": "استكشف الدليل",
+      "afterLink": "."
+    },
+    "clients": {
+      "question": "هل يمكنني استخدام تطبيق أو SDK موجود؟",
+      "answer": "تستخدم الأمثلة طلب إكمال محادثة يتضمن عنوان URL أساسيًا ومفتاح API من نوع Bearer ومعرّف نموذج ورسائل. تحقّق من دعم عميلك لهذه الإعدادات وميزات الطلب التي تحتاجها. ",
+      "href": "/docs#request-format",
+      "link": "عرض تنسيق الطلب",
+      "afterLink": "."
+    },
+    "keys": {
+      "question": "كيف أدير مفاتيح API الخاصة بي؟",
+      "answer": "تتيح لك وحدة التحكم تسمية مفاتيح تجريبية وإنشاءها لجلسة المتصفح الحالية. توضح الجولة في مساحة العمل العلاقة بين مفاتيح المشاريع والاستخدام. لا يمكن للمفاتيح التجريبية تفويض طلبات فعلية.",
+      "href": "/docs"
+    },
+    "errors": {
+      "question": "ما الذي يجب التحقق منه عند فشل الطلب؟",
+      "answer": "ابدأ بنقطة النهاية ومتغير البيئة ومعرّف النموذج ومحتوى الطلب. تتضمن الوثائق قائمة للتحقق من الإعدادات وتوضح كيفية فحص استجابة HTTP. ",
+      "href": "/docs#troubleshooting",
+      "link": "اقرأ دليل استكشاف الأخطاء وإصلاحها",
+      "afterLink": "."
+    },
+    "privacy": {
+      "question": "هل ترسل هذه المعاينة المطالبات إلى مزوّد؟",
+      "answer": "لا. تعمل الأمثلة التفاعلية محليًا في متصفحك. لا تتصل بأي واجهة API فعلية لنموذج أو خدمة تسجيل دخول أو دفع. تعتمد معالجة البيانات والفوترة في بيئة الإنتاج على الخدمة المنشورة وسياسات المزوّد.",
+      "href": "/docs"
+    }
+  },
+  "workspace": {
+    "views": {
+      "overview": "لوحة المعلومات",
+      "keys": "مفاتيح API",
+      "usage": "تفاصيل الاستخدام"
+    },
+    "sampleLabel": "مثال على {title} لمشروع Production",
+    "demoWorkspace": "مساحة عمل تجريبية",
+    "overview": "نظرة عامة",
+    "apiKeys": "مفاتيح API",
+    "usage": "الاستخدام",
+    "date": "1–20 أكتوبر 2026",
+    "illustrative": "نشاط توضيحي · USD",
+    "totalRequests": "إجمالي الطلبات",
+    "acrossKeys": "عبر {count} من مفاتيح المشاريع",
+    "totalSpend": "إجمالي الإنفاق",
+    "sampleActivity": "USD · نشاط تجريبي",
+    "requestsOverTime": "الطلبات بمرور الوقت",
+    "shortDate": "1–20 أكتوبر",
+    "oct1": "1 أكتوبر",
+    "oct10": "10 أكتوبر",
+    "oct20": "20 أكتوبر",
+    "spendByProject": "الإنفاق حسب المشروع",
+    "projectKeys": "مفاتيح المشاريع",
+    "activeKeys": "المفاتيح النشطة: {count}",
+    "active": "نشط",
+    "monthlyBudget": "ميزانية شهرية تجريبية",
+    "ofBudget": "من أصل ${budget} USD",
+    "budgetNote": "مفتاح واحد لهذا المشروع. ومكان واحد للاطّلاع على إنفاقه.",
+    "latestRequests": "أحدث الطلبات",
+    "time": "الوقت",
+    "model": "النموذج",
+    "tokens": "التوكنات",
+    "cost": "التكلفة",
+    "recentRequests": "الطلبات الأخيرة: {count} · {key}",
+    "requestNote": "تُعرض توكنات الإدخال والإخراج معًا. تُحسب التكاليف باستخدام الأسعار التجريبية في الدليل."
+  },
+  "walkthrough": {
+    "label": "استكشف مساحة عمل OneAster",
+    "titleLine1": "من الاستدعاء الأول",
+    "titleLine2": "إلى رؤية شاملة.",
+    "description": "طوّر مع رؤية واضحة لمفاتيح API والطلبات والإنفاق.",
+    "navigation": "طرق عرض مساحة العمل",
+    "openConsole": "افتح وحدة التحكم",
+    "overview": {
+      "title": "اعرف وضعك الحالي.",
+      "description": "اطّلع على الطلبات والإنفاق معًا، ثم قارن النشاط بين مشاريعك.",
+      "nav": "نظرة عامة على مساحة العمل"
+    },
+    "keys": {
+      "title": "مفتاح لكل مشروع.",
+      "description": "افصل التجارب عن Production باستخدام مفاتيح مسمّاة وميزانيات تجريبية.",
+      "nav": "مفاتيح API للمشاريع"
+    },
+    "usage": {
+      "title": "اطّلع على تكلفة كل استدعاء.",
+      "description": "تتبّع النموذج وعدد التوكنات والتكلفة التجريبية لكل طلب.",
+      "nav": "تفاصيل الطلب"
+    }
+  }
+}

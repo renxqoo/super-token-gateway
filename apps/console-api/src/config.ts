@@ -38,6 +38,8 @@ export type ConsoleConfig = {
   bootstrapAdminEmail?: string;
   bootstrapAdminToken?: string;
   registrationSigningSecret?: string;
+  settingsEncryptionKey?: string;
+  settingsEncryptionKeys?: string;
   pointsCheckoutUrl?: string;
   pointsPaymentToken?: string;
   selfServiceBillingUnit: SelfServiceBillingUnit;
@@ -199,6 +201,11 @@ export function loadConsoleConfigFromEnv(
   if (registrationSigningSecret && !/^[a-f0-9]{64}$/i.test(registrationSigningSecret)) {
     throw new Error("CONSOLE_REGISTRATION_SIGNING_SECRET must contain 32 hexadecimal bytes");
   }
+  const settingsEncryptionKey = env.CONSOLE_SETTINGS_ENCRYPTION_KEY?.trim() || undefined;
+  if (settingsEncryptionKey && !/^[a-f0-9]{64}$/i.test(settingsEncryptionKey)) {
+    throw new Error("CONSOLE_SETTINGS_ENCRYPTION_KEY must contain 32 hexadecimal bytes");
+  }
+  const settingsEncryptionKeys = env.CONSOLE_SETTINGS_ENCRYPTION_KEYS?.trim() || undefined;
 
   const trustedProxyCidrs: string[] = [];
   for (const rawCidr of parseList(env.CONSOLE_TRUSTED_PROXY_CIDRS)) {
@@ -257,6 +264,8 @@ export function loadConsoleConfigFromEnv(
     ...(bootstrapAdminEmail ? { bootstrapAdminEmail } : {}),
     ...(bootstrapAdminToken ? { bootstrapAdminToken } : {}),
     ...(registrationSigningSecret ? { registrationSigningSecret } : {}),
+    ...(settingsEncryptionKey ? { settingsEncryptionKey } : {}),
+    ...(settingsEncryptionKeys ? { settingsEncryptionKeys } : {}),
     ...(pointsCheckoutUrl ? { pointsCheckoutUrl: pointsCheckoutUrl.href } : {}),
     ...(pointsPaymentToken ? { pointsPaymentToken } : {}),
     selfServiceBillingUnit,

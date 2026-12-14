@@ -1,0 +1,72 @@
+{
+  "siteHeader": {
+    "console": "콘솔",
+    "register": "회원가입",
+    "account": "계정"
+  },
+  "mainNavigation": {
+    "platform": "플랫폼",
+    "models": "모델",
+    "quickstart": "빠른 시작",
+    "docs": "문서"
+  },
+  "brandLine": "AI 모델을 하나로 연결합니다.",
+  "explore": "둘러보기",
+  "developers": "개발자",
+  "workspace": "워크스페이스",
+  "platform": "플랫폼",
+  "models": "모델",
+  "docs": "문서",
+  "quickstart": "빠른 시작",
+  "statusPreview": "상태 미리보기",
+  "copyright": "가능성을 연결합니다.",
+  "demoLabel": "인터랙티브 데모 · 사용량 및 요금 예시",
+  "backToTop": "맨 위로",
+  "language": "언어",
+  "skip": "본문으로 건너뛰기",
+  "openNavigation": "탐색 메뉴 열기",
+  "closeNavigation": "탐색 메뉴 닫기",
+  "mainNavigationLabel": "기본 탐색",
+  "mobileNavigationLabel": "모바일 탐색",
+  "homeLabel": "OneAster 홈",
+  "console": "콘솔",
+  "dates": {
+    "months": {
+      "1": "1월",
+      "2": "2월",
+      "3": "3월",
+      "4": "4월",
+      "5": "5월",
+      "6": "6월",
+      "7": "7월",
+      "8": "8월",
+      "9": "9월",
+      "10": "10월",
+      "11": "11월",
+      "12": "12월"
+    },
+    "short": "{month} {day}일",
+    "full": "{year}년 {month} {day}일"
+  },
+  "languageLoadError": "언어를 불러오지 못했습니다. 다시 시도해 주세요.",
+  "notifications": "알림",
+  "dismissNotification": "알림 닫기",
+  "contentFeedback": {
+    "unavailableTitle": "콘텐츠를 불러올 수 없습니다",
+    "unavailableDescription": "서비스를 일시적으로 사용할 수 없습니다. 잠시 후 다시 시도해 주세요.",
+    "emptyTitle": "아직 콘텐츠가 없습니다",
+    "emptyDescription": "아직 게시된 콘텐츠가 없습니다. 이용 가능한 모델을 살펴보세요.",
+    "notFoundTitle": "페이지를 찾을 수 없습니다",
+    "notFoundDescription": "링크가 변경되었거나 더 이상 공개되지 않는 콘텐츠입니다.",
+    "retry": "다시 시도",
+    "retrying": "다시 시도 중…",
+    "browseModels": "모델 둘러보기",
+    "backHome": "홈으로"
+  },
+  "announcements": {
+    "label": "공지사항",
+    "close": "공지사항 닫기",
+    "previous": "이전 공지사항",
+    "next": "다음 공지사항"
+  }
+}

@@ -1,0 +1,163 @@
+{
+  "dashboard": {
+    "eyebrow": "Tu espacio de trabajo, de un vistazo",
+    "title": "Panel de control"
+  },
+  "usage": {
+    "eyebrow": "Cada token cuenta",
+    "title": "Uso y actividad",
+    "requests": "Historial de solicitudes",
+    "count": "{count, plural, =0 {Ninguna solicitud coincide con tus filtros} one {# solicitud coincidente} other {# solicitudes coincidentes}}",
+    "note": "Actividad de demostración · Horas en UTC · La exportación incluye todas las solicitudes coincidentes de todas las páginas."
+  },
+  "balance": {
+    "label": "Saldo disponible",
+    "hint": "Un saldo. Todos los modelos. Listo cuando tú lo estés.",
+    "add": "Añadir saldo"
+  },
+  "metrics": {
+    "requests": "Solicitudes totales",
+    "tokens": "Tokens utilizados",
+    "spend": "Gasto total",
+    "success": "Tasa de éxito",
+    "period": "Durante los últimos {days} días",
+    "tokensHint": "Tokens de entrada y salida combinados",
+    "spendHint": "Paga solo por lo que usas",
+    "latency": "Tiempo medio de respuesta: {seconds} s"
+  },
+  "filters": {
+    "date": "Intervalo de fechas",
+    "days": "Últimos {days} días",
+    "model": "Filtrar por modelo",
+    "status": "Filtrar por estado",
+    "allModels": "Todos los modelos",
+    "allStatuses": "Todos los estados"
+  },
+  "chart": {
+    "title": "Actividad de tokens",
+    "description": "Tu uso diario durante los últimos {days} días",
+    "input": "Entrada",
+    "output": "Salida",
+    "accessible": "Actividad diaria de tokens de entrada y salida durante {days} días"
+  },
+  "models": {
+    "title": "Gasto por modelo",
+    "description": "Tu combinación de modelos en detalle",
+    "spendUsd": "Gasto (USD)",
+    "total": "Gasto total"
+  },
+  "recent": {
+    "title": "Solicitudes recientes",
+    "viewAll": "Ver todo"
+  },
+  "table": {
+    "caption": "Detalles de las solicitudes API",
+    "model": "Modelo",
+    "request": "ID de solicitud",
+    "tokens": "Tokens",
+    "cost": "Coste",
+    "latency": "Latencia",
+    "status": "Estado",
+    "time": "Hora",
+    "tokenDetail": "{input} de entrada / {output} de salida"
+  },
+  "status": {
+    "success": "Correcta",
+    "error": "Fallida"
+  },
+  "quickStart": {
+    "title": "Tu próxima idea comienza con una solicitud.",
+    "description": "Una API para todos tus modelos favoritos. Conéctate en minutos.",
+    "keys": "Gestionar claves API",
+    "docs": "Leer la documentación"
+  },
+  "empty": {
+    "title": "No hay solicitudes para mostrar",
+    "description": "Prueba otro modelo, estado o intervalo de fechas para encontrar tu actividad.",
+    "reset": "Restablecer filtros"
+  },
+  "export": {
+    "button": "Exportar CSV",
+    "success": "Tu CSV incluye todas las solicitudes que coinciden con los filtros actuales.",
+    "error": "No se pudo descargar el CSV. Inténtalo de nuevo."
+  },
+  "core": {
+    "requests": "Registros de consumo",
+    "completed": "Completadas",
+    "tokens": "Tokens agregados",
+    "charge": "Gasto registrado",
+    "held": "Fondos retenidos",
+    "unknown": "Ejecución desconocida",
+    "date": "Hora",
+    "model": "Modelo",
+    "execution": "Estado de ejecución",
+    "billing": "Estado contable",
+    "input": "Tokens de entrada",
+    "output": "Tokens de salida",
+    "duration": "Duración",
+    "requestId": "ID de solicitud",
+    "unavailable": "No disponible",
+    "empty": "No hay registros coincidentes",
+    "refresh": "Actualizar",
+    "modelPlaceholder": "ID exacto del modelo",
+    "all": "Todos",
+    "apply": "Aplicar filtros",
+    "export": "Exportar CSV",
+    "loading": "Cargando…",
+    "trend": "Actividad de tokens agregados",
+    "attribution": "El consumo y el gasto corresponden al período seleccionado. Los tokens se agregan por día UTC a partir de las horas completas del período y pueden presentar retrasos o datos incompletos. Su período se muestra por separado.",
+    "states": {
+      "reserved": "Reservada",
+      "forwarding": "Enviando",
+      "completed": "Completada",
+      "unknown": "Desconocida",
+      "rejected": "Rechazada"
+    },
+    "billingStates": {
+      "reserved": "Retenido",
+      "settled": "Liquidado",
+      "released": "Liberado"
+    },
+    "totalTokens": "Total de tokens",
+    "usdEquivalent": "≈ {amount} USD",
+    "presetToday": "Hoy",
+    "presetYesterday": "Ayer",
+    "preset7d": "Últimos 7 días",
+    "preset30d": "Últimos 30 días",
+    "presetThisMonth": "Este mes",
+    "presetLastMonth": "Mes pasado",
+    "presetCustom": "Personalizado",
+    "customStart": "Fecha de inicio",
+    "customEnd": "Fecha de fin",
+    "maxRangeHint": "Hasta 31 días por consulta",
+    "tabLogs": "Registros de tokens",
+    "tabBreakdown": "Tendencias y desglose",
+    "chartTokens": "Tokens",
+    "chartSpend": "Gasto",
+    "pageSubtotal": "Subtotal de la página ({count})",
+    "queryTotal": "Total filtrado ({count})",
+    "modelBreakdown": "Uso por modelo",
+    "share": "Cuota",
+    "viewLogs": "Ver registros",
+    "details": "Detalles",
+    "recordDetailTitle": "Detalles del registro de tokens",
+    "recordId": "ID de registro",
+    "utcTime": "Hora UTC",
+    "localTime": "Hora local",
+    "rawMicro": "Microcréditos",
+    "copySummary": "Copiar resumen",
+    "copiedSummary": "Resumen copiado",
+    "openTicket": "Abrir ticket de soporte",
+    "exportDialogTitle": "Exportar datos de conciliación",
+    "exportLogsOption": "Registros completos de tokens (CSV)",
+    "exportModelsOption": "Resumen por modelo (CSV)",
+    "exportPreviewRows": "Registros coincidentes",
+    "exportPreviewCharge": "Cargo total coincidente",
+    "exportLimitWarning": "Supera el límite de 10.000 filas. Reduce el rango de fechas o filtra por modelo.",
+    "exportConfirm": "Descargar CSV",
+    "exportSuccess": "CSV exportado",
+    "resetFilters": "Restablecer",
+    "pageSize": "Filas por página",
+    "requestIdFilter": "Filtrar por ID de solicitud"
+  }
+}

@@ -1,0 +1,54 @@
+{
+  "version": "2026-10-23",
+  "purpose": "Designed examples for the mock catalogue. None is represented as a verified output from the model documented on the page.",
+  "assets": [
+    {
+      "file": "public/assets/model-pages/product-studio.webp",
+      "generator": "OpenAI built-in ImageGen",
+      "kind": "illustration",
+      "prompt": "A premium editorial studio photograph of an unbranded matte ivory refillable perfume bottle, a pale travertine slab and a small sage-green branch. Warm directional morning sunlight, accurate soft shadows, material detail, restrained beige/sage palette. Product fully visible with breathing room and balanced asymmetry; eye level, 85mm lens feel. Wide 16:9. No text, labels, logos, UI or watermark.",
+      "processing": "WebP encoding, quality 88; original composition retained."
+    },
+    {
+      "file": "public/assets/model-pages/pottery-studio.webp",
+      "generator": "OpenAI built-in ImageGen",
+      "kind": "illustration",
+      "prompt": "Close editorial shot of an adult ceramic artist's hands shaping a cream-colored bowl on a pottery wheel in a sunlit workshop. Linen apron, clay detail, a quiet shelf of simple ceramic vessels blurred behind. Warm morning window light from the left, subtle film grain, neutral ivory and warm brown tones, shallow depth of field. Bowl slightly right; natural hands in frame; margin for an 8% camera push-in. Landscape 16:9. No text, logos, UI or watermark.",
+      "processing": "WebP encoding, quality 88; original composition retained."
+    },
+    {
+      "file": "public/assets/model-pages/pottery-camera-study.mp4",
+      "kind": "illustration",
+      "generator": "FFmpeg camera composition from original ImageGen frame",
+      "durationSeconds": 6,
+      "width": 1280,
+      "height": 720,
+      "framesPerSecond": 30,
+      "processing": "A gentle 8% digital camera push-in; H.264 yuv420p CRF 22, faststart. A camera study, not generated subject motion. No audio."
+    },
+    {
+      "file": "public/assets/model-pages/ambient-demo.mp3",
+      "kind": "illustration",
+      "generator": "Original additive synthesis composition by OneAster",
+      "durationSeconds": 12,
+      "processing": "Original eight-note C-major arpeggio with sine-pad harmonics, stereo 44.1 kHz, fade in/out, MP3 128 kbps. No third-party recording or model generation."
+    },
+    {
+      "file": "public/assets/model-pages/narration.mp3",
+      "kind": "illustration",
+      "generator": "eSpeak NG in an ephemeral Docker container",
+      "sourceUrl": "https://github.com/espeak-ng/espeak-ng",
+      "text": "A clear brief brings every idea into focus. Choose your model, set the parameters, and turn a first draft into a finished experience.",
+      "processing": "en-us voice at 150 words/minute, normalized and encoded MP3 128 kbps. This synthetic playback fixture does not demonstrate the Gemini voice quality."
+    },
+    {
+      "file": "public/assets/model-pages/audio-cover.webp",
+      "kind": "illustration",
+      "generator": "OpenAI built-in ImageGen",
+      "source": "provenance.json#assets/audio",
+      "processing": "Existing original editorial waveform sculpture reused without modification."
+    }
+  ],
+  "textExamples": "Editorial JSON response fixtures; fields are safe structured text rendered without HTML execution.",
+  "distribution": "Project-owned editorial assets included for operation of OneAster. No competitor media copied. Engine licences and source links describe generation tools, not target-model endorsement."
+}

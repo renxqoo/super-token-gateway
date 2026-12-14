@@ -1,0 +1,23 @@
+{
+  "modelsLabel": "許可するモデル",
+  "chooseModels": "モデルを選択",
+  "selectedModels": "{count} 個のモデルを選択中",
+  "moreModels": "他 {count} 個",
+  "removeModel": "{model} を削除",
+  "modelHelp": "未選択の場合はすべてのモデルを利用できます。制限する場合は最大 50 モデルを選択してください。",
+  "pickerTitle": "許可するモデルを選択",
+  "back": "キーの設定に戻る",
+  "search": "モデル ID を検索",
+  "onlySelected": "すべて選択",
+  "clearSelection": "選択をクリア",
+  "confirmSelection": "選択を確定（{count}）",
+  "selectionCount": "{count} 個を選択中",
+  "loading": "モデルを読み込み中…",
+  "empty": "選択できるモデルがありません。",
+  "noMatches": "一致するモデルがありません。",
+  "available": "利用可能",
+  "unavailable": "現在利用できません",
+  "limit": "選択できるのは最大 50 モデルです。別のモデルを選ぶには、選択済みのモデルを外してください。",
+  "budgetCharacters": "10.5 のように数字とピリオドを使い、小数点以下 4 桁以内で入力してください。",
+  "budgetInvalid": "0 より大きくウォレット残高以下の金額を小数点以下 4 桁以内で入力するか、空欄にして上限なしにしてください。"
+}

@@ -1,0 +1,58 @@
+{
+  "playgroundPreview": {
+    "kicker": "UN PUNTO DE ACCESO / SIMULACIÓN LOCAL",
+    "intro": "Cambia de modelo para ver cómo cambian la solicitud y la respuesta de ejemplo. El punto de acceso y la clave API se mantienen.",
+    "replay": "Repetir ejemplo",
+    "notice": "Instrucción de ejemplo: explica el valor de una API de IA unificada. Las respuestas, los tiempos, el uso y los costes son ejemplos locales. No hay ningún servicio de modelos real conectado.",
+    "modelLabel": "Elegir un modelo de ejemplo"
+  },
+  "statusPreview": {
+    "kicker": "ESTADO DEL SERVICIO / VISTA PREVIA",
+    "intro": "La supervisión en tiempo real no está conectada. Esta es una vista previa de la página de estado.",
+    "monitoring": "Supervisión en tiempo real no conectada",
+    "notice": "No se realizan comprobaciones de estado. Esta vista previa no indica la disponibilidad de los proveedores."
+  },
+  "titles": {
+    "playground": "Probar el acceso unificado a modelos",
+    "status": "Estado del servicio",
+    "close": "Cerrar diálogo"
+  },
+  "copySuccess": "Copiado al portapapeles",
+  "copyFailure": "No se puede copiar. Selecciona el texto para copiarlo manualmente.",
+  "labels": {
+    "name": "Nombre",
+    "apiKey": "Clave API",
+    "usedBudget": "Usado / Presupuesto",
+    "status": "Estado",
+    "active": "Activo",
+    "model": "Modelo",
+    "tokens": "Tokens",
+    "latency": "Latencia",
+    "cost": "Coste",
+    "success": "Éxito",
+    "tokensUsed": "Tokens utilizados",
+    "spend": "Gasto",
+    "share": "Proporción",
+    "inputTokens": "Tokens de entrada",
+    "outputTokens": "Tokens de salida",
+    "inputRate": "Entrada / 1 M de tokens",
+    "outputRate": "Salida / 1 M de tokens",
+    "sampleCredential": "Credenciales de ejemplo",
+    "responseTime": "Tiempo de respuesta",
+    "sampleCost": "Coste de ejemplo",
+    "requesting": "SOLICITANDO · Simulación local",
+    "responseOk": "200 OK · Respuesta simulada",
+    "preparing": "Preparando la respuesta de ejemplo…",
+    "application": "TU APLICACIÓN",
+    "gateway": "PASARELA UNIFICADA",
+    "oneEndpoint": "Un punto de acceso",
+    "oneFormat": "Un formato de solicitud",
+    "selectedModel": "Modelo seleccionado"
+  },
+  "responses": {
+    "gpt41": "Una API conecta tu aplicación a varios modelos. Mantén una integración familiar y gestiona las claves, el uso y el gasto en un solo espacio de trabajo.",
+    "claude": "Una API unificada reúne el acceso a modelos en una sola integración. Elige un modelo para cada tarea, organiza las claves de tus proyectos y conoce tu uso sin cambiar de herramienta.",
+    "gemini": "Conéctate una vez y explora distintos modelos con un formato de solicitud coherente. Un espacio compartido te ofrece una visión más clara de la actividad, las claves API y los costes."
+  },
+  "endpointCopied": "URL base de ejemplo copiada. Sustitúyela por tu punto de acceso real."
+}

@@ -1,0 +1,28 @@
+{
+  "title": "Mit {model} entwickeln",
+  "intro": "Vom API-Schlüssel zur ersten Anfrage in drei Schritten.",
+  "manageKeys": "API-Schlüssel verwalten",
+  "language": "Sprache des Beispiels",
+  "languages": {
+    "curl": "cURL",
+    "javascript": "JavaScript",
+    "python": "Python"
+  },
+  "copy": "Code kopieren",
+  "keyNotice": "Speichere deinen API-Schlüssel in einer serverseitigen Umgebungsvariable. Gib ihn niemals im Browsercode preis.",
+  "steps": {
+    "key": {
+      "title": "API-Schlüssel erstellen",
+      "description": "Öffne die Konsole und erstelle einen Schlüssel für deine Anwendung."
+    },
+    "configure": {
+      "title": "Anfrage konfigurieren",
+      "description": "Wähle deine Programmiersprache und ersetze den Platzhalter im Beispiel durch deinen API-Schlüssel."
+    },
+    "request": {
+      "title": "Erste Nachricht senden",
+      "description": "Führe das Beispiel mit dieser Modell-ID aus und passe die Nachricht anschließend an deinen Workflow an."
+    }
+  },
+  "fullDocs": "Vollständige Dokumentation lesen"
+}

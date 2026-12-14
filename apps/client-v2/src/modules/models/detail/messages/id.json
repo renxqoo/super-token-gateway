@@ -1,0 +1,31 @@
+{
+  "breadcrumb": "Jejak navigasi",
+  "catalog": "Katalog model",
+  "apiAccess": "Akses API",
+  "tryModel": "Coba model",
+  "copyId": "Salin ID model",
+  "context": "Konteks {value}",
+  "maxOutput": "Output maksimum {value}",
+  "unknownOutput": "Output maksimum belum dipublikasikan",
+  "sections": "Detail model",
+  "tabs": {
+    "overview": "Ringkasan",
+    "integration": "Integrasi",
+    "playground": "Ruang uji coba"
+  },
+  "notFoundTitle": "Model tidak ditemukan",
+  "notFoundDescription": "Model ini tidak tersedia di katalog. Jelajahi model yang tersedia untuk melanjutkan.",
+  "backToCatalog": "Kembali ke katalog model",
+  "tokenCount": "{value} token",
+  "relatedModels": "Jelajahi model lain",
+  "workspace": {
+    "expand": "Perluas ruang uji coba",
+    "collapse": "Keluar dari tampilan luas",
+    "export": "Ekspor percakapan",
+    "exportFailed": "Percakapan ini tidak dapat diekspor.",
+    "request": "Lihat permintaan",
+    "editLast": "Edit pesan terakhir",
+    "platformLimits": "Batas eksekusi OneAster",
+    "regenerateNotice": "Membuat ulang memulai permintaan berbayar baru dan menyimpan percakapan sebelumnya."
+  }
+}

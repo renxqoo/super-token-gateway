@@ -1,0 +1,133 @@
+{
+  "contractVersion": "oneaster-public.v3",
+  "locale": "en",
+  "revision": "fc1ed2989f2f2a3d42cd0ae0659375f25421ba2a39e0bf94ec166d545401b977",
+  "data": {
+    "model": {
+      "id": "0d064b74-952f-4088-a58f-3b5866282466",
+      "versionId": "f76ff5cb-fb11-44b2-a679-530d5c1b3081",
+      "modelId": "fixture-image-edit",
+      "slug": "fixture-image-edit",
+      "title": "Isolated model",
+      "summary": "Isolated contract fixture",
+      "version": null,
+      "versionKind": null,
+      "releaseDate": null,
+      "officialUrl": null,
+      "modelKind": "image",
+      "contentLocales": ["en"],
+      "developer": null,
+      "family": null,
+      "tags": [],
+      "technicalCapabilities": {
+        "inputs": ["text", "image"],
+        "outputs": ["image"],
+        "tasks": ["image-generation", "image-editing"],
+        "features": []
+      },
+      "specifications": {},
+      "parameterReference": null,
+      "content": {
+        "useCases": []
+      },
+      "showcase": [
+        {
+          "id": "9f5146d7-8182-4db8-b446-911289a5d167",
+          "key": "synthetic-contract-work",
+          "title": "Synthetic image.edit contract fixture",
+          "description": "",
+          "mediaType": "image",
+          "media": "86a248ed-8320-4628-9169-c6943373e1ac",
+          "poster": null,
+          "alt": "Isolated generated pattern",
+          "outputText": null,
+          "usage": "remix",
+          "previewContext": null,
+          "recipe": {
+            "operation": "image.edit",
+            "prompt": "  A silver portrait\n银色肖像  ",
+            "settings": {
+              "resolution": "2K",
+              "aspectRatio": "16:9"
+            },
+            "references": [
+              {
+                "id": "11822f88-5bbc-4fa6-97e0-580adfe17180",
+                "role": "reference",
+                "media": "0f0faea0-5da4-441d-87a5-7a091703d75a"
+              }
+            ]
+          },
+          "recipeHash": "181bf5c71c1cd8bdc2d6babc000a7d2b1aa13d8eef7205e8383e23131b07b2d3",
+          "reuseNotice": "Isolated test notice",
+          "provenance": {
+            "kind": "illustration",
+            "sourceLabel": "Test fixture; no real rights or trial evidence",
+            "sourceUrl": null,
+            "createdAt": null
+          }
+        }
+      ],
+      "presentation": {
+        "sortOrder": 0
+      },
+      "cover": null,
+      "logo": null,
+      "media": {
+        "showcase.9f5146d7-8182-4db8-b446-911289a5d167.media": {
+          "bindingId": "86a248ed-8320-4628-9169-c6943373e1ac",
+          "mediaDocumentId": "2fe892c0-59e1-4e76-9cc4-1f0e6dbc7e24",
+          "url": "http://127.0.0.1:55446/v1/public/media/86a248ed-8320-4628-9169-c6943373e1ac",
+          "mimeType": "image/png",
+          "bytes": 104,
+          "digest": "eb1770b269eeb13312fa43f25cdaed685c799469bf6acf1e2c726ee1e1c8a294",
+          "width": 16,
+          "height": 12,
+          "alt": "Isolated generated pattern"
+        },
+        "showcase.9f5146d7-8182-4db8-b446-911289a5d167.recipe.references.11822f88-5bbc-4fa6-97e0-580adfe17180.media": {
+          "bindingId": "0f0faea0-5da4-441d-87a5-7a091703d75a",
+          "mediaDocumentId": "b2408dde-a803-402c-b242-64e255b35e60",
+          "url": "http://127.0.0.1:55446/v1/public/media/0f0faea0-5da4-441d-87a5-7a091703d75a",
+          "mimeType": "image/png",
+          "bytes": 104,
+          "digest": "d18c5aeb0ab5376ed6849215cf8e42dc4a75c4eef0b967768861df86fc285e13",
+          "width": 16,
+          "height": 12,
+          "alt": ""
+        }
+      },
+      "relations": {},
+      "seo": {
+        "title": "Isolated model",
+        "description": "Isolated contract fixture",
+        "canonicalPath": "/en/models/fixture-image-edit",
+        "allowIndex": true,
+        "image": null
+      },
+      "translations": [
+        {
+          "locale": "en",
+          "slug": "fixture-image-edit",
+          "canonicalPath": "/en/models/fixture-image-edit",
+          "updatedAt": "2026-11-12T03:49:13.967Z",
+          "allowIndex": true
+        }
+      ],
+      "updatedAt": "2026-11-12T03:49:13.967Z",
+      "category": {
+        "key": "image",
+        "name": "Image",
+        "id": "00000000-0000-4000-8000-000000000517"
+      },
+      "preview": null,
+      "requestExamples": [],
+      "integrationGuide": null,
+      "specificationRows": []
+    },
+    "related": [],
+    "variants": [],
+    "comparisons": [],
+    "comparisonDimensions": []
+  }
+}

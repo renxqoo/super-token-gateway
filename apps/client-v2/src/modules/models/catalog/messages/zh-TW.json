@@ -1,0 +1,140 @@
+{
+  "title": "模型廣場",
+  "intro": "尋找適合任務的模型，清楚比較能力與價格。",
+  "search": "搜尋模型或供應商",
+  "provider": "供應商",
+  "allProviders": "所有供應商",
+  "sortBy": "排序方式",
+  "capabilityFilters": "模型能力篩選",
+  "allModels": "全部模型",
+  "saved": "已收藏",
+  "savedQualifier": "（已收藏）",
+  "resultCount": "{count, plural, one {# 個模型} other {# 個模型}}{saved} · 預覽共 {total} 個",
+  "clear": "清除所有篩選",
+  "models": "模型列表",
+  "noscript": "請啟用 JavaScript，以搜尋模型並開啟模型詳細資訊。",
+  "context": "上下文",
+  "maxOutput": "最大輸出",
+  "released": "發布日期",
+  "input": "輸入",
+  "cachedInput": "快取輸入",
+  "output": "輸出",
+  "unpublished": "未公布",
+  "unsupported": "不支援",
+  "priceUnit": "美元 / 百萬 tokens",
+  "pricingNotes": {
+    "shortContext": "輸入 ≤{limit} tokens 的價格；快取儲存另計費。"
+  },
+  "view": "查看模型",
+  "viewDetails": "查看 {model} 詳細資訊",
+  "save": "收藏 {model}",
+  "unsave": "取消收藏 {model}",
+  "noMatches": "沒有符合篩選條件的模型。",
+  "noMatchesHelp": "請嘗試其他模型名稱，或移除篩選條件。",
+  "noSaved": "尚未收藏任何模型。",
+  "noSavedHelp": "點選模型旁的書籤，將模型儲存在目前瀏覽器中。",
+  "previewNote": "預覽模型廣場。模型參數與價格為範例資料，不代表即時服務報價。",
+  "priceNote": "價格以美元計價，單位為每百萬 tokens。",
+  "nextTitle": "找到合適的模型了？",
+  "nextText": "瞭解如何傳送第一個請求。",
+  "quickstart": "閱讀快速入門",
+  "demoNotice": "此產品預覽使用範例資料，不代表即時報價。",
+  "capabilities": {
+    "text": "文字",
+    "vision": "視覺",
+    "reasoning": "推理"
+  },
+  "sort": {
+    "featured": "推薦排序",
+    "name": "名稱：A–Z",
+    "input-asc": "輸入價格：由低至高",
+    "output-asc": "輸出價格：由低至高",
+    "context-desc": "上下文：由大至小"
+  },
+  "descriptions": {
+    "gpt41": "適用於開發、內容創作和複雜指令的通用模型。",
+    "claudeSonnet4": "適用於長篇寫作、協作程式設計和多步驟分析。",
+    "gemini25Pro": "透過長上下文與視覺理解能力處理複雜問題。",
+    "deepseekV3": "適用於知識任務、資訊處理和日常程式設計輔助。",
+    "qwenPlus": "適用於寫作、知識任務和程式設計輔助的多功能模型。",
+    "gpt4oMini": "適用於輕量輔助、結構化擷取和批次文字處理。"
+  },
+  "publishedSort": {
+    "order": "發布順序",
+    "name": "名稱：A–Z",
+    "updated": "最近更新"
+  },
+  "publishedFilters": {
+    "task": "任務",
+    "input": "輸入模態",
+    "output": "輸出模態",
+    "capability": "能力",
+    "all": "全部",
+    "category": "主要分類",
+    "callable": "可呼叫"
+  },
+  "quoteMissing": "此模型尚無 Core 公開報價。",
+  "publicQuoteNotice": "Core 公開價格為即時報價，並非鎖定費率。",
+  "publishedTasks": {
+    "chat": "文字聊天",
+    "reasoning": "推理",
+    "coding": "程式設計",
+    "image-generation": "圖片生成",
+    "video-generation": "影片生成",
+    "speech-recognition": "語音辨識",
+    "speech-generation": "語音生成",
+    "embedding": "向量嵌入",
+    "reranking": "重新排序",
+    "image-editing": "圖像編輯"
+  },
+  "publishedModalities": {
+    "text": "文字",
+    "image": "圖片",
+    "audio": "音訊",
+    "video": "影片",
+    "vector": "向量"
+  },
+  "publishedCapabilities": {
+    "streaming": "串流輸出",
+    "tool-use": "工具使用",
+    "structured-output": "結構化輸出",
+    "local-deployment": "本機部署",
+    "prompt-caching": "提示詞快取"
+  },
+  "publishedCategories": {
+    "text": "文字",
+    "image": "圖片",
+    "video": "影片",
+    "embedding": "向量模型",
+    "audio": "音訊"
+  },
+  "loadMore": "載入更多",
+  "loadingMore": "載入中…",
+  "noMore": "沒有更多模型了",
+  "quoteUnit": "每百萬 Token {amount} 點數",
+  "quoteUnavailable": "此模型目前無法透過 Core 呼叫。",
+  "views": {
+    "list": "列表",
+    "table": "表格"
+  },
+  "directory": {
+    "eyebrow": "ONEASTER / MODEL DIRECTORY",
+    "filterModels": "篩選模型",
+    "clearFilters": "清除",
+    "availability": "可用性",
+    "onlyCallable": "只顯示可呼叫",
+    "priceNotice": "報價以模型詳情為準。",
+    "referencePrice": "參考價格",
+    "discount": "折扣",
+    "status": "狀態",
+    "noPrice": "暫無公開報價",
+    "off": "OFF",
+    "available": "可呼叫",
+    "unavailable": "不可呼叫",
+    "perImage": "點數 / 張起",
+    "perSecond": "點數 / 秒起",
+    "perMillion": "點數 / 100 萬 tokens",
+    "billedPerImage": "按張計費",
+    "billedPerSecond": "按秒計費"
+  }
+}

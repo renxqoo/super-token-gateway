@@ -1,0 +1,28 @@
+{
+  "title": "{model} 연동하기",
+  "intro": "API 키 발급부터 첫 요청 전송까지 세 단계로 시작하세요.",
+  "manageKeys": "API 키 관리",
+  "language": "예제 언어",
+  "languages": {
+    "curl": "cURL",
+    "javascript": "JavaScript",
+    "python": "Python"
+  },
+  "copy": "코드 복사",
+  "keyNotice": "API 키는 서버 환경 변수에 보관하세요. 브라우저 코드에 절대 노출하지 마세요.",
+  "steps": {
+    "key": {
+      "title": "API 키 만들기",
+      "description": "콘솔을 열고 애플리케이션용 키를 만드세요."
+    },
+    "configure": {
+      "title": "요청 설정",
+      "description": "개발 언어를 선택하고 예제의 API 키 자리표시자를 실제 키로 바꾸세요."
+    },
+    "request": {
+      "title": "첫 메시지 보내기",
+      "description": "이 모델 ID로 예제를 실행한 다음, 사용 목적에 맞게 메시지를 수정하세요."
+    }
+  },
+  "fullDocs": "전체 문서 읽기"
+}

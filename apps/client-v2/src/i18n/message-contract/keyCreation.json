@@ -1,0 +1,43 @@
+{
+  "keys": [
+    "modelsLabel",
+    "chooseModels",
+    "selectedModels",
+    "moreModels",
+    "removeModel",
+    "modelHelp",
+    "pickerTitle",
+    "back",
+    "search",
+    "onlySelected",
+    "clearSelection",
+    "confirmSelection",
+    "selectionCount",
+    "loading",
+    "empty",
+    "noMatches",
+    "available",
+    "unavailable",
+    "limit",
+    "budgetCharacters",
+    "budgetInvalid"
+  ],
+  "parameters": {
+    "selectedModels": {
+      "count": ["argument"]
+    },
+    "moreModels": {
+      "count": ["argument"]
+    },
+    "removeModel": {
+      "model": ["argument"]
+    },
+    "confirmSelection": {
+      "count": ["argument"]
+    },
+    "selectionCount": {
+      "count": ["argument"]
+    }
+  },
+  "richTags": {}
+}

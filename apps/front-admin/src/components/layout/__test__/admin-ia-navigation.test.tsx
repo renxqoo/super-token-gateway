@@ -46,6 +46,9 @@ function stubEmptyEndpoints() {
     '/request-logs',
     '/usage-monitor/findings',
     '/sync/pending',
+    '/system-settings',
+    '/invoices',
+    '/support/tickets',
   ]) {
     adminServer.on('GET ' + path, () => ({
       body: { items: [], total: 0, limit: 20, offset: 0 },
@@ -137,9 +140,18 @@ describe('Admin 6-domain 20-page enterprise IA', () => {
       '运维与审计',
     ])
     const allItems = navGroups.flatMap((g) => g.items)
-    expect(allItems).toHaveLength(20)
+    expect(allItems).toHaveLength(23)
     expect(allItems).toContainEqual(
       expect.objectContaining({ url: '/finance/transfers' })
+    )
+    expect(allItems).toContainEqual(
+      expect.objectContaining({ url: '/finance/invoices' })
+    )
+    expect(allItems).toContainEqual(
+      expect.objectContaining({ url: '/support' })
+    )
+    expect(allItems).toContainEqual(
+      expect.objectContaining({ url: '/ops/settings' })
     )
     expect(allItems.every((item) => !item.items && Boolean(item.url))).toBe(
       true
