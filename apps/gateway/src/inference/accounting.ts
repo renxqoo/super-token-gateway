@@ -46,12 +46,10 @@ export function mapHoldError(code: string, message: string): GatewayError {
     return new GatewayError(403, code, message);
   }
   if (code === "idempotency_conflict") return new GatewayError(409, code, message);
-  if (["ledger_busy", "hold_not_active", "risk_budget_exhausted"].includes(code)) {
+  if (["ledger_busy", "hold_not_active", "risk_budget_exhausted"].includes(code))
     return new GatewayError(503, code, message);
-  }
-  if (code === "supplier_unavailable" || code === "supplier_insufficient_balance") {
+  if (code === "supplier_unavailable" || code === "supplier_insufficient_balance")
     return new GatewayError(503, code, message);
-  }
   return new GatewayError(400, code, message);
 }
 
@@ -86,6 +84,7 @@ type HoldDisposition = "release" | "unknown";
 
 export class InferenceAccounting {
   private reviewMeasured: CommitTerminalInput | undefined;
+  private conversationCandidate = false;
   confirmDelivery = false;
   private reviewPending = false;
   private exemptFromReview = false;
@@ -426,7 +425,8 @@ export class InferenceAccounting {
       }
       this.acquired = true;
       this.hold = "held";
-      this.confirmDelivery = Boolean(usageAuthorization.conversation_v1);
+      this.conversationCandidate = !!usageAuthorization.conversation_v1;
+      this.confirmDelivery = result.conversation_settlement === true;
       if (this.confirmDelivery && this.telemetry.publicLog)
         this.telemetry.publicLog.trackDelivery = true;
       this.heldModel = model.name;
@@ -472,12 +472,13 @@ export class InferenceAccounting {
       this.request,
       quote.outputBound,
     );
-    if (this.confirmDelivery !== Boolean(usageAuthorization.conversation_v1))
+    if (this.conversationCandidate !== !!usageAuthorization.conversation_v1)
       return {
         ok: false as const,
         code: "risk_budget_exhausted" as const,
         message: "The next route is outside the original settlement contract",
       };
+    if (!this.confirmDelivery) delete usageAuthorization.conversation_v1;
     const switchingModel = this.heldModel !== model.name;
     const providerRequestId = this.providerRequestIds?.get(previous.attemptId);
     const diagnostics = this.telemetry.attemptSnapshot(previous.attemptId);

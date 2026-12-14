@@ -2,11 +2,7 @@ import { AMOUNT_DECIMALS, SERVICE_POINTS, type Rational } from "@gateway/kernel"
 import { GatewayError } from "@gateway/contracts";
 import type { Dimension } from "@gateway/ai/values";
 import type { ProviderRoutingPreferences } from "./routing-extensions.ts";
-import {
-  hostedToolCallLimit,
-  type UsageAuthorization,
-  type PreparedUpstreamRequest,
-} from "@gateway/ai";
+import { hostedToolCallLimit, type PreparedUpstreamRequest } from "@gateway/ai";
 import { isConversationalOperation, type Operation } from "@gateway/ai/values";
 type UsageCachePartition = PreparedUpstreamRequest["mergedOverrides"]["usage_cache_partition"];
 import { routeBinding } from "./provider-binding.ts";
@@ -15,7 +11,7 @@ import type { InferenceRequest } from "./types.ts";
 import type { HydratedCandidate } from "../proxy-state.ts";
 import { hasPricedDimensionInPriceVersion } from "../pricing.ts";
 import type { ReservationOutputBound, ReservationMeasurement } from "@gateway/kernel";
-import type { PriceVersionRecord } from "@gateway/ledger";
+import type { PriceVersionRecord, SettlementAuthorization } from "@gateway/ledger";
 import type { EffectiveCustomerPrice } from "../pricing.ts";
 
 export function requiresCacheEvidence(
@@ -75,7 +71,8 @@ export function reservationAuthorization(
       transport: request.isStream ? "sse" : "json",
       adapter_version_id: candidate.channel.adapter_version_id,
       upstream_model: candidate.route.upstream_model,
-      ...(!requiresEvidence &&
+      ...(!candidate.channel.adapter_config.reconciliation_evidence_required &&
+        !requiresEvidence &&
         !providerIdHeader &&
         !providerIdPath && { waiver_without_lookup: true }),
     };
@@ -105,10 +102,10 @@ export function authorizationForPrice(
   price: EffectiveCustomerPrice,
   supplier: PriceVersionRecord,
   outputLimit?: string,
-): UsageAuthorization {
+): SettlementAuthorization {
   const customerCeilings = price.customerSnapshot?.effective_card.ceilings ?? price.price.ceilings;
   const supplierCeilings = price.supplierSnapshot?.effective_card.ceilings ?? supplier.ceilings;
-  const hosted_tools: UsageAuthorization["hosted_tools"] = {};
+  const hosted_tools: SettlementAuthorization["hosted_tools"] = {};
   for (const dimension of price.meteredAllowedHostedTools ?? []) {
     const requestLimit = hostedToolCallLimit(price.hostedToolLimits, dimension);
     let limit: bigint | undefined;

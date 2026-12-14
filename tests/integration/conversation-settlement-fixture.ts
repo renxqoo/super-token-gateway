@@ -5,7 +5,7 @@ import { db, fakeUpstream, makeConfig, setup } from "./smart-routing-fixture.ts"
 export async function createConversationFixture(
   options: Pick<
     NonNullable<Parameters<typeof setup>[2]>,
-    "retryOnAmbiguous" | "adapterOverrides"
+    "retryOnAmbiguous" | "adapterOverrides" | "channelConfig"
   > & {
     fallback?: ReturnType<typeof fakeUpstream>;
   } = {},

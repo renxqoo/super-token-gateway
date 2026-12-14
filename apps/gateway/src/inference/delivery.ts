@@ -1,5 +1,5 @@
 import { GatewayError } from "@gateway/contracts";
-import { confirmedPromptTokens } from "@gateway/ai";
+import { confirmedPromptTokens, observedPartitionFloor } from "@gateway/ai";
 import type { Usage } from "@gateway/ai/values";
 import type { PublicRequestLog } from "../inference-request-log.ts";
 import type { InferenceRequest } from "./types.ts";
@@ -34,6 +34,7 @@ export function pendingDeliveryEvidence(
   usage: Usage,
 ) {
   const incomplete = usage.input_tokens !== undefined;
+  const floor = observedPartitionFloor(usage);
   const reason = incomplete ? "usage_incomplete" : "usage_missing";
   const missing_dimensions = incomplete
     ? ["cached_input_tokens"]
@@ -50,6 +51,7 @@ export function pendingDeliveryEvidence(
     {
       attempt_id: attemptId,
       missing_dimensions,
+      ...(floor && { partition_floor: floor }),
       ...(usage.input_tokens !== undefined && { prompt_tokens: usage.input_tokens }),
       ...(usage.output_tokens !== undefined && { output_tokens: usage.output_tokens }),
       ...(usage.reasoning_tokens !== undefined && { reasoning_tokens: usage.reasoning_tokens }),

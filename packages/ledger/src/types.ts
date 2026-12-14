@@ -20,7 +20,8 @@ import type {
   BillingAccountRoutingPreferences,
   SpendLimitWindow,
 } from "./provider-types.ts";
-import type { ProviderPluginConfig, UsageAuthorization } from "@gateway/ai";
+import type { ProviderPluginConfig } from "@gateway/ai";
+import type { SettlementAuthorization } from "./types-reconciliation.ts";
 import type { LotKind } from "./wallet-adjustment-types.ts";
 export type * from "./provider-types.ts";
 export type * from "./wallet-adjustment-types.ts";
@@ -370,7 +371,7 @@ export type ChargeLotAllocation = {
 
 export type SupplierHoldEntry = {
   attempt_id: string;
-  usage_authorization?: UsageAuthorization;
+  usage_authorization?: SettlementAuthorization;
   price_digests?: FrozenPriceDigests;
   model?: string;
   cost_version_id?: string;
@@ -432,7 +433,7 @@ export type AcquireHoldInput = {
   admission?: { signal: AbortSignal; deadline?: number | undefined };
   request_id: string;
   attempt_id: string;
-  usage_authorization?: UsageAuthorization;
+  usage_authorization?: SettlementAuthorization;
   pricing_terms?: ReservationTerms;
   billing_account_id: string;
   api_key_id?: string | null;
@@ -468,7 +469,12 @@ export type AcquireHoldResult =
       funding_revision?: string;
       effective_output_bound?: number;
     } & (
-      | { replayed: false; supplier_cell: number; existing_state?: never }
+      | {
+          replayed: false;
+          supplier_cell: number;
+          existing_state?: never;
+          conversation_settlement?: true;
+        }
       | { replayed: true; supplier_cell: number | null; existing_state: string }
     ))
   | {
@@ -496,7 +502,7 @@ export type SwitchSupplierInput = {
   failed_attempt_id: string;
   failed_outcome: "FAILED" | "UNKNOWN";
   next_attempt_id: string;
-  next_usage_authorization?: UsageAuthorization;
+  next_usage_authorization?: SettlementAuthorization;
   next_pricing_terms?: ReservationTerms;
   next_model?: string;
   next_account_id: string;

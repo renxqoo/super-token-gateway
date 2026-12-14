@@ -103,6 +103,7 @@ export class StreamUsage {
   private geminiTotalConflict = false;
   private chatCompleted = false;
   private chatText = false;
+  private chatUsageReported = false;
   private plainChat = true;
   private confirmedInput = false;
   private usageFailed = false;
@@ -127,7 +128,11 @@ export class StreamUsage {
       usage: this.settlementUsage(),
       finality: this.outputUsageFinality,
       finalInputUsage: this.confirmedInput,
-      canOmitChatUsage: this.plainChat && this.chatCompleted && this.chatText,
+      canOmitChatUsage:
+        this.plainChat &&
+        this.chatCompleted &&
+        this.chatText &&
+        (!this.chatUsageReported || this.usage !== undefined),
       outputTokenFloor: this.outputTokenFloor,
       reportedTotal: this.pendingGeminiTotal ?? this.openAITotals?.total,
     };
@@ -182,7 +187,7 @@ export class StreamUsage {
       this.kind,
       this.openAITotals?.canDeriveCacheHits ?? false,
     );
-    this.openAITotals?.assertPartition(usage, completed);
+    this.openAITotals?.validatePartition(usage, completed);
     return completed;
   }
 
@@ -233,7 +238,7 @@ export class StreamUsage {
     this.pendingFinalCandidates = undefined;
     this.pendingGeminiTotal = undefined;
     this.confirmedInput = false;
-    this.openAITotals = undefined;
+    if (this.source !== "chat" || chatWasCompleted) this.openAITotals = undefined;
     this.geminiTotalConflict = false;
     if (this.kind === "gemini" && addsThought) this.geminiThoughtUsagePending = true;
     if (!this.usage) return;
@@ -292,6 +297,8 @@ export class StreamUsage {
       this.kind === "openai" &&
       this.options.cachePartition?.miss_field &&
       !this.options.cachePartition.writes;
+    if (this.source === "chat" && body.usage !== undefined && body.usage !== null)
+      this.chatUsageReported = true;
     const pairedFrame = partitionedChat && hasFinalUsage;
     const terminal = pairedFrame
       ? extractUsage(body, this.kind, undefined, this.options.cachePartition)
@@ -341,9 +348,17 @@ export class StreamUsage {
     }
     const fresh = pairedFrame
       ? terminal
-      : hasFinalUsage || event.reportChatOutputSample
+      : partitionedChat || hasFinalUsage || event.reportChatOutputSample
         ? extractUsage(payload, this.kind, undefined, this.options.cachePartition, true, envelope)
         : undefined;
+    if (partitionedChat && !hasFinalUsage && (fresh || event.aliasedUsage)) {
+      this.openAITotals ??= createOpenAIStreamTotals();
+      this.openAITotals.observePartitionSample(
+        fresh,
+        openAIStreamUsageTotal(body, this.source),
+        event.aliasedUsage,
+      );
+    }
     if (
       hasFinalUsage &&
       (fresh?.input_tokens !== undefined || event.aliasedUsage?.input_tokens !== undefined)

@@ -5,8 +5,8 @@ import {
   hasMessagePricingMismatch,
   missingPartitionEvidence,
   usageAuthorizationViolation,
-  type UsageAuthorization,
 } from "@gateway/ai";
+import type { SettlementAuthorization } from "./types.ts";
 import type { Usage } from "@gateway/ai/values";
 import { getCompiledPricing, prepareFlatProviderUsage, type Pricing } from "@gateway/kernel";
 
@@ -28,7 +28,7 @@ export async function receiptUsageAuthorized(
   requestId: string,
   attemptId: string,
   usage: Usage,
-  authorization: UsageAuthorization,
+  authorization: SettlementAuthorization,
   requiresProviderUsage: boolean,
 ): Promise<boolean> {
   const [record] = await tx<
