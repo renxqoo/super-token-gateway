@@ -372,6 +372,7 @@ test.each([
     const records: InferenceRequestLog[] = [];
     const result = await invokeInference(JSON.stringify({ error: { code: "rejected" } }), {
       upstreamStatus,
+      stream: false,
       recordRequest: (record) => records.push(record),
     });
     expect(result.status).toBe(status);
@@ -382,6 +383,7 @@ test.each([
         outcome: "failed",
         client_http_status: status,
         client_transport: "http",
+        client_parameters: { stream: false },
         terminal_error_code: code,
       },
     ]);

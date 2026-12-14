@@ -12,6 +12,8 @@ import { CopyableText } from '@/components/display/copyable-text'
 import { DetailList } from '@/components/display/detail-list'
 import { StatusBadge } from '@/components/display/status-badge'
 import { SectionCard } from '@/components/page/section-card'
+import { ClientParameters } from '@/features/shared/client-parameters'
+import { gatewayHttpDetails } from '@/features/shared/gateway-http'
 
 const outcomes = {
   succeeded: '成功',
@@ -750,6 +752,7 @@ export function RequestDiagnosticsSection({
             label: '客户端 HTTP 状态',
             value: request?.client_http_status ?? '未留存',
           },
+          ...gatewayHttpDetails(request),
           ...(request?.status !== undefined &&
           request.client_http_status !== request.status
             ? [{ label: '网关终止状态', value: request.status }]
@@ -790,6 +793,7 @@ export function RequestDiagnosticsSection({
             : []),
         ]}
       />
+      <ClientParameters parameters={request?.client_parameters} />
       {request?.video_task && <VideoTaskDetails task={request.video_task} />}
       {diagnostics?.attempts.map((attempt) => (
         <AttemptDetails

@@ -108,6 +108,7 @@ const customerStatementColumns = [
   "period_consumed_decimal",
   "period_refunded_decimal",
   "period_expired_decimal",
+  "period_transfer_net_decimal",
   "period_adjustment_net_decimal",
   "closing_balance_decimal",
   "closing_debt_decimal",
@@ -337,6 +338,7 @@ export function registerAdminFinanceExportRoutes({
         "type",
         "side",
         "entity_id",
+        "journal_id",
         "request_id",
         "kind",
         "from",
@@ -345,6 +347,7 @@ export function registerAdminFinanceExportRoutes({
       const to = effectiveCutoff(c.req.query("to"));
       const fetchPage = async (cursor: EntryCursor | null): Promise<CsvPage<Row, EntryCursor>> => {
         const page = (await deps.gateway.listLedgerEntries({
+          journal_id: c.req.query("journal_id"),
           side: c.req.query("side"),
           entity_id: c.req.query("entity_id"),
           request_id: c.req.query("request_id"),
@@ -483,6 +486,7 @@ export function registerAdminFinanceExportRoutes({
           safeFormatAtoms(row.period_consumed_atoms),
           safeFormatAtoms(row.period_refunded_atoms),
           safeFormatAtoms(row.period_expired_atoms),
+          safeFormatAtoms(row.period_transfer_net_atoms),
           safeFormatAtoms(row.period_adjustment_net_atoms),
           safeFormatAtoms(row.closing_balance_atoms),
           safeFormatAtoms(row.closing_debt_atoms),

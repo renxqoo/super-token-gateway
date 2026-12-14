@@ -52,7 +52,13 @@ export type RequestParameterAlias = { source: string; target: string } & (
   | { when: AliasValue | Record<string, AliasValue>; value: AliasValue }
 );
 
+type ImageInputBound = {
+  max_tokens_per_image: number;
+  endpoints?: string[] | undefined;
+};
+
 export type ProviderModelProfile = {
+  input_image_tokens?: Partial<Record<Protocol, ImageInputBound>> | undefined;
   input_audio_formats?: Partial<Record<AudioInputProtocol, AudioInputFormat[]>> | undefined;
   reasoning?: ReasoningProfile | undefined;
   reasoning_by_protocol?: Partial<Record<Protocol, ReasoningProfile>> | undefined;

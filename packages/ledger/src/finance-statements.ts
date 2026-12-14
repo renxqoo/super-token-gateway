@@ -296,6 +296,11 @@ export function getCustomerPeriodStatement(
               AND (${from}::timestamptz IS NULL OR e.created_at >= ${from}::timestamptz)
               AND (${to}::timestamptz IS NULL OR e.created_at < ${to}::timestamptz)
           ), 0) AS period_expired_atoms,
+          coalesce(sum(e.atoms) FILTER (
+            WHERE e.kind = 'TRANSFER'
+              AND (${from}::timestamptz IS NULL OR e.created_at >= ${from}::timestamptz)
+              AND (${to}::timestamptz IS NULL OR e.created_at < ${to}::timestamptz)
+          ), 0) AS period_transfer_net_atoms,
           coalesce(-sum(e.atoms) FILTER (
             WHERE (e.account = 'system:adjustment' OR (e.account = 'system:revenue' AND e.kind = 'ADJUST'))
               AND (${from}::timestamptz IS NULL OR e.created_at >= ${from}::timestamptz)
@@ -351,6 +356,7 @@ export function getCustomerPeriodStatement(
           coalesce(l.period_consumed_atoms, 0) AS period_consumed_atoms,
           coalesce(l.period_refunded_atoms, 0) AS period_refunded_atoms,
           coalesce(l.period_expired_atoms, 0) AS period_expired_atoms,
+          coalesce(l.period_transfer_net_atoms, 0) AS period_transfer_net_atoms,
           coalesce(l.period_adjustment_net_atoms, 0) AS period_adjustment_net_atoms,
           coalesce(l.closing_balance_atoms, 0) AS closing_balance_atoms,
           coalesce(l.closing_debt_atoms, 0) AS closing_debt_atoms,
@@ -369,7 +375,7 @@ export function getCustomerPeriodStatement(
     const orderBy = stableOrder
       ? db`ORDER BY currency ASC, billing_account_id ASC, wallet_id ASC`
       : db`ORDER BY
-          (period_consumed_atoms + period_credit_atoms + abs(period_adjustment_net_atoms)) DESC,
+          (period_consumed_atoms + period_credit_atoms + abs(period_transfer_net_atoms) + abs(period_adjustment_net_atoms)) DESC,
           abs(closing_balance_atoms - closing_debt_atoms) DESC,
           currency ASC,
           billing_account_id ASC`;
@@ -388,6 +394,7 @@ export function getCustomerPeriodStatement(
           period_consumed_atoms: string;
           period_refunded_atoms: string;
           period_expired_atoms: string;
+          period_transfer_net_atoms: string;
           period_adjustment_net_atoms: string;
           closing_balance_atoms: string;
           closing_debt_atoms: string;
@@ -411,6 +418,7 @@ export function getCustomerPeriodStatement(
           period_consumed_atoms::text,
           period_refunded_atoms::text,
           period_expired_atoms::text,
+          period_transfer_net_atoms::text,
           period_adjustment_net_atoms::text,
           closing_balance_atoms::text,
           closing_debt_atoms::text,
@@ -435,6 +443,7 @@ export function getCustomerPeriodStatement(
           period_consumed_atoms: string;
           period_refunded_atoms: string;
           period_expired_atoms: string;
+          period_transfer_net_atoms: string;
           period_adjustment_net_atoms: string;
           closing_balance_atoms: string;
           closing_debt_atoms: string;
@@ -456,6 +465,7 @@ export function getCustomerPeriodStatement(
           coalesce(sum(period_consumed_atoms), 0)::text AS period_consumed_atoms,
           coalesce(sum(period_refunded_atoms), 0)::text AS period_refunded_atoms,
           coalesce(sum(period_expired_atoms), 0)::text AS period_expired_atoms,
+          coalesce(sum(period_transfer_net_atoms), 0)::text AS period_transfer_net_atoms,
           coalesce(sum(period_adjustment_net_atoms), 0)::text AS period_adjustment_net_atoms,
           coalesce(sum(closing_balance_atoms), 0)::text AS closing_balance_atoms,
           coalesce(sum(closing_debt_atoms), 0)::text AS closing_debt_atoms,
@@ -468,6 +478,7 @@ export function getCustomerPeriodStatement(
               - period_consumed_atoms
               + period_refunded_atoms
               - period_expired_atoms
+              + period_transfer_net_atoms
               + period_adjustment_net_atoms
             = (closing_balance_atoms - closing_debt_atoms)
           ) AS all_reconciled
@@ -485,6 +496,7 @@ export function getCustomerPeriodStatement(
       const consumed = BigInt(row.period_consumed_atoms);
       const refunded = BigInt(row.period_refunded_atoms);
       const expired = BigInt(row.period_expired_atoms);
+      const transfer = BigInt(row.period_transfer_net_atoms);
       const adjustment = BigInt(row.period_adjustment_net_atoms);
       const closingBal = BigInt(row.closing_balance_atoms);
       const closingDebt = BigInt(row.closing_debt_atoms);
@@ -493,7 +505,9 @@ export function getCustomerPeriodStatement(
         ...row,
         opening_net_atoms: openingNet.toString(),
         closing_net_atoms: closingNet.toString(),
-        reconciled: openingNet + credit - consumed + refunded - expired + adjustment === closingNet,
+        reconciled:
+          openingNet + credit - consumed + refunded - expired + transfer + adjustment ===
+          closingNet,
       };
     });
 
@@ -515,6 +529,7 @@ export function getCustomerPeriodStatement(
         period_consumed_atoms: row.period_consumed_atoms,
         period_refunded_atoms: row.period_refunded_atoms,
         period_expired_atoms: row.period_expired_atoms,
+        period_transfer_net_atoms: row.period_transfer_net_atoms,
         period_adjustment_net_atoms: row.period_adjustment_net_atoms,
         closing_balance_atoms: row.closing_balance_atoms,
         closing_debt_atoms: row.closing_debt_atoms,

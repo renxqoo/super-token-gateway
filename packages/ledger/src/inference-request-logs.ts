@@ -47,6 +47,8 @@ export type InferenceRequestDiagnostic = {
   outcome: "succeeded" | "truncated" | "failed" | "cancelled";
   client_http_status: number | null;
   client_transport: "http" | "sse";
+  gateway_http?: { method: string; path: string; client: string | null };
+  client_parameters?: Record<string, boolean | number | string>;
   business_output?: true;
   budget_rejection?: {
     currency: string;

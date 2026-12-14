@@ -539,6 +539,12 @@ export function createAdminOpsRoutes(deps: ConsoleDeps) {
     const kind = c.req.query("kind")?.trim();
     const enterpriseManaged = c.req.query("enterprise_managed")?.trim();
     const conds: DrizzleSQL[] = [];
+    const owner = c.req.query("owner_user_id");
+    if (owner !== undefined)
+      conds.push(
+        eq(organizations.ownerUserId, parseUuid(owner, "owner_user_id")),
+        eq(organizations.status, "ACTIVE"),
+      );
     if (search) {
       conds.push(
         or(

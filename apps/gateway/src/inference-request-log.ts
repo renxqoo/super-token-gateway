@@ -1,6 +1,10 @@
 import { ModelError, type Operation } from "@gateway/ai/values";
 import { formatProtocolError } from "@gateway/ai";
-import type { InferenceAttemptWrite, InferenceRequestLog } from "@gateway/ledger";
+import type {
+  InferenceAttemptWrite,
+  InferenceRequestDiagnostic,
+  InferenceRequestLog,
+} from "@gateway/ledger";
 import { clientAddress, type Lifecycle } from "@gateway/runtime";
 import { fastUuid } from "./proxy-state.ts";
 
@@ -61,6 +65,7 @@ export type PublicRequestLogRoute = {
   operation: string;
   protocol: Operation;
   probe?: boolean;
+  gatewayHttp?: InferenceRequestDiagnostic["gateway_http"];
 };
 
 export function createPublicRequestLogging(
@@ -177,6 +182,7 @@ export function createPublicRequestLogging(
             outcome: cancelled ? "cancelled" : response.status >= 400 ? "failed" : "succeeded",
             client_http_status: cancelled ? null : response.status,
             client_transport: "http",
+            ...(route.gatewayHttp && { gateway_http: route.gatewayHttp }),
             ...(code && !cancelled && { terminal_error_code: logErrorCode(code)! }),
           },
         });

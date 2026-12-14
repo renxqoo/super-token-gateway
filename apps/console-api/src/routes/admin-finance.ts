@@ -30,6 +30,7 @@ import {
   type ConsoleDeps,
   type ConsoleEnv,
 } from "./shared.ts";
+import { registerAdminTransferRoutes } from "./admin-transfers.ts";
 import { registerAdminCreditPolicyRoutes } from "./admin-credit-policy.ts";
 import { registerAdminEnterpriseFinanceRoutes } from "./admin-enterprise-finance.ts";
 import { registerAdminFinanceExportRoutes } from "./admin-finance-export.ts";
@@ -264,6 +265,7 @@ export function createAdminFinanceRoutes(deps: ConsoleDeps) {
   });
 
   registerAdminEnterpriseFinanceRoutes(app, deps);
+  registerAdminTransferRoutes(app, deps);
 
   app.post("/finance/billing-accounts/:billingAccountId/topups", async (c) => {
     const actor = c.get("user");
@@ -567,6 +569,7 @@ export function createAdminFinanceRoutes(deps: ConsoleDeps) {
     assertKnownQueryParameters(c.req.query(), [
       "side",
       "entity_id",
+      "journal_id",
       "request_id",
       "kind",
       "from",
@@ -576,6 +579,7 @@ export function createAdminFinanceRoutes(deps: ConsoleDeps) {
     ]);
     const { limit, offset } = parseLimitOffset(c, 50, 200);
     const raw = (await deps.gateway.listLedgerEntries({
+      journal_id: c.req.query("journal_id"),
       side: c.req.query("side"),
       entity_id: c.req.query("entity_id"),
       request_id: c.req.query("request_id"),

@@ -10,6 +10,136 @@ import {
 
 const fx = createIntelligentRoutingFixture("ir_funding_scope");
 
+const desktopUser = {
+  role: "user",
+  content: "hi",
+  agent: "main",
+  conversationRequestId: "turn-1",
+  startsNewUserRequest: true,
+};
+const desktopReply = {
+  role: "assistant",
+  conversationRequestId: "turn-1",
+  messageId: "reply-1",
+  stepSeq: 1,
+  content: [{ type: "text", text: "ok", annotations: [] }],
+};
+
+test.each([
+  [
+    "independent client labels",
+    { messages: [{ role: "user", content: "hi", displayLabel: "雪", position: 1, pinned: false }] },
+    {
+      messages: [
+        {
+          role: "user",
+          content: "hi",
+          displayLabel: "雪",
+          position: 1,
+          pinned: false,
+          context_id: "remote",
+        },
+      ],
+    },
+  ],
+  [
+    "metadata and cache hints",
+    {
+      metadata: { label: "测试" },
+      messages: [
+        {
+          role: "user",
+          content: [{ type: "text", text: "hi", cache_control: { type: "ephemeral" } }],
+        },
+      ],
+    },
+    { metadata: { ref: { id: "remote" } } },
+  ],
+  [
+    "WorkBuddy desktop turn markers",
+    { messages: [desktopUser] },
+    { messages: [{ ...desktopUser, context_id: "remote" }] },
+  ],
+  [
+    "WorkBuddy follow-up annotations",
+    { messages: [desktopUser, desktopReply, { ...desktopUser, conversationRequestId: "turn-2" }] },
+    {
+      messages: [
+        desktopUser,
+        {
+          ...desktopReply,
+          content: [
+            {
+              type: "text",
+              text: "ok",
+              annotations: [{ type: "file_citation", file_id: "remote" }],
+            },
+          ],
+        },
+        { ...desktopUser, conversationRequestId: "turn-2" },
+      ],
+    },
+  ],
+] as const)(
+  "symptom: Chat %s cause a supplier 503 despite funding for the text",
+  async (_, fields, unsupported) => {
+    const sent: Record<string, unknown>[] = [];
+    const upstream = startMockUpstream("text-reservation", async (request) => {
+      sent.push(await request.json());
+      return Response.json({
+        id: "text-reservation",
+        object: "chat.completion",
+        model: "m",
+        choices: [
+          { index: 0, message: { role: "assistant", content: "ok" }, finish_reason: "stop" },
+        ],
+        usage: { prompt_tokens: 10, completion_tokens: 2, total_tokens: 12 },
+      });
+    });
+    const runtime = createGatewayRuntime({
+      config: fx.makeConfig(),
+      db: fx.db,
+      wasmExecutor: null,
+    });
+    try {
+      await runtime.start();
+      const seeded = await seedRoutingProperty(runtime, [
+        {
+          upstream,
+          cost: 0,
+          retryPolicy: {},
+          supplierPricing: {
+            basis: "PROVIDER_USAGE",
+            rates: { input_tokens: { numerator: "1000", denominator: "1" } },
+            ceilings: { input_tokens: "1048576" },
+          },
+        },
+      ]);
+      const request = { ...fields, max_tokens: 16 };
+      const response = await seeded.request(request, {});
+      expect(response.status, await response.text()).toBe(200);
+      expect(sent).toMatchObject([request]);
+      const bill = await runtime.queries.getRequestBilling(response.headers.get("x-request-id")!);
+      const expectedInput =
+        Buffer.byteLength(JSON.stringify(sent[0])) + 128 + 32 * fields.messages.length;
+      expect(bill.hold).toMatchObject({
+        state: "SETTLED",
+        supplierHolds: [{ held_atoms: String(expectedInput * 1000) }],
+      });
+      expect(bill.charge?.supplierCostAtoms).toBe("10000");
+
+      const rejected = await seeded.request({ ...request, ...unsupported }, {});
+      expect(rejected.status).toBe(503);
+      expect(await rejected.json()).toMatchObject({
+        error: { code: "supplier_insufficient_balance" },
+      });
+      expect(upstream.calls()).toBe(1);
+    } finally {
+      await Promise.all([runtime.close(), upstream.stop()]);
+    }
+  },
+);
+
 test("symptom: a scoped regular policy cannot send a smaller funded output limit", async () => {
   const seen: number[] = [];
   const upstream = startMockUpstream("budgeted-output", async (req) => {

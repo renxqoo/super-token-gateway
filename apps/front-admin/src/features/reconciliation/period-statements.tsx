@@ -587,6 +587,16 @@ function CustomerTotalCard({ row }: { row: CustomerPeriodStatementTotalRow }) {
             ),
           },
           {
+            label: '本期划转净额 (±)',
+            value: (
+              <Amount
+                atoms={row.period_transfer_net_atoms}
+                currency={row.currency}
+                compact
+              />
+            ),
+          },
+          {
             label: '本期调账 (±)',
             value: (
               <Amount
@@ -767,6 +777,17 @@ export function CustomerStatementTab() {
       ),
     },
     {
+      accessorKey: 'period_transfer_net_atoms',
+      header: '本期划转净额 (±)',
+      cell: ({ row: { original } }) => (
+        <Amount
+          atoms={original.period_transfer_net_atoms}
+          currency={original.currency}
+          compact
+        />
+      ),
+    },
+    {
       accessorKey: 'period_adjustment_net_atoms',
       header: '本期调账 (±)',
       cell: ({ row: { original } }) => (
@@ -856,8 +877,8 @@ export function CustomerStatementTab() {
         按<strong>客户计费账户 × 计费单位</strong>核算期初至期末净额（钱包余额 −
         欠款）。勾稽公式：
         <span className='font-medium text-foreground'>
-          期初净额 + 本期入账 − 本期消费 + 本期退款 − 本期过期 ± 本期调账 =
-          期末净额
+          期初净额 + 本期入账 − 本期消费 + 本期退款 − 本期过期 ± 本期划转净额 ±
+          本期调账 = 期末净额
         </span>
         。
       </div>

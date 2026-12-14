@@ -61,8 +61,13 @@
 
 ### 为什么两侧预扣可能不同
 
+- Chat 纯文本请求的顶层 `metadata` 可以是空对象或字符串键值对。文本块可带 `cache_control`，其中 `type` 为 `ephemeral`，可选的 `ttl` 为 `5m` 或 `1h`。这些字段按最终出站 JSON 的完整字节数参与预扣估算，估算器不会删除或改写它们。未声明的顶层控制项、嵌套元数据、未知缓存选项和多模态内容仍按原规则保留价卡上限。
+- Chat 助手历史文本块中的 `annotations` 可以是空数组或符合协议的 URL 引用列表。引用只按出站文本计算，不加载链接内容。文件引用、未知属性和非文本内容仍保留价卡上限。
+- Chat、Responses、Messages 和 Gemini 按最终出站消息判断输入覆盖范围。消息信封中普通的字符串、布尔值和非负安全整数扩展按完整 UTF-8 字节计入，不需要识别客户端或组合特定追踪字段。协议保留字段、资源引用、外部上下文和未知嵌套结构不能据此收紧预扣。资源引用包括复数链接、媒体字段以及文件和缓存标识，例如 `imageUrls`、`images`、`fileUuid`、`cachedContentId`。助手历史中的纯用量计数和与推理正文一致的副本只占输入字节，不参与本次用量结算。转发和跨协议转换的规则不变。
+- 每次选路、切换渠道或重写出站正文后，分别核对该次请求的可见输入、媒体、文本估算和计数依据。只有完整覆盖输入成本且价卡适用时才能收紧预扣。原生 Chat 的本地函数定义需要供应商模板计数时，只有与生成正文逐字节一致且返回有效正数的原生计数可用。遇到未识别的计费控制、托管工具或缺少计费上界的媒体时，计数成功也不能解除上限保护。
+- 图片预扣取最终上游模型档案的 `input_image_tokens`，按出站协议查询。未声明可信上限、模型不匹配或端点不在声明范围时，沿用价卡上限。以官方 DeepSeek Flash 的 Chat、Responses 和 Messages 内嵌图片为例，文本按出站字节扣除 Base64 数据段后加协议开销，每张图另按 [DeepSeek 图像理解的上限](https://api-docs.deepseek.com/zh-cn/guides/vision/) 预留 1,024 个输入 Token。图片原样发送。远程链接、其他媒体或未知结构仍保留价卡上限。媒体请求缺失用量时不能按纯文本补算。
 - 先检查可见文本是否越过该侧输入价卡上限。若当前候选因此被拒且无适用备选，返回 `422 billing_ceiling`。另算适用的纯文本预扣候选值。单条、无工具和额外控制项的 Messages 请求取出站 JSON 的 UTF-8 字节数加 `128 + 32`。多条消息、工具、思考模式及协议的额外开销见[出站估算](../packages/ai/src/input-estimate.ts)。纯文本可用的分词器或上游计数可提高该值。
-- `reservation_policy.customer_quote` 和 `supplier_quote` 分别记录成功预扣的本次报价。`text_input_source` 的 `wire` 表示按出站文本估算收紧，`ceiling` 表示保留价卡上限。仅候选值大于上限时仍可使用上限。媒体、无法可靠估算的隐藏上下文及部分复杂价卡也会保留上限。`worst_case_usage` 列出所选报价的各维度数量，金额见 `amount_atoms`。互斥输入和缓存维度按适用的最高成本情形预留。全量阶梯价卡按可达档位中的最高金额预留，结算按实际命中的档位。管理后台档位从 1 起算。
+- `reservation_policy.customer_quote` 和 `supplier_quote` 分别记录成功预扣的本次报价。`text_input_source` 的 `wire` 表示依据最终出站文本收紧（包括同一正文的原生计数），`ceiling` 表示保留价卡上限。仅候选值大于上限时仍可使用上限。没有明确上界的媒体、无法可靠估算的隐藏上下文及部分复杂价卡也会保留上限。`worst_case_usage` 列出所选报价的各维度数量，金额见 `amount_atoms`。互斥输入和缓存维度按适用的最高成本情形预留。全量阶梯价卡按可达档位中的最高金额预留，结算按实际命中的档位。管理后台档位从 1 起算。
 - 严格模式要求足额预扣。常规模式按配置的资金侧触发输出降额，默认仅客户侧。降额还要满足路由可强制限制输出、保留显式思考预算和最低输出等条件。降额后看 `x-gateway-clamped-max-tokens`。切换渠道可能沿用较高的客户预扣，实际冻结金额以「资金预扣」为准。详见[资金规则](../funds-and-billing.md#金额价格与资金来源)。
 
 ### 为什么最终扣款会变化
@@ -194,7 +199,13 @@ MiniMax OpenAI 插件还为视频任务定义了轮询证据。`1000`、`1001`�
 
 普通推理日志保存结构化标识和允许记录的摘要。完整请求或响应正文、凭证、完整请求头和堆栈不进入这两张诊断表。未配置可用摘要、未读到字段、没有派发上游或历史记录缺乏采集能力时，对应字段可为空或缺省。自动查单另有已配置的请求 ID 及费用证据要求。 [请求日志表](../packages/ledger/src/schema.ts) · [请求日志类型及历史回读](../packages/ledger/src/inference-request-logs.ts) · [尝试诊断类型](../packages/ledger/src/inference-attempt-diagnostics.ts) · [上游字段提取](../apps/gateway/src/inference/ai.ts) · [自动查单](../packages/ledger/src/reconciliation-evidence.ts)
 
+`inference_request_logs.diagnostics.client_parameters` 在 Chat、Responses、Messages、Gemini 和文本补全的 JSON 请求解析成功后，按[固定字段和取值白名单](../apps/gateway/src/inference/client-parameters.ts)提取客户端显式传入的参数。输出上限、采样参数和推理预算仅保留数值，流式及存储等开关仅保留布尔值，推理强度、思考模式、输出格式和服务等级仅保留已知枚举。嵌套字段用点分路径表示，例如 `reasoning.effort`。保留显式的 `0` 和 `false`。不采集消息、工具及调用、提示词、输入输出内容、停止词、格式定义、元数据、任意字符串或未知字段名。
+
+摘要在补默认值、协议转换、路由和预扣前提取，随请求终态写入，包含未派发就失败的请求。它不表示上游实际接收的参数。无可记录项、未解析请求体或历史记录缺少采集时省略整个字段。
+
 `inference_request_logs.diagnostics.video_task` 记录 `action`、已授权访问的 `task_id`、`submission_request_id` 和任务状态。提交请求的关联放在 `submission_request_id`，由管理端链接到原账务。真实轮询的 `poll` 可包含 `id`（共享轮询 ID）、渠道 ID、Provider 修订、原 HTTP 状态、允许存储的请求 ID 和业务错误，以及读取完成与规则摘要。查询失败不会更新 `async_tasks`。取消不写上游轮询证据。若客户端在轮询结束前断开，其日志仍记录共享轮询 ID 和断开前已观察的证据。共享轮询可以继续提交任务终态，后续浏览任务时读取已提交状态。
+
+`inference_request_logs.diagnostics.gateway_http` 仅用于网关通用 HTTP 请求。它包含 `method`、`path` 和 `client`。常用 HTTP 方法以外的值统一为 `OTHER`。路径仅记录公开路由词汇和常用静态路径段，未知段替换为 `:redacted`，超过 12 段的部分合并为省略号。保留重复的版本前缀和斜杠以便排查拼接错误。客户端类型使用固定名称，无法识别时为 `Other`，未提供时为 `null`。不记录原始 User-Agent、主机、查询参数或片段，不反推历史请求。
 
 ### 账务和视频任务
 

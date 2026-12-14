@@ -20,6 +20,7 @@ export function resolveModelProfile(
   const reasoning =
     routeProfile?.reasoning ?? channelProfile?.reasoning ?? exact?.reasoning ?? fallback?.reasoning;
   const profiles = [fallback, exact, channelProfile, routeProfile];
+  const imageTokens = profiles.flatMap((profile) => profile?.input_image_tokens ?? []);
   const audioFormats = profiles.flatMap((profile) => profile?.input_audio_formats ?? []);
   const parameters = profiles
     .map((profile) => profile?.parameters)
@@ -38,6 +39,7 @@ export function resolveModelProfile(
     !reasoning &&
     !reasoningByProtocol &&
     !aliases.length &&
+    !imageTokens.length &&
     !audioFormats.length &&
     !parameters.length &&
     !conditional.length
@@ -46,6 +48,7 @@ export function resolveModelProfile(
   return {
     ...(reasoning ? { reasoning } : {}),
     ...(reasoningByProtocol && { reasoning_by_protocol: reasoningByProtocol }),
+    ...(imageTokens.length ? { input_image_tokens: Object.assign({}, ...imageTokens) } : {}),
     ...(audioFormats.length ? { input_audio_formats: Object.assign({}, ...audioFormats) } : {}),
     ...(aliases.length ? { request_aliases: Object.assign({}, ...aliases) } : {}),
     ...(parameters.length ? { parameters: Object.assign({}, ...parameters) } : {}),

@@ -29,6 +29,10 @@ const codeMessages: Record<string, string> = {
   invalid_route_operations:
     '路由与模型开放的 API 不匹配，请检查渠道协议与路由操作范围',
   catalog_revision_changed: '目录在校验期间已更新，请刷新后重试',
+  insufficient_balance: '可用余额不足或有未清欠款',
+  wallet_frozen: '钱包已冻结',
+  account_disabled: '账户、所属组织或用户已停用',
+  idempotency_conflict: '该参考号已用于另一笔操作，请核对原记录',
   currency_mismatch: '币种与计费账户不一致',
   currency_exists: '币种代码已存在',
   currency_not_found: '币种已删除或不存在',

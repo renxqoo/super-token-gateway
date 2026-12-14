@@ -69,6 +69,7 @@ import {
   pointPurchaseCreditBlocks,
   pointRefundCapacity,
   walletLots,
+  walletTransfers,
   wallets,
 } from "./schema-wallets.ts";
 import * as auditSchema from "./schema-audit.ts";
@@ -740,6 +741,7 @@ export const ledgerSchema = {
   routes,
   wallets,
   walletLots,
+  walletTransfers,
   enterpriseAllocations,
   enterpriseSettlementOverruns,
   pointPurchaseCreditBlocks,

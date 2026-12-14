@@ -1,5 +1,10 @@
 import { AxiosError } from 'axios'
 import type {
+  AdminTransfer,
+  TransferOrder,
+  TransferBalance,
+} from '@gateway/contracts/wallet-transfers'
+import type {
   PublishedRequestReservationPolicy,
   RequestReservationPolicy,
   ReservationQuote,
@@ -450,6 +455,8 @@ export type RequestDiagnosticSummary = {
   outcome?: 'succeeded' | 'truncated' | 'failed' | 'cancelled'
   client_http_status?: number | null
   client_transport?: 'http' | 'sse'
+  gateway_http?: { method: string; path: string; client: string | null }
+  client_parameters?: Record<string, boolean | number | string>
   terminal_error_code?: string
   video_task?: {
     action: 'poll' | 'cancel' | 'list'
@@ -761,6 +768,7 @@ export type CustomerPeriodStatementRow = {
   period_consumed_atoms: string
   period_refunded_atoms: string
   period_expired_atoms: string
+  period_transfer_net_atoms: string
   period_adjustment_net_atoms: string
   closing_balance_atoms: string
   closing_debt_atoms: string
@@ -785,6 +793,7 @@ export type CustomerPeriodStatementTotalRow = {
   period_consumed_atoms: string
   period_refunded_atoms: string
   period_expired_atoms: string
+  period_transfer_net_atoms: string
   period_adjustment_net_atoms: string
   closing_balance_atoms: string
   closing_debt_atoms: string
@@ -940,6 +949,12 @@ function readConservation(status: number | undefined, data: unknown) {
 }
 
 export const financeApi = {
+  listTransfers: (query: PageQuery & Filters) =>
+    http.get<OffsetPage<AdminTransfer>>('/finance/transfers', query),
+  transferBalance: (id: string) =>
+    http.get<TransferBalance>(`${accountPath(id)}/transfer-balance`),
+  transfer: (order: TransferOrder) =>
+    http.post<{ id: string; replayed: boolean }>('/finance/transfers', order),
   listBillingAccounts: (
     query: PageQuery & {
       search?: string
@@ -948,6 +963,7 @@ export const financeApi = {
       frozen?: string
       has_debt?: string
       kind?: string
+      owner_user_id?: string
       enterprise_managed?: string
     }
   ) =>

@@ -391,6 +391,7 @@ export function registerAdminReconciliationRoutes({
       period_consumed_decimal: safeFormatAtoms(row.period_consumed_atoms),
       period_refunded_decimal: safeFormatAtoms(row.period_refunded_atoms),
       period_expired_decimal: safeFormatAtoms(row.period_expired_atoms),
+      period_transfer_net_decimal: safeFormatAtoms(row.period_transfer_net_atoms),
       period_adjustment_net_decimal: safeFormatAtoms(row.period_adjustment_net_atoms),
       closing_balance_decimal: safeFormatAtoms(row.closing_balance_atoms),
       closing_debt_decimal: safeFormatAtoms(row.closing_debt_atoms),

@@ -1,5 +1,6 @@
 import {
   ArrowLeftRight,
+  ArrowRightLeft,
   Building2,
   Cable,
   CircleDollarSign,
@@ -66,6 +67,7 @@ export const navGroups: NavGroup[] = [
         url: '/finance/flows',
         icon: CircleDollarSign,
       },
+      { title: '资金划转', url: '/finance/transfers', icon: ArrowRightLeft },
       { title: '资金预扣与账本', url: '/finance/ledger', icon: Landmark },
       { title: '异常与对账', url: '/finance/reconciliation', icon: Scale },
     ],

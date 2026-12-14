@@ -148,6 +148,7 @@ export type JournalLine = {
   request_id: string | null;
   reference: string;
   kind:
+    | "TRANSFER"
     | "CREDIT"
     | "SETTLE"
     | "RELEASE"

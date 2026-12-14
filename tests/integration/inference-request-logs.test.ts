@@ -170,6 +170,10 @@ test("inference logs paginate newest first and retain diagnostics for a released
       { request_id: successfulId, status: 200, client_ip: "198.51.100.40" },
     ]);
     expect((remaining.items as unknown[]).length).toBe(1);
+    expect((remaining.items as InferenceRequestLog[])[0]?.diagnostics?.client_parameters).toEqual({
+      stream: false,
+      max_tokens: 50,
+    });
     expect(JSON.stringify(remaining)).not.toContain("private-prompt");
     expect(remaining.next_cursor).toBeNull();
 
@@ -513,6 +517,7 @@ test("only a platform admin can query Gateway request logs through Console", asy
         api_key_id: null,
         request_user: null,
       });
+      expect(item.diagnostics?.gateway_http).toBeUndefined();
       return true;
     });
   } finally {
@@ -565,6 +570,90 @@ test("a transient table lock delays a request log which is still queryable after
     } finally {
       await runtime.close();
     }
+  }
+});
+
+test("admin logs distinguish gateway 404s without retaining private URL or header values", async () => {
+  const harness = await createConsoleTestHarness({ enableWorker: false });
+  try {
+    const admin = await harness.bootstrapAdmin();
+    const cases = [
+      {
+        method: "GET",
+        url: "/favicon.ico?key=private-query",
+        agent: "Mozilla/5.0 Chrome/129.0.0.0 Safari/537.36 private-extension",
+        expected: { method: "GET", path: "/favicon.ico", client: "Chrome" },
+      },
+      {
+        method: "POST",
+        url: "/v1/v1/chat/completions",
+        agent: "curl/8.1.0",
+        expected: { method: "POST", path: "/v1/v1/chat/completions", client: "curl" },
+      },
+      {
+        method: "GET",
+        url: "/api/private-key/v1//private%40example.test/",
+        agent: "private-agent/1.0",
+        expected: { method: "GET", path: "/api/:redacted/v1//:redacted/", client: "Other" },
+      },
+    ];
+    for (const { method, url, agent, expected } of cases) {
+      const response = await fetch(harness.gatewayPublicUrl + url, {
+        method,
+        headers: { "user-agent": agent, authorization: "Bearer private-auth" },
+      });
+      await response.arrayBuffer();
+      expect(response.status).toBe(404);
+      const id = response.headers.get("x-request-id");
+      expect(id).toBeTruthy();
+      const result = await harness.adminApi<{ items: InferenceRequestLog[] }>(
+        "GET",
+        `/admin/v1/request-logs?request_id=${id}`,
+        admin.accessToken,
+      );
+      expect(result.status).toBe(200);
+      expect(result.data.items).toHaveLength(1);
+      expect(result.data.items[0]).toMatchObject({
+        request_id: id,
+        operation: "gateway_http",
+        status: 404,
+        error_code: "not_found",
+        attempts: [],
+        diagnostics: { gateway_http: expected },
+      });
+      expect(JSON.stringify(result.data.items)).not.toContain("private");
+    }
+  } finally {
+    await harness.close();
+  }
+});
+
+test("gateway diagnostics bound long paths and leave an absent user agent unknown", async () => {
+  const runtime = createGatewayRuntime({ config: makeConfig(), db, wasmExecutor: null });
+  try {
+    await runtime.start();
+    const res = await runtime.fetchPublic(
+      new Request(`http://gateway.local/${"v1/".repeat(12)}private-segment`),
+    );
+    await res.arrayBuffer();
+    expect(res.status).toBe(404);
+    const id = res.headers.get("x-request-id");
+    const detail = await internalCall(runtime.internalApp, "GET", `/internal/v1/requests/${id}`);
+    expect(detail.status).toBe(200);
+    expect(detail.data).toMatchObject({
+      diagnostics: {
+        request: {
+          gateway_http: {
+            method: "GET",
+            path: "/v1/v1/v1/v1/v1/v1/v1/v1/v1/v1/v1/v1/…",
+            client: null,
+          },
+        },
+        attempts: [],
+      },
+    });
+  } finally {
+    await runtime.close();
   }
 });
 

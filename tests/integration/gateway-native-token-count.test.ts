@@ -401,3 +401,76 @@ test("property: conditional outbound pricing uses the sent value and cannot chan
     },
     { minClampedOutputTokens: 1 },
   ));
+
+test.each([
+  ["identical", 600, false, false, "1224"],
+  ["different body", 600, true, false, "3024"],
+  ["invalid count", 0, false, false, "3024"],
+  ["unknown control", 600, false, true, "3024"],
+] as const)(
+  "symptom: native count for a function template ignores coverage (%s)",
+  async (scenario, total, transformed, unknownControl, held) =>
+    withBuiltinProviderFixture(async ({ runtime, addModel, key, requests }) => {
+      const model = "native-function-template-" + scenario.replaceAll(" ", "-");
+      await addModel(
+        model,
+        [
+          {
+            provider: "openai",
+            upstreamModel: model,
+            scenario: {},
+            adapterOverrides: {
+              token_count: {
+                chat: {
+                  path: "/v1/count",
+                  input_tokens_path: "total",
+                  ...(transformed && {
+                    request_transforms: [{ op: "drop" as const, path: "functions" }],
+                  }),
+                },
+              },
+            },
+            respond: (request) =>
+              new URL(request.url).pathname.endsWith("/count")
+                ? Response.json({ total })
+                : Response.json({
+                    model,
+                    choices: [
+                      {
+                        index: 0,
+                        message: { role: "assistant", content: "OK" },
+                        finish_reason: "stop",
+                      },
+                    ],
+                    usage: { prompt_tokens: 10, completion_tokens: 2 },
+                  }),
+          },
+        ],
+        ["chat"],
+      );
+      const functions = [{ name: "lookup", parameters: { type: "object", properties: {} } }];
+      const result = await runtime.publicApp.fetch(
+        new Request("http://gateway.local/v1/chat/completions", {
+          method: "POST",
+          headers: { authorization: `Bearer ${key}`, "content-type": "application/json" },
+          body: JSON.stringify({
+            model,
+            messages: [{ role: "user", content: "hello" }],
+            functions,
+            max_tokens: 8,
+            ...(unknownControl && { vendor_feature: true }),
+          }),
+        }),
+      );
+      expect(result.status, await result.clone().text()).toBe(200);
+      expect(requests.map(({ path }) => path)).toEqual([
+        "/openai/v1/count",
+        "/openai/v1/chat/completions",
+      ]);
+      expect(requests[0]!.body.functions).toEqual(transformed ? undefined : functions);
+      expect(requests[1]!.body.functions).toEqual(functions);
+      const bill = await runtime.queries.getRequestBilling(result.headers.get("x-request-id")!);
+      expect(bill.hold).toMatchObject({ state: "SETTLED", heldAtoms: held });
+      expect(bill.charge?.customerAtoms).toBe("26");
+    }),
+);

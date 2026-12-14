@@ -80,7 +80,7 @@ test("apps keep strict responsibility boundaries and never reference legacy arti
       /@gateway\/(?:console-api|gateway|ai(?!\/values$)|protocol|plugin-engine(?!\/operations$)|storage|core-client)|drizzle-orm/,
     "mock-providers": /@gateway\//,
     "front-admin":
-      /@gateway\/(?!(?:kernel|ai\/values|ai\/playground|contracts\/(?:public-inference|request-reservation-policy|supplier-receipt-review))$)/,
+      /@gateway\/(?!(?:kernel|ai\/values|ai\/playground|contracts\/(?:public-inference|request-reservation-policy|supplier-receipt-review|wallet-transfers))$)/,
     "front-client":
       /@gateway\/(?!(?:kernel|ai\/values|ai\/playground|contracts\/public-inference)$)/,
   };

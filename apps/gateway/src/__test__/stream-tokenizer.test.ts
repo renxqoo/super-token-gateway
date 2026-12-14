@@ -70,7 +70,7 @@ test("property: estimateStreamTokens passes identical JSON request text for stri
       prepared: {
         resolvedProvider: { name: "openai" },
         upstreamProtocol: "chat",
-        textInputCanBeEstimated: !isMultipartOp,
+        ...(!isMultipartOp && { inputMeasurement: { coverage: "complete" } }),
         body,
       },
       pluginSignal: new AbortController().signal,

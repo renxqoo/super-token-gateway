@@ -42,7 +42,7 @@ export function countPinnedTokenizerInput(
 ): Promise<number | undefined> | undefined {
   if (
     !prepared ||
-    prepared.inputTokenEstimate?.mediaEstimateTokens !== 0 ||
+    prepared.inputMeasurement?.mediaEstimateTokens !== 0 ||
     !prepared.upstreamProtocol
   )
     return;
@@ -87,7 +87,7 @@ type BoundDecision = NonNullable<
 >;
 type ApprovedBound = Extract<BoundDecision, { tokens: number }>;
 const checked = new WeakMap<
-  NonNullable<UpstreamRequestPlan["inputTokenEstimate"]>,
+  NonNullable<UpstreamRequestPlan["inputMeasurement"]>,
   { body: string; decision: BoundDecision }
 >();
 
@@ -133,15 +133,16 @@ function matchBound(
     prepared.upstreamProtocol !== "chat" ||
     prepared.usageDialect !== "openai" ||
     prepared.tokenCount ||
-    prepared.estimatedInputTokens === undefined ||
-    prepared.inputTokenEstimate?.mediaEstimateTokens !== 0 ||
+    prepared.inputMeasurement?.reservationBasis !== "wire" ||
+    prepared.inputMeasurement.wireTokens === undefined ||
+    prepared.inputMeasurement?.mediaEstimateTokens !== 0 ||
     Object.keys(route.adapter_overrides).some(
       (key) => key !== "tokenizer" && key !== "usage_cache_partition",
     ) ||
     !isPlainTextChatRequest(readBody(prepared), route.upstream_model)
   )
     return { fallback: "unsupported_request" };
-  const count = prepared.inputTokenEstimate.tokenizerInputTokens;
+  const count = prepared.inputMeasurement.tokenizerInputTokens;
   if (
     !count ||
     !Number.isSafeInteger(proof.maxExtraTokens) ||
@@ -166,7 +167,7 @@ export async function checkTokenizerBound(
   plan: UpstreamRequestPlan,
   signal: AbortSignal,
 ) {
-  const estimate = plan.inputTokenEstimate;
+  const estimate = plan.inputMeasurement;
   if (!estimate) return;
   let decision = matchBound(deps, snap, cand, plan);
   if (!decision) return;
@@ -189,8 +190,8 @@ export function tokenizerReservationBound(
   deps: ProxyDependencies,
   plan: UpstreamRequestPlan | null,
 ): BoundDecision | undefined {
-  if (!plan?.inputTokenEstimate || !deps.config.tokenizerReservationBounds?.length) return;
-  const result = checked.get(plan.inputTokenEstimate);
+  if (!plan?.inputMeasurement || !deps.config.tokenizerReservationBounds?.length) return;
+  const result = checked.get(plan.inputMeasurement);
   if (!result) return;
   const { decision, body } = result;
   if ("tokens" in decision) {

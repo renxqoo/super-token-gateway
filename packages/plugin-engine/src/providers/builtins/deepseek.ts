@@ -3,7 +3,7 @@ import type { BuiltinProviderDefinition } from "./types.ts";
 
 export const deepseek = {
   name: "deepseek",
-  version: "1.5.0",
+  version: "1.6.0",
   description:
     "DeepSeek provider converting max_completion_tokens to max_tokens with cache hit usage mapping and tool-turn reasoning backfill.",
   provider_config: {
@@ -24,6 +24,15 @@ export const deepseek = {
     },
     model_profiles: {
       "deepseek-flash": {
+        input_image_tokens: {
+          chat: {
+            max_tokens_per_image: 1024,
+            endpoints: [
+              "https://api.deepseek.com/chat/completions",
+              "https://api.deepseek.com/v1/chat/completions",
+            ],
+          },
+        },
         reasoning_by_protocol: {
           chat: { kind: "effort", can_disable: true, chat_disable_via: "thinking_disabled" },
         },

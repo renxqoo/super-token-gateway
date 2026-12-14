@@ -21,7 +21,7 @@ import {
 } from "@gateway/ai";
 
 test("symptom: mid-session switch from MiniMax to DeepSeek fails with 400 when assistant tool turn omits reasoning_content", () => {
-  expect(getBuiltinProvider("deepseek")?.version).toBe("1.5.0");
+  expect(getBuiltinProvider("deepseek")?.version).toBe("1.6.0");
   const deepseek = resolveProviderPlugin("deepseek", null, null)!;
   if (deepseek.kind !== "DECLARATIVE") throw new Error("Expected declarative deepseek");
   const merged = mergeAdapterOverrides(deepseek.config);

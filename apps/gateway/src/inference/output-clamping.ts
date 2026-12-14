@@ -276,7 +276,7 @@ export function createRouteAttemptQuoter(
     prepared: UpstreamRequestPlan | null,
     customer: EffectiveCustomerPrice,
   ) {
-    const estimate = prepared?.inputTokenEstimate;
+    const estimate = prepared?.inputMeasurement;
     const window = model.context_length;
     if (!estimate || typeof window !== "number") return output.bound;
     const minimum = minimumOutputTokens(output.bound, minClampedOutputTokens, output.minimum);
@@ -285,7 +285,7 @@ export function createRouteAttemptQuoter(
     const available = window - estimatedTotalInputTokens(estimate);
     if (
       fitOmitted &&
-      prepared.textInputCanBeEstimated &&
+      prepared.inputMeasurement?.coverage === "complete" &&
       !customer.meteredAllowedHostedTools?.size &&
       output.canClamp &&
       available < output.bound &&
@@ -297,7 +297,7 @@ export function createRouteAttemptQuoter(
     const reducible = !fitOmitted && output.canClamp && minimum < output.bound;
     assertModelContextWindow(
       model,
-      reducible ? { inputTokenEstimate: estimate, outputLimit: undefined } : prepared,
+      reducible ? { inputMeasurement: estimate, outputLimit: undefined } : prepared,
       reducible ? minimum : output.bound,
     );
     return output.bound;

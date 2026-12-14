@@ -23,7 +23,12 @@ import {
   FilterBar,
   type FilterField,
 } from '@/components/resource-table'
+import {
+  ClientParameterPreview,
+  ClientParameters,
+} from '@/features/shared/client-parameters'
 import { ChannelFilter, ModelFilter } from '@/features/shared/entity-filter'
+import { clientLabel, gatewayHttpDetails } from '@/features/shared/gateway-http'
 
 const filters: FilterField[] = [
   { key: 'request_id', label: '请求 ID' },
@@ -154,6 +159,7 @@ function RequestLogDetails({ record }: { record: RequestLog }) {
             : []),
           { label: '开始时间', value: formatDateTime(record.started_at) },
           { label: '客户端 IP', value: record.client_ip ?? '—' },
+          ...gatewayHttpDetails(record.diagnostics),
           { label: '模型', value: record.model ?? '—' },
           { label: '操作', value: record.operation },
           { label: '渠道', value: record.channel ?? '—' },
@@ -201,6 +207,7 @@ function RequestLogDetails({ record }: { record: RequestLog }) {
           { label: '错误详情', value: record.error_message ?? '—' },
         ]}
       />
+      <ClientParameters parameters={record.diagnostics?.client_parameters} />
       <div className='flex flex-wrap gap-2'>
         {userId && (
           <Button variant='outline' asChild>
@@ -317,12 +324,19 @@ export function RequestLogsPage() {
     {
       accessorKey: 'client_ip',
       header: '客户端 IP',
-      cell: ({ row }) =>
-        row.original.client_ip?.trim() ? (
-          <span className='font-mono'>{row.original.client_ip}</span>
-        ) : (
-          '—'
-        ),
+      cell: ({ row: { original } }) => {
+        const http = original.diagnostics?.gateway_http
+        return (
+          <>
+            <span className='font-mono'>{logText(original.client_ip)}</span>
+            {http && (
+              <div className='text-xs text-muted-foreground'>
+                {clientLabel(http.client)}
+              </div>
+            )}
+          </>
+        )
+      },
     },
     {
       accessorKey: 'model',
@@ -332,7 +346,35 @@ export function RequestLogsPage() {
     {
       accessorKey: 'operation',
       header: '操作',
-      cell: ({ row }) => logText(row.original.operation),
+      cell: ({ row: { original } }) => {
+        if (original.operation !== 'gateway_http')
+          return (
+            <>
+              {logText(original.operation)}
+              <ClientParameterPreview
+                parameters={original.diagnostics?.client_parameters}
+              />
+            </>
+          )
+        const http = original.diagnostics?.gateway_http
+        return (
+          <div className='max-w-72'>
+            {http && (
+              <div className='font-mono break-all whitespace-normal'>
+                {http.method} {http.path}
+              </div>
+            )}
+            <div className={http ? 'text-xs text-muted-foreground' : undefined}>
+              {original.operation}
+            </div>
+            {!http && (
+              <div className='text-xs text-muted-foreground'>
+                方法和路径未记录
+              </div>
+            )}
+          </div>
+        )
+      },
     },
     {
       accessorKey: 'channel',

@@ -248,7 +248,7 @@ export async function summarizePointSales(
     const recognized = paidPointsValueMinor({
       paymentMinor,
       paidPointsAtoms: BigInt(row.points_atoms),
-      atoms: BigInt(paid.spent_atoms),
+      atoms: BigInt(paid.spent_atoms) + BigInt(paid.transferred_spent_atoms),
     });
     const outstanding = paymentMinor - refunded - recognized;
     const refundable = outstanding > 0n ? outstanding : 0n;

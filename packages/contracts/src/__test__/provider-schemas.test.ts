@@ -605,3 +605,34 @@ test("symptom: completeDeclarativeProviderConfigSchema rejects messages_compat w
     ).toBe(false);
   }
 });
+
+test("provider, channel and route validate per-protocol image bounds and endpoint scope", () => {
+  const valid = {
+    max_tokens_per_image: 700,
+    endpoints: ["https://vision.example.test/v1/chat/completions"],
+  };
+  const accepts = (chat: unknown) => {
+    const model_profile = { input_image_tokens: { chat } };
+    return [
+      declarativeProviderConfigSchema.safeParse({
+        ...minimalProvider,
+        model_profiles: { vision: model_profile },
+      }),
+      channelAdapterConfigSchema.safeParse({ model_profile }),
+      routeAdapterOverridesSchema.safeParse({ model_profile }),
+    ].map((result) => result.success);
+  };
+  expect(accepts(valid)).toEqual([true, true, true]);
+  for (const bad of [
+    ...[0, -1, 1.5, 2147483648].map((max_tokens_per_image) => ({ max_tokens_per_image })),
+    ...[
+      [],
+      ["http://vision.test/api"],
+      ["https://user@vision.test/api"],
+      ["https://vision.test/v1/../api"],
+      ["https://vision.test/api?q=1"],
+    ].map((endpoints) => ({ ...valid, endpoints })),
+    { ...valid, client: "only" },
+  ])
+    expect(accepts(bad), JSON.stringify(bad)).toEqual([false, false, false]);
+});

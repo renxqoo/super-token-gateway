@@ -131,7 +131,7 @@ export function createAttemptPricing(
   telemetry: Pick<InferenceTelemetry, "observeAttempt" | "attemptSnapshot">,
   observeBoundUsage?: AttemptPricing["observeBoundUsage"],
 ): AttemptPricing {
-  const { outputLimit, inputTokenEstimate } = prepared;
+  const { outputLimit, inputMeasurement } = prepared;
   const authorization = authorizationForPrice(customer, candidate.costPrice, outputLimit);
   const required = requiresCacheEvidence(
     operation,
@@ -169,9 +169,9 @@ export function createAttemptPricing(
       onEstimate: (
         settlement_estimate: NonNullable<InferenceAttemptDiagnostic["settlement_estimate"]>,
       ) => telemetry.observeAttempt({ settlement_estimate }),
-      allowInputEstimation: prepared.textInputCanBeEstimated === true,
-      ...(inputTokenEstimate?.mediaEstimateTokens === 0 && {
-        visibleInputTokens: inputTokenEstimate.visibleTokens,
+      allowInputEstimation: inputMeasurement?.coverage === "complete",
+      ...(inputMeasurement?.mediaEstimateTokens === 0 && {
+        visibleInputTokens: inputMeasurement.visibleTokens,
       }),
       customerPrice: customer.price,
       supplierPrice: candidate.costPrice,

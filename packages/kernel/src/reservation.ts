@@ -47,6 +47,45 @@ export type ReservationMeasurement = {
   maxTotalToolCalls?: number | undefined;
 };
 
+export function reservationTextTokens(
+  measurement:
+    | {
+        reservationBasis: "wire" | "wire_with_images" | "provider" | "ceiling";
+        visibleTokens: number;
+        mediaEstimateTokens: number;
+        wireTokens?: number;
+        providerInputTokens?: number;
+        tokenizerInputTokens?: number;
+      }
+    | undefined,
+  verifiedTokenizerBound?: number,
+): number | undefined {
+  if (!measurement || measurement.reservationBasis === "ceiling") return undefined;
+  const {
+    reservationBasis,
+    wireTokens,
+    providerInputTokens,
+    tokenizerInputTokens,
+    visibleTokens,
+    mediaEstimateTokens,
+  } = measurement;
+  const base = reservationBasis === "provider" ? providerInputTokens : wireTokens;
+  if (base === undefined || !Number.isSafeInteger(base) || base <= 0) return undefined;
+  if (reservationBasis === "wire_with_images") {
+    if (!Number.isSafeInteger(mediaEstimateTokens) || mediaEstimateTokens <= 0) return undefined;
+    const total = Math.max(base, visibleTokens) + mediaEstimateTokens;
+    return Number.isSafeInteger(total) ? Math.max(total, providerInputTokens ?? 0) : undefined;
+  }
+  if (mediaEstimateTokens !== 0) return undefined;
+  if (
+    reservationBasis === "wire" &&
+    verifiedTokenizerBound !== undefined &&
+    providerInputTokens === undefined
+  )
+    return verifiedTokenizerBound;
+  return Math.max(base, visibleTokens, providerInputTokens ?? 0, tokenizerInputTokens ?? 0);
+}
+
 export function applyHostedToolAuthorization(
   usage: Usage,
   authorized: ReservationMeasurement["authorizedHostedTools"],

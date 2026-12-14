@@ -404,6 +404,7 @@ export function createLedgerQueries(db: SQL) {
     },
 
     async listLedgerEntries(input: {
+      journal_id?: string;
       side?: "CUSTOMER" | "SUPPLIER";
       entity_id?: string;
       request_id?: string;
@@ -418,6 +419,7 @@ export function createLedgerQueries(db: SQL) {
       const paginate = input.cursor !== undefined;
       const offset = paginate ? 0 : Math.max(0, input.offset ?? 0);
       const conds: DrizzleSQL[] = [];
+      if (input.journal_id) conds.push(eq(ledgerEntries.journalId, input.journal_id));
       if (input.side) conds.push(eq(ledgerEntries.side, input.side));
       if (input.entity_id) conds.push(eq(ledgerEntries.entityId, input.entity_id));
       if (input.request_id) {

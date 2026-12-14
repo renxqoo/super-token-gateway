@@ -22,7 +22,7 @@ import { channelFailureKind } from "./attempt/observation.ts";
 import { createTransportTiming } from "../first-text-trace.ts";
 import { channelSigner } from "./ai.ts";
 import { bindProvider, providerHooks, usesSharedMessageConversion } from "./provider-binding.ts";
-import { DomainError, type ReservationMeasurement } from "@gateway/kernel";
+import { DomainError, reservationTextTokens, type ReservationMeasurement } from "@gateway/kernel";
 import type { RouteInput } from "./policy.ts";
 import type { InferenceRequest } from "./types.ts";
 import type { InferenceTelemetry } from "./telemetry.ts";
@@ -54,12 +54,12 @@ export function isInputReservationCeiling(
 
 export function assertModelContextWindow(
   model: InferenceRequest["model"],
-  prepared: Pick<PreparedUpstreamRequest, "inputTokenEstimate" | "outputLimit">,
+  prepared: Pick<PreparedUpstreamRequest, "inputMeasurement" | "outputLimit">,
   outputBound: number,
   observe?: (input: number, output: number, window: number | undefined) => void,
 ): void {
   const window = model.context_length;
-  const estimate = prepared.inputTokenEstimate;
+  const estimate = prepared.inputMeasurement;
   if (!estimate) return;
   const input = estimatedTotalInputTokens(estimate);
   const output = prepared.outputLimit === undefined ? outputBound : Number(prepared.outputLimit);
@@ -156,14 +156,13 @@ export function createUpstreamPreparation(request: InferenceRequest) {
       const prepared = planDeclarativeRequest(opts);
       const cacheWritesPartitioned = bindingPartitionsCacheWrites(opts.binding);
       if (
-        prepared &&
-        prepared.estimatedInputTokens !== undefined &&
+        prepared?.inputMeasurement &&
         (!priceNeedsInputEstimate ||
           (!cacheWritesPartitioned &&
             (hasNonZeroCacheWriteInPriceVersion(customerPrice) ||
               hasNonZeroCacheWriteInPriceVersion(supplierPrice))))
       ) {
-        delete prepared.estimatedInputTokens;
+        prepared.inputMeasurement.reservationBasis = "ceiling";
       }
       return prepared;
     } catch (error) {
@@ -178,7 +177,7 @@ export function createUpstreamPreparation(request: InferenceRequest) {
     prepared: UpstreamRequestPlan | null,
   ): ReservationMeasurement {
     const estimated =
-      prepared?.inputTokenEstimate ??
+      prepared?.inputMeasurement ??
       (!prepared && isConversationalOperation(operation)
         ? measureRequestInputTokens(
             operation,
@@ -198,7 +197,7 @@ export function createUpstreamPreparation(request: InferenceRequest) {
       ...input.measurement,
       ...(tokens !== undefined && { tokenizerBoundApplied: true }),
       visibleInputTokens: estimated?.visibleTokens,
-      estimatedInputTokens: tokens ?? prepared?.estimatedInputTokens,
+      estimatedInputTokens: reservationTextTokens(prepared?.inputMeasurement, tokens),
     };
   }
 
@@ -208,7 +207,7 @@ export function createUpstreamPreparation(request: InferenceRequest) {
     signal: AbortSignal,
   ): Promise<void> | undefined {
     const measured =
-      prepared?.tokenCount && prepared.inputTokenEstimate
+      prepared?.tokenCount && prepared.inputMeasurement
         ? meterProviderInput(cand, prepared, signal)
         : meterLocalInput(cand, prepared, signal);
     if (!prepared || !deps.config.tokenizerReservationBounds?.length) return measured;
@@ -236,14 +235,10 @@ export function createUpstreamPreparation(request: InferenceRequest) {
       billingAccount.id,
       signal,
     )?.then((input_tokens) => {
-      if (!input_tokens || !prepared?.inputTokenEstimate) return;
-      prepared.inputTokenEstimate = {
-        ...prepared.inputTokenEstimate,
-        visibleTokens: Math.max(prepared.inputTokenEstimate.visibleTokens, input_tokens),
-        tokenizerInputTokens: input_tokens,
-      };
-      if (prepared.estimatedInputTokens !== undefined)
-        prepared.estimatedInputTokens = Math.max(prepared.estimatedInputTokens, input_tokens);
+      if (!input_tokens || !prepared?.inputMeasurement) return;
+      const measurement = prepared.inputMeasurement;
+      measurement.tokenizerInputTokens = input_tokens;
+      measurement.visibleTokens = Math.max(measurement.visibleTokens, input_tokens);
     });
   }
 
@@ -261,13 +256,11 @@ export function createUpstreamPreparation(request: InferenceRequest) {
       ),
       meterLocalInput(cand, prepared, signal),
     ]);
-    const estimate = prepared.inputTokenEstimate!;
+    const estimate = prepared.inputMeasurement!;
     if (count === undefined) return;
     estimate.providerInputTokens = count;
     if (estimate.mediaEstimateTokens > 0) return;
     estimate.visibleTokens = Math.max(estimate.visibleTokens, count);
-    if (prepared.estimatedInputTokens !== undefined)
-      prepared.estimatedInputTokens = Math.max(prepared.estimatedInputTokens, count);
   }
 
   return { upstreamOptions, prepareForReservation, measurePreparedInput, meterPreparedInput };

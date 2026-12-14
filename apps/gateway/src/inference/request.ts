@@ -32,6 +32,7 @@ import type {
 } from "./types.ts";
 import { authenticateRequest, billingAccountQuotaScope, currentSnapshot } from "./auth.ts";
 import { readRequestBytesBounded, utf8FatalDecoder } from "./body.ts";
+import { summarizeClientParameters } from "./client-parameters.ts";
 import { parseMultipartFormData } from "./multipart.ts";
 import type { InferenceTelemetry } from "./telemetry.ts";
 import type { InferenceResources } from "./resources.ts";
@@ -286,6 +287,8 @@ export async function admitInferenceRequest(
         throw new GatewayError(400, "invalid_request", "Request body must be valid UTF-8");
       }
       const parsedRaw = object(parseClientJson(text));
+      if (telemetry.publicLog || deps.recordInferenceRequest)
+        telemetry.clientParameters = summarizeClientParameters(operation, parsedRaw);
       clientBody = pathOverride
         ? copyExact(parsedRaw, {
             ...parsedRaw,

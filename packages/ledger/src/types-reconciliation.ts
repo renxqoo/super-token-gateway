@@ -147,6 +147,7 @@ export type CustomerPeriodStatementRow = {
   period_consumed_atoms: string;
   period_refunded_atoms: string;
   period_expired_atoms: string;
+  period_transfer_net_atoms: string;
   period_adjustment_net_atoms: string;
   closing_balance_atoms: string;
   closing_debt_atoms: string;
@@ -171,6 +172,7 @@ export type CustomerPeriodStatementTotalRow = {
   period_consumed_atoms: string;
   period_refunded_atoms: string;
   period_expired_atoms: string;
+  period_transfer_net_atoms: string;
   period_adjustment_net_atoms: string;
   closing_balance_atoms: string;
   closing_debt_atoms: string;
