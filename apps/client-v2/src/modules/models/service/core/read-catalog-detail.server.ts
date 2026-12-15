@@ -6,7 +6,10 @@ import {
 } from '../../../../lib/cache/public-read-cache.server';
 import { gatewayURL } from '../../../../lib/gateway-url';
 import { catalogIdentifier } from './catalog-projection.server';
-import { consoleModelToCatalogDetail } from './console-model-mapper.server';
+import {
+  consoleModelToCatalogDetail,
+  readConsoleModelAliases,
+} from './console-model-mapper.server';
 import { PublicQuoteError } from './public-quote-error.server';
 import { readQuoteResponse } from './quote-response.server';
 import {
@@ -78,8 +81,10 @@ async function requestDetail(
     const payload = await readQuoteResponse(response, signal);
     signal.throwIfAborted();
     const detail = consoleModelToCatalogDetail(payload);
-    if (!detail || detail.modelName !== modelId) throw new PublicQuoteError('invalid-response');
-    return { detail, ...directive };
+    if (!detail || !readConsoleModelAliases(payload).includes(modelId)) {
+      throw new PublicQuoteError('invalid-response');
+    }
+    return { detail: { ...detail, modelName: modelId }, ...directive };
   } finally {
     if (response?.body && !response.body.locked) void response.body.cancel().catch(() => {});
   }

@@ -68,9 +68,28 @@ function readConsoleKey(value: unknown, currency: string, now = Date.now()): Cor
 }
 
 function inferModality(operations: string[]): KeyModelModality | undefined {
-  if (operations.some((op) => op.startsWith('videos.'))) return 'video';
-  if (operations.some((op) => op.startsWith('images.'))) return 'image';
-  if (operations.some((op) => op.startsWith('audio.'))) return 'audio';
+  if (operations.some((op) => op === 'videos' || op === 'video' || op.startsWith('videos.'))) {
+    return 'video';
+  }
+  if (
+    operations.some(
+      (op) => op === 'images' || op === 'image_edits' || op === 'image' || op.startsWith('images.'),
+    )
+  ) {
+    return 'image';
+  }
+  if (
+    operations.some(
+      (op) =>
+        op === 'speech' ||
+        op === 'transcription' ||
+        op === 'translation' ||
+        op === 'music' ||
+        op.startsWith('audio.'),
+    )
+  ) {
+    return 'audio';
+  }
   if (operations.length > 0 && operations.every((op) => op === 'embeddings')) return 'embedding';
   return operations.length > 0 ? 'text' : undefined;
 }

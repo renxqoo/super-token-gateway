@@ -212,13 +212,27 @@ export function createMarketplaceAndBillingRoutes(deps: ConsoleDeps) {
       )
       .where(
         and(
-          eq(modelCatalog.name, modelName),
+          or(
+            eq(modelCatalog.name, modelName),
+            sql`${modelCatalog.catalogMetadata}->>'cms_model_id' = ${modelName}`,
+            sql`EXISTS (
+              SELECT 1
+              FROM jsonb_array_elements_text(
+                CASE WHEN jsonb_typeof(${modelCatalog.catalogMetadata}->'aliases') = 'array'
+                  THEN ${modelCatalog.catalogMetadata}->'aliases'
+                  ELSE '[]'::jsonb
+                END
+              ) AS alias_item(val)
+              WHERE alias_item.val = ${modelName}
+            )`,
+          ),
           eq(modelCatalog.enabled, true),
           gt(modelCatalog.syncedRevision, 0),
           gt(configuredRouteCount(), 0),
           isNull(modelCatalog.pendingReleaseId),
         ),
       )
+      .orderBy(sql`CASE WHEN ${modelCatalog.name} = ${modelName} THEN 0 ELSE 1 END`)
       .limit(1);
     if (!row?.model.isPublic) throw new GatewayError(404, "not_found", "Model not found");
     const { model: m, marketPrice, operations } = row;

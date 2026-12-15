@@ -11,7 +11,10 @@ import type { CoreModelPricing, PublicModelPricing } from '../../public-model-pr
 import { PublicQuoteError } from './parse-public-quotes.server';
 import { readQuoteResponse } from './quote-response.server';
 import { isCatalogModelId } from './catalog-projection.server';
-import { consoleModelToCatalogDetail } from './console-model-mapper.server';
+import {
+  consoleModelToCatalogDetail,
+  readConsoleModelAliases,
+} from './console-model-mapper.server';
 import { gatewayURL, readGatewayBaseURL } from '../../../../lib/gateway-url';
 import { readCatalogDetail } from './read-catalog-detail.server';
 import { ModelCatalogCapacityError } from './pending-model-catalog.server';
@@ -42,7 +45,12 @@ export function getPublicModelPricing(
     includePriceGroups = false,
   }: { signal?: AbortSignal; locale?: string; includePriceGroups?: boolean } = {},
 ) {
-  return readPricingSelection(modelIds, { callerSignal: signal, locale, includePriceGroups });
+  return readPricingSelection(modelIds, {
+    callerSignal: signal,
+    locale,
+    includePriceGroups,
+    readSnapshot: readSelectionSnapshot,
+  });
 }
 
 export function getPublicCatalogModelPricing(
@@ -248,9 +256,15 @@ async function fetchCatalogPage(
     const total =
       isRecord(payload) && typeof payload.total === 'number' ? payload.total : items.length;
     const models: CoreModelPricing[] = [];
+    const emitted = new Set<string>();
     for (const entry of items) {
       const detail = consoleModelToCatalogDetail(entry);
-      if (detail) models.push(modelPricing(detail));
+      if (!detail) continue;
+      for (const alias of readConsoleModelAliases(entry)) {
+        if (emitted.has(alias)) continue;
+        emitted.add(alias);
+        models.push(modelPricing({ ...detail, modelName: alias }, true));
+      }
     }
     const value = { total, models, duplicateIds: [] as string[], partial: false };
     return {
