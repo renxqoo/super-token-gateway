@@ -1,0 +1,31 @@
+{
+  "breadcrumb": "Breadcrumb",
+  "catalog": "Model catalog",
+  "apiAccess": "API access",
+  "tryModel": "Try model",
+  "copyId": "Copy model ID",
+  "context": "{value} context",
+  "maxOutput": "{value} max output",
+  "unknownOutput": "Max output unpublished",
+  "sections": "Model details",
+  "relatedModels": "Explore other models",
+  "tabs": {
+    "overview": "Overview",
+    "integration": "Integration",
+    "playground": "Playground"
+  },
+  "notFoundTitle": "Model not found",
+  "notFoundDescription": "This model is not available in the catalog. Explore the available models to continue.",
+  "backToCatalog": "Back to model catalog",
+  "tokenCount": "{value} tokens",
+  "workspace": {
+    "expand": "Expand playground",
+    "collapse": "Exit expanded view",
+    "export": "Export conversation",
+    "exportFailed": "Could not export this conversation.",
+    "request": "View request",
+    "editLast": "Edit last message",
+    "platformLimits": "OneAster execution limits",
+    "regenerateNotice": "Regenerating starts a new paid request and keeps the previous conversation."
+  }
+}

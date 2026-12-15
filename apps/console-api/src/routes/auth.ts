@@ -2,6 +2,12 @@ import { Hono, type Handler, type MiddlewareHandler } from "hono";
 import { and, eq, isNull, ne, or, sql } from "drizzle-orm";
 import { z } from "zod";
 import { GatewayError } from "@gateway/contracts";
+import { createClientOAuthRoutes } from "./auth-oauth.ts";
+import {
+  consumeEmailVerificationCode,
+  createClientSelfServiceAuthRoutes,
+  verifyTurnstileIfRequired,
+} from "./auth-self-service.ts";
 import { completePendingEnterpriseOpenings } from "./enterprise-applications.ts";
 import {
   assertAccountCanUseScope,
@@ -14,7 +20,6 @@ import {
   sha256Hex,
   verifyPassword,
   verifyRegistrationToken,
-  defaultBillingAccountId,
 } from "../auth.ts";
 import {
   organizations,
@@ -40,6 +45,17 @@ const enrollmentFields = {
 };
 const registerSchema = z.strictObject({
   ...enrollmentFields,
+  username: z
+    .string()
+    .trim()
+    .regex(/^[a-zA-Z0-9_.-]{3,64}$/)
+    .optional(),
+  email_code: z
+    .string()
+    .trim()
+    .regex(/^\d{6}$/)
+    .optional(),
+  turnstile_token: z.string().max(4096).optional(),
   registration_token: z.string().max(128).optional(),
 });
 const activationToken = z.string().min(24).max(128);
@@ -65,6 +81,7 @@ const loginSchema = z
   .object({
     email: z.string().trim().min(1).max(200),
     password: z.string().min(1).max(128),
+    turnstile_token: z.string().max(4096).optional(),
   })
   .strict();
 
@@ -247,7 +264,7 @@ async function loginWithPassword(
       .where(or(eq(users.email, identifier), sql`lower(${users.username}) = ${identifier}`))
       .orderBy(sql`(${users.email} = ${identifier}) DESC`)
       .limit(1);
-    if (!account?.passwordHash) {
+    if (!account?.passwordHash || !account.passwordSet) {
       await burnDummyPasswordVerify(password);
       return undefined;
     }
@@ -277,7 +294,9 @@ async function loginWithPassword(
       user: {
         id: current.id,
         email: current.email,
+        username: current.username,
         display_name: current.displayName,
+        has_password: current.passwordSet,
         is_platform_admin: current.isPlatformAdmin,
       },
       ...session,
@@ -297,6 +316,14 @@ function registerSessionRoutes(
 ) {
   app.post("/login", async (c) => {
     const body = await parseJsonBody(c, loginSchema);
+    const clientIp = getClientIp(deps, c);
+    if (scope === "CLIENT") {
+      const policy = await deps.settings.get("auth/policy");
+      if (!policy.config.password_login_enabled) {
+        throw new GatewayError(403, "password_login_disabled", "Password sign-in is disabled");
+      }
+      await verifyTurnstileIfRequired(deps, "login", body.turnstile_token, clientIp);
+    }
     return c.json(
       await loginWithPassword(
         deps,
@@ -304,7 +331,7 @@ function registerSessionRoutes(
         body.email.trim().toLowerCase(),
         body.password,
         c.req.header("user-agent") ?? null,
-        getClientIp(deps, c),
+        clientIp,
       ),
     );
   });
@@ -322,7 +349,9 @@ function registerSessionRoutes(
       user: {
         id: rotated.user.id,
         email: rotated.user.email,
+        username: rotated.user.username,
         display_name: rotated.user.displayName,
+        has_password: rotated.user.passwordSet,
         is_platform_admin: scope === "ADMIN",
       },
       ...rotated.next,
@@ -378,8 +407,30 @@ export function createClientAuthRoutes(deps: ConsoleDeps) {
         "registration_token" in body &&
         body.registration_token &&
         verifyRegistrationToken(email, body.registration_token, secret);
+      const authPolicy = !inviteHash ? await deps.settings.get("auth/policy") : null;
+      const mode = authPolicy?.config.public_registration_mode ?? "invite_only";
+      const publicOpen = !inviteHash && mode === "open";
+      const publicEmailVerified = !inviteHash && mode === "email_verified";
+      const emailCode = "email_code" in body ? body.email_code : undefined;
+      if (!inviteHash && !registrationApproved) {
+        if (publicOpen || publicEmailVerified) {
+          await verifyTurnstileIfRequired(
+            deps,
+            "register",
+            "turnstile_token" in body ? body.turnstile_token : undefined,
+            getClientIp(deps, c),
+          );
+        }
+        if (publicEmailVerified && !emailCode) {
+          throw new GatewayError(
+            400,
+            "verification_code_required",
+            "Email verification code is required",
+          );
+        }
+      }
       if (
-        (inviteHash ? !invitation : !registrationApproved) ||
+        (inviteHash ? !invitation : !registrationApproved && !publicOpen && !publicEmailVerified) ||
         email === deps.config.bootstrapAdminEmail
       ) {
         deps.loginLimiter.check(rateKey);
@@ -415,6 +466,9 @@ export function createClientAuthRoutes(deps: ConsoleDeps) {
 
       const { session, userId } = await deps.orm.transaction(async (tx) => {
         await tx.execute(sql`SELECT pg_advisory_xact_lock(88421009, hashtext(${email}))`);
+        if (publicEmailVerified && !registrationApproved && emailCode) {
+          await consumeEmailVerificationCode(tx, email, "REGISTER", emailCode);
+        }
         if (!invitation) {
           const [pending] = await tx.execute(sql`
             SELECT 1 FROM public.console_user_invitations WHERE email = ${email}
@@ -448,12 +502,15 @@ export function createClientAuthRoutes(deps: ConsoleDeps) {
             })
             .where(eq(users.id, userId));
         } else {
+          const requestedUsername = "username" in body ? body.username?.trim() || null : null;
           const [inserted] = await tx
             .insert(users)
             .values({
               id: userId,
               email,
+              username: requestedUsername,
               passwordHash,
+              passwordSet: true,
               displayName: body.display_name,
               isPlatformAdmin: false,
               status: "ACTIVE",
@@ -529,7 +586,9 @@ export function createClientAuthRoutes(deps: ConsoleDeps) {
           user: {
             id: userId,
             email,
+            username: "username" in body ? body.username?.trim() || null : null,
             display_name: body.display_name,
+            has_password: true,
             is_platform_admin: false,
           },
           default_org_id: orgId,
@@ -569,42 +628,8 @@ export function createClientAuthRoutes(deps: ConsoleDeps) {
     });
   });
 
-  app.get("/me", auth, async (c) => {
-    const user = c.get("user");
-    const memberships = await deps.orm
-      .select({
-        org_id: organizations.id,
-        slug: organizations.slug,
-        name: organizations.name,
-        kind: organizations.kind,
-        role: orgMembers.role,
-        default_billing_account_id: defaultBillingAccountId,
-        enterprise_managed: sql<boolean>`EXISTS (
-          SELECT 1 FROM public.billing_accounts WHERE org_id = ${orgMembers.orgId} AND enterprise_managed
-        )`,
-      })
-      .from(orgMembers)
-      .innerJoin(organizations, eq(organizations.id, orgMembers.orgId))
-      .where(
-        and(
-          eq(orgMembers.userId, user.id),
-          sql`(
-        NOT EXISTS (SELECT 1 FROM public.billing_accounts WHERE org_id = ${orgMembers.orgId} AND enterprise_managed)
-        OR (${orgMembers.enterpriseSynced} AND NOT ${orgMembers.enterpriseRemovalPending})
-      )`,
-        ),
-      );
-    return c.json({
-      user: {
-        id: user.id,
-        email: user.email,
-        display_name: user.displayName,
-        is_platform_admin: false,
-      },
-      organizations: memberships,
-    });
-  });
-
+  app.route("/", createClientSelfServiceAuthRoutes(deps));
+  app.route("/oauth", createClientOAuthRoutes(deps));
   registerSessionRoutes(app, deps, "CLIENT", auth, "auth.change_password");
 
   return app;

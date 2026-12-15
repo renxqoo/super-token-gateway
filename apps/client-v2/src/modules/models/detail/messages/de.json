@@ -1,0 +1,31 @@
+{
+  "breadcrumb": "Navigationspfad",
+  "catalog": "Modellkatalog",
+  "apiAccess": "API-Zugriff",
+  "tryModel": "Modell testen",
+  "copyId": "Modell-ID kopieren",
+  "context": "Kontext: {value}",
+  "maxOutput": "Max. Ausgabe: {value}",
+  "unknownOutput": "Maximale Ausgabe nicht veröffentlicht",
+  "sections": "Modelldetails",
+  "tabs": {
+    "overview": "Überblick",
+    "integration": "Integration",
+    "playground": "Testumgebung"
+  },
+  "notFoundTitle": "Modell nicht gefunden",
+  "notFoundDescription": "Dieses Modell ist im Katalog nicht verfügbar. Entdecke die verfügbaren Modelle, um fortzufahren.",
+  "backToCatalog": "Zurück zum Modellkatalog",
+  "tokenCount": "{value} Token",
+  "relatedModels": "Weitere Modelle entdecken",
+  "workspace": {
+    "expand": "Testbereich vergrößern",
+    "collapse": "Vergrößerte Ansicht schließen",
+    "export": "Gespräch exportieren",
+    "exportFailed": "Dieses Gespräch konnte nicht exportiert werden.",
+    "request": "Anfrage anzeigen",
+    "editLast": "Letzte Nachricht bearbeiten",
+    "platformLimits": "OneAster-Ausführungslimits",
+    "regenerateNotice": "Erneutes Generieren startet eine neue kostenpflichtige Anfrage und behält das bisherige Gespräch."
+  }
+}

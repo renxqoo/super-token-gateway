@@ -93,6 +93,28 @@ describe("Console API regressions and parity", () => {
       registration_enabled: false,
       mail_enabled: false,
       self_service_billing_unit: "USD",
+      auth: {
+        password_login_enabled: true,
+        public_registration_mode: "invite_only",
+        email_verification_required: false,
+        password_reset_enabled: false,
+        turnstile: {
+          enabled: false,
+          site_key: "",
+          protect_login: true,
+          protect_register: true,
+          protect_password_reset: true,
+        },
+        oauth_providers: [],
+      },
+      billing: {
+        self_service_billing_unit: "USD",
+        recharge_enabled: false,
+        active_point_anchors: {},
+      },
+      support: {
+        enabled: true,
+      },
     });
   });
 

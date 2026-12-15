@@ -1,0 +1,108 @@
+{
+  "contractVersion": "oneaster-public.v3",
+  "locale": "en",
+  "revision": "37b90c70acd717ca6612ed0e921e54be42784ff0472778c59b158a206677e33f",
+  "data": {
+    "model": {
+      "id": "ffaff6d9-1786-4611-b775-6bc3ca9da61e",
+      "versionId": "081f63b0-8a67-404a-abb6-93eb234e8614",
+      "modelId": "fixture-preview",
+      "slug": "fixture-preview",
+      "title": "Isolated model",
+      "summary": "Isolated contract fixture",
+      "version": null,
+      "versionKind": null,
+      "releaseDate": null,
+      "officialUrl": null,
+      "modelKind": "image",
+      "contentLocales": ["en"],
+      "developer": null,
+      "family": null,
+      "tags": [],
+      "technicalCapabilities": {
+        "inputs": ["text", "image"],
+        "outputs": ["image"],
+        "tasks": ["image-generation", "image-editing"],
+        "features": []
+      },
+      "specifications": {},
+      "parameterReference": null,
+      "content": {
+        "useCases": []
+      },
+      "showcase": [
+        {
+          "id": "9971e282-ad54-4ae8-8865-9ef85f5cb9d6",
+          "key": "synthetic-contract-work",
+          "title": "Synthetic preview contract fixture",
+          "description": "",
+          "mediaType": "image",
+          "media": "3a8344cd-1ee3-4ed9-887f-fc2f52552ff5",
+          "poster": null,
+          "alt": "Isolated generated pattern",
+          "outputText": null,
+          "usage": "preview",
+          "previewContext": null,
+          "recipe": null,
+          "recipeHash": null,
+          "reuseNotice": null,
+          "provenance": {
+            "kind": "illustration",
+            "sourceLabel": "Test fixture; no real rights or trial evidence",
+            "sourceUrl": null,
+            "createdAt": null
+          }
+        }
+      ],
+      "presentation": {
+        "sortOrder": 0
+      },
+      "cover": null,
+      "logo": null,
+      "media": {
+        "showcase.9971e282-ad54-4ae8-8865-9ef85f5cb9d6.media": {
+          "bindingId": "3a8344cd-1ee3-4ed9-887f-fc2f52552ff5",
+          "mediaDocumentId": "2fe892c0-59e1-4e76-9cc4-1f0e6dbc7e24",
+          "url": "http://127.0.0.1:55446/v1/public/media/3a8344cd-1ee3-4ed9-887f-fc2f52552ff5",
+          "mimeType": "image/png",
+          "bytes": 104,
+          "digest": "eb1770b269eeb13312fa43f25cdaed685c799469bf6acf1e2c726ee1e1c8a294",
+          "width": 16,
+          "height": 12,
+          "alt": "Isolated generated pattern"
+        }
+      },
+      "relations": {},
+      "seo": {
+        "title": "Isolated model",
+        "description": "Isolated contract fixture",
+        "canonicalPath": "/en/models/fixture-preview",
+        "allowIndex": true,
+        "image": null
+      },
+      "translations": [
+        {
+          "locale": "en",
+          "slug": "fixture-preview",
+          "canonicalPath": "/en/models/fixture-preview",
+          "updatedAt": "2026-11-12T03:49:13.791Z",
+          "allowIndex": true
+        }
+      ],
+      "updatedAt": "2026-11-12T03:49:13.791Z",
+      "category": {
+        "key": "image",
+        "name": "Image",
+        "id": "00000000-0000-4000-8000-000000000517"
+      },
+      "preview": null,
+      "requestExamples": [],
+      "integrationGuide": null,
+      "specificationRows": []
+    },
+    "related": [],
+    "variants": [],
+    "comparisons": [],
+    "comparisonDimensions": []
+  }
+}

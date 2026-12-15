@@ -1,0 +1,28 @@
+{
+  "title": "Desarrolla con {model}",
+  "intro": "De tu clave API a tu primera solicitud en tres pasos.",
+  "manageKeys": "Gestionar claves API",
+  "language": "Lenguaje del ejemplo",
+  "languages": {
+    "curl": "cURL",
+    "javascript": "JavaScript",
+    "python": "Python"
+  },
+  "copy": "Copiar código",
+  "keyNotice": "Guarda tu clave API en una variable de entorno del servidor. Nunca la expongas en el código del navegador.",
+  "steps": {
+    "key": {
+      "title": "Crear una clave API",
+      "description": "Abre la consola y crea una clave para tu aplicación."
+    },
+    "configure": {
+      "title": "Configurar tu solicitud",
+      "description": "Elige tu lenguaje y sustituye el marcador de posición de la clave API en el ejemplo por tu propia clave."
+    },
+    "request": {
+      "title": "Enviar tu primer mensaje",
+      "description": "Ejecuta el ejemplo con este ID de modelo y adapta el mensaje a tu flujo de trabajo."
+    }
+  },
+  "fullDocs": "Leer la documentación completa"
+}

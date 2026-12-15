@@ -1,0 +1,31 @@
+env:
+  ONEASTER_SITE_ORIGIN: https://oneaster.ai
+  ONEASTER_CONTENT_ORIGIN: http://127.0.0.1:9091
+  NEXT_TELEMETRY_DISABLED: '1'
+
+steps:
+  - label: 'Verified Docker release + browser regression'
+    key: verified-release
+    agents:
+      queue: linux-medium
+    timeout_in_minutes: 60
+    command: |
+      set -euo pipefail
+
+      mise install bun@1.4.5
+      export PATH="$$(mise where bun@1.4.5)/bin:$$PATH"
+      RELEASE_ID="bk-$${BUILDKITE_BUILD_ID}-$${BUILDKITE_RETRY_COUNT:-0}"
+
+      bun install --frozen-lockfile
+      bun run deploy:release -- "$${RELEASE_ID}"
+
+      bunx playwright install --with-deps chromium
+      ONEASTER_E2E_EXCLUDE_SMOKE=1 bun run test:e2e
+
+      buildkite-agent artifact upload "output/oneaster-client-$${RELEASE_ID}.docker.tar.gz"
+      buildkite-agent artifact upload "output/oneaster-client-$${RELEASE_ID}.docker.tar.gz.sha256"
+      buildkite-agent meta-data set release-id "$${RELEASE_ID}"
+      buildkite-agent meta-data set release-commit "$${BUILDKITE_COMMIT}"
+    artifact_paths:
+      - test-results/**/*
+      - output/release-failure/**/*

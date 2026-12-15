@@ -1,0 +1,114 @@
+{
+  "$schema": "https://raw.githubusercontent.com/oxc-project/oxc/main/npm/oxlint/configuration_schema.json",
+
+  "plugins": ["typescript", "unicorn", "react", "react-hooks", "promise"],
+
+  "categories": {
+    "correctness": "error",
+    "suspicious": "error"
+  },
+
+  "rules": {
+    "eslint/max-lines": ["error", { "max": 400, "skipComments": true, "skipBlankLines": true }],
+    "eslint/max-lines-per-function": ["error", { "max": 50 }],
+    "eslint/max-params": ["error", { "max": 3 }],
+    "eslint/complexity": ["error", { "max": 15 }],
+    "eslint/max-depth": ["error", { "max": 4 }],
+    "eslint/max-statements": ["error", { "max": 40 }],
+    "eslint/max-nested-callbacks": ["error", { "max": 3 }],
+    "eslint/max-classes-per-file": ["error", 1],
+    "eslint/no-nested-ternary": "error",
+    "eslint/eqeqeq": ["error", "smart"],
+    "eslint/prefer-template": "error",
+    "eslint/prefer-const": "error",
+    "typescript/no-explicit-any": "error",
+    "typescript/no-non-null-assertion": "error",
+    "typescript/no-confusing-non-null-assertion": "error",
+    "typescript/ban-ts-comment": "error",
+    "typescript/no-dynamic-delete": "error",
+    "typescript/prefer-nullish-coalescing": "error",
+    "typescript/prefer-optional-chain": "error",
+    "typescript/consistent-type-imports": "error",
+    "typescript/consistent-type-definitions": ["error", "interface"],
+    "typescript/no-require-imports": "error",
+    "typescript/prefer-includes": "error",
+    "eslint/no-unused-vars": [
+      "error",
+      {
+        "argsIgnorePattern": "^_",
+        "varsIgnorePattern": "^_",
+        "caughtErrorsIgnorePattern": "^_"
+      }
+    ],
+
+    "eslint/no-promise-executor-return": "error",
+    "eslint/no-template-curly-in-string": "error",
+    "typescript/require-await": "error",
+    "promise/no-return-in-finally": "error",
+    "promise/no-multiple-resolved": "error",
+    "unicorn/error-message": "error",
+    "unicorn/catch-error-name": "error",
+
+    "react/react-in-jsx-scope": "off",
+    "react-hooks/rules-of-hooks": "error",
+    "react-hooks/exhaustive-deps": "error",
+
+    "unicorn/no-abusive-eslint-disable": "error",
+    "eslint/no-implicit-globals": "error",
+
+    "eslint/no-console": ["warn", { "allow": ["warn", "error"] }],
+    "unicorn/filename-case": ["error", { "case": "kebabCase" }],
+
+    "unicorn/no-lonely-if": "error",
+    "eslint/object-shorthand": "error",
+    "eslint/arrow-body-style": "error",
+    "eslint/prefer-destructuring": "error",
+    "unicorn/prefer-node-protocol": "error",
+    "unicorn/prefer-array-some": "error",
+    "unicorn/prefer-at": "error",
+    "unicorn/explicit-length-check": "error",
+    "unicorn/no-useless-undefined": "error",
+    "typescript/no-floating-promises": "error",
+    "typescript/no-misused-promises": "error",
+    "typescript/await-thenable": "error",
+    "typescript/no-unnecessary-type-assertion": "error"
+  },
+
+  "overrides": [
+    {
+      "files": ["**/__test__/**", "**/*.test.ts", "**/*.test.tsx", "**/*.spec.ts", "**/testing/**"],
+      "rules": {
+        "eslint/max-lines": "off",
+        "eslint/max-lines-per-function": "off",
+        "eslint/max-statements": "off",
+        "eslint/complexity": "off",
+        "eslint/no-console": "off"
+      }
+    },
+    {
+      "files": ["**/*.tsx"],
+      "rules": {
+        "eslint/max-lines-per-function": ["error", { "max": 150 }]
+      }
+    },
+    {
+      "files": ["**/scripts/**"],
+      "rules": {
+        "eslint/no-console": "off",
+        "eslint/max-lines": "off"
+      }
+    }
+  ],
+
+  "env": { "node": true, "browser": true },
+
+  "ignorePatterns": [
+    "**/dist/**",
+    "**/.next/**",
+    "**/node_modules/**",
+    "**/coverage/**",
+    "**/migrations/**",
+    "**/generated/**",
+    "**/*.generated.ts"
+  ]
+}

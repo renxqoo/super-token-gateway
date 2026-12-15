@@ -42,4 +42,9 @@ GRANT SELECT, INSERT, UPDATE ON public.usage_monitor_windows,
   public.pending_enterprise_openings TO stg_console;
 GRANT SELECT, INSERT, UPDATE ON public.point_packages, public.point_orders, public.point_refunds,
   public.point_payment_exceptions TO stg_console;
+GRANT SELECT, INSERT, UPDATE, DELETE ON public.console_system_settings,
+  public.console_email_verifications, public.user_oauth_identities, public.oauth_login_states,
+  public.point_order_checkouts, public.invoice_requests, public.support_tickets,
+  public.support_messages, public.support_attachments, public.playground_generations,
+  public.playground_references TO stg_console;
 COMMIT;

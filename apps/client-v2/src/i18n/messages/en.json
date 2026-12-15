@@ -1,0 +1,72 @@
+{
+  "siteHeader": {
+    "console": "Console",
+    "register": "Sign up",
+    "account": "Account"
+  },
+  "mainNavigation": {
+    "platform": "Platform",
+    "models": "Models",
+    "quickstart": "Quickstart",
+    "docs": "Docs"
+  },
+  "brandLine": "AI models, connected.",
+  "explore": "Explore",
+  "developers": "Developers",
+  "workspace": "Workspace",
+  "platform": "Platform",
+  "models": "Models",
+  "docs": "Docs",
+  "quickstart": "Quickstart",
+  "statusPreview": "Status preview",
+  "copyright": "Connect to possibilities.",
+  "demoLabel": "Interactive demo · Sample usage and pricing",
+  "backToTop": "Back to top",
+  "language": "Language",
+  "skip": "Skip to content",
+  "openNavigation": "Open navigation",
+  "closeNavigation": "Close navigation",
+  "mainNavigationLabel": "Main navigation",
+  "mobileNavigationLabel": "Mobile navigation",
+  "homeLabel": "OneAster home",
+  "console": "Console",
+  "dates": {
+    "months": {
+      "1": "Jan",
+      "2": "Feb",
+      "3": "Mar",
+      "4": "Apr",
+      "5": "May",
+      "6": "Jun",
+      "7": "Jul",
+      "8": "Aug",
+      "9": "Sep",
+      "10": "Oct",
+      "11": "Nov",
+      "12": "Dec"
+    },
+    "short": "{month} {day}",
+    "full": "{month} {day}, {year}"
+  },
+  "languageLoadError": "Unable to load this language. Please try again.",
+  "notifications": "Notifications",
+  "dismissNotification": "Dismiss notification",
+  "contentFeedback": {
+    "unavailableTitle": "Unable to load this content",
+    "unavailableDescription": "The service is temporarily unavailable. Please try again in a moment.",
+    "emptyTitle": "Nothing here yet",
+    "emptyDescription": "There is no published content here yet. You can explore the available models.",
+    "notFoundTitle": "This page could not be found",
+    "notFoundDescription": "The link may have changed, or this content is no longer available.",
+    "retry": "Try again",
+    "retrying": "Retrying…",
+    "browseModels": "Browse models",
+    "backHome": "Back to home"
+  },
+  "announcements": {
+    "label": "Announcements",
+    "close": "Close announcements",
+    "previous": "Previous announcement",
+    "next": "Next announcement"
+  }
+}

@@ -1,0 +1,140 @@
+{
+  "title": "Model marketplace",
+  "intro": "Find the right model for your task. Compare capabilities and prices clearly.",
+  "search": "Search models or providers",
+  "provider": "Provider",
+  "allProviders": "All providers",
+  "sortBy": "Sort by",
+  "capabilityFilters": "Model capability filters",
+  "allModels": "All models",
+  "saved": "Saved",
+  "savedQualifier": " saved",
+  "resultCount": "{count, plural, one {# model} other {# models}}{saved} · {total} in this preview",
+  "clear": "Clear all filters",
+  "models": "Models",
+  "noscript": "Enable JavaScript to search this catalog and open model details.",
+  "context": "Context",
+  "maxOutput": "Max output",
+  "released": "Released",
+  "input": "Input",
+  "cachedInput": "Cached input",
+  "output": "Output",
+  "unpublished": "Unpublished",
+  "unsupported": "Not supported",
+  "priceUnit": "USD / 1M tokens",
+  "pricingNotes": {
+    "shortContext": "Rates for ≤{limit} input tokens. Cache storage billed separately."
+  },
+  "view": "View model",
+  "viewDetails": "View {model} details",
+  "save": "Save {model}",
+  "unsave": "Unsave {model}",
+  "noMatches": "No models match these filters.",
+  "noMatchesHelp": "Try another model name or remove a filter.",
+  "noSaved": "No saved models yet.",
+  "noSavedHelp": "Use the bookmark beside a model to keep it in this browser.",
+  "previewNote": "Preview catalog. Model parameters and prices are sample data, not a live offer.",
+  "priceNote": "Prices shown in USD per 1M tokens.",
+  "nextTitle": "Found your model?",
+  "nextText": "See how to make your first request.",
+  "quickstart": "Read the quickstart",
+  "demoNotice": "Sample data for this product preview, not a live quote.",
+  "capabilities": {
+    "text": "Text",
+    "vision": "Vision",
+    "reasoning": "Reasoning"
+  },
+  "sort": {
+    "featured": "Featured",
+    "name": "Name: A–Z",
+    "input-asc": "Input price: low to high",
+    "output-asc": "Output price: low to high",
+    "context-desc": "Context: largest first"
+  },
+  "descriptions": {
+    "gpt41": "General-purpose assistance for development, content and complex instructions.",
+    "claudeSonnet4": "Long-form writing, coding collaboration and multi-step analysis.",
+    "gemini25Pro": "Long-context and visual understanding for complex problem solving.",
+    "deepseekV3": "Knowledge tasks, information processing and everyday coding assistance.",
+    "qwenPlus": "A versatile model for writing, knowledge tasks and coding assistance.",
+    "gpt4oMini": "Lightweight assistance, structured extraction and batch text processing."
+  },
+  "publishedSort": {
+    "order": "Published order",
+    "name": "Name: A–Z",
+    "updated": "Recently updated"
+  },
+  "publishedFilters": {
+    "task": "Task",
+    "input": "Input modality",
+    "output": "Output modality",
+    "capability": "Capability",
+    "all": "All",
+    "category": "Category",
+    "callable": "Callable"
+  },
+  "quoteMissing": "No public Core quote is published for this model.",
+  "publicQuoteNotice": "Public Core prices are current quotes, not a locked rate.",
+  "publishedTasks": {
+    "chat": "Text chat",
+    "reasoning": "Reasoning",
+    "coding": "Coding",
+    "image-generation": "Image generation",
+    "video-generation": "Video generation",
+    "speech-recognition": "Speech recognition",
+    "speech-generation": "Speech generation",
+    "embedding": "Embedding",
+    "reranking": "Reranking",
+    "image-editing": "Image editing"
+  },
+  "publishedModalities": {
+    "text": "Text",
+    "image": "Image",
+    "audio": "Audio",
+    "video": "Video",
+    "vector": "Vector"
+  },
+  "publishedCapabilities": {
+    "streaming": "Streaming",
+    "tool-use": "Tool use",
+    "structured-output": "Structured output",
+    "local-deployment": "Local deployment",
+    "prompt-caching": "Prompt caching"
+  },
+  "publishedCategories": {
+    "text": "Text",
+    "image": "Image",
+    "video": "Video",
+    "embedding": "Embedding",
+    "audio": "Audio"
+  },
+  "loadMore": "Load more",
+  "loadingMore": "Loading…",
+  "noMore": "No more models",
+  "quoteUnit": "{amount} credits / 1M tokens",
+  "quoteUnavailable": "This model is currently unavailable through Core.",
+  "views": {
+    "list": "List",
+    "table": "Table"
+  },
+  "directory": {
+    "eyebrow": "ONEASTER / MODEL DIRECTORY",
+    "filterModels": "Filter models",
+    "clearFilters": "Clear",
+    "availability": "Availability",
+    "onlyCallable": "Show callable only",
+    "priceNotice": "Quotes are subject to each model’s details.",
+    "referencePrice": "Reference price",
+    "discount": "Discount",
+    "status": "Status",
+    "noPrice": "No public quote",
+    "off": "OFF",
+    "available": "Callable",
+    "unavailable": "Unavailable",
+    "perImage": "credits / image from",
+    "perSecond": "credits / second from",
+    "perMillion": "credits / 1M tokens",
+    "billedPerImage": "Per image",
+    "billedPerSecond": "Per second"
+  }
+}

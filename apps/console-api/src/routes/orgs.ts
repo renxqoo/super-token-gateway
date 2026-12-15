@@ -107,7 +107,16 @@ export function createOrgAndBillingAccountRoutes(deps: ConsoleDeps) {
         kind: organizations.kind,
         status: organizations.status,
         role: orgMembers.role,
+        member_id: orgMembers.scopeId,
         default_billing_account_id: defaultBillingAccountId,
+        billing_currency: sql<string | null>`(
+          SELECT currency FROM public.billing_accounts
+          WHERE org_id = ${orgMembers.orgId}
+          ORDER BY created_at ASC, id ASC LIMIT 1
+        )`,
+        enterprise_managed: sql<boolean>`EXISTS (
+          SELECT 1 FROM public.billing_accounts WHERE org_id = ${orgMembers.orgId} AND enterprise_managed
+        )`,
         created_at: organizations.createdAt,
       })
       .from(orgMembers)
@@ -130,7 +139,8 @@ export function createOrgAndBillingAccountRoutes(deps: ConsoleDeps) {
   app.get("/orgs/:orgId", async (c) => {
     const user = c.get("user");
     const orgId = parseUuid(c.req.param("orgId"), "orgId");
-    const { role } = await requireOrgMember(deps.orm, user.id, orgId);
+    const membership = await requireOrgMember(deps.orm, user.id, orgId);
+    const { role } = membership;
     const [org] = await deps.orm
       .select({
         id: organizations.id,
@@ -139,6 +149,14 @@ export function createOrgAndBillingAccountRoutes(deps: ConsoleDeps) {
         kind: organizations.kind,
         status: organizations.status,
         default_billing_account_id: defaultBillingAccountId,
+        billing_currency: sql<string | null>`(
+          SELECT currency FROM public.billing_accounts
+          WHERE org_id = ${organizations.id}
+          ORDER BY created_at ASC, id ASC LIMIT 1
+        )`,
+        enterprise_managed: sql<boolean>`EXISTS (
+          SELECT 1 FROM public.billing_accounts WHERE org_id = ${organizations.id} AND enterprise_managed
+        )`,
         created_at: organizations.createdAt,
         updated_at: organizations.updatedAt,
       })
@@ -146,7 +164,7 @@ export function createOrgAndBillingAccountRoutes(deps: ConsoleDeps) {
       .where(eq(organizations.id, orgId))
       .limit(1);
     if (!org) throw new GatewayError(404, "not_found", "Organization not found");
-    return c.json({ ...org, role });
+    return c.json({ ...org, role, member_id: membership.scopeId });
   });
 
   app.patch("/orgs/:orgId", async (c) => {

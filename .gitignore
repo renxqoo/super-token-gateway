@@ -9,6 +9,10 @@ native/tokenizer-wasm/target/
 coverage/
 /apps/front-client/.vitest-attachments/
 /apps/front-client/**/__screenshots__/
+/apps/client-v2/.next/
+/apps/client-v2/output/
+/apps/client-v2/test-results/
+/apps/client-v2/*.tsbuildinfo
 .local/
 reports/*.json
 *.log

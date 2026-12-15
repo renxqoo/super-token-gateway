@@ -1,0 +1,93 @@
+{
+  "version": "site-content.v1",
+  "locale": "fr",
+  "translations": [],
+  "revision": "0000000000000000000000000000000000000000000000000000000000000000",
+  "contentUpdatedAt": "2026-10-23T00:00:00.000Z",
+  "brand": {
+    "name": "OneAster",
+    "tagline": "Les modèles d’IA, connectés.",
+    "logo": null
+  },
+  "title": "OneAster",
+  "description": "Les modèles d’IA, connectés.",
+  "apiBaseUrl": null,
+  "header": {
+    "docsUrl": "https://docs.oneaster.ai/fr",
+    "consoleLink": {
+      "kind": "action",
+      "label": "Console",
+      "action": "console"
+    }
+  },
+  "footer": {
+    "groups": [
+      {
+        "id": "explore",
+        "title": "Explorer",
+        "links": [
+          {
+            "kind": "internal",
+            "label": "Plateforme",
+            "path": "/",
+            "anchor": "capabilities"
+          },
+          {
+            "kind": "internal",
+            "label": "Modèles",
+            "path": "/models"
+          }
+        ]
+      },
+      {
+        "id": "developers",
+        "title": "Développeurs",
+        "links": [
+          {
+            "kind": "internal",
+            "label": "Documentation",
+            "path": "/docs"
+          },
+          {
+            "kind": "internal",
+            "label": "Démarrage rapide",
+            "path": "/docs",
+            "anchor": "quickstart"
+          }
+        ]
+      },
+      {
+        "id": "workspace",
+        "title": "Espace de travail",
+        "links": [
+          {
+            "kind": "action",
+            "label": "Console",
+            "action": "console"
+          }
+        ]
+      }
+    ],
+    "copyright": "Connectez-vous aux possibilités.",
+    "disclaimer": "Interactive demo · Sample usage and pricing"
+  },
+  "ui": {
+    "homeLabel": "Accueil OneAster",
+    "skip": "Aller au contenu",
+    "language": "Langue",
+    "openNavigation": "Ouvrir la navigation",
+    "closeNavigation": "Fermer la navigation",
+    "mainNavigationLabel": "Navigation principale",
+    "mobileNavigationLabel": "Navigation mobile",
+    "statusPreview": "Aperçu du statut",
+    "backToTop": "Retour en haut",
+    "account": "Compte",
+    "register": "S’inscrire"
+  },
+  "seo": {
+    "title": "OneAster",
+    "description": "Les modèles d’IA, connectés.",
+    "canonicalPath": "/fr",
+    "allowIndex": true
+  }
+}

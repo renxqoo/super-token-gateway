@@ -96,6 +96,7 @@ export function createBillingExportRoutes(deps: ConsoleDeps) {
         member_id: canReadEnterpriseFinance(role) ? undefined : (enterpriseMemberId ?? undefined),
         api_key_id: query.api_key_id,
         request_id: query.request_id,
+        model: query.model,
         outcome: query.outcome,
       })) as Page;
     };

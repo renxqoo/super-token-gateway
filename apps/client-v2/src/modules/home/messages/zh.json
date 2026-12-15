@@ -1,0 +1,225 @@
+{
+  "herotitle": {
+    "label": "一个 API，接入主流 AI 模型。",
+    "api": "一个 API",
+    "symbol": "，",
+    "models": "接入主流 AI 模型。"
+  },
+  "routingillustration": {
+    "openai": "OpenAI",
+    "gptSeries": "GPT 系列",
+    "anthropic": "Anthropic",
+    "claudeSeries": "Claude 系列",
+    "google": "Google",
+    "geminiSeries": "Gemini 系列"
+  },
+  "routingcard": {
+    "1Of3UnifiedModelAccess": "第 1 张，共 3 张：统一模型接入",
+    "modelRouting": "模型路由",
+    "oneApi": "一个 API。",
+    "moreModelChoices": "更多模型选择。",
+    "aFamiliarApiForLeadingModels": "用熟悉的 API 接入领先模型。",
+    "findTheRightFitForYourNext": "为下一项任务找到合适的模型。",
+    "tryUnifiedAccess": "体验统一接入"
+  },
+  "keyscard": {
+    "2Of3ApiKeyManagement": "第 2 张，共 3 张：API 密钥管理",
+    "apiKeyManagement": "API 密钥管理",
+    "yourApiKeys": "你的 API 密钥。",
+    "underYourControl": "由你掌控。",
+    "separateKeysAndBudgetsByProject": "按项目分开管理密钥和预算。",
+    "fromExperimentsToProduction": "从实验探索到生产应用。",
+    "exploreApiKeys": "了解 API 密钥"
+  },
+  "usagecard": {
+    "3Of3UsageAndSpending": "第 3 张，共 3 张：用量和支出",
+    "usageInsights": "用量与洞察",
+    "seeYourUsage": "了解你的用量。",
+    "knowYourCosts": "掌握你的成本。",
+    "requestsUsageAndSpending": "请求、用量与支出。",
+    "aClearerViewOfWhatDrivesYour": "清楚了解成本来自哪里。",
+    "exploreUsage": "查看用量"
+  },
+  "providerstrip": {
+    "openai": "OpenAI",
+    "anthropic": "ANTHROPIC",
+    "gemini": "Gemini",
+    "deepseek": "deepseek",
+    "qwen": "Qwen"
+  },
+  "closingsection": {
+    "oneApiYourNextProject": "一个 API，开启下一个项目。",
+    "findYourModelMakeYourFirstCall": "选择模型，发起首次调用，掌握全局。",
+    "startBuilding": "开始构建",
+    "exploreModels": "探索模型",
+    "symbol": "↗"
+  },
+  "quickstart": {
+    "yourFirstCallStartsWithThreeThings": "首次调用，从三件事开始。",
+    "1": "1",
+    "createAnApiKey": "创建 API 密钥",
+    "2": "2",
+    "chooseAModel": "选择模型",
+    "3": "3",
+    "makeYourFirstRequest": "发起首次请求",
+    "readQuickstart": "阅读快速入门",
+    "symbol": "↗"
+  },
+  "usecase1": {
+    "buildAnAiFeature": "构建 AI 功能。",
+    "bringModelCallsIntoYourApplicationWith": "使用熟悉的请求格式将模型接入应用，为每项任务选择模型 ID。",
+    "startWithTheApi": "从 API 开始",
+    "symbol": "↗"
+  },
+  "usecase2": {
+    "connectYourAiTools": "连接你的 AI 工具。",
+    "learnHowACustomBaseUrlApi": "了解如何在兼容客户端中配置自定义基础 URL、API 密钥和模型 ID。",
+    "seeTheConnectionFormat": "查看连接格式",
+    "symbol": "↗"
+  },
+  "usecase3": {
+    "keepProjectsOrganized": "让项目井然有序。",
+    "separateYourExperimentsFromProductionWithNamed": "使用命名密钥区分实验与生产项目，并查看各自的活动。",
+    "exploreProjectKeys": "了解项目密钥",
+    "symbol": "↗"
+  },
+  "hero": {
+    "subtitle": "在一个平台切换模型、管理 API 密钥并跟踪成本。",
+    "copyEndpoint": "复制示例 API 基础 URL",
+    "startBuilding": "开始构建"
+  },
+  "carousel": {
+    "label": "平台能力",
+    "previous": "上一个能力",
+    "next": "下一个能力"
+  },
+  "keys": {
+    "apiKeys": "API 密钥",
+    "newKey": "＋ 新建密钥",
+    "monthlyBudget": "每月预算"
+  },
+  "usage": {
+    "monthlyRequests": "每月请求",
+    "monthlySpend": "每月支出",
+    "sampleData": "示例数据"
+  },
+  "featured": {
+    "title": "热门模型",
+    "description": "按任务选择模型，继续使用同一个 API。",
+    "explore": "探索所有模型",
+    "input": "输入",
+    "output": "输出",
+    "viewModel": "查看模型",
+    "viewDetails": "查看 {model} 详情",
+    "uses": {
+      "general": "通用任务",
+      "coding": "编程与分析",
+      "long": "长上下文任务",
+      "everyday": "日常编程",
+      "writing": "写作与推理",
+      "light": "轻量任务"
+    }
+  },
+  "useCases": {
+    "eyebrow": "投入使用",
+    "title": "为你的构建方式而设计。",
+    "description": "从个人实验到团队项目。"
+  },
+  "faq": {
+    "eyebrow": "一些实用解答",
+    "title": "开始之前。",
+    "description": "了解模型接入、连接设置与预览内容。",
+    "documentation": "阅读文档",
+    "prices": {
+      "question": "模型价格如何计算？",
+      "answer": "目录按百万 token 分别列出输入和输出的美元费率。每个模型详情中都提供 token 成本计算器。本网站费率为说明性的示例数据，并非实时报价。",
+      "href": "/models",
+      "link": "探索模型目录",
+      "afterLink": "。"
+    },
+    "clients": {
+      "question": "可以使用现有应用或 SDK 吗？",
+      "answer": "示例使用包含基础 URL、Bearer API 密钥、模型 ID 和消息的聊天补全请求。请检查客户端是否支持这些设置和所需功能。",
+      "href": "/docs#request-format",
+      "link": "查看请求格式",
+      "afterLink": "。"
+    },
+    "keys": {
+      "question": "如何管理 API 密钥？",
+      "answer": "控制台支持在当前浏览器会话中命名并创建示例密钥。工作区演示展示项目密钥与用量的关系。示例密钥无法授权真实请求。",
+      "href": "/docs"
+    },
+    "errors": {
+      "question": "请求失败时应检查什么？",
+      "answer": "请先检查端点、环境变量、模型 ID 和请求体。文档提供配置检查清单，并说明如何检查 HTTP 响应。",
+      "href": "/docs#troubleshooting",
+      "link": "阅读故障排查指南",
+      "afterLink": "。"
+    },
+    "privacy": {
+      "question": "此预览会将提示词发送给提供商吗？",
+      "answer": "不会。交互示例在浏览器本地运行，未连接真实模型 API、登录或支付服务。生产环境的数据处理和计费取决于部署服务与提供商政策。",
+      "href": "/docs"
+    }
+  },
+  "workspace": {
+    "views": {
+      "overview": "控制面板",
+      "keys": "API 密钥",
+      "usage": "用量详情"
+    },
+    "sampleLabel": "Production 项目的{title}示例",
+    "demoWorkspace": "演示工作区",
+    "overview": "概览",
+    "apiKeys": "API 密钥",
+    "usage": "用量",
+    "date": "2026 年 10 月 1–20 日",
+    "illustrative": "示例活动 · 美元",
+    "totalRequests": "总请求数",
+    "acrossKeys": "来自 {count} 个项目密钥",
+    "totalSpend": "总支出",
+    "sampleActivity": "美元 · 示例活动",
+    "requestsOverTime": "请求趋势",
+    "shortDate": "10 月 1–20 日",
+    "oct1": "10 月 1 日",
+    "oct10": "10 月 10 日",
+    "oct20": "10 月 20 日",
+    "spendByProject": "按项目查看支出",
+    "projectKeys": "项目密钥",
+    "activeKeys": "{count} 个活跃密钥",
+    "active": "活跃",
+    "monthlyBudget": "示例每月预算",
+    "ofBudget": "预算 ${budget} 美元",
+    "budgetNote": "一个项目密钥，一处查看支出。",
+    "latestRequests": "最近请求",
+    "time": "时间",
+    "model": "模型",
+    "tokens": "Token",
+    "cost": "费用",
+    "recentRequests": "最近 {count} 次请求 · {key}",
+    "requestNote": "合并展示输入与输出 token。费用根据目录示例费率计算。"
+  },
+  "walkthrough": {
+    "label": "探索 OneAster 工作区",
+    "titleLine1": "从首次调用",
+    "titleLine2": "到掌握全局。",
+    "description": "构建应用时，清楚掌握 API 密钥、请求和支出。",
+    "navigation": "工作区视图",
+    "openConsole": "打开控制台",
+    "overview": {
+      "title": "了解当前状况。",
+      "description": "同时查看请求与支出，比较不同项目的活动。",
+      "nav": "工作区概览"
+    },
+    "keys": {
+      "title": "每个项目，一个密钥。",
+      "description": "使用命名密钥与示例预算，区分实验和生产项目。",
+      "nav": "项目 API 密钥"
+    },
+    "usage": {
+      "title": "了解每次调用的费用。",
+      "description": "追踪请求使用的模型、token 数量与示例费用。",
+      "nav": "请求详情"
+    }
+  }
+}

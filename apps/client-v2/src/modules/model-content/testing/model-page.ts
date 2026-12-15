@@ -1,0 +1,80 @@
+import type { ModelPageContent } from '../model-page-types';
+
+export function modelPageFixture(overrides: Partial<ModelPageContent> = {}): ModelPageContent {
+  return {
+    schemaVersion: 1,
+    id: '00000000-0000-4000-8000-000000000001',
+    translationKey: 'sample-model',
+    slug: 'sample-model',
+    locale: 'en',
+    modelName: 'Sample Model',
+    modelId: 'provider/model-v1',
+    developer: 'Example',
+    category: 'image',
+    serviceStatus: 'coming-soon',
+    statusNote: 'Not connected to a model provider.',
+    hero: {
+      title: 'Sample Model API',
+      summary: 'An editorial page.',
+      badges: [{ label: 'Image' }],
+    },
+    overview: { title: 'Overview', body: 'This is sample content for tests.' },
+    highlights: [],
+    useCases: [],
+    limitations: [],
+    specifications: [],
+    variants: [
+      { key: 'standard', label: 'Standard', modelId: 'provider/model-v1', description: '' },
+    ],
+    defaultVariantKey: 'standard',
+    examples: [
+      {
+        key: 'example',
+        title: 'Existing sample',
+        description: 'Not newly generated.',
+        prompt: 'A simple scene',
+        mediaType: 'none',
+        settings: { count: 1 },
+      },
+    ],
+    pricing: { kind: 'unconfirmed', note: 'Price pending.', rows: [] },
+    playground: {
+      profileId: 'image-form',
+      taskLabel: 'Image example',
+      defaultExampleKey: 'example',
+      fields: [
+        { name: 'prompt', label: 'Prompt', type: 'textarea', required: true },
+        {
+          name: 'count',
+          label: 'Count',
+          type: 'number',
+          required: true,
+          defaultValue: 1,
+          min: 1,
+          max: 4,
+          step: 1,
+        },
+        {
+          name: 'quality',
+          label: 'Quality',
+          type: 'select',
+          required: false,
+          options: [{ label: 'Standard', value: 'standard' }],
+        },
+        { name: 'reference', label: 'Reference image', type: 'url', required: false },
+        { name: 'sound', label: 'Sound', type: 'boolean', required: false, defaultValue: false },
+      ],
+    },
+    integration: { title: 'Integration', body: 'Not connected.', steps: [] },
+    faq: [],
+    relatedModels: [],
+    publicSources: [],
+    seo: { title: 'Sample Model guide', description: 'Sample metadata.', noindex: false },
+    updatedAt: '2026-10-22T00:00:00.000Z',
+    publishedTranslations: [
+      { locale: 'en', slug: 'sample-model' },
+      { locale: 'zh-TW', slug: 'sample-model' },
+    ],
+    ...overrides,
+  };
+}

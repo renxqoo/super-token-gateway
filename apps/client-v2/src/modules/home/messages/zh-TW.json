@@ -1,0 +1,225 @@
+{
+  "herotitle": {
+    "label": "一個 API，串接主流 AI 模型。",
+    "api": "一個 API",
+    "symbol": "，",
+    "models": "串接主流 AI 模型。"
+  },
+  "routingillustration": {
+    "openai": "OpenAI",
+    "gptSeries": "GPT 系列",
+    "anthropic": "Anthropic",
+    "claudeSeries": "Claude 系列",
+    "google": "Google",
+    "geminiSeries": "Gemini 系列"
+  },
+  "routingcard": {
+    "1Of3UnifiedModelAccess": "第 1 張，共 3 張：統一模型串接",
+    "modelRouting": "模型路由",
+    "oneApi": "一個 API。",
+    "moreModelChoices": "更多模型選擇。",
+    "aFamiliarApiForLeadingModels": "用熟悉的 API 串接領先模型。",
+    "findTheRightFitForYourNext": "為下一項任務找到合適的模型。",
+    "tryUnifiedAccess": "體驗統一串接"
+  },
+  "keyscard": {
+    "2Of3ApiKeyManagement": "第 2 張，共 3 張：API 金鑰管理",
+    "apiKeyManagement": "API 金鑰管理",
+    "yourApiKeys": "你的 API 金鑰。",
+    "underYourControl": "由你掌控。",
+    "separateKeysAndBudgetsByProject": "依專案分別管理金鑰和預算。",
+    "fromExperimentsToProduction": "從實驗探索到正式環境。",
+    "exploreApiKeys": "瞭解 API 金鑰"
+  },
+  "usagecard": {
+    "3Of3UsageAndSpending": "第 3 張，共 3 張：用量和支出",
+    "usageInsights": "用量與洞察",
+    "seeYourUsage": "瞭解你的用量。",
+    "knowYourCosts": "掌握你的成本。",
+    "requestsUsageAndSpending": "請求、用量與支出。",
+    "aClearerViewOfWhatDrivesYour": "清楚瞭解成本來自哪裡。",
+    "exploreUsage": "查看用量"
+  },
+  "providerstrip": {
+    "openai": "OpenAI",
+    "anthropic": "ANTHROPIC",
+    "gemini": "Gemini",
+    "deepseek": "deepseek",
+    "qwen": "Qwen"
+  },
+  "closingsection": {
+    "oneApiYourNextProject": "一個 API，開啟下一個專案。",
+    "findYourModelMakeYourFirstCall": "選擇模型，發起首次呼叫，掌握全貌。",
+    "startBuilding": "開始建置",
+    "exploreModels": "探索模型",
+    "symbol": "↗"
+  },
+  "quickstart": {
+    "yourFirstCallStartsWithThreeThings": "首次呼叫，從三件事開始。",
+    "1": "1",
+    "createAnApiKey": "建立 API 金鑰",
+    "2": "2",
+    "chooseAModel": "選擇模型",
+    "3": "3",
+    "makeYourFirstRequest": "發起首次請求",
+    "readQuickstart": "閱讀快速入門",
+    "symbol": "↗"
+  },
+  "usecase1": {
+    "buildAnAiFeature": "建置 AI 功能。",
+    "bringModelCallsIntoYourApplicationWith": "使用熟悉的請求格式將模型串接至應用程式，為每項任務選擇模型 ID。",
+    "startWithTheApi": "從 API 開始",
+    "symbol": "↗"
+  },
+  "usecase2": {
+    "connectYourAiTools": "連接你的 AI 工具。",
+    "learnHowACustomBaseUrlApi": "瞭解如何在相容用戶端中設定自訂基底 URL、API 金鑰和模型 ID。",
+    "seeTheConnectionFormat": "查看連線格式",
+    "symbol": "↗"
+  },
+  "usecase3": {
+    "keepProjectsOrganized": "讓專案井然有序。",
+    "separateYourExperimentsFromProductionWithNamed": "使用具名金鑰區分實驗與 Production 專案，並查看各自的活動。",
+    "exploreProjectKeys": "瞭解專案金鑰",
+    "symbol": "↗"
+  },
+  "hero": {
+    "subtitle": "在同一個平台切換模型、管理 API 金鑰並追蹤成本。",
+    "copyEndpoint": "複製範例 API 基底 URL",
+    "startBuilding": "開始建置"
+  },
+  "carousel": {
+    "label": "平台功能",
+    "previous": "上一項功能",
+    "next": "下一項功能"
+  },
+  "keys": {
+    "apiKeys": "API 金鑰",
+    "newKey": "＋ 新增金鑰",
+    "monthlyBudget": "每月預算"
+  },
+  "usage": {
+    "monthlyRequests": "每月請求",
+    "monthlySpend": "每月支出",
+    "sampleData": "範例資料"
+  },
+  "featured": {
+    "title": "熱門模型",
+    "description": "依任務選擇模型，繼續使用同一個 API。",
+    "explore": "探索所有模型",
+    "input": "輸入",
+    "output": "輸出",
+    "viewModel": "查看模型",
+    "viewDetails": "查看 {model} 詳細資訊",
+    "uses": {
+      "general": "一般用途",
+      "coding": "程式設計與分析",
+      "long": "長上下文任務",
+      "everyday": "日常程式設計",
+      "writing": "寫作與推理",
+      "light": "輕量任務"
+    }
+  },
+  "useCases": {
+    "eyebrow": "投入使用",
+    "title": "為你的建置方式而設計。",
+    "description": "從個人實驗到團隊專案。"
+  },
+  "faq": {
+    "eyebrow": "一些實用解答",
+    "title": "開始之前。",
+    "description": "瞭解模型串接、連線設定與預覽內容。",
+    "documentation": "閱讀文件",
+    "prices": {
+      "question": "模型價格如何計算？",
+      "answer": "目錄依百萬 token 分別列出輸入和輸出的美元費率。每個模型的詳細資訊頁都提供 token 成本計算器。本網站費率為說明性的範例資料，並非即時報價。",
+      "href": "/models",
+      "link": "探索模型目錄",
+      "afterLink": "。"
+    },
+    "clients": {
+      "question": "可以使用現有應用程式或 SDK 嗎？",
+      "answer": "範例使用包含基底 URL、Bearer API 金鑰、模型 ID 和訊息的聊天補全請求。請確認用戶端支援這些設定及所需的請求功能。",
+      "href": "/docs#request-format",
+      "link": "查看請求格式",
+      "afterLink": "。"
+    },
+    "keys": {
+      "question": "如何管理 API 金鑰？",
+      "answer": "控制台支援在目前的瀏覽器工作階段中命名並建立範例金鑰。工作區導覽展示專案金鑰與用量的關係。範例金鑰無法授權實際請求。",
+      "href": "/docs"
+    },
+    "errors": {
+      "question": "請求失敗時應檢查什麼？",
+      "answer": "請先檢查端點、環境變數、模型 ID 和請求內文。文件提供設定檢查清單，並說明如何檢查 HTTP 回應。",
+      "href": "/docs#troubleshooting",
+      "link": "閱讀疑難排解指南",
+      "afterLink": "。"
+    },
+    "privacy": {
+      "question": "此預覽會將提示詞傳送給供應商嗎？",
+      "answer": "不會。互動範例在瀏覽器本機執行，未連接實際模型 API、登入或付款服務。正式環境的資料處理和計費取決於部署的服務與供應商政策。",
+      "href": "/docs"
+    }
+  },
+  "workspace": {
+    "views": {
+      "overview": "儀表板",
+      "keys": "API 金鑰",
+      "usage": "用量詳細資訊"
+    },
+    "sampleLabel": "Production 專案的{title}範例",
+    "demoWorkspace": "示範工作區",
+    "overview": "概覽",
+    "apiKeys": "API 金鑰",
+    "usage": "用量",
+    "date": "2026 年 10 月 1–20 日",
+    "illustrative": "範例活動 · 美元",
+    "totalRequests": "請求總數",
+    "acrossKeys": "來自 {count} 個專案金鑰",
+    "totalSpend": "總支出",
+    "sampleActivity": "美元 · 範例活動",
+    "requestsOverTime": "請求趨勢",
+    "shortDate": "10 月 1–20 日",
+    "oct1": "10 月 1 日",
+    "oct10": "10 月 10 日",
+    "oct20": "10 月 20 日",
+    "spendByProject": "各專案支出",
+    "projectKeys": "專案金鑰",
+    "activeKeys": "{count} 個使用中的金鑰",
+    "active": "使用中",
+    "monthlyBudget": "範例每月預算",
+    "ofBudget": "預算 ${budget} 美元",
+    "budgetNote": "一個專案金鑰，一處查看支出。",
+    "latestRequests": "最近請求",
+    "time": "時間",
+    "model": "模型",
+    "tokens": "Token",
+    "cost": "費用",
+    "recentRequests": "最近 {count} 次請求 · {key}",
+    "requestNote": "合併顯示輸入與輸出 token。費用依目錄的範例費率計算。"
+  },
+  "walkthrough": {
+    "label": "探索 OneAster 工作區",
+    "titleLine1": "從首次呼叫",
+    "titleLine2": "到掌握全貌。",
+    "description": "建置應用程式時，清楚掌握 API 金鑰、請求和支出。",
+    "navigation": "工作區檢視",
+    "openConsole": "開啟控制台",
+    "overview": {
+      "title": "瞭解目前狀況。",
+      "description": "同時查看請求與支出，比較不同專案的活動。",
+      "nav": "工作區概覽"
+    },
+    "keys": {
+      "title": "每個專案，一個金鑰。",
+      "description": "使用具名金鑰與範例預算，區分實驗和 Production 專案。",
+      "nav": "專案 API 金鑰"
+    },
+    "usage": {
+      "title": "瞭解每次呼叫的費用。",
+      "description": "追蹤請求使用的模型、token 數量與範例費用。",
+      "nav": "請求詳細資訊"
+    }
+  }
+}

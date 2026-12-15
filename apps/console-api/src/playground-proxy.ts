@@ -100,3 +100,49 @@ export async function forwardPlaygroundRequest(input: {
   }
   return new Response(resp.body, { status: resp.status, headers });
 }
+
+export async function forwardPlaygroundMultipart(input: {
+  gatewayPublicUrl: string;
+  protocol: PlaygroundOperation;
+  model: string;
+  apiKey: string;
+  billingAccount?: { id: string; revision: number };
+  formData: FormData;
+  signal: AbortSignal;
+}): Promise<Response> {
+  const target = resolvePlaygroundTarget(
+    input.gatewayPublicUrl,
+    input.protocol,
+    input.model,
+    false,
+  );
+  const started = performance.now();
+  const baseHeaders = { ...target.headers(input.apiKey) };
+  delete baseHeaders["content-type"];
+  const resp = await fetch(target.url, {
+    method: "POST",
+    headers: {
+      ...baseHeaders,
+      [PLAYGROUND_PROXY_HEADER]: input.billingAccount
+        ? `${input.billingAccount.id}/${input.billingAccount.revision}`
+        : ADMIN_PLAYGROUND_SCOPE,
+    },
+    body: input.formData,
+    signal: input.signal,
+  }).catch((error: unknown) => {
+    if (input.signal.aborted) {
+      throw new GatewayError(499, "client_aborted", "Client disconnected");
+    }
+    throw error;
+  });
+  const contentType = resp.headers.get("content-type") ?? "application/json";
+  const headers = new Headers({
+    "content-type": contentType,
+    "x-playground-latency-ms": String(Math.round(performance.now() - started)),
+  });
+  for (const name of PLAYGROUND_GATEWAY_HEADERS) {
+    const val = resp.headers.get(name);
+    if (val) headers.set(name, val);
+  }
+  return new Response(resp.body, { status: resp.status, headers });
+}

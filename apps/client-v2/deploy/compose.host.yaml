@@ -1,0 +1,26 @@
+services:
+  client:
+    image: ${ADMIN_IMAGE:?ADMIN_IMAGE must identify a verified local image}
+    pull_policy: never
+    network_mode: host
+    init: true
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    restart: unless-stopped
+    stop_grace_period: 45s
+    mem_limit: 1g
+    cpus: 1.0
+    pids_limit: 128
+    env_file:
+      - /etc/oneaster-client/docker.env
+    tmpfs:
+      - /tmp:size=64m,mode=1777
+      - /app/.next/cache:size=128m,uid=1000,gid=1000,mode=0750
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: '3'

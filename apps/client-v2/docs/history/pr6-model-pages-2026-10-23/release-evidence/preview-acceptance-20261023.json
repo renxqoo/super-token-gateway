@@ -1,0 +1,10 @@
+{
+  "passed": true,
+  "generatedAt": "2026-10-22T19:22:55.008Z",
+  "detail": {
+    "draftPublicStatus": 404,
+    "previewStatus": 200,
+    "crossLanguageStatus": 401,
+    "exitStatus": 303
+  }
+}

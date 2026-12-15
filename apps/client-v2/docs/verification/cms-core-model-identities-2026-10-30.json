@@ -1,0 +1,3163 @@
+{
+  "checkedAt": "2026-10-30T01:19:09.731496+08:00",
+  "cmsOrigin": "https://cms.oneaster.ai",
+  "coreOrigin": "https://api.oneaster.ai",
+  "scope": "All 110 current CMS model documents, excluding trash: 109 publicly published models across every enabled locale and one private draft. Editing-view IDs were enumerated in the authenticated CMS UI and compared to the full public inventory; the four corrected documents were then re-read through the authenticated native API.",
+  "cmsCatalogs": [
+    {
+      "locale": "ar",
+      "count": 0,
+      "pages": [
+        {
+          "url": "https://cms.oneaster.ai/v1/public/models?locale=ar&page=1&pageSize=100",
+          "revision": "9dfca57c3687cf46ff14f4e5db5c2091fed7de70746b1d9eb2183bf9ff7f0d00",
+          "pagination": {
+            "page": 1,
+            "pageSize": 100,
+            "total": 0,
+            "totalPages": 0
+          }
+        }
+      ]
+    },
+    {
+      "locale": "de",
+      "count": 0,
+      "pages": [
+        {
+          "url": "https://cms.oneaster.ai/v1/public/models?locale=de&page=1&pageSize=100",
+          "revision": "c8a0938f64a1a64f647e7c5f0503cc01a638ec313c594a5f8743187e5bb93bcf",
+          "pagination": {
+            "page": 1,
+            "pageSize": 100,
+            "total": 0,
+            "totalPages": 0
+          }
+        }
+      ]
+    },
+    {
+      "locale": "en",
+      "count": 109,
+      "pages": [
+        {
+          "url": "https://cms.oneaster.ai/v1/public/models?locale=en&page=1&pageSize=100",
+          "revision": "488cfc96b690140283e5a8c819e484eddda9b10e7d3a1ad040a6b9308e8484f3",
+          "pagination": {
+            "page": 1,
+            "pageSize": 100,
+            "total": 109,
+            "totalPages": 2
+          }
+        },
+        {
+          "url": "https://cms.oneaster.ai/v1/public/models?locale=en&page=2&pageSize=100",
+          "revision": "87bfebd114ee9051430a625f4704078d188464ea8929bac2c7b991c9fbc7a1eb",
+          "pagination": {
+            "page": 2,
+            "pageSize": 100,
+            "total": 109,
+            "totalPages": 2
+          }
+        }
+      ]
+    },
+    {
+      "locale": "fr",
+      "count": 0,
+      "pages": [
+        {
+          "url": "https://cms.oneaster.ai/v1/public/models?locale=fr&page=1&pageSize=100",
+          "revision": "22fc1dbe4098cc2acf7ae6d111223633759aab4cf0a22c499a7ae0f737b053ee",
+          "pagination": {
+            "page": 1,
+            "pageSize": 100,
+            "total": 0,
+            "totalPages": 0
+          }
+        }
+      ]
+    },
+    {
+      "locale": "zh",
+      "count": 109,
+      "pages": [
+        {
+          "url": "https://cms.oneaster.ai/v1/public/models?locale=zh&page=1&pageSize=100",
+          "revision": "ebc6a1577cf5c7f0a85a748a084c2f16b9c47e238aae79b6b32d7dbcfc13bc72",
+          "pagination": {
+            "page": 1,
+            "pageSize": 100,
+            "total": 109,
+            "totalPages": 2
+          }
+        },
+        {
+          "url": "https://cms.oneaster.ai/v1/public/models?locale=zh&page=2&pageSize=100",
+          "revision": "1a2a5a79c37448a3fc69b91a5e001b272cf3c487ba473b860cbca8f12390287e",
+          "pagination": {
+            "page": 2,
+            "pageSize": 100,
+            "total": 109,
+            "totalPages": 2
+          }
+        }
+      ]
+    }
+  ],
+  "uniqueCmsModels": 109,
+  "coreCatalogPages": [
+    {
+      "url": "https://api.oneaster.ai/core/v1/model-catalog?page=1&size=100",
+      "page": 1,
+      "size": 100,
+      "total": "25"
+    }
+  ],
+  "coreCatalogModels": [
+    {
+      "model": "MiniMax-H3",
+      "model_name": "MiniMax-H3",
+      "kind": "video",
+      "available": true
+    },
+    {
+      "model": "oneaster/MiniMax-M3",
+      "model_name": "oneaster/MiniMax-M3",
+      "kind": "text",
+      "available": true
+    },
+    {
+      "model": "oneaster/MiniMax-M3.1-Flash",
+      "model_name": "oneaster/MiniMax-M3.1-Flash",
+      "kind": "text",
+      "available": true
+    },
+    {
+      "model": "oneaster/claude-opus-5-5",
+      "model_name": "oneaster/claude-opus-5-5",
+      "kind": "text",
+      "available": true
+    },
+    {
+      "model": "oneaster/flux-3/klein-edit-image",
+      "model_name": "oneaster/flux-3/klein-edit-image",
+      "kind": "image",
+      "available": true
+    },
+    {
+      "model": "oneaster/flux-3/klein-text-to-image",
+      "model_name": "oneaster/flux-3/klein-text-to-image",
+      "kind": "image",
+      "available": true
+    },
+    {
+      "model": "oneaster/google/nano-banana",
+      "model_name": "oneaster/google/nano-banana",
+      "kind": "image",
+      "available": true
+    },
+    {
+      "model": "oneaster/google/nano-banana-edit",
+      "model_name": "oneaster/google/nano-banana-edit",
+      "kind": "image",
+      "available": true
+    },
+    {
+      "model": "oneaster/gpt-6.1-sol",
+      "model_name": "oneaster/gpt-6.1-sol",
+      "kind": "text",
+      "available": true
+    },
+    {
+      "model": "oneaster/gpt-image-2-5-flare-image-to-image",
+      "model_name": "oneaster/gpt-image-2-5-flare-image-to-image",
+      "kind": "image",
+      "available": true
+    },
+    {
+      "model": "oneaster/gpt-image-2-5-flare-text-to-image",
+      "model_name": "oneaster/gpt-image-2-5-flare-text-to-image",
+      "kind": "image",
+      "available": true
+    },
+    {
+      "model": "oneaster/gpt-image-2-5-sunburst-image-to-image",
+      "model_name": "oneaster/gpt-image-2-5-sunburst-image-to-image",
+      "kind": "image",
+      "available": true
+    },
+    {
+      "model": "oneaster/gpt-image-2-5-sunburst-text-to-image",
+      "model_name": "oneaster/gpt-image-2-5-sunburst-text-to-image",
+      "kind": "image",
+      "available": true
+    },
+    {
+      "model": "oneaster/gpt-image-2-image-to-image",
+      "model_name": "oneaster/gpt-image-2-image-to-image",
+      "kind": "image",
+      "available": true
+    },
+    {
+      "model": "oneaster/gpt-image-2-text-to-image",
+      "model_name": "oneaster/gpt-image-2-text-to-image",
+      "kind": "image",
+      "available": true
+    },
+    {
+      "model": "image-01",
+      "model_name": "image-01",
+      "kind": "image",
+      "available": true
+    },
+    {
+      "model": "oneaster/nano-banana-2-1",
+      "model_name": "oneaster/nano-banana-2-1",
+      "kind": "image",
+      "available": true
+    },
+    {
+      "model": "oneaster/nano-banana-pro",
+      "model_name": "oneaster/nano-banana-pro",
+      "kind": "image",
+      "available": true
+    },
+    {
+      "model": "oneaster/seedance-2.5",
+      "model_name": "oneaster/seedance-2.5",
+      "kind": "video",
+      "available": true
+    },
+    {
+      "model": "oneaster/seedream/4.5-edit",
+      "model_name": "oneaster/seedream/4.5-edit",
+      "kind": "image",
+      "available": true
+    },
+    {
+      "model": "oneaster/seedream/4.5-text-to-image",
+      "model_name": "oneaster/seedream/4.5-text-to-image",
+      "kind": "image",
+      "available": true
+    },
+    {
+      "model": "oneaster/seedream/5-flash-image-to-image",
+      "model_name": "oneaster/seedream/5-flash-image-to-image",
+      "kind": "image",
+      "available": true
+    },
+    {
+      "model": "oneaster/seedream/5-flash-text-to-image",
+      "model_name": "oneaster/seedream/5-flash-text-to-image",
+      "kind": "image",
+      "available": true
+    },
+    {
+      "model": "oneaster/seedream/5-pro-image-to-image",
+      "model_name": "oneaster/seedream/5-pro-image-to-image",
+      "kind": "image",
+      "available": true
+    },
+    {
+      "model": "oneaster/seedream/5-pro-text-to-image",
+      "model_name": "oneaster/seedream/5-pro-text-to-image",
+      "kind": "image",
+      "available": true
+    }
+  ],
+  "counts": {
+    "not-found": 103,
+    "match": 6
+  },
+  "results": [
+    {
+      "id": "e72e0a25-4dee-4589-9fbc-1a8ca1d0005b",
+      "slug": "claude-fable-5",
+      "title": "Claude Fable 5",
+      "cmsModelId": "claude-fable-5",
+      "category": "text",
+      "bindings": [],
+      "platformAccess": "unsupported",
+      "locales": [
+        "en",
+        "zh"
+      ],
+      "cmsDetailUrl": "https://cms.oneaster.ai/v1/public/models/claude-fable-5?locale=en",
+      "cmsDetailRevision": "48e93bc6d9ba5ec6582881092d51a289d877115d024914b0aa4d446289556071",
+      "coreDetailUrl": "https://api.oneaster.ai/core/v1/model-catalog/detail?model=claude-fable-5",
+      "httpStatus": 404,
+      "status": "not-found",
+      "error": {
+        "code": "model_not_found",
+        "message": "Model is unavailable",
+        "type": "oneaster_error"
+      },
+      "onlineExecutionModel": null
+    },
+    {
+      "id": "4a8dc9f4-52f6-48b4-9632-022e3ecb1d05",
+      "slug": "claude-fable-5-1",
+      "title": "Claude Fable 5.1",
+      "cmsModelId": "claude-fable-5-1",
+      "category": "text",
+      "bindings": [],
+      "platformAccess": "unsupported",
+      "locales": [
+        "en",
+        "zh"
+      ],
+      "cmsDetailUrl": "https://cms.oneaster.ai/v1/public/models/claude-fable-5-1?locale=en",
+      "cmsDetailRevision": "41f8185ddb8fbe9cf8bd6aae8bffb1a083fac4d2a2a602f37be035901f693dff",
+      "coreDetailUrl": "https://api.oneaster.ai/core/v1/model-catalog/detail?model=claude-fable-5-1",
+      "httpStatus": 404,
+      "status": "not-found",
+      "error": {
+        "code": "model_not_found",
+        "message": "Model is unavailable",
+        "type": "oneaster_error"
+      },
+      "onlineExecutionModel": null
+    },
+    {
+      "id": "8405cbbd-7d03-45c4-a22d-4234e9eed3ec",
+      "slug": "claude-haiku-4-5",
+      "title": "Claude Haiku 4.5",
+      "cmsModelId": "claude-haiku-4-5-20251001",
+      "category": "text",
+      "bindings": [],
+      "platformAccess": "unsupported",
+      "locales": [
+        "en",
+        "zh"
+      ],
+      "cmsDetailUrl": "https://cms.oneaster.ai/v1/public/models/claude-haiku-4-5?locale=en",
+      "cmsDetailRevision": "3c95d80564c8fea87b56d1e12682168548efe490e36933e2c3e84fbc779d060a",
+      "coreDetailUrl": "https://api.oneaster.ai/core/v1/model-catalog/detail?model=claude-haiku-4-5-20251001",
+      "httpStatus": 404,
+      "status": "not-found",
+      "error": {
+        "code": "model_not_found",
+        "message": "Model is unavailable",
+        "type": "oneaster_error"
+      },
+      "onlineExecutionModel": null
+    },
+    {
+      "id": "78e740d8-aeea-4db1-85d7-bc8f71119243",
+      "slug": "claude-haiku-5-5",
+      "title": "Claude Haiku 5.5",
+      "cmsModelId": "claude-haiku-5-5",
+      "category": "text",
+      "bindings": [],
+      "platformAccess": "unsupported",
+      "locales": [
+        "en",
+        "zh"
+      ],
+      "cmsDetailUrl": "https://cms.oneaster.ai/v1/public/models/claude-haiku-5-5?locale=en",
+      "cmsDetailRevision": "80da91e16ae2ed42d3bfa2205b0023577015bd0567d3cf61ac2af2f233a2b55e",
+      "coreDetailUrl": "https://api.oneaster.ai/core/v1/model-catalog/detail?model=claude-haiku-5-5",
+      "httpStatus": 404,
+      "status": "not-found",
+      "error": {
+        "code": "model_not_found",
+        "message": "Model is unavailable",
+        "type": "oneaster_error"
+      },
+      "onlineExecutionModel": null
+    },
+    {
+      "id": "8f7d48d2-c826-4180-968c-693b71218b2b",
+      "slug": "claude-opus-4-5",
+      "title": "Claude Opus 4.5",
+      "cmsModelId": "claude-opus-4-5-20251101",
+      "category": "text",
+      "bindings": [],
+      "platformAccess": "unsupported",
+      "locales": [
+        "en",
+        "zh"
+      ],
+      "cmsDetailUrl": "https://cms.oneaster.ai/v1/public/models/claude-opus-4-5?locale=en",
+      "cmsDetailRevision": "bff053ffe10e4fc00bb7c32c1e8d97bc1e725cb7d0229494fb4773a2db340579",
+      "coreDetailUrl": "https://api.oneaster.ai/core/v1/model-catalog/detail?model=claude-opus-4-5-20251101",
+      "httpStatus": 404,
+      "status": "not-found",
+      "error": {
+        "code": "model_not_found",
+        "message": "Model is unavailable",
+        "type": "oneaster_error"
+      },
+      "onlineExecutionModel": null
+    },
+    {
+      "id": "63481589-be08-4c38-8bae-cb3870bd3736",
+      "slug": "claude-opus-4-6",
+      "title": "Claude Opus 4.6",
+      "cmsModelId": "claude-opus-4-6",
+      "category": "text",
+      "bindings": [],
+      "platformAccess": "unsupported",
+      "locales": [
+        "en",
+        "zh"
+      ],
+      "cmsDetailUrl": "https://cms.oneaster.ai/v1/public/models/claude-opus-4-6?locale=en",
+      "cmsDetailRevision": "5ce019f9c6efd3bf420ea945374c40e3288ac060f3b3edc4153b9133ef228b05",
+      "coreDetailUrl": "https://api.oneaster.ai/core/v1/model-catalog/detail?model=claude-opus-4-6",
+      "httpStatus": 404,
+      "status": "not-found",
+      "error": {
+        "code": "model_not_found",
+        "message": "Model is unavailable",
+        "type": "oneaster_error"
+      },
+      "onlineExecutionModel": null
+    },
+    {
+      "id": "9fa8103c-9a3a-47d5-a97e-3dec8fb609c3",
+      "slug": "claude-opus-4-7",
+      "title": "Claude Opus 4.7",
+      "cmsModelId": "claude-opus-4-7",
+      "category": "text",
+      "bindings": [],
+      "platformAccess": "unsupported",
+      "locales": [
+        "en",
+        "zh"
+      ],
+      "cmsDetailUrl": "https://cms.oneaster.ai/v1/public/models/claude-opus-4-7?locale=en",
+      "cmsDetailRevision": "6a7d4baad73a3f940d59bbaf041a8564e328a2a1b8a583dc1b4e482dc0d24089",
+      "coreDetailUrl": "https://api.oneaster.ai/core/v1/model-catalog/detail?model=claude-opus-4-7",
+      "httpStatus": 404,
+      "status": "not-found",
+      "error": {
+        "code": "model_not_found",
+        "message": "Model is unavailable",
+        "type": "oneaster_error"
+      },
+      "onlineExecutionModel": null
+    },
+    {
+      "id": "744fd7ab-3fbc-4d53-afd7-e3b98395c397",
+      "slug": "claude-opus-4-8",
+      "title": "Claude Opus 4.8",
+      "cmsModelId": "claude-opus-4-8",
+      "category": "text",
+      "bindings": [],
+      "platformAccess": "unsupported",
+      "locales": [
+        "en",
+        "zh"
+      ],
+      "cmsDetailUrl": "https://cms.oneaster.ai/v1/public/models/claude-opus-4-8?locale=en",
+      "cmsDetailRevision": "e4420d8c4263b772034e7c3a260274012a5f8fa8b32a6cef846810907fbd3416",
+      "coreDetailUrl": "https://api.oneaster.ai/core/v1/model-catalog/detail?model=claude-opus-4-8",
+      "httpStatus": 404,
+      "status": "not-found",
+      "error": {
+        "code": "model_not_found",
+        "message": "Model is unavailable",
+        "type": "oneaster_error"
+      },
+      "onlineExecutionModel": null
+    },
+    {
+      "id": "5ae67e85-3e81-4b4d-8c51-5530d2ffe5c5",
+      "slug": "claude-opus-5",
+      "title": "Claude Opus 5",
+      "cmsModelId": "claude-opus-5",
+      "category": "text",
+      "bindings": [],
+      "platformAccess": "unsupported",
+      "locales": [
+        "en",
+        "zh"
+      ],
+      "cmsDetailUrl": "https://cms.oneaster.ai/v1/public/models/claude-opus-5?locale=en",
+      "cmsDetailRevision": "b2907cb7f9a54710c6a8d2dcb07ca0d020180cb7efef66e206c5da220ce23084",
+      "coreDetailUrl": "https://api.oneaster.ai/core/v1/model-catalog/detail?model=claude-opus-5",
+      "httpStatus": 404,
+      "status": "not-found",
+      "error": {
+        "code": "model_not_found",
+        "message": "Model is unavailable",
+        "type": "oneaster_error"
+      },
+      "onlineExecutionModel": null
+    },
+    {
+      "id": "d5746610-a122-46be-9f24-9fbda029d1c5",
+      "slug": "claude-opus-5-5",
+      "title": "Claude Opus 5.5",
+      "cmsModelId": "oneaster/claude-opus-5-5",
+      "category": "text",
+      "bindings": [],
+      "platformAccess": "unsupported",
+      "locales": [
+        "en",
+        "zh"
+      ],
+      "cmsDetailUrl": "https://cms.oneaster.ai/v1/public/models/claude-opus-5-5?locale=en",
+      "cmsDetailRevision": "a5fc9afb77eeae8a5ee05652a3e20f7950d7a78d8c73d04a05fc3d7887bc19a1",
+      "coreDetailUrl": "https://api.oneaster.ai/core/v1/model-catalog/detail?model=oneaster%2Fclaude-opus-5-5",
+      "httpStatus": 200,
+      "coreModel": "oneaster/claude-opus-5-5",
+      "coreModelName": "oneaster/claude-opus-5-5",
+      "coreKind": "text",
+      "available": true,
+      "status": "match",
+      "onlineExecutionModel": null
+    },
+    {
+      "id": "647f8a06-ce19-4bda-a1d9-938de065680d",
+      "slug": "claude-sonnet-4-5",
+      "title": "Claude Sonnet 4.5",
+      "cmsModelId": "claude-sonnet-4-5-20250929",
+      "category": "text",
+      "bindings": [],
+      "platformAccess": "unsupported",
+      "locales": [
+        "en",
+        "zh"
+      ],
+      "cmsDetailUrl": "https://cms.oneaster.ai/v1/public/models/claude-sonnet-4-5?locale=en",
+      "cmsDetailRevision": "a0f5c0a05ddc2f93edcc71fe83ed37eae197f10dc48d9cdaff7a99d49c6c886a",
+      "coreDetailUrl": "https://api.oneaster.ai/core/v1/model-catalog/detail?model=claude-sonnet-4-5-20250929",
+      "httpStatus": 404,
+      "status": "not-found",
+      "error": {
+        "code": "model_not_found",
+        "message": "Model is unavailable",
+        "type": "oneaster_error"
+      },
+      "onlineExecutionModel": null
+    },
+    {
+      "id": "4da39866-0383-42bf-9b5a-e4331a40fe10",
+      "slug": "claude-sonnet-4-6",
+      "title": "Claude Sonnet 4.6",
+      "cmsModelId": "claude-sonnet-4-6",
+      "category": "text",
+      "bindings": [],
+      "platformAccess": "unsupported",
+      "locales": [
+        "en",
+        "zh"
+      ],
+      "cmsDetailUrl": "https://cms.oneaster.ai/v1/public/models/claude-sonnet-4-6?locale=en",
+      "cmsDetailRevision": "3166714c833ea31d79d5d34cf47b01975991ae429f324f82bf352e1603d43009",
+      "coreDetailUrl": "https://api.oneaster.ai/core/v1/model-catalog/detail?model=claude-sonnet-4-6",
+      "httpStatus": 404,
+      "status": "not-found",
+      "error": {
+        "code": "model_not_found",
+        "message": "Model is unavailable",
+        "type": "oneaster_error"
+      },
+      "onlineExecutionModel": null
+    },
+    {
+      "id": "ba45b3b6-e4a8-4481-bfc8-12eba84ff96c",
+      "slug": "claude-sonnet-5",
+      "title": "Claude Sonnet 5",
+      "cmsModelId": "claude-sonnet-5",
+      "category": "text",
+      "bindings": [],
+      "platformAccess": "unsupported",
+      "locales": [
+        "en",
+        "zh"
+      ],
+      "cmsDetailUrl": "https://cms.oneaster.ai/v1/public/models/claude-sonnet-5?locale=en",
+      "cmsDetailRevision": "12e275d1113dfadd90c3eb9fc7e3da007bc22319558565f96e46c6550caca2ba",
+      "coreDetailUrl": "https://api.oneaster.ai/core/v1/model-catalog/detail?model=claude-sonnet-5",
+      "httpStatus": 404,
+      "status": "not-found",
+      "error": {
+        "code": "model_not_found",
+        "message": "Model is unavailable",
+        "type": "oneaster_error"
+      },
+      "onlineExecutionModel": null
+    },
+    {
+      "id": "bd19f6a1-666e-430e-832f-c947949b5cdd",
+      "slug": "claude-sonnet-5-5",
+      "title": "Claude Sonnet 5.5",
+      "cmsModelId": "claude-sonnet-5-5",
+      "category": "text",
+      "bindings": [],
+      "platformAccess": "unsupported",
+      "locales": [
+        "en",
+        "zh"
+      ],
+      "cmsDetailUrl": "https://cms.oneaster.ai/v1/public/models/claude-sonnet-5-5?locale=en",
+      "cmsDetailRevision": "f0b520294ae26664db174f8e6c8ab05165d5312bbbc9bb617def7c176a1094d6",
+      "coreDetailUrl": "https://api.oneaster.ai/core/v1/model-catalog/detail?model=claude-sonnet-5-5",
+      "httpStatus": 404,
+      "status": "not-found",
+      "error": {
+        "code": "model_not_found",
+        "message": "Model is unavailable",
+        "type": "oneaster_error"
+      },
+      "onlineExecutionModel": null
+    },
+    {
+      "id": "a9194a35-b77f-4040-82fd-4dd4718de7f0",
+      "slug": "deepseek-v4-1-flash",
+      "title": "DeepSeek V4.1 Flash",
+      "cmsModelId": "deepseek-flash",
+      "category": "text",
+      "bindings": [],
+      "platformAccess": "unsupported",
+      "locales": [
+        "en",
+        "zh"
+      ],
+      "cmsDetailUrl": "https://cms.oneaster.ai/v1/public/models/deepseek-v4-1-flash?locale=en",
+      "cmsDetailRevision": "6ce38d35904709c42a593775df8dc9e9c78c453e9102d281701245e4c294de56",
+      "coreDetailUrl": "https://api.oneaster.ai/core/v1/model-catalog/detail?model=deepseek-flash",
+      "httpStatus": 404,
+      "status": "not-found",
+      "error": {
+        "code": "model_not_found",
+        "message": "Model is unavailable",
+        "type": "oneaster_error"
+      },
+      "onlineExecutionModel": null
+    },
+    {
+      "id": "b70582b2-0251-4cbb-a67e-314d4ed7ab43",
+      "slug": "deepseek-v4-flash",
+      "title": "DeepSeek V4 Flash",
+      "cmsModelId": "catalog:deepseek-v4-flash",
+      "category": "text",
+      "bindings": [],
+      "platformAccess": "unsupported",
+      "locales": [
+        "en",
+        "zh"
+      ],
+      "cmsDetailUrl": "https://cms.oneaster.ai/v1/public/models/deepseek-v4-flash?locale=en",
+      "cmsDetailRevision": "32dda3db22838b17b88c88317915175c7400d590e622ed204d6a4a02e2e230a5",
+      "coreDetailUrl": "https://api.oneaster.ai/core/v1/model-catalog/detail?model=catalog%3Adeepseek-v4-flash",
+      "httpStatus": 404,
+      "status": "not-found",
+      "error": {
+        "code": "model_not_found",
+        "message": "Model is unavailable",
+        "type": "oneaster_error"
+      },
+      "onlineExecutionModel": null
+    },
+    {
+      "id": "135928e6-91d3-4bac-b1af-48a240a0c245",
+      "slug": "deepseek-v4-pro",
+      "title": "DeepSeek V4 Pro",
+      "cmsModelId": "deepseek-v4-pro",
+      "category": "text",
+      "bindings": [],
+      "platformAccess": "unsupported",
+      "locales": [
+        "en",
+        "zh"
+      ],
+      "cmsDetailUrl": "https://cms.oneaster.ai/v1/public/models/deepseek-v4-pro?locale=en",
+      "cmsDetailRevision": "b81e4c1ffb246a402a492080b8e2fee4f215d597b81d66e57c94d94b2706bc7b",
+      "coreDetailUrl": "https://api.oneaster.ai/core/v1/model-catalog/detail?model=deepseek-v4-pro",
+      "httpStatus": 404,
+      "status": "not-found",
+      "error": {
+        "code": "model_not_found",
+        "message": "Model is unavailable",
+        "type": "oneaster_error"
+      },
+      "onlineExecutionModel": null
+    },
+    {
+      "id": "82020bb7-8411-47b8-800b-665832a41a9b",
+      "slug": "flux-3-klein",
+      "title": "FLUX 3 Image Klein",
+      "cmsModelId": "flux-3-image-klein",
+      "category": "image",
+      "bindings": [],
+      "platformAccess": "unsupported",
+      "locales": [
+        "en",
+        "zh"
+      ],
+      "cmsDetailUrl": "https://cms.oneaster.ai/v1/public/models/flux-3-klein?locale=en",
+      "cmsDetailRevision": "fd578bbb9615b4d064baf3ec6a12ed0125f95d0d18be4d59f9dcb8efd834832d",
+      "coreDetailUrl": "https://api.oneaster.ai/core/v1/model-catalog/detail?model=flux-3-image-klein",
+      "httpStatus": 404,
+      "status": "not-found",
+      "error": {
+        "code": "model_not_found",
+        "message": "Model is unavailable",
+        "type": "oneaster_error"
+      },
+      "onlineExecutionModel": null
+    },
+    {
+      "id": "d4e2af17-bec4-47c4-89ea-a776d48080af",
+      "slug": "gemini-3-1-flash-lite",
+      "title": "Gemini 3.1 Flash-Lite",
+      "cmsModelId": "gemini-3.1-flash-lite-preview",
+      "category": "text",
+      "bindings": [],
+      "platformAccess": "unsupported",
+      "locales": [
+        "en",
+        "zh"
+      ],
+      "cmsDetailUrl": "https://cms.oneaster.ai/v1/public/models/gemini-3-1-flash-lite?locale=en",
+      "cmsDetailRevision": "0a56fbc727d91ac5db4a3baad20d498506d6dbfe993113d694e0ac431d593326",
+      "coreDetailUrl": "https://api.oneaster.ai/core/v1/model-catalog/detail?model=gemini-3.1-flash-lite-preview",
+      "httpStatus": 404,
+      "status": "not-found",
+      "error": {
+        "code": "model_not_found",
+        "message": "Model is unavailable",
+        "type": "oneaster_error"
+      },
+      "onlineExecutionModel": null
+    },
+    {
+      "id": "c9688081-eeed-4d95-b816-8ecab4b4e7e4",
+      "slug": "gemini-3-1-pro",
+      "title": "Gemini 3.1 Pro Preview",
+      "cmsModelId": "gemini-3.1-pro-preview",
+      "category": "text",
+      "bindings": [],
+      "platformAccess": "unsupported",
+      "locales": [
+        "en",
+        "zh"
+      ],
+      "cmsDetailUrl": "https://cms.oneaster.ai/v1/public/models/gemini-3-1-pro?locale=en",
+      "cmsDetailRevision": "baa28533e59126633c73a0cc6c8b294ca0a25e846e844d052bcdba951625ca3a",
+      "coreDetailUrl": "https://api.oneaster.ai/core/v1/model-catalog/detail?model=gemini-3.1-pro-preview",
+      "httpStatus": 404,
+      "status": "not-found",
+      "error": {
+        "code": "model_not_found",
+        "message": "Model is unavailable",
+        "type": "oneaster_error"
+      },
+      "onlineExecutionModel": null
+    },
+    {
+      "id": "02626717-39c3-4bcd-b40c-75bb4457ef57",
+      "slug": "gemini-3-5-flash",
+      "title": "Gemini 3.5 Flash",
+      "cmsModelId": "gemini-3.5-flash",
+      "category": "text",
+      "bindings": [],
+      "platformAccess": "unsupported",
+      "locales": [
+        "en",
+        "zh"
+      ],
+      "cmsDetailUrl": "https://cms.oneaster.ai/v1/public/models/gemini-3-5-flash?locale=en",
+      "cmsDetailRevision": "78d074db7001cf57630f1367c8481b4a80eef6cb8db7112b8c03285ba30ea372",
+      "coreDetailUrl": "https://api.oneaster.ai/core/v1/model-catalog/detail?model=gemini-3.5-flash",
+      "httpStatus": 404,
+      "status": "not-found",
+      "error": {
+        "code": "model_not_found",
+        "message": "Model is unavailable",
+        "type": "oneaster_error"
+      },
+      "onlineExecutionModel": null
+    },
+    {
+      "id": "51828373-d99d-4b53-92ff-6fd9be0f979c",
+      "slug": "gemini-3-5-flash-lite",
+      "title": "Gemini 3.5 Flash-Lite",
+      "cmsModelId": "gemini-3.5-flash-lite",
+      "category": "text",
+      "bindings": [],
+      "platformAccess": "unsupported",
+      "locales": [
+        "en",
+        "zh"
+      ],
+      "cmsDetailUrl": "https://cms.oneaster.ai/v1/public/models/gemini-3-5-flash-lite?locale=en",
+      "cmsDetailRevision": "c3f06342298b89068b1db25290e41336091ecd3d349a7c6c87256854a0bd6a9c",
+      "coreDetailUrl": "https://api.oneaster.ai/core/v1/model-catalog/detail?model=gemini-3.5-flash-lite",
+      "httpStatus": 404,
+      "status": "not-found",
+      "error": {
+        "code": "model_not_found",
+        "message": "Model is unavailable",
+        "type": "oneaster_error"
+      },
+      "onlineExecutionModel": null
+    },
+    {
+      "id": "7546eaef-f6b5-4fd4-8854-3a904f857d8e",
+      "slug": "gemini-3-6-flash",
+      "title": "Gemini 3.6 Flash",
+      "cmsModelId": "gemini-3.6-flash",
+      "category": "text",
+      "bindings": [],
+      "platformAccess": "unsupported",
+      "locales": [
+        "en",
+        "zh"
+      ],
+      "cmsDetailUrl": "https://cms.oneaster.ai/v1/public/models/gemini-3-6-flash?locale=en",
+      "cmsDetailRevision": "e21a03f701b7f89ae9ce1c86f8fddfd747cd2bb04df75890e1d103ddd179f9af",
+      "coreDetailUrl": "https://api.oneaster.ai/core/v1/model-catalog/detail?model=gemini-3.6-flash",
+      "httpStatus": 404,
+      "status": "not-found",
+      "error": {
+        "code": "model_not_found",
+        "message": "Model is unavailable",
+        "type": "oneaster_error"
+      },
+      "onlineExecutionModel": null
+    },
+    {
+      "id": "06a652a7-a50c-4e02-8518-ff61064c4a82",
+      "slug": "gemini-3-7-flash",
+      "title": "Gemini 3.7 Flash",
+      "cmsModelId": "gemini-3.7-flash",
+      "category": "text",
+      "bindings": [],
+      "platformAccess": "unsupported",
+      "locales": [
+        "en",
+        "zh"
+      ],
+      "cmsDetailUrl": "https://cms.oneaster.ai/v1/public/models/gemini-3-7-flash?locale=en",
+      "cmsDetailRevision": "1bfc579c2a2856b87b04f6e7471342be07028c5ec174249445359de7f63968d5",
+      "coreDetailUrl": "https://api.oneaster.ai/core/v1/model-catalog/detail?model=gemini-3.7-flash",
+      "httpStatus": 404,
+      "status": "not-found",
+      "error": {
+        "code": "model_not_found",
+        "message": "Model is unavailable",
+        "type": "oneaster_error"
+      },
+      "onlineExecutionModel": null
+    },
+    {
+      "id": "c66c93b9-4202-4a0b-a374-6bf87a31873b",
+      "slug": "gemini-3-8-flash",
+      "title": "Gemini 3.8 Flash",
+      "cmsModelId": "gemini-3.8-flash",
+      "category": "text",
+      "bindings": [],
+      "platformAccess": "unsupported",
+      "locales": [
+        "en",
+        "zh"
+      ],
+      "cmsDetailUrl": "https://cms.oneaster.ai/v1/public/models/gemini-3-8-flash?locale=en",
+      "cmsDetailRevision": "a23561c83d12c4b0111d9942b4223d1d8072db904425bcee7a935838098cc182",
+      "coreDetailUrl": "https://api.oneaster.ai/core/v1/model-catalog/detail?model=gemini-3.8-flash",
+      "httpStatus": 404,
+      "status": "not-found",
+      "error": {
+        "code": "model_not_found",
+        "message": "Model is unavailable",
+        "type": "oneaster_error"
+      },
+      "onlineExecutionModel": null
+    },
+    {
+      "id": "f86b0ed1-37df-403b-8ac7-7ba7aecaba3e",
+      "slug": "gemini-3-8-flash-tts",
+      "title": "Gemini 3.8 Flash TTS",
+      "cmsModelId": "gemini-3.8-flash-tts",
+      "category": "audio",
+      "bindings": [],
+      "platformAccess": "unsupported",
+      "locales": [
+        "en",
+        "zh"
+      ],
+      "cmsDetailUrl": "https://cms.oneaster.ai/v1/public/models/gemini-3-8-flash-tts?locale=en",
+      "cmsDetailRevision": "cd9334d8ff1a8c037d9476b23bad5af6b5a4be2f508694f7ba1ac73e925a6155",
+      "coreDetailUrl": "https://api.oneaster.ai/core/v1/model-catalog/detail?model=gemini-3.8-flash-tts",
+      "httpStatus": 404,
+      "status": "not-found",
+      "error": {
+        "code": "model_not_found",
+        "message": "Model is unavailable",
+        "type": "oneaster_error"
+      },
+      "onlineExecutionModel": null
+    },
+    {
+      "id": "5e1e7764-51d1-49df-b0c4-e07621ecb9a9",
+      "slug": "gemini-3-flash-preview",
+      "title": "Gemini 3 Flash Preview",
+      "cmsModelId": "gemini-3-flash-preview",
+      "category": "text",
+      "bindings": [],
+      "platformAccess": "unsupported",
+      "locales": [
+        "en",
+        "zh"
+      ],
+      "cmsDetailUrl": "https://cms.oneaster.ai/v1/public/models/gemini-3-flash-preview?locale=en",
+      "cmsDetailRevision": "98291265949a9108f06237a428a141def0dc8629602887626d1e131d6301ac32",
+      "coreDetailUrl": "https://api.oneaster.ai/core/v1/model-catalog/detail?model=gemini-3-flash-preview",
+      "httpStatus": 404,
+      "status": "not-found",
+      "error": {
+        "code": "model_not_found",
+        "message": "Model is unavailable",
+        "type": "oneaster_error"
+      },
+      "onlineExecutionModel": null
+    },
+    {
+      "id": "139d90bb-b293-4e67-ad60-f23b2cc19ae0",
+      "slug": "gemini-3-pro",
+      "title": "Gemini 3 Pro Preview",
+      "cmsModelId": "gemini-3-pro-preview",
+      "category": "text",
+      "bindings": [],
+      "platformAccess": "unsupported",
+      "locales": [
+        "en",
+        "zh"
+      ],
+      "cmsDetailUrl": "https://cms.oneaster.ai/v1/public/models/gemini-3-pro?locale=en",
+      "cmsDetailRevision": "e00a5d3e58723b4a2593589ed22913e744493858522da35000f468e77cf710ae",
+      "coreDetailUrl": "https://api.oneaster.ai/core/v1/model-catalog/detail?model=gemini-3-pro-preview",
+      "httpStatus": 404,
+      "status": "not-found",
+      "error": {
+        "code": "model_not_found",
+        "message": "Model is unavailable",
+        "type": "oneaster_error"
+      },
+      "onlineExecutionModel": null
+    },
+    {
+      "id": "d4fa42cd-1ca4-4dcc-a8fd-c22278bb7e34",
+      "slug": "gemini-4-argon",
+      "title": "Gemini 4 Argon",
+      "cmsModelId": "gemini-4-argon",
+      "category": "text",
+      "bindings": [],
+      "platformAccess": "unsupported",
+      "locales": [
+        "en",
+        "zh"
+      ],
+      "cmsDetailUrl": "https://cms.oneaster.ai/v1/public/models/gemini-4-argon?locale=en",
+      "cmsDetailRevision": "e2e626d87483dc7fffc9864247aa21c20e172b5a34aa8693fa208a80d105e061",
+      "coreDetailUrl": "https://api.oneaster.ai/core/v1/model-catalog/detail?model=gemini-4-argon",
+      "httpStatus": 404,
+      "status": "not-found",
+      "error": {
+        "code": "model_not_found",
+        "message": "Model is unavailable",
+        "type": "oneaster_error"
+      },
+      "onlineExecutionModel": null
+    },
+    {
+      "id": "82e12582-4562-4d00-b0c0-d08a94bc7ad9",
+      "slug": "gemini-omni",
+      "title": "Gemini Omni Flash Preview",
+      "cmsModelId": "gemini-omni-flash-preview",
+      "category": "video",
+      "bindings": [],
+      "platformAccess": "unsupported",
+      "locales": [
+        "en",
+        "zh"
+      ],
+      "cmsDetailUrl": "https://cms.oneaster.ai/v1/public/models/gemini-omni?locale=en",
+      "cmsDetailRevision": "3a8b8c3eb9a145f79f92c44b00ef4e68ada156499778dceebc11ad6fe5e285a1",
+      "coreDetailUrl": "https://api.oneaster.ai/core/v1/model-catalog/detail?model=gemini-omni-flash-preview",
+      "httpStatus": 404,
+      "status": "not-found",
+      "error": {
+        "code": "model_not_found",
+        "message": "Model is unavailable",
+        "type": "oneaster_error"
+      },
+      "onlineExecutionModel": null
+    },
+    {
+      "id": "60b70b3d-7a05-488c-92b3-2abfaeeae3b3",
+      "slug": "gemini-omni-1-1-flash",
+      "title": "Gemini Omni 1.1 Flash",
+      "cmsModelId": "gemini-omni-1.1-flash",
+      "category": "video",
+      "bindings": [],
+      "platformAccess": "unsupported",
+      "locales": [
+        "en",
+        "zh"
+      ],
+      "cmsDetailUrl": "https://cms.oneaster.ai/v1/public/models/gemini-omni-1-1-flash?locale=en",
+      "cmsDetailRevision": "7b66ebc490185796283e76402ebd9d523de025aa480ca8c4c27e5af1533f44f7",
+      "coreDetailUrl": "https://api.oneaster.ai/core/v1/model-catalog/detail?model=gemini-omni-1.1-flash",
+      "httpStatus": 404,
+      "status": "not-found",
+      "error": {
+        "code": "model_not_found",
+        "message": "Model is unavailable",
+        "type": "oneaster_error"
+      },
+      "onlineExecutionModel": null
+    },
+    {
+      "id": "f28df748-fa32-42ea-a0d4-55dddc87f9da",
+      "slug": "glm-5-2",
+      "title": "GLM-5.2",
+      "cmsModelId": "glm-5.2",
+      "category": "text",
+      "bindings": [],
+      "platformAccess": "unsupported",
+      "locales": [
+        "en",
+        "zh"
+      ],
+      "cmsDetailUrl": "https://cms.oneaster.ai/v1/public/models/glm-5-2?locale=en",
+      "cmsDetailRevision": "bbcf871272c1a1cc5e97969485897d1207a9e454d413ec1ddcca978eb2bb541e",
+      "coreDetailUrl": "https://api.oneaster.ai/core/v1/model-catalog/detail?model=glm-5.2",
+      "httpStatus": 404,
+      "status": "not-found",
+      "error": {
+        "code": "model_not_found",
+        "message": "Model is unavailable",
+        "type": "oneaster_error"
+      },
+      "onlineExecutionModel": null
+    },
+    {
+      "id": "4b228a37-71e8-4ea8-9c91-4f371608963d",
+      "slug": "glm-5-3",
+      "title": "GLM-5.3",
+      "cmsModelId": "glm-5.3",
+      "category": "text",
+      "bindings": [],
+      "platformAccess": "unsupported",
+      "locales": [
+        "en",
+        "zh"
+      ],
+      "cmsDetailUrl": "https://cms.oneaster.ai/v1/public/models/glm-5-3?locale=en",
+      "cmsDetailRevision": "c67d264df27685473eed61ebda57a5133c816f95fb5cc61ebe5dd96bb9afa9b7",
+      "coreDetailUrl": "https://api.oneaster.ai/core/v1/model-catalog/detail?model=glm-5.3",
+      "httpStatus": 404,
+      "status": "not-found",
+      "error": {
+        "code": "model_not_found",
+        "message": "Model is unavailable",
+        "type": "oneaster_error"
+      },
+      "onlineExecutionModel": null
+    },
+    {
+      "id": "355e2ae6-bb3e-4181-a908-ed4bdc891904",
+      "slug": "glm-5-3-flash",
+      "title": "GLM-5.3-Flash",
+      "cmsModelId": "glm-5.3-flash",
+      "category": "text",
+      "bindings": [],
+      "platformAccess": "unsupported",
+      "locales": [
+        "en",
+        "zh"
+      ],
+      "cmsDetailUrl": "https://cms.oneaster.ai/v1/public/models/glm-5-3-flash?locale=en",
+      "cmsDetailRevision": "e5a2b74bc403f37e457a3f7c595b5a8ab3c11d237c0104064743aa062456f510",
+      "coreDetailUrl": "https://api.oneaster.ai/core/v1/model-catalog/detail?model=glm-5.3-flash",
+      "httpStatus": 404,
+      "status": "not-found",
+      "error": {
+        "code": "model_not_found",
+        "message": "Model is unavailable",
+        "type": "oneaster_error"
+      },
+      "onlineExecutionModel": null
+    },
+    {
+      "id": "2843268a-0336-4a6c-8c03-9c89532e31b3",
+      "slug": "glm-5-3-flashx",
+      "title": "GLM-5.3-FlashX",
+      "cmsModelId": "glm-5.3-flashx",
+      "category": "text",
+      "bindings": [],
+      "platformAccess": "unsupported",
+      "locales": [
+        "en",
+        "zh"
+      ],
+      "cmsDetailUrl": "https://cms.oneaster.ai/v1/public/models/glm-5-3-flashx?locale=en",
+      "cmsDetailRevision": "e2d1998d8cece3953e5dc6f0e43f19b701ef81b6fe5b4aea972e3afb260c0afa",
+      "coreDetailUrl": "https://api.oneaster.ai/core/v1/model-catalog/detail?model=glm-5.3-flashx",
+      "httpStatus": 404,
+      "status": "not-found",
+      "error": {
+        "code": "model_not_found",
+        "message": "Model is unavailable",
+        "type": "oneaster_error"
+      },
+      "onlineExecutionModel": null
+    },
+    {
+      "id": "1a05c450-ce2f-4d8d-9e26-285622557b92",
+      "slug": "gpt-5-1",
+      "title": "GPT-5.1",
+      "cmsModelId": "gpt-5.1",
+      "category": "text",
+      "bindings": [],
+      "platformAccess": "unsupported",
+      "locales": [
+        "en",
+        "zh"
+      ],
+      "cmsDetailUrl": "https://cms.oneaster.ai/v1/public/models/gpt-5-1?locale=en",
+      "cmsDetailRevision": "7798bd0139e6ace96fb56e40ff7d4dff636adc0ee6e021e9489dade06e6d2a33",
+      "coreDetailUrl": "https://api.oneaster.ai/core/v1/model-catalog/detail?model=gpt-5.1",
+      "httpStatus": 404,
+      "status": "not-found",
+      "error": {
+        "code": "model_not_found",
+        "message": "Model is unavailable",
+        "type": "oneaster_error"
+      },
+      "onlineExecutionModel": null
+    },
+    {
+      "id": "ee1a65b4-8f5a-4a1e-adcd-5fde8effb4a1",
+      "slug": "gpt-5-2",
+      "title": "GPT-5.2",
+      "cmsModelId": "gpt-5.2",
+      "category": "text",
+      "bindings": [],
+      "platformAccess": "unsupported",
+      "locales": [
+        "en",
+        "zh"
+      ],
+      "cmsDetailUrl": "https://cms.oneaster.ai/v1/public/models/gpt-5-2?locale=en",
+      "cmsDetailRevision": "ff6bf124e5c5f5560be3f89eeda9af2784d40197e638f5c460e74e3a496d5f80",
+      "coreDetailUrl": "https://api.oneaster.ai/core/v1/model-catalog/detail?model=gpt-5.2",
+      "httpStatus": 404,
+      "status": "not-found",
+      "error": {
+        "code": "model_not_found",
+        "message": "Model is unavailable",
+        "type": "oneaster_error"
+      },
+      "onlineExecutionModel": null
+    },
+    {
+      "id": "ba472fd0-d15a-4136-9bf4-2fa2b18f31cf",
+      "slug": "gpt-5-4",
+      "title": "GPT-5.4",
+      "cmsModelId": "gpt-5.4",
+      "category": "text",
+      "bindings": [],
+      "platformAccess": "unsupported",
+      "locales": [
+        "en",
+        "zh"
+      ],
+      "cmsDetailUrl": "https://cms.oneaster.ai/v1/public/models/gpt-5-4?locale=en",
+      "cmsDetailRevision": "44bb142cf60e84f20a3f6fc57f9d6d304cfdfba10cec01144273aee956b83a99",
+      "coreDetailUrl": "https://api.oneaster.ai/core/v1/model-catalog/detail?model=gpt-5.4",
+      "httpStatus": 404,
+      "status": "not-found",
+      "error": {
+        "code": "model_not_found",
+        "message": "Model is unavailable",
+        "type": "oneaster_error"
+      },
+      "onlineExecutionModel": null
+    },
+    {
+      "id": "8e6122d8-15c3-4a0b-94d0-bc5198a7672a",
+      "slug": "gpt-5-5",
+      "title": "GPT-5.5",
+      "cmsModelId": "gpt-5.5",
+      "category": "text",
+      "bindings": [],
+      "platformAccess": "unsupported",
+      "locales": [
+        "en",
+        "zh"
+      ],
+      "cmsDetailUrl": "https://cms.oneaster.ai/v1/public/models/gpt-5-5?locale=en",
+      "cmsDetailRevision": "47a6e99283ea2c85ff20a9b934027343a858b80167a8ff94c96405e37d78fdad",
+      "coreDetailUrl": "https://api.oneaster.ai/core/v1/model-catalog/detail?model=gpt-5.5",
+      "httpStatus": 404,
+      "status": "not-found",
+      "error": {
+        "code": "model_not_found",
+        "message": "Model is unavailable",
+        "type": "oneaster_error"
+      },
+      "onlineExecutionModel": null
+    },
+    {
+      "id": "b34af5ed-2151-4f2c-839d-767eae377428",
+      "slug": "gpt-5-6",
+      "title": "GPT-5.6 Sol",
+      "cmsModelId": "gpt-5.6-sol",
+      "category": "text",
+      "bindings": [],
+      "platformAccess": "unsupported",
+      "locales": [
+        "en",
+        "zh"
+      ],
+      "cmsDetailUrl": "https://cms.oneaster.ai/v1/public/models/gpt-5-6?locale=en",
+      "cmsDetailRevision": "86d5bff27badc5e87d13e34d1d8f799a924f9d079bafd58409cc8eaedffdd27d",
+      "coreDetailUrl": "https://api.oneaster.ai/core/v1/model-catalog/detail?model=gpt-5.6-sol",
+      "httpStatus": 404,
+      "status": "not-found",
+      "error": {
+        "code": "model_not_found",
+        "message": "Model is unavailable",
+        "type": "oneaster_error"
+      },
+      "onlineExecutionModel": null
+    },
+    {
+      "id": "aa587d6a-4ecd-4a2e-90e4-afb93701a52e",
+      "slug": "gpt-6-1-sol",
+      "title": "GPT-6.1 Sol",
+      "cmsModelId": "oneaster/gpt-6.1-sol",
+      "category": "text",
+      "bindings": [
+        {
+          "profileKey": "core.chat"
+        }
+      ],
+      "platformAccess": "supported",
+      "locales": [
+        "en",
+        "zh"
+      ],
+      "cmsDetailUrl": "https://cms.oneaster.ai/v1/public/models/gpt-6-1-sol?locale=en",
+      "cmsDetailRevision": "8f4ab2818fdff77bd181b23daf75816ba8886c68569d307d8e52e790e3979745",
+      "coreDetailUrl": "https://api.oneaster.ai/core/v1/model-catalog/detail?model=oneaster%2Fgpt-6.1-sol",
+      "httpStatus": 200,
+      "coreModel": "oneaster/gpt-6.1-sol",
+      "coreModelName": "oneaster/gpt-6.1-sol",
+      "coreKind": "text",
+      "available": true,
+      "status": "match",
+      "onlineExecutionModel": "oneaster/gpt-6.1-sol"
+    },
+    {
+      "id": "c7ecb1a9-e344-4a0c-80ec-e8f914cf73be",
+      "slug": "gpt-6-1-terra",
+      "title": "GPT-6.1 Terra",
+      "cmsModelId": "catalog:gpt-6-1-terra",
+      "category": "text",
+      "bindings": [],
+      "platformAccess": "unsupported",
+      "locales": [
+        "en",
+        "zh"
+      ],
+      "cmsDetailUrl": "https://cms.oneaster.ai/v1/public/models/gpt-6-1-terra?locale=en",
+      "cmsDetailRevision": "7e1459bc0bc7919ba77f57353556287efababcd16ea8c36e8c5005a5275c052b",
+      "coreDetailUrl": "https://api.oneaster.ai/core/v1/model-catalog/detail?model=catalog%3Agpt-6-1-terra",
+      "httpStatus": 404,
+      "status": "not-found",
+      "error": {
+        "code": "model_not_found",
+        "message": "Model is unavailable",
+        "type": "oneaster_error"
+      },
+      "onlineExecutionModel": null
+    },
+    {
+      "id": "2cff4aa0-8003-4d72-97cf-6259b4d37cf0",
+      "slug": "gpt-6-astra",
+      "title": "GPT-6 Astra",
+      "cmsModelId": "gpt-6-astra",
+      "category": "text",
+      "bindings": [],
+      "platformAccess": "unsupported",
+      "locales": [
+        "en",
+        "zh"
+      ],
+      "cmsDetailUrl": "https://cms.oneaster.ai/v1/public/models/gpt-6-astra?locale=en",
+      "cmsDetailRevision": "7da02854e191920ae7fc4d6d898afd9c9123c5d63e3baaa58ab9930c56a0f35f",
+      "coreDetailUrl": "https://api.oneaster.ai/core/v1/model-catalog/detail?model=gpt-6-astra",
+      "httpStatus": 404,
+      "status": "not-found",
+      "error": {
+        "code": "model_not_found",
+        "message": "Model is unavailable",
+        "type": "oneaster_error"
+      },
+      "onlineExecutionModel": null
+    },
+    {
+      "id": "ff695ef6-afbe-424c-9ce7-aef8a8e8a981",
+      "slug": "gpt-6-luna",
+      "title": "GPT-6 Luna",
+      "cmsModelId": "gpt-6-luna",
+      "category": "text",
+      "bindings": [],
+      "platformAccess": "unsupported",
+      "locales": [
+        "en",
+        "zh"
+      ],
+      "cmsDetailUrl": "https://cms.oneaster.ai/v1/public/models/gpt-6-luna?locale=en",
+      "cmsDetailRevision": "e33695ae5f7946b96bf6bfcc1fa8a2648b5f3585b33946ebd72d1b8789fb80cf",
+      "coreDetailUrl": "https://api.oneaster.ai/core/v1/model-catalog/detail?model=gpt-6-luna",
+      "httpStatus": 404,
+      "status": "not-found",
+      "error": {
+        "code": "model_not_found",
+        "message": "Model is unavailable",
+        "type": "oneaster_error"
+      },
+      "onlineExecutionModel": null
+    },
+    {
+      "id": "25530946-d9ba-4ba3-a675-101219c78517",
+      "slug": "gpt-6-sol",
+      "title": "GPT-6 Sol",
+      "cmsModelId": "gpt-6-sol",
+      "category": "text",
+      "bindings": [],
+      "platformAccess": "unsupported",
+      "locales": [
+        "en",
+        "zh"
+      ],
+      "cmsDetailUrl": "https://cms.oneaster.ai/v1/public/models/gpt-6-sol?locale=en",
+      "cmsDetailRevision": "6fc4b0d0cfe8ff1a1f41e71cee6b73680b8a9df70c00ccdaaed24f69960b0bd8",
+      "coreDetailUrl": "https://api.oneaster.ai/core/v1/model-catalog/detail?model=gpt-6-sol",
+      "httpStatus": 404,
+      "status": "not-found",
+      "error": {
+        "code": "model_not_found",
+        "message": "Model is unavailable",
+        "type": "oneaster_error"
+      },
+      "onlineExecutionModel": null
+    },
+    {
+      "id": "1575ebf7-80b5-4828-bdd4-84812781700f",
+      "slug": "gpt-image-1-5",
+      "title": "GPT Image 1.5",
+      "cmsModelId": "gpt-image-1.5",
+      "category": "image",
+      "bindings": [],
+      "platformAccess": "unsupported",
+      "locales": [
+        "en",
+        "zh"
+      ],
+      "cmsDetailUrl": "https://cms.oneaster.ai/v1/public/models/gpt-image-1-5?locale=en",
+      "cmsDetailRevision": "7789e092a2d22e63efc97df09fe7735898510efa733fef19fd1fdb50a909df16",
+      "coreDetailUrl": "https://api.oneaster.ai/core/v1/model-catalog/detail?model=gpt-image-1.5",
+      "httpStatus": 404,
+      "status": "not-found",
+      "error": {
+        "code": "model_not_found",
+        "message": "Model is unavailable",
+        "type": "oneaster_error"
+      },
+      "onlineExecutionModel": null
+    },
+    {
+      "id": "12379592-dce4-46be-b537-535105045629",
+      "slug": "gpt-image-2",
+      "title": "GPT Image 2",
+      "cmsModelId": "gpt-image-2",
+      "category": "image",
+      "bindings": [],
+      "platformAccess": "unsupported",
+      "locales": [
+        "en",
+        "zh"
+      ],
+      "cmsDetailUrl": "https://cms.oneaster.ai/v1/public/models/gpt-image-2?locale=en",
+      "cmsDetailRevision": "a93004a39b742dc174645fd7d4f357f2052aed4e7240994704bb1a6670e494d6",
+      "coreDetailUrl": "https://api.oneaster.ai/core/v1/model-catalog/detail?model=gpt-image-2",
+      "httpStatus": 404,
+      "status": "not-found",
+      "error": {
+        "code": "model_not_found",
+        "message": "Model is unavailable",
+        "type": "oneaster_error"
+      },
+      "onlineExecutionModel": null
+    },
+    {
+      "id": "d6a01016-736e-4fac-bd03-e43eeea92ac6",
+      "slug": "gpt-image-2-5",
+      "title": "GPT Image 2.5 Flare",
+      "cmsModelId": "gpt-image-2.5-flare",
+      "category": "image",
+      "bindings": [],
+      "platformAccess": "unsupported",
+      "locales": [
+        "en",
+        "zh"
+      ],
+      "cmsDetailUrl": "https://cms.oneaster.ai/v1/public/models/gpt-image-2-5?locale=en",
+      "cmsDetailRevision": "baf85fd97de77681e001f6e908ad3f04df96e872baddf2d6ced9d7f30a3e07ac",
+      "coreDetailUrl": "https://api.oneaster.ai/core/v1/model-catalog/detail?model=gpt-image-2.5-flare",
+      "httpStatus": 404,
+      "status": "not-found",
+      "error": {
+        "code": "model_not_found",
+        "message": "Model is unavailable",
+        "type": "oneaster_error"
+      },
+      "onlineExecutionModel": null
+    },
+    {
+      "id": "01bae123-a267-4d28-9950-f177893b3e42",
+      "slug": "grok-4-5",
+      "title": "Grok 4.5",
+      "cmsModelId": "grok-4.5",
+      "category": "text",
+      "bindings": [],
+      "platformAccess": "unsupported",
+      "locales": [
+        "en",
+        "zh"
+      ],
+      "cmsDetailUrl": "https://cms.oneaster.ai/v1/public/models/grok-4-5?locale=en",
+      "cmsDetailRevision": "c4aa4638716e4043acaad70c69c7e5f32a6acd26f56ce267707383bca46a9682",
+      "coreDetailUrl": "https://api.oneaster.ai/core/v1/model-catalog/detail?model=grok-4.5",
+      "httpStatus": 404,
+      "status": "not-found",
+      "error": {
+        "code": "model_not_found",
+        "message": "Model is unavailable",
+        "type": "oneaster_error"
+      },
+      "onlineExecutionModel": null
+    },
+    {
+      "id": "231a776b-9e65-49c0-92e9-de72d98ddf32",
+      "slug": "grok-4-6",
+      "title": "Grok 4.6",
+      "cmsModelId": "grok-4.6",
+      "category": "text",
+      "bindings": [],
+      "platformAccess": "unsupported",
+      "locales": [
+        "en",
+        "zh"
+      ],
+      "cmsDetailUrl": "https://cms.oneaster.ai/v1/public/models/grok-4-6?locale=en",
+      "cmsDetailRevision": "c0e2dd5573339063cde75b666009a2680e74418e63815f1ce23e2a462f866fdc",
+      "coreDetailUrl": "https://api.oneaster.ai/core/v1/model-catalog/detail?model=grok-4.6",
+      "httpStatus": 404,
+      "status": "not-found",
+      "error": {
+        "code": "model_not_found",
+        "message": "Model is unavailable",
+        "type": "oneaster_error"
+      },
+      "onlineExecutionModel": null
+    },
+    {
+      "id": "a75a8155-6fd1-4052-b178-1c4d13c527ec",
+      "slug": "grok-4-7",
+      "title": "Grok 4.7",
+      "cmsModelId": "grok-4.7",
+      "category": "text",
+      "bindings": [],
+      "platformAccess": "unsupported",
+      "locales": [
+        "en",
+        "zh"
+      ],
+      "cmsDetailUrl": "https://cms.oneaster.ai/v1/public/models/grok-4-7?locale=en",
+      "cmsDetailRevision": "e9aea79dfebd4b015d86a7aae47aa11b49b551d7cbffcbf62756d2f36d20708d",
+      "coreDetailUrl": "https://api.oneaster.ai/core/v1/model-catalog/detail?model=grok-4.7",
+      "httpStatus": 404,
+      "status": "not-found",
+      "error": {
+        "code": "model_not_found",
+        "message": "Model is unavailable",
+        "type": "oneaster_error"
+      },
+      "onlineExecutionModel": null
+    },
+    {
+      "id": "fb6c326e-f333-4821-9741-841ab056c9d1",
+      "slug": "grok-imagine-image-2-0",
+      "title": "Grok Imagine Image 2.0",
+      "cmsModelId": "grok-imagine-image-2.0",
+      "category": "image",
+      "bindings": [],
+      "platformAccess": "unsupported",
+      "locales": [
+        "en",
+        "zh"
+      ],
+      "cmsDetailUrl": "https://cms.oneaster.ai/v1/public/models/grok-imagine-image-2-0?locale=en",
+      "cmsDetailRevision": "c9e237bc6fe43c2b03b3e187ba7ff74c2d005d2914c169f0dcef22e645f279c0",
+      "coreDetailUrl": "https://api.oneaster.ai/core/v1/model-catalog/detail?model=grok-imagine-image-2.0",
+      "httpStatus": 404,
+      "status": "not-found",
+      "error": {
+        "code": "model_not_found",
+        "message": "Model is unavailable",
+        "type": "oneaster_error"
+      },
+      "onlineExecutionModel": null
+    },
+    {
+      "id": "935516a3-f21f-41ad-b59b-7291d07e8b5c",
+      "slug": "grok-imagine-video",
+      "title": "Grok Imagine Video",
+      "cmsModelId": "grok-imagine-video",
+      "category": "video",
+      "bindings": [],
+      "platformAccess": "unsupported",
+      "locales": [
+        "en",
+        "zh"
+      ],
+      "cmsDetailUrl": "https://cms.oneaster.ai/v1/public/models/grok-imagine-video?locale=en",
+      "cmsDetailRevision": "2a1b7613e96daddaf31984bfed7989ac18384f044be94e77865f9ed46a43fcd6",
+      "coreDetailUrl": "https://api.oneaster.ai/core/v1/model-catalog/detail?model=grok-imagine-video",
+      "httpStatus": 404,
+      "status": "not-found",
+      "error": {
+        "code": "model_not_found",
+        "message": "Model is unavailable",
+        "type": "oneaster_error"
+      },
+      "onlineExecutionModel": null
+    },
+    {
+      "id": "630fee0d-64f7-4a30-a318-46bc97186120",
+      "slug": "grok-imagine-video-1-5",
+      "title": "Grok Imagine Video 1.5",
+      "cmsModelId": "grok-imagine-video-1.5",
+      "category": "video",
+      "bindings": [],
+      "platformAccess": "unsupported",
+      "locales": [
+        "en",
+        "zh"
+      ],
+      "cmsDetailUrl": "https://cms.oneaster.ai/v1/public/models/grok-imagine-video-1-5?locale=en",
+      "cmsDetailRevision": "0120de9874994568e0c262c550102cb53ea78a9b3a73fd2314a1f9dd3567a09d",
+      "coreDetailUrl": "https://api.oneaster.ai/core/v1/model-catalog/detail?model=grok-imagine-video-1.5",
+      "httpStatus": 404,
+      "status": "not-found",
+      "error": {
+        "code": "model_not_found",
+        "message": "Model is unavailable",
+        "type": "oneaster_error"
+      },
+      "onlineExecutionModel": null
+    },
+    {
+      "id": "d0ed0925-0d47-4700-9861-cdcb34abfefa",
+      "slug": "hailuo-02",
+      "title": "Hailuo 02",
+      "cmsModelId": "MiniMax-Hailuo-02",
+      "category": "video",
+      "bindings": [],
+      "platformAccess": "unsupported",
+      "locales": [
+        "en",
+        "zh"
+      ],
+      "cmsDetailUrl": "https://cms.oneaster.ai/v1/public/models/hailuo-02?locale=en",
+      "cmsDetailRevision": "c2349411ffdefe3f4747e87328b33ccb6e6bca5904846fac516965ac5ed7dde9",
+      "coreDetailUrl": "https://api.oneaster.ai/core/v1/model-catalog/detail?model=MiniMax-Hailuo-02",
+      "httpStatus": 404,
+      "status": "not-found",
+      "error": {
+        "code": "model_not_found",
+        "message": "Model is unavailable",
+        "type": "oneaster_error"
+      },
+      "onlineExecutionModel": null
+    },
+    {
+      "id": "91e05d6c-33e2-4bde-a65d-78fc7e6fe4b0",
+      "slug": "hailuo-2-3",
+      "title": "Hailuo 2.3",
+      "cmsModelId": "MiniMax-Hailuo-2.3",
+      "category": "video",
+      "bindings": [],
+      "platformAccess": "unsupported",
+      "locales": [
+        "en",
+        "zh"
+      ],
+      "cmsDetailUrl": "https://cms.oneaster.ai/v1/public/models/hailuo-2-3?locale=en",
+      "cmsDetailRevision": "d83ab279150f4f1ee729a9385692bef04b46af32d0647ddd71a353b7e25faa1c",
+      "coreDetailUrl": "https://api.oneaster.ai/core/v1/model-catalog/detail?model=MiniMax-Hailuo-2.3",
+      "httpStatus": 404,
+      "status": "not-found",
+      "error": {
+        "code": "model_not_found",
+        "message": "Model is unavailable",
+        "type": "oneaster_error"
+      },
+      "onlineExecutionModel": null
+    },
+    {
+      "id": "ebdc8df7-1043-47ee-8488-d9a956922d76",
+      "slug": "happy-horse",
+      "title": "HappyHorse 1.0",
+      "cmsModelId": "happyhorse-1.0-t2v",
+      "category": "video",
+      "bindings": [],
+      "platformAccess": "unsupported",
+      "locales": [
+        "en",
+        "zh"
+      ],
+      "cmsDetailUrl": "https://cms.oneaster.ai/v1/public/models/happy-horse?locale=en",
+      "cmsDetailRevision": "75732a532d82c15b89e6a8d873dd7cb8bcf5b802c7d57ab82345bc9de358ad3a",
+      "coreDetailUrl": "https://api.oneaster.ai/core/v1/model-catalog/detail?model=happyhorse-1.0-t2v",
+      "httpStatus": 404,
+      "status": "not-found",
+      "error": {
+        "code": "model_not_found",
+        "message": "Model is unavailable",
+        "type": "oneaster_error"
+      },
+      "onlineExecutionModel": null
+    },
+    {
+      "id": "d6700d2a-fd76-47a1-a2d3-56b0c3a10e8f",
+      "slug": "happyhorse-1-1",
+      "title": "HappyHorse 1.1",
+      "cmsModelId": "happyhorse-1.1-t2v",
+      "category": "video",
+      "bindings": [],
+      "platformAccess": "unsupported",
+      "locales": [
+        "en",
+        "zh"
+      ],
+      "cmsDetailUrl": "https://cms.oneaster.ai/v1/public/models/happyhorse-1-1?locale=en",
+      "cmsDetailRevision": "77cad5ee85357e5c8e04fdd494accc12e3b1fd6200a2f7864121c7c21fd11c08",
+      "coreDetailUrl": "https://api.oneaster.ai/core/v1/model-catalog/detail?model=happyhorse-1.1-t2v",
+      "httpStatus": 404,
+      "status": "not-found",
+      "error": {
+        "code": "model_not_found",
+        "message": "Model is unavailable",
+        "type": "oneaster_error"
+      },
+      "onlineExecutionModel": null
+    },
+    {
+      "id": "24d77c96-785d-483d-b6a3-d5cfac7d16e0",
+      "slug": "image-01",
+      "title": "MiniMax Image-01",
+      "cmsModelId": "image-01",
+      "category": "image",
+      "bindings": [
+        {
+          "profileKey": "core.image-tasks"
+        }
+      ],
+      "platformAccess": "supported",
+      "locales": [
+        "en",
+        "zh"
+      ],
+      "cmsDetailUrl": "https://cms.oneaster.ai/v1/public/models/image-01?locale=en",
+      "cmsDetailRevision": "bd8908e643873192aabc93eab0eae092ec0036284ab20c3ae356ebfbfbd874f5",
+      "coreDetailUrl": "https://api.oneaster.ai/core/v1/model-catalog/detail?model=image-01",
+      "httpStatus": 200,
+      "coreModel": "image-01",
+      "coreModelName": "image-01",
+      "coreKind": "image",
+      "available": true,
+      "status": "match",
+      "onlineExecutionModel": "image-01"
+    },
+    {
+      "id": "2d6488d6-3a43-4e34-af4a-a62ee5d8562c",
+      "slug": "kimi-k3",
+      "title": "Kimi K3",
+      "cmsModelId": "kimi-k3",
+      "category": "text",
+      "bindings": [],
+      "platformAccess": "unsupported",
+      "locales": [
+        "en",
+        "zh"
+      ],
+      "cmsDetailUrl": "https://cms.oneaster.ai/v1/public/models/kimi-k3?locale=en",
+      "cmsDetailRevision": "0ddece7b149ec97404cb9bb25a9aaf3e202f2b645314c16096934b41de7b1ce3",
+      "coreDetailUrl": "https://api.oneaster.ai/core/v1/model-catalog/detail?model=kimi-k3",
+      "httpStatus": 404,
+      "status": "not-found",
+      "error": {
+        "code": "model_not_found",
+        "message": "Model is unavailable",
+        "type": "oneaster_error"
+      },
+      "onlineExecutionModel": null
+    },
+    {
+      "id": "22eca5a1-8cd4-4401-a099-e63a55b0b178",
+      "slug": "kimi-k3-1-pro",
+      "title": "Kimi K3.1 Pro",
+      "cmsModelId": "kimi-k3.1-pro",
+      "category": "text",
+      "bindings": [],
+      "platformAccess": "unsupported",
+      "locales": [
+        "en",
+        "zh"
+      ],
+      "cmsDetailUrl": "https://cms.oneaster.ai/v1/public/models/kimi-k3-1-pro?locale=en",
+      "cmsDetailRevision": "bc9333f564e3c2c51d35db2706d58f0e66a84e00cd71e1b4af243120de0ee0c6",
+      "coreDetailUrl": "https://api.oneaster.ai/core/v1/model-catalog/detail?model=kimi-k3.1-pro",
+      "httpStatus": 404,
+      "status": "not-found",
+      "error": {
+        "code": "model_not_found",
+        "message": "Model is unavailable",
+        "type": "oneaster_error"
+      },
+      "onlineExecutionModel": null
+    },
+    {
+      "id": "ef5ec379-9794-40b7-b54d-5f56dc8c2226",
+      "slug": "kling-3-0",
+      "title": "Kling 3.0",
+      "cmsModelId": "kling-v3",
+      "category": "video",
+      "bindings": [],
+      "platformAccess": "unsupported",
+      "locales": [
+        "en",
+        "zh"
+      ],
+      "cmsDetailUrl": "https://cms.oneaster.ai/v1/public/models/kling-3-0?locale=en",
+      "cmsDetailRevision": "327e512813ad005e86c8a5bdc9f5da421919eea997b7364a52bbee945dcd68d2",
+      "coreDetailUrl": "https://api.oneaster.ai/core/v1/model-catalog/detail?model=kling-v3",
+      "httpStatus": 404,
+      "status": "not-found",
+      "error": {
+        "code": "model_not_found",
+        "message": "Model is unavailable",
+        "type": "oneaster_error"
+      },
+      "onlineExecutionModel": null
+    },
+    {
+      "id": "650c2ad3-efe1-41d6-b1cf-4483ca168b63",
+      "slug": "kling-3-0-turbo",
+      "title": "Kling 3.0 Turbo",
+      "cmsModelId": "kling-3.0-turbo",
+      "category": "video",
+      "bindings": [],
+      "platformAccess": "unsupported",
+      "locales": [
+        "en",
+        "zh"
+      ],
+      "cmsDetailUrl": "https://cms.oneaster.ai/v1/public/models/kling-3-0-turbo?locale=en",
+      "cmsDetailRevision": "a23a20e999ffd83918696821e93b0ed98980b79c3064e18be2a8afcc7281a082",
+      "coreDetailUrl": "https://api.oneaster.ai/core/v1/model-catalog/detail?model=kling-3.0-turbo",
+      "httpStatus": 404,
+      "status": "not-found",
+      "error": {
+        "code": "model_not_found",
+        "message": "Model is unavailable",
+        "type": "oneaster_error"
+      },
+      "onlineExecutionModel": null
+    },
+    {
+      "id": "0a295d3a-154b-4500-b181-01c0fa9ceb40",
+      "slug": "kling-4",
+      "title": "Kling 4.0",
+      "cmsModelId": "catalog:kling-4",
+      "category": "video",
+      "bindings": [],
+      "platformAccess": "unsupported",
+      "locales": [
+        "en",
+        "zh"
+      ],
+      "cmsDetailUrl": "https://cms.oneaster.ai/v1/public/models/kling-4?locale=en",
+      "cmsDetailRevision": "92e98c5aa48119f1b625bebad0ca2ad87d1d1f51a7e6fbbe670b8847afa36b54",
+      "coreDetailUrl": "https://api.oneaster.ai/core/v1/model-catalog/detail?model=catalog%3Akling-4",
+      "httpStatus": 404,
+      "status": "not-found",
+      "error": {
+        "code": "model_not_found",
+        "message": "Model is unavailable",
+        "type": "oneaster_error"
+      },
+      "onlineExecutionModel": null
+    },
+    {
+      "id": "2cca97de-bb01-4da4-9a67-d73289be8522",
+      "slug": "kling-o1",
+      "title": "Kling O1",
+      "cmsModelId": "catalog:kling-o1",
+      "category": "video",
+      "bindings": [],
+      "platformAccess": "unsupported",
+      "locales": [
+        "en",
+        "zh"
+      ],
+      "cmsDetailUrl": "https://cms.oneaster.ai/v1/public/models/kling-o1?locale=en",
+      "cmsDetailRevision": "22da0f962d25b2d6da5f0398cce12f61989eaabea99c61cc23bc7c6b5082b534",
+      "coreDetailUrl": "https://api.oneaster.ai/core/v1/model-catalog/detail?model=catalog%3Akling-o1",
+      "httpStatus": 404,
+      "status": "not-found",
+      "error": {
+        "code": "model_not_found",
+        "message": "Model is unavailable",
+        "type": "oneaster_error"
+      },
+      "onlineExecutionModel": null
+    },
+    {
+      "id": "24bcad9a-7a0d-46b8-b7c3-4f6f936d0eba",
+      "slug": "kling-v2-6-motion-control",
+      "title": "Kling 2.6 Motion Control",
+      "cmsModelId": "catalog:kling-v2-6-motion-control",
+      "category": "video",
+      "bindings": [],
+      "platformAccess": "unsupported",
+      "locales": [
+        "en",
+        "zh"
+      ],
+      "cmsDetailUrl": "https://cms.oneaster.ai/v1/public/models/kling-v2-6-motion-control?locale=en",
+      "cmsDetailRevision": "e6273b3bd5a0497bcb4f649b8c7350a73a38b4044794501e90977840cbc33e5c",
+      "coreDetailUrl": "https://api.oneaster.ai/core/v1/model-catalog/detail?model=catalog%3Akling-v2-6-motion-control",
+      "httpStatus": 404,
+      "status": "not-found",
+      "error": {
+        "code": "model_not_found",
+        "message": "Model is unavailable",
+        "type": "oneaster_error"
+      },
+      "onlineExecutionModel": null
+    },
+    {
+      "id": "d650eb72-d862-4e0a-a5f9-a22f74b19e8a",
+      "slug": "krea-2-turbo",
+      "title": "Krea 2 Turbo",
+      "cmsModelId": "catalog:krea-2-turbo",
+      "category": "image",
+      "bindings": [],
+      "platformAccess": "unsupported",
+      "locales": [
+        "en",
+        "zh"
+      ],
+      "cmsDetailUrl": "https://cms.oneaster.ai/v1/public/models/krea-2-turbo?locale=en",
+      "cmsDetailRevision": "c74e887d5bb160c448f253d75b9a40429e74c32bd77011f5c765741074fd10a4",
+      "coreDetailUrl": "https://api.oneaster.ai/core/v1/model-catalog/detail?model=catalog%3Akrea-2-turbo",
+      "httpStatus": 404,
+      "status": "not-found",
+      "error": {
+        "code": "model_not_found",
+        "message": "Model is unavailable",
+        "type": "oneaster_error"
+      },
+      "onlineExecutionModel": null
+    },
+    {
+      "id": "63b0496b-44ab-488a-ba70-ccc63ee9936d",
+      "slug": "midjourney-v7",
+      "title": "Midjourney V7",
+      "cmsModelId": "catalog:midjourney-v7",
+      "category": "image",
+      "bindings": [],
+      "platformAccess": "unsupported",
+      "locales": [
+        "en",
+        "zh"
+      ],
+      "cmsDetailUrl": "https://cms.oneaster.ai/v1/public/models/midjourney-v7?locale=en",
+      "cmsDetailRevision": "d94f658aada699aebb1c4021a1e679ab6cb2cf03cfadbf662f38c67a5ef6bf81",
+      "coreDetailUrl": "https://api.oneaster.ai/core/v1/model-catalog/detail?model=catalog%3Amidjourney-v7",
+      "httpStatus": 404,
+      "status": "not-found",
+      "error": {
+        "code": "model_not_found",
+        "message": "Model is unavailable",
+        "type": "oneaster_error"
+      },
+      "onlineExecutionModel": null
+    },
+    {
+      "id": "cc549ce7-e316-4ffa-a998-241bf06932cf",
+      "slug": "midjourney-v8-1",
+      "title": "Midjourney V8.1",
+      "cmsModelId": "catalog:midjourney-v8-1",
+      "category": "image",
+      "bindings": [],
+      "platformAccess": "unsupported",
+      "locales": [
+        "en",
+        "zh"
+      ],
+      "cmsDetailUrl": "https://cms.oneaster.ai/v1/public/models/midjourney-v8-1?locale=en",
+      "cmsDetailRevision": "c6ee6d9bf339e203c2b9aa9cf8743e10bac0867c347ae6924581c049db4849cf",
+      "coreDetailUrl": "https://api.oneaster.ai/core/v1/model-catalog/detail?model=catalog%3Amidjourney-v8-1",
+      "httpStatus": 404,
+      "status": "not-found",
+      "error": {
+        "code": "model_not_found",
+        "message": "Model is unavailable",
+        "type": "oneaster_error"
+      },
+      "onlineExecutionModel": null
+    },
+    {
+      "id": "4a630dc4-d465-476a-9d6d-eccc857a6e02",
+      "slug": "midjourney-v8-2",
+      "title": "Midjourney V8.2",
+      "cmsModelId": "catalog:midjourney-v8-2",
+      "category": "image",
+      "bindings": [],
+      "platformAccess": "unsupported",
+      "locales": [
+        "en",
+        "zh"
+      ],
+      "cmsDetailUrl": "https://cms.oneaster.ai/v1/public/models/midjourney-v8-2?locale=en",
+      "cmsDetailRevision": "87f0f8eba6d48354eb3f0d2fbf2ef4a31b18a2820ce61d6d0689f3f124952af8",
+      "coreDetailUrl": "https://api.oneaster.ai/core/v1/model-catalog/detail?model=catalog%3Amidjourney-v8-2",
+      "httpStatus": 404,
+      "status": "not-found",
+      "error": {
+        "code": "model_not_found",
+        "message": "Model is unavailable",
+        "type": "oneaster_error"
+      },
+      "onlineExecutionModel": null
+    },
+    {
+      "id": "6b2ce64c-4741-4077-bc39-9d67fdb9b228",
+      "slug": "minimax-h3",
+      "title": "MiniMax H3",
+      "cmsModelId": "MiniMax-H3",
+      "category": "video",
+      "bindings": [
+        {
+          "profileKey": "core.video-tasks"
+        }
+      ],
+      "platformAccess": "supported",
+      "locales": [
+        "en",
+        "zh"
+      ],
+      "cmsDetailUrl": "https://cms.oneaster.ai/v1/public/models/minimax-h3?locale=en",
+      "cmsDetailRevision": "0b6aac5ba5d934ffc6bd6ca32533b4d5ff8e08b23bdc5a5b21dbd32cd8dce174",
+      "coreDetailUrl": "https://api.oneaster.ai/core/v1/model-catalog/detail?model=MiniMax-H3",
+      "httpStatus": 200,
+      "coreModel": "MiniMax-H3",
+      "coreModelName": "MiniMax-H3",
+      "coreKind": "video",
+      "available": true,
+      "status": "match",
+      "onlineExecutionModel": "MiniMax-H3"
+    },
+    {
+      "id": "1bddf321-0a82-437d-9383-c5f62efc13e9",
+      "slug": "minimax-h3-highspeed",
+      "title": "MiniMax H3 Highspeed",
+      "cmsModelId": "MiniMax-H3-Highspeed",
+      "category": "video",
+      "bindings": [],
+      "platformAccess": "unsupported",
+      "locales": [
+        "en",
+        "zh"
+      ],
+      "cmsDetailUrl": "https://cms.oneaster.ai/v1/public/models/minimax-h3-highspeed?locale=en",
+      "cmsDetailRevision": "6d968676b0d236ae8e36c54825a2e7597f9eb0ef36439d96a053ca995c64c995",
+      "coreDetailUrl": "https://api.oneaster.ai/core/v1/model-catalog/detail?model=MiniMax-H3-Highspeed",
+      "httpStatus": 404,
+      "status": "not-found",
+      "error": {
+        "code": "model_not_found",
+        "message": "Model is unavailable",
+        "type": "oneaster_error"
+      },
+      "onlineExecutionModel": null
+    },
+    {
+      "id": "c26a6413-015f-4d54-bb12-434b175240c2",
+      "slug": "minimax-h3-lite",
+      "title": "MiniMax H3 Lite",
+      "cmsModelId": "MiniMax-H3-Lite",
+      "category": "video",
+      "bindings": [],
+      "platformAccess": "unsupported",
+      "locales": [
+        "en",
+        "zh"
+      ],
+      "cmsDetailUrl": "https://cms.oneaster.ai/v1/public/models/minimax-h3-lite?locale=en",
+      "cmsDetailRevision": "fe2b81d0147205347dbd36f89449ad23a61c749f2379b6660d8540e58a673ff5",
+      "coreDetailUrl": "https://api.oneaster.ai/core/v1/model-catalog/detail?model=MiniMax-H3-Lite",
+      "httpStatus": 404,
+      "status": "not-found",
+      "error": {
+        "code": "model_not_found",
+        "message": "Model is unavailable",
+        "type": "oneaster_error"
+      },
+      "onlineExecutionModel": null
+    },
+    {
+      "id": "b41e894a-a34c-4982-96cd-a39fafa9b21c",
+      "slug": "minimax-h3-max",
+      "title": "MiniMax H3 Max",
+      "cmsModelId": "MiniMax-H3-Max",
+      "category": "video",
+      "bindings": [],
+      "platformAccess": "unsupported",
+      "locales": [
+        "en",
+        "zh"
+      ],
+      "cmsDetailUrl": "https://cms.oneaster.ai/v1/public/models/minimax-h3-max?locale=en",
+      "cmsDetailRevision": "42ea83f6c38b0a3396b52c1636155ddfde0a1ab40359744eb755d44a6a27dcb3",
+      "coreDetailUrl": "https://api.oneaster.ai/core/v1/model-catalog/detail?model=MiniMax-H3-Max",
+      "httpStatus": 404,
+      "status": "not-found",
+      "error": {
+        "code": "model_not_found",
+        "message": "Model is unavailable",
+        "type": "oneaster_error"
+      },
+      "onlineExecutionModel": null
+    },
+    {
+      "id": "61d8fb59-72e0-4878-ae16-2248558464ca",
+      "slug": "minimax-m2-5",
+      "title": "MiniMax M2.5",
+      "cmsModelId": "MiniMax-M2.5",
+      "category": "text",
+      "bindings": [],
+      "platformAccess": "unsupported",
+      "locales": [
+        "en",
+        "zh"
+      ],
+      "cmsDetailUrl": "https://cms.oneaster.ai/v1/public/models/minimax-m2-5?locale=en",
+      "cmsDetailRevision": "2c4f387510b3e957c816adcf707b9e19d0b606914b2c3a8044d6864f9f2d9dab",
+      "coreDetailUrl": "https://api.oneaster.ai/core/v1/model-catalog/detail?model=MiniMax-M2.5",
+      "httpStatus": 404,
+      "status": "not-found",
+      "error": {
+        "code": "model_not_found",
+        "message": "Model is unavailable",
+        "type": "oneaster_error"
+      },
+      "onlineExecutionModel": null
+    },
+    {
+      "id": "33638beb-2927-4577-92e9-83323dd148ae",
+      "slug": "minimax-m3",
+      "title": "MiniMax M3",
+      "cmsModelId": "oneaster/MiniMax-M3",
+      "category": "text",
+      "bindings": [],
+      "platformAccess": "unsupported",
+      "locales": [
+        "en",
+        "zh"
+      ],
+      "cmsDetailUrl": "https://cms.oneaster.ai/v1/public/models/minimax-m3?locale=en",
+      "cmsDetailRevision": "467fcb797399d02356ca17e96db5a0b0bc902242c5e0adf10e8b4f04bead38ea",
+      "coreDetailUrl": "https://api.oneaster.ai/core/v1/model-catalog/detail?model=oneaster%2FMiniMax-M3",
+      "httpStatus": 200,
+      "coreModel": "oneaster/MiniMax-M3",
+      "coreModelName": "oneaster/MiniMax-M3",
+      "coreKind": "text",
+      "available": true,
+      "status": "match",
+      "onlineExecutionModel": null
+    },
+    {
+      "id": "87b83cde-c47f-4230-bbc2-a6a0dc65ef2e",
+      "slug": "minimax-m3-1-flash",
+      "title": "MiniMax M3.1 Flash",
+      "cmsModelId": "oneaster/MiniMax-M3.1-Flash",
+      "category": "text",
+      "bindings": [
+        {
+          "profileKey": "core.chat"
+        }
+      ],
+      "platformAccess": "supported",
+      "locales": [
+        "en",
+        "zh"
+      ],
+      "cmsDetailUrl": "https://cms.oneaster.ai/v1/public/models/minimax-m3-1-flash?locale=en",
+      "cmsDetailRevision": "b97fa2511d3c54b6f173c66631237a582f25227287489bd6a6c1807c271fde26",
+      "coreDetailUrl": "https://api.oneaster.ai/core/v1/model-catalog/detail?model=oneaster%2FMiniMax-M3.1-Flash",
+      "httpStatus": 200,
+      "coreModel": "oneaster/MiniMax-M3.1-Flash",
+      "coreModelName": "oneaster/MiniMax-M3.1-Flash",
+      "coreKind": "text",
+      "available": true,
+      "status": "match",
+      "onlineExecutionModel": "oneaster/MiniMax-M3.1-Flash"
+    },
+    {
+      "id": "f6abd7e6-7647-4de3-86f4-f7940a04d624",
+      "slug": "minimax-music-3-0",
+      "title": "MiniMax Music 3.0",
+      "cmsModelId": "music-3.0",
+      "category": "audio",
+      "bindings": [],
+      "platformAccess": "unsupported",
+      "locales": [
+        "en",
+        "zh"
+      ],
+      "cmsDetailUrl": "https://cms.oneaster.ai/v1/public/models/minimax-music-3-0?locale=en",
+      "cmsDetailRevision": "8fb79c7338870da1d6df5fdfd35c50fda89dea30e96d18178015ba1b58671c93",
+      "coreDetailUrl": "https://api.oneaster.ai/core/v1/model-catalog/detail?model=music-3.0",
+      "httpStatus": 404,
+      "status": "not-found",
+      "error": {
+        "code": "model_not_found",
+        "message": "Model is unavailable",
+        "type": "oneaster_error"
+      },
+      "onlineExecutionModel": null
+    },
+    {
+      "id": "2dd4b454-ae9f-4381-8fb2-d74d06654838",
+      "slug": "minimax-speech-2-8-turbo",
+      "title": "MiniMax Speech 2.8 Turbo",
+      "cmsModelId": "speech-2.8-turbo",
+      "category": "audio",
+      "bindings": [],
+      "platformAccess": "unsupported",
+      "locales": [
+        "en",
+        "zh"
+      ],
+      "cmsDetailUrl": "https://cms.oneaster.ai/v1/public/models/minimax-speech-2-8-turbo?locale=en",
+      "cmsDetailRevision": "09afdf6728a031c99f91dff2da69e86d3e7dd1c5a8f4ae5d4b2811056355dbd7",
+      "coreDetailUrl": "https://api.oneaster.ai/core/v1/model-catalog/detail?model=speech-2.8-turbo",
+      "httpStatus": 404,
+      "status": "not-found",
+      "error": {
+        "code": "model_not_found",
+        "message": "Model is unavailable",
+        "type": "oneaster_error"
+      },
+      "onlineExecutionModel": null
+    },
+    {
+      "id": "37698d33-7f5d-459b-bcca-38cfa367a962",
+      "slug": "nano-banana",
+      "title": "Nano Banana",
+      "cmsModelId": "gemini-2.5-flash-image",
+      "category": "image",
+      "bindings": [],
+      "platformAccess": "unsupported",
+      "locales": [
+        "en",
+        "zh"
+      ],
+      "cmsDetailUrl": "https://cms.oneaster.ai/v1/public/models/nano-banana?locale=en",
+      "cmsDetailRevision": "f4153e713d0f2cf70f8a50b522e3cc9a3773dcd880b2daa5abb55f70f15b5c50",
+      "coreDetailUrl": "https://api.oneaster.ai/core/v1/model-catalog/detail?model=gemini-2.5-flash-image",
+      "httpStatus": 404,
+      "status": "not-found",
+      "error": {
+        "code": "model_not_found",
+        "message": "Model is unavailable",
+        "type": "oneaster_error"
+      },
+      "onlineExecutionModel": null
+    },
+    {
+      "id": "08db09d5-0951-42f5-bb04-b4d722803767",
+      "slug": "nano-banana-2",
+      "title": "Nano Banana 2",
+      "cmsModelId": "gemini-3.1-flash-image",
+      "category": "image",
+      "bindings": [],
+      "platformAccess": "unsupported",
+      "locales": [
+        "en",
+        "zh"
+      ],
+      "cmsDetailUrl": "https://cms.oneaster.ai/v1/public/models/nano-banana-2?locale=en",
+      "cmsDetailRevision": "469b902d91169f02d2ee3264794fcc0d3ba87457be42c9655f8f210543065ee4",
+      "coreDetailUrl": "https://api.oneaster.ai/core/v1/model-catalog/detail?model=gemini-3.1-flash-image",
+      "httpStatus": 404,
+      "status": "not-found",
+      "error": {
+        "code": "model_not_found",
+        "message": "Model is unavailable",
+        "type": "oneaster_error"
+      },
+      "onlineExecutionModel": null
+    },
+    {
+      "id": "8d994dbf-9861-45e7-bd22-b48d3afb4357",
+      "slug": "nano-banana-2-1",
+      "title": "Nano Banana 2.1",
+      "cmsModelId": "gemini-nano-banana-2.1",
+      "category": "image",
+      "bindings": [],
+      "platformAccess": "unsupported",
+      "locales": [
+        "en",
+        "zh"
+      ],
+      "cmsDetailUrl": "https://cms.oneaster.ai/v1/public/models/nano-banana-2-1?locale=en",
+      "cmsDetailRevision": "008d22468cc689be7cb5ff347071d2a4cfd67c655c81a2a4c72cf4ae902feb50",
+      "coreDetailUrl": "https://api.oneaster.ai/core/v1/model-catalog/detail?model=gemini-nano-banana-2.1",
+      "httpStatus": 404,
+      "status": "not-found",
+      "error": {
+        "code": "model_not_found",
+        "message": "Model is unavailable",
+        "type": "oneaster_error"
+      },
+      "onlineExecutionModel": null
+    },
+    {
+      "id": "fd53945b-6633-4784-b487-ea500bf5e0de",
+      "slug": "nano-banana-2-lite",
+      "title": "Nano Banana 2 Lite",
+      "cmsModelId": "gemini-3.1-flash-lite-image",
+      "category": "image",
+      "bindings": [],
+      "platformAccess": "unsupported",
+      "locales": [
+        "en",
+        "zh"
+      ],
+      "cmsDetailUrl": "https://cms.oneaster.ai/v1/public/models/nano-banana-2-lite?locale=en",
+      "cmsDetailRevision": "a9cd8d6231b0227e8aa728a9c6a029e8983293a10e077672f5730aa52017d4ed",
+      "coreDetailUrl": "https://api.oneaster.ai/core/v1/model-catalog/detail?model=gemini-3.1-flash-lite-image",
+      "httpStatus": 404,
+      "status": "not-found",
+      "error": {
+        "code": "model_not_found",
+        "message": "Model is unavailable",
+        "type": "oneaster_error"
+      },
+      "onlineExecutionModel": null
+    },
+    {
+      "id": "0e11ca0d-6462-4695-af50-ea5a290faf1f",
+      "slug": "nano-banana-pro",
+      "title": "Nano Banana Pro",
+      "cmsModelId": "gemini-3-pro-image",
+      "category": "image",
+      "bindings": [],
+      "platformAccess": "unsupported",
+      "locales": [
+        "en",
+        "zh"
+      ],
+      "cmsDetailUrl": "https://cms.oneaster.ai/v1/public/models/nano-banana-pro?locale=en",
+      "cmsDetailRevision": "59c15d420a653e2a57d03d8fd3b61115b023cb4491c25143afbc3eb0e0334d36",
+      "coreDetailUrl": "https://api.oneaster.ai/core/v1/model-catalog/detail?model=gemini-3-pro-image",
+      "httpStatus": 404,
+      "status": "not-found",
+      "error": {
+        "code": "model_not_found",
+        "message": "Model is unavailable",
+        "type": "oneaster_error"
+      },
+      "onlineExecutionModel": null
+    },
+    {
+      "id": "2443114e-2b7a-4a32-a15f-0461188fb29c",
+      "slug": "omnihuman-1-5",
+      "title": "OmniHuman1.5",
+      "cmsModelId": "catalog:omnihuman-1-5",
+      "category": "video",
+      "bindings": [],
+      "platformAccess": "unsupported",
+      "locales": [
+        "en",
+        "zh"
+      ],
+      "cmsDetailUrl": "https://cms.oneaster.ai/v1/public/models/omnihuman-1-5?locale=en",
+      "cmsDetailRevision": "31fa7cdefc98c3bd37283f9c1964cdc8beed232f8841a08b72a4a1af6c8b78f1",
+      "coreDetailUrl": "https://api.oneaster.ai/core/v1/model-catalog/detail?model=catalog%3Aomnihuman-1-5",
+      "httpStatus": 404,
+      "status": "not-found",
+      "error": {
+        "code": "model_not_found",
+        "message": "Model is unavailable",
+        "type": "oneaster_error"
+      },
+      "onlineExecutionModel": null
+    },
+    {
+      "id": "bb90c97d-60b6-4f4b-8991-4d76cbfa43a7",
+      "slug": "qwen-3-8-max",
+      "title": "Qwen3.8 Max",
+      "cmsModelId": "qwen3.8-max",
+      "category": "text",
+      "bindings": [],
+      "platformAccess": "unsupported",
+      "locales": [
+        "en",
+        "zh"
+      ],
+      "cmsDetailUrl": "https://cms.oneaster.ai/v1/public/models/qwen-3-8-max?locale=en",
+      "cmsDetailRevision": "363a5e6e7db2776d191620ebac0264a3693f0b398eb02d1ba75990211ba8f337",
+      "coreDetailUrl": "https://api.oneaster.ai/core/v1/model-catalog/detail?model=qwen3.8-max",
+      "httpStatus": 404,
+      "status": "not-found",
+      "error": {
+        "code": "model_not_found",
+        "message": "Model is unavailable",
+        "type": "oneaster_error"
+      },
+      "onlineExecutionModel": null
+    },
+    {
+      "id": "049e361e-6bb1-4d1a-8728-df8f7fb8b8b2",
+      "slug": "qwen-audio-3-1-tts-flash",
+      "title": "Qwen Audio 3.1 TTS Flash",
+      "cmsModelId": "qwen-audio-3.1-tts-flash",
+      "category": "audio",
+      "bindings": [],
+      "platformAccess": "unsupported",
+      "locales": [
+        "en",
+        "zh"
+      ],
+      "cmsDetailUrl": "https://cms.oneaster.ai/v1/public/models/qwen-audio-3-1-tts-flash?locale=en",
+      "cmsDetailRevision": "6e1668edeabbc744bfe1ee1886f026c84d6a1f10ed7e93ddd6e2008a0d2caebb",
+      "coreDetailUrl": "https://api.oneaster.ai/core/v1/model-catalog/detail?model=qwen-audio-3.1-tts-flash",
+      "httpStatus": 404,
+      "status": "not-found",
+      "error": {
+        "code": "model_not_found",
+        "message": "Model is unavailable",
+        "type": "oneaster_error"
+      },
+      "onlineExecutionModel": null
+    },
+    {
+      "id": "439eda78-2404-4ddf-a11f-c21758a20f6c",
+      "slug": "qwen-image-3-0",
+      "title": "Qwen Image 3.0",
+      "cmsModelId": "qwen-image-3.0",
+      "category": "image",
+      "bindings": [],
+      "platformAccess": "unsupported",
+      "locales": [
+        "en",
+        "zh"
+      ],
+      "cmsDetailUrl": "https://cms.oneaster.ai/v1/public/models/qwen-image-3-0?locale=en",
+      "cmsDetailRevision": "dd4e81fb71a7845a5f6071ec99b131d9c1c9e264c6f110a9c6f441aad54eb352",
+      "coreDetailUrl": "https://api.oneaster.ai/core/v1/model-catalog/detail?model=qwen-image-3.0",
+      "httpStatus": 404,
+      "status": "not-found",
+      "error": {
+        "code": "model_not_found",
+        "message": "Model is unavailable",
+        "type": "oneaster_error"
+      },
+      "onlineExecutionModel": null
+    },
+    {
+      "id": "caa4b558-6b1e-4004-98fa-97eb837d9eea",
+      "slug": "seed-2-0",
+      "title": "Doubao Seed 2.0 Pro",
+      "cmsModelId": "seed-2-0-pro-260328",
+      "category": "text",
+      "bindings": [],
+      "platformAccess": "unsupported",
+      "locales": [
+        "en",
+        "zh"
+      ],
+      "cmsDetailUrl": "https://cms.oneaster.ai/v1/public/models/seed-2-0?locale=en",
+      "cmsDetailRevision": "eea16108b9346f29a83bd996bd3022767a9bcaa86cd325480a8fd3e52d62933d",
+      "coreDetailUrl": "https://api.oneaster.ai/core/v1/model-catalog/detail?model=seed-2-0-pro-260328",
+      "httpStatus": 404,
+      "status": "not-found",
+      "error": {
+        "code": "model_not_found",
+        "message": "Model is unavailable",
+        "type": "oneaster_error"
+      },
+      "onlineExecutionModel": null
+    },
+    {
+      "id": "1a37255c-c0af-4847-bdea-4efa1d8322a8",
+      "slug": "seed-audio-1-0",
+      "title": "Seed Audio 1.0",
+      "cmsModelId": "seed-audio-1.0",
+      "category": "audio",
+      "bindings": [],
+      "platformAccess": "unsupported",
+      "locales": [
+        "en",
+        "zh"
+      ],
+      "cmsDetailUrl": "https://cms.oneaster.ai/v1/public/models/seed-audio-1-0?locale=en",
+      "cmsDetailRevision": "b7fb405e3837e76a256bd08c31aa9dc2201b094282da0f454b9c9fa60507e805",
+      "coreDetailUrl": "https://api.oneaster.ai/core/v1/model-catalog/detail?model=seed-audio-1.0",
+      "httpStatus": 404,
+      "status": "not-found",
+      "error": {
+        "code": "model_not_found",
+        "message": "Model is unavailable",
+        "type": "oneaster_error"
+      },
+      "onlineExecutionModel": null
+    },
+    {
+      "id": "e0ee763c-0de3-47ef-b0cf-fb71a1cde5ab",
+      "slug": "seedance-1-5-pro",
+      "title": "Seedance 1.5 Pro",
+      "cmsModelId": "seedance-1-5-pro-251215",
+      "category": "video",
+      "bindings": [],
+      "platformAccess": "unsupported",
+      "locales": [
+        "en",
+        "zh"
+      ],
+      "cmsDetailUrl": "https://cms.oneaster.ai/v1/public/models/seedance-1-5-pro?locale=en",
+      "cmsDetailRevision": "44ecda082342131087044845777b0ebff7aef7322a65b1e507146d0f97075454",
+      "coreDetailUrl": "https://api.oneaster.ai/core/v1/model-catalog/detail?model=seedance-1-5-pro-251215",
+      "httpStatus": 404,
+      "status": "not-found",
+      "error": {
+        "code": "model_not_found",
+        "message": "Model is unavailable",
+        "type": "oneaster_error"
+      },
+      "onlineExecutionModel": null
+    },
+    {
+      "id": "435ec95e-8bec-44d1-8c3c-04bd7a8f0c94",
+      "slug": "seedance-2-0",
+      "title": "Seedance 2.0",
+      "cmsModelId": "dreamina-seedance-2-0-260128",
+      "category": "video",
+      "bindings": [],
+      "platformAccess": "unsupported",
+      "locales": [
+        "en",
+        "zh"
+      ],
+      "cmsDetailUrl": "https://cms.oneaster.ai/v1/public/models/seedance-2-0?locale=en",
+      "cmsDetailRevision": "c59d44ad9273d9593d0284091177edab889a6fa0389845b076371e33cc17e7be",
+      "coreDetailUrl": "https://api.oneaster.ai/core/v1/model-catalog/detail?model=dreamina-seedance-2-0-260128",
+      "httpStatus": 404,
+      "status": "not-found",
+      "error": {
+        "code": "model_not_found",
+        "message": "Model is unavailable",
+        "type": "oneaster_error"
+      },
+      "onlineExecutionModel": null
+    },
+    {
+      "id": "d9a1899e-1b28-4f3f-bc71-8e5eddeb9cda",
+      "slug": "seedance-2-5",
+      "title": "Seedance 2.5",
+      "cmsModelId": "dreamina-seedance-2-5-260628",
+      "category": "video",
+      "bindings": [],
+      "platformAccess": "unsupported",
+      "locales": [
+        "en",
+        "zh"
+      ],
+      "cmsDetailUrl": "https://cms.oneaster.ai/v1/public/models/seedance-2-5?locale=en",
+      "cmsDetailRevision": "a5b6b17548457696ea4cc55bbe6b150004572a86f79f7734990c8d6567554c5a",
+      "coreDetailUrl": "https://api.oneaster.ai/core/v1/model-catalog/detail?model=dreamina-seedance-2-5-260628",
+      "httpStatus": 404,
+      "status": "not-found",
+      "error": {
+        "code": "model_not_found",
+        "message": "Model is unavailable",
+        "type": "oneaster_error"
+      },
+      "onlineExecutionModel": null
+    },
+    {
+      "id": "cd01e452-61c3-43ae-8ed2-fea80508b785",
+      "slug": "seedream-4",
+      "title": "Seedream 4.0",
+      "cmsModelId": "seedream-4-0-250828",
+      "category": "image",
+      "bindings": [],
+      "platformAccess": "unsupported",
+      "locales": [
+        "en",
+        "zh"
+      ],
+      "cmsDetailUrl": "https://cms.oneaster.ai/v1/public/models/seedream-4?locale=en",
+      "cmsDetailRevision": "0f3bcd3f2f82fc6a862ab0b0eb1e163e67a861e89b6b49357870049e56f41a86",
+      "coreDetailUrl": "https://api.oneaster.ai/core/v1/model-catalog/detail?model=seedream-4-0-250828",
+      "httpStatus": 404,
+      "status": "not-found",
+      "error": {
+        "code": "model_not_found",
+        "message": "Model is unavailable",
+        "type": "oneaster_error"
+      },
+      "onlineExecutionModel": null
+    },
+    {
+      "id": "5465a475-ad8b-494e-8176-0a72c3d673b1",
+      "slug": "seedream-4-5",
+      "title": "Seedream 4.5",
+      "cmsModelId": "seedream-4-5-251128",
+      "category": "image",
+      "bindings": [],
+      "platformAccess": "unsupported",
+      "locales": [
+        "en",
+        "zh"
+      ],
+      "cmsDetailUrl": "https://cms.oneaster.ai/v1/public/models/seedream-4-5?locale=en",
+      "cmsDetailRevision": "a99794cb6945244a22677e6123d40383a91a48f6c60a8db016a56755a7923717",
+      "coreDetailUrl": "https://api.oneaster.ai/core/v1/model-catalog/detail?model=seedream-4-5-251128",
+      "httpStatus": 404,
+      "status": "not-found",
+      "error": {
+        "code": "model_not_found",
+        "message": "Model is unavailable",
+        "type": "oneaster_error"
+      },
+      "onlineExecutionModel": null
+    },
+    {
+      "id": "0d008b8a-1047-473f-bc4a-633d1916b60c",
+      "slug": "seedream-5-0",
+      "title": "Seedream 5.0 Lite",
+      "cmsModelId": "seedream-5-0-lite-260128",
+      "category": "image",
+      "bindings": [],
+      "platformAccess": "unsupported",
+      "locales": [
+        "en",
+        "zh"
+      ],
+      "cmsDetailUrl": "https://cms.oneaster.ai/v1/public/models/seedream-5-0?locale=en",
+      "cmsDetailRevision": "1e36de35d52fe2b05887187c63c4074469f87b8ef857dc9a636258038baf8d87",
+      "coreDetailUrl": "https://api.oneaster.ai/core/v1/model-catalog/detail?model=seedream-5-0-lite-260128",
+      "httpStatus": 404,
+      "status": "not-found",
+      "error": {
+        "code": "model_not_found",
+        "message": "Model is unavailable",
+        "type": "oneaster_error"
+      },
+      "onlineExecutionModel": null
+    },
+    {
+      "id": "9c686f45-ecc7-4162-a0f6-2cce519fb674",
+      "slug": "seedream-5-0-flash",
+      "title": "Seedream 5.0 Flash",
+      "cmsModelId": "dola-seedream-5-0-flash-260915",
+      "category": "image",
+      "bindings": [],
+      "platformAccess": "unsupported",
+      "locales": [
+        "en",
+        "zh"
+      ],
+      "cmsDetailUrl": "https://cms.oneaster.ai/v1/public/models/seedream-5-0-flash?locale=en",
+      "cmsDetailRevision": "2d2fb4c24bbe2d8735f409f7bd80fff4f9e8c4c0a3fcdffa398da4d9f1db10dd",
+      "coreDetailUrl": "https://api.oneaster.ai/core/v1/model-catalog/detail?model=dola-seedream-5-0-flash-260915",
+      "httpStatus": 404,
+      "status": "not-found",
+      "error": {
+        "code": "model_not_found",
+        "message": "Model is unavailable",
+        "type": "oneaster_error"
+      },
+      "onlineExecutionModel": null
+    },
+    {
+      "id": "c83c0ef7-a565-4f1f-8eb7-4733f29bf53f",
+      "slug": "seedream-5-0-pro",
+      "title": "Seedream 5.0 Pro",
+      "cmsModelId": "dola-seedream-5-0-pro-260628",
+      "category": "image",
+      "bindings": [],
+      "platformAccess": "unsupported",
+      "locales": [
+        "en",
+        "zh"
+      ],
+      "cmsDetailUrl": "https://cms.oneaster.ai/v1/public/models/seedream-5-0-pro?locale=en",
+      "cmsDetailRevision": "d0608dd9a574149fce70b64b471c18fe01d32e37ef7e239218e62f6190020248",
+      "coreDetailUrl": "https://api.oneaster.ai/core/v1/model-catalog/detail?model=dola-seedream-5-0-pro-260628",
+      "httpStatus": 404,
+      "status": "not-found",
+      "error": {
+        "code": "model_not_found",
+        "message": "Model is unavailable",
+        "type": "oneaster_error"
+      },
+      "onlineExecutionModel": null
+    },
+    {
+      "id": "6d2e39e8-ae08-4076-8a36-7fb4f36a6247",
+      "slug": "sora-2",
+      "title": "Sora 2",
+      "cmsModelId": "sora-2",
+      "category": "video",
+      "bindings": [],
+      "platformAccess": "unsupported",
+      "locales": [
+        "en",
+        "zh"
+      ],
+      "cmsDetailUrl": "https://cms.oneaster.ai/v1/public/models/sora-2?locale=en",
+      "cmsDetailRevision": "3d0c0e87812c33a29e6b56a72b5e1c626263d395966a21b7a6f2c966118323fb",
+      "coreDetailUrl": "https://api.oneaster.ai/core/v1/model-catalog/detail?model=sora-2",
+      "httpStatus": 404,
+      "status": "not-found",
+      "error": {
+        "code": "model_not_found",
+        "message": "Model is unavailable",
+        "type": "oneaster_error"
+      },
+      "onlineExecutionModel": null
+    },
+    {
+      "id": "2d00d60c-6ef9-4803-8a91-97f2ae7eff0a",
+      "slug": "speech-2-8-hd",
+      "title": "Speech 2.8 HD",
+      "cmsModelId": "speech-2.8-hd",
+      "category": "audio",
+      "bindings": [],
+      "platformAccess": "unsupported",
+      "locales": [
+        "en",
+        "zh"
+      ],
+      "cmsDetailUrl": "https://cms.oneaster.ai/v1/public/models/speech-2-8-hd?locale=en",
+      "cmsDetailRevision": "1f4fadbf9bec1fc0bb6addf318af3469198ec655004219e81bd21a973a6cd468",
+      "coreDetailUrl": "https://api.oneaster.ai/core/v1/model-catalog/detail?model=speech-2.8-hd",
+      "httpStatus": 404,
+      "status": "not-found",
+      "error": {
+        "code": "model_not_found",
+        "message": "Model is unavailable",
+        "type": "oneaster_error"
+      },
+      "onlineExecutionModel": null
+    },
+    {
+      "id": "2c271e35-478d-434c-a749-d90f909927d8",
+      "slug": "suno-api",
+      "title": "Suno",
+      "cmsModelId": "V6",
+      "category": "audio",
+      "bindings": [],
+      "platformAccess": "unsupported",
+      "locales": [
+        "en",
+        "zh"
+      ],
+      "cmsDetailUrl": "https://cms.oneaster.ai/v1/public/models/suno-api?locale=en",
+      "cmsDetailRevision": "80c76241f325bc24545e86151e5c2bd7634b1545dacfe6e369f2f8a7f09c1008",
+      "coreDetailUrl": "https://api.oneaster.ai/core/v1/model-catalog/detail?model=V6",
+      "httpStatus": 404,
+      "status": "not-found",
+      "error": {
+        "code": "model_not_found",
+        "message": "Model is unavailable",
+        "type": "oneaster_error"
+      },
+      "onlineExecutionModel": null
+    },
+    {
+      "id": "bf3d4903-cc17-4a5f-86d9-b1607fec58e0",
+      "slug": "veo-3-1",
+      "title": "Veo 3.1",
+      "cmsModelId": "veo-3.1-generate-001",
+      "category": "video",
+      "bindings": [],
+      "platformAccess": "unsupported",
+      "locales": [
+        "en",
+        "zh"
+      ],
+      "cmsDetailUrl": "https://cms.oneaster.ai/v1/public/models/veo-3-1?locale=en",
+      "cmsDetailRevision": "0732d5d09abd377d9e4a6d204944560147b2137c1eb38c4589e150ac8b909443",
+      "coreDetailUrl": "https://api.oneaster.ai/core/v1/model-catalog/detail?model=veo-3.1-generate-001",
+      "httpStatus": 404,
+      "status": "not-found",
+      "error": {
+        "code": "model_not_found",
+        "message": "Model is unavailable",
+        "type": "oneaster_error"
+      },
+      "onlineExecutionModel": null
+    },
+    {
+      "id": "d9928043-324e-4e2a-afcb-71319fb94324",
+      "slug": "vidu-q4",
+      "title": "Vidu Q4 Preview",
+      "cmsModelId": "viduq4-preview",
+      "category": "video",
+      "bindings": [],
+      "platformAccess": "unsupported",
+      "locales": [
+        "en",
+        "zh"
+      ],
+      "cmsDetailUrl": "https://cms.oneaster.ai/v1/public/models/vidu-q4?locale=en",
+      "cmsDetailRevision": "dd30610c2a5d13fb43c4e6d82947b6d752dc30ed36620c2b22e97c6d6d5f2d2a",
+      "coreDetailUrl": "https://api.oneaster.ai/core/v1/model-catalog/detail?model=viduq4-preview",
+      "httpStatus": 404,
+      "status": "not-found",
+      "error": {
+        "code": "model_not_found",
+        "message": "Model is unavailable",
+        "type": "oneaster_error"
+      },
+      "onlineExecutionModel": null
+    },
+    {
+      "id": "76b5b34f-135b-4314-9872-477af1fdaab0",
+      "slug": "wan-2-5",
+      "title": "Wan 2.5",
+      "cmsModelId": "wan2.5-t2v-preview",
+      "category": "video",
+      "bindings": [],
+      "platformAccess": "unsupported",
+      "locales": [
+        "en",
+        "zh"
+      ],
+      "cmsDetailUrl": "https://cms.oneaster.ai/v1/public/models/wan-2-5?locale=en",
+      "cmsDetailRevision": "799d2918a6d5d734d7113c6da1e04682484281b79d233d1f88e318327c0649aa",
+      "coreDetailUrl": "https://api.oneaster.ai/core/v1/model-catalog/detail?model=wan2.5-t2v-preview",
+      "httpStatus": 404,
+      "status": "not-found",
+      "error": {
+        "code": "model_not_found",
+        "message": "Model is unavailable",
+        "type": "oneaster_error"
+      },
+      "onlineExecutionModel": null
+    },
+    {
+      "id": "3ea43c29-4fd3-4f91-beec-311a9556fecf",
+      "slug": "wan-2-6",
+      "title": "Wan 2.6",
+      "cmsModelId": "wan2.6-t2v",
+      "category": "video",
+      "bindings": [],
+      "platformAccess": "unsupported",
+      "locales": [
+        "en",
+        "zh"
+      ],
+      "cmsDetailUrl": "https://cms.oneaster.ai/v1/public/models/wan-2-6?locale=en",
+      "cmsDetailRevision": "7c8ba42d383f8556717ae593f0c43d717c104b2b6747740da40585617f6051bd",
+      "coreDetailUrl": "https://api.oneaster.ai/core/v1/model-catalog/detail?model=wan2.6-t2v",
+      "httpStatus": 404,
+      "status": "not-found",
+      "error": {
+        "code": "model_not_found",
+        "message": "Model is unavailable",
+        "type": "oneaster_error"
+      },
+      "onlineExecutionModel": null
+    },
+    {
+      "id": "8de3e9d0-be85-4a1d-85df-86c29ca6f377",
+      "slug": "wan-2-7",
+      "title": "Wan 2.7",
+      "cmsModelId": "wan2.7-t2v",
+      "category": "video",
+      "bindings": [],
+      "platformAccess": "unsupported",
+      "locales": [
+        "en",
+        "zh"
+      ],
+      "cmsDetailUrl": "https://cms.oneaster.ai/v1/public/models/wan-2-7?locale=en",
+      "cmsDetailRevision": "da7bf465dd362e0d3477f36493b05c6689d72f7a042301e5ab81e2e09e17eef5",
+      "coreDetailUrl": "https://api.oneaster.ai/core/v1/model-catalog/detail?model=wan2.7-t2v",
+      "httpStatus": 404,
+      "status": "not-found",
+      "error": {
+        "code": "model_not_found",
+        "message": "Model is unavailable",
+        "type": "oneaster_error"
+      },
+      "onlineExecutionModel": null
+    },
+    {
+      "id": "f47a1fe5-edeb-4b99-90b9-cb9430884562",
+      "slug": "wan-3-0",
+      "title": "Wan 3.0 Video",
+      "cmsModelId": "wan3.0-video",
+      "category": "video",
+      "bindings": [],
+      "platformAccess": "unsupported",
+      "locales": [
+        "en",
+        "zh"
+      ],
+      "cmsDetailUrl": "https://cms.oneaster.ai/v1/public/models/wan-3-0?locale=en",
+      "cmsDetailRevision": "21bed3e703fac8233505dbb3106e02f3f1974ab49acb212c7537b1373786613c",
+      "coreDetailUrl": "https://api.oneaster.ai/core/v1/model-catalog/detail?model=wan3.0-video",
+      "httpStatus": 404,
+      "status": "not-found",
+      "error": {
+        "code": "model_not_found",
+        "message": "Model is unavailable",
+        "type": "oneaster_error"
+      },
+      "onlineExecutionModel": null
+    },
+    {
+      "id": "818ffb63-d3ee-437e-8fb1-75246583cbaa",
+      "slug": "wan-3-0-prime",
+      "title": "Wan 3.0 Video Prime",
+      "cmsModelId": "wan3.0-video-prime",
+      "category": "video",
+      "bindings": [],
+      "platformAccess": "unsupported",
+      "locales": [
+        "en",
+        "zh"
+      ],
+      "cmsDetailUrl": "https://cms.oneaster.ai/v1/public/models/wan-3-0-prime?locale=en",
+      "cmsDetailRevision": "97d3ea828b8c8705aed5bf441ce4a734b19dd6df0f636ac371a4fe961e8b03b9",
+      "coreDetailUrl": "https://api.oneaster.ai/core/v1/model-catalog/detail?model=wan3.0-video-prime",
+      "httpStatus": 404,
+      "status": "not-found",
+      "error": {
+        "code": "model_not_found",
+        "message": "Model is unavailable",
+        "type": "oneaster_error"
+      },
+      "onlineExecutionModel": null
+    },
+    {
+      "id": "870616d8-ac88-4355-9a7f-a16071dfbaa6",
+      "slug": "z-image-turbo",
+      "title": "Z-Image-Turbo",
+      "cmsModelId": "z-image-turbo",
+      "category": "image",
+      "bindings": [],
+      "platformAccess": "unsupported",
+      "locales": [
+        "en",
+        "zh"
+      ],
+      "cmsDetailUrl": "https://cms.oneaster.ai/v1/public/models/z-image-turbo?locale=en",
+      "cmsDetailRevision": "7d52168d253d4b465d9f82d03d2f1faae7751ad6b9109045c68d21e9f54f659d",
+      "coreDetailUrl": "https://api.oneaster.ai/core/v1/model-catalog/detail?model=z-image-turbo",
+      "httpStatus": 404,
+      "status": "not-found",
+      "error": {
+        "code": "model_not_found",
+        "message": "Model is unavailable",
+        "type": "oneaster_error"
+      },
+      "onlineExecutionModel": null
+    }
+  ],
+  "adminInventory": {
+    "url": "https://cms.oneaster.ai/dashboard/collections/models",
+    "mode": "editing",
+    "locale": "en",
+    "currentDocumentCount": 110,
+    "publishedDocumentCount": 109,
+    "draftDocumentCount": 1,
+    "editingIdsUnique": true,
+    "allPublishedIdsPresentInEditing": true,
+    "onlyEditingOnlyModelId": "cli-smoke-test"
+  },
+  "draftResults": [
+    {
+      "title": "CLI Smoke Test",
+      "cmsModelId": "cli-smoke-test",
+      "status": "not-found",
+      "httpStatus": 404,
+      "error": {
+        "code": "model_not_found",
+        "message": "Model is unavailable",
+        "type": "oneaster_error"
+      },
+      "coreDetailUrl": "https://api.oneaster.ai/core/v1/model-catalog/detail?model=cli-smoke-test"
+    }
+  ],
+  "allCurrentModelCounts": {
+    "match": 6,
+    "mismatch": 0,
+    "not-found": 104
+  },
+  "publishedCountsBeforeCorrection": {
+    "not-found": 103,
+    "mismatch": 4,
+    "match": 2
+  },
+  "corrections": {
+    "completedAt": "2026-10-29T17:18:35.477Z",
+    "models": [
+      {
+        "id": "d5746610-a122-46be-9f24-9fbda029d1c5",
+        "slug": "claude-opus-5-5",
+        "oldModelId": "claude-opus-5-5",
+        "modelId": "oneaster/claude-opus-5-5",
+        "draftPreserved": false,
+        "verified": [
+          {
+            "locale": "en",
+            "editingRevision": 9,
+            "editingVersion": "ce972e6d-9050-4b49-b688-46d88d365394",
+            "publishedVersion": "ce972e6d-9050-4b49-b688-46d88d365394",
+            "modelId": "oneaster/claude-opus-5-5",
+            "editingPreserved": true,
+            "publishedPreserved": true
+          },
+          {
+            "locale": "zh",
+            "editingRevision": 9,
+            "editingVersion": "ce972e6d-9050-4b49-b688-46d88d365394",
+            "publishedVersion": "ce972e6d-9050-4b49-b688-46d88d365394",
+            "modelId": "oneaster/claude-opus-5-5",
+            "editingPreserved": true,
+            "publishedPreserved": true
+          }
+        ]
+      },
+      {
+        "id": "aa587d6a-4ecd-4a2e-90e4-afb93701a52e",
+        "slug": "gpt-6-1-sol",
+        "oldModelId": "gpt-6.1-sol",
+        "modelId": "oneaster/gpt-6.1-sol",
+        "draftPreserved": false,
+        "verified": [
+          {
+            "locale": "en",
+            "editingRevision": 11,
+            "editingVersion": "eca96528-403a-4206-b728-a10a0bf05f5e",
+            "publishedVersion": "eca96528-403a-4206-b728-a10a0bf05f5e",
+            "modelId": "oneaster/gpt-6.1-sol",
+            "editingPreserved": true,
+            "publishedPreserved": true
+          },
+          {
+            "locale": "zh",
+            "editingRevision": 11,
+            "editingVersion": "eca96528-403a-4206-b728-a10a0bf05f5e",
+            "publishedVersion": "eca96528-403a-4206-b728-a10a0bf05f5e",
+            "modelId": "oneaster/gpt-6.1-sol",
+            "editingPreserved": true,
+            "publishedPreserved": true
+          }
+        ]
+      },
+      {
+        "id": "33638beb-2927-4577-92e9-83323dd148ae",
+        "slug": "minimax-m3",
+        "oldModelId": "MiniMax-M3",
+        "modelId": "oneaster/MiniMax-M3",
+        "draftPreserved": false,
+        "verified": [
+          {
+            "locale": "en",
+            "editingRevision": 10,
+            "editingVersion": "c976cdf8-d01e-4f17-8e1c-5e330f353313",
+            "publishedVersion": "c976cdf8-d01e-4f17-8e1c-5e330f353313",
+            "modelId": "oneaster/MiniMax-M3",
+            "editingPreserved": true,
+            "publishedPreserved": true
+          },
+          {
+            "locale": "zh",
+            "editingRevision": 10,
+            "editingVersion": "c976cdf8-d01e-4f17-8e1c-5e330f353313",
+            "publishedVersion": "c976cdf8-d01e-4f17-8e1c-5e330f353313",
+            "modelId": "oneaster/MiniMax-M3",
+            "editingPreserved": true,
+            "publishedPreserved": true
+          }
+        ]
+      },
+      {
+        "id": "87b83cde-c47f-4230-bbc2-a6a0dc65ef2e",
+        "slug": "minimax-m3-1-flash",
+        "oldModelId": "MiniMax-M3.1-Flash",
+        "modelId": "oneaster/MiniMax-M3.1-Flash",
+        "draftPreserved": true,
+        "verified": [
+          {
+            "locale": "en",
+            "editingRevision": 14,
+            "editingVersion": "439c5235-c572-4674-8ee2-7d449e41e676",
+            "publishedVersion": "882c6903-b78e-4f16-aceb-92e365ff9342",
+            "modelId": "oneaster/MiniMax-M3.1-Flash",
+            "editingPreserved": true,
+            "publishedPreserved": true
+          },
+          {
+            "locale": "zh",
+            "editingRevision": 14,
+            "editingVersion": "439c5235-c572-4674-8ee2-7d449e41e676",
+            "publishedVersion": "882c6903-b78e-4f16-aceb-92e365ff9342",
+            "modelId": "oneaster/MiniMax-M3.1-Flash",
+            "editingPreserved": true,
+            "publishedPreserved": true
+          }
+        ]
+      }
+    ],
+    "comparison": "Every editing and published data field in en and zh was compared with its corresponding pre-change native API snapshot. Only modelId changed. MiniMax M3.1 Flash unpublished draft was preserved separately from its published base."
+  },
+  "productionOnlineTestChecks": [
+    {
+      "url": "https://oneaster.ai/en/models/gpt-6-1-sol",
+      "slug": "gpt-6-1-sol",
+      "locale": "en",
+      "executionModel": "oneaster/gpt-6.1-sol",
+      "matchesCore": true,
+      "kind": "text",
+      "method": "GET production page and decode serialized execution-panel props; no generation submitted"
+    },
+    {
+      "url": "https://oneaster.ai/zh/models/gpt-6-1-sol",
+      "slug": "gpt-6-1-sol",
+      "locale": "zh",
+      "executionModel": "oneaster/gpt-6.1-sol",
+      "matchesCore": true,
+      "kind": "text",
+      "method": "GET production page and decode serialized execution-panel props; no generation submitted"
+    },
+    {
+      "url": "https://oneaster.ai/en/models/image-01",
+      "slug": "image-01",
+      "locale": "en",
+      "executionModel": "image-01",
+      "matchesCore": true,
+      "kind": "image",
+      "method": "GET production page and decode serialized execution-panel props; no generation submitted"
+    },
+    {
+      "url": "https://oneaster.ai/zh/models/image-01",
+      "slug": "image-01",
+      "locale": "zh",
+      "executionModel": "image-01",
+      "matchesCore": true,
+      "kind": "image",
+      "method": "GET production page and decode serialized execution-panel props; no generation submitted"
+    },
+    {
+      "url": "https://oneaster.ai/en/models/minimax-h3",
+      "slug": "minimax-h3",
+      "locale": "en",
+      "executionModel": "MiniMax-H3",
+      "matchesCore": true,
+      "kind": "video",
+      "method": "GET production page and decode serialized execution-panel props; no generation submitted"
+    },
+    {
+      "url": "https://oneaster.ai/zh/models/minimax-h3",
+      "slug": "minimax-h3",
+      "locale": "zh",
+      "executionModel": "MiniMax-H3",
+      "matchesCore": true,
+      "kind": "video",
+      "method": "GET production page and decode serialized execution-panel props; no generation submitted"
+    },
+    {
+      "url": "https://oneaster.ai/en/models/minimax-m3-1-flash",
+      "slug": "minimax-m3-1-flash",
+      "locale": "en",
+      "executionModel": "oneaster/MiniMax-M3.1-Flash",
+      "matchesCore": true,
+      "kind": "text",
+      "method": "GET production page and decode serialized execution-panel props; no generation submitted"
+    },
+    {
+      "url": "https://oneaster.ai/zh/models/minimax-m3-1-flash",
+      "slug": "minimax-m3-1-flash",
+      "locale": "zh",
+      "executionModel": "oneaster/MiniMax-M3.1-Flash",
+      "matchesCore": true,
+      "kind": "text",
+      "method": "GET production page and decode serialized execution-panel props; no generation submitted"
+    }
+  ],
+  "runtimeContract": {
+    "cmsIdentityField": "modelId",
+    "coreCanonicalIdentityField": "data.model",
+    "executionRequestField": "model",
+    "frontendCodeChanges": false,
+    "prefixSpecificTransformationAdded": false,
+    "generationRequestsSubmitted": 0,
+    "codeEvidence": [
+      {
+        "path": "src/app/[locale]/(site)/models/[modelId]/page.tsx",
+        "line": 100,
+        "behavior": "Execution panels receive catalog.detail.modelName, parsed from Core data.model; CMS modelId is the fallback."
+      },
+      {
+        "path": "src/modules/studio/service/core-chat.server.ts",
+        "line": 196,
+        "behavior": "Text request model is intent.input.model."
+      },
+      {
+        "path": "src/modules/media-studio/media-generation-input.ts",
+        "line": 188,
+        "behavior": "Media request model is intent.modelId."
+      }
+    ]
+  },
+  "localVerification": {
+    "testFilesPassed": 5,
+    "testsPassed": 122,
+    "coverageExecuted": false,
+    "fullLintTypecheckBuildTestExecuted": false,
+    "reason": "No runtime code, tests or configuration changed; targeted existing behavior tests were run, alongside live service GET checks."
+  },
+  "finishedAt": "2026-10-30T01:19:44.989546+08:00",
+  "existingProductionRequestPreview": {
+    "url": "https://oneaster.ai/zh/models/gpt-6-1-sol",
+    "model": "oneaster/gpt-6.1-sol",
+    "matchesCore": true,
+    "method": "Read the existing request preview in the authenticated browser session; no request submitted."
+  }
+}

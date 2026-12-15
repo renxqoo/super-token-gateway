@@ -1,0 +1,23 @@
+{
+  "modelsLabel": "Allowed models",
+  "chooseModels": "Choose models",
+  "selectedModels": "{count} models selected",
+  "moreModels": "+{count} more",
+  "removeModel": "Remove {model}",
+  "modelHelp": "Leave unselected to allow all models, or choose up to 50 models",
+  "pickerTitle": "Choose allowed models",
+  "back": "Back to key details",
+  "search": "Search model IDs",
+  "onlySelected": "Select all",
+  "clearSelection": "Clear selection",
+  "confirmSelection": "Confirm selection ({count})",
+  "selectionCount": "{count} selected",
+  "loading": "Loading models…",
+  "empty": "No models are available.",
+  "noMatches": "No matching models.",
+  "available": "Available",
+  "unavailable": "Currently unavailable",
+  "limit": "Choose up to 50 models. Remove a model to select another.",
+  "budgetCharacters": "Use numbers with up to 4 decimal places, such as 10.5",
+  "budgetInvalid": "Enter an amount above 0 within your wallet balance, with up to 4 decimal places, or leave blank for no limit"
+}

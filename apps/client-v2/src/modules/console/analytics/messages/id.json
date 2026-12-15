@@ -1,0 +1,163 @@
+{
+  "dashboard": {
+    "eyebrow": "Ruang kerja Anda dalam sekilas",
+    "title": "Dasbor"
+  },
+  "usage": {
+    "eyebrow": "Setiap token tercatat",
+    "title": "Penggunaan dan aktivitas",
+    "requests": "Riwayat permintaan",
+    "count": "{count, plural, =0 {Tidak ada permintaan yang sesuai dengan filter Anda} one {# permintaan sesuai} other {# permintaan sesuai}}",
+    "note": "Aktivitas demo · Waktu ditampilkan dalam UTC · Ekspor mencakup semua permintaan yang sesuai dari seluruh halaman."
+  },
+  "balance": {
+    "label": "Saldo tersedia",
+    "hint": "Satu saldo. Semua model. Siap saat Anda siap.",
+    "add": "Tambah saldo"
+  },
+  "metrics": {
+    "requests": "Total permintaan",
+    "tokens": "Token yang digunakan",
+    "spend": "Total pengeluaran",
+    "success": "Tingkat keberhasilan",
+    "period": "Selama {days} hari terakhir",
+    "tokensHint": "Gabungan token masukan dan keluaran",
+    "spendHint": "Bayar hanya sesuai penggunaan",
+    "latency": "Waktu respons rata-rata {seconds} dtk"
+  },
+  "filters": {
+    "date": "Rentang tanggal",
+    "days": "{days} hari terakhir",
+    "model": "Filter berdasarkan model",
+    "status": "Filter berdasarkan status",
+    "allModels": "Semua model",
+    "allStatuses": "Semua status"
+  },
+  "chart": {
+    "title": "Aktivitas token",
+    "description": "Penggunaan harian Anda selama {days} hari terakhir",
+    "input": "Masukan",
+    "output": "Keluaran",
+    "accessible": "Aktivitas harian token masukan dan keluaran selama {days} hari"
+  },
+  "models": {
+    "title": "Pengeluaran per model",
+    "description": "Lihat rincian kombinasi model Anda",
+    "spendUsd": "Pengeluaran (USD)",
+    "total": "Total pengeluaran"
+  },
+  "recent": {
+    "title": "Permintaan terbaru",
+    "viewAll": "Lihat semua"
+  },
+  "table": {
+    "caption": "Detail permintaan API",
+    "model": "Model",
+    "request": "ID permintaan",
+    "tokens": "Token",
+    "cost": "Biaya",
+    "latency": "Latensi",
+    "status": "Status",
+    "time": "Waktu",
+    "tokenDetail": "{input} masuk / {output} keluar"
+  },
+  "status": {
+    "success": "Berhasil",
+    "error": "Gagal"
+  },
+  "quickStart": {
+    "title": "Ide Anda berikutnya dimulai dengan satu permintaan.",
+    "description": "Satu API untuk semua model favorit Anda. Terhubung dalam hitungan menit.",
+    "keys": "Kelola kunci API",
+    "docs": "Baca dokumentasi"
+  },
+  "empty": {
+    "title": "Tidak ada permintaan untuk ditampilkan",
+    "description": "Coba model, status, atau rentang tanggal lain untuk menemukan aktivitas Anda.",
+    "reset": "Atur ulang filter"
+  },
+  "export": {
+    "button": "Ekspor CSV",
+    "success": "CSV Anda mencakup semua permintaan yang sesuai dengan filter saat ini.",
+    "error": "CSV tidak dapat diunduh. Silakan coba lagi."
+  },
+  "core": {
+    "requests": "Catatan penggunaan",
+    "completed": "Selesai",
+    "tokens": "Token teragregasi",
+    "charge": "Biaya tercatat",
+    "held": "Dana ditahan",
+    "unknown": "Eksekusi tidak diketahui",
+    "date": "Waktu",
+    "model": "Model",
+    "execution": "Status eksekusi",
+    "billing": "Status tagihan",
+    "input": "Token masukan",
+    "output": "Token keluaran",
+    "duration": "Durasi",
+    "requestId": "ID permintaan",
+    "unavailable": "Tidak tersedia",
+    "empty": "Tidak ada catatan yang cocok",
+    "refresh": "Segarkan",
+    "modelPlaceholder": "ID model persis",
+    "all": "Semua",
+    "apply": "Terapkan filter",
+    "export": "Ekspor CSV",
+    "loading": "Memuat…",
+    "trend": "Tren token teragregasi",
+    "attribution": "Catatan penggunaan dan biaya mengikuti rentang yang dipilih. Token diagregasi per hari UTC dari jam penuh dalam rentang tersebut dan dapat terlambat atau tidak lengkap. Rentang Token ditampilkan secara terpisah.",
+    "states": {
+      "reserved": "Dipesan",
+      "forwarding": "Meneruskan",
+      "completed": "Selesai",
+      "unknown": "Tidak diketahui",
+      "rejected": "Ditolak"
+    },
+    "billingStates": {
+      "reserved": "Ditahan",
+      "settled": "Diselesaikan",
+      "released": "Dilepas"
+    },
+    "totalTokens": "Total token",
+    "usdEquivalent": "≈ {amount} USD",
+    "presetToday": "Hari ini",
+    "presetYesterday": "Kemarin",
+    "preset7d": "7 hari terakhir",
+    "preset30d": "30 hari terakhir",
+    "presetThisMonth": "Bulan ini",
+    "presetLastMonth": "Bulan lalu",
+    "presetCustom": "Kustom",
+    "customStart": "Tanggal mulai",
+    "customEnd": "Tanggal selesai",
+    "maxRangeHint": "Maksimal 31 hari per kueri",
+    "tabLogs": "Catatan penggunaan token",
+    "tabBreakdown": "Tren & rincian",
+    "chartTokens": "Token",
+    "chartSpend": "Pengeluaran",
+    "pageSubtotal": "Subtotal halaman ({count})",
+    "queryTotal": "Total cocok ({count})",
+    "modelBreakdown": "Penggunaan per model",
+    "share": "Porsi",
+    "viewLogs": "Lihat rincian",
+    "details": "Detail",
+    "recordDetailTitle": "Detail catatan token",
+    "recordId": "ID catatan",
+    "utcTime": "Waktu UTC",
+    "localTime": "Waktu lokal",
+    "rawMicro": "Mikro kredit",
+    "copySummary": "Salin ringkasan",
+    "copiedSummary": "Ringkasan disalin",
+    "openTicket": "Buat tiket dukungan",
+    "exportDialogTitle": "Ekspor data rekonsiliasi",
+    "exportLogsOption": "Catatan token lengkap (CSV)",
+    "exportModelsOption": "Ringkasan per model (CSV)",
+    "exportPreviewRows": "Jumlah catatan cocok",
+    "exportPreviewCharge": "Total biaya cocok",
+    "exportLimitWarning": "Melebihi batas ekspor 10.000 baris. Persempit rentang tanggal atau filter model.",
+    "exportConfirm": "Unduh CSV",
+    "exportSuccess": "CSV berhasil diekspor",
+    "resetFilters": "Atur ulang",
+    "pageSize": "Baris per halaman",
+    "requestIdFilter": "Filter halaman dengan ID permintaan"
+  }
+}

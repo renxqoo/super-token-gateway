@@ -1,0 +1,62 @@
+{
+  "runtime": "Bun 1.4.3; Next 16.4.2; Node 24.2.0 for CMS",
+  "baseline": "6ef18ea",
+  "applicationChanges": "Final application tree passed all four gates before upstream documentation/e2e-only fast-forward; lint and typecheck rechecked after the fast-forward. Runtime source unchanged by upstream update.",
+  "gates": {
+    "lint": "passed",
+    "typecheck": "passed",
+    "build": "passed",
+    "test": "passed"
+  },
+  "unit": {
+    "files": 145,
+    "tests": 1363
+  },
+  "browser": {
+    "development": 3,
+    "production": 3
+  },
+  "coverage": {
+    "lines": {
+      "total": 4327,
+      "covered": 4004,
+      "skipped": 0,
+      "pct": 92.53
+    },
+    "statements": {
+      "total": 4930,
+      "covered": 4458,
+      "skipped": 0,
+      "pct": 90.42
+    },
+    "functions": {
+      "total": 1454,
+      "covered": 1297,
+      "skipped": 0,
+      "pct": 89.2
+    },
+    "branches": {
+      "total": 3635,
+      "covered": 3193,
+      "skipped": 0,
+      "pct": 87.84
+    },
+    "branchesTrue": {
+      "total": 0,
+      "covered": 0,
+      "skipped": 0,
+      "pct": 100
+    }
+  },
+  "coverageScope": "Measured src files, configured module-specific thresholds all passed; there is no repository-wide 90% function threshold.",
+  "extended": {
+    "publishedRecords": 702,
+    "locales": 18,
+    "models": 39,
+    "variantExamples": 47,
+    "codeLanguagesPerCategory": 3,
+    "representativeCategories": 5,
+    "checks": 28,
+    "failures": 0
+  }
+}

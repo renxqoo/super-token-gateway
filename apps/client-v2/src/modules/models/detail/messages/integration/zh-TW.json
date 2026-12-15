@@ -1,0 +1,28 @@
+{
+  "title": "串接 {model}",
+  "intro": "從取得 API 金鑰到送出第一個請求，只需三個步驟。",
+  "manageKeys": "管理 API 金鑰",
+  "language": "範例語言",
+  "languages": {
+    "curl": "cURL",
+    "javascript": "JavaScript",
+    "python": "Python"
+  },
+  "copy": "複製程式碼",
+  "keyNotice": "請將 API 金鑰保存在伺服器端環境變數中，切勿在瀏覽器程式碼中暴露金鑰。",
+  "steps": {
+    "key": {
+      "title": "建立 API 金鑰",
+      "description": "前往控制台，為您的應用程式建立專用金鑰。"
+    },
+    "configure": {
+      "title": "設定請求",
+      "description": "選擇開發語言，並將範例中的金鑰佔位符替換為您的 API 金鑰。"
+    },
+    "request": {
+      "title": "傳送第一則訊息",
+      "description": "使用此模型 ID 執行範例，再依您的使用情境調整訊息內容。"
+    }
+  },
+  "fullDocs": "閱讀完整文件"
+}

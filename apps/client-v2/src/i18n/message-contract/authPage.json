@@ -1,0 +1,29 @@
+{
+  "keys": [
+    "loginSubtitle",
+    "registerSubtitle",
+    "continueWithGitHub",
+    "loginDivider",
+    "registerDivider",
+    "usernameHint",
+    "passwordHint",
+    "verificationCodePlaceholder",
+    "terms",
+    "privacy",
+    "registerLegal",
+    "loginShowcaseBadge",
+    "registerShowcaseBadge",
+    "loginShowcaseCardEyebrow",
+    "registerShowcaseCardEyebrow",
+    "loginShowcaseDescription",
+    "registerShowcaseTitle",
+    "registerShowcaseDescription",
+    "registerShowcaseFeatures.models",
+    "registerShowcaseFeatures.keys",
+    "registerShowcaseFeatures.insights"
+  ],
+  "parameters": {},
+  "richTags": {
+    "registerLegal": ["privacy", "terms"]
+  }
+}

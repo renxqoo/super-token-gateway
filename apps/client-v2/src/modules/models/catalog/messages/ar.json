@@ -1,0 +1,140 @@
+{
+  "title": "سوق النماذج",
+  "intro": "ابحث عن النموذج المناسب وقارن الإمكانات والأسعار بوضوح.",
+  "search": "ابحث عن نماذج أو مزوّدين",
+  "provider": "المزوّد",
+  "allProviders": "جميع المزوّدين",
+  "sortBy": "الترتيب حسب",
+  "capabilityFilters": "عوامل تصفية إمكانات النموذج",
+  "allModels": "جميع النماذج",
+  "saved": "المحفوظة",
+  "savedQualifier": " (ضمن المحفوظات)",
+  "resultCount": "{count, plural, zero {لا نماذج} one {نموذج واحد} two {نموذجان} few {# نماذج} many {# نموذجًا} other {# نموذج}}{saved} · الإجمالي في هذه المعاينة: {total}",
+  "clear": "مسح جميع عوامل التصفية",
+  "models": "النماذج",
+  "noscript": "فعّل JavaScript للبحث في هذا الكتالوج وفتح تفاصيل النماذج.",
+  "context": "السياق",
+  "maxOutput": "الحد الأقصى للإخراج",
+  "released": "تاريخ الإصدار",
+  "input": "الإدخال",
+  "cachedInput": "الإدخال المخزّن مؤقتًا",
+  "output": "الإخراج",
+  "unpublished": "غير معلن",
+  "unsupported": "غير مدعوم",
+  "priceUnit": "دولار أمريكي / مليون رمز",
+  "pricingNotes": {
+    "shortContext": "الأسعار للإدخال حتى {limit} رمز. تُحتسب رسوم تخزين ذاكرة التخزين المؤقت بشكل منفصل."
+  },
+  "view": "عرض النموذج",
+  "viewDetails": "عرض تفاصيل {model}",
+  "save": "حفظ {model}",
+  "unsave": "إلغاء حفظ {model}",
+  "noMatches": "لا توجد نماذج تطابق عوامل التصفية هذه.",
+  "noMatchesHelp": "جرّب اسم نموذج آخر أو أزل أحد عوامل التصفية.",
+  "noSaved": "لا توجد نماذج محفوظة بعد.",
+  "noSavedHelp": "استخدم الإشارة المرجعية بجانب النموذج لحفظه في هذا المتصفح.",
+  "previewNote": "معاينة للكتالوج. معلمات النماذج والأسعار بيانات تجريبية وليست عرضًا فعليًا.",
+  "priceNote": "الأسعار بالدولار الأمريكي لكل مليون رمز.",
+  "nextTitle": "هل وجدت نموذجك؟",
+  "nextText": "تعرّف على كيفية إرسال طلبك الأول.",
+  "quickstart": "اقرأ دليل البدء السريع",
+  "demoNotice": "بيانات تجريبية لمعاينة المنتج، وليست عرض سعر فعليًا.",
+  "capabilities": {
+    "text": "نص",
+    "vision": "رؤية",
+    "reasoning": "استدلال"
+  },
+  "sort": {
+    "featured": "المميّزة",
+    "name": "الاسم: A–Z",
+    "input-asc": "سعر الإدخال: من الأقل إلى الأعلى",
+    "output-asc": "سعر الإخراج: من الأقل إلى الأعلى",
+    "context-desc": "السياق: الأكبر أولًا"
+  },
+  "descriptions": {
+    "gpt41": "مساعدة عامة في التطوير والمحتوى والتعليمات المعقدة.",
+    "claudeSonnet4": "كتابة النصوص الطويلة والبرمجة التعاونية والتحليل متعدد الخطوات.",
+    "gemini25Pro": "سياق طويل وفهم بصري لحل المشكلات المعقدة.",
+    "deepseekV3": "مهام المعرفة ومعالجة المعلومات والمساعدة البرمجية اليومية.",
+    "qwenPlus": "نموذج متعدد الاستخدامات للكتابة ومهام المعرفة والمساعدة البرمجية.",
+    "gpt4oMini": "مساعدة خفيفة واستخراج منظّم ومعالجة النصوص على دفعات."
+  },
+  "publishedSort": {
+    "order": "ترتيب النشر",
+    "name": "الاسم: A–Z",
+    "updated": "الأحدث تحديثًا"
+  },
+  "publishedFilters": {
+    "task": "المهمة",
+    "input": "نوع الإدخال",
+    "output": "نوع الإخراج",
+    "capability": "القدرة",
+    "all": "الكل",
+    "category": "الفئة",
+    "callable": "متاح للاستدعاء"
+  },
+  "quoteMissing": "لا يوجد سعر Core عام منشور لهذا النموذج.",
+  "publicQuoteNotice": "أسعار Core العامة عروض حالية وليست أسعارًا مثبتة.",
+  "publishedTasks": {
+    "chat": "محادثة نصية",
+    "reasoning": "الاستدلال",
+    "coding": "البرمجة",
+    "image-generation": "توليد الصور",
+    "video-generation": "توليد الفيديو",
+    "speech-recognition": "التعرف على الكلام",
+    "speech-generation": "توليد الكلام",
+    "embedding": "التضمين",
+    "reranking": "إعادة الترتيب",
+    "image-editing": "تحرير الصور"
+  },
+  "publishedModalities": {
+    "text": "نص",
+    "image": "صورة",
+    "audio": "صوت",
+    "video": "فيديو",
+    "vector": "متجه"
+  },
+  "publishedCapabilities": {
+    "streaming": "البث",
+    "tool-use": "استخدام الأدوات",
+    "structured-output": "إخراج منظم",
+    "local-deployment": "نشر محلي",
+    "prompt-caching": "تخزين التعليمات مؤقتًا"
+  },
+  "publishedCategories": {
+    "text": "نص",
+    "image": "صورة",
+    "video": "فيديو",
+    "embedding": "التضمين",
+    "audio": "صوت"
+  },
+  "loadMore": "تحميل المزيد",
+  "loadingMore": "جارٍ التحميل…",
+  "noMore": "لا توجد نماذج أخرى",
+  "quoteUnit": "{amount} رصيد / مليون رمز",
+  "quoteUnavailable": "هذا النموذج غير متاح حاليًا عبر Core.",
+  "views": {
+    "list": "قائمة",
+    "table": "جدول"
+  },
+  "directory": {
+    "eyebrow": "ONEASTER / MODEL DIRECTORY",
+    "filterModels": "تصفية النماذج",
+    "clearFilters": "مسح",
+    "availability": "التوفر",
+    "onlyCallable": "النماذج القابلة للاستدعاء فقط",
+    "priceNotice": "يرجى الرجوع إلى تفاصيل النموذج لمعرفة السعر الحالي.",
+    "referencePrice": "السعر المرجعي",
+    "discount": "الخصم",
+    "status": "الحالة",
+    "noPrice": "لا يوجد سعر معلن",
+    "off": "خصم",
+    "available": "قابل للاستدعاء",
+    "unavailable": "غير متاح",
+    "perImage": "رصيد / صورة ابتداءً من",
+    "perSecond": "رصيد / ثانية ابتداءً من",
+    "perMillion": "رصيد / مليون رمز",
+    "billedPerImage": "لكل صورة",
+    "billedPerSecond": "لكل ثانية"
+  }
+}

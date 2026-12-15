@@ -4,6 +4,8 @@ import { z } from "zod";
 import { GatewayError } from "@gateway/contracts";
 import { protocols } from "@gateway/ai/values";
 import { createBillingExportRoutes } from "./billing-export.ts";
+import { listPointAnchors } from "../point-anchors.ts";
+import { selectActiveAnchor } from "../point-billing-policy.ts";
 import {
   canReadEnterpriseFinance,
   isSafePublicWebhookUrl,
@@ -79,15 +81,74 @@ export function createClientParityRoutes(deps: ConsoleDeps) {
     })
     .strict();
 
-  app.get("/meta", (c) =>
-    c.json({
+  app.get("/meta", async (c) => {
+    const [
+      authPolicy,
+      turnstile,
+      oauthProviders,
+      paymentCaps,
+      supportPolicy,
+      runtimeMail,
+      anchors,
+    ] = await Promise.all([
+      deps.settings.get("auth/policy").catch(() => deps.settings.getDefault("auth/policy")),
+      deps.settings.get("auth/turnstile").catch(() => deps.settings.getDefault("auth/turnstile")),
+      deps.oauth.listEnabledProviders().catch(() => []),
+      deps.payments
+        .getCapabilities()
+        .catch(() => ({ recharge_enabled: false, providers: [], methods: [] })),
+      deps.settings.get("support/policy").catch(() => deps.settings.getDefault("support/policy")),
+      deps.settings.resolveRuntimeMail().catch(() => null),
+      listPointAnchors(deps, true).catch(() => []),
+    ]);
+    const now = Date.now();
+    const activePointAnchors: Record<
+      string,
+      { fx_rate_id: string; points_numerator: string; points_denominator: string }
+    > = {};
+    for (const currency of new Set(anchors.map((a) => a.base_currency))) {
+      const active = selectActiveAnchor(anchors, currency, now);
+      if (active) {
+        activePointAnchors[currency] = {
+          fx_rate_id: active.id,
+          points_numerator: active.rate_numerator,
+          points_denominator: active.rate_denominator,
+        };
+      }
+    }
+    const mode = authPolicy.config.public_registration_mode;
+    const publicRegOpen = mode === "open" || mode === "email_verified";
+    return c.json({
       gateway_public_url: deps.config.gatewayPublicUrl,
       protocols: [...protocols],
-      registration_enabled: Boolean(deps.config.registrationSigningSecret),
-      mail_enabled: Boolean(deps.config.mail),
+      registration_enabled: Boolean(deps.config.registrationSigningSecret) || publicRegOpen,
+      mail_enabled: Boolean(runtimeMail),
       self_service_billing_unit: deps.config.selfServiceBillingUnit,
-    }),
-  );
+      auth: {
+        password_login_enabled: authPolicy.config.password_login_enabled,
+        public_registration_mode: mode,
+        email_verification_required: mode === "email_verified",
+        password_reset_enabled: authPolicy.config.password_reset_enabled && Boolean(runtimeMail),
+        turnstile: {
+          enabled:
+            turnstile.enabled && Boolean(turnstile.config.site_key && turnstile.secrets.secret_key),
+          site_key: turnstile.enabled ? turnstile.config.site_key : "",
+          protect_login: turnstile.config.protect_login,
+          protect_register: turnstile.config.protect_register,
+          protect_password_reset: turnstile.config.protect_password_reset,
+        },
+        oauth_providers: oauthProviders,
+      },
+      billing: {
+        self_service_billing_unit: deps.config.selfServiceBillingUnit,
+        recharge_enabled: paymentCaps.recharge_enabled,
+        active_point_anchors: activePointAnchors,
+      },
+      support: {
+        enabled: supportPolicy.enabled,
+      },
+    });
+  });
 
   app.get("/models/:name/endpoints", async (c) => {
     let modelName: string;
@@ -131,7 +192,9 @@ export function createClientParityRoutes(deps: ConsoleDeps) {
       .returning({
         id: users.id,
         email: users.email,
+        username: users.username,
         display_name: users.displayName,
+        has_password: users.passwordSet,
         is_platform_admin: users.isPlatformAdmin,
       });
     await recordAuditLog(deps.orm, {
@@ -235,6 +298,70 @@ export function createClientParityRoutes(deps: ConsoleDeps) {
         tags: Array.isArray(item.tags) ? item.tags : [],
       }));
     return c.json({ items, next_cursor: page.next_cursor ?? null });
+  });
+
+  app.get("/billing-accounts/:billingAccountId/request-logs/:requestId", auth, async (c) => {
+    const user = c.get("user");
+    const billingAccountId = parseUuid(c.req.param("billingAccountId"), "billingAccountId");
+    const requestId = c.req.param("requestId").trim();
+    if (!requestId || requestId.length > 128) {
+      throw new GatewayError(400, "validation_error", "Invalid requestId");
+    }
+    const { billingAccount, role, enterpriseMemberId } = await requireBillingAccountAccess(
+      deps.orm,
+      user.id,
+      billingAccountId,
+    );
+    if (!billingAccount.gatewaySynced) {
+      throw new GatewayError(404, "not_found", "Request log not found");
+    }
+    const full = canReadEnterpriseFinance(role);
+    const [logsRes, chargesRes] = await Promise.all([
+      deps.gateway.listRequestLogs({
+        limit: "1",
+        billing_account_id: billingAccount.gatewayBillingAccountId,
+        enterprise_member_id: enterpriseMemberId && !full ? enterpriseMemberId : undefined,
+        request_id: requestId,
+      }) as Promise<{ items?: Record<string, unknown>[] }>,
+      deps.gateway
+        .listCharges({
+          billing_account_id: billingAccount.gatewayBillingAccountId,
+          member_id: enterpriseMemberId && !full ? enterpriseMemberId : undefined,
+          request_id: requestId,
+          limit: "1",
+        })
+        .catch(() => ({ items: [] })) as Promise<{ items?: Record<string, unknown>[] }>,
+    ]);
+    const logItem = logsRes.items?.[0];
+    const chargeItem = chargesRes.items?.[0];
+    if (!logItem && !chargeItem) {
+      throw new GatewayError(404, "not_found", "Request log not found");
+    }
+    return c.json({
+      request_id: requestId,
+      log: logItem
+        ? {
+            request_id: logItem.request_id,
+            billing_request_id: logItem.billing_request_id ?? null,
+            model: logItem.model ?? null,
+            operation: logItem.operation ?? null,
+            channel: logItem.channel ?? null,
+            started_at: logItem.started_at ?? null,
+            duration_ms: typeof logItem.status !== "number" ? null : (logItem.duration_ms ?? null),
+            status: logItem.status ?? null,
+            error_code: logItem.error_code ?? null,
+            error_message: logItem.error_message ?? null,
+            ...(logItem.status === 402 && (full || !billingAccount.enterpriseManaged)
+              ? budgetForCustomer.parse(logItem.diagnostics ?? {})
+              : {}),
+            ...(logItem.billing_explanation &&
+            (full || enterpriseMemberId || !billingAccount.enterpriseManaged)
+              ? { billing_explanation: customerBilling.parse(logItem.billing_explanation) }
+              : {}),
+          }
+        : null,
+      charge: chargeItem ?? null,
+    });
   });
 
   app.get("/orgs/:orgId/audit-logs", auth, async (c) => {

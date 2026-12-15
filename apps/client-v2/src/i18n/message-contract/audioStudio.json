@@ -1,0 +1,22 @@
+{
+  "keys": [
+    "recent",
+    "all",
+    "usage",
+    "rewind",
+    "forward",
+    "repeat",
+    "preset",
+    "warm",
+    "excited",
+    "tone",
+    "count",
+    "synthesize"
+  ],
+  "parameters": {
+    "count": {
+      "count": ["number"]
+    }
+  },
+  "richTags": {}
+}

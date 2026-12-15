@@ -1,0 +1,42 @@
+oneaster.ai:443 {
+    encode zstd gzip
+    request_body {
+        max_size 256KB
+    }
+    reverse_proxy 127.0.0.1:9090 {
+        header_up X-OneAster-Client-IP {http.vars.client_ip}
+        header_up -X-OneAster-Service-Token
+        header_up -X-OneAster-Login-Proxy-Token
+        header_up -X-Forwarded-Host
+        flush_interval -1
+        transport http {
+            read_timeout 45s
+            write_timeout 45s
+        }
+    }
+}
+
+http://127.0.0.1:8081 {
+    bind 127.0.0.1
+    @internal path /core/internal /core/internal/*
+    handle @internal {
+        respond 404
+    }
+    handle /core/* {
+        reverse_proxy 127.0.0.1:3300 {
+            header_up -X-OneAster-Service-Token
+            header_up -X-OneAster-Login-Proxy-Token
+            header_up -X-OneAster-Client-IP
+        }
+    }
+    handle /oa/* {
+        reverse_proxy 127.0.0.1:3101 {
+            header_up -X-OneAster-Service-Token
+            header_up -X-OneAster-Login-Proxy-Token
+            header_up -X-OneAster-Client-IP
+        }
+    }
+    handle {
+        respond 404
+    }
+}

@@ -1,0 +1,23 @@
+{
+  "modelsLabel": "允许的模型",
+  "chooseModels": "选择模型",
+  "selectedModels": "已选择 {count} 个模型",
+  "moreModels": "另 {count} 个",
+  "removeModel": "移除 {model}",
+  "modelHelp": "不选表示允许所有模型，也可选择最多 50 个模型",
+  "pickerTitle": "选择允许的模型",
+  "back": "返回创建密钥",
+  "search": "搜索模型 ID",
+  "onlySelected": "全选",
+  "clearSelection": "清空已选",
+  "confirmSelection": "确认选择（{count}）",
+  "selectionCount": "已选 {count}",
+  "loading": "正在加载模型…",
+  "empty": "暂无可选模型。",
+  "noMatches": "未找到匹配模型。",
+  "available": "当前可用",
+  "unavailable": "暂不可用",
+  "limit": "最多可选 50 个模型。如需选择其他模型，请先移除一个已选模型。",
+  "budgetCharacters": "请输入数字，最多支持 4 位小数，例如 10.5",
+  "budgetInvalid": "请输入大于 0 且不超过钱包余额的金额，最多 4 位小数；留空则不设上限"
+}

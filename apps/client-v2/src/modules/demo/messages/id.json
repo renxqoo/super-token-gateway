@@ -1,0 +1,58 @@
+{
+  "playgroundPreview": {
+    "kicker": "SATU ENDPOINT / SIMULASI LOKAL",
+    "intro": "Ganti model untuk melihat perubahan permintaan dan contoh respons. Endpoint dan kunci API Anda tetap sama.",
+    "replay": "Putar ulang contoh",
+    "notice": "Prompt contoh: jelaskan manfaat API AI terpadu. Respons, waktu, penggunaan, dan biaya adalah contoh lokal. Tidak ada layanan model langsung yang terhubung.",
+    "modelLabel": "Pilih model contoh"
+  },
+  "statusPreview": {
+    "kicker": "STATUS LAYANAN / PRATINJAU",
+    "intro": "Pemantauan langsung belum terhubung. Ini adalah pratinjau halaman status.",
+    "monitoring": "Pemantauan langsung belum terhubung",
+    "notice": "Tidak ada pemeriksaan kesehatan yang dilakukan. Pratinjau ini tidak menunjukkan ketersediaan penyedia."
+  },
+  "titles": {
+    "playground": "Coba akses model terpadu",
+    "status": "Status layanan",
+    "close": "Tutup dialog"
+  },
+  "copySuccess": "Disalin ke papan klip",
+  "copyFailure": "Penyalinan tidak tersedia. Pilih teks untuk menyalinnya secara manual.",
+  "labels": {
+    "name": "Nama",
+    "apiKey": "Kunci API",
+    "usedBudget": "Terpakai / Anggaran",
+    "status": "Status",
+    "active": "Aktif",
+    "model": "Model",
+    "tokens": "Token",
+    "latency": "Latensi",
+    "cost": "Biaya",
+    "success": "Berhasil",
+    "tokensUsed": "Token terpakai",
+    "spend": "Pengeluaran",
+    "share": "Proporsi",
+    "inputTokens": "Token input",
+    "outputTokens": "Token output",
+    "inputRate": "Input / 1 juta token",
+    "outputRate": "Output / 1 juta token",
+    "sampleCredential": "Kredensial contoh",
+    "responseTime": "Waktu respons",
+    "sampleCost": "Biaya contoh",
+    "requesting": "MEMINTA · Simulasi lokal",
+    "responseOk": "200 OK · Respons simulasi",
+    "preparing": "Menyiapkan contoh respons…",
+    "application": "APLIKASI ANDA",
+    "gateway": "GERBANG TERPADU",
+    "oneEndpoint": "Satu endpoint",
+    "oneFormat": "Satu format permintaan",
+    "selectedModel": "Model terpilih"
+  },
+  "responses": {
+    "gpt41": "Satu API menghubungkan aplikasi Anda ke berbagai model. Pertahankan integrasi yang familier dan kelola kunci, penggunaan, serta pengeluaran dalam satu ruang kerja.",
+    "claude": "API terpadu menyatukan akses model dalam satu integrasi. Pilih model untuk setiap tugas, atur kunci proyek, dan pahami penggunaan Anda tanpa berganti alat.",
+    "gemini": "Hubungkan sekali, lalu jelajahi berbagai model melalui format permintaan yang konsisten. Ruang kerja bersama memberikan gambaran lebih jelas tentang aktivitas, kunci API, dan biaya."
+  },
+  "endpointCopied": "Contoh URL dasar disalin. Ganti dengan endpoint Anda yang sebenarnya."
+}

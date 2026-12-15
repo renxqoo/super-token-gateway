@@ -1,0 +1,476 @@
+{
+  "passed": true,
+  "startedAt": "2026-10-23T05:02:40.630Z",
+  "completedAt": "2026-10-23T05:02:40.763Z",
+  "runtime": {
+    "bun": "1.4.3"
+  },
+  "scope": "Read-only release-source CMS projection -> current client DTO parser; no live HTTP or database acceptance",
+  "transformations": [
+    "CMS normalizeReleasePages",
+    "CMS toPublicModelPage",
+    "client parseModelPageContent"
+  ],
+  "manualFieldRemoval": false,
+  "databaseAccess": false,
+  "liveServiceRequests": false,
+  "source": {
+    "client": {
+      "root": "/Users/wr/.codex/worktrees/integrate-model-release/oneaster-client",
+      "head": "c5a8bbe8a6e5814b3b6b483dc4a19bee103fc19b",
+      "dirty": true
+    },
+    "cms": {
+      "root": "/Users/wr/.codex/worktrees/platform-data/oneaster-cms",
+      "head": "648591d484af37d8811e43e3c917879f4d36e537",
+      "dirty": true
+    },
+    "entries": {
+      "normalize": "/Users/wr/.codex/worktrees/platform-data/oneaster-cms/scripts/model-release/normalize.ts",
+      "project": "/Users/wr/.codex/worktrees/platform-data/oneaster-cms/src/modules/model-content/model-page-projection.ts",
+      "parse": "/Users/wr/.codex/worktrees/integrate-model-release/oneaster-client/src/modules/model-content/parse-model-content.ts",
+      "locales": "/Users/wr/.codex/worktrees/integrate-model-release/oneaster-client/src/modules/model-content/model-page-types.ts"
+    }
+  },
+  "counts": {
+    "locales": 18,
+    "sourceRecords": 702,
+    "publicDtos": 684,
+    "passed": 684,
+    "failed": 0,
+    "docsUrls": 684,
+    "retainedDocsUrls": 684,
+    "seoAssetUrls": 0,
+    "assetExtensions": {
+      ".mp4": 324,
+      ".webp": 594,
+      ".mp3": 72
+    }
+  },
+  "expectedCountMatches": true,
+  "localeResults": [
+    {
+      "locale": "en",
+      "sourceRecords": 39,
+      "normalizedSubjects": 38,
+      "publicDtos": 38,
+      "variants": 47,
+      "passed": 38,
+      "failed": 0
+    },
+    {
+      "locale": "zh",
+      "sourceRecords": 39,
+      "normalizedSubjects": 38,
+      "publicDtos": 38,
+      "variants": 47,
+      "passed": 38,
+      "failed": 0
+    },
+    {
+      "locale": "zh-TW",
+      "sourceRecords": 39,
+      "normalizedSubjects": 38,
+      "publicDtos": 38,
+      "variants": 47,
+      "passed": 38,
+      "failed": 0
+    },
+    {
+      "locale": "ja",
+      "sourceRecords": 39,
+      "normalizedSubjects": 38,
+      "publicDtos": 38,
+      "variants": 47,
+      "passed": 38,
+      "failed": 0
+    },
+    {
+      "locale": "ko",
+      "sourceRecords": 39,
+      "normalizedSubjects": 38,
+      "publicDtos": 38,
+      "variants": 47,
+      "passed": 38,
+      "failed": 0
+    },
+    {
+      "locale": "de",
+      "sourceRecords": 39,
+      "normalizedSubjects": 38,
+      "publicDtos": 38,
+      "variants": 47,
+      "passed": 38,
+      "failed": 0
+    },
+    {
+      "locale": "fr",
+      "sourceRecords": 39,
+      "normalizedSubjects": 38,
+      "publicDtos": 38,
+      "variants": 47,
+      "passed": 38,
+      "failed": 0
+    },
+    {
+      "locale": "es",
+      "sourceRecords": 39,
+      "normalizedSubjects": 38,
+      "publicDtos": 38,
+      "variants": 47,
+      "passed": 38,
+      "failed": 0
+    },
+    {
+      "locale": "pt",
+      "sourceRecords": 39,
+      "normalizedSubjects": 38,
+      "publicDtos": 38,
+      "variants": 47,
+      "passed": 38,
+      "failed": 0
+    },
+    {
+      "locale": "ru",
+      "sourceRecords": 39,
+      "normalizedSubjects": 38,
+      "publicDtos": 38,
+      "variants": 47,
+      "passed": 38,
+      "failed": 0
+    },
+    {
+      "locale": "ar",
+      "sourceRecords": 39,
+      "normalizedSubjects": 38,
+      "publicDtos": 38,
+      "variants": 47,
+      "passed": 38,
+      "failed": 0
+    },
+    {
+      "locale": "id",
+      "sourceRecords": 39,
+      "normalizedSubjects": 38,
+      "publicDtos": 38,
+      "variants": 47,
+      "passed": 38,
+      "failed": 0
+    },
+    {
+      "locale": "it",
+      "sourceRecords": 39,
+      "normalizedSubjects": 38,
+      "publicDtos": 38,
+      "variants": 47,
+      "passed": 38,
+      "failed": 0
+    },
+    {
+      "locale": "nl",
+      "sourceRecords": 39,
+      "normalizedSubjects": 38,
+      "publicDtos": 38,
+      "variants": 47,
+      "passed": 38,
+      "failed": 0
+    },
+    {
+      "locale": "pl",
+      "sourceRecords": 39,
+      "normalizedSubjects": 38,
+      "publicDtos": 38,
+      "variants": 47,
+      "passed": 38,
+      "failed": 0
+    },
+    {
+      "locale": "tr",
+      "sourceRecords": 39,
+      "normalizedSubjects": 38,
+      "publicDtos": 38,
+      "variants": 47,
+      "passed": 38,
+      "failed": 0
+    },
+    {
+      "locale": "hi",
+      "sourceRecords": 39,
+      "normalizedSubjects": 38,
+      "publicDtos": 38,
+      "variants": 47,
+      "passed": 38,
+      "failed": 0
+    },
+    {
+      "locale": "vi",
+      "sourceRecords": 39,
+      "normalizedSubjects": 38,
+      "publicDtos": 38,
+      "variants": 47,
+      "passed": 38,
+      "failed": 0
+    }
+  ],
+  "failures": [],
+  "changedDuringRun": [],
+  "moduleHashes": [
+    {
+      "path": "/Users/wr/.codex/worktrees/integrate-model-release/oneaster-client/src/lib/validation.ts",
+      "bytes": 2476,
+      "sha256": "ab172e58878a3f0f8c6fc1630411cd1e0b3f337870579893a17784e40caa5b56",
+      "repository": "client",
+      "relativePath": "src/lib/validation.ts"
+    },
+    {
+      "path": "/Users/wr/.codex/worktrees/integrate-model-release/oneaster-client/src/modules/model-content/content-paths.ts",
+      "bytes": 1375,
+      "sha256": "62b88c9e141865d4999e3c3298e731ae65aa4197fbef8d070610503ba662d1c3",
+      "repository": "client",
+      "relativePath": "src/modules/model-content/content-paths.ts"
+    },
+    {
+      "path": "/Users/wr/.codex/worktrees/integrate-model-release/oneaster-client/src/modules/model-content/model-page-types.ts",
+      "bytes": 4164,
+      "sha256": "cd67499f6e55945f932c8f52d8556fc4d92e9aad5226973e45ef143945d22bc9",
+      "repository": "client",
+      "relativePath": "src/modules/model-content/model-page-types.ts"
+    },
+    {
+      "path": "/Users/wr/.codex/worktrees/integrate-model-release/oneaster-client/src/modules/model-content/parse-model-content.ts",
+      "bytes": 12967,
+      "sha256": "afac7e11d8ea0a0feb87e3ffc742681c0a6cbb359849e4424071bae840d56af7",
+      "repository": "client",
+      "relativePath": "src/modules/model-content/parse-model-content.ts"
+    },
+    {
+      "path": "/Users/wr/.codex/worktrees/integrate-model-release/oneaster-client/src/modules/model-content/playground-field-validation.ts",
+      "bytes": 3215,
+      "sha256": "44a1f88150a2d071312312d684ec598625bda1046699bee3dac01790c58387d1",
+      "repository": "client",
+      "relativePath": "src/modules/model-content/playground-field-validation.ts"
+    },
+    {
+      "path": "/Users/wr/.codex/worktrees/integrate-model-release/oneaster-client/src/modules/model-content/playground-json.ts",
+      "bytes": 2403,
+      "sha256": "5ca6b70af4896b47ffcf0a2498dd3ffa64c373e082225c44e9ddd4e4e147ef22",
+      "repository": "client",
+      "relativePath": "src/modules/model-content/playground-json.ts"
+    },
+    {
+      "path": "/Users/wr/.codex/worktrees/integrate-model-release/oneaster-client/src/modules/model-content/playground-validation.ts",
+      "bytes": 2142,
+      "sha256": "77ee1c143aa5282baf9e109d893ab68587e7ddf4ae0060da70918a79600bf50c",
+      "repository": "client",
+      "relativePath": "src/modules/model-content/playground-validation.ts"
+    },
+    {
+      "path": "/Users/wr/.codex/worktrees/integrate-model-release/oneaster-client/src/modules/model-content/resolve-documentation-assets.ts",
+      "bytes": 2564,
+      "sha256": "3d0f172cf226696212b7f5cc2140cbdd0d970e210b2c257a9ac969ca70e65d2f",
+      "repository": "client",
+      "relativePath": "src/modules/model-content/resolve-documentation-assets.ts"
+    },
+    {
+      "path": "/Users/wr/.codex/worktrees/integrate-model-release/oneaster-client/src/modules/model-content/variant-inputs.ts",
+      "bytes": 8129,
+      "sha256": "88ce46db672b86a6fbd19ba88d6015a7452972d6be302d62588ec214f099983b",
+      "repository": "client",
+      "relativePath": "src/modules/model-content/variant-inputs.ts"
+    },
+    {
+      "path": "/Users/wr/.codex/worktrees/platform-data/oneaster-cms/releases/2026-10-23.1/manifest.json",
+      "bytes": 5765,
+      "sha256": "48f4e0ada509dde72e1c1a129916efc2ff50bec5c84c281cbb4195821643d46b",
+      "repository": "cms",
+      "relativePath": "releases/2026-10-23.1/manifest.json"
+    },
+    {
+      "path": "/Users/wr/.codex/worktrees/platform-data/oneaster-cms/scripts/fixtures/model-documentation-migration-copy.v1.json",
+      "bytes": 23370,
+      "sha256": "bfcf9fe7e9cdf809a523bf31487e27b84cf46841fb1537423888ecff16fa26fa",
+      "repository": "cms",
+      "relativePath": "scripts/fixtures/model-documentation-migration-copy.v1.json"
+    },
+    {
+      "path": "/Users/wr/.codex/worktrees/platform-data/oneaster-cms/scripts/model-release/normalize.ts",
+      "bytes": 7817,
+      "sha256": "7b05062678185ae9f3193db1a316debd9695120f2236a7e6071023bee058abfe",
+      "repository": "cms",
+      "relativePath": "scripts/model-release/normalize.ts"
+    },
+    {
+      "path": "/Users/wr/.codex/worktrees/platform-data/oneaster-cms/src/modules/model-content/index.ts",
+      "bytes": 860,
+      "sha256": "5c0283df5a3ef858f208f655a46167e8cff1fd54e3854543ba557076f466ab55",
+      "repository": "cms",
+      "relativePath": "src/modules/model-content/index.ts"
+    },
+    {
+      "path": "/Users/wr/.codex/worktrees/platform-data/oneaster-cms/src/modules/model-content/model-content-value.ts",
+      "bytes": 503,
+      "sha256": "7fd11ce081757c418d8edcbfbacd420b3ac6664a0f8ed51ec000ae86ac6422dd",
+      "repository": "cms",
+      "relativePath": "src/modules/model-content/model-content-value.ts"
+    },
+    {
+      "path": "/Users/wr/.codex/worktrees/platform-data/oneaster-cms/src/modules/model-content/model-page-binding.ts",
+      "bytes": 1291,
+      "sha256": "3769dcb6a442ea356ead74923e96af51ff9ea3e76137b8e79ceb6a81c314f142",
+      "repository": "cms",
+      "relativePath": "src/modules/model-content/model-page-binding.ts"
+    },
+    {
+      "path": "/Users/wr/.codex/worktrees/platform-data/oneaster-cms/src/modules/model-content/model-page-document.ts",
+      "bytes": 5347,
+      "sha256": "69ef885d8f32ca48b3bd5b701cd84a67584c1847530c262bacf236db93968558",
+      "repository": "cms",
+      "relativePath": "src/modules/model-content/model-page-document.ts"
+    },
+    {
+      "path": "/Users/wr/.codex/worktrees/platform-data/oneaster-cms/src/modules/model-content/model-page-projection.ts",
+      "bytes": 6491,
+      "sha256": "12fdf5ffea1be90204d2a67feb3e4eadc8caf17a0de022b1680501dc5f7b2db2",
+      "repository": "cms",
+      "relativePath": "src/modules/model-content/model-page-projection.ts"
+    },
+    {
+      "path": "/Users/wr/.codex/worktrees/platform-data/oneaster-cms/src/modules/model-content/model-page-rules.ts",
+      "bytes": 23707,
+      "sha256": "e58daae46ed621b7d8577f72ef871e36982e51bc954bd7bb44b696db413b1a90",
+      "repository": "cms",
+      "relativePath": "src/modules/model-content/model-page-rules.ts"
+    },
+    {
+      "path": "/Users/wr/.codex/worktrees/platform-data/oneaster-cms/src/modules/model-content/model-page-types.ts",
+      "bytes": 4060,
+      "sha256": "0cac8df1536ab19b628d616d81b9b0a68236f271b2bad3cae88bdcc63cc2256f",
+      "repository": "cms",
+      "relativePath": "src/modules/model-content/model-page-types.ts"
+    },
+    {
+      "path": "/Users/wr/.codex/worktrees/platform-data/oneaster-cms/src/modules/model-content/model-playground-json.ts",
+      "bytes": 1496,
+      "sha256": "2642a1cfc0ca19dea8fad0816af8901c8c6e0a43720bc9a38d182a2e4ecbd024",
+      "repository": "cms",
+      "relativePath": "src/modules/model-content/model-playground-json.ts"
+    },
+    {
+      "path": "/Users/wr/.codex/worktrees/platform-data/oneaster-cms/src/modules/model-content/model-variant-constraints.ts",
+      "bytes": 9031,
+      "sha256": "c40ed3b33f375a220d2967b003cecf115958508b885d7b4f3df5fb65a424810b",
+      "repository": "cms",
+      "relativePath": "src/modules/model-content/model-variant-constraints.ts"
+    }
+  ],
+  "dataHashes": [
+    {
+      "path": "/Users/wr/.codex/worktrees/platform-data/oneaster-cms/releases/2026-10-23.1/content/en.json",
+      "bytes": 580959,
+      "sha256": "ae1476b73911a8e4458143fdfac8695b431b12289a488c63c641ca0ce956bcd9",
+      "relativePath": "releases/2026-10-23.1/content/en.json"
+    },
+    {
+      "path": "/Users/wr/.codex/worktrees/platform-data/oneaster-cms/releases/2026-10-23.1/content/zh.json",
+      "bytes": 562662,
+      "sha256": "6616bad3db1e3a2b6aa4f4e6ca8e3abd2296424d6175765d7dff59a3421f2e5c",
+      "relativePath": "releases/2026-10-23.1/content/zh.json"
+    },
+    {
+      "path": "/Users/wr/.codex/worktrees/platform-data/oneaster-cms/releases/2026-10-23.1/content/zh-TW.json",
+      "bytes": 564210,
+      "sha256": "9288ac2231c70f631b71989bafa7d1ed0b24476c6ad4f33c9219390687c07919",
+      "relativePath": "releases/2026-10-23.1/content/zh-TW.json"
+    },
+    {
+      "path": "/Users/wr/.codex/worktrees/platform-data/oneaster-cms/releases/2026-10-23.1/content/ja.json",
+      "bytes": 632900,
+      "sha256": "24dab15930bf7b905cbd806877a7fc8d82c33ebdeb92e583fa0a6474344e94cf",
+      "relativePath": "releases/2026-10-23.1/content/ja.json"
+    },
+    {
+      "path": "/Users/wr/.codex/worktrees/platform-data/oneaster-cms/releases/2026-10-23.1/content/ko.json",
+      "bytes": 616322,
+      "sha256": "e579e50351c4d506092099aebda4038e64dfd5c052898e4ad8b84c283ffdb3c8",
+      "relativePath": "releases/2026-10-23.1/content/ko.json"
+    },
+    {
+      "path": "/Users/wr/.codex/worktrees/platform-data/oneaster-cms/releases/2026-10-23.1/content/de.json",
+      "bytes": 609759,
+      "sha256": "2659c9fe046611526f01e30dca10a0e000ef605c053de09ea21fc126ecca2c1d",
+      "relativePath": "releases/2026-10-23.1/content/de.json"
+    },
+    {
+      "path": "/Users/wr/.codex/worktrees/platform-data/oneaster-cms/releases/2026-10-23.1/content/fr.json",
+      "bytes": 624110,
+      "sha256": "b562c17c681bc9ba96f94db71f69e29b89f4465a0d0f36a351de84e59c627b28",
+      "relativePath": "releases/2026-10-23.1/content/fr.json"
+    },
+    {
+      "path": "/Users/wr/.codex/worktrees/platform-data/oneaster-cms/releases/2026-10-23.1/content/es.json",
+      "bytes": 609719,
+      "sha256": "6075792cc2a79374de568ec0426f3a864402bec3ba9b95b34ae1905d37cb469d",
+      "relativePath": "releases/2026-10-23.1/content/es.json"
+    },
+    {
+      "path": "/Users/wr/.codex/worktrees/platform-data/oneaster-cms/releases/2026-10-23.1/content/pt.json",
+      "bytes": 605605,
+      "sha256": "0bdf9d2df30de9c7dc0cecda0eb4d0b500e4816dab81dd9eb85ed091559472b7",
+      "relativePath": "releases/2026-10-23.1/content/pt.json"
+    },
+    {
+      "path": "/Users/wr/.codex/worktrees/platform-data/oneaster-cms/releases/2026-10-23.1/content/ru.json",
+      "bytes": 762128,
+      "sha256": "63839a8010ce8102a655797dded90dd46c4afb143048cbe3c056c6c4eaa33733",
+      "relativePath": "releases/2026-10-23.1/content/ru.json"
+    },
+    {
+      "path": "/Users/wr/.codex/worktrees/platform-data/oneaster-cms/releases/2026-10-23.1/content/ar.json",
+      "bytes": 683279,
+      "sha256": "887673078eba8481951df0d4a616fab4e4cff0129cabecc23f34725d5e0c805b",
+      "relativePath": "releases/2026-10-23.1/content/ar.json"
+    },
+    {
+      "path": "/Users/wr/.codex/worktrees/platform-data/oneaster-cms/releases/2026-10-23.1/content/id.json",
+      "bytes": 593090,
+      "sha256": "771c00756e902918b41b366584bd6135e474ac0796d7486bfe783e2500af6de6",
+      "relativePath": "releases/2026-10-23.1/content/id.json"
+    },
+    {
+      "path": "/Users/wr/.codex/worktrees/platform-data/oneaster-cms/releases/2026-10-23.1/content/it.json",
+      "bytes": 609352,
+      "sha256": "053e2df915f68a4214a04e38fdf3b3ea49c125f765ec7bd30df7c04b1d7771a0",
+      "relativePath": "releases/2026-10-23.1/content/it.json"
+    },
+    {
+      "path": "/Users/wr/.codex/worktrees/platform-data/oneaster-cms/releases/2026-10-23.1/content/nl.json",
+      "bytes": 601166,
+      "sha256": "5addcc8314d805b0fd21a4b8a364e714d0d877651a6bf552fa809a43823c8f00",
+      "relativePath": "releases/2026-10-23.1/content/nl.json"
+    },
+    {
+      "path": "/Users/wr/.codex/worktrees/platform-data/oneaster-cms/releases/2026-10-23.1/content/pl.json",
+      "bytes": 601598,
+      "sha256": "e2c1b77b04605cd4cf127b60b2fb31694163996d364218294e2dd69d9a49817b",
+      "relativePath": "releases/2026-10-23.1/content/pl.json"
+    },
+    {
+      "path": "/Users/wr/.codex/worktrees/platform-data/oneaster-cms/releases/2026-10-23.1/content/tr.json",
+      "bytes": 611328,
+      "sha256": "394565305d1b739eee90fe758fdcd4bc7ec00a5854054d235662a1f4a000aad1",
+      "relativePath": "releases/2026-10-23.1/content/tr.json"
+    },
+    {
+      "path": "/Users/wr/.codex/worktrees/platform-data/oneaster-cms/releases/2026-10-23.1/content/hi.json",
+      "bytes": 850896,
+      "sha256": "603a8149adb612ab48c48e298f0d8d9cffee567d0f429a5709ec2d13941444a7",
+      "relativePath": "releases/2026-10-23.1/content/hi.json"
+    },
+    {
+      "path": "/Users/wr/.codex/worktrees/platform-data/oneaster-cms/releases/2026-10-23.1/content/vi.json",
+      "bytes": 641014,
+      "sha256": "254c96e053ba90fce1ff03e6b5c414d559cd8859accadec04475aa6f28c06e19",
+      "relativePath": "releases/2026-10-23.1/content/vi.json"
+    }
+  ]
+}

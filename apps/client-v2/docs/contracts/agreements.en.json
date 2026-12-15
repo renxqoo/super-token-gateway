@@ -1,0 +1,2767 @@
+{
+  "cookie": {
+    "slug": "cookie",
+    "title": "Cookie Policy",
+    "lastUpdated": "2026-11-09",
+    "contentLocales": ["en"],
+    "content": {
+      "version": 1,
+      "children": [
+        {
+          "type": "paragraph",
+          "children": [
+            {
+              "type": "text",
+              "text": "This policy describes cookies and similar browser technologies on "
+            },
+            {
+              "type": "link",
+              "url": "https://oneaster.ai",
+              "children": [
+                {
+                  "type": "text",
+                  "text": "oneaster.ai"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": ". OneAster is operated by HONG KONG QUANSHUI TECH LIMITED, incorporated in Hong Kong with Business Registration No. 81447984."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "children": [
+            {
+              "type": "text",
+              "text": "Optional services, advertising attribution, and their listed identifiers apply only when the corresponding provider or feature is configured and enabled. Listing a provider or identifier does not mean that it is currently in use. We enable optional analytics and advertising only with the relevant notice and choice controls."
+            }
+          ]
+        },
+        {
+          "type": "heading",
+          "level": 2,
+          "children": [
+            {
+              "type": "text",
+              "text": "Your consent"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "children": [
+            {
+              "type": "text",
+              "text": "Optional analytics and advertising technologies stay off until you give opt-in consent. Where the choice controls offer “Accept all” and “Reject all”, acceptance permits those technologies and rejection keeps them off. Essential storage for security, authentication, core functions, and recording your privacy choice remains available."
+            }
+          ]
+        },
+        {
+          "type": "heading",
+          "level": 2,
+          "children": [
+            {
+              "type": "text",
+              "text": "Technology categories"
+            }
+          ]
+        },
+        {
+          "type": "heading",
+          "level": 3,
+          "children": [
+            {
+              "type": "text",
+              "text": "Essential"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "children": [
+            {
+              "type": "text",
+              "text": "Essential technologies provide authentication, security, preferences, core website functions, and a record of your privacy choice. They remain available and are not used for advertising."
+            }
+          ]
+        },
+        {
+          "type": "heading",
+          "level": 3,
+          "children": [
+            {
+              "type": "text",
+              "text": "Analytics"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "children": [
+            {
+              "type": "text",
+              "text": "Analytics technologies run only after acceptance. Information about page visits, referring pages, devices, and interactions helps us measure and improve the website."
+            }
+          ]
+        },
+        {
+          "type": "heading",
+          "level": 3,
+          "children": [
+            {
+              "type": "text",
+              "text": "Advertising attribution"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "children": [
+            {
+              "type": "text",
+              "text": "Advertising attribution runs only after acceptance. We collect a platform's click identifier from the landing URL when you follow an advertisement. That identifier may accompany registration, OAuth registration, or top-up requests to measure conversions. We collect one identifier for each platform:"
+            }
+          ]
+        },
+        {
+          "type": "list",
+          "kind": "bullet",
+          "children": [
+            {
+              "type": "listItem",
+              "children": [
+                {
+                  "type": "text",
+                  "text": "Google Ads: "
+                },
+                {
+                  "type": "text",
+                  "text": "gclid",
+                  "format": ["code"]
+                },
+                {
+                  "type": "text",
+                  "text": ", "
+                },
+                {
+                  "type": "text",
+                  "text": "wbraid",
+                  "format": ["code"]
+                },
+                {
+                  "type": "text",
+                  "text": ", or "
+                },
+                {
+                  "type": "text",
+                  "text": "gbraid",
+                  "format": ["code"]
+                },
+                {
+                  "type": "text",
+                  "text": "."
+                }
+              ]
+            },
+            {
+              "type": "listItem",
+              "children": [
+                {
+                  "type": "text",
+                  "text": "Microsoft Advertising: "
+                },
+                {
+                  "type": "text",
+                  "text": "msclkid",
+                  "format": ["code"]
+                },
+                {
+                  "type": "text",
+                  "text": "."
+                }
+              ]
+            },
+            {
+              "type": "listItem",
+              "children": [
+                {
+                  "type": "text",
+                  "text": "Meta: "
+                },
+                {
+                  "type": "text",
+                  "text": "fbclid",
+                  "format": ["code"]
+                },
+                {
+                  "type": "text",
+                  "text": "."
+                }
+              ]
+            },
+            {
+              "type": "listItem",
+              "children": [
+                {
+                  "type": "text",
+                  "text": "X (Twitter): "
+                },
+                {
+                  "type": "text",
+                  "text": "twclid",
+                  "format": ["code"]
+                },
+                {
+                  "type": "text",
+                  "text": "."
+                }
+              ]
+            },
+            {
+              "type": "listItem",
+              "children": [
+                {
+                  "type": "text",
+                  "text": "Quora: "
+                },
+                {
+                  "type": "text",
+                  "text": "qclid",
+                  "format": ["code"]
+                },
+                {
+                  "type": "text",
+                  "text": "."
+                }
+              ]
+            },
+            {
+              "type": "listItem",
+              "children": [
+                {
+                  "type": "text",
+                  "text": "Reddit: "
+                },
+                {
+                  "type": "text",
+                  "text": "rdt_cid",
+                  "format": ["code"]
+                },
+                {
+                  "type": "text",
+                  "text": "."
+                }
+              ]
+            },
+            {
+              "type": "listItem",
+              "children": [
+                {
+                  "type": "text",
+                  "text": "OpenAI: "
+                },
+                {
+                  "type": "text",
+                  "text": "oppref",
+                  "format": ["code"]
+                },
+                {
+                  "type": "text",
+                  "text": "."
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "children": [
+            {
+              "type": "text",
+              "text": "Where Google Consent Mode v2 is configured, choosing “Accept all” sets its four signals to “granted”; choosing “Reject all” sets them to “denied”. These signals may support conversion attribution for enabled Google services."
+            }
+          ]
+        },
+        {
+          "type": "heading",
+          "level": 3,
+          "children": [
+            {
+              "type": "text",
+              "text": "Social and referral attribution"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "children": [
+            {
+              "type": "text",
+              "text": "First-party attribution applies to our short links and creator (KOL) campaigns. We collect "
+            },
+            {
+              "type": "text",
+              "text": "utm_source",
+              "format": ["code"]
+            },
+            {
+              "type": "text",
+              "text": ", "
+            },
+            {
+              "type": "text",
+              "text": "utm_medium",
+              "format": ["code"]
+            },
+            {
+              "type": "text",
+              "text": ", "
+            },
+            {
+              "type": "text",
+              "text": "utm_campaign",
+              "format": ["code"]
+            },
+            {
+              "type": "text",
+              "text": ", "
+            },
+            {
+              "type": "text",
+              "text": "utm_content",
+              "format": ["code"]
+            },
+            {
+              "type": "text",
+              "text": ", "
+            },
+            {
+              "type": "text",
+              "text": "utm_term",
+              "format": ["code"]
+            },
+            {
+              "type": "text",
+              "text": ", our short-link click identifier "
+            },
+            {
+              "type": "text",
+              "text": "sclid",
+              "format": ["code"]
+            },
+            {
+              "type": "text",
+              "text": ", the landing page, and the referring page URL. These values are stored locally and accompany registration so we can identify the campaign that brought you to the website."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "children": [
+            {
+              "type": "text",
+              "text": "Only short-link arrivals also receive a random visitor identifier. It lets us count model-page visits before registration against the campaign. These values remain first-party: we neither set cross-site cookies nor identify visitors across other websites for this attribution. It therefore operates independently of the advertising consent choice above."
+            }
+          ]
+        },
+        {
+          "type": "heading",
+          "level": 2,
+          "children": [
+            {
+              "type": "text",
+              "text": "Optional providers"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "children": [
+            {
+              "type": "text",
+              "text": "The services below load only after consent and only if the corresponding service is configured on our website."
+            }
+          ]
+        },
+        {
+          "type": "heading",
+          "level": 3,
+          "children": [
+            {
+              "type": "text",
+              "text": "Google Analytics 4 and Google Ads"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "children": [
+            {
+              "type": "text",
+              "text": "For analytics and conversion measurement, these services may process visited URLs, referrers, device and browser details, approximate location, interactions, and identifiers including "
+            },
+            {
+              "type": "text",
+              "text": "_ga",
+              "format": ["code"]
+            },
+            {
+              "type": "text",
+              "text": " and advertising click identifiers."
+            }
+          ]
+        },
+        {
+          "type": "list",
+          "kind": "bullet",
+          "children": [
+            {
+              "type": "listItem",
+              "children": [
+                {
+                  "type": "link",
+                  "url": "https://policies.google.com/privacy",
+                  "children": [
+                    {
+                      "type": "text",
+                      "text": "Google Privacy"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "listItem",
+              "children": [
+                {
+                  "type": "link",
+                  "url": "https://adssettings.google.com/",
+                  "children": [
+                    {
+                      "type": "text",
+                      "text": "Google Ads settings"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "listItem",
+              "children": [
+                {
+                  "type": "link",
+                  "url": "https://tools.google.com/dlpage/gaoptout",
+                  "children": [
+                    {
+                      "type": "text",
+                      "text": "Google Analytics opt-out"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "heading",
+          "level": 3,
+          "children": [
+            {
+              "type": "text",
+              "text": "Microsoft Clarity"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "children": [
+            {
+              "type": "text",
+              "text": "Clarity provides interaction analysis, heatmaps, and session recordings. After consent it may use identifiers including "
+            },
+            {
+              "type": "text",
+              "text": "_clck",
+              "format": ["code"]
+            },
+            {
+              "type": "text",
+              "text": " and "
+            },
+            {
+              "type": "text",
+              "text": "_clsk",
+              "format": ["code"]
+            },
+            {
+              "type": "text",
+              "text": "."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "children": [
+            {
+              "type": "link",
+              "url": "https://privacy.microsoft.com/privacystatement",
+              "children": [
+                {
+                  "type": "text",
+                  "text": "Microsoft Privacy"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "heading",
+          "level": 3,
+          "children": [
+            {
+              "type": "text",
+              "text": "Pageview Analytics"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "children": [
+            {
+              "type": "text",
+              "text": "After consent, a script hosted at "
+            },
+            {
+              "type": "text",
+              "text": "app.pageview.app",
+              "format": ["code"]
+            },
+            {
+              "type": "text",
+              "text": " may measure page views. It may process the visited page, referrer, device, browser, and request metadata."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "children": [
+            {
+              "type": "link",
+              "url": "https://pageview.app/",
+              "children": [
+                {
+                  "type": "text",
+                  "text": "Pageview website"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "heading",
+          "level": 3,
+          "children": [
+            {
+              "type": "text",
+              "text": "OpenPanel"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "children": [
+            {
+              "type": "text",
+              "text": "After consent, OpenPanel may receive page views, custom events, referral or campaign details, and account identifiers and profile properties we supply for signed-in users."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "children": [
+            {
+              "type": "link",
+              "url": "https://openpanel.dev/privacy",
+              "children": [
+                {
+                  "type": "text",
+                  "text": "OpenPanel Privacy"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "heading",
+          "level": 3,
+          "children": [
+            {
+              "type": "text",
+              "text": "Advertising platform pixels"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "children": [
+            {
+              "type": "text",
+              "text": "Where the corresponding service is enabled, conversion pixels may load following consent for Microsoft Advertising (UET), Meta, X (Twitter), Quora, Reddit, and OpenAI. They may receive page views, visited pages, device and browser details, account-registration events, and completed top-up events. A top-up event includes the order value. Platforms may create their own cookies or other browser storage. OpenAI keeps click and browser references in the first-party cookies "
+            },
+            {
+              "type": "text",
+              "text": "__oppref",
+              "format": ["code"]
+            },
+            {
+              "type": "text",
+              "text": " and "
+            },
+            {
+              "type": "text",
+              "text": "__obref",
+              "format": ["code"]
+            },
+            {
+              "type": "text",
+              "text": "."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "children": [
+            {
+              "type": "text",
+              "text": "Where permitted under the advertising-sharing rules in our "
+            },
+            {
+              "type": "link",
+              "url": "/en/legal/privacy",
+              "children": [
+                {
+                  "type": "text",
+                  "text": "Privacy Policy"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": ", we may send these platforms and Criteo an SHA-256 hash of your email address, either through the browser or from our servers, to match conversions to their users. We do not send a readable email address or your phone number."
+            }
+          ]
+        },
+        {
+          "type": "heading",
+          "level": 3,
+          "children": [
+            {
+              "type": "text",
+              "text": "Criteo"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "children": [
+            {
+              "type": "text",
+              "text": "The Criteo OneTag runs only following consent. It may receive visited pages, viewed products (AI models), device and browser details, and approximate location. Its cookies or other storage, such as "
+            },
+            {
+              "type": "text",
+              "text": "cto_bundle",
+              "format": ["code"]
+            },
+            {
+              "type": "text",
+              "text": ", support advertising measurement and personalisation, including advertisements on partner websites and in ChatGPT."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "children": [
+            {
+              "type": "text",
+              "text": "Where permitted, Criteo may also receive a hashed email address and an account-derived pseudonymous identifier from the browser or our servers for cross-device recognition and top-up measurement. Criteo identification is not used for visitors in the European Economic Area, United Kingdom, or Switzerland."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "children": [
+            {
+              "type": "link",
+              "url": "https://www.criteo.com/privacy/",
+              "children": [
+                {
+                  "type": "text",
+                  "text": "Criteo Privacy"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "heading",
+          "level": 2,
+          "children": [
+            {
+              "type": "text",
+              "text": "Browser storage and identifiers"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "children": [
+            {
+              "type": "text",
+              "text": "The entries below apply where the corresponding storage feature is enabled."
+            }
+          ]
+        },
+        {
+          "type": "list",
+          "kind": "bullet",
+          "children": [
+            {
+              "type": "listItem",
+              "children": [
+                {
+                  "type": "text",
+                  "text": "oneaster_privacy_consent",
+                  "format": ["code"]
+                },
+                {
+                  "type": "text",
+                  "text": ": essential local storage recording acceptance or rejection so the website can follow your choice."
+                }
+              ]
+            },
+            {
+              "type": "listItem",
+              "children": [
+                {
+                  "type": "text",
+                  "text": "oneaster_ad_click",
+                  "format": ["code"]
+                },
+                {
+                  "type": "text",
+                  "text": ": optional local storage created after consent. It retains the advertising click identifier and landing details for up to 90 days to attribute a later registration or top-up."
+                }
+              ]
+            },
+            {
+              "type": "listItem",
+              "children": [
+                {
+                  "type": "text",
+                  "text": "oneaster_social_attr",
+                  "format": ["code"]
+                },
+                {
+                  "type": "text",
+                  "text": ": first-party local storage retaining "
+                },
+                {
+                  "type": "text",
+                  "text": "utm_*",
+                  "format": ["code"]
+                },
+                {
+                  "type": "text",
+                  "text": " campaign values, "
+                },
+                {
+                  "type": "text",
+                  "text": "sclid",
+                  "format": ["code"]
+                },
+                {
+                  "type": "text",
+                  "text": ", landing path, and referrer for up to 90 days to attribute a later registration. It has no cross-site identifiers, is not used for cross-site tracking, and does not depend on advertising consent."
+                }
+              ]
+            },
+            {
+              "type": "listItem",
+              "children": [
+                {
+                  "type": "text",
+                  "text": "oneaster_vid",
+                  "format": ["code"]
+                },
+                {
+                  "type": "text",
+                  "text": ": first-party local storage created only for short-link arrivals. A random visitor identifier accompanies model-page views and registration to measure campaign visits and registrations. It does not contain your name or email address, is deleted with "
+                },
+                {
+                  "type": "text",
+                  "text": "oneaster_social_attr",
+                  "format": ["code"]
+                },
+                {
+                  "type": "text",
+                  "text": " after 90 days, is not used for cross-site tracking, and does not depend on advertising consent."
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "children": [
+            {
+              "type": "text",
+              "text": "Optional providers can create their own cookies or other storage after consent. The providers control their names and lifetimes, which can change. Examples include "
+            },
+            {
+              "type": "text",
+              "text": "_ga",
+              "format": ["code"]
+            },
+            {
+              "type": "text",
+              "text": ", "
+            },
+            {
+              "type": "text",
+              "text": "_clck",
+              "format": ["code"]
+            },
+            {
+              "type": "text",
+              "text": ", "
+            },
+            {
+              "type": "text",
+              "text": "_clsk",
+              "format": ["code"]
+            },
+            {
+              "type": "text",
+              "text": ", "
+            },
+            {
+              "type": "text",
+              "text": "__oppref",
+              "format": ["code"]
+            },
+            {
+              "type": "text",
+              "text": ", "
+            },
+            {
+              "type": "text",
+              "text": "__obref",
+              "format": ["code"]
+            },
+            {
+              "type": "text",
+              "text": ", and "
+            },
+            {
+              "type": "text",
+              "text": "cto_bundle",
+              "format": ["code"]
+            },
+            {
+              "type": "text",
+              "text": "."
+            }
+          ]
+        },
+        {
+          "type": "heading",
+          "level": 2,
+          "children": [
+            {
+              "type": "text",
+              "text": "How your choice works"
+            }
+          ]
+        },
+        {
+          "type": "list",
+          "kind": "bullet",
+          "children": [
+            {
+              "type": "listItem",
+              "children": [
+                {
+                  "type": "text",
+                  "text": "Until a choice is made, optional analytics scripts do not load, and advertising click identifiers are neither stored nor sent."
+                }
+              ]
+            },
+            {
+              "type": "listItem",
+              "children": [
+                {
+                  "type": "text",
+                  "text": "Where offered, “Accept all” permits the enabled optional analytics and advertising technologies described here; “Reject all” keeps them off."
+                }
+              ]
+            },
+            {
+              "type": "listItem",
+              "children": [
+                {
+                  "type": "text",
+                  "text": "Where provided, “Cookie settings” and “Do Not Sell or Share My Personal Information” let you change or withdraw your choice. Withdrawal stops new optional analytics collection and advertising sharing. You can also contact support@oneaster.ai to withdraw consent or opt out."
+                }
+              ]
+            },
+            {
+              "type": "listItem",
+              "children": [
+                {
+                  "type": "text",
+                  "text": "A browser Global Privacy Control signal is treated as rejection of optional analytics and advertising."
+                }
+              ]
+            },
+            {
+              "type": "listItem",
+              "children": [
+                {
+                  "type": "text",
+                  "text": "Browser settings let you clear existing cookies and local storage, including advertising identifiers, or block storage. Blocking essential storage can impair sign-in and core functions."
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "heading",
+          "level": 2,
+          "children": [
+            {
+              "type": "text",
+              "text": "Retention"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "children": [
+            {
+              "type": "text",
+              "text": "Where recorded, your privacy choice remains until you change it, clear storage, or a policy-version change requires a new choice. Browser-held advertising click details are retained for no longer than 90 days. Providers determine retention for the data they control through their settings and policies."
+            }
+          ]
+        },
+        {
+          "type": "heading",
+          "level": 2,
+          "children": [
+            {
+              "type": "text",
+              "text": "Providers and international processing"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "children": [
+            {
+              "type": "text",
+              "text": "Following consent, enabled providers may process information for us or under their own terms. Processing may take place outside your country. Their linked privacy notices explain their practices and safeguards."
+            }
+          ]
+        },
+        {
+          "type": "heading",
+          "level": 2,
+          "children": [
+            {
+              "type": "text",
+              "text": "Policy updates"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "children": [
+            {
+              "type": "text",
+              "text": "Changes to technologies, providers, or legal requirements can lead to revisions. A material revision may cause the consent banner to be shown again. The revision date appears above."
+            }
+          ]
+        },
+        {
+          "type": "heading",
+          "level": 2,
+          "children": [
+            {
+              "type": "text",
+              "text": "Contact"
+            }
+          ]
+        },
+        {
+          "type": "list",
+          "kind": "bullet",
+          "children": [
+            {
+              "type": "listItem",
+              "children": [
+                {
+                  "type": "text",
+                  "text": "Operator: HONG KONG QUANSHUI TECH LIMITED"
+                }
+              ]
+            },
+            {
+              "type": "listItem",
+              "children": [
+                {
+                  "type": "text",
+                  "text": "Business Registration No.: 81447984"
+                }
+              ]
+            },
+            {
+              "type": "listItem",
+              "children": [
+                {
+                  "type": "text",
+                  "text": "Contact address: RM 18, 2/F, TUSPARK, 118 WAI YIP ST, KWUN TONG, HONG KONG"
+                }
+              ]
+            },
+            {
+              "type": "listItem",
+              "children": [
+                {
+                  "type": "text",
+                  "text": "Email: support@oneaster.ai"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "children": [
+            {
+              "type": "text",
+              "text": "For more about personal information, see the "
+            },
+            {
+              "type": "link",
+              "url": "/en/legal/privacy",
+              "children": [
+                {
+                  "type": "text",
+                  "text": "Privacy Policy"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": "."
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "privacy": {
+    "slug": "privacy",
+    "title": "Privacy Policy",
+    "lastUpdated": "2026-11-09",
+    "contentLocales": ["en"],
+    "content": {
+      "version": 1,
+      "children": [
+        {
+          "type": "heading",
+          "level": 2,
+          "children": [
+            {
+              "type": "text",
+              "text": "Introduction"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "children": [
+            {
+              "type": "text",
+              "text": "This policy explains how OneAster handles personal information when you visit "
+            },
+            {
+              "type": "link",
+              "url": "https://oneaster.ai",
+              "children": [
+                {
+                  "type": "text",
+                  "text": "oneaster.ai"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " or use our unified AI API platform. It also describes your privacy rights and the protections provided by law."
+            }
+          ]
+        },
+        {
+          "type": "heading",
+          "level": 2,
+          "children": [
+            {
+              "type": "text",
+              "text": "Responsible company"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "children": [
+            {
+              "type": "text",
+              "text": "OneAster is operated by HONG KONG QUANSHUI TECH LIMITED, incorporated in Hong Kong with Business Registration No. 81447984. The company acts as the controller responsible for your personal data. References to “we”, “us”, and “our” mean that company."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "children": [
+            {
+              "type": "text",
+              "text": "Questions about this policy or our privacy practices can be sent to support@oneaster.ai."
+            }
+          ]
+        },
+        {
+          "type": "heading",
+          "level": 2,
+          "children": [
+            {
+              "type": "text",
+              "text": "Information we collect"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "children": [
+            {
+              "type": "text",
+              "text": "We may collect, use, retain, and transfer the following categories of personal information:"
+            }
+          ]
+        },
+        {
+          "type": "list",
+          "kind": "bullet",
+          "children": [
+            {
+              "type": "listItem",
+              "children": [
+                {
+                  "type": "text",
+                  "text": "Identity information: first name, last name, username, or developer identifier."
+                }
+              ]
+            },
+            {
+              "type": "listItem",
+              "children": [
+                {
+                  "type": "text",
+                  "text": "Contact information: email address and organisation details."
+                }
+              ]
+            },
+            {
+              "type": "listItem",
+              "children": [
+                {
+                  "type": "text",
+                  "text": "Technical information: IP address, browser type and version, time-zone setting and location, operating system, and platform."
+                }
+              ]
+            },
+            {
+              "type": "listItem",
+              "children": [
+                {
+                  "type": "text",
+                  "text": "Usage information: how you use the website and API services, including the AI models you access."
+                }
+              ]
+            },
+            {
+              "type": "listItem",
+              "children": [
+                {
+                  "type": "text",
+                  "text": "API information: API keys, request logs, usage measurements, and billing information."
+                }
+              ]
+            },
+            {
+              "type": "listItem",
+              "children": [
+                {
+                  "type": "text",
+                  "text": "Credits and transaction information: Credits balance, consumption records, top-ups, and order history. Credits are virtual service units for AI services, rather than a fiat-currency balance; they cannot be withdrawn and do not earn interest. See the "
+                },
+                {
+                  "type": "link",
+                  "url": "/en/legal/terms",
+                  "children": [
+                    {
+                      "type": "text",
+                      "text": "Terms of Service"
+                    }
+                  ]
+                },
+                {
+                  "type": "text",
+                  "text": "."
+                }
+              ]
+            },
+            {
+              "type": "listItem",
+              "children": [
+                {
+                  "type": "text",
+                  "text": "Content information: prompts, inputs, and generated outputs from AI models accessed through the API."
+                }
+              ]
+            },
+            {
+              "type": "listItem",
+              "children": [
+                {
+                  "type": "text",
+                  "text": "Marketing information: how you reach the website, including advertising click identifiers and campaign parameters, and, where permitted, whether an advertisement leads to registration or a top-up."
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "heading",
+          "level": 2,
+          "children": [
+            {
+              "type": "text",
+              "text": "How information is used"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "children": [
+            {
+              "type": "text",
+              "text": "We use personal information only where the law permits. The usual purposes are to:"
+            }
+          ]
+        },
+        {
+          "type": "list",
+          "kind": "bullet",
+          "children": [
+            {
+              "type": "listItem",
+              "children": [
+                {
+                  "type": "text",
+                  "text": "Provide and maintain the unified AI API platform and its services."
+                }
+              ]
+            },
+            {
+              "type": "listItem",
+              "children": [
+                {
+                  "type": "text",
+                  "text": "Process API requests and deliver AI responses for chat, image generation, and video generation."
+                }
+              ]
+            },
+            {
+              "type": "listItem",
+              "children": [
+                {
+                  "type": "text",
+                  "text": "Administer API keys and authenticate requests."
+                }
+              ]
+            },
+            {
+              "type": "listItem",
+              "children": [
+                {
+                  "type": "text",
+                  "text": "Monitor API consumption, enforce rate limits, and calculate charges."
+                }
+              ]
+            },
+            {
+              "type": "listItem",
+              "children": [
+                {
+                  "type": "text",
+                  "text": "Administer Credits, calculate service consumption, and process top-ups. The Credits needed for a model or channel may change dynamically."
+                }
+              ]
+            },
+            {
+              "type": "listItem",
+              "children": [
+                {
+                  "type": "text",
+                  "text": "Notify you of service changes, API updates, or newly available models."
+                }
+              ]
+            },
+            {
+              "type": "listItem",
+              "children": [
+                {
+                  "type": "text",
+                  "text": "Provide customer and developer support."
+                }
+              ]
+            },
+            {
+              "type": "listItem",
+              "children": [
+                {
+                  "type": "text",
+                  "text": "Analyse information to improve the service and API performance."
+                }
+              ]
+            },
+            {
+              "type": "listItem",
+              "children": [
+                {
+                  "type": "text",
+                  "text": "Identify, prevent, and address technical problems, abuse, and security threats."
+                }
+              ]
+            },
+            {
+              "type": "listItem",
+              "children": [
+                {
+                  "type": "text",
+                  "text": "Measure advertising results and help advertising partners show relevant advertisements, as explained below."
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "heading",
+          "level": 2,
+          "children": [
+            {
+              "type": "text",
+              "text": "Sharing with advertising partners"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "children": [
+            {
+              "type": "text",
+              "text": "Where configured and enabled, we may work with Criteo, Microsoft Advertising, Meta, and Reddit to measure registrations and top-ups attributable to advertisements and improve ad delivery. Criteo may place our advertisements on websites and applications in its partner network, including ChatGPT."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "children": [
+            {
+              "type": "text",
+              "text": "The rules below apply only to optional advertising services enabled with the relevant notice and choice controls. Listing a partner does not mean that it is currently in use."
+            }
+          ]
+        },
+        {
+          "type": "heading",
+          "level": 3,
+          "children": [
+            {
+              "type": "text",
+              "text": "Information shared"
+            }
+          ]
+        },
+        {
+          "type": "list",
+          "kind": "bullet",
+          "children": [
+            {
+              "type": "listItem",
+              "children": [
+                {
+                  "type": "text",
+                  "text": "An SHA-256 hash of your email address, sent instead of the plaintext address for matching with information held by advertising partners. A hashed email address remains pseudonymous personal information."
+                }
+              ]
+            },
+            {
+              "type": "listItem",
+              "children": [
+                {
+                  "type": "text",
+                  "text": "An account-derived pseudonymous identifier to recognise the same visitor between our website and our servers."
+                }
+              ]
+            },
+            {
+              "type": "listItem",
+              "children": [
+                {
+                  "type": "text",
+                  "text": "The pages and AI models you view."
+                }
+              ]
+            },
+            {
+              "type": "listItem",
+              "children": [
+                {
+                  "type": "text",
+                  "text": "Registration or completed top-up events and their times; top-up events include the order reference, amount, and currency."
+                }
+              ]
+            },
+            {
+              "type": "listItem",
+              "children": [
+                {
+                  "type": "text",
+                  "text": "Event-time technical details: IP address, browser user agent, and page URL."
+                }
+              ]
+            },
+            {
+              "type": "listItem",
+              "children": [
+                {
+                  "type": "text",
+                  "text": "Advertising click identifiers or campaign parameters, where available."
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "children": [
+            {
+              "type": "text",
+              "text": "Information may be transmitted through partner tags in your browser or directly from our servers when the payment provider confirms a top-up."
+            }
+          ]
+        },
+        {
+          "type": "heading",
+          "level": 3,
+          "children": [
+            {
+              "type": "text",
+              "text": "When sharing takes place"
+            }
+          ]
+        },
+        {
+          "type": "list",
+          "kind": "bullet",
+          "children": [
+            {
+              "type": "listItem",
+              "children": [
+                {
+                  "type": "text",
+                  "text": "In all locations, sharing occurs only after you give opt-in consent through the choice controls provided for the service, such as “Accept all”."
+                }
+              ]
+            },
+            {
+              "type": "listItem",
+              "children": [
+                {
+                  "type": "text",
+                  "text": "Criteo does not receive hashed email addresses or account-derived identifiers for visitors in the European Economic Area, United Kingdom, or Switzerland."
+                }
+              ]
+            },
+            {
+              "type": "listItem",
+              "children": [
+                {
+                  "type": "text",
+                  "text": "Where provided, you can withdraw consent through “Reject all” in Cookie settings or the “Do Not Sell or Share My Personal Information” control. You can also contact support@oneaster.ai. A browser Global Privacy Control signal is treated as an opt-out of advertising sharing."
+                }
+              ]
+            },
+            {
+              "type": "listItem",
+              "children": [
+                {
+                  "type": "text",
+                  "text": "Opting out or withdrawing consent stops new information from being shared with advertising partners."
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "children": [
+            {
+              "type": "text",
+              "text": "Passwords, API keys, payment card details, and AI prompts, inputs, and outputs are not shared with advertising partners."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "children": [
+            {
+              "type": "text",
+              "text": "Partners process information under their own policies: "
+            },
+            {
+              "type": "link",
+              "url": "https://www.criteo.com/privacy/",
+              "children": [
+                {
+                  "type": "text",
+                  "text": "Criteo"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": ", "
+            },
+            {
+              "type": "link",
+              "url": "https://privacy.microsoft.com/privacystatement",
+              "children": [
+                {
+                  "type": "text",
+                  "text": "Microsoft"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": ", "
+            },
+            {
+              "type": "link",
+              "url": "https://www.facebook.com/privacy/policy/",
+              "children": [
+                {
+                  "type": "text",
+                  "text": "Meta"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": ", and "
+            },
+            {
+              "type": "link",
+              "url": "https://www.reddit.com/policies/privacy-policy",
+              "children": [
+                {
+                  "type": "text",
+                  "text": "Reddit"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": ". Their processing may take place outside your country of residence."
+            }
+          ]
+        },
+        {
+          "type": "heading",
+          "level": 2,
+          "children": [
+            {
+              "type": "text",
+              "text": "Data security"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "children": [
+            {
+              "type": "text",
+              "text": "We use appropriate measures to protect personal information against accidental loss, alteration, disclosure, or unauthorised use or access. Access is restricted to employees, agents, contractors, and other third parties with a business need for it."
+            }
+          ]
+        },
+        {
+          "type": "heading",
+          "level": 2,
+          "children": [
+            {
+              "type": "text",
+              "text": "Your rights"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "children": [
+            {
+              "type": "text",
+              "text": "Depending on the circumstances, data protection law may give you rights to:"
+            }
+          ]
+        },
+        {
+          "type": "list",
+          "kind": "bullet",
+          "children": [
+            {
+              "type": "listItem",
+              "children": [
+                {
+                  "type": "text",
+                  "text": "Access your personal information."
+                }
+              ]
+            },
+            {
+              "type": "listItem",
+              "children": [
+                {
+                  "type": "text",
+                  "text": "Correct your personal information."
+                }
+              ]
+            },
+            {
+              "type": "listItem",
+              "children": [
+                {
+                  "type": "text",
+                  "text": "Have your personal information erased."
+                }
+              ]
+            },
+            {
+              "type": "listItem",
+              "children": [
+                {
+                  "type": "text",
+                  "text": "Object to processing."
+                }
+              ]
+            },
+            {
+              "type": "listItem",
+              "children": [
+                {
+                  "type": "text",
+                  "text": "Restrict processing."
+                }
+              ]
+            },
+            {
+              "type": "listItem",
+              "children": [
+                {
+                  "type": "text",
+                  "text": "Transfer your personal information."
+                }
+              ]
+            },
+            {
+              "type": "listItem",
+              "children": [
+                {
+                  "type": "text",
+                  "text": "Withdraw consent."
+                }
+              ]
+            },
+            {
+              "type": "listItem",
+              "children": [
+                {
+                  "type": "text",
+                  "text": "Opt out of personal information sharing with advertising partners."
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "heading",
+          "level": 2,
+          "children": [
+            {
+              "type": "text",
+              "text": "U.S. state privacy rights"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "children": [
+            {
+              "type": "text",
+              "text": "California and certain other U.S. state laws may classify sharing for cross-context behavioural advertising as a sale or sharing of personal information. We do not exchange personal information for money. You can opt out of advertising sharing at any time by:"
+            }
+          ]
+        },
+        {
+          "type": "list",
+          "kind": "bullet",
+          "children": [
+            {
+              "type": "listItem",
+              "children": [
+                {
+                  "type": "text",
+                  "text": "Using “Do Not Sell or Share My Personal Information” or choosing “Reject all” in Cookie settings, where those controls are provided;"
+                }
+              ]
+            },
+            {
+              "type": "listItem",
+              "children": [
+                {
+                  "type": "text",
+                  "text": "Enabling Global Privacy Control in your browser, which is treated as an opt-out request for advertising sharing; or"
+                }
+              ]
+            },
+            {
+              "type": "listItem",
+              "children": [
+                {
+                  "type": "text",
+                  "text": "Contacting support@oneaster.ai."
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "children": [
+            {
+              "type": "text",
+              "text": "You can also contact us using the details below to request access, correction, or deletion. Exercising your rights will not result in discrimination."
+            }
+          ]
+        },
+        {
+          "type": "heading",
+          "level": 2,
+          "children": [
+            {
+              "type": "text",
+              "text": "Cookies"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "children": [
+            {
+              "type": "text",
+              "text": "Cookies and similar tracking technologies record service activity and retain information. A cookie is a small data file that can include a unique identifier."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "children": [
+            {
+              "type": "text",
+              "text": "Our "
+            },
+            {
+              "type": "link",
+              "url": "/en/legal/cookie",
+              "children": [
+                {
+                  "type": "text",
+                  "text": "Cookie Policy"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " describes the technologies, providers, and ways to change your choice."
+            }
+          ]
+        },
+        {
+          "type": "heading",
+          "level": 2,
+          "children": [
+            {
+              "type": "text",
+              "text": "Policy changes"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "children": [
+            {
+              "type": "text",
+              "text": "We may revise this policy. Changes are notified by publishing the revised version here and updating the revision date above."
+            }
+          ]
+        },
+        {
+          "type": "heading",
+          "level": 2,
+          "children": [
+            {
+              "type": "text",
+              "text": "Contact"
+            }
+          ]
+        },
+        {
+          "type": "list",
+          "kind": "bullet",
+          "children": [
+            {
+              "type": "listItem",
+              "children": [
+                {
+                  "type": "text",
+                  "text": "Operator: HONG KONG QUANSHUI TECH LIMITED"
+                }
+              ]
+            },
+            {
+              "type": "listItem",
+              "children": [
+                {
+                  "type": "text",
+                  "text": "Business Registration No.: 81447984"
+                }
+              ]
+            },
+            {
+              "type": "listItem",
+              "children": [
+                {
+                  "type": "text",
+                  "text": "Contact address: RM 18, 2/F, TUSPARK, 118 WAI YIP ST, KWUN TONG, HONG KONG"
+                }
+              ]
+            },
+            {
+              "type": "listItem",
+              "children": [
+                {
+                  "type": "text",
+                  "text": "Email: support@oneaster.ai"
+                }
+              ]
+            },
+            {
+              "type": "listItem",
+              "children": [
+                {
+                  "type": "text",
+                  "text": "Website: "
+                },
+                {
+                  "type": "link",
+                  "url": "https://oneaster.ai",
+                  "children": [
+                    {
+                      "type": "text",
+                      "text": "oneaster.ai"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "listItem",
+              "children": [
+                {
+                  "type": "text",
+                  "text": "Documentation: "
+                },
+                {
+                  "type": "link",
+                  "url": "https://docs.oneaster.ai",
+                  "children": [
+                    {
+                      "type": "text",
+                      "text": "docs.oneaster.ai"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "refund-policy": {
+    "slug": "refund-policy",
+    "title": "Refund Policy",
+    "lastUpdated": "2026-11-09",
+    "contentLocales": ["en"],
+    "content": {
+      "version": 1,
+      "children": [
+        {
+          "type": "paragraph",
+          "children": [
+            {
+              "type": "text",
+              "text": "This policy covers Credits purchases and account balances on OneAster and is incorporated into section 7 of the "
+            },
+            {
+              "type": "link",
+              "url": "/en/legal/terms",
+              "children": [
+                {
+                  "type": "text",
+                  "text": "Terms of Service"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": "."
+            }
+          ]
+        },
+        {
+          "type": "heading",
+          "level": 2,
+          "children": [
+            {
+              "type": "text",
+              "text": "Unused balance"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "children": [
+            {
+              "type": "text",
+              "text": "If the service does not meet your expectations, you may ask for a refund of the unused balance in your account within 7 days after a top-up. Approved refunds go back through the payment method originally used."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "children": [
+            {
+              "type": "text",
+              "text": "If OneAster permanently closes the service and this prevents you from using unused paid Credits, those unused paid Credits are refundable even after the voluntary 7-day period. Promotional and reward Credits are excluded. The 7-day limit does not apply to refunds required by mandatory law. Nothing in this policy limits your mandatory consumer rights."
+            }
+          ]
+        },
+        {
+          "type": "heading",
+          "level": 2,
+          "children": [
+            {
+              "type": "text",
+              "text": "Consumed usage"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "children": [
+            {
+              "type": "text",
+              "text": "Credits or balance consumed by API calls cannot be refunded, because processing each request incurs actual computing costs. This does not prevent us from correcting billing errors or providing refunds required by mandatory law."
+            }
+          ]
+        },
+        {
+          "type": "heading",
+          "level": 2,
+          "children": [
+            {
+              "type": "text",
+              "text": "Promotional Credits"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "children": [
+            {
+              "type": "text",
+              "text": "Promotional and reward Credits have no monetary value and cannot be refunded."
+            }
+          ]
+        },
+        {
+          "type": "heading",
+          "level": 2,
+          "children": [
+            {
+              "type": "text",
+              "text": "Processing time"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "children": [
+            {
+              "type": "text",
+              "text": "After approval, refunds are normally completed in 5–10 business days. Your bank or card issuer determines when the money appears in your account, which can take longer."
+            }
+          ]
+        },
+        {
+          "type": "heading",
+          "level": 2,
+          "children": [
+            {
+              "type": "text",
+              "text": "Making a request"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "children": [
+            {
+              "type": "text",
+              "text": "Contact support through your account or email support@oneaster.ai. Include your account reference, order number, and reason for requesting the refund so we can identify the purchase and verify your request. We aim to respond within 24 hours on business days."
+            }
+          ]
+        },
+        {
+          "type": "heading",
+          "level": 2,
+          "children": [
+            {
+              "type": "text",
+              "text": "Service outages"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "children": [
+            {
+              "type": "text",
+              "text": "For a sustained service failure caused by the platform itself, contact support@oneaster.ai. Compensation or refunds will be assessed individually for the circumstances of each case."
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "terms": {
+    "slug": "terms",
+    "title": "Terms of Service",
+    "lastUpdated": "2026-11-09",
+    "contentLocales": ["en"],
+    "content": {
+      "version": 1,
+      "children": [
+        {
+          "type": "heading",
+          "level": 2,
+          "children": [
+            {
+              "type": "text",
+              "text": "1. Agreement to these terms"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "children": [
+            {
+              "type": "text",
+              "text": "OneAster at "
+            },
+            {
+              "type": "link",
+              "url": "https://oneaster.ai",
+              "children": [
+                {
+                  "type": "text",
+                  "text": "oneaster.ai"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " is operated by HONG KONG QUANSHUI TECH LIMITED, incorporated in Hong Kong with Business Registration No. 81447984. “OneAster”, “we”, “us”, and “our” refer to that operator. Our AI API aggregation platform gives developers and businesses a unified, OpenAI-compatible connection to mainstream text, image, video, and audio models, with stable and cost-effective access."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "children": [
+            {
+              "type": "text",
+              "text": "Our aim is to make advanced AI infrastructure accessible to every team. The service combines transparent usage-based billing, intelligent routing for high availability, and professional technical support for applications worldwide."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "children": [
+            {
+              "type": "text",
+              "text": "Accessing or using the website or API means accepting these terms. If you disagree with any part, you must not access or use the service."
+            }
+          ]
+        },
+        {
+          "type": "heading",
+          "level": 2,
+          "children": [
+            {
+              "type": "text",
+              "text": "2. Service description"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "children": [
+            {
+              "type": "text",
+              "text": "OneAster offers one integration point for third-party AI models, including large language models for chat, image generators, and video generators. Available models, capabilities, and prices are described on the website and in the "
+            },
+            {
+              "type": "link",
+              "url": "https://docs.oneaster.ai",
+              "children": [
+                {
+                  "type": "text",
+                  "text": "API documentation"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": "."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "children": [
+            {
+              "type": "text",
+              "text": "Third-party providers develop and operate the underlying models. The catalogue can therefore change: models may be introduced, revised, renamed, or retired without advance notice. Chat model APIs use an OpenAI-compatible request format. Image and video APIs use their own documented request formats."
+            }
+          ]
+        },
+        {
+          "type": "heading",
+          "level": 2,
+          "children": [
+            {
+              "type": "text",
+              "text": "3. Accounts and API keys"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "children": [
+            {
+              "type": "text",
+              "text": "Account information must be accurate, complete, and kept up to date. You alone are responsible for keeping your account, password, and API keys confidential. Do not give keys to unauthorised parties or use them in breach of these terms."
+            }
+          ]
+        },
+        {
+          "type": "heading",
+          "level": 2,
+          "children": [
+            {
+              "type": "text",
+              "text": "4. Acceptable use"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "children": [
+            {
+              "type": "text",
+              "text": "You must not:"
+            }
+          ]
+        },
+        {
+          "type": "list",
+          "kind": "bullet",
+          "children": [
+            {
+              "type": "listItem",
+              "children": [
+                {
+                  "type": "text",
+                  "text": "Use the API unlawfully or for unlawful purposes."
+                }
+              ]
+            },
+            {
+              "type": "listItem",
+              "children": [
+                {
+                  "type": "text",
+                  "text": "Infringe intellectual property or other third-party rights."
+                }
+              ]
+            },
+            {
+              "type": "listItem",
+              "children": [
+                {
+                  "type": "text",
+                  "text": "Submit malware or viruses, or try to compromise the API infrastructure."
+                }
+              ]
+            },
+            {
+              "type": "listItem",
+              "children": [
+                {
+                  "type": "text",
+                  "text": "Seek unauthorised access to our systems, another user's account, or their API keys."
+                }
+              ]
+            },
+            {
+              "type": "listItem",
+              "children": [
+                {
+                  "type": "text",
+                  "text": "Generate inappropriate, harmful, unlawful, or abusive content through the APIs."
+                }
+              ]
+            },
+            {
+              "type": "listItem",
+              "children": [
+                {
+                  "type": "text",
+                  "text": "Use the models for deceptive, misleading, or fraudulent content."
+                }
+              ]
+            },
+            {
+              "type": "listItem",
+              "children": [
+                {
+                  "type": "text",
+                  "text": "Exceed rate limits or circumvent usage restrictions."
+                }
+              ]
+            },
+            {
+              "type": "listItem",
+              "children": [
+                {
+                  "type": "text",
+                  "text": "Resell, redistribute, or white-label the API service without express authorisation."
+                }
+              ]
+            },
+            {
+              "type": "listItem",
+              "children": [
+                {
+                  "type": "text",
+                  "text": "Publish API keys or place them in client-side code where they could be exposed."
+                }
+              ]
+            },
+            {
+              "type": "listItem",
+              "children": [
+                {
+                  "type": "text",
+                  "text": "Scrape, reverse engineer, or attempt to extract the AI models."
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "heading",
+          "level": 2,
+          "children": [
+            {
+              "type": "text",
+              "text": "5. Content rights and data use"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "children": [
+            {
+              "type": "text",
+              "text": "You keep all rights in the inputs you supply and the outputs generated for you. Using the service gives OneAster a limited licence to process API requests and inputs and temporarily retain generated outputs, solely to deliver the AI API service to you."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "children": [
+            {
+              "type": "text",
+              "text": "We do not use your data for AI model training. Your API inputs and outputs are not shared with third parties except where necessary to deliver the service."
+            }
+          ]
+        },
+        {
+          "type": "heading",
+          "level": 2,
+          "children": [
+            {
+              "type": "text",
+              "text": "6. Payment and billing"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "children": [
+            {
+              "type": "text",
+              "text": "Billing is on a pay-as-you-go basis at the rates published on the website. You agree to pay the charges for API use, calculated from actual requests and tokens consumed. You must monitor consumption and manage spending limits. Refunds follow section 7."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "children": [
+            {
+              "type": "text",
+              "text": "Access to platform services uses Credits, virtual units that can be exchanged only for AI services on the platform. They are not a fiat-currency balance and earn no interest. Except for refunds allowed by section 7, Credits cannot be withdrawn or exchanged or redeemed for money. OneAster determines the Credits required for a model or channel and may adjust them dynamically according to the model, upstream provider channel, or operating costs."
+            }
+          ]
+        },
+        {
+          "type": "heading",
+          "level": 2,
+          "children": [
+            {
+              "type": "text",
+              "text": "7. Refund policy"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "children": [
+            {
+              "type": "text",
+              "text": "The "
+            },
+            {
+              "type": "link",
+              "url": "/en/legal/refund-policy",
+              "children": [
+                {
+                  "type": "text",
+                  "text": "Refund Policy"
+                }
+              ]
+            },
+            {
+              "type": "text",
+              "text": " sets out the rules for unused balances, consumed usage, promotional Credits, processing times, requests, and service outages."
+            }
+          ]
+        },
+        {
+          "type": "heading",
+          "level": 2,
+          "children": [
+            {
+              "type": "text",
+              "text": "8. Availability and SLA"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "children": [
+            {
+              "type": "text",
+              "text": "We make reasonable efforts to maintain reliable API access, but do not guarantee availability at every moment. When possible, planned maintenance will be announced beforehand."
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "children": [
+            {
+              "type": "text",
+              "text": "We may change, suspend, or discontinue an endpoint, model, or feature at any time. We will make reasonable efforts to notify you of significant changes. Rate limits and quotas may be adjusted to maintain service quality."
+            }
+          ]
+        },
+        {
+          "type": "heading",
+          "level": 2,
+          "children": [
+            {
+              "type": "text",
+              "text": "9. Liability limits"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "children": [
+            {
+              "type": "text",
+              "text": "OneAster is not liable for indirect, incidental, special, consequential, or punitive damage arising from your use of the API or inability to use it. This includes, without limitation, lost data, lost profits, and service interruptions. Total liability is capped at your payments to OneAster during the three months before the claim. Where a jurisdiction does not permit such limits, they may not apply to you."
+            }
+          ]
+        },
+        {
+          "type": "heading",
+          "level": 2,
+          "children": [
+            {
+              "type": "text",
+              "text": "10. Intellectual property"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "children": [
+            {
+              "type": "text",
+              "text": "OneAster owns the service, including its API documentation, platform features, and functionality. These are protected by international intellectual property laws, including copyright and trademark law. The respective providers own the underlying AI models. Without express permission, you may not copy, modify, distribute, or make derivative works from the API platform."
+            }
+          ]
+        },
+        {
+          "type": "heading",
+          "level": 2,
+          "children": [
+            {
+              "type": "text",
+              "text": "11. Termination and suspension"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "children": [
+            {
+              "type": "text",
+              "text": "A breach of these terms can result in immediate suspension or termination of the account, API keys, and service access without prior notice. Grounds include, without limitation, unacceptable use, fraud, unpaid fees, and excessive API abuse. Termination immediately ends your right to use the API, but does not discharge outstanding charges."
+            }
+          ]
+        },
+        {
+          "type": "heading",
+          "level": 2,
+          "children": [
+            {
+              "type": "text",
+              "text": "12. Changes to these terms"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "children": [
+            {
+              "type": "text",
+              "text": "We may change these terms at any time. Material changes will be notified by publishing revised terms here and updating the date above. Registered users will receive advance email notice of significant changes to API functionality or pricing. Continuing to use the API once a revision takes effect means accepting it."
+            }
+          ]
+        },
+        {
+          "type": "heading",
+          "level": 2,
+          "children": [
+            {
+              "type": "text",
+              "text": "13. API-specific terms"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "children": [
+            {
+              "type": "text",
+              "text": "By using the API, you acknowledge that:"
+            }
+          ]
+        },
+        {
+          "type": "list",
+          "kind": "bullet",
+          "children": [
+            {
+              "type": "listItem",
+              "children": [
+                {
+                  "type": "text",
+                  "text": "Third-party AI models generate the responses, which may be inaccurate or inappropriate."
+                }
+              ]
+            },
+            {
+              "type": "listItem",
+              "children": [
+                {
+                  "type": "text",
+                  "text": "You must review and validate every API output before production use."
+                }
+              ]
+            },
+            {
+              "type": "listItem",
+              "children": [
+                {
+                  "type": "text",
+                  "text": "Every endpoint is subject to rate limits and quotas, which may differ by plan."
+                }
+              ]
+            },
+            {
+              "type": "listItem",
+              "children": [
+                {
+                  "type": "text",
+                  "text": "Some responses may be cached to improve performance."
+                }
+              ]
+            },
+            {
+              "type": "listItem",
+              "children": [
+                {
+                  "type": "text",
+                  "text": "You must follow the underlying model providers' terms and conditions."
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "heading",
+          "level": 2,
+          "children": [
+            {
+              "type": "text",
+              "text": "14. Contact"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "children": [
+            {
+              "type": "text",
+              "text": "Questions about these terms can be directed to:"
+            }
+          ]
+        },
+        {
+          "type": "list",
+          "kind": "bullet",
+          "children": [
+            {
+              "type": "listItem",
+              "children": [
+                {
+                  "type": "text",
+                  "text": "Operator: HONG KONG QUANSHUI TECH LIMITED"
+                }
+              ]
+            },
+            {
+              "type": "listItem",
+              "children": [
+                {
+                  "type": "text",
+                  "text": "Business Registration No.: 81447984"
+                }
+              ]
+            },
+            {
+              "type": "listItem",
+              "children": [
+                {
+                  "type": "text",
+                  "text": "Contact address: RM 18, 2/F, TUSPARK, 118 WAI YIP ST, KWUN TONG, HONG KONG"
+                }
+              ]
+            },
+            {
+              "type": "listItem",
+              "children": [
+                {
+                  "type": "text",
+                  "text": "Email: support@oneaster.ai"
+                }
+              ]
+            },
+            {
+              "type": "listItem",
+              "children": [
+                {
+                  "type": "text",
+                  "text": "Website: "
+                },
+                {
+                  "type": "link",
+                  "url": "https://oneaster.ai",
+                  "children": [
+                    {
+                      "type": "text",
+                      "text": "oneaster.ai"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "listItem",
+              "children": [
+                {
+                  "type": "text",
+                  "text": "Documentation: "
+                },
+                {
+                  "type": "link",
+                  "url": "https://docs.oneaster.ai",
+                  "children": [
+                    {
+                      "type": "text",
+                      "text": "docs.oneaster.ai"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "type": "heading",
+          "level": 2,
+          "children": [
+            {
+              "type": "text",
+              "text": "15. Governing law and disputes"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "children": [
+            {
+              "type": "text",
+              "text": "Hong Kong law governs these terms and their interpretation, excluding conflict-of-laws rules. The UN Convention on Contracts for the International Sale of Goods does not apply. Disputes connected with these terms or API use belong before the Hong Kong courts, unless mandatory consumer law where you live requires a different forum. Disputes must be resolved individually, and participation in class actions is waived except where the law prohibits that waiver."
+            }
+          ]
+        },
+        {
+          "type": "heading",
+          "level": 3,
+          "children": [
+            {
+              "type": "text",
+              "text": "Local requirements for AI services"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "children": [
+            {
+              "type": "text",
+              "text": "OneAster supplies worldwide API access to third-party chat, image, and video models. You must ensure that access and the generation, use, and distribution of AI text, images, and videos comply with local law. This includes AI-content labelling or disclosure requirements, data protection and privacy requirements, and content restrictions. You must not use OneAster where your jurisdiction prohibits AI generation services."
+            }
+          ]
+        },
+        {
+          "type": "heading",
+          "level": 3,
+          "children": [
+            {
+              "type": "text",
+              "text": "Export controls and sanctions"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "children": [
+            {
+              "type": "text",
+              "text": "Access and use must comply with applicable export controls and economic sanctions. You represent that you are not in, and are not acting for a party in, a jurisdiction under comprehensive sanctions or otherwise prohibited from receiving the service."
+            }
+          ]
+        },
+        {
+          "type": "heading",
+          "level": 3,
+          "children": [
+            {
+              "type": "text",
+              "text": "Consumer rights and language"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "children": [
+            {
+              "type": "text",
+              "text": "This section does not remove mandatory consumer protections under the law where you live. These terms are written in English; any translation is provided for convenience, and the English text takes precedence."
+            }
+          ]
+        }
+      ]
+    }
+  }
+}

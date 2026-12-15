@@ -1,0 +1,127 @@
+{
+  "version": "site-content.v1",
+  "locale": "en",
+  "translations": [
+    {
+      "locale": "en",
+      "canonicalPath": "/en",
+      "allowIndex": true,
+      "updatedAt": "2026-10-23T00:00:00.000Z"
+    }
+  ],
+  "sources": {
+    "facts": [],
+    "translation": []
+  },
+  "author": {
+    "facts": "Illustrative editor",
+    "translation": "Illustrative editor"
+  },
+  "review": {
+    "facts": {
+      "status": "verified",
+      "reviewer": "Illustrative reviewer",
+      "reviewedAt": "2026-10-23T00:00:00.000Z"
+    },
+    "translation": {
+      "status": "verified",
+      "reviewer": "Illustrative reviewer",
+      "reviewedAt": "2026-10-23T00:00:00.000Z"
+    }
+  },
+  "revision": "0000000000000000000000000000000000000000000000000000000000000000",
+  "contentUpdatedAt": "2026-10-23T00:00:00.000Z",
+  "brand": {
+    "name": "OneAster",
+    "tagline": "AI models, connected.",
+    "logo": {
+      "url": "https://content.example.test/v1/public/media/00000000-0000-4000-8000-000000000301",
+      "width": 72,
+      "height": 72,
+      "mimeType": "image/png",
+      "alt": "",
+      "decorative": true
+    }
+  },
+  "title": "OneAster",
+  "description": "AI models, connected.",
+  "apiBaseUrl": null,
+  "header": {
+    "consoleLink": {
+      "kind": "action",
+      "label": "Console",
+      "action": "console"
+    }
+  },
+  "footer": {
+    "socialLinks": [],
+    "groups": [
+      {
+        "id": "explore",
+        "title": "Explore",
+        "links": [
+          {
+            "kind": "internal",
+            "label": "Platform",
+            "path": "/",
+            "anchor": "capabilities"
+          },
+          {
+            "kind": "internal",
+            "label": "Models",
+            "path": "/models"
+          }
+        ]
+      },
+      {
+        "id": "developers",
+        "title": "Developers",
+        "links": [
+          {
+            "kind": "internal",
+            "label": "Docs",
+            "path": "/docs"
+          },
+          {
+            "kind": "internal",
+            "label": "Quickstart",
+            "path": "/docs",
+            "anchor": "quickstart"
+          }
+        ]
+      },
+      {
+        "id": "workspace",
+        "title": "Workspace",
+        "links": [
+          {
+            "kind": "action",
+            "label": "Console",
+            "action": "console"
+          }
+        ]
+      }
+    ],
+    "copyright": "Connect to possibilities.",
+    "disclaimer": "Interactive demo · Sample usage and pricing"
+  },
+  "ui": {
+    "homeLabel": "OneAster home",
+    "skip": "Skip to content",
+    "language": "Language",
+    "openNavigation": "Open navigation",
+    "closeNavigation": "Close navigation",
+    "mainNavigationLabel": "Main navigation",
+    "mobileNavigationLabel": "Mobile navigation",
+    "statusPreview": "Status preview",
+    "backToTop": "Back to top",
+    "account": "Account",
+    "register": "Sign up"
+  },
+  "seo": {
+    "title": "OneAster",
+    "description": "AI models, connected.",
+    "canonicalPath": "/en",
+    "allowIndex": true
+  }
+}

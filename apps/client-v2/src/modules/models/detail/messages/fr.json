@@ -1,0 +1,31 @@
+{
+  "breadcrumb": "Fil d’Ariane",
+  "catalog": "Catalogue de modèles",
+  "apiAccess": "Accès API",
+  "tryModel": "Essayer le modèle",
+  "copyId": "Copier l’identifiant du modèle",
+  "context": "Contexte : {value}",
+  "maxOutput": "Sortie max. : {value}",
+  "unknownOutput": "Sortie maximale non publiée",
+  "sections": "Détails du modèle",
+  "tabs": {
+    "overview": "Vue d’ensemble",
+    "integration": "Intégration",
+    "playground": "Espace de test"
+  },
+  "notFoundTitle": "Modèle introuvable",
+  "notFoundDescription": "Ce modèle n’est pas disponible dans le catalogue. Découvrez les modèles disponibles pour continuer.",
+  "backToCatalog": "Retour au catalogue de modèles",
+  "tokenCount": "{value} jetons",
+  "relatedModels": "Explorer d’autres modèles",
+  "workspace": {
+    "expand": "Agrandir l’espace d’essai",
+    "collapse": "Quitter la vue agrandie",
+    "export": "Exporter la conversation",
+    "exportFailed": "Impossible d’exporter cette conversation.",
+    "request": "Voir la requête",
+    "editLast": "Modifier le dernier message",
+    "platformLimits": "Limites d’exécution OneAster",
+    "regenerateNotice": "La régénération lance une nouvelle requête payante et conserve la conversation précédente."
+  }
+}

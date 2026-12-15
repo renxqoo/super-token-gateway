@@ -1,0 +1,225 @@
+{
+  "herotitle": {
+    "label": "1 つの API で、主要な AI モデルにアクセス。",
+    "api": "1 つの API",
+    "symbol": "で、",
+    "models": "主要な AI モデルにアクセス。"
+  },
+  "routingillustration": {
+    "openai": "OpenAI",
+    "gptSeries": "GPT シリーズ",
+    "anthropic": "Anthropic",
+    "claudeSeries": "Claude シリーズ",
+    "google": "Google",
+    "geminiSeries": "Gemini シリーズ"
+  },
+  "routingcard": {
+    "1Of3UnifiedModelAccess": "全 3 件中 1 件目：モデルへの統一アクセス",
+    "modelRouting": "モデルルーティング",
+    "oneApi": "1 つの API。",
+    "moreModelChoices": "広がるモデルの選択肢。",
+    "aFamiliarApiForLeadingModels": "使い慣れた API で主要モデルを利用。",
+    "findTheRightFitForYourNext": "次のタスクに最適なモデルを見つけましょう。",
+    "tryUnifiedAccess": "統一アクセスを試す"
+  },
+  "keyscard": {
+    "2Of3ApiKeyManagement": "全 3 件中 2 件目：API キー管理",
+    "apiKeyManagement": "API キー管理",
+    "yourApiKeys": "あなたの API キー。",
+    "underYourControl": "管理はあなたの手で。",
+    "separateKeysAndBudgetsByProject": "プロジェクトごとにキーと予算を分けて管理。",
+    "fromExperimentsToProduction": "実験から本番運用まで。",
+    "exploreApiKeys": "API キーについて見る"
+  },
+  "usagecard": {
+    "3Of3UsageAndSpending": "全 3 件中 3 件目：使用量と支出",
+    "usageInsights": "使用量と分析",
+    "seeYourUsage": "使用量を確認。",
+    "knowYourCosts": "コストを把握。",
+    "requestsUsageAndSpending": "リクエスト、使用量、支出を確認。",
+    "aClearerViewOfWhatDrivesYour": "コストの内訳を明確に把握できます。",
+    "exploreUsage": "使用量を見る"
+  },
+  "providerstrip": {
+    "openai": "OpenAI",
+    "anthropic": "ANTHROPIC",
+    "gemini": "Gemini",
+    "deepseek": "deepseek",
+    "qwen": "Qwen"
+  },
+  "closingsection": {
+    "oneApiYourNextProject": "1 つの API で、次のプロジェクトへ。",
+    "findYourModelMakeYourFirstCall": "モデルを選び、最初の呼び出しを行い、全体を把握しましょう。",
+    "startBuilding": "開発を始める",
+    "exploreModels": "モデルを探す",
+    "symbol": "↗"
+  },
+  "quickstart": {
+    "yourFirstCallStartsWithThreeThings": "最初の呼び出しは、この 3 ステップから。",
+    "1": "1",
+    "createAnApiKey": "API キーを作成",
+    "2": "2",
+    "chooseAModel": "モデルを選択",
+    "3": "3",
+    "makeYourFirstRequest": "最初のリクエストを送信",
+    "readQuickstart": "クイックスタートを読む",
+    "symbol": "↗"
+  },
+  "usecase1": {
+    "buildAnAiFeature": "AI 機能を開発。",
+    "bringModelCallsIntoYourApplicationWith": "使い慣れたリクエスト形式とタスクごとのモデル ID で、アプリケーションにモデル呼び出しを組み込みましょう。",
+    "startWithTheApi": "API から始める",
+    "symbol": "↗"
+  },
+  "usecase2": {
+    "connectYourAiTools": "AI ツールを接続。",
+    "learnHowACustomBaseUrlApi": "互換クライアントの接続設定で、カスタムベース URL、API キー、モデル ID を指定する方法を確認できます。",
+    "seeTheConnectionFormat": "接続形式を見る",
+    "symbol": "↗"
+  },
+  "usecase3": {
+    "keepProjectsOrganized": "プロジェクトを整理。",
+    "separateYourExperimentsFromProductionWithNamed": "名前付きキーで実験を Production から分け、それぞれのアクティビティを確認しましょう。",
+    "exploreProjectKeys": "プロジェクトキーを見る",
+    "symbol": "↗"
+  },
+  "hero": {
+    "subtitle": "モデルの切り替え、API キーの管理、コストの追跡を一か所で。",
+    "copyEndpoint": "サンプル API ベース URL をコピー",
+    "startBuilding": "開発を始める"
+  },
+  "carousel": {
+    "label": "プラットフォームの機能",
+    "previous": "前の機能",
+    "next": "次の機能"
+  },
+  "keys": {
+    "apiKeys": "API キー",
+    "newKey": "＋ 新しいキー",
+    "monthlyBudget": "月間予算"
+  },
+  "usage": {
+    "monthlyRequests": "月間リクエスト数",
+    "monthlySpend": "月間支出",
+    "sampleData": "サンプルデータ"
+  },
+  "featured": {
+    "title": "人気のモデル",
+    "description": "タスクに合わせてモデルを選択。API はそのまま。",
+    "explore": "すべてのモデルを見る",
+    "input": "入力",
+    "output": "出力",
+    "viewModel": "モデルを見る",
+    "viewDetails": "{model} の詳細を見る",
+    "uses": {
+      "general": "汎用",
+      "coding": "コーディングと分析",
+      "long": "長いコンテキストのタスク",
+      "everyday": "日常のコーディング",
+      "writing": "文章作成と推論",
+      "light": "軽量タスク"
+    }
+  },
+  "useCases": {
+    "eyebrow": "活用しよう",
+    "title": "あなたの開発スタイルに。",
+    "description": "個人の実験からチームのプロジェクトまで。"
+  },
+  "faq": {
+    "eyebrow": "役立つ回答",
+    "title": "始める前に。",
+    "description": "モデルへのアクセス、接続設定、このプレビューの内容について。",
+    "documentation": "ドキュメントを読む",
+    "prices": {
+      "question": "モデルの料金はどのように決まりますか？",
+      "answer": "カタログには、100 万トークンあたりの入力料金と出力料金を USD で個別に掲載しています。各モデルの詳細画面にはトークンコスト計算機があります。このサイトの料金は説明用のサンプルデータであり、実際の見積もりではありません。",
+      "href": "/models",
+      "link": "カタログを見る",
+      "afterLink": "。"
+    },
+    "clients": {
+      "question": "既存のアプリケーションや SDK を使えますか？",
+      "answer": "サンプルでは、ベース URL、Bearer API キー、モデル ID、メッセージを含むチャット補完リクエストを使用します。お使いのクライアントが、これらの設定と必要なリクエスト機能に対応しているか確認してください。",
+      "href": "/docs#request-format",
+      "link": "リクエスト形式を見る",
+      "afterLink": "。"
+    },
+    "keys": {
+      "question": "API キーはどのように管理できますか？",
+      "answer": "コンソールでは、現在のブラウザーセッション用にサンプルキーを作成し、名前を付けられます。ワークスペースの操作ガイドでは、プロジェクトキーと使用量の関係を確認できます。サンプルキーで実際のリクエストを認証することはできません。",
+      "href": "/docs"
+    },
+    "errors": {
+      "question": "リクエストが失敗した場合、何を確認すべきですか？",
+      "answer": "まずエンドポイント、環境変数、モデル ID、リクエスト本文を確認してください。ドキュメントには設定チェックリストと HTTP レスポンスの調べ方を掲載しています。",
+      "href": "/docs#troubleshooting",
+      "link": "トラブルシューティングを読む",
+      "afterLink": "。"
+    },
+    "privacy": {
+      "question": "このプレビューはプロンプトをプロバイダーに送信しますか？",
+      "answer": "いいえ。インタラクティブなサンプルはブラウザー内でローカルに実行されます。実際のモデル API、ログイン、決済サービスには接続されていません。本番環境のデータ処理と請求は、デプロイされたサービスとプロバイダーのポリシーによって異なります。",
+      "href": "/docs"
+    }
+  },
+  "workspace": {
+    "views": {
+      "overview": "ダッシュボード",
+      "keys": "API キー",
+      "usage": "使用量の詳細"
+    },
+    "sampleLabel": "Production プロジェクトの {title} サンプル",
+    "demoWorkspace": "デモワークスペース",
+    "overview": "概要",
+    "apiKeys": "API キー",
+    "usage": "使用量",
+    "date": "2026 年 10 月 1～20 日",
+    "illustrative": "サンプルのアクティビティ · USD",
+    "totalRequests": "総リクエスト数",
+    "acrossKeys": "{count} 個のプロジェクトキーの合計",
+    "totalSpend": "総支出",
+    "sampleActivity": "USD · サンプルのアクティビティ",
+    "requestsOverTime": "リクエストの推移",
+    "shortDate": "10 月 1～20 日",
+    "oct1": "10 月 1 日",
+    "oct10": "10 月 10 日",
+    "oct20": "10 月 20 日",
+    "spendByProject": "プロジェクト別の支出",
+    "projectKeys": "プロジェクトキー",
+    "activeKeys": "{count} 個の有効なキー",
+    "active": "有効",
+    "monthlyBudget": "サンプルの月間予算",
+    "ofBudget": "予算 ${budget} USD のうち",
+    "budgetNote": "このプロジェクトには 1 つのキー。支出も一か所で確認。",
+    "latestRequests": "最近のリクエスト",
+    "time": "時刻",
+    "model": "モデル",
+    "tokens": "トークン",
+    "cost": "コスト",
+    "recentRequests": "最近のリクエスト {count} 件 · {key}",
+    "requestNote": "入力トークンと出力トークンを合算して表示しています。コストはカタログのサンプル料金で算出しています。"
+  },
+  "walkthrough": {
+    "label": "OneAster ワークスペースを探索",
+    "titleLine1": "最初の呼び出しから",
+    "titleLine2": "全体の把握まで。",
+    "description": "API キー、リクエスト、支出を明確に把握しながら開発しましょう。",
+    "navigation": "ワークスペースの表示",
+    "openConsole": "コンソールを開く",
+    "overview": {
+      "title": "現在の状況を把握。",
+      "description": "リクエストと支出をまとめて確認し、プロジェクト間のアクティビティを比較しましょう。",
+      "nav": "ワークスペースの概要"
+    },
+    "keys": {
+      "title": "プロジェクトごとに 1 つのキー。",
+      "description": "名前付きキーとサンプル予算で、実験を Production から分けて管理します。",
+      "nav": "プロジェクトの API キー"
+    },
+    "usage": {
+      "title": "各呼び出しのコストを確認。",
+      "description": "リクエストのモデル、トークン数、サンプルコストを追跡できます。",
+      "nav": "リクエストの詳細"
+    }
+  }
+}

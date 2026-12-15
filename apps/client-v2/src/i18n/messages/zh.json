@@ -1,0 +1,72 @@
+{
+  "siteHeader": {
+    "console": "控制台",
+    "register": "注册",
+    "account": "账户"
+  },
+  "mainNavigation": {
+    "platform": "平台",
+    "models": "模型",
+    "quickstart": "快速开始",
+    "docs": "文档"
+  },
+  "brandLine": "连接 AI 模型。",
+  "explore": "探索",
+  "developers": "开发者",
+  "workspace": "工作区",
+  "platform": "平台",
+  "models": "模型",
+  "docs": "文档",
+  "quickstart": "快速开始",
+  "statusPreview": "状态预览",
+  "copyright": "连接无限可能。",
+  "demoLabel": "交互演示 · 示例用量与价格",
+  "backToTop": "返回顶部",
+  "language": "语言",
+  "skip": "跳至内容",
+  "openNavigation": "打开导航",
+  "closeNavigation": "关闭导航",
+  "mainNavigationLabel": "主导航",
+  "mobileNavigationLabel": "移动端导航",
+  "homeLabel": "OneAster 首页",
+  "console": "控制台",
+  "dates": {
+    "months": {
+      "1": "1月",
+      "2": "2月",
+      "3": "3月",
+      "4": "4月",
+      "5": "5月",
+      "6": "6月",
+      "7": "7月",
+      "8": "8月",
+      "9": "9月",
+      "10": "10月",
+      "11": "11月",
+      "12": "12月"
+    },
+    "short": "{month}{day}日",
+    "full": "{year}年{month}{day}日"
+  },
+  "languageLoadError": "语言加载失败，请重试。",
+  "notifications": "通知",
+  "dismissNotification": "关闭通知",
+  "contentFeedback": {
+    "unavailableTitle": "暂时无法加载内容",
+    "unavailableDescription": "服务暂时不可用，请稍后重试。你也可以先返回首页，继续浏览其他内容。",
+    "emptyTitle": "这里还没有内容",
+    "emptyDescription": "当前还没有已发布的内容，你可以先看看其他模型。",
+    "notFoundTitle": "没有找到这个页面",
+    "notFoundDescription": "链接可能已变更，或内容已不再公开。你可以返回模型广场继续浏览。",
+    "retry": "重新加载",
+    "retrying": "正在重试…",
+    "browseModels": "浏览模型",
+    "backHome": "返回首页"
+  },
+  "announcements": {
+    "label": "公告",
+    "close": "关闭公告",
+    "previous": "上一条公告",
+    "next": "下一条公告"
+  }
+}

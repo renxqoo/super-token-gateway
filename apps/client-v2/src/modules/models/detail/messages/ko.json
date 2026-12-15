@@ -1,0 +1,31 @@
+{
+  "breadcrumb": "현재 위치 탐색",
+  "catalog": "모델 카탈로그",
+  "apiAccess": "API 연동",
+  "tryModel": "모델 체험",
+  "copyId": "모델 ID 복사",
+  "context": "컨텍스트 {value}",
+  "maxOutput": "최대 출력 {value}",
+  "unknownOutput": "최대 출력 미공개",
+  "sections": "모델 상세 정보",
+  "tabs": {
+    "overview": "개요",
+    "integration": "연동 가이드",
+    "playground": "플레이그라운드"
+  },
+  "notFoundTitle": "모델을 찾을 수 없습니다",
+  "notFoundDescription": "이 모델은 카탈로그에서 제공되지 않습니다. 사용 가능한 다른 모델을 살펴보세요.",
+  "backToCatalog": "모델 카탈로그로 돌아가기",
+  "tokenCount": "{value} 토큰",
+  "relatedModels": "다른 모델 살펴보기",
+  "workspace": {
+    "expand": "체험 작업 공간 확대",
+    "collapse": "확대 보기 종료",
+    "export": "대화 내보내기",
+    "exportFailed": "대화를 내보내지 못했습니다.",
+    "request": "요청 보기",
+    "editLast": "마지막 메시지 편집",
+    "platformLimits": "OneAster 실행 한도",
+    "regenerateNotice": "다시 생성하면 새 유료 요청이 시작되며 이전 대화는 유지됩니다."
+  }
+}

@@ -1,0 +1,263 @@
+{
+  "generatedAt": "2026-10-22T19:22:07.718Z",
+  "buildId": "uGNJckiT5W1n2OuRFeDxH",
+  "source": "Production-built client and Payload CMS backed by Docker PostgreSQL; no intercepted CMS responses",
+  "passed": 28,
+  "failed": 0,
+  "reports": [
+    {
+      "name": "702 published records preserve structured defaults, prices, sources and private boundaries",
+      "status": "passed",
+      "detail": {
+        "records": 702,
+        "priceRows": 4158
+      }
+    },
+    {
+      "name": "39 API schemas and 47 variant examples execute their documented mock contract",
+      "status": "passed",
+      "detail": {
+        "schemas": 39,
+        "variantExamples": 47
+      }
+    },
+    {
+      "name": "invalid envelope, unsupported options and oversized request fail without invoking providers",
+      "status": "passed",
+      "detail": {
+        "cases": 4
+      }
+    },
+    {
+      "name": "all packaged image, audio and video assets have valid media bytes and range delivery",
+      "status": "passed",
+      "detail": {
+        "assets": 6
+      }
+    },
+    {
+      "name": "en: responsive page, translation, semantic structure, JSON download and accessibility",
+      "status": "passed",
+      "detail": {
+        "slug": "gpt-image-2",
+        "desktop": 1440,
+        "mobile": 390,
+        "axeViolations": 0
+      }
+    },
+    {
+      "name": "zh: responsive page, translation, semantic structure, JSON download and accessibility",
+      "status": "passed",
+      "detail": {
+        "slug": "veo-3-1",
+        "desktop": 1440,
+        "mobile": 390,
+        "axeViolations": 0
+      }
+    },
+    {
+      "name": "zh-TW: responsive page, translation, semantic structure, JSON download and accessibility",
+      "status": "passed",
+      "detail": {
+        "slug": "suno-api",
+        "desktop": 1440,
+        "mobile": 390,
+        "axeViolations": 0
+      }
+    },
+    {
+      "name": "ja: responsive page, translation, semantic structure, JSON download and accessibility",
+      "status": "passed",
+      "detail": {
+        "slug": "gpt-5-6",
+        "desktop": 1440,
+        "mobile": 390,
+        "axeViolations": 0
+      }
+    },
+    {
+      "name": "ko: responsive page, translation, semantic structure, JSON download and accessibility",
+      "status": "passed",
+      "detail": {
+        "slug": "gemini-3-8-flash-tts",
+        "desktop": 1440,
+        "mobile": 390,
+        "axeViolations": 0
+      }
+    },
+    {
+      "name": "de: responsive page, translation, semantic structure, JSON download and accessibility",
+      "status": "passed",
+      "detail": {
+        "slug": "gpt-image-2",
+        "desktop": 1440,
+        "mobile": 390,
+        "axeViolations": 0
+      }
+    },
+    {
+      "name": "fr: responsive page, translation, semantic structure, JSON download and accessibility",
+      "status": "passed",
+      "detail": {
+        "slug": "veo-3-1",
+        "desktop": 1440,
+        "mobile": 390,
+        "axeViolations": 0
+      }
+    },
+    {
+      "name": "es: responsive page, translation, semantic structure, JSON download and accessibility",
+      "status": "passed",
+      "detail": {
+        "slug": "suno-api",
+        "desktop": 1440,
+        "mobile": 390,
+        "axeViolations": 0
+      }
+    },
+    {
+      "name": "pt: responsive page, translation, semantic structure, JSON download and accessibility",
+      "status": "passed",
+      "detail": {
+        "slug": "gpt-5-6",
+        "desktop": 1440,
+        "mobile": 390,
+        "axeViolations": 0
+      }
+    },
+    {
+      "name": "ru: responsive page, translation, semantic structure, JSON download and accessibility",
+      "status": "passed",
+      "detail": {
+        "slug": "gemini-3-8-flash-tts",
+        "desktop": 1440,
+        "mobile": 390,
+        "axeViolations": 0
+      }
+    },
+    {
+      "name": "ar: responsive page, translation, semantic structure, JSON download and accessibility",
+      "status": "passed",
+      "detail": {
+        "slug": "gpt-image-2",
+        "desktop": 1440,
+        "mobile": 390,
+        "axeViolations": 0
+      }
+    },
+    {
+      "name": "id: responsive page, translation, semantic structure, JSON download and accessibility",
+      "status": "passed",
+      "detail": {
+        "slug": "veo-3-1",
+        "desktop": 1440,
+        "mobile": 390,
+        "axeViolations": 0
+      }
+    },
+    {
+      "name": "it: responsive page, translation, semantic structure, JSON download and accessibility",
+      "status": "passed",
+      "detail": {
+        "slug": "suno-api",
+        "desktop": 1440,
+        "mobile": 390,
+        "axeViolations": 0
+      }
+    },
+    {
+      "name": "nl: responsive page, translation, semantic structure, JSON download and accessibility",
+      "status": "passed",
+      "detail": {
+        "slug": "gpt-5-6",
+        "desktop": 1440,
+        "mobile": 390,
+        "axeViolations": 0
+      }
+    },
+    {
+      "name": "pl: responsive page, translation, semantic structure, JSON download and accessibility",
+      "status": "passed",
+      "detail": {
+        "slug": "gemini-3-8-flash-tts",
+        "desktop": 1440,
+        "mobile": 390,
+        "axeViolations": 0
+      }
+    },
+    {
+      "name": "tr: responsive page, translation, semantic structure, JSON download and accessibility",
+      "status": "passed",
+      "detail": {
+        "slug": "gpt-image-2",
+        "desktop": 1440,
+        "mobile": 390,
+        "axeViolations": 0
+      }
+    },
+    {
+      "name": "hi: responsive page, translation, semantic structure, JSON download and accessibility",
+      "status": "passed",
+      "detail": {
+        "slug": "veo-3-1",
+        "desktop": 1440,
+        "mobile": 390,
+        "axeViolations": 0
+      }
+    },
+    {
+      "name": "vi: responsive page, translation, semantic structure, JSON download and accessibility",
+      "status": "passed",
+      "detail": {
+        "slug": "suno-api",
+        "desktop": 1440,
+        "mobile": 390,
+        "axeViolations": 0
+      }
+    },
+    {
+      "name": "gpt-image-2: execute visible cURL, Python and JavaScript documentation",
+      "status": "passed",
+      "detail": {
+        "languages": 3
+      }
+    },
+    {
+      "name": "veo-3-1: execute visible cURL, Python and JavaScript documentation",
+      "status": "passed",
+      "detail": {
+        "languages": 3
+      }
+    },
+    {
+      "name": "suno-api: execute visible cURL, Python and JavaScript documentation",
+      "status": "passed",
+      "detail": {
+        "languages": 3
+      }
+    },
+    {
+      "name": "gpt-5-6: execute visible cURL, Python and JavaScript documentation",
+      "status": "passed",
+      "detail": {
+        "languages": 3
+      }
+    },
+    {
+      "name": "gemini-3-8-flash-tts: execute visible cURL, Python and JavaScript documentation",
+      "status": "passed",
+      "detail": {
+        "languages": 3
+      }
+    },
+    {
+      "name": "disabled execution keeps documentation readable and rejects POST",
+      "status": "passed",
+      "detail": {
+        "schema": 200,
+        "post": 404,
+        "page": 200
+      }
+    }
+  ]
+}

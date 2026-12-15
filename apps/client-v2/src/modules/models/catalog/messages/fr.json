@@ -1,0 +1,140 @@
+{
+  "title": "Catalogue des modèles",
+  "intro": "Trouvez le modèle adapté et comparez clairement les capacités et les prix.",
+  "search": "Rechercher des modèles ou des fournisseurs",
+  "provider": "Fournisseur",
+  "allProviders": "Tous les fournisseurs",
+  "sortBy": "Trier par",
+  "capabilityFilters": "Filtres de capacités des modèles",
+  "allModels": "Tous les modèles",
+  "saved": "Enregistrés",
+  "savedQualifier": " (en favoris)",
+  "resultCount": "{count, plural, one {# modèle} other {# modèles}}{saved} · {total} dans cet aperçu",
+  "clear": "Effacer tous les filtres",
+  "models": "Modèles",
+  "noscript": "Activez JavaScript pour rechercher dans ce catalogue et ouvrir les détails des modèles.",
+  "context": "Contexte",
+  "maxOutput": "Sortie maximale",
+  "released": "Publication",
+  "input": "Entrée",
+  "cachedInput": "Entrée en cache",
+  "output": "Sortie",
+  "unpublished": "Non publié",
+  "unsupported": "Non pris en charge",
+  "priceUnit": "USD / 1 M de jetons",
+  "pricingNotes": {
+    "shortContext": "Tarifs pour {limit} jetons d’entrée maximum. Le stockage du cache est facturé séparément."
+  },
+  "view": "Voir le modèle",
+  "viewDetails": "Voir les détails de {model}",
+  "save": "Enregistrer {model}",
+  "unsave": "Retirer {model} des favoris",
+  "noMatches": "Aucun modèle ne correspond à ces filtres.",
+  "noMatchesHelp": "Essayez un autre nom de modèle ou retirez un filtre.",
+  "noSaved": "Aucun modèle enregistré pour le moment.",
+  "noSavedHelp": "Utilisez le signet à côté d’un modèle pour le conserver dans ce navigateur.",
+  "previewNote": "Aperçu du catalogue. Les paramètres et les prix des modèles sont des exemples et ne constituent pas une offre en cours.",
+  "priceNote": "Prix en USD par million de jetons.",
+  "nextTitle": "Vous avez trouvé votre modèle ?",
+  "nextText": "Découvrez comment envoyer votre première requête.",
+  "quickstart": "Lire le guide de démarrage",
+  "demoNotice": "Données fictives pour cet aperçu du produit, sans valeur de devis.",
+  "capabilities": {
+    "text": "Texte",
+    "vision": "Vision",
+    "reasoning": "Raisonnement"
+  },
+  "sort": {
+    "featured": "À la une",
+    "name": "Nom : A–Z",
+    "input-asc": "Prix d’entrée : croissant",
+    "output-asc": "Prix de sortie : croissant",
+    "context-desc": "Contexte : du plus grand au plus petit"
+  },
+  "descriptions": {
+    "gpt41": "Assistance polyvalente pour le développement, le contenu et les instructions complexes.",
+    "claudeSonnet4": "Rédaction de textes longs, programmation collaborative et analyse en plusieurs étapes.",
+    "gemini25Pro": "Contexte étendu et compréhension visuelle pour résoudre des problèmes complexes.",
+    "deepseekV3": "Tâches de connaissance, traitement de l’information et aide quotidienne à la programmation.",
+    "qwenPlus": "Un modèle polyvalent pour la rédaction, les tâches de connaissance et l’aide à la programmation.",
+    "gpt4oMini": "Assistance légère, extraction structurée et traitement de texte par lots."
+  },
+  "publishedSort": {
+    "order": "Ordre de publication",
+    "name": "Nom : A–Z",
+    "updated": "Mise à jour récente"
+  },
+  "publishedFilters": {
+    "task": "Tâche",
+    "input": "Modalité d’entrée",
+    "output": "Modalité de sortie",
+    "capability": "Fonctionnalité",
+    "all": "Toutes",
+    "category": "Catégorie",
+    "callable": "Appel disponible"
+  },
+  "quoteMissing": "Aucun tarif Core public n’est publié pour ce modèle.",
+  "publicQuoteNotice": "Les tarifs Core publics sont des devis actuels, sans garantie de prix fixe.",
+  "publishedTasks": {
+    "chat": "Conversation textuelle",
+    "reasoning": "Raisonnement",
+    "coding": "Programmation",
+    "image-generation": "Génération d’images",
+    "video-generation": "Génération de vidéos",
+    "speech-recognition": "Reconnaissance vocale",
+    "speech-generation": "Synthèse vocale",
+    "embedding": "Plongement vectoriel",
+    "reranking": "Reclassement",
+    "image-editing": "Retouche d’image"
+  },
+  "publishedModalities": {
+    "text": "Texte",
+    "image": "Image",
+    "audio": "Audio",
+    "video": "Vidéo",
+    "vector": "Vecteur"
+  },
+  "publishedCapabilities": {
+    "streaming": "Diffusion en continu",
+    "tool-use": "Utilisation d’outils",
+    "structured-output": "Sortie structurée",
+    "local-deployment": "Déploiement local",
+    "prompt-caching": "Cache de prompt"
+  },
+  "publishedCategories": {
+    "text": "Texte",
+    "image": "Image",
+    "video": "Vidéo",
+    "embedding": "Plongement vectoriel",
+    "audio": "Audio"
+  },
+  "loadMore": "Charger plus",
+  "loadingMore": "Chargement…",
+  "noMore": "Aucun autre modèle",
+  "quoteUnit": "{amount} crédits / 1 M de tokens",
+  "quoteUnavailable": "Ce modèle est actuellement indisponible via Core.",
+  "views": {
+    "list": "Liste",
+    "table": "Tableau"
+  },
+  "directory": {
+    "eyebrow": "ONEASTER / MODEL DIRECTORY",
+    "filterModels": "Filtrer les modèles",
+    "clearFilters": "Effacer",
+    "availability": "Disponibilité",
+    "onlyCallable": "Modèles utilisables uniquement",
+    "priceNotice": "Les tarifs sont précisés dans la fiche de chaque modèle.",
+    "referencePrice": "Prix indicatif",
+    "discount": "Remise",
+    "status": "Statut",
+    "noPrice": "Aucun tarif public",
+    "off": "DE REMISE",
+    "available": "Disponible",
+    "unavailable": "Indisponible",
+    "perImage": "crédits / image dès",
+    "perSecond": "crédits / seconde dès",
+    "perMillion": "crédits / 1 M de tokens",
+    "billedPerImage": "Par image",
+    "billedPerSecond": "Par seconde"
+  }
+}

@@ -1,0 +1,77 @@
+{
+  "keys": [
+    "compare",
+    "compareFaq",
+    "useCases",
+    "estimatedTotal",
+    "creativeHub",
+    "codingAgents",
+    "features",
+    "benchmarks",
+    "contextWindowTokens",
+    "maxOutputTokens",
+    "maxResolution",
+    "maxDurationSeconds",
+    "dimensions",
+    "sampleRateHz",
+    "inputs",
+    "outputs",
+    "tasks",
+    "price",
+    "maxImagesPerRequest",
+    "maxInputTokens",
+    "maxReferences",
+    "parameterCount",
+    "license",
+    "parametersTitle",
+    "pricingTitle",
+    "integrationTitle",
+    "actionTitle",
+    "benchmarkTitle",
+    "casesTitle",
+    "comparisonTitle",
+    "benefitsTitle",
+    "faqTitle",
+    "relatedTitle",
+    "startTitle",
+    "keyStep",
+    "inputStep",
+    "sendStep",
+    "inputHelp",
+    "sendHelp",
+    "exampleTitle"
+  ],
+  "parameters": {
+    "parametersTitle": {
+      "model": ["argument"]
+    },
+    "pricingTitle": {
+      "model": ["argument"]
+    },
+    "integrationTitle": {
+      "model": ["argument"]
+    },
+    "actionTitle": {
+      "model": ["argument"]
+    },
+    "casesTitle": {
+      "model": ["argument"]
+    },
+    "comparisonTitle": {
+      "model": ["argument"]
+    },
+    "benefitsTitle": {
+      "model": ["argument"]
+    },
+    "startTitle": {
+      "model": ["argument"]
+    },
+    "inputHelp": {
+      "id": ["argument"]
+    },
+    "exampleTitle": {
+      "model": ["argument"]
+    }
+  },
+  "richTags": {}
+}

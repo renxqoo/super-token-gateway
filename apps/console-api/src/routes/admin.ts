@@ -6,6 +6,9 @@ import { createAdminRouteReleaseRoutes } from "./admin-route-releases.ts";
 import { createAdminOpsRoutes } from "./admin-ops.ts";
 import { createAdminUsageMonitorRoutes } from "./admin-usage-monitor.ts";
 import { createAdminParityRoutes } from "./admin-parity.ts";
+import { createAdminSystemSettingsRoutes } from "./admin-system-settings.ts";
+import { createAdminInvoiceRoutes } from "./invoices.ts";
+import { createAdminSupportRoutes } from "./support.ts";
 import { createAdminPointPurchaseRoutes } from "./point-purchases.ts";
 import { requirePlatformAdmin, type ConsoleDeps, type ConsoleEnv } from "./shared.ts";
 
@@ -54,6 +57,11 @@ const PROTECTED_PREFIXES = [
   "/orgs/*",
   "/billing-accounts",
   "/billing-accounts/*",
+  "/system-settings",
+  "/system-settings/*",
+  "/invoices",
+  "/invoices/*",
+  "/support/*",
 ];
 
 export function createAdminRoutes(deps: ConsoleDeps) {
@@ -85,5 +93,8 @@ export function createAdminRoutes(deps: ConsoleDeps) {
   app.route("/", createAdminOpsRoutes(deps));
   app.route("/", createAdminUsageMonitorRoutes(deps));
   app.route("/", createAdminParityRoutes(deps));
+  app.route("/", createAdminSystemSettingsRoutes(deps));
+  app.route("/", createAdminInvoiceRoutes(deps));
+  app.route("/", createAdminSupportRoutes(deps));
   return app;
 }

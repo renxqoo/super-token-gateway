@@ -214,6 +214,31 @@
       "version": 2026121402,
       "path": "./migrations/0042_user_username.sql",
       "checksum": "2ebc76be6dc5579520dd384c9d9776cfe9204f41fc18ed8d006a78258663eb62"
+    },
+    {
+      "version": 2026121501,
+      "path": "./migrations/0043_system_settings_and_auth.sql",
+      "checksum": "55d81f63611eb86065305d765aa95f6c0172416286298017190fc37180e1ac52"
+    },
+    {
+      "version": 2026121502,
+      "path": "./migrations/0044_model_catalog_metadata.sql",
+      "checksum": "afeb2069c9a76d9a4ffb1ef287f8e5a5721f0343c6c14c27de837b7ea3e98dd3"
+    },
+    {
+      "version": 2026121503,
+      "path": "./migrations/0045_payment_checkouts_and_invoices.sql",
+      "checksum": "cd20a211946dd0b830b3e764b83deb7d1eb15cd98f90bd1c0b9bd3df7398c694"
+    },
+    {
+      "version": 2026121504,
+      "path": "./migrations/0046_support_tickets.sql",
+      "checksum": "d63fae8bfce8023f32ec66f8939e08bf67d0d0415310b833aff1bdaab27e647f"
+    },
+    {
+      "version": 2026121505,
+      "path": "./migrations/0047_playground_generations.sql",
+      "checksum": "b4cf2c8d2d067e44f3c4310ccdabea5c5567b7f1627850cddb961d0b876e835c"
     }
   ]
 }

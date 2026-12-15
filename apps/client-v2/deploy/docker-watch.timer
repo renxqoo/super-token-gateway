@@ -1,0 +1,11 @@
+[Unit]
+Description=Check OneAster Client Docker liveness every minute
+
+[Timer]
+OnBootSec=60
+OnUnitActiveSec=60
+AccuracySec=5
+Unit=oneaster-client-docker-watch.service
+
+[Install]
+WantedBy=timers.target

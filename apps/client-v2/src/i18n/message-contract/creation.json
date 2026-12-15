@@ -1,0 +1,32 @@
+{
+  "keys": [
+    "imageTitle",
+    "videoTitle",
+    "myCreations",
+    "configuration",
+    "clear",
+    "estimatedCost",
+    "textToImage",
+    "imageToImage",
+    "title",
+    "navigation",
+    "templates",
+    "useTemplate",
+    "undoTemplate",
+    "templateApplied",
+    "modelLocked",
+    "previewOnly",
+    "previewArtwork",
+    "preparingRecipe",
+    "recipeUnavailable",
+    "showcaseChanged",
+    "referenceFailed",
+    "returnToCreation",
+    "continueDraft",
+    "draftUnavailable",
+    "draftExpired",
+    "billingHelp"
+  ],
+  "parameters": {},
+  "richTags": {}
+}

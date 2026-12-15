@@ -1,0 +1,31 @@
+{
+  "keys": [
+    "title",
+    "description",
+    "open",
+    "all",
+    "search",
+    "copy",
+    "remix",
+    "studio",
+    "imageUnit",
+    "secondUnit",
+    "from",
+    "more",
+    "cta",
+    "intro",
+    "launch",
+    "docs",
+    "empty",
+    "clear"
+  ],
+  "parameters": {
+    "from": {
+      "rate": ["argument"]
+    },
+    "more": {
+      "count": ["number"]
+    }
+  },
+  "richTags": {}
+}

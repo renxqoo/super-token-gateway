@@ -1,0 +1,140 @@
+{
+  "title": "モデルマーケット",
+  "intro": "タスクに合うモデルを探し、機能と価格を比較できます。",
+  "search": "モデルまたはプロバイダーを検索",
+  "provider": "プロバイダー",
+  "allProviders": "すべてのプロバイダー",
+  "sortBy": "並び替え",
+  "capabilityFilters": "モデルの機能で絞り込み",
+  "allModels": "すべてのモデル",
+  "saved": "保存済み",
+  "savedQualifier": "（保存済み）",
+  "resultCount": "{count, plural, one {# 件のモデル} other {# 件のモデル}}{saved} · プレビュー全 {total} 件",
+  "clear": "すべての絞り込みを解除",
+  "models": "モデル一覧",
+  "noscript": "JavaScript を有効にすると、カタログの検索とモデルの詳細表示を利用できます。",
+  "context": "コンテキスト",
+  "maxOutput": "最大出力",
+  "released": "公開日",
+  "input": "入力",
+  "cachedInput": "キャッシュ入力",
+  "output": "出力",
+  "unpublished": "未公表",
+  "unsupported": "非対応",
+  "priceUnit": "米ドル / 100万トークン",
+  "pricingNotes": {
+    "shortContext": "入力が{limit}トークン以下の場合の料金です。キャッシュ保存料金は別途請求されます。"
+  },
+  "view": "モデルを見る",
+  "viewDetails": "{model} の詳細を見る",
+  "save": "{model} を保存",
+  "unsave": "{model} の保存を解除",
+  "noMatches": "条件に一致するモデルはありません。",
+  "noMatchesHelp": "別のモデル名を試すか、絞り込み条件を解除してください。",
+  "noSaved": "保存したモデルはまだありません。",
+  "noSavedHelp": "モデル横のブックマークで、このブラウザーに保存できます。",
+  "previewNote": "プレビュー用カタログです。モデルの仕様と料金はサンプルデータであり、実際の提供条件ではありません。",
+  "priceNote": "料金は 100万トークンあたりの米ドルで表示しています。",
+  "nextTitle": "モデルは見つかりましたか？",
+  "nextText": "最初のリクエストを送信する方法をご覧ください。",
+  "quickstart": "クイックスタートを読む",
+  "demoNotice": "この製品プレビューのデータはサンプルであり、実際の見積もりではありません。",
+  "capabilities": {
+    "text": "テキスト",
+    "vision": "画像理解",
+    "reasoning": "推論"
+  },
+  "sort": {
+    "featured": "おすすめ",
+    "name": "名前：A–Z",
+    "input-asc": "入力料金：安い順",
+    "output-asc": "出力料金：安い順",
+    "context-desc": "コンテキスト：大きい順"
+  },
+  "descriptions": {
+    "gpt41": "開発、コンテンツ制作、複雑な指示に対応する汎用的な支援。",
+    "claudeSonnet4": "長文の執筆、共同コーディング、複数ステップの分析。",
+    "gemini25Pro": "複雑な問題を解くための長いコンテキストと画像理解。",
+    "deepseekV3": "知識タスク、情報処理、日常的なコーディングの支援。",
+    "qwenPlus": "文章作成、知識タスク、コーディング支援に使える多用途モデル。",
+    "gpt4oMini": "軽量な支援、構造化抽出、テキストの一括処理。"
+  },
+  "publishedSort": {
+    "order": "公開順",
+    "name": "名前：A–Z",
+    "updated": "更新順"
+  },
+  "publishedFilters": {
+    "task": "タスク",
+    "input": "入力形式",
+    "output": "出力形式",
+    "capability": "機能",
+    "all": "すべて",
+    "category": "カテゴリ",
+    "callable": "呼び出し可能"
+  },
+  "quoteMissing": "このモデルの Core 公開料金は未公開です。",
+  "publicQuoteNotice": "Core の公開料金は現在の見積もりであり、固定料金ではありません。",
+  "publishedTasks": {
+    "chat": "テキストチャット",
+    "reasoning": "推論",
+    "coding": "コーディング",
+    "image-generation": "画像生成",
+    "video-generation": "動画生成",
+    "speech-recognition": "音声認識",
+    "speech-generation": "音声生成",
+    "embedding": "埋め込み",
+    "reranking": "再ランキング",
+    "image-editing": "画像編集"
+  },
+  "publishedModalities": {
+    "text": "テキスト",
+    "image": "画像",
+    "audio": "音声",
+    "video": "動画",
+    "vector": "ベクトル"
+  },
+  "publishedCapabilities": {
+    "streaming": "ストリーミング",
+    "tool-use": "ツール利用",
+    "structured-output": "構造化出力",
+    "local-deployment": "ローカル展開",
+    "prompt-caching": "プロンプトキャッシュ"
+  },
+  "publishedCategories": {
+    "text": "テキスト",
+    "image": "画像",
+    "video": "動画",
+    "embedding": "埋め込み",
+    "audio": "音声"
+  },
+  "loadMore": "さらに読み込む",
+  "loadingMore": "読み込み中…",
+  "noMore": "これ以上のモデルはありません",
+  "quoteUnit": "100万トークンあたり {amount} クレジット",
+  "quoteUnavailable": "このモデルは現在 Core で利用できません。",
+  "views": {
+    "list": "リスト",
+    "table": "表"
+  },
+  "directory": {
+    "eyebrow": "ONEASTER / MODEL DIRECTORY",
+    "filterModels": "モデルを絞り込む",
+    "clearFilters": "クリア",
+    "availability": "利用状況",
+    "onlyCallable": "利用可能なモデルのみ",
+    "priceNotice": "料金は各モデルの詳細をご確認ください。",
+    "referencePrice": "参考価格",
+    "discount": "割引",
+    "status": "状態",
+    "noPrice": "公開価格なし",
+    "off": "OFF",
+    "available": "利用可能",
+    "unavailable": "利用不可",
+    "perImage": "クレジット / 画像から",
+    "perSecond": "クレジット / 秒から",
+    "perMillion": "クレジット / 100万トークン",
+    "billedPerImage": "画像単位",
+    "billedPerSecond": "秒単位"
+  }
+}

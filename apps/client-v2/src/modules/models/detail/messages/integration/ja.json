@@ -1,0 +1,28 @@
+{
+  "title": "{model} を連携する",
+  "intro": "API キーの取得から最初のリクエストまで、3 つのステップで始められます。",
+  "manageKeys": "API キーを管理",
+  "language": "サンプルの言語",
+  "languages": {
+    "curl": "cURL",
+    "javascript": "JavaScript",
+    "python": "Python"
+  },
+  "copy": "コードをコピー",
+  "keyNotice": "API キーはサーバーの環境変数に保存し、ブラウザーのコードには絶対に公開しないでください。",
+  "steps": {
+    "key": {
+      "title": "API キーを作成",
+      "description": "コンソールを開き、アプリケーション用のキーを作成します。"
+    },
+    "configure": {
+      "title": "リクエストを設定",
+      "description": "開発言語を選び、サンプルの API キーのプレースホルダーを実際のキーに置き換えます。"
+    },
+    "request": {
+      "title": "最初のメッセージを送信",
+      "description": "このモデル ID を使ってサンプルを実行し、用途に合わせてメッセージを調整します。"
+    }
+  },
+  "fullDocs": "ドキュメント全体を読む"
+}

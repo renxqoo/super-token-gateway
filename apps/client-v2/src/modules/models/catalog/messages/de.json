@@ -1,0 +1,140 @@
+{
+  "title": "Modellmarktplatz",
+  "intro": "Finden Sie das passende Modell und vergleichen Sie Funktionen und Preise.",
+  "search": "Modelle oder Anbieter suchen",
+  "provider": "Anbieter",
+  "allProviders": "Alle Anbieter",
+  "sortBy": "Sortieren nach",
+  "capabilityFilters": "Modellfunktionen filtern",
+  "allModels": "Alle Modelle",
+  "saved": "Gespeichert",
+  "savedQualifier": " (gespeichert)",
+  "resultCount": "{count, plural, one {# Modell} other {# Modelle}}{saved} · {total} in dieser Vorschau",
+  "clear": "Alle Filter zurücksetzen",
+  "models": "Modelle",
+  "noscript": "Aktiviere JavaScript, um diesen Katalog zu durchsuchen und Modelldetails zu öffnen.",
+  "context": "Kontext",
+  "maxOutput": "Maximale Ausgabe",
+  "released": "Veröffentlicht",
+  "input": "Eingabe",
+  "cachedInput": "Gecachte Eingabe",
+  "output": "Ausgabe",
+  "unpublished": "Nicht veröffentlicht",
+  "unsupported": "Nicht unterstützt",
+  "priceUnit": "USD / 1 Mio. Tokens",
+  "pricingNotes": {
+    "shortContext": "Preise für bis zu {limit} Eingabetokens. Cache-Speicher wird separat berechnet."
+  },
+  "view": "Modell ansehen",
+  "viewDetails": "Details zu {model} ansehen",
+  "save": "{model} speichern",
+  "unsave": "{model} nicht mehr speichern",
+  "noMatches": "Keine Modelle entsprechen diesen Filtern.",
+  "noMatchesHelp": "Versuche einen anderen Modellnamen oder entferne einen Filter.",
+  "noSaved": "Noch keine gespeicherten Modelle.",
+  "noSavedHelp": "Über das Lesezeichen neben einem Modell kannst du es in diesem Browser speichern.",
+  "previewNote": "Katalogvorschau. Modellparameter und Preise sind Beispieldaten und kein aktuelles Angebot.",
+  "priceNote": "Preise in USD pro 1 Million Tokens.",
+  "nextTitle": "Dein Modell gefunden?",
+  "nextText": "Erfahre, wie du deine erste Anfrage sendest.",
+  "quickstart": "Schnellstart lesen",
+  "demoNotice": "Beispieldaten für diese Produktvorschau, kein aktuelles Angebot.",
+  "capabilities": {
+    "text": "Text",
+    "vision": "Bildverarbeitung",
+    "reasoning": "Schlussfolgern"
+  },
+  "sort": {
+    "featured": "Empfohlen",
+    "name": "Name: A–Z",
+    "input-asc": "Eingabepreis: aufsteigend",
+    "output-asc": "Ausgabepreis: aufsteigend",
+    "context-desc": "Kontext: größter zuerst"
+  },
+  "descriptions": {
+    "gpt41": "Vielseitige Unterstützung bei Entwicklung, Inhalten und komplexen Anweisungen.",
+    "claudeSonnet4": "Lange Texte, gemeinsames Programmieren und mehrstufige Analysen.",
+    "gemini25Pro": "Langer Kontext und Bildverständnis zur Lösung komplexer Probleme.",
+    "deepseekV3": "Wissensaufgaben, Informationsverarbeitung und alltägliche Programmierhilfe.",
+    "qwenPlus": "Ein vielseitiges Modell für Texte, Wissensaufgaben und Programmierhilfe.",
+    "gpt4oMini": "Einfache Assistenz, strukturierte Extraktion und stapelweise Textverarbeitung."
+  },
+  "publishedSort": {
+    "order": "Veröffentlichte Reihenfolge",
+    "name": "Name: A–Z",
+    "updated": "Kürzlich aktualisiert"
+  },
+  "publishedFilters": {
+    "task": "Aufgabe",
+    "input": "Eingabemodalität",
+    "output": "Ausgabemodalität",
+    "capability": "Funktion",
+    "all": "Alle",
+    "category": "Kategorie",
+    "callable": "Aufrufbar"
+  },
+  "quoteMissing": "Für dieses Modell ist kein öffentliches Core-Preisangebot veröffentlicht.",
+  "publicQuoteNotice": "Öffentliche Core-Preise sind aktuelle Angebote und keine festgeschriebenen Preise.",
+  "publishedTasks": {
+    "chat": "Text-Chat",
+    "reasoning": "Schlussfolgern",
+    "coding": "Programmierung",
+    "image-generation": "Bilderzeugung",
+    "video-generation": "Videoerzeugung",
+    "speech-recognition": "Spracherkennung",
+    "speech-generation": "Sprachausgabe",
+    "embedding": "Embedding",
+    "reranking": "Neubewertung",
+    "image-editing": "Bildbearbeitung"
+  },
+  "publishedModalities": {
+    "text": "Text",
+    "image": "Bild",
+    "audio": "Audio",
+    "video": "Video",
+    "vector": "Vektor"
+  },
+  "publishedCapabilities": {
+    "streaming": "Streaming",
+    "tool-use": "Werkzeugnutzung",
+    "structured-output": "Strukturierte Ausgabe",
+    "local-deployment": "Lokale Bereitstellung",
+    "prompt-caching": "Prompt-Cache"
+  },
+  "publishedCategories": {
+    "text": "Text",
+    "image": "Bild",
+    "video": "Video",
+    "embedding": "Einbettung",
+    "audio": "Audio"
+  },
+  "loadMore": "Mehr laden",
+  "loadingMore": "Wird geladen…",
+  "noMore": "Keine weiteren Modelle",
+  "quoteUnit": "{amount} Credits / 1 Mio. Token",
+  "quoteUnavailable": "Dieses Modell ist derzeit über Core nicht verfügbar.",
+  "views": {
+    "list": "Liste",
+    "table": "Tabelle"
+  },
+  "directory": {
+    "eyebrow": "ONEASTER / MODEL DIRECTORY",
+    "filterModels": "Modelle filtern",
+    "clearFilters": "Zurücksetzen",
+    "availability": "Verfügbarkeit",
+    "onlyCallable": "Nur aufrufbare Modelle",
+    "priceNotice": "Maßgeblich sind die Angaben zum jeweiligen Modell.",
+    "referencePrice": "Richtpreis",
+    "discount": "Rabatt",
+    "status": "Status",
+    "noPrice": "Kein öffentlicher Preis",
+    "off": "RABATT",
+    "available": "Aufrufbar",
+    "unavailable": "Nicht verfügbar",
+    "perImage": "Credits / Bild ab",
+    "perSecond": "Credits / Sekunde ab",
+    "perMillion": "Credits / 1 Mio. Token",
+    "billedPerImage": "Pro Bild",
+    "billedPerSecond": "Pro Sekunde"
+  }
+}

@@ -1,0 +1,19 @@
+[Unit]
+Description=OneAster Client Docker liveness recovery
+After=docker.service
+Requires=docker.service
+ConditionPathExists=/opt/oneaster-client/docker/current/release.json
+
+[Service]
+Type=oneshot
+ExecStart=__BUN__ /opt/oneaster-client/docker/current/deploy/docker.ts watch
+User=root
+Group=root
+TimeoutStartSec=150
+MemoryMax=128M
+CPUQuota=25%
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+ReadWritePaths=/run /var/lib/oneaster-client-docker

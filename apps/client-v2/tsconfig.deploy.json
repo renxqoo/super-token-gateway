@@ -1,0 +1,25 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "types": ["bun", "node"],
+    "paths": {
+      "@/*": ["./src/*"]
+    }
+  },
+  "include": [
+    "deploy/**/*.ts",
+    "scripts/lib/**/*.ts",
+    "scripts/release-local.ts",
+    "scripts/prepare-docker-build.ts"
+  ],
+  "exclude": [
+    "node_modules",
+    "coverage",
+    "out",
+    "dist",
+    "src/**/__test__/**",
+    "src/modules/auth/testing/**",
+    "src/modules/models/testing/**",
+    "src/**/testing/**"
+  ]
+}

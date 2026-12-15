@@ -1,0 +1,140 @@
+{
+  "title": "Mercado de modelos",
+  "intro": "Encuentra el modelo adecuado y compara claramente capacidades y precios.",
+  "search": "Buscar modelos o proveedores",
+  "provider": "Proveedor",
+  "allProviders": "Todos los proveedores",
+  "sortBy": "Ordenar por",
+  "capabilityFilters": "Filtros de capacidades del modelo",
+  "allModels": "Todos los modelos",
+  "saved": "Guardados",
+  "savedQualifier": " (en guardados)",
+  "resultCount": "{count, plural, one {# modelo} other {# modelos}}{saved} · {total} en esta vista previa",
+  "clear": "Borrar todos los filtros",
+  "models": "Modelos",
+  "noscript": "Activa JavaScript para buscar en este catálogo y abrir los detalles de los modelos.",
+  "context": "Contexto",
+  "maxOutput": "Salida máxima",
+  "released": "Lanzamiento",
+  "input": "Entrada",
+  "cachedInput": "Entrada en caché",
+  "output": "Salida",
+  "unpublished": "Sin publicar",
+  "unsupported": "No compatible",
+  "priceUnit": "USD / 1 millón de tokens",
+  "pricingNotes": {
+    "shortContext": "Tarifas para un máximo de {limit} tokens de entrada. El almacenamiento en caché se factura por separado."
+  },
+  "view": "Ver modelo",
+  "viewDetails": "Ver detalles de {model}",
+  "save": "Guardar {model}",
+  "unsave": "Dejar de guardar {model}",
+  "noMatches": "Ningún modelo coincide con estos filtros.",
+  "noMatchesHelp": "Prueba otro nombre de modelo o elimina un filtro.",
+  "noSaved": "Todavía no hay modelos guardados.",
+  "noSavedHelp": "Usa el marcador junto a un modelo para guardarlo en este navegador.",
+  "previewNote": "Vista previa del catálogo. Los parámetros y precios de los modelos son datos de ejemplo, no una oferta actual.",
+  "priceNote": "Precios en USD por millón de tokens.",
+  "nextTitle": "¿Encontraste tu modelo?",
+  "nextText": "Descubre cómo enviar tu primera solicitud.",
+  "quickstart": "Leer la guía de inicio rápido",
+  "demoNotice": "Datos de ejemplo para esta vista previa del producto, no una cotización actual.",
+  "capabilities": {
+    "text": "Texto",
+    "vision": "Visión",
+    "reasoning": "Razonamiento"
+  },
+  "sort": {
+    "featured": "Destacados",
+    "name": "Nombre: A–Z",
+    "input-asc": "Precio de entrada: de menor a mayor",
+    "output-asc": "Precio de salida: de menor a mayor",
+    "context-desc": "Contexto: de mayor a menor"
+  },
+  "descriptions": {
+    "gpt41": "Asistencia de propósito general para desarrollo, contenido e instrucciones complejas.",
+    "claudeSonnet4": "Redacción de textos largos, programación colaborativa y análisis en varios pasos.",
+    "gemini25Pro": "Contexto amplio y comprensión visual para resolver problemas complejos.",
+    "deepseekV3": "Tareas de conocimiento, procesamiento de información y ayuda cotidiana de programación.",
+    "qwenPlus": "Un modelo versátil para redacción, tareas de conocimiento y ayuda de programación.",
+    "gpt4oMini": "Asistencia ligera, extracción estructurada y procesamiento de texto por lotes."
+  },
+  "publishedSort": {
+    "order": "Orden de publicación",
+    "name": "Nombre: A–Z",
+    "updated": "Actualizados recientemente"
+  },
+  "publishedFilters": {
+    "task": "Tarea",
+    "input": "Modalidad de entrada",
+    "output": "Modalidad de salida",
+    "capability": "Capacidad",
+    "all": "Todas",
+    "category": "Categoría",
+    "callable": "Disponible para llamadas"
+  },
+  "quoteMissing": "No hay una tarifa pública de Core para este modelo.",
+  "publicQuoteNotice": "Los precios públicos de Core son cotizaciones actuales, no tarifas fijas.",
+  "publishedTasks": {
+    "chat": "Chat de texto",
+    "reasoning": "Razonamiento",
+    "coding": "Programación",
+    "image-generation": "Generación de imágenes",
+    "video-generation": "Generación de vídeo",
+    "speech-recognition": "Reconocimiento de voz",
+    "speech-generation": "Generación de voz",
+    "embedding": "Embeddings",
+    "reranking": "Reordenación",
+    "image-editing": "Edición de imágenes"
+  },
+  "publishedModalities": {
+    "text": "Texto",
+    "image": "Imagen",
+    "audio": "Audio",
+    "video": "Vídeo",
+    "vector": "Vector"
+  },
+  "publishedCapabilities": {
+    "streaming": "Transmisión",
+    "tool-use": "Uso de herramientas",
+    "structured-output": "Salida estructurada",
+    "local-deployment": "Implementación local",
+    "prompt-caching": "Caché de instrucciones"
+  },
+  "publishedCategories": {
+    "text": "Texto",
+    "image": "Imagen",
+    "video": "Vídeo",
+    "embedding": "Representación vectorial",
+    "audio": "Audio"
+  },
+  "loadMore": "Cargar más",
+  "loadingMore": "Cargando…",
+  "noMore": "No hay más modelos",
+  "quoteUnit": "{amount} créditos / 1 M de tokens",
+  "quoteUnavailable": "Este modelo no está disponible actualmente a través de Core.",
+  "views": {
+    "list": "Lista",
+    "table": "Tabla"
+  },
+  "directory": {
+    "eyebrow": "ONEASTER / MODEL DIRECTORY",
+    "filterModels": "Filtrar modelos",
+    "clearFilters": "Borrar",
+    "availability": "Disponibilidad",
+    "onlyCallable": "Solo modelos utilizables",
+    "priceNotice": "Consulta el precio vigente en los detalles del modelo.",
+    "referencePrice": "Precio de referencia",
+    "discount": "Descuento",
+    "status": "Estado",
+    "noPrice": "Sin precio público",
+    "off": "DTO.",
+    "available": "Disponible",
+    "unavailable": "No disponible",
+    "perImage": "créditos / imagen desde",
+    "perSecond": "créditos / segundo desde",
+    "perMillion": "créditos / 1 M de tokens",
+    "billedPerImage": "Por imagen",
+    "billedPerSecond": "Por segundo"
+  }
+}

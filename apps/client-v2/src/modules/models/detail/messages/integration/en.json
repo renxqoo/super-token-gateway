@@ -1,0 +1,24 @@
+{
+  "fullDocs": "Read full documentation",
+  "title": "Build with {model}",
+  "intro": "Go from your API key to your first request in three steps.",
+  "manageKeys": "Manage API keys",
+  "language": "Example language",
+  "languages": { "curl": "cURL", "javascript": "JavaScript", "python": "Python" },
+  "copy": "Copy code",
+  "keyNotice": "Keep your API key in a server environment variable. Never expose it in browser code.",
+  "steps": {
+    "key": {
+      "title": "Create an API key",
+      "description": "Open the console and create a key for your application."
+    },
+    "configure": {
+      "title": "Configure your request",
+      "description": "Choose your language and replace the API key placeholder in the example."
+    },
+    "request": {
+      "title": "Send your first message",
+      "description": "Run the example with this model ID, then adapt the message to your workflow."
+    }
+  }
+}

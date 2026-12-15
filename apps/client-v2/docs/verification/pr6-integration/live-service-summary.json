@@ -1,0 +1,623 @@
+{
+  "scope": "Integration acceptance against real CMS and unified https://api.oneaster.ai; includes current Core login compatibility",
+  "runtime": {
+    "bun": "1.4.3",
+    "next": "16.4.2"
+  },
+  "publication": {
+    "snapshot": "7bf0655b3ed2588905dde1ea3c1c8387f4e7e74626a24701399d65136e47f3da",
+    "profile": "model-documentation.v1",
+    "profileFingerprint": "08fe4fb2d5e98eddf7a6fe6cdb9ba5c91a1a05717173540ba5c160a6bf502072",
+    "enabledLocales": [
+      "en",
+      "zh"
+    ],
+    "coreVersion": "0.18.0"
+  },
+  "repositoryChecks": {
+    "lint": "passed",
+    "typecheck": "passed",
+    "build": "passed",
+    "test": "passed",
+    "unitFiles": 219,
+    "unitTests": 2958,
+    "coveragePercent": {
+      "statements": 93.11,
+      "branches": 91.69,
+      "functions": 91.82,
+      "lines": 95.22
+    },
+    "configuredScopedThresholds": "passed",
+    "repositoryWideThreshold": "not configured",
+    "developmentSmoke": 3,
+    "productionSmoke": 3,
+    "affectedBrowserRegressions": 55,
+    "homeBrowserRegressions": 6,
+    "currentAuthBrowserRegressions": 26
+  },
+  "presentationScreenshots": [
+    {
+      "path": "output/real-service/presentation-proof/anonymous-studio-desktop.png",
+      "sha256": "95ab8002bd33efc74183c6187926e3f47c4234832673e267d2c6a2df7d8bd59b"
+    },
+    {
+      "path": "output/real-service/presentation-proof/anonymous-studio-mobile.png",
+      "sha256": "d8b65a8be41926b09f1ee48a4e95354b60072f13955c041304419aa145f64a50"
+    },
+    {
+      "path": "output/real-service/presentation-proof/home-artwork-desktop.png",
+      "sha256": "363f8157e67da2c5044e703b3966439bc4402b2957681c724a49cae47b41f65d"
+    }
+  ],
+  "excluded": [
+    "paid inference",
+    "payments",
+    "key creation/revocation",
+    "account changes"
+  ],
+  "serviceOrigins": {
+    "frontend": "http://127.0.0.1:4187",
+    "cmsControl": "http://127.0.0.1:4192",
+    "cmsDelivery": "http://127.0.0.1:4194",
+    "coreAndExtensions": "https://api.oneaster.ai"
+  },
+  "previousPublicAcceptance": {
+    "status": "passed",
+    "tests": 15,
+    "passed": 15,
+    "screenshots": 84,
+    "diagnostics": 0,
+    "runDirectory": "output/real-service/2026-10-23T07-14-32Z-final",
+    "modelsVisited": 39,
+    "modelsWithDocumentation": 38,
+    "variantSummary": {
+      "observedVariants": 47,
+      "validatedVariants": 46,
+      "requiresInputVariants": 1,
+      "syntheticValidatedCases": 0
+    },
+    "independentManualInputSummary": {
+      "observedVariants": 1,
+      "validatedVariants": 0,
+      "requiresInputVariants": 1,
+      "syntheticValidatedCases": 1
+    },
+    "cases": [
+      {
+        "project": "en-desktop",
+        "title": "every published English model documents its variants and validates reference parameters",
+        "status": "passed"
+      },
+      {
+        "project": "en-desktop",
+        "title": "published home and language navigation",
+        "status": "passed"
+      },
+      {
+        "project": "en-desktop",
+        "title": "published catalog search opens the corresponding model and API integration",
+        "status": "passed"
+      },
+      {
+        "project": "en-desktop",
+        "title": "published documentation code tabs copy exact content and navigate sections",
+        "status": "passed"
+      },
+      {
+        "project": "en-desktop",
+        "title": "Kling Motion Control rejects local CMS media URLs and validates explicitly edited synthetic HTTPS inputs",
+        "status": "passed"
+      },
+      {
+        "project": "en-desktop",
+        "title": "scoped draft preview protects the token, shows unpublished documentation and restores the public model on exit",
+        "status": "passed"
+      },
+      {
+        "project": "en-mobile",
+        "title": "published home and language navigation",
+        "status": "passed"
+      },
+      {
+        "project": "en-mobile",
+        "title": "published catalog search opens the corresponding model and API integration",
+        "status": "passed"
+      },
+      {
+        "project": "en-mobile",
+        "title": "published documentation code tabs copy exact content and navigate sections",
+        "status": "passed"
+      },
+      {
+        "project": "zh-desktop",
+        "title": "published home and language navigation",
+        "status": "passed"
+      },
+      {
+        "project": "zh-desktop",
+        "title": "published catalog search opens the corresponding model and API integration",
+        "status": "passed"
+      },
+      {
+        "project": "zh-desktop",
+        "title": "published documentation code tabs copy exact content and navigate sections",
+        "status": "passed"
+      },
+      {
+        "project": "zh-mobile",
+        "title": "published home and language navigation",
+        "status": "passed"
+      },
+      {
+        "project": "zh-mobile",
+        "title": "published catalog search opens the corresponding model and API integration",
+        "status": "passed"
+      },
+      {
+        "project": "zh-mobile",
+        "title": "published documentation code tabs copy exact content and navigate sections",
+        "status": "passed"
+      }
+    ]
+  },
+  "authenticationConfiguration": {
+    "status": "resolved",
+    "source": "Only the matching proxy setting from the verified formal Core environment file was loaded into ignored local mode-0600 configuration without printing its value or modifying the remote service",
+    "processEnvironmentExtraction": "Not performed",
+    "coreStatusContract": "registration enum and required password_login_enabled boolean; disabled new logins are refused by the BFF",
+    "registration": "Handled in a separate user-authorized task; not enabled by this integration"
+  },
+  "realServiceAcceptance": {
+    "status": "passed",
+    "distinctTests": 31,
+    "passed": 31,
+    "screenshots": 148,
+    "diagnostics": 0,
+    "sourceRuns": [
+      "unified-api-complete",
+      "unified-auth-final",
+      "unified-usage-final"
+    ],
+    "aggregation": "Latest result per project/title after targeted reruns. Initial assertion failures came from Next route announcements, hidden form inputs, ambiguous accessible names, and the legitimate empty-ledger view; raw runs are retained.",
+    "consolidatedReport": "output/real-service/unified-consolidated.json",
+    "cases": [
+      {
+        "project": "en-desktop",
+        "title": "every published English model documents its variants and validates reference parameters",
+        "status": "passed",
+        "runDirectory": "output/real-service/unified-api-complete",
+        "screenshots": [
+          "output/real-service/unified-api-complete/screenshots/documentation.real.ts-ever-59bfc-idates-reference-parameters-en-desktop/01-minimax-m3-1-flash-without-documentation.png",
+          "output/real-service/unified-api-complete/screenshots/documentation.real.ts-ever-59bfc-idates-reference-parameters-en-desktop/02-seedance-2-5-parameter-preview.png",
+          "output/real-service/unified-api-complete/screenshots/documentation.real.ts-ever-59bfc-idates-reference-parameters-en-desktop/03-seedance-2-0-parameter-preview.png",
+          "output/real-service/unified-api-complete/screenshots/documentation.real.ts-ever-59bfc-idates-reference-parameters-en-desktop/04-grok-imagine-video-1-5-parameter-preview.png",
+          "output/real-service/unified-api-complete/screenshots/documentation.real.ts-ever-59bfc-idates-reference-parameters-en-desktop/05-kling-3-0-parameter-preview.png",
+          "output/real-service/unified-api-complete/screenshots/documentation.real.ts-ever-59bfc-idates-reference-parameters-en-desktop/06-kling-3-0-turbo-parameter-preview.png",
+          "output/real-service/unified-api-complete/screenshots/documentation.real.ts-ever-59bfc-idates-reference-parameters-en-desktop/07-wan-3-0-parameter-preview.png",
+          "output/real-service/unified-api-complete/screenshots/documentation.real.ts-ever-59bfc-idates-reference-parameters-en-desktop/08-wan-3-0-prime-parameter-preview.png",
+          "output/real-service/unified-api-complete/screenshots/documentation.real.ts-ever-59bfc-idates-reference-parameters-en-desktop/09-gemini-omni-1-1-flash-parameter-preview.png",
+          "output/real-service/unified-api-complete/screenshots/documentation.real.ts-ever-59bfc-idates-reference-parameters-en-desktop/10-minimax-h3-parameter-preview.png",
+          "output/real-service/unified-api-complete/screenshots/documentation.real.ts-ever-59bfc-idates-reference-parameters-en-desktop/11-happyhorse-1-1-parameter-preview.png",
+          "output/real-service/unified-api-complete/screenshots/documentation.real.ts-ever-59bfc-idates-reference-parameters-en-desktop/12-veo-3-1-parameter-preview.png",
+          "output/real-service/unified-api-complete/screenshots/documentation.real.ts-ever-59bfc-idates-reference-parameters-en-desktop/13-vidu-q4-parameter-preview.png",
+          "output/real-service/unified-api-complete/screenshots/documentation.real.ts-ever-59bfc-idates-reference-parameters-en-desktop/14-nano-banana-pro-parameter-preview.png",
+          "output/real-service/unified-api-complete/screenshots/documentation.real.ts-ever-59bfc-idates-reference-parameters-en-desktop/15-nano-banana-2-1-parameter-preview.png",
+          "output/real-service/unified-api-complete/screenshots/documentation.real.ts-ever-59bfc-idates-reference-parameters-en-desktop/16-gpt-image-2-parameter-preview.png",
+          "output/real-service/unified-api-complete/screenshots/documentation.real.ts-ever-59bfc-idates-reference-parameters-en-desktop/17-gpt-image-2-5-parameter-preview.png",
+          "output/real-service/unified-api-complete/screenshots/documentation.real.ts-ever-59bfc-idates-reference-parameters-en-desktop/18-seedream-5-0-pro-parameter-preview.png",
+          "output/real-service/unified-api-complete/screenshots/documentation.real.ts-ever-59bfc-idates-reference-parameters-en-desktop/19-seedream-5-0-flash-parameter-preview.png",
+          "output/real-service/unified-api-complete/screenshots/documentation.real.ts-ever-59bfc-idates-reference-parameters-en-desktop/20-flux-3-klein-parameter-preview.png",
+          "output/real-service/unified-api-complete/screenshots/documentation.real.ts-ever-59bfc-idates-reference-parameters-en-desktop/21-seedream-4-5-parameter-preview.png",
+          "output/real-service/unified-api-complete/screenshots/documentation.real.ts-ever-59bfc-idates-reference-parameters-en-desktop/22-nano-banana-parameter-preview.png",
+          "output/real-service/unified-api-complete/screenshots/documentation.real.ts-ever-59bfc-idates-reference-parameters-en-desktop/23-suno-api-parameter-preview.png",
+          "output/real-service/unified-api-complete/screenshots/documentation.real.ts-ever-59bfc-idates-reference-parameters-en-desktop/24-gemini-3-8-flash-tts-parameter-preview.png",
+          "output/real-service/unified-api-complete/screenshots/documentation.real.ts-ever-59bfc-idates-reference-parameters-en-desktop/25-gemini-4-argon-parameter-preview.png",
+          "output/real-service/unified-api-complete/screenshots/documentation.real.ts-ever-59bfc-idates-reference-parameters-en-desktop/26-gpt-6-astra-parameter-preview.png",
+          "output/real-service/unified-api-complete/screenshots/documentation.real.ts-ever-59bfc-idates-reference-parameters-en-desktop/27-gpt-6-sol-parameter-preview.png",
+          "output/real-service/unified-api-complete/screenshots/documentation.real.ts-ever-59bfc-idates-reference-parameters-en-desktop/28-gpt-6-luna-parameter-preview.png",
+          "output/real-service/unified-api-complete/screenshots/documentation.real.ts-ever-59bfc-idates-reference-parameters-en-desktop/29-gpt-6-1-sol-parameter-preview.png",
+          "output/real-service/unified-api-complete/screenshots/documentation.real.ts-ever-59bfc-idates-reference-parameters-en-desktop/30-gpt-5-6-parameter-preview.png",
+          "output/real-service/unified-api-complete/screenshots/documentation.real.ts-ever-59bfc-idates-reference-parameters-en-desktop/31-claude-opus-5-5-parameter-preview.png",
+          "output/real-service/unified-api-complete/screenshots/documentation.real.ts-ever-59bfc-idates-reference-parameters-en-desktop/32-claude-haiku-5-5-parameter-preview.png",
+          "output/real-service/unified-api-complete/screenshots/documentation.real.ts-ever-59bfc-idates-reference-parameters-en-desktop/33-claude-opus-5-parameter-preview.png",
+          "output/real-service/unified-api-complete/screenshots/documentation.real.ts-ever-59bfc-idates-reference-parameters-en-desktop/34-claude-sonnet-5-5-parameter-preview.png",
+          "output/real-service/unified-api-complete/screenshots/documentation.real.ts-ever-59bfc-idates-reference-parameters-en-desktop/35-gemini-3-8-flash-parameter-preview.png",
+          "output/real-service/unified-api-complete/screenshots/documentation.real.ts-ever-59bfc-idates-reference-parameters-en-desktop/36-gemini-3-1-pro-parameter-preview.png",
+          "output/real-service/unified-api-complete/screenshots/documentation.real.ts-ever-59bfc-idates-reference-parameters-en-desktop/37-grok-4-7-parameter-preview.png",
+          "output/real-service/unified-api-complete/screenshots/documentation.real.ts-ever-59bfc-idates-reference-parameters-en-desktop/38-kimi-k3-parameter-preview.png",
+          "output/real-service/unified-api-complete/screenshots/documentation.real.ts-ever-59bfc-idates-reference-parameters-en-desktop/39-deepseek-v4-1-flash-parameter-preview.png"
+        ]
+      },
+      {
+        "project": "en-desktop",
+        "title": "published home and language navigation",
+        "status": "passed",
+        "runDirectory": "output/real-service/unified-api-complete",
+        "screenshots": [
+          "output/real-service/unified-api-complete/screenshots/journeys.real.ts-published-home-and-language-navigation-en-desktop/01-home.png",
+          "output/real-service/unified-api-complete/screenshots/journeys.real.ts-published-home-and-language-navigation-en-desktop/02-home-content-ready.png",
+          "output/real-service/unified-api-complete/screenshots/journeys.real.ts-published-home-and-language-navigation-en-desktop/03-language-navigation.png"
+        ]
+      },
+      {
+        "project": "en-desktop",
+        "title": "published catalog search opens the corresponding model and API integration",
+        "status": "passed",
+        "runDirectory": "output/real-service/unified-api-complete",
+        "screenshots": [
+          "output/real-service/unified-api-complete/screenshots/journeys.real.ts-published-e7147-g-model-and-API-integration-en-desktop/01-catalog.png",
+          "output/real-service/unified-api-complete/screenshots/journeys.real.ts-published-e7147-g-model-and-API-integration-en-desktop/02-catalog-search.png",
+          "output/real-service/unified-api-complete/screenshots/journeys.real.ts-published-e7147-g-model-and-API-integration-en-desktop/03-model-overview.png",
+          "output/real-service/unified-api-complete/screenshots/journeys.real.ts-published-e7147-g-model-and-API-integration-en-desktop/04-model-integration-without-code.png"
+        ]
+      },
+      {
+        "project": "en-desktop",
+        "title": "published documentation code tabs copy exact content and navigate sections",
+        "status": "passed",
+        "runDirectory": "output/real-service/unified-api-complete",
+        "screenshots": [
+          "output/real-service/unified-api-complete/screenshots/journeys.real.ts-published-4ab16-ntent-and-navigate-sections-en-desktop/01-documentation.png",
+          "output/real-service/unified-api-complete/screenshots/journeys.real.ts-published-4ab16-ntent-and-navigate-sections-en-desktop/02-documentation-copy.png",
+          "output/real-service/unified-api-complete/screenshots/journeys.real.ts-published-4ab16-ntent-and-navigate-sections-en-desktop/03-documentation-section.png"
+        ]
+      },
+      {
+        "project": "en-desktop",
+        "title": "real authentication restores the console and reads key filters",
+        "status": "passed",
+        "runDirectory": "output/real-service/unified-api-complete",
+        "screenshots": [
+          "output/real-service/unified-api-complete/screenshots/journeys.real.ts-real-auth-49932-nsole-and-reads-key-filters-en-desktop/01-login-form.png",
+          "output/real-service/unified-api-complete/screenshots/journeys.real.ts-real-auth-49932-nsole-and-reads-key-filters-en-desktop/02-authenticated.png",
+          "output/real-service/unified-api-complete/screenshots/journeys.real.ts-real-auth-49932-nsole-and-reads-key-filters-en-desktop/03-console-session-restored.png",
+          "output/real-service/unified-api-complete/screenshots/journeys.real.ts-real-auth-49932-nsole-and-reads-key-filters-en-desktop/04-keys.png",
+          "output/real-service/unified-api-complete/screenshots/journeys.real.ts-real-auth-49932-nsole-and-reads-key-filters-en-desktop/05-keys-filter-empty.png"
+        ]
+      },
+      {
+        "project": "en-desktop",
+        "title": "real usage, payment capability and account ledger remain readable",
+        "status": "passed",
+        "runDirectory": "output/real-service/unified-usage-final",
+        "screenshots": [
+          "output/real-service/unified-usage-final/screenshots/journeys.real.ts-real-usag-97701-ount-ledger-remain-readable-en-desktop/01-login-form.png",
+          "output/real-service/unified-usage-final/screenshots/journeys.real.ts-real-usag-97701-ount-ledger-remain-readable-en-desktop/02-authenticated.png",
+          "output/real-service/unified-usage-final/screenshots/journeys.real.ts-real-usag-97701-ount-ledger-remain-readable-en-desktop/03-usage-filter-empty.png",
+          "output/real-service/unified-usage-final/screenshots/journeys.real.ts-real-usag-97701-ount-ledger-remain-readable-en-desktop/04-wallet.png",
+          "output/real-service/unified-usage-final/screenshots/journeys.real.ts-real-usag-97701-ount-ledger-remain-readable-en-desktop/05-account-ledger.png"
+        ]
+      },
+      {
+        "project": "en-desktop",
+        "title": "Kling Motion Control rejects local CMS media URLs and validates explicitly edited synthetic HTTPS inputs",
+        "status": "passed",
+        "runDirectory": "output/real-service/unified-api-complete",
+        "screenshots": [
+          "output/real-service/unified-api-complete/screenshots/motion-control.real.ts-Kli-35911-ited-synthetic-HTTPS-inputs-en-desktop/01-kling-motion-control.png",
+          "output/real-service/unified-api-complete/screenshots/motion-control.real.ts-Kli-35911-ited-synthetic-HTTPS-inputs-en-desktop/02-motion-control-local-url-errors.png",
+          "output/real-service/unified-api-complete/screenshots/motion-control.real.ts-Kli-35911-ited-synthetic-HTTPS-inputs-en-desktop/03-motion-control-synthetic-parameter-validation.png"
+        ]
+      },
+      {
+        "project": "en-desktop",
+        "title": "scoped draft preview protects the token, shows unpublished documentation and restores the public model on exit",
+        "status": "passed",
+        "runDirectory": "output/real-service/unified-api-complete",
+        "screenshots": [
+          "output/real-service/unified-api-complete/screenshots/preview.real.ts-scoped-dra-4ab0a-es-the-public-model-on-exit-en-desktop/01-seedance-2-5-unpublished-preview.png",
+          "output/real-service/unified-api-complete/screenshots/preview.real.ts-scoped-dra-4ab0a-es-the-public-model-on-exit-en-desktop/02-seedance-2-5-public-after-preview.png"
+        ]
+      },
+      {
+        "project": "en-desktop",
+        "title": "anonymous studio stays editable and asks for login only when sending",
+        "status": "passed",
+        "runDirectory": "output/real-service/unified-api-complete",
+        "screenshots": [
+          "output/real-service/unified-api-complete/screenshots/studio.real.ts-anonymous-s-31b83-for-login-only-when-sending-en-desktop/01-anonymous-studio-editable.png",
+          "output/real-service/unified-api-complete/screenshots/studio.real.ts-anonymous-s-31b83-for-login-only-when-sending-en-desktop/02-anonymous-studio-login-return.png"
+        ]
+      },
+      {
+        "project": "en-mobile",
+        "title": "published home and language navigation",
+        "status": "passed",
+        "runDirectory": "output/real-service/unified-api-complete",
+        "screenshots": [
+          "output/real-service/unified-api-complete/screenshots/journeys.real.ts-published-home-and-language-navigation-en-mobile/01-home.png",
+          "output/real-service/unified-api-complete/screenshots/journeys.real.ts-published-home-and-language-navigation-en-mobile/02-home-content-ready.png",
+          "output/real-service/unified-api-complete/screenshots/journeys.real.ts-published-home-and-language-navigation-en-mobile/03-language-navigation.png"
+        ]
+      },
+      {
+        "project": "en-mobile",
+        "title": "published catalog search opens the corresponding model and API integration",
+        "status": "passed",
+        "runDirectory": "output/real-service/unified-api-complete",
+        "screenshots": [
+          "output/real-service/unified-api-complete/screenshots/journeys.real.ts-published-e7147-g-model-and-API-integration-en-mobile/01-catalog.png",
+          "output/real-service/unified-api-complete/screenshots/journeys.real.ts-published-e7147-g-model-and-API-integration-en-mobile/02-catalog-search.png",
+          "output/real-service/unified-api-complete/screenshots/journeys.real.ts-published-e7147-g-model-and-API-integration-en-mobile/03-model-overview.png",
+          "output/real-service/unified-api-complete/screenshots/journeys.real.ts-published-e7147-g-model-and-API-integration-en-mobile/04-model-integration-without-code.png"
+        ]
+      },
+      {
+        "project": "en-mobile",
+        "title": "published documentation code tabs copy exact content and navigate sections",
+        "status": "passed",
+        "runDirectory": "output/real-service/unified-api-complete",
+        "screenshots": [
+          "output/real-service/unified-api-complete/screenshots/journeys.real.ts-published-4ab16-ntent-and-navigate-sections-en-mobile/01-documentation.png",
+          "output/real-service/unified-api-complete/screenshots/journeys.real.ts-published-4ab16-ntent-and-navigate-sections-en-mobile/02-documentation-copy.png",
+          "output/real-service/unified-api-complete/screenshots/journeys.real.ts-published-4ab16-ntent-and-navigate-sections-en-mobile/03-documentation-section.png"
+        ]
+      },
+      {
+        "project": "en-mobile",
+        "title": "real authentication restores the console and reads key filters",
+        "status": "passed",
+        "runDirectory": "output/real-service/unified-api-complete",
+        "screenshots": [
+          "output/real-service/unified-api-complete/screenshots/journeys.real.ts-real-auth-49932-nsole-and-reads-key-filters-en-mobile/01-login-form.png",
+          "output/real-service/unified-api-complete/screenshots/journeys.real.ts-real-auth-49932-nsole-and-reads-key-filters-en-mobile/02-authenticated.png",
+          "output/real-service/unified-api-complete/screenshots/journeys.real.ts-real-auth-49932-nsole-and-reads-key-filters-en-mobile/03-console-session-restored.png",
+          "output/real-service/unified-api-complete/screenshots/journeys.real.ts-real-auth-49932-nsole-and-reads-key-filters-en-mobile/04-keys.png",
+          "output/real-service/unified-api-complete/screenshots/journeys.real.ts-real-auth-49932-nsole-and-reads-key-filters-en-mobile/05-keys-filter-empty.png"
+        ]
+      },
+      {
+        "project": "en-mobile",
+        "title": "real usage, payment capability and account ledger remain readable",
+        "status": "passed",
+        "runDirectory": "output/real-service/unified-usage-final",
+        "screenshots": [
+          "output/real-service/unified-usage-final/screenshots/journeys.real.ts-real-usag-97701-ount-ledger-remain-readable-en-mobile/01-login-form.png",
+          "output/real-service/unified-usage-final/screenshots/journeys.real.ts-real-usag-97701-ount-ledger-remain-readable-en-mobile/02-authenticated.png",
+          "output/real-service/unified-usage-final/screenshots/journeys.real.ts-real-usag-97701-ount-ledger-remain-readable-en-mobile/03-usage-filter-empty.png",
+          "output/real-service/unified-usage-final/screenshots/journeys.real.ts-real-usag-97701-ount-ledger-remain-readable-en-mobile/04-wallet.png",
+          "output/real-service/unified-usage-final/screenshots/journeys.real.ts-real-usag-97701-ount-ledger-remain-readable-en-mobile/05-account-ledger.png"
+        ]
+      },
+      {
+        "project": "en-mobile",
+        "title": "anonymous studio stays editable and asks for login only when sending",
+        "status": "passed",
+        "runDirectory": "output/real-service/unified-api-complete",
+        "screenshots": [
+          "output/real-service/unified-api-complete/screenshots/studio.real.ts-anonymous-s-31b83-for-login-only-when-sending-en-mobile/01-anonymous-studio-editable.png",
+          "output/real-service/unified-api-complete/screenshots/studio.real.ts-anonymous-s-31b83-for-login-only-when-sending-en-mobile/02-anonymous-studio-login-return.png"
+        ]
+      },
+      {
+        "project": "zh-desktop",
+        "title": "published home and language navigation",
+        "status": "passed",
+        "runDirectory": "output/real-service/unified-api-complete",
+        "screenshots": [
+          "output/real-service/unified-api-complete/screenshots/journeys.real.ts-published-home-and-language-navigation-zh-desktop/01-home.png",
+          "output/real-service/unified-api-complete/screenshots/journeys.real.ts-published-home-and-language-navigation-zh-desktop/02-home-content-ready.png",
+          "output/real-service/unified-api-complete/screenshots/journeys.real.ts-published-home-and-language-navigation-zh-desktop/03-language-navigation.png"
+        ]
+      },
+      {
+        "project": "zh-desktop",
+        "title": "published catalog search opens the corresponding model and API integration",
+        "status": "passed",
+        "runDirectory": "output/real-service/unified-api-complete",
+        "screenshots": [
+          "output/real-service/unified-api-complete/screenshots/journeys.real.ts-published-e7147-g-model-and-API-integration-zh-desktop/01-catalog.png",
+          "output/real-service/unified-api-complete/screenshots/journeys.real.ts-published-e7147-g-model-and-API-integration-zh-desktop/02-catalog-search.png",
+          "output/real-service/unified-api-complete/screenshots/journeys.real.ts-published-e7147-g-model-and-API-integration-zh-desktop/03-model-overview.png",
+          "output/real-service/unified-api-complete/screenshots/journeys.real.ts-published-e7147-g-model-and-API-integration-zh-desktop/04-model-integration-without-code.png"
+        ]
+      },
+      {
+        "project": "zh-desktop",
+        "title": "published documentation code tabs copy exact content and navigate sections",
+        "status": "passed",
+        "runDirectory": "output/real-service/unified-api-complete",
+        "screenshots": [
+          "output/real-service/unified-api-complete/screenshots/journeys.real.ts-published-4ab16-ntent-and-navigate-sections-zh-desktop/01-documentation.png",
+          "output/real-service/unified-api-complete/screenshots/journeys.real.ts-published-4ab16-ntent-and-navigate-sections-zh-desktop/02-documentation-copy.png",
+          "output/real-service/unified-api-complete/screenshots/journeys.real.ts-published-4ab16-ntent-and-navigate-sections-zh-desktop/03-documentation-section.png"
+        ]
+      },
+      {
+        "project": "zh-desktop",
+        "title": "real authentication restores the console and reads key filters",
+        "status": "passed",
+        "runDirectory": "output/real-service/unified-api-complete",
+        "screenshots": [
+          "output/real-service/unified-api-complete/screenshots/journeys.real.ts-real-auth-49932-nsole-and-reads-key-filters-zh-desktop/01-login-form.png",
+          "output/real-service/unified-api-complete/screenshots/journeys.real.ts-real-auth-49932-nsole-and-reads-key-filters-zh-desktop/02-authenticated.png",
+          "output/real-service/unified-api-complete/screenshots/journeys.real.ts-real-auth-49932-nsole-and-reads-key-filters-zh-desktop/03-console-session-restored.png",
+          "output/real-service/unified-api-complete/screenshots/journeys.real.ts-real-auth-49932-nsole-and-reads-key-filters-zh-desktop/04-keys.png",
+          "output/real-service/unified-api-complete/screenshots/journeys.real.ts-real-auth-49932-nsole-and-reads-key-filters-zh-desktop/05-keys-filter-empty.png"
+        ]
+      },
+      {
+        "project": "zh-desktop",
+        "title": "real usage, payment capability and account ledger remain readable",
+        "status": "passed",
+        "runDirectory": "output/real-service/unified-usage-final",
+        "screenshots": [
+          "output/real-service/unified-usage-final/screenshots/journeys.real.ts-real-usag-97701-ount-ledger-remain-readable-zh-desktop/01-login-form.png",
+          "output/real-service/unified-usage-final/screenshots/journeys.real.ts-real-usag-97701-ount-ledger-remain-readable-zh-desktop/02-authenticated.png",
+          "output/real-service/unified-usage-final/screenshots/journeys.real.ts-real-usag-97701-ount-ledger-remain-readable-zh-desktop/03-usage-filter-empty.png",
+          "output/real-service/unified-usage-final/screenshots/journeys.real.ts-real-usag-97701-ount-ledger-remain-readable-zh-desktop/04-wallet.png",
+          "output/real-service/unified-usage-final/screenshots/journeys.real.ts-real-usag-97701-ount-ledger-remain-readable-zh-desktop/05-account-ledger.png"
+        ]
+      },
+      {
+        "project": "zh-desktop",
+        "title": "anonymous studio stays editable and asks for login only when sending",
+        "status": "passed",
+        "runDirectory": "output/real-service/unified-api-complete",
+        "screenshots": [
+          "output/real-service/unified-api-complete/screenshots/studio.real.ts-anonymous-s-31b83-for-login-only-when-sending-zh-desktop/01-anonymous-studio-editable.png",
+          "output/real-service/unified-api-complete/screenshots/studio.real.ts-anonymous-s-31b83-for-login-only-when-sending-zh-desktop/02-anonymous-studio-login-return.png"
+        ]
+      },
+      {
+        "project": "zh-mobile",
+        "title": "published home and language navigation",
+        "status": "passed",
+        "runDirectory": "output/real-service/unified-api-complete",
+        "screenshots": [
+          "output/real-service/unified-api-complete/screenshots/journeys.real.ts-published-home-and-language-navigation-zh-mobile/01-home.png",
+          "output/real-service/unified-api-complete/screenshots/journeys.real.ts-published-home-and-language-navigation-zh-mobile/02-home-content-ready.png",
+          "output/real-service/unified-api-complete/screenshots/journeys.real.ts-published-home-and-language-navigation-zh-mobile/03-language-navigation.png"
+        ]
+      },
+      {
+        "project": "zh-mobile",
+        "title": "published catalog search opens the corresponding model and API integration",
+        "status": "passed",
+        "runDirectory": "output/real-service/unified-api-complete",
+        "screenshots": [
+          "output/real-service/unified-api-complete/screenshots/journeys.real.ts-published-e7147-g-model-and-API-integration-zh-mobile/01-catalog.png",
+          "output/real-service/unified-api-complete/screenshots/journeys.real.ts-published-e7147-g-model-and-API-integration-zh-mobile/02-catalog-search.png",
+          "output/real-service/unified-api-complete/screenshots/journeys.real.ts-published-e7147-g-model-and-API-integration-zh-mobile/03-model-overview.png",
+          "output/real-service/unified-api-complete/screenshots/journeys.real.ts-published-e7147-g-model-and-API-integration-zh-mobile/04-model-integration-without-code.png"
+        ]
+      },
+      {
+        "project": "zh-mobile",
+        "title": "published documentation code tabs copy exact content and navigate sections",
+        "status": "passed",
+        "runDirectory": "output/real-service/unified-api-complete",
+        "screenshots": [
+          "output/real-service/unified-api-complete/screenshots/journeys.real.ts-published-4ab16-ntent-and-navigate-sections-zh-mobile/01-documentation.png",
+          "output/real-service/unified-api-complete/screenshots/journeys.real.ts-published-4ab16-ntent-and-navigate-sections-zh-mobile/02-documentation-copy.png",
+          "output/real-service/unified-api-complete/screenshots/journeys.real.ts-published-4ab16-ntent-and-navigate-sections-zh-mobile/03-documentation-section.png"
+        ]
+      },
+      {
+        "project": "zh-mobile",
+        "title": "real authentication restores the console and reads key filters",
+        "status": "passed",
+        "runDirectory": "output/real-service/unified-api-complete",
+        "screenshots": [
+          "output/real-service/unified-api-complete/screenshots/journeys.real.ts-real-auth-49932-nsole-and-reads-key-filters-zh-mobile/01-login-form.png",
+          "output/real-service/unified-api-complete/screenshots/journeys.real.ts-real-auth-49932-nsole-and-reads-key-filters-zh-mobile/02-authenticated.png",
+          "output/real-service/unified-api-complete/screenshots/journeys.real.ts-real-auth-49932-nsole-and-reads-key-filters-zh-mobile/03-console-session-restored.png",
+          "output/real-service/unified-api-complete/screenshots/journeys.real.ts-real-auth-49932-nsole-and-reads-key-filters-zh-mobile/04-keys.png",
+          "output/real-service/unified-api-complete/screenshots/journeys.real.ts-real-auth-49932-nsole-and-reads-key-filters-zh-mobile/05-keys-filter-empty.png"
+        ]
+      },
+      {
+        "project": "zh-mobile",
+        "title": "real usage, payment capability and account ledger remain readable",
+        "status": "passed",
+        "runDirectory": "output/real-service/unified-usage-final",
+        "screenshots": [
+          "output/real-service/unified-usage-final/screenshots/journeys.real.ts-real-usag-97701-ount-ledger-remain-readable-zh-mobile/01-login-form.png",
+          "output/real-service/unified-usage-final/screenshots/journeys.real.ts-real-usag-97701-ount-ledger-remain-readable-zh-mobile/02-authenticated.png",
+          "output/real-service/unified-usage-final/screenshots/journeys.real.ts-real-usag-97701-ount-ledger-remain-readable-zh-mobile/03-usage-filter-empty.png",
+          "output/real-service/unified-usage-final/screenshots/journeys.real.ts-real-usag-97701-ount-ledger-remain-readable-zh-mobile/04-wallet.png",
+          "output/real-service/unified-usage-final/screenshots/journeys.real.ts-real-usag-97701-ount-ledger-remain-readable-zh-mobile/05-account-ledger.png"
+        ]
+      },
+      {
+        "project": "zh-mobile",
+        "title": "anonymous studio stays editable and asks for login only when sending",
+        "status": "passed",
+        "runDirectory": "output/real-service/unified-api-complete",
+        "screenshots": [
+          "output/real-service/unified-api-complete/screenshots/studio.real.ts-anonymous-s-31b83-for-login-only-when-sending-zh-mobile/01-anonymous-studio-editable.png",
+          "output/real-service/unified-api-complete/screenshots/studio.real.ts-anonymous-s-31b83-for-login-only-when-sending-zh-mobile/02-anonymous-studio-login-return.png"
+        ]
+      },
+      {
+        "project": "en-desktop",
+        "title": "real login returns to the model studio and reads private keys and plugin history",
+        "status": "passed",
+        "runDirectory": "output/real-service/unified-auth-final",
+        "screenshots": [
+          "output/real-service/unified-auth-final/screenshots/studio-auth.real.ts-real-l-cf9f9-ate-keys-and-plugin-history-en-desktop/01-login-form.png",
+          "output/real-service/unified-auth-final/screenshots/studio-auth.real.ts-real-l-cf9f9-ate-keys-and-plugin-history-en-desktop/02-authenticated.png",
+          "output/real-service/unified-auth-final/screenshots/studio-auth.real.ts-real-l-cf9f9-ate-keys-and-plugin-history-en-desktop/03-authenticated-studio-keys.png",
+          "output/real-service/unified-auth-final/screenshots/studio-auth.real.ts-real-l-cf9f9-ate-keys-and-plugin-history-en-desktop/04-authenticated-studio-history.png"
+        ]
+      },
+      {
+        "project": "en-mobile",
+        "title": "real login returns to the model studio and reads private keys and plugin history",
+        "status": "passed",
+        "runDirectory": "output/real-service/unified-auth-final",
+        "screenshots": [
+          "output/real-service/unified-auth-final/screenshots/studio-auth.real.ts-real-l-cf9f9-ate-keys-and-plugin-history-en-mobile/01-login-form.png",
+          "output/real-service/unified-auth-final/screenshots/studio-auth.real.ts-real-l-cf9f9-ate-keys-and-plugin-history-en-mobile/02-authenticated.png",
+          "output/real-service/unified-auth-final/screenshots/studio-auth.real.ts-real-l-cf9f9-ate-keys-and-plugin-history-en-mobile/03-authenticated-studio-keys.png",
+          "output/real-service/unified-auth-final/screenshots/studio-auth.real.ts-real-l-cf9f9-ate-keys-and-plugin-history-en-mobile/04-authenticated-studio-history.png"
+        ]
+      },
+      {
+        "project": "zh-desktop",
+        "title": "real login returns to the model studio and reads private keys and plugin history",
+        "status": "passed",
+        "runDirectory": "output/real-service/unified-auth-final",
+        "screenshots": [
+          "output/real-service/unified-auth-final/screenshots/studio-auth.real.ts-real-l-cf9f9-ate-keys-and-plugin-history-zh-desktop/01-login-form.png",
+          "output/real-service/unified-auth-final/screenshots/studio-auth.real.ts-real-l-cf9f9-ate-keys-and-plugin-history-zh-desktop/02-authenticated.png",
+          "output/real-service/unified-auth-final/screenshots/studio-auth.real.ts-real-l-cf9f9-ate-keys-and-plugin-history-zh-desktop/03-authenticated-studio-keys.png",
+          "output/real-service/unified-auth-final/screenshots/studio-auth.real.ts-real-l-cf9f9-ate-keys-and-plugin-history-zh-desktop/04-authenticated-studio-history.png"
+        ]
+      },
+      {
+        "project": "zh-mobile",
+        "title": "real login returns to the model studio and reads private keys and plugin history",
+        "status": "passed",
+        "runDirectory": "output/real-service/unified-auth-final",
+        "screenshots": [
+          "output/real-service/unified-auth-final/screenshots/studio-auth.real.ts-real-l-cf9f9-ate-keys-and-plugin-history-zh-mobile/01-login-form.png",
+          "output/real-service/unified-auth-final/screenshots/studio-auth.real.ts-real-l-cf9f9-ate-keys-and-plugin-history-zh-mobile/02-authenticated.png",
+          "output/real-service/unified-auth-final/screenshots/studio-auth.real.ts-real-l-cf9f9-ate-keys-and-plugin-history-zh-mobile/03-authenticated-studio-keys.png",
+          "output/real-service/unified-auth-final/screenshots/studio-auth.real.ts-real-l-cf9f9-ate-keys-and-plugin-history-zh-mobile/04-authenticated-studio-history.png"
+        ]
+      }
+    ]
+  },
+  "firstFullGitHubRun": {
+    "runId": 39930156981,
+    "head": "fa1145a3911db7116d162d49d24262478910a4d0",
+    "status": "failed",
+    "unitTestsPassed": 2958,
+    "smokePassed": 6,
+    "fullBrowserPassed": 218,
+    "fullBrowserFailed": 1,
+    "dependentBrowserNotRun": 7,
+    "failure": "Existing docs hydration/native-scroll test reset top then observed 1px after approximately 36ms; trace establishes the symptom, not the browser-internal cause",
+    "localUnchangedRepetitionsPassed": 12,
+    "correction": "Wait for the first document scrollend before the final offset assertion and subsequent exact-zero/keyboard setup; preserve all original assertions, no production change",
+    "localCorrectedRepetitionsPassed": 12
+  },
+  "laterPublishedContentAcceptance": [
+    {
+      "snapshot": "5e5a2182ae66a2de35201065ea156804e99997e2ed3336ac1016edbd79ffe248",
+      "browserJourneysPassed": 6,
+      "directSupplementaryReadsPassed": 2,
+      "screenshots": 22,
+      "diagnostics": 0,
+      "reportDirectory": "output/real-service/japanese-release-5e5a2182"
+    },
+    {
+      "snapshot": "b76e103b7cd3bae665abebe86937821b15bf49f6b242a0890bf8984e096cb371",
+      "changedField": "site-settings#1.apiBaseUrl",
+      "endpoint": "https://api.oneaster.ai/v1",
+      "directEndpointReadsPassed": 6,
+      "clipboardChecksPassed": 6,
+      "screenshots": 6,
+      "diagnostics": 0,
+      "reportDirectory": "output/real-service/unified-endpoint-b76e103b"
+    }
+  ],
+  "screenshotGallery": {
+    "path": "output/real-service/browser-evidence.html",
+    "distinctBrowserJourneys": 37,
+    "directReads": 8,
+    "screenshots": 176,
+    "manifest": "output/real-service/screenshot-manifest.json"
+  }
+}

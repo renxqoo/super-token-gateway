@@ -1,0 +1,72 @@
+{
+  "siteHeader": {
+    "console": "لوحة التحكم",
+    "register": "إنشاء حساب",
+    "account": "الحساب"
+  },
+  "mainNavigation": {
+    "platform": "المنصة",
+    "models": "النماذج",
+    "quickstart": "البدء السريع",
+    "docs": "التوثيق"
+  },
+  "brandLine": "نماذج الذكاء الاصطناعي، متصلة.",
+  "explore": "استكشاف",
+  "developers": "المطورون",
+  "workspace": "مساحة العمل",
+  "platform": "المنصة",
+  "models": "النماذج",
+  "docs": "التوثيق",
+  "quickstart": "البدء السريع",
+  "statusPreview": "معاينة الحالة",
+  "copyright": "تواصل مع الإمكانات.",
+  "demoLabel": "عرض تفاعلي · أمثلة على الاستخدام والأسعار",
+  "backToTop": "العودة إلى الأعلى",
+  "language": "اللغة",
+  "skip": "انتقل إلى المحتوى",
+  "openNavigation": "فتح قائمة التنقل",
+  "closeNavigation": "إغلاق قائمة التنقل",
+  "mainNavigationLabel": "التنقل الرئيسي",
+  "mobileNavigationLabel": "التنقل على الهاتف",
+  "homeLabel": "صفحة OneAster الرئيسية",
+  "console": "لوحة التحكم",
+  "dates": {
+    "months": {
+      "1": "يناير",
+      "2": "فبراير",
+      "3": "مارس",
+      "4": "أبريل",
+      "5": "مايو",
+      "6": "يونيو",
+      "7": "يوليو",
+      "8": "أغسطس",
+      "9": "سبتمبر",
+      "10": "أكتوبر",
+      "11": "نوفمبر",
+      "12": "ديسمبر"
+    },
+    "short": "{day} {month}",
+    "full": "{day} {month} {year}"
+  },
+  "languageLoadError": "تعذّر تحميل اللغة. يُرجى المحاولة مرة أخرى.",
+  "notifications": "الإشعارات",
+  "dismissNotification": "إغلاق الإشعار",
+  "contentFeedback": {
+    "unavailableTitle": "تعذر تحميل المحتوى",
+    "unavailableDescription": "الخدمة غير متاحة مؤقتًا. يُرجى المحاولة بعد قليل.",
+    "emptyTitle": "لا يوجد محتوى بعد",
+    "emptyDescription": "لا يوجد محتوى منشور هنا بعد. يمكنك استكشاف النماذج المتاحة.",
+    "notFoundTitle": "لم يتم العثور على الصفحة",
+    "notFoundDescription": "ربما تغير الرابط أو لم يعد هذا المحتوى متاحًا.",
+    "retry": "إعادة المحاولة",
+    "retrying": "جارٍ إعادة المحاولة…",
+    "browseModels": "استعراض النماذج",
+    "backHome": "العودة للرئيسية"
+  },
+  "announcements": {
+    "label": "الإعلانات",
+    "close": "إغلاق الإعلانات",
+    "previous": "الإعلان السابق",
+    "next": "الإعلان التالي"
+  }
+}

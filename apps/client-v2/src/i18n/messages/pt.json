@@ -1,0 +1,72 @@
+{
+  "siteHeader": {
+    "console": "Consola",
+    "register": "Criar conta",
+    "account": "Conta"
+  },
+  "mainNavigation": {
+    "platform": "Plataforma",
+    "models": "Modelos",
+    "quickstart": "Início rápido",
+    "docs": "Documentação"
+  },
+  "brandLine": "Modelos de IA, conectados.",
+  "explore": "Explorar",
+  "developers": "Programadores",
+  "workspace": "Espaço de trabalho",
+  "platform": "Plataforma",
+  "models": "Modelos",
+  "docs": "Documentação",
+  "quickstart": "Início rápido",
+  "statusPreview": "Pré-visualização do estado",
+  "copyright": "Ligue-se às possibilidades.",
+  "demoLabel": "Demonstração interativa · Exemplos de utilização e preços",
+  "backToTop": "Voltar ao topo",
+  "language": "Idioma",
+  "skip": "Saltar para o conteúdo",
+  "openNavigation": "Abrir navegação",
+  "closeNavigation": "Fechar navegação",
+  "mainNavigationLabel": "Navegação principal",
+  "mobileNavigationLabel": "Navegação móvel",
+  "homeLabel": "Página inicial da OneAster",
+  "console": "Consola",
+  "dates": {
+    "months": {
+      "1": "jan.",
+      "2": "fev.",
+      "3": "mar.",
+      "4": "abr.",
+      "5": "mai.",
+      "6": "jun.",
+      "7": "jul.",
+      "8": "ago.",
+      "9": "set.",
+      "10": "out.",
+      "11": "nov.",
+      "12": "dez."
+    },
+    "short": "{day} de {month}",
+    "full": "{day} de {month} de {year}"
+  },
+  "languageLoadError": "Não foi possível carregar o idioma. Tente novamente.",
+  "notifications": "Notificações",
+  "dismissNotification": "Fechar notificação",
+  "contentFeedback": {
+    "unavailableTitle": "Não foi possível carregar o conteúdo",
+    "unavailableDescription": "O serviço está temporariamente indisponível. Tente novamente em instantes.",
+    "emptyTitle": "Ainda não há conteúdo",
+    "emptyDescription": "Ainda não há conteúdo publicado aqui. Explore os modelos disponíveis.",
+    "notFoundTitle": "Esta página não foi encontrada",
+    "notFoundDescription": "O link pode ter mudado ou o conteúdo não está mais disponível.",
+    "retry": "Tentar novamente",
+    "retrying": "Tentando novamente…",
+    "browseModels": "Explorar modelos",
+    "backHome": "Voltar ao início"
+  },
+  "announcements": {
+    "label": "Anúncios",
+    "close": "Fechar anúncios",
+    "previous": "Anúncio anterior",
+    "next": "Próximo anúncio"
+  }
+}

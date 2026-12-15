@@ -1,0 +1,23 @@
+{
+  "keys": [
+    "currency",
+    "showAll",
+    "collapse",
+    "copyId",
+    "infoOnly",
+    "tryReady",
+    "unavailable",
+    "budget",
+    "compare",
+    "providers",
+    "pay",
+    "transparent",
+    "discount"
+  ],
+  "parameters": {
+    "discount": {
+      "value": ["argument"]
+    }
+  },
+  "richTags": {}
+}

@@ -1,0 +1,140 @@
+{
+  "keys": [
+    "title",
+    "description",
+    "method",
+    "methodHint",
+    "amount",
+    "range",
+    "invalidAmount",
+    "estimate",
+    "create",
+    "storageUnavailable",
+    "disabled",
+    "orders",
+    "orderDetails",
+    "refresh",
+    "all",
+    "empty",
+    "id",
+    "invoice",
+    "quote",
+    "credits",
+    "state",
+    "progress",
+    "created",
+    "paidAt",
+    "updated",
+    "noValue",
+    "pay",
+    "pendingNotice",
+    "manualNotice",
+    "orderNotice",
+    "notFound",
+    "conflict",
+    "unavailable",
+    "invalidInput",
+    "forbidden",
+    "back",
+    "states.creating",
+    "states.unknown",
+    "states.open",
+    "states.paid",
+    "states.expired",
+    "states.failed",
+    "statuses.waiting",
+    "statuses.confirming",
+    "statuses.confirmed",
+    "statuses.sending",
+    "statuses.partially_paid",
+    "statuses.finished",
+    "statuses.failed",
+    "statuses.refunded",
+    "statuses.expired",
+    "unknownNotice",
+    "presets",
+    "customAmount",
+    "custom",
+    "submitPayment",
+    "paying",
+    "popupBlocked",
+    "returnQuestion",
+    "returnHint",
+    "checkPayment",
+    "later",
+    "checking",
+    "returnPending",
+    "actions",
+    "resumePayment",
+    "originDenied",
+    "network",
+    "pendingCount",
+    "pendingLimit",
+    "invalidCurrency",
+    "timeRemaining",
+    "windowExpired",
+    "newTopup",
+    "archivedOrders",
+    "legacyIntent",
+    "selectNetwork",
+    "confirmPayment",
+    "networkHint",
+    "checkoutLost",
+    "unpaid",
+    "amountMinimum",
+    "amountMaximum",
+    "chooseAmountFirst",
+    "capabilityUnavailable",
+    "previewEstimate",
+    "previewGrossEstimate",
+    "previewNetUnknown",
+    "previewPromotion",
+    "previewFinalAmount",
+    "previewLoading",
+    "previewChanged",
+    "previewUnavailable",
+    "previewCredits",
+    "previewGrossCredits",
+    "cardAndWallets",
+    "stablecoins",
+    "presetCreditBasis"
+  ],
+  "parameters": {
+    "range": {
+      "min": ["argument"],
+      "max": ["argument"]
+    },
+    "estimate": {
+      "amount": ["argument"],
+      "credits": ["argument"]
+    },
+    "pendingCount": {
+      "count": ["argument"],
+      "max": ["argument"]
+    },
+    "timeRemaining": {
+      "time": ["argument"]
+    },
+    "amountMinimum": {
+      "min": ["argument"]
+    },
+    "amountMaximum": {
+      "max": ["argument"]
+    },
+    "previewEstimate": {
+      "amount": ["argument"],
+      "credits": ["argument"]
+    },
+    "previewGrossEstimate": {
+      "amount": ["argument"],
+      "credits": ["argument"]
+    },
+    "previewCredits": {
+      "credits": ["argument"]
+    },
+    "previewGrossCredits": {
+      "credits": ["argument"]
+    }
+  },
+  "richTags": {}
+}

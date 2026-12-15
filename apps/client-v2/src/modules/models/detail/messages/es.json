@@ -1,0 +1,31 @@
+{
+  "breadcrumb": "Ruta de navegación",
+  "catalog": "Catálogo de modelos",
+  "apiAccess": "Acceso a la API",
+  "tryModel": "Probar modelo",
+  "copyId": "Copiar ID del modelo",
+  "context": "{value} de contexto",
+  "maxOutput": "Salida máxima: {value}",
+  "unknownOutput": "Salida máxima sin publicar",
+  "sections": "Detalles del modelo",
+  "tabs": {
+    "overview": "Descripción general",
+    "integration": "Integración",
+    "playground": "Área de pruebas"
+  },
+  "notFoundTitle": "Modelo no encontrado",
+  "notFoundDescription": "Este modelo no está disponible en el catálogo. Explora los modelos disponibles para continuar.",
+  "backToCatalog": "Volver al catálogo de modelos",
+  "tokenCount": "{value} tokens",
+  "relatedModels": "Explorar otros modelos",
+  "workspace": {
+    "expand": "Ampliar el área de prueba",
+    "collapse": "Salir de la vista ampliada",
+    "export": "Exportar conversación",
+    "exportFailed": "No se pudo exportar esta conversación.",
+    "request": "Ver solicitud",
+    "editLast": "Editar el último mensaje",
+    "platformLimits": "Límites de ejecución de OneAster",
+    "regenerateNotice": "Volver a generar inicia una nueva solicitud de pago y conserva la conversación anterior."
+  }
+}

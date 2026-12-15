@@ -1,0 +1,72 @@
+{
+  "siteHeader": {
+    "console": "Konsol",
+    "register": "Daftar",
+    "account": "Akun"
+  },
+  "mainNavigation": {
+    "platform": "Platform",
+    "models": "Model",
+    "quickstart": "Panduan cepat",
+    "docs": "Dokumentasi"
+  },
+  "brandLine": "Model AI, terhubung.",
+  "explore": "Jelajahi",
+  "developers": "Pengembang",
+  "workspace": "Ruang kerja",
+  "platform": "Platform",
+  "models": "Model",
+  "docs": "Dokumentasi",
+  "quickstart": "Panduan cepat",
+  "statusPreview": "Pratinjau status",
+  "copyright": "Terhubung dengan berbagai kemungkinan.",
+  "demoLabel": "Demo interaktif · Contoh penggunaan dan harga",
+  "backToTop": "Kembali ke atas",
+  "language": "Bahasa",
+  "skip": "Lewati ke konten",
+  "openNavigation": "Buka navigasi",
+  "closeNavigation": "Tutup navigasi",
+  "mainNavigationLabel": "Navigasi utama",
+  "mobileNavigationLabel": "Navigasi seluler",
+  "homeLabel": "Beranda OneAster",
+  "console": "Konsol",
+  "dates": {
+    "months": {
+      "1": "Jan",
+      "2": "Feb",
+      "3": "Mar",
+      "4": "Apr",
+      "5": "Mei",
+      "6": "Jun",
+      "7": "Jul",
+      "8": "Agu",
+      "9": "Sep",
+      "10": "Okt",
+      "11": "Nov",
+      "12": "Des"
+    },
+    "short": "{day} {month}",
+    "full": "{day} {month} {year}"
+  },
+  "languageLoadError": "Bahasa tidak dapat dimuat. Silakan coba lagi.",
+  "notifications": "Notifikasi",
+  "dismissNotification": "Tutup notifikasi",
+  "contentFeedback": {
+    "unavailableTitle": "Konten tidak dapat dimuat",
+    "unavailableDescription": "Layanan sementara tidak tersedia. Silakan coba lagi sebentar.",
+    "emptyTitle": "Belum ada konten",
+    "emptyDescription": "Belum ada konten yang diterbitkan di sini. Jelajahi model yang tersedia.",
+    "notFoundTitle": "Halaman tidak ditemukan",
+    "notFoundDescription": "Tautan mungkin telah berubah atau konten ini tidak lagi tersedia.",
+    "retry": "Coba lagi",
+    "retrying": "Mencoba lagi…",
+    "browseModels": "Jelajahi model",
+    "backHome": "Kembali ke beranda"
+  },
+  "announcements": {
+    "label": "Pengumuman",
+    "close": "Tutup pengumuman",
+    "previous": "Pengumuman sebelumnya",
+    "next": "Pengumuman berikutnya"
+  }
+}

@@ -1,0 +1,31 @@
+{
+  "breadcrumb": "麵包屑導覽",
+  "catalog": "模型廣場",
+  "apiAccess": "API 串接",
+  "tryModel": "線上試用",
+  "copyId": "複製模型 ID",
+  "context": "{value} 上下文",
+  "maxOutput": "{value} 最大輸出",
+  "unknownOutput": "最大輸出未公布",
+  "sections": "模型詳情",
+  "tabs": {
+    "overview": "總覽",
+    "integration": "串接指南",
+    "playground": "線上試用"
+  },
+  "notFoundTitle": "找不到此模型",
+  "notFoundDescription": "模型廣場中暫無此模型，請返回查看其他可用模型。",
+  "backToCatalog": "返回模型廣場",
+  "tokenCount": "{value} tokens",
+  "relatedModels": "探索其他模型",
+  "workspace": {
+    "expand": "展開試用工作區",
+    "collapse": "退出展開檢視",
+    "export": "匯出對話",
+    "exportFailed": "無法匯出此對話。",
+    "request": "檢視請求",
+    "editLast": "編輯上一則訊息",
+    "platformLimits": "OneAster 執行上限",
+    "regenerateNotice": "重新產生會發起新的付費請求，並保留原對話。"
+  }
+}

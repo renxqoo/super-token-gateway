@@ -1,0 +1,163 @@
+{
+  "dashboard": {
+    "eyebrow": "ワークスペースをひと目で確認",
+    "title": "ダッシュボード"
+  },
+  "usage": {
+    "eyebrow": "すべてのトークンを把握",
+    "title": "使用量とアクティビティ",
+    "requests": "リクエスト履歴",
+    "count": "{count, plural, =0 {条件に一致するリクエストはありません} one {# 件のリクエストが一致} other {# 件のリクエストが一致}}",
+    "note": "デモアクティビティ · 時刻は UTC 表示 · エクスポートには全ページの条件に一致するリクエストが含まれます。"
+  },
+  "balance": {
+    "label": "利用可能残高",
+    "hint": "ひとつの残高で、すべてのモデルを。いつでも始められます。",
+    "add": "チャージ"
+  },
+  "metrics": {
+    "requests": "合計リクエスト数",
+    "tokens": "使用トークン数",
+    "spend": "合計利用額",
+    "success": "成功率",
+    "period": "過去 {days} 日間",
+    "tokensHint": "入力と出力のトークン合計",
+    "spendHint": "使った分だけお支払い",
+    "latency": "平均応答時間 {seconds} 秒"
+  },
+  "filters": {
+    "date": "期間",
+    "days": "過去 {days} 日間",
+    "model": "モデルで絞り込み",
+    "status": "状態で絞り込み",
+    "allModels": "すべてのモデル",
+    "allStatuses": "すべての状態"
+  },
+  "chart": {
+    "title": "トークンの推移",
+    "description": "過去 {days} 日間の毎日の使用量",
+    "input": "入力",
+    "output": "出力",
+    "accessible": "{days} 日間の毎日の入力・出力トークン数の推移"
+  },
+  "models": {
+    "title": "モデル別利用額",
+    "description": "モデルの利用構成を詳しく確認",
+    "spendUsd": "利用額（USD）",
+    "total": "合計利用額"
+  },
+  "recent": {
+    "title": "最近のリクエスト",
+    "viewAll": "すべて表示"
+  },
+  "table": {
+    "caption": "API リクエストの詳細",
+    "model": "モデル",
+    "request": "リクエスト ID",
+    "tokens": "トークン",
+    "cost": "料金",
+    "latency": "応答時間",
+    "status": "状態",
+    "time": "時刻",
+    "tokenDetail": "入力 {input} / 出力 {output}"
+  },
+  "status": {
+    "success": "成功",
+    "error": "失敗"
+  },
+  "quickStart": {
+    "title": "次のアイデアは、ひとつのリクエストから。",
+    "description": "ひとつの API で、お気に入りのモデルすべてに。数分で接続できます。",
+    "keys": "API キーを管理",
+    "docs": "ドキュメントを読む"
+  },
+  "empty": {
+    "title": "表示するリクエストがありません",
+    "description": "モデル、状態、期間を変えてアクティビティを検索してください。",
+    "reset": "絞り込みをリセット"
+  },
+  "export": {
+    "button": "CSV をエクスポート",
+    "success": "CSV には現在の条件に一致するすべてのリクエストが含まれます。",
+    "error": "CSV をダウンロードできませんでした。もう一度お試しください。"
+  },
+  "core": {
+    "requests": "消費記録数",
+    "completed": "完了",
+    "tokens": "集計済みトークン",
+    "charge": "記録済み利用額",
+    "held": "確保中の金額",
+    "unknown": "実行状態不明",
+    "date": "時刻",
+    "model": "モデル",
+    "execution": "実行状態",
+    "billing": "会計状態",
+    "input": "入力トークン",
+    "output": "出力トークン",
+    "duration": "所要時間",
+    "requestId": "リクエスト ID",
+    "unavailable": "データなし",
+    "empty": "一致する記録はありません",
+    "refresh": "更新",
+    "modelPlaceholder": "正確なモデル ID",
+    "all": "すべて",
+    "apply": "絞り込み",
+    "export": "CSV を出力",
+    "loading": "読み込み中…",
+    "trend": "トークン集計の推移",
+    "attribution": "消費記録と利用額は選択期間を対象とします。トークンは期間内の完全な時間単位を UTC 日ごとに集計し、遅延や欠落がある場合があります。トークンの集計期間は別途表示します。",
+    "states": {
+      "reserved": "予約済み",
+      "forwarding": "転送中",
+      "completed": "完了",
+      "unknown": "不明",
+      "rejected": "拒否"
+    },
+    "billingStates": {
+      "reserved": "確保済み",
+      "settled": "精算済み",
+      "released": "解放済み"
+    },
+    "totalTokens": "合計トークン",
+    "usdEquivalent": "≈ {amount} USD",
+    "presetToday": "今日",
+    "presetYesterday": "昨日",
+    "preset7d": "過去7日間",
+    "preset30d": "過去30日間",
+    "presetThisMonth": "今月",
+    "presetLastMonth": "先月",
+    "presetCustom": "カスタム",
+    "customStart": "開始日",
+    "customEnd": "終了日",
+    "maxRangeHint": "1回あたり最大31日間",
+    "tabLogs": "トークン利用明細",
+    "tabBreakdown": "推移と内訳",
+    "chartTokens": "トークン",
+    "chartSpend": "消費金額",
+    "pageSubtotal": "ページ小計（{count}件）",
+    "queryTotal": "一致合計（{count}件）",
+    "modelBreakdown": "モデル別集計",
+    "share": "割合",
+    "viewLogs": "明細を見る",
+    "details": "詳細",
+    "recordDetailTitle": "トークン利用記録の詳細",
+    "recordId": "記録 ID",
+    "utcTime": "UTC 時刻",
+    "localTime": "ローカル時刻",
+    "rawMicro": "マイクロクレジット",
+    "copySummary": "照合サマリーをコピー",
+    "copiedSummary": "照合サマリーをコピーしました",
+    "openTicket": "サポートチケットを作成",
+    "exportDialogTitle": "照合データのエクスポート",
+    "exportLogsOption": "トークン利用明細全件 (CSV)",
+    "exportModelsOption": "モデル別集計明細 (CSV)",
+    "exportPreviewRows": "対象件数",
+    "exportPreviewCharge": "対象金額合計",
+    "exportLimitWarning": "1回の上限10,000件を超えています。期間を絞るかモデルで絞り込んでください。",
+    "exportConfirm": "CSV をダウンロード",
+    "exportSuccess": "CSV をエクスポートしました",
+    "resetFilters": "リセット",
+    "pageSize": "表示件数",
+    "requestIdFilter": "リクエスト ID で現在ページを絞り込む"
+  }
+}

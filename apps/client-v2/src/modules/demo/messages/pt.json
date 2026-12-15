@@ -1,0 +1,58 @@
+{
+  "playgroundPreview": {
+    "kicker": "UM ENDPOINT / SIMULAÇÃO LOCAL",
+    "intro": "Troque de modelo para ver a solicitação e a resposta de exemplo mudarem. Seu endpoint e sua chave de API permanecem os mesmos.",
+    "replay": "Reproduzir exemplo",
+    "notice": "Prompt de exemplo: explique o valor de uma API de IA unificada. As respostas, os tempos, o uso e os custos são exemplos locais. Nenhum serviço real de modelos está conectado.",
+    "modelLabel": "Escolher um modelo de exemplo"
+  },
+  "statusPreview": {
+    "kicker": "STATUS DO SERVIÇO / PRÉVIA",
+    "intro": "O monitoramento em tempo real não está conectado. Esta é uma prévia da página de status.",
+    "monitoring": "Monitoramento em tempo real não conectado",
+    "notice": "Nenhuma verificação de integridade é realizada. Esta prévia não indica a disponibilidade dos provedores."
+  },
+  "titles": {
+    "playground": "Testar o acesso unificado a modelos",
+    "status": "Status do serviço",
+    "close": "Fechar diálogo"
+  },
+  "copySuccess": "Copiado para a área de transferência",
+  "copyFailure": "Não foi possível copiar. Selecione o texto para copiá-lo manualmente.",
+  "labels": {
+    "name": "Nome",
+    "apiKey": "Chave de API",
+    "usedBudget": "Usado / Orçamento",
+    "status": "Status",
+    "active": "Ativo",
+    "model": "Modelo",
+    "tokens": "Tokens",
+    "latency": "Latência",
+    "cost": "Custo",
+    "success": "Sucesso",
+    "tokensUsed": "Tokens usados",
+    "spend": "Gastos",
+    "share": "Participação",
+    "inputTokens": "Tokens de entrada",
+    "outputTokens": "Tokens de saída",
+    "inputRate": "Entrada / 1 mi de tokens",
+    "outputRate": "Saída / 1 mi de tokens",
+    "sampleCredential": "Credenciais de exemplo",
+    "responseTime": "Tempo de resposta",
+    "sampleCost": "Custo do exemplo",
+    "requesting": "SOLICITANDO · Simulação local",
+    "responseOk": "200 OK · Resposta simulada",
+    "preparing": "Preparando a resposta de exemplo…",
+    "application": "SEU APLICATIVO",
+    "gateway": "GATEWAY UNIFICADO",
+    "oneEndpoint": "Um endpoint",
+    "oneFormat": "Um formato de solicitação",
+    "selectedModel": "Modelo selecionado"
+  },
+  "responses": {
+    "gpt41": "Uma API conecta seu aplicativo a vários modelos. Mantenha uma integração familiar e gerencie chaves, uso e gastos em um único espaço de trabalho.",
+    "claude": "Uma API unificada reúne o acesso a modelos em uma só integração. Escolha um modelo para cada tarefa, organize as chaves dos projetos e entenda seu uso sem trocar de ferramenta.",
+    "gemini": "Conecte uma vez e explore diferentes modelos com um formato consistente de solicitação. Um espaço compartilhado oferece uma visão mais clara da atividade, das chaves de API e dos custos."
+  },
+  "endpointCopied": "URL base de exemplo copiada. Substitua pelo seu endpoint real."
+}

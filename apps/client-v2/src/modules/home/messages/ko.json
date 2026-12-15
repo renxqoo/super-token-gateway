@@ -1,0 +1,225 @@
+{
+  "herotitle": {
+    "label": "하나의 API로 주요 AI 모델을 이용하세요.",
+    "api": "하나의 API",
+    "symbol": "로 ",
+    "models": "주요 AI 모델을 이용하세요."
+  },
+  "routingillustration": {
+    "openai": "OpenAI",
+    "gptSeries": "GPT 시리즈",
+    "anthropic": "Anthropic",
+    "claudeSeries": "Claude 시리즈",
+    "google": "Google",
+    "geminiSeries": "Gemini 시리즈"
+  },
+  "routingcard": {
+    "1Of3UnifiedModelAccess": "3개 중 1번째: 통합 모델 액세스",
+    "modelRouting": "모델 라우팅",
+    "oneApi": "하나의 API.",
+    "moreModelChoices": "더 다양한 모델.",
+    "aFamiliarApiForLeadingModels": "익숙한 API로 주요 모델을 이용하세요.",
+    "findTheRightFitForYourNext": "다음 작업에 맞는 모델을 찾아보세요.",
+    "tryUnifiedAccess": "통합 액세스 체험하기"
+  },
+  "keyscard": {
+    "2Of3ApiKeyManagement": "3개 중 2번째: API 키 관리",
+    "apiKeyManagement": "API 키 관리",
+    "yourApiKeys": "나의 API 키.",
+    "underYourControl": "내 손으로 관리하세요.",
+    "separateKeysAndBudgetsByProject": "프로젝트별로 키와 예산을 분리하세요.",
+    "fromExperimentsToProduction": "실험부터 프로덕션까지.",
+    "exploreApiKeys": "API 키 알아보기"
+  },
+  "usagecard": {
+    "3Of3UsageAndSpending": "3개 중 3번째: 사용량과 지출",
+    "usageInsights": "사용량 및 분석",
+    "seeYourUsage": "사용량을 확인하세요.",
+    "knowYourCosts": "비용을 파악하세요.",
+    "requestsUsageAndSpending": "요청, 사용량, 지출을 한눈에.",
+    "aClearerViewOfWhatDrivesYour": "비용이 발생하는 원인을 명확하게 파악하세요.",
+    "exploreUsage": "사용량 살펴보기"
+  },
+  "providerstrip": {
+    "openai": "OpenAI",
+    "anthropic": "ANTHROPIC",
+    "gemini": "Gemini",
+    "deepseek": "deepseek",
+    "qwen": "Qwen"
+  },
+  "closingsection": {
+    "oneApiYourNextProject": "하나의 API로 다음 프로젝트를 시작하세요.",
+    "findYourModelMakeYourFirstCall": "모델을 찾고, 첫 호출을 보내고, 전체 현황을 파악하세요.",
+    "startBuilding": "개발 시작하기",
+    "exploreModels": "모델 둘러보기",
+    "symbol": "↗"
+  },
+  "quickstart": {
+    "yourFirstCallStartsWithThreeThings": "첫 호출은 세 가지 단계로 시작됩니다.",
+    "1": "1",
+    "createAnApiKey": "API 키 만들기",
+    "2": "2",
+    "chooseAModel": "모델 선택하기",
+    "3": "3",
+    "makeYourFirstRequest": "첫 요청 보내기",
+    "readQuickstart": "빠른 시작 읽기",
+    "symbol": "↗"
+  },
+  "usecase1": {
+    "buildAnAiFeature": "AI 기능을 개발하세요.",
+    "bringModelCallsIntoYourApplicationWith": "익숙한 요청 형식과 작업별 모델 ID를 사용하여 애플리케이션에 모델 호출을 추가하세요.",
+    "startWithTheApi": "API로 시작하기",
+    "symbol": "↗"
+  },
+  "usecase2": {
+    "connectYourAiTools": "AI 도구를 연결하세요.",
+    "learnHowACustomBaseUrlApi": "호환 클라이언트의 연결 설정에서 사용자 지정 기본 URL, API 키, 모델 ID를 구성하는 방법을 알아보세요.",
+    "seeTheConnectionFormat": "연결 형식 보기",
+    "symbol": "↗"
+  },
+  "usecase3": {
+    "keepProjectsOrganized": "프로젝트를 체계적으로 관리하세요.",
+    "separateYourExperimentsFromProductionWithNamed": "이름을 지정한 키로 실험과 Production을 분리하고 각 키의 활동을 확인하세요.",
+    "exploreProjectKeys": "프로젝트 키 살펴보기",
+    "symbol": "↗"
+  },
+  "hero": {
+    "subtitle": "한곳에서 모델을 전환하고 API 키를 관리하며 비용을 추적하세요.",
+    "copyEndpoint": "예제 API 기본 URL 복사",
+    "startBuilding": "개발 시작하기"
+  },
+  "carousel": {
+    "label": "플랫폼 기능",
+    "previous": "이전 기능",
+    "next": "다음 기능"
+  },
+  "keys": {
+    "apiKeys": "API 키",
+    "newKey": "＋ 새 키",
+    "monthlyBudget": "월간 예산"
+  },
+  "usage": {
+    "monthlyRequests": "월간 요청 수",
+    "monthlySpend": "월간 지출",
+    "sampleData": "샘플 데이터"
+  },
+  "featured": {
+    "title": "인기 모델",
+    "description": "작업에 맞는 모델을 선택하세요. API는 그대로 사용하세요.",
+    "explore": "모든 모델 둘러보기",
+    "input": "입력",
+    "output": "출력",
+    "viewModel": "모델 보기",
+    "viewDetails": "{model} 상세 정보 보기",
+    "uses": {
+      "general": "범용",
+      "coding": "코딩 및 분석",
+      "long": "긴 컨텍스트 작업",
+      "everyday": "일상적인 코딩",
+      "writing": "글쓰기 및 추론",
+      "light": "가벼운 작업"
+    }
+  },
+  "useCases": {
+    "eyebrow": "직접 활용하세요",
+    "title": "나의 개발 방식에 맞게.",
+    "description": "개인 실험부터 팀 프로젝트까지."
+  },
+  "faq": {
+    "eyebrow": "유용한 답변",
+    "title": "시작하기 전에.",
+    "description": "모델 액세스, 연결 설정, 미리보기에 포함된 내용을 확인하세요.",
+    "documentation": "문서 읽기",
+    "prices": {
+      "question": "모델 요금은 어떻게 책정되나요?",
+      "answer": "카탈로그에는 토큰 100만 개당 입력 및 출력 요금이 USD로 각각 표시됩니다. 각 모델의 상세 화면에는 토큰 비용 계산기가 있습니다. 이 사이트의 요금은 설명을 위한 샘플 데이터이며 실시간 견적이 아닙니다. ",
+      "href": "/models",
+      "link": "카탈로그 둘러보기",
+      "afterLink": "."
+    },
+    "clients": {
+      "question": "기존 애플리케이션이나 SDK를 사용할 수 있나요?",
+      "answer": "예제는 기본 URL, Bearer API 키, 모델 ID, 메시지가 포함된 채팅 완성 요청을 사용합니다. 클라이언트가 이러한 설정과 필요한 요청 기능을 지원하는지 확인하세요. ",
+      "href": "/docs#request-format",
+      "link": "요청 형식 보기",
+      "afterLink": "."
+    },
+    "keys": {
+      "question": "API 키는 어떻게 관리하나요?",
+      "answer": "콘솔에서 현재 브라우저 세션에 사용할 샘플 키를 만들고 이름을 지정할 수 있습니다. 워크스페이스 가이드는 프로젝트 키와 사용량의 관계를 보여줍니다. 샘플 키로 실제 요청을 인증할 수는 없습니다.",
+      "href": "/docs"
+    },
+    "errors": {
+      "question": "요청이 실패하면 무엇을 확인해야 하나요?",
+      "answer": "먼저 엔드포인트, 환경 변수, 모델 ID, 요청 본문을 확인하세요. 문서에는 구성 점검표와 HTTP 응답을 확인하는 방법이 포함되어 있습니다. ",
+      "href": "/docs#troubleshooting",
+      "link": "문제 해결 가이드 읽기",
+      "afterLink": "."
+    },
+    "privacy": {
+      "question": "이 미리보기에서 프롬프트를 제공업체로 전송하나요?",
+      "answer": "아니요. 대화형 예제는 브라우저에서 로컬로 실행됩니다. 실제 모델 API, 로그인, 결제 서비스에 연결되어 있지 않습니다. 프로덕션의 데이터 처리 및 요금 청구는 배포된 서비스와 제공업체 정책에 따라 달라집니다.",
+      "href": "/docs"
+    }
+  },
+  "workspace": {
+    "views": {
+      "overview": "대시보드",
+      "keys": "API 키",
+      "usage": "사용량 상세 정보"
+    },
+    "sampleLabel": "Production 프로젝트의 {title} 샘플",
+    "demoWorkspace": "데모 워크스페이스",
+    "overview": "개요",
+    "apiKeys": "API 키",
+    "usage": "사용량",
+    "date": "2026년 10월 1~20일",
+    "illustrative": "예시 활동 · USD",
+    "totalRequests": "총 요청 수",
+    "acrossKeys": "프로젝트 키 {count}개의 합계",
+    "totalSpend": "총 지출",
+    "sampleActivity": "USD · 샘플 활동",
+    "requestsOverTime": "시간에 따른 요청 수",
+    "shortDate": "10월 1~20일",
+    "oct1": "10월 1일",
+    "oct10": "10월 10일",
+    "oct20": "10월 20일",
+    "spendByProject": "프로젝트별 지출",
+    "projectKeys": "프로젝트 키",
+    "activeKeys": "활성 키 {count}개",
+    "active": "활성",
+    "monthlyBudget": "샘플 월간 예산",
+    "ofBudget": "예산 ${budget} USD 중",
+    "budgetNote": "프로젝트당 하나의 키. 지출도 한곳에서 확인하세요.",
+    "latestRequests": "최근 요청",
+    "time": "시간",
+    "model": "모델",
+    "tokens": "토큰",
+    "cost": "비용",
+    "recentRequests": "최근 요청 {count}건 · {key}",
+    "requestNote": "입력 및 출력 토큰을 합산하여 표시합니다. 비용은 카탈로그의 샘플 요금을 기준으로 계산합니다."
+  },
+  "walkthrough": {
+    "label": "OneAster 워크스페이스 둘러보기",
+    "titleLine1": "첫 호출부터",
+    "titleLine2": "전체 현황 파악까지.",
+    "description": "API 키, 요청, 지출을 명확히 파악하면서 개발하세요.",
+    "navigation": "워크스페이스 보기",
+    "openConsole": "콘솔 열기",
+    "overview": {
+      "title": "현재 상황을 파악하세요.",
+      "description": "요청과 지출을 함께 확인하고 프로젝트 간 활동을 비교하세요.",
+      "nav": "워크스페이스 개요"
+    },
+    "keys": {
+      "title": "프로젝트마다 하나의 키.",
+      "description": "이름을 지정한 키와 샘플 예산으로 실험을 Production과 분리하세요.",
+      "nav": "프로젝트 API 키"
+    },
+    "usage": {
+      "title": "호출마다 비용을 확인하세요.",
+      "description": "요청에 사용된 모델, 토큰 수, 샘플 비용을 추적하세요.",
+      "nav": "요청 상세 정보"
+    }
+  }
+}

@@ -1,0 +1,58 @@
+{
+  "playgroundPreview": {
+    "kicker": "ONE ENDPOINT / LOCAL SIMULATION",
+    "intro": "Switch models to see the request and sample response change. Your endpoint and API key stay the same.",
+    "replay": "Replay sample",
+    "notice": "Sample prompt: explain the value of a unified AI API. Responses, timings, usage and costs are local examples. No live model service is connected.",
+    "modelLabel": "Choose a sample model"
+  },
+  "statusPreview": {
+    "kicker": "SERVICE STATUS / PREVIEW",
+    "intro": "Live monitoring is not connected. This is a preview of the status page.",
+    "monitoring": "Live monitoring not connected",
+    "notice": "No health checks are performed. This preview does not indicate provider availability."
+  },
+  "titles": {
+    "playground": "Try unified model access",
+    "status": "Service status",
+    "close": "Close dialog"
+  },
+  "copySuccess": "Copied to clipboard",
+  "copyFailure": "Copy unavailable. Select the text to copy it manually.",
+  "labels": {
+    "name": "Name",
+    "apiKey": "API key",
+    "usedBudget": "Used / Budget",
+    "status": "Status",
+    "active": "Active",
+    "model": "Model",
+    "tokens": "Tokens",
+    "latency": "Latency",
+    "cost": "Cost",
+    "success": "Success",
+    "tokensUsed": "Tokens used",
+    "spend": "Spend",
+    "share": "Share",
+    "inputTokens": "Input tokens",
+    "outputTokens": "Output tokens",
+    "inputRate": "Input / 1M tokens",
+    "outputRate": "Output / 1M tokens",
+    "sampleCredential": "Sample credential",
+    "responseTime": "Response time",
+    "sampleCost": "Sample cost",
+    "requesting": "REQUESTING · Local simulation",
+    "responseOk": "200 OK · Simulated response",
+    "preparing": "Preparing the sample response…",
+    "application": "YOUR APPLICATION",
+    "gateway": "UNIFIED GATEWAY",
+    "oneEndpoint": "One endpoint",
+    "oneFormat": "One request format",
+    "selectedModel": "Selected model"
+  },
+  "responses": {
+    "gpt41": "One API connects your application to multiple models. Keep your integration familiar, and manage keys, usage and spend in one workspace.",
+    "claude": "A unified API brings model access into one integration. Choose a model for each task, organize your project keys, and understand your usage without switching tools.",
+    "gemini": "Connect once, then explore different models through a consistent request format. A shared workspace gives you a clearer view of activity, API keys and costs."
+  },
+  "endpointCopied": "Example base URL copied. Replace it with your actual endpoint."
+}

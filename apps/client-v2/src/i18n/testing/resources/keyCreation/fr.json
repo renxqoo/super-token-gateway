@@ -1,0 +1,23 @@
+{
+  "modelsLabel": "Modèles autorisés",
+  "chooseModels": "Choisir des modèles",
+  "selectedModels": "{count} modèles sélectionnés",
+  "moreModels": "+{count} autres",
+  "removeModel": "Retirer {model}",
+  "modelHelp": "Sans sélection, tous les modèles sont autorisés. Vous pouvez aussi choisir jusqu’à 50 modèles.",
+  "pickerTitle": "Choisir les modèles autorisés",
+  "back": "Retour aux détails de la clé",
+  "search": "Rechercher des ID de modèles",
+  "onlySelected": "Tout sélectionner",
+  "clearSelection": "Effacer la sélection",
+  "confirmSelection": "Confirmer la sélection ({count})",
+  "selectionCount": "{count} sélectionnés",
+  "loading": "Chargement des modèles…",
+  "empty": "Aucun modèle disponible.",
+  "noMatches": "Aucun modèle correspondant.",
+  "available": "Disponible",
+  "unavailable": "Actuellement indisponible",
+  "limit": "Choisissez jusqu’à 50 modèles. Retirez un modèle pour en sélectionner un autre.",
+  "budgetCharacters": "Utilisez des chiffres et un point, avec 4 décimales maximum, par exemple 10.5",
+  "budgetInvalid": "Saisissez un montant supérieur à 0, dans la limite du solde du portefeuille, avec 4 décimales maximum, ou laissez vide pour ne pas fixer de limite"
+}

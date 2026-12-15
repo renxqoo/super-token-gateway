@@ -3,13 +3,26 @@ import type { SQL } from "bun";
 import { GatewayError } from "@gateway/contracts";
 import type { ConsoleConfig } from "./config.ts";
 
-type MailConfig = NonNullable<ConsoleConfig["mail"]>;
+export type RuntimeMailConfig = {
+  url: string;
+  token: string;
+  from: string;
+  portalUrl: string;
+  encryptionKey: string;
+  inviteHourlyLimit?: number;
+};
+
+type MailConfig = RuntimeMailConfig;
 type Mail = { from: string; to: string[]; subject: string; text: string };
 
-export function requireMail(config: ConsoleConfig): MailConfig {
-  if (!config.mail)
+export function requireMail(
+  config: ConsoleConfig,
+  resolved?: RuntimeMailConfig | null,
+): MailConfig {
+  const effective = resolved ?? config.mail;
+  if (!effective)
     throw new GatewayError(503, "mail_unavailable", "Invitation email is not configured");
-  return config.mail;
+  return effective;
 }
 
 function seal(key: string, data: Mail) {
@@ -58,6 +71,37 @@ export async function queueInvitationMail(
   url.hash = new URLSearchParams({ invitation: input.token }).toString();
   const subject = activation ? "Activate your gateway account" : "Join an enterprise workspace";
   const text = `${subject}\n\n${input.details ? `${input.details}\n\n` : ""}${url.href}\n\nExpires ${input.expiresAt.toISOString()}`;
+  const ciphertext = seal(config.encryptionKey, {
+    from: config.from,
+    to: [input.email],
+    subject,
+    text,
+  });
+  const [job] = await tx<{ id: string }[]>`
+    INSERT INTO public.console_mail_jobs (id, resource_id, kind, ciphertext, expires_at)
+    VALUES (${crypto.randomUUID()}, ${input.id}, ${input.kind}, ${ciphertext}, ${input.expiresAt})
+    RETURNING id
+  `;
+  return job!.id;
+}
+
+export async function queueVerificationMail(
+  tx: SQL,
+  config: MailConfig,
+  input: {
+    kind: "EMAIL_VERIFICATION" | "PASSWORD_RESET";
+    id: string;
+    email: string;
+    code: string;
+    expiresAt: Date;
+  },
+) {
+  const subject =
+    input.kind === "EMAIL_VERIFICATION" ? "Your verification code" : "Reset your account password";
+  const text =
+    input.kind === "EMAIL_VERIFICATION"
+      ? `Your verification code is: ${input.code}\n\nThis code expires at ${input.expiresAt.toISOString()}.`
+      : `Your password reset code is: ${input.code}\n\nThis code expires at ${input.expiresAt.toISOString()}. If you did not request this, ignore this email.`;
   const ciphertext = seal(config.encryptionKey, {
     from: config.from,
     to: [input.email],
