@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import type { TraceRecord } from "./trace-types.ts";
 
 export type TraceExportConfig = {
@@ -99,10 +100,21 @@ export function createTraceQueue(config: TraceExportConfig, samplingKey: string)
     if (closed || inFlight.length) return;
     try {
       if (!worker) {
-        const extension = import.meta.path.endsWith(".ts") ? "ts" : "js";
-        const created = new Worker(
-          new URL(`./trace-writer.${extension}`, import.meta.url).pathname,
-        );
+        const preferredTraceWorker = import.meta.path.endsWith(".ts")
+          ? "./trace-writer.ts"
+          : "./trace-writer.js";
+        const fallbackTraceWorker =
+          preferredTraceWorker === "./trace-writer.ts" ? "./trace-writer.js" : "./trace-writer.ts";
+        const traceWorkerFile = [
+          new URL(preferredTraceWorker, import.meta.url),
+          new URL(fallbackTraceWorker, import.meta.url),
+          new URL("./apps/gateway/src/trace-writer.js", import.meta.url),
+          new URL("./apps/gateway/src/trace-writer.ts", import.meta.url),
+        ].find((file) => existsSync(file));
+        if (!traceWorkerFile) {
+          throw new Error("Trace writer worker file is missing from this build");
+        }
+        const created = new Worker(traceWorkerFile);
         worker = created;
         created.onmessage = (event: MessageEvent<TraceWriterReply>) => {
           if (worker !== created) return;

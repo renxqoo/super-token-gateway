@@ -64,6 +64,8 @@ export type GatewayConfig = {
   keyPepper: string;
   encryptionKey: string;
   internalCredentials?: InternalCredentials;
+  workerDatabaseUrl?: string;
+  workerDbMaxConnections?: number;
   internalDatabaseUrl?: string;
   internalDbMaxConnections?: number;
   allowPrivateUpstreams: boolean;
@@ -317,7 +319,10 @@ export function loadConfigFromEnv(
       assertProductionPostgresTransport(env.HEALTH_DATABASE_URL, env.NODE_TLS_REJECT_UNAUTHORIZED);
     }
   }
-  const signingKeyPem = env.PLUGIN_SIGNING_PUBLIC_KEY_PEM?.trim();
+  const rawSigningKeyPem = env.PLUGIN_SIGNING_PUBLIC_KEY_PEM?.trim();
+  const signingKeyPem = rawSigningKeyPem?.includes("\\n")
+    ? rawSigningKeyPem.replaceAll("\\n", "\n")
+    : rawSigningKeyPem;
   if (production && !signingKeyPem) {
     throw new Error("Production requires PLUGIN_SIGNING_PUBLIC_KEY_PEM");
   }
@@ -344,6 +349,18 @@ export function loadConfigFromEnv(
         "Use distinct data and control PostgreSQL logins for the same ledger database",
       );
     }
+  }
+  if (mode === "all-in-one" && env.WORKER_DATABASE_URL) {
+    const dataUrl = new URL(databaseUrl);
+    const workerUrl = new URL(env.WORKER_DATABASE_URL);
+    if (
+      dataUrl.host !== workerUrl.host ||
+      dataUrl.pathname !== workerUrl.pathname ||
+      dataUrl.username === workerUrl.username ||
+      (env.INTERNAL_DATABASE_URL &&
+        new URL(env.INTERNAL_DATABASE_URL).username === workerUrl.username)
+    )
+      throw new Error("Use a distinct Worker login for the same ledger database");
   }
   const absorbAtoms = env.PLATFORM_ABSORB_MAX_ATOMS_PER_MINUTE?.trim();
   if (absorbAtoms !== undefined && !/^[1-9][0-9]{0,37}$/.test(absorbAtoms)) {
@@ -382,6 +399,12 @@ export function loadConfigFromEnv(
     internalHost: env.INTERNAL_HOST ?? "127.0.0.1",
     internalPort: intFromEnv(env, "INTERNAL_PORT", 8081, 0, 65535),
     databaseUrl,
+    ...(mode === "all-in-one" && env.WORKER_DATABASE_URL
+      ? {
+          workerDatabaseUrl: env.WORKER_DATABASE_URL,
+          workerDbMaxConnections: intFromEnv(env, "WORKER_DB_MAX", 8, 2, 64),
+        }
+      : {}),
     ...(env.HEALTH_DATABASE_URL ? { healthDatabaseUrl: env.HEALTH_DATABASE_URL } : {}),
     dbMaxConnections: intFromEnv(env, "DB_MAX_CONNECTIONS", 32, mode === "all-in-one" ? 2 : 1),
     snapshotDbMaxConnections: intFromEnv(env, "SNAPSHOT_DB_MAX_CONNECTIONS", 2, 1, 16),

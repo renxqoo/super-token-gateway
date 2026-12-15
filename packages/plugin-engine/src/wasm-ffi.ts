@@ -1,5 +1,6 @@
 import { dlopen, FFIType, ptr, toArrayBuffer } from "bun:ffi";
 import { existsSync } from "node:fs";
+import { dirname, resolve } from "node:path";
 import type { WasmCallableHook, WasmInvokeOptions, WasmRuntimeExecutor } from "./types.ts";
 import {
   DEFAULT_MAX_MEMORY,
@@ -9,9 +10,14 @@ import {
 } from "./wasm-errors.ts";
 
 export function resolveWasmtimeLibraryPath(explicitPath?: string): string | null {
+  const execDir = dirname(process.execPath);
   const candidates = [
     explicitPath,
     process.env.STG_WASMTIME_LIB,
+    resolve(execDir, "../native/libstg_plugin_wasmtime.dylib"),
+    resolve(execDir, "../native/libstg_plugin_wasmtime.so"),
+    resolve(execDir, "native/libstg_plugin_wasmtime.dylib"),
+    resolve(execDir, "native/libstg_plugin_wasmtime.so"),
     new URL("../native/libstg_plugin_wasmtime.dylib", import.meta.url).pathname,
     new URL("../native/libstg_plugin_wasmtime.so", import.meta.url).pathname,
     new URL(

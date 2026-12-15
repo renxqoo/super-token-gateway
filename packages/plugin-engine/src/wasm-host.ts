@@ -272,6 +272,10 @@ export function createWasmtimeExecutor(options: WasmtimeExecutorOptions = {}): W
   const nativeWorkerFile = [
     new URL("./wasmtime-worker.js", import.meta.url),
     new URL("./wasmtime-worker.ts", import.meta.url),
+    new URL("./packages/plugin-engine/src/wasmtime-worker.js", import.meta.url),
+    new URL("./packages/plugin-engine/src/wasmtime-worker.ts", import.meta.url),
+    new URL("../../../packages/plugin-engine/src/wasmtime-worker.js", import.meta.url),
+    new URL("../../../packages/plugin-engine/src/wasmtime-worker.ts", import.meta.url),
   ].find((file) => existsSync(file));
   if (!nativeWorkerFile) {
     throw new Error("Native Wasmtime worker file is missing from this build");

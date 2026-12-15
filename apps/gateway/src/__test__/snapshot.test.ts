@@ -179,6 +179,12 @@ test("Production config requires valid PLUGIN_SIGNING_PUBLIC_KEY_PEM", () => {
     const pubPem = publicKey.export({ type: "spki", format: "pem" }).toString();
     const cfg = loadConfigFromEnv({ ...baseEnv, PLUGIN_SIGNING_PUBLIC_KEY_PEM: pubPem }, []);
     expect(cfg.pluginSigningPublicKeyPem).toBe(pubPem.trim());
+    const escapedPem = pubPem.trim().replaceAll("\n", "\\n");
+    const cfgFromEnvFile = loadConfigFromEnv(
+      { ...baseEnv, PLUGIN_SIGNING_PUBLIC_KEY_PEM: escapedPem },
+      [],
+    );
+    expect(cfgFromEnvFile.pluginSigningPublicKeyPem).toBe(pubPem.trim());
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

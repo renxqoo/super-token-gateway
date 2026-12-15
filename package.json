@@ -29,10 +29,11 @@
     "lint": "oxlint --deny-warnings",
     "fmt": "bun fmt --no-script",
     "fmt:check": "bun fmt --no-script --check",
-    "test": "bun test scripts/__test__ tests/unit apps/gateway/src/__test__ apps/console-api/src/__test__ packages/kernel/src/__test__ packages/contracts/src/__test__ packages/runtime/src/__test__ packages/plugin-engine/src/__test__ packages/ledger/src/__test__ packages/ai/src",
+    "test": "bun test scripts/__test__ tests/unit apps/ops-cli/src/__test__ apps/gateway/src/__test__ apps/console-api/src/__test__ packages/kernel/src/__test__ packages/contracts/src/__test__ packages/runtime/src/__test__ packages/plugin-engine/src/__test__ packages/ledger/src/__test__ packages/ai/src",
     "test:integration": "bun --env-file=.env.local test tests/integration --timeout 30000",
     "test:litellm": "bun run --filter @gateway/gateway test:litellm",
     "build": "bun scripts/build.ts",
+    "build:release": "bun scripts/build-release.ts",
     "build:wasmtime": "cargo build --release --manifest-path native/plugin-wasmtime/Cargo.toml",
     "build:plugins": "bun scripts/build-builtin-plugins.ts",
     "test:artifact": "bun --env-file=.env.local scripts/verify-artifact.ts",
@@ -48,6 +49,7 @@
     "verify": "bun run check && bun run lint && bun run fmt:check && bun run openapi:check && bun run test && bun run test:integration && bun run build && bun run test:artifact && bun run test:durability"
   },
   "devDependencies": {
+    "@gateway/ops-cli": "workspace:*",
     "@gateway/console-api": "workspace:*",
     "@gateway/contracts": "workspace:*",
     "@gateway/gateway": "workspace:*",

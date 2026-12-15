@@ -11,6 +11,7 @@ test("workspace dependencies remain strictly acyclic with zero legacy dual-track
     "front-client",
     "gateway",
     "mock-providers",
+    "ops-cli",
     "worker",
   ]);
 
@@ -72,6 +73,8 @@ test("workspace dependencies remain strictly acyclic with zero legacy dual-track
 
 test("apps keep strict responsibility boundaries and never reference legacy artifacts", async () => {
   const forbidden: Record<string, RegExp> = {
+    "ops-cli":
+      /@gateway\/(?:gateway|worker|console-api|ledger|plugin-engine|runtime|kernel|ai|storage|core-client)/,
     "console-api":
       /@gateway\/(?:ledger|gateway|worker|ai(?!\/(?:values|playground)$)|plugin-engine(?!\/operations$)|protocol|runtime|storage|core-client)/,
     gateway:

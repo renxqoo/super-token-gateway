@@ -1,0 +1,16 @@
+{
+  "name": "@gateway/ops-cli",
+  "private": true,
+  "type": "module",
+  "bin": {
+    "stg": "./src/main.ts"
+  },
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@gateway/contracts": "workspace:*",
+    "@renxqoo/toolkit": "^0.1.0",
+    "zod": "4.6.7"
+  }
+}
