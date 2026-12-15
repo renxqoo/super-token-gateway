@@ -27,6 +27,7 @@ import {
   executeClusterUpdate,
   installCluster,
   planClusterUpdate,
+  requireInitialInstall,
 } from "../core/services/lifecycle.ts";
 import { executeSelfUpdate, uninstallCluster } from "../core/services/maintenance.ts";
 import { executeClusterRollback, planClusterRollback } from "../core/services/recovery.ts";
@@ -52,6 +53,7 @@ export function createDeployTools(factory: ToolContextFactory): AnyLocalTool[] {
       mode: z.enum(deploymentModes).optional(),
       flavor: z.enum(releaseFlavors).optional(),
       apiDomain: z.string().min(1).optional(),
+      gatewayInternalUrl: z.string().url().optional(),
       adminDomain: z.string().min(1).optional(),
       clientDomain: z.string().min(1).optional(),
       postgresMode: z.enum(["external", "local"]).optional(),
@@ -67,21 +69,7 @@ export function createDeployTools(factory: ToolContextFactory): AnyLocalTool[] {
     }),
     policy: { mode: "write", confirmation: "none", dryRun: true },
     async dryRunPreview(_ctx, input) {
-      const cfg = createDefaultConfig({
-        ...(input.profile ? { profile: input.profile } : {}),
-        ...(input.mode ? { mode: input.mode } : {}),
-        ...(input.flavor ? { flavor: input.flavor } : {}),
-        ...(input.apiDomain ? { apiDomain: input.apiDomain } : {}),
-        ...(input.adminDomain ? { adminDomain: input.adminDomain } : {}),
-        ...(input.clientDomain ? { clientDomain: input.clientDomain } : {}),
-        ...(input.postgresMode ? { postgresMode: input.postgresMode } : {}),
-        ...(input.postgresHost ? { postgresHost: input.postgresHost } : {}),
-        ...(input.postgresPort ? { postgresPort: input.postgresPort } : {}),
-        ...(input.redisMode ? { redisMode: input.redisMode } : {}),
-        ...(input.redisSentinelUrls ? { redisSentinelUrls: input.redisSentinelUrls } : {}),
-        ...(input.redisSentinelMaster ? { redisSentinelMaster: input.redisSentinelMaster } : {}),
-        ...(input.components ? { components: input.components } : {}),
-      });
+      const cfg = createDefaultConfig(input);
       return {
         data: {
           etcDir: deps.paths.etcDir,
@@ -103,24 +91,7 @@ export function createDeployTools(factory: ToolContextFactory): AnyLocalTool[] {
             "Omit --force to preserve existing secrets, or pass --allow-destructive-rotation only for a planned recovery",
           );
         }
-        const cfg = createDefaultConfig({
-          ...(input.profile ? { profile: input.profile } : {}),
-          ...(input.mode ? { mode: input.mode } : {}),
-          ...(input.flavor ? { flavor: input.flavor } : {}),
-          ...(input.apiDomain ? { apiDomain: input.apiDomain } : {}),
-          ...(input.adminDomain ? { adminDomain: input.adminDomain } : {}),
-          ...(input.clientDomain ? { clientDomain: input.clientDomain } : {}),
-          ...(input.postgresMode ? { postgresMode: input.postgresMode } : {}),
-          ...(input.postgresHost ? { postgresHost: input.postgresHost } : {}),
-          ...(input.postgresPort ? { postgresPort: input.postgresPort } : {}),
-          ...(input.redisMode ? { redisMode: input.redisMode } : {}),
-          ...(input.redisSentinelUrls ? { redisSentinelUrls: input.redisSentinelUrls } : {}),
-          ...(input.redisSentinelMaster ? { redisSentinelMaster: input.redisSentinelMaster } : {}),
-          ...(input.components ? { components: input.components } : {}),
-        });
-        if (input.bootstrapAdminEmail) {
-          cfg.console.bootstrap_admin_email = input.bootstrapAdminEmail;
-        }
+        const cfg = createDefaultConfig(input);
         const env = await probeHostEnvironment(deps.host);
         const pgPortOpen = await probeTcpPort(deps.host, cfg.postgres.host, cfg.postgres.port);
         const redisPortOpen =
@@ -191,6 +162,7 @@ export function createDeployTools(factory: ToolContextFactory): AnyLocalTool[] {
               }),
             };
           }
+          requireInitialInstall(deps);
           const cfg = await loadConfig(deps.paths.etcDir);
           const inspected = await inspectReleaseManifest({
             source,

@@ -403,6 +403,15 @@ export function compileDesiredState(
   const renderedDir = join(paths.etcDir, "rendered");
   const nodeEnv = config.profile === "production" ? "production" : "development";
   const redisUrl = encodeRedisUrl(config, secrets);
+  const workerDbUrl = encodePgUrl({
+    user: "stg_worker_login",
+    password: secrets.postgres_worker_password,
+    host: config.postgres.host,
+    port: config.postgres.port,
+    database: config.postgres.ledger_db,
+    sslmode: config.postgres.sslmode,
+    ...(config.postgres.ca_cert ? { caCert: config.postgres.ca_cert } : {}),
+  });
   const internalAuthPath = join(renderedDir, "internal-auth.json");
   const publicScheme = config.proxy.tls_mode === "http" ? "http" : "https";
   const gatewayPublicUrl = `${publicScheme}://${config.domain.api}`;
@@ -459,6 +468,9 @@ export function compileDesiredState(
         INTERNAL_HOST: "127.0.0.1",
         INTERNAL_PORT: String(config.gateway.internal_port + i * 2),
         DATABASE_URL: dataDbUrl,
+        ...(resolveGatewayMode(config) === "all-in-one"
+          ? { WORKER_DATABASE_URL: workerDbUrl, WORKER_DB_MAX: String(config.worker.db_max) }
+          : {}),
         INTERNAL_DATABASE_URL: controlDbUrl,
         DB_MAX_CONNECTIONS: String(config.gateway.db_max_connections),
         INTERNAL_DB_MAX_CONNECTIONS: String(config.gateway.internal_db_max_connections),
@@ -496,15 +508,6 @@ export function compileDesiredState(
   }
 
   if (config.worker.enabled) {
-    const workerDbUrl = encodePgUrl({
-      user: "stg_worker_login",
-      password: secrets.postgres_worker_password,
-      host: config.postgres.host,
-      port: config.postgres.port,
-      database: config.postgres.ledger_db,
-      sslmode: config.postgres.sslmode,
-      ...(config.postgres.ca_cert ? { caCert: config.postgres.ca_cert } : {}),
-    });
     const envText = formatEnvFile({
       NODE_ENV: nodeEnv,
       TZ: "UTC",

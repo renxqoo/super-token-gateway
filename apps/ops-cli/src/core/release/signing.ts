@@ -32,11 +32,13 @@ export function sha256Bytes(data: Uint8Array | string): string {
 }
 
 export async function sha256File(filePath: string): Promise<{ sha256: string; bytes: number }> {
-  const bytes = await readFile(filePath);
-  return {
-    sha256: sha256Bytes(bytes),
-    bytes: bytes.byteLength,
-  };
+  const hash = createHash("sha256");
+  let bytes = 0;
+  for await (const chunk of Bun.file(filePath).stream()) {
+    hash.update(chunk);
+    bytes += chunk.byteLength;
+  }
+  return { sha256: hash.digest("hex"), bytes };
 }
 
 export function formatChecksums(

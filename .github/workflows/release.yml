@@ -82,6 +82,7 @@ jobs:
         with:
           bun-version: ${{ inputs.bun_version || '1.5.0' }}
       - run: bun install --frozen-lockfile
+      - run: bun run --cwd apps/front-admin test:browser:install
       - run: bun run --cwd apps/front-admin lint
       - run: bun run --cwd apps/front-admin typecheck
       - run: bun run --cwd apps/front-admin test

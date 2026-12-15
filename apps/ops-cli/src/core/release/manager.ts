@@ -189,6 +189,11 @@ export async function activateComponentLinks(params: {
       join("releases", params.previousReleaseKey),
       join(params.paths.optDir, "previous"),
     );
+  } else if (
+    params.currentReleaseKey &&
+    (await params.host.exists(join(params.paths.optDir, "previous")))
+  ) {
+    await params.host.remove(join(params.paths.optDir, "previous"));
   }
   if (params.currentReleaseKey) {
     await params.host.symlinkAtomic(

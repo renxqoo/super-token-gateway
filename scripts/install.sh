@@ -163,14 +163,21 @@ if [ "$ALLOW_UNSIGNED" != "1" ]; then
     exit 1
   fi
   fetch_asset "checksums.sig" "${TMP_DIR}/checksums.sig"
-  if ! command -v openssl >/dev/null 2>&1; then
-    echo "openssl is required to verify checksums.sig (or pass --allow-checksum-only)" >&2
+  OPENSSL=""
+  for candidate in openssl /opt/homebrew/bin/openssl /opt/homebrew/opt/openssl@3/bin/openssl; do
+    if "$candidate" pkeyutl -help 2>&1 | grep -q -- '-rawin'; then
+      OPENSSL="$candidate"
+      break
+    fi
+  done
+  if [ -z "$OPENSSL" ]; then
+    echo "OpenSSL with Ed25519 pkeyutl -rawin support is required to verify checksums.sig" >&2
     exit 1
   fi
   SIG_B64="$(sed -n 's/^signature=//p' "${TMP_DIR}/checksums.sig" | head -n 1)"
-  printf '%s' "$SIG_B64" | openssl base64 -d -A > "${TMP_DIR}/sig.bin"
+  printf '%s' "$SIG_B64" | "$OPENSSL" base64 -d -A > "${TMP_DIR}/sig.bin"
   printf '%s\n' "$PUBLIC_KEY_PEM" > "${TMP_DIR}/pub.pem"
-  openssl pkeyutl -verify -pubin -inkey "${TMP_DIR}/pub.pem" -rawin -in "${TMP_DIR}/checksums.txt" -sigfile "${TMP_DIR}/sig.bin" >/dev/null
+  "$OPENSSL" pkeyutl -verify -pubin -inkey "${TMP_DIR}/pub.pem" -rawin -in "${TMP_DIR}/checksums.txt" -sigfile "${TMP_DIR}/sig.bin" >/dev/null
   echo "Verified Ed25519 signature."
 fi
 

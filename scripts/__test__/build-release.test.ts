@@ -1,3 +1,5 @@
+import { GATEWAY_CONSOLE_CONTRACT_REVISION } from "@gateway/contracts";
+import { sha256Bytes } from "@gateway/ops-cli";
 import { describe, expect, test } from "bun:test";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -19,6 +21,72 @@ describe("scripts/build-release validation and cross-platform digest consistency
     expect(() => parseValidatedFlavors("wasm")).toThrow(/Unsupported flavor/);
     expect(() => parseValidatedFlavors(" , ")).toThrow(/at least one flavor/);
   });
+
+  test.each(["intact", "missing", "short", "changed"])(
+    "assembled %s assets must agree with the service contract and actual bytes",
+    async (fault) => {
+      const root = await mkdtemp(join(tmpdir(), "stg-assembly-"));
+      try {
+        const input = join(root, "input");
+        const outDir = join(root, "out");
+        await mkdir(input);
+        const digest = "sha256:" + sha256Bytes("source");
+        const asset = async (name: string) => {
+          if (name !== "gateway" || fault !== "missing")
+            await writeFile(
+              join(input, name),
+              name !== "gateway"
+                ? name
+                : fault === "short"
+                  ? "g"
+                  : fault === "changed"
+                    ? "Gateway"
+                    : name,
+            );
+          return { asset: name, sha256: sha256Bytes(name), bytes: name.length };
+        };
+        const binary = async (name: string) => ({
+          content_digest: digest,
+          assets: { aot: await asset(name) },
+        });
+        await writeFile(
+          join(input, "partial-linux-amd64.json"),
+          JSON.stringify({
+            platform: "linux-amd64",
+            flavors: ["aot"],
+            cli: { aot: await asset("stg") },
+            gateway: await binary("gateway"),
+            worker: await binary("worker"),
+            "console-api": await binary("console-api"),
+          }),
+        );
+        await writeFile(
+          join(input, "partial-frontends.json"),
+          JSON.stringify({
+            "front-admin": { content_digest: digest, ...(await asset("admin")) },
+            "front-client": { content_digest: digest, ...(await asset("client")) },
+          }),
+        );
+        const result = assembleRelease({
+          version: "1.0.0",
+          outDir,
+          inputDirs: [input],
+          keyId: "test",
+        });
+        if (fault === "intact") {
+          const manifest = await result;
+          expect(manifest.contracts.gateway_console_api_version).toBe(
+            GATEWAY_CONSOLE_CONTRACT_REVISION,
+          );
+        } else {
+          await expect(result).rejects.toThrow(/gateway/);
+          expect(await Bun.file(join(outDir, "checksums.txt")).exists()).toBe(false);
+        }
+      } finally {
+        await rm(root, { recursive: true, force: true });
+      }
+    },
+  );
 
   test("rejects assembleRelease when platform partials disagree on component content_digest", async () => {
     const root = await mkdtemp(join(tmpdir(), "stg-assemble-digest-"));

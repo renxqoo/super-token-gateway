@@ -109,7 +109,7 @@ describe("hardened recovery, lifecycle ordering, and operational contracts", () 
     const host: HostExecutor = {
       ...local,
       async exec(cmd, args, options) {
-        if (cmd === "sh" && args[0] === "-c" && args[1]?.includes("command -v systemctl")) {
+        if (cmd === "sh" && args[0] === "-c" && args[1]?.startsWith("command -v")) {
           return { exitCode: 0, stdout: "", stderr: "" };
         }
         if (cmd === "systemctl" && args[0] === "stop") {

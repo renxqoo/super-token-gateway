@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { existsSync } from "node:fs";
-import { mkdir, readdir, readFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { z } from "zod";
 import { encodePgUrl } from "../config/compiler.ts";
@@ -17,14 +17,23 @@ export const backupIdSchema = z
   .regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/, "Invalid backup ID format")
   .refine((id) => !id.includes(".."), "Backup ID cannot contain '..'");
 
-export type BackupManifest = {
-  id: string;
-  createdAt: string;
-  reason: string;
-  gatewaySchema: number | null;
-  consoleSchema: number | null;
-  files: Array<{ name: string; database: string; sha256: string; bytes: number }>;
-};
+const backupManifestSchema = z.strictObject({
+  id: backupIdSchema,
+  createdAt: z.string().min(1),
+  reason: z.string(),
+  gatewaySchema: z.number().int().nonnegative().nullable(),
+  consoleSchema: z.number().int().nonnegative().nullable(),
+  files: z.array(
+    z.strictObject({
+      name: z.enum(["ledger.dump", "console.dump"]),
+      database: z.string().regex(/^[A-Za-z0-9_]+$/),
+      sha256: z.string().regex(/^[a-f0-9]{64}$/),
+      bytes: z.number().int().positive(),
+    }),
+  ),
+});
+
+export type BackupManifest = z.output<typeof backupManifestSchema>;
 
 export function adminPgUrl(config: StgConfig, secrets: StgSecrets, database = "postgres"): string {
   return encodePgUrl({
@@ -69,7 +78,12 @@ function sqlIdent(ident: string): string {
   return `"${ident}"`;
 }
 
-export function buildRoleLoginSql(login: string, password: string, role: string): string {
+export function buildRoleLoginSql(
+  login: string,
+  password: string,
+  role: string,
+  rotateExisting = false,
+): string {
   if (password.includes("\0")) {
     throw validationError("invalid_password", `Password for ${login} cannot contain NUL bytes`);
   }
@@ -84,8 +98,12 @@ export function buildRoleLoginSql(login: string, password: string, role: string)
     "BEGIN",
     "  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = v_login) THEN",
     "    EXECUTE format('CREATE ROLE %I LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD %L', v_login, v_password);",
-    "  ELSE",
-    "    EXECUTE format('ALTER ROLE %I WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD %L', v_login, v_password);",
+    ...(rotateExisting
+      ? [
+          "  ELSE",
+          "    EXECUTE format('ALTER ROLE %I WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD %L', v_login, v_password);",
+        ]
+      : []),
     "  END IF;",
     "END",
     "$stg_role_cfg$;",
@@ -95,7 +113,7 @@ export function buildRoleLoginSql(login: string, password: string, role: string)
 }
 
 export function validateBackupId(backupId: string): string {
-  if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(backupId) || backupId.includes("..")) {
+  if (!backupIdSchema.safeParse(backupId).success) {
     throw validationError(
       "invalid_backup_id",
       `Unsafe or invalid backup ID: "${backupId}"`,
@@ -145,7 +163,7 @@ export async function installLocalPostgresIfNeeded(
     }
   }
   let effectiveSecrets = secrets;
-  if (secrets && !secrets.postgres_admin_password) {
+  if (installed && secrets && !secrets.postgres_admin_password) {
     const generatedAdminPass = randomBytes(24).toString("base64url");
     const encoded = Buffer.from(generatedAdminPass, "utf8").toString("base64");
     const alterSql = [
@@ -320,6 +338,7 @@ export async function applyDatabaseRolesAndLogins(params: {
   consoleReleaseDir?: string;
   runGateway?: boolean;
   runConsole?: boolean;
+  rotateExisting?: boolean;
 }): Promise<void> {
   const shouldRunGateway = params.runGateway ?? params.config.gateway.enabled;
   const shouldRunConsole = params.runConsole ?? params.config.console.enabled;
@@ -346,7 +365,7 @@ export async function applyDatabaseRolesAndLogins(params: {
       ["stg_audit_login", params.secrets.postgres_audit_password, "stg_audit"],
     ];
     for (const [login, password, role] of loginBindings) {
-      const sql = buildRoleLoginSql(login, password, role);
+      const sql = buildRoleLoginSql(login, password, role, params.rotateExisting);
       const res = await params.host.exec("psql", [conn.url, "-v", "ON_ERROR_STOP=1", "-f", "-"], {
         env: conn.env,
         stdin: sql,
@@ -383,6 +402,7 @@ export async function applyDatabaseRolesAndLogins(params: {
       "stg_console_login",
       params.secrets.postgres_console_password,
       "stg_console",
+      params.rotateExisting,
     );
     const res = await params.host.exec("psql", [conn.url, "-v", "ON_ERROR_STOP=1", "-f", "-"], {
       env: conn.env,
@@ -480,7 +500,7 @@ export async function createDatabaseBackup(params: {
   reason: string;
 }): Promise<BackupManifest> {
   const stamp = new Date().toISOString().replace(/[:.]/g, "-");
-  const id = `backup-${stamp}`;
+  const id = `backup-${stamp}-${randomBytes(6).toString("hex")}`;
   const backupDir = join(backupsRootDir(params.paths), id);
   await mkdir(backupDir, { recursive: true, mode: 0o700 });
 
@@ -555,7 +575,8 @@ export async function listDatabaseBackups(paths: StgPaths): Promise<BackupManife
     const manifestPath = join(root, entry.name, "manifest.json");
     if (!existsSync(manifestPath)) continue;
     try {
-      list.push(JSON.parse(await readFile(manifestPath, "utf8")) as BackupManifest);
+      const manifest = backupManifestSchema.parse(JSON.parse(await readFile(manifestPath, "utf8")));
+      if (manifest.id === entry.name) list.push(manifest);
     } catch {
       continue;
     }
@@ -566,6 +587,7 @@ export async function listDatabaseBackups(paths: StgPaths): Promise<BackupManife
 export async function verifyDatabaseBackup(
   paths: StgPaths,
   backupId: string,
+  config?: StgConfig,
 ): Promise<{ valid: boolean; manifest: BackupManifest; errors: string[] }> {
   const safeId = validateBackupId(backupId);
   const dir = join(backupsRootDir(paths), safeId);
@@ -576,11 +598,38 @@ export async function verifyDatabaseBackup(
       `Backup "${safeId}" not found under ${backupsRootDir(paths)}`,
     );
   }
-  const manifest = JSON.parse(await readFile(manifestPath, "utf8")) as BackupManifest;
+  let manifest: BackupManifest;
+  try {
+    manifest = backupManifestSchema.parse(JSON.parse(await readFile(manifestPath, "utf8")));
+  } catch (error) {
+    throw internalError("backup_corrupted", `Invalid backup manifest for ${safeId}`, error);
+  }
   const errors: string[] = [];
+  if (manifest.id !== safeId) errors.push("Backup ID mismatch");
+  if (manifest.files.length === 0) errors.push("Backup is empty");
+  if (new Set(manifest.files.map((f) => f.database)).size !== manifest.files.length)
+    errors.push("Duplicate database");
+  for (const [name, schema, enabled, database] of [
+    [
+      "ledger.dump",
+      manifest.gatewaySchema,
+      config && (config.gateway.enabled || config.worker.enabled),
+      config?.postgres.ledger_db,
+    ],
+    ["console.dump", manifest.consoleSchema, config?.console.enabled, config?.postgres.console_db],
+  ] as const) {
+    const files = manifest.files.filter((f) => f.name === name);
+    if (files.length !== (schema === null ? 0 : 1))
+      errors.push(`Unexpected file count for ${name}`);
+    if (
+      enabled !== undefined &&
+      (enabled !== (schema !== null) || (enabled && files[0]?.database !== database))
+    ) {
+      errors.push(`Backup target for ${name} does not match the deployment`);
+    }
+  }
   for (const item of manifest.files) {
     const filePath = validateBackupFilename(item.name, dir);
-    sqlIdent(item.database);
     if (!existsSync(filePath)) {
       errors.push(`Missing backup file ${item.name}`);
       continue;
@@ -598,36 +647,78 @@ export async function restoreDatabaseBackup(params: {
   paths: StgPaths;
   config: StgConfig;
   secrets: StgSecrets;
-  backupId: string;
+  manifest: BackupManifest;
 }): Promise<{ restoredDatabases: string[] }> {
-  const safeId = validateBackupId(params.backupId);
-  const verified = await verifyDatabaseBackup(params.paths, safeId);
-  if (!verified.valid) {
-    throw internalError(
-      "backup_corrupted",
-      `Refusing to restore corrupted backup ${safeId}: ${verified.errors.join("; ")}`,
-    );
-  }
-  const dir = join(backupsRootDir(params.paths), safeId);
+  const dir = join(backupsRootDir(params.paths), validateBackupId(params.manifest.id));
+  const staging = await mkdtemp(join(dir, ".restore-"));
   const restoredDatabases: string[] = [];
-  for (const item of verified.manifest.files) {
-    const filePath = validateBackupFilename(item.name, dir);
-    sqlIdent(item.database);
-    const conn = adminPgConnection(params.config, params.secrets, item.database);
-    const res = await params.host.exec(
-      "pg_restore",
-      ["--clean", "--if-exists", "--single-transaction", "--dbname", conn.url, filePath],
-      { env: conn.env, timeoutMs: 900_000 },
-    );
-    if (res.exitCode !== 0) {
-      throw internalError(
-        "backup_restore_failed",
-        `pg_restore failed for ${item.database}: ${res.stderr.trim()}`,
+  try {
+    for (const item of params.manifest.files) {
+      const filePath = validateBackupFilename(item.name, dir);
+      const exportSql = await params.host.exec(
+        "pg_restore",
+        [
+          "--schema=public",
+          "--strict-names",
+          "--file",
+          join(staging, item.name + ".sql"),
+          filePath,
+        ],
+        { timeoutMs: 900_000 },
       );
+      if (exportSql.exitCode !== 0)
+        throw internalError(
+          "backup_restore_failed",
+          `pg_restore failed for ${item.name}: ${exportSql.stderr.trim()}`,
+        );
     }
-    restoredDatabases.push(item.database);
+    for (const item of params.manifest.files) {
+      const ledger = item.name === "ledger.dump";
+      const database = ledger
+        ? params.config.postgres.ledger_db
+        : params.config.postgres.console_db;
+      const conn = adminPgConnection(params.config, params.secrets, database);
+      const migrationTable = ledger ? "schema_migrations" : "console_schema_migrations";
+      const expected = ledger ? params.manifest.gatewaySchema : params.manifest.consoleSchema;
+      const restore = await params.host.exec(
+        "psql",
+        [
+          "-X",
+          "--quiet",
+          "--single-transaction",
+          "--set",
+          "ON_ERROR_STOP=1",
+          "--dbname",
+          conn.url,
+          "--command",
+          `SET client_min_messages=warning;
+          LOCK TABLE public.${migrationTable} IN ACCESS EXCLUSIVE MODE;
+          DO $guard$ BEGIN
+            IF EXISTS (SELECT FROM pg_namespace WHERE nspname NOT IN ('public','information_schema') AND nspname !~ '^pg_')
+              OR EXISTS (SELECT FROM pg_extension WHERE extnamespace = 'public'::regnamespace) THEN
+              RAISE EXCEPTION 'STG restore requires a dedicated database with only the public application schema and no extensions in public';
+            END IF;
+          END $guard$;
+          DROP SCHEMA public CASCADE;
+          CREATE SCHEMA public AUTHORIZATION pg_database_owner;`,
+          "--file",
+          join(staging, item.name + ".sql"),
+          "--command",
+          `DO $check$ BEGIN IF (SELECT MAX(version) FROM public.${migrationTable}) IS DISTINCT FROM ${expected} THEN RAISE EXCEPTION 'Restored schema version mismatch'; END IF; END $check$;`,
+        ],
+        { env: conn.env, timeoutMs: 900_000 },
+      );
+      if (restore.exitCode !== 0)
+        throw internalError(
+          "backup_restore_failed",
+          `Transactional restore failed for ${database}: ${restore.stderr.trim()}`,
+        );
+      restoredDatabases.push(database);
+    }
+    return { restoredDatabases };
+  } finally {
+    await rm(staging, { recursive: true, force: true });
   }
-  return { restoredDatabases };
 }
 
 export async function runMonthlyLedgerArchive(params: {

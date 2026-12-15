@@ -55,7 +55,7 @@ describe("scripts/install.sh signature, mirror auth, and anti-replay verificatio
       },
     });
 
-    const installScript = resolve(import.meta.dir, "../install.sh");
+    const installScript = resolve(import.meta.dir, "../../scripts/install.sh");
     const installDir = join(root, "bin");
     try {
       const failOpenProc = Bun.spawn(

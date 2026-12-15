@@ -18,8 +18,7 @@ const MENU_ITEMS = [
 
 const UNINITIALIZED_MENU_ITEMS = [
   { key: "1", label: "1. 初始化配置 (stg init)", action: "init" },
-  { key: "2", label: "2. 首次安装 (stg install)", action: "install" },
-  { key: "3", label: "3. 系统诊断 (stg doctor)", action: "doctor" },
+  { key: "2", label: "2. 系统诊断 (stg doctor)", action: "doctor" },
   { key: "0", label: "0. 退出", action: "exit" },
 ] as const;
 
@@ -41,6 +40,18 @@ export function padDisplayWidth(content: string, width: number): string {
 
 export function padBox(content: string, width = 57): string {
   return `│ ${padDisplayWidth(content, width)} │`;
+}
+
+const FIRST_INSTALL_MENU_ITEMS = [
+  { key: "1", label: "1. 首次安装 (stg install)", action: "install" },
+  { key: "2", label: "2. 配置管理", action: "config" },
+  { key: "3", label: "3. 系统诊断 (stg doctor)", action: "doctor" },
+  { key: "0", label: "0. 退出", action: "exit" },
+] as const;
+
+export function dashboardMenu(currentVersion: string | null | undefined) {
+  if (currentVersion === undefined) return UNINITIALIZED_MENU_ITEMS;
+  return currentVersion === null ? FIRST_INSTALL_MENU_ITEMS : MENU_ITEMS;
 }
 
 function renderDashboardFrame(status: ClusterStatusReport | null, cliVersion: string): string {
@@ -92,7 +103,7 @@ function renderDashboardFrame(status: ClusterStatusReport | null, cliVersion: st
     );
   }
   lines.push(mid);
-  const items = status ? MENU_ITEMS : UNINITIALIZED_MENU_ITEMS;
+  const items = dashboardMenu(status?.currentVersion);
   for (const item of items) {
     lines.push(padBox(`  ${item.label}`));
   }
@@ -149,7 +160,7 @@ export async function runTuiDashboard(params: {
     const status = statusRes.ok ? statusRes.data : null;
     process.stdout.write(renderDashboardFrame(status, params.cliVersion));
 
-    const menuItems = status ? MENU_ITEMS : UNINITIALIZED_MENU_ITEMS;
+    const menuItems = dashboardMenu(status?.currentVersion);
     let choice: string;
     try {
       choice = await promptSelect(
@@ -181,6 +192,7 @@ export async function runTuiDashboard(params: {
           const migrationsTotal = checked.data.databaseMigrations?.total ?? 0;
           const requiresStopWrite = Boolean(checked.data.databaseMigrations?.requiresStopWrite);
           const hasChanges =
+            requiresStopWrite ||
             migrationsTotal > 0 ||
             (checked.data.components?.some((c) => Boolean(c.changed)) ?? true);
           if (!hasChanges) {

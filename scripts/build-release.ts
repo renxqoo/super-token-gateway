@@ -29,6 +29,7 @@ import {
   type ReleaseManifest,
   type ReleasePlatform,
 } from "@gateway/ops-cli";
+import { GATEWAY_CONSOLE_CONTRACT_REVISION } from "@gateway/contracts";
 import { CONSOLE_SCHEMA_VERSION } from "@gateway/console-api";
 import { SCHEMA_VERSION } from "@gateway/ledger";
 
@@ -198,7 +199,7 @@ async function collectTransitiveWorkspaceInputs(
 }
 
 async function hashComponentInputs(paths: readonly string[]): Promise<string> {
-  const entries: string[] = [];
+  const entries = [`bun ${Bun.version} ${Bun.revision}`];
   for (const rawPath of [...paths].sort()) {
     const full = resolve(rawPath);
     if (!existsSync(full)) {
@@ -427,6 +428,7 @@ export async function assembleRelease(params: {
   requireSignature?: boolean;
 }): Promise<ReleaseManifest> {
   await mkdir(params.outDir, { recursive: true });
+  const inputs = new Map<string, string>();
   const platformPartials: PartialPlatformOutput[] = [];
   let frontendPartial: PartialFrontendOutput | null = null;
 
@@ -438,8 +440,9 @@ export async function assembleRelease(params: {
         frontendPartial = JSON.parse(await readFile(full, "utf8")) as PartialFrontendOutput;
       } else if (name.startsWith("partial-") && name.endsWith(".json")) {
         platformPartials.push(JSON.parse(await readFile(full, "utf8")) as PartialPlatformOutput);
-      } else if (resolve(full) !== resolve(join(params.outDir, name))) {
-        await copyFile(full, join(params.outDir, name));
+      } else {
+        if (inputs.has(name)) throw new Error(`Duplicate release asset: ${name}`);
+        inputs.set(name, full);
       }
     }
   }
@@ -461,6 +464,7 @@ export async function assembleRelease(params: {
   let conDigest = "";
 
   for (const p of platformPartials) {
+    if (cliPlatforms[p.platform]) throw new Error(`Duplicate platform: ${p.platform}`);
     for (const f of p.flavors) availableFlavors.add(f);
     cliPlatforms[p.platform] = p.cli;
     if (p.gateway) {
@@ -489,6 +493,24 @@ export async function assembleRelease(params: {
 
   const flavorOrder: ReleaseFlavor[] = releaseFlavors.filter((f) => availableFlavors.has(f));
   const defaultFlavor: ReleaseFlavor = flavorOrder.includes("aot") ? "aot" : flavorOrder[0]!;
+  for (const partial of platformPartials) {
+    for (const flavor of flavorOrder) {
+      const cliOnly =
+        partial.platform === "darwin-arm64" &&
+        !partial.gateway &&
+        !partial.worker &&
+        !partial["console-api"];
+      if (
+        !partial.cli[flavor] ||
+        (!cliOnly &&
+          (!partial.gateway?.assets[flavor] ||
+            !partial.worker?.assets[flavor] ||
+            !partial["console-api"]?.assets[flavor]))
+      ) {
+        throw new Error(`Incomplete release for ${partial.platform} (${flavor})`);
+      }
+    }
+  }
   const commit = await gitCommitSha();
   const isPrerelease = params.version.includes("-");
 
@@ -518,7 +540,7 @@ export async function assembleRelease(params: {
       },
     },
     contracts: {
-      gateway_console_api_version: 1,
+      gateway_console_api_version: GATEWAY_CONSOLE_CONTRACT_REVISION,
     },
     components: {
       gateway: {
@@ -567,41 +589,28 @@ export async function assembleRelease(params: {
 
   const manifestPath = join(params.outDir, "manifest.json");
   const manifestText = `${JSON.stringify(manifest, null, 2)}\n`;
-  await writeFile(manifestPath, manifestText);
-
-  const checksumEntries: Array<{ filename: string; sha256: string }> = [
-    { filename: "manifest.json", sha256: sha256Bytes(manifestText) },
-    {
-      filename: manifest.components["front-admin"].asset,
-      sha256: manifest.components["front-admin"].sha256,
-    },
-    {
-      filename: manifest.components["front-client"].asset,
-      sha256: manifest.components["front-client"].sha256,
-    },
+  const assets: ReleaseAsset[] = [
+    manifest.components["front-admin"],
+    manifest.components["front-client"],
   ];
-
-  const seenAssets = new Set<string>(checksumEntries.map((e) => e.filename));
-  const addPlatformMap = (
-    platforms: Record<
-      string,
-      { aot?: ReleaseAsset | undefined; standard?: ReleaseAsset | undefined } | undefined
-    >,
-  ) => {
-    for (const flavorMap of Object.values(platforms)) {
-      if (!flavorMap) continue;
-      for (const asset of Object.values(flavorMap)) {
-        if (!asset || seenAssets.has(asset.asset)) continue;
-        seenAssets.add(asset.asset);
-        checksumEntries.push({ filename: asset.asset, sha256: asset.sha256 });
-      }
+  for (const component of ["gateway", "worker", "console-api", "cli"] as const) {
+    for (const variants of Object.values(manifest.components[component].platforms)) {
+      if (variants) for (const asset of Object.values(variants)) if (asset) assets.push(asset);
     }
-  };
-  addPlatformMap(manifest.components.gateway.platforms);
-  addPlatformMap(manifest.components.worker.platforms);
-  addPlatformMap(manifest.components["console-api"].platforms);
-  addPlatformMap(manifest.components.cli.platforms);
-
+  }
+  const checksumEntries = [{ filename: "manifest.json", sha256: sha256Bytes(manifestText) }];
+  for (const asset of assets) {
+    const source = inputs.get(asset.asset);
+    if (!source) throw new Error(`Missing or duplicated release asset: ${asset.asset}`);
+    inputs.delete(asset.asset);
+    const destination = join(params.outDir, asset.asset);
+    if (resolve(source) !== resolve(destination)) await copyFile(source, destination);
+    const actual = await sha256File(destination);
+    if (actual.bytes !== asset.bytes || actual.sha256 !== asset.sha256)
+      throw new Error(`Release asset checksum or size mismatch: ${asset.asset}`);
+    checksumEntries.push({ filename: asset.asset, sha256: actual.sha256 });
+  }
+  await writeFile(manifestPath, manifestText);
   const checksumsText = formatChecksums(checksumEntries);
   const checksumsPath = join(params.outDir, "checksums.txt");
   await writeFile(checksumsPath, checksumsText);

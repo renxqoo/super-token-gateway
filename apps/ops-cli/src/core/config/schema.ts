@@ -1,3 +1,4 @@
+import { isIP } from "node:net";
 import { z } from "zod";
 import { releaseFlavors, type ServiceComponent } from "../release/manifest.ts";
 
@@ -44,7 +45,13 @@ const httpsUrlNoCredentialsSchema = z
     }
   }, "Must be an HTTPS URL without credentials or a fragment");
 const portSchema = z.number().int().min(1).max(65535);
-const cidrSchema = z.string().regex(/^[0-9a-fA-F.:]+\/\d{1,3}$/, "Must be a valid IPv4/IPv6 CIDR");
+const cidrSchema = z.string().refine((value) => {
+  const match = /^([a-fA-F0-9:.]+)\/(\d{1,3})$/.exec(value);
+  if (!match) return false;
+  const family = isIP(match[1]!);
+  const width = family === 4 || /^::ffff:/i.test(match[1]!) ? 32 : 128;
+  return family !== 0 && Number(match[2]) <= width;
+}, "Must be a valid IPv4/IPv6 CIDR");
 
 export const stgConfigSchema = z
   .strictObject({
@@ -224,6 +231,23 @@ export const stgConfigSchema = z
       }),
   })
   .superRefine((cfg, ctx) => {
+    if (
+      !cfg.console.enabled &&
+      (cfg.console.front_admin_enabled || cfg.console.front_client_enabled)
+    ) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["console", "enabled"],
+        message: "Frontend components require console-api",
+      });
+    }
+    if (!cfg.gateway.enabled && !cfg.worker.enabled && !cfg.console.enabled) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["mode"],
+        message: "Enable gateway, worker, or console-api",
+      });
+    }
     const isLoopbackPg =
       cfg.postgres.host === "127.0.0.1" ||
       cfg.postgres.host === "::1" ||
@@ -463,19 +487,21 @@ export function enabledComponentsForConfig(config: StgConfig): ServiceComponent[
 }
 
 export function createDefaultConfig(overrides?: {
-  profile?: DeploymentProfile;
-  mode?: DeploymentMode;
-  apiDomain?: string;
-  adminDomain?: string;
-  clientDomain?: string;
-  postgresMode?: "external" | "local";
-  postgresHost?: string;
-  postgresPort?: number;
-  redisMode?: "external" | "local" | "sentinel" | "disabled";
-  redisSentinelUrls?: string[];
-  redisSentinelMaster?: string;
-  flavor?: "aot" | "standard";
-  components?: readonly ServiceComponent[];
+  profile?: DeploymentProfile | undefined;
+  mode?: DeploymentMode | undefined;
+  gatewayInternalUrl?: string | undefined;
+  bootstrapAdminEmail?: string | undefined;
+  apiDomain?: string | undefined;
+  adminDomain?: string | undefined;
+  clientDomain?: string | undefined;
+  postgresMode?: "external" | "local" | undefined;
+  postgresHost?: string | undefined;
+  postgresPort?: number | undefined;
+  redisMode?: "external" | "local" | "sentinel" | "disabled" | undefined;
+  redisSentinelUrls?: string[] | undefined;
+  redisSentinelMaster?: string | undefined;
+  flavor?: "aot" | "standard" | undefined;
+  components?: readonly ServiceComponent[] | undefined;
 }): StgConfig {
   const mode = overrides?.mode ?? "standalone";
   const selected = overrides?.components ? new Set(overrides.components) : null;
@@ -507,6 +533,12 @@ export function createDefaultConfig(overrides?: {
     },
     console: {
       enabled: consoleEnabled,
+      ...(overrides?.gatewayInternalUrl
+        ? { gateway_internal_url: overrides.gatewayInternalUrl }
+        : {}),
+      ...(overrides?.bootstrapAdminEmail
+        ? { bootstrap_admin_email: overrides.bootstrapAdminEmail }
+        : {}),
       front_admin_enabled: frontAdminEnabled,
       front_client_enabled: frontClientEnabled,
     },

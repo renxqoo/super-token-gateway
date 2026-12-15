@@ -139,7 +139,13 @@ export async function runInitWizard(runtime: ToolRuntime): Promise<number> {
   const hasGateway = selectedComponents.includes("gateway");
   const hasAdmin = selectedComponents.includes("front-admin");
   const hasClient = selectedComponents.includes("front-client");
-  const apiDomain = hasGateway ? await promptInput("API 域名", "api.example.com") : undefined;
+  const hasConsole = selectedComponents.includes("console-api");
+  const gatewayInternalUrl =
+    !hasGateway && (hasConsole || selectedComponents.includes("worker"))
+      ? await promptInput("远程 Gateway 内网地址（含协议和端口）")
+      : undefined;
+  const apiDomain =
+    hasGateway || hasConsole ? await promptInput("API 域名", "api.example.com") : undefined;
   const adminDomain = hasAdmin ? await promptInput("管理后台域名", "admin.example.com") : undefined;
   const clientDomain = hasClient
     ? await promptInput("用户门户域名", "console.example.com")
@@ -160,6 +166,7 @@ export async function runInitWizard(runtime: ToolRuntime): Promise<number> {
       ...(redisSentinelUrls && redisSentinelUrls.length > 0 ? { redisSentinelUrls } : {}),
       ...(redisSentinelMaster ? { redisSentinelMaster } : {}),
       ...(apiDomain ? { apiDomain } : {}),
+      ...(gatewayInternalUrl ? { gatewayInternalUrl } : {}),
       ...(adminDomain ? { adminDomain } : {}),
       ...(clientDomain ? { clientDomain } : {}),
       ...(selectedComponents.length > 0 ? { components: selectedComponents } : {}),
@@ -171,7 +178,9 @@ export async function runInitWizard(runtime: ToolRuntime): Promise<number> {
     return 1;
   }
   process.stdout.write(`\n初始化完成:\n${JSON.stringify(res.data, null, 2)}\n`);
-  process.stdout.write("\n下一步: 运行 `stg install` 完成首次上线。\n");
+  if (mode !== "standalone")
+    process.stdout.write("\n加入已有集群前，请先同步集群密钥和数据库登录配置。\n");
+  process.stdout.write("\n运行 `stg install` 完成首次上线。\n");
   return 0;
 }
 

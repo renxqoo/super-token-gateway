@@ -1,9 +1,8 @@
-import { existsSync } from "node:fs";
-import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { compileDesiredState, renderCaddyfile } from "../config/compiler.ts";
 import {
   loadConfigAndSecrets,
+  requireAppliedConfig,
   snapshotCurrentConfig,
   writeCompiledFiles,
 } from "../config/manager.ts";
@@ -12,6 +11,7 @@ import { validateConfigAndSecretsCompatibility } from "../config/secrets.ts";
 import { internalError, policyError, validationError } from "../errors.ts";
 import {
   activateComponentLinks,
+  loadReleaseManifestFromDisk,
   releaseDirectoryKey,
   releaseDirectoryPath,
   stageVerifiedRelease,
@@ -21,7 +21,6 @@ import {
   checkManifestRuntimeCompatibility,
   compareVersions,
   detectHostPlatform,
-  parseReleaseManifest,
   planComponentUpdates,
   resolveEffectiveFlavor,
   type ComponentDiffItem,
@@ -31,7 +30,7 @@ import {
 } from "../release/manifest.ts";
 import type { ArtifactSource } from "../release/sources.ts";
 import type { ComponentInstallState, StgPaths } from "../state/store.ts";
-import { reloadCaddy, setCaddyMaintenanceMode } from "./caddy.ts";
+import { assertManagedCaddyfile, reloadCaddy, setCaddyMaintenanceMode } from "./caddy.ts";
 import {
   applyDatabaseRolesAndLogins,
   createDatabaseBackup,
@@ -42,15 +41,17 @@ import {
   runDatabaseMigrations,
 } from "./db.ts";
 import {
-  defaultHealthCheck,
+  verifyDeploymentHealth,
   inspectReleaseManifest,
   type LifecycleRuntimeDeps,
   type ProgressReporter,
 } from "./health.ts";
 import {
   daemonReload,
+  cleanupFailedStart,
   enableUnits,
   ensureSystemUsers,
+  requireServiceManager,
   restartUnits,
   rollingRestartConsole,
   rollingRestartGateways,
@@ -66,14 +67,19 @@ async function readPeerContractVersion(
   peerReleaseKey: string | undefined,
 ): Promise<number | undefined> {
   if (!peerReleaseKey) return undefined;
-  const manifestPath = join(releaseDirectoryPath(paths, peerReleaseKey), "manifest.json");
-  if (!existsSync(manifestPath)) return undefined;
-  try {
-    const parsed = parseReleaseManifest(JSON.parse(await readFile(manifestPath, "utf8")));
-    return parsed.contracts.gateway_console_api_version;
-  } catch {
-    return undefined;
-  }
+  const manifest = await loadReleaseManifestFromDisk(paths, peerReleaseKey);
+  if (!manifest)
+    throw policyError("release_corrupted", `Cannot verify the API contract for ${peerReleaseKey}`);
+  return manifest.contracts.gateway_console_api_version;
+}
+
+export function requireInitialInstall(deps: LifecycleRuntimeDeps): void {
+  if (deps.store.getCurrentGeneration())
+    throw policyError(
+      "already_installed",
+      "STG is already installed",
+      "Use stg update or stg rollback to switch releases",
+    );
 }
 
 export type UpdatePlan = {
@@ -105,6 +111,7 @@ export async function planClusterUpdate(params: {
 }): Promise<UpdatePlan> {
   const { config, secrets } = await loadConfigAndSecrets(params.deps.paths.etcDir);
   const current = params.deps.store.getCurrentGeneration();
+  if (current) await requireAppliedConfig(params.deps.paths.etcDir, config);
   const inspected = await inspectReleaseManifest({
     source: params.source,
     ...(params.version ? { version: params.version } : {}),
@@ -221,7 +228,17 @@ export async function planClusterUpdate(params: {
     );
   }
 
-  const rollbackCompatibleAfterUpdate = !schemaCompat.requiresMigration;
+  const schemaDrift =
+    current !== null &&
+    ((ledgerEnabled && currentGwSchema !== current.gatewaySchema) ||
+      (config.console.enabled && currentConSchema !== current.consoleSchema));
+  if (schemaDrift && params.onlyComponent) {
+    throw policyError(
+      "full_recovery_required",
+      "Live schema differs from the committed deployment. Run a full stg update to recover",
+    );
+  }
+  const rollbackCompatibleAfterUpdate = !schemaCompat.requiresMigration && !schemaDrift;
 
   return {
     currentVersion: current?.version ?? null,
@@ -236,7 +253,7 @@ export async function planClusterUpdate(params: {
     gatewayMigrations: schemaCompat.gatewayDelta,
     consoleMigrations: schemaCompat.consoleDelta,
     requiresSchemaMigration: schemaCompat.requiresMigration,
-    requiresStopWrite: schemaCompat.requiresStopWrite,
+    requiresStopWrite: schemaCompat.requiresMigration || schemaDrift,
     rollbackCompatibleAfterUpdate,
     configChangesAdded: manifest.config_changes.added,
     configChangesBreaking: manifest.config_changes.breaking,
@@ -259,6 +276,7 @@ export async function installCluster(params: {
   generationId: number;
 }> {
   return params.deps.store.withHostLock(async () => {
+    requireInitialInstall(params.deps);
     const { config, secrets: initialSecrets } = await loadConfigAndSecrets(
       params.deps.paths.etcDir,
     );
@@ -270,6 +288,8 @@ export async function installCluster(params: {
         compatIssues.map((i) => `${i.path}: ${i.message}`).join("; "),
       );
     }
+    if (config.proxy.enabled) await assertManagedCaddyfile(params.deps.host, params.deps.paths);
+    if (!params.deps.skipServiceManagement) await requireServiceManager(params.deps.host, config);
     const enabled = enabledComponentsForConfig(config);
     const platform = params.deps.platform ?? detectHostPlatform();
 
@@ -384,25 +404,23 @@ export async function installCluster(params: {
       note: "initial install",
     });
 
+    const units = unitsForConfig(config, "all");
+    let enablingServices = false;
     try {
       if (!params.deps.skipServiceManagement) {
         params.onProgress?.("Starting services and configuring Caddy", 90);
         await daemonReload(params.deps.host);
-        const units = unitsForConfig(config, "all");
+        enablingServices = true;
         await enableUnits(params.deps.host, units);
         await startUnits(
           params.deps.host,
           units.filter((u) => u !== "caddy.service"),
         );
-        if (config.proxy.enabled) {
-          await reloadCaddy(params.deps.host, params.deps.paths.caddyConfigPath);
-        }
       }
       params.onProgress?.("Verifying service health and ledger conservation", 96);
-      if (params.deps.healthChecker) {
-        await params.deps.healthChecker(config, secrets);
-      } else if (!params.deps.skipServiceManagement) {
-        await defaultHealthCheck(params.deps.host, config, secrets);
+      await verifyDeploymentHealth(params.deps, config, secrets);
+      if (!params.deps.skipServiceManagement && config.proxy.enabled) {
+        await reloadCaddy(params.deps.host, params.deps.paths.caddyConfigPath);
       }
       params.deps.store.updateGenerationStatus(gen.id, "committed", "install succeeded");
       params.onProgress?.("Installation complete", 100);
@@ -420,6 +438,15 @@ export async function installCluster(params: {
         "failed",
         error instanceof Error ? error.message : String(error),
       );
+      if (enablingServices) {
+        const failures = await cleanupFailedStart(params.deps.host, units);
+        if (failures.length > 0)
+          throw internalError(
+            "install_cleanup_failed",
+            `Installation failed (${String(error)}). Service cleanup was incomplete: ${failures.join("; ")}`,
+            error,
+          );
+      }
       throw error;
     }
   });
@@ -468,10 +495,15 @@ export async function executeClusterUpdate(params: {
 
     const changedComponents = plan.components.filter((c) => c.changed).map((c) => c.component);
     const targetReleaseKey = releaseDirectoryKey(plan.targetVersion, plan.targetFlavor);
+    const recoverGateway =
+      plan.liveGatewaySchema !== null && plan.liveGatewaySchema !== current.gatewaySchema;
+    const recoverConsole =
+      plan.liveConsoleSchema !== null && plan.liveConsoleSchema !== current.consoleSchema;
+    const recovering = recoverGateway || recoverConsole;
 
     if (
       changedComponents.length === 0 &&
-      !plan.requiresSchemaMigration &&
+      !plan.requiresStopWrite &&
       current.releaseKey === targetReleaseKey
     ) {
       params.onProgress?.("Already up to date", 100);
@@ -510,17 +542,17 @@ export async function executeClusterUpdate(params: {
     }
 
     const platform = params.deps.platform ?? detectHostPlatform();
-    const toStage =
-      changedComponents.length > 0 ? changedComponents : plan.components.map((c) => c.component);
-    const componentsToRestart = toStage;
-
+    if (!params.deps.skipServiceManagement) {
+      await requireServiceManager(params.deps.host, config);
+      if (config.proxy.enabled) await assertManagedCaddyfile(params.deps.host, params.deps.paths);
+    }
     const staged = await stageVerifiedRelease({
       paths: params.deps.paths,
       source: params.source,
       version: plan.targetVersion,
       platform,
       flavor: plan.targetFlavor,
-      components: toStage,
+      components: changedComponents,
       trustedKeys: params.deps.trustedKeys,
       ...(params.deps.allowUnsigned !== undefined
         ? { allowUnsigned: params.deps.allowUnsigned }
@@ -557,10 +589,10 @@ export async function executeClusterUpdate(params: {
 
     let backupId: string | undefined;
     let enteredMaintenance = false;
-    let startedDdl = false;
+    let startedDdl = recovering;
 
     try {
-      if (plan.requiresSchemaMigration && !params.deps.skipDatabaseOperations) {
+      if (plan.requiresStopWrite && !params.deps.skipDatabaseOperations) {
         if (!params.deps.skipServiceManagement) {
           params.onProgress?.("Entering maintenance mode and draining services", 68);
           await setCaddyMaintenanceMode(params.deps.host, config, params.deps.paths, true);
@@ -568,9 +600,10 @@ export async function executeClusterUpdate(params: {
           await stopUnits(
             params.deps.host,
             unitsForConfig(config, "all").filter((u) => u !== "caddy.service"),
+            { ignoreMissing: false },
           );
         }
-        if (!params.skipBackup) {
+        if (plan.requiresSchemaMigration && !params.skipBackup) {
           params.onProgress?.("Creating consistent pre-migration database backup", 74);
           const backup = await createDatabaseBackup({
             host: params.deps.host,
@@ -612,8 +645,8 @@ export async function executeClusterUpdate(params: {
           secrets,
           gatewayReleaseDir,
           consoleReleaseDir,
-          runGateway: plan.gatewayMigrations > 0,
-          runConsole: plan.consoleMigrations > 0,
+          runGateway: config.gateway.enabled && (plan.gatewayMigrations > 0 || recoverGateway),
+          runConsole: config.console.enabled && (plan.consoleMigrations > 0 || recoverConsole),
         });
       }
 
@@ -634,19 +667,19 @@ export async function executeClusterUpdate(params: {
             unitsForConfig(config, "all").filter((u) => u !== "caddy.service"),
           );
         } else {
-          if (componentsToRestart.includes("gateway")) {
+          if (changedComponents.includes("gateway")) {
             await rollingRestartGateways(params.deps.host, config);
           }
-          if (componentsToRestart.includes("worker")) {
+          if (changedComponents.includes("worker")) {
             await restartUnits(params.deps.host, unitsForConfig(config, "worker"));
           }
-          if (componentsToRestart.includes("console-api")) {
+          if (changedComponents.includes("console-api")) {
             await rollingRestartConsole(params.deps.host, config);
           }
           if (
             config.proxy.enabled &&
-            (componentsToRestart.includes("front-admin") ||
-              componentsToRestart.includes("front-client"))
+            (changedComponents.includes("front-admin") ||
+              changedComponents.includes("front-client"))
           ) {
             await reloadCaddy(params.deps.host, params.deps.paths.caddyConfigPath);
           }
@@ -654,25 +687,15 @@ export async function executeClusterUpdate(params: {
       }
 
       params.onProgress?.("Running post-update health and conservation checks", 96);
-      if (params.deps.healthChecker) {
-        await params.deps.healthChecker(config, secrets);
-      } else if (!params.deps.skipServiceManagement) {
-        await defaultHealthCheck(params.deps.host, config, secrets);
-      }
+      await verifyDeploymentHealth(params.deps, config, secrets);
 
       if (!params.deps.skipServiceManagement && config.proxy.enabled) {
-        let needsCaddyRestore = enteredMaintenance;
         if (
-          !needsCaddyRestore &&
-          (await params.deps.host.exists(params.deps.paths.caddyConfigPath))
+          enteredMaintenance ||
+          ((await params.deps.host.exists(params.deps.paths.caddyConfigPath)) &&
+            (await params.deps.host.readFile(params.deps.paths.caddyConfigPath)) ===
+              renderCaddyfile(config, params.deps.paths, true))
         ) {
-          const liveCaddy = await params.deps.host.readFile(params.deps.paths.caddyConfigPath);
-          const normalCaddy = renderCaddyfile(config, params.deps.paths, false);
-          if (liveCaddy !== normalCaddy) {
-            needsCaddyRestore = true;
-          }
-        }
-        if (needsCaddyRestore) {
           await setCaddyMaintenanceMode(params.deps.host, config, params.deps.paths, false);
           enteredMaintenance = false;
         }
@@ -698,43 +721,47 @@ export async function executeClusterUpdate(params: {
         error instanceof Error ? error.message : String(error),
       );
       if (!startedDdl) {
+        const revertErrors: string[] = [];
         await activateComponentLinks({
           host: params.deps.host,
           paths: params.deps.paths,
           components: current.components,
           currentReleaseKey: current.releaseKey,
           ...(priorPrevious ? { previousReleaseKey: priorPrevious.releaseKey } : {}),
-        }).catch(() => undefined);
-        const revertErrors: string[] = [];
-        if (!params.deps.skipServiceManagement) {
+        }).catch((e) => revertErrors.push(String(e)));
+        if (revertErrors.length === 0 && !params.deps.skipServiceManagement) {
           if (enteredMaintenance) {
             await startUnits(
               params.deps.host,
               unitsForConfig(config, "all").filter((u) => u !== "caddy.service"),
             ).catch((e) => revertErrors.push(String(e)));
-            await setCaddyMaintenanceMode(params.deps.host, config, params.deps.paths, false).catch(
-              (e) => revertErrors.push(String(e)),
-            );
+            if (revertErrors.length === 0)
+              await setCaddyMaintenanceMode(
+                params.deps.host,
+                config,
+                params.deps.paths,
+                false,
+              ).catch((e) => revertErrors.push(String(e)));
           } else {
-            if (componentsToRestart.includes("gateway")) {
+            if (changedComponents.includes("gateway")) {
               await rollingRestartGateways(params.deps.host, config).catch((e) =>
                 revertErrors.push(String(e)),
               );
             }
-            if (componentsToRestart.includes("worker")) {
+            if (changedComponents.includes("worker")) {
               await restartUnits(params.deps.host, unitsForConfig(config, "worker")).catch((e) =>
                 revertErrors.push(String(e)),
               );
             }
-            if (componentsToRestart.includes("console-api")) {
+            if (changedComponents.includes("console-api")) {
               await rollingRestartConsole(params.deps.host, config).catch((e) =>
                 revertErrors.push(String(e)),
               );
             }
             if (
               config.proxy.enabled &&
-              (componentsToRestart.includes("front-admin") ||
-                componentsToRestart.includes("front-client"))
+              (changedComponents.includes("front-admin") ||
+                changedComponents.includes("front-client"))
             ) {
               await reloadCaddy(params.deps.host, params.deps.paths.caddyConfigPath).catch((e) =>
                 revertErrors.push(String(e)),
@@ -742,15 +769,21 @@ export async function executeClusterUpdate(params: {
             }
           }
         }
+        if (revertErrors.length > 0)
+          throw internalError(
+            "update_revert_failed",
+            `Update failed and restoration of v${current.version} was incomplete: ${revertErrors.join("; ")}`,
+            error,
+          );
         throw internalError(
           "update_failed_auto_reverted",
-          `Update to v${plan.targetVersion} failed and was automatically reverted to v${current.version}: ${error instanceof Error ? error.message : String(error)}${revertErrors.length > 0 ? ` (revert warnings: ${revertErrors.join("; ")})` : ""}`,
+          `Update to v${plan.targetVersion} failed and was automatically reverted to v${current.version}: ${error instanceof Error ? error.message : String(error)}`,
           error,
         );
       }
       throw internalError(
         "post_migration_update_failed",
-        `Update to v${plan.targetVersion} failed after database migration; ledger data was preserved untouched and maintenance mode remains active. ${backupId ? `Pre-migration backup: ${backupId}` : ""}`,
+        `Update to v${plan.targetVersion} failed after database migration; ${enteredMaintenance && config.proxy.enabled ? "maintenance mode remains active" : "automatic rollback is blocked"}. ${backupId ? `Pre-migration backup: ${backupId}` : ""}`,
         error,
         "Investigate service logs with `stg logs` and patch forward, or run coordinated PITR / `stg backup restore` only with explicit acknowledgment of post-cutover transactions",
       );

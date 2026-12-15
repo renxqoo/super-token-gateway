@@ -99,13 +99,28 @@ export async function startUnits(host: HostExecutor, units: readonly string[]): 
   }
 }
 
+export async function requireSystemd(host: HostExecutor): Promise<void> {
+  if (!(await commandExists(host, "systemctl")))
+    throw internalError("systemd_missing", "systemctl is required for service management");
+}
+
+export async function requireServiceManager(host: HostExecutor, config: StgConfig): Promise<void> {
+  await requireSystemd(host);
+  if (config.proxy.enabled && !(await commandExists(host, "caddy")))
+    throw internalError("caddy_missing", "Caddy is required when proxy management is enabled");
+}
+
 export async function stopUnits(
   host: HostExecutor,
   units: readonly string[],
   options?: { ignoreMissing?: boolean },
 ): Promise<void> {
-  if (units.length === 0 || !(await commandExists(host, "systemctl"))) return;
+  if (units.length === 0) return;
   const ignoreMissing = options?.ignoreMissing ?? true;
+  if (!(await commandExists(host, "systemctl"))) {
+    if (ignoreMissing) return;
+    throw internalError("systemd_missing", "Cannot stop services without systemctl");
+  }
   for (const unit of [...units].reverse()) {
     const res = await host.exec("systemctl", ["stop", unit], { timeoutMs: 30_000 });
     if (res.exitCode !== 0) {
@@ -118,6 +133,21 @@ export async function stopUnits(
       );
     }
   }
+}
+
+export async function cleanupFailedStart(
+  host: HostExecutor,
+  units: readonly string[],
+): Promise<string[]> {
+  const failures: string[] = [];
+  function report(reason: unknown) {
+    failures.push(String(reason));
+  }
+  for (const unit of [...units].reverse()) {
+    await stopUnits(host, [unit]).catch(report);
+    await disableUnits(host, [unit]).catch(report);
+  }
+  return failures;
 }
 
 export async function restartUnits(host: HostExecutor, units: readonly string[]): Promise<void> {

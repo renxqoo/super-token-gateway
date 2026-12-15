@@ -41,8 +41,11 @@ describe("post-DDL recovery, offline same-dir guard, worker preflight, and remov
     const local = createLocalHostExecutor();
     const host: HostExecutor = {
       ...local,
+      async probeHttp() {
+        return { ok: true, status: 200, body: "{}", latencyMs: 1 };
+      },
       async exec(cmd, args, options) {
-        if (cmd === "sh" && args[0] === "-c" && args[1]?.includes("command -v systemctl")) {
+        if (cmd === "sh" && args[0] === "-c" && args[1]?.startsWith("command -v")) {
           return { exitCode: 0, stdout: "", stderr: "" };
         }
         if (
@@ -232,7 +235,7 @@ describe("post-DDL recovery, offline same-dir guard, worker preflight, and remov
       const workerHost: HostExecutor = {
         ...local,
         async exec(cmd, args, options) {
-          if (cmd === "sh" && args[0] === "-c" && args[1]?.includes("command -v systemctl")) {
+          if (cmd === "sh" && args[0] === "-c" && args[1]?.startsWith("command -v")) {
             return { exitCode: 0, stdout: "", stderr: "" };
           }
           if (cmd === "systemctl") {

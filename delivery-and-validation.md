@@ -8,6 +8,7 @@
 
 ## 高价值测试来源
 
+- [STG 发布与恢复审查](docs/reviews/2026-12-15-pr15-deployment.md) 记录版本兼容、安装与回滚的性质测试、双库恢复边界和可重跑的 Z3 模型。
 - [产物验证](scripts/verify-artifact.ts) 在隔离目录使用构建后的应用验证端到端流程与账本归档。
 - [耐久验证](scripts/verify-durability.ts) 运行独立产物，强杀 Gateway 后观察预扣回收，验证已提交操作的幂等重放，以及 `pg_dump`、`psql` 的逻辑备份恢复。
 - [生产演练](docs/decisions/0011-production-operations.md#复现与计时) 使用临时回环服务验证运行角色、PostgreSQL 主备、PITR 和 Redis Sentinel。验证结论以演练的拓扑和样本为限。

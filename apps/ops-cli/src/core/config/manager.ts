@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs";
 import { mkdir, readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { internalError, validationError } from "../errors.ts";
+import { internalError, policyError, validationError } from "../errors.ts";
 import type { HostExecutor } from "../host/executor.ts";
 import type { ReleasePlatform } from "../release/manifest.ts";
 import { sha256Bytes } from "../release/signing.ts";
@@ -57,6 +57,27 @@ export function configHistoryDir(etcDir: string): string {
 
 function appliedConfigMarkerPath(etcDir: string): string {
   return join(etcDir, "rendered", "applied-config.yaml");
+}
+
+export async function loadAppliedConfig(etcDir: string): Promise<StgConfig | null> {
+  const path = appliedConfigMarkerPath(etcDir);
+  if (!existsSync(path)) return null;
+  return stgConfigSchema.parse(parseYaml(await readFile(path, "utf8")));
+}
+
+export async function loadEffectiveConfig(etcDir: string): Promise<StgConfig> {
+  return (await loadAppliedConfig(etcDir)) ?? loadConfig(etcDir);
+}
+
+export async function requireAppliedConfig(etcDir: string, config: StgConfig): Promise<void> {
+  const applied = await loadAppliedConfig(etcDir);
+  if (!applied || JSON.stringify(applied) !== JSON.stringify(config)) {
+    throw policyError(
+      "config_not_applied",
+      "Deployment configuration differs from the applied configuration",
+      "Review stg config diff and run stg config apply before proceeding",
+    );
+  }
 }
 
 export async function loadConfig(etcDir: string): Promise<StgConfig> {
@@ -277,15 +298,7 @@ export async function computeConfigDiff(params: {
     params.paths,
     compileOpts,
   );
-  const appliedMarker = appliedConfigMarkerPath(params.paths.etcDir);
-  let appliedConfig: StgConfig | null = null;
-  if (existsSync(appliedMarker)) {
-    try {
-      appliedConfig = stgConfigSchema.parse(parseYaml(await readFile(appliedMarker, "utf8")));
-    } catch {
-      appliedConfig = null;
-    }
-  }
+  const appliedConfig = await loadAppliedConfig(params.paths.etcDir);
 
   const changes: ConfigChangeItem[] = [];
   if (appliedConfig) {
@@ -397,7 +410,7 @@ export async function listConfigHistory(etcDir: string): Promise<ConfigRevisionS
       continue;
     }
   }
-  return items.sort((a, b) => b.revision.localeCompare(a.revision));
+  return items.sort((a, b) => Number(b.revision.slice(4)) - Number(a.revision.slice(4)));
 }
 
 export async function snapshotCurrentConfig(

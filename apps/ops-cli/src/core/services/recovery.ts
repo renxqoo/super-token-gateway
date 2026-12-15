@@ -5,6 +5,7 @@ import {
   isHostRoot,
   loadConfigAndSecrets,
   loadHistoricalConfig,
+  requireAppliedConfig,
   saveConfig,
   snapshotCurrentConfig,
   writeCompiledFiles,
@@ -27,14 +28,20 @@ import {
   type ServiceComponent,
 } from "../release/manifest.ts";
 import type { ComponentInstallState } from "../state/store.ts";
-import { reloadCaddy } from "./caddy.ts";
+import { assertManagedCaddyfile, reloadCaddy } from "./caddy.ts";
 import { queryLiveSchemaVersions } from "./db.ts";
-import { defaultHealthCheck, type LifecycleRuntimeDeps, type ProgressReporter } from "./health.ts";
 import {
+  verifyDeploymentHealth,
+  type LifecycleRuntimeDeps,
+  type ProgressReporter,
+} from "./health.ts";
+import {
+  cleanupFailedStart,
   daemonReload,
   disableUnits,
   enableUnits,
   ensureSystemUsers,
+  requireServiceManager,
   restartUnits,
   rollingRestartConsole,
   rollingRestartGateways,
@@ -67,6 +74,7 @@ export async function planClusterRollback(params: {
   if (!current) {
     throw policyError("not_installed", "No active deployment found to roll back");
   }
+  await requireAppliedConfig(params.deps.paths.etcDir, config);
   const previous = params.deps.store.getPreviousGeneration();
   let targetReleaseKey: string;
   let recordedTargetComponents:
@@ -176,6 +184,13 @@ export async function planClusterRollback(params: {
   };
 }
 
+async function restartReleaseServices(deps: LifecycleRuntimeDeps, config: StgConfig) {
+  await rollingRestartGateways(deps.host, config);
+  await restartUnits(deps.host, unitsForConfig(config, "worker"));
+  await rollingRestartConsole(deps.host, config);
+  if (config.proxy.enabled) await reloadCaddy(deps.host, deps.paths.caddyConfigPath);
+}
+
 export async function executeClusterRollback(params: {
   deps: LifecycleRuntimeDeps;
   targetVersion?: string;
@@ -215,6 +230,7 @@ export async function executeClusterRollback(params: {
       );
     }
 
+    if (!params.deps.skipServiceManagement) await requireServiceManager(params.deps.host, config);
     const gen = params.deps.store.recordGeneration({
       version: plan.targetVersion,
       flavor: plan.targetFlavor,
@@ -238,20 +254,11 @@ export async function executeClusterRollback(params: {
 
       if (!params.deps.skipServiceManagement) {
         params.onProgress?.("Rolling services back to target release", 75);
-        await rollingRestartGateways(params.deps.host, config);
-        await restartUnits(params.deps.host, unitsForConfig(config, "worker"));
-        await rollingRestartConsole(params.deps.host, config);
-        if (config.proxy.enabled) {
-          await reloadCaddy(params.deps.host, params.deps.paths.caddyConfigPath);
-        }
+        await restartReleaseServices(params.deps, config);
       }
 
       params.onProgress?.("Verifying service health and ledger conservation", 92);
-      if (params.deps.healthChecker) {
-        await params.deps.healthChecker(config, secrets);
-      } else if (!params.deps.skipServiceManagement) {
-        await defaultHealthCheck(params.deps.host, config, secrets);
-      }
+      await verifyDeploymentHealth(params.deps, config, secrets);
 
       params.deps.store.updateGenerationStatus(gen.id, "committed", "rollback succeeded");
       params.onProgress?.("Rollback complete", 100);
@@ -269,24 +276,21 @@ export async function executeClusterRollback(params: {
         "failed",
         error instanceof Error ? error.message : String(error),
       );
-      await activateComponentLinks({
-        host: params.deps.host,
-        paths: params.deps.paths,
-        components: current.components,
-        currentReleaseKey: current.releaseKey,
-        ...(priorPrevious ? { previousReleaseKey: priorPrevious.releaseKey } : {}),
-      }).catch(() => undefined);
-      if (!params.deps.skipServiceManagement) {
-        await rollingRestartGateways(params.deps.host, config).catch(() => undefined);
-        await restartUnits(params.deps.host, unitsForConfig(config, "worker")).catch(
-          () => undefined,
+      try {
+        await activateComponentLinks({
+          host: params.deps.host,
+          paths: params.deps.paths,
+          components: current.components,
+          currentReleaseKey: current.releaseKey,
+          ...(priorPrevious ? { previousReleaseKey: priorPrevious.releaseKey } : {}),
+        });
+        if (!params.deps.skipServiceManagement) await restartReleaseServices(params.deps, config);
+      } catch (restoreError) {
+        throw internalError(
+          "rollback_revert_failed",
+          `Rollback to v${plan.targetVersion} failed (${String(error)}). Restoration of v${current.version} was incomplete: ${String(restoreError)}`,
+          error,
         );
-        await rollingRestartConsole(params.deps.host, config).catch(() => undefined);
-        if (config.proxy.enabled) {
-          await reloadCaddy(params.deps.host, params.deps.paths.caddyConfigPath).catch(
-            () => undefined,
-          );
-        }
       }
       throw internalError(
         "rollback_failed_restored",
@@ -364,6 +368,9 @@ async function applyClusterConfigUnlocked(params: {
     }
   }
 
+  if (config.proxy.enabled || rollbackConfig.proxy.enabled)
+    await assertManagedCaddyfile(params.deps.host, params.deps.paths);
+  if (!params.deps.skipServiceManagement) await requireServiceManager(params.deps.host, config);
   const snapshot = await snapshotCurrentConfig(
     params.deps.host,
     params.deps.paths.etcDir,
@@ -405,11 +412,7 @@ async function applyClusterConfigUnlocked(params: {
         await reloadCaddy(params.deps.host, params.deps.paths.caddyConfigPath);
       }
     }
-    if (params.deps.healthChecker) {
-      await params.deps.healthChecker(config, secrets);
-    } else if (!params.deps.skipServiceManagement) {
-      await defaultHealthCheck(params.deps.host, config, secrets);
-    }
+    await verifyDeploymentHealth(params.deps, config, secrets);
     return {
       applied: true,
       snapshotRevision: snapshot?.revision ?? null,
@@ -417,53 +420,67 @@ async function applyClusterConfigUnlocked(params: {
       renderedFilesChanged: [...diff.renderedFilesChanged, ...diff.removedFiles],
     };
   } catch (error) {
-    const canChgrp = await isHostRoot(params.deps.host).catch(() => false);
+    const failures: string[] = [];
+    function recordFailure(reason: unknown) {
+      failures.push(String(reason));
+    }
+    const canChgrp = await isHostRoot(params.deps.host).catch((reason) => {
+      recordFailure(reason);
+      return false;
+    });
     if (!params.deps.skipServiceManagement && diff.addedUnits.length > 0) {
-      await stopUnits(params.deps.host, diff.addedUnits).catch(() => undefined);
-      await disableUnits(params.deps.host, diff.addedUnits).catch(() => undefined);
+      failures.push(...(await cleanupFailedStart(params.deps.host, diff.addedUnits)));
     }
     for (const [path, prev] of previousFiles.entries()) {
-      await params.deps.host.writeFileAtomic(path, prev.content, prev.mode).catch(() => undefined);
+      await params.deps.host.writeFileAtomic(path, prev.content, prev.mode).catch(recordFailure);
       if (prev.ownerGroup && canChgrp) {
-        await params.deps.host.exec("chgrp", [prev.ownerGroup, path]).catch(() => undefined);
+        const result = await params.deps.host
+          .exec("chgrp", [prev.ownerGroup, path])
+          .catch(recordFailure);
+        if (result && result.exitCode !== 0)
+          recordFailure(`chgrp ${path}: ${result.stderr.trim()}`);
       }
     }
     for (const createdPath of newlyCreatedPaths) {
-      await params.deps.host.remove(createdPath).catch(() => undefined);
+      await params.deps.host.remove(createdPath).catch(recordFailure);
     }
     if (previousAppliedMarker !== null) {
       await params.deps.host
         .writeFileAtomic(appliedMarkerPath, previousAppliedMarker, 0o640)
-        .catch(() => undefined);
+        .catch(recordFailure);
     } else {
-      await params.deps.host.remove(appliedMarkerPath).catch(() => undefined);
+      await params.deps.host.remove(appliedMarkerPath).catch(recordFailure);
     }
-    if (!params.deps.skipServiceManagement) {
-      await daemonReload(params.deps.host).catch(() => undefined);
+    if (failures.length === 0 && !params.deps.skipServiceManagement) {
+      await daemonReload(params.deps.host).catch(recordFailure);
       if (diff.removedUnits.length > 0) {
-        await enableUnits(params.deps.host, diff.removedUnits).catch(() => undefined);
-        await startUnits(params.deps.host, diff.removedUnits).catch(() => undefined);
+        await enableUnits(params.deps.host, diff.removedUnits).catch(recordFailure);
+        await startUnits(params.deps.host, diff.removedUnits).catch(recordFailure);
       }
       if (diff.impacts.gateway !== "none" && rollbackConfig.gateway.enabled) {
-        await rollingRestartGateways(params.deps.host, rollbackConfig).catch(() => undefined);
+        await rollingRestartGateways(params.deps.host, rollbackConfig).catch(recordFailure);
       }
       if (diff.impacts.worker !== "none" && rollbackConfig.worker.enabled) {
         await restartUnits(params.deps.host, unitsForConfig(rollbackConfig, "worker")).catch(
-          () => undefined,
+          recordFailure,
         );
       }
       if (diff.impacts["console-api"] !== "none" && rollbackConfig.console.enabled) {
-        await rollingRestartConsole(params.deps.host, rollbackConfig).catch(() => undefined);
+        await rollingRestartConsole(params.deps.host, rollbackConfig).catch(recordFailure);
       }
       if (diff.impacts.caddy !== "none" && rollbackConfig.proxy.enabled) {
-        await reloadCaddy(params.deps.host, params.deps.paths.caddyConfigPath).catch(
-          () => undefined,
-        );
+        await reloadCaddy(params.deps.host, params.deps.paths.caddyConfigPath).catch(recordFailure);
       }
     }
+    if (failures.length > 0)
+      throw internalError(
+        "config_revert_failed",
+        `Config apply failed (${String(error)}). Restoration was incomplete: ${failures.join("; ")}`,
+        error,
+      );
     throw internalError(
       "config_apply_failed_reverted",
-      `Config apply failed health verification and previous rendered files were restored: ${error instanceof Error ? error.message : String(error)}`,
+      `Config apply failed and previous rendered files were restored: ${error instanceof Error ? error.message : String(error)}`,
       error,
     );
   }
@@ -508,7 +525,13 @@ export async function rollbackClusterConfig(params: {
       if (previousRawConfig !== null) {
         await params.deps.host
           .writeFileAtomic(cfgPath, previousRawConfig, 0o640)
-          .catch(() => undefined);
+          .catch((restoreError) => {
+            throw internalError(
+              "config_revert_failed",
+              `Config rollback failed (${String(error)}). Cannot restore ${cfgPath}: ${String(restoreError)}`,
+              error,
+            );
+          });
       }
       throw error;
     }

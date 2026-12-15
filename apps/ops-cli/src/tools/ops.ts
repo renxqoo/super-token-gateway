@@ -1,12 +1,13 @@
 import { defineTool } from "@renxqoo/toolkit";
 import type { AnyLocalTool } from "@renxqoo/toolkit/core/tool-contract";
 import * as z from "zod";
-import { loadConfig, loadConfigAndSecrets } from "../core/config/manager.ts";
+import { loadEffectiveConfig } from "../core/config/manager.ts";
 import type { StgConfig } from "../core/config/schema.ts";
 import { loadSecrets, type StgSecrets } from "../core/config/secrets.ts";
 import { collectClusterStatus, runSystemDoctor } from "../core/observe/status.ts";
 import {
   readServiceLogs,
+  requireSystemd,
   restartUnits,
   rollingRestartConsole,
   rollingRestartGateways,
@@ -31,7 +32,8 @@ export function createOpsTools(factory: ToolContextFactory): AnyLocalTool[] {
     }),
     policy: { mode: "read" },
     async run(_ctx, input) {
-      const { config, secrets } = await loadConfigAndSecrets(deps.paths.etcDir);
+      const config = await loadEffectiveConfig(deps.paths.etcDir);
+      const secrets = await loadSecrets(deps.paths.etcDir);
       let latestVersion: string | null = null;
       if (input.checkRemote) {
         try {
@@ -93,7 +95,7 @@ export function createOpsTools(factory: ToolContextFactory): AnyLocalTool[] {
     positionalArgs: ["service"],
     policy: { mode: "read" },
     async run(_ctx, input) {
-      const config = await loadConfig(deps.paths.etcDir);
+      const config = await loadEffectiveConfig(deps.paths.etcDir);
       const res = await readServiceLogs({
         host: deps.host,
         config,
@@ -117,16 +119,19 @@ export function createOpsTools(factory: ToolContextFactory): AnyLocalTool[] {
     positionalArgs: ["service"],
     policy: { mode: "write", confirmation: "none", dryRun: true },
     async dryRunPreview(_ctx, input) {
-      const config = await loadConfig(deps.paths.etcDir);
+      const config = await loadEffectiveConfig(deps.paths.etcDir);
       return { data: { action: "start", units: unitsForConfig(config, input.service ?? "all") } };
     },
     async run(_ctx, input) {
-      const config = await loadConfig(deps.paths.etcDir);
-      const units = unitsForConfig(config, input.service ?? "all");
-      if (!deps.skipServiceManagement) {
-        await startUnits(deps.host, units);
-      }
-      return { data: { started: true, units } };
+      return deps.store.withHostLock(async () => {
+        const config = await loadEffectiveConfig(deps.paths.etcDir);
+        const units = unitsForConfig(config, input.service ?? "all");
+        if (!deps.skipServiceManagement) {
+          await requireSystemd(deps.host);
+          await startUnits(deps.host, units);
+        }
+        return { data: { started: true, units } };
+      });
     },
   });
 
@@ -141,16 +146,19 @@ export function createOpsTools(factory: ToolContextFactory): AnyLocalTool[] {
     positionalArgs: ["service"],
     policy: { mode: "write", confirmation: "required", dryRun: true },
     async dryRunPreview(_ctx, input) {
-      const config = await loadConfig(deps.paths.etcDir);
+      const config = await loadEffectiveConfig(deps.paths.etcDir);
       return { data: { action: "stop", units: unitsForConfig(config, input.service ?? "all") } };
     },
     async run(_ctx, input) {
-      const config = await loadConfig(deps.paths.etcDir);
-      const units = unitsForConfig(config, input.service ?? "all");
-      if (!deps.skipServiceManagement) {
-        await stopUnits(deps.host, units);
-      }
-      return { data: { stopped: true, units } };
+      return deps.store.withHostLock(async () => {
+        const config = await loadEffectiveConfig(deps.paths.etcDir);
+        const units = unitsForConfig(config, input.service ?? "all");
+        if (!deps.skipServiceManagement) {
+          await requireSystemd(deps.host);
+          await stopUnits(deps.host, units, { ignoreMissing: false });
+        }
+        return { data: { stopped: true, units } };
+      });
     },
   });
 
@@ -165,28 +173,31 @@ export function createOpsTools(factory: ToolContextFactory): AnyLocalTool[] {
     positionalArgs: ["service"],
     policy: { mode: "write", confirmation: "none", dryRun: true },
     async dryRunPreview(_ctx, input) {
-      const config = await loadConfig(deps.paths.etcDir);
+      const config = await loadEffectiveConfig(deps.paths.etcDir);
       return { data: { action: "restart", units: unitsForConfig(config, input.service ?? "all") } };
     },
     async run(_ctx, input) {
-      const config = await loadConfig(deps.paths.etcDir);
-      const target = input.service ?? "all";
-      const units = unitsForConfig(config, target);
-      if (!deps.skipServiceManagement) {
-        if (target === "all" || target === "gateway") {
-          await rollingRestartGateways(deps.host, config);
+      return deps.store.withHostLock(async () => {
+        const config = await loadEffectiveConfig(deps.paths.etcDir);
+        const target = input.service ?? "all";
+        const units = unitsForConfig(config, target);
+        if (!deps.skipServiceManagement) {
+          await requireSystemd(deps.host);
+          if (target === "all" || target === "gateway") {
+            await rollingRestartGateways(deps.host, config);
+          }
+          if (target === "all" || target === "worker") {
+            await restartUnits(deps.host, unitsForConfig(config, "worker"));
+          }
+          if (target === "all" || target === "console-api") {
+            await rollingRestartConsole(deps.host, config);
+          }
+          if (target === "all" || target === "caddy") {
+            await restartUnits(deps.host, unitsForConfig(config, "caddy"));
+          }
         }
-        if (target === "all" || target === "worker") {
-          await restartUnits(deps.host, unitsForConfig(config, "worker"));
-        }
-        if (target === "all" || target === "console-api") {
-          await rollingRestartConsole(deps.host, config);
-        }
-        if (target === "all" || target === "caddy") {
-          await restartUnits(deps.host, unitsForConfig(config, "caddy"));
-        }
-      }
-      return { data: { restarted: true, units } };
+        return { data: { restarted: true, units } };
+      });
     },
   });
 
@@ -200,7 +211,7 @@ export function createOpsTools(factory: ToolContextFactory): AnyLocalTool[] {
       let config: StgConfig | null = null;
       let secrets: StgSecrets | null = null;
       try {
-        config = await loadConfig(deps.paths.etcDir);
+        config = await loadEffectiveConfig(deps.paths.etcDir);
       } catch {
         config = null;
       }

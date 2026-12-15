@@ -534,6 +534,28 @@ describe("lifecycle install, rolling update, flavor switch, rollback, and financ
       expect(await readlink(join(paths.optDir, "active", "gateway"))).toBe(
         join("..", "releases", "v1.0.0-aot", "gateway"),
       );
+      const rel130 = join(root, "bundles", "v1.3.0");
+      await buildSignedReleaseDir({
+        dir: rel130,
+        version: "1.3.0",
+        gatewaySchema: 2026121410,
+        consoleSchema: 2026121401,
+        privateKeyPem: keys.privateKeyPem,
+        digestTag: "base",
+        componentDigestTags: { "front-admin": "admin-v1.1" },
+      });
+      const before = store.getCurrentGeneration()!.components;
+      const metadataOnly = await executeClusterUpdate({
+        deps,
+        source: createOfflineBundleSource(rel130),
+      });
+      expect(metadataOnly).toMatchObject({ version: "1.3.0", changedComponents: [] });
+      expect(store.getCurrentGeneration()!.components).toEqual(before);
+      for (const [component, record] of Object.entries(before)) {
+        expect(await readlink(join(paths.optDir, "active", component))).toBe(
+          join("..", "releases", record.releaseKey, component),
+        );
+      }
     } finally {
       store.close();
       await rm(root, { recursive: true, force: true });

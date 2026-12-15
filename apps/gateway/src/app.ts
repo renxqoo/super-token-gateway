@@ -646,16 +646,20 @@ export function createGatewayRuntime(options: GatewayRuntimeOptions) {
   });
 
   let nodeHealthTimer: ReturnType<typeof setInterval> | undefined;
+  const workerDb =
+    config.mode === "all-in-one" && config.workerDatabaseUrl
+      ? createDatabase(config.workerDatabaseUrl, config.workerDbMaxConnections ?? 8)
+      : db;
   const worker =
     config.mode === "all-in-one"
       ? createWorkerRunner({
-          db,
+          db: workerDb,
           ...(config.businessWebhookUrl ? { businessWebhookUrl: config.businessWebhookUrl } : {}),
           ...(config.businessWebhookToken
             ? { businessWebhookToken: config.businessWebhookToken }
             : {}),
           probeChannels: runBackgroundChannelProbes,
-          healthDb,
+          healthDb: workerDb === db ? healthDb : workerDb,
           channelHealthRetentionDays: config.channelHealthRetentionDays ?? 30,
         })
       : null;
@@ -694,6 +698,10 @@ export function createGatewayRuntime(options: GatewayRuntimeOptions) {
       await assertSchemaVersion(db);
       if (controlDb !== db) await assertSchemaVersion(controlDb);
       if (healthDb !== db) await assertSchemaVersion(healthDb);
+      if (workerDb !== db) {
+        await assertSchemaVersion(workerDb);
+        await assertServiceRole(workerDb, "stg_worker");
+      }
       if (config.requireDbRoles) {
         await Promise.all([
           assertServiceRole(db, "stg_data"),
@@ -727,6 +735,8 @@ export function createGatewayRuntime(options: GatewayRuntimeOptions) {
       }
       const draining = lifecycle.drain(drainMs);
       await draining;
+      if (worker) await worker.stop();
+      if (workerDb !== db) await workerDb.close();
       await traceQueue?.close();
       await healthCollector.drain(drainMs);
       await requestLogs.drain(drainMs);
@@ -739,7 +749,6 @@ export function createGatewayRuntime(options: GatewayRuntimeOptions) {
         await controlLedger.drain();
         await controlDb.close();
       }
-      if (worker) await worker.stop();
       await cluster.close();
       await Promise.allSettled(legacyImports);
       await routeQuarantine.close();

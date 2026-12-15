@@ -31,6 +31,15 @@ export type LifecycleRuntimeDeps = {
   healthChecker?: (config: StgConfig, secrets: StgSecrets) => Promise<void>;
 };
 
+export async function verifyDeploymentHealth(
+  deps: LifecycleRuntimeDeps,
+  config: StgConfig,
+  secrets: StgSecrets,
+): Promise<void> {
+  if (deps.healthChecker) await deps.healthChecker(config, secrets);
+  else if (!deps.skipServiceManagement) await defaultHealthCheck(deps.host, config, secrets);
+}
+
 export async function defaultHealthCheck(
   host: HostExecutor,
   config: StgConfig,

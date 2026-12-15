@@ -2,7 +2,12 @@ import { join } from "node:path";
 import { defineTool } from "@renxqoo/toolkit";
 import type { AnyLocalTool } from "@renxqoo/toolkit/core/tool-contract";
 import * as z from "zod";
-import { loadConfigAndSecrets } from "../core/config/manager.ts";
+import {
+  loadConfigAndSecrets,
+  loadEffectiveConfig,
+  requireAppliedConfig,
+} from "../core/config/manager.ts";
+import { loadSecrets } from "../core/config/secrets.ts";
 import { validationError } from "../core/errors.ts";
 import {
   createSshHostExecutor,
@@ -29,6 +34,21 @@ import type { ToolContextFactory } from "./deploy-relay.ts";
 export function createDataTools(factory: ToolContextFactory): AnyLocalTool[] {
   const { deps } = factory;
 
+  async function runningConfig() {
+    const [config, secrets] = await Promise.all([
+      loadEffectiveConfig(deps.paths.etcDir),
+      loadSecrets(deps.paths.etcDir),
+    ]);
+    return { config, secrets };
+  }
+
+  async function deploymentConfig() {
+    const loaded = await loadConfigAndSecrets(deps.paths.etcDir);
+    if (deps.store.getCurrentGeneration())
+      await requireAppliedConfig(deps.paths.etcDir, loaded.config);
+    return loaded;
+  }
+
   const dbStatusTool = defineTool({
     name: "db.status",
     group: "db",
@@ -36,7 +56,7 @@ export function createDataTools(factory: ToolContextFactory): AnyLocalTool[] {
     requireAuth: false,
     policy: { mode: "read" },
     async run() {
-      const { config, secrets } = await loadConfigAndSecrets(deps.paths.etcDir);
+      const { config, secrets } = await runningConfig();
       const schemas = await queryLiveSchemaVersions(deps.host, config, secrets);
       const current = deps.store.getCurrentGeneration();
       return {
@@ -61,7 +81,7 @@ export function createDataTools(factory: ToolContextFactory): AnyLocalTool[] {
     requireAuth: false,
     policy: { mode: "write", confirmation: "required", dryRun: true },
     async dryRunPreview() {
-      const { config, secrets } = await loadConfigAndSecrets(deps.paths.etcDir);
+      const { config, secrets } = await deploymentConfig();
       const live = await queryLiveSchemaVersions(deps.host, config, secrets);
       return {
         data: {
@@ -73,7 +93,7 @@ export function createDataTools(factory: ToolContextFactory): AnyLocalTool[] {
     },
     async run() {
       return deps.store.withHostLock(async () => {
-        const { config, secrets } = await loadConfigAndSecrets(deps.paths.etcDir);
+        const { config, secrets } = await deploymentConfig();
         const migrated = await runDatabaseMigrations({
           host: deps.host,
           paths: deps.paths,
@@ -95,27 +115,29 @@ export function createDataTools(factory: ToolContextFactory): AnyLocalTool[] {
   const dbRolesTool = defineTool({
     name: "db.roles",
     group: "db",
-    description: "Re-apply least-privilege PostgreSQL roles and service logins",
+    description: "Re-apply PostgreSQL roles and reset service login passwords from local secrets",
     requireAuth: false,
     policy: { mode: "write", confirmation: "required", dryRun: true },
     async dryRunPreview() {
-      const { config } = await loadConfigAndSecrets(deps.paths.etcDir);
+      const { config } = await deploymentConfig();
       return {
         data: {
           ledgerDatabase: config.postgres.ledger_db,
           consoleDatabase: config.postgres.console_db,
+          resetsServiceLoginPasswords: true,
           roles: ["stg_data", "stg_control", "stg_worker", "stg_audit", "stg_console"],
         },
       };
     },
     async run() {
       return deps.store.withHostLock(async () => {
-        const { config, secrets } = await loadConfigAndSecrets(deps.paths.etcDir);
+        const { config, secrets } = await deploymentConfig();
         await applyDatabaseRolesAndLogins({
           host: deps.host,
           paths: deps.paths,
           config,
           secrets,
+          rotateExisting: true,
         });
         return { data: { applied: true } };
       });
@@ -151,7 +173,7 @@ export function createDataTools(factory: ToolContextFactory): AnyLocalTool[] {
           "month",
         );
       }
-      const { config, secrets } = await loadConfigAndSecrets(deps.paths.etcDir);
+      const { config, secrets } = await deploymentConfig();
       const res = await runMonthlyLedgerArchive({
         host: deps.host,
         paths: deps.paths,
@@ -175,7 +197,7 @@ export function createDataTools(factory: ToolContextFactory): AnyLocalTool[] {
     }),
     policy: { mode: "write", confirmation: "none", dryRun: true },
     async dryRunPreview(_ctx, input) {
-      const { config } = await loadConfigAndSecrets(deps.paths.etcDir);
+      const { config } = await deploymentConfig();
       return {
         data: {
           reason: input.reason ?? "manual",
@@ -187,15 +209,17 @@ export function createDataTools(factory: ToolContextFactory): AnyLocalTool[] {
       };
     },
     async run(_ctx, input) {
-      const { config, secrets } = await loadConfigAndSecrets(deps.paths.etcDir);
-      const manifest = await createDatabaseBackup({
-        host: deps.host,
-        paths: deps.paths,
-        config,
-        secrets,
-        reason: input.reason ?? "manual",
+      return deps.store.withHostLock(async () => {
+        const { config, secrets } = await deploymentConfig();
+        const manifest = await createDatabaseBackup({
+          host: deps.host,
+          paths: deps.paths,
+          config,
+          secrets,
+          reason: input.reason ?? "manual",
+        });
+        return { data: manifest };
       });
-      return { data: manifest };
     },
   });
 
@@ -239,7 +263,12 @@ export function createDataTools(factory: ToolContextFactory): AnyLocalTool[] {
     positionalArgs: ["backupId"],
     policy: { mode: "write", confirmation: "required", dryRun: true },
     async dryRunPreview(_ctx, input) {
-      const verified = await verifyDatabaseBackup(deps.paths, validateBackupId(input.backupId));
+      const { config } = await deploymentConfig();
+      const verified = await verifyDatabaseBackup(
+        deps.paths,
+        validateBackupId(input.backupId),
+        config,
+      );
       return {
         data: {
           backupId: input.backupId,
@@ -263,7 +292,7 @@ export function createDataTools(factory: ToolContextFactory): AnyLocalTool[] {
     requireAuth: false,
     policy: { mode: "read" },
     async run() {
-      const { config, secrets } = await loadConfigAndSecrets(deps.paths.etcDir);
+      const { config, secrets } = await runningConfig();
       const client = createBillingClient(deps.host, config, secrets);
       const conservation = await client.checkConservation();
       return { data: conservation };
@@ -281,7 +310,7 @@ export function createDataTools(factory: ToolContextFactory): AnyLocalTool[] {
     }),
     policy: { mode: "read" },
     async run(_ctx, input) {
-      const { config, secrets } = await loadConfigAndSecrets(deps.paths.etcDir);
+      const { config, secrets } = await runningConfig();
       const client = createBillingClient(deps.host, config, secrets);
       return { data: await client.listHolds(input.limit ?? 50, input.state ?? "HELD") };
     },
@@ -297,7 +326,7 @@ export function createDataTools(factory: ToolContextFactory): AnyLocalTool[] {
     }),
     policy: { mode: "read" },
     async run(_ctx, input) {
-      const { config, secrets } = await loadConfigAndSecrets(deps.paths.etcDir);
+      const { config, secrets } = await runningConfig();
       const client = createBillingClient(deps.host, config, secrets);
       return { data: await client.listReconciliationCases(input.limit ?? 50) };
     },
@@ -310,7 +339,7 @@ export function createDataTools(factory: ToolContextFactory): AnyLocalTool[] {
     requireAuth: false,
     policy: { mode: "read" },
     async run() {
-      const { config, secrets } = await loadConfigAndSecrets(deps.paths.etcDir);
+      const { config, secrets } = await runningConfig();
       const client = createBillingClient(deps.host, config, secrets);
       return { data: await client.financeSummary() };
     },

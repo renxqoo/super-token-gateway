@@ -2,10 +2,13 @@ import { existsSync } from "node:fs";
 import { chmod, copyFile, mkdir, mkdtemp, rename, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { loadConfig, loadConfigAndSecrets } from "../config/manager.ts";
+import {
+  loadAppliedConfig,
+  loadConfigAndSecrets,
+  requireAppliedConfig,
+} from "../config/manager.ts";
 import type { StgConfig } from "../config/schema.ts";
 import { internalError, policyError } from "../errors.ts";
-import { commandExists } from "../host/probe.ts";
 import { activateComponentLinks, loadReleaseManifestFromDisk } from "../release/manager.ts";
 import {
   checkRollbackSchemaCompatibility,
@@ -17,15 +20,27 @@ import {
 } from "../release/manifest.ts";
 import { verifyAssetFile, verifyReleaseMetadataFiles } from "../release/signing.ts";
 import type { ArtifactSource } from "../release/sources.ts";
-import { setCaddyMaintenanceMode } from "./caddy.ts";
+import { ownsCaddyfile, setCaddyMaintenanceMode } from "./caddy.ts";
 import {
   applyDatabaseRolesAndLogins,
   restoreDatabaseBackup,
   validateBackupId,
   verifyDatabaseBackup,
 } from "./db.ts";
-import { defaultHealthCheck, inspectReleaseManifest, type LifecycleRuntimeDeps } from "./health.ts";
-import { daemonReload, disableUnits, startUnits, stopUnits, unitsForConfig } from "./systemd.ts";
+import {
+  verifyDeploymentHealth,
+  inspectReleaseManifest,
+  type LifecycleRuntimeDeps,
+} from "./health.ts";
+import {
+  daemonReload,
+  disableUnits,
+  requireServiceManager,
+  requireSystemd,
+  startUnits,
+  stopUnits,
+  unitsForConfig,
+} from "./systemd.ts";
 
 export async function executeSelfUpdate(params: {
   deps: LifecycleRuntimeDeps;
@@ -125,76 +140,53 @@ export async function restoreClusterBackup(params: {
 }): Promise<{ restored: true; restoredDatabases: string[] }> {
   return params.deps.store.withHostLock(async () => {
     const safeId = validateBackupId(params.backupId);
-    const verified = await verifyDatabaseBackup(params.deps.paths, safeId);
+    const { config, secrets } = await loadConfigAndSecrets(params.deps.paths.etcDir);
+    const current = params.deps.store.getCurrentGeneration();
+    if (current) await requireAppliedConfig(params.deps.paths.etcDir, config);
+    const verified = await verifyDatabaseBackup(params.deps.paths, safeId, config);
     if (!verified.valid) {
       throw internalError(
         "backup_corrupted",
         `Refusing to restore corrupted backup ${safeId}: ${verified.errors.join("; ")}`,
       );
     }
-    const { config, secrets } = await loadConfigAndSecrets(params.deps.paths.etcDir);
-    const current = params.deps.store.getCurrentGeneration();
     if (current) {
-      if (
-        (config.gateway.enabled || config.worker.enabled) &&
-        verified.manifest.gatewaySchema !== null
-      ) {
-        const ledgerReleaseKey =
-          current.components.gateway?.releaseKey ??
-          current.components.worker?.releaseKey ??
-          current.releaseKey;
-        const ledgerManifest = await loadReleaseManifestFromDisk(
-          params.deps.paths,
-          ledgerReleaseKey,
+      for (const [component, enabled] of [
+        ["gateway", config.gateway.enabled],
+        ["worker", config.worker.enabled],
+        ["console-api", config.console.enabled],
+      ] as const) {
+        if (!enabled) continue;
+        const key = current.components[component]?.releaseKey ?? current.releaseKey;
+        const manifest = await loadReleaseManifestFromDisk(params.deps.paths, key);
+        if (!manifest)
+          throw policyError("release_corrupted", `Cannot verify schema for ${component} in ${key}`);
+        const compat = checkRollbackSchemaCompatibility(
+          {
+            gatewaySchema: verified.manifest.gatewaySchema ?? 0,
+            consoleSchema: verified.manifest.consoleSchema ?? 0,
+          },
+          manifest,
+          {
+            includeGateway: component !== "console-api",
+            includeConsole: component === "console-api",
+          },
         );
-        if (ledgerManifest) {
-          const gwCompat = checkRollbackSchemaCompatibility(
-            {
-              gatewaySchema: verified.manifest.gatewaySchema,
-              consoleSchema: current.consoleSchema,
-            },
-            ledgerManifest,
-            { includeGateway: true, includeConsole: false },
+        if (!compat.compatible)
+          throw policyError(
+            "backup_schema_incompatible",
+            `Backup ${safeId} is incompatible with active release ${key}: ${compat.reason}`,
           );
-          if (!gwCompat.compatible) {
-            throw policyError(
-              "backup_schema_incompatible",
-              `Backup ${safeId} ledger schema (${verified.manifest.gatewaySchema}) is incompatible with active release ${ledgerReleaseKey}: ${gwCompat.reason ?? ""}`,
-            );
-          }
-        }
-      }
-      if (config.console.enabled && verified.manifest.consoleSchema !== null) {
-        const consoleReleaseKey =
-          current.components["console-api"]?.releaseKey ?? current.releaseKey;
-        const consoleManifest = await loadReleaseManifestFromDisk(
-          params.deps.paths,
-          consoleReleaseKey,
-        );
-        if (consoleManifest) {
-          const conCompat = checkRollbackSchemaCompatibility(
-            {
-              gatewaySchema: current.gatewaySchema,
-              consoleSchema: verified.manifest.consoleSchema,
-            },
-            consoleManifest,
-            { includeGateway: false, includeConsole: true },
-          );
-          if (!conCompat.compatible) {
-            throw policyError(
-              "backup_schema_incompatible",
-              `Backup ${safeId} console schema (${verified.manifest.consoleSchema}) is incompatible with active release ${consoleReleaseKey}: ${conCompat.reason ?? ""}`,
-            );
-          }
-        }
       }
     }
 
     if (!params.deps.skipServiceManagement) {
+      await requireServiceManager(params.deps.host, config);
       await setCaddyMaintenanceMode(params.deps.host, config, params.deps.paths, true);
       await stopUnits(
         params.deps.host,
         unitsForConfig(config, "all").filter((u) => u !== "caddy.service"),
+        { ignoreMissing: false },
       );
     }
     const res = await restoreDatabaseBackup({
@@ -202,14 +194,16 @@ export async function restoreClusterBackup(params: {
       paths: params.deps.paths,
       config,
       secrets,
-      backupId: safeId,
+      manifest: verified.manifest,
     });
     if (current) {
+      const previous = params.deps.store.getPreviousGeneration();
       await activateComponentLinks({
         host: params.deps.host,
         paths: params.deps.paths,
         components: current.components,
         currentReleaseKey: current.releaseKey,
+        ...(previous ? { previousReleaseKey: previous.releaseKey } : {}),
       });
     }
     if (!params.deps.skipDatabaseOperations) {
@@ -226,11 +220,7 @@ export async function restoreClusterBackup(params: {
         unitsForConfig(config, "all").filter((u) => u !== "caddy.service"),
       );
     }
-    if (params.deps.healthChecker) {
-      await params.deps.healthChecker(config, secrets);
-    } else if (!params.deps.skipServiceManagement) {
-      await defaultHealthCheck(params.deps.host, config, secrets);
-    }
+    await verifyDeploymentHealth(params.deps, config, secrets);
     if (!params.deps.skipServiceManagement) {
       await setCaddyMaintenanceMode(params.deps.host, config, params.deps.paths, false);
     }
@@ -252,15 +242,15 @@ export async function uninstallCluster(params: {
     const removedPaths: string[] = [];
     let cfg: StgConfig | null = null;
     try {
-      cfg = await loadConfig(params.deps.paths.etcDir);
+      cfg = await loadAppliedConfig(params.deps.paths.etcDir);
     } catch {
       cfg = null;
     }
 
-    if (
-      !params.deps.skipServiceManagement &&
-      (await commandExists(params.deps.host, "systemctl"))
-    ) {
+    const removeProxy =
+      cfg?.proxy.enabled && (await ownsCaddyfile(params.deps.host, params.deps.paths));
+    if (!params.deps.skipServiceManagement && (cfg || params.deps.store.getCurrentGeneration())) {
+      await requireSystemd(params.deps.host);
       const unitSet = new Set<string>();
       if (cfg) {
         for (const u of unitsForConfig(cfg, "all")) {
@@ -282,11 +272,15 @@ export async function uninstallCluster(params: {
       if (listed.exitCode === 0) {
         for (const line of listed.stdout.split(/\r?\n/)) {
           const unitName = line.trim().split(/\s+/)[0];
-          if (unitName && /^stg-[a-z0-9@.-]+\.service$/.test(unitName)) {
+          if (
+            unitName &&
+            /^stg-(?:worker|(?:gateway|console-api)@[1-9]\d*)\.service$/.test(unitName)
+          ) {
             unitSet.add(unitName);
           }
         }
       }
+      if (removeProxy) unitSet.add("caddy.service");
       const unitList = [...unitSet];
       await stopUnits(params.deps.host, unitList);
       await disableUnits(params.deps.host, unitList);
@@ -304,20 +298,12 @@ export async function uninstallCluster(params: {
       await daemonReload(params.deps.host);
     }
 
-    if (await params.deps.host.exists(params.deps.paths.caddyConfigPath)) {
+    if (removeProxy) {
       await params.deps.host.remove(params.deps.paths.caddyConfigPath);
       removedPaths.push(params.deps.paths.caddyConfigPath);
-      if (
-        !params.deps.skipServiceManagement &&
-        (await commandExists(params.deps.host, "systemctl"))
-      ) {
-        await params.deps.host
-          .exec("systemctl", ["reload", "caddy.service"])
-          .catch(() => undefined);
-      }
     }
 
-    for (const sub of ["active", "releases", "current", "previous"]) {
+    for (const sub of ["active", "current", "previous", "releases"]) {
       const target = join(params.deps.paths.optDir, sub);
       if (await params.deps.host.exists(target)) {
         await params.deps.host.remove(target);

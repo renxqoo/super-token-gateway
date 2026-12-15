@@ -145,6 +145,14 @@ describe("cross-module CLI compiled env -> real Gateway & Console boot contract"
             expect(gwCfg.mode).toBe(
               !cfg.worker.enabled && cfg.profile === "evaluation" ? "all-in-one" : "gateway",
             );
+            if (gwCfg.mode === "all-in-one") {
+              expect(env.WORKER_DATABASE_URL, `iter=${i}`).toBeDefined();
+              expect(new URL(gwCfg.workerDatabaseUrl!).username).toBe("stg_worker_login");
+              expect(gwCfg.workerDbMaxConnections).toBe(cfg.worker.db_max);
+              expect(new URL(gwCfg.databaseUrl).username).toBe("stg_gateway_login");
+            } else {
+              expect(env.WORKER_DATABASE_URL).toBeUndefined();
+            }
             expect(gwCfg.pluginSigningPublicKeyPem).toBeDefined();
             expect(() => createPublicKey(gwCfg.pluginSigningPublicKeyPem!)).not.toThrow();
           }
@@ -165,6 +173,19 @@ describe("cross-module CLI compiled env -> real Gateway & Console boot contract"
       }
     } finally {
       await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  test.each([
+    ["127.0.0.1", 32],
+    ["::1", 128],
+  ] as const)("CIDR masks for %s must fit the address family", (address, width) => {
+    const config = createDefaultConfig();
+    for (let bits = 0; bits <= width + 2; bits++) {
+      config.proxy.trusted_proxy_cidrs = [address + "/" + bits];
+      expect(validateConfigObject(config).valid, config.proxy.trusted_proxy_cidrs[0]).toBe(
+        bits <= width,
+      );
     }
   });
 
