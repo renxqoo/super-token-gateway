@@ -1,0 +1,135 @@
+{
+  "name": "kie-claude",
+  "version": "1.2.0",
+  "capability": "PROVIDER",
+  "kind": "DECLARATIVE",
+  "provider_config": {
+    "base_dialect": "anthropic_messages",
+    "usage_dialect": "anthropic",
+    "stream_framing": "sse",
+    "auth": { "scheme": "bearer" },
+    "extra_headers": { "anthropic-version": "2023-06-01" },
+    "endpoints": {
+      "messages": { "path": "/v1/messages" },
+      "chat": { "path": "/v1/messages" },
+      "responses": { "path": "/v1/messages" },
+      "gemini": { "path": "/v1/messages" },
+      "default": { "path": "/v1/messages" }
+    },
+    "request_rules": [
+      {
+        "match": { "upstream_model": "claude-haiku-5-5" },
+        "body_transforms": [
+          { "op": "drop", "path": "temperature" },
+          { "op": "drop", "path": "top_p" },
+          { "op": "drop", "path": "top_k" }
+        ]
+      },
+      {
+        "match": { "upstream_model": "claude-sonnet-5-5" },
+        "body_transforms": [
+          { "op": "drop", "path": "temperature" },
+          { "op": "drop", "path": "top_p" },
+          { "op": "drop", "path": "top_k" }
+        ]
+      },
+      {
+        "match": { "upstream_model": "claude-opus-5-5" },
+        "body_transforms": [
+          { "op": "drop", "path": "temperature" },
+          { "op": "drop", "path": "top_p" },
+          { "op": "drop", "path": "top_k" }
+        ]
+      },
+      {
+        "match": { "upstream_model": "claude-opus-5" },
+        "body_transforms": [
+          { "op": "drop", "path": "temperature" },
+          { "op": "drop", "path": "top_p" },
+          { "op": "drop", "path": "top_k" }
+        ]
+      }
+    ],
+    "model_profiles": {
+      "*": {
+        "input_image_tokens": {
+          "messages": { "max_tokens_per_image": 4787 }
+        },
+        "request_aliases": {
+          "chat": [
+            {
+              "source": "thinking",
+              "target": "reasoning_effort",
+              "when": { "type": "disabled" },
+              "value": "none"
+            }
+          ]
+        }
+      },
+      "claude-opus-5-5": {
+        "reasoning": {
+          "kind": "effort",
+          "adaptive": true,
+          "values": ["low", "medium", "high", "xhigh", "max"]
+        }
+      },
+      "claude-sonnet-5-5": {
+        "reasoning": {
+          "kind": "effort",
+          "adaptive": true,
+          "values": ["low", "medium", "high", "xhigh", "max"]
+        }
+      },
+      "claude-haiku-5-5": {
+        "reasoning": {
+          "kind": "effort",
+          "adaptive": true,
+          "can_disable": true,
+          "values": ["none", "low", "medium", "high", "xhigh", "max"]
+        }
+      },
+      "claude-opus-5": {
+        "reasoning": {
+          "kind": "effort",
+          "adaptive": true,
+          "can_disable": true,
+          "values": ["none", "low", "medium", "high", "xhigh", "max"]
+        }
+      }
+    },
+    "error_rules": [
+      {
+        "when_http_status": [200],
+        "path": "code",
+        "in": [429],
+        "retry_kind": "rate_limit",
+        "http_status": 429,
+        "message_path": "msg"
+      },
+      {
+        "when_http_status": [200],
+        "path": "code",
+        "in": [401, 402, 403],
+        "retry_kind": "auth_error",
+        "http_status": 502,
+        "message_path": "msg"
+      },
+      {
+        "when_http_status": [200],
+        "path": "code",
+        "in": [500, 502, 503, 504],
+        "retry_kind": "retryable",
+        "http_status": 502,
+        "message_path": "msg"
+      },
+      {
+        "when_http_status": [200],
+        "path": "code",
+        "not_equals": 200,
+        "retry_kind": "client_error",
+        "http_status": 400,
+        "message_path": "msg"
+      }
+    ]
+  }
+}
