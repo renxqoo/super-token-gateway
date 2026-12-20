@@ -21,7 +21,7 @@ import {
   classifyOneAsterChannel,
   deterministicUuid,
   modelContextSpec,
-  parseOneAsterTextBillingExpr,
+  parseOneAsterBillingExpr,
 } from "../lib.ts";
 
 function loadPluginConfig(relativePath: string): {
@@ -203,7 +203,7 @@ test("symptom: 1M context windows, Claude 1h cache write rates, NewAPI model_not
   expect(modelContextSpec("gpt-6.1-terra").contextLength).toBe(1_000_000);
   expect(modelContextSpec("gpt-5.6").contextLength).toBe(1_000_000);
 
-  const claudeOpus = parseOneAsterTextBillingExpr(
+  const claudeOpus = parseOneAsterBillingExpr(
     'tier("base", p * 2.88 + c * 14.4 + cr * 0.144 + cc * 3.6)',
     1_000_000,
     64_000,
@@ -232,7 +232,7 @@ test("symptom: 1M context windows, Claude 1h cache write rates, NewAPI model_not
   );
   expect(opus1hUsdAtoms).toBe(71_369_712_000_000_000n);
 
-  const claudeHaiku = parseOneAsterTextBillingExpr(
+  const claudeHaiku = parseOneAsterBillingExpr(
     'len <= 100000 ? tier("base", p * 0.072 + c * 0.36 + cr * 0.0072 + cc * 0.09) : tier("context_over_100000", p * 0.36 + c * 1.8 + cr * 0.036 + cc * 0.45)',
     1_000_000,
     64_000,
@@ -353,7 +353,7 @@ test("symptom: HTTP 402 full-context ceiling hold on inline image upload drops t
   expect(estimatedInputTokens!).toBeGreaterThan(36_000);
   expect(estimatedInputTokens!).toBeLessThan(37_000);
 
-  const astraCard = parseOneAsterTextBillingExpr(
+  const astraCard = parseOneAsterBillingExpr(
     'len <= 272000 ? tier("openai-standard", p * 8 + c * 40 + cr * 0.4 + cc * 10 + cc12h * 20) : tier("openai-long-context", p * 16 + c * 60 + cr * 0.8 + cc * 20 + cc12h * 40)',
     1_000_000,
     128_000,

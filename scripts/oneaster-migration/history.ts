@@ -215,7 +215,8 @@ export async function migrateRequestHistoryAndRollups(deps: {
   for (const row of personalLogRows) {
     const baId = personalBaBySourceUserId.get(row.user_id);
     const orgId = personalOrgBySourceUserId.get(row.user_id);
-    if (!baId || !orgId) continue;
+    if (!baId || !orgId)
+      throw new Error(`Missing personal billing account for consumption log ${row.id}`);
     const reqUuid = deterministicUuid(`personal-log-req:${row.id}`);
     const eventId = deterministicUuid(`usage-event:personal:${row.id}`);
     const startedAt = toIsoDate(row.created_at);

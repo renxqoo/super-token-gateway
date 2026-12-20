@@ -7,6 +7,7 @@ import { encodeSSE, type SSEEvent } from "./sse.ts";
 import { publicPromptTokens, publicUsage } from "./response.ts";
 import {
   openAIIncludedCacheWritePaths,
+  openAILongCacheWritePaths,
   openAIUsageInputDetails,
   readUsageQuantity,
 } from "./usage.ts";
@@ -25,7 +26,17 @@ function restoreOpenAICacheDetail(
   const detail = optionalObject(payload.usage[key]);
   const writes = readUsageQuantity(detail, "cache_write_tokens", "cache_write_tokens");
   const cached = readUsageQuantity(detail, "cached_tokens", "cached_input_tokens");
-  if (writes === usage.cache_write_tokens && cached === usage.cached_input_tokens) return false;
+  const long = readUsageQuantity(
+    optionalObject(detail.cache_write_tokens_details),
+    "ttl_12h_tokens",
+    "cache_write_12h_tokens",
+  );
+  if (
+    writes === usage.cache_write_tokens &&
+    cached === usage.cached_input_tokens &&
+    long === usage.cache_write_12h_tokens
+  )
+    return false;
   const metered = optionalObject(publicUsage(usage, source)[key]);
   payload.usage = copyExact(payload.usage, {
     ...payload.usage,
@@ -33,6 +44,9 @@ function restoreOpenAICacheDetail(
       ...detail,
       ...(usage.cached_input_tokens === undefined ? {} : { cached_tokens: metered.cached_tokens }),
       cache_write_tokens: metered.cache_write_tokens,
+      ...(long === usage.cache_write_12h_tokens
+        ? {}
+        : { cache_write_tokens_details: metered.cache_write_tokens_details }),
     }),
   });
   return true;
@@ -107,13 +121,17 @@ export function createNativeChatUsageTail(
   const writes = cachePartition?.writes;
   const configured = [
     ...openAIIncludedCacheWritePaths.map((path) => [path, "cache_write_tokens"] as const),
+    ...openAILongCacheWritePaths.map((path) => [path, "cache_write_12h_tokens"] as const),
     ...(writes?.total_fields ?? []).map((path) => [path, "cache_write_tokens"] as const),
     [writes?.ttl_5m_field, "cache_write_5m_tokens"],
     [writes?.ttl_1h_field, "cache_write_1h_tokens"],
   ] as const;
   const observedWrites = new Map<
     string,
-    "cache_write_tokens" | "cache_write_5m_tokens" | "cache_write_1h_tokens"
+    | "cache_write_tokens"
+    | "cache_write_5m_tokens"
+    | "cache_write_1h_tokens"
+    | "cache_write_12h_tokens"
   >();
   let identity: Record<string, unknown> | undefined;
   let pending: { body: Record<string, unknown>; event: SSEEvent; complete: boolean } | undefined;
@@ -151,6 +169,13 @@ export function createNativeChatUsageTail(
         cache_write_tokens: nativeUsage.cache_creation_input_tokens,
         cache_write_5m_tokens: writeDetails.ephemeral_5m_input_tokens,
         cache_write_1h_tokens: writeDetails.ephemeral_1h_input_tokens,
+        cache_write_12h_tokens:
+          usage?.cache_write_12h_tokens === undefined
+            ? undefined
+            : optionalObject(
+                optionalObject(publicUsage(usage, "chat").prompt_tokens_details)
+                  .cache_write_tokens_details,
+              ).ttl_12h_tokens,
       };
       for (const [path, metric] of observedWrites) {
         const parts = assertSafeFieldPath(path);

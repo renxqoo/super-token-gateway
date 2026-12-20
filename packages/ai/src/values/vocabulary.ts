@@ -153,6 +153,7 @@ export const dimensions = [
   "cache_write_tokens",
   "cache_write_5m_tokens",
   "cache_write_1h_tokens",
+  "cache_write_12h_tokens",
   "image_input_tokens",
   "image_output_tokens",
   "audio_input_tokens",

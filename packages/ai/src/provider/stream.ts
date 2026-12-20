@@ -321,8 +321,7 @@ function createPluginStreamUsage(translator: StreamTranslator) {
       if (reported !== undefined) {
         const validated = validateUsageObject(reported);
         if (validated.cache_write_tokens !== undefined && usage) {
-          delete usage.cache_write_5m_tokens;
-          delete usage.cache_write_1h_tokens;
+          clearCacheWriteUsage(usage);
         }
         const merged = { ...usage, ...validated };
         if (

@@ -1,12 +1,7 @@
 import { createHash } from "node:crypto";
 import type { ProviderAdapterOverrides } from "@gateway/ai";
 import type { Dimension, Operation } from "@gateway/ai/values";
-import {
-  parseDecimalToAtoms,
-  type Pricing,
-  type PricingSpec,
-  type Rational,
-} from "@gateway/kernel";
+import { parseDecimalToAtoms, type Pricing, type RateCard, type Rational } from "@gateway/kernel";
 
 const QUOTA_TO_POINTS_ATOMS_FACTOR = 100_000_000_000_000n;
 const QUOTA_TO_USD_ATOMS_FACTOR = 1_000_000_000_000n;
@@ -66,11 +61,21 @@ function parseLinearTokenTerms(
   splitAnthropicCacheWriteTtl: boolean,
 ): Partial<Record<Dimension, Rational>> {
   const rates: Partial<Record<Dimension, Rational>> = {};
-  const termRegex = /\b(p|c|cr|cc|cc1h|cc12h)\s*\*\s*([0-9]+(?:\.[0-9]+)?)/g;
   const rawTerms = new Map<string, string>();
-  for (const match of body.matchAll(termRegex)) {
+  for (const term of body.split("+")) {
+    const match = /^(p|c|cr|cc|cc1h|cc12h|img_o)\s*\*\s*([0-9]+(?:\.[0-9]+)?)$/.exec(term.trim());
+    if (!match || rawTerms.has(match[1]!)) throw new Error("Unsupported or duplicate billing term");
     rawTerms.set(match[1]!, match[2]!);
   }
+  if (rawTerms.has("cc1h") && (!splitAnthropicCacheWriteTtl || !rawTerms.has("cc")))
+    throw new Error("Incompatible cc1h term");
+  if (rawTerms.has("cc12h")) {
+    if (splitAnthropicCacheWriteTtl || !rawTerms.has("cc"))
+      throw new Error("Incompatible cc12h term");
+    rates.cache_write_12h_tokens = usdPerMillionToAtomRate(rawTerms.get("cc12h")!);
+  }
+  if (rawTerms.has("img_o"))
+    rates.image_output_tokens = usdPerMillionToAtomRate(rawTerms.get("img_o")!);
   if (rawTerms.has("p")) rates.input_tokens = usdPerMillionToAtomRate(rawTerms.get("p")!);
   if (rawTerms.has("c")) rates.output_tokens = usdPerMillionToAtomRate(rawTerms.get("c")!);
   if (rawTerms.has("cr")) rates.cached_input_tokens = usdPerMillionToAtomRate(rawTerms.get("cr")!);
@@ -105,6 +110,8 @@ function buildTokenCeilings(
   if (rates.cache_write_tokens && rates.cache_write_tokens.numerator !== "0") {
     ceilings.cache_write_tokens = ctx;
   }
+  if (rates.cache_write_12h_tokens) ceilings.cache_write_12h_tokens = ctx;
+  if (rates.image_output_tokens) ceilings.image_output_tokens = out;
   if (rates.cache_write_5m_tokens && rates.cache_write_5m_tokens.numerator !== "0") {
     ceilings.cache_write_5m_tokens = ctx;
   }
@@ -114,20 +121,52 @@ function buildTokenCeilings(
   return ceilings;
 }
 
-export type ParsedTextPricingCard = {
+export type ParsedPricingCard = {
   rates: Pricing["rates"];
   ceilings: Record<string, string>;
-  pricing_spec: PricingSpec | null;
+  pricing_spec: Pick<RateCard, "cliff" | "matrix" | "media_pricing"> | null;
 };
 
-export function parseOneAsterTextBillingExpr(
+function parseImageCountPricing(expr: string): ParsedPricingCard {
+  const fixed = /^tier\("[^"]+",\s*fixed\(([0-9]+(?:\.[0-9]+)?)\)\)\s*\*\s*image_count$/.exec(expr);
+  const rate = (usd: string) => ({ numerator: parseDecimalToAtoms(usd), denominator: "1" });
+  const ceilings = { images: "128" };
+  if (fixed) return { rates: { images: rate(fixed[1]!) }, ceilings, pricing_spec: null };
+  function condition(tier: string, limit: number) {
+    const side = (i: number) => `int(split(lower(param("size")),"x")[${i}])>${limit}`;
+    return `(param("size")in["${tier}K","${tier}k"]||(param("size")!=nil&&param("size")matches"^[0-9]{1,6}[xX][0-9]{1,6}$"&&(${side(0)}||${side(1)})))`;
+  }
+  const prices: string[] = [];
+  const normalized = expr
+    .replace(/"[^"]*"|\s+/g, (token) => (token.startsWith('"') ? token : ""))
+    .replace(/fixed\(([0-9]+(?:\.[0-9]+)?)\)/g, (_, price: string) => {
+      prices.push(price);
+      return "fixed()";
+    });
+  const expected = `(${condition("4", 3072)}?tier("4K",fixed()):(${condition("2", 1536)}?tier("2K",fixed()):tier("1K",fixed())))*image_count`;
+  if (normalized !== expected || prices.length !== 3)
+    throw new Error("Unsupported image_count billing expression");
+  return {
+    rates: { images: rate(prices[2]!) },
+    ceilings,
+    pricing_spec: {
+      matrix: [
+        { match: { image_size_tier: "2K" }, rates: { images: rate(prices[1]!) } },
+        { match: { image_size_tier: "4K" }, rates: { images: rate(prices[0]!) } },
+      ],
+    },
+  };
+}
+
+export function parseOneAsterBillingExpr(
   expr: string,
   contextLength: number,
   maxOutputTokens: number,
   options?: { splitAnthropicCacheWriteTtl?: boolean },
-): ParsedTextPricingCard {
+): ParsedPricingCard {
   const splitAnthropicCacheWriteTtl = options?.splitAnthropicCacheWriteTtl === true;
   const trimmed = expr.trim();
+  if (trimmed.endsWith("image_count")) return parseImageCountPricing(trimmed);
   const cliffMatch =
     /^len\s*<=\s*(\d+)\s*\?\s*tier\("[^"]+",\s*([^)]+)\)\s*:\s*tier\("[^"]+",\s*([^)]+)\)$/.exec(
       trimmed,
@@ -136,8 +175,15 @@ export function parseOneAsterTextBillingExpr(
     const threshold = BigInt(cliffMatch[1]!);
     const lowRates = parseLinearTokenTerms(cliffMatch[2]!, splitAnthropicCacheWriteTtl);
     const highRates = parseLinearTokenTerms(cliffMatch[3]!, splitAnthropicCacheWriteTtl);
-    if (!lowRates.input_tokens || !lowRates.output_tokens) {
-      throw new Error(`Incomplete cliff base tier in billing_expr: ${expr}`);
+    if (
+      !lowRates.input_tokens ||
+      !lowRates.output_tokens ||
+      !highRates.input_tokens ||
+      !highRates.output_tokens ||
+      Object.keys(lowRates).sort().join() !== Object.keys(highRates).sort().join() ||
+      lowRates.image_output_tokens
+    ) {
+      throw new Error(`Incompatible cliff tiers in billing_expr: ${expr}`);
     }
     const driver: Dimension[] = ["input_tokens", "cached_input_tokens"];
     if (lowRates.cache_write_tokens || highRates.cache_write_tokens) {
@@ -179,7 +225,7 @@ export function parseOneAsterTextBillingExpr(
   return {
     rates,
     ceilings: buildTokenCeilings(rates, contextLength, maxOutputTokens),
-    pricing_spec: null,
+    pricing_spec: rates.image_output_tokens ? { media_pricing: "partitioned" } : null,
   };
 }
 

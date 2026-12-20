@@ -103,6 +103,14 @@ export const rateRowsSchema = z
     const names = rows.map(({ dimension }) => dimension)
     if (hasDuplicates(names))
       ctx.addIssue({ code: 'custom', message: '计费项不能重复' })
+    if (
+      names.includes('cache_write_12h_tokens') &&
+      !names.includes('cache_write_tokens')
+    )
+      ctx.addIssue({
+        code: 'custom',
+        message: '12 小时缓存写入需要同时配置缓存写入总量单价',
+      })
     const conflict = findRateConflict(names)
     if (conflict)
       ctx.addIssue({

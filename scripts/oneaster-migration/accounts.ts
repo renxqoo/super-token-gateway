@@ -28,6 +28,7 @@ export type SourceUser = {
   status: number;
   quota: string;
   used_quota: string;
+  has_usage_history: boolean;
   created_at: string | null;
   deleted_at: Date | null;
 };
@@ -228,7 +229,10 @@ export async function migrateAccountsAndKeys(deps: {
     const active = u.status === 1 && !u.deleted_at;
     const quota = clampNonNegativeQuota(u.quota);
     const hasCustomerFootprint =
-      teamMemberUserIds.has(u.id) || tokenOwnerUserIds.has(u.id) || quota > 0n;
+      teamMemberUserIds.has(u.id) ||
+      tokenOwnerUserIds.has(u.id) ||
+      quota > 0n ||
+      u.has_usage_history;
     const isPureAdmin = u.role >= 10 && !hasCustomerFootprint;
     const needsCompanionAdmin = u.role >= 10 && hasCustomerFootprint;
     if (isPureAdmin) {

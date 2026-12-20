@@ -4,7 +4,7 @@ import type { SQL } from "bun";
 import type { DeclarativeProviderConfig, ProviderAdapterOverrides } from "@gateway/ai";
 import type { Operation } from "@gateway/ai/values";
 import { completeDeclarativeProviderConfigSchema } from "@gateway/contracts";
-import { canonical, parseDecimalToAtoms } from "@gateway/kernel";
+import { canonical, parseDecimalToAtoms, validateRateCard } from "@gateway/kernel";
 import {
   createPluginReleaseRepository,
   type createCatalogRepository,
@@ -18,7 +18,8 @@ import {
   modelContextSpec,
   parseChannelModelMapping,
   parseChannelModels,
-  parseOneAsterTextBillingExpr,
+  parseOneAsterBillingExpr,
+  type ParsedPricingCard,
   type ClassifiedChannel,
 } from "./lib.ts";
 
@@ -111,6 +112,57 @@ export type CatalogMigrationResult = {
   routesMigrated: number;
 };
 
+type ActiveModel = { card: ParsedPricingCard; operations: Operation[] };
+
+export function planActiveModels(
+  channels: ReadonlyArray<{ source: Pick<SourceChannel, "models">; classified: ClassifiedChannel }>,
+  expressions: Record<string, string>,
+) {
+  const models = new Map<string, ActiveModel>();
+  for (const { source, classified } of channels) {
+    if (!classified.active || classified.phase2Media) continue;
+    for (const name of parseChannelModels(source.models)) {
+      let plan = models.get(name);
+      if (!plan) {
+        const expr = expressions[name];
+        if (!expr) throw new Error(`Missing billing_setting.billing_expr for active model ${name}`);
+        const spec = modelContextSpec(name);
+        const card = parseOneAsterBillingExpr(expr, spec.contextLength, spec.maxOutputTokens, {
+          splitAnthropicCacheWriteTtl: name.toLowerCase().startsWith("claude-"),
+        });
+        validateRateCard(
+          {
+            id: name,
+            side: "CUSTOMER",
+            basis: "PROVIDER_USAGE",
+            currency: "USD",
+            rates: card.rates,
+            ceilings: card.ceilings,
+            ...card.pricing_spec,
+          },
+          { requireCeilings: true },
+        );
+        const operations: Operation[] = card.rates.images
+          ? ["images", "image_edits"]
+          : card.rates.image_output_tokens
+            ? ["gemini"]
+            : ["chat", "responses", "messages", "gemini"];
+        plan = { card, operations };
+        models.set(name, plan);
+      }
+      if (
+        (plan.card.rates.images && classified.providerName !== "new-api-openai") ||
+        (plan.card.rates.image_output_tokens && classified.providerName !== "new-api-gemini")
+      ) {
+        throw new Error(
+          `Unsupported image adapter for model ${name} on ${classified.providerName}`,
+        );
+      }
+    }
+  }
+  return models;
+}
+
 export async function migrateCatalogAndPricing(deps: {
   consoleDb: SQL;
   ledgerDb: SQL;
@@ -119,8 +171,7 @@ export async function migrateCatalogAndPricing(deps: {
   encryptionKey: string;
   classifiedChannels: Array<{ source: SourceChannel; classified: ClassifiedChannel }>;
   allModels: SourceModel[];
-  activeTextModelSet: Set<string>;
-  billingExprMap: Record<string, string>;
+  activeModels: Map<string, ActiveModel>;
 }): Promise<CatalogMigrationResult> {
   const {
     consoleDb,
@@ -130,8 +181,7 @@ export async function migrateCatalogAndPricing(deps: {
     encryptionKey,
     classifiedChannels,
     allModels,
-    activeTextModelSet,
-    billingExprMap,
+    activeModels,
   } = deps;
 
   const providerIdByName = new Map<string, string>();
@@ -454,14 +504,14 @@ export async function migrateCatalogAndPricing(deps: {
   const sourceModelByName = new Map(allModels.map((m) => [m.model_name, m]));
   const allModelNames = new Set<string>([
     ...allModels.map((m) => m.model_name),
-    ...activeTextModelSet,
+    ...classifiedChannels.flatMap(({ source }) => parseChannelModels(source.models)),
   ]);
-  const textOperations: Operation[] = ["chat", "responses", "messages", "gemini"];
   const customerPriceByModel = new Map<string, string>();
   const supplierPriceByModel = new Map<string, string>();
 
   for (const modelName of [...allModelNames].sort()) {
-    const activeText = activeTextModelSet.has(modelName);
+    const activeModel = activeModels.get(modelName);
+    const enabled = activeModel !== undefined;
     const meta = sourceModelByName.get(modelName);
     const spec = modelContextSpec(modelName);
     const brand = inferProviderBrand(modelName);
@@ -471,17 +521,8 @@ export async function migrateCatalogAndPricing(deps: {
       .filter(Boolean);
 
     let marketPriceVersionId: string | null = null;
-    if (activeText) {
-      const expr = billingExprMap[modelName];
-      if (!expr) {
-        throw new Error(`Missing billing_setting.billing_expr for active model ${modelName}`);
-      }
-      const parsedCard = parseOneAsterTextBillingExpr(
-        expr,
-        spec.contextLength,
-        spec.maxOutputTokens,
-        { splitAnthropicCacheWriteTtl: modelName.toLowerCase().startsWith("claude-") },
-      );
+    if (activeModel) {
+      const parsedCard = activeModel.card;
       const cardFingerprint = canonical(parsedCard);
       const customerPriceId = deterministicUuid(
         `price:customer:USD:${modelName}:${cardFingerprint}`,
@@ -576,14 +617,14 @@ export async function migrateCatalogAndPricing(deps: {
     const existingModelRows = await ledgerDb<{ name: string }[]>`
       SELECT name FROM public.models WHERE name = ${modelName}
     `;
-    const operations: Operation[] = activeText ? textOperations : ["chat"];
+    const operations: Operation[] = activeModel?.operations ?? ["chat"];
     const modelResult = await catalog.upsertModel({
       name: modelName,
       operations,
       routing_strategy: "WEIGHTED",
       max_output_tokens: spec.maxOutputTokens,
       context_length: spec.contextLength,
-      enabled: activeText,
+      enabled,
       ...(existingModelRows.length > 0 ? {} : { source_revision: 1 }),
     });
     const modelRev = Math.max(1, modelResult.source_revision);
@@ -597,7 +638,7 @@ export async function migrateCatalogAndPricing(deps: {
       VALUES (
         ${modelName}, ${modelName}, ${brand}, ${(meta?.description ?? "").trim()},
         ${spec.contextLength}, ${spec.maxOutputTokens}, ${operations}::text[], 'WEIGHTED',
-        ${tags}::text[], ${marketPriceVersionId}::uuid, ${activeText}, ${activeText}, ${modelRev}, ${modelRev}, 'SYNCED'
+        ${tags}::text[], ${marketPriceVersionId}::uuid, ${enabled}, ${enabled}, ${modelRev}, ${modelRev}, 'SYNCED'
       )
       ON CONFLICT (name) DO UPDATE SET
         provider_brand = EXCLUDED.provider_brand,

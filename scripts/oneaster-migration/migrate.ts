@@ -6,7 +6,6 @@ import {
   clampNonNegativeQuota,
   classifyOneAsterChannel,
   deterministicUuid,
-  parseChannelModels,
   quotaToPointsAtoms,
 } from "./lib.ts";
 import {
@@ -17,7 +16,12 @@ import {
   type SourceToken,
   type SourceUser,
 } from "./accounts.ts";
-import { migrateCatalogAndPricing, type SourceChannel, type SourceModel } from "./catalog.ts";
+import {
+  migrateCatalogAndPricing,
+  planActiveModels,
+  type SourceChannel,
+  type SourceModel,
+} from "./catalog.ts";
 import { migrateRequestHistoryAndRollups } from "./history.ts";
 
 function requiredEnv(name: string): string {
@@ -51,7 +55,8 @@ async function main() {
     ] = await Promise.all([
       src<SourceUser[]>`
         SELECT id::int, username, password, display_name, role::int, status::int,
-               quota::text, used_quota::text, created_at::text, deleted_at
+               quota::text, used_quota::text, created_at::text, deleted_at,
+               EXISTS (SELECT 1 FROM public.logs l WHERE l.user_id = users.id AND l.type = 2) AS has_usage_history
         FROM public.users ORDER BY id
       `,
       src<{ user_id: number }[]>`SELECT user_id::int FROM public.oneaster_team_billing_accounts`,
@@ -100,11 +105,10 @@ async function main() {
       source: ch,
       classified: classifyOneAsterChannel(ch),
     }));
-    const activeTextModelSet = new Set<string>();
-    for (const item of classifiedChannels) {
-      if (!item.classified.active || item.classified.phase2Media) continue;
-      for (const m of parseChannelModels(item.source.models)) activeTextModelSet.add(m);
-    }
+    const activeModels = planActiveModels(classifiedChannels, billingExprMap);
+    const activeImageCount = [...activeModels.values()].filter(
+      ({ card }) => card.rates.images || card.rates.image_output_tokens,
+    ).length;
 
     const negativeQuotaUsers = allUsers.filter((u) => BigInt(u.quota) < 0n).length;
     const totalPersonalQuota = humanUsers.reduce(
@@ -134,7 +138,8 @@ async function main() {
             channels_total: allChannels.length,
             channels_active: classifiedChannels.filter((c) => c.classified.active).length,
             models_total: allModels.length,
-            active_text_models: activeTextModelSet.size,
+            active_text_models: activeModels.size - activeImageCount,
+            active_image_models: activeImageCount,
             clamped_negative_quotas: negativeQuotaUsers,
             total_opening_points: (
               Number(totalPersonalQuota + totalTeamPoolQuota + totalTeamMemberQuota) / 10_000
@@ -178,8 +183,7 @@ async function main() {
       encryptionKey,
       classifiedChannels,
       allModels,
-      activeTextModelSet,
-      billingExprMap,
+      activeModels,
     });
 
     const history = await migrateRequestHistoryAndRollups({
@@ -263,7 +267,8 @@ async function main() {
           channels_migrated: allChannels.length,
           channels_active: classifiedChannels.filter((c) => c.classified.active).length,
           models_migrated: catalogResult.modelsMigrated,
-          active_text_models: activeTextModelSet.size,
+          active_text_models: activeModels.size - activeImageCount,
+          active_image_models: activeImageCount,
           routes_migrated: catalogResult.routesMigrated,
           request_logs_migrated: history.requestLogsMigrated,
           usage_events_migrated: history.usageEventsMigrated,

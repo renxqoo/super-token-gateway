@@ -502,7 +502,11 @@ test("symptom: fixed-fee pricing simulation accepts invalid usage evidence", asy
       for (const change of [-1n, 0n, 1n]) {
         const count = String(total + change);
         await assertQuote({ output_tokens: String(total), reasoning_tokens: count }, change <= 0n);
-        for (const ttl of ["cache_write_5m_tokens", "cache_write_1h_tokens"]) {
+        for (const ttl of [
+          "cache_write_5m_tokens",
+          "cache_write_1h_tokens",
+          "cache_write_12h_tokens",
+        ]) {
           await assertQuote({ cache_write_tokens: String(total), [ttl]: count }, change <= 0n);
         }
         await assertQuote(

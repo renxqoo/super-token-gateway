@@ -4,7 +4,7 @@ import {
   clampNonNegativeQuota,
   classifyOneAsterChannel,
   deterministicUuid,
-  parseOneAsterTextBillingExpr,
+  parseOneAsterBillingExpr,
   parseTeamKeyModels,
   quotaToPointsAtoms,
   quotaToUsdAtoms,
@@ -29,7 +29,7 @@ test("quota conversion matches exact 1 USD = 100 POINTS = 1,000,000 quota scale"
 });
 
 test("billing_expr parser handles flat and cliff tiered expressions with required ceilings", () => {
-  const flat = parseOneAsterTextBillingExpr(
+  const flat = parseOneAsterBillingExpr(
     'tier("base", p * 2.88 + c * 14.4 + cr * 0.144 + cc * 3.6)',
     200_000,
     64_000,
@@ -46,7 +46,7 @@ test("billing_expr parser handles flat and cliff tiered expressions with require
     cache_write_tokens: "200000",
   });
 
-  const cliff = parseOneAsterTextBillingExpr(
+  const cliff = parseOneAsterBillingExpr(
     'len <= 272000 ? tier("base", p * 1.2 + c * 6 + cr * 0.06 + cc * 1.5) : tier("context_over_272000", p * 2.4 + c * 9 + cr * 0.12 + cc * 3)',
     400_000,
     128_000,

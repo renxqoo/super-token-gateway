@@ -145,7 +145,12 @@ export function priceSettlement(item: CommitTerminalInput): {
 } {
   const { cache_write_tokens, cache_write_5m_tokens, cache_write_1h_tokens } = item.usage;
   if (
-    !cacheWritePartitionMatches(cache_write_tokens, cache_write_5m_tokens, cache_write_1h_tokens)
+    !cacheWritePartitionMatches(
+      cache_write_tokens,
+      cache_write_5m_tokens,
+      cache_write_1h_tokens,
+      item.usage.cache_write_12h_tokens,
+    )
   ) {
     throw new DomainError("usage_alias_conflict", "Provider cache write partitions disagree");
   }

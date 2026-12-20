@@ -80,6 +80,7 @@ export function validateUsageObject(raw: unknown): Usage {
       out.cache_write_tokens,
       out.cache_write_5m_tokens,
       out.cache_write_1h_tokens,
+      out.cache_write_12h_tokens,
     )
   ) {
     throw new ModelError(502, "usage_alias_conflict", "Provider cache write partitions disagree");
@@ -87,23 +88,34 @@ export function validateUsageObject(raw: unknown): Usage {
   return out;
 }
 
-type CacheWriteFields = "cache_write_tokens" | "cache_write_5m_tokens" | "cache_write_1h_tokens";
+type CacheWriteFields =
+  | "cache_write_tokens"
+  | "cache_write_5m_tokens"
+  | "cache_write_1h_tokens"
+  | "cache_write_12h_tokens";
 
 export function cacheWriteUsage(
   usage: Partial<Record<CacheWriteFields, string | undefined>> | undefined,
 ): Usage | undefined {
   if (!usage) return undefined;
-  const { cache_write_tokens, cache_write_5m_tokens, cache_write_1h_tokens } = usage;
+  const {
+    cache_write_tokens,
+    cache_write_5m_tokens,
+    cache_write_1h_tokens,
+    cache_write_12h_tokens,
+  } = usage;
   if (
     cache_write_tokens === undefined &&
     cache_write_5m_tokens === undefined &&
-    cache_write_1h_tokens === undefined
+    cache_write_1h_tokens === undefined &&
+    cache_write_12h_tokens === undefined
   )
     return undefined;
   return {
     ...(cache_write_tokens === undefined ? {} : { cache_write_tokens }),
     ...(cache_write_5m_tokens === undefined ? {} : { cache_write_5m_tokens }),
     ...(cache_write_1h_tokens === undefined ? {} : { cache_write_1h_tokens }),
+    ...(cache_write_12h_tokens === undefined ? {} : { cache_write_12h_tokens }),
   };
 }
 
@@ -111,6 +123,7 @@ export function clearCacheWriteUsage(usage: Usage): void {
   delete usage.cache_write_tokens;
   delete usage.cache_write_5m_tokens;
   delete usage.cache_write_1h_tokens;
+  delete usage.cache_write_12h_tokens;
 }
 function readAnthropicCacheWrites(
   raw: Record<string, unknown>,
@@ -169,6 +182,10 @@ export function mergeStreamCacheWrites(
     cache_write_tokens: total ?? prior?.cache_write_tokens,
     cache_write_5m_tokens: short,
     cache_write_1h_tokens: long,
+    cache_write_12h_tokens: agree(
+      agree(native?.cache_write_12h_tokens, aliases?.cache_write_12h_tokens),
+      prior?.cache_write_12h_tokens,
+    ),
   });
 }
 
@@ -192,6 +209,10 @@ export const openAIIncludedCacheWritePaths = Object.values(openAIUsageInputDetai
   (field) => `${field}.cache_write_tokens`,
 );
 
+export const openAILongCacheWritePaths = Object.values(openAIUsageInputDetails).map(
+  (field) => `${field}.cache_write_tokens_details.ttl_12h_tokens`,
+);
+
 function readIncludedCacheWrites(
   raw: Record<string, unknown>,
   writes: UsageCachePartition["writes"],
@@ -205,7 +226,10 @@ function readIncludedCacheWrites(
   for (const path of writes?.total_fields ?? []) total = agree(total, read(path));
   const short = read(writes?.ttl_5m_field);
   const long = read(writes?.ttl_1h_field);
-  if (total === undefined && short === undefined && long === undefined) return undefined;
+  let write12h: string | undefined;
+  for (const path of openAILongCacheWritePaths) write12h = agree(write12h, read(path));
+  if (total === undefined && short === undefined && long === undefined && write12h === undefined)
+    return undefined;
   const keep = total === undefined || previous?.cache_write_tokens === undefined;
   const shortTotal = short ?? (keep ? previous?.cache_write_5m_tokens : undefined);
   const longTotal = long ?? (keep ? previous?.cache_write_1h_tokens : undefined);
@@ -219,6 +243,7 @@ function readIncludedCacheWrites(
       (short !== undefined && long !== undefined ? split : (previous?.cache_write_tokens ?? split)),
     cache_write_5m_tokens: shortTotal,
     cache_write_1h_tokens: longTotal,
+    cache_write_12h_tokens: write12h ?? (keep ? previous?.cache_write_12h_tokens : undefined),
   });
 }
 

@@ -272,12 +272,15 @@ export function hasNonZeroCacheWriteInPriceVersion(price: PriceVersionRecord): b
   const checkRates = (rates: RateCard["rates"]) =>
     (rates.cache_write_tokens !== undefined && rates.cache_write_tokens.numerator !== "0") ||
     (rates.cache_write_5m_tokens !== undefined && rates.cache_write_5m_tokens.numerator !== "0") ||
+    (rates.cache_write_12h_tokens !== undefined &&
+      rates.cache_write_12h_tokens.numerator !== "0") ||
     (rates.cache_write_1h_tokens !== undefined && rates.cache_write_1h_tokens.numerator !== "0");
   if (checkRates(card.rates)) return true;
   for (const dim of [
     "cache_write_tokens",
     "cache_write_5m_tokens",
     "cache_write_1h_tokens",
+    "cache_write_12h_tokens",
   ] as const) {
     const bands = card.progressive?.[dim];
     if (bands?.some((b) => b.rate.numerator !== "0")) return true;
