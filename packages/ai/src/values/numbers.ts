@@ -50,7 +50,15 @@ export function cacheWritePartitionMatches(
   total: string | undefined,
   write5m: string | undefined,
   write1h: string | undefined,
+  write12h?: string,
 ): boolean {
+  if (write12h !== undefined)
+    return (
+      total !== undefined &&
+      write5m === undefined &&
+      write1h === undefined &&
+      BigInt(write12h) <= BigInt(total)
+    );
   if (total === undefined) return true;
   if (write5m === undefined) return write1h === undefined || BigInt(write1h) <= BigInt(total);
   if (write1h === undefined) return BigInt(write5m) <= BigInt(total);

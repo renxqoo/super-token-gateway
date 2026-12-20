@@ -7,7 +7,9 @@ import {
   parseDerivedPositiveRational,
   parseRational,
   SERVICE_POINTS,
+  type PointQuote,
   type Pricing,
+  type PricingSnapshot,
 } from "@gateway/kernel";
 import type { ConfigSnapshot } from "@gateway/ledger";
 import { routableModelEndpoints } from "./model-endpoints.ts";
@@ -17,6 +19,64 @@ import {
   resolveEffectiveCustomerPrice,
 } from "./pricing.ts";
 import type { SnapshotManager } from "./snapshot.ts";
+
+function effectiveQuote(price: PricingSnapshot): PointQuote | null {
+  const card = price.effective_card;
+  if (
+    card.progressive ||
+    card.quantizers ||
+    card.reasoning_rate ||
+    card.min_charge_atoms !== undefined ||
+    card.max_charge_atoms !== undefined
+  )
+    return null;
+  const multiplier = parseDerivedPositiveRational(price.combined_multiplier);
+  const scale = (rates: Pricing["rates"]) =>
+    Object.fromEntries(
+      Object.entries(rates).map(([dimension, rate]) => [
+        dimension,
+        formatRational(multiplyRational(parseRational(rate), multiplier)),
+      ]),
+    );
+  if (!card.cliff) return { rates: scale(card.rates) };
+  const { driver, tiers } = card.cliff;
+  if (
+    tiers.some((tier) => tier.reasoning_rate) ||
+    !driver.every((dimension) =>
+      [
+        "input_tokens",
+        "cached_input_tokens",
+        "cache_write_tokens",
+        "cache_write_5m_tokens",
+        "cache_write_1h_tokens",
+      ].includes(dimension),
+    )
+  )
+    return null;
+  return {
+    rates: {},
+    tiered_rates: {
+      kind: "context",
+      driver,
+      tiers: tiers.map(({ min_driver, rates }) => ({
+        min_driver,
+        rates: scale({ ...card.rates, ...rates }),
+      })),
+    },
+  };
+}
+
+function imageQuote(resolve: (size: string) => PricingSnapshot): PointQuote | null {
+  const tiers = [];
+  for (const size of ["1K", "2K", "4K"] as const) {
+    const quote = effectiveQuote(resolve(size));
+    if (!quote || quote.tiered_rates) return null;
+    tiers.push({ size, rates: quote.rates });
+  }
+  const first = tiers[0]!.rates;
+  if (tiers.every((tier) => canonical(tier.rates) === canonical(first))) return { rates: first };
+  return { rates: {}, tiered_rates: { kind: "image_size", tiers } };
+}
 
 export function pointQuotes(
   snap: ConfigSnapshot,
@@ -30,13 +90,13 @@ export function pointQuotes(
   }
   const plan = getCompiledRatingPlan(snap);
   const ratedAt = new Date().toISOString();
-  const quotes: { model: string; operation: Operation; rates: Pricing["rates"] }[] = [];
+  const quotes: (PointQuote & { model: string; operation: Operation })[] = [];
   for (const name of new Set(models)) {
     const model = snap.models.get(name);
     if (!model) continue;
     const endpoints = routableModelEndpoints(snap, snapshot, model);
     for (const operation of model.operations) {
-      let standard: Pricing["rates"] | null = null;
+      let standard: PointQuote | null = null;
       let uniform = true;
       for (const { route, channel, billingPrice } of endpoints) {
         if (!route.operations.includes(operation)) continue;
@@ -51,50 +111,37 @@ export function pointQuotes(
             )
           : undefined;
         try {
-          const { snapshot: price } = resolveCustomerPricingSnapshot(
-            plan,
-            billingPrice,
-            {
-              model: name,
-              operation,
-              execution_mode: "SYNC",
-              side: "CUSTOMER",
-              currency: SERVICE_POINTS,
-              rated_at: ratedAt,
-              channel_id: channel.id,
-              upstream_account_id: channel.account_id,
-              ...(account ? { billing_account_id: account.id } : {}),
-              ...(account?.customer_group_id
-                ? { customer_group_id: account.customer_group_id }
-                : {}),
-            },
-            effectivePrice,
-            { requireUniformRates: true },
-          );
-          const card = price.effective_card;
-          if (
-            card.cliff ||
-            card.progressive ||
-            card.quantizers ||
-            card.reasoning_rate ||
-            card.min_charge_atoms !== undefined ||
-            card.max_charge_atoms !== undefined
-          ) {
+          const resolve = (size?: string) =>
+            resolveCustomerPricingSnapshot(
+              plan,
+              billingPrice,
+              {
+                model: name,
+                operation,
+                execution_mode: "SYNC",
+                side: "CUSTOMER",
+                currency: SERVICE_POINTS,
+                rated_at: ratedAt,
+                channel_id: channel.id,
+                ...(size ? { attrs: { size } } : {}),
+                upstream_account_id: channel.account_id,
+                ...(account ? { billing_account_id: account.id } : {}),
+                ...(account?.customer_group_id
+                  ? { customer_group_id: account.customer_group_id }
+                  : {}),
+              },
+              effectivePrice,
+              { requireUniformRates: size ? "per_image_size" : true },
+            ).snapshot;
+          const quote =
+            operation === "images" || operation === "image_edits"
+              ? imageQuote(resolve)
+              : effectiveQuote(resolve());
+          if (!quote || (standard && canonical(standard) !== canonical(quote))) {
             uniform = false;
             break;
           }
-          const multiplier = parseDerivedPositiveRational(price.combined_multiplier);
-          const rates = Object.fromEntries(
-            Object.entries(card.rates).map(([dimension, rate]) => [
-              dimension,
-              formatRational(multiplyRational(parseRational(rate), multiplier)),
-            ]),
-          ) as Pricing["rates"];
-          if (standard && canonical(standard) !== canonical(rates)) {
-            uniform = false;
-            break;
-          }
-          standard = rates;
+          standard = quote;
         } catch (error) {
           if (!(error instanceof DomainError) || error.code !== "tariff_unavailable") {
             uniform = false;
@@ -102,7 +149,7 @@ export function pointQuotes(
           }
         }
       }
-      if (uniform && standard) quotes.push({ model: name, operation, rates: standard });
+      if (uniform && standard) quotes.push({ model: name, operation, ...standard });
     }
   }
   return quotes;

@@ -1,7 +1,9 @@
 import { expect, test } from "bun:test";
+import { GatewayClient } from "../gateway-client.ts";
 import type { Pricing } from "@gateway/kernel";
 import {
   buildSdkSnippets,
+  readPointQuotes,
   resolveMarketplacePricing,
   type MarketplaceOverrideRow,
   type MarketplacePriceSnapshot,
@@ -11,6 +13,61 @@ const listRates: Pricing["rates"] = {
   input_tokens: { numerator: "100", denominator: "1" },
   output_tokens: { numerator: "300", denominator: "1" },
 };
+
+test("symptom: the marketplace loses operation-specific point tiers or falls back to the fiat list rate", async () => {
+  const gateway = new GatewayClient({
+    baseUrl: "https://gateway.invalid",
+    tokens: { auditor: "test-auditor" },
+    fetchImpl: async () =>
+      Response.json({
+        items: [
+          {
+            model: "vision",
+            operation: "images",
+            rates: {},
+            tiered_rates: {
+              kind: "image_size",
+              tiers: [
+                { size: "1K", rates: { images: { numerator: "7", denominator: "2" } } },
+                { size: "2K", rates: { images: { numerator: "11", denominator: "2" } } },
+                { size: "4K", rates: { images: { numerator: "17", denominator: "2" } } },
+              ],
+            },
+          },
+          {
+            model: "vision",
+            operation: "chat",
+            rates: { requests: { numerator: "53", denominator: "1" } },
+          },
+        ],
+      }),
+  });
+  const quotes = await readPointQuotes(gateway, ["vision"], "POINTS");
+  const price = (operation: string) =>
+    resolveMarketplacePricing({
+      modelName: "vision",
+      operation,
+      currency: "USD",
+      accountCurrency: "POINTS",
+      listRates,
+      overrides: [],
+      exactPricesById: new Map(),
+      pointQuote: quotes.get(`vision\0${operation}`),
+    });
+  const images = price("images");
+  expect(images.currency).toBe("POINTS");
+  expect(images.effective_rates).toEqual({});
+  expect(images.tiered_rates?.tiers.map((tier) => tier.rates.images?.numerator)).toEqual([
+    "7",
+    "11",
+    "17",
+  ]);
+  expect(price("chat").effective_rates).toEqual({
+    requests: { numerator: "53", denominator: "1" },
+  });
+  expect(price("responses").effective_rates).toEqual({});
+  expect(price("responses").tiered_rates).toBeUndefined();
+});
 
 test("resolveMarketplacePricing follows strict 6-level override priority on identical model and operation", () => {
   const exactOpRates: Pricing["rates"] = {

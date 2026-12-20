@@ -326,3 +326,44 @@ test("symptom: a declared cache miss alone can exceed reported prompt or total a
     }
   }
 });
+
+test("12h writes are lost across usage frames or copied onto a replacement total", () => {
+  const frame = (total: number, long?: number) => ({
+    usage: {
+      prompt_tokens: 20,
+      prompt_tokens_details: {
+        cache_write_tokens: total,
+        cache_write_tokens_details: { ttl_12h_tokens: long },
+      },
+    },
+  });
+  const initial = extractUsage(frame(6, 4), "openai");
+  const final = extractUsage(
+    { usage: { completion_tokens: 1, total_tokens: 21 } },
+    "openai",
+    initial,
+  );
+  expect(final).toMatchObject({
+    input_tokens: "14",
+    cache_write_tokens: "6",
+    cache_write_12h_tokens: "4",
+    output_tokens: "1",
+  });
+  const next = extractUsage(frame(7), "openai", final);
+  expect(next?.cache_write_12h_tokens).toBeUndefined();
+  expect(next?.input_tokens).toBe("13");
+  expect(() => extractFinalUsage(frame(6, 7), "openai")).toThrow(
+    expect.objectContaining({ code: "usage_alias_conflict" }),
+  );
+  expect(() =>
+    extractFinalUsage(
+      {
+        usage: {
+          input_tokens: 12,
+          input_tokens_details: { cache_write_tokens_details: { ttl_12h_tokens: 3 } },
+        },
+      },
+      "openai",
+    ),
+  ).toThrow(expect.objectContaining({ code: "usage_alias_conflict" }));
+});

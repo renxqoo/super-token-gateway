@@ -6,6 +6,7 @@ import {
   type AnyPgColumn,
   bigint,
   boolean,
+  customType,
   date,
   doublePrecision,
   integer,
@@ -239,6 +240,10 @@ export const channels = pgTable("channels", {
   updatedAt: timestamp("updated_at", { withTimezone: true, mode: "date" }).notNull().defaultNow(),
 });
 
+const pricingSpecJsonb = customType<{ data: PricingSpec; driverData: PricingSpec }>({
+  dataType: () => "jsonb",
+});
+
 export const pricingTemplates = pgTable("pricing_templates", {
   id: uuid("id").primaryKey(),
   name: text("name").notNull().unique(),
@@ -250,7 +255,7 @@ export const pricingTemplates = pgTable("pricing_templates", {
     .default("PROVIDER_USAGE"),
   rates: jsonb("rates").$type<Pricing["rates"]>().notNull(),
   ceilings: jsonb("ceilings").$type<Record<string, string>>().notNull().default({}),
-  pricingSpec: jsonb("pricing_spec").$type<PricingSpec | null>(),
+  pricingSpec: pricingSpecJsonb("pricing_spec"),
   currentPriceVersionId: uuid("current_price_version_id"),
   pendingPriceVersionId: uuid("pending_price_version_id"),
   pendingPriceRevision: integer("pending_price_revision"),
@@ -273,7 +278,7 @@ export const priceVersionSnapshots = pgTable("price_version_snapshots", {
     .default("PROVIDER_USAGE"),
   rates: jsonb("rates").$type<Pricing["rates"]>().notNull(),
   ceilings: jsonb("ceilings").$type<Record<string, string>>().notNull().default({}),
-  pricingSpec: jsonb("pricing_spec").$type<PricingSpec | null>(),
+  pricingSpec: pricingSpecJsonb("pricing_spec"),
   createdAt: timestamp("created_at", { withTimezone: true, mode: "date" }).notNull().defaultNow(),
 });
 

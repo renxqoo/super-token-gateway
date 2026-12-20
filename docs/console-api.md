@@ -195,6 +195,13 @@ Gateway 私网目录使用 `PUT /internal/v1/billing-accounts`。账单、Outbox
 
 ## 模型市场能力
 
+积分账户在 `GET /api/v1/models` 和 `GET /api/v1/models/:name` 读取 `pricing`，详情的 `pricing_by_operation` 按操作区分报价。Gateway 的 `POST /internal/v1/pricing/point-quotes` 在客户价中计入生效的账户调整、倍率和汇率。固定价格由内部的 `rates` 映射为 `effective_rates`。分档报价的这两个字段均为空对象，另用 `tiered_rates` 表示，每档的 `rates` 都已包含继承的维度。
+
+- `kind=context` 按 `driver` 所列用量之和选择 `min_driver` 不超过总量的最高档，整次请求使用该档费率。12 小时缓存写入已计入写入总量，选档时不重复相加。
+- `kind=image_size` 按 `tiers[].size` 选择 1K、2K 或 4K。以像素指定尺寸时，最长边超过 1536 像素进入 2K，超过 3072 像素进入 4K。
+
+同一操作的可用渠道报价有差异，或计费依赖其他请求属性、累进规则、取整步长或最低和最高收费时，市场不提供估价。实际费用以结算为准。
+
 `GET /api/v1/models` 使用 `capability` 筛选模型能力，接受 `text`、`image`、`audio`、`video`、`music`、`embedding`、`rerank`、`moderation`、`files` 和 `batches`。列表和详情只展示已有生效部署承接的 `operations`，并从中派生去重后的 `capabilities`。管理端创建和发布模型时配置 `operations`，市场能力由系统生成。使用 `operation` 可筛选具体 API 入口。
 
 `POST /admin/v1/models` 创建模型，模型名已存在时返回 409。编辑使用 `PATCH /admin/v1/models/:name`，路径中的模型名采用 URL 编码，模型不存在时返回 404。请求只填写要编辑的字段。展示价通过 `market_price_version_id` 绑定客户价格版本，传 `null` 清除展示价。待 Gateway 确认的编辑保存在一份配置草稿中，市场读取最近一次已确认的资料、操作和展示价。
@@ -261,6 +268,12 @@ Gateway 在一个事务写入模型、全部部署、发布记录和目录纪元
 币种管理单独展示系统内置积分 POINTS，并链接到「商品与定价」中的兑换锚定价。法币的编辑和删除操作只作用于法币目录。
 
 每次写入和对应的审计日志在同一个 Console 数据库事务提交。管理后台的币种选择器支持按代码和名称搜索，值由选择列表确定。币种目录提供通用选项，已经关联到当前账户或配置的历史币种可在对应场景继续使用。币种管理页面通过录入新代码扩充目录。钱包、价卡、账单和历史汇率按各自保存的代码读取，账务金额使用 18 位原子精度。
+
+## 计价模板
+
+`POST /admin/v1/pricing-templates` 创建价卡时，`pricing_spec` 以 JSON 对象提交。上下文分档使用 `cliff`，图片尺寸分档使用 `matrix` 中的 `match.image_size_tier`。创建成功返回 201，响应中的 `pricingSpec` 为已保存的规则，`currentPriceVersionId` 指向网关发布的价格版本。空的 `matrix` 数组会返回 400，修正规则后可用同一模板名重试。
+
+`PATCH /admin/v1/pricing-templates/:id` 省略 `pricing_spec` 会保留原规则，显式传入 `null` 会清除规则。已发布版本保持不变，可用 `GET /admin/v1/pricing-templates/versions/:id` 按版本 ID 查看当时的费率和 `pricing_spec`。
 
 ## 汇率与价格倍率
 

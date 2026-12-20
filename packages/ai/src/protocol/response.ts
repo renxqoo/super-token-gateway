@@ -358,6 +358,11 @@ export function publicUsage(usage: Usage | undefined, target: Protocol): Record<
   const inputDetails = {
     cached_tokens: number(cached),
     ...(usage.cache_write_tokens === undefined ? {} : { cache_write_tokens: number(write) }),
+    ...(usage.cache_write_12h_tokens === undefined
+      ? {}
+      : {
+          cache_write_tokens_details: { ttl_12h_tokens: number(value("cache_write_12h_tokens")) },
+        }),
     ...(usage.audio_input_tokens === undefined
       ? {}
       : { audio_tokens: number(value("audio_input_tokens")) }),

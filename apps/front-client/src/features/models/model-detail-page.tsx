@@ -3,7 +3,6 @@ import { Link } from '@tanstack/react-router'
 import { authApi, marketplaceApi } from '@/api'
 import { protocols, type Protocol } from '@gateway/ai/values'
 import { Terminal } from 'lucide-react'
-import { atomsToDecimal, billingUnitLabel } from '@/lib/money'
 import { generateSdkTabs } from '@/lib/sdk-snippets'
 import { useWorkspace } from '@/hooks/use-workspace'
 import { Badge } from '@/components/ui/badge'
@@ -16,6 +15,7 @@ import { QueryContent } from '@/components/page/query-content'
 import { SectionCard } from '@/components/page/section-card'
 import { modelCapabilityLabels } from './model-capabilities'
 import { ModelCostEstimate } from './model-cost-estimate'
+import { ModelPriceMatrix } from './model-price-matrix'
 
 export function ModelDetailPage({ modelName }: { modelName: string }) {
   const workspace = useWorkspace()
@@ -47,7 +47,7 @@ export function ModelDetailPage({ modelName }: { modelName: string }) {
       title={modelName}
       description='模型规格、实时计费价目、费用估算与多协议 SDK 接入示例。'
       actions={
-        <div className='flex gap-2'>
+        <div className='flex flex-wrap gap-2'>
           <Button variant='outline' asChild>
             <Link to='/models'>返回模型市场</Link>
           </Button>
@@ -76,8 +76,6 @@ export function ModelDetailPage({ modelName }: { modelName: string }) {
           if (videoTab && model.sdk_snippets.video_curl) {
             videoTab.code = model.sdk_snippets.video_curl
           }
-          const effectiveRates = model.pricing?.effective_rates ?? {}
-          const hasPrice = Object.keys(effectiveRates).length > 0
 
           return (
             <>
@@ -129,56 +127,14 @@ export function ModelDetailPage({ modelName }: { modelName: string }) {
                 )}
               </SectionCard>
 
-              <div className='grid items-start gap-6 xl:grid-cols-2'>
-                <SectionCard
-                  title='生效价格矩阵'
-                  description={
-                    !hasPrice
-                      ? '当前账户暂无可显示的价格。'
-                      : model.pricing?.override_applied
-                        ? '已应用当前计费账户专属定价。'
-                        : '当前展示平台标准公开价格。'
-                  }
-                >
-                  <div className='space-y-4'>
-                    {Object.entries(model.pricing_by_operation).map(
-                      ([op, pricing]) => (
-                        <div
-                          key={op}
-                          className='space-y-2 rounded-md border p-3'
-                        >
-                          <div className='flex items-center justify-between'>
-                            <span className='font-medium'>{op}</span>
-                            <Badge variant='outline'>
-                              {billingUnitLabel(pricing.currency)}
-                            </Badge>
-                          </div>
-                          <div className='space-y-1 text-xs'>
-                            {Object.entries(pricing.effective_rates).map(
-                              ([dim, rate]) => (
-                                <div
-                                  key={dim}
-                                  className='flex items-center justify-between font-mono'
-                                >
-                                  <span className='text-muted-foreground'>
-                                    {dim}
-                                  </span>
-                                  <span>
-                                    {atomsToDecimal(rate.numerator)}{' '}
-                                    {billingUnitLabel(pricing.currency)} /{' '}
-                                    {rate.denominator}
-                                  </span>
-                                </div>
-                              )
-                            )}
-                          </div>
-                        </div>
-                      )
-                    )}
-                  </div>
-                </SectionCard>
-
-                <ModelCostEstimate key={model.name} pricing={model.pricing} />
+              <div className='grid grid-cols-1 items-start gap-6 xl:grid-cols-2'>
+                <ModelPriceMatrix
+                  pricingByOperation={model.pricing_by_operation}
+                />
+                <ModelCostEstimate
+                  key={model.name}
+                  pricingByOperation={model.pricing_by_operation}
+                />
               </div>
 
               <SectionCard

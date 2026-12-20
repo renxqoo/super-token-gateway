@@ -1,6 +1,11 @@
 import { dimensions, type Dimension, type Usage } from "@gateway/ai/values";
 import { DomainError } from "./errors.ts";
-import { completeCacheWriteUsage, validatePricing, validateUsage } from "./validation.ts";
+import {
+  partitionLongCacheWrites,
+  completeCacheWriteUsage,
+  validatePricing,
+  validateUsage,
+} from "./validation.ts";
 import type { Pricing } from "./values.ts";
 
 const maxAtoms = 10n ** 38n - 1n;
@@ -21,6 +26,7 @@ export type CompiledPricing = {
   currency: string;
   entries: readonly CompiledRateEntry[];
   allUnitSafe: boolean;
+  pricesLongWrites: boolean;
 };
 
 const compiledPricingByReference = new WeakMap<Pricing, CompiledPricing>();
@@ -84,7 +90,12 @@ export function compilePricing(
       isDecimalDim,
     });
   }
-  return { currency: pricing.currency, entries, allUnitSafe };
+  return {
+    currency: pricing.currency,
+    entries,
+    allUnitSafe,
+    pricesLongWrites: pricing.rates.cache_write_12h_tokens !== undefined,
+  };
 }
 
 export function prepareFlatProviderUsage(usage: Usage, pricing: Pricing): Usage {
@@ -95,6 +106,7 @@ export function prepareFlatProviderUsage(usage: Usage, pricing: Pricing): Usage 
       dimension === "cached_input_tokens" ||
       dimension === "cache_write_tokens" ||
       dimension === "cache_write_5m_tokens" ||
+      dimension === "cache_write_12h_tokens" ||
       dimension === "cache_write_1h_tokens"
     )
       continue;
@@ -114,6 +126,7 @@ export function prepareFlatProviderUsage(usage: Usage, pricing: Pricing): Usage 
 
 export function calculateCompiledCostAtoms(usage: Usage, compiled: CompiledPricing): bigint {
   validateUsage(usage);
+  if (compiled.pricesLongWrites) usage = partitionLongCacheWrites(usage);
   const entries = compiled.entries;
   const len = entries.length;
   if (compiled.allUnitSafe) {

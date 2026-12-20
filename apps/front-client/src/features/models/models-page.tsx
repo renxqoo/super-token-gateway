@@ -28,6 +28,7 @@ import {
 import { PageLayout } from '@/components/page/page-layout'
 import { QueryContent } from '@/components/page/query-content'
 import { modelCapabilityLabels } from './model-capabilities'
+import { rateTables } from './model-pricing'
 
 function formatPriceNumber(value: number) {
   if (value >= 1) return value.toFixed(2)
@@ -48,19 +49,31 @@ function ratePerUnit(
   return (perAtom / den) * scale
 }
 
-function perMillionPrice(
+function priceRange(
   model: MarketplaceModel,
-  dimension: 'input_tokens' | 'output_tokens'
+  dimension: string,
+  scale = 1_000_000
 ) {
-  const rate = model.pricing?.effective_rates?.[dimension]
-  if (!rate) return null
-  return ratePerUnit(rate, 1_000_000)
+  if (!model.pricing) return null
+  const values = rateTables(model.pricing).flatMap((rates) => {
+    const rate = rates[dimension]
+    const value = rate && ratePerUnit(rate, scale)
+    return value == null ? [] : [value]
+  })
+  if (!values.length) return null
+  const min = Math.min(...values)
+  const max = Math.max(...values)
+  const low = formatPriceNumber(min)
+  const high = formatPriceNumber(max)
+  return { min, label: low === high ? low : `${low}–${high}` }
 }
 
-function formatPerMillion(value: number | null, currency?: string) {
-  if (value === null) return '—'
-  const num = formatPriceNumber(value)
-  return `${num} ${currency ? billingUnitLabel(currency) : ''}/1M`.trim()
+function formatPerMillion(
+  range: ReturnType<typeof priceRange>,
+  currency?: string
+) {
+  if (!range) return '—'
+  return `${range.label} ${currency ? billingUnitLabel(currency) : ''}/1M`.trim()
 }
 
 const nonTokenDimensions: {
@@ -99,14 +112,11 @@ function summarizeNonTokenPricing(model: MarketplaceModel) {
   const currency = model.pricing?.currency
   const unitText = currency ? billingUnitLabel(currency) : ''
   for (const dim of nonTokenDimensions) {
-    const rate = rates[dim.key]
-    if (!rate) continue
-    const value = ratePerUnit(rate, dim.scale)
-    if (value === null) continue
+    const range = priceRange(model, dim.key, dim.scale)
+    if (!range) continue
     return {
       modeLabel: dim.modeLabel,
-      priceText:
-        `${formatPriceNumber(value)} ${unitText}/${dim.unitLabel}`.trim(),
+      priceText: `${range.label} ${unitText}/${dim.unitLabel}`.trim(),
     }
   }
   const fallbackEntry = Object.entries(rates).find(
@@ -174,9 +184,9 @@ export function ModelsPage() {
     return [...list].sort((a, b) => {
       if (sortBy === 'price_asc') {
         const pa =
-          perMillionPrice(a, 'input_tokens') ?? Number.POSITIVE_INFINITY
+          priceRange(a, 'input_tokens')?.min ?? Number.POSITIVE_INFINITY
         const pb =
-          perMillionPrice(b, 'input_tokens') ?? Number.POSITIVE_INFINITY
+          priceRange(b, 'input_tokens')?.min ?? Number.POSITIVE_INFINITY
         return pa - pb
       }
       if (sortBy === 'context_desc') {
@@ -253,8 +263,8 @@ export function ModelsPage() {
           ) : (
             <div className='grid gap-4 md:grid-cols-2 xl:grid-cols-3'>
               {filtered.map((model) => {
-                const inputP = perMillionPrice(model, 'input_tokens')
-                const outputP = perMillionPrice(model, 'output_tokens')
+                const inputP = priceRange(model, 'input_tokens')
+                const outputP = priceRange(model, 'output_tokens')
                 const nonTokenPricing =
                   inputP === null && outputP === null
                     ? summarizeNonTokenPricing(model)
@@ -276,6 +286,13 @@ export function ModelsPage() {
                           {model.provider_brand}
                         </Badge>
                       </div>
+                      {model.pricing?.tiered_rates && (
+                        <Badge variant='secondary'>
+                          {model.pricing.tiered_rates.kind === 'image_size'
+                            ? '按图片尺寸分档'
+                            : '按上下文分档'}
+                        </Badge>
+                      )}
                       {Boolean(model.pricing?.override_applied) && (
                         <div>
                           <Badge variant='secondary' className='gap-1'>
@@ -290,7 +307,7 @@ export function ModelsPage() {
                           {model.description}
                         </p>
                       )}
-                      <div className='grid grid-cols-2 gap-2 rounded-md bg-muted/40 p-2.5 text-xs'>
+                      <div className='grid grid-cols-2 gap-2 rounded-md bg-muted/40 p-2.5 text-xs wrap-anywhere'>
                         {nonTokenPricing ? (
                           <>
                             <div>

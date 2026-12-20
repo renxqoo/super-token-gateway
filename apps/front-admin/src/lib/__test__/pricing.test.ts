@@ -54,6 +54,13 @@ describe('pricing rows', () => {
     ).toBe(true)
   })
 
+  it('requires the total rate for the 12h subset and allows both together', () => {
+    const long = { ...perMillion, dimension: 'cache_write_12h_tokens' }
+    const total = { ...perMillion, dimension: 'cache_write_tokens' }
+    expect(rateRowsSchema.safeParse([long]).success).toBe(false)
+    expect(rateRowsSchema.safeParse([total, long]).success).toBe(true)
+  })
+
   it.each([
     ['0.5', true],
     ['-1', false],

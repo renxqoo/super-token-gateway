@@ -31,6 +31,19 @@ export type CliffRule = {
   tiers: readonly CliffTier[];
 };
 
+export type TieredRates =
+  | {
+      kind: "context";
+      driver: readonly Dimension[];
+      tiers: { min_driver: string; rates: Pricing["rates"] }[];
+    }
+  | { kind: "image_size"; tiers: { size: "1K" | "2K" | "4K"; rates: Pricing["rates"] }[] };
+
+export type PointQuote = {
+  rates: Pricing["rates"];
+  tiered_rates?: TieredRates;
+};
+
 export type ProgressiveBand = {
   up_to: string | null;
   rate: Rational;

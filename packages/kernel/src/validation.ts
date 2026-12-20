@@ -30,7 +30,7 @@ export function completeCacheWriteUsage(
   const total = usage.cache_write_tokens;
   const write5m = usage.cache_write_5m_tokens;
   const write1h = usage.cache_write_1h_tokens;
-  if (!cacheWritePartitionMatches(total, write5m, write1h)) {
+  if (!cacheWritePartitionMatches(total, write5m, write1h, usage.cache_write_12h_tokens)) {
     throw new DomainError("usage_alias_conflict", "Provider cache write partitions disagree");
   }
   if (total === "0" || (total === undefined && write5m === undefined && write1h === undefined))
@@ -53,6 +53,19 @@ export function completeCacheWriteUsage(
   return usage;
 }
 
+export function partitionLongCacheWrites(usage: Usage): Usage {
+  if (usage.cache_write_12h_tokens === undefined || usage.cache_write_12h_tokens === "0")
+    return usage;
+  if (usage.cache_write_tokens === undefined)
+    throw new DomainError("invalid_upstream_usage", "Missing total cache writes for 12h usage");
+  return {
+    ...usage,
+    cache_write_tokens: (
+      BigInt(usage.cache_write_tokens) - BigInt(usage.cache_write_12h_tokens)
+    ).toString(),
+  };
+}
+
 export function validateUsage(usage: Usage): void {
   const obj = usage as Record<string, unknown>;
   for (const key in obj) {
@@ -72,6 +85,7 @@ export function validateUsage(usage: Usage): void {
       usage.cache_write_tokens,
       usage.cache_write_5m_tokens,
       usage.cache_write_1h_tokens,
+      usage.cache_write_12h_tokens,
     )
   )
     throw new TypeError("Provider cache write partitions disagree");
@@ -99,6 +113,8 @@ export function validatePricing(pricing: Pricing, derivedRates = false): void {
     )
       throw new TypeError("Invalid exact rational rate");
   }
+  if (pricing.rates.cache_write_12h_tokens && !pricing.rates.cache_write_tokens)
+    throw new TypeError("12h cache write rates require a total cache write rate");
   if (
     pricing.rates.cache_write_tokens &&
     (pricing.rates.cache_write_5m_tokens || pricing.rates.cache_write_1h_tokens)

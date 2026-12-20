@@ -3,6 +3,7 @@ import {
   type ModelCapability,
   type PlaygroundOperation,
 } from '@gateway/ai/values'
+import type { TieredRates } from '@gateway/kernel'
 import { http } from './client'
 import { segment, type JsonObject, type Rates } from './shared'
 
@@ -19,6 +20,7 @@ export type MarketplacePricing = {
   list_rates: Rates
   list_currency?: string
   effective_rates: Rates
+  tiered_rates?: TieredRates
   override_applied: MarketplaceOverrideApplied | null
 }
 

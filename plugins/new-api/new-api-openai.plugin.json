@@ -1,0 +1,62 @@
+{
+  "name": "new-api-openai",
+  "version": "1.2.0",
+  "capability": "PROVIDER",
+  "kind": "DECLARATIVE",
+  "provider_config": {
+    "base_dialect": "openai_chat",
+    "usage_dialect": "openai",
+    "stream_framing": "sse",
+    "auth": { "scheme": "bearer" },
+    "include_stream_usage_option": true,
+    "usage_cache_partition": {
+      "hit_field": "prompt_tokens_details.cached_tokens",
+      "writes": {
+        "total_fields": [
+          "prompt_tokens_details.cache_write_tokens",
+          "input_tokens_details.cache_write_tokens"
+        ]
+      }
+    },
+    "endpoints": {
+      "chat": { "path": "/v1/chat/completions" },
+      "responses": { "path": "/v1/responses" },
+      "embeddings": { "path": "/v1/embeddings" },
+      "moderations": { "path": "/v1/moderations" },
+      "completions": { "path": "/v1/completions" },
+      "images": { "path": "/v1/images/generations" },
+      "image_edits": { "path": "/v1/images/edits" },
+      "speech": { "path": "/v1/audio/speech" },
+      "transcription": { "path": "/v1/audio/transcriptions" },
+      "translation": { "path": "/v1/audio/translations" },
+      "default": { "path": "/v1/chat/completions" }
+    },
+    "model_profiles": {
+      "*": {
+        "input_image_tokens": {
+          "chat": { "max_tokens_per_image": 36000 },
+          "responses": { "max_tokens_per_image": 36000 }
+        }
+      }
+    },
+    "request_rules": [
+      {
+        "match": { "upstream_model": "gpt-6-sol" },
+        "body_transforms": [
+          { "op": "drop", "path": "temperature" },
+          { "op": "drop", "path": "top_p" }
+        ]
+      }
+    ],
+    "error_rules": [
+      {
+        "when_http_status": [404, 503],
+        "path": "error.code",
+        "equals": "model_not_found",
+        "retry_kind": "model_unavailable",
+        "health_scope": "route",
+        "message_path": "error.message"
+      }
+    ]
+  }
+}

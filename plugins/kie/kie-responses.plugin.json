@@ -1,0 +1,78 @@
+{
+  "name": "kie-responses",
+  "version": "1.2.0",
+  "capability": "PROVIDER",
+  "kind": "DECLARATIVE",
+  "provider_config": {
+    "base_dialect": "openai_responses",
+    "usage_dialect": "openai",
+    "stream_framing": "sse",
+    "auth": { "scheme": "bearer" },
+    "usage_cache_partition": {
+      "hit_field": "input_tokens_details.cached_tokens",
+      "writes": {
+        "total_fields": [
+          "input_tokens_details.cache_write_tokens",
+          "prompt_tokens_details.cache_write_tokens"
+        ]
+      }
+    },
+    "endpoints": {
+      "responses": { "path": "/v1/responses" },
+      "chat": { "path": "/v1/responses" },
+      "messages": { "path": "/v1/responses" },
+      "gemini": { "path": "/v1/responses" },
+      "default": { "path": "/v1/responses" }
+    },
+    "model_profiles": {
+      "*": {
+        "input_image_tokens": {
+          "responses": { "max_tokens_per_image": 36000 }
+        }
+      }
+    },
+    "request_rules": [
+      {
+        "match": { "upstream_model": "gpt-6-sol" },
+        "body_transforms": [
+          { "op": "drop", "path": "temperature" },
+          { "op": "drop", "path": "top_p" }
+        ]
+      }
+    ],
+    "error_rules": [
+      {
+        "when_http_status": [200],
+        "path": "code",
+        "in": [429],
+        "retry_kind": "rate_limit",
+        "http_status": 429,
+        "message_path": "msg"
+      },
+      {
+        "when_http_status": [200],
+        "path": "code",
+        "in": [401, 402, 403],
+        "retry_kind": "auth_error",
+        "http_status": 502,
+        "message_path": "msg"
+      },
+      {
+        "when_http_status": [200],
+        "path": "code",
+        "in": [500, 502, 503, 504],
+        "retry_kind": "retryable",
+        "http_status": 502,
+        "message_path": "msg"
+      },
+      {
+        "when_http_status": [200],
+        "path": "code",
+        "not_equals": 200,
+        "retry_kind": "client_error",
+        "http_status": 400,
+        "message_path": "msg"
+      }
+    ]
+  }
+}
