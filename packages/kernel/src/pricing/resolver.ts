@@ -439,13 +439,15 @@ function applyLayerModifiers(
   return { exactCardMod: bestExactCard, multiplier: multFactor, applied };
 }
 
+export type PricingResolutionOptions = { requireUniformRates?: boolean | "per_image_size" };
+
 function resolveFromBaseCard(
   plan: CompiledRatingPlan,
   baseCard: RateCard,
   initialFx: CompiledFxRate | null,
   context: PricingContext,
   ratedAtMs: number,
-  requireUniformRates = false,
+  requireUniformRates: PricingResolutionOptions["requireUniformRates"] = false,
 ): PricingSnapshot {
   let activeCard = baseCard;
   let activeFx = initialFx;
@@ -462,7 +464,7 @@ function resolveFromBaseCard(
       if (mod.raw.rate_card?.currency === SERVICE_POINTS && context.currency !== SERVICE_POINTS) {
         continue;
       }
-      if (!modifierMatches(mod, context, ratedAtMs, requireUniformRates)) continue;
+      if (!modifierMatches(mod, context, ratedAtMs, Boolean(requireUniformRates))) continue;
       if (mod.raw.layer === "PRODUCT") productMods.push(mod);
       else commercialMods.push(mod);
     }
@@ -496,7 +498,22 @@ function resolveFromBaseCard(
   }
 
   if (requireUniformRates && activeCard.matrix?.length) {
-    throw new DomainError("non_uniform_pricing", "A price matrix depends on request attributes");
+    const bySize =
+      requireUniformRates === "per_image_size" &&
+      context.attrs?.size !== undefined &&
+      activeCard.matrix.every(
+        ({ match }) => Object.keys(match).length === 1 && Object.hasOwn(match, "image_size_tier"),
+      );
+    if (
+      !bySize ||
+      activeCard.cliff ||
+      (Object.keys(activeCard.rates).length === 0 &&
+        !activeCard.matrix.some(
+          ({ match }) => match.image_size_tier === imageSizeTier(context.attrs?.size),
+        ))
+    ) {
+      throw new DomainError("non_uniform_pricing", "A price matrix depends on request attributes");
+    }
   }
   const matrixApplied = applyMatrix(activeCard, context.attrs);
   const effectiveCard = matrixApplied.card;
@@ -536,7 +553,7 @@ export function resolvePricingSnapshotForCard(
   plan: CompiledRatingPlan,
   baseCard: RateCard,
   context: PricingContext,
-  options?: { requireUniformRates?: boolean },
+  options?: PricingResolutionOptions,
 ): PricingSnapshot {
   if (baseCard.side !== context.side) {
     throw new DomainError(

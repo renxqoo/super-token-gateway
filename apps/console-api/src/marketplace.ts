@@ -7,6 +7,8 @@ import {
   SERVICE_POINTS,
   type AccountPricingOverrideCandidate,
   type Pricing,
+  type PointQuote,
+  type TieredRates,
 } from "@gateway/kernel";
 import { buildPlaygroundCurl } from "@gateway/ai/playground";
 import { publicApiKeyHeaders, publicInferencePath } from "@gateway/contracts";
@@ -102,11 +104,11 @@ export async function readPointQuotes(
   currency: string | undefined,
   accountId?: string,
 ) {
-  const quotes = new Map<string, Pricing["rates"]>();
+  const quotes = new Map<string, PointQuote>();
   if (currency !== SERVICE_POINTS) return quotes;
   for (let offset = 0; offset < models.length; offset += 200) {
     const { items } = await gateway.ext.pointQuotes(models.slice(offset, offset + 200), accountId);
-    for (const item of items) quotes.set(`${item.model}\0${item.operation}`, item.rates);
+    for (const item of items) quotes.set(`${item.model}\0${item.operation}`, item);
   }
   return quotes;
 }
@@ -116,6 +118,7 @@ type EffectiveMarketplacePricing = {
   list_currency: string;
   list_rates: Pricing["rates"];
   effective_rates: Pricing["rates"];
+  tiered_rates?: TieredRates;
   override_applied: {
     id: string;
     override_kind: "EXACT_PRICE" | "MULTIPLIER";
@@ -133,14 +136,15 @@ export function resolveMarketplacePricing(input: {
   listRates: Pricing["rates"];
   overrides: readonly MarketplaceOverrideRow[];
   exactPricesById: ReadonlyMap<string, MarketplacePriceSnapshot>;
-  pointQuote?: Pricing["rates"] | undefined;
+  pointQuote?: PointQuote | undefined;
 }): EffectiveMarketplacePricing {
   if (input.accountCurrency === SERVICE_POINTS) {
     return {
       currency: SERVICE_POINTS,
       list_currency: input.currency,
       list_rates: input.listRates,
-      effective_rates: input.pointQuote ?? {},
+      effective_rates: input.pointQuote?.rates ?? {},
+      ...(input.pointQuote?.tiered_rates ? { tiered_rates: input.pointQuote.tiered_rates } : {}),
       override_applied: null,
     };
   }

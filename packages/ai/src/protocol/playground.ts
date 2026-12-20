@@ -188,6 +188,17 @@ export function readPlaygroundResponse(
     return joinText(texts, thoughts);
   }
   if (operation === "gemini") return geminiText(body);
+  if (operation === "images") {
+    const summary = JSON.stringify(
+      body,
+      (key, value: unknown) =>
+        typeof value === "string" && (key === "b64_json" || /^data:image\//i.test(value))
+          ? "[图片数据已省略]"
+          : value,
+      2,
+    );
+    return { text: summary, reasoning: "" };
+  }
   return { text: JSON.stringify(body, null, 2), reasoning: "" };
 }
 

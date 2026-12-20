@@ -372,7 +372,7 @@ function AccountPlayground({
           </AlertDescription>
         </Alert>
       )}
-      <div className='grid items-start gap-6 lg:grid-cols-[380px_minmax(0,1fr)]'>
+      <div className='grid grid-cols-1 items-start gap-6 lg:grid-cols-[380px_minmax(0,1fr)]'>
         <SectionCard title='参数配置' className='min-w-0'>
           <div className='grid min-w-0 gap-3'>
             <div className='grid min-w-0 gap-1.5'>
@@ -611,8 +611,8 @@ function AccountPlayground({
           <div
             className={
               compareMode && canStream
-                ? 'grid gap-4 md:grid-cols-2'
-                : 'grid gap-4'
+                ? 'grid grid-cols-1 gap-4 md:grid-cols-2'
+                : 'grid grid-cols-1 gap-4'
             }
           >
             {[
@@ -632,7 +632,11 @@ function AccountPlayground({
                   ]
                 : []),
             ].map(({ title, result }) => (
-              <SectionCard key={title} title={title}>
+              <SectionCard
+                key={title}
+                title={title}
+                className='min-w-0 wrap-anywhere'
+              >
                 <div className='space-y-3'>
                   <div className='flex flex-wrap gap-1.5'>
                     {result.ttftMs !== undefined && (
@@ -644,7 +648,12 @@ function AccountPlayground({
                       </Badge>
                     )}
                     {result.routedModel && (
-                      <Badge variant='secondary'>{result.routedModel}</Badge>
+                      <Badge
+                        variant='secondary'
+                        className='max-w-full whitespace-normal'
+                      >
+                        {result.routedModel}
+                      </Badge>
                     )}
                     {result.cost && (
                       <Badge variant='outline'>费用 {result.cost}</Badge>
@@ -674,7 +683,7 @@ function AccountPlayground({
                     </details>
                   )}
                   {result.imageUrls && result.imageUrls.length > 0 && (
-                    <div className='grid gap-3 sm:grid-cols-2'>
+                    <div className='grid grid-cols-1 gap-3 sm:grid-cols-2'>
                       {result.imageUrls.map((url, idx) => (
                         <img
                           key={idx}

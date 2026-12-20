@@ -17,7 +17,7 @@ import {
   incompatibleGatewayConsoleApi,
   providerBalanceResponseSchema,
 } from "@gateway/contracts";
-import type { Pricing } from "@gateway/kernel";
+import type { PointQuote } from "@gateway/kernel";
 
 type WalletLotBalance = {
   id: string;
@@ -282,7 +282,7 @@ export function createGatewayExtensionsClient(gateway: GatewayClient) {
     },
     pointQuotes(models: string[], billingAccountId?: string) {
       return gateway.request<{
-        items: { model: string; operation: string; rates: Pricing["rates"] }[];
+        items: (PointQuote & { model: string; operation: string })[];
       }>("auditor", "POST", "/internal/v1/pricing/point-quotes", {
         models,
         ...(billingAccountId ? { billing_account_id: billingAccountId } : {}),

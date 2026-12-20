@@ -326,6 +326,26 @@ test.each(["images", "speech"] as const)(
   },
 );
 
+test("symptom: image previews duplicate inline binary data in the Playground output", async () => {
+  const inline = "data:image/jpeg;base64,QUJD";
+  const body = {
+    data: [{ b64_json: "REVG", revised_prompt: "a lighthouse" }, { url: inline }],
+    created: 123,
+  };
+  const result = await runPlayground({
+    ...invocation,
+    operation: "images",
+    async send() {
+      return Response.json(body);
+    },
+  });
+  expect(result.imageUrls).toEqual(["data:image/png;base64,REVG", inline]);
+  expect(result.raw).toEqual(body);
+  expect(result.text).toContain("a lighthouse");
+  expect(result.text).not.toContain("REVG");
+  expect(result.text).not.toContain("QUJD");
+});
+
 test("symptom: a timed-out unary Playground request publishes a late response", async () => {
   const deadline = new AbortController();
   const timeout = spyOn(AbortSignal, "timeout").mockReturnValueOnce(deadline.signal);

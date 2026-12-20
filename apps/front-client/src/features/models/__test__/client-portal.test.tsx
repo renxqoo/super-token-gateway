@@ -1,8 +1,10 @@
 import { authApi } from '@/api'
+import '@/styles/index.css'
 import { clientServer, testSession } from '@/test-utils/client-server'
 import { renderApp } from '@/test-utils/render-app'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { userEvent } from 'vitest/browser'
+import type { TieredRates } from '@gateway/kernel'
+import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
+import { page, userEvent } from 'vitest/browser'
 import { useAuthStore } from '@/stores/auth-store'
 import { useWorkspaceStore } from '@/stores/workspace-store'
 
@@ -14,7 +16,7 @@ vi.mock('@/api/client', async () => {
 const orgId = '20000000-0000-4000-8000-000000000001'
 const acctId = '30000000-0000-4000-8000-000000000001'
 
-function seedWorkspace() {
+function seedWorkspace(currency = 'USD') {
   useAuthStore.getState().setSession(testSession)
   useWorkspaceStore.getState().setOrg(orgId, acctId)
   clientServer.on('GET /orgs', () => ({
@@ -40,7 +42,7 @@ function seedWorkspace() {
           id: acctId,
           orgId,
           name: 'Default Wallet',
-          currency: 'USD',
+          currency,
           rpm: 600,
           tpm: 1_000_000,
           concurrency: 20,
@@ -57,7 +59,7 @@ function seedWorkspace() {
   clientServer.on(`GET /billing-accounts/${acctId}/wallet`, () => ({
     body: {
       billing_account_id: acctId,
-      currency: 'USD',
+      currency,
       available_atoms: '50000000000000000000',
       reserved_atoms: '0',
       spent_atoms: '12500000000000000000',
@@ -123,6 +125,49 @@ function seedModelCatalog(models: string[]) {
   }))
 }
 
+async function setViewport(width: number, height: number) {
+  const { innerWidth, innerHeight } = window
+  onTestFinished(async () => {
+    await page.viewport(innerWidth, innerHeight)
+  })
+  await page.viewport(width, height)
+}
+
+function seedTieredModel(
+  operation: 'chat' | 'images',
+  tiered_rates: TieredRates
+) {
+  seedWorkspace('POINTS')
+  const pricing = {
+    currency: 'POINTS',
+    list_rates: {},
+    effective_rates: {},
+    tiered_rates,
+    override_applied: null,
+  }
+  const model = {
+    name: 'tiered',
+    display_name: 'Tiered model',
+    provider_brand: 'Test',
+    description: '',
+    operations: [operation],
+    capabilities: [operation === 'images' ? 'image' : 'text'],
+    tags: [],
+    pricing,
+  }
+  clientServer.on('GET /models', () => ({ body: { items: [model], total: 1 } }))
+  clientServer.on('GET /models/tiered', () => ({
+    body: {
+      ...model,
+      pricing_by_operation: { [operation]: pricing },
+      sdk_snippets: {},
+    },
+  }))
+  clientServer.on('GET /models/tiered/endpoints', () => ({
+    body: { endpoints: [] },
+  }))
+}
+
 beforeEach(() => {
   clientServer.reset()
   useAuthStore.getState().clear()
@@ -130,6 +175,87 @@ beforeEach(() => {
 })
 
 describe('front-client portal flows', () => {
+  it.each([390, 1440])(
+    'symptom: image payloads and long metadata overflow the Playground result at %i px',
+    async (width) => {
+      await setViewport(width, 900)
+      seedModelCatalog(['image-only', 'chat'])
+      const canvas = document.createElement('canvas')
+      const png = canvas.toDataURL()
+      const metadata = 'caption'.repeat(250)
+      const stub = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+        Response.json({
+          data: [{ b64_json: png.split(',')[1], revised_prompt: metadata }],
+        })
+      )
+      try {
+        const { screen } = await renderApp(
+          '/playground?model=image-only&operation=images'
+        )
+        await userEvent.fill(screen.getByLabelText('用户输入'), '生成图像')
+        await userEvent.click(screen.getByRole('button', { name: '发送请求' }))
+        const preview = screen.getByRole('img', { name: '生成图像 1' })
+        await expect.element(preview).toHaveAttribute('src', png)
+        await expect
+          .element(screen.getByText(metadata, { exact: false }))
+          .toBeVisible()
+        expect.soft(document.body.textContent).not.toContain(png.split(',')[1])
+        expect(document.body.scrollWidth).toBeLessThanOrEqual(width)
+        const protocol = screen.getByRole('combobox', { name: '协议 / 模态' })
+        await userEvent.click(protocol)
+        await userEvent.click(
+          screen.getByRole('option', { name: /OpenAI Chat/ })
+        )
+        await expect.element(protocol).toHaveTextContent(/OpenAI Chat/)
+        expect(document.body.scrollWidth).toBeLessThanOrEqual(width)
+      } finally {
+        stub.mockRestore()
+      }
+    }
+  )
+
+  it('symptom: consumption rankings push the mobile overview beyond the viewport', async () => {
+    seedWorkspace()
+    const usage = `GET /billing-accounts/${acctId}/usage`
+    const summary = {
+      currency: 'USD',
+      request_count: 27,
+      customer_atoms: '1234567890123456789000',
+      input_tokens: 100,
+      output_tokens: 50,
+      cached_input_tokens: 10,
+      reasoning_tokens: 20,
+    }
+    clientServer.on(`${usage}/summary`, () => ({ body: summary }))
+    clientServer.on(`${usage}/timeseries`, () => ({
+      body: { currency: 'USD', granularity: 'hour', items: [] },
+    }))
+    const model = 'vision-model-with-a-long-release-name-2026'
+    const key = 'development-key-for-an-application-2026'
+    clientServer.on(`${usage}/by-model`, () => ({
+      body: {
+        currency: 'USD',
+        items: [{ ...summary, model, operation: 'images' }],
+      },
+    }))
+    clientServer.on(`${usage}/by-key`, () => ({
+      body: {
+        currency: 'USD',
+        items: [{ ...summary, key_name: key, key_prefix: 'sk-example' }],
+      },
+    }))
+    await setViewport(390, 844)
+    const { screen } = await renderApp('/')
+    for (const name of [model, key]) {
+      const item = screen.getByText(name, { exact: true })
+      await expect.element(item).toBeVisible()
+      expect
+        .soft(item.element().getBoundingClientRect().right)
+        .toBeLessThanOrEqual(390)
+    }
+    expect(document.body.scrollWidth).toBeLessThanOrEqual(390)
+  })
+
   it.each([200, 401])(
     'symptom: an HTTP %i response from the previous login is consumed after switching sessions',
     async (status) => {
@@ -360,6 +486,104 @@ describe('front-client portal flows', () => {
         .toBeVisible()
     }
   )
+
+  it('symptom: context prices disappear and cache writes select the wrong point tier', async () => {
+    await setViewport(1440, 1000)
+    const rate = (points: number) => ({
+      numerator: `${points}000000000000`,
+      denominator: '1',
+    })
+    const rates = {
+      input_tokens: rate(1),
+      output_tokens: rate(2),
+      cached_input_tokens: rate(1),
+      cache_write_tokens: rate(3),
+      cache_write_12h_tokens: rate(5),
+    }
+    seedTieredModel('chat', {
+      kind: 'context',
+      driver: ['input_tokens', 'cached_input_tokens', 'cache_write_tokens'],
+      tiers: [
+        { min_driver: '0', rates },
+        {
+          min_driver: '100011',
+          rates: { ...rates, input_tokens: rate(4), output_tokens: rate(6) },
+        },
+      ],
+    })
+    const { screen } = await renderApp('/models')
+    await expect.element(screen.getByText('Tiered model')).toBeVisible()
+    expect.soft(document.body.textContent).toContain('1.00–4.00 积分/1M')
+    await userEvent.click(screen.getByRole('link', { name: /详情与 SDK/ }))
+    await expect.element(screen.getByText('实时成本估算器')).toBeVisible()
+    await expect
+      .element(screen.getByRole('heading', { name: /≤ 100,010 Token/ }))
+      .toBeVisible()
+    await expect
+      .element(screen.getByRole('heading', { name: /≥ 100,011 Token/ }))
+      .toBeVisible()
+    await expect
+      .element(screen.getByText('6 积分 / 1M', { exact: true }))
+      .toBeVisible()
+    await userEvent.fill(screen.getByLabelText('缓存命中 Token 数'), '4')
+    await userEvent.fill(screen.getByLabelText('缓存写入总 Token 数'), '6')
+    await userEvent.fill(
+      screen.getByLabelText('其中 12 小时缓存写入 Token 数'),
+      '2'
+    )
+    await expect
+      .element(screen.getByText('0.140026 积分', { exact: true }))
+      .toBeVisible()
+    await userEvent.fill(screen.getByLabelText('缓存命中 Token 数'), '5')
+    await expect
+      .element(screen.getByText('0.520027 积分', { exact: true }))
+      .toBeVisible()
+    await userEvent.fill(
+      screen.getByLabelText('其中 12 小时缓存写入 Token 数'),
+      '7'
+    )
+    await expect.element(screen.getByText('请输入有效的用量')).toBeVisible()
+  })
+
+  it('symptom: image size prices are missing in the marketplace and cost estimator', async () => {
+    const tier = (size: '1K' | '2K' | '4K', points: number) => ({
+      size,
+      rates: {
+        images: { numerator: `${points}000000000000000000`, denominator: '1' },
+      },
+    })
+    seedTieredModel('images', {
+      kind: 'image_size',
+      tiers: [tier('1K', 2), tier('2K', 5), tier('4K', 8)],
+    })
+    const { screen } = await renderApp('/models')
+    await expect.element(screen.getByText('Tiered model')).toBeVisible()
+    expect.soft(document.body.textContent).toContain('2.00–8.00 积分/张')
+    await userEvent.click(screen.getByRole('link', { name: /详情与 SDK/ }))
+    await expect.element(screen.getByText('实时成本估算器')).toBeVisible()
+    await expect
+      .element(screen.getByRole('heading', { name: '4K', exact: true }))
+      .toBeVisible()
+    await expect
+      .element(screen.getByText('8 积分 / 张', { exact: true }))
+      .toBeVisible()
+    await expect
+      .element(screen.getByText('2 积分', { exact: true }))
+      .toBeVisible()
+    await userEvent.fill(screen.getByLabelText('图像数量'), '3')
+    for (const [size, expected] of [
+      ['2K', '15 积分'],
+      ['4K', '24 积分'],
+      ['1K', '6 积分'],
+    ]) {
+      await userEvent.click(
+        screen.getByRole('button', { name: size, exact: true })
+      )
+      await expect
+        .element(screen.getByText(expected, { exact: true }))
+        .toBeVisible()
+    }
+  })
 
   it('creates an API key with rpm/tpm/tags and reveals the one-time secret', async () => {
     seedWorkspace()
@@ -739,6 +963,7 @@ describe('front-client portal flows', () => {
   )
 
   it('symptom: changing billing accounts forwards previous history and a manually entered key', async () => {
+    await setViewport(1280, 900)
     seedPlayground()
     const nextAccount = '30000000-0000-4000-8000-000000000002'
     clientServer.on(`GET /orgs/${orgId}/billing-accounts`, () => ({

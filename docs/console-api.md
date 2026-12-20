@@ -195,6 +195,13 @@ Gateway 私网目录使用 `PUT /internal/v1/billing-accounts`。账单、Outbox
 
 ## 模型市场能力
 
+积分账户在 `GET /api/v1/models` 和 `GET /api/v1/models/:name` 读取 `pricing`，详情的 `pricing_by_operation` 按操作区分报价。Gateway 的 `POST /internal/v1/pricing/point-quotes` 在客户价中计入生效的账户调整、倍率和汇率。固定价格由内部的 `rates` 映射为 `effective_rates`。分档报价的这两个字段均为空对象，另用 `tiered_rates` 表示，每档的 `rates` 都已包含继承的维度。
+
+- `kind=context` 按 `driver` 所列用量之和选择 `min_driver` 不超过总量的最高档，整次请求使用该档费率。12 小时缓存写入已计入写入总量，选档时不重复相加。
+- `kind=image_size` 按 `tiers[].size` 选择 1K、2K 或 4K。以像素指定尺寸时，最长边超过 1536 像素进入 2K，超过 3072 像素进入 4K。
+
+同一操作的可用渠道报价有差异，或计费依赖其他请求属性、累进规则、取整步长或最低和最高收费时，市场不提供估价。实际费用以结算为准。
+
 `GET /api/v1/models` 使用 `capability` 筛选模型能力，接受 `text`、`image`、`audio`、`video`、`music`、`embedding`、`rerank`、`moderation`、`files` 和 `batches`。列表和详情只展示已有生效部署承接的 `operations`，并从中派生去重后的 `capabilities`。管理端创建和发布模型时配置 `operations`，市场能力由系统生成。使用 `operation` 可筛选具体 API 入口。
 
 `POST /admin/v1/models` 创建模型，模型名已存在时返回 409。编辑使用 `PATCH /admin/v1/models/:name`，路径中的模型名采用 URL 编码，模型不存在时返回 404。请求只填写要编辑的字段。展示价通过 `market_price_version_id` 绑定客户价格版本，传 `null` 清除展示价。待 Gateway 确认的编辑保存在一份配置草稿中，市场读取最近一次已确认的资料、操作和展示价。

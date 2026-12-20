@@ -12,6 +12,7 @@ import {
   type FxRateVersion,
   type PriceModifier,
   type PricingContext,
+  type PricingResolutionOptions,
   type PricingSnapshot,
   type RateCard,
 } from "@gateway/kernel";
@@ -476,7 +477,7 @@ export function resolveCustomerPricingSnapshot(
   basePrice: PriceVersionRecord,
   context: PricingContext,
   accountPrice?: EffectiveCustomerPrice,
-  options?: { requireUniformRates?: boolean },
+  options?: PricingResolutionOptions,
 ): { snapshot: PricingSnapshot; overrideApplied: boolean } {
   if (accountPrice?.overrideId && accountPrice.discountNumerator === null) {
     if (hasPricingModifiers(plan, "CUSTOMER", context.model)) {
