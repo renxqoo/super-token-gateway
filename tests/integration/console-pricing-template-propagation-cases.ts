@@ -8,6 +8,130 @@ import {
 } from "./console-sync-fixture.ts";
 
 export function registerPricingTemplatePropagationCases() {
+  const templates = "/admin/v1/pricing-templates";
+  const imagePrice = {
+    side: "CUSTOMER",
+    currency: "POINTS",
+    rates: { images: { numerator: "2", denominator: "1" } },
+    ceilings: { images: "5" },
+  };
+  const imageSpec = {
+    matrix: [
+      { match: { image_size_tier: "2K" }, rates: { images: { numerator: "3", denominator: "1" } } },
+      { match: { image_size_tier: "4K" }, rates: { images: { numerator: "8", denominator: "1" } } },
+    ],
+  };
+
+  test("symptom: creating an image pricing spec returns 500 instead of publishing its size tiers", async () => {
+    const name = "image-size-template";
+    const created = await h.adminApi("POST", templates, adminAccess, {
+      ...imagePrice,
+      name,
+      pricing_spec: imageSpec,
+    });
+    expect(created.status).toBe(201);
+    expect(created.data).toMatchObject({ syncStatus: "SYNCED", pricingSpec: imageSpec });
+    const published = await h.adminApi(
+      "GET",
+      `${templates}/versions/${created.data.currentPriceVersionId}`,
+      adminAccess,
+    );
+    expect(published).toMatchObject({
+      status: 200,
+      data: { templateName: name, rates: imagePrice.rates, pricing_spec: imageSpec },
+    });
+    const listed = await h.adminApi("GET", `${templates}?search=${name}`, adminAccess);
+    expect(listed).toMatchObject({
+      status: 200,
+      data: { items: [{ name, pricingSpec: imageSpec }] },
+    });
+  });
+
+  test("symptom: an invalid pricing spec returns 500 or leaves a template that blocks a corrected retry", async () => {
+    const body = { ...imagePrice, name: "invalid-image-tiers" };
+    const rejected = await h.adminApi("POST", templates, adminAccess, {
+      ...body,
+      pricing_spec: { matrix: [] },
+    });
+    expect(rejected).toMatchObject({ status: 400, data: { error: { code: "validation_error" } } });
+    const listed = await h.adminApi("GET", `${templates}?search=${body.name}`, adminAccess);
+    expect(listed).toMatchObject({ status: 200, data: { items: [], total: 0 } });
+    const corrected = await h.adminApi("POST", templates, adminAccess, {
+      ...body,
+      pricing_spec: imageSpec,
+    });
+    expect(corrected).toMatchObject({ status: 201, data: { syncStatus: "SYNCED" } });
+  });
+
+  test("symptom: editing a flat template to add a context pricing spec fails or rewrites earlier versions", async () => {
+    const rates = { input_tokens: { numerator: "2", denominator: "1" } };
+    const spec = {
+      cliff: {
+        driver: ["input_tokens"],
+        tiers: [
+          { min_driver: "0", rates },
+          { min_driver: "513", rates: { input_tokens: { numerator: "7", denominator: "1" } } },
+        ],
+      },
+    };
+    const flat = await h.adminApi("POST", templates, adminAccess, {
+      name: "context-tier-template",
+      side: "CUSTOMER",
+      currency: "USD",
+      rates,
+      ceilings: { input_tokens: "1024" },
+    });
+    expect(flat.status).toBe(201);
+    const patch = (body: object) =>
+      h.adminApi("PATCH", `${templates}/${flat.data.id}`, adminAccess, body);
+    const tiered = await patch({ pricing_spec: spec });
+    expect(tiered).toMatchObject({
+      status: 200,
+      data: { pricingSpec: spec, syncStatus: "SYNCED" },
+    });
+    const version = tiered.data.currentPriceVersionId;
+    expect(version).not.toBe(flat.data.currentPriceVersionId);
+    expect(await patch({ ceilings: { input_tokens: "2048" } })).toMatchObject({
+      status: 200,
+      data: { pricingSpec: spec },
+    });
+    const cleared = await patch({ pricing_spec: null });
+    expect(cleared).toMatchObject({
+      status: 200,
+      data: { pricingSpec: null, syncStatus: "SYNCED" },
+    });
+    const current = await h.adminApi(
+      "GET",
+      `${templates}/versions/${cleared.data.currentPriceVersionId}`,
+      adminAccess,
+    );
+    expect(current.status).toBe(200);
+    expect(current.data.pricing_spec).toBeUndefined();
+    const previous = await h.adminApi("GET", `${templates}/versions/${version}`, adminAccess);
+    expect(previous).toMatchObject({
+      status: 200,
+      data: { pricing_spec: spec, ceilings: { input_tokens: "1024" } },
+    });
+  });
+
+  test("symptom: binding an existing gateway pricing spec to a model fails while saving its snapshot", async () => {
+    const price = await h.gatewayInternalApi<{ id: string }>("POST", "/internal/v1/prices", {
+      ...imagePrice,
+      pricing_spec: imageSpec,
+    });
+    expect(price.status).toBe(201);
+    const model = await h.adminApi("POST", "/admin/v1/models", adminAccess, {
+      name: "existing-tier-image",
+      display_name: "Tiered image",
+      operations: ["images"],
+      market_price_version_id: price.data.id,
+    });
+    expect(model.status).toBe(201);
+    const snapshots =
+      await h.conDb`SELECT pricing_spec FROM public.price_version_snapshots WHERE id = ${price.data.id}::uuid`;
+    expect(snapshots).toEqual([{ pricing_spec: imageSpec }]);
+  });
+
   test("symptom: a model binding delayed by its advisory lock can permanently publish a stale market price", async () => {
     const template = await h.adminApi<{ id: string; currentPriceVersionId: string }>(
       "POST",

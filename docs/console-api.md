@@ -269,6 +269,12 @@ Gateway 在一个事务写入模型、全部部署、发布记录和目录纪元
 
 每次写入和对应的审计日志在同一个 Console 数据库事务提交。管理后台的币种选择器支持按代码和名称搜索，值由选择列表确定。币种目录提供通用选项，已经关联到当前账户或配置的历史币种可在对应场景继续使用。币种管理页面通过录入新代码扩充目录。钱包、价卡、账单和历史汇率按各自保存的代码读取，账务金额使用 18 位原子精度。
 
+## 计价模板
+
+`POST /admin/v1/pricing-templates` 创建价卡时，`pricing_spec` 以 JSON 对象提交。上下文分档使用 `cliff`，图片尺寸分档使用 `matrix` 中的 `match.image_size_tier`。创建成功返回 201，响应中的 `pricingSpec` 为已保存的规则，`currentPriceVersionId` 指向网关发布的价格版本。空的 `matrix` 数组会返回 400，修正规则后可用同一模板名重试。
+
+`PATCH /admin/v1/pricing-templates/:id` 省略 `pricing_spec` 会保留原规则，显式传入 `null` 会清除规则。已发布版本保持不变，可用 `GET /admin/v1/pricing-templates/versions/:id` 按版本 ID 查看当时的费率和 `pricing_spec`。
+
 ## 汇率与价格倍率
 
 汇率通过一个数字字段填写，表示一单位基础币种可兑换的目标币种数量。例如 `USD → CNY` 的汇率为 `6.67` 时，1 USD 可兑换 6.67 CNY。反向汇率可用精确分数 `100/667` 填写。
