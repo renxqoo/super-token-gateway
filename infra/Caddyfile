@@ -17,7 +17,9 @@
 
 	handle @public_api {
 		reverse_proxy 127.0.0.1:8080 127.0.0.1:8082 {
-			lb_policy least_conn
+			lb_policy header Authorization {
+				fallback least_conn
+			}
 			health_uri /readyz
 			health_interval 5s
 			flush_interval -1

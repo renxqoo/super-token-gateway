@@ -404,12 +404,18 @@ export async function verifyMixedCharges(
   `;
 }
 
-export async function verifyMixedBalances(db: SQL) {
+export async function verifyMixedBalances(
+  db: SQL,
+  reservationMode: "strict" | "leased_fast" = "strict",
+) {
+  const isFast = reservationMode === "leased_fast";
   const [proof] = await db<
     {
       wallet_mismatches: number;
+      supplier_account_mismatches: number;
       supplier_cell_mismatches: number;
       missing_supplier_attempts: number;
+      holdless_charges: number;
     }[]
   >`
     WITH
@@ -417,22 +423,51 @@ export async function verifyMixedBalances(db: SQL) {
         SELECT wallet_id, SUM(customer_atoms) AS spent
         FROM public.billing_charges GROUP BY wallet_id
       ),
+      supplier_account_cells AS (
+        SELECT account_id, currency, SUM(spent_atoms) AS spent
+        FROM public.supplier_cells
+        GROUP BY account_id, currency
+      ),
+      supplier_account_charges AS (
+        SELECT ch.account_id, c.supplier_currency AS currency, SUM(c.supplier_cost_atoms) AS spent
+        FROM public.billing_charges c
+        JOIN public.channels ch ON ch.id = c.channel_id
+        GROUP BY ch.account_id, c.supplier_currency
+      ),
+      charge_holds AS (
+        SELECT c.request_id, c.selected_attempt_id, c.supplier_cost_atoms,
+          h.request_id AS hold_request_id, h.supplier_holds
+        FROM public.billing_charges c
+        LEFT JOIN public.billing_holds h ON h.request_id = c.request_id
+      ),
       supplier_totals AS (
         SELECT (item->>'account_id')::uuid AS account_id, item->>'currency' AS currency,
           (item->>'cell')::smallint AS cell, SUM(c.supplier_cost_atoms) AS spent, count(*) AS charges
-        FROM public.billing_charges c
-        JOIN public.billing_holds h ON h.request_id = c.request_id
-        CROSS JOIN LATERAL jsonb_array_elements(h.supplier_holds) item
-        WHERE item->>'attempt_id' = c.selected_attempt_id::text
+        FROM charge_holds c
+        CROSS JOIN LATERAL jsonb_array_elements(c.supplier_holds) item
+        WHERE c.hold_request_id IS NOT NULL
+          AND item->>'attempt_id' = c.selected_attempt_id::text
         GROUP BY 1, 2, 3
+      ),
+      counts AS (
+        SELECT
+          count(*)::int AS total_charges,
+          count(*) FILTER (WHERE hold_request_id IS NOT NULL)::int AS held_charges,
+          count(*) FILTER (WHERE hold_request_id IS NULL)::int AS holdless_charges
+        FROM charge_holds
       )
     SELECT
       (SELECT count(*)::int FROM public.wallets w FULL JOIN wallet_totals t ON t.wallet_id = w.id
         WHERE w.id IS NULL OR w.spent_atoms <> COALESCE(t.spent, 0)) AS wallet_mismatches,
-      (SELECT count(*)::int FROM public.supplier_cells s FULL JOIN supplier_totals t USING (account_id, currency, cell)
-        WHERE s.account_id IS NULL OR s.spent_atoms <> COALESCE(t.spent, 0)) AS supplier_cell_mismatches,
-      ((SELECT count(*) FROM public.billing_charges)
-        - COALESCE((SELECT SUM(charges) FROM supplier_totals), 0))::int AS missing_supplier_attempts
+      (SELECT count(*)::int FROM supplier_account_cells s FULL JOIN supplier_account_charges t USING (account_id, currency)
+        WHERE s.account_id IS NULL OR s.spent <> COALESCE(t.spent, 0)) AS supplier_account_mismatches,
+      CASE WHEN ${isFast} AND (SELECT holdless_charges FROM counts) > 0 THEN 0 ELSE
+        (SELECT count(*)::int FROM public.supplier_cells s FULL JOIN supplier_totals t USING (account_id, currency, cell)
+          WHERE s.account_id IS NULL OR s.spent_atoms <> COALESCE(t.spent, 0))
+      END AS supplier_cell_mismatches,
+      ((SELECT CASE WHEN ${isFast} THEN held_charges ELSE total_charges END FROM counts)
+        - COALESCE((SELECT SUM(charges) FROM supplier_totals), 0))::int AS missing_supplier_attempts,
+      (SELECT holdless_charges FROM counts) AS holdless_charges
   `;
   if (!proof) throw new Error("Missing mixed wallet and supplier cell evidence");
   return proof;

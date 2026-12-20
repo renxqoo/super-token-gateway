@@ -130,9 +130,10 @@ test.each([1, 2])(
       expect(pending).toMatchObject({
         state: "HELD",
         attempts: switches + 1,
-        wallet_lease_id: null,
-        supplier_lease_id: null,
+        wallet_lease_id: original.wallet_lease_id,
+        supplier_lease_id: original.supplier_lease_id,
       });
+      const detachedPending = { ...pending, wallet_lease_id: null, supplier_lease_id: null };
       const requestId = pending.request_id;
       closing = first.close(15_000);
       void closing.catch(() => undefined);
@@ -161,7 +162,7 @@ test.each([1, 2])(
       expect(duplicate.status).toBe(409);
       expect(duplicate.headers.get("x-request-id")).toBe(requestId);
       expect(await duplicate.text()).toContain("idempotency_in_progress");
-      expect(await attemptCount()).toEqual([pending]);
+      expect(await attemptCount()).toEqual([detachedPending]);
       expect(await f.charges()).toEqual({ n: 0, u: 0, atoms: "0" });
       expect(await resumed.ledger.releaseHold(leasedRequest)).toBe(true);
 
@@ -169,7 +170,7 @@ test.each([1, 2])(
         WHERE request_id = ${requestId}::uuid`;
       expect(await worker.runOnce(false)).toMatchObject({ swept_holds: 1, swept_leases: 0 });
       const [recovered] = await attemptCount();
-      expect(recovered).toEqual({ ...pending, state: "UNKNOWN" });
+      expect(recovered).toEqual({ ...detachedPending, state: "UNKNOWN" });
       const pendingReview = await submit(replacementServer);
       expect(pendingReview.status).toBe(409);
       expect(pendingReview.headers.get("x-request-id")).toBe(requestId);

@@ -4,7 +4,11 @@ import {
   closeIdleWalletLeaseBatch,
   closeSupplierLease,
   closeWalletLease,
+  renewOwnedLeases,
+  sweepExpiredLeaseBatch,
+  type LeaseSweepCursor,
 } from "./lease-closure.ts";
+import { createLeaseRefillController } from "./lease-refill.ts";
 import { initialSupplierHold } from "./supplier-reservations.ts";
 import type { AcquireHoldInput, SupplierHoldEntry } from "./types.ts";
 import { walletKey, supplierKey, walletLane } from "./funds.ts";
@@ -18,6 +22,13 @@ type HoldAttachments = {
 const LEASE_TTL_MS = 15_000;
 const LEASE_RENEW_MARGIN_MS = 6_000;
 const LEASE_IDLE_RELEASE_MS = 2500;
+const MAX_RELEASED_UNMATERIALIZED_IDS = 4096;
+
+export type ReleaseUnmaterializedOptions = {
+  retireLeases?: boolean;
+  restoreMemory?: boolean;
+  markReleased?: boolean;
+};
 
 export type LeaseOptions = {
   nodeId?: string;
@@ -45,6 +56,7 @@ export function createLeaseManager(db: SQL, options: LeaseOptions, walletCloseBa
   const leaseIdleReleaseMs = options.leaseIdleReleaseMs ?? LEASE_IDLE_RELEASE_MS;
   const walletLeaseIdleReleaseMs = options.walletLeaseIdleReleaseMs ?? leaseIdleReleaseMs;
   const leaseTtlMs = options.leaseTtlMs ?? LEASE_TTL_MS;
+  const renewMarginMs = Math.min(LEASE_RENEW_MARGIN_MS, Math.floor(leaseTtlMs / 2));
   let draining = false;
   const activeWalletLeases = new Map<string, ActiveWalletLease>();
   const walletLeasesById = new Map<string, ActiveWalletLease>();
@@ -55,11 +67,34 @@ export function createLeaseManager(db: SQL, options: LeaseOptions, walletCloseBa
   const closingSupplierLeases = new Set<ActiveSupplierLease>();
 
   const leasedHolds = new Map<string, HoldAttachments>();
+  const releasedUnmaterializedIds = new Set<string>();
   const pendingDetachments = new Map<
     string,
     { count: number; wallet: boolean; supplier: boolean }
   >();
   const releasingLeases = new Map<string, Promise<unknown>>();
+  const refills = createLeaseRefillController({
+    db,
+    nodeId,
+    leaseTtlMs,
+    canAcquire: () => leaseEnabled && !draining,
+    activeWallet: (key) => activeWalletLeases.get(key),
+    activeSupplier: (key) => activeSupplierLeases.get(key),
+    registerWallet,
+    registerSupplier,
+    discardWallet: (fresh) => {
+      fresh.closing = true;
+      walletLeasesById.set(fresh.leaseId, fresh);
+      closingWalletLeases.add(fresh);
+      return closeWalletLeaseInPg(fresh.leaseId, false).catch(() => false);
+    },
+    discardSupplier: (fresh) => {
+      fresh.closing = true;
+      supplierLeasesById.set(fresh.leaseId, fresh);
+      closingSupplierLeases.add(fresh);
+      return closeSupplierLeaseInPg(fresh.leaseId, false).catch(() => false);
+    },
+  });
 
   function retireWalletLease(lease: ActiveWalletLease): void {
     lease.closing = true;
@@ -75,6 +110,7 @@ export function createLeaseManager(db: SQL, options: LeaseOptions, walletCloseBa
   function retireSupplierLease(lease: ActiveSupplierLease): void {
     lease.closing = true;
     const sk = supplierLeaseKey(supplierKey(lease.accountId, lease.currency), lease.lane);
+    refills.bumpSupplierInvalidation(sk);
     if (activeSupplierLeases.get(sk) === lease) {
       activeSupplierLeases.delete(sk);
     }
@@ -82,7 +118,9 @@ export function createLeaseManager(db: SQL, options: LeaseOptions, walletCloseBa
   }
 
   function invalidateWallet(billingAccountId: string, currency: string): void {
-    const existing = activeWalletLeases.get(walletKey(billingAccountId, currency));
+    const wk = walletKey(billingAccountId, currency);
+    refills.bumpWalletInvalidation(wk);
+    const existing = activeWalletLeases.get(wk);
     if (existing) retireWalletLease(existing);
   }
 
@@ -92,13 +130,14 @@ export function createLeaseManager(db: SQL, options: LeaseOptions, walletCloseBa
     detachedLeaseId: string | null,
     atoms: bigint,
   ): void {
-    const attachment = leasedHolds.get(requestId);
+    const key = requestId.toLowerCase();
+    const attachment = leasedHolds.get(key);
     if (!attachment?.[side]) return;
     const ownId =
       side === "wallet" ? attachment.meta.walletLeaseId : attachment.meta.supplierLeaseId;
     if (detachedLeaseId && detachedLeaseId !== ownId) return;
     attachment[side] = false;
-    if (!attachment.wallet && !attachment.supplier) leasedHolds.delete(requestId);
+    if (!attachment.wallet && !attachment.supplier) leasedHolds.delete(key);
     const lease = side === "wallet" ? walletLeasesById.get(ownId) : supplierLeasesById.get(ownId);
     if (!lease) return;
     if (lease.inFlightHolds > 0) lease.inFlightHolds--;
@@ -117,7 +156,7 @@ export function createLeaseManager(db: SQL, options: LeaseOptions, walletCloseBa
     detachedLeaseId: string | null,
     atoms: bigint,
   ): void {
-    const pending = pendingDetachments.get(requestId);
+    const pending = pendingDetachments.get(requestId.toLowerCase());
     if (pending && detachedLeaseId === null) {
       pending[side] = true;
       return;
@@ -137,18 +176,19 @@ export function createLeaseManager(db: SQL, options: LeaseOptions, walletCloseBa
   }
 
   async function trackHoldDetachment<T>(requestId: string, run: () => Promise<T>): Promise<T> {
-    const pending = pendingDetachments.get(requestId) ?? {
+    const key = requestId.toLowerCase();
+    const pending = pendingDetachments.get(key) ?? {
       count: 0,
       wallet: false,
       supplier: false,
     };
-    pendingDetachments.set(requestId, pending);
+    pendingDetachments.set(key, pending);
     pending.count++;
     try {
       return await run();
     } finally {
       if (--pending.count === 0) {
-        pendingDetachments.delete(requestId);
+        pendingDetachments.delete(key);
         if (pending.wallet) detachLocalSide(requestId, "wallet", null, 0n);
         if (pending.supplier) detachLocalSide(requestId, "supplier", null, 0n);
       }
@@ -164,7 +204,7 @@ export function createLeaseManager(db: SQL, options: LeaseOptions, walletCloseBa
   }
 
   function rebindHoldAttempt(requestId: string, attempt: SupplierHoldEntry): void {
-    const meta = leasedHolds.get(requestId)?.meta;
+    const meta = leasedHolds.get(requestId.toLowerCase())?.meta;
     if (!meta) return;
     meta.attempt = attempt;
   }
@@ -255,6 +295,7 @@ export function createLeaseManager(db: SQL, options: LeaseOptions, walletCloseBa
 
   async function maintainLeases(forceReleaseAll = false): Promise<void> {
     const nowMs = Date.now();
+    refills.prune(nowMs);
     const wlToClose: ActiveWalletLease[] = [];
     const wlToRenew: string[] = [];
     const slToClose: ActiveSupplierLease[] = [];
@@ -297,25 +338,14 @@ export function createLeaseManager(db: SQL, options: LeaseOptions, walletCloseBa
     }
 
     if (wlToRenew.length > 0) {
-      const renewed = await db<{ id: string; expires_ms: number }[]>`
-        WITH eligible AS MATERIALIZED (
-          SELECT l.id
-          FROM public.wallet_leases l
-          JOIN public.wallets w ON w.id = l.wallet_id
-          WHERE l.id = ANY(${wlToRenew}::uuid[]) AND l.node_id = ${nodeId}
-            AND l.state = 'ACTIVE' AND l.expires_at > clock_timestamp() AND w.freeze_reason IS NULL
-          ORDER BY l.id FOR NO KEY UPDATE OF l
-        )
-        UPDATE public.wallet_leases l
-        SET expires_at = GREATEST(l.expires_at, clock_timestamp() + ${leaseTtlMs} * interval '1 millisecond'), updated_at = now()
-        FROM eligible
-        WHERE l.id = eligible.id AND l.expires_at > clock_timestamp()
-        RETURNING l.id, (extract(epoch FROM l.expires_at) * 1000)::float8 AS expires_ms
-      `.catch(() => {
-        options.onLeaseRenewalFailure?.();
-        return [];
-      });
-      const expiries = new Map(renewed.map((r) => [String(r.id), Number(r.expires_ms)]));
+      const expiries = await renewOwnedLeases(
+        db,
+        "wallet",
+        nodeId,
+        wlToRenew,
+        leaseTtlMs,
+        options.onLeaseRenewalFailure,
+      );
       for (const id of wlToRenew) {
         const lease = walletLeasesById.get(id);
         if (!lease) continue;
@@ -325,25 +355,14 @@ export function createLeaseManager(db: SQL, options: LeaseOptions, walletCloseBa
       }
     }
     if (slToRenew.length > 0) {
-      const renewed = await db<{ id: string; expires_ms: number }[]>`
-        WITH eligible AS MATERIALIZED (
-          SELECT l.id
-          FROM public.supplier_leases l
-          JOIN public.upstream_accounts a ON a.id = l.account_id
-          WHERE l.id = ANY(${slToRenew}::uuid[]) AND l.node_id = ${nodeId}
-            AND l.state = 'ACTIVE' AND l.expires_at > clock_timestamp() AND a.state = 'ACTIVE'
-          ORDER BY l.id FOR NO KEY UPDATE OF l
-        )
-        UPDATE public.supplier_leases l
-        SET expires_at = GREATEST(l.expires_at, clock_timestamp() + ${leaseTtlMs} * interval '1 millisecond'), updated_at = now()
-        FROM eligible
-        WHERE l.id = eligible.id AND l.expires_at > clock_timestamp()
-        RETURNING l.id, (extract(epoch FROM l.expires_at) * 1000)::float8 AS expires_ms
-      `.catch(() => {
-        options.onLeaseRenewalFailure?.();
-        return [];
-      });
-      const expiries = new Map(renewed.map((r) => [String(r.id), Number(r.expires_ms)]));
+      const expiries = await renewOwnedLeases(
+        db,
+        "supplier",
+        nodeId,
+        slToRenew,
+        leaseTtlMs,
+        options.onLeaseRenewalFailure,
+      );
       for (const id of slToRenew) {
         const lease = supplierLeasesById.get(id);
         if (!lease) continue;
@@ -419,11 +438,19 @@ export function createLeaseManager(db: SQL, options: LeaseOptions, walletCloseBa
       wl &&
       (nowMs + 2000 >= wl.expiresAtMs ||
         (wl.earliestLotExpiresAtMs !== null && nowMs + 1000 >= wl.earliestLotExpiresAtMs) ||
-        wl.freeInMemory < cust)
+        (wl.freeInMemory < cust &&
+          wl.freeInMemory <= (wl.initialGrantAtoms * 35n) / 100n &&
+          cust < wl.initialGrantAtoms))
     ) {
       retireWalletLease(wl);
     }
-    if (sl && (nowMs + 2000 >= sl.expiresAtMs || sl.freeInMemory < sup)) {
+    if (
+      sl &&
+      (nowMs + 2000 >= sl.expiresAtMs ||
+        (sl.freeInMemory < sup &&
+          sl.freeInMemory <= (sl.initialGrantAtoms * 35n) / 100n &&
+          sup < sl.initialGrantAtoms))
+    ) {
       retireSupplierLease(sl);
     }
     const activeWl = activeWalletLeases.get(wk);
@@ -440,9 +467,27 @@ export function createLeaseManager(db: SQL, options: LeaseOptions, walletCloseBa
       activeWl.freeInMemory -= cust;
       activeWl.inFlightHolds++;
       activeWl.lastUsedAtMs = nowMs;
+      activeWl.burnedAtoms += cust;
+      if (cust > activeWl.maxObservedQuote) activeWl.maxObservedQuote = cust;
       activeSl.freeInMemory -= sup;
       activeSl.inFlightHolds++;
       activeSl.lastUsedAtMs = nowMs;
+      activeSl.burnedAtoms += sup;
+      if (sup > activeSl.maxObservedQuote) activeSl.maxObservedQuote = sup;
+      if (leaseEnabled && !draining) {
+        if (
+          activeWl.freeInMemory <= (activeWl.initialGrantAtoms * 35n) / 100n ||
+          activeWl.expiresAtMs - nowMs <= renewMarginMs
+        ) {
+          refills.maybeRefillWallet(activeWl, wk, nowMs);
+        }
+        if (
+          activeSl.freeInMemory <= (activeSl.initialGrantAtoms * 35n) / 100n ||
+          activeSl.expiresAtMs - nowMs <= renewMarginMs
+        ) {
+          refills.maybeRefillSupplier(activeSl, sk, nowMs);
+        }
+      }
       return {
         input,
         customerAtoms: cust,
@@ -454,43 +499,37 @@ export function createLeaseManager(db: SQL, options: LeaseOptions, walletCloseBa
     }
     return null;
   }
-  type LeaseSweepCursor = { id: string; expires_at: string };
   let walletSweepAfter: LeaseSweepCursor | undefined;
   let supplierSweepAfter: LeaseSweepCursor | undefined;
 
-  async function sweepExpiredLeaseBatch(
-    side: "wallet" | "supplier",
-    limit: number,
-    after: LeaseSweepCursor | undefined,
-  ) {
-    const table = side === "wallet" ? db`public.wallet_leases` : db`public.supplier_leases`;
-    const close = side === "wallet" ? closeWalletLeaseInPg : closeSupplierLeaseInPg;
-    const load = (cursor?: LeaseSweepCursor) => db<LeaseSweepCursor[]>`
-      SELECT l.id::text, l.expires_at::text FROM ${table} l
-      WHERE l.state = 'ACTIVE' AND l.expires_at <= now()
-        ${cursor ? db`AND (l.expires_at, l.id) > (${cursor.expires_at}::timestamptz, ${cursor.id}::uuid)` : db``}
-      ORDER BY l.expires_at, l.id
-      LIMIT ${limit}
-    `;
-    let rows = await load(after);
-    if (after && rows.length === 0) {
-      after = undefined;
-      rows = await load();
-    }
-    let closed = 0;
-    for (const row of rows) {
-      if (await close(row.id, true)) closed++;
-    }
-    const next = rows.length === limit && (after || closed < rows.length) ? rows.at(-1) : undefined;
-    return { closed, next };
-  }
-
   async function sweepExpiredLeases(limit = 100): Promise<number> {
-    const wallet = await sweepExpiredLeaseBatch("wallet", limit, walletSweepAfter);
+    const wallet = await sweepExpiredLeaseBatch(
+      db,
+      "wallet",
+      limit,
+      walletSweepAfter,
+      closeWalletLeaseInPg,
+    );
     walletSweepAfter = wallet.next;
-    const supplier = await sweepExpiredLeaseBatch("supplier", limit, supplierSweepAfter);
+    const supplier = await sweepExpiredLeaseBatch(
+      db,
+      "supplier",
+      limit,
+      supplierSweepAfter,
+      closeSupplierLeaseInPg,
+    );
     supplierSweepAfter = supplier.next;
     return wallet.closed + supplier.closed;
+  }
+
+  function markUnmaterializedReleased(requestId: string): void {
+    const key = requestId.toLowerCase();
+    if (releasedUnmaterializedIds.has(key)) return;
+    releasedUnmaterializedIds.add(key);
+    if (releasedUnmaterializedIds.size > MAX_RELEASED_UNMATERIALIZED_IDS) {
+      const oldest = releasedUnmaterializedIds.values().next().value;
+      if (oldest !== undefined) releasedUnmaterializedIds.delete(oldest);
+    }
   }
 
   function settleHold(
@@ -501,7 +540,9 @@ export function createLeaseManager(db: SQL, options: LeaseOptions, walletCloseBa
     slExpiresAtMs: number,
     postNow: number,
   ): void {
-    leasedHolds.delete(meta.requestId);
+    if (!leasedHolds.delete(meta.requestId.toLowerCase())) return;
+    meta.fastState = "closed";
+    delete meta.fastInput;
     const wl = walletLeasesById.get(meta.walletLeaseId);
     if (wl) {
       wl.remainingInPg -= customerAtoms;
@@ -518,6 +559,49 @@ export function createLeaseManager(db: SQL, options: LeaseOptions, walletCloseBa
       if (slExpiresAtMs > sl.expiresAtMs) sl.expiresAtMs = slExpiresAtMs;
       sl.lastUsedAtMs = postNow;
     }
+  }
+
+  function releaseUnmaterializedHold(
+    requestId: string,
+    optionsOrRetire: boolean | ReleaseUnmaterializedOptions = false,
+  ): boolean {
+    const opts =
+      typeof optionsOrRetire === "boolean" ? { retireLeases: optionsOrRetire } : optionsOrRetire;
+    const retireLeases = opts.retireLeases ?? false;
+    const restoreMemory = opts.restoreMemory ?? true;
+    const markReleased = opts.markReleased ?? false;
+    const key = requestId.toLowerCase();
+    const attachment = leasedHolds.get(key);
+    if (!attachment || attachment.meta.materialized !== false) return false;
+    if (!leasedHolds.delete(key)) return false;
+    attachment.meta.fastState = "closed";
+    delete attachment.meta.fastInput;
+    if (markReleased) markUnmaterializedReleased(requestId);
+    const wl = walletLeasesById.get(attachment.meta.walletLeaseId);
+    if (wl && attachment.wallet) {
+      if (restoreMemory) {
+        wl.freeInMemory += attachment.meta.heldCustomerAtoms;
+        wl.burnedAtoms =
+          wl.burnedAtoms >= attachment.meta.heldCustomerAtoms
+            ? wl.burnedAtoms - attachment.meta.heldCustomerAtoms
+            : 0n;
+      }
+      if (wl.inFlightHolds > 0) wl.inFlightHolds--;
+      if (retireLeases) retireWalletLease(wl);
+    }
+    const sl = supplierLeasesById.get(attachment.meta.supplierLeaseId);
+    if (sl && attachment.supplier) {
+      if (restoreMemory) {
+        sl.freeInMemory += attachment.meta.heldSupplierAtoms;
+        sl.burnedAtoms =
+          sl.burnedAtoms >= attachment.meta.heldSupplierAtoms
+            ? sl.burnedAtoms - attachment.meta.heldSupplierAtoms
+            : 0n;
+      }
+      if (sl.inFlightHolds > 0) sl.inFlightHolds--;
+      if (retireLeases) retireSupplierLease(sl);
+    }
+    return true;
   }
 
   function registerWallet(lease: ActiveWalletLease) {
@@ -557,6 +641,12 @@ export function createLeaseManager(db: SQL, options: LeaseOptions, walletCloseBa
     const consider = (lease: ActiveWalletLease, isActive: boolean) => {
       if (seen.has(lease.leaseId) || !predicate(lease)) return;
       seen.add(lease.leaseId);
+      if (includeActive) {
+        const wk = walletKey(lease.billingAccountId, lease.currency);
+        refills.bumpWalletInvalidation(wk);
+        const pendingRefill = refills.pendingForWallet(wk);
+        if (pendingRefill) waits.push(pendingRefill);
+      }
       const inFlight = releasingLeases.get(lease.leaseId);
       const reclaimable = leaseIsReclaimable(lease, attachedLeaseId);
       if (inFlight) {
@@ -659,13 +749,15 @@ export function createLeaseManager(db: SQL, options: LeaseOptions, walletCloseBa
     hasAnyWallet: () => activeWalletLeases.size > 0,
     walletById: (id: string) => walletLeasesById.get(id),
     supplierById: (id: string) => supplierLeasesById.get(id),
-    holdAccountById: (id: string) => leasedHolds.get(id)?.meta.billingAccountId,
+    holdAccountById: (id: string) => leasedHolds.get(id.toLowerCase())?.meta.billingAccountId,
     holdById: (id: string) => {
-      const attachment = leasedHolds.get(id);
+      const attachment = leasedHolds.get(id.toLowerCase());
       return attachment?.wallet && attachment.supplier ? attachment.meta : undefined;
     },
     trackHold: (meta: LeasedHoldMeta) => {
-      leasedHolds.set(meta.requestId, { meta, wallet: true, supplier: true });
+      const key = meta.requestId.toLowerCase();
+      releasedUnmaterializedIds.delete(key);
+      leasedHolds.set(key, { meta, wallet: true, supplier: true });
     },
     retireWalletLease,
     retireSupplierLease,
@@ -677,8 +769,13 @@ export function createLeaseManager(db: SQL, options: LeaseOptions, walletCloseBa
     notifySupplierDetachedLocal,
     rebindHoldAttempt,
     settleHold,
+    releaseUnmaterializedHold,
+    markUnmaterializedReleased,
+    wasUnmaterializedReleased: (requestId: string) =>
+      releasedUnmaterializedIds.has(requestId.toLowerCase()),
     sweepExpiredLeases,
     async releaseIdleLeases(): Promise<void> {
+      await refills.awaitInFlight();
       while (maintenance) await maintenance;
       await startMaintenance(true);
     },

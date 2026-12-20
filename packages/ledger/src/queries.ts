@@ -141,12 +141,26 @@ export function createLedgerQueries(db: SQL) {
             WHERE model = ${model} AND operation = 'chat'
               AND request_id >= ${startId}::uuid AND request_id < ${endId}::uuid
               AND substring(request_id::text, 15, 1) = '7'
+          ), fast_charges AS MATERIALIZED (
+            SELECT charge.request_id, charge.supplier_currency,
+                   charge.supplier_cost_atoms,
+                   charge.supplier_journal_id
+            FROM public.billing_charges charge
+            WHERE charge.model = ${model} AND charge.operation = 'chat'
+              AND charge.request_id >= ${startId}::uuid AND charge.request_id < ${endId}::uuid
+              AND substring(charge.request_id::text, 15, 1) = '7'
+              AND NOT EXISTS (
+                SELECT 1 FROM public.billing_holds h WHERE h.request_id = charge.request_id
+              )
           ), charges AS MATERIALIZED (
             SELECT charge.request_id, charge.supplier_currency,
                    coalesce(${reviewedSupplierCost(tx, tx`cohort.supplier_holds`, tx`charge.selected_attempt_id::text`)},
                      charge.supplier_cost_atoms) AS supplier_cost_atoms,
                    charge.supplier_journal_id
             FROM cohort JOIN public.billing_charges charge USING (request_id)
+            UNION ALL
+            SELECT request_id, supplier_currency, supplier_cost_atoms, supplier_journal_id
+            FROM fast_charges
           ), expenses AS (
             SELECT supplier_currency AS currency, supplier_cost_atoms AS atoms
             FROM charges WHERE supplier_currency IS NOT NULL OR supplier_cost_atoms <> 0
@@ -172,7 +186,7 @@ export function createLedgerQueries(db: SQL) {
                OR (cohort.state = 'UNKNOWN' AND attempt->>'state' = 'HELD')
             GROUP BY attempt->>'currency'
           )
-          SELECT (SELECT count(*)::int FROM cohort) AS cohort_requests, (
+          SELECT ((SELECT count(*)::int FROM cohort) + (SELECT count(*)::int FROM fast_charges)) AS cohort_requests, (
             SELECT coalesce(jsonb_agg(jsonb_build_object(
               'currency', currency,
               'supplier_cost_atoms', coalesce(cost.atoms, 0)::text,

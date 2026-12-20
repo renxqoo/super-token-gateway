@@ -23,7 +23,7 @@ export class MicroBatchQueue<I, O> {
     private readonly maxBatch: number,
     private readonly waitMs: number,
     private readonly maxConcurrency: number,
-    private readonly mode: "immediate" | "collect-bursts" = "immediate",
+    private readonly mode: "immediate" | "collect-bursts" | "adaptive" = "immediate",
   ) {}
 
   enqueue(input: I, admission?: Admission<O>): Promise<O> {
@@ -89,7 +89,9 @@ export class MicroBatchQueue<I, O> {
           this.microtaskScheduled = true;
           queueMicrotask(() => {
             this.microtaskScheduled = false;
-            if (this.pending.length > 0 && this.inflight < this.maxConcurrency) {
+            const canFlush =
+              this.mode === "adaptive" ? this.inflight === 0 : this.inflight < this.maxConcurrency;
+            if (this.pending.length > 0 && canFlush) {
               if (this.timer) {
                 clearTimeout(this.timer);
                 this.timer = undefined;
@@ -98,7 +100,7 @@ export class MicroBatchQueue<I, O> {
             }
           });
         }
-      } else if (!this.timer && this.inflight < this.maxConcurrency) {
+      } else if (this.mode !== "adaptive" && !this.timer && this.inflight < this.maxConcurrency) {
         if (this.waitMs <= 0) {
           this.pump();
         } else {
@@ -121,7 +123,7 @@ export class MicroBatchQueue<I, O> {
   private finishBatch(): void {
     this.inflight--;
     if (this.pending.length === 0) this.checkDrained();
-    else if (this.mode === "immediate" || !this.timer) this.pump();
+    else if (this.mode === "immediate" || this.mode === "adaptive" || !this.timer) this.pump();
   }
 
   private pump(): void {

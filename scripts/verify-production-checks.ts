@@ -420,3 +420,53 @@ export async function verifyNoOutputReview(
     await checkAmounts(stage, action === "SETTLE");
   }
 }
+
+export async function verifyLeastPrivilegeDenials(
+  data: SQL,
+  auditDb: SQL,
+  limitedWorker: SQL,
+  consoleDb: SQL,
+) {
+  const emptyFastBatch = (db: SQL) => db`
+    SELECT public.commit_leased_fast_batch(
+      ARRAY[]::uuid[], ARRAY[]::uuid[], ARRAY[]::uuid[], ARRAY[]::uuid[], ARRAY[]::uuid[],
+      ARRAY[]::uuid[], ARRAY[]::uuid[], ARRAY[]::numeric[], ARRAY[]::numeric[],
+      ARRAY[]::uuid[], ARRAY[]::uuid[], ARRAY[]::uuid[], ARRAY[]::uuid[],
+      ARRAY[]::text[], ARRAY[]::text[], ARRAY[]::text[], ARRAY[]::uuid[], ARRAY[]::uuid[],
+      ARRAY[]::text[], ARRAY[]::text[], ARRAY[]::numeric[], ARRAY[]::numeric[],
+      ARRAY[]::text[], ARRAY[]::text[], ARRAY[]::text[],
+      now(), now(), now(), false, ARRAY[]::boolean[]
+    )
+  `;
+  const checks = await Promise.all(
+    [
+      data`UPDATE public.config_epoch SET version = version`,
+      data`CREATE TABLE public.unauthorized (id integer)`,
+      auditDb`SELECT verifier FROM public.api_keys`,
+      limitedWorker`DELETE FROM public.ledger_entries`,
+      limitedWorker`UPDATE public.billing_charges SET customer_atoms = 3`,
+      data`UPDATE public.wallets SET credit_limit_atoms = 99`,
+      data`SELECT public.prepare_ledger_month(date_trunc('month', now())::date)`,
+      data`SELECT 1 FROM public.point_refund_capacity LIMIT 1`,
+      limitedWorker`SELECT 1 FROM public.point_refund_capacity LIMIT 1`,
+      data`UPDATE public.console_organization_admission SET suspended = false`,
+      consoleDb`UPDATE public.console_schema_migrations SET checksum = checksum`,
+      consoleDb`DELETE FROM public.console_audit_logs`,
+      consoleDb`CREATE TABLE public.unauthorized (id integer)`,
+      data`SELECT public.prune_ledger_hot_tables(now(), now(), now(), 1)`,
+      auditDb`SELECT public.prune_ledger_hot_tables(now(), now(), now(), 1)`,
+      auditDb`SELECT public.open_settled_delivery_review(${crypto.randomUUID()}::uuid, '{"reason":"UNCONFIRMED"}'::jsonb)`,
+      emptyFastBatch(limitedWorker),
+      emptyFastBatch(auditDb),
+    ].map(async (query) => {
+      try {
+        await query;
+        return false;
+      } catch (error) {
+        return (error as { errno?: string }).errno === "42501";
+      }
+    }),
+  );
+  verify(checks.every(Boolean), "A least-privilege denial failed");
+  return checks.length;
+}

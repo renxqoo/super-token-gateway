@@ -202,9 +202,9 @@ export async function getApiKeySpend(db: SQL, keyId: string): Promise<ApiKeySpen
     const [usage] = await db<{ spent_atoms: string }[]>`
       SELECT coalesce(sum(c.customer_atoms - c.refunded_atoms), 0)::text AS spent_atoms
       FROM public.billing_charges c
-      JOIN public.billing_holds h ON h.request_id = c.request_id
-      WHERE c.api_key_id = ${keyId} AND h.key_reserved_atoms = 0
-        AND h.created_at >= greatest(
+      LEFT JOIN public.billing_holds h ON h.request_id = c.request_id
+      WHERE c.api_key_id = ${keyId} AND coalesce(h.key_reserved_atoms, 0) = 0
+        AND coalesce(h.created_at, c.created_at) >= greatest(
           ${new Date(row.current.start_ms).toISOString()}::timestamptz,
           ${String(rows[0]!.stored_window_start)}::timestamptz
         )

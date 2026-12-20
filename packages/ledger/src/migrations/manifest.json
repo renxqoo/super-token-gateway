@@ -789,6 +789,15 @@
           "checksum": "a68bc00cc66f123928baad412f482e03c679b5f8b788d638f1414e62b648ae23"
         }
       ]
+    },
+    {
+      "version": 2026122001,
+      "files": [
+        {
+          "path": "./migrations/0086_ledger_v5_hotpath.sql",
+          "checksum": "59a9b259101fc3398078821c2126afca005d1895134513574a89ee76ece26389"
+        }
+      ]
     }
   ]
 }

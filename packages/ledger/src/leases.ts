@@ -1,5 +1,10 @@
 import type { SQL } from "bun";
-import type { HoldLotAllocation, LeaseLotAllocation, SupplierHoldEntry } from "./types.ts";
+import type {
+  AcquireHoldInput,
+  HoldLotAllocation,
+  LeaseLotAllocation,
+  SupplierHoldEntry,
+} from "./types.ts";
 import {
   cellKey,
   lockLotsById,
@@ -336,6 +341,10 @@ export type ActiveWalletLease = {
   walletId: string;
   billingAccountId: string;
   currency: string;
+  initialGrantAtoms: bigint;
+  burnedAtoms: bigint;
+  burnWindowStartMs: number;
+  maxObservedQuote: bigint;
   remainingInPg: bigint;
   freeInMemory: bigint;
   earliestLotExpiresAtMs: number | null;
@@ -351,6 +360,10 @@ export type ActiveSupplierLease = {
   accountId: string;
   currency: string;
   cell: number;
+  initialGrantAtoms: bigint;
+  burnedAtoms: bigint;
+  burnWindowStartMs: number;
+  maxObservedQuote: bigint;
   remainingInPg: bigint;
   freeInMemory: bigint;
   expiresAtMs: number;
@@ -358,6 +371,8 @@ export type ActiveSupplierLease = {
   closing: boolean;
   lastUsedAtMs: number;
 };
+
+export type FastHoldLifecycleState = "active" | "committing_fast" | "materializing" | "closed";
 
 export type LeasedHoldMeta = {
   requestId: string;
@@ -375,6 +390,10 @@ export type LeasedHoldMeta = {
   heldCustomerAtoms: bigint;
   heldSupplierAtoms: bigint;
   attempt: SupplierHoldEntry;
+  materialized?: boolean;
+  fastState?: FastHoldLifecycleState;
+  fastCommitDone?: Promise<void>;
+  fastInput?: AcquireHoldInput;
 };
 
 export function carveFromLeaseLots(

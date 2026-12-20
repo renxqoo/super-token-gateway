@@ -43,6 +43,7 @@ GRANT SELECT ON public.wallets, public.wallet_lots, public.supplier_cells, publi
   public.supplier_leases, public.billing_holds, public.billing_charges, public.ledger_entries
   TO stg_data, stg_control, stg_worker;
 GRANT EXECUTE ON FUNCTION public.required_supplier_atoms(uuid, text, smallint) TO stg_data, stg_control, stg_worker;
+GRANT SELECT ON public.inference_risk_limits TO stg_data;
 GRANT SELECT ON public.inference_risk_limits, public.inference_risk_exposure,
   public.inference_risk_totals, public.inference_risk_audit TO stg_audit;
 GRANT SELECT ON public.direct_supplier_totals TO stg_data, stg_control, stg_worker, stg_audit;
@@ -131,6 +132,12 @@ GRANT INSERT, DELETE ON public.admin_audit_pending TO stg_control;
 GRANT SELECT (request_id) ON public.admin_audit_pending TO stg_control;
 GRANT EXECUTE ON FUNCTION public.prepare_ledger_month(DATE) TO stg_worker;
 GRANT EXECUTE ON FUNCTION public.operations_health(TEXT) TO stg_worker;
+GRANT EXECUTE ON FUNCTION public.prune_ledger_hot_tables(
+  TIMESTAMPTZ, TIMESTAMPTZ, TIMESTAMPTZ, INTEGER
+) TO stg_worker;
+GRANT EXECUTE ON FUNCTION public.open_settled_delivery_review(
+  UUID, JSONB
+) TO stg_data, stg_control, stg_worker;
 GRANT EXECUTE ON FUNCTION public.outbox_shard(UUID) TO stg_data, stg_control, stg_worker;
 REVOKE ALL ON FUNCTION public.publish_outbox_batch(UUID[], TEXT[], UUID[], UUID[], JSONB[]) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION public.publish_outbox_batch(UUID[], TEXT[], UUID[], UUID[], JSONB[]) TO stg_data;
@@ -138,15 +145,24 @@ GRANT EXECUTE ON FUNCTION public.commit_leased_batch(
   UUID[], UUID[], UUID[], UUID[], UUID[], UUID[], UUID[], NUMERIC[], NUMERIC[],
   UUID[], UUID[], UUID[], UUID[], TEXT[], TEXT[], TEXT[], UUID[], UUID[],
   TEXT[], TEXT[], NUMERIC[], NUMERIC[], TEXT[], TEXT[], TEXT[],
-  TIMESTAMPTZ, TIMESTAMPTZ, TIMESTAMPTZ
+  TIMESTAMPTZ, TIMESTAMPTZ, TIMESTAMPTZ, BOOLEAN, BOOLEAN[]
+) TO stg_data;
+GRANT EXECUTE ON FUNCTION public.commit_leased_fast_batch(
+  UUID[], UUID[], UUID[], UUID[], UUID[], UUID[], UUID[], NUMERIC[], NUMERIC[],
+  UUID[], UUID[], UUID[], UUID[], TEXT[], TEXT[], TEXT[], UUID[], UUID[],
+  TEXT[], TEXT[], NUMERIC[], NUMERIC[], TEXT[], TEXT[], TEXT[],
+  TIMESTAMPTZ, TIMESTAMPTZ, TIMESTAMPTZ, BOOLEAN, BOOLEAN[]
 ) TO stg_data;
 GRANT EXECUTE ON FUNCTION public.funded_leased_settlements(
   UUID[], UUID[], UUID[], UUID[], UUID[], NUMERIC[], NUMERIC[], TIMESTAMPTZ
 ) TO stg_data;
+GRANT EXECUTE ON FUNCTION public.wallet_lease_hold_is_exclusive(
+  UUID, UUID, NUMERIC, JSONB
+) TO stg_data, stg_control, stg_worker;
 GRANT EXECUTE ON FUNCTION public.acquire_leased_holds(
   TEXT, UUID[], UUID[],
   UUID[], UUID[], UUID[], UUID[], UUID[], NUMERIC[], NUMERIC[],
-  TEXT[], TEXT[], TEXT[], NUMERIC[], TEXT[], UUID[], UUID[], TIMESTAMPTZ[]
+  TEXT[], TEXT[], TEXT[], NUMERIC[], TEXT[], UUID[], UUID[], TIMESTAMPTZ[], TEXT[]
 ) TO stg_data;
 
 GRANT SELECT (request_id) ON public.billing_reconciliation_receipts TO stg_data;

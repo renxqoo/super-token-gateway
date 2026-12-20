@@ -1,6 +1,6 @@
 # 发布、容量与故障恢复
 
-[系统架构](architecture.md) · [ADR 0011 生产运行与恢复](docs/decisions/0011-production-operations.md) · [Console 部署与验收](docs/console-api.md#部署与验收)
+[系统架构](architecture.md) · [ADR 0011 生产运行与恢复](docs/decisions/0011-production-operations.md) · [ADR 0018 Ledger v5 热路径与隔离](docs/decisions/0018-ledger-v5-tiered-netting-and-hot-wallet-isolation.md) · [Console 部署与验收](docs/console-api.md#部署与验收)
 
 ## 本地环境
 
@@ -16,12 +16,14 @@
 2. 准备 PostgreSQL 稳定写入口和专用库。使用对象所有者连接运行 `bun dist/tools/migrate.js`，按 [账本迁移与角色](database.md#迁移与角色) 配置授权。Console 使用独立库及 [Console 角色脚本](infra/postgres/console-roles.sql)。升级前核对迁移清单和备份。
 3. 生产 Gateway 采用 `--mode=gateway`。用 `DATABASE_URL` 和 `INTERNAL_DATABASE_URL` 配置同一写入口和数据库的两个独立登录，准备共享 Redis、`INTERNAL_AUTH_FILE` 和 `PLUGIN_SIGNING_PUBLIC_KEY_PEM`。远端 PostgreSQL 连接要求 `sslmode=verify-full`，回环环境例外见 [ADR 0011](docs/decisions/0011-production-operations.md#管理身份和数据库授权)。独立 Worker 用自己的数据库登录。样例见 [Gateway](infra/gateway.example.env)、[Worker](infra/worker.example.env) 和 [Console](infra/console.example.env)。
 4. Linux 单元从 `/opt/super-token-gateway` 运行 `dist`，环境文件放在 `/etc/super-token-gateway/`。按实机配置校验 [Gateway](infra/gateway@.service)、[Worker](infra/worker.service) 和 [Console](infra/console-api@.service) 单元，给每个 Gateway 副本分配独立监听地址或端口。
-5. [Gateway Caddy 模板](infra/Caddyfile) 代理公开推理及健康路由，示例用 8080 和 8082 作为两路公开端口。用 [Console Caddy 模板](infra/console.Caddyfile) 转发客户 API。管理监听、Outbox 推送入口和生产指标仅在私网开放。以 `/readyz` 验收实例后接入流量，摘除旧节点后再发送 SIGTERM 排空。
+5. [Gateway Caddy 模板](infra/Caddyfile) 代理公开推理及健康路由，示例用 8080 和 8082 作为两路公开端口，公开推理路由采用 `lb_policy header Authorization`（缺失时 `fallback least_conn`）提供多节点租户亲和路由。用 [Console Caddy 模板](infra/console.Caddyfile) 转发客户 API。管理监听、Outbox 推送入口和生产指标仅在私网开放。以 `/readyz` 验收实例后接入流量，摘除旧节点后再发送 SIGTERM 排空。
 6. 验证一笔实际结算、Worker 选主和 Outbox 消费。启用 Console 时再验证组织和 Key 策略同步、账务查询和用量投影。涉及不兼容数据库升级时按对应迁移说明协调旧进程退出和新进程启动。
 
 `infra/docker-compose.yml` 使用单库、单 Gateway 与内置 Worker，适合单机验证。生产拓扑使用独立 Worker、数据库及最小权限角色，并由部署平台提供 PostgreSQL 和 Redis 故障转移。
 
 当前 Gateway schema 为 `2026112902`，Console schema 为 `2026112901`。两库各自顺序执行路由发布、模型上架和显式执行策略迁移。旧显式策略补齐为 `protected`，迁移保留已有来源版本、待同步状态与供应商上限。Gateway 最新迁移依据同一请求的单笔足额退款操作补齐视频任务凭证。分笔退款或无法确认凭证归属的任务改为 `MANUAL_REVIEW`，由运营核对。若当前仍是插件发布版，升级会迁移原插件发布记录及节点确认表。部署时先摘除公开流量并排空，停止旧 Gateway、Worker 和 Console 进程，再对两库分别执行迁移及角色授权，最后启动新版并核对就绪和节点确认。主备路由变更可通过反向发布回退，新模型发布后可以按现有流程停用。 [上架与状态契约](docs/console-api.md#新模型上架与价格预览)
+
+Ledger v5（迁移 `2026122001`，见 [ADR 0018](docs/decisions/0018-ledger-v5-tiered-netting-and-hot-wallet-isolation.md)）保持默认 `LEDGER_RESERVATION_MODE=strict`、`OUTBOX_COALESCING_MODE=per_event` 与 `REQUEST_LOG_MODE=sync` 向后兼容；生产环境可在启用 PostgreSQL `wal_compression`（`lz4` 优先，不支持时回退 `pglz`）的基础上按需切换高效档位（`LEDGER_RESERVATION_MODE=leased_fast`、`OUTBOX_COALESCING_MODE=batch`、`REQUEST_LOG_MODE=errors_only`），并通过 Worker 的 `LEDGER_PRUNE_ENABLED=true` 及保留期变量（`LEDGER_SETTLED_HOLD_RETENTION_HOURS`、`LEDGER_OUTBOX_RETENTION_HOURS`、`LEDGER_REQUEST_LOG_RETENTION_DAYS`、`LEDGER_PRUNE_BATCH_LIMIT`）启用仅主节点执行的热表安全清理（`prune_ledger_hot_tables`）。升级顺序为：先应用账本迁移 `2026122001` 与更新后的 `infra/postgres/roles.sql`，再滚动发布支持 `billing.settled_batch` 展开的 Console API，最后滚动发布 Gateway 与 Worker。
 
 ## 可用性与故障行为
 

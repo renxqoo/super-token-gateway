@@ -1,11 +1,6 @@
-import {
-  chargeSettlementBasis,
-  insertFastChargeSettlementBases,
-  recordLeasedChargeEvidence,
-  type ChargeBasisRow,
-} from "./charge-settlement-basis.ts";
+import { recordLeasedChargeEvidence } from "./charge-settlement-basis.ts";
 import type { SQL } from "bun";
-import { carveFromLeaseLots, earliestExpiryOf, type LeasedHoldMeta } from "./leases.ts";
+import { carveFromLeaseLots, earliestExpiryOf } from "./leases.ts";
 import type {
   ChargeLotAllocation,
   CommitTerminalInput,
@@ -15,32 +10,31 @@ import type {
 } from "./types.ts";
 import type { LeaseManager } from "./lease-manager.ts";
 import { tryLockAllCells } from "./supplier-cell-locks.ts";
-import { inferenceAttemptInsert } from "./inference-attempt-diagnostics.ts";
 import {
   cellKey,
-  fastUuid,
-  pgTextArray,
-  usageCanonicalAndDigest,
   type JournalLine,
   journalInsert,
   lockLotsById,
   readWalletLotReservations,
   timestampMs,
 } from "./funds.ts";
+import {
+  applyLeasedFastSuccess,
+  executeLeasedBatchRpc,
+  prepareLeasedBatchPayload,
+  publishLeasedOutbox,
+  type FastCommitCandidate,
+  type LeasedSettlementOptions,
+} from "./settlement-leased-fast.ts";
 
-export type FastCommitCandidate = {
-  index: number;
-  item: CommitTerminalInput;
-  meta: LeasedHoldMeta;
-  customerAtoms: bigint;
-  supplierAtoms: bigint;
-};
+export type { FastCommitCandidate, LeasedSettlementOptions };
 
 export async function commitLeasedBatch(
   db: SQL,
   leases: LeaseManager,
   candidates: FastCommitCandidate[],
   results: CommitTerminalResult[],
+  options: LeasedSettlementOptions = { coalesceOutbox: false, compactSettlementEvidence: false },
 ): Promise<{ index: number; item: CommitTerminalInput }[]> {
   const fallback: { index: number; item: CommitTerminalInput }[] = [];
   if (candidates.length === 0) return fallback;
@@ -48,158 +42,44 @@ export async function commitLeasedBatch(
   const nowMs = Date.now();
   const leaseTtlMs = leases.ttlMs;
   const renewalWindowMs = Math.floor(leaseTtlMs / 2);
-  const nowIso = new Date(nowMs).toISOString();
-  const nextExpIso = new Date(nowMs + leaseTtlMs).toISOString();
-  const renewThresholdIso = new Date(nowMs + renewalWindowMs).toISOString();
+  const timing = {
+    nowIso: new Date(nowMs).toISOString(),
+    nextExpIso: new Date(nowMs + leaseTtlMs).toISOString(),
+    renewThresholdIso: new Date(nowMs + renewalWindowMs).toISOString(),
+  };
 
-  const pChargeIds: string[] = [];
-  const pChargeBases: ChargeBasisRow[] = [];
-  const pEventIds: string[] = [];
-  const pRequestIds: string[] = [];
-  const pBillingAccountIds: string[] = [];
-  const pWalletIds: string[] = [];
-  const pApiKeyIds: (string | null)[] = [];
-  const pPricingOverrideIds: (string | null)[] = [];
-  const pDiscountNumerators: (string | null)[] = [];
-  const pDiscountDenominators: (string | null)[] = [];
-  const pWalletLeaseIds: string[] = [];
-  const pSupplierLeaseIds: string[] = [];
-  const pSelectedAttemptIds: string[] = [];
-  const pChannelIds: string[] = [];
-  const pModels: string[] = [];
-  const pOperations: string[] = [];
-  const pCurrencies: string[] = [];
-  const pBillingPriceIds: (string | null)[] = [];
-  const pCostVersionIds: (string | null)[] = [];
-  const pUsages: string[] = [];
-  const pUsageDigests: string[] = [];
-  const pCustomerAtoms: string[] = [];
-  const pSupplierAtoms: string[] = [];
-  const pSupplierCurrencies: string[] = [];
-  const pPluginAudits: string[] = [];
-  const pChargePolicies: string[] = [];
-
-  for (let i = 0; i < candidates.length; i++) {
-    const cand = candidates[i]!;
-    const { item, meta } = cand;
-    const usageInfo = usageCanonicalAndDigest(item.usage);
-    const chargeId = fastUuid();
-    const eventId = fastUuid();
-    const customerAtomsText = cand.customerAtoms.toString();
-    const supplierAtomsText = cand.supplierAtoms.toString();
-    pChargeIds.push(chargeId);
-    pChargeBases.push({ charge_id: chargeId, ...chargeSettlementBasis(item) });
-    pEventIds.push(eventId);
-    pRequestIds.push(item.request_id);
-    pBillingAccountIds.push(meta.billingAccountId);
-    pWalletIds.push(meta.walletId);
-    pApiKeyIds.push(item.api_key_id ?? meta.apiKeyId ?? null);
-    pPricingOverrideIds.push(
-      item.pricing_override_id === undefined ? meta.pricingOverrideId : item.pricing_override_id,
-    );
-    pDiscountNumerators.push(
-      item.discount_numerator === undefined ? meta.discountNumerator : item.discount_numerator,
-    );
-    pDiscountDenominators.push(
-      item.discount_denominator === undefined
-        ? meta.discountDenominator
-        : item.discount_denominator,
-    );
-    pWalletLeaseIds.push(meta.walletLeaseId);
-    pSupplierLeaseIds.push(meta.supplierLeaseId);
-    pSelectedAttemptIds.push(item.selected_attempt_id);
-    pChannelIds.push(item.channel_id);
-    pModels.push(meta.model);
-    pOperations.push(meta.operation);
-    pCurrencies.push(meta.currency);
-    pBillingPriceIds.push(item.billing_price_id ?? null);
-    pCostVersionIds.push(item.cost_version_id ?? null);
-    pUsages.push(usageInfo.json);
-    pUsageDigests.push(usageInfo.digest);
-    pCustomerAtoms.push(customerAtomsText);
-    pSupplierAtoms.push(supplierAtomsText);
-    pSupplierCurrencies.push(item.supplier_currency);
-    pPluginAudits.push(JSON.stringify(item.plugin_audit ?? []));
-    pChargePolicies.push(item.charge_policy ?? "CHARGE_CUSTOMER");
-  }
-
-  const diagnostics = candidates.flatMap(({ item }) =>
-    item.diagnostics ? [item.diagnostics] : [],
+  const payload = prepareLeasedBatchPayload(candidates, options.compactSettlementEvidence);
+  const fastRes = await executeLeasedBatchRpc(
+    db,
+    "commit_leased_batch",
+    payload,
+    timing,
+    options.coalesceOutbox,
   );
-  const [fastRow] = await db<
-    {
-      res: {
-        fast: boolean;
-        wl_expiries?: Record<string, number>;
-        sl_expiries?: Record<string, number>;
-      };
-    }[]
-  >`
-    WITH settlement AS MATERIALIZED (SELECT public.commit_leased_batch(
-      ${pgTextArray(pChargeIds)}::uuid[],
-      ${pgTextArray(pEventIds)}::uuid[],
-      ${pgTextArray(pRequestIds)}::uuid[],
-      ${pgTextArray(pBillingAccountIds)}::uuid[],
-      ${pgTextArray(pWalletIds)}::uuid[],
-      ${pgTextArray(pApiKeyIds)}::uuid[],
-      ${pgTextArray(pPricingOverrideIds)}::uuid[],
-      ${pgTextArray(pDiscountNumerators)}::numeric[],
-      ${pgTextArray(pDiscountDenominators)}::numeric[],
-      ${pgTextArray(pWalletLeaseIds)}::uuid[],
-      ${pgTextArray(pSupplierLeaseIds)}::uuid[],
-      ${pgTextArray(pSelectedAttemptIds)}::uuid[],
-      ${pgTextArray(pChannelIds)}::uuid[],
-      ${pgTextArray(pModels)}::text[],
-      ${pgTextArray(pOperations)}::text[],
-      ${pgTextArray(pCurrencies)}::text[],
-      ${pgTextArray(pBillingPriceIds)}::uuid[],
-      ${pgTextArray(pCostVersionIds)}::uuid[],
-      ${pgTextArray(pUsages)}::text[],
-      ${pgTextArray(pUsageDigests)}::text[],
-      ${pgTextArray(pCustomerAtoms)}::numeric[],
-      ${pgTextArray(pSupplierAtoms)}::numeric[],
-      ${pgTextArray(pSupplierCurrencies)}::text[],
-      ${pgTextArray(pPluginAudits)}::text[],
-      ${pgTextArray(pChargePolicies)}::text[],
-      ${nextExpIso}::timestamptz,
-      ${renewThresholdIso}::timestamptz,
-      ${nowIso}::timestamptz
-    ) AS res), charge_basis AS (${insertFastChargeSettlementBases(db, pChargeBases)})
-    ${
-      diagnostics.length
-        ? db`, recorded AS (${inferenceAttemptInsert(
-            db,
-            diagnostics,
-            db`EXISTS (SELECT 1 FROM settlement WHERE res->>'fast' = 'true')`,
-          )})`
-        : db.unsafe("")
-    }
-    SELECT res FROM settlement
-  `;
-
-  if (fastRow?.res?.fast) {
-    const wlExp = fastRow.res.wl_expiries ?? {};
-    const slExp = fastRow.res.sl_expiries ?? {};
-    const postNow = Date.now();
-    for (let i = 0; i < candidates.length; i++) {
-      const { index, meta, customerAtoms, supplierAtoms } = candidates[i]!;
-      const customerAtomsText = pCustomerAtoms[i]!;
-      results[index] = {
-        ok: true,
-        replayed: false,
-        charge_id: pChargeIds[i]!,
-        outcome: "SETTLED",
-        customer_atoms: customerAtomsText,
-        funded_atoms: customerAtomsText,
-        debt_atoms: "0",
-        supplier_cost_atoms: pSupplierAtoms[i]!,
-      };
-      const wlExpMs = Number(wlExp[meta.walletLeaseId] ?? 0);
-      const slExpMs = Number(slExp[meta.supplierLeaseId] ?? 0);
-      leases.settleHold(meta, customerAtoms, supplierAtoms, wlExpMs, slExpMs, postNow);
-    }
+  if (fastRes?.fast) {
+    applyLeasedFastSuccess(leases, candidates, payload, results, fastRes);
     return fallback;
   }
+
+  const {
+    pChargeIds,
+    pChargeBases,
+    pEventIds,
+    pRequestIds,
+    pWalletIds,
+    pPricingOverrideIds,
+    pDiscountNumerators,
+    pDiscountDenominators,
+    pWalletLeaseIds,
+    pSupplierLeaseIds,
+    pSelectedAttemptIds,
+    pUsages,
+    pUsageDigests,
+    pCustomerAtoms,
+    pSupplierAtoms,
+    pPluginAudits,
+    pObservedBases,
+  } = payload;
 
   const reqIds = [...new Set(candidates.map((c) => c.item.request_id))].sort();
   const wLeaseIds = [...new Set(candidates.map((c) => c.meta.walletLeaseId))].sort();
@@ -210,6 +90,7 @@ export async function commitLeasedBatch(
     cand,
     chargeId: pChargeIds[i]!,
     chargeBasis: pChargeBases[i]!,
+    observedBasis: pObservedBases[i] ?? false,
     eventId: pEventIds[i]!,
     usageJson: pUsages[i]!,
     usageDigest: pUsageDigests[i]!,
@@ -478,7 +359,7 @@ export async function commitLeasedBatch(
       committed.push(cand);
 
       if (cand.customerAtoms > 0n) {
-        const gk = `${wl.wallet_id}:${wl.currency}`;
+        const gk = `${wl.wallet_id}:${wl.id}:${wl.currency}`;
         let g = custGroups.get(gk);
         if (!g) {
           g = {
@@ -680,7 +561,7 @@ export async function commitLeasedBatch(
               pricing_override_id, discount_numerator, discount_denominator,
               usage, usage_digest,
               customer_atoms, funded_atoms, debt_atoms, supplier_cost_atoms, supplier_currency,
-              lot_allocations, plugin_audit, charge_policy, outcome, customer_journal_id, supplier_journal_id
+              lot_allocations, plugin_audit, charge_policy, outcome, customer_journal_id, supplier_journal_id, observed_basis
             )
             SELECT
               u.id, u.request_id, u.billing_account_id, u.wallet_id, u.api_key_id, u.selected_attempt_id, u.channel_id,
@@ -689,7 +570,7 @@ export async function commitLeasedBatch(
               u.usage::jsonb, u.usage_digest,
               u.customer_atoms, u.customer_atoms, 0, u.supplier_cost_atoms, u.supplier_currency,
               u.lot_allocations::jsonb, u.plugin_audit::jsonb, u.charge_policy, 'SETTLED',
-              u.customer_journal_id, u.supplier_journal_id
+              u.customer_journal_id, u.supplier_journal_id, u.observed_basis
             FROM unnest(
               ${prepared.map((p) => p.chargeId)}::uuid[],
               ${prepared.map((p) => p.cand.item.request_id)}::uuid[],
@@ -715,14 +596,15 @@ export async function commitLeasedBatch(
               ${prepared.map((p) => p.pluginAuditJson)}::text[],
               ${prepared.map((p) => p.cand.item.charge_policy ?? "CHARGE_CUSTOMER")}::text[],
               ${prepared.map((p) => p.customerJournalId)}::uuid[],
-              ${prepared.map((p) => p.supplierJournalId)}::uuid[]
+              ${prepared.map((p) => p.supplierJournalId)}::uuid[],
+              ${prepared.map((p) => p.observedBasis)}::boolean[]
             ) AS u(
               id, request_id, billing_account_id, wallet_id, api_key_id, selected_attempt_id, channel_id,
               model, operation, currency, billing_price_id, cost_version_id,
               pricing_override_id, discount_numerator, discount_denominator,
               usage, usage_digest,
               customer_atoms, supplier_cost_atoms, supplier_currency,
-              lot_allocations, plugin_audit, charge_policy, customer_journal_id, supplier_journal_id
+              lot_allocations, plugin_audit, charge_policy, customer_journal_id, supplier_journal_id, observed_basis
             )
           ),
           ins_le AS (${journalInsert(tx, journals)})
@@ -735,40 +617,35 @@ export async function commitLeasedBatch(
       slowSlExp = slowExpRow.sl_expiries ?? {};
     }
 
-    await tx`
-      SELECT public.publish_outbox_batch(
-        ${prepared.map((p) => p.eventId)}::uuid[],
-        ${prepared.map(() => "billing.settled")}::text[],
-        ${prepared.map((p) => p.cand.item.request_id)}::uuid[],
-        ${prepared.map((p) => p.cand.meta.billingAccountId)}::uuid[],
-        ARRAY(
-          SELECT x::jsonb
-          FROM unnest(${prepared.map((p) =>
-            JSON.stringify({
-              charge_id: p.chargeId,
-              request_id: p.cand.item.request_id,
-              api_key_id: p.cand.item.api_key_id ?? p.cand.meta.apiKeyId,
-              attempt_id: p.cand.item.selected_attempt_id,
-              channel_id: p.cand.item.channel_id,
-              model: p.cand.meta.model,
-              operation: p.cand.meta.operation,
-              currency: p.cand.meta.currency,
-              pricing_override_id: p.pricingOverrideId,
-              usage: p.cand.item.usage,
-              customer_atoms: p.customerAtomsText,
-              funded_atoms: p.customerAtomsText,
-              debt_atoms: "0",
-              supplier_cost_atoms: p.supplierAtomsText,
-              outcome: "SETTLED",
-              wallet_available_atoms: (wAvailAfter.get(p.cand.meta.walletId) ?? 0n).toString(),
-            }),
-          )}::text[]) WITH ORDINALITY AS t(x, o)
-          ORDER BY o
-        )
-      )
-    `;
+    await publishLeasedOutbox(
+      tx,
+      prepared.map((p) => ({
+        eventId: p.eventId,
+        requestId: p.cand.item.request_id,
+        billingAccountId: p.cand.meta.billingAccountId,
+        payloadJson: JSON.stringify({
+          charge_id: p.chargeId,
+          request_id: p.cand.item.request_id,
+          api_key_id: p.cand.item.api_key_id ?? p.cand.meta.apiKeyId,
+          attempt_id: p.cand.item.selected_attempt_id,
+          channel_id: p.cand.item.channel_id,
+          model: p.cand.meta.model,
+          operation: p.cand.meta.operation,
+          currency: p.cand.meta.currency,
+          pricing_override_id: p.pricingOverrideId,
+          usage: p.cand.item.usage,
+          customer_atoms: p.customerAtomsText,
+          funded_atoms: p.customerAtomsText,
+          debt_atoms: "0",
+          supplier_cost_atoms: p.supplierAtomsText,
+          outcome: "SETTLED",
+          wallet_available_atoms: (wAvailAfter.get(p.cand.meta.walletId) ?? 0n).toString(),
+        }),
+      })),
+      options.coalesceOutbox,
+    );
 
-    await recordLeasedChargeEvidence(tx, prepared);
+    await recordLeasedChargeEvidence(tx, prepared, options.compactSettlementEvidence);
     for (const p of prepared) {
       results[p.cand.index] = {
         ok: true,

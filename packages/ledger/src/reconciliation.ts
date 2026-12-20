@@ -136,7 +136,63 @@ export function createReconciliation(
           FROM public.billing_holds
           WHERE request_id = ${input.request_id} FOR NO KEY UPDATE
         `;
-          if (!hold) throw new Error("Billing hold not found");
+          if (!hold) {
+            if (input.action !== "OPEN_REVIEW") throw new Error("Billing hold not found");
+            if (
+              input.scope ||
+              input.operation_id ||
+              input.expected_sequence !== undefined ||
+              input.evidence_ref
+            ) {
+              throw new DomainError(
+                "reconcile_required_conflict",
+                "This request uses the original resolution contract",
+              );
+            }
+            if (
+              !input.reason.trim() ||
+              input.usage ||
+              input.billing_price_id ||
+              input.supplier_cost_atoms !== undefined ||
+              input.supplier_cost_version_id
+            ) {
+              throw new DomainError(
+                "reconcile_required_conflict",
+                "Expected a charged request and a delivery report only",
+              );
+            }
+            const [charge] = await tx`
+              SELECT request_id FROM public.billing_charges WHERE request_id = ${input.request_id} LIMIT 1
+            `;
+            if (!charge) throw new Error("Billing hold not found");
+            const [opened] = await tx<{ opened: boolean }[]>`
+              SELECT public.open_settled_delivery_review(
+                ${input.request_id}::uuid,
+                jsonb_build_object(
+                  'reason', 'UNCONFIRMED',
+                  'report', jsonb_build_object(
+                    'actor', ${input.actor}::text,
+                    'reason', ${input.reason}::text,
+                    'reported_at', now()
+                  )
+                )
+              ) AS opened
+            `;
+            if (opened?.opened) return { kind: "review" as const, state: "SETTLED" };
+            const [concurrent] = await tx`
+              SELECT delivery_review FROM public.billing_holds WHERE request_id = ${input.request_id} LIMIT 1
+            `;
+            if (
+              concurrent?.delivery_review?.report?.actor === input.actor &&
+              concurrent.delivery_review.report.reason === input.reason
+            ) {
+              return { kind: "replay" as const, state: "SETTLED" };
+            }
+            throw new DomainError(
+              "reconcile_required_conflict",
+              "Delivery review already exists or is unavailable",
+            );
+          }
           if (hold.conversation_settlement) {
             const prior = await checkMeteringResolution(tx, input, Number(hold.metering_sequence));
             if (prior !== undefined) return { kind: "replay" as const, state: prior };

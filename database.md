@@ -1,6 +1,6 @@
 # PostgreSQL 模型与事务
 
-Gateway 和 Worker 通过 `@gateway/ledger` 连接同一账本 PostgreSQL。Console 连接独立数据库，配置同步与事件消费使用 Gateway 私网 API。[系统架构](architecture.md) · [ADR 0009](docs/decisions/0009-enterprise-gateway-worker-architecture.md) · [Console 数据归属](docs/console-api.md)
+Gateway 和 Worker 通过 `@gateway/ledger` 连接同一账本 PostgreSQL。Console 连接独立数据库，配置同步与事件消费使用 Gateway 私网 API。[系统架构](architecture.md) · [ADR 0009](docs/decisions/0009-enterprise-gateway-worker-architecture.md) · [ADR 0018](docs/decisions/0018-ledger-v5-tiered-netting-and-hot-wallet-isolation.md) · [Console 数据归属](docs/console-api.md)
 
 ## 账本数据
 
@@ -36,6 +36,8 @@ Gateway 迁移 `2026120604` 为关联供应商租约的开放预扣增加部分�
 
 Gateway 迁移 `2026120605` 为关联钱包租约与未绑定租约的开放预扣分别增加部分索引 `billing_holds_open_wallet_lease_idx` 与 `billing_holds_open_direct_wallet_idx`，重建 `funded_leased_settlements` 以校验双侧共享租约全部开放预扣的归属、零授信、有效供应商尝试、合计额度及同钱包/同批次全量共享预占，并将 `commit_leased_batch` 的双侧租约锁提升为 `FOR UPDATE` 以与并发租约准入串行化。按停写流程建索引并启动匹配版本，迁移事务使用 15 分钟的语句时限，沿用现有角色权限和账务记录。 [共享租约全量校验](packages/ledger/src/migrations/0037_shared_lease_budget_funding.sql)
 
+Gateway 迁移 `2026122001`（[Ledger v5 热路径迁移](packages/ledger/src/migrations/0086_ledger_v5_hotpath.sql)）为高频更新热表（`wallet_leases`、`supplier_leases`、`wallets`、`wallet_lots`、`supplier_cells`）设置 `fillfactor = 80` 以提高 HOT 更新比例；升级 `acquire_leased_holds` 接受 `p_idempotency_keys` 以允许幂等请求走租约快路径；升级 `commit_leased_batch` 支持同批次同钱包多租约快结算与 `p_coalesce_outbox` 分片合批发布 `billing.settled_batch`；新增 `commit_leased_fast_batch` 支持 `LEDGER_RESERVATION_MODE=leased_fast` 跳过 `billing_holds` 直接从租约结算；新增 `SECURITY DEFINER` 函数 `public.prune_ledger_hot_tables` 供 `stg_worker` 按保留期安全清理热表。生产升级先执行迁移 `2026122001` 与更新后的 `infra/postgres/roles.sql`，再滚动发布支持 `billing.settled_batch` 的 Console API，最后滚动发布 Gateway 与 Worker。详见 [ADR 0018](docs/decisions/0018-ledger-v5-tiered-netting-and-hot-wallet-isolation.md)。
+
 Console 迁移 `2026120504` 为账户授信保存待确认的 Gateway 写入，并将已迁移的旧企业加入授信清零队列。同步器以账户锁串行确认写入和最新同币种默认配置。 [Console 授信迁移](apps/console-api/src/db/migrations/0018_credit_policy_write_receipts.sql)
 
 生产由迁移身份持有应用对象。在相应数据库应用 [账本角色脚本](infra/postgres/roles.sql)，再将 `stg_data`、`stg_control`、`stg_worker`、`stg_audit` 分别授予对应服务登录。Gateway 分开配置数据与管理登录，Worker 使用独立登录，归档使用审计登录。Console 单独执行 `bun run console:migrate`，应用其 [角色脚本](infra/postgres/console-roles.sql)。
@@ -43,6 +45,8 @@ Console 迁移 `2026120504` 为账户授信保存待确认的 Gateway 写入，�
 ## 分区、归档与留存
 
 `ledger_entries` 按 `created_at` 的 UTC 月份分区，含默认分区。`prepare_ledger_month` 只允许准备当前和下一 UTC 月份，可事务搬移默认分区中落入该月的数据。Worker 按配置维护分区。账单和事件使用各自的表与索引。
+
+热表在线留存清理通过 `public.prune_ledger_hot_tables(p_settled_hold_cutoff, p_outbox_cutoff, p_request_log_cutoff, p_batch_limit)` 执行（授权给 `stg_worker`，每批 1–50000 行，行级 `FOR UPDATE SKIP LOCKED`）：仅删除超过保留期的 `SETTLED`/`RELEASED` 预扣（排除带幂等键、交付复核、待确认交付、未决/待复核超额/未绑租约仍在途供应商尝试，以及存在核账轮询、回执、豁免或人工处置记录的行）、所有已注册消费者均已确认（`seq <= min(acked_seq)`）且超过保留期的 `outbox_events`，以及已终态且超过保留期的 `inference_request_logs`。Worker 仅在持主锁且显式开启 `LEDGER_PRUNE_ENABLED=true` 或配置保留期变量时于维护通道周期执行。
 
 使用归档登录导出指定 UTC 月份的账单与分录。导出在同一个重复读只读快照中分页生成 gzip NDJSON，清单记录各文件条数和 SHA-256。两个文件的创建时间均由 PostgreSQL 按 UTC 输出，保留六位小数；翻页也使用这个微秒时间。目标目录必须由运行用户持有且为私有目录。可独立复核清单，源数据继续在线可查。
 

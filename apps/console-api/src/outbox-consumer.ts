@@ -12,16 +12,9 @@ import {
   type ConsoleDrizzle,
 } from "./db/schema.ts";
 import type { GatewayClient } from "./gateway-client.ts";
+import { expandIncomingOutboxEvents, type IncomingOutboxEvent } from "./outbox-batch.ts";
 
-export type IncomingOutboxEvent = {
-  seq?: string | number | null;
-  event_id: string;
-  kind: string;
-  request_id?: string | null;
-  billing_account_id?: string | null;
-  payload?: Record<string, unknown>;
-  created_at?: string;
-};
+export type { IncomingOutboxEvent };
 
 type RollupAgg = {
   bucket: string;
@@ -128,11 +121,12 @@ export async function ingestOutboxEvents(
   orm: ConsoleDrizzle,
   events: readonly IncomingOutboxEvent[],
 ): Promise<{ received: number; ingested: number }> {
-  if (events.length === 0) return { received: 0, ingested: 0 };
+  const expanded = expandIncomingOutboxEvents(events);
+  if (expanded.length === 0) return { received: 0, ingested: 0 };
 
   const billingAccountIds = [
     ...new Set(
-      events
+      expanded
         .map((e) => asNullableUuid(e.billing_account_id))
         .filter((id): id is string => id !== null),
     ),
@@ -162,7 +156,7 @@ export async function ingestOutboxEvents(
 
   const parsedEvents: ParsedEvent[] = [];
   const seenEventIds = new Set<string>();
-  for (const ev of events) {
+  for (const ev of expanded) {
     const eventId = asNullableUuid(ev.event_id);
     if (!eventId || seenEventIds.has(eventId)) continue;
     seenEventIds.add(eventId);
@@ -239,7 +233,7 @@ export async function ingestOutboxEvents(
     });
   }
 
-  if (parsedEvents.length === 0) return { received: events.length, ingested: 0 };
+  if (parsedEvents.length === 0) return { received: expanded.length, ingested: 0 };
 
   let ingested = 0;
 
@@ -431,7 +425,7 @@ export async function ingestOutboxEvents(
     }
   });
 
-  return { received: events.length, ingested };
+  return { received: expanded.length, ingested };
 }
 
 async function claimAndRecordAlert(

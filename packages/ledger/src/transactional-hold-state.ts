@@ -29,6 +29,7 @@ export async function lockTransactionalHoldState({
   cellOffsets,
   items,
   fundingLock,
+  checkExistingCharges,
 }: {
   keyIds: string[];
   tx: SQL;
@@ -37,6 +38,7 @@ export async function lockTransactionalHoldState({
   cellOffsets: Buffer<ArrayBufferLike>;
   items: AcquireHoldInput[];
   fundingLock: SupplierFundingLock;
+  checkExistingCharges: boolean;
 }) {
   const intents = items.filter((item) => item.idempotency_key !== null);
   if (intents.length > 0) {
@@ -83,6 +85,40 @@ export async function lockTransactionalHoldState({
         supplier_cell: readStoredSupplierCell(r.supplier_cell),
       });
     }
+  }
+
+  const requestIds = items.map((item) => item.request_id);
+  if (requestIds.length > 0) {
+    await tx`
+      SELECT pg_advisory_xact_lock(88421210, slot)
+      FROM (
+        SELECT DISTINCT hashtext(lower(id)) AS slot
+        FROM unnest(${requestIds}::text[]) AS requested(id)
+        ORDER BY slot
+      ) ordered_requests
+    `;
+  }
+  const existingReqRows = checkExistingCharges
+    ? await tx<{ request_id: string; source: "charge" | "hold" }[]>`
+        SELECT request_id::text AS request_id, 'charge'::text AS source
+        FROM public.billing_charges
+        WHERE request_id = ANY(${requestIds}::uuid[])
+        UNION ALL
+        SELECT request_id::text AS request_id, 'hold'::text AS source
+        FROM public.billing_holds
+        WHERE request_id = ANY(${requestIds}::uuid[])
+      `
+    : await tx<{ request_id: string; source: "charge" | "hold" }[]>`
+        SELECT request_id::text AS request_id, 'hold'::text AS source
+        FROM public.billing_holds
+        WHERE request_id = ANY(${requestIds}::uuid[])
+      `;
+  const existingChargedIds = new Set<string>();
+  const existingHoldIds = new Set<string>();
+  for (const row of existingReqRows) {
+    const id = row.request_id.toLowerCase();
+    if (row.source === "charge") existingChargedIds.add(id);
+    else existingHoldIds.add(id);
   }
 
   await lockWalletTurns(
@@ -251,5 +287,7 @@ export async function lockTransactionalHoldState({
     allCells,
     allLots,
     existingIdem,
+    existingChargedIds,
+    existingHoldIds,
   };
 }

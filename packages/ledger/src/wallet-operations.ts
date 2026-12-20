@@ -61,17 +61,16 @@ async function lockChargeContext(
   pendingLeaseSpend: PendingLeaseSpend[];
 }> {
   const metaRows = await tx`
-    SELECT c.wallet_id, h.api_key_id, h.key_reserved_atoms > 0 AS counted,
-      h.created_at AS held_at
+    SELECT c.wallet_id, h.api_key_id, coalesce(h.key_reserved_atoms > 0, false) AS counted,
+      coalesce(h.created_at, c.created_at) AS held_at
     FROM public.billing_charges c
-    JOIN public.billing_holds h ON h.request_id = c.request_id
+    LEFT JOIN public.billing_holds h ON h.request_id = c.request_id
     WHERE c.id = ${chargeId}
   `;
   if (!metaRows.length) throw new Error("Charge not found");
   const walletId = String(metaRows[0]!.wallet_id);
   const countedKeyId =
     metaRows[0]!.api_key_id && metaRows[0]!.counted ? String(metaRows[0]!.api_key_id) : null;
-  const pendingLeaseSpend = await lockActiveWalletLeaseSpendTx(tx, walletId);
   let keySpend: { row: KeySpendRow; heldAtMs: number } | null = null;
   if (countedKeyId) {
     const kRows = await tx`
@@ -84,6 +83,7 @@ async function lockChargeContext(
       keySpend = { row: toKeySpendRow(kRows[0]!), heldAtMs: timestampMs(metaRows[0]!.held_at) };
     }
   }
+  const pendingLeaseSpend = await lockActiveWalletLeaseSpendTx(tx, walletId);
   const [wallet] = await tx`
     SELECT ${walletColumns(tx)}
     FROM public.wallets

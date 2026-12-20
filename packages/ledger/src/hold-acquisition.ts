@@ -2,6 +2,7 @@ import type { SQL } from "bun";
 import { SERVICE_POINTS } from "@gateway/kernel";
 import type { AcquireHoldInput, AcquireHoldResult } from "./types.ts";
 import type { LeaseManager, FastHoldRequest } from "./lease-manager.ts";
+import type { LeasedFastController } from "./leased-fast.ts";
 import { MicroBatchQueue } from "./micro-batch.ts";
 import { createWalletBatches } from "./wallet-batches.ts";
 import { createTransactionalHoldBatch } from "./transactional-holds.ts";
@@ -19,15 +20,30 @@ import {
 export function createHoldAcquirer(
   db: SQL,
   leases: LeaseManager,
+  fast: LeasedFastController,
   batchWindowMs: number,
   maxBatchSize: number,
   maxBatchConcurrency: number,
 ) {
-  const restorePendingReservation = (item: FastHoldRequest) => {
-    item.walletLease.inFlightHolds--;
-    item.supplierLease.inFlightHolds--;
+  const restoreWalletReservation = (item: FastHoldRequest) => {
+    if (item.walletLease.inFlightHolds > 0) item.walletLease.inFlightHolds--;
     item.walletLease.freeInMemory += item.customerAtoms;
+    item.walletLease.burnedAtoms =
+      item.walletLease.burnedAtoms >= item.customerAtoms
+        ? item.walletLease.burnedAtoms - item.customerAtoms
+        : 0n;
+  };
+  const restoreSupplierReservation = (item: FastHoldRequest) => {
+    if (item.supplierLease.inFlightHolds > 0) item.supplierLease.inFlightHolds--;
     item.supplierLease.freeInMemory += item.supplierAtoms;
+    item.supplierLease.burnedAtoms =
+      item.supplierLease.burnedAtoms >= item.supplierAtoms
+        ? item.supplierLease.burnedAtoms - item.supplierAtoms
+        : 0n;
+  };
+  const restorePendingReservation = (item: FastHoldRequest) => {
+    restoreWalletReservation(item);
+    restoreSupplierReservation(item);
   };
   function admission(input: AcquireHoldInput, reserved?: FastHoldRequest) {
     if (!input.admission) return undefined;
@@ -78,6 +94,7 @@ export function createHoldAcquirer(
       const itemWalletLeaseIds: string[] = [];
       const itemSupplierLeaseIds: string[] = [];
       const expiresAts: string[] = [];
+      const idempotencyKeys: (string | null)[] = [];
       for (let i = 0; i < n; i++) {
         const x = eligible[i]!;
         const inp = x.input;
@@ -85,7 +102,7 @@ export function createHoldAcquirer(
         const slId = x.supplierLease.leaseId;
         wlSet.add(wlId);
         slSet.add(slId);
-        if (inp.api_key_id) keySet.add(inp.api_key_id);
+        if (inp.api_key_id) keySet.add(inp.api_key_id.toLowerCase());
         requestIds.push(inp.request_id);
         if (x.attempt.usage_authorization?.conversation_v1) conversationIds.push(inp.request_id);
         billingAccountIds.push(inp.billing_account_id);
@@ -102,6 +119,7 @@ export function createHoldAcquirer(
         itemWalletLeaseIds.push(wlId);
         itemSupplierLeaseIds.push(slId);
         expiresAts.push(inp.expires_at);
+        idempotencyKeys.push(inp.idempotency_key);
       }
       const uniqueWalletLeaseIds = [...wlSet];
       const uniqueSupplierLeaseIds = [...slSet];
@@ -123,13 +141,22 @@ export function createHoldAcquirer(
           ${supplierHolds}::text[],
           ${itemWalletLeaseIds}::uuid[],
           ${itemSupplierLeaseIds}::uuid[],
-          ${expiresAts}::timestamptz[]
+          ${expiresAts}::timestamptz[],
+          ${idempotencyKeys}::text[]
         )`;
       type BatchAdmission = { admitted: string[] | null; transactional?: string[] };
-      const lockedKeys = keySet.size
+      const sortedKeys = [...keySet].sort();
+      const lockedKeys = sortedKeys.length
         ? db`
-            SELECT id, billing_account_id, spend_limit_atoms FROM public.api_keys
-            WHERE id = ANY(${[...keySet]}::uuid[]) ORDER BY id FOR SHARE
+            SELECT k.id, k.billing_account_id, k.spend_limit_atoms
+            FROM unnest(${sortedKeys}::uuid[]) AS req(id)
+            CROSS JOIN LATERAL (
+              SELECT ak.id, ak.billing_account_id, ak.spend_limit_atoms
+              FROM public.api_keys ak
+              WHERE ak.id = req.id
+              LIMIT 1
+              FOR SHARE
+            ) k
           `
         : db`SELECT NULL::uuid AS id, NULL::uuid AS billing_account_id, NULL::numeric AS spend_limit_atoms WHERE false`;
       const [row] = await db<BatchAdmission[]>`
@@ -141,7 +168,12 @@ export function createHoldAcquirer(
                 FROM unnest(${requestIds}::uuid[], ${apiKeyIds}::uuid[], ${billingAccountIds}::uuid[], ${walletIds}::uuid[])
                   AS item(request_id, key_id, billing_account_id, wallet_id)
                 LEFT JOIN locked_keys k ON k.id = item.key_id
-                LEFT JOIN public.enterprise_accounts e ON e.billing_account_id = item.billing_account_id
+                LEFT JOIN LATERAL (
+                  SELECT e0.billing_account_id
+                  FROM public.enterprise_accounts e0
+                  WHERE e0.billing_account_id = item.billing_account_id
+                  LIMIT 1
+                ) e ON true
                 WHERE e.billing_account_id IS NOT NULL
                   ${
                     conversationIds.length
@@ -163,31 +195,77 @@ export function createHoldAcquirer(
         transactional: row?.transactional ?? [],
       };
     };
+    const seenReqIds = new Set<string>();
+    const duplicateReqIndices = new Set<number>();
+    const uniqueItems: FastHoldRequest[] = [];
+    for (let i = 0; i < items.length; i++) {
+      const x = items[i]!;
+      const reqKey = x.input.request_id.toLowerCase();
+      if (seenReqIds.has(reqKey) || leases.holdAccountById(x.input.request_id) !== undefined) {
+        duplicateReqIndices.add(i);
+      } else {
+        seenReqIds.add(reqKey);
+        uniqueItems.push(x);
+      }
+    }
+    if (uniqueItems.length === 0) {
+      return items.map((x) => {
+        restorePendingReservation(x);
+        return routeTrackedDuplicate(x.input);
+      });
+    }
     try {
-      const result = await acquire(items);
-      admitted = result.admitted;
-      for (const id of result.transactional) requiresTransactional.add(id);
-      if (requiresTransactional.size > 0 && requiresTransactional.size < items.length) {
-        const eligible = items.filter(({ input }) => !requiresTransactional.has(input.request_id));
-        const retry = await acquire(eligible);
-        admitted = retry.admitted;
-        if (retry.transactional.length > 0) {
-          for (const { input } of eligible) requiresTransactional.add(input.request_id);
+      const result = await acquire(uniqueItems);
+      admitted = new Set([...result.admitted].map((id) => id.toLowerCase()));
+      for (const id of result.transactional) requiresTransactional.add(id.toLowerCase());
+      if (requiresTransactional.size > 0 && requiresTransactional.size < uniqueItems.length) {
+        const eligible = uniqueItems.filter(
+          ({ input }) => !requiresTransactional.has(input.request_id.toLowerCase()),
+        );
+        const retryResult = await acquire(eligible);
+        admitted = new Set([...retryResult.admitted].map((id) => id.toLowerCase()));
+        if (retryResult.transactional.length > 0) {
+          for (const { input } of eligible)
+            requiresTransactional.add(input.request_id.toLowerCase());
         }
       }
     } catch (err) {
       const error = postgresState(err) === "57014" ? new LedgerStatementCancelled(err) : err;
       const refusal = riskBudgetRefusal(error);
+      if (refusal) fast.markRiskLimitsActive();
       if (refusal || isRetryableLedgerTransactionError(error)) {
-        if (!retry && (!refusal || items.length > 1))
-          return items.map((item) => contendedFastQueue.enqueue(item, admission(item.input, item)));
-        return items.map((item) => {
+        if (!retry && (!refusal || uniqueItems.length > 1)) {
+          return items.map((item, i) => {
+            if (duplicateReqIndices.has(i)) {
+              restorePendingReservation(item);
+              return routeTrackedDuplicate(item.input);
+            }
+            return contendedFastQueue.enqueue(item, admission(item.input, item));
+          });
+        }
+        return items.map((item, i) => {
           restorePendingReservation(item);
+          if (duplicateReqIndices.has(i)) return routeTrackedDuplicate(item.input);
           return refusal ?? holdTemporarilyUnavailable();
         });
       }
-      for (const item of items) retireLeases(item);
+      for (let i = 0; i < items.length; i++) {
+        const item = items[i]!;
+        if (duplicateReqIndices.has(i)) restorePendingReservation(item);
+        else retireLeases(item);
+      }
       throw error;
+    }
+
+    const admittedWalletLeases = new Set<string>();
+    const admittedSupplierLeases = new Set<string>();
+    for (let i = 0; i < items.length; i++) {
+      if (duplicateReqIndices.has(i)) continue;
+      const x = items[i]!;
+      if (admitted.has(x.input.request_id.toLowerCase())) {
+        admittedWalletLeases.add(x.walletLease.leaseId);
+        admittedSupplierLeases.add(x.supplierLease.leaseId);
+      }
     }
 
     const out: (AcquireHoldResult | Promise<AcquireHoldResult>)[] = Array.from({
@@ -195,13 +273,57 @@ export function createHoldAcquirer(
     });
     for (let i = 0; i < items.length; i++) {
       const x = items[i]!;
-      if (!admitted.has(x.input.request_id)) {
-        if (requiresTransactional.has(x.input.request_id)) {
+      if (duplicateReqIndices.has(i)) {
+        restorePendingReservation(x);
+        out[i] = routeTrackedDuplicate(x.input);
+        continue;
+      }
+      const reqKey = x.input.request_id.toLowerCase();
+      if (!admitted.delete(reqKey)) {
+        if (requiresTransactional.has(reqKey)) {
+          if (!x.attempt.usage_authorization?.conversation_v1) {
+            fast.recordAccountEligibility(
+              x.input.billing_account_id,
+              x.input.api_key_id ?? null,
+              false,
+            );
+          }
           restorePendingReservation(x);
+          out[i] = enqueueTransactional(x.input);
         } else {
-          retireLeases(x);
+          restorePendingReservation(x);
+          const wlAdmitted = admittedWalletLeases.has(x.walletLease.leaseId);
+          const slAdmitted = admittedSupplierLeases.has(x.supplierLease.leaseId);
+          const fallback = enqueueTransactional(x.input);
+          out[i] =
+            !wlAdmitted || !slAdmitted
+              ? trackPending(
+                  fallback.then(
+                    (res) => {
+                      const isIdemHit =
+                        (res.ok && res.replayed) ||
+                        (!res.ok && res.code === "idempotency_conflict");
+                      if (!isIdemHit) {
+                        if (!wlAdmitted) leases.retireWalletLease(x.walletLease);
+                        if (!slAdmitted) leases.retireSupplierLease(x.supplierLease);
+                      }
+                      return res;
+                    },
+                    (err) => {
+                      if (!wlAdmitted) leases.retireWalletLease(x.walletLease);
+                      if (!slAdmitted) leases.retireSupplierLease(x.supplierLease);
+                      throw err;
+                    },
+                  ),
+                )
+              : fallback;
         }
-        out[i] = enqueueTransactional(x.input);
+        continue;
+      }
+      fast.recordAccountEligibility(x.input.billing_account_id, x.input.api_key_id ?? null, true);
+      if (leases.holdAccountById(x.input.request_id) !== undefined) {
+        restorePendingReservation(x);
+        out[i] = routeTrackedDuplicate(x.input);
         continue;
       }
       leases.trackHold({
@@ -236,7 +358,7 @@ export function createHoldAcquirer(
   }
 
   const contendedQueue = new MicroBatchQueue(
-    createTransactionalHoldBatch(db, leases),
+    createTransactionalHoldBatch(db, leases, undefined, fast.enabled),
     1,
     batchWindowMs,
     maxBatchConcurrency,
@@ -248,17 +370,23 @@ export function createHoldAcquirer(
     maxBatchConcurrency,
   );
   const retryBatches = new MicroBatchQueue(
-    createTransactionalHoldBatch(db, leases, (input) =>
-      contendedQueue.enqueue(input, admission(input)),
+    createTransactionalHoldBatch(
+      db,
+      leases,
+      (input) => contendedQueue.enqueue(input, admission(input)),
+      fast.enabled,
     ),
     maxBatchSize,
     batchWindowMs,
     1,
-    "collect-bursts",
+    "adaptive",
   );
   const acquireQueues = createWalletBatches(
-    createTransactionalHoldBatch(db, leases, (input) =>
-      retryBatches.enqueue(input, admission(input)),
+    createTransactionalHoldBatch(
+      db,
+      leases,
+      (input) => retryBatches.enqueue(input, admission(input)),
+      fast.enabled,
     ),
     maxBatchSize,
     batchWindowMs,
@@ -271,11 +399,24 @@ export function createHoldAcquirer(
         maxBatchSize,
         batchWindowMs,
         1,
-        "collect-bursts",
+        "adaptive",
       ),
   );
 
   const pendingReclaims = new Set<Promise<unknown>>();
+  const inFlightFastAcquire = new Map<string, Promise<AcquireHoldResult>>();
+
+  function trackInFlightFast(
+    reqKey: string,
+    promise: Promise<AcquireHoldResult>,
+  ): Promise<AcquireHoldResult> {
+    inFlightFastAcquire.set(reqKey, promise);
+    const cleanup = () => {
+      if (inFlightFastAcquire.get(reqKey) === promise) inFlightFastAcquire.delete(reqKey);
+    };
+    void promise.then(cleanup, cleanup);
+    return promise;
+  }
 
   function trackPending<T>(promise: Promise<T>): Promise<T> {
     pendingReclaims.add(promise);
@@ -335,6 +476,102 @@ export function createHoldAcquirer(
     );
   }
 
+  function routeTrackedDuplicate(input: AcquireHoldInput): Promise<AcquireHoldResult> {
+    const existing = leases.holdById(input.request_id);
+    if (existing?.materialized === false) {
+      if (input.idempotency_key === null) {
+        return Promise.resolve({
+          ok: false,
+          code: "idempotency_conflict",
+          message: "Request ID is already held",
+        });
+      }
+      return trackPending(
+        (async () => {
+          await fast.ensureMaterialized(input.request_id);
+          return enqueueTransactional(input);
+        })(),
+      );
+    }
+    return enqueueTransactional(input);
+  }
+
+  fast.bindTransactionalFallback(enqueueTransactional);
+
+  function admitUnmaterialized(x: FastHoldRequest): AcquireHoldResult {
+    leases.trackHold({
+      requestId: x.input.request_id,
+      walletLeaseId: x.walletLease.leaseId,
+      supplierLeaseId: x.supplierLease.leaseId,
+      walletId: x.walletLease.walletId,
+      billingAccountId: x.input.billing_account_id,
+      apiKeyId: x.input.api_key_id ?? null,
+      pricingOverrideId: x.input.pricing_override_id ?? null,
+      discountNumerator: x.input.discount_numerator ?? null,
+      discountDenominator: x.input.discount_denominator ?? null,
+      currency: x.input.currency,
+      operation: x.input.operation,
+      model: x.input.model,
+      heldCustomerAtoms: x.customerAtoms,
+      heldSupplierAtoms: x.supplierAtoms,
+      attempt: x.attempt,
+      materialized: false,
+      fastState: "active",
+      fastInput: x.input,
+    });
+    return {
+      ok: true,
+      replayed: false,
+      request_id: x.input.request_id,
+      wallet_id: x.walletLease.walletId,
+      held_atoms: x.customerAtoms.toString(),
+      credit_atoms: "0",
+      supplier_cell: x.supplierLease.cell,
+    };
+  }
+
+  async function admitAfterEligibilityCheck(reserved: FastHoldRequest): Promise<AcquireHoldResult> {
+    const { input } = reserved;
+    let eligible = false;
+    try {
+      eligible = await fast.verifyEligibility(input.billing_account_id, input.api_key_id ?? null);
+    } catch {
+      eligible = false;
+    }
+    if (
+      input.admission?.signal.aborted ||
+      (input.admission?.deadline !== undefined && performance.now() >= input.admission.deadline)
+    ) {
+      restorePendingReservation(reserved);
+      return {
+        ok: false,
+        code: "ledger_busy",
+        message: "Reservation queue is full or request expired",
+      };
+    }
+    if (leases.holdAccountById(input.request_id) !== undefined) {
+      restorePendingReservation(reserved);
+      return routeTrackedDuplicate(input);
+    }
+    const nowMs = Date.now();
+    if (
+      eligible &&
+      leases.canAcquire() &&
+      !reserved.walletLease.closing &&
+      !reserved.supplierLease.closing &&
+      nowMs + 1000 < reserved.walletLease.expiresAtMs &&
+      nowMs + 1000 < reserved.supplierLease.expiresAtMs &&
+      (reserved.walletLease.earliestLotExpiresAtMs === null ||
+        nowMs + 1000 < reserved.walletLease.earliestLotExpiresAtMs)
+    ) {
+      return admitUnmaterialized(reserved);
+    }
+    return fastHoldQueues[walletLane(input.billing_account_id)]!.enqueue(
+      reserved,
+      admission(input, reserved),
+    );
+  }
+
   return {
     async findIdempotentHold(
       billingAccountId: string,
@@ -356,10 +593,25 @@ export function createHoldAcquirer(
         : null;
     },
     acquireHold(input: AcquireHoldInput): Promise<AcquireHoldResult> {
+      const reqKey = input.request_id.toLowerCase();
+      if (leases.holdAccountById(input.request_id) !== undefined) {
+        return routeTrackedDuplicate(input);
+      }
+      const inFlight = inFlightFastAcquire.get(reqKey);
+      if (inFlight) {
+        return trackPending(
+          inFlight
+            .catch(() => undefined)
+            .then(() =>
+              leases.holdAccountById(input.request_id) !== undefined
+                ? routeTrackedDuplicate(input)
+                : enqueueTransactional(input),
+            ),
+        );
+      }
       if (
         input.currency !== SERVICE_POINTS &&
         leases.canAcquire() &&
-        input.idempotency_key === null &&
         input.customer_pricing_snapshot === undefined &&
         input.supplier_pricing_snapshot === undefined
       ) {
@@ -367,11 +619,27 @@ export function createHoldAcquirer(
         const supplierAtoms = parseAtoms(input.supplier_atoms);
         if (customerAtoms !== null && supplierAtoms !== null) {
           const reserved = leases.reserveHold(input, customerAtoms, supplierAtoms);
-          if (reserved)
-            return fastHoldQueues[walletLane(input.billing_account_id)]!.enqueue(
-              reserved,
-              admission(input, reserved),
+          if (reserved) {
+            if (fast.isRequestShapeEligible(input, reserved)) {
+              const cached = fast.checkCachedEligibilitySync(
+                input.billing_account_id,
+                input.api_key_id ?? null,
+              );
+              if (cached === true) return Promise.resolve(admitUnmaterialized(reserved));
+              if (cached === null) {
+                return trackPending(
+                  trackInFlightFast(reqKey, admitAfterEligibilityCheck(reserved)),
+                );
+              }
+            }
+            return trackInFlightFast(
+              reqKey,
+              fastHoldQueues[walletLane(input.billing_account_id)]!.enqueue(
+                reserved,
+                admission(input, reserved),
+              ),
             );
+          }
         }
       }
       return enqueueTransactional(input);

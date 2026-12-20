@@ -793,3 +793,4 @@ export type ConservationAudit = {
 };
 
 export * from "./types-reconciliation.ts";
+export type { LedgerReservationMode, OutboxCoalescingMode } from "./leased-fast.ts";

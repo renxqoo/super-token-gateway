@@ -1,7 +1,12 @@
 import type { SQL } from "bun";
 import { createDeliveryConfirmation } from "./conversation-delivery.ts";
 import { createDrizzle } from "./schema.ts";
-import { createLeaseManager, type LeaseOptions } from "./lease-manager.ts";
+import { createLeaseManager, type LeaseManager, type LeaseOptions } from "./lease-manager.ts";
+import {
+  createLeasedFastController,
+  type LedgerReservationMode,
+  type OutboxCoalescingMode,
+} from "./leased-fast.ts";
 import { createHoldAcquirer } from "./hold-acquisition.ts";
 import { createSettlementQueue } from "./settlement-dispatch.ts";
 import { createWalletTransfers } from "./wallet-transfers.ts";
@@ -14,31 +19,67 @@ import { createOutbox } from "./outbox.ts";
 import { auditConservation } from "./conservation.ts";
 import { createEnterpriseAllocationOperations } from "./enterprise-allocations.ts";
 
-type LedgerOptions = LeaseOptions & {
+export type LedgerOptions = LeaseOptions & {
   batchWindowMs?: number;
   maxBatchSize?: number;
   maxBatchConcurrency?: number;
+  reservationMode?: LedgerReservationMode;
+  leasedFastMinHeadroomMultiplier?: number;
+  outboxCoalescingMode?: OutboxCoalescingMode;
+  compactSettlementEvidence?: boolean;
+  riskLimitsCacheMs?: number;
 };
 
 export function createLedgerEngine(db: SQL, options: LedgerOptions = {}) {
   const orm = createDrizzle(db);
   const batchWindowMs = options.batchWindowMs ?? 2;
   const maxBatchSize = options.maxBatchSize ?? 128;
+  const reservationMode = options.reservationMode ?? "strict";
+  const leasedFastMinHeadroomMultiplier = options.leasedFastMinHeadroomMultiplier ?? 10;
+  if (
+    !Number.isSafeInteger(leasedFastMinHeadroomMultiplier) ||
+    leasedFastMinHeadroomMultiplier < 1 ||
+    leasedFastMinHeadroomMultiplier > 1000
+  ) {
+    throw new RangeError("leasedFastMinHeadroomMultiplier must be an integer between 1 and 1000");
+  }
+  const outboxCoalescingMode = options.outboxCoalescingMode ?? "per_event";
+  const compactSettlementEvidence = options.compactSettlementEvidence ?? false;
+  const riskLimitsCacheMs = options.riskLimitsCacheMs ?? 500;
+  if (!Number.isFinite(riskLimitsCacheMs) || riskLimitsCacheMs < 0) {
+    throw new RangeError("riskLimitsCacheMs must be >= 0");
+  }
+
   const leases = createLeaseManager(db, options, maxBatchSize);
+  const fast = createLeasedFastController(db, leases, {
+    reservationMode,
+    minHeadroomMultiplier: leasedFastMinHeadroomMultiplier,
+    riskLimitsCacheMs,
+  });
+  const invalidateWallet: LeaseManager["invalidateWallet"] = (billingAccountId, currency) => {
+    leases.invalidateWallet(billingAccountId, currency);
+    fast.invalidateAccount(billingAccountId);
+  };
   const acquisition = createHoldAcquirer(
     db,
     leases,
+    fast,
     batchWindowMs,
     maxBatchSize,
     options.maxBatchConcurrency ?? 4,
   );
-  const settlement = createSettlementQueue(db, leases, batchWindowMs, maxBatchSize);
+  const settlement = createSettlementQueue(db, leases, fast, batchWindowMs, maxBatchSize, {
+    coalesceOutbox: outboxCoalescingMode === "batch",
+    compactSettlementEvidence,
+  });
   const holds = createHoldTransitions(
     db,
     leases,
+    fast,
     batchWindowMs,
     maxBatchSize,
     options.maxBatchConcurrency ?? 4,
+    compactSettlementEvidence,
   );
 
   return {
@@ -51,13 +92,15 @@ export function createLedgerEngine(db: SQL, options: LedgerOptions = {}) {
     ...createDeliveryConfirmation(db),
     rememberProviderRequestId: holds.rememberProviderRequestId,
     sweepTimedOutHolds: holds.sweepTimedOutHolds,
-    ...createWalletTransfers(db, leases.invalidateWallet),
-    ...createWalletOperations(db, orm, leases.invalidateWallet),
-    ...createEnterpriseAllocationOperations(db),
+    ...createWalletTransfers(db, invalidateWallet),
+    ...createWalletOperations(db, orm, invalidateWallet),
+    ...createEnterpriseAllocationOperations(db, fast.invalidateAccount),
     ...createSupplierFunds(db),
     ...createReconciliation(db, leases.notifyDetachedLocal),
     ...createEvidenceReconciliation(db, leases.notifyDetachedLocal),
     ...createOutbox(orm),
+    refreshRiskLimits: fast.refreshRiskLimits,
+    invalidateFastCaches: fast.invalidateAll,
     sweepExpiredLeases: leases.sweepExpiredLeases,
     releaseIdleLeases: leases.releaseIdleLeases,
     auditConservation: () => auditConservation(db),
@@ -66,6 +109,7 @@ export function createLedgerEngine(db: SQL, options: LedgerOptions = {}) {
       await acquisition.drain();
       await holds.drain();
       await settlement.drain();
+      await fast.drain();
       await leases.releaseIdleLeases();
     },
   };

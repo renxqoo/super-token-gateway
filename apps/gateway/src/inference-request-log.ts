@@ -68,6 +68,61 @@ export type PublicRequestLogRoute = {
   gatewayHttp?: InferenceRequestDiagnostic["gateway_http"];
 };
 
+export type RequestLogMode = "sync" | "async" | "errors_only";
+
+function isNotableAttemptDiagnostic(diagnostic: InferenceAttemptWrite): boolean {
+  const d = diagnostic.details;
+  if (
+    d.order > 1 ||
+    d.reconciliation_reason !== undefined ||
+    d.gateway_error !== undefined ||
+    d.provider_error !== undefined ||
+    d.adapted_provider_error !== undefined ||
+    d.legacy_error !== undefined ||
+    d.settlement_estimate !== undefined ||
+    d.usage_outside_authorization !== undefined ||
+    d.response_body_limit !== undefined ||
+    d.upstream_protocol_complete === false ||
+    d.response_body_complete === false ||
+    (d.upstream_status !== undefined && d.upstream_status >= 400) ||
+    (d.reservation_policy !== undefined && d.reservation_policy.clamp_reasons.length > 0)
+  ) {
+    return true;
+  }
+  const usage = d.billing_usage;
+  return (
+    usage !== undefined &&
+    (usage.status !== "complete" ||
+      usage.source === "estimated" ||
+      usage.source === "observed_partial" ||
+      usage.partial_observation === true)
+  );
+}
+
+function shouldRecordInErrorsOnlyMode(
+  row: InferenceRequestLog,
+  attempts: readonly InferenceAttemptWrite[] | undefined,
+  log: PublicRequestLog,
+): boolean {
+  if (
+    row.status === null ||
+    row.status >= 400 ||
+    Boolean(row.error_code) ||
+    Boolean(row.failure_kind) ||
+    row.diagnostics?.outcome === "cancelled" ||
+    row.diagnostics?.outcome === "failed" ||
+    Boolean(log.error) ||
+    Boolean(log.deliveryFailed) ||
+    Boolean(log.trackDelivery) ||
+    row.attempts.length > 1 ||
+    row.attempts.some((a) => Boolean(a.error_code) || (a.status !== null && a.status >= 400)) ||
+    (attempts !== undefined && attempts.length > 1)
+  ) {
+    return true;
+  }
+  return attempts !== undefined && attempts.some(isNotableAttemptDiagnostic);
+}
+
 export function createPublicRequestLogging(
   writer: {
     start: (row: InferenceRequestLog) => Promise<void>;
@@ -77,6 +132,7 @@ export function createPublicRequestLogging(
   lifecycle: Lifecycle,
   trustedProxyCidrs: readonly string[],
   decorateError?: (request: Request, response: Response) => Response,
+  mode: RequestLogMode = "sync",
 ) {
   return async function logPublicRequest(
     request: Request,
@@ -97,11 +153,43 @@ export function createPublicRequestLogging(
     } catch {
       ip = null;
     }
+    let recorded = false;
+    let backgroundWrite = mode === "async" || Boolean(route.probe);
+    let rawCompletion: Promise<void> | undefined;
+    let trackedCompletion = false;
+    let skippedEntry:
+      | { row: InferenceRequestLog; attempts: readonly InferenceAttemptWrite[] | undefined }
+      | undefined;
+    const trackBackground = (write: Promise<void>) => {
+      if (trackedCompletion) return;
+      trackedCompletion = true;
+      lifecycle.track(write.catch(() => undefined));
+    };
+    const scheduleWrite = (
+      row: InferenceRequestLog,
+      attempts?: readonly InferenceAttemptWrite[],
+    ) => {
+      const write = writer.record({ ...row, client_ip: ip }, attempts);
+      rawCompletion = write;
+      trackedCompletion = false;
+      if (backgroundWrite) {
+        trackBackground(write);
+        log.completion = write.catch(() => undefined);
+      } else {
+        log.completion = write;
+      }
+    };
     const log: PublicRequestLog = {
       id: fastUuid(),
       started: performance.now(),
       record: (row, attempts) => {
-        log.completion = writer.record({ ...row, client_ip: ip }, attempts);
+        recorded = true;
+        if (mode === "errors_only" && !shouldRecordInErrorsOnlyMode(row, attempts, log)) {
+          skippedEntry = { row, attempts };
+          return;
+        }
+        skippedEntry = undefined;
+        scheduleWrite(row, attempts);
       },
     };
     publicRequests.set(request, log);
@@ -134,7 +222,7 @@ export function createPublicRequestLogging(
         );
         return decorateError?.(request, response) ?? response;
       };
-      if (!route.probe) {
+      if (mode === "sync" && !route.probe) {
         let guard;
         try {
           guard = lifecycle.enterCallback(() => {});
@@ -164,7 +252,11 @@ export function createPublicRequestLogging(
       }
 
       const sse = response.headers.get("content-type")?.startsWith("text/event-stream");
-      if (!log.completion && !sse) {
+      if (sse) {
+        backgroundWrite = true;
+        if (rawCompletion) trackBackground(rawCompletion);
+      }
+      if (!recorded && !sse) {
         const cancelled = request.signal.aborted || response.status === 499;
         const code = cancelled
           ? "client_aborted"
@@ -187,10 +279,45 @@ export function createPublicRequestLogging(
           },
         });
       }
-      if (!route.probe && !sse) await log.completion;
+      if (!route.probe && !sse && mode !== "async" && rawCompletion) await rawCompletion;
       if (request.signal.aborted && log.reviewUnconfirmedDelivery) {
+        const cancelLog = async () => {
+          if (sse || !response.ok) return;
+          if (rawCompletion) {
+            await rawCompletion;
+            await writer.cancelBeforeDelivery(log.id);
+            return;
+          }
+          const base = skippedEntry?.row ?? {
+            ...entry,
+            billing_account_id: log.identity?.billingAccountId ?? null,
+            api_key_id: log.identity?.apiKeyId ?? null,
+            enterprise_member_id: log.identity?.memberId ?? null,
+            duration_ms: Math.round(performance.now() - log.started),
+          };
+          const write = writer.record(
+            {
+              ...base,
+              client_ip: ip,
+              status: 499,
+              error_code: "client_aborted",
+              error_message: "Client disconnected",
+              failure_kind: "client_aborted",
+              diagnostics: {
+                client_transport: base.diagnostics?.client_transport ?? "http",
+                ...base.diagnostics,
+                outcome: "cancelled",
+                client_http_status: null,
+              },
+            },
+            skippedEntry?.attempts,
+          );
+          rawCompletion = write;
+          log.completion = write;
+          await write;
+        };
         const [logged, reviewed] = await Promise.allSettled([
-          !sse && response.ok ? writer.cancelBeforeDelivery(log.id) : Promise.resolve(),
+          cancelLog(),
           log.reviewUnconfirmedDelivery(),
         ]);
         if (logged.status === "rejected") {

@@ -4,7 +4,7 @@ import {
   assertServiceRole,
   createDatabase,
 } from "@gateway/ledger";
-import { createWorkerRunner } from "./runner.ts";
+import { createWorkerRunner, loadLedgerPruneOptionsFromEnv } from "./runner.ts";
 
 const databaseUrl = process.env.DATABASE_URL;
 if (!databaseUrl) {
@@ -60,6 +60,7 @@ const remoteProbeChannels =
       }
     : undefined;
 
+const ledgerPrune = loadLedgerPruneOptionsFromEnv(process.env);
 const worker = createWorkerRunner({
   db,
   healthDb,
@@ -68,6 +69,7 @@ const worker = createWorkerRunner({
   outboxIntervalMs: Number(process.env.WORKER_OUTBOX_MS ?? 1000),
   monitorIntervalMs: Number(process.env.WORKER_MONITOR_MS ?? 15_000),
   channelHealthRetentionDays: Number(process.env.CHANNEL_HEALTH_RETENTION_DAYS ?? 30),
+  ...(ledgerPrune ? { ledgerPrune } : {}),
   ...(remoteProbeChannels ? { probeChannels: remoteProbeChannels } : {}),
   ...(process.env.BUSINESS_WEBHOOK_URL
     ? { businessWebhookUrl: process.env.BUSINESS_WEBHOOK_URL }
