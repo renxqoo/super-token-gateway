@@ -488,7 +488,12 @@ test("symptom: fixed-fee pricing simulation accepts invalid usage evidence", asy
     for (const dimension of [...dimensions, "reasoning_tokens"]) {
       const duration = dimension === "audio_seconds" || dimension === "video_seconds";
       for (const count of ["0", "1", "9007199254740993", "9".repeat(38)]) {
-        await assertQuote({ [dimension]: count }, true);
+        if (dimension === "cache_write_12h_tokens") {
+          await assertQuote({ cache_write_12h_tokens: count }, false);
+          await assertQuote({ cache_write_tokens: count, cache_write_12h_tokens: count }, true);
+        } else {
+          await assertQuote({ [dimension]: count }, true);
+        }
         await assertQuote({ [dimension]: `${count}.5` }, duration);
       }
       await assertQuote({ [dimension]: "1".repeat(39) }, false);
@@ -497,12 +502,20 @@ test("symptom: fixed-fee pricing simulation accepts invalid usage evidence", asy
         await assertQuote({ [dimension]: "0." + "1".repeat(19) }, false);
       }
     }
+    await assertQuote(
+      { cache_write_tokens: "5", cache_write_1h_tokens: "2", cache_write_12h_tokens: "3" },
+      false,
+    );
     for (const total of [1n, 3n, 9007199254740993n]) {
       const short = total === 1n ? 0n : 1n;
       for (const change of [-1n, 0n, 1n]) {
         const count = String(total + change);
         await assertQuote({ output_tokens: String(total), reasoning_tokens: count }, change <= 0n);
-        for (const ttl of ["cache_write_5m_tokens", "cache_write_1h_tokens"]) {
+        for (const ttl of [
+          "cache_write_5m_tokens",
+          "cache_write_1h_tokens",
+          "cache_write_12h_tokens",
+        ]) {
           await assertQuote({ cache_write_tokens: String(total), [ttl]: count }, change <= 0n);
         }
         await assertQuote(

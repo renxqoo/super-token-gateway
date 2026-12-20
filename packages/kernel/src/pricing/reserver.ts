@@ -32,6 +32,7 @@ const textInputDimensions = [
   "cache_write_tokens",
   "cache_write_5m_tokens",
   "cache_write_1h_tokens",
+  "cache_write_12h_tokens",
 ] as const;
 
 function tightenIntDim(usage: Usage, dim: Dimension, value: unknown, allowZero = false): void {
@@ -256,6 +257,7 @@ export function quoteCompiledSnapshotReservation(
       activeTextDims.includes("cache_write_1h_tokens");
     for (const dim of activeTextDims) {
       const candidate: Usage = { ...stripped, [dim]: est };
+      if (dim === "cache_write_12h_tokens") candidate.cache_write_tokens = est;
       if (hasBothTtl && (dim === "cache_write_5m_tokens" || dim === "cache_write_1h_tokens")) {
         const other =
           dim === "cache_write_5m_tokens" ? "cache_write_1h_tokens" : "cache_write_5m_tokens";
@@ -268,6 +270,8 @@ export function quoteCompiledSnapshotReservation(
     }
   } else {
     candidateUsages.push(baseUsage);
+    if (baseUsage.cache_write_12h_tokens !== undefined)
+      candidateUsages.push({ ...baseUsage, cache_write_12h_tokens: "0" });
   }
 
   let globalMaxDriver = 0n;

@@ -143,6 +143,15 @@ function selectBaseCard(
   );
 }
 
+function imageSizeTier(size: unknown): string {
+  if (typeof size !== "string") return "1K";
+  if (/^[24]k$/i.test(size)) return size.toUpperCase();
+  const dimensions = /^(\d{1,6})[xX](\d{1,6})$/.exec(size);
+  if (!dimensions) return "1K";
+  const longest = Math.max(Number(dimensions[1]), Number(dimensions[2]));
+  return longest > 3072 ? "4K" : longest > 1536 ? "2K" : "1K";
+}
+
 function applyMatrix(
   card: RateCard,
   attrs: Record<string, string | number | boolean> | undefined,
@@ -160,7 +169,13 @@ function applyMatrix(
     let matched = true;
     for (let j = 0; j < keys.length; j++) {
       const k = keys[j]!;
-      if (!attrs || !Object.hasOwn(attrs, k) || attrs[k] !== row.match[k]) {
+      const value =
+        k === "image_size_tier"
+          ? imageSizeTier(attrs?.size)
+          : attrs && Object.hasOwn(attrs, k)
+            ? attrs[k]
+            : undefined;
+      if (value !== row.match[k]) {
         matched = false;
         break;
       }

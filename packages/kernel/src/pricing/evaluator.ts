@@ -1,5 +1,5 @@
 import { DomainError } from "../errors.ts";
-import { completeCacheWriteUsage, validateUsage } from "../validation.ts";
+import { partitionLongCacheWrites, completeCacheWriteUsage, validateUsage } from "../validation.ts";
 import { dimensions, type Dimension, type Usage } from "@gateway/ai/values";
 import {
   compileRateCard,
@@ -273,7 +273,7 @@ function hasRatedDimensionUsage(
     return false;
   }
   for (const dim of card.activeDimensions) {
-    if (usage[dim] !== undefined) continue;
+    if (usage[dim] !== undefined || dim === "cache_write_12h_tokens") continue;
     if (
       !requireCacheEvidence &&
       (dim === "cached_input_tokens" ||
@@ -421,6 +421,8 @@ export function evaluateCompiledSnapshotInternal(
       );
   }
 
+  if (activeRates.cache_write_12h_tokens !== undefined)
+    effectiveUsage = partitionLongCacheWrites(effectiveUsage);
   let totalRational = ZERO_RATIONAL;
   const components: CostComponentBreakdown[] = [];
   const collect = options?.collectBreakdown === true;

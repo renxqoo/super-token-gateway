@@ -165,6 +165,8 @@ function validateAttrMap(attrs: Record<string, unknown>, label: string): void {
 }
 
 function validateDimensionExclusivity(dims: ReadonlySet<string>): void {
+  if (dims.has("cache_write_12h_tokens") && !dims.has("cache_write_tokens"))
+    throw new TypeError("12h cache write rates require a total cache write rate");
   if (
     dims.has("cache_write_tokens") &&
     (dims.has("cache_write_5m_tokens") || dims.has("cache_write_1h_tokens"))
@@ -294,6 +296,26 @@ export function validateRateCard(card: RateCard, options?: { requireCeilings?: b
     }
   }
 
+  if (allPricedDims.has("cache_write_12h_tokens")) {
+    if (
+      card.progressive?.cache_write_tokens ||
+      card.progressive?.cache_write_12h_tokens ||
+      card.quantizers?.cache_write_tokens ||
+      card.quantizers?.cache_write_12h_tokens ||
+      card.matrix?.some(
+        (entry) => entry.quantizers?.cache_write_tokens || entry.quantizers?.cache_write_12h_tokens,
+      )
+    ) {
+      throw new TypeError("12h cache writes require linear cache write rates");
+    }
+    if (card.cliff?.driver.includes("cache_write_12h_tokens"))
+      throw new TypeError("Cache write cliffs must use the total write count");
+    if (
+      card.ceilings.cache_write_12h_tokens !== undefined &&
+      BigInt(card.ceilings.cache_write_12h_tokens) > BigInt(card.ceilings.cache_write_tokens ?? "0")
+    )
+      throw new TypeError("12h cache write ceiling exceeds total writes");
+  }
   if (card.basis === "INPUT_CHARACTERS") {
     for (const dim of allPricedDims) {
       if (dim !== "characters" && dim !== "requests") {

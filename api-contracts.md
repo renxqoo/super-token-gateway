@@ -76,4 +76,6 @@ Gateway 路由的完整规范由 `bun run openapi` 生成，见 [OpenAPI](docs/o
 
 私网钱包查询返回 `credit_limit_atoms`、`credit_reserved_atoms`、`credit_policy_version` 和 `debt_atoms`，均为整数串。`GET /internal/v1/requests/:requestId` 的 `hold.creditAtoms` 记录原预扣中的信用部分。实际应收超出可用资金时完整记入欠款，敞口超过额度时冻结钱包。
 
+OpenAI Chat 和 Responses 的输入明细支持 `cache_write_tokens_details.ttl_12h_tokens`。用量字段 `cache_write_12h_tokens` 包含在 `cache_write_tokens` 内，不能超过总量或与 5 分钟、1 小时的分组混用。计价矩阵的 `image_size_tier` 根据 `size` 派生，按最长边 1536 和 3072 两个界限及显式档名区分 1K、2K 和 4K。
+
 `PUT /internal/v1/routes` 支持可选 `request_policy`，策略整体替换，`{}` 清空。Gateway 和 Console 在写入前校验 `allowed_parameters`、`blocked_parameters`、`parameter_ranges`、`conversion_mode` 和 `upstream`。转换模式可选 `strict` 或 `compat`，省略时使用 `strict`。跨协议 `compat` 按协议边界处理消息外层扩展字段。形状无效或包含未定义字段的策略返回 HTTP 400。校验阶段和扩展约束见 [路由设计](routing-and-execution.md) 与 [ADR 0007](docs/decisions/0007-money-and-model-compatibility.md)。缓存写入维度 `cache_write_5m_tokens`、`cache_write_1h_tokens` 均为精确非负整数字符串。同一费率只使用合计或明细中的一种。金额和用量通过 PostgreSQL 账单与 Outbox 交付，见 [资金与定价](funds-and-billing.md)。

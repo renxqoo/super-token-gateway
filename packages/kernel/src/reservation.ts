@@ -127,6 +127,7 @@ const textInputMetrics = [
   "cache_write_tokens",
   "cache_write_5m_tokens",
   "cache_write_1h_tokens",
+  "cache_write_12h_tokens",
 ] as const;
 
 type TextInputMetric = (typeof textInputMetrics)[number];
@@ -175,6 +176,8 @@ function quoteTextInput(
     delete usage[metric];
   }
   usage[maxMetric] = String(estimatedInputTokens);
+  if (maxMetric === "cache_write_12h_tokens")
+    usage.cache_write_tokens = String(estimatedInputTokens);
   return "wire";
 }
 
@@ -266,6 +269,17 @@ export function quoteReservation(
       const rate = row.rates[dimension];
       return rate ? parseRational(rate) : undefined;
     });
+    if (
+      inputSource === "ceiling" &&
+      bounded.cache_write_12h_tokens !== undefined &&
+      row.rates.cache_write_tokens &&
+      row.rates.cache_write_12h_tokens &&
+      compareRational(
+        parseRational(row.rates.cache_write_tokens),
+        parseRational(row.rates.cache_write_12h_tokens),
+      ) > 0
+    )
+      bounded.cache_write_12h_tokens = "0";
     const cost = calculateCompiledCostAtoms(bounded, compiled);
     if (cost > amount) {
       amount = cost;

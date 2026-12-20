@@ -376,6 +376,7 @@ export function buildModerationUsageFallback(
       candidate.cache_write_tokens,
       candidate.cache_write_5m_tokens,
       candidate.cache_write_1h_tokens,
+      candidate.cache_write_12h_tokens,
     )
   ) {
     return null;

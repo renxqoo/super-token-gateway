@@ -51,6 +51,7 @@ const usageLabels: Record<string, string> = {
   cache_write_tokens: '缓存写入 Token',
   cache_write_5m_tokens: '5 分钟缓存写入 Token',
   cache_write_1h_tokens: '1 小时缓存写入 Token',
+  cache_write_12h_tokens: '12 小时缓存写入 Token',
   reasoning_tokens: '推理 Token',
   web_search_calls: '网页搜索',
   code_interpreter_sessions: '代码执行会话',

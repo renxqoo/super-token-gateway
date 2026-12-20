@@ -138,6 +138,11 @@ export const pricingSchema = z
   })
   .strict()
   .superRefine((value, context) => {
+    if (value.rates.cache_write_12h_tokens && !value.rates.cache_write_tokens)
+      context.addIssue({
+        code: "custom",
+        message: "12h cache write rates require a total cache write rate",
+      });
     if (
       value.rates.cache_write_tokens &&
       (value.rates.cache_write_5m_tokens || value.rates.cache_write_1h_tokens)
