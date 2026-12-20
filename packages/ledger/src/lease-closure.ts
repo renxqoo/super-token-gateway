@@ -405,3 +405,83 @@ export async function closeSupplierLease(
       throw error;
     });
 }
+
+export type LeaseSweepCursor = { id: string; expires_at: string };
+
+export async function sweepExpiredLeaseBatch(
+  db: SQL,
+  side: "wallet" | "supplier",
+  limit: number,
+  after: LeaseSweepCursor | undefined,
+  close: (leaseId: string, expiredOnly: boolean) => Promise<boolean>,
+): Promise<{ closed: number; next: LeaseSweepCursor | undefined }> {
+  const table = side === "wallet" ? db`public.wallet_leases` : db`public.supplier_leases`;
+  const load = (cursor?: LeaseSweepCursor) => db<LeaseSweepCursor[]>`
+    SELECT l.id::text, l.expires_at::text FROM ${table} l
+    WHERE l.state = 'ACTIVE' AND l.expires_at <= now()
+      ${cursor ? db`AND (l.expires_at, l.id) > (${cursor.expires_at}::timestamptz, ${cursor.id}::uuid)` : db``}
+    ORDER BY l.expires_at, l.id
+    LIMIT ${limit}
+  `;
+  let rows = await load(after);
+  if (after && rows.length === 0) {
+    after = undefined;
+    rows = await load();
+  }
+  let closed = 0;
+  for (const row of rows) {
+    if (await close(row.id, true)) closed++;
+  }
+  const next = rows.length === limit && (after || closed < rows.length) ? rows.at(-1) : undefined;
+  return { closed, next };
+}
+
+export async function renewOwnedLeases(
+  db: SQL,
+  side: "wallet" | "supplier",
+  nodeId: string,
+  leaseIds: string[],
+  leaseTtlMs: number,
+  onFailure?: () => void,
+): Promise<Map<string, number>> {
+  if (leaseIds.length === 0) return new Map();
+  const rows =
+    side === "wallet"
+      ? await db<{ id: string; expires_ms: number }[]>`
+          WITH eligible AS MATERIALIZED (
+            SELECT l.id
+            FROM public.wallet_leases l
+            JOIN public.wallets w ON w.id = l.wallet_id
+            WHERE l.id = ANY(${leaseIds}::uuid[]) AND l.node_id = ${nodeId}
+              AND l.state = 'ACTIVE' AND l.expires_at > clock_timestamp() AND w.freeze_reason IS NULL
+            ORDER BY l.id FOR NO KEY UPDATE OF l
+          )
+          UPDATE public.wallet_leases l
+          SET expires_at = GREATEST(l.expires_at, clock_timestamp() + ${leaseTtlMs} * interval '1 millisecond'), updated_at = now()
+          FROM eligible
+          WHERE l.id = eligible.id AND l.expires_at > clock_timestamp()
+          RETURNING l.id, (extract(epoch FROM l.expires_at) * 1000)::float8 AS expires_ms
+        `.catch(() => {
+          onFailure?.();
+          return [];
+        })
+      : await db<{ id: string; expires_ms: number }[]>`
+          WITH eligible AS MATERIALIZED (
+            SELECT l.id
+            FROM public.supplier_leases l
+            JOIN public.upstream_accounts a ON a.id = l.account_id
+            WHERE l.id = ANY(${leaseIds}::uuid[]) AND l.node_id = ${nodeId}
+              AND l.state = 'ACTIVE' AND l.expires_at > clock_timestamp() AND a.state = 'ACTIVE'
+            ORDER BY l.id FOR NO KEY UPDATE OF l
+          )
+          UPDATE public.supplier_leases l
+          SET expires_at = GREATEST(l.expires_at, clock_timestamp() + ${leaseTtlMs} * interval '1 millisecond'), updated_at = now()
+          FROM eligible
+          WHERE l.id = eligible.id AND l.expires_at > clock_timestamp()
+          RETURNING l.id, (extract(epoch FROM l.expires_at) * 1000)::float8 AS expires_ms
+        `.catch(() => {
+          onFailure?.();
+          return [];
+        });
+  return new Map(rows.map((r) => [String(r.id), Number(r.expires_ms)]));
+}

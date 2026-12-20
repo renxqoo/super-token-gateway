@@ -114,7 +114,7 @@ UNION ALL
 
 ## 公网路由和视频任务准入
 
-Caddy 公网模板按 HTTP 方法转发 Gateway 的公开路径，包括音乐生成和视频创建、查询、取消。管理接口和指标路径保持在私网监听。已有 `caddy:2-alpine` Docker 镜像时，运行 `bun --no-env-file scripts/verify-gateway-ingress.ts`，通过临时 Caddy 和本地上游夹具核对 OpenAPI 公开路径的转发及私网路径的拒绝。 [Caddy 配置](../../infra/Caddyfile)
+Caddy 公网模板按 HTTP 方法转发 Gateway 的公开路径，包括音乐生成和视频创建、查询、取消；公开推理路由配置 `lb_policy header Authorization`（`fallback least_conn`）以实现多副本租户亲和路由、降低跨节点钱包行锁竞争（见 [ADR 0018](0018-ledger-v5-tiered-netting-and-hot-wallet-isolation.md)）。管理接口和指标路径保持在私网监听。已有 `caddy:2-alpine` Docker 镜像时，运行 `bun --no-env-file scripts/verify-gateway-ingress.ts`，通过临时 Caddy 和本地上游夹具核对 OpenAPI 公开路径的转发及私网路径的拒绝。 [Caddy 配置](../../infra/Caddyfile)
 
 HTTP/2 断开验收使用本地 Caddy 二进制及可新建数据库的 PostgreSQL。可用 `CADDY_BINARY` 指定二进制路径，运行 `bun --env-file=.env.local test apps/gateway/test/ingress/http2-cancellation.test.ts`。用例复用公网模板，仅替换回环地址与 TLS 证书。客户端通过 ALPN 协商 HTTP/2，收到首段正文后发送 `RST_STREAM CANCEL`，断言 Mock 上游在两秒内收到取消，并通过同一 HTTP/2 会话完成另一请求。关闭估算结算时，已取消的请求进入待对账，验收用 Mock 的结果释放测试预扣。
 
@@ -159,7 +159,7 @@ IP 限流由 `INGRESS_IP_MODE` 控制，支持 `off`、`observe` 和 `enforce`�
 
 在保持 `fsync=on`、`synchronous_commit=on`、`full_page_writes=on` 全开的前提下，短请求每笔约产生 3.5–8.8 KiB WAL（3,000 RPS 对应约 13–26 MB/s，约 1.1–2.2 TB/天）。默认或过小的 `max_wal_size`（例如 1–4 GiB）会在持续高吞吐下每 1.5–3 分钟触发一次 WAL-driven checkpoint，引入全页写放大与刷盘尾延迟尖刺。
 
-- 生产 PostgreSQL 17 建议配置：`max_wal_size = 32GB`（高吞吐场景 `64GB`）、`min_wal_size = 8GB`、`checkpoint_timeout = 15min`、`checkpoint_completion_target = 0.9`、`wal_compression = lz4`（或 `zstd`），并启用 `log_checkpoints = on`。
+- 生产 PostgreSQL 17 建议配置：`max_wal_size = 32GB`（高吞吐场景 `64GB`）、`min_wal_size = 8GB`、`checkpoint_timeout = 15min`、`checkpoint_completion_target = 0.9`、`wal_compression = lz4`（无 `--with-lz4` 支持时自动回退 `pglz`），并启用 `log_checkpoints = on`。本地服务、Compose 模板与基准脚本默认启用 `wal_compression`，迁移 `2026122001` 为高频热表设置 `fillfactor = 80`，配合 Worker 可选热表清理（`LEDGER_PRUNE_ENABLED=true` 调用 `prune_ledger_hot_tables`）抑制表膨胀与 WAL 写放大（见 [ADR 0018](0018-ledger-v5-tiered-netting-and-hot-wallet-isolation.md)）。
 - 持续监控 `pg_stat_checkpointer` 的 `num_requested`、`write_time`、`sync_time`、`buffers_written`：稳态运行期间应以 timed checkpoint 为主，`num_requested` 接近 0，且 checkpoint 刷盘不引起 `commit_leased_batch` P99 明显劣化。
 
 ## TCP 建连突发
@@ -235,7 +235,7 @@ PostgreSQL 计时从切断写入口起算，分别记录首笔充值、首笔推
 
 ## 管理端推理请求日志
 
-Gateway 公开 HTTP 入口用服务端生成的请求 ID 登记请求。推理、视频任务、模型查询、Token 计数、入口拒绝和路由错误在派发前持久化摘要。结束后以同一 ID 写入状态、耗时和诊断。状态为 null 表示尚无终态证据，列表可查，成功和失败筛选均排除该状态。客户断连保存为 499。已开始传输的流保留客户端 HTTP 状态，并独立记录网关终态。健康检查和指标接口在返回结果时异步登记，以便数据库不可用时仍能查询运行状态。内网管理接口使用独立的管理审计。
+Gateway 公开 HTTP 入口用服务端生成的请求 ID 登记请求。默认 `REQUEST_LOG_MODE=sync` 下，推理、视频任务、模型查询、Token 计数、入口拒绝和路由错误在派发前持久化摘要，结束后以同一 ID 写入状态、耗时和诊断；`REQUEST_LOG_MODE=async` 跳过派发前同步写入、仅在终态异步批量写入；`REQUEST_LOG_MODE=errors_only` 仅在异常（HTTP >= 400）、取消、故障切换、交付复核、核账或估算结算时落盘请求日志与诊断（详见 [ADR 0018](0018-ledger-v5-tiered-netting-and-hot-wallet-isolation.md)）。状态为 null 表示尚无终态证据，列表可查，成功和失败筛选均排除该状态。客户断连保存为 499。已开始传输的流保留客户端 HTTP 状态，并独立记录网关终态。健康检查和指标接口在返回结果时异步登记，以便数据库不可用时仍能查询运行状态。内网管理接口使用独立的管理审计。
 
 平台管理员可在「运维 → 请求日志」按请求 ID、模型、渠道和结果筛选，并按开始时间倒序翻页。Gateway 使用独立数据库连接批量写入，首次登记失败时公开业务接口返回 503，不派发调用。终态写入失败会保留已登记的记录。账务状态、逐次尝试和详细 Trace 各自维护。请求日志不采样。日志保留规范化操作、上游尝试、状态和可安全展示的错误，排除请求正文、密钥和原始请求路径。客户端 IP 使用连接地址和可信代理链计算，仅平台管理端的请求日志展示。缺少可信地址的请求及旧记录保留空值。
 

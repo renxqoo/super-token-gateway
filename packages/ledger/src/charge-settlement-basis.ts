@@ -2,7 +2,10 @@ import type { SQL } from "bun";
 import { resolveSnapshotCliffTier, type Pricing, type PricingSnapshot } from "@gateway/kernel";
 import { sql } from "drizzle-orm";
 import { billingCharges } from "./schema.ts";
-import { writeInferenceAttempts } from "./inference-attempt-diagnostics.ts";
+import {
+  writeInferenceAttempts,
+  type InferenceAttemptWrite,
+} from "./inference-attempt-diagnostics.ts";
 import type {
   ChargeSettlementBasis,
   CommitTerminalInput,
@@ -72,6 +75,47 @@ export function chargeSettlementBasis(
 
 export type ChargeBasisRow = ChargeSettlementBasis & { charge_id: string };
 
+export function isDefaultObservedBasis(basis: ChargeSettlementBasis): boolean {
+  return (
+    basis.customer === "observed" &&
+    basis.supplier === "observed" &&
+    basis.estimated_dimensions !== null &&
+    basis.estimated_dimensions.length === 0
+  );
+}
+
+export function shouldPersistCompactDiagnostic(diagnostic: InferenceAttemptWrite): boolean {
+  const d = diagnostic.details;
+  if (
+    d.order > 1 ||
+    d.gateway_error !== undefined ||
+    d.provider_error !== undefined ||
+    d.adapted_provider_error !== undefined ||
+    d.legacy_error !== undefined ||
+    d.reconciliation_reason !== undefined ||
+    d.settlement_estimate !== undefined ||
+    d.usage_outside_authorization !== undefined ||
+    d.response_body_limit !== undefined ||
+    d.upstream_protocol_complete === false ||
+    d.response_body_complete === false ||
+    (d.upstream_status !== undefined && d.upstream_status >= 400) ||
+    (d.reservation_policy !== undefined && d.reservation_policy.clamp_reasons.length > 0)
+  ) {
+    return true;
+  }
+  const usage = d.billing_usage;
+  if (
+    usage !== undefined &&
+    (usage.status !== "complete" ||
+      usage.source !== "observed" ||
+      usage.partial_observation === true ||
+      (usage.estimated_dimensions !== undefined && usage.estimated_dimensions.length > 0))
+  ) {
+    return true;
+  }
+  return false;
+}
+
 export function insertChargeSettlementBases(
   db: SQL,
   rows: readonly ChargeBasisRow[],
@@ -97,15 +141,19 @@ export function insertFastChargeSettlementBases(db: SQL, rows: readonly ChargeBa
 export async function recordLeasedChargeEvidence(
   tx: SQL,
   prepared: readonly { chargeBasis: ChargeBasisRow; cand: { item: CommitTerminalInput } }[],
+  compactSettlementEvidence = false,
 ) {
-  await insertChargeSettlementBases(
-    tx,
-    prepared.map(({ chargeBasis }) => chargeBasis),
+  const bases = prepared
+    .map(({ chargeBasis }) => chargeBasis)
+    .filter((row) => !compactSettlementEvidence || !isDefaultObservedBasis(row));
+  if (bases.length > 0) await insertChargeSettlementBases(tx, bases);
+  const diagnostics = prepared.flatMap(({ cand: { item } }) =>
+    item.diagnostics &&
+    (!compactSettlementEvidence || shouldPersistCompactDiagnostic(item.diagnostics))
+      ? [item.diagnostics]
+      : [],
   );
-  await writeInferenceAttempts(
-    tx,
-    prepared.flatMap(({ cand: { item } }) => (item.diagnostics ? [item.diagnostics] : [])),
-  );
+  if (diagnostics.length > 0) await writeInferenceAttempts(tx, diagnostics);
 }
 
 function historicalSide(basis: ReturnType<typeof sql>, rates: ReturnType<typeof sql>) {
@@ -136,10 +184,15 @@ function historicalFlatRates(
 }
 
 export function recordedChargeSettlementBasisSelect() {
-  return sql<ChargeSettlementBasis | null>`(SELECT jsonb_build_object(
+  return sql<ChargeSettlementBasis | null>`coalesce(
+    (SELECT jsonb_build_object(
       'customer', evidence.customer, 'supplier', evidence.supplier,
       'estimated_dimensions', evidence.estimated_dimensions
-    ) FROM public.billing_charge_settlement_bases evidence WHERE evidence.charge_id = ${billingCharges.id})`;
+    ) FROM public.billing_charge_settlement_bases evidence WHERE evidence.charge_id = ${billingCharges.id}),
+    CASE WHEN ${billingCharges.observedBasis}
+      THEN '{"customer":"observed","supplier":"observed","estimated_dimensions":[]}'::jsonb
+    END
+  )`;
 }
 
 export function chargeSettlementBasisSelect() {

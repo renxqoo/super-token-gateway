@@ -1,4 +1,9 @@
-import { registerDelivery, type PendingDelivery } from "./conversation-delivery.ts";
+import {
+  markSettledHoldDeliveryReview,
+  recordProviderRequestId,
+  registerDelivery,
+  type PendingDelivery,
+} from "./conversation-delivery.ts";
 import { MicroBatchQueue } from "./micro-batch.ts";
 import type { SQL } from "bun";
 import {
@@ -18,6 +23,7 @@ import type {
   SwitchSupplierResult,
 } from "./types.ts";
 import type { LeaseManager } from "./lease-manager.ts";
+import type { LeasedFastController } from "./leased-fast.ts";
 import { releaseKeyReservationInTx } from "./key-spend.ts";
 import {
   isTransientPgConcurrencyError,
@@ -263,32 +269,18 @@ export async function releaseHoldInTx(
     if (lotExpired(lot)) {
       lot.expired_atoms += amt;
       expiredHold += amt;
-      const jid = crypto.randomUUID();
+      const base = {
+        journal_id: crypto.randomUUID(),
+        side: "CUSTOMER" as const,
+        entity_id: wallet.id,
+        request_id: requestId,
+        reference: `release_expire:${requestId}:${lot.id}`,
+        kind: "EXPIRE" as const,
+        currency: wallet.currency,
+      };
       journals.push(
-        {
-          journal_id: jid,
-          ordinal: 0,
-          side: "CUSTOMER",
-          entity_id: wallet.id,
-          request_id: requestId,
-          reference: `release_expire:${requestId}:${lot.id}`,
-          kind: "EXPIRE",
-          currency: wallet.currency,
-          account: `lot:${lot.id}:available`,
-          atoms: -amt,
-        },
-        {
-          journal_id: jid,
-          ordinal: 1,
-          side: "CUSTOMER",
-          entity_id: wallet.id,
-          request_id: requestId,
-          reference: `release_expire:${requestId}:${lot.id}`,
-          kind: "EXPIRE",
-          currency: wallet.currency,
-          account: `lot:${lot.id}:expired`,
-          atoms: amt,
-        },
+        { ...base, ordinal: 0, account: `lot:${lot.id}:available`, atoms: -amt },
+        { ...base, ordinal: 1, account: `lot:${lot.id}:expired`, atoms: amt },
       );
     } else {
       lot.available_atoms += amt;
@@ -366,10 +358,16 @@ export type HoldTransitionLeaseHooks = Pick<
 
 export function createHoldTransitions(
   db: SQL,
-  leases: HoldTransitionLeaseHooks & Pick<LeaseManager, "trackHoldDetachment">,
+  leases: HoldTransitionLeaseHooks &
+    Pick<
+      LeaseManager,
+      "trackHoldDetachment" | "holdById" | "releaseUnmaterializedHold" | "wasUnmaterializedReleased"
+    >,
+  fast: LeasedFastController,
   batchWindowMs = 2,
   maxBatchSize = 256,
   maxBatchConcurrency = 4,
+  compactSettlementEvidence = false,
 ) {
   const { executeSingleSwitch } = createSupplierSwitch({ db, leases });
   const singles = new MicroBatchQueue<Parameters<typeof executeSingleSwitch>, SwitchSupplierResult>(
@@ -429,7 +427,18 @@ export function createHoldTransitions(
         });
       }
       const run = leases
-        .trackHoldDetachment(input.request_id, () => {
+        .trackHoldDetachment(input.request_id, async () => {
+          const mat = await fast.ensureMaterialized(input.request_id);
+          if (!mat.ok) {
+            return {
+              ok: false as const,
+              code:
+                mat.reason === "risk_budget_exhausted"
+                  ? ("risk_budget_exhausted" as const)
+                  : ("hold_not_active" as const),
+              message: mat.message,
+            };
+          }
           if (reqCust === null && input.next_model === undefined) {
             const queue = input.failed_outcome === "FAILED" ? fastSwitchQueue : unknownSwitchQueue;
             return queue.enqueue({ input, nextSup });
@@ -463,13 +472,51 @@ export function createHoldTransitions(
       providerRequestIds?: ReadonlyMap<string, string>,
       diagnostics?: InferenceAttemptWrite,
     ): Promise<boolean> {
+      for (;;) {
+        const pendingMat = fast.hasPendingMaterialization(requestId);
+        const commitDone = leases.holdById(requestId)?.fastCommitDone;
+        if (!pendingMat && !commitDone) break;
+        if (pendingMat) await fast.awaitMaterialization(requestId);
+        if (commitDone) await commitDone.catch(() => undefined);
+      }
+      const meta = leases.holdById(requestId);
+      if (meta?.materialized === false) {
+        if (meta.fastState === "closed") return false;
+        if (
+          scope === "ALL" &&
+          (!providerRequestIds || providerRequestIds.size === 0) &&
+          (!diagnostics || compactSettlementEvidence)
+        ) {
+          return leases.releaseUnmaterializedHold(requestId, { markReleased: true });
+        }
+        const mat = await fast.ensureMaterialized(requestId);
+        if (!mat.ok) {
+          if (
+            scope === "ALL" &&
+            (mat.reason === "risk_budget_exhausted" || mat.reason === "failed")
+          ) {
+            leases.releaseUnmaterializedHold(requestId, { markReleased: true });
+            if (diagnostics) await writeInferenceAttempts(db, [diagnostics]);
+            return true;
+          }
+          return false;
+        }
+      } else if (!meta && scope === "ALL" && leases.wasUnmaterializedReleased(requestId)) {
+        const mat = await fast.ensureMaterialized(requestId);
+        if (!mat.ok) {
+          if (mat.reason !== "failed") return false;
+          if (diagnostics && !compactSettlementEvidence)
+            await writeInferenceAttempts(db, [diagnostics]);
+          return true;
+        }
+      }
       const result = await runHoldTransition(requestId, () =>
         retryOutsideCustomerLocks(
           db,
           () =>
             withPgConcurrencyRetry(() =>
               db.begin(async (tx) => {
-                const result = await releaseHoldInTx(
+                const res = await releaseHoldInTx(
                   tx,
                   requestId,
                   scope,
@@ -477,7 +524,7 @@ export function createHoldTransitions(
                   "defer",
                 );
                 if (diagnostics) await writeInferenceAttempts(tx, [diagnostics]);
-                return result;
+                return res;
               }),
             ),
           performance.now() + 12_000,
@@ -491,14 +538,9 @@ export function createHoldTransitions(
       attemptId: string,
       providerId: string,
     ): Promise<void> {
-      await db`UPDATE public.billing_holds h
-        SET supplier_holds=(SELECT jsonb_agg(
-            CASE WHEN a.entry->>'attempt_id'=${attemptId} AND a.entry->>'provider_request_id' IS NULL
-              THEN a.entry || jsonb_build_object('provider_request_id', ${providerId}::text) ELSE a.entry END
-            ORDER BY a.ordinal)
-          FROM jsonb_array_elements(h.supplier_holds) WITH ORDINALITY a(entry, ordinal))
-        WHERE h.request_id=${requestId} AND h.state IN ('HELD','UNKNOWN')
-          AND h.supplier_holds @> jsonb_build_array(jsonb_build_object('attempt_id', ${attemptId}::text))`;
+      const mat = await fast.ensureMaterialized(requestId);
+      if (!mat.ok) throw new Error(mat.message);
+      await recordProviderRequestId(db, requestId, attemptId, providerId);
     },
 
     async markUnknown(
@@ -510,6 +552,8 @@ export function createHoldTransitions(
       delivery?: { reason: DeliveryReview["reason"]; measured?: CommitTerminalInput },
       pending?: PendingDelivery,
     ): Promise<boolean> {
+      const mat = await fast.ensureMaterialized(requestId);
+      if (!mat.ok && !(delivery && mat.reason === "already_settled")) return false;
       const result = await runHoldTransition(requestId, () =>
         withPgConcurrencyRetry(() =>
           db.begin(async (tx) => {
@@ -517,10 +561,8 @@ export function createHoldTransitions(
             SELECT request_id,billing_account_id,api_key_id, wallet_id, held_atoms::text, credit_atoms::text, lot_allocations, supplier_holds::text, wallet_lease_id, supplier_lease_id, state
             FROM public.billing_holds WHERE request_id = ${requestId} FOR NO KEY UPDATE
           `;
-            if (delivery && rows[0]?.state === "SETTLED") {
-              await tx`UPDATE public.billing_holds SET delivery_review=COALESCE(delivery_review,'{"reason":"UNCONFIRMED"}'::jsonb),
-                reconciliation_started_at=COALESCE(reconciliation_started_at,now()) WHERE request_id=${requestId}`;
-              return { marked: true };
+            if (delivery && (!rows.length || rows[0]?.state === "SETTLED")) {
+              return markSettledHoldDeliveryReview(tx, requestId, delivery.reason, rows.length > 0);
             }
             if (
               !rows.length ||

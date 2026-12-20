@@ -1,5 +1,6 @@
 import type { SQL } from "bun";
 import type { CommitTerminalInput, CommitTerminalResult } from "./types.ts";
+import type { LeasedHoldMeta } from "./leases.ts";
 import type { LeaseManager } from "./lease-manager.ts";
 import {
   cellProbeDelay,
@@ -9,7 +10,13 @@ import {
 } from "./supplier-cell-locks.ts";
 import { MicroBatchQueue } from "./micro-batch.ts";
 import { createWalletBatches } from "./wallet-batches.ts";
-import { commitLeasedBatch, type FastCommitCandidate } from "./settlement-leased.ts";
+import {
+  commitLeasedBatch,
+  type FastCommitCandidate,
+  type LeasedSettlementOptions,
+} from "./settlement-leased.ts";
+import { commitLeasedFastBatch } from "./settlement-leased-fast.ts";
+import type { LeasedFastController } from "./leased-fast.ts";
 import { applyDirectSettlements, SupplierAccountLocksRequired } from "./settlement-direct.ts";
 import type { DirectSettlementEntry } from "./settlement-direct-state.ts";
 import {
@@ -25,13 +32,18 @@ import {
 } from "./funds.ts";
 import { matchesSettlementAuthorization, priceSettlement } from "./settlement-pricing.ts";
 
+function normalizeCommitInput(item: CommitTerminalInput): CommitTerminalInput {
+  const requestId = item.request_id.toLowerCase();
+  return requestId === item.request_id ? item : { ...item, request_id: requestId };
+}
+
 export async function applyReviewedSettlement(
   tx: Bun.TransactionSQL,
   item: CommitTerminalInput,
   source: "manual" | "receipt",
   results: CommitTerminalResult[],
 ) {
-  const entries = [{ index: 0, item, source }];
+  const entries = [{ index: 0, item: normalizeCommitInput(item), source }];
   return tx
     .savepoint((sp) => applyDirectSettlements(sp, entries, results, false))
     .catch((error: unknown) => {
@@ -77,8 +89,10 @@ const PRIORITY_AFTER_MS = 250;
 export function createSettlementQueue(
   db: SQL,
   leases: LeaseManager,
+  fast: LeasedFastController,
   batchWindowMs: number,
   maxBatchSize: number,
+  settlementOptions: LeasedSettlementOptions,
 ) {
   type DelayedSettlement = {
     item: CommitTerminalInput;
@@ -98,7 +112,7 @@ export function createSettlementQueue(
     maxBatchSize,
     Math.min(batchWindowMs, 4),
     2,
-    "collect-bursts",
+    "adaptive",
   );
   function cellId(cell: CellTarget) {
     return cellKey(cell.account_id, cell.currency, cell.cell);
@@ -189,23 +203,65 @@ export function createSettlementQueue(
   ): Promise<(CommitTerminalResult | Promise<CommitTerminalResult>)[]> {
     const deferred = new Map<number, CellTarget>();
     const results = Array.from<CommitTerminalResult>({ length: items.length });
-    const fastCandidates: FastCommitCandidate[] = [];
+    const materializedCandidates: FastCommitCandidate[] = [];
+    const unmaterializedCandidates: FastCommitCandidate[] = [];
     const directEntries: { index: number; item: CommitTerminalInput }[] = [];
     const taskEntries: typeof directEntries = [];
+    const unmaterializedDirect: typeof directEntries = [];
+    const unmaterializedTasks: typeof directEntries = [];
     const seenFastReqIds = new Set<string>();
+    const seenUnmaterialized = new Set<string>();
+    const unmaterializedClaims = new Map<string, { meta: LeasedHoldMeta; resolve: () => void }>();
+
+    for (;;) {
+      const waits: Promise<unknown>[] = [];
+      for (const item of items) {
+        if (fast.hasPendingMaterialization(item.request_id)) {
+          waits.push(fast.awaitMaterialization(item.request_id));
+        }
+        const commitDone = leases.holdById(item.request_id)?.fastCommitDone;
+        if (commitDone) waits.push(commitDone);
+      }
+      if (waits.length === 0) break;
+      await Promise.allSettled(waits);
+    }
+
     const nowMs = Date.now();
 
     for (let i = 0; i < items.length; i++) {
-      const item = items[i]!;
+      const item = normalizeCommitInput(items[i]!);
+      const reqKey = item.request_id.toLowerCase();
       if (retries?.[i] && performance.now() >= retries[i]!.deadline) continue;
-      if (item.async_task) {
-        taskEntries.push({ index: i, item });
+      const meta = retries?.[i] ? undefined : leases.holdById(reqKey);
+      if (seenUnmaterialized.has(reqKey)) {
+        if (item.async_task) taskEntries.push({ index: i, item });
+        else directEntries.push({ index: i, item });
         continue;
       }
-      const meta = retries?.[i] ? undefined : leases.holdById(item.request_id);
+      if (item.async_task) {
+        if (meta?.materialized === false && meta.fastState !== "closed") {
+          seenUnmaterialized.add(reqKey);
+          unmaterializedTasks.push({ index: i, item });
+        } else {
+          taskEntries.push({ index: i, item });
+        }
+        continue;
+      }
+      if (meta?.materialized === false && meta.fastState === "closed") {
+        directEntries.push({ index: i, item });
+        continue;
+      }
+      if (
+        meta?.materialized === false &&
+        (meta.fastState === "materializing" || meta.fastState === "committing_fast")
+      ) {
+        seenUnmaterialized.add(reqKey);
+        unmaterializedDirect.push({ index: i, item });
+        continue;
+      }
       if (
         meta &&
-        !seenFastReqIds.has(item.request_id) &&
+        !seenFastReqIds.has(reqKey) &&
         !item.confirm_delivery &&
         !item.moderation_blocked &&
         item.provider_request_id === undefined &&
@@ -225,14 +281,24 @@ export function createSettlementQueue(
           try {
             const { customerAtoms: custAtoms, supplierAtoms: supAtoms } = priceSettlement(item);
             if (custAtoms <= meta.heldCustomerAtoms && supAtoms <= meta.heldSupplierAtoms) {
-              seenFastReqIds.add(item.request_id);
-              fastCandidates.push({
+              seenFastReqIds.add(reqKey);
+              const candidate: FastCommitCandidate = {
                 index: i,
                 item,
                 meta,
                 customerAtoms: custAtoms,
                 supplierAtoms: supAtoms,
-              });
+              };
+              if (meta.materialized === false) {
+                seenUnmaterialized.add(reqKey);
+                const gate = Promise.withResolvers<void>();
+                meta.fastState = "committing_fast";
+                meta.fastCommitDone = gate.promise;
+                unmaterializedClaims.set(reqKey, { meta, resolve: gate.resolve });
+                unmaterializedCandidates.push(candidate);
+              } else {
+                materializedCandidates.push(candidate);
+              }
               continue;
             }
           } catch {
@@ -240,31 +306,169 @@ export function createSettlementQueue(
           }
         }
       }
-      directEntries.push({ index: i, item });
+      if (meta?.materialized === false && !seenFastReqIds.has(reqKey)) {
+        seenUnmaterialized.add(reqKey);
+        unmaterializedDirect.push({ index: i, item });
+      } else {
+        directEntries.push({ index: i, item });
+      }
     }
 
+    const finishClaim = (requestId: string) => {
+      const key = requestId.toLowerCase();
+      const claim = unmaterializedClaims.get(key);
+      if (!claim) return;
+      unmaterializedClaims.delete(key);
+      if (claim.meta.fastState === "committing_fast") claim.meta.fastState = "closed";
+      delete claim.meta.fastCommitDone;
+      claim.resolve();
+    };
+
+    const handoffClaimToMaterialize = (requestId: string) => {
+      const key = requestId.toLowerCase();
+      const claim = unmaterializedClaims.get(key);
+      if (!claim) return fast.ensureMaterialized(key);
+      unmaterializedClaims.delete(key);
+      if (claim.meta.fastState === "committing_fast") claim.meta.fastState = "active";
+      delete claim.meta.fastCommitDone;
+      const matPromise = fast.ensureMaterialized(key);
+      claim.resolve();
+      return matPromise;
+    };
+
     const failures = new Map<number, unknown>();
-    if (fastCandidates.length > 0) {
+    const materializeEntry = async (
+      entry: { index: number; item: CommitTerminalInput },
+      target: { index: number; item: CommitTerminalInput }[],
+    ) => {
       try {
-        const settle = () => commitLeasedBatch(db, leases, fastCandidates, results);
-        const fallback = await settle().catch((error: unknown) => {
-          if (!isTransientPgConcurrencyError(error)) throw error;
-          return settle();
+        const mat = await fast.ensureMaterialized(entry.item.request_id);
+        if (mat.ok || mat.reason === "already_settled") target.push(entry);
+        else results[entry.index] = { ok: false, code: "invalid_state", message: mat.message };
+      } catch (err) {
+        failures.set(entry.index, err);
+      }
+    };
+    const handoffCandidateToDirect = async (cand: FastCommitCandidate) => {
+      try {
+        const mat = await handoffClaimToMaterialize(cand.item.request_id);
+        if (mat.ok || mat.reason === "already_settled") {
+          directEntries.push({ index: cand.index, item: cand.item });
+        } else {
+          results[cand.index] = {
+            ok: false,
+            code: "invalid_state",
+            message: mat.message,
+          };
+        }
+      } catch (err) {
+        leases.releaseUnmaterializedHold(cand.item.request_id, {
+          retireLeases: true,
+          restoreMemory: false,
+          markReleased: true,
         });
-        for (const entry of fallback) directEntries.push(entry);
-      } catch (error) {
-        const code = postgresState(error);
-        const retryViaDirect =
-          code?.startsWith("23") || code === "57014" || isTransientPgConcurrencyError(error);
-        for (const candidate of fastCandidates) {
-          const wl = leases.walletById(candidate.meta.walletLeaseId);
-          if (wl) leases.retireWalletLease(wl);
-          const sl = leases.supplierById(candidate.meta.supplierLeaseId);
-          if (sl) leases.retireSupplierLease(sl);
-          if (retryViaDirect) directEntries.push(candidate);
-          else failures.set(candidate.index, error);
+        finishClaim(cand.item.request_id);
+        failures.set(cand.index, err);
+      }
+    };
+    try {
+      for (const entry of unmaterializedDirect) {
+        await materializeEntry(entry, directEntries);
+      }
+      for (const entry of unmaterializedTasks) {
+        await materializeEntry(entry, taskEntries);
+      }
+
+      if (materializedCandidates.length > 0) {
+        try {
+          const settle = () =>
+            commitLeasedBatch(db, leases, materializedCandidates, results, settlementOptions);
+          const fallback = await settle().catch((error: unknown) => {
+            if (!isTransientPgConcurrencyError(error)) throw error;
+            return settle();
+          });
+          for (const entry of fallback) directEntries.push(entry);
+        } catch (error) {
+          const code = postgresState(error);
+          const retryViaDirect =
+            code?.startsWith("23") || code === "57014" || isTransientPgConcurrencyError(error);
+          for (const candidate of materializedCandidates) {
+            const wl = leases.walletById(candidate.meta.walletLeaseId);
+            if (wl) leases.retireWalletLease(wl);
+            const sl = leases.supplierById(candidate.meta.supplierLeaseId);
+            if (sl) leases.retireSupplierLease(sl);
+            if (retryViaDirect) directEntries.push(candidate);
+            else failures.set(candidate.index, error);
+          }
         }
       }
+
+      if (unmaterializedCandidates.length > 0) {
+        let fastRpc: { failed: false; ok: boolean } | { failed: true; error: unknown };
+        try {
+          const settleFast = () =>
+            commitLeasedFastBatch(
+              db,
+              leases,
+              fast,
+              unmaterializedCandidates,
+              results,
+              settlementOptions,
+            );
+          const fastOk = await settleFast().catch((error: unknown) => {
+            if (!isTransientPgConcurrencyError(error)) throw error;
+            return settleFast();
+          });
+          fastRpc = { failed: false, ok: fastOk };
+        } catch (error) {
+          fastRpc = { failed: true, error };
+        }
+
+        if (!fastRpc.failed) {
+          if (fastRpc.ok) {
+            for (const cand of unmaterializedCandidates) finishClaim(cand.item.request_id);
+          } else {
+            for (const cand of unmaterializedCandidates) {
+              await handoffCandidateToDirect(cand);
+            }
+          }
+        } else {
+          const error = fastRpc.error;
+          const code = postgresState(error);
+          const retryViaDirect =
+            code?.startsWith("23") || code === "57014" || isTransientPgConcurrencyError(error);
+          fast.invalidateRiskLimits();
+          for (const candidate of unmaterializedCandidates) {
+            fast.invalidateAccount(candidate.meta.billingAccountId);
+            const wl = leases.walletById(candidate.meta.walletLeaseId);
+            if (wl) leases.retireWalletLease(wl);
+            const sl = leases.supplierById(candidate.meta.supplierLeaseId);
+            if (sl) leases.retireSupplierLease(sl);
+            if (retryViaDirect) {
+              await handoffCandidateToDirect(candidate);
+            } else {
+              leases.releaseUnmaterializedHold(candidate.item.request_id, {
+                retireLeases: true,
+                restoreMemory: false,
+                markReleased: true,
+              });
+              finishClaim(candidate.item.request_id);
+              failures.set(candidate.index, error);
+            }
+          }
+        }
+      }
+    } finally {
+      for (const [reqKey, claim] of unmaterializedClaims) {
+        leases.releaseUnmaterializedHold(reqKey, {
+          retireLeases: true,
+          restoreMemory: false,
+          markReleased: true,
+        });
+        delete claim.meta.fastCommitDone;
+        claim.resolve();
+      }
+      unmaterializedClaims.clear();
     }
 
     const bisectDeadline = performance.now() + SETTLEMENT_WAIT_MS;
@@ -320,6 +524,8 @@ export function createSettlementQueue(
       }
     }
 
+    if (directEntries.length > 1) directEntries.sort((a, b) => a.index - b.index);
+    if (taskEntries.length > 1) taskEntries.sort((a, b) => a.index - b.index);
     if (directEntries.length > 0) await commitDirect(directEntries);
     for (const entry of taskEntries) await commitDirect([entry]);
     return results.map((result, index) => {
@@ -328,13 +534,13 @@ export function createSettlementQueue(
       if (!target && !result) return Promise.reject(new Error("Supplier settlement wait expired"));
       if (!target) return result;
       const deadline = retries?.[index]?.deadline ?? bisectDeadline;
-      return defer({ item: items[index]!, target, deadline, probes: 0 });
+      return defer({ item: normalizeCommitInput(items[index]!), target, deadline, probes: 0 });
     });
   }
 
   const queues = Array.from(
     { length: SETTLEMENT_LANES },
-    () => new MicroBatchQueue(runCommitBatch, maxBatchSize, batchWindowMs, 1, "collect-bursts"),
+    () => new MicroBatchQueue(runCommitBatch, maxBatchSize, batchWindowMs, 1, "adaptive"),
   );
   function dispatchDirect(jobs: ScheduledSettlement[]) {
     return runCommitBatch(
@@ -348,7 +554,7 @@ export function createSettlementQueue(
     maxBatchSize,
     batchWindowMs,
     2,
-    "collect-bursts",
+    "adaptive",
   );
   function queueFor(item: CommitTerminalInput) {
     const account = item.billing_account_id;
@@ -368,13 +574,14 @@ export function createSettlementQueue(
   }
   return {
     commitTerminal(input: CommitTerminalInput): Promise<CommitTerminalResult> {
-      const accountId = leases.holdAccountById(input.request_id);
+      const normalized = normalizeCommitInput(input);
+      const accountId = leases.holdAccountById(normalized.request_id);
       if (accountId) {
-        return leases.trackHoldDetachment(input.request_id, () =>
-          queues[walletLane(accountId)]!.enqueue(input),
+        return leases.trackHoldDetachment(normalized.request_id, () =>
+          queues[walletLane(accountId)]!.enqueue(normalized),
         );
       }
-      return scheduleDirect(input);
+      return scheduleDirect(normalized);
     },
     async drain(): Promise<void> {
       await Promise.all([

@@ -88,11 +88,13 @@ export function createGatewayRuntime(options: GatewayRuntimeOptions) {
     options.requestLogWriter ?? createInferenceRequestLogWriter(requestLogDb ?? db);
   const cors = createPublicCors(config.publicCorsOrigins);
   const lifecycle = new Lifecycle(config.maxInFlight);
+  const requestLogMode = config.requestLogMode ?? "sync";
   const logPublicRequest = createPublicRequestLogging(
     requestLogs,
     lifecycle,
     config.trustedProxyCidrs,
     cors?.decorate,
+    requestLogMode,
   );
   const healthDb = config.healthDatabaseUrl
     ? createDatabase(config.healthDatabaseUrl, 1)
@@ -199,6 +201,8 @@ export function createGatewayRuntime(options: GatewayRuntimeOptions) {
     }
   }
 
+  let ledgerRef: ReturnType<typeof createLedgerEngine> | null = null;
+  let lastAppliedEpoch: number | undefined;
   const snapshot = new SnapshotManager(
     catalog,
     config.encryptionKey,
@@ -219,6 +223,10 @@ export function createGatewayRuntime(options: GatewayRuntimeOptions) {
       },
       onSnapshotApplied(snap) {
         warmupSnapshotPlugins(snap);
+        if (lastAppliedEpoch !== undefined && snap.epoch > lastAppliedEpoch) {
+          ledgerRef?.invalidateFastCaches();
+        }
+        lastAppliedEpoch = snap.epoch;
       },
     },
   );
@@ -337,11 +345,22 @@ export function createGatewayRuntime(options: GatewayRuntimeOptions) {
     ...(config.walletLeaseIdleReleaseMs === undefined
       ? {}
       : { walletLeaseIdleReleaseMs: config.walletLeaseIdleReleaseMs }),
+    ...(config.ledgerReservationMode === undefined
+      ? {}
+      : { reservationMode: config.ledgerReservationMode }),
+    ...(config.leasedFastMinHeadroomMultiplier === undefined
+      ? {}
+      : { leasedFastMinHeadroomMultiplier: config.leasedFastMinHeadroomMultiplier }),
+    ...(config.outboxCoalescingMode === undefined
+      ? {}
+      : { outboxCoalescingMode: config.outboxCoalescingMode }),
+    compactSettlementEvidence: requestLogMode === "errors_only",
     nodeId: cluster.nodeId,
     onLeaseRenewalFailure() {
       metrics.leaseRenewalFailures++;
     },
   });
+  ledgerRef = ledger;
 
   const webhookUrls = new Map<string, URL>();
   const webhookHeaderCache = new WeakMap<

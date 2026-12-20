@@ -1,6 +1,11 @@
 export * from "./types.ts";
 export * from "./schema.ts";
 export * from "./database.ts";
+export {
+  pruneLedgerHotTables,
+  type PruneLedgerHotTablesOptions,
+  type PruneLedgerHotTablesResult,
+} from "./prune.ts";
 export * from "./catalog.ts";
 export type {
   ValidateExpandedModelRoutes,

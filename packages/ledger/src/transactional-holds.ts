@@ -3,6 +3,15 @@ import { initialSupplierHold } from "./supplier-reservations.ts";
 import type { SQL } from "bun";
 import { SERVICE_POINTS } from "@gateway/kernel";
 import { earliestExpiryOf, type ActiveSupplierLease, type ActiveWalletLease } from "./leases.ts";
+import {
+  LEASE_MIN_MULTIPLIER,
+  LEASE_MIN_SUPPLIER_CHUNK,
+  LEASE_MIN_WALLET_CHUNK,
+  LEASE_SUPPLIER_TARGET_MULTIPLIER,
+  LEASE_TARGET_MULTIPLIER,
+  allocateWalletLeaseLots,
+  computeAdaptiveLeaseChunk,
+} from "./lease-refill.ts";
 import type {
   AcquireHoldInput,
   AcquireHoldResult,
@@ -50,11 +59,6 @@ import {
 import { allocateOrClampCustomerHold } from "./hold-clamping.ts";
 
 const DEMAND_WINDOW_MS = 2000;
-const LEASE_MIN_MULTIPLIER = 64n;
-const LEASE_TARGET_MULTIPLIER = 4096n;
-const LEASE_SUPPLIER_TARGET_MULTIPLIER = 32_768n;
-const LEASE_MIN_WALLET_CHUNK = 50_000_000n;
-const LEASE_MIN_SUPPLIER_CHUNK = 2_000_000_000n;
 
 function recordHit(
   map: Map<string, { count: number; windowStart: number }>,
@@ -75,6 +79,7 @@ export function createTransactionalHoldBatch(
   db: SQL,
   leases: LeaseManager,
   enqueueContended?: (input: AcquireHoldInput) => Promise<AcquireHoldResult>,
+  checkExistingCharges = false,
 ) {
   const cellOffsets = new Bun.CryptoHasher("sha256").update(leases.nodeId).digest();
   const recentWalletHits = new Map<string, { count: number; windowStart: number }>();
@@ -130,6 +135,8 @@ export function createTransactionalHoldBatch(
         allCells,
         allLots,
         existingIdem,
+        existingChargedIds,
+        existingHoldIds,
       } = await lockTransactionalHoldState({
         keyIds,
         tx,
@@ -138,6 +145,7 @@ export function createTransactionalHoldBatch(
         cellOffsets,
         items,
         fundingLock,
+        checkExistingCharges,
       });
 
       const nowMs = Date.now();
@@ -221,6 +229,18 @@ export function createTransactionalHoldBatch(
             }
             continue;
           }
+        }
+
+        const reqKey = item.request_id.toLowerCase();
+        if (existingChargedIds.has(reqKey) || existingHoldIds.has(reqKey)) {
+          results[i] = {
+            ok: false,
+            code: "idempotency_conflict",
+            message: existingChargedIds.has(reqKey)
+              ? "Request already settled"
+              : "Request ID is already held",
+          };
+          continue;
         }
 
         const wk = walletKey(item.billing_account_id, item.currency);
@@ -418,6 +438,7 @@ export function createTransactionalHoldBatch(
           supplier_holds: [supplierHold],
           expires_at: item.expires_at,
         });
+        existingHoldIds.add(reqKey);
 
         if (item.idempotency_key !== null) {
           existingIdem.set(`${item.billing_account_id}:${item.operation}:${item.idempotency_key}`, {
@@ -429,7 +450,8 @@ export function createTransactionalHoldBatch(
             state: "HELD",
             supplier_cell: chosenCell.cell,
           });
-        } else if (
+        }
+        if (
           !enterprise &&
           wallet.currency !== SERVICE_POINTS &&
           leases.canAcquire() &&
@@ -521,41 +543,20 @@ export function createTransactionalHoldBatch(
         const activeLots = wLots.filter((l) => l.available_atoms > 0n);
         if (activeLots.length === 0) continue;
         if (activeLots.some((l) => l.models.length > 0 || l.operations.length > 0)) continue;
-        const target = demand.maxQuote * LEASE_TARGET_MULTIPLIER;
-        const desired = target > LEASE_MIN_WALLET_CHUNK ? target : LEASE_MIN_WALLET_CHUNK;
-        const halfAvail = w.available_atoms / 2n;
-        const storageHeadroom = MAX_ATOMS - w.reserved_atoms;
-        const capacity = halfAvail < storageHeadroom ? halfAvail : storageHeadroom;
-        const chunk = desired < capacity ? desired : capacity;
-        if (chunk < demand.maxQuote * 8n) continue;
+        const chunk = computeAdaptiveLeaseChunk({
+          burnedAtoms: 0n,
+          elapsedMs: 0,
+          maxQuote: demand.maxQuote,
+          baseTargetMultiplier: LEASE_TARGET_MULTIPLIER,
+          minChunk: LEASE_MIN_WALLET_CHUNK,
+          availableCap: w.available_atoms,
+          storageHeadroom: MAX_ATOMS - w.reserved_atoms,
+        });
+        if (chunk === 0n) continue;
 
-        let rem = chunk;
-        const leaseLots: LeaseLotAllocation[] = [];
-        for (const lot of activeLots) {
-          if (rem === 0n) break;
-          if (lotExpired(lot, 5000)) continue;
-          const take = rem < lot.available_atoms ? rem : lot.available_atoms;
-          if (take <= 0n) continue;
-          rem -= take;
-          lot.available_atoms -= take;
-          lot.reserved_atoms += take;
-          lot.dirty = true;
-          leaseLots.push({
-            lot_id: lot.id,
-            amount_atoms: take.toString(),
-            expires_at_ms: lot.expires_at_ms,
-          });
-        }
-        const reserved = chunk - rem;
-        if (reserved < demand.maxQuote * 8n) {
-          for (const alloc of leaseLots) {
-            const lot = activeLots.find((l) => l.id === alloc.lot_id)!;
-            const amt = BigInt(alloc.amount_atoms);
-            lot.reserved_atoms -= amt;
-            lot.available_atoms += amt;
-          }
-          continue;
-        }
+        const allocatedLease = allocateWalletLeaseLots(activeLots, chunk, demand.maxQuote * 8n);
+        if (!allocatedLease) continue;
+        const { leaseLots, reserved } = allocatedLease;
         w.available_atoms -= reserved;
         w.reserved_atoms += reserved;
         w.dirty = true;
@@ -576,6 +577,10 @@ export function createTransactionalHoldBatch(
           walletId: w.id,
           billingAccountId: w.billing_account_id,
           currency: w.currency,
+          initialGrantAtoms: reserved,
+          burnedAtoms: 0n,
+          burnWindowStartMs: nowMs,
+          maxObservedQuote: demand.maxQuote,
           remainingInPg: reserved,
           freeInMemory: reserved,
           earliestLotExpiresAtMs: earliestMs,
@@ -604,12 +609,16 @@ export function createTransactionalHoldBatch(
         const free = cell.balance_atoms - cell.reserved_atoms;
         if (free < demand.maxQuote * LEASE_MIN_MULTIPLIER) continue;
         const budget = BigInt(SETTLEMENT_LANES);
-        const target = (demand.maxQuote * LEASE_SUPPLIER_TARGET_MULTIPLIER) / budget;
-        const minimum = LEASE_MIN_SUPPLIER_CHUNK / budget;
-        const desired = target > minimum ? target : minimum;
-        const halfFree = free / 2n;
-        const chunk = desired < halfFree ? desired : halfFree;
-        if (chunk < demand.maxQuote * 8n) continue;
+        const chunk = computeAdaptiveLeaseChunk({
+          burnedAtoms: 0n,
+          elapsedMs: 0,
+          maxQuote: demand.maxQuote,
+          baseTargetMultiplier: LEASE_SUPPLIER_TARGET_MULTIPLIER / budget,
+          minChunk: LEASE_MIN_SUPPLIER_CHUNK / budget,
+          availableCap: free,
+          storageHeadroom: MAX_ATOMS - cell.reserved_atoms,
+        });
+        if (chunk === 0n) continue;
         cell.reserved_atoms += chunk;
         cell.revision += 1n;
         cell.dirty = true;
@@ -629,6 +638,10 @@ export function createTransactionalHoldBatch(
           accountId: cell.account_id,
           currency: cell.currency,
           cell: cell.cell,
+          initialGrantAtoms: chunk,
+          burnedAtoms: 0n,
+          burnWindowStartMs: nowMs,
+          maxObservedQuote: demand.maxQuote,
           remainingInPg: chunk,
           freeInMemory: chunk,
           expiresAtMs,

@@ -15,6 +15,8 @@ services:
       - full_page_writes=on
       - -c
       - max_connections=200
+      - -c
+      - wal_compression=lz4
     ports:
       - "127.0.0.1:5432:5432"
     volumes:

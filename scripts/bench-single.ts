@@ -266,24 +266,35 @@ try {
     external_ref: "bsingle-sup-1",
     amount_atoms: "100000000000000",
   });
-  const ch1 = await callInternal("PUT", "/internal/v1/channels", {
-    account_id: acc.id,
-    name: "bsingle-ch-1",
-    adapter_version_id: builtinAdapterVersionId(upstreamProvider),
-    base_url: `${mockScheme}://${mockHost}:${mockPort1}/${upstreamProvider}`,
-    api_key: "sk-bsingle-1",
-    rpm: 10_000_000,
-    concurrency: Math.max(10_000, maxInFlight),
-  });
-  const ch2 = await callInternal("PUT", "/internal/v1/channels", {
-    account_id: acc.id,
-    name: "bsingle-ch-2",
-    adapter_version_id: builtinAdapterVersionId(upstreamProvider),
-    base_url: `${mockScheme}://${mockHost}:${mockPort2}/${upstreamProvider}`,
-    api_key: "sk-bsingle-2",
-    rpm: 10_000_000,
-    concurrency: Math.max(10_000, maxInFlight),
-  });
+  async function provisionChannel(name: string, port: number, apiKey: string) {
+    const config = {
+      account_id: acc.id,
+      name,
+      adapter_version_id: builtinAdapterVersionId(upstreamProvider),
+      base_url: `${mockScheme}://${mockHost}:${port}/${upstreamProvider}`,
+      rpm: 10_000_000,
+      concurrency: Math.max(10_000, maxInFlight),
+    };
+    const { id } = await callInternal("PUT", "/internal/v1/channels", {
+      ...config,
+      api_key: apiKey,
+    });
+    const probe = await callInternal("POST", `/internal/v1/channels/${id}/probe`, {
+      mode: "models",
+      verify_connection: true,
+    });
+    if (!probe.verified_connection_revision) {
+      throw new Error(`Benchmark channel ${name} failed verification (HTTP ${probe.http_status})`);
+    }
+    return callInternal("PUT", "/internal/v1/channels", {
+      ...config,
+      id,
+      state: "ACTIVE",
+      expected_connection_revision: probe.verified_connection_revision,
+    });
+  }
+  const ch1 = await provisionChannel("bsingle-ch-1", mockPort1, "sk-bsingle-1");
+  const ch2 = await provisionChannel("bsingle-ch-2", mockPort2, "sk-bsingle-2");
   await callInternal("PUT", "/internal/v1/models", {
     name: "bsingle-gpt",
     operations: ["chat"],

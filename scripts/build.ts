@@ -44,6 +44,7 @@ for (const target of targets) {
     format: "esm",
     minify: false,
     sourcemap: "none",
+    define: { "process.env.NODE_ENV": "globalThis.process.env.NODE_ENV" },
   });
   if (!res.success) {
     for (const log of res.logs) console.error(log);

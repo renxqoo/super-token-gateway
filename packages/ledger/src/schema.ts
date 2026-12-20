@@ -320,6 +320,7 @@ export const billingCharges = pgTable(
       .notNull(),
     customerJournalId: uuid("customer_journal_id"),
     supplierJournalId: uuid("supplier_journal_id"),
+    observedBasis: boolean("observed_basis").notNull().default(false),
     createdAt: pgTimestamptz("created_at")
       .notNull()
       .default(sql`now()`),

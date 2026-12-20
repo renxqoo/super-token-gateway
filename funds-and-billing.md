@@ -1,6 +1,6 @@
 # Gateway 钱包、预扣与结算
 
-Gateway 在进程内调用账本库进行技术钱包预扣、结算和退款。Console 通过私网管理 API 同步业务配置与发起资金操作，实际支付及原路现金退款由外部业务系统处理。当前数据流以 [ADR 0009](docs/decisions/0009-enterprise-gateway-worker-architecture.md) 和 [系统架构](architecture.md) 为准。授信规则见 [ADR 0005](docs/decisions/0005-credit-boundaries-and-capacity.md)。
+Gateway 在进程内调用账本库进行技术钱包预扣、结算和退款。Console 通过私网管理 API 同步业务配置与发起资金操作，实际支付及原路现金退款由外部业务系统处理。当前数据流以 [ADR 0009](docs/decisions/0009-enterprise-gateway-worker-architecture.md)、[ADR 0018](docs/decisions/0018-ledger-v5-tiered-netting-and-hot-wallet-isolation.md) 和 [系统架构](architecture.md) 为准。授信规则见 [ADR 0005](docs/decisions/0005-credit-boundaries-and-capacity.md)。
 
 ## 积分与原币计费
 
@@ -101,6 +101,12 @@ token、请求、图片、字符和毫秒以十进制整数字符串保存；明
 [资金流程复核与回归记录](docs/reviews/2026-12-12-funds-flow-review.md)列出验证边界、核账反例和验收结果。
 
 普通租约结算及直接结算都通过 PostgreSQL 写入数字用量、客户账单、资金分配、平衡分录和 Outbox。提交结果不明时使用原请求 ID 查询或重放，避免产生第二张客户账单。Worker 清扫过期预扣和租约，跟进未明供应商成本、收据及欠款。
+
+Ledger v5（[ADR 0018](docs/decisions/0018-ledger-v5-tiered-netting-and-hot-wallet-isolation.md)）在保持复式账本精确守恒和全局无环锁序的前提下，补齐三项热路径能力：
+
+- **热点钱包租约隔离**：`acquire_leased_holds` 接受 `Idempotency-Key` 并利用 `billing_holds` 唯一索引以 `ON CONFLICT DO NOTHING` 走租约快路径，冲突或重放回落事务路径，避免幂等流量回落 `wallets FOR UPDATE`；`POINTS` 钱包仍不发放新租约。`LeaseManager` 在低水位（`<= 35%`）或临近到期时通过单飞后台协程异步预续租并按消耗速率自适应放大租约块，`commit_leased_batch` 支持同批次同钱包多租约直接快结算。
+- **分级准入与异常物化（`LEDGER_RESERVATION_MODE`）**：默认 `strict` 保持派发前写 `billing_holds`；配置为 `leased_fast` 时，仅在本地双侧活跃租约具备高水位余量（`freeInMemory >= customerAtoms * LEASED_FAST_MIN_HEADROOM_MULTIPLIER`，默认 `10`）、非 `POINTS`、无 `idempotency_key`、无价格快照、无需 `confirm_delivery`、非企业限额账户、无 Key 独立限额且当前无生效 `inference_risk_limits` 策略时，跳过派发前 `billing_holds` 落盘，正常终态由 `commit_leased_fast_batch` 直接从租约结算并写入账单、平衡分录与 Outbox。预派发前释放做 O(1) 内存归还；触发换路、`markUnknown`、`delivery_review`、`async_task` 或超额扣款时先在 PostgreSQL 物化 `billing_holds` 再推进状态；强杀后 Worker 按租约 TTL 回收未用额度，保持 `auditConservation().ok === true`。
+- **合并 Outbox 批次事件（`OUTBOX_COALESCING_MODE`）**：默认 `per_event` 逐笔发布 `billing.settled`；配置为 `batch` 时，`commit_leased_batch` 与 `commit_leased_fast_batch` 按 Outbox 分片将同批结算合并为每分片一条 `billing.settled_batch`（载荷含紧凑 `items[]`），Console API 在消费端展开为等价的 `billing.settled` 事件并按各自 `event_id` 幂等写入 `usage_events`、`usage_hourly_rollups`、`usage_daily_rollups` 与告警队列。
 
 租约结算在锁定请求和双侧租约（`FOR UPDATE`，与并发租约准入串行化）后，用同一份数据库校验核对持久化预扣、钱包与供应商租约下全部开放预扣的归属、零授信约束、有效供应商尝试、合计额度上限和实际预占。已结算待归并的支出仍占用物理预占，也须由对应批次和分片承担。任一共享租约超额或同租约存在畸形预扣时，租约校验拒绝结算并转入直接结算，由直接结算再次核对整条租约额度与物理资金；有效超额和过期接管在资金充足时由直接结算完成，资金或租约覆盖不足的请求保留原状态。
 

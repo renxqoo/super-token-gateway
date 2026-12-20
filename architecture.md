@@ -1,6 +1,6 @@
 # 系统架构与数据归属
 
-当前系统采用 [ADR 0009](docs/decisions/0009-enterprise-gateway-worker-architecture.md) 确立的 Gateway + Worker 架构。Gateway 在进程内调用 `@gateway/ledger`，直接访问 PostgreSQL 完成预扣和结算。Worker 负责恢复、维护与 Outbox 投递。Console API 使用独立数据库，通过 Gateway 私网 HTTP 接口同步配置、查询账务并消费事件。运行拓扑与请求时序见 [架构图](diagrams.md)。
+当前系统采用 [ADR 0009](docs/decisions/0009-enterprise-gateway-worker-architecture.md) 确立的 Gateway + Worker 架构，并结合 [ADR 0018](docs/decisions/0018-ledger-v5-tiered-netting-and-hot-wallet-isolation.md) 提供的 Ledger v5 热路径分级准入、合并 Outbox、分层请求日志与热点钱包隔离能力。Gateway 在进程内调用 `@gateway/ledger`，直接访问 PostgreSQL 完成预扣和结算。Worker 负责恢复、维护、可选热表清理与 Outbox 投递。Console API 使用独立数据库，通过 Gateway 私网 HTTP 接口同步配置、查询账务并消费单笔或合批事件。运行拓扑与请求时序见 [架构图](diagrams.md)。
 
 ## 模块边界
 
@@ -24,7 +24,7 @@ Console 按 revision 同步管理与准入配置。Gateway 持有推理使用的
 
 ## 请求与账务数据流
 
-推理请求横跨授权、上游派发和本地结算三个边界。Gateway 先持久化预扣再派发，提交结算后交付成功终态。无法判断是否执行的上游尝试进入核账。Console 在自己的数据库提交事件投影后确认消费。
+推理请求横跨授权、上游派发和本地结算三个边界。默认 `strict` 模式下 Gateway 先持久化预扣再派发；启用 `LEDGER_RESERVATION_MODE=leased_fast` 后，满足安全前提的高水位租约请求仅在已持久化本地租约内做内存预占，异常或切换路径先物化 `billing_holds` 再推进状态。所有模式均在提交结算后交付成功终态，无法判断是否执行的上游尝试进入核账。`OUTBOX_COALESCING_MODE=batch` 下结算事件按分片合并为 `billing.settled_batch`，Console 解包并提交本地事务投影后确认消费；`REQUEST_LOG_MODE` 支持 `sync`、`async` 与 `errors_only` 分层写入请求日志。
 
 [路由、重试和流式收口](routing-and-execution.md) · [资金与定价](funds-and-billing.md)
 
@@ -36,7 +36,7 @@ Console 按 revision 同步管理与准入配置。Gateway 持有推理使用的
 | 多副本和生产   | Gateway 用 `--mode=gateway` 独立运行，Worker 单独部署。Gateway 副本与 Worker 指向稳定的 PostgreSQL 写入口。生产 Gateway 使用共享 Redis、独立的数据与管理数据库角色、独立的公开与私网监听 |
 | Console        | 客户和管理监听位于同一 Console 进程，分别暴露 `/api/v1` 与 `/admin/v1`。私网管理监听也接收 Outbox 推送。Console 连接独立数据库，并通过私网 HTTP 接入 Gateway                             |
 
-公网 Caddy 只转发 Gateway 公开业务和健康路由，Console 的公网模板只转发客户 API 与健康路由。Gateway 和 Console 的管理监听及生产指标保持私网可达。Redis 通过稳定写入口或 Sentinel 接入，资金恢复以 PostgreSQL 备份和 WAL 为依据。生产角色、连接及恢复步骤见 [运行手册](reliability-and-operations.md) 和 [ADR 0011](docs/decisions/0011-production-operations.md)。
+公网 Caddy 只转发 Gateway 公开业务和健康路由，公开推理路由按 `Authorization` 请求头做租户亲和分发（缺失时回退 `least_conn`）以降低多节点行锁竞争；Console 的公网模板只转发客户 API 与健康路由。Gateway 和 Console 的管理监听及生产指标保持私网可达。Redis 通过稳定写入口或 Sentinel 接入，资金恢复以 PostgreSQL 备份和 WAL 为依据。生产角色、连接及恢复步骤见 [运行手册](reliability-and-operations.md) 和 [ADR 0011](docs/decisions/0011-production-operations.md)。
 
 ## 容量扩展的验证条件
 

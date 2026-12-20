@@ -16,6 +16,17 @@ function tool(variable: string, name: string) {
   if (!value || !isAbsolute(value)) throw new Error(`${variable} must be an absolute path`);
   return variable === "PG_TOOLS_DIRECTORY" ? join(value, name) : value;
 }
+function detectWalCompressionCodec(): "lz4" | "pglz" {
+  const probe = spawnSync(tool("PG_TOOLS_DIRECTORY", "pg_config"), ["--configure"], {
+    encoding: "utf8",
+    env: { PATH: "/usr/bin:/bin", LANG: "C", LC_ALL: "C" },
+  });
+  return probe.status === 0 &&
+    typeof probe.stdout === "string" &&
+    probe.stdout.includes("--with-lz4")
+    ? "lz4"
+    : "pglz";
+}
 function endpoint(variable: string, protocol: string) {
   const value = process.env[variable];
   if (!value) throw new Error(`${variable} is required`);
@@ -126,6 +137,7 @@ async function startPostgres(service: Service) {
       await rm(passwordFile, { force: true });
     }
   }
+  const walCompression = detectWalCompressionCodec();
   const pid = launch(service, tool("PG_TOOLS_DIRECTORY", "postgres"), [
     "-D",
     data,
@@ -145,6 +157,8 @@ async function startPostgres(service: Service) {
     "synchronous_commit=on",
     "-c",
     "full_page_writes=on",
+    "-c",
+    `wal_compression=${walCompression}`,
     "-c",
     "log_min_error_statement=panic",
   ]);

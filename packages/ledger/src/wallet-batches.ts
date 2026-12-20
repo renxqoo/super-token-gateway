@@ -43,7 +43,7 @@ export function createWalletBatches<
   }
   const queues = Array.from(
     { length: SETTLEMENT_LANES * 2 },
-    () => new MicroBatchQueue(dispatch, maxBatchSize, batchWindowMs, 1, "collect-bursts"),
+    () => new MicroBatchQueue(dispatch, maxBatchSize, batchWindowMs, 1, "adaptive"),
   );
   return {
     forAccount(id: string) {

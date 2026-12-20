@@ -118,6 +118,10 @@ export type GatewayConfig = {
   microBatchWindowMs: number;
   microBatchMaxSize: number;
   walletLeaseIdleReleaseMs?: number;
+  ledgerReservationMode?: "strict" | "leased_fast";
+  leasedFastMinHeadroomMultiplier?: number;
+  outboxCoalescingMode?: "per_event" | "batch";
+  requestLogMode?: "sync" | "async" | "errors_only";
   wasmLibPath?: string;
   contentWasmPoolSize?: number;
   providerWasmPoolSize?: number;
@@ -392,6 +396,18 @@ export function loadConfigFromEnv(
     env.STREAM_ESTIMATED_SETTLEMENT !== "false"
   )
     throw new Error("STREAM_ESTIMATED_SETTLEMENT must be true or false");
+  const ledgerReservationMode = env.LEDGER_RESERVATION_MODE ?? "strict";
+  if (ledgerReservationMode !== "strict" && ledgerReservationMode !== "leased_fast") {
+    throw new Error("LEDGER_RESERVATION_MODE must be strict or leased_fast");
+  }
+  const outboxCoalescingMode = env.OUTBOX_COALESCING_MODE ?? "per_event";
+  if (outboxCoalescingMode !== "per_event" && outboxCoalescingMode !== "batch") {
+    throw new Error("OUTBOX_COALESCING_MODE must be per_event or batch");
+  }
+  const requestLogMode = env.REQUEST_LOG_MODE ?? "sync";
+  if (requestLogMode !== "sync" && requestLogMode !== "async" && requestLogMode !== "errors_only") {
+    throw new Error("REQUEST_LOG_MODE must be sync, async or errors_only");
+  }
   return {
     mode,
     host: env.GATEWAY_HOST ?? "0.0.0.0",
@@ -499,6 +515,16 @@ export function loadConfigFromEnv(
     microBatchWindowMs: intFromEnv(env, "MICRO_BATCH_WINDOW_MS", 3, 0),
     microBatchMaxSize: intFromEnv(env, "MICRO_BATCH_MAX_SIZE", 256),
     walletLeaseIdleReleaseMs: intFromEnv(env, "WALLET_LEASE_IDLE_RELEASE_MS", 2500, 0),
+    ledgerReservationMode,
+    leasedFastMinHeadroomMultiplier: intFromEnv(
+      env,
+      "LEASED_FAST_MIN_HEADROOM_MULTIPLIER",
+      10,
+      1,
+      1000,
+    ),
+    outboxCoalescingMode,
+    requestLogMode,
     ...(env.STG_WASMTIME_LIB ? { wasmLibPath: env.STG_WASMTIME_LIB } : {}),
     contentWasmPoolSize: intFromEnv(env, "CONTENT_WASM_POOL_SIZE", 4, 1, 16),
     providerWasmPoolSize: intFromEnv(env, "PROVIDER_WASM_POOL_SIZE", 4, 1, 16),

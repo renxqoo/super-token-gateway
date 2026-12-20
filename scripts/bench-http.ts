@@ -756,7 +756,8 @@ export async function collectProvenance(db: SQL, distManifestSha256: string) {
       'checkpoint_timeout',
       'checkpoint_completion_target',
       'shared_buffers',
-      'synchronous_standby_names'
+      'synchronous_standby_names',
+      'wal_compression'
     )
     ORDER BY name
   `;

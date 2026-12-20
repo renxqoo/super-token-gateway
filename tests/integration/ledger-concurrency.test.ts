@@ -456,14 +456,21 @@ test.each([false, true])(
         await db.unsafe(
           `GRANT EXECUTE ON FUNCTION public.publish_outbox_batch(UUID[], TEXT[], UUID[], UUID[], JSONB[]) TO ${roleName}`,
         );
+        await db.unsafe(`GRANT SELECT ON public.inference_risk_limits TO ${roleName}`);
         await db.unsafe(
-          `GRANT EXECUTE ON FUNCTION public.commit_leased_batch(UUID[], UUID[], UUID[], UUID[], UUID[], UUID[], UUID[], NUMERIC[], NUMERIC[], UUID[], UUID[], UUID[], UUID[], TEXT[], TEXT[], TEXT[], UUID[], UUID[], TEXT[], TEXT[], NUMERIC[], NUMERIC[], TEXT[], TEXT[], TEXT[], TIMESTAMPTZ, TIMESTAMPTZ, TIMESTAMPTZ) TO ${roleName}`,
+          `GRANT EXECUTE ON FUNCTION public.commit_leased_batch(UUID[], UUID[], UUID[], UUID[], UUID[], UUID[], UUID[], NUMERIC[], NUMERIC[], UUID[], UUID[], UUID[], UUID[], TEXT[], TEXT[], TEXT[], UUID[], UUID[], TEXT[], TEXT[], NUMERIC[], NUMERIC[], TEXT[], TEXT[], TEXT[], TIMESTAMPTZ, TIMESTAMPTZ, TIMESTAMPTZ, BOOLEAN, BOOLEAN[]) TO ${roleName}`,
+        );
+        await db.unsafe(
+          `GRANT EXECUTE ON FUNCTION public.commit_leased_fast_batch(UUID[], UUID[], UUID[], UUID[], UUID[], UUID[], UUID[], NUMERIC[], NUMERIC[], UUID[], UUID[], UUID[], UUID[], TEXT[], TEXT[], TEXT[], UUID[], UUID[], TEXT[], TEXT[], NUMERIC[], NUMERIC[], TEXT[], TEXT[], TEXT[], TIMESTAMPTZ, TIMESTAMPTZ, TIMESTAMPTZ, BOOLEAN, BOOLEAN[]) TO ${roleName}`,
         );
         await db.unsafe(
           `GRANT EXECUTE ON FUNCTION public.funded_leased_settlements(UUID[], UUID[], UUID[], UUID[], UUID[], NUMERIC[], NUMERIC[], TIMESTAMPTZ) TO ${roleName}`,
         );
         await db.unsafe(
-          `GRANT EXECUTE ON FUNCTION public.acquire_leased_holds(TEXT, UUID[], UUID[], UUID[], UUID[], UUID[], UUID[], UUID[], NUMERIC[], NUMERIC[], TEXT[], TEXT[], TEXT[], NUMERIC[], TEXT[], UUID[], UUID[], TIMESTAMPTZ[]) TO ${roleName}`,
+          `GRANT EXECUTE ON FUNCTION public.wallet_lease_hold_is_exclusive(UUID, UUID, NUMERIC, JSONB) TO ${roleName}`,
+        );
+        await db.unsafe(
+          `GRANT EXECUTE ON FUNCTION public.acquire_leased_holds(TEXT, UUID[], UUID[], UUID[], UUID[], UUID[], UUID[], UUID[], NUMERIC[], NUMERIC[], TEXT[], TEXT[], TEXT[], NUMERIC[], TEXT[], UUID[], UUID[], TIMESTAMPTZ[], TEXT[]) TO ${roleName}`,
         );
 
         const base = new URL(process.env.DATABASE_URL!);

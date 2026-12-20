@@ -224,13 +224,16 @@ export async function returnClosedEnterpriseAllocations(
   return closed.length;
 }
 
-export function createEnterpriseAllocationOperations(db: SQL) {
+export function createEnterpriseAllocationOperations(
+  db: SQL,
+  onAccountChanged?: (billingAccountId: string) => void,
+) {
   const availableAllocationLot = () => db`a.revoked_at IS NULL AND m.revoked_at IS NULL
     AND (a.expires_at IS NULL OR a.expires_at > statement_timestamp())
     AND (l.expires_at IS NULL OR l.expires_at > statement_timestamp())`;
   return {
     async enableEnterpriseAllocations(billingAccountId: string) {
-      return db.begin(async (tx) => {
+      const result = await db.begin(async (tx) => {
         const [account] = await tx`
           SELECT 1 FROM public.billing_accounts WHERE id = ${billingAccountId}
             AND external_ref LIKE 'console:org:%' FOR NO KEY UPDATE
@@ -252,6 +255,8 @@ export function createEnterpriseAllocationOperations(db: SQL) {
         await tx`INSERT INTO public.enterprise_accounts (billing_account_id) VALUES (${billingAccountId})`;
         return { enabled: true };
       });
+      onAccountChanged?.(billingAccountId);
+      return result;
     },
 
     async applyEnterpriseMember(input: {
@@ -262,7 +267,7 @@ export function createEnterpriseAllocationOperations(db: SQL) {
       suspended?: boolean;
       source_revision?: number;
     }) {
-      return db.begin(async (tx) => {
+      const result = await db.begin(async (tx) => {
         const wallet = await lockEnterpriseWallet(tx, input.billing_account_id);
         await requireEnterpriseAccount(tx, input.billing_account_id);
         const [member] = await tx<EnterpriseMember[]>`
@@ -288,6 +293,8 @@ export function createEnterpriseAllocationOperations(db: SQL) {
           source_revision: member.source_revision,
         };
       });
+      onAccountChanged?.(input.billing_account_id);
+      return result;
     },
 
     async allocateEnterpriseFunds(input: {
@@ -308,7 +315,7 @@ export function createEnterpriseAllocationOperations(db: SQL) {
       if (expires && (!Number.isFinite(expires.getTime()) || expires.getTime() % 60_000 !== 0)) {
         throw new DomainError("invalid_expiry", "Allocation expiry must be a valid whole minute");
       }
-      return db.begin(async (tx) => {
+      const result = await db.begin(async (tx) => {
         await lockAllocationOperation(tx, input.operation_id);
         const wallet = await lockEnterpriseWallet(tx, input.billing_account_id);
         await requireEnterpriseAccount(tx, input.billing_account_id);
@@ -408,6 +415,8 @@ export function createEnterpriseAllocationOperations(db: SQL) {
         await insertJournalLines(tx, journals);
         return { ...allocation, available_atoms: amount.toString(), replayed: false };
       });
+      onAccountChanged?.(input.billing_account_id);
+      return result;
     },
 
     async revokeEnterpriseAllocation(input: {
@@ -418,7 +427,7 @@ export function createEnterpriseAllocationOperations(db: SQL) {
       reason: string;
       excluded_member_id?: string;
     }) {
-      return db.begin(async (tx) => {
+      const result = await db.begin(async (tx) => {
         await lockAllocationOperation(tx, input.operation_id);
         const wallet = await lockEnterpriseWallet(tx, input.billing_account_id);
         await requireActiveActor(tx, input.billing_account_id, input.actor_id);
@@ -462,6 +471,8 @@ export function createEnterpriseAllocationOperations(db: SQL) {
           replayed: false,
         };
       });
+      onAccountChanged?.(input.billing_account_id);
+      return result;
     },
 
     async getEnterpriseBalance(billingAccountId: string, memberId?: string, selfMemberId?: string) {

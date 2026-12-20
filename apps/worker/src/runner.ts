@@ -7,6 +7,8 @@ import {
   createSupplierAccountingRepository,
   createSupplierReceiptInbox,
   prepareLedgerMonth,
+  pruneLedgerHotTables,
+  type PruneLedgerHotTablesResult,
 } from "@gateway/ledger";
 import { createReconciliationPoller } from "./reconciliation-poll.ts";
 
@@ -20,6 +22,131 @@ type WorkerTickStats = {
   delivered_outbox_events: number;
   prepared_months: string[];
 };
+
+export type LedgerPruneOptions = {
+  enabled?: boolean;
+  settledHoldRetentionHours?: number;
+  outboxRetentionHours?: number;
+  requestLogRetentionDays?: number;
+  batchLimit?: number;
+};
+
+type ResolvedLedgerPruneConfig = {
+  enabled: boolean;
+  settledHoldRetentionHours: number;
+  outboxRetentionHours: number;
+  requestLogRetentionDays: number;
+  batchLimit: number;
+};
+
+function parsePositiveIntOption(value: unknown, name: string, min: number, max: number): number {
+  const num =
+    typeof value === "string" ? (/^\d+$/.test(value) ? Number(value) : NaN) : Number(value);
+  if (!Number.isSafeInteger(num) || num < min || num > max) {
+    throw new Error(`${name} must be an integer between ${min} and ${max}`);
+  }
+  return num;
+}
+
+export function loadLedgerPruneOptionsFromEnv(
+  env: Record<string, string | undefined> = process.env,
+): LedgerPruneOptions | undefined {
+  const rawEnabled = env.LEDGER_PRUNE_ENABLED;
+  if (rawEnabled !== undefined && rawEnabled !== "true" && rawEnabled !== "false") {
+    throw new Error("LEDGER_PRUNE_ENABLED must be true or false");
+  }
+  const hasRetention =
+    env.LEDGER_SETTLED_HOLD_RETENTION_HOURS !== undefined ||
+    env.LEDGER_OUTBOX_RETENTION_HOURS !== undefined ||
+    env.LEDGER_REQUEST_LOG_RETENTION_DAYS !== undefined ||
+    env.LEDGER_PRUNE_BATCH_LIMIT !== undefined;
+  if (rawEnabled === undefined && !hasRetention) return undefined;
+  return {
+    enabled: rawEnabled !== undefined ? rawEnabled === "true" : hasRetention,
+    ...(env.LEDGER_SETTLED_HOLD_RETENTION_HOURS !== undefined
+      ? {
+          settledHoldRetentionHours: parsePositiveIntOption(
+            env.LEDGER_SETTLED_HOLD_RETENTION_HOURS,
+            "LEDGER_SETTLED_HOLD_RETENTION_HOURS",
+            1,
+            87_600,
+          ),
+        }
+      : {}),
+    ...(env.LEDGER_OUTBOX_RETENTION_HOURS !== undefined
+      ? {
+          outboxRetentionHours: parsePositiveIntOption(
+            env.LEDGER_OUTBOX_RETENTION_HOURS,
+            "LEDGER_OUTBOX_RETENTION_HOURS",
+            1,
+            87_600,
+          ),
+        }
+      : {}),
+    ...(env.LEDGER_REQUEST_LOG_RETENTION_DAYS !== undefined
+      ? {
+          requestLogRetentionDays: parsePositiveIntOption(
+            env.LEDGER_REQUEST_LOG_RETENTION_DAYS,
+            "LEDGER_REQUEST_LOG_RETENTION_DAYS",
+            1,
+            3_650,
+          ),
+        }
+      : {}),
+    ...(env.LEDGER_PRUNE_BATCH_LIMIT !== undefined
+      ? {
+          batchLimit: parsePositiveIntOption(
+            env.LEDGER_PRUNE_BATCH_LIMIT,
+            "LEDGER_PRUNE_BATCH_LIMIT",
+            1,
+            50_000,
+          ),
+        }
+      : {}),
+  };
+}
+
+function resolveLedgerPruneConfig(
+  explicit: LedgerPruneOptions | undefined,
+): ResolvedLedgerPruneConfig {
+  const src = explicit ?? loadLedgerPruneOptionsFromEnv(process.env);
+  const settledHoldRetentionHours =
+    src?.settledHoldRetentionHours !== undefined
+      ? parsePositiveIntOption(
+          src.settledHoldRetentionHours,
+          "settledHoldRetentionHours",
+          1,
+          87_600,
+        )
+      : 72;
+  const outboxRetentionHours =
+    src?.outboxRetentionHours !== undefined
+      ? parsePositiveIntOption(src.outboxRetentionHours, "outboxRetentionHours", 1, 87_600)
+      : 72;
+  const requestLogRetentionDays =
+    src?.requestLogRetentionDays !== undefined
+      ? parsePositiveIntOption(src.requestLogRetentionDays, "requestLogRetentionDays", 1, 3_650)
+      : 30;
+  const batchLimit =
+    src?.batchLimit !== undefined
+      ? parsePositiveIntOption(src.batchLimit, "batchLimit", 1, 50_000)
+      : 5000;
+  const enabled =
+    src?.enabled !== undefined
+      ? src.enabled
+      : src !== undefined &&
+        (src.settledHoldRetentionHours !== undefined ||
+          src.outboxRetentionHours !== undefined ||
+          src.requestLogRetentionDays !== undefined ||
+          src.batchLimit !== undefined);
+  return {
+    enabled,
+    settledHoldRetentionHours,
+    outboxRetentionHours,
+    requestLogRetentionDays,
+    batchLimit,
+  };
+}
 
 type WorkerRunnerOptions = {
   db: SQL;
@@ -41,6 +168,7 @@ type WorkerRunnerOptions = {
   probeChannels?: (signal: AbortSignal) => Promise<number>;
   probeIntervalMs?: number;
   channelHealthRetentionDays?: number;
+  ledgerPrune?: LedgerPruneOptions;
 };
 
 function currentAndNextMonths(now = new Date()): [string, string] {
@@ -57,6 +185,7 @@ export function createWorkerRunner(options: WorkerRunnerOptions) {
   const configNodes = createGatewayConfigNodeRepository(db);
   const channelHealth = createChannelHealthStore(options.healthDb ?? db);
   const healthRetentionDays = options.channelHealthRetentionDays ?? 30;
+  const ledgerPruneConfig = resolveLedgerPruneConfig(options.ledgerPrune);
   const leaseKey = options.leaseKey ?? 81442599;
   const consumerName = options.outboxConsumerName ?? "business_webhook";
   const fetchImpl = options.fetchImpl ?? fetch;
@@ -98,6 +227,9 @@ export function createWorkerRunner(options: WorkerRunnerOptions) {
   let reconciliationImportsTotal = 0;
   let probedChannelsTotal = 0;
   let prunedHealthRowsTotal = 0;
+  let prunedHoldsTotal = 0;
+  let prunedOutboxTotal = 0;
+  let prunedRequestLogsTotal = 0;
   let reconciliationStop = new AbortController();
   const supplierInbox = createSupplierReceiptInbox(db, ledger);
   const accounting = createSupplierAccountingRepository(db);
@@ -295,6 +427,27 @@ export function createWorkerRunner(options: WorkerRunnerOptions) {
     return { holds, leases };
   }
 
+  async function runPruneHotTables(now = new Date()): Promise<PruneLedgerHotTablesResult> {
+    const nowMs = now.getTime();
+    const res = await pruneLedgerHotTables(db, {
+      settledHoldCutoff: new Date(nowMs - ledgerPruneConfig.settledHoldRetentionHours * 3_600_000),
+      outboxCutoff: new Date(nowMs - ledgerPruneConfig.outboxRetentionHours * 3_600_000),
+      requestLogCutoff: new Date(nowMs - ledgerPruneConfig.requestLogRetentionDays * 86_400_000),
+      batchLimit: ledgerPruneConfig.batchLimit,
+    });
+    prunedHoldsTotal += res.pruned_holds;
+    prunedOutboxTotal += res.pruned_outbox;
+    prunedRequestLogsTotal += res.pruned_request_logs;
+    return res;
+  }
+
+  async function pruneHotTables(now = new Date()): Promise<PruneLedgerHotTablesResult> {
+    if (!(await ensureLeadership())) {
+      return { pruned_holds: 0, pruned_outbox: 0, pruned_request_logs: 0 };
+    }
+    return runPruneHotTables(now);
+  }
+
   async function maintainLedger() {
     const expiredWallets = await ledger.expireAllLots(100);
     await ledger.sweepClosedEnterpriseAllocations(100);
@@ -302,6 +455,9 @@ export function createWorkerRunner(options: WorkerRunnerOptions) {
     const rebalancedAccounts = await rebalanceImbalancedSuppliers();
     await asyncTasks.expireTaskAdmissions();
     await asyncTasks.expireStaleTasks(2 * 3_600_000, 100);
+    if (ledgerPruneConfig.enabled) {
+      await runPruneHotTables();
+    }
     return {
       expired_wallets: expiredWallets,
       collected_debts: collectedDebts,
@@ -429,6 +585,10 @@ export function createWorkerRunner(options: WorkerRunnerOptions) {
         reconciliation_imports_total: reconciliationImportsTotal,
         channel_probes_total: probedChannelsTotal,
         channel_health_pruned_rows_total: prunedHealthRowsTotal,
+        ledger_prune_enabled: Number(ledgerPruneConfig.enabled),
+        pruned_holds_total: prunedHoldsTotal,
+        pruned_outbox_total: prunedOutboxTotal,
+        pruned_request_logs_total: prunedRequestLogsTotal,
         operations_sample_timestamp_seconds: lastOperationsSample,
         ...operationsSample,
       };
@@ -438,6 +598,7 @@ export function createWorkerRunner(options: WorkerRunnerOptions) {
     },
 
     runOnce,
+    pruneHotTables,
 
     async start(): Promise<void> {
       if (running) return;

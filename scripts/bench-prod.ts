@@ -29,7 +29,12 @@ import { runSseBurst } from "./bench-sse-burst.ts";
 import { createProductionBenchmarkLoad } from "./bench-prod-load.ts";
 import { seedProductionBenchmarkCatalog } from "./bench-prod-catalog.ts";
 import {
+  countAckedOutboxItems,
   findFreePort,
+  parseLedgerV5BenchEnv,
+  queryLeaseFastPathSummary,
+  resolveRedisServerBin,
+  resolveWalCompression,
   runPgBin,
   pgBin,
   runSync,
@@ -40,35 +45,28 @@ import {
 
 const syncStandby =
   process.env.BENCH_SYNC_STANDBY === "1" || process.env.BENCH_SYNC_STANDBY === "true";
-
+const isolatedPg =
+  process.env.BENCH_ISOLATED_PG === "1" || process.env.BENCH_ISOLATED_PG === "true";
 const syncCommitMode = process.env.BENCH_SYNC_COMMIT ?? "on";
-
+const walCompression = resolveWalCompression(process.env.BENCH_WAL_COMPRESSION);
+const v5Bench = parseLedgerV5BenchEnv(process.env);
 const baseDbUrl = process.env.DATABASE_URL;
-
-if (!baseDbUrl && !syncStandby) throw new Error("DATABASE_URL is required");
+if (!baseDbUrl && !syncStandby && !isolatedPg) throw new Error("DATABASE_URL is required");
 
 const isStress = process.argv.includes("--stress");
-
 const isLimit = process.argv.includes("--limit");
-
 const isMixed = process.argv.includes("--mixed-soak");
-
 const gatewayNodes = Number(process.env.BENCH_GATEWAY_NODES ?? 2);
-
 if (!Number.isSafeInteger(gatewayNodes) || gatewayNodes < 1 || gatewayNodes > 8) {
   throw new Error("BENCH_GATEWAY_NODES must be an integer from 1 to 8");
 }
-
 const mockNodes = Number(
   process.env.BENCH_MOCK_NODES ?? (isLimit ? Math.min(4, Math.max(2, gatewayNodes)) : 1),
 );
-
 if (!Number.isSafeInteger(mockNodes) || mockNodes < 1 || mockNodes > 8) {
   throw new Error("BENCH_MOCK_NODES must be an integer from 1 to 8");
 }
-
 const billingAccountCount = Number(process.env.BENCH_BILLING_ACCOUNTS ?? 32);
-
 if (
   !Number.isSafeInteger(billingAccountCount) ||
   billingAccountCount < 1 ||
@@ -76,76 +74,44 @@ if (
 ) {
   throw new Error("BENCH_BILLING_ACCOUNTS must be an integer from 1 to 5000");
 }
-
 const soakSeconds = Number(process.env.BENCH_SOAK_SECONDS ?? 1800);
-
 const soakRps = Number(process.env.BENCH_SOAK_RPS ?? 500);
-
 const soakConcurrency = Number(process.env.BENCH_SOAK_CONCURRENCY ?? 1024);
-
 if (
   isMixed &&
   ![soakSeconds, soakRps, soakConcurrency].every((n) => Number.isSafeInteger(n) && n > 0)
 ) {
   throw new Error("Mixed soak requires positive integer duration, rate and concurrency");
 }
-
 const webhookOverlapBytes = benchmarkWebhookOverlap(isMixed);
-
 const limitConcurrency = benchmarkConcurrency(process.env.BENCH_JSON_CONCURRENCY, [512, 1024]);
-
 const limitSeconds = Number(process.env.BENCH_LIMIT_SECONDS ?? 8);
-
 const isSseBurstFresh = process.argv.includes("--sse-burst-fresh");
-
 const isSseBurst = isSseBurstFresh || process.argv.includes("--sse-burst");
-
 const warmLimitSockets = isLimit && process.env.BENCH_LIMIT_COLD_CONNECT !== "1";
-
 const withRedis = !process.argv.includes("--no-redis");
-
 if (isSseBurst && !withRedis) throw new Error("--sse-burst requires Redis");
-
 const durationSec = isStress ? 15 : 5;
-
 const hotWalletSec = isStress ? 10 : 3;
-
 const longStreamCount = isStress ? 1000 : 500;
-
 const longStreamMs = isStress ? 5000 : 2500;
-
 const maxInFlight = Number(process.env.BENCH_MAX_IN_FLIGHT ?? Math.max(5000, ...limitConcurrency));
-
 const upstreamDelayMs = Number(process.env.BENCH_UPSTREAM_DELAY_MS ?? 0);
-
 const accessLog = process.env.BENCH_ACCESS_LOG === "1" || process.env.BENCH_ACCESS_LOG === "true";
-
 const verifyOutboxAck =
   process.env.BENCH_VERIFY_OUTBOX_ACK === "1" || process.env.BENCH_VERIFY_OUTBOX_ACK === "true";
-
 const tenantAffinity =
   process.env.BENCH_TENANT_AFFINITY === "1" || process.env.BENCH_TENANT_AFFINITY === "true";
-
 const useFastClient = process.env.BENCH_FAST_CLIENT !== "0";
-
 const ingressEnv = benchmarkIngressEnvironment();
-
 const tempDir = await mkdtemp(join(tmpdir(), "stg-bench-prod-"));
-
 const distSrc = resolve(process.env.BENCH_DIST_DIR ?? "dist");
-
 const dbName = `gateway_v4_bprod_${crypto.randomUUID().replaceAll("-", "").slice(0, 12)}`;
-
 const pgClustersToStop: string[] = [];
-
 let adminDb: ReturnType<typeof createDatabase> | undefined;
-
 let targetDbUrl: string;
-
 let replicationState: Record<string, unknown> | null = null;
-
 const procs: ReturnType<typeof spawn>[] = [];
-
 const agentOptions = {
   keepAlive: true,
   maxSockets: Math.max(2048, ...limitConcurrency, isMixed ? soakConcurrency : 0),
@@ -155,18 +121,15 @@ const agentOptions = {
       ? Math.max(1024, Math.ceil(Math.max(...limitConcurrency) / gatewayNodes))
       : 1024,
 };
-
 const agent = new Agent(agentOptions);
-
 let fastClient: ReturnType<typeof createFastHttp1BenchClient> | undefined;
 
 try {
   const manifestDigest = await stageBenchmarkDistribution(distSrc, tempDir);
 
-  if (syncStandby) {
-    const [primaryPort, standbyPort] = await Promise.all([findFreePort(), findFreePort()]);
+  if (syncStandby || isolatedPg) {
+    const primaryPort = await findFreePort();
     const primaryDir = join(tempDir, "pg-primary");
-    const standbyDir = join(tempDir, "pg-standby");
     await runPgBin(pgBin, "initdb", [
       "-D",
       primaryDir,
@@ -176,10 +139,21 @@ try {
       "trust",
       "--no-locale",
     ]);
-    await appendFile(
-      join(primaryDir, "postgresql.conf"),
-      `\nlisten_addresses = '127.0.0.1'\nunix_socket_directories = '${tempDir}'\nwal_level = replica\nmax_wal_senders = 4\nshared_buffers = 512MB\nmax_wal_size = 4GB\ncheckpoint_completion_target = 0.9\nfsync = on\nfull_page_writes = on\nsynchronous_commit = ${syncCommitMode}\nmax_connections = 256\n`,
-    );
+    const primaryConf = [
+      "listen_addresses = '127.0.0.1'",
+      `unix_socket_directories = '${tempDir}'`,
+      ...(syncStandby
+        ? ["wal_level = replica", "max_wal_senders = 4", "shared_buffers = 512MB"]
+        : ["shared_buffers = 2GB", "checkpoint_timeout = 15min"]),
+      "max_wal_size = 4GB",
+      "checkpoint_completion_target = 0.9",
+      "fsync = on",
+      "full_page_writes = on",
+      `synchronous_commit = ${syncCommitMode}`,
+      `wal_compression = ${walCompression}`,
+      "max_connections = 256",
+    ];
+    await appendFile(join(primaryDir, "postgresql.conf"), `\n${primaryConf.join("\n")}\n`);
     pgClustersToStop.push(primaryDir);
     await runPgBin(pgBin, "pg_ctl", [
       "-w",
@@ -193,53 +167,55 @@ try {
       `-p ${primaryPort}`,
       "start",
     ]);
-
-    await runPgBin(pgBin, "pg_basebackup", [
-      "-h",
-      "127.0.0.1",
-      "-p",
-      String(primaryPort),
-      "-U",
-      "bench_pg",
-      "-D",
-      standbyDir,
-      "-X",
-      "stream",
-      "--checkpoint=fast",
-      "-R",
-    ]);
-    pgClustersToStop.push(standbyDir);
-    await runPgBin(pgBin, "pg_ctl", [
-      "-w",
-      "-t",
-      "15",
-      "-D",
-      standbyDir,
-      "-l",
-      join(tempDir, "pg-standby.log"),
-      "-o",
-      `-p ${standbyPort}`,
-      "start",
-    ]);
-
     adminDb = createDatabase(`postgres://bench_pg@127.0.0.1:${primaryPort}/postgres`, 2);
-    await adminDb`ALTER SYSTEM SET synchronous_standby_names = '*'`;
-    await adminDb`SELECT pg_reload_conf()`;
-    const deadline = Date.now() + 15_000;
-    while (Date.now() < deadline) {
-      const [rep] = await adminDb<Record<string, unknown>[]>`
-        SELECT application_name, state, sync_state, sent_lsn::text, flush_lsn::text, replay_lsn::text
-        FROM pg_stat_replication WHERE state = 'streaming' AND sync_state = 'sync'
-        LIMIT 1
-      `;
-      if (rep) {
-        replicationState = rep;
-        break;
+    if (syncStandby) {
+      const standbyPort = await findFreePort();
+      const standbyDir = join(tempDir, "pg-standby");
+      await runPgBin(pgBin, "pg_basebackup", [
+        "-h",
+        "127.0.0.1",
+        "-p",
+        String(primaryPort),
+        "-U",
+        "bench_pg",
+        "-D",
+        standbyDir,
+        "-X",
+        "stream",
+        "--checkpoint=fast",
+        "-R",
+      ]);
+      pgClustersToStop.push(standbyDir);
+      await runPgBin(pgBin, "pg_ctl", [
+        "-w",
+        "-t",
+        "15",
+        "-D",
+        standbyDir,
+        "-l",
+        join(tempDir, "pg-standby.log"),
+        "-o",
+        `-p ${standbyPort}`,
+        "start",
+      ]);
+      await adminDb`ALTER SYSTEM SET synchronous_standby_names = '*'`;
+      await adminDb`SELECT pg_reload_conf()`;
+      const deadline = Date.now() + 15_000;
+      while (Date.now() < deadline) {
+        const [rep] = await adminDb<Record<string, unknown>[]>`
+          SELECT application_name, state, sync_state, sent_lsn::text, flush_lsn::text, replay_lsn::text
+          FROM pg_stat_replication WHERE state = 'streaming' AND sync_state = 'sync'
+          LIMIT 1
+        `;
+        if (rep) {
+          replicationState = rep;
+          break;
+        }
+        await Bun.sleep(100);
       }
-      await Bun.sleep(100);
+      if (!replicationState)
+        throw new Error("Synchronous standby did not reach streaming sync state");
     }
-    if (!replicationState)
-      throw new Error("Synchronous standby did not reach streaming sync state");
     await adminDb.unsafe(`CREATE DATABASE ${dbName}`);
     targetDbUrl = `postgres://bench_pg@127.0.0.1:${primaryPort}/${dbName}`;
   } else {
@@ -262,9 +238,7 @@ try {
   let redisUrl: string | undefined;
   let redisProc: ReturnType<typeof spawn> | undefined;
   if (withRedis) {
-    const redisBin =
-      process.env.DURABILITY_REDIS_SERVER ??
-      new URL("../.local/toolchain/redis74/bin/redis-server", import.meta.url).pathname;
+    const redisBin = resolveRedisServerBin();
     redisProc = spawn(
       redisBin,
       [
@@ -279,21 +253,26 @@ try {
         "--appendonly",
         "no",
       ],
-      { stdio: "ignore" },
+      { stdio: "ignore", env: { ...process.env, LANG: "C", LC_ALL: "C", TZ: "UTC" } },
     );
     procs.push(redisProc);
     redisUrl = `redis://127.0.0.1:${redisPort}`;
     const rDeadline = Date.now() + 5000;
+    let redisReady = false;
     while (Date.now() < rDeadline) {
       try {
         const cli = new Bun.RedisClient(redisUrl, { connectionTimeout: 300, autoReconnect: false });
         const pong = await cli.send("PING", []);
         cli.close();
-        if (pong === "PONG") break;
+        if (pong === "PONG") {
+          redisReady = true;
+          break;
+        }
       } catch {
         await Bun.sleep(50);
       }
     }
+    if (!redisReady) throw new Error(`Redis server (${redisBin}) did not respond PONG within 5s`);
   }
 
   const operatorToken = crypto.randomUUID() + crypto.randomUUID();
@@ -313,6 +292,7 @@ try {
     MAX_IN_FLIGHT: String(maxInFlight),
     DB_MAX_CONNECTIONS: process.env.BENCH_DB_MAX_CONNECTIONS ?? "32",
     ...ingressEnv,
+    ...v5Bench.gatewayEnv,
     MICRO_BATCH_WINDOW_MS: process.env.BENCH_BATCH_WINDOW_MS ?? "2",
     MICRO_BATCH_MAX_SIZE: process.env.BENCH_BATCH_MAX_SIZE ?? "256",
     MOCK_HOST: "127.0.0.1",
@@ -417,6 +397,8 @@ try {
     warmLimitSockets,
     limitConcurrency,
     limitSeconds,
+    idempotency: v5Bench.idempotency,
+    hotWalletShare: v5Bench.hotWalletShare,
   });
 
   let outboxStop = false;
@@ -429,7 +411,10 @@ try {
     const claimed = (await callInternal("POST", "/internal/v1/events/claim", {
       consumer: outboxConsumerName,
       limit: 500,
-    })) as { lease_token: string; events: { seq: string }[] };
+    })) as {
+      lease_token: string;
+      events: { seq: string; kind?: string; payload?: Record<string, unknown> }[];
+    };
     if (claimed.events.length === 0) return 0;
     const throughSeq = claimed.events.at(-1)!.seq;
     const ackRes = await callInternal("POST", "/internal/v1/events/ack", {
@@ -438,7 +423,7 @@ try {
       through_seq: throughSeq,
     });
     if (!ackRes.ok) throw new Error("Outbox ACK returned ok=false");
-    outboxAcked += claimed.events.length;
+    outboxAcked += countAckedOutboxItems(claimed.events);
     outboxBatches++;
     return claimed.events.length;
   };
@@ -637,19 +622,24 @@ try {
           const counts = await chargeCounts(tx);
           const audit = await auditConservation(tx);
           const exact = await verifyMixedCharges(tx, mixedPlugins);
-          const balances = await verifyMixedBalances(tx);
+          const { holdless_charges: _mixedHoldless, ...balances } = await verifyMixedBalances(
+            tx,
+            v5Bench.ledgerReservationMode,
+          );
+          const leaseFastPath = await queryLeaseFastPathSummary(tx);
           const [storage] = await tx`
             SELECT pg_database_size(current_database())::text AS db_bytes, blks_read::text,
               blks_hit::text, temp_bytes::text, xact_commit::text
             FROM pg_stat_database WHERE datname = current_database()
           `;
-          return { counts, audit, exact, balances, storage };
+          return { counts, audit, exact, balances, leaseFastPath, storage };
         })
       : {
           counts: await chargeCounts(db),
           audit: await callInternal("GET", "/internal/v1/audit/conservation"),
           exact: null,
           balances: null,
+          leaseFastPath: await queryLeaseFastPathSummary(db),
           storage: null,
         };
     const charges = verified.counts[0]!;
@@ -692,7 +682,7 @@ try {
                   : isStress
                     ? "stress"
                     : "standard",
-          topology: `${gatewayNodes}x standalone dist/gateway + 1x standalone dist/worker + ${withRedis ? "1x Redis 7.4 + " : ""}${mockNodes}x standalone dist/mock-providers + ${fastClient ? "Bun native HTTP/1.1" : "node:http"} load client + PG 17${syncStandby ? " (primary + sync standby)" : ""}`,
+          topology: `${gatewayNodes}x standalone dist/gateway + 1x standalone dist/worker + ${withRedis ? "1x Redis 7.4 + " : ""}${mockNodes}x standalone dist/mock-providers + ${fastClient ? "Bun native HTTP/1.1" : "node:http"} load client + PG 17${syncStandby ? " (primary + sync standby)" : isolatedPg ? " (isolated)" : ""}`,
           options: {
             gateway_nodes: gatewayNodes,
             mock_nodes: mockNodes,
@@ -701,11 +691,13 @@ try {
             upstream_delay_ms: upstreamDelayMs,
             access_log: accessLog,
             sync_standby: syncStandby,
+            isolated_pg: isolatedPg,
             verify_outbox_ack: verifyOutboxAck,
             tenant_affinity: tenantAffinity,
             webhook_overlap_bytes: webhookOverlapBytes,
             db_max_connections_per_gateway: Number(baseEnv.DB_MAX_CONNECTIONS),
             ingress: ingressEnv,
+            ...v5Bench.optionsFields,
           },
           ...(replicationState ? { pg_sync_replication: replicationState } : {}),
           micro_batch: {
@@ -720,6 +712,7 @@ try {
           total_errors: totalErrors,
           total_settled_charges: totalSettledCharges,
           duplicate_request_charges: totalCharges - uniqueCharges,
+          lease_fast_path: verified.leaseFastPath,
           active_leases_after_idle: activeLeases,
           lease_drain: {
             active_at_first_probe: firstLeaseProbe,

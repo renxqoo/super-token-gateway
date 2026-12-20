@@ -112,6 +112,98 @@ test.each([2, 3, 5])(
   },
 );
 
+test("adaptive MicroBatchQueue flushes consecutive low-concurrency arrivals separated by 1ms with zero timer wait", async () => {
+  const batches: number[][] = [];
+  const queue = new MicroBatchQueue<number, number>(
+    async (items) => {
+      batches.push(items);
+      return items.map((n) => n * 10);
+    },
+    64,
+    60_000,
+    1,
+    "adaptive",
+  );
+  const started = performance.now();
+  expect(await queue.enqueue(1)).toBe(10);
+  await Bun.sleep(1);
+  expect(await queue.enqueue(2)).toBe(20);
+  await Bun.sleep(1);
+  expect(await queue.enqueue(3)).toBe(30);
+  expect(performance.now() - started).toBeLessThan(1000);
+  expect(batches).toEqual([[1], [2], [3]]);
+  await queue.drain();
+});
+
+test("adaptive MicroBatchQueue coalesces concurrent arrivals during an in-flight batch and flushes immediately on completion", async () => {
+  const started = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const batches: number[][] = [];
+  const queue = new MicroBatchQueue<number, number>(
+    async (items) => {
+      batches.push(items);
+      if (items.includes(1)) {
+        started.resolve();
+        await release.promise;
+      }
+      return items.map((n) => n + 100);
+    },
+    64,
+    60_000,
+    2,
+    "adaptive",
+  );
+  const first = queue.enqueue(1);
+  await started.promise;
+  const second = queue.enqueue(2);
+  await Bun.sleep(1);
+  const third = queue.enqueue(3);
+  await Bun.sleep(1);
+  const fourth = queue.enqueue(4);
+  expect(batches).toEqual([[1]]);
+  const flushStarted = performance.now();
+  release.resolve();
+  expect(await Promise.all([first, second, third, fourth])).toEqual([101, 102, 103, 104]);
+  expect(performance.now() - flushStarted).toBeLessThan(1000);
+  expect(batches).toEqual([[1], [2, 3, 4]]);
+  await queue.drain();
+});
+
+test("adaptive MicroBatchQueue flushes immediately when pending reaches maxBatch with spare concurrency", async () => {
+  const firstStarted = Promise.withResolvers<void>();
+  const secondStarted = Promise.withResolvers<void>();
+  const releaseFirst = Promise.withResolvers<void>();
+  const batches: number[][] = [];
+  const queue = new MicroBatchQueue<number, number>(
+    async (items) => {
+      batches.push(items);
+      if (items.includes(1)) {
+        firstStarted.resolve();
+        await releaseFirst.promise;
+      } else {
+        secondStarted.resolve();
+      }
+      return items;
+    },
+    2,
+    60_000,
+    2,
+    "adaptive",
+  );
+  const first = queue.enqueue(1);
+  await firstStarted.promise;
+  const second = queue.enqueue(2);
+  await Promise.resolve();
+  expect(batches).toEqual([[1]]);
+  const third = queue.enqueue(3);
+  await secondStarted.promise;
+  expect(batches).toEqual([[1], [2, 3]]);
+  expect(await Promise.all([second, third])).toEqual([2, 3]);
+  releaseFirst.resolve();
+  expect(await first).toBe(1);
+  await queue.drain();
+});
+
 test("calculateCompiledCostAtoms prices safe, large, fractional, and duration usage exactly", () => {
   const pricingInt: Pricing = {
     currency: "USD",
@@ -457,7 +549,7 @@ test("2-lane sharding partitions 16 cells evenly and walletAdmissionError reject
 test.each([2, 3, 7])(
   "property: a busy ledger queue returns exactly one ordered result per item in batches of at most %i",
   async (capacity) => {
-    for (const mode of ["immediate", "collect-bursts"] as const) {
+    for (const mode of ["immediate", "collect-bursts", "adaptive"] as const) {
       const started = Promise.withResolvers<void>();
       const release = Promise.withResolvers<void>();
       const batches: number[][] = [];

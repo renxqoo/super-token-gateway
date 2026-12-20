@@ -587,6 +587,23 @@ export function createEvidenceReconciliation(
         ORDER BY l.started_at,l.request_id LIMIT ${limit} FOR NO KEY UPDATE OF h SKIP LOCKED
       ) UPDATE public.billing_holds h SET delivery_review='{"reason":"UNCONFIRMED"}'::jsonb
           FROM overdue o WHERE h.request_id=o.request_id`;
+      await db`WITH overdue_holdless AS (
+        SELECT c.request_id
+        FROM public.inference_request_logs l
+        JOIN public.billing_charges c ON c.request_id = l.request_id
+        LEFT JOIN public.billing_holds h ON h.request_id = c.request_id
+        WHERE h.request_id IS NULL
+          AND (l.status IS NULL OR l.status >= 400)
+          AND (l.diagnostics->>'business_output') IS DISTINCT FROM 'true'
+          AND c.outcome <> 'MODERATION_BLOCKED'
+          AND c.operation <> 'videos'
+          AND l.started_at <= now() - interval '15 minutes'
+          AND c.created_at <= now() - interval '15 minutes'
+        ORDER BY l.started_at, c.request_id
+        LIMIT ${limit}
+      )
+      SELECT public.open_settled_delivery_review(o.request_id, '{"reason":"UNCONFIRMED"}'::jsonb)
+      FROM overdue_holdless o`;
       let receipts = 0;
       let waivers = 0;
       while (receipts < limit && (await processReceipt())) receipts++;

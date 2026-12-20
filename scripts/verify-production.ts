@@ -7,6 +7,7 @@ import {
   createRestrictedInferenceDiagnosticProbe,
   verifyRestrictedPoints,
   verifyNoOutputReview,
+  verifyLeastPrivilegeDenials,
   activateProductionDrillChannel,
 } from "./verify-production-checks.ts";
 import { generateKeyPairSync } from "node:crypto";
@@ -216,12 +217,15 @@ synchronous_commit = on
         'refresh_config_epoch_lineage',
         'outbox_shard',
         'commit_leased_batch',
+        'commit_leased_fast_batch',
         'acquire_leased_holds',
-        'publish_outbox_batch'
+        'publish_outbox_batch',
+        'prune_ledger_hot_tables',
+        'open_settled_delivery_review'
       )
   `;
   verify(
-    fnOwners.length === 8 && fnOwners.every((row) => row.owner === "drill_migration"),
+    fnOwners.length === 11 && fnOwners.every((row) => row.owner === "drill_migration"),
     "All definer/trigger functions must belong to the dedicated migration login",
   );
   await runPg("psql", ["-X", "-d", pgUrl(primaryPort), "-f", resolve("infra/postgres/roles.sql")]);
@@ -499,31 +503,12 @@ synchronous_commit = on
   const data = database(pgUrl(writer.port, "drill_data"));
   const auditDb = database(pgUrl(writer.port, "drill_audit"));
   const limitedWorker = database(pgUrl(writer.port, "drill_worker"));
-  const privilegeChecks = await Promise.all(
-    [
-      data`UPDATE public.config_epoch SET version = version`,
-      data`CREATE TABLE public.unauthorized (id integer)`,
-      auditDb`SELECT verifier FROM public.api_keys`,
-      limitedWorker`DELETE FROM public.ledger_entries`,
-      limitedWorker`UPDATE public.billing_charges SET customer_atoms = 3`,
-      data`UPDATE public.wallets SET credit_limit_atoms = 99`,
-      data`SELECT public.prepare_ledger_month(date_trunc('month', now())::date)`,
-      data`SELECT 1 FROM public.point_refund_capacity LIMIT 1`,
-      limitedWorker`SELECT 1 FROM public.point_refund_capacity LIMIT 1`,
-      data`UPDATE public.console_organization_admission SET suspended = false`,
-      consoleDb`UPDATE public.console_schema_migrations SET checksum = checksum`,
-      consoleDb`DELETE FROM public.console_audit_logs`,
-      consoleDb`CREATE TABLE public.unauthorized (id integer)`,
-    ].map(async (query) => {
-      try {
-        await query;
-        return false;
-      } catch (error) {
-        return (error as { errno?: string }).errno === "42501";
-      }
-    }),
+  const negativeDbChecks = await verifyLeastPrivilegeDenials(
+    data,
+    auditDb,
+    limitedWorker,
+    consoleDb,
   );
-  verify(privilegeChecks.every(Boolean), "A least-privilege denial failed");
   await auditDb`SELECT count(*) FROM public.admin_audit_events`;
   const account = await admin("catalog", "upstream-accounts", "PUT", { name: "drill-upstream" });
   await admin("finance", `upstream-accounts/${account.id}/recharges`, "POST", {
@@ -733,7 +718,7 @@ synchronous_commit = on
         bun: Bun.version,
         postgresql: (await runPg("postgres", ["--version"])).trim(),
         authorization: {
-          negative_db_checks: privilegeChecks.length,
+          negative_db_checks: negativeDbChecks,
           scoped_consumers: true,
           audit_actor: true,
           plugin_release_ack_and_revocation: true,
