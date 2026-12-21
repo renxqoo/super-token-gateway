@@ -481,8 +481,8 @@ test("mid-flight upsertApiKey mutations and resetApiKeySpend flush or close acti
     expect(settledInFlight.ok).toBe(true);
     await expectSpend(db, key.id, "1180", "0", { spend_limit_atoms: "200000" });
 
-    await warmKeyLeases(ledger, f, acctId, key.id, expiresAt);
     await acquireAndSettle(ledger, f, acctId, key.id, expiresAt, "120");
+    await warmKeyLeases(ledger, f, acctId, key.id, expiresAt);
     expect((await activeKeyLeaseSummary(db, key.id)).active_count).toBe(1);
     await updateKey({ spend_limit_atoms: "200000", spend_limit_window: "MONTHLY" });
     expect((await activeKeyLeaseSummary(db, key.id)).active_count).toBe(0);

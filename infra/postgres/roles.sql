@@ -40,7 +40,8 @@ GRANT SELECT, DELETE ON public.async_task_admissions TO stg_worker;
 GRANT UPDATE (expires_at) ON public.async_task_admissions TO stg_worker;
 GRANT SELECT ON public.async_tasks TO stg_audit;
 GRANT SELECT ON public.wallets, public.wallet_lots, public.supplier_cells, public.wallet_leases,
-  public.supplier_leases, public.api_key_leases, public.billing_holds, public.billing_charges, public.ledger_entries
+  public.supplier_leases, public.api_key_leases, public.billing_holds, public.billing_charges,
+  public.billing_charges_archived_months, public.ledger_entries
   TO stg_data, stg_control, stg_worker;
 GRANT EXECUTE ON FUNCTION public.required_supplier_atoms(uuid, text, smallint) TO stg_data, stg_control, stg_worker;
 GRANT SELECT ON public.inference_risk_limits TO stg_data;
@@ -63,7 +64,7 @@ GRANT SELECT ON public.wallet_transfers TO stg_audit;
 GRANT SELECT, INSERT ON public.point_purchase_credit_blocks TO stg_control;
 REVOKE SELECT ON public.point_refund_capacity FROM stg_data, stg_worker;
 GRANT SELECT, INSERT, DELETE ON public.point_refund_capacity TO stg_control;
-GRANT SELECT ON public.billing_charges, public.ledger_entries, public.admin_audit_events,
+GRANT SELECT ON public.billing_charges, public.billing_charges_archived_months, public.ledger_entries, public.admin_audit_events,
   public.price_versions, public.pricing_modifiers, public.fx_rate_versions TO stg_audit;
 
 GRANT INSERT ON public.wallet_leases, public.supplier_leases, public.api_key_leases, public.billing_holds TO stg_data;
@@ -133,6 +134,16 @@ GRANT INSERT ON public.price_versions, public.fx_rate_versions, public.funding_o
 GRANT INSERT, DELETE ON public.admin_audit_pending TO stg_control;
 GRANT SELECT (request_id) ON public.admin_audit_pending TO stg_control;
 GRANT EXECUTE ON FUNCTION public.prepare_ledger_month(DATE) TO stg_worker;
+REVOKE ALL ON FUNCTION public.book_inference_risk() FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.serialize_inference_risk_policy() FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.initialize_inference_risk() FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.enforce_billing_charges_uniqueness() FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.drop_archived_billing_charges_month(
+  DATE, TEXT, TIMESTAMPTZ, BIGINT, NUMERIC, NUMERIC, NUMERIC, NUMERIC, NUMERIC, NUMERIC
+) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.drop_archived_billing_charges_month(
+  DATE, TEXT, TIMESTAMPTZ, BIGINT, NUMERIC, NUMERIC, NUMERIC, NUMERIC, NUMERIC, NUMERIC
+) TO stg_control;
 GRANT EXECUTE ON FUNCTION public.operations_health(TEXT) TO stg_worker;
 GRANT EXECUTE ON FUNCTION public.prune_ledger_hot_tables(
   TIMESTAMPTZ, TIMESTAMPTZ, TIMESTAMPTZ, INTEGER

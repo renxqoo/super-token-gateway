@@ -349,7 +349,12 @@ export function createLedgerQueries(db: SQL) {
         LEFT JOIN public.billing_charges bc ON f.side = 'CUSTOMER' AND bc.id = f.entity_id
         WHERE (${side}::text IS NULL OR f.side = ${side}::text)
           AND (${entityId}::uuid IS NULL OR f.entity_id = ${entityId}::uuid)
-          AND (${billingAccountId}::uuid IS NULL OR coalesce(w.billing_account_id, bc.billing_account_id) = ${billingAccountId}::uuid)
+          AND (${billingAccountId}::uuid IS NULL OR coalesce(
+            w.billing_account_id,
+            bc.billing_account_id,
+            CASE WHEN f.side = 'CUSTOMER' AND (f.payload->>'billing_account_id') ~ '^[0-9a-fA-F-]{36}$'
+              THEN (f.payload->>'billing_account_id')::uuid END
+          ) = ${billingAccountId}::uuid)
           AND (${accountId}::uuid IS NULL OR (f.side = 'SUPPLIER' AND f.entity_id = ${accountId}::uuid))
           AND (${kind}::text IS NULL OR transaction.kind = ${kind}::text)
           AND (${currency}::text IS NULL OR f.currency = ${currency}::text)
@@ -372,9 +377,23 @@ export function createLedgerQueries(db: SQL) {
             f.id::text AS id,
             f.side,
             f.entity_id::text AS entity_id,
-            coalesce(w.billing_account_id, bc.billing_account_id)::text AS billing_account_id,
-            coalesce(w.id, bc.wallet_id)::text AS wallet_id,
-            bc.id::text AS charge_id,
+            coalesce(
+              w.billing_account_id,
+              bc.billing_account_id,
+              CASE WHEN f.side = 'CUSTOMER' AND (f.payload->>'billing_account_id') ~ '^[0-9a-fA-F-]{36}$'
+                THEN (f.payload->>'billing_account_id')::uuid END
+            )::text AS billing_account_id,
+            coalesce(
+              w.id,
+              bc.wallet_id,
+              CASE WHEN f.side = 'CUSTOMER' AND (f.payload->>'wallet_id') ~ '^[0-9a-fA-F-]{36}$'
+                THEN (f.payload->>'wallet_id')::uuid END
+            )::text AS wallet_id,
+            coalesce(
+              bc.id,
+              CASE WHEN f.side = 'CUSTOMER' AND (f.payload->>'charge_id') ~ '^[0-9a-fA-F-]{36}$'
+                THEN (f.payload->>'charge_id')::uuid END
+            )::text AS charge_id,
             CASE WHEN f.side = 'SUPPLIER' THEN f.entity_id::text ELSE NULL END AS account_id,
             transaction.kind,
             f.external_ref,

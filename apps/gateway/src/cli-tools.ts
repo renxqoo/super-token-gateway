@@ -5,6 +5,7 @@ import {
   SCHEMA_VERSION,
   assertServiceRole,
   createDatabase,
+  dropArchivedBillingChargesMonth,
   exportLedgerArchive,
   migrate,
   verifyLedgerArchive,
@@ -69,8 +70,24 @@ export async function runGatewayArchive(args: readonly string[]): Promise<void> 
     }
     return;
   }
+  if (command === "drop") {
+    const manifestPath = args[1];
+    const url = process.env.DATABASE_URL;
+    if (!url || !manifestPath) {
+      throw new Error("Usage: DATABASE_URL=... stg-gateway archive drop <manifest.json>");
+    }
+    const db = createDatabase(url, 2);
+    try {
+      if (process.env.NODE_ENV === "production") await assertServiceRole(db, "stg_control");
+      const result = await dropArchivedBillingChargesMonth(db, manifestPath);
+      console.log(JSON.stringify(result));
+    } finally {
+      await db.close();
+    }
+    return;
+  }
   throw new Error(
-    "Usage: stg-gateway archive export <YYYY-MM> <directory> | stg-gateway archive verify <manifest.json>",
+    "Usage: stg-gateway archive export <YYYY-MM> <directory> | stg-gateway archive verify <manifest.json> | stg-gateway archive drop <manifest.json>",
   );
 }
 

@@ -79,6 +79,7 @@ export async function resolveSupplierAttemptInTx(
   await flushDirtyCells(tx, cells);
   await isolateSupplierAccounts(tx, underfundedAccounts);
   if (cost > 0n) {
+    await tx`SELECT 1 FROM public.billing_charges WHERE request_id = ${input.request_id} LIMIT 1`;
     const journal = {
       journal_id: fastUuid(),
       side: "SUPPLIER",

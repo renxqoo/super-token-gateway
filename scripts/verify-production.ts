@@ -212,6 +212,11 @@ synchronous_commit = on
     WHERE n.nspname = 'public'
       AND p.proname IN (
         'prepare_ledger_month',
+        'enforce_billing_charges_uniqueness',
+        'drop_archived_billing_charges_month',
+        'book_inference_risk',
+        'serialize_inference_risk_policy',
+        'initialize_inference_risk',
         'keep_plugin_revision',
         'reject_revoked_plugin_activation',
         'refresh_config_epoch_lineage',
@@ -225,7 +230,7 @@ synchronous_commit = on
       )
   `;
   verify(
-    fnOwners.length === 11 && fnOwners.every((row) => row.owner === "drill_migration"),
+    fnOwners.length === 16 && fnOwners.every((row) => row.owner === "drill_migration"),
     "All definer/trigger functions must belong to the dedicated migration login",
   );
   await runPg("psql", ["-X", "-d", pgUrl(primaryPort), "-f", resolve("infra/postgres/roles.sql")]);

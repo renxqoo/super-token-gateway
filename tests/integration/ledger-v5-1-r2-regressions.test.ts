@@ -153,13 +153,20 @@ test("listCharges short-circuits without scanning billing_charges when api_key_i
         .ok,
     ).toBe(true);
 
+    const readChargeScans = async () => {
+      await db`SELECT pg_stat_force_next_flush()`;
+      const [row] = await db<{ seq_scan: string; idx_scan: string }[]>`
+        SELECT
+          coalesce(sum(s.seq_scan), 0)::text AS seq_scan,
+          coalesce(sum(s.idx_scan), 0)::text AS idx_scan
+        FROM pg_stat_user_tables s
+        JOIN pg_inherits ih ON ih.inhrelid = s.relid
+        WHERE ih.inhparent = 'public.billing_charges'::regclass
+      `;
+      return { seq: BigInt(row!.seq_scan), idx: BigInt(row!.idx_scan) };
+    };
     const queries = createLedgerQueries(db);
-    await db`SELECT pg_stat_force_next_flush()`;
-    const [before] = await db<{ seq_scan: string; idx_scan: string }[]>`
-      SELECT coalesce(seq_scan, 0)::text AS seq_scan, coalesce(idx_scan, 0)::text AS idx_scan
-      FROM pg_stat_user_tables
-      WHERE schemaname = 'public' AND relname = 'billing_charges'
-    `;
+    const before = await readChargeScans();
 
     const unknownKeyId = fastUuid();
     const offsetRes = await queries.listCharges({ api_key_id: unknownKeyId, limit: 25, offset: 5 });
@@ -172,18 +179,15 @@ test("listCharges short-circuits without scanning billing_charges when api_key_i
     });
     expect(cursorRes).toEqual({ items: [], next_cursor: null });
 
-    await db`SELECT pg_stat_force_next_flush()`;
-    const [after] = await db<{ seq_scan: string; idx_scan: string }[]>`
-      SELECT coalesce(seq_scan, 0)::text AS seq_scan, coalesce(idx_scan, 0)::text AS idx_scan
-      FROM pg_stat_user_tables
-      WHERE schemaname = 'public' AND relname = 'billing_charges'
-    `;
-    expect(BigInt(after!.seq_scan) - BigInt(before!.seq_scan)).toBe(0n);
-    expect(BigInt(after!.idx_scan) - BigInt(before!.idx_scan)).toBe(0n);
+    const after = await readChargeScans();
+    expect(after.seq - before.seq).toBe(0n);
+    expect(after.idx - before.idx).toBe(0n);
 
     const knownRes = await queries.listCharges({ api_key_id: key.id });
     expect(knownRes.items).toHaveLength(1);
     expect(knownRes.items[0]!.requestId).toBe(input.request_id);
+    const afterKnown = await readChargeScans();
+    expect(afterKnown.seq + afterKnown.idx).toBeGreaterThan(after.seq + after.idx);
     await f.ledger.drain();
   });
 });
@@ -243,7 +247,9 @@ test("getApiKeySpend pushes created_at range into billing_charges_billing_accoun
 
     const nodes = collectPlanNodes(planRoot);
     const chargeIdxNode = nodes.find(
-      (node) => node["Index Name"] === "billing_charges_billing_account_created_idx",
+      (node) =>
+        typeof node["Index Name"] === "string" &&
+        /^billing_charges_\d{6}_billing_account_id_created_at_idx$/.test(node["Index Name"]),
     );
     expect(chargeIdxNode).toBeDefined();
     const indexCond = String(chargeIdxNode!["Index Cond"] ?? "");

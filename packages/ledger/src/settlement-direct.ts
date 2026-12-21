@@ -665,13 +665,25 @@ export async function applyDirectSettlements(
     underfundedAccounts = await restoreSupplierCoverage(tx, supplierRoots, cellsByKey.values());
   }
   const dirtyCells = [...cellsByKey.values()].filter((c) => c.dirty);
+  const enterpriseWalletIds = [
+    ...new Set(
+      dirtyLots.filter((lot) => lot.enterprise_allocation_id !== null).map((lot) => lot.wallet_id),
+    ),
+  ];
+  const preFlushFunds = underfundedAccounts.length > 0 || enterpriseWalletIds.length > 0;
+  if (preFlushFunds) {
+    if (dirtyWallets.length > 0 || dirtyLots.length > 0 || dirtyCells.length > 0) {
+      await tx`WITH ${fundStateUpdates(tx, dirtyWallets, dirtyLots, dirtyCells)} SELECT 1`;
+    }
+    await isolateSupplierAccounts(tx, underfundedAccounts);
+    await returnClosedEnterpriseAllocations(tx, enterpriseWalletIds, journals);
+  }
   const diagnostics = directEntries.flatMap(({ index, item, source }) =>
     !source && results[index]?.ok && item.diagnostics ? [item.diagnostics] : [],
   );
   if (
-    dirtyWallets.length > 0 ||
-    dirtyLots.length > 0 ||
-    dirtyCells.length > 0 ||
+    (!preFlushFunds &&
+      (dirtyWallets.length > 0 || dirtyLots.length > 0 || dirtyCells.length > 0)) ||
     journals.length > 0 ||
     holdUpdates.length > 0 ||
     newCharges.length > 0 ||
@@ -679,20 +691,7 @@ export async function applyDirectSettlements(
   ) {
     await tx`
       WITH
-        ${fundStateUpdates(tx, dirtyWallets, dirtyLots, dirtyCells)},
-        ins_le AS (${journalInsert(tx, journals)}),
-        upd_h AS (
-          UPDATE public.billing_holds AS h SET
-            state = u.state,
-            supplier_holds = u.supplier_holds::jsonb,
-            closed_at = now()
-          FROM unnest(
-            ${holdUpdates.map((h) => h.request_id)}::uuid[],
-            ${holdUpdates.map((h) => h.state)}::text[],
-            ${holdUpdates.map((h) => JSON.stringify(h.supplier_holds))}::text[]
-          ) AS u(request_id, state, supplier_holds)
-          WHERE h.request_id = u.request_id
-        ),
+        ${preFlushFunds ? tx`noop AS (SELECT 1)` : fundStateUpdates(tx, dirtyWallets, dirtyLots, dirtyCells)},
         ins_ch AS (
           INSERT INTO public.billing_charges (
             id, request_id, billing_account_id, wallet_id, api_key_id, selected_attempt_id, channel_id,
@@ -750,6 +749,19 @@ export async function applyDirectSettlements(
             lot_allocations, ${keyLeaseSchema ? tx`key_spend_counted,` : tx``} plugin_audit, charge_policy, outcome, customer_journal_id, supplier_journal_id
           )
         ),
+        ins_le AS (${journalInsert(tx, journals)}),
+        upd_h AS (
+          UPDATE public.billing_holds AS h SET
+            state = u.state,
+            supplier_holds = u.supplier_holds::jsonb,
+            closed_at = now()
+          FROM unnest(
+            ${holdUpdates.map((h) => h.request_id)}::uuid[],
+            ${holdUpdates.map((h) => h.state)}::text[],
+            ${holdUpdates.map((h) => JSON.stringify(h.supplier_holds))}::text[]
+          ) AS u(request_id, state, supplier_holds)
+          WHERE h.request_id = u.request_id
+        ),
         ins_charge_basis AS (${insertChargeSettlementBases(tx, newChargeBases)})
         ${diagnostics.length ? tx`, recorded AS (${inferenceAttemptInsert(tx, diagnostics)})` : tx.unsafe("")}
       SELECT 1
@@ -760,18 +772,11 @@ export async function applyDirectSettlements(
   for (const item of deliveries) {
     await registerDelivery(tx, item.request_id, { attempt_id: item.selected_attempt_id });
   }
-  await isolateSupplierAccounts(tx, underfundedAccounts);
   for (const { index, input } of taskRegistrations) {
     const task = await registerAdmittedTask(tx, input);
     const result = results[index];
     if (result?.ok) result.async_task_id = task.id;
   }
-  const enterpriseWalletIds = [
-    ...new Set(
-      dirtyLots.filter((lot) => lot.enterprise_allocation_id !== null).map((lot) => lot.wallet_id),
-    ),
-  ];
-  await returnClosedEnterpriseAllocations(tx, enterpriseWalletIds);
   if (outboxBatch.length) {
     await tx`
       INSERT INTO public.outbox_events (event_id, kind, request_id, billing_account_id, payload)

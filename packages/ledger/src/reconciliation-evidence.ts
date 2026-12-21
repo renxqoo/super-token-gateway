@@ -582,7 +582,7 @@ export function createEvidenceReconciliation(
         SELECT h.request_id FROM public.inference_request_logs l
         JOIN public.billing_holds h ON h.request_id=l.request_id
         WHERE (l.status IS NULL OR l.status>=400) AND (l.diagnostics->>'business_output') IS DISTINCT FROM 'true'
-          AND NOT EXISTS (SELECT 1 FROM public.billing_charges b WHERE b.request_id=h.request_id AND b.outcome='MODERATION_BLOCKED')
+          AND EXISTS (SELECT 1 FROM public.billing_charges b WHERE b.request_id=h.request_id AND b.outcome<>'MODERATION_BLOCKED')
           AND l.started_at<=now()-interval '15 minutes'
           AND h.state='SETTLED' AND h.delivery_review IS NULL AND h.delivery_write IS NULL AND h.operation<>'videos'
           AND h.closed_at<=now()-interval '15 minutes'

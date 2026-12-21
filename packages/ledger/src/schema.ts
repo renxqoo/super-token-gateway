@@ -5,6 +5,7 @@ import {
   bigserial,
   boolean,
   check,
+  date,
   foreignKey,
   index,
   inet,
@@ -201,6 +202,9 @@ export const billingHolds = pgTable(
       .on(t.customerDeadlineAt, t.requestId)
       .where(sql`${t.customerDeadlineAt} IS NOT NULL AND ${t.state}='UNKNOWN'`),
     index("billing_holds_open_idx").on(t.expiresAt),
+    index("billing_holds_conflict_idx")
+      .on(t.requestId)
+      .where(sql`${t.state} = 'CONFLICT'`),
     index("billing_holds_open_key_lease_idx")
       .on(t.apiKeyLeaseId)
       .where(sql`${t.state} IN ('HELD', 'UNKNOWN') AND ${t.apiKeyLeaseId} IS NOT NULL`),
@@ -225,7 +229,7 @@ export const billingCharges = pgTable(
   "billing_charges",
   {
     id: uuid("id").primaryKey(),
-    requestId: uuid("request_id").notNull().unique(),
+    requestId: uuid("request_id").notNull(),
     billingAccountId: uuid("billing_account_id").notNull(),
     walletId: uuid("wallet_id").notNull(),
     apiKeyId: uuid("api_key_id"),
@@ -288,13 +292,28 @@ export const billingCharges = pgTable(
   ],
 );
 
-export const billingChargeSettlementBases = pgTable("billing_charge_settlement_bases", {
-  chargeId: uuid("charge_id")
-    .primaryKey()
-    .references(() => billingCharges.id, { onDelete: "cascade" }),
-  customer: text("customer").$type<SettlementBasis>().notNull(),
-  supplier: text("supplier").$type<SettlementBasis>().notNull(),
-  estimatedDimensions: text("estimated_dimensions").array().$type<EstimatedTokenDimension[]>(),
+export const billingChargeSettlementBases = pgTable(
+  "billing_charge_settlement_bases",
+  {
+    chargeId: uuid("charge_id").primaryKey(),
+    customer: text("customer").$type<SettlementBasis>().notNull(),
+    supplier: text("supplier").$type<SettlementBasis>().notNull(),
+    estimatedDimensions: text("estimated_dimensions").array().$type<EstimatedTokenDimension[]>(),
+    createdAt: pgTimestamptz("created_at")
+      .notNull()
+      .default(sql`now()`),
+  },
+  (t) => [index("billing_charge_settlement_bases_created_idx").on(t.createdAt)],
+);
+
+export const billingChargesArchivedMonths = pgTable("billing_charges_archived_months", {
+  month: date("month").primaryKey(),
+  partitionName: text("partition_name").notNull(),
+  exportedAt: pgTimestamptz("exported_at").notNull(),
+  chargeRows: bigint("charge_rows", { mode: "bigint" }).notNull(),
+  droppedAt: pgTimestamptz("dropped_at")
+    .notNull()
+    .default(sql`now()`),
 });
 
 export const inferenceRequestLogs = pgTable(
@@ -473,7 +492,7 @@ export const asyncTasks = pgTable(
   {
     id: text("id").primaryKey(),
     requestId: uuid("request_id").notNull().unique(),
-    chargeId: uuid("charge_id").references(() => billingCharges.id),
+    chargeId: uuid("charge_id"),
     billingAccountId: uuid("billing_account_id")
       .notNull()
       .references(() => billingAccounts.id),
@@ -540,6 +559,11 @@ export const asyncTasks = pgTable(
     index("async_tasks_auto_refund_idx")
       .on(t.billingAccountId, t.refundEligibility, t.completedAt)
       .where(sql`${t.refundEligibility} = 'AUTO_REFUNDED'`),
+    index("async_tasks_refund_pending_idx")
+      .on(t.chargeId)
+      .where(
+        sql`${t.refundEligibility} IN ('PENDING', 'MANUAL_REVIEW') AND ${t.chargeId} IS NOT NULL`,
+      ),
   ],
 );
 
@@ -719,6 +743,7 @@ export const ledgerSchema = {
   billingHolds,
   billingCharges,
   billingChargeSettlementBases,
+  billingChargesArchivedMonths,
   inferenceRequestLogs,
   inferenceAttemptDiagnostics,
   ledgerEntries,

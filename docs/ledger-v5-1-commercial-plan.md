@@ -44,7 +44,7 @@ Final Gate (bun run verify + bun run test:production + v5 vs v5.1 同机对照�
   - `commit_leased_fast_batch` 对仅 `SHADOW` 风控规则放行，对任意 `ENFORCE` 规则在 `RX` 锁前后双重拒绝。
   - 单 lot 结算写 `primary_lot_id` + `lot_allocations = '[]'::jsonb`，按 `charge_id` 排序插入，批分录使用 `request_id = NULL`。
   - `p_coalesce_outbox = true` 时输出 `billing.settled_batch` version 2 字典压缩元组载荷。
-- 同步 `packages/ledger/src/migrations/manifest.json`（含 SHA-256）、`packages/ledger/src/schema.ts`、`packages/ledger/src/database.ts`（`SCHEMA_VERSION = 2026122101`）、`infra/postgres/roles.sql`、`scripts/verify-production-checks.ts` 及迁移单测/集成测试。
+- 同步 `packages/ledger/src/migrations/manifest.json`（含 SHA-256）、`packages/ledger/src/schema.ts`、`packages/ledger/src/database.ts`（`SCHEMA_VERSION = 2026122101`，后续由 `0088` 推进至 `2026122102`）、`infra/postgres/roles.sql`、`scripts/verify-production-checks.ts` 及迁移单测/集成测试。
 
 ### T2：`api_key_leases` 运行时管理、退款/窗口/重置协同与守恒审计
 
@@ -71,3 +71,8 @@ Final Gate (bun run verify + bun run test:production + v5 vs v5.1 同机对照�
 - `apps/gateway/src/inference/telemetry.ts` + `ai.ts` + `failover-guards.ts`：只读字段访问避免 `structuredClone`。
 - `scripts/bench-prod.ts` / `bench-prod-catalog.ts` / `bench-prod-runtime.ts` / `bench-prod-load.ts`：支持 `BENCH_KEY_SPEND_LIMIT_ATOMS`、`BENCH_KEY_SPEND_WINDOW`、商业浸泡前半段/后半段尾延迟稳定性统计，以及 `active_leases_after_idle` 纳入 `api_key_leases`。
 - 同步 `docs/openapi.json`、`README.md`、`docs/architecture.md`、`docs/database.md`、`docs/funds-and-billing.md`、`docs/reliability-and-operations.md`。
+
+### T5（追加）：`0088_billing_charges_monthly_partitioning.sql` — `billing_charges` 按月时间分区与 O(1) 冷月归档卸载
+
+- 新增迁移 `0088_billing_charges_monthly_partitioning.sql`（`SCHEMA_VERSION = 2026122102`）：将 `public.billing_charges` 转换为 `PARTITION BY RANGE (created_at)` 按月分区表（各子分区本地维护 `PRIMARY KEY (id)` 与 `UNIQUE (request_id)`，每分区保持 5 个索引零冗余），解耦 `async_tasks_charge_id_fkey` 与 `billing_charge_settlement_bases_charge_id_fkey`，回填 `funding_operations.payload` 并重编译 `book_inference_risk()`，新增 `billing_charges_archived_months`，以 `enforce_billing_charges_uniqueness()` 共享/独占咨询锁与 `READ COMMITTED` 守卫保障零竞态跨月唯一性与热分区裁剪。
+- 升级 `prepare_ledger_month(DATE)` 统一按父先子后与 `billing_charges -> ledger_entries` 顺序准备双表当月/下月分区；新增 `drop_archived_billing_charges_month(...)`（仅授权 `stg_control`）、`dropArchivedBillingChargesMonth(db, manifestPath)` 与 `stg-gateway archive drop <manifest.json>` CLI，支持经 SHA-256、数据库标识、服务端关账快照时间、7 项金额/行数汇总及全套业务守卫核验后的 O(1) 冷月分区卸载，并保持全部既有 v5.1 硬性验收阈值（A1–A4、B1–B4、C）零回退。

@@ -16,12 +16,14 @@ describe("gateway multicall cli-tools dispatch and argument guardrails", () => {
     );
     await expect(runGatewayArchive(["invalid"])).rejects.toThrow(/Usage:/);
     await expect(runGatewayArchive(["verify"])).rejects.toThrow(/Usage:/);
+    await expect(runGatewayArchive(["drop"])).rejects.toThrow(/Usage:/);
 
     const prevDb = process.env.DATABASE_URL;
     const prevTrace = process.env.TRACE_DATABASE_URL;
     try {
       delete process.env.DATABASE_URL;
       await expect(runGatewayMigrate([])).rejects.toThrow(/DATABASE_URL is required/);
+      await expect(runGatewayArchive(["drop", "/tmp/manifest.json"])).rejects.toThrow(/Usage:/);
       delete process.env.TRACE_DATABASE_URL;
       await expect(runTraceDb(["migrate"])).rejects.toThrow(/TRACE_DATABASE_URL is required/);
 

@@ -226,6 +226,7 @@ type ArchiveManifest = {
   month: string;
   schema_version: number;
   exported_at: string;
+  database?: string;
   files: { kind: string; file: string; rows: number; sha256: string }[];
 };
 
@@ -326,6 +327,11 @@ export async function exportLedgerArchive(
   try {
     const doc = await db.begin("isolation level repeatable read read only", async (tx) => {
       const version = await assertSchemaVersion(tx);
+      const [snapshot] = await tx<{ exported_at: string; database_name: string }[]>`
+        SELECT
+          to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS exported_at,
+          current_database() AS database_name
+      `;
       const orm = createDrizzle(tx);
       const { primaryLotId: _primaryLotId, ...chargeColumns } = getTableColumns(billingCharges);
       const charges = archivePages((cursor?: { id: string; createdAt: string }) =>
@@ -377,7 +383,8 @@ export async function exportLedgerArchive(
       return {
         month,
         schema_version: version,
-        exported_at: new Date().toISOString(),
+        exported_at: snapshot!.exported_at,
+        database: snapshot!.database_name,
         files: [await writeGzip("charges", charges), await writeGzip("entries", entries)],
       } satisfies ArchiveManifest;
     });
@@ -450,4 +457,123 @@ export async function verifyLedgerArchive(manifestPath: string): Promise<Archive
     if (count !== entry.rows) throw new Error(`Archive row count mismatch: ${entry.file}`);
   }
   return doc;
+}
+
+export type DropArchivedBillingChargesMonthResult = {
+  dropped: boolean;
+  partition: string;
+  month: string;
+  reason?: "partition_not_attached" | "rows_in_default_partition";
+  charge_rows?: number;
+  deleted_settlement_bases?: number;
+};
+
+type ArchivedChargesSummary = {
+  rows: number;
+  customer_atoms: bigint;
+  funded_atoms: bigint;
+  debt_atoms: bigint;
+  refunded_atoms: bigint;
+  debt_refunded_atoms: bigint;
+  supplier_cost_atoms: bigint;
+};
+
+function parseArchiveAtoms(row: Record<string, unknown>, camel: string, snake: string): bigint {
+  const raw = row[camel] ?? row[snake];
+  if (typeof raw !== "string" || !/^\d+$/.test(raw)) {
+    throw new Error(`Invalid archive charge amount for ${camel}`);
+  }
+  return BigInt(raw);
+}
+
+async function summarizeArchivedCharges(path: string): Promise<ArchivedChargesSummary> {
+  const text = Bun.file(path)
+    .stream()
+    .pipeThrough(new DecompressionStream("gzip"))
+    .pipeThrough(new TextDecoderStream());
+  const summary: ArchivedChargesSummary = {
+    rows: 0,
+    customer_atoms: 0n,
+    funded_atoms: 0n,
+    debt_atoms: 0n,
+    refunded_atoms: 0n,
+    debt_refunded_atoms: 0n,
+    supplier_cost_atoms: 0n,
+  };
+  let pieces: string[] = [];
+  function consume(line: string) {
+    if (!line.trim()) return;
+    const row = JSON.parse(line) as Record<string, unknown>;
+    summary.rows++;
+    summary.customer_atoms += parseArchiveAtoms(row, "customerAtoms", "customer_atoms");
+    summary.funded_atoms += parseArchiveAtoms(row, "fundedAtoms", "funded_atoms");
+    summary.debt_atoms += parseArchiveAtoms(row, "debtAtoms", "debt_atoms");
+    summary.refunded_atoms += parseArchiveAtoms(row, "refundedAtoms", "refunded_atoms");
+    summary.debt_refunded_atoms += parseArchiveAtoms(
+      row,
+      "debtRefundedAtoms",
+      "debt_refunded_atoms",
+    );
+    summary.supplier_cost_atoms += parseArchiveAtoms(
+      row,
+      "supplierCostAtoms",
+      "supplier_cost_atoms",
+    );
+  }
+  for await (const chunk of text) {
+    const lines = chunk.split("\n");
+    const tail = lines.pop()!;
+    for (const line of lines) {
+      pieces.push(line);
+      consume(pieces.join(""));
+      pieces = [];
+    }
+    if (tail) pieces.push(tail);
+  }
+  if (pieces.length) consume(pieces.join(""));
+  return summary;
+}
+
+export async function dropArchivedBillingChargesMonth(
+  db: SQL,
+  manifestPath: string,
+): Promise<DropArchivedBillingChargesMonthResult> {
+  const verified = await verifyLedgerArchive(manifestPath);
+  if (typeof verified.database !== "string" || !verified.database) {
+    throw new Error("Archive manifest is missing database identity");
+  }
+  const nextMonth = new Date(`${verified.month}-01T00:00:00.000Z`);
+  nextMonth.setUTCMonth(nextMonth.getUTCMonth() + 1);
+  const exportedAt = Date.parse(verified.exported_at);
+  if (!Number.isFinite(exportedAt) || exportedAt < nextMonth.getTime() + 60_000) {
+    throw new Error("Archive manifest was exported before the UTC month closed");
+  }
+  const chargesEntry = verified.files.find((entry) => entry.kind === "charges")!;
+  const summary = await summarizeArchivedCharges(join(dirname(manifestPath), chargesEntry.file));
+  if (summary.rows !== chargesEntry.rows) {
+    throw new Error("Archive charge summary row count mismatch");
+  }
+  const invokeDrop = async (conn: SQL) => {
+    await conn`SET LOCAL statement_timeout = '15min'`;
+    const [row] = await conn<{ result: DropArchivedBillingChargesMonthResult }[]>`
+      SELECT public.drop_archived_billing_charges_month(
+        ${verified.month + "-01"}::date,
+        ${verified.database}::text,
+        ${verified.exported_at}::timestamptz,
+        ${summary.rows}::bigint,
+        ${summary.customer_atoms.toString()}::numeric,
+        ${summary.funded_atoms.toString()}::numeric,
+        ${summary.debt_atoms.toString()}::numeric,
+        ${summary.refunded_atoms.toString()}::numeric,
+        ${summary.debt_refunded_atoms.toString()}::numeric,
+        ${summary.supplier_cost_atoms.toString()}::numeric
+      ) AS result
+    `;
+    if (!row?.result) {
+      throw new Error("drop_archived_billing_charges_month returned no result");
+    }
+    return row.result;
+  };
+  const inTx = typeof (db as { savepoint?: unknown }).savepoint === "function";
+  return inTx ? invokeDrop(db) : db.begin(invokeDrop);
 }

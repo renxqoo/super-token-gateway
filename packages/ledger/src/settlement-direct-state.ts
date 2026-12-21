@@ -184,6 +184,44 @@ export async function loadDirectSettlementState({
     });
   }
 
+  const mayHaveExistingCharge =
+    holdsByReq.size < requestIds.length || [...holdsByReq.values()].some((h) => h.state !== "HELD");
+  const existingChargesRaw = mayHaveExistingCharge
+    ? await tx`
+        SELECT id, request_id, selected_attempt_id, channel_id, supplier_currency, outcome, customer_atoms::text, funded_atoms::text, debt_atoms::text, supplier_cost_atoms::text
+        FROM public.billing_charges
+        WHERE request_id = ANY(${requestIds}::uuid[])
+      `
+    : [];
+  const existingCharges = new Map<
+    string,
+    {
+      id: string;
+      selected_attempt_id: string;
+      channel_id: string;
+      supplier_currency: string;
+      outcome: "SETTLED" | "RELEASED" | "DEBT" | "MODERATION_BLOCKED" | "UNKNOWN_RESOLVED";
+      customer_atoms: string;
+      funded_atoms: string;
+      debt_atoms: string;
+      supplier_cost_atoms: string;
+    }
+  >();
+  for (const r of existingChargesRaw) {
+    existingCharges.set(String(r.request_id), {
+      id: String(r.id),
+      selected_attempt_id: String(r.selected_attempt_id),
+      channel_id: String(r.channel_id),
+      supplier_currency: String(r.supplier_currency),
+      outcome: r.outcome as
+        "SETTLED" | "RELEASED" | "DEBT" | "MODERATION_BLOCKED" | "UNKNOWN_RESOLVED",
+      customer_atoms: String(r.customer_atoms),
+      funded_atoms: String(r.funded_atoms),
+      debt_atoms: String(r.debt_atoms),
+      supplier_cost_atoms: String(r.supplier_cost_atoms),
+    });
+  }
+
   const selectedAttempts = new Map<
     DirectSettlementEntry,
     {
@@ -355,43 +393,6 @@ export async function loadDirectSettlementState({
   if (slIds.length > 0) {
     await lockLeaseAdvisoryTx(tx, "supplier", slIds);
     await tx`SELECT id FROM public.supplier_leases WHERE id = ANY(${slIds}::uuid[]) ORDER BY id FOR UPDATE`;
-  }
-  const mayHaveExistingCharge =
-    holdsByReq.size < requestIds.length || [...holdsByReq.values()].some((h) => h.state !== "HELD");
-  const existingChargesRaw = mayHaveExistingCharge
-    ? await tx`
-        SELECT id, request_id, selected_attempt_id, channel_id, supplier_currency, outcome, customer_atoms::text, funded_atoms::text, debt_atoms::text, supplier_cost_atoms::text
-        FROM public.billing_charges
-        WHERE request_id = ANY(${requestIds}::uuid[])
-      `
-    : [];
-  const existingCharges = new Map<
-    string,
-    {
-      id: string;
-      selected_attempt_id: string;
-      channel_id: string;
-      supplier_currency: string;
-      outcome: "SETTLED" | "RELEASED" | "DEBT" | "MODERATION_BLOCKED" | "UNKNOWN_RESOLVED";
-      customer_atoms: string;
-      funded_atoms: string;
-      debt_atoms: string;
-      supplier_cost_atoms: string;
-    }
-  >();
-  for (const r of existingChargesRaw) {
-    existingCharges.set(String(r.request_id), {
-      id: String(r.id),
-      selected_attempt_id: String(r.selected_attempt_id),
-      channel_id: String(r.channel_id),
-      supplier_currency: String(r.supplier_currency),
-      outcome: r.outcome as
-        "SETTLED" | "RELEASED" | "DEBT" | "MODERATION_BLOCKED" | "UNKNOWN_RESOLVED",
-      customer_atoms: String(r.customer_atoms),
-      funded_atoms: String(r.funded_atoms),
-      debt_atoms: String(r.debt_atoms),
-      supplier_cost_atoms: String(r.supplier_cost_atoms),
-    });
   }
 
   const lockedWallets = walletIds.length

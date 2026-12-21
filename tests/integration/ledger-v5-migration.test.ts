@@ -133,7 +133,7 @@ test("0086 and 0087 upgrade cleanly from 2026121410, set hot-table fillfactor=80
       await migrate(db, 2026121410);
       await migrate(db);
       expect(await assertSchemaVersion(db)).toBe(SCHEMA_VERSION);
-      expect(SCHEMA_VERSION).toBe(2026122101);
+      expect(SCHEMA_VERSION).toBe(2026122102);
 
       const reloptions = await db<{ relname: string; reloptions: string[] | null }[]>`
         SELECT c.relname, c.reloptions FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace

@@ -66,7 +66,7 @@ export async function collectDebtInTx(tx: SQL, walletId: string): Promise<number
   if (wallet.debt_atoms <= 0n || wallet.available_atoms <= 0n) return 0;
 
   const chargeRows = await tx`
-      SELECT id, request_id, model, operation, debt_atoms::text, funded_atoms::text, primary_lot_id::text, lot_allocations
+      SELECT id, request_id, model, operation, debt_atoms::text, funded_atoms::text, primary_lot_id::text, lot_allocations, created_at::text
       FROM public.billing_charges charge
       WHERE wallet_id = ${walletId} AND debt_atoms > 0 AND EXISTS (
         SELECT 1 FROM public.wallet_lots cash
@@ -154,7 +154,7 @@ export async function collectDebtInTx(tx: SQL, walletId: string): Promise<number
             primary_lot_id = NULL,
             lot_allocations = ${[...allocByLot.values()]}::jsonb,
             outcome = ${newOutcome}
-        WHERE id = ${ch.id}
+        WHERE id = ${ch.id} AND created_at = ${String(ch.created_at)}::timestamptz
       `;
   }
 

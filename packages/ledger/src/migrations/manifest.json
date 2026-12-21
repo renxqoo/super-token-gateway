@@ -807,6 +807,15 @@
           "checksum": "dc044d46b1fa8445e271adadd5816416e19e5e3a22377e85470f3b90fd67fa9f"
         }
       ]
+    },
+    {
+      "version": 2026122102,
+      "files": [
+        {
+          "path": "./migrations/0088_billing_charges_monthly_partitioning.sql",
+          "checksum": "ed68dfd275245300baac4778bf70cfd4cbb00d347cc111afc190fbfc3c9286c0"
+        }
+      ]
     }
   ]
 }
