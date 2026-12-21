@@ -1,11 +1,11 @@
 import process from "node:process";
 
 const service = process.argv[2];
-if (service !== "gateway" && service !== "worker") {
-  throw new Error("Select the gateway or worker local service");
+if (service !== "gateway" && service !== "worker" && service !== "console-api") {
+  throw new Error("Select the gateway, worker, or console-api local service");
 }
 
-function assertLocalLedger(name: string, value: string | undefined): void {
+function assertLocalDatabase(name: string, value: string | undefined): void {
   const url = value ? URL.parse(value) : null;
   if (
     !url ||
@@ -19,11 +19,9 @@ function assertLocalLedger(name: string, value: string | undefined): void {
   }
 }
 
-assertLocalLedger("DATABASE_URL", process.env.DATABASE_URL);
-if (process.env.INTERNAL_DATABASE_URL !== undefined) {
-  assertLocalLedger("INTERNAL_DATABASE_URL", process.env.INTERNAL_DATABASE_URL);
-}
+assertLocalDatabase("DATABASE_URL", process.env.DATABASE_URL);
 
 process.argv.splice(2, 1);
 if (service === "gateway") await import("../apps/gateway/src/main.ts");
-else await import("../apps/worker/src/main.ts");
+else if (service === "worker") await import("../apps/worker/src/main.ts");
+else await import("../apps/console-api/src/main.ts");

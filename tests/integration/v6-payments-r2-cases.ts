@@ -547,7 +547,7 @@ export function registerPaymentsR2Tests(getCtx: () => PaymentsR2Context): void {
     const rowsAfter1 = await db<{ external_refund_id: string; fiat_cents: number }[]>`
       SELECT external_refund_id, fiat_cents FROM public.payment_refunds WHERE payment_order_id = ${ord.order.id}::uuid ORDER BY created_at ASC
     `;
-    expect(rowsAfter1).toEqual([{ external_refund_id: re1, fiat_cents: 400 }]);
+    expect([...rowsAfter1]).toEqual([{ external_refund_id: re1, fiat_cents: 400 }]);
     await assertConserved();
 
     setStripeChargeRefunds(ch, [
@@ -577,7 +577,7 @@ export function registerPaymentsR2Tests(getCtx: () => PaymentsR2Context): void {
     const rowsAfter2 = await db<{ external_refund_id: string; fiat_cents: number }[]>`
       SELECT external_refund_id, fiat_cents FROM public.payment_refunds WHERE payment_order_id = ${ord.order.id}::uuid ORDER BY external_refund_id ASC
     `;
-    expect(rowsAfter2).toEqual([
+    expect([...rowsAfter2]).toEqual([
       { external_refund_id: re1, fiat_cents: 400 },
       { external_refund_id: re2, fiat_cents: 400 },
     ]);

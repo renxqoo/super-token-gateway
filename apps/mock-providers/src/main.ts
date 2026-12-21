@@ -14,6 +14,8 @@ const server = Bun.serve({
   ...(tlsKey && tlsCert ? { tls: { key: Bun.file(tlsKey), cert: Bun.file(tlsCert) } } : {}),
 });
 console.log(JSON.stringify({ service: "mock-model-providers", port: server.port }));
-process.on("SIGTERM", () => {
-  void server.stop();
-});
+function shutdown(): void {
+  void server.stop(true).finally(() => process.exit(0));
+}
+process.on("SIGINT", shutdown);
+process.on("SIGTERM", shutdown);

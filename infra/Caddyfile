@@ -1,36 +1,82 @@
-:443 {
-	@public_api <<CEL
-		(method('GET') && (path('/v1/models') || path_regexp('^/v1/videos/[^/]+$')))
-		|| (method('POST') && (
-			path('/v1/chat/completions', '/v1/responses', '/v1/messages', '/v1/embeddings',
-				'/v1/moderations', '/v1/completions', '/v1/images/generations', '/v1/images/edits',
-				'/v1/audio/speech', '/v1/audio/transcriptions', '/v1/audio/translations',
-				'/v1/music/generations', '/v1/videos', '/v1beta/models/*')
-			|| path_regexp('^/v1/videos/[^/]+/cancel$')
-		))
-		CEL
+{
+	auto_https {$STG_AUTO_HTTPS:off}
+}
+
+{$STG_SCHEME:http}://api.{$STG_DOMAIN:localhost} {
+	@inference {
+		path /v1/* /v1beta/models/*
+	}
 
 	@health {
 		method GET
 		path /livez /readyz
 	}
 
-	handle @public_api {
-		reverse_proxy 127.0.0.1:8080 127.0.0.1:8082 {
-			lb_policy least_conn
+	handle @inference {
+		reverse_proxy {$STG_GATEWAY_UPSTREAM:gateway:8080} {
 			health_uri /readyz
-			health_interval 5s
+			health_interval 2s
 			flush_interval -1
 		}
 	}
 
 	handle @health {
-		reverse_proxy 127.0.0.1:8080 127.0.0.1:8082 {
-			lb_policy round_robin
-		}
+		reverse_proxy {$STG_GATEWAY_UPSTREAM:gateway:8080}
 	}
 
 	handle {
 		respond "Not found" 404
+	}
+}
+
+{$STG_SCHEME:http}://app.{$STG_DOMAIN:localhost} {
+	@blocked {
+		path /admin /admin/* /v1 /v1/* /v1beta/* /metrics
+	}
+
+	@client_api {
+		path /api/v1/* /livez /readyz
+	}
+
+	handle @blocked {
+		respond "Not found" 404
+	}
+
+	handle @client_api {
+		reverse_proxy {$STG_CONSOLE_CLIENT_UPSTREAM:console-api:8092} {
+			flush_interval -1
+		}
+	}
+
+	handle {
+		root * /srv/front-client
+		try_files {path} /index.html
+		file_server
+	}
+}
+
+{$STG_SCHEME:http}://admin.{$STG_DOMAIN:localhost} {
+	@blocked {
+		path /api /api/* /v1 /v1/* /v1beta/* /metrics
+	}
+
+	@admin_api {
+		path /admin/v1/* /livez /readyz
+	}
+
+	handle @blocked {
+		respond "Not found" 404
+	}
+
+	handle @admin_api {
+		reverse_proxy {$STG_CONSOLE_ADMIN_UPSTREAM:console-api:8093} {
+			flush_interval -1
+		}
+	}
+
+	handle {
+		root * /srv/front-admin
+		try_files {path} /index.html
+		file_server
 	}
 }

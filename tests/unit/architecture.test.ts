@@ -218,7 +218,22 @@ test("database schema baseline has a checksummed single-owner manifest for every
   expect(await Bun.file("apps/console-api/src/db/migrations/manifest.json").exists()).toBe(false);
 });
 
-test("deployment units match build script targets and expose zero internal admin routes via Caddy", async () => {
+function extractCaddySiteBlock(caddy: string, header: string): string {
+  const start = caddy.indexOf(`${header} {`);
+  expect(start, `Missing Caddy site block: ${header}`).toBeGreaterThanOrEqual(0);
+  const openBrace = caddy.indexOf("{", start + header.length);
+  let depth = 0;
+  for (let i = openBrace; i < caddy.length; i++) {
+    if (caddy[i] === "{") depth += 1;
+    else if (caddy[i] === "}") {
+      depth -= 1;
+      if (depth === 0) return caddy.slice(start, i + 1);
+    }
+  }
+  throw new Error(`Unterminated Caddy site block: ${header}`);
+}
+
+test("deployment units match build script targets and enforce 3-subdomain isolation via Caddy", async () => {
   const build = await Bun.file("scripts/build.ts").text();
   const units: Record<string, Record<string, string[]>> = {};
   for await (const file of new Bun.Glob("*.service").scan("infra")) {
@@ -246,30 +261,58 @@ test("deployment units match build script targets and expose zero internal admin
     "gateway@.service",
     "worker.service",
   ]);
+  for (const target of [
+    "apps/gateway/src/main.ts",
+    "apps/worker/src/main.ts",
+    "apps/console-api/src/main.ts",
+    "apps/mock-providers/src/main.ts",
+    "scripts/migrate.ts",
+    "scripts/archive.ts",
+    "packages/db/src/migrations",
+    "front-client",
+    "front-admin",
+  ]) {
+    expect(build).toContain(`"${target}"`);
+  }
+  expect(build).not.toMatch(
+    /@gateway\/ledger|wasmtime|plugin-engine|console-migrate|trace-writer|verify-console-deployment/,
+  );
+
+  expect(await Bun.file("Dockerfile").exists()).toBe(true);
+  expect(await Bun.file("docker-compose.yml").exists()).toBe(true);
+  expect(await Bun.file("infra/console.Caddyfile").exists()).toBe(false);
+  expect(await Bun.file("infra/console.compose.yml").exists()).toBe(false);
+  expect(await Bun.file("infra/docker-compose.yml").exists()).toBe(false);
+
   const caddy = await Bun.file("infra/Caddyfile").text();
-  expect(caddy).not.toMatch(/\/internal|\/admin|8081|8093/);
-  expect(caddy).toContain("/v1/chat/completions");
-  expect(caddy).toContain("flush_interval -1");
-  const consoleCaddy = await Bun.file("infra/console.Caddyfile").text();
-  const clientPaths = consoleCaddy
-    .match(/^\s*@console_client\s+path\s+([^\n]+)$/m)?.[1]
-    ?.trim()
-    .split(/\s+/)
-    .sort();
-  expect(clientPaths).toEqual([
-    "/",
-    "/activate",
-    "/api/v1/*",
-    "/join",
-    "/livez",
-    "/portal.css",
-    "/portal.js",
-    "/readyz",
-  ]);
-  expect(consoleCaddy).not.toMatch(/\/internal|\/admin|8093/);
-  const consoleCompose = await Bun.file("infra/console.compose.yml").text();
-  expect(consoleCompose).toMatch(/127\.0\.0\.1:.*:8092/);
-  expect(consoleCompose).toMatch(/127\.0\.0\.1:.*:8093/);
+  expect(caddy).not.toMatch(/\/internal|8081/);
+
+  const apiBlock = extractCaddySiteBlock(caddy, "{$STG_SCHEME:http}://api.{$STG_DOMAIN:localhost}");
+  expect(apiBlock).toContain("/v1/*");
+  expect(apiBlock).toContain("/v1beta/models/*");
+  expect(apiBlock).toContain("gateway:8080");
+  expect(apiBlock).toContain("flush_interval -1");
+  expect(apiBlock).toMatch(/respond\s+"[^"]*"\s+404/);
+  expect(apiBlock).not.toMatch(/\/api\/v1|\/admin\/v1|8092|8093/);
+
+  const appBlock = extractCaddySiteBlock(caddy, "{$STG_SCHEME:http}://app.{$STG_DOMAIN:localhost}");
+  expect(appBlock).toContain("/api/v1/*");
+  expect(appBlock).toContain("console-api:8092");
+  expect(appBlock).toContain("flush_interval -1");
+  expect(appBlock).toContain("/srv/front-client");
+  expect(appBlock).toMatch(/respond\s+"[^"]*"\s+404/);
+  expect(appBlock).not.toMatch(/\/admin\/v1|8093/);
+
+  const adminBlock = extractCaddySiteBlock(
+    caddy,
+    "{$STG_SCHEME:http}://admin.{$STG_DOMAIN:localhost}",
+  );
+  expect(adminBlock).toContain("/admin/v1/*");
+  expect(adminBlock).toContain("console-api:8093");
+  expect(adminBlock).toContain("flush_interval -1");
+  expect(adminBlock).toContain("/srv/front-admin");
+  expect(adminBlock).toMatch(/respond\s+"[^"]*"\s+404/);
+  expect(adminBlock).not.toMatch(/\/api\/v1|8092/);
 });
 
 test("provider architecture eliminates hardcoded vendor enums and channel.kind switches", async () => {
