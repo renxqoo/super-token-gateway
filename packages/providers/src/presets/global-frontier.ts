@@ -68,6 +68,13 @@ export const openaiPreset = {
     auth: { scheme: "bearer" },
     endpoints: OPENAI_STANDARD_ENDPOINTS,
     include_stream_usage_option: true,
+    token_count: {
+      responses: {
+        path: "/v1/responses/input_tokens",
+        input_tokens_path: "input_tokens",
+        request_transforms: [{ op: "drop", path: "stream" }],
+      },
+    },
     model_profiles: openaiModelProfiles,
   },
 } satisfies ProviderPresetDefinition;
@@ -86,6 +93,16 @@ export const anthropicPreset = {
     stream_framing: "sse",
     auth: { scheme: "header", header_name: "x-api-key" },
     extra_headers: { "anthropic-version": "2023-06-01" },
+    token_count: {
+      messages: {
+        path: "/v1/messages/count_tokens",
+        input_tokens_path: "input_tokens",
+        request_transforms: [
+          { op: "drop", path: "stream" },
+          { op: "drop", path: "max_tokens" },
+        ],
+      },
+    },
     endpoints: {
       messages: { path: "/v1/messages" },
       chat: { path: "/v1/messages" },
@@ -111,6 +128,12 @@ export const geminiPreset = {
     model_field: null,
     stream_field: null,
     model_profiles: geminiModelProfiles,
+    token_count: {
+      gemini: {
+        path: "/v1beta/models/${encoded_model}:countTokens",
+        input_tokens_path: "totalTokens",
+      },
+    },
     endpoints: {
       default: {
         path: "/v1beta/models/${encoded_model}:generateContent",

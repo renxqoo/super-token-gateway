@@ -1,6 +1,8 @@
 import type { SimulatedUsage } from "./agent-failover.ts";
 import type { CompatibleVariant } from "./compatible.ts";
+import type { ParallelToolFixture } from "./conversation.ts";
 import { obj, sse } from "./http.ts";
+import { buildResponsesStreamEvents } from "./responses-stream.ts";
 
 export type DialectBuildInput = {
   id: string;
@@ -15,6 +17,7 @@ export type DialectBuildInput = {
   toolInput: Record<string, unknown>;
   toolFunction: { name: string; arguments: string };
   toolDeltas: readonly string[];
+  parallelTools?: readonly ParallelToolFixture[] | undefined;
   omitUsage: boolean;
   truncate: boolean;
   finishReason?: string | undefined;
@@ -22,6 +25,9 @@ export type DialectBuildInput = {
   extendedThinking: boolean;
   thinkingText: string;
   thinkingSignature: string;
+  redactedThinkingData?: string | undefined;
+  inputTokensOverride?: number | undefined;
+  cacheReadTokensOverride?: number | undefined;
   cacheWrite5mTokens?: number | undefined;
   cacheWrite1hTokens?: number | undefined;
   simulatedKv?: SimulatedUsage | undefined;
@@ -68,6 +74,8 @@ export function isExtendedThinkingRequested(
 export function buildAnthropicUsage(input: {
   body: Record<string, unknown>;
   simulatedKv?: SimulatedUsage | undefined;
+  inputTokensOverride?: number | undefined;
+  cacheReadTokensOverride?: number | undefined;
   outputTokensOverride?: number | undefined;
   cacheWrite5mTokens?: number | undefined;
   cacheWrite1hTokens?: number | undefined;
@@ -89,9 +97,9 @@ export function buildAnthropicUsage(input: {
     ? 0
     : (input.outputTokensOverride ?? simulatedKv?.outputTokens ?? 5);
   return {
-    input_tokens: simulatedKv?.uncachedInputTokens ?? 7,
+    input_tokens: input.inputTokensOverride ?? simulatedKv?.uncachedInputTokens ?? 7,
     output_tokens: outputTokens,
-    cache_read_input_tokens: simulatedKv?.cachedInputTokens ?? 3,
+    cache_read_input_tokens: input.cacheReadTokensOverride ?? simulatedKv?.cachedInputTokens ?? 3,
     cache_creation_input_tokens: totalWrite,
     ...(includePartition
       ? {
@@ -123,6 +131,8 @@ export function buildUnaryDialectValue(input: DialectBuildInput): Record<string,
     extendedThinking,
     thinkingText,
     thinkingSignature,
+    redactedThinkingData,
+    parallelTools,
     usage,
   } = input;
   const rawUsage = omitUsage ? {} : dialect === "gemini" ? { usageMetadata: usage } : { usage };
@@ -134,6 +144,12 @@ export function buildUnaryDialectValue(input: DialectBuildInput): Record<string,
         type: "thinking",
         thinking: thinkingText,
         signature: thinkingSignature,
+      });
+    }
+    if (redactedThinkingData !== undefined) {
+      content.push({
+        type: "redacted_thinking",
+        data: redactedThinkingData,
       });
     }
     if (tool) {
@@ -184,41 +200,61 @@ export function buildUnaryDialectValue(input: DialectBuildInput): Record<string,
   }
 
   if (dialect === "responses") {
+    const responsesOutput: Record<string, unknown>[] = [];
+    if (extendedThinking) {
+      responsesOutput.push({
+        id: "rs_1",
+        type: "reasoning",
+        status: "completed",
+        summary: [{ type: "summary_text", text: thinkingText }],
+        encrypted_content: thinkingSignature,
+      });
+    }
+    if (tool) {
+      responsesOutput.push({
+        id: "fc_1",
+        type: "function_call",
+        status: "completed",
+        call_id: toolCallId,
+        name: toolFunction.name,
+        arguments: toolFunction.arguments,
+      });
+    } else {
+      responsesOutput.push({
+        id: "msg_1",
+        type: "message",
+        role: "assistant",
+        status: "completed",
+        content: [
+          {
+            type: "output_text",
+            text: body.stream === true ? output.repeat(repeat) : output,
+            annotations: [],
+          },
+        ],
+      });
+    }
     return {
       id,
       object: "response",
       created_at: Math.floor(Date.now() / 1000),
       model,
       status: "completed",
-      output: tool
-        ? [
-            {
-              id: "fc_1",
-              type: "function_call",
-              status: "completed",
-              call_id: toolCallId,
-              name: toolFunction.name,
-              arguments: toolFunction.arguments,
-            },
-          ]
-        : [
-            {
-              id: "msg_1",
-              type: "message",
-              role: "assistant",
-              status: "completed",
-              content: [
-                {
-                  type: "output_text",
-                  text: body.stream === true ? output.repeat(repeat) : output,
-                  annotations: [],
-                },
-              ],
-            },
-          ],
+      output: responsesOutput,
       ...rawUsage,
     };
   }
+
+  const hasParallelTools = Boolean(parallelTools && parallelTools.length > 0);
+  const chatToolCalls = hasParallelTools
+    ? parallelTools!.map((t) => ({
+        id: t.id,
+        type: "function",
+        function: { name: t.name, arguments: t.deltas.join("") },
+      }))
+    : tool
+      ? [{ id: toolCallId, type: "function", function: toolFunction }]
+      : undefined;
 
   return {
     id,
@@ -229,14 +265,10 @@ export function buildUnaryDialectValue(input: DialectBuildInput): Record<string,
         index: 0,
         message: {
           role: "assistant",
-          content: tool ? null : output,
-          ...(tool
-            ? {
-                tool_calls: [{ id: toolCallId, type: "function", function: toolFunction }],
-              }
-            : {}),
+          content: chatToolCalls ? null : output,
+          ...(chatToolCalls ? { tool_calls: chatToolCalls } : {}),
         },
-        finish_reason: tool ? "tool_calls" : "stop",
+        finish_reason: chatToolCalls ? "tool_calls" : "stop",
       },
     ],
     ...rawUsage,
@@ -267,6 +299,8 @@ export function buildStreamDialectEvents(
     extendedThinking,
     thinkingText,
     thinkingSignature,
+    redactedThinkingData,
+    parallelTools,
     simulatedKv,
     usage,
     echoRequestChallenge,
@@ -277,6 +311,8 @@ export function buildStreamDialectEvents(
     const startUsage = buildAnthropicUsage({
       body,
       simulatedKv,
+      inputTokensOverride: input.inputTokensOverride,
+      cacheReadTokensOverride: input.cacheReadTokensOverride,
       cacheWrite5mTokens: input.cacheWrite5mTokens,
       cacheWrite1hTokens: input.cacheWrite1hTokens,
       forStreamStart: true,
@@ -327,6 +363,20 @@ export function buildStreamDialectEvents(
             delta: { type: "signature_delta", signature: thinkingSignature },
           },
           "content_block_delta",
+        ),
+      );
+      events.push(sse({ type: "content_block_stop", index: blockIndex }, "content_block_stop"));
+      blockIndex += 1;
+    }
+    if (redactedThinkingData !== undefined) {
+      events.push(
+        sse(
+          {
+            type: "content_block_start",
+            index: blockIndex,
+            content_block: { type: "redacted_thinking", data: redactedThinkingData },
+          },
+          "content_block_start",
         ),
       );
       events.push(sse({ type: "content_block_stop", index: blockIndex }, "content_block_stop"));
@@ -386,50 +436,7 @@ export function buildStreamDialectEvents(
   }
 
   if (dialect === "responses") {
-    events.push(
-      sse(
-        {
-          type: "response.created",
-          response: { ...unaryValue, status: "in_progress", output: [], usage: null },
-        },
-        "response.created",
-      ),
-    );
-    events.push(
-      sse(
-        {
-          type: "response.output_item.added",
-          output_index: 0,
-          item: tool
-            ? {
-                type: "function_call",
-                id: "fc_1",
-                call_id: toolCallId,
-                name: toolFunction.name,
-                arguments: "",
-              }
-            : { type: "message", id: "msg_1", role: "assistant", content: [] },
-        },
-        "response.output_item.added",
-      ),
-    );
-    const deltas = tool ? toolDeltas : Array.from({ length: repeat }, () => output);
-    for (const delta of deltas) {
-      events.push(
-        sse(
-          {
-            type: tool ? "response.function_call_arguments.delta" : "response.output_text.delta",
-            output_index: 0,
-            delta,
-          },
-          tool ? "response.function_call_arguments.delta" : "response.output_text.delta",
-        ),
-      );
-    }
-    if (!truncate) {
-      events.push(sse({ type: "response.completed", response: unaryValue }, "response.completed"));
-    }
-    return { events };
+    return { events: buildResponsesStreamEvents(input, unaryValue) };
   }
 
   if (dialect === "gemini") {
@@ -490,27 +497,59 @@ export function buildStreamDialectEvents(
   ) {
     return { events: [], challengeError: true };
   }
-  const textDeltas: Record<string, unknown>[] = tool
+  const hasParallelTools = Boolean(parallelTools && parallelTools.length > 0);
+  const anyTool = tool || hasParallelTools;
+  const textDeltas: Record<string, unknown>[] = anyTool
     ? []
     : Array.from({ length: repeat }, () => ({ content: output }));
   if (typeof challenge === "string" && textDeltas.length > 0) {
     textDeltas[textDeltas.length - 1] = { content: `${output} ${challenge}` };
   }
-  const deltaList: Record<string, unknown>[] = tool
-    ? [
-        {
-          tool_calls: [
-            {
-              index: 0,
-              id: toolCallId,
-              type: "function",
-              function: { name: toolFunction.name, arguments: toolDeltas[0] },
-            },
-          ],
-        },
-        { tool_calls: [{ index: 0, function: { arguments: toolDeltas[1] } }] },
-      ]
-    : textDeltas;
+  const parallelDeltas: Record<string, unknown>[] = [];
+  if (hasParallelTools) {
+    const toolsList = parallelTools!;
+    for (let idx = 0; idx < toolsList.length; idx++) {
+      const t = toolsList[idx]!;
+      parallelDeltas.push({
+        tool_calls: [
+          {
+            index: idx,
+            id: t.id,
+            type: "function",
+            function: { name: t.name, arguments: t.deltas[0] ?? "" },
+          },
+        ],
+      });
+    }
+    const maxLen = Math.max(...toolsList.map((t) => t.deltas.length));
+    for (let step = 1; step < maxLen; step++) {
+      for (let idx = 0; idx < toolsList.length; idx++) {
+        const piece = toolsList[idx]!.deltas[step];
+        if (piece !== undefined) {
+          parallelDeltas.push({
+            tool_calls: [{ index: idx, function: { arguments: piece } }],
+          });
+        }
+      }
+    }
+  }
+  const deltaList: Record<string, unknown>[] = hasParallelTools
+    ? parallelDeltas
+    : tool
+      ? [
+          {
+            tool_calls: [
+              {
+                index: 0,
+                id: toolCallId,
+                type: "function",
+                function: { name: toolFunction.name, arguments: toolDeltas[0] },
+              },
+            ],
+          },
+          { tool_calls: [{ index: 0, function: { arguments: toolDeltas[1] } }] },
+        ]
+      : textDeltas;
   for (const delta of deltaList) {
     events.push(
       sse({
@@ -528,7 +567,7 @@ export function buildStreamDialectEvents(
       sse({
         id,
         model,
-        choices: [{ index: 0, delta: {}, finish_reason: tool ? "tool_calls" : "stop" }],
+        choices: [{ index: 0, delta: {}, finish_reason: anyTool ? "tool_calls" : "stop" }],
         ...(variant === "deepseek" && !omitUsage ? { usage } : {}),
       }),
     );

@@ -20,6 +20,12 @@ const weatherInput = { city: weatherCall.city };
 const weatherFunction = { name: weatherCall.name, arguments: JSON.stringify(weatherInput) };
 const weatherArgumentDeltas = ['{"city":', `${JSON.stringify(weatherCall.city)}}`];
 
+export type ParallelToolFixture = {
+  readonly id: string;
+  readonly name: string;
+  readonly deltas: readonly string[];
+};
+
 export interface Scenario {
   status?: number;
   errorCode?: string;
@@ -29,12 +35,17 @@ export interface Scenario {
   failSequence?: FailSequenceStep[];
   simulateKvCache?: boolean;
   promptTokensOverride?: number;
+  inputTokensOverride?: number;
+  cacheReadTokens?: number;
   outputTokens?: number;
+  reasoningTokensOverride?: number;
   cacheWrite5mTokens?: number;
   cacheWrite1hTokens?: number;
   extendedThinking?: boolean;
   thinkingText?: string;
   thinkingSignature?: string;
+  redactedThinkingData?: string;
+  parallelTools?: readonly ParallelToolFixture[];
   agentWorkflow?: boolean;
   agentMaxSteps?: number;
   providerTag?: string;
@@ -80,8 +91,10 @@ export type MockStats = {
   active: number;
   cancellations: number;
   bytes: number;
+  countTokensRequests: number;
   requestsByKey: Record<string, number>;
   lastRequestBody: Record<string, unknown> | null;
+  lastRequestHeaders: Record<string, string> | null;
 };
 
 export interface FixtureResource {
@@ -111,6 +124,7 @@ export function createConversationFixture(
   ): Promise<Response> => {
     const body = obj(await request.json());
     stats.lastRequestBody = body;
+    stats.lastRequestHeaders = Object.fromEntries(request.headers.entries());
     const model = modelFromPath ?? String(body.model ?? "default");
     const secret = extractAuthSecret(request.headers);
     if (secret) {
@@ -162,25 +176,34 @@ export function createConversationFixture(
         headers["retry-after"] = "1";
       }
       if (scenario.providerTag) headers["x-mock-provider"] = scenario.providerTag;
+      const errorMsg =
+        activeFault.errorMessage ??
+        "mock-secret-error-must-not-persist" + "x".repeat(scenario.errorBodyBytes ?? 0);
       return Response.json(
-        {
-          error: {
-            ...(activeFault.errorCode ? { code: activeFault.errorCode } : {}),
-            message:
-              activeFault.errorMessage ??
-              "mock-secret-error-must-not-persist" + "x".repeat(scenario.errorBodyBytes ?? 0),
-            type: activeFault.errorCode ?? "mock_failure",
-          },
-          ...(scenario.errorUsage
-            ? {
-                usage: {
-                  prompt_tokens: 10,
-                  prompt_tokens_details: { cached_tokens: 3 },
-                  completion_tokens: 5,
-                },
-              }
-            : {}),
-        },
+        dialect === "anthropic"
+          ? {
+              type: "error",
+              error: {
+                type: activeFault.errorCode ?? "invalid_request_error",
+                message: errorMsg,
+              },
+            }
+          : {
+              error: {
+                ...(activeFault.errorCode ? { code: activeFault.errorCode } : {}),
+                message: errorMsg,
+                type: activeFault.errorCode ?? "mock_failure",
+              },
+              ...(scenario.errorUsage
+                ? {
+                    usage: {
+                      prompt_tokens: 10,
+                      prompt_tokens_details: { cached_tokens: 3 },
+                      completion_tokens: 5,
+                    },
+                  }
+                : {}),
+            },
         { status: activeFault.status, headers },
       );
     }
@@ -225,10 +248,15 @@ export function createConversationFixture(
           : (scenario.output ?? "Hello, 世界 🌍");
     const id = `${dialect}_${crypto.randomUUID().replaceAll("-", "")}`;
     const tool = agentDecision?.kind === "tool_call" || turn === "call" || scenario.tools === true;
+    const hasExplicitUsageOverride =
+      scenario.inputTokensOverride !== undefined ||
+      scenario.cacheReadTokens !== undefined ||
+      scenario.reasoningTokensOverride !== undefined;
     const simulatedKv =
-      scenario.simulateKvCache ||
-      scenario.promptTokensOverride !== undefined ||
-      scenario.outputTokens !== undefined
+      !hasExplicitUsageOverride &&
+      (scenario.simulateKvCache ||
+        scenario.promptTokensOverride !== undefined ||
+        scenario.outputTokens !== undefined)
         ? computeSimulatedKvUsage({
             model,
             dialect,
@@ -239,11 +267,18 @@ export function createConversationFixture(
           })
         : undefined;
 
+    const explicitPrompt = scenario.promptTokensOverride ?? scenario.inputTokensOverride ?? 10;
+    const explicitOut = scenario.outputTokens ?? 5;
+    const explicitCacheRead = scenario.cacheReadTokens ?? 3;
+    const explicitReasoning = scenario.reasoningTokensOverride ?? 2;
+
     const usage: Record<string, unknown> =
       dialect === "anthropic"
         ? buildAnthropicUsage({
             body,
             simulatedKv,
+            inputTokensOverride: scenario.inputTokensOverride,
+            cacheReadTokensOverride: scenario.cacheReadTokens,
             outputTokensOverride: scenario.outputTokens,
             cacheWrite5mTokens: scenario.cacheWrite5mTokens,
             cacheWrite1hTokens: scenario.cacheWrite1hTokens,
@@ -252,34 +287,34 @@ export function createConversationFixture(
           ? buildSimulatedDialectUsage(dialect, variant, simulatedKv)
           : dialect === "gemini"
             ? {
-                promptTokenCount: 10,
-                candidatesTokenCount: 3,
-                cachedContentTokenCount: 3,
-                thoughtsTokenCount: 2,
-                totalTokenCount: 15,
+                promptTokenCount: explicitPrompt,
+                candidatesTokenCount: explicitOut,
+                cachedContentTokenCount: explicitCacheRead,
+                thoughtsTokenCount: explicitReasoning,
+                totalTokenCount: explicitPrompt + explicitOut + explicitReasoning,
               }
             : dialect === "responses"
               ? {
-                  input_tokens: 10,
-                  output_tokens: 5,
-                  total_tokens: 15,
-                  input_tokens_details: { cached_tokens: 3 },
-                  output_tokens_details: { reasoning_tokens: 2 },
+                  input_tokens: explicitPrompt,
+                  output_tokens: explicitOut,
+                  total_tokens: explicitPrompt + explicitOut,
+                  input_tokens_details: { cached_tokens: explicitCacheRead },
+                  output_tokens_details: { reasoning_tokens: explicitReasoning },
                 }
               : variant === "deepseek"
                 ? {
-                    prompt_tokens: 10,
-                    completion_tokens: 5,
-                    total_tokens: 15,
-                    prompt_cache_hit_tokens: 3,
-                    prompt_cache_miss_tokens: 7,
+                    prompt_tokens: explicitPrompt,
+                    completion_tokens: explicitOut,
+                    total_tokens: explicitPrompt + explicitOut,
+                    prompt_cache_hit_tokens: explicitCacheRead,
+                    prompt_cache_miss_tokens: Math.max(0, explicitPrompt - explicitCacheRead),
                   }
                 : {
-                    prompt_tokens: 10,
-                    completion_tokens: 5,
-                    total_tokens: 15,
-                    prompt_tokens_details: { cached_tokens: 3 },
-                    completion_tokens_details: { reasoning_tokens: 2 },
+                    prompt_tokens: explicitPrompt,
+                    completion_tokens: explicitOut,
+                    total_tokens: explicitPrompt + explicitOut,
+                    prompt_tokens_details: { cached_tokens: explicitCacheRead },
+                    completion_tokens_details: { reasoning_tokens: explicitReasoning },
                   };
 
     if (dialect === "gemini" && scenario.promptBlocked) {
@@ -320,6 +355,10 @@ export function createConversationFixture(
       extendedThinking,
       thinkingText: scenario.thinkingText ?? "Analyzing the request step by step.",
       thinkingSignature: scenario.thinkingSignature ?? "sig_mock_extended_thinking_v6",
+      redactedThinkingData: scenario.redactedThinkingData,
+      parallelTools: scenario.parallelTools,
+      inputTokensOverride: scenario.inputTokensOverride,
+      cacheReadTokensOverride: scenario.cacheReadTokens,
       cacheWrite5mTokens: scenario.cacheWrite5mTokens,
       cacheWrite1hTokens: scenario.cacheWrite1hTokens,
       simulatedKv,

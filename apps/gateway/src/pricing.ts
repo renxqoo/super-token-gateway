@@ -7,6 +7,7 @@ import {
   createOutputBudgetClamper,
   getCompiledPricing,
   perMillionRateToAtomRational,
+  perUnitRateToAtomRational,
   pricingFromPerMillionRates,
   scaleRatesExact,
   type CompiledPricing,
@@ -68,6 +69,9 @@ function buildRateBundle(
 ): CompiledRateBundle {
   const mapped = mapRatesToDimensions(rates);
   const pricing = pricingFromPerMillionRates(currency, mapped);
+  if (rates.image !== undefined) {
+    pricing.rates.images = perUnitRateToAtomRational(rates.image, currency);
+  }
   const compiled = getCompiledPricing(pricing);
   const reasoningRate =
     rates.reasoning !== undefined ? perMillionRateToAtomRational(rates.reasoning, currency) : null;
@@ -268,9 +272,11 @@ export function estimateMaxCostAtoms(
   bundle: CompiledRateBundle,
   estimatedInputTokens: number,
   outputBound: number,
+  estimatedImages = 0,
 ): bigint {
   const inputCount = Math.max(0, Math.ceil(estimatedInputTokens));
   const outputCount = Math.max(0, Math.ceil(outputBound));
+  const imageCount = Math.max(0, Math.ceil(estimatedImages));
   const inStr = String(inputCount);
   const outStr = String(outputCount);
   let worstDim: (typeof WORST_INPUT_DIMENSIONS)[number] = "input_tokens";
@@ -293,6 +299,7 @@ export function estimateMaxCostAtoms(
     input_tokens: worstDim === "input_tokens" ? inStr : "0",
     ...(worstDim !== "input_tokens" && inputCount > 0 ? { [worstDim]: inStr } : {}),
     output_tokens: outStr,
+    ...(imageCount > 0 ? { images: String(imageCount) } : {}),
   };
   const standardCost = computeBundleCostAtoms(baseUsage, bundle);
   if (!bundle.reasoningRate || outputCount === 0) return standardCost;
@@ -310,10 +317,11 @@ export function estimateMaxCostAtomsForBundles(
   bundles: readonly CompiledRateBundle[],
   estimatedInputTokens: number,
   outputBound: number,
+  estimatedImages = 0,
 ): bigint {
   let maxAtoms = 0n;
   for (const bundle of bundles) {
-    const cost = estimateMaxCostAtoms(bundle, estimatedInputTokens, outputBound);
+    const cost = estimateMaxCostAtoms(bundle, estimatedInputTokens, outputBound, estimatedImages);
     if (cost > maxAtoms) maxAtoms = cost;
   }
   return maxAtoms;

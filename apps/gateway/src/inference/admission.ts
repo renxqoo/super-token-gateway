@@ -1,4 +1,4 @@
-import { isConversationalOperation } from "@gateway/ai/values";
+import { isConversationalOperation, isImageOperation } from "@gateway/ai/values";
 import {
   admitWithHydration,
   computeSpendWindowKey,
@@ -132,11 +132,15 @@ export async function admitInferenceRequest(input: {
   const minBalanceAtoms =
     apiKey.orgMinBalanceAtoms > globalMin ? apiKey.orgMinBalanceAtoms : globalMin;
 
+  const estimatedImages = isImageOperation(decoded.operation)
+    ? Math.max(1, Math.trunc(Number(decoded.clientBody.n ?? 1) || 1))
+    : 0;
   let effectiveOutputBound = decoded.requestedOutputBound;
   let maxEstAtoms = estimateMaxCostAtomsForBundles(
     allPricedBundles,
     decoded.estimatedInputTokens,
     effectiveOutputBound,
+    estimatedImages,
   );
   let admittedModels: CatalogModel[] = distinctModels;
 
@@ -217,6 +221,7 @@ export async function admitInferenceRequest(input: {
               b,
               decoded.estimatedInputTokens,
               Math.min(effectiveOutputBound, minOut),
+              estimatedImages,
             ) <= availableBudgetAtoms
           );
         });
@@ -246,6 +251,7 @@ export async function admitInferenceRequest(input: {
               affordableBundles,
               decoded.estimatedInputTokens,
               effectiveOutputBound,
+              estimatedImages,
             );
             if (subsetCost <= availableBudgetAtoms) {
               retryModels = affordableModels;
@@ -262,8 +268,12 @@ export async function admitInferenceRequest(input: {
           const b = bundleByModelId.get(m.id);
           if (!b) return true;
           return (
-            estimateMaxCostAtoms(b, decoded.estimatedInputTokens, effectiveOutputBound) <=
-            maxEstAtoms
+            estimateMaxCostAtoms(
+              b,
+              decoded.estimatedInputTokens,
+              effectiveOutputBound,
+              estimatedImages,
+            ) <= maxEstAtoms
           );
         });
         result = await admitWithHydration(
@@ -295,7 +305,12 @@ export async function admitInferenceRequest(input: {
     const b = bundleByModelId.get(m.id);
     if (
       !b ||
-      estimateMaxCostAtoms(b, decoded.estimatedInputTokens, effectiveOutputBound) <= maxEstAtoms
+      estimateMaxCostAtoms(
+        b,
+        decoded.estimatedInputTokens,
+        effectiveOutputBound,
+        estimatedImages,
+      ) <= maxEstAtoms
     ) {
       admittedModelIds.add(m.id);
     }

@@ -1,14 +1,15 @@
-import { encodeTokenCount, formatProtocolError } from "@gateway/ai";
+import { formatProtocolError } from "@gateway/ai";
 import { ModelError, type Operation } from "@gateway/ai/values";
 import { BillingError } from "@gateway/billing";
 import { GatewayError } from "@gateway/contracts";
 import { assertModelAllowed, authenticateRequest } from "./auth.ts";
 import { createRequestAccounting } from "./inference/accounting.ts";
 import { admitInferenceRequest } from "./inference/admission.ts";
+import { dispatchCountTokens } from "./inference/count-tokens.ts";
 import { dispatchInference } from "./inference/dispatch.ts";
 import { decodeCountTokensRequest, decodeInferenceRequest } from "./inference/request.ts";
 import type { GatewayDeps, RequestContext } from "./inference/types.ts";
-import { resolveModelSuffix, type DispatchCandidate } from "./routing.ts";
+import { parseRoutingExtensions, resolveModelSuffix, type DispatchCandidate } from "./routing.ts";
 
 export type ProxyInferenceInput = {
   readonly deps: GatewayDeps;
@@ -115,6 +116,37 @@ export async function proxyInferenceRequest(input: ProxyInferenceInput): Promise
     }
 
     if (candidates.length === 0) {
+      if (decoded.routing.providerPrefs !== undefined) {
+        let hasHealthyIgnoringPrefs = false;
+        for (const rawCandidateModel of modelQueue) {
+          const resolved = resolveModelSuffix(rawCandidateModel, snapshot.modelsByPublicId);
+          const model = snapshot.modelsByPublicId.get(resolved.modelName);
+          if (!model) continue;
+          if (apiKey.allowedModels !== null && !apiKey.allowedModels.includes(model.publicId)) {
+            continue;
+          }
+          const routes = snapshot.routesByModelId.get(model.id) ?? [];
+          const pricing = snapshot.pricingByModelId.get(model.id);
+          const unfiltered = deps.router.selectCandidatesForModel({
+            model,
+            routes,
+            pricing,
+            strategy: decoded.routing.strategy,
+            providerPrefs: undefined,
+          });
+          if (unfiltered.length > 0) {
+            hasHealthyIgnoringPrefs = true;
+            break;
+          }
+        }
+        if (hasHealthyIgnoringPrefs) {
+          throw new GatewayError(
+            404,
+            "no_matching_provider",
+            `No available provider matches the requested routing policy for model ${primaryModel.publicId}`,
+          );
+        }
+      }
       throw new GatewayError(
         503,
         "no_healthy_channel",
@@ -215,19 +247,38 @@ export async function proxyCountTokensRequest(input: {
       modelFromPath,
     });
     const snapshot = deps.snapshotStore.get();
-    const resolved = resolveModelSuffix(decoded.model, snapshot.modelsByPublicId);
-    const model = snapshot.modelsByPublicId.get(resolved.modelName);
+    const routing = parseRoutingExtensions(
+      decoded.model,
+      decoded.clientBody,
+      snapshot.modelsByPublicId,
+      deps.config.defaultRoutingStrategy,
+    );
+    const model = snapshot.modelsByPublicId.get(routing.primaryModel);
     if (!model) {
       throw new GatewayError(404, "model_not_found", `Unknown model: ${decoded.model}`);
     }
     assertModelAllowed(apiKey, model.publicId);
-    return new Response(JSON.stringify(encodeTokenCount(protocol, decoded.estimatedTokens)), {
-      status: 200,
-      headers: {
-        "content-type": "application/json",
-        "x-request-id": requestId,
-      },
+    const routes = snapshot.routesByModelId.get(model.id) ?? [];
+    const pricing = snapshot.pricingByModelId.get(model.id);
+    const candidates = deps.router.selectCandidatesForModel({
+      model,
+      routes,
+      pricing,
+      strategy: routing.strategy,
+      providerPrefs: routing.providerPrefs,
     });
+    const response = await dispatchCountTokens({
+      deps,
+      protocol,
+      requestId,
+      clientBody: decoded.clientBody,
+      clientHeaders: request.headers,
+      estimatedTokens: decoded.estimatedTokens,
+      candidates,
+      signal: request.signal,
+    });
+    status = response.status;
+    return response;
   } catch (error) {
     const response = formatErrorResponse(protocol, error, requestId);
     status = response.status;

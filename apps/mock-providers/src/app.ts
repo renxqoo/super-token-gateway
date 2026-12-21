@@ -50,8 +50,10 @@ export function createMockApp(controlToken: string): {
     active: 0,
     cancellations: 0,
     bytes: 0,
+    countTokensRequests: 0,
     requestsByKey: {},
     lastRequestBody: null,
+    lastRequestHeaders: null,
   };
 
   app.get("/healthz", (c) => c.json({ status: "ready" }));
@@ -124,8 +126,10 @@ export function createMockApp(controlToken: string): {
     stats.requests = 0;
     stats.cancellations = 0;
     stats.bytes = 0;
+    stats.countTokensRequests = 0;
     stats.requestsByKey = {};
     stats.lastRequestBody = null;
+    stats.lastRequestHeaders = null;
     return c.json({ reset: true });
   });
   app.get("/__control/stats", (c) =>
@@ -163,12 +167,18 @@ export function createMockApp(controlToken: string): {
   app.post("/openai/v1/responses", (c) => generate(c.req.raw, "responses"));
   app.post("/openai/v1/responses/input_tokens", async (c) => {
     const body = obj(await c.req.json());
+    stats.countTokensRequests += 1;
+    stats.lastRequestBody = body;
+    stats.lastRequestHeaders = Object.fromEntries(c.req.raw.headers.entries());
     return c.json({ object: "response.input_tokens", input_tokens: estimatePayloadTokens(body) });
   });
   app.post("/anthropic/v1/messages", async (c) => {
     if (!c.req.header("x-api-key") || c.req.header("anthropic-version") !== "2023-06-01") {
       return c.json(
-        { error: { type: "authentication_error", message: "Expected Claude API key and version" } },
+        {
+          type: "error",
+          error: { type: "authentication_error", message: "Expected Claude API key and version" },
+        },
         401,
       );
     }
@@ -177,11 +187,17 @@ export function createMockApp(controlToken: string): {
   app.post("/anthropic/v1/messages/count_tokens", async (c) => {
     if (!c.req.header("x-api-key") || c.req.header("anthropic-version") !== "2023-06-01") {
       return c.json(
-        { error: { type: "authentication_error", message: "Expected Claude API key and version" } },
+        {
+          type: "error",
+          error: { type: "authentication_error", message: "Expected Claude API key and version" },
+        },
         401,
       );
     }
     const body = obj(await c.req.json());
+    stats.countTokensRequests += 1;
+    stats.lastRequestBody = body;
+    stats.lastRequestHeaders = Object.fromEntries(c.req.raw.headers.entries());
     return c.json({ input_tokens: estimatePayloadTokens(body) });
   });
   app.post("/gemini/v1beta/models/:action", async (c) => {
@@ -219,6 +235,9 @@ export function createMockApp(controlToken: string): {
     }
     if (action.endsWith(":countTokens")) {
       const body = obj(await c.req.json());
+      stats.countTokensRequests += 1;
+      stats.lastRequestBody = body;
+      stats.lastRequestHeaders = Object.fromEntries(c.req.raw.headers.entries());
       return c.json({ totalTokens: estimatePayloadTokens(body) });
     }
     if (!action.endsWith(":generateContent") && !action.endsWith(":streamGenerateContent")) {
@@ -232,11 +251,17 @@ export function createMockApp(controlToken: string): {
 
   for (const path of ["/openai/v1/embeddings", "/ollama/v1/embeddings"]) {
     app.post(path, async (c) => {
-      await c.req.json();
+      const body = obj(await c.req.json());
+      stats.requests += 1;
+      stats.lastRequestBody = body;
+      stats.lastRequestHeaders = Object.fromEntries(c.req.raw.headers.entries());
+      const scenario = scenarios.get(String(body.model ?? "")) ?? {};
+      const promptTokens = scenario.promptTokensOverride ?? 10;
       return c.json({
         object: "list",
+        model: String(body.model ?? "text-embedding-3-small"),
         data: [{ object: "embedding", index: 0, embedding: [0.25, -0.5, 0.75] }],
-        usage: { prompt_tokens: 10, total_tokens: 10 },
+        usage: { prompt_tokens: promptTokens, total_tokens: promptTokens },
       });
     });
   }
@@ -268,6 +293,9 @@ export function createMockApp(controlToken: string): {
       const body = c.req.header("content-type")?.includes("multipart")
         ? Object.fromEntries(await c.req.formData())
         : obj(await c.req.json());
+      stats.requests += 1;
+      stats.lastRequestBody = body as Record<string, unknown>;
+      stats.lastRequestHeaders = Object.fromEntries(c.req.raw.headers.entries());
       const prefix = endpoint === "edits" ? "image_edit" : "image_generation";
       if (body.stream === true || body.stream === "true") {
         return mediaEvents(String(body.model), [
@@ -289,11 +317,13 @@ export function createMockApp(controlToken: string): {
           ),
         ]);
       }
+      const requestedN = Math.max(1, Math.trunc(Number(body.n ?? 1) || 1));
+      const defaultData = Array.from({ length: requestedN }, (_, idx) => ({
+        b64_json: btoa(`mock-generated-image-content-${idx}`),
+      }));
       return c.json({
         created: 1,
-        data: scenarios.get(String(body.model))?.imageData ?? [
-          { b64_json: btoa("mock-generated-image-content") },
-        ],
+        data: scenarios.get(String(body.model))?.imageData ?? defaultData,
         usage: { input_tokens: 10, output_tokens: 5 },
       });
     });

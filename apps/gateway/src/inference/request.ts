@@ -236,6 +236,7 @@ export async function decodeInferenceRequest(
     operation,
     isStream,
     clientBody,
+    clientHeaders: request.headers,
     ...(syncedMultipartEntries ? { multipartEntries: syncedMultipartEntries } : {}),
     rawModel,
     routing,
@@ -251,7 +252,7 @@ export async function decodeCountTokensRequest(input: {
   operation: "messages" | "responses" | "gemini";
   maxBodyBytes: number;
   modelFromPath?: string | undefined;
-}): Promise<{ model: string; estimatedTokens: number }> {
+}): Promise<{ model: string; clientBody: Record<string, unknown>; estimatedTokens: number }> {
   const { clientBody } = await parseRequestPayload(
     input.request,
     input.operation,
@@ -267,6 +268,7 @@ export async function decodeCountTokensRequest(input: {
   }
   return {
     model,
+    clientBody,
     estimatedTokens: estimateRequestTokens(input.operation, clientBody),
   };
 }

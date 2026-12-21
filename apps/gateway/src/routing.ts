@@ -17,6 +17,7 @@ export type ProviderRoutingPreferences = {
   readonly ignore?: readonly string[] | undefined;
   readonly sort?: RoutingStrategy | undefined;
   readonly zdr?: boolean | undefined;
+  readonly dataCollection?: "allow" | "deny" | undefined;
   readonly allowFallbacks?: boolean | undefined;
 };
 
@@ -148,13 +149,25 @@ export function parseRoutingExtensions(
   const ignore = rawProvider ? stringList(rawProvider.ignore) : undefined;
   const sort = rawProvider ? normalizeSort(rawProvider.sort) : undefined;
   const zdr = rawProvider && typeof rawProvider.zdr === "boolean" ? rawProvider.zdr : undefined;
+  const rawDataCollection =
+    rawProvider && typeof rawProvider.data_collection === "string"
+      ? rawProvider.data_collection.trim().toLowerCase()
+      : undefined;
+  const dataCollection =
+    rawDataCollection === "allow" || rawDataCollection === "deny" ? rawDataCollection : undefined;
   const allowFallbacks =
     rawProvider && typeof rawProvider.allow_fallbacks === "boolean"
       ? rawProvider.allow_fallbacks
       : undefined;
 
   const hasPrefs = Boolean(
-    order || only || ignore || sort || zdr !== undefined || allowFallbacks !== undefined,
+    order ||
+    only ||
+    ignore ||
+    sort ||
+    zdr !== undefined ||
+    dataCollection !== undefined ||
+    allowFallbacks !== undefined,
   );
   const providerPrefs: ProviderRoutingPreferences | undefined = hasPrefs
     ? {
@@ -163,6 +176,7 @@ export function parseRoutingExtensions(
         ...(ignore ? { ignore } : {}),
         ...(sort ? { sort } : {}),
         ...(zdr !== undefined ? { zdr } : {}),
+        ...(dataCollection !== undefined ? { dataCollection } : {}),
         ...(allowFallbacks !== undefined ? { allowFallbacks } : {}),
       }
     : undefined;
@@ -440,7 +454,14 @@ export class GatewayRouter {
       ) {
         return false;
       }
-      if (providerPrefs?.zdr === true && !getRouteMetadata(route).zdr) return false;
+      const meta = getRouteMetadata(route);
+      if (providerPrefs?.zdr === true && !meta.zdr) return false;
+      if (
+        providerPrefs?.dataCollection === "deny" &&
+        !(meta.dataCollection === "deny" || (meta.zdr && meta.dataCollection !== "allow"))
+      ) {
+        return false;
+      }
       if (providerPrefs?.only?.length) {
         if (!providerPrefs.only.some((token) => matchesProviderToken(route, token))) return false;
       }

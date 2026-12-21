@@ -4,7 +4,7 @@ import { supportsProviderTaskQuery } from "./provider/config.ts";
 import { getProviderStreamFraming } from "./provider/stream-framing.ts";
 import { prepareProviderPayload } from "./provider/request.ts";
 import { validateProviderPayload } from "./provider/request-validation.ts";
-import { sanitizeProviderHeaders } from "./provider/guards.ts";
+import { filterAnthropicBetaHeader, sanitizeProviderHeaders } from "./provider/guards.ts";
 import { selectEndpointPath } from "./provider/declarative.ts";
 import { planProviderTokenCount } from "./provider/token-count.ts";
 import type { ResolvedProvider } from "./provider/resolved.ts";
@@ -39,6 +39,7 @@ export type PrepareUpstreamOptions = {
   signer: RequestSigner;
   operation: Operation;
   clientBody: Record<string, unknown>;
+  clientHeaders?: Headers | Readonly<Record<string, string>> | undefined;
   outputBound?: number;
   multipartEntries?: readonly [string, string | File][];
   isStream: boolean;
@@ -256,6 +257,43 @@ function measurePlannedInput(
     });
 }
 
+function readClientHeader(
+  headers: Headers | Readonly<Record<string, string>> | undefined,
+  name: string,
+): string | null {
+  if (!headers) return null;
+  if (headers instanceof Headers) return headers.get(name);
+  const direct = headers[name];
+  if (direct !== undefined) return direct;
+  const lower = name.toLowerCase();
+  for (const [k, v] of Object.entries(headers)) {
+    if (k.toLowerCase() === lower) return v;
+  }
+  return null;
+}
+
+function applyClientBetaHeader(
+  headers: Record<string, string>,
+  clientHeaders: Headers | Readonly<Record<string, string>> | undefined,
+  effectiveProtocol: Operation,
+): boolean {
+  if (effectiveProtocol !== "messages" || !clientHeaders) return false;
+  const rawBeta = readClientHeader(clientHeaders, "anthropic-beta");
+  if (!rawBeta) return false;
+  let existingKey: string | undefined;
+  for (const key of Object.keys(headers)) {
+    if (key.toLowerCase() === "anthropic-beta") {
+      existingKey = key;
+      break;
+    }
+  }
+  const existingValue = existingKey ? headers[existingKey] : undefined;
+  const merged = filterAnthropicBetaHeader(rawBeta, existingValue);
+  if (!merged) return false;
+  headers[existingKey ?? "anthropic-beta"] = merged;
+  return true;
+}
+
 export function planDeclarativeRequest(
   options: Omit<PrepareUpstreamOptions, "signal">,
 ): UpstreamRequestPlan | null {
@@ -299,10 +337,12 @@ export function planDeclarativeRequest(
     headers[pair[0]] = pair[1];
   }
   if (ruleHeaders) Object.assign(headers, ruleHeaders);
+  const hasClientBeta = applyClientBetaHeader(
+    headers,
+    options.clientHeaders,
+    upstreamProtocol ?? operation,
+  );
   headers["content-type"] = "application/json";
-  const tokenCount = mergedOverrides.tokenCount
-    ? planProviderTokenCount(plan, operation, upstreamProtocol, url, headers, payload)
-    : undefined;
   let secretValid = true;
   if (auth.scheme === "bearer" || auth.scheme === "header") {
     const authHeader = signer.staticHeader(auth);
@@ -311,6 +351,9 @@ export function planDeclarativeRequest(
       headers[authHeader.name] = authHeader.value;
     }
   }
+  const tokenCount = mergedOverrides.tokenCount
+    ? planProviderTokenCount(plan, operation, upstreamProtocol, url, headers, payload)
+    : undefined;
 
   const body = stringifyExact(payload);
   options.onPreparedJson?.(payload);
@@ -319,7 +362,11 @@ export function planDeclarativeRequest(
     url,
     headers,
     headersValidated:
-      extraHeaderEntries.length === 0 && !ruleHeaders && auth.scheme !== "header" && secretValid,
+      extraHeaderEntries.length === 0 &&
+      !ruleHeaders &&
+      !hasClientBeta &&
+      auth.scheme !== "header" &&
+      secretValid,
     body,
     outputLimit: observedOutputLimit(payload, upstreamProtocol ?? options.operation),
     ...(inputMeasurement && { inputMeasurement }),
@@ -350,10 +397,27 @@ export function planDeclarativeRequest(
       const signedHeaders = new Headers(headers);
       const bytes = encoder.encode(body);
       await signer.sign(auth, { url: signedUrl, headers: signedHeaders, body: bytes }, signal);
+      let signedTokenCount = tokenCount;
+      if (tokenCount) {
+        const tcUrl = new URL(tokenCount.url.href);
+        const tcHeaders = new Headers(tokenCount.headers);
+        const tcBytes = encoder.encode(tokenCount.body);
+        await signer.sign(auth, { url: tcUrl, headers: tcHeaders, body: tcBytes }, signal);
+        signedTokenCount = {
+          ...tokenCount,
+          url: tcUrl,
+          headers: {
+            ...Object.fromEntries(tcHeaders.entries()),
+            accept: tcHeaders.get("accept") ?? tokenCount.headers.accept,
+            "content-type": tcHeaders.get("content-type") ?? tokenCount.headers["content-type"],
+          },
+        };
+      }
       return {
         ...request,
         url: signedUrl,
         headers: signedHeaders,
+        ...(signedTokenCount && { tokenCount: signedTokenCount }),
         headersValidated: false,
         body: bytes,
       };

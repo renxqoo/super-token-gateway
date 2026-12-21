@@ -23,6 +23,7 @@ export const modelPricingRatesSchema = z
     cache_write_5m: ratePerMillionStringSchema.optional(),
     cache_write_1h: ratePerMillionStringSchema.optional(),
     reasoning: ratePerMillionStringSchema.optional(),
+    image: ratePerMillionStringSchema.optional(),
   })
   .strict();
 

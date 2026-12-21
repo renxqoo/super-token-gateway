@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { bindingMinOutputTokens, compileProviderBinding } from "../binding.ts";
+import { filterAnthropicBetaHeader } from "../provider/guards.ts";
 import { planDeclarativeRequest } from "../plan.ts";
 import { previewProviderRequest } from "../preview.ts";
 import { planChannelProbe } from "../probe.ts";
@@ -350,6 +351,69 @@ test("symptom: a declared provider control masks hosted search when native count
     coverage: "hosted_tool",
     reservationBasis: "ceiling",
   });
+});
+
+test("filterAnthropicBetaHeader allows supported beta flags, deduplicates, merges provider defaults, and strips unknown or CRLF values", () => {
+  expect(
+    filterAnthropicBetaHeader(
+      "prompt-caching-2024-07-31, unknown-flag-2099, extended-cache-ttl-2025-04-11, PROMPT-CACHING-2024-07-31",
+      "interleaved-thinking-2025-05-14",
+    ),
+  ).toBe("interleaved-thinking-2025-05-14,prompt-caching-2024-07-31,extended-cache-ttl-2025-04-11");
+  expect(filterAnthropicBetaHeader("unknown-flag-2099")).toBeUndefined();
+  expect(filterAnthropicBetaHeader("prompt-caching-2024-07-31\r\nx-injected: 1")).toBeUndefined();
+});
+
+test("planDeclarativeRequest propagates static auth headers into tokenCount plans and filters anthropic-beta only for messages", () => {
+  const messagesBinding = compileProviderBinding(
+    {
+      ...provider,
+      config: {
+        ...provider.config,
+        base_dialect: "anthropic_messages",
+        usage_dialect: "anthropic",
+        auth: { scheme: "header", header_name: "x-api-key" },
+        extra_headers: { "anthropic-version": "2023-06-01" },
+        endpoints: { messages: { path: "/v1/messages" } },
+        token_count: {
+          messages: { path: "/v1/messages/count_tokens", input_tokens_path: "input_tokens" },
+        },
+      },
+    },
+    {
+      baseUrl,
+      upstreamModel,
+      channelAdapterConfig: undefined,
+      routeAdapterOverrides: undefined,
+      requestPolicy: undefined,
+    },
+  );
+  const headerSigner: RequestSigner = {
+    staticHeader: (auth) => ({
+      name: auth.scheme === "bearer" ? "authorization" : auth.header_name.toLowerCase(),
+      value: auth.scheme === "bearer" ? "Bearer sk-live" : "sk-ant-live",
+      valid: true,
+    }),
+    sign: async () => {},
+  };
+  const planned = planDeclarativeRequest({
+    binding: messagesBinding,
+    signer: headerSigner,
+    operation: "messages",
+    clientBody: {
+      model: upstreamModel,
+      max_tokens: 64,
+      messages: [{ role: "user", content: "hello" }],
+    },
+    clientHeaders: {
+      "anthropic-beta": "prompt-caching-2024-07-31, rogue-beta",
+      "x-evil": "drop",
+    },
+    isStream: false,
+  })!;
+  expect(planned.tokenCount?.headers["x-api-key"]).toBe("sk-ant-live");
+  expect(planned.tokenCount?.headers["anthropic-beta"]).toBe("prompt-caching-2024-07-31");
+  expect(planned.tokenCount?.headers["x-evil"]).toBeUndefined();
 });
 
 test("property: typed provider controls avoid a full-ceiling quote without allowing undeclared inputs", () => {

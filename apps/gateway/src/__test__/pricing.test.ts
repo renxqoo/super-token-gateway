@@ -182,4 +182,24 @@ describe("Gateway exact dual-currency pricing and budget clamping", () => {
     });
     expect(belowRequired.affordable).toBe(false);
   });
+
+  test("prices per-image media_units accurately in USD and POINTS and accounts for images in reservation estimates", () => {
+    const imagePricing: CatalogPricingRecord = {
+      id: "price-img",
+      modelId: "model-img",
+      version: 1,
+      effectiveFrom: "2026-01-01T00:00:00Z",
+      supplierRatesUsd: { image: "0.04" },
+      customerRatesUsd: { image: "0.06" },
+      customerRatesPoints: null,
+      source: "MANUAL",
+    };
+    const usdBundle = getCustomerRateBundle(imagePricing, "USD", 1_000n);
+    const ptsBundle = getCustomerRateBundle(imagePricing, "POINTS", 1_000n);
+    const supBundle = getSupplierRateBundle(imagePricing, 10_000);
+    expect(computeBundleCostAtoms({ images: "3" }, usdBundle)).toBe(180_000_000n);
+    expect(computeBundleCostAtoms({ images: "3" }, ptsBundle)).toBe(180_000_000n);
+    expect(computeBundleCostAtoms({ images: "3" }, supBundle)).toBe(120_000_000n);
+    expect(estimateMaxCostAtoms(usdBundle, 0, 0, 2)).toBe(120_000_000n);
+  });
 });

@@ -306,6 +306,21 @@ describe("GatewayRouter strategies and OpenRouter extensions", () => {
       providerPrefs: { ignore: ["std-west"] },
     });
     expect(ignored.map((c) => c.route.channel.name)).toEqual(["zdr-east"]);
+
+    const parsedDeny = parseRoutingExtensions(
+      "gpt-4o",
+      { model: "gpt-4o", provider: { data_collection: "deny" } },
+      new Map([[model.publicId, model]]),
+    );
+    expect(parsedDeny.providerPrefs).toEqual({ dataCollection: "deny" });
+    const denyOnly = router.selectCandidatesForModel({
+      model,
+      routes: [zdrEast, stdWest],
+      pricing: samplePricing,
+      strategy: "priority",
+      providerPrefs: parsedDeny.providerPrefs,
+    });
+    expect(denyOnly.map((c) => c.route.channel.name)).toEqual(["zdr-east"]);
   });
 
   test("isolates per-channel-key cooldowns so healthy sibling keys stay 100% available", () => {

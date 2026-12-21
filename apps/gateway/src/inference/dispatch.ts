@@ -168,6 +168,7 @@ export async function dispatchInference(input: {
         signer,
         operation: decoded.operation,
         clientBody: outboundBody,
+        clientHeaders: decoded.clientHeaders,
         ...(ctx.admitted.effectiveOutputBound > 0
           ? { outputBound: ctx.admitted.effectiveOutputBound }
           : {}),

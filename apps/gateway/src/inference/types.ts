@@ -33,6 +33,7 @@ export type DecodedInferenceRequest = {
   readonly operation: Operation;
   readonly isStream: boolean;
   readonly clientBody: Record<string, unknown>;
+  readonly clientHeaders: Headers;
   readonly multipartEntries?: readonly [string, string | File][] | undefined;
   readonly rawModel: string;
   readonly routing: ParsedRoutingRequest;
