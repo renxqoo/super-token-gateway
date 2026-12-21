@@ -71,15 +71,16 @@ export function loadWorkerConfig(
     throw new Error("DATABASE_URL is required");
   }
   const rawKeys = env.ENCRYPTION_KEYS?.trim();
-  const portRaw = env.PORT ?? env.WORKER_HEALTH_PORT;
-  const hostRaw = env.HOST ?? env.WORKER_HEALTH_HOST;
+  const portRaw = env.WORKER_HEALTH_PORT ?? env.PORT;
+  const hostRaw = env.WORKER_HEALTH_HOST?.trim() || env.HOST?.trim();
+  const portVarName = env.WORKER_HEALTH_PORT !== undefined ? "WORKER_HEALTH_PORT" : "PORT";
 
   return {
     databaseUrl,
     redisUrl: env.REDIS_URL?.trim() || undefined,
     redisKeyPrefix: env.REDIS_KEY_PREFIX?.trim() || "stg",
-    port: parseIntInRange(portRaw, 8082, 0, 65535, "PORT"),
-    host: hostRaw?.trim() || "0.0.0.0",
+    port: parseIntInRange(portRaw, 8082, 0, 65535, portVarName),
+    host: hostRaw || "0.0.0.0",
     encryptionKeyring: rawKeys ? parseEncryptionKeyring(rawKeys) : null,
     dbMaxConnections: parseIntInRange(env.WORKER_DB_MAX, 4, 3, 4, "WORKER_DB_MAX"),
     leaderLockKey: parseIntInRange(

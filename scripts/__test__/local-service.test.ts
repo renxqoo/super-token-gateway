@@ -1,6 +1,9 @@
 import { expect, test } from "bun:test";
 
-const localDb = "postgresql://gateway:fixture-password@127.0.0.1:5432/stg_local";
+const localDb55442 = "postgresql://gateway:fixture-password@127.0.0.1:55442/stg_local";
+const localDb5432 = "postgresql://gateway:fixture-password@127.0.0.1:5432/stg_local";
+const expectedError =
+  "DATABASE_URL must point to PostgreSQL 127.0.0.1:55442/stg_local or 127.0.0.1:5432/stg_local";
 
 function launch(service: "gateway" | "worker" | "console-api", database: string) {
   return Bun.spawnSync([process.execPath, "--no-env-file", "scripts/local-service.ts", service], {
@@ -16,32 +19,40 @@ function launch(service: "gateway" | "worker" | "console-api", database: string)
 test.each(["gateway", "worker", "console-api"] as const)(
   "%s local launch rejects a different database before starting the application",
   (service) => {
-    const result = launch(service, localDb.replace("stg_local", "other_database"));
+    const result = launch(service, localDb55442.replace("stg_local", "other_database"));
     expect(result.exitCode).toBe(1);
-    expect(result.stderr.toString()).toContain(
-      "DATABASE_URL must point to PostgreSQL 127.0.0.1:5432/stg_local",
-    );
+    expect(result.stderr.toString()).toContain(expectedError);
     expect(result.stderr.toString()).not.toContain("fixture-password");
   },
 );
 
 test.each([
-  localDb.replace(":5432", ":5433"),
-  localDb.replace("127.0.0.1", "localhost"),
-  localDb + "?host=remote.example",
+  localDb5432.replace(":5432", ":5433"),
+  localDb55442.replace(":55442", ":55443"),
+  localDb55442.replace("127.0.0.1", "localhost"),
+  localDb55442 + "?host=remote.example",
+  localDb55442 + "?port=5433",
   "invalid-url",
   "",
-])("DATABASE_URL must strictly address the local stg_local database", (candidate) => {
-  const result = launch("gateway", candidate);
-  expect(result.exitCode).toBe(1);
-  expect(result.stderr.toString()).toContain(
-    "DATABASE_URL must point to PostgreSQL 127.0.0.1:5432/stg_local",
-  );
-  expect(result.stderr.toString()).not.toContain("fixture-password");
-});
+])(
+  "DATABASE_URL rejects non-local hosts, other ports, or other database names (%s)",
+  (candidate) => {
+    const result = launch("gateway", candidate);
+    expect(result.exitCode).toBe(1);
+    expect(result.stderr.toString()).toContain(expectedError);
+    expect(result.stderr.toString()).not.toContain("fixture-password");
+  },
+);
 
-test("a local database reaches the normal Worker configuration checks", () => {
-  const result = launch("worker", localDb.replace(":5432", ""));
-  expect(result.exitCode).toBe(1);
-  expect(result.stderr.toString()).toContain("WORKER_DB_MAX must be an integer between 3 and 4");
-});
+test.each([
+  ["setup:local 55442", localDb55442],
+  ["standard 5432", localDb5432],
+  ["implicit default port", localDb5432.replace(":5432", "")],
+])(
+  "local stg_local database (%s) passes guard and reaches normal Worker config checks",
+  (_label, candidate) => {
+    const result = launch("worker", candidate);
+    expect(result.exitCode).toBe(1);
+    expect(result.stderr.toString()).toContain("WORKER_DB_MAX must be an integer between 3 and 4");
+  },
+);

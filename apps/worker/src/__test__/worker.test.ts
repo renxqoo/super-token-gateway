@@ -41,6 +41,26 @@ describe("Worker config, HTTP endpoints, and soft-budget guard", () => {
     ).toThrow(TypeError);
   });
 
+  test("loadWorkerConfig prioritizes WORKER_HEALTH_PORT and WORKER_HEALTH_HOST over PORT and HOST to avoid colliding with gateway on 8080", () => {
+    const sharedEnvCfg = loadWorkerConfig({
+      DATABASE_URL: "postgres://u:p@127.0.0.1:55442/stg_local",
+      HOST: "0.0.0.0",
+      PORT: "8080",
+      WORKER_HEALTH_HOST: "127.0.0.1",
+      WORKER_HEALTH_PORT: "8082",
+    });
+    expect(sharedEnvCfg.port).toBe(8082);
+    expect(sharedEnvCfg.host).toBe("127.0.0.1");
+
+    const fallbackCfg = loadWorkerConfig({
+      DATABASE_URL: "postgres://u:p@127.0.0.1:55442/stg_local",
+      HOST: "127.0.0.1",
+      PORT: "9092",
+    });
+    expect(fallbackCfg.port).toBe(9092);
+    expect(fallbackCfg.host).toBe("127.0.0.1");
+  });
+
   test("createWorkerHttpHandler serves /livez, /readyz, and /metrics with leader and runway gauges", async () => {
     let dbOk = true;
     let includeFuturePartitions = true;

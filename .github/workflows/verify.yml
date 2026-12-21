@@ -8,7 +8,6 @@ jobs:
       REDIS_URL: redis://127.0.0.1:56382
       PG_TOOLS_DIRECTORY: ${{ github.workspace }}/.local/toolchain/pg17/bin
       DURABILITY_REDIS_SERVER: ${{ github.workspace }}/.local/toolchain/redis74/bin/redis-server
-      MINIMAX_API_KEY: ""
     steps:
       - uses: actions/checkout@v4
       - uses: oven-sh/setup-bun@v2

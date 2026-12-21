@@ -11,11 +11,13 @@ function assertLocalDatabase(name: string, value: string | undefined): void {
     !url ||
     (url.protocol !== "postgres:" && url.protocol !== "postgresql:") ||
     url.hostname !== "127.0.0.1" ||
-    (url.port !== "" && url.port !== "5432") ||
+    (url.port !== "" && url.port !== "5432" && url.port !== "55442") ||
     url.pathname !== "/stg_local" ||
     ["host", "hostaddr", "port", "dbname", "database"].some((key) => url.searchParams.has(key))
   ) {
-    throw new Error(`${name} must point to PostgreSQL 127.0.0.1:5432/stg_local`);
+    throw new Error(
+      `${name} must point to PostgreSQL 127.0.0.1:55442/stg_local or 127.0.0.1:5432/stg_local`,
+    );
   }
 }
 

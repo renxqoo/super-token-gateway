@@ -47,7 +47,7 @@
 
 ## 本地服务启动
 
-- Gateway、Console API 与 Worker 共用单一 PostgreSQL 17 数据库（本地开发固定为 `127.0.0.1:5432/stg_local`，由 `.env.local` 中的 `DATABASE_URL` 配置）和同一 Redis 实例（`REDIS_URL`），仅需执行一次 `bun run db:migrate` 应用 `0001_v6_baseline.sql`。
+- Gateway、Console API 与 Worker 共用单一 PostgreSQL 17 数据库（本地开发固定为 `127.0.0.1:55442/stg_local`（由 `bun run setup:local` 与 `bun run infra:up` 管理）或 `127.0.0.1:5432/stg_local`，由 `.env.local` 中的 `DATABASE_URL` 配置）和同一 Redis 实例（`REDIS_URL`），仅需执行一次 `bun run db:migrate` 应用 `0001_v6_baseline.sql`。
 - 日常本地启动：执行 `bun run setup:local` 生成 `.env.local`，执行 `bun run infra:up` 启动本地 PostgreSQL 17 与 Redis，执行 `bun run db:migrate` 初始化数据库，随后在仓库根目录执行 `bun run dev` 一键拉起 `mock-providers`、`gateway`（`:8080`）、`worker`（`:8082`）与 `console-api`（`:8092` / `:8093`），或按需分别运行 `bun run gateway`、`bun run worker`、`bun run console`，访问 `http://127.0.0.1:8080/readyz` 确认就绪。隔离测试数据库只用于对应的测试与压测任务。
 
 ## 变更范围与完成标准

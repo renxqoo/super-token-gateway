@@ -30,6 +30,7 @@ if (!(await Bun.file(file).exists())) {
       "PRIVATE_UPSTREAM_CIDRS=127.0.0.0/8",
       "HOST=127.0.0.1",
       "PORT=8080",
+      "WORKER_HEALTH_PORT=8082",
       "CONSOLE_HOST=127.0.0.1",
       "CONSOLE_ADMIN_HOST=127.0.0.1",
       "CONSOLE_CLIENT_PORT=8092",
