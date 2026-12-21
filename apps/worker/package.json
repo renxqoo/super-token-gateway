@@ -9,7 +9,7 @@
     "@gateway/ai": "workspace:*",
     "@gateway/contracts": "workspace:*",
     "@gateway/db": "workspace:*",
-    "@gateway/plugin-engine": "workspace:*",
+    "@gateway/providers": "workspace:*",
     "@gateway/runtime": "workspace:*"
   }
 }

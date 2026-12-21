@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { CHANNEL_FAILURE_KINDS, NON_CHANNEL_FAILURE_KINDS } from "@gateway/kernel";
 import { atomsSchema } from "./billing.ts";
+import { headerNameSchema, headerValueSchema } from "./provider-rule-schemas.ts";
 
 export const DEFAULT_CONNECT_TIMEOUT_MS = 5_000;
 export const DEFAULT_FIRST_CONTENT_TIMEOUT_MS = 60_000;
@@ -15,7 +16,7 @@ export const DEFAULT_CACHE_RETRY_MAX_WAIT_MS = 2_000;
 export const DEFAULT_AMBIGUOUS_RETRY_MAX_INPUT_TOKENS = 32_000;
 export const DEFAULT_AUTH_QUARANTINE_MS = 5 * 60_000;
 export const DEFAULT_QUOTA_QUARANTINE_MS = 5 * 60_000;
-export const DEFAULT_FUNDING_COOLDOWN_MS = 30_000;
+export const DEFAULT_KEY_COOLDOWN_MS = 30_000;
 export const DEFAULT_PROBE_INTERVAL_MS = 30_000;
 export const DEFAULT_SLOW_START_WINDOW_MS = 60_000;
 export const DEFAULT_EXPLORATION_RATE = 0.02;
@@ -54,13 +55,15 @@ export const channelQuarantineConfigSchema = z
   .object({
     auth_error_ms: z.number().int().min(5_000).max(86_400_000).optional(),
     quota_depleted_ms: z.number().int().min(5_000).max(86_400_000).optional(),
-    funding_cooldown_ms: z.number().int().min(1_000).max(3_600_000).optional(),
+    key_cooldown_ms: z.number().int().min(1_000).max(3_600_000).optional(),
   })
   .strict();
 
 export const channelRoutingPolicySchema = z
   .object({
     zdr: z.boolean().optional(),
+    region: z.string().trim().min(1).max(64).optional(),
+    extra_headers: z.record(headerNameSchema, headerValueSchema).optional(),
     data_collection: z.enum(["allow", "deny"]).optional(),
     quantization: z.string().trim().min(1).max(64).optional(),
     tags: z.array(z.string().trim().min(1).max(64)).max(32).optional(),
@@ -128,16 +131,15 @@ export const CHANNEL_HEALTH_EVENT_TYPES = [
   "CIRCUIT_SLOW_START",
   "CIRCUIT_CLOSED",
   "RATE_LIMIT_COOLDOWN",
-  "FUNDING_COOLDOWN",
-  "FUNDING_CLEARED",
+  "KEY_COOLDOWN",
   "QUOTA_QUARANTINE",
   "AUTH_QUARANTINE",
   "PROBE_SUCCEEDED",
   "PROBE_FAILED",
   "MANUAL_RESET",
   "MANUAL_OVERRIDE",
-  "SUBSIDY_BUDGET_WARN",
-  "SUBSIDY_BUDGET_EXHAUSTED",
+  "SOFT_BUDGET_WARN",
+  "SOFT_BUDGET_DISABLED",
 ] as const;
 
 export type ChannelHealthEventType = (typeof CHANNEL_HEALTH_EVENT_TYPES)[number];

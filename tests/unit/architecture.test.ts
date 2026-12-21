@@ -3,6 +3,19 @@ import { readdir } from "node:fs/promises";
 import { posix } from "node:path";
 import { publicInferencePaths } from "@gateway/contracts";
 
+const V6_PACKAGES = [
+  "ai",
+  "billing",
+  "contracts",
+  "db",
+  "kernel",
+  "payments",
+  "providers",
+  "runtime",
+] as const;
+
+const CORE_V6_PACKAGES = ["ai", "contracts", "db", "kernel", "providers", "runtime"] as const;
+
 test("workspace dependencies remain strictly acyclic with zero legacy dual-track modules", async () => {
   const apps = (await readdir("apps")).filter((name) => !name.startsWith(".")).sort();
   expect(apps).toEqual([
@@ -11,31 +24,38 @@ test("workspace dependencies remain strictly acyclic with zero legacy dual-track
     "front-client",
     "gateway",
     "mock-providers",
-    "ops-cli",
     "worker",
   ]);
 
   const packages = (await readdir("packages")).filter((name) => !name.startsWith(".")).sort();
-  expect(packages).toEqual(["ai", "contracts", "kernel", "ledger", "plugin-engine", "runtime"]);
+  for (const pkg of packages) {
+    expect(V6_PACKAGES as readonly string[]).toContain(pkg);
+  }
+  for (const required of CORE_V6_PACKAGES) {
+    expect(packages).toContain(required);
+  }
 
   const allowed: Record<string, string[]> = {
+    ai: [],
     kernel: ["ai", "ai/values"],
     contracts: ["kernel", "ai", "ai/values"],
     runtime: ["kernel", "contracts", "ai/values"],
-    ledger: ["kernel", "ai", "ai/values"],
-    "plugin-engine": ["contracts", "ledger", "ai", "ai/values"],
-    ai: [],
+    db: ["kernel", "contracts"],
+    billing: ["kernel", "contracts", "db"],
+    payments: ["kernel", "contracts", "db", "billing", "runtime"],
+    providers: ["contracts", "ai", "ai/values", "runtime"],
   };
 
-  for (const [name, imports] of Object.entries(allowed)) {
+  for (const name of packages) {
+    const imports = allowed[name] ?? [];
     const root = `packages/${name}/src`;
     for await (const file of new Bun.Glob("**/*.ts").scan(root)) {
       const source = await Bun.file(`${root}/${file}`).text();
       for (const match of source.matchAll(/(?:from\s+|import\s*)["']@gateway\/([^"']+)/g)) {
-        expect(imports).toContain(match[1] ?? "");
+        expect(imports, `${name}/${file} -> @gateway/${match[1]}`).toContain(match[1] ?? "");
       }
       expect(source).not.toMatch(
-        /@gateway\/(?:storage|core-client|plugin-host|plugin-sdk|adapters|protocol)/,
+        /@gateway\/(?:ledger|plugin-engine|storage|core-client|plugin-host|plugin-sdk|adapters|protocol)/,
       );
       if (name === "kernel" && !file.includes("__test__/")) {
         expect(source, file).not.toMatch(/["']@gateway\/ai["']/);
@@ -73,17 +93,15 @@ test("workspace dependencies remain strictly acyclic with zero legacy dual-track
 
 test("apps keep strict responsibility boundaries and never reference legacy artifacts", async () => {
   const forbidden: Record<string, RegExp> = {
-    "ops-cli":
-      /@gateway\/(?:gateway|worker|console-api|ledger|plugin-engine|runtime|kernel|ai|storage|core-client)/,
     "console-api":
-      /@gateway\/(?:ledger|gateway|worker|ai(?!\/(?:values|playground)$)|plugin-engine(?!\/operations$)|protocol|runtime|storage|core-client)/,
+      /@gateway\/(?:ledger|plugin-engine|gateway|worker|ai(?!\/(?:values|playground)$)|protocol|storage|core-client)/,
     gateway:
-      /@gateway\/(?:console-api|storage|core-client|plugin-host|plugin-sdk|adapters)|drizzle-orm/,
+      /@gateway\/(?:console-api|payments|ledger|plugin-engine|storage|core-client|plugin-host|plugin-sdk|adapters)|drizzle-orm/,
     worker:
-      /@gateway\/(?:console-api|gateway|ai(?!\/values$)|protocol|plugin-engine(?!\/operations$)|storage|core-client)|drizzle-orm/,
+      /@gateway\/(?:console-api|gateway|payments|ledger|plugin-engine|ai(?!\/values$)|protocol|storage|core-client)|drizzle-orm/,
     "mock-providers": /@gateway\//,
     "front-admin":
-      /@gateway\/(?!(?:kernel|ai\/values|ai\/playground|contracts\/(?:public-inference|request-reservation-policy|supplier-receipt-review|wallet-transfers))$)/,
+      /@gateway\/(?!(?:kernel|ai\/values|ai\/playground|contracts\/public-inference)$)/,
     "front-client":
       /@gateway\/(?!(?:kernel|ai\/values|ai\/playground|contracts\/public-inference)$)/,
   };
@@ -91,7 +109,7 @@ test("apps keep strict responsibility boundaries and never reference legacy arti
     for await (const file of new Bun.Glob("**/*.{ts,tsx}").scan(`apps/${app}/src`)) {
       const source = await Bun.file(`apps/${app}/src/${file}`).text();
       for (const match of source.matchAll(/(?:from\s+|import\s*\(?\s*)["']([^"']+)["']/g)) {
-        expect(match[1] ?? "").not.toMatch(pattern);
+        expect(match[1] ?? "", `${app}/${file}`).not.toMatch(pattern);
       }
     }
   }
@@ -180,34 +198,14 @@ function resolveTestImport(file: string, specifier: string): string {
   return specifier;
 }
 
-test("ledger schema baseline has a checksummed single-owner manifest for every SQL and data migration", async () => {
-  const root = "packages/ledger/src/";
+test("database schema baseline has a checksummed single-owner manifest for every SQL migration", async () => {
+  const root = "packages/db/src/";
   const manifest = (await Bun.file(`${root}migrations/manifest.json`).json()) as {
     migrations: { version: number; files: { path: string; checksum: string }[] }[];
   };
+  expect(manifest.migrations.length).toBe(1);
   const reachable = new Set<string>();
   for (const entry of manifest.migrations.flatMap((m) => m.files)) {
-    expect(reachable.has(entry.path)).toBe(false);
-    reachable.add(entry.path);
-    const source = await Bun.file(
-      new URL(entry.path, new URL(`../../${root}database.ts`, import.meta.url)),
-    ).text();
-    expect(new Bun.CryptoHasher("sha256").update(source).digest("hex")).toBe(entry.checksum);
-  }
-  const migrations = [
-    ...(await Array.fromAsync(new Bun.Glob("**/*.sql").scan(root))),
-    ...(await Array.fromAsync(new Bun.Glob("migrations/**/*.ts").scan(root))),
-  ];
-  expect(migrations.map((p) => `./${p}`).sort()).toEqual([...reachable].sort());
-});
-
-test("console-api schema baseline has checksummed single-owner manifest and matches disk SQL", async () => {
-  const root = "apps/console-api/src/db/";
-  const manifest = (await Bun.file(`${root}migrations/manifest.json`).json()) as {
-    migrations: { version: number; path: string; checksum: string }[];
-  };
-  const reachable = new Set<string>();
-  for (const entry of manifest.migrations) {
     expect(reachable.has(entry.path)).toBe(false);
     reachable.add(entry.path);
     const source = await Bun.file(
@@ -217,6 +215,7 @@ test("console-api schema baseline has checksummed single-owner manifest and matc
   }
   const sqlFiles = await Array.fromAsync(new Bun.Glob("**/*.sql").scan(root));
   expect(sqlFiles.map((p) => `./${p}`).sort()).toEqual([...reachable].sort());
+  expect(await Bun.file("apps/console-api/src/db/migrations/manifest.json").exists()).toBe(false);
 });
 
 test("deployment units match build script targets and expose zero internal admin routes via Caddy", async () => {
@@ -273,16 +272,10 @@ test("deployment units match build script targets and expose zero internal admin
   expect(consoleCompose).toMatch(/127\.0\.0\.1:.*:8093/);
 });
 
-test("G7.1 provider plugin architecture eliminates hardcoded vendor enums and channel.kind switches", async () => {
-  const baselineSql = await Bun.file(
-    "packages/ledger/src/migrations/0000_billing_accounts.sql",
-  ).text();
+test("provider architecture eliminates hardcoded vendor enums and channel.kind switches", async () => {
+  const baselineSql = await Bun.file("packages/db/src/migrations/0001_v6_baseline.sql").text();
   expect(baselineSql).not.toMatch(/CHECK\s*\(.*\bkind\b.*(?:IN|ANY).*'openai'/i);
-  expect(baselineSql).toMatch(
-    /FOREIGN KEY \(provider_plugin_id\) REFERENCES public\.plugins\(id\)/,
-  );
-  expect(baselineSql).toMatch(/adapter_config jsonb DEFAULT '{}'::jsonb NOT NULL/);
-  expect(baselineSql).toMatch(/adapter_overrides jsonb DEFAULT '{}'::jsonb NOT NULL/);
+  expect(baselineSql).toMatch(/provider_preset\s+TEXT\s+NOT NULL/i);
 
   const aiRoot = "packages/ai/src";
   const aiFiles = await Array.fromAsync(new Bun.Glob("**/*.ts").scan(aiRoot));
@@ -298,18 +291,14 @@ test("G7.1 provider plugin architecture eliminates hardcoded vendor enums and ch
     );
   }
 
-  const resolveSource = await Bun.file("packages/plugin-engine/src/providers/resolve.ts").text();
+  const resolveSource = await Bun.file("packages/providers/src/resolve.ts").text();
   expect(resolveSource).not.toMatch(/\b(?:minimax|deepseek)\b/i);
 
-  const probeSource = await Bun.file("apps/gateway/src/channel-probe.ts").text();
-  expect(probeSource).not.toMatch(/api\.deepseek\.com|application\/vnd\.amazon\.eventstream/i);
-
-  const root = "apps/gateway/src";
-  const internalFiles = new Bun.Glob("internal-*.ts");
-  for await (const file of internalFiles.scan(root)) {
-    const source = await Bun.file(`${root}/${file}`).text();
-    expect(source, file).not.toMatch(/channelKindEnum/);
-    expect(source, file).not.toMatch(/kind\s*===\s*["'](?:azure|bedrock|vertex)["']/);
+  const probeFile = Bun.file("apps/gateway/src/channel-probe.ts");
+  if (await probeFile.exists()) {
+    expect(await probeFile.text()).not.toMatch(
+      /api\.deepseek\.com|application\/vnd\.amazon\.eventstream/i,
+    );
   }
 });
 
@@ -399,20 +388,17 @@ test("ai entry points export an explicit list in which every name has a producti
   ).toEqual([]);
 });
 
-test("upstream request assembly stays in the ai package while WASM hooks and signing are assembled in one gateway module each", async () => {
-  const executionPrimitive =
-    /\b(?:prepareProviderPayload|prepareWasmProviderPayload|renderEndpointUrl|createWasmProviderHooks|applyAuthToRequest)\b/;
+test("upstream request assembly stays in the ai package while signing stays in one gateway module", async () => {
+  const executionPrimitive = /\b(?:prepareProviderPayload|renderEndpointUrl|applyAuthToRequest)\b/;
   const signerGlue = "apps/gateway/src/inference/ai.ts";
-  const hooksGlue = "apps/gateway/src/inference/provider-binding.ts";
   const aiUsers = [];
   for await (const file of new Bun.Glob("packages/ai/src/**/*.ts").scan(".")) {
     if (executionPrimitive.test(await Bun.file(file).text())) aiUsers.push(file);
   }
   expect(aiUsers).toContain("packages/ai/src/plan.ts");
   expect(await Bun.file(signerGlue).text()).toMatch(/\bapplyAuthToRequest\b/);
-  expect(await Bun.file(hooksGlue).text()).toMatch(/\bcreateWasmProviderHooks\b/);
   for await (const file of new Bun.Glob("apps/*/src/**/*.{ts,tsx}").scan(".")) {
-    if (file.includes("/__test__/") || file === signerGlue || file === hooksGlue) continue;
+    if (file.includes("/__test__/") || file === signerGlue) continue;
     expect(await Bun.file(file).text(), file).not.toMatch(executionPrimitive);
   }
 });

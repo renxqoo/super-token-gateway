@@ -1,0 +1,14 @@
+{
+  "name": "@gateway/providers",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@gateway/contracts": "workspace:*",
+    "@gateway/ai": "workspace:*",
+    "@gateway/runtime": "workspace:*",
+    "zod": "4.6.7"
+  }
+}

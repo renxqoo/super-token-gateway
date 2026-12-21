@@ -1,0 +1,96 @@
+import { z } from "zod";
+import { settlementCurrencySchema } from "./billing.ts";
+
+export const userRoleSchema = z.enum(["USER", "SUPER_ADMIN"]);
+export const oauthProviderSchema = z.enum(["github", "google"]);
+export const sessionAudienceSchema = z.enum(["client", "admin"]);
+
+export const normalizedEmailSchema = z.string().trim().toLowerCase().pipe(z.email().max(254));
+
+export const safeReturnToSchema = z
+  .string()
+  .min(1)
+  .max(1024)
+  .regex(/^\/(?![/\\])/, "return_to must be a relative in-site path");
+
+export const emailRegisterInputSchema = z
+  .object({
+    email: normalizedEmailSchema,
+    password: z.string().min(8).max(128),
+    name: z.string().trim().min(1).max(120),
+    settlement_currency: settlementCurrencySchema.optional(),
+    referral_code: z.string().trim().min(1).max(64).optional(),
+  })
+  .strict();
+
+export type EmailRegisterInput = z.infer<typeof emailRegisterInputSchema>;
+
+export const emailLoginInputSchema = z
+  .object({
+    email: normalizedEmailSchema,
+    password: z.string().min(1).max(128),
+  })
+  .strict();
+
+export type EmailLoginInput = z.infer<typeof emailLoginInputSchema>;
+
+export const oauthStartQuerySchema = z
+  .object({
+    return_to: safeReturnToSchema.optional(),
+    referral_code: z.string().trim().min(1).max(64).optional(),
+  })
+  .strict();
+
+export type OAuthStartQuery = z.infer<typeof oauthStartQuerySchema>;
+
+export const oauthCallbackQuerySchema = z
+  .object({
+    code: z.string().min(1).max(2048),
+    state: z.string().min(16).max(256),
+  })
+  .strict();
+
+export type OAuthCallbackQuery = z.infer<typeof oauthCallbackQuerySchema>;
+
+export const authUserSchema = z
+  .object({
+    id: z.uuid(),
+    email: normalizedEmailSchema,
+    email_verified: z.boolean(),
+    name: z.string().max(120),
+    avatar_url: z.url().max(2048).nullable(),
+    role: userRoleSchema,
+    disabled: z.boolean(),
+    created_at: z.iso.datetime({ offset: true }),
+  })
+  .strict();
+
+export type AuthUserView = z.infer<typeof authUserSchema>;
+
+export const oauthAccountSummarySchema = z
+  .object({
+    id: z.uuid(),
+    provider: oauthProviderSchema,
+    email: normalizedEmailSchema,
+    created_at: z.iso.datetime({ offset: true }),
+  })
+  .strict();
+
+export const authSessionInfoSchema = z
+  .object({
+    id: z.uuid(),
+    audience: sessionAudienceSchema,
+    expires_at: z.iso.datetime({ offset: true }),
+    created_at: z.iso.datetime({ offset: true }),
+  })
+  .strict();
+
+export const authSessionResponseSchema = z
+  .object({
+    user: authUserSchema,
+    session: authSessionInfoSchema,
+    oauth_accounts: z.array(oauthAccountSummarySchema).optional(),
+  })
+  .strict();
+
+export type AuthSessionResponse = z.infer<typeof authSessionResponseSchema>;

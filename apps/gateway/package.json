@@ -13,7 +13,7 @@
     "@gateway/kernel": "workspace:*",
     "@gateway/db": "workspace:*",
     "@gateway/ai": "workspace:*",
-    "@gateway/plugin-engine": "workspace:*",
+    "@gateway/providers": "workspace:*",
     "@gateway/runtime": "workspace:*",
     "@gateway/worker": "workspace:*",
     "hono": "5.0.4",

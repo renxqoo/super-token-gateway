@@ -11,7 +11,7 @@
         "@gateway/db": "workspace:*",
         "@gateway/gateway": "workspace:*",
         "@gateway/kernel": "workspace:*",
-        "@gateway/plugin-engine": "workspace:*",
+        "@gateway/providers": "workspace:*",
         "@gateway/runtime": "workspace:*",
         "@gateway/worker": "workspace:*",
         "@types/bun": "1.5.0",
@@ -27,7 +27,7 @@
         "@gateway/ai": "workspace:*",
         "@gateway/contracts": "workspace:*",
         "@gateway/kernel": "workspace:*",
-        "@gateway/plugin-engine": "workspace:*",
+        "@gateway/providers": "workspace:*",
         "drizzle-orm": "0.45.4",
         "hono": "5.0.4",
         "zod": "4.6.7",
@@ -191,7 +191,7 @@
         "@gateway/contracts": "workspace:*",
         "@gateway/db": "workspace:*",
         "@gateway/kernel": "workspace:*",
-        "@gateway/plugin-engine": "workspace:*",
+        "@gateway/providers": "workspace:*",
         "@gateway/runtime": "workspace:*",
         "@gateway/worker": "workspace:*",
         "hono": "5.0.4",
@@ -210,7 +210,7 @@
         "@gateway/ai": "workspace:*",
         "@gateway/contracts": "workspace:*",
         "@gateway/db": "workspace:*",
-        "@gateway/plugin-engine": "workspace:*",
+        "@gateway/providers": "workspace:*",
         "@gateway/runtime": "workspace:*",
       },
     },
@@ -239,12 +239,13 @@
         "@gateway/ai": "workspace:*",
       },
     },
-    "packages/plugin-engine": {
-      "name": "@gateway/plugin-engine",
+    "packages/providers": {
+      "name": "@gateway/providers",
       "dependencies": {
         "@gateway/ai": "workspace:*",
         "@gateway/contracts": "workspace:*",
-        "@gateway/kernel": "workspace:*",
+        "@gateway/runtime": "workspace:*",
+        "zod": "4.6.7",
       },
     },
     "packages/runtime": {
@@ -403,7 +404,7 @@
 
     "@gateway/kernel": ["@gateway/kernel@workspace:packages/kernel"],
 
-    "@gateway/plugin-engine": ["@gateway/plugin-engine@workspace:packages/plugin-engine"],
+    "@gateway/providers": ["@gateway/providers@workspace:packages/providers"],
 
     "@gateway/runtime": ["@gateway/runtime@workspace:packages/runtime"],
 

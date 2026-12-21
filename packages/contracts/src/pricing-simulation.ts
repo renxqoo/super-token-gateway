@@ -1,7 +1,6 @@
 import { operations } from "@gateway/ai/values";
 import { z } from "zod";
-import { atomsSchema, currencySchema } from "./billing.ts";
-
+import { atomsSchema, settlementCurrencySchema } from "./billing.ts";
 import { usageSchema } from "./public.ts";
 
 const attrValueSchema = z.union([z.string().max(120), z.number().finite(), z.boolean()]);
@@ -21,12 +20,10 @@ export const simulatePricingSchema = z
   .object({
     model: z.string().min(1).max(150),
     operation: z.enum(operations),
-    currency: currencySchema,
+    currency: settlementCurrencySchema,
+    organization_id: z.uuid().optional(),
     route_id: z.uuid().optional(),
-    billing_account_id: z.uuid().optional(),
-    customer_group_id: z.string().min(1).max(120).optional(),
     channel_id: z.uuid().optional(),
-    upstream_account_id: z.uuid().optional(),
     rated_at: z.iso.datetime().optional(),
     execution_mode: z.enum(["SYNC", "BATCH"]).default("SYNC"),
     service_tier: z.string().min(1).max(64).optional(),

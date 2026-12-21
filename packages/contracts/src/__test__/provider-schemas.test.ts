@@ -359,16 +359,17 @@ test("model list probes belong to channels and providers and cannot be silently 
   }
 });
 
-test("routeAdapterOverridesSchema and previewProviderSchema enforce shared override and XOR constraints", () => {
-  const routeOverrides = routeAdapterOverridesSchema.parse({
-    tokenizer: { plugin_id: sampleUuid },
-  });
-  expect(routeOverrides.tokenizer).toEqual({ plugin_id: sampleUuid, mode: "shadow" });
+test("routeAdapterOverridesSchema rejects removed WASM tokenizer field and previewProviderSchema enforces XOR constraints", () => {
   expect(
     routeAdapterOverridesSchema.safeParse({
-      tokenizer: { plugin_id: "not-a-uuid", mode: "shadow" },
+      tokenizer: { plugin_id: sampleUuid, mode: "shadow" },
     }).success,
   ).toBe(false);
+  expect(
+    routeAdapterOverridesSchema.safeParse({
+      extra_headers: { "x-custom-route": "v6" },
+    }).success,
+  ).toBe(true);
 
   const validPreview = {
     provider: "openai",
@@ -381,6 +382,13 @@ test("routeAdapterOverridesSchema and previewProviderSchema enforce shared overr
     previewProviderSchema.safeParse({
       ...validPreview,
       adapter_version_id: sampleUuid,
+    }).success,
+  ).toBe(false);
+  expect(
+    previewProviderSchema.safeParse({
+      base_url: "https://api.example.test/v1",
+      upstream_model: "model-alpha",
+      probe_sample: true,
     }).success,
   ).toBe(false);
   expect(

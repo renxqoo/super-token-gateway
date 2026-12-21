@@ -34,14 +34,9 @@ import {
   providerErrorDiagnosticsSchema,
   requestRuleSchema,
   safeFieldPathSchema,
+  type ExactDiscriminatedUnionSchemaFor,
+  type ExactSchemaFor,
 } from "./provider-rule-schemas.ts";
-import type { ExactDiscriminatedUnionSchemaFor, ExactSchemaFor } from "./schema-parity.ts";
-
-type ChannelAdapterOverridesContract = ProviderAdapterOverrides & {
-  reconciliation_evidence_required?: boolean | undefined;
-  reconciliation_response_id_path?: string | undefined;
-  reconciliation_response_id_header?: string | undefined;
-};
 
 export const providerNameSchema = z.string().regex(/^[a-z0-9][a-z0-9_-]{1,63}$/);
 
@@ -533,34 +528,19 @@ const rawAdapterOverridesSchema = z
     messages_compat: messagesCompatSchema.optional(),
     binary_response: binaryResponseSchema.optional(),
     model_list_probe: modelListProbeSchema.optional(),
-    reconciliation_evidence_required: z.boolean().optional(),
-    reconciliation_response_id_path: safeFieldPathSchema.optional(),
-    reconciliation_response_id_header: z
-      .string()
-      .max(64)
-      .regex(/^(?:[A-Za-z0-9-]*-)?(?:request-id|requestid|correlation-id|trace-id)$/i)
-      .optional(),
   })
   .strict();
 
 const adapterOverridesSchema = rawAdapterOverridesSchema satisfies ExactSchemaFor<
-  ChannelAdapterOverridesContract,
+  ProviderAdapterOverrides,
   z.output<typeof rawAdapterOverridesSchema>
 >;
 
 export const channelAdapterConfigSchema = adapterOverridesSchema;
 
-export const routeAdapterOverridesSchema = adapterOverridesSchema
-  .omit({ model_list_probe: true })
-  .extend({
-    tokenizer: z
-      .object({
-        plugin_id: z.uuid(),
-        mode: z.enum(["shadow", "billing"]).default("shadow"),
-      })
-      .strict()
-      .optional(),
-  });
+export const routeAdapterOverridesSchema = adapterOverridesSchema.omit({
+  model_list_probe: true,
+});
 
 const rawAsyncTaskProviderConfigSchema = z
   .object({
@@ -665,8 +645,7 @@ export const completeDeclarativeProviderConfigSchema = declarativeProviderConfig
 
 export const previewProviderSchema = z
   .object({
-    provider: providerNameSchema.optional(),
-    adapter_version_id: z.uuid().optional(),
+    provider: providerNameSchema,
     base_url: z.url().max(1000),
     operation: z.enum(operations).default("chat"),
     upstream_model: z.string().min(1).max(200),
@@ -690,13 +669,6 @@ export const previewProviderSchema = z
       .optional(),
   })
   .strict()
-  .refine(
-    ({ provider, adapter_version_id }) =>
-      (provider !== undefined) !== (adapter_version_id !== undefined),
-    {
-      message: "Choose an adapter version or a built-in preview preset",
-    },
-  )
   .refine((body) => (body.client_body !== undefined) !== (body.probe_sample === true), {
     message: "Supply either client_body or probe_sample",
   })
