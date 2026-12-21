@@ -5,6 +5,7 @@ import {
   positiveAtomsSchema,
   settlementCurrencySchema,
 } from "./billing.ts";
+import { boundedCheckoutUrlSchema, boundedHttpUrlSchema } from "./url.ts";
 
 export const planBillingCycleSchema = z.enum(["MONTHLY", "YEARLY"]);
 export const planResetIntervalSchema = z.enum(["DAILY", "MONTHLY"]);
@@ -21,7 +22,7 @@ export const paymentOrderStatusSchema = z.enum([
   "EXPIRED",
 ]);
 export const paymentRefundKindSchema = z.enum(["REFUND", "CHARGEBACK"]);
-export const paymentRefundStatusSchema = z.enum(["SUCCEEDED", "FAILED"]);
+export const paymentRefundStatusSchema = z.enum(["PENDING", "SUCCEEDED", "FAILED"]);
 export const invoiceStatusSchema = z.enum(["ISSUED", "VOID"]);
 export const referralTriggerTypeSchema = z.enum(["FIRST_TOPUP", "TOPUP", "USAGE"]);
 
@@ -76,8 +77,8 @@ export const createSubscriptionCheckoutInputSchema = z
   .object({
     plan_id: z.uuid(),
     provider: paymentProviderSchema,
-    return_url: z.url().max(1024).optional(),
-    cancel_url: z.url().max(1024).optional(),
+    return_url: boundedHttpUrlSchema(1024).optional(),
+    cancel_url: boundedHttpUrlSchema(1024).optional(),
   })
   .strict();
 
@@ -109,8 +110,8 @@ export const createTopupOrderInputSchema = z
     provider: paymentProviderSchema,
     fiat_currency: fiatCurrencySchema,
     fiat_amount_cents: z.number().int().min(1).max(1_000_000_000),
-    return_url: z.url().max(1024).optional(),
-    cancel_url: z.url().max(1024).optional(),
+    return_url: boundedHttpUrlSchema(1024).optional(),
+    cancel_url: boundedHttpUrlSchema(1024).optional(),
   })
   .strict();
 
@@ -132,7 +133,7 @@ export const paymentOrderSchema = z
     refunded_fiat_cents: z.number().int().min(0),
     refunded_credit_atoms: atomsSchema,
     status: paymentOrderStatusSchema,
-    checkout_url: z.url().max(2048).nullable(),
+    checkout_url: boundedCheckoutUrlSchema(2048).nullable(),
     paid_at: z.iso.datetime({ offset: true }).nullable(),
     created_at: z.iso.datetime({ offset: true }),
   })
@@ -169,6 +170,7 @@ export const createPaymentRefundInputSchema = z
     fiat_cents: z.number().int().min(1).max(1_000_000_000),
     kind: paymentRefundKindSchema.default("REFUND"),
     reason: z.string().trim().min(1).max(500),
+    idempotency_key: z.string().trim().min(8).max(128),
   })
   .strict();
 
@@ -214,7 +216,7 @@ export const invoiceSchema = z
     amount_cents: z.number().int().min(0),
     status: invoiceStatusSchema,
     billing_profile: billingProfileSchema,
-    external_pdf_url: z.url().max(2048).nullable(),
+    external_pdf_url: boundedHttpUrlSchema(2048).nullable(),
     issued_at: z.iso.datetime({ offset: true }),
   })
   .strict();

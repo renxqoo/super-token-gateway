@@ -237,6 +237,7 @@ describe("Stripe payment adapter", () => {
           object: {
             id: "dp_001",
             amount: 2500,
+            currency: "usd",
             payment_intent: "pi_001",
             metadata: { order_id: ORDER_ID },
           },
@@ -255,6 +256,7 @@ describe("Stripe payment adapter", () => {
       externalOrderId: "pi_001",
       externalRefundId: "dp_001",
       fiatCents: 2500,
+      fiatCurrency: "USD",
     });
 
     const cancelBody = new TextEncoder().encode(
@@ -616,6 +618,7 @@ describe("WeChat Pay v3 adapter", () => {
       externalOrderId: "4200002400123456789",
       externalRefundId: "50300000001",
       fiatCents: 3600,
+      fiatCurrency: "CNY",
     });
   });
 });

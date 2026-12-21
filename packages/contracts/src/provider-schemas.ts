@@ -1,3 +1,4 @@
+import { boundedHttpUrlSchema } from "./url.ts";
 import { z } from "zod";
 import {
   operations,
@@ -646,7 +647,7 @@ export const completeDeclarativeProviderConfigSchema = declarativeProviderConfig
 export const previewProviderSchema = z
   .object({
     provider: providerNameSchema,
-    base_url: z.url().max(1000),
+    base_url: boundedHttpUrlSchema(1000),
     operation: z.enum(operations).default("chat"),
     upstream_model: z.string().min(1).max(200),
     stream: z.boolean().default(false),

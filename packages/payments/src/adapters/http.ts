@@ -1,5 +1,5 @@
 import { timingSafeEqual } from "node:crypto";
-import { UpstreamPreDispatchError } from "@gateway/contracts";
+import { UpstreamPreDispatchError, hasControlChar } from "@gateway/contracts";
 import type { FiatCurrency } from "@gateway/db";
 import { safeFetch } from "@gateway/runtime";
 import { type HttpClientOptions, failPayment } from "../types.ts";
@@ -9,13 +9,27 @@ const HEX_RE = /^[0-9a-f]+$/i;
 
 export const cmpAscii = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
 
-export function canonicalSignString(params: Readonly<Record<string, string>>): string {
-  return Object.keys(params)
-    .filter((k) => k !== "sign" && k !== "sign_type" && (params[k] ?? "") !== "")
-    .sort(cmpAscii)
-    .map((k) => `${k}=${params[k]!}`)
-    .join("&");
+function isAllowedUrl(raw: string, allowWeixin: boolean): boolean {
+  if (hasControlChar(raw)) return false;
+  try {
+    const p = new URL(raw).protocol.toLowerCase();
+    return p === "http:" || p === "https:" || (allowWeixin && p === "weixin:");
+  } catch {
+    return false;
+  }
 }
+
+export const assertSafeUrl = (raw: string, allowWeixin = false): string =>
+  isAllowedUrl(raw, allowWeixin) ? raw : failPayment("INVALID_URL", "Disallowed or malformed URL");
+export const sanitizeHttpUrl = (raw: string | undefined): string | undefined =>
+  raw && isAllowedUrl(raw, false) ? raw : undefined;
+
+export const canonicalSignString = (p: Readonly<Record<string, string>>, keepType = false) =>
+  Object.keys(p)
+    .filter((k) => k !== "sign" && (keepType || k !== "sign_type") && (p[k] ?? "") !== "")
+    .sort(cmpAscii)
+    .map((k) => `${k}=${p[k]!}`)
+    .join("&");
 
 export function buildSignedUrl(base: string, params: Readonly<Record<string, string>>): string {
   const url = new URL(base);
@@ -71,27 +85,18 @@ export function parseJsonRecord(raw: string, label: string): Record<string, unkn
 
 export const asRecord = (v: unknown): Record<string, unknown> | undefined =>
   v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : undefined;
-
 export const nonEmptyStr = (v: unknown): string | undefined =>
   typeof v === "string" && v.trim().length > 0 ? v.trim() : undefined;
-
 export const requireNonEmptyStr = (v: unknown, f: string): string =>
   nonEmptyStr(v) ?? failPayment("INVALID_WEBHOOK_PAYLOAD", `Missing ${f}`);
-
 export function requirePosInt(v: unknown, f: string): number {
   if (typeof v === "number" && Number.isSafeInteger(v) && v > 0) return v;
   failPayment("INVALID_WEBHOOK_PAYLOAD", `Invalid positive integer ${f}`);
 }
+export const parseUrlEncodedBody = (rawBody: Uint8Array): Record<string, string> =>
+  Object.fromEntries(new URLSearchParams(new TextDecoder().decode(rawBody)).entries());
 
-export function parseUrlEncodedBody(rawBody: Uint8Array): Record<string, string> {
-  return Object.fromEntries(new URLSearchParams(new TextDecoder().decode(rawBody)).entries());
-}
-
-export async function paymentFetch(
-  url: URL,
-  init: RequestInit,
-  opts?: HttpClientOptions,
-): Promise<Response> {
+export async function paymentFetch(url: URL, init: RequestInit, opts?: HttpClientOptions) {
   const merged = init.signal
     ? init
     : { ...init, signal: AbortSignal.timeout(opts?.timeoutMs ?? 10_000) };

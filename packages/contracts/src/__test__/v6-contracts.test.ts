@@ -4,17 +4,22 @@ import {
   adminWalletAdjustInputSchema,
   adminWalletGrantInputSchema,
   authSessionResponseSchema,
+  checkoutUrlSchema,
   createApiKeyInputSchema,
   createChannelInputSchema,
   createOrganizationInputSchema,
+  createPaymentRefundInputSchema,
   createPlanInputSchema,
   createTopupOrderInputSchema,
   emailLoginInputSchema,
   emailRegisterInputSchema,
+  httpUrlSchema,
+  invoiceSchema,
   oauthCallbackQuerySchema,
   oauthStartQuerySchema,
   orgInvitationSchema,
   paymentOrderSchema,
+  paymentRefundStatusSchema,
   pricingSyncPreviewResponseSchema,
   quickstartBootstrapInputSchema,
   redeemCodeSchema,
@@ -473,6 +478,65 @@ describe("v6 billing & commerce contracts", () => {
         clawed_back_atoms: "500",
         wallet_grant_id: GRANT_ID,
         created_at: NOW,
+      }).success,
+    ).toBe(true);
+  });
+
+  test("R2 security regressions: control-char return_to (H1), unsafe URL schemes (H4), and refund PENDING + idempotency_key (C3)", () => {
+    for (const bad of ["/\t/evil.com", "/\n/evil.com", "/\r/evil.com", "/foo\x00bar"]) {
+      expect(safeReturnToSchema.safeParse(bad).success, bad).toBe(false);
+    }
+    for (const badUrl of [
+      "javascript:alert(1)",
+      "JAVASCRIPT:alert(1)",
+      "data:text/html,<script>alert(1)</script>",
+      "file:///etc/passwd",
+      "https://example.com/\nfoo",
+    ]) {
+      expect(httpUrlSchema.safeParse(badUrl).success, badUrl).toBe(false);
+      expect(checkoutUrlSchema.safeParse(badUrl).success, badUrl).toBe(false);
+    }
+    expect(httpUrlSchema.safeParse("https://example.com/ok").success).toBe(true);
+    expect(httpUrlSchema.safeParse("weixin://wxpay/bizpayurl?pr=123").success).toBe(false);
+    expect(checkoutUrlSchema.safeParse("weixin://wxpay/bizpayurl?pr=123").success).toBe(true);
+    expect(
+      createTopupOrderInputSchema.safeParse({
+        provider: "stripe",
+        fiat_currency: "USD",
+        fiat_amount_cents: 1000,
+        return_url: "javascript:alert(1)",
+      }).success,
+    ).toBe(false);
+    expect(
+      invoiceSchema.safeParse({
+        id: CHARGE_ID,
+        organization_id: ORG_ID,
+        payment_order_id: GRANT_ID,
+        invoice_number: "INV-202612-ABCDEF01",
+        currency: "USD",
+        amount_cents: 1000,
+        status: "ISSUED",
+        billing_profile: {},
+        external_pdf_url: "javascript:alert(1)",
+        issued_at: NOW,
+      }).success,
+    ).toBe(false);
+    expect(paymentRefundStatusSchema.safeParse("PENDING").success).toBe(true);
+    expect(
+      createPaymentRefundInputSchema.safeParse({
+        payment_order_id: CHARGE_ID,
+        fiat_cents: 500,
+        kind: "REFUND",
+        reason: "duplicate charge",
+      }).success,
+    ).toBe(false);
+    expect(
+      createPaymentRefundInputSchema.safeParse({
+        payment_order_id: CHARGE_ID,
+        fiat_cents: 500,
+        kind: "REFUND",
+        reason: "duplicate charge",
+        idempotency_key: "refund-idem-key-1234",
       }).success,
     ).toBe(true);
   });

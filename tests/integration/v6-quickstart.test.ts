@@ -557,6 +557,76 @@ describe("Dimension A2, E1, E3: 60s Quickstart, Pricing Sync, Payment Webhooks, 
     expect(playgroundRes.status).toBe(200);
     expect(playgroundRes.headers.get("x-playground-latency-ms")).toBeTruthy();
 
+    const adminPgUnauth = await fetch(`${adminOrigin}/admin/v1/playground/completions`, {
+      method: "POST",
+      headers: {
+        origin: adminOrigin,
+        "sec-fetch-site": "same-origin",
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        protocol: "chat",
+        model: "gpt-4o-mini",
+        api_key: devApiKey,
+        body: { messages: [{ role: "user", content: "unauth" }] },
+      }),
+    });
+    expect(adminPgUnauth.status).toBe(401);
+    expect(adminPgUnauth.headers.has("x-playground-latency-ms")).toBe(false);
+
+    const adminPgBadPath = await fetch(`${adminOrigin}/admin/v1/playground/completions`, {
+      method: "POST",
+      headers: {
+        cookie: adminCookie,
+        origin: adminOrigin,
+        "sec-fetch-site": "same-origin",
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        path: "/v1beta/models/%2e%2e/%2e%2e/metrics",
+        api_key: devApiKey,
+        body: {},
+      }),
+    });
+    expect(adminPgBadPath.status).toBe(400);
+
+    const adminPgRes = await fetch(`${adminOrigin}/admin/v1/playground/completions`, {
+      method: "POST",
+      headers: {
+        cookie: adminCookie,
+        origin: adminOrigin,
+        "sec-fetch-site": "same-origin",
+        "content-type": "application/json",
+      },
+      body: JSON.stringify({
+        protocol: "chat",
+        model: "gpt-4o-mini",
+        api_key: devApiKey,
+        stream: false,
+        body: { messages: [{ role: "user", content: "hello via admin playground" }] },
+      }),
+    });
+    expect(adminPgRes.status).toBe(200);
+    expect(adminPgRes.headers.get("x-playground-latency-ms")).toBeTruthy();
+
+    const [paidOrder] = await db<{ id: string }[]>`
+      SELECT id FROM public.payment_orders WHERE organization_id = ${devOrgId}::uuid AND status = 'PAID' LIMIT 1
+    `;
+    const missingIdemRefund = await fetch(
+      `${adminOrigin}/admin/v1/orders/${paidOrder!.id}/refund`,
+      {
+        method: "POST",
+        headers: {
+          cookie: adminCookie,
+          origin: adminOrigin,
+          "sec-fetch-site": "same-origin",
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({ fiat_cents: 100, kind: "REFUND", reason: "missing key" }),
+      },
+    );
+    expect(missingIdemRefund.status).toBe(400);
+
     const chargeRow = await waitFor(async () => {
       const [row] = await db<{ id: string; customer_cost_atoms: string }[]>`
         SELECT id, customer_cost_atoms::text

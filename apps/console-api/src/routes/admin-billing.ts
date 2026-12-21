@@ -47,6 +47,7 @@ const adminOrderRefundBodySchema = z
     fiat_cents: z.number().int().min(1).max(1_000_000_000),
     kind: paymentRefundKindSchema.default("REFUND"),
     reason: z.string().trim().min(1).max(500),
+    idempotency_key: z.string().trim().min(8).max(128),
     external_refund_id: z.string().trim().min(1).max(256).optional(),
   })
   .strict();
@@ -145,6 +146,7 @@ export function registerAdminBillingRoutes(app: Hono<ConsoleEnv>, deps: ConsoleD
       fiatCents: input.fiat_cents,
       kind: input.kind,
       reason: input.reason,
+      idempotencyKey: input.idempotency_key,
       externalRefundId: input.external_refund_id,
     });
     await writeAuditLog(deps.db, {
@@ -158,6 +160,7 @@ export function registerAdminBillingRoutes(app: Hono<ConsoleEnv>, deps: ConsoleD
         credit_atoms: refunded.creditAtoms.toString(),
         bonus_clawback_atoms: refunded.bonusClawbackAtoms.toString(),
         referral_clawback_atoms: refunded.referralClawbackAtoms.toString(),
+        idempotency_key: input.idempotency_key,
         external_refund_id: refunded.externalRefundId,
         order_status: refunded.orderStatus,
         reason: input.reason,

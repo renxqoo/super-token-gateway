@@ -2,6 +2,7 @@ import { z } from "zod";
 import { atomsSchema, settlementCurrencySchema } from "./billing.ts";
 import { providerNameSchema } from "./provider-schemas.ts";
 import { channelRoutingPolicySchema } from "./routing-health.ts";
+import { boundedHttpUrlSchema } from "./url.ts";
 
 export const channelSoftBudgetWindowSchema = z.enum(["DAILY", "MONTHLY"]);
 export const pricingSourceSchema = z.enum(["MANUAL", "SYNC"]);
@@ -33,7 +34,7 @@ export const createChannelInputSchema = z
   .object({
     name: z.string().trim().min(1).max(120),
     provider_preset: providerNameSchema,
-    base_url: z.url().max(1000),
+    base_url: boundedHttpUrlSchema(1000),
     routing_policy: channelRoutingPolicySchema.optional(),
     cost_multiplier_bps: z.number().int().min(1).max(1_000_000).default(10_000),
     soft_budget_usd_atoms: atomsSchema.nullable().optional(),
@@ -63,7 +64,7 @@ export const updateChannelInputSchema = z
   .object({
     name: z.string().trim().min(1).max(120).optional(),
     provider_preset: providerNameSchema.optional(),
-    base_url: z.url().max(1000).optional(),
+    base_url: boundedHttpUrlSchema(1000).optional(),
     routing_policy: channelRoutingPolicySchema.optional(),
     cost_multiplier_bps: z.number().int().min(1).max(1_000_000).optional(),
     soft_budget_usd_atoms: atomsSchema.nullable().optional(),
@@ -95,7 +96,7 @@ export const channelSchema = z
     id: z.uuid(),
     name: z.string().min(1).max(120),
     provider_preset: providerNameSchema,
-    base_url: z.url().max(1000),
+    base_url: boundedHttpUrlSchema(1000),
     routing_policy: channelRoutingPolicySchema,
     cost_multiplier_bps: z.number().int().min(1),
     soft_budget_usd_atoms: atomsSchema.nullable(),
@@ -257,7 +258,7 @@ export const pricingSyncDiffStatusSchema = z.enum(["added", "updated", "unchange
 export const pricingSyncPreviewInputSchema = z
   .object({
     source: pricingSyncProviderSchema,
-    catalog_url: z.url().max(1000).optional(),
+    catalog_url: boundedHttpUrlSchema(1000).optional(),
     markup_bps: z.number().int().min(0).max(1_000_000).default(0),
     model_ids: z.array(z.string().trim().min(1).max(150)).max(500).optional(),
   })
@@ -336,7 +337,7 @@ export const quickstartBootstrapInputSchema = z
   .object({
     channel_name: z.string().trim().min(1).max(120),
     provider_preset: providerNameSchema,
-    base_url: z.url().max(1000).optional(),
+    base_url: boundedHttpUrlSchema(1000).optional(),
     api_key: z.string().min(1).max(4096),
     key_label: z.string().trim().min(1).max(120).default("primary"),
     models: z.array(quickstartModelSeedSchema).min(1).max(50),

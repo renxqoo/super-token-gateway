@@ -12,6 +12,7 @@ export * from "./public.ts";
 export * from "./routing-health.ts";
 export * from "./routing-operations.ts";
 export * from "./transport.ts";
+export * from "./url.ts";
 export { headerNameSchema, headerValueSchema } from "./provider-rule-schemas.ts";
 export {
   channelAdapterConfigSchema,

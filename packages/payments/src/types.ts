@@ -1,17 +1,13 @@
-import type {
-  FiatCurrency,
-  PaymentOrderKind,
-  PaymentOrderStatus,
-  PaymentProvider,
-  PlanBillingCycle,
-  ReferralTriggerType,
-} from "@gateway/db";
+import type * as DB from "@gateway/db";
 import { DomainError, type SettlementCurrency } from "@gateway/kernel";
 
 type U<T> = T | undefined;
 type NU<T> = T | null | undefined;
-type R<K extends string, V> = Record<K, V>;
-type PR<K extends string, V> = Partial<Record<K, V>>;
+type OptUrl = PR<"returnUrl" | "cancelUrl" | "notifyUrl", U<string>>;
+type HttpOpt = { http?: U<HttpClientOptions> };
+type TimeOpt = { toleranceSec?: U<number>; nowSec?: U<() => number> };
+export type R<K extends string, V> = Record<K, V>;
+export type PR<K extends string, V> = Partial<Record<K, V | undefined>>;
 
 export class PaymentError extends DomainError {
   constructor(
@@ -43,13 +39,13 @@ export type PaymentAckResponse = {
   readonly body: string;
 };
 export type CheckoutPlanInfo = R<"id" | "code" | "name", string> & {
-  billingCycle: PlanBillingCycle;
+  billingCycle: DB.PlanBillingCycle;
   stripePriceId?: NU<string>;
 };
 export type CreateCheckoutInput = R<"orderId" | "organizationId" | "description", string> &
-  PR<"returnUrl" | "cancelUrl" | "notifyUrl", U<string>> & {
-    kind: PaymentOrderKind;
-    fiatCurrency: FiatCurrency;
+  OptUrl & {
+    kind: DB.PaymentOrderKind;
+    fiatCurrency: DB.FiatCurrency;
     fiatAmountCents: number;
     plan?: U<CheckoutPlanInfo>;
   };
@@ -59,40 +55,42 @@ export type CreateCheckoutResult = {
   raw?: U<Record<string, unknown>>;
 };
 export type RefundCheckoutInput = R<"orderId" | "externalOrderId" | "refundRequestId", string> &
-  R<"fiatCents" | "totalFiatCents", number> & { fiatCurrency: FiatCurrency; reason?: U<string> };
+  R<"fiatCents" | "totalFiatCents", number> & { fiatCurrency: DB.FiatCurrency; reason?: U<string> };
 export type RefundCheckoutResult = { externalRefundId: string; status: "SUCCEEDED" | "PENDING" };
 
 export type VerifiedWebhookEvent =
   | (R<"orderId" | "externalId", string> &
       PR<"externalSubscriptionId" | "externalInvoicePdfUrl", U<string>> & {
         type: "order.paid";
-        provider: PaymentProvider;
-        fiatCurrency: FiatCurrency;
+        provider: DB.PaymentProvider;
+        fiatCurrency: DB.FiatCurrency;
         fiatAmountCents: number;
       })
   | (PR<"externalId" | "reason", U<string>> & {
       type: "order.failed";
-      provider: PaymentProvider;
+      provider: DB.PaymentProvider;
       orderId: string;
     })
   | (PR<"orderId" | "externalOrderId", U<string>> & {
       type: "order.refunded" | "order.chargeback";
-      provider: PaymentProvider;
+      provider: DB.PaymentProvider;
       externalRefundId: string;
       fiatCents: number;
+      fiatCurrency: DB.FiatCurrency;
+      isCumulative?: U<boolean>;
     })
   | (R<"externalSubscriptionId" | "externalInvoiceId" | "periodStart" | "periodEnd", string> & {
       type: "subscription.renewed";
-      provider: PaymentProvider;
+      provider: DB.PaymentProvider;
       externalInvoicePdfUrl?: U<string>;
     })
   | (R<"externalSubscriptionId" | "eventId", string> & {
       type: "subscription.cancelled" | "subscription.payment_failed";
-      provider: PaymentProvider;
+      provider: DB.PaymentProvider;
     });
 
 export interface PaymentAdapter {
-  readonly provider: PaymentProvider;
+  readonly provider: DB.PaymentProvider;
   readonly ackResponse: PaymentAckResponse;
   createCheckout(input: CreateCheckoutInput): Promise<CreateCheckoutResult>;
   verifyWebhook(rawBody: Uint8Array, headers: Headers): Promise<VerifiedWebhookEvent | null>;
@@ -100,32 +98,31 @@ export interface PaymentAdapter {
   getInvoiceUrl?(externalId: string): Promise<string | null>;
 }
 
-export type StripeAdapterConfig = R<"secretKey" | "webhookSecret", string> & {
-  apiBaseUrl?: U<string>;
-  toleranceSec?: U<number>;
-  nowSec?: U<() => number>;
-  http?: U<HttpClientOptions>;
-};
+export type StripeAdapterConfig = R<"secretKey" | "webhookSecret", string> &
+  HttpOpt &
+  TimeOpt & { apiBaseUrl?: U<string> };
 export type AlipayAdapterConfig = R<
   "appId" | "sellerId" | "privateKeyPem" | "alipayPublicKeyPem",
   string
 > &
-  PR<"gatewayUrl" | "notifyUrl" | "returnUrl", U<string>> & { http?: U<HttpClientOptions> };
+  PR<"gatewayUrl" | "notifyUrl" | "returnUrl", U<string>> &
+  HttpOpt;
 export type WechatAdapterConfig = R<
   "appId" | "mchId" | "merchantSerialNo" | "merchantPrivateKeyPem" | "apiV3Key",
   string
-> & {
-  platformPublicKeys: Readonly<Record<string, string>>;
-  refreshPlatformKeys?: U<() => Promise<Readonly<Record<string, string>>>>;
-  apiBaseUrl?: U<string>;
-  notifyUrl?: U<string>;
-  tradeType?: U<"native" | "h5">;
-  toleranceSec?: U<number>;
-  nowSec?: U<() => number>;
-  http?: U<HttpClientOptions>;
-};
+> &
+  HttpOpt &
+  TimeOpt & {
+    platformPublicKeys: Readonly<Record<string, string>>;
+    refreshPlatformKeys?: U<() => Promise<Readonly<Record<string, string>>>>;
+    refreshCooldownSec?: U<number>;
+    apiBaseUrl?: U<string>;
+    notifyUrl?: U<string>;
+    tradeType?: U<"native" | "h5">;
+  };
 export type EpayAdapterConfig = R<"apiBaseUrl" | "merchantId" | "merchantKey", string> &
-  PR<"paymentType" | "notifyUrl" | "returnUrl", U<string>> & { http?: U<HttpClientOptions> };
+  PR<"paymentType" | "notifyUrl" | "returnUrl", U<string>> &
+  HttpOpt;
 export type CommerceSettings = {
   pointsPerUsd: bigint;
   referralRateBps: number;
@@ -137,10 +134,10 @@ export type WebhookProcessResult = PR<"orderId" | "refundId" | "subscriptionId",
     applied: boolean;
     eventType: VerifiedWebhookEvent["type"] | null;
     ack: PaymentAckResponse;
-    orderStatus?: U<PaymentOrderStatus>;
+    orderStatus?: U<DB.PaymentOrderStatus>;
   };
 export type TriggerReferralRewardInput = R<"refereeOrgId" | "triggerId", string> & {
-  triggerType: ReferralTriggerType;
+  triggerType: DB.ReferralTriggerType;
   baseAtoms: bigint;
   sourceCurrency?: U<SettlementCurrency>;
   referrerOrgId?: U<string>;

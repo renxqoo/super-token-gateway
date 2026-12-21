@@ -22,8 +22,10 @@ import {
   clearHostOnlyCookie,
   createSessionMiddleware,
   createSessionRecord,
+  getDummyPasswordHash,
   getSessionCookieName,
   hashPassword,
+  revokePriorSessionCookie,
   verifyPassword,
 } from "../security.ts";
 
@@ -119,6 +121,12 @@ export function registerClientAuthRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDep
         FROM public.organizations
         WHERE id = ${createdOrg.id}::uuid
       `;
+      await revokePriorSessionCookie({
+        sql: tx,
+        config: deps.config,
+        audience: "client",
+        cookieHeader: c.req.header("cookie"),
+      });
       const sessionResult = await createSessionRecord({
         sql: tx,
         config: deps.config,
@@ -164,16 +172,20 @@ export function registerClientAuthRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDep
       FROM public.users
       WHERE email = ${input.email}
     `;
-    if (!row || !row.password_hash) {
-      throw new GatewayError(401, "invalid_credentials", "Invalid email or password");
-    }
-    const valid = await verifyPassword(input.password, row.password_hash);
-    if (!valid) {
+    const hashToVerify = row?.password_hash ?? (await getDummyPasswordHash());
+    const valid = await verifyPassword(input.password, hashToVerify);
+    if (!row || !row.password_hash || !valid) {
       throw new GatewayError(401, "invalid_credentials", "Invalid email or password");
     }
     if (row.disabled) {
       throw new GatewayError(403, "account_disabled", "User account is disabled");
     }
+    await revokePriorSessionCookie({
+      sql: deps.db,
+      config: deps.config,
+      audience: "client",
+      cookieHeader: c.req.header("cookie"),
+    });
     const sessionResult = await createSessionRecord({
       sql: deps.db,
       config: deps.config,

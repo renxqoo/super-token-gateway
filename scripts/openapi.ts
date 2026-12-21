@@ -68,6 +68,7 @@ const publicClientRoutes = new Set<string>([
   "GET /api/v1/auth/oauth/:provider/callback",
   "GET /api/v1/models",
   "GET /api/v1/plans",
+  "GET /api/v1/webhooks/payments/epay",
   "POST /api/v1/webhooks/payments/:provider",
 ]);
 const publicAdminRoutes = new Set<string>([
@@ -186,7 +187,10 @@ function buildOperation(
       },
       default: jsonError,
     };
-  } else if (path === "/api/v1/webhooks/payments/:provider") {
+  } else if (
+    path === "/api/v1/webhooks/payments/:provider" ||
+    path === "/api/v1/webhooks/payments/epay"
+  ) {
     responses = {
       "200": {
         description: "Provider webhook acknowledgement",
@@ -201,7 +205,11 @@ function buildOperation(
     const responseContent: Record<string, unknown> = {
       "application/json": { schema: jsonObject },
     };
-    if (inference || path === "/api/v1/orgs/:orgId/playground/proxy") {
+    if (
+      inference ||
+      path === "/api/v1/orgs/:orgId/playground/proxy" ||
+      path === "/admin/v1/playground/completions"
+    ) {
       responseContent["text/event-stream"] = { schema: { type: "string" } };
     }
     responses = {

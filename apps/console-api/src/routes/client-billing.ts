@@ -70,6 +70,16 @@ type MarketplaceModelRow = {
   route_count: string;
 };
 
+type CustomerUsageChargeView = Omit<
+  UsageChargeView,
+  "channel_id" | "channel_key_id" | "supplier_cost_usd_atoms"
+>;
+
+type CustomerUsageDailyRollupView = Omit<
+  UsageDailyRollupView,
+  "channel_id" | "supplier_cost_usd_atoms"
+>;
+
 function defaultUtcDateRange(days: number): { from: string; to: string } {
   const now = new Date();
   const to = now.toISOString().slice(0, 10);
@@ -264,7 +274,7 @@ export function registerClientBillingRoutes(app: Hono<ConsoleEnv>, deps: Console
       throw new GatewayError(400, "invalid_date_range", "Usage query range cannot exceed 93 days");
     }
 
-    const rows = await deps.db<UsageChargeView[]>`
+    const rows = await deps.db<CustomerUsageChargeView[]>`
       SELECT
         id,
         request_id,
@@ -272,8 +282,6 @@ export function registerClientBillingRoutes(app: Hono<ConsoleEnv>, deps: Console
         organization_id,
         api_key_id,
         model_id,
-        channel_id,
-        channel_key_id,
         operation,
         status,
         input_tokens::text,
@@ -289,7 +297,6 @@ export function registerClientBillingRoutes(app: Hono<ConsoleEnv>, deps: Console
         grant_deducted_atoms::text,
         cash_deducted_atoms::text,
         refunded_atoms::text,
-        supplier_cost_usd_atoms::text,
         fx_rate_snapshot::text,
         latency_ms,
         ttft_ms,
@@ -328,29 +335,28 @@ export function registerClientBillingRoutes(app: Hono<ConsoleEnv>, deps: Console
     const from = query.from ?? defaults.from;
     const to = query.to ?? defaults.to;
 
-    const rows = await deps.db<UsageDailyRollupView[]>`
+    const rows = await deps.db<CustomerUsageDailyRollupView[]>`
       SELECT
         to_char(day, 'YYYY-MM-DD') AS day,
         organization_id,
         api_key_id,
         model_id,
-        channel_id,
         customer_currency,
-        request_count::text,
-        error_count::text,
-        input_tokens::text,
-        output_tokens::text,
-        cache_read_tokens::text,
-        reasoning_tokens::text,
-        customer_cost_atoms::text,
-        refunded_atoms::text,
-        supplier_cost_usd_atoms::text
+        sum(request_count)::text AS request_count,
+        sum(error_count)::text AS error_count,
+        sum(input_tokens)::text AS input_tokens,
+        sum(output_tokens)::text AS output_tokens,
+        sum(cache_read_tokens)::text AS cache_read_tokens,
+        sum(reasoning_tokens)::text AS reasoning_tokens,
+        sum(customer_cost_atoms)::text AS customer_cost_atoms,
+        sum(refunded_atoms)::text AS refunded_atoms
       FROM public.usage_daily_rollups
       WHERE organization_id = ${orgId}::uuid
         AND day >= ${from}::date
         AND day <= ${to}::date
         AND (${query.model_id ?? null}::uuid IS NULL OR model_id = ${query.model_id ?? null}::uuid)
         AND (${query.api_key_id ?? null}::uuid IS NULL OR api_key_id = ${query.api_key_id ?? null}::uuid)
+      GROUP BY day, organization_id, api_key_id, model_id, customer_currency
       ORDER BY day DESC, model_id ASC
     `;
 

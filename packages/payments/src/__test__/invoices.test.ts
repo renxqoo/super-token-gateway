@@ -9,6 +9,11 @@ describe("Safe RFC-4180 CSV serialization and formula-injection neutralization",
     expect(sanitizeCsvCell("@IMPORTXML()")).toBe("'@IMPORTXML()");
     expect(sanitizeCsvCell("\t=1+1")).toBe("'\t=1+1");
     expect(sanitizeCsvCell("\r=1+1")).toBe(`"'\r=1+1"`);
+    expect(sanitizeCsvCell(" =SUM(1,2)")).toBe(`"' =SUM(1,2)"`);
+    expect(sanitizeCsvCell(" =SUM(A1:A2)")).toBe("' =SUM(A1:A2)");
+    expect(sanitizeCsvCell("  +CMD")).toBe("'  +CMD");
+    expect(sanitizeCsvCell("\n=1+1")).toBe(`"'\n=1+1"`);
+    expect(sanitizeCsvCell("\x00-1")).toBe("'\x00-1");
     expect(sanitizeCsvCell('=HYPERLINK("http://evil","click")')).toBe(
       `"'=HYPERLINK(""http://evil"",""click"")"`,
     );

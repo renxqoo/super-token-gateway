@@ -626,7 +626,7 @@ CREATE TABLE public.payment_refunds (
   CONSTRAINT payment_refunds_fiat_cents_check CHECK (fiat_cents > 0),
   CONSTRAINT payment_refunds_credit_atoms_check CHECK (credit_atoms >= 0),
   CONSTRAINT payment_refunds_bonus_clawback_check CHECK (bonus_clawback_atoms >= 0),
-  CONSTRAINT payment_refunds_status_check CHECK (status IN ('SUCCEEDED', 'FAILED')),
+  CONSTRAINT payment_refunds_status_check CHECK (status IN ('PENDING', 'SUCCEEDED', 'FAILED')),
   CONSTRAINT payment_refunds_provider_external_uidx UNIQUE (provider, external_refund_id)
 );
 

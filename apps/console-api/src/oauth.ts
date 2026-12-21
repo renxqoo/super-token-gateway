@@ -8,6 +8,8 @@ import {
 } from "node:crypto";
 import {
   GatewayError,
+  httpUrlSchema,
+  isSafeReturnTo,
   oauthCallbackQuerySchema,
   oauthProviderSchema,
   oauthStartQuerySchema,
@@ -34,7 +36,17 @@ import {
   generateOpaqueToken,
   getOAuthNonceCookieName,
   readCookieValue,
+  revokePriorSessionCookie,
 } from "./security.ts";
+
+const MAX_MEMORY_OAUTH_STATES = 10_000;
+
+function sanitizeOAuthAvatarUrl(raw: unknown): string | null {
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 2048) return null;
+  return httpUrlSchema.safeParse(trimmed).success ? trimmed : null;
+}
 
 export type OAuthFetchFn = (url: URL, init: RequestInit) => Promise<Response>;
 
@@ -62,7 +74,16 @@ export function createOAuthStateStore(options: {
     const entries = new Map<string, { payload: StoredOAuthState; expiresAtMs: number }>();
     return {
       async set(state, payload, ttlSec) {
-        entries.set(state, { payload, expiresAtMs: Date.now() + ttlSec * 1000 });
+        const now = Date.now();
+        for (const [k, v] of entries) {
+          if (v.expiresAtMs <= now) entries.delete(k);
+        }
+        while (entries.size >= MAX_MEMORY_OAUTH_STATES) {
+          const oldest = entries.keys().next().value;
+          if (oldest === undefined) break;
+          entries.delete(oldest);
+        }
+        entries.set(state, { payload, expiresAtMs: now + ttlSec * 1000 });
       },
       async consume(state) {
         const hit = entries.get(state);
@@ -245,10 +266,7 @@ async function exchangeGitHubProfile(
     (typeof userJson.login === "string" && userJson.login.trim()) ||
     email.split("@")[0] ||
     "Developer";
-  const avatarUrl =
-    typeof userJson.avatar_url === "string" && userJson.avatar_url.trim().length > 0
-      ? userJson.avatar_url.trim()
-      : null;
+  const avatarUrl = sanitizeOAuthAvatarUrl(userJson.avatar_url);
   return {
     provider: "github",
     providerAccountId,
@@ -364,10 +382,7 @@ async function verifyGoogleIdToken(
   const email = claims.email.trim().toLowerCase();
   const displayName =
     (typeof claims.name === "string" && claims.name.trim()) || email.split("@")[0] || "Developer";
-  const avatarUrl =
-    typeof claims.picture === "string" && claims.picture.trim().length > 0
-      ? claims.picture.trim()
-      : null;
+  const avatarUrl = sanitizeOAuthAvatarUrl(claims.picture);
   return {
     provider: "google",
     providerAccountId: claims.sub.trim(),
@@ -466,14 +481,15 @@ async function resolveOAuthAccountTx(
       throw new GatewayError(403, "account_disabled", "User account is disabled");
     }
     const revokedKeyHashes: string[] = [];
+    let newPersonalOrg: { readonly id: string; readonly currency: "USD" | "POINTS" } | null = null;
     if (!byEmail.email_verified) {
       await tx`
         UPDATE public.users
         SET
           password_hash = NULL,
           email_verified = true,
-          name = COALESCE(NULLIF(name, ''), ${profile.name}),
-          avatar_url = COALESCE(avatar_url, ${profile.avatarUrl})
+          name = ${profile.name},
+          avatar_url = ${profile.avatarUrl}
         WHERE id = ${byEmail.id}::uuid
       `;
       await tx`DELETE FROM public.sessions WHERE user_id = ${byEmail.id}::uuid`;
@@ -531,6 +547,42 @@ async function resolveOAuthAccountTx(
           )
         )
       `;
+      let validRefOrgId: string | null = null;
+      if (referralCode) {
+        const candidateRefId = await resolveReferralOrgId(tx, referralCode);
+        if (candidateRefId) {
+          const [selfMember] = await tx<{ user_id: string }[]>`
+            SELECT user_id
+            FROM public.org_members
+            WHERE organization_id = ${candidateRefId}::uuid AND user_id = ${byEmail.id}::uuid
+          `;
+          if (!selfMember) validRefOrgId = candidateRefId;
+        }
+      }
+      const personalOrgs = await tx<{ id: string }[]>`
+        UPDATE public.organizations
+        SET referred_by_org_id = ${validRefOrgId}::uuid
+        WHERE id IN (
+          SELECT o.id
+          FROM public.organizations o
+          JOIN public.org_members m ON m.organization_id = o.id
+          WHERE m.user_id = ${byEmail.id}::uuid
+            AND o.kind = 'PERSONAL'
+            AND m.role = 'OWNER'
+        )
+        RETURNING id
+      `;
+      if (personalOrgs.length === 0) {
+        const currency = await readDefaultSettlementCurrency(tx);
+        const org = await createOrgWithWalletInTx(tx, {
+          ownerUserId: byEmail.id,
+          name: `${profile.name}'s Workspace`,
+          kind: "PERSONAL",
+          settlementCurrency: currency,
+          referredByOrgId: validRefOrgId,
+        });
+        newPersonalOrg = { id: org.id, currency };
+      }
     } else {
       await tx`
         UPDATE public.users
@@ -544,7 +596,7 @@ async function resolveOAuthAccountTx(
       INSERT INTO public.oauth_accounts (user_id, provider, provider_account_id, email)
       VALUES (${byEmail.id}::uuid, ${profile.provider}, ${profile.providerAccountId}, ${profile.email})
     `;
-    return { userId: byEmail.id, revokedKeyHashes, newPersonalOrg: null };
+    return { userId: byEmail.id, revokedKeyHashes, newPersonalOrg };
   }
 
   const [created] = await tx<{ id: string }[]>`
@@ -677,8 +729,18 @@ export function registerOAuthRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDeps): v
 
       const ip = getClientIp(c);
       const userAgent = c.req.header("user-agent")?.slice(0, 512) ?? null;
+      const cookieHeader = c.req.header("cookie");
+      if (!isSafeReturnTo(stored.returnTo)) {
+        throw new GatewayError(400, "invalid_return_to", "Invalid OAuth return_to path");
+      }
       const outcome = await deps.db.begin("isolation level read committed", async (tx) => {
         const resolved = await resolveOAuthAccountTx(tx, profile, stored.referralCode);
+        await revokePriorSessionCookie({
+          sql: tx,
+          config: deps.config,
+          audience: "client",
+          cookieHeader,
+        });
         const createdSession = await createSessionRecord({
           sql: tx,
           config: deps.config,

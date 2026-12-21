@@ -3,6 +3,7 @@ import { createHash, createSign, generateKeyPairSync } from "node:crypto";
 import { createRedisQuotaGuard, creditTopup, type QuotaGuard } from "@gateway/billing";
 import { publicInferencePaths } from "@gateway/contracts";
 import { fastUuidV7 } from "@gateway/db";
+import { createEpayAdapter } from "@gateway/payments";
 import { encryptWithKeyring, parseEncryptionKeyring } from "@gateway/runtime";
 import type { SQL } from "bun";
 import { Hono } from "hono";
@@ -18,6 +19,7 @@ import {
   type GatewayInstance,
 } from "../../apps/gateway/src/index.ts";
 import { createMockApp } from "../../apps/mock-providers/src/app.ts";
+import { registerSubdomainAuthR2Tests } from "./v6-subdomain-r2-cases.ts";
 import { startIsolatedPgRedis, waitFor } from "./v6-test-infra.ts";
 
 const ENCRYPTION_KEYS_RAW = "v1:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
@@ -28,6 +30,8 @@ const GH_CLIENT_SECRET = "gh_secret_test";
 const GOOGLE_CLIENT_ID = "google_client_test.apps.googleusercontent.com";
 const GOOGLE_CLIENT_SECRET = "google_secret_test";
 const GOOGLE_KID = "google-test-kid-1";
+const EPAY_R2_KEY = "epay_r2_subdomain_key";
+const epayActiveLedger = new Map<string, { status: number; trade_no: string; money: string }>();
 
 const googleKeyPair = generateKeyPairSync("rsa", { modulusLength: 2048 });
 const googlePublicJwk = {
@@ -195,31 +199,22 @@ beforeAll(async () => {
     );
     return c.json({ access_token: "ya29.mock", id_token: idToken, token_type: "Bearer" });
   });
+  oauthApp.get("/epay/api.php", (c) => {
+    const out = c.req.query("out_trade_no") ?? "";
+    const entry = epayActiveLedger.get(out);
+    if (!entry) return c.json({ code: -1, msg: "not found" });
+    return c.json({ code: 1, ...entry, out_trade_no: out });
+  });
   oauthMockServer = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: oauthApp.fetch });
   const oauthMockOrigin = `http://127.0.0.1:${oauthMockServer.port}`;
 
   const keyring = parseEncryptionKeyring(ENCRYPTION_KEYS_RAW);
   const [channelId, channelKeyId, modelId] = [fastUuidV7(), fastUuidV7(), fastUuidV7()];
-  await db`
-    INSERT INTO public.channels (id, name, provider_preset, base_url)
-    VALUES (${channelId}::uuid, 'auth-test-openai', 'openai', ${`http://127.0.0.1:${mockUpstreamServer.port}/openai`})
-  `;
-  await db`
-    INSERT INTO public.channel_keys (id, channel_id, label, encrypted_secret, secret_hint)
-    VALUES (${channelKeyId}::uuid, ${channelId}::uuid, 'primary', ${encryptWithKeyring("sk-upstream-mock", keyring, `channel_key:${channelId}:${channelKeyId}`)}, 'sk-u***mock')
-  `;
-  await db`
-    INSERT INTO public.models (id, public_id, display_name, provider_family, capabilities)
-    VALUES (${modelId}::uuid, 'gpt-4o-mini', 'GPT-4o Mini', 'openai', ARRAY['text']::text[])
-  `;
-  await db`
-    INSERT INTO public.model_routes (model_id, channel_id, upstream_model_id)
-    VALUES (${modelId}::uuid, ${channelId}::uuid, 'gpt-4o-mini')
-  `;
-  await db`
-    INSERT INTO public.pricing_catalog (model_id, version, supplier_rates_usd, customer_rates_usd)
-    VALUES (${modelId}::uuid, 1, '{"input":"0.15","output":"0.6"}'::jsonb, '{"input":"0.2","output":"0.8"}'::jsonb)
-  `;
+  await db`INSERT INTO public.channels (id, name, provider_preset, base_url) VALUES (${channelId}::uuid, 'auth-test-openai', 'openai', ${`http://127.0.0.1:${mockUpstreamServer.port}/openai`})`;
+  await db`INSERT INTO public.channel_keys (id, channel_id, label, encrypted_secret, secret_hint) VALUES (${channelKeyId}::uuid, ${channelId}::uuid, 'primary', ${encryptWithKeyring("sk-upstream-mock", keyring, `channel_key:${channelId}:${channelKeyId}`)}, 'sk-u***mock')`;
+  await db`INSERT INTO public.models (id, public_id, display_name, provider_family, capabilities) VALUES (${modelId}::uuid, 'gpt-4o-mini', 'GPT-4o Mini', 'openai', ARRAY['text']::text[])`;
+  await db`INSERT INTO public.model_routes (model_id, channel_id, upstream_model_id) VALUES (${modelId}::uuid, ${channelId}::uuid, 'gpt-4o-mini')`;
+  await db`INSERT INTO public.pricing_catalog (model_id, version, supplier_rates_usd, customer_rates_usd) VALUES (${modelId}::uuid, 1, '{"input":"0.15","output":"0.6"}'::jsonb, '{"input":"0.2","output":"0.8"}'::jsonb)`;
 
   gateway = createGatewayApp({
     db,
@@ -247,6 +242,14 @@ beforeAll(async () => {
   consoleApps = createConsoleApps({
     db,
     quotaGuard,
+    paymentAdapters: {
+      epay: createEpayAdapter({
+        apiBaseUrl: `${oauthMockOrigin}/epay`,
+        merchantId: "1001",
+        merchantKey: EPAY_R2_KEY,
+        http: { allowPrivate: true },
+      }),
+    },
     config: loadConsoleConfig({
       DATABASE_URL: infra.databaseUrl,
       REDIS_URL: infra.redisUrl,
@@ -285,13 +288,11 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
-  await Promise.allSettled([
-    clientServer?.stop(true),
-    adminServer?.stop(true),
-    gatewayServer?.stop(true),
-    mockUpstreamServer?.stop(true),
-    oauthMockServer?.stop(true),
-  ]);
+  await Promise.allSettled(
+    [clientServer, adminServer, gatewayServer, mockUpstreamServer, oauthMockServer].map((s) =>
+      s?.stop(true),
+    ),
+  );
   await consoleApps?.close().catch(() => undefined);
   await gateway?.close().catch(() => undefined);
   await quotaGuard?.close().catch(() => undefined);
@@ -649,29 +650,47 @@ describe("Dimension E2: GitHub + Google OAuth 2.0 & Pre-Registration Hijack Prot
     });
     expect(beforeGw.status).toBe(200);
 
-    const invRes = await sameOriginJson(
-      `${clientOrigin}/api/v1/orgs/${personalOrgId}/invitations`,
-      clientOrigin,
+    const postCli = (p: string, b: Record<string, unknown>, ck?: string) =>
+      sameOriginJson(`${clientOrigin}${p}`, clientOrigin, b, ck ? { cookie: ck } : undefined);
+    const invRes = await postCli(
+      `/api/v1/orgs/${personalOrgId}/invitations`,
       { email: "accomplice@example.com", role: "OWNER" },
-      { cookie: attackerCookie },
+      attackerCookie,
     );
-    expect(invRes.status).toBe(201);
+    expect(invRes.status).toBe(400);
+    expect(((await invRes.json()) as { error: { code: string } }).error.code).toBe(
+      "personal_org_single_owner",
+    );
 
-    const teamOwnerReg = await sameOriginJson(
-      `${clientOrigin}/api/v1/auth/register`,
-      clientOrigin,
-      {
-        email: "teamowner@example.com",
-        password: "TeamPassword123!",
-        name: "Team Owner",
-      },
+    const attackerTeamRes = await postCli(
+      "/api/v1/orgs",
+      { name: "Attacker Planted Team", settlement_currency: "USD" },
+      attackerCookie,
     );
+    expect(attackerTeamRes.status).toBe(201);
+    const attackerTeamId = ((await attackerTeamRes.json()) as { organization: { id: string } })
+      .organization.id;
+    expect(
+      (
+        await postCli(
+          `/api/v1/orgs/${attackerTeamId}/invitations`,
+          { email: "accomplice@example.com", role: "OWNER" },
+          attackerCookie,
+        )
+      ).status,
+    ).toBe(201);
+    await db`UPDATE public.organizations SET referred_by_org_id = ${attackerTeamId}::uuid WHERE id = ${personalOrgId}::uuid`;
+
+    const teamOwnerReg = await postCli("/api/v1/auth/register", {
+      email: "teamowner@example.com",
+      password: "TeamPassword123!",
+      name: "Team Owner",
+    });
     const teamOwnerCookie = extractSetCookiePair(teamOwnerReg, "stg_client_session")!;
-    const teamRes = await sameOriginJson(
-      `${clientOrigin}/api/v1/orgs`,
-      clientOrigin,
+    const teamRes = await postCli(
+      "/api/v1/orgs",
       { name: "Attacker Team Org", settlement_currency: "USD" },
-      { cookie: teamOwnerCookie },
+      teamOwnerCookie,
     );
     const teamOrgId = ((await teamRes.json()) as { organization: { id: string } }).organization.id;
     await db`INSERT INTO public.org_members (organization_id, user_id, role) VALUES (${teamOrgId}::uuid, ${victimUserId}::uuid, 'ADMIN')`;
@@ -689,15 +708,29 @@ describe("Dimension E2: GitHub + Google OAuth 2.0 & Pre-Registration Hijack Prot
     expect(cbRes.headers.get("location")).toBe("/welcome");
     const victimSessionCookie = extractSetCookiePair(cbRes, "stg_client_session")!;
 
-    const [userRow] = await db<{ password_hash: string | null; email_verified: boolean }[]>`
-      SELECT password_hash, email_verified FROM public.users WHERE id = ${victimUserId}::uuid
-    `;
-    expect(userRow!.password_hash).toBeNull();
-    expect(userRow!.email_verified).toBe(true);
+    type ClaimUser = {
+      password_hash: string | null;
+      email_verified: boolean;
+      name: string;
+      avatar_url: string | null;
+    };
+    const [userRow] = await db<
+      ClaimUser[]
+    >`SELECT password_hash, email_verified, name, avatar_url FROM public.users WHERE id = ${victimUserId}::uuid`;
+    expect(userRow).toEqual({
+      password_hash: null,
+      email_verified: true,
+      name: "Real Victim",
+      avatar_url: "https://lh3.example.com/avatar.png",
+    });
+    const [reclaimedOrg] = await db<
+      { referred_by_org_id: string | null }[]
+    >`SELECT referred_by_org_id FROM public.organizations WHERE id = ${personalOrgId}::uuid`;
+    expect(reclaimedOrg!.referred_by_org_id).toBeNull();
 
     expect(
       (
-        await sameOriginJson(`${clientOrigin}/api/v1/auth/login`, clientOrigin, {
+        await postCli("/api/v1/auth/login", {
           email: victimEmail,
           password: "AttackerPassword123!",
         })
@@ -709,9 +742,9 @@ describe("Dimension E2: GitHub + Google OAuth 2.0 & Pre-Registration Hijack Prot
     ).toBe(401);
 
     expect(await quotaGuard.isKeyRevoked(backdoorKeyHash)).toBe(true);
-    const [keyRow] = await db<{ enabled: boolean }[]>`
-      SELECT enabled FROM public.api_keys WHERE id = ${keyPayload.api_key.id}::uuid
-    `;
+    const [keyRow] = await db<
+      { enabled: boolean }[]
+    >`SELECT enabled FROM public.api_keys WHERE id = ${keyPayload.api_key.id}::uuid`;
     expect(keyRow!.enabled).toBe(false);
 
     const afterGw = await waitFor(async () => {
@@ -724,27 +757,31 @@ describe("Dimension E2: GitHub + Google OAuth 2.0 & Pre-Registration Hijack Prot
     }, 5_000);
     expect(afterGw.status).toBe(401);
 
-    const [pendingInvites] = await db<{ cnt: string }[]>`
-      SELECT count(*)::text AS cnt
-      FROM public.org_invitations
-      WHERE accepted_at IS NULL
-        AND (invited_by_user_id = ${victimUserId}::uuid OR organization_id = ${personalOrgId}::uuid)
-    `;
+    const [pendingInvites] = await db<
+      { cnt: string }[]
+    >`SELECT count(*)::text AS cnt FROM public.org_invitations WHERE accepted_at IS NULL AND (invited_by_user_id = ${victimUserId}::uuid OR organization_id = ${personalOrgId}::uuid)`;
     expect(Number(pendingInvites!.cnt)).toBe(0);
-
-    const [teamMem] = await db<{ cnt: string }[]>`
-      SELECT count(*)::text AS cnt FROM public.org_members WHERE user_id = ${victimUserId}::uuid AND organization_id = ${teamOrgId}::uuid
-    `;
+    const [teamMem] = await db<
+      { cnt: string }[]
+    >`SELECT count(*)::text AS cnt FROM public.org_members WHERE user_id = ${victimUserId}::uuid AND organization_id = ${teamOrgId}::uuid`;
     expect(Number(teamMem!.cnt)).toBe(0);
-
-    const [personalMem] = await db<{ cnt: string }[]>`
-      SELECT count(*)::text AS cnt FROM public.org_members WHERE user_id = ${victimUserId}::uuid AND organization_id = ${personalOrgId}::uuid
-    `;
+    const [personalMem] = await db<
+      { cnt: string }[]
+    >`SELECT count(*)::text AS cnt FROM public.org_members WHERE user_id = ${victimUserId}::uuid AND organization_id = ${personalOrgId}::uuid`;
     expect(Number(personalMem!.cnt)).toBe(1);
-
     expect(
       (await fetch(`${clientOrigin}/api/v1/auth/me`, { headers: { cookie: victimSessionCookie } }))
         .status,
     ).toBe(200);
   });
+
+  registerSubdomainAuthR2Tests(() => ({
+    db,
+    clientOrigin,
+    adminOrigin,
+    epayKey: EPAY_R2_KEY,
+    epayActiveLedger,
+    sameOriginJson,
+    extractSetCookiePair,
+  }));
 });

@@ -11,16 +11,11 @@ import {
   type OrgInvitationView,
   type OrgMemberView,
 } from "@gateway/contracts";
-import type { OrgMemberRole } from "@gateway/db";
+import type { OrganizationKind, OrgMemberRole } from "@gateway/db";
 import type { SQL } from "bun";
 import type { Hono } from "hono";
 import { z } from "zod";
-import {
-  createOrgWithWalletInTx,
-  resolveReferralOrgId,
-  type ConsoleDeps,
-  type ConsoleEnv,
-} from "../deps.ts";
+import { createOrgWithWalletInTx, type ConsoleDeps, type ConsoleEnv } from "../deps.ts";
 import { parseJsonBody, readRawJsonObject, requireUuid, TS_ISO_FMT } from "../http.ts";
 import {
   createSessionMiddleware,
@@ -147,11 +142,37 @@ export function registerClientOrgRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDeps
     const auth = c.get("auth")!;
     const input = await parseJsonBody(c, createOrganizationInputSchema);
     const org = await deps.db.begin("isolation level read committed", async (tx) => {
-      const referredByOrgId = input.referral_code
-        ? await resolveReferralOrgId(tx, input.referral_code)
-        : null;
-      if (input.referral_code && !referredByOrgId) {
-        throw new GatewayError(400, "invalid_referral_code", "Referral code is invalid");
+      let referredByOrgId: string | null = null;
+      if (input.referral_code) {
+        const trimmedCode = input.referral_code.trim();
+        const [refOrg] = await tx<{ id: string; disabled: boolean }[]>`
+          SELECT id, disabled
+          FROM public.organizations
+          WHERE referral_code = ${trimmedCode}
+        `;
+        if (!refOrg) {
+          throw new GatewayError(400, "invalid_referral_code", "Referral code is invalid");
+        }
+        if (refOrg.disabled) {
+          throw new GatewayError(
+            400,
+            "self_referral_forbidden",
+            "Referrer organization is disabled",
+          );
+        }
+        const [selfMember] = await tx<{ role: OrgMemberRole }[]>`
+          SELECT role
+          FROM public.org_members
+          WHERE organization_id = ${refOrg.id}::uuid AND user_id = ${auth.user.id}::uuid
+        `;
+        if (selfMember) {
+          throw new GatewayError(
+            400,
+            "self_referral_forbidden",
+            "Cannot use referral code from an organization you belong to",
+          );
+        }
+        referredByOrgId = refOrg.id;
       }
       const created = await createOrgWithWalletInTx(tx, {
         ownerUserId: auth.user.id,
@@ -227,15 +248,32 @@ export function registerClientOrgRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDeps
     const auth = c.get("auth")!;
     const orgId = requireUuid(c.req.param("orgId"), "orgId");
     const targetUserId = requireUuid(c.req.param("userId"), "userId");
-    await requireOrgMember(deps.db, orgId, auth.user.id, ["OWNER"]);
     const input = await parseJsonBody(c, updateOrgMemberRoleInputSchema);
     const updated = await deps.db.begin("isolation level read committed", async (tx) => {
+      const [orgRow] = await tx<{ kind: OrganizationKind }[]>`
+        SELECT kind FROM public.organizations WHERE id = ${orgId}::uuid FOR SHARE
+      `;
+      if (!orgRow) throw new GatewayError(404, "organization_not_found", "Organization not found");
       const members = await tx<{ user_id: string; role: OrgMemberRole }[]>`
         SELECT user_id, role
         FROM public.org_members
         WHERE organization_id = ${orgId}::uuid
         FOR UPDATE
       `;
+      const actor = members.find((m) => m.user_id === auth.user.id);
+      if (!actor) {
+        throw new GatewayError(403, "forbidden", "You do not have access to this organization");
+      }
+      if (actor.role !== "OWNER") {
+        throw new GatewayError(403, "forbidden", "Insufficient organization permissions");
+      }
+      if (orgRow.kind === "PERSONAL") {
+        throw new GatewayError(
+          400,
+          "personal_org_single_owner",
+          "Personal organization membership cannot be modified",
+        );
+      }
       const target = members.find((m) => m.user_id === targetUserId);
       if (!target) throw new GatewayError(404, "member_not_found", "Member not found");
       if (target.role === "OWNER" && input.role !== "OWNER") {
@@ -267,21 +305,35 @@ export function registerClientOrgRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDeps
     const auth = c.get("auth")!;
     const orgId = requireUuid(c.req.param("orgId"), "orgId");
     const targetUserId = requireUuid(c.req.param("userId"), "userId");
-    const actor = await requireOrgMember(deps.db, orgId, auth.user.id);
-    if (actor.role === "MEMBER" && targetUserId !== auth.user.id) {
-      throw new GatewayError(
-        403,
-        "forbidden",
-        "Only organization owners or admins can remove members",
-      );
-    }
     await deps.db.begin("isolation level read committed", async (tx) => {
+      const [orgRow] = await tx<{ kind: OrganizationKind }[]>`
+        SELECT kind FROM public.organizations WHERE id = ${orgId}::uuid FOR SHARE
+      `;
+      if (!orgRow) throw new GatewayError(404, "organization_not_found", "Organization not found");
       const members = await tx<{ user_id: string; role: OrgMemberRole }[]>`
         SELECT user_id, role
         FROM public.org_members
         WHERE organization_id = ${orgId}::uuid
         FOR UPDATE
       `;
+      const actor = members.find((m) => m.user_id === auth.user.id);
+      if (!actor) {
+        throw new GatewayError(403, "forbidden", "You do not have access to this organization");
+      }
+      if (orgRow.kind === "PERSONAL") {
+        throw new GatewayError(
+          400,
+          "personal_org_single_owner",
+          "Personal organization owner cannot be removed",
+        );
+      }
+      if (actor.role === "MEMBER" && targetUserId !== auth.user.id) {
+        throw new GatewayError(
+          403,
+          "forbidden",
+          "Only organization owners or admins can remove members",
+        );
+      }
       const target = members.find((m) => m.user_id === targetUserId);
       if (!target) throw new GatewayError(404, "member_not_found", "Member not found");
       if (target.role === "OWNER") {
@@ -330,6 +382,17 @@ export function registerClientOrgRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDeps
     const auth = c.get("auth")!;
     const orgId = requireUuid(c.req.param("orgId"), "orgId");
     const actor = await requireOrgMember(deps.db, orgId, auth.user.id, ["OWNER", "ADMIN"]);
+    const [orgRow] = await deps.db<{ kind: OrganizationKind }[]>`
+      SELECT kind FROM public.organizations WHERE id = ${orgId}::uuid
+    `;
+    if (!orgRow) throw new GatewayError(404, "organization_not_found", "Organization not found");
+    if (orgRow.kind === "PERSONAL") {
+      throw new GatewayError(
+        400,
+        "personal_org_single_owner",
+        "Personal organizations cannot invite additional members",
+      );
+    }
     const input = await parseJsonBody(c, createOrgInvitationInputSchema);
     if (input.role === "OWNER" && actor.role !== "OWNER") {
       throw new GatewayError(403, "forbidden", "Only owners can invite new owners");
@@ -391,6 +454,17 @@ export function registerClientOrgRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDeps
       }
       if (inv.email !== auth.user.email) {
         throw new GatewayError(403, "forbidden", "Invitation was issued for a different email");
+      }
+      const [orgRow] = await tx<{ kind: OrganizationKind }[]>`
+        SELECT kind FROM public.organizations WHERE id = ${inv.organization_id}::uuid FOR SHARE
+      `;
+      if (!orgRow) throw new GatewayError(404, "organization_not_found", "Organization not found");
+      if (orgRow.kind === "PERSONAL") {
+        throw new GatewayError(
+          400,
+          "personal_org_single_owner",
+          "Personal organizations cannot accept additional members",
+        );
       }
       await tx`
         UPDATE public.org_invitations
@@ -462,115 +536,125 @@ export function registerClientOrgRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDeps
     const auth = c.get("auth")!;
     const orgId = requireUuid(c.req.param("orgId"), "orgId");
     const keyId = requireUuid(c.req.param("keyId"), "keyId");
-    const actor = await requireOrgMember(deps.db, orgId, auth.user.id);
     const input = await parseJsonBody(c, updateApiKeyInputSchema);
 
-    const [existing] = await deps.db<
-      {
-        id: string;
-        created_by_user_id: string | null;
-        key_hash: string;
-        enabled: boolean;
-        spend_limit_atoms: string | null;
-        spend_limit_window: ApiKeyView["spend_limit_window"];
-      }[]
-    >`
-      SELECT id, created_by_user_id, key_hash, enabled, spend_limit_atoms::text, spend_limit_window
-      FROM public.api_keys
-      WHERE id = ${keyId}::uuid AND organization_id = ${orgId}::uuid
-    `;
-    if (!existing) throw new GatewayError(404, "api_key_not_found", "API key not found");
-    if (actor.role === "MEMBER" && existing.created_by_user_id !== auth.user.id) {
-      throw new GatewayError(403, "forbidden", "Members can only update their own API keys");
-    }
-    if (input.enabled === true && !existing.enabled) {
-      throw new GatewayError(409, "api_key_revoked", "Revoked API keys cannot be re-enabled");
-    }
+    const outcome = await deps.db.begin("isolation level read committed", async (tx) => {
+      const actor = await requireOrgMember(tx, orgId, auth.user.id);
+      const [existing] = await tx<
+        {
+          id: string;
+          created_by_user_id: string | null;
+          key_hash: string;
+          enabled: boolean;
+          spend_limit_atoms: string | null;
+          spend_limit_window: ApiKeyView["spend_limit_window"];
+        }[]
+      >`
+        SELECT id, created_by_user_id, key_hash, enabled, spend_limit_atoms::text, spend_limit_window
+        FROM public.api_keys
+        WHERE id = ${keyId}::uuid AND organization_id = ${orgId}::uuid
+        FOR UPDATE
+      `;
+      if (!existing) throw new GatewayError(404, "api_key_not_found", "API key not found");
+      if (actor.role === "MEMBER" && existing.created_by_user_id !== auth.user.id) {
+        throw new GatewayError(403, "forbidden", "Members can only update their own API keys");
+      }
+      if (input.enabled === true && !existing.enabled) {
+        throw new GatewayError(409, "api_key_revoked", "Revoked API keys cannot be re-enabled");
+      }
 
-    const nextSpendAtoms =
-      input.spend_limit_atoms !== undefined ? input.spend_limit_atoms : existing.spend_limit_atoms;
-    const nextSpendWindow =
-      input.spend_limit_window !== undefined
-        ? input.spend_limit_window
-        : existing.spend_limit_window;
-    if (nextSpendAtoms !== null && !nextSpendWindow) {
-      throw new GatewayError(
-        400,
-        "validation_error",
-        "spend_limit_window is required when spend_limit_atoms is set",
+      const nextSpendAtoms =
+        input.spend_limit_atoms !== undefined
+          ? input.spend_limit_atoms
+          : existing.spend_limit_atoms;
+      const nextSpendWindow =
+        input.spend_limit_window !== undefined
+          ? input.spend_limit_window
+          : existing.spend_limit_window;
+      if (nextSpendAtoms !== null && !nextSpendWindow) {
+        throw new GatewayError(
+          400,
+          "validation_error",
+          "spend_limit_window is required when spend_limit_atoms is set",
+        );
+      }
+
+      const sets: string[] = [];
+      const params: unknown[] = [];
+      const push = (column: string, value: unknown, cast = "") => {
+        params.push(value);
+        sets.push(`${column} = $${params.length}${cast}`);
+      };
+      if (input.name !== undefined) push("name", input.name);
+      if (input.allowed_models !== undefined)
+        push("allowed_models", input.allowed_models, "::text[]");
+      if (input.rpm_limit !== undefined) push("rpm_limit", input.rpm_limit);
+      if (input.tpm_limit !== undefined) {
+        push("tpm_limit", input.tpm_limit !== null ? String(input.tpm_limit) : null, "::bigint");
+      }
+      if (input.max_concurrency !== undefined) push("max_concurrency", input.max_concurrency);
+      if (input.spend_limit_atoms !== undefined) {
+        push("spend_limit_atoms", input.spend_limit_atoms, "::bigint");
+      }
+      if (input.spend_limit_window !== undefined)
+        push("spend_limit_window", input.spend_limit_window);
+      if (input.enabled !== undefined) push("enabled", input.enabled);
+      if (input.expires_at !== undefined) push("expires_at", input.expires_at, "::timestamptz");
+
+      if (sets.length === 0) {
+        throw new GatewayError(400, "validation_error", "At least one updatable field is required");
+      }
+      params.push(keyId, orgId);
+      const [updated] = await tx.unsafe<Record<string, unknown>[]>(
+        `UPDATE public.api_keys
+         SET ${sets.join(", ")}
+         WHERE id = $${params.length - 1}::uuid AND organization_id = $${params.length}::uuid
+         RETURNING ${API_KEY_COLUMNS}`,
+        params,
       );
-    }
-
-    const sets: string[] = [];
-    const params: unknown[] = [];
-    const push = (column: string, value: unknown, cast = "") => {
-      params.push(value);
-      sets.push(`${column} = $${params.length}${cast}`);
-    };
-    if (input.name !== undefined) push("name", input.name);
-    if (input.allowed_models !== undefined)
-      push("allowed_models", input.allowed_models, "::text[]");
-    if (input.rpm_limit !== undefined) push("rpm_limit", input.rpm_limit);
-    if (input.tpm_limit !== undefined) {
-      push("tpm_limit", input.tpm_limit !== null ? String(input.tpm_limit) : null, "::bigint");
-    }
-    if (input.max_concurrency !== undefined) push("max_concurrency", input.max_concurrency);
-    if (input.spend_limit_atoms !== undefined) {
-      push("spend_limit_atoms", input.spend_limit_atoms, "::bigint");
-    }
-    if (input.spend_limit_window !== undefined)
-      push("spend_limit_window", input.spend_limit_window);
-    if (input.enabled !== undefined) push("enabled", input.enabled);
-    if (input.expires_at !== undefined) push("expires_at", input.expires_at, "::timestamptz");
-
-    if (sets.length === 0) {
-      throw new GatewayError(400, "validation_error", "At least one updatable field is required");
-    }
-    params.push(keyId, orgId);
-    const [updated] = await deps.db.unsafe<Record<string, unknown>[]>(
-      `UPDATE public.api_keys
-       SET ${sets.join(", ")}
-       WHERE id = $${params.length - 1}::uuid AND organization_id = $${params.length}::uuid
-       RETURNING ${API_KEY_COLUMNS}`,
-      params,
-    );
+      return { updated: updated!, keyHash: existing.key_hash };
+    });
     if (input.enabled === false) {
-      await deps.invalidator.revokeApiKeyHashes([existing.key_hash]);
+      await deps.invalidator.revokeApiKeyHashes([outcome.keyHash]);
     } else {
       await deps.invalidator.bumpConfigEpoch();
     }
-    return c.json({ api_key: mapApiKeyRow(updated!) });
+    return c.json({ api_key: mapApiKeyRow(outcome.updated) });
   });
 
   app.delete("/api/v1/orgs/:orgId/api-keys/:keyId", requireClient, async (c) => {
     const auth = c.get("auth")!;
     const orgId = requireUuid(c.req.param("orgId"), "orgId");
     const keyId = requireUuid(c.req.param("keyId"), "keyId");
-    const actor = await requireOrgMember(deps.db, orgId, auth.user.id);
 
-    const [existing] = await deps.db<
-      { id: string; created_by_user_id: string | null; key_hash: string }[]
-    >`
-      SELECT id, created_by_user_id, key_hash
-      FROM public.api_keys
-      WHERE id = ${keyId}::uuid AND organization_id = ${orgId}::uuid
-    `;
-    if (!existing) throw new GatewayError(404, "api_key_not_found", "API key not found");
-    if (actor.role === "MEMBER" && existing.created_by_user_id !== auth.user.id) {
-      throw new GatewayError(403, "forbidden", "Members can only revoke their own API keys");
-    }
+    const outcome = await deps.db.begin("isolation level read committed", async (tx) => {
+      const actor = await requireOrgMember(tx, orgId, auth.user.id);
+      const [existing] = await tx<
+        { id: string; created_by_user_id: string | null; key_hash: string }[]
+      >`
+        SELECT id, created_by_user_id, key_hash
+        FROM public.api_keys
+        WHERE id = ${keyId}::uuid AND organization_id = ${orgId}::uuid
+        FOR UPDATE
+      `;
+      if (!existing) throw new GatewayError(404, "api_key_not_found", "API key not found");
+      if (actor.role === "MEMBER" && existing.created_by_user_id !== auth.user.id) {
+        throw new GatewayError(403, "forbidden", "Members can only revoke their own API keys");
+      }
 
-    const [revoked] = await deps.db.unsafe<ApiKeyRow[]>(
-      `UPDATE public.api_keys
-       SET enabled = false
-       WHERE id = $1::uuid AND organization_id = $2::uuid
-       RETURNING ${API_KEY_COLUMNS}`,
-      [keyId, orgId],
-    );
-    await deps.invalidator.revokeApiKeyHashes([existing.key_hash]);
+      const [revoked] = await tx.unsafe<ApiKeyRow[]>(
+        `UPDATE public.api_keys
+         SET enabled = false
+         WHERE id = $1::uuid AND organization_id = $2::uuid
+         RETURNING ${API_KEY_COLUMNS}`,
+        [keyId, orgId],
+      );
+      return { revoked: revoked!, keyHash: existing.key_hash };
+    });
+    await deps.invalidator.revokeApiKeyHashes([outcome.keyHash]);
     return c.json({
       revoked: true,
-      api_key: mapApiKeyRow(revoked! as unknown as Record<string, unknown>),
+      api_key: mapApiKeyRow(outcome.revoked as unknown as Record<string, unknown>),
     });
   });
 }

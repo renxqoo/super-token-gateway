@@ -1,9 +1,10 @@
 import { createSign, createVerify } from "node:crypto";
-import * as P from "../types.ts";
+import type * as P from "../types.ts";
+import { failPayment as fail } from "../types.ts";
 import * as H from "./http.ts";
 
 const signRsa2 = (p: Readonly<Record<string, string>>, pem: string) =>
-  createSign("RSA-SHA256").update(H.canonicalSignString(p), "utf8").sign(pem, "base64");
+  createSign("RSA-SHA256").update(H.canonicalSignString(p, true), "utf8").sign(pem, "base64");
 
 function verifyRsa2(p: Readonly<Record<string, string>>, sig: string, pem: string): boolean {
   try {
@@ -39,16 +40,16 @@ export function createAlipayAdapter(cfg: P.AlipayAdapterConfig): P.PaymentAdapte
     ackResponse: { status: 200, contentType: "text/plain; charset=utf-8", body: "success" },
 
     async createCheckout(i: P.CreateCheckoutInput) {
-      if (i.fiatCurrency !== "CNY")
-        P.failPayment("UNSUPPORTED_FIAT_CURRENCY", "Alipay only supports CNY");
+      if (i.fiatCurrency !== "CNY") fail("UNSUPPORTED_FIAT_CURRENCY", "Alipay only supports CNY");
       const params = baseParams("alipay.trade.page.pay", {
         out_trade_no: i.orderId,
         product_code: "FAST_INSTANT_TRADE_PAY",
         total_amount: H.formatCentsToDecimal(i.fiatAmountCents),
         subject: i.description,
       });
-      if (i.notifyUrl ?? cfg.notifyUrl) params.notify_url = (i.notifyUrl ?? cfg.notifyUrl)!;
-      if (i.returnUrl ?? cfg.returnUrl) params.return_url = (i.returnUrl ?? cfg.returnUrl)!;
+      const [n, r] = [i.notifyUrl ?? cfg.notifyUrl, i.returnUrl ?? cfg.returnUrl];
+      if (n) params.notify_url = n;
+      if (r) params.return_url = r;
       params.sign = signRsa2(params, cfg.privateKeyPem);
       return { externalId: null, checkoutUrl: H.buildSignedUrl(gw, params) };
     },
@@ -57,41 +58,35 @@ export function createAlipayAdapter(cfg: P.AlipayAdapterConfig): P.PaymentAdapte
       const p = H.parseUrlEncodedBody(rawBody);
       const [sign, signType] = [H.nonEmptyStr(p.sign), H.nonEmptyStr(p.sign_type)];
       if (!sign || signType !== "RSA2" || !verifyRsa2(p, sign, cfg.alipayPublicKeyPem))
-        P.failPayment("INVALID_SIGNATURE", "Invalid Alipay RSA2 signature", 401);
+        fail("INVALID_SIGNATURE", "Invalid Alipay RSA2 signature", 401);
       if (p.app_id !== cfg.appId || p.seller_id !== cfg.sellerId)
-        P.failPayment("MERCHANT_MISMATCH", "Alipay app_id or seller_id mismatch");
-      const [orderId, tradeNo, status] = [
+        fail("MERCHANT_MISMATCH", "Alipay app_id/seller_id mismatch");
+      const [orderId, externalId, st] = [
         H.requireNonEmptyStr(p.out_trade_no, "out_trade_no"),
         H.requireNonEmptyStr(p.trade_no, "trade_no"),
         H.requireNonEmptyStr(p.trade_status, "trade_status"),
       ];
-      if (status === "TRADE_SUCCESS" || status === "TRADE_FINISHED") {
+      if (st === "TRADE_SUCCESS" || st === "TRADE_FINISHED") {
+        const fiatAmountCents = H.parseFiatDecimalToCents(
+          H.requireNonEmptyStr(p.total_amount, "total_amount"),
+        );
         return {
           type: "order.paid",
           provider: "alipay",
           orderId,
-          externalId: tradeNo,
+          externalId,
           fiatCurrency: "CNY",
-          fiatAmountCents: H.parseFiatDecimalToCents(
-            H.requireNonEmptyStr(p.total_amount, "total_amount"),
-          ),
+          fiatAmountCents,
         };
       }
-      if (status === "TRADE_CLOSED")
-        return {
-          type: "order.failed",
-          provider: "alipay",
-          orderId,
-          externalId: tradeNo,
-          reason: status,
-        };
-      if (status === "WAIT_BUYER_PAY") return null;
-      P.failPayment("INVALID_TRADE_STATUS", `Unexpected Alipay trade_status: ${status}`);
+      if (st === "TRADE_CLOSED")
+        return { type: "order.failed", provider: "alipay", orderId, externalId, reason: st };
+      if (st === "WAIT_BUYER_PAY") return null;
+      fail("INVALID_TRADE_STATUS", `Unexpected Alipay trade_status: ${st}`);
     },
 
     async refund(i: P.RefundCheckoutInput) {
-      if (i.fiatCurrency !== "CNY")
-        P.failPayment("UNSUPPORTED_FIAT_CURRENCY", "Alipay only supports CNY");
+      if (i.fiatCurrency !== "CNY") fail("UNSUPPORTED_FIAT_CURRENCY", "Alipay only supports CNY");
       const params = baseParams("alipay.trade.refund", {
         out_trade_no: i.orderId,
         trade_no: i.externalOrderId,
@@ -100,26 +95,19 @@ export function createAlipayAdapter(cfg: P.AlipayAdapterConfig): P.PaymentAdapte
         ...(i.reason ? { refund_reason: i.reason } : {}),
       });
       params.sign = signRsa2(params, cfg.privateKeyPem);
-      const res = await H.paymentFetch(
-        new URL(gw),
-        {
-          method: "POST",
-          headers: { "content-type": "application/x-www-form-urlencoded; charset=utf-8" },
-          body: new URLSearchParams(params).toString(),
-        },
-        cfg.http,
-      );
+      const init = {
+        method: "POST",
+        headers: { "content-type": "application/x-www-form-urlencoded; charset=utf-8" },
+        body: new URLSearchParams(params).toString(),
+      };
+      const res = await H.paymentFetch(new URL(gw), init, cfg.http);
       const text = await res.text();
-      if (!res.ok) P.failPayment("ALIPAY_API_ERROR", `Alipay refund HTTP ${res.status}`, 502);
+      if (!res.ok) fail("ALIPAY_API_ERROR", `Alipay refund HTTP ${res.status}`, 502);
       const resp = H.asRecord(
         H.parseJsonRecord(text, "alipay refund").alipay_trade_refund_response,
       );
       if (!resp || resp.code !== "10000")
-        P.failPayment(
-          "ALIPAY_REFUND_FAILED",
-          `Alipay refund rejected: ${String(resp?.msg ?? "err")}`,
-          502,
-        );
+        fail("ALIPAY_REFUND_FAILED", `Alipay refund rejected: ${String(resp?.msg ?? "err")}`, 502);
       return { externalRefundId: i.refundRequestId, status: "SUCCEEDED" };
     },
   };

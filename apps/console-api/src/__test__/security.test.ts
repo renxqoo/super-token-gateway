@@ -3,7 +3,11 @@ import { publicInferencePaths, safeReturnToSchema } from "@gateway/contracts";
 import { verifier } from "@gateway/runtime";
 import { Hono } from "hono";
 import type { ConsoleEnv } from "../deps.ts";
-import { isAllowedPlaygroundPath } from "../routes/client-playground.ts";
+import { createOAuthStateStore } from "../oauth.ts";
+import {
+  isAllowedPlaygroundPath,
+  normalizeAllowedPlaygroundPath,
+} from "../routes/client-playground.ts";
 import {
   clearHostOnlyCookie,
   createCsrfMiddleware,
@@ -14,6 +18,7 @@ import {
   getSessionCookieName,
   hashApiKey,
   maskSecret,
+  PAYMENT_WEBHOOK_CSRF_EXEMPT_RE,
   readCookieValue,
 } from "../security.ts";
 
@@ -201,5 +206,111 @@ describe("console-api security primitives", () => {
     expect(hashApiKey(secretKey, "test-pepper")).toBe(verifier(secretKey, "test-pepper"));
     expect(maskSecret("sk-proj-1234567890abcd")).toBe("sk-p***abcd");
     expect(maskSecret("short")).toBe("***");
+  });
+
+  test("R2 security regressions: H1 control-char redirect, H2 encoded traversal, L2 bounded OAuth state, L3 strict CSRF webhook regex and Origin exactness", async () => {
+    for (const badReturn of ["/\t/evil.com", "/\n/evil.com", "/\r/evil.com", "/a\x00b"]) {
+      expect(safeReturnToSchema.safeParse(badReturn).success, badReturn).toBe(false);
+    }
+
+    expect(isAllowedPlaygroundPath("/v1beta/models/%2e%2e/%2e%2e/metrics")).toBe(false);
+    expect(
+      isAllowedPlaygroundPath("/v1beta/models/gemini-2.5%2f..%2fmetrics:generateContent"),
+    ).toBe(false);
+    expect(isAllowedPlaygroundPath("/v1beta/models/gemini-2.5:generateContent?alt=sse")).toBe(true);
+    expect(
+      normalizeAllowedPlaygroundPath("/v1beta/models/gemini-2.5:streamGenerateContent?alt=sse"),
+    ).toBe("/v1beta/models/gemini-2.5:streamGenerateContent?alt=sse");
+    expect(
+      isAllowedPlaygroundPath("/v1beta/models/gemini-2.5:generateContent?alt=sse&key=leak"),
+    ).toBe(false);
+    expect(isAllowedPlaygroundPath("/v1/chat/completions?foo=bar")).toBe(false);
+    expect(isAllowedPlaygroundPath("/v1beta/models/gemini-2.5:unknownAction")).toBe(false);
+
+    const allowedOrigins = new Set(["https://admin.example.com"]);
+    expect(
+      evaluateCsrfRequest({
+        method: "POST",
+        path: "/admin/v1/channels",
+        originHeader: "https://admin.example.com/evil",
+        secFetchSiteHeader: "same-origin",
+        allowedOrigins,
+      }).allowed,
+    ).toBe(false);
+    expect(
+      evaluateCsrfRequest({
+        method: "POST",
+        path: "/admin/v1/channels",
+        originHeader: "https://admin.example.com/",
+        secFetchSiteHeader: "same-origin",
+        allowedOrigins,
+      }).allowed,
+    ).toBe(false);
+    for (const allowedWebhook of [
+      "/api/v1/webhooks/payments/stripe",
+      "/api/v1/webhooks/payments/alipay",
+      "/api/v1/webhooks/payments/wechat",
+      "/api/v1/webhooks/payments/epay",
+    ]) {
+      expect(
+        evaluateCsrfRequest({
+          method: "POST",
+          path: allowedWebhook,
+          originHeader: undefined,
+          secFetchSiteHeader: "cross-site",
+          allowedOrigins,
+          exemptPathPatterns: [PAYMENT_WEBHOOK_CSRF_EXEMPT_RE],
+        }).allowed,
+        allowedWebhook,
+      ).toBe(true);
+    }
+    for (const blockedWebhook of [
+      "/api/v1/webhooks/payments/stripe/extra",
+      "/api/v1/webhooks/payments/unknown",
+      "/api/v1/webhooks/payments/",
+    ]) {
+      expect(
+        evaluateCsrfRequest({
+          method: "POST",
+          path: blockedWebhook,
+          originHeader: undefined,
+          secFetchSiteHeader: "cross-site",
+          allowedOrigins,
+          exemptPathPatterns: [PAYMENT_WEBHOOK_CSRF_EXEMPT_RE],
+        }).allowed,
+        blockedWebhook,
+      ).toBe(false);
+    }
+
+    const memStore = createOAuthStateStore({ redisUrl: undefined, redisKeyPrefix: "test" });
+    await memStore.set(
+      "expired-state",
+      {
+        provider: "github",
+        codeVerifier: "v",
+        cookieNonceHash: "h",
+        googleNonce: "g",
+        returnTo: "/",
+        referralCode: null,
+        redirectUri: "https://app.example.com/cb",
+      },
+      0,
+    );
+    await memStore.set(
+      "fresh-state",
+      {
+        provider: "github",
+        codeVerifier: "v2",
+        cookieNonceHash: "h2",
+        googleNonce: "g2",
+        returnTo: "/",
+        referralCode: null,
+        redirectUri: "https://app.example.com/cb",
+      },
+      60,
+    );
+    expect(await memStore.consume("expired-state")).toBeNull();
+    expect((await memStore.consume("fresh-state"))?.codeVerifier).toBe("v2");
+    await memStore.close();
   });
 });

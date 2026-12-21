@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { settlementCurrencySchema } from "./billing.ts";
+import { boundedHttpUrlSchema, hasControlChar } from "./url.ts";
 
 export const userRoleSchema = z.enum(["USER", "SUPER_ADMIN"]);
 export const oauthProviderSchema = z.enum(["github", "google"]);
@@ -7,11 +8,30 @@ export const sessionAudienceSchema = z.enum(["client", "admin"]);
 
 export const normalizedEmailSchema = z.string().trim().toLowerCase().pipe(z.email().max(254));
 
+const INTERNAL_ORIGIN = "https://internal.invalid";
+
+export function isSafeReturnTo(value: string): boolean {
+  if (
+    !value.startsWith("/") ||
+    value.startsWith("//") ||
+    value.includes("\\") ||
+    hasControlChar(value)
+  ) {
+    return false;
+  }
+  try {
+    const parsed = new URL(value, INTERNAL_ORIGIN);
+    return parsed.origin === INTERNAL_ORIGIN && !parsed.pathname.startsWith("//");
+  } catch {
+    return false;
+  }
+}
+
 export const safeReturnToSchema = z
   .string()
   .min(1)
   .max(1024)
-  .regex(/^\/(?![/\\])/, "return_to must be a relative in-site path");
+  .refine(isSafeReturnTo, "return_to must be a relative in-site path");
 
 export const emailRegisterInputSchema = z
   .object({
@@ -58,7 +78,7 @@ export const authUserSchema = z
     email: normalizedEmailSchema,
     email_verified: z.boolean(),
     name: z.string().max(120),
-    avatar_url: z.url().max(2048).nullable(),
+    avatar_url: boundedHttpUrlSchema(2048).nullable(),
     role: userRoleSchema,
     disabled: z.boolean(),
     created_at: z.iso.datetime({ offset: true }),

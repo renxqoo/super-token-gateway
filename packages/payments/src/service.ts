@@ -13,9 +13,9 @@ export type PaymentsServiceOptions = {
   adapters: Readonly<Partial<Record<PaymentProvider, P.PaymentAdapter>>>;
 };
 
-export function createPaymentsService(opts: PaymentsServiceOptions) {
+export function createPaymentsService({ db, quotaGuard: qg, adapters }: PaymentsServiceOptions) {
   const map = new Map<PaymentProvider, P.PaymentAdapter>();
-  for (const [p, a] of Object.entries(opts.adapters)) if (a) map.set(p as PaymentProvider, a);
+  for (const [p, a] of Object.entries(adapters)) if (a) map.set(p as PaymentProvider, a);
   const getAdapter = (p: PaymentProvider): P.PaymentAdapter =>
     map.get(p) ??
     P.failPayment("PAYMENT_PROVIDER_UNCONFIGURED", `Unconfigured provider: ${p}`, 503);
@@ -24,35 +24,27 @@ export function createPaymentsService(opts: PaymentsServiceOptions) {
     getAdapter,
     listProviders: () => [...map.keys()],
     createTopupOrder: (p: PaymentProvider, i: O.CreateTopupOrderParams) =>
-      O.createTopupOrder(opts.db, getAdapter(p), i),
+      O.createTopupOrder(db, getAdapter(p), i),
     createSubscriptionOrder: (p: PaymentProvider, i: O.CreateSubscriptionOrderParams) =>
-      O.createSubscriptionOrder(opts.db, getAdapter(p), i),
-    handleWebhook: (
-      p: PaymentProvider,
-      rawBody: Uint8Array,
-      headers: Headers,
-      o?: W.WebhookFulfillOptions,
-    ) => W.handlePaymentWebhook(opts.db, opts.quotaGuard, getAdapter(p), rawBody, headers, o),
+      O.createSubscriptionOrder(db, getAdapter(p), i),
+    handleWebhook: (p: PaymentProvider, raw: Uint8Array, h: Headers, o?: W.WebhookFulfillOptions) =>
+      W.handlePaymentWebhook(db, qg, getAdapter(p), raw, h, o),
     initiateOrderRefund: (
       i: Omit<O.InitiateOrderRefundParams, "adapter"> & { provider?: PaymentProvider | undefined },
     ) =>
-      O.initiateOrderRefund(opts.db, opts.quotaGuard, {
+      O.initiateOrderRefund(db, qg, {
         ...i,
         adapter: i.provider ? map.get(i.provider) : undefined,
       }),
-    createRedeemCode: (i: G.CreateRedeemCodeParams) => G.createRedeemCode(opts.db, i),
-    claimRedeemCode: (i: { organizationId: string; code: string }) =>
-      G.claimRedeemCode(opts.db, opts.quotaGuard, i),
-    triggerReferralReward: (i: P.TriggerReferralRewardInput) =>
-      G.triggerReferralReward(opts.db, opts.quotaGuard, i),
-    listReferralRewards: (orgId: string, limit?: number) =>
-      G.listReferralRewards(opts.db, orgId, limit),
+    createRedeemCode: (i: G.CreateRedeemCodeParams) => G.createRedeemCode(db, i),
+    claimRedeemCode: (i: { organizationId: string; code: string }) => G.claimRedeemCode(db, qg, i),
+    triggerReferralReward: (i: P.TriggerReferralRewardInput) => G.triggerReferralReward(db, qg, i),
+    listReferralRewards: (orgId: string, limit?: number) => G.listReferralRewards(db, orgId, limit),
     getInvoice: (p: { invoiceId: string; organizationId?: string | undefined }) =>
-      I.getInvoice(opts.db, p),
-    listInvoices: (p?: I.ListInvoicesParams) => I.listInvoices(opts.db, p),
-    exportInvoicesCsv: (p?: I.ExportInvoicesCsvParams) => I.exportInvoicesCsv(opts.db, p),
-    exportUsageChargesCsv: (p: I.ExportUsageChargesCsvParams) =>
-      I.exportUsageChargesCsv(opts.db, p),
+      I.getInvoice(db, p),
+    listInvoices: (p?: I.ListInvoicesParams) => I.listInvoices(db, p),
+    exportInvoicesCsv: (p?: I.ExportInvoicesCsvParams) => I.exportInvoicesCsv(db, p),
+    exportUsageChargesCsv: (p: I.ExportUsageChargesCsvParams) => I.exportUsageChargesCsv(db, p),
   };
 }
 

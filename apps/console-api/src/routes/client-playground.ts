@@ -3,11 +3,12 @@ import { playgroundOperations, type PlaygroundOperation } from "@gateway/ai/valu
 import {
   GatewayError,
   geminiModelRoutePrefixes,
+  hasControlChar,
   publicApiKeyHeaders,
   publicInferencePath,
   publicInferencePaths,
 } from "@gateway/contracts";
-import type { Hono } from "hono";
+import type { Context, Hono } from "hono";
 import { z } from "zod";
 import type { ConsoleDeps, ConsoleEnv } from "../deps.ts";
 import { parseJsonBody, requireUuid } from "../http.ts";
@@ -19,6 +20,11 @@ const ALLOWED_STATIC_PATHS = new Set<string>([
   `${publicInferencePaths.messages}/count_tokens`,
   `${publicInferencePaths.responses}/input_tokens`,
 ]);
+
+const PLAYGROUND_FORBIDDEN_RE = /%2e|%2f|%5c/i;
+const GEMINI_ACTION_PATH_RE =
+  /^\/v1(?:beta)?\/models\/[A-Za-z0-9._:@-]+:(?:generateContent|streamGenerateContent)$/;
+const SAFE_MODEL_SEGMENT_RE = /^[A-Za-z0-9._:@-]+$/;
 
 const playgroundProxyBodySchema = z
   .object({
@@ -50,16 +56,46 @@ const FORWARDED_RESPONSE_HEADERS = [
   "content-disposition",
 ] as const;
 
-export function isAllowedPlaygroundPath(rawPath: string): boolean {
-  if (!rawPath.startsWith("/") || rawPath.startsWith("//") || rawPath.includes("\\")) {
-    return false;
+export function normalizeAllowedPlaygroundPath(rawPath: string): string | null {
+  if (
+    !rawPath.startsWith("/") ||
+    rawPath.startsWith("//") ||
+    rawPath.includes("\\") ||
+    rawPath.includes("#") ||
+    hasControlChar(rawPath) ||
+    PLAYGROUND_FORBIDDEN_RE.test(rawPath)
+  ) {
+    return null;
   }
-  const [pathname] = rawPath.split("?", 1);
-  if (!pathname || pathname.includes("..")) return false;
-  if (ALLOWED_STATIC_PATHS.has(pathname)) return true;
-  return geminiModelRoutePrefixes.some(
-    (prefix) => pathname.startsWith(prefix) && pathname.length > prefix.length,
-  );
+  let parsed: URL;
+  try {
+    parsed = new URL(rawPath, "http://gateway.local");
+  } catch {
+    return null;
+  }
+  if (
+    parsed.origin !== "http://gateway.local" ||
+    parsed.pathname.startsWith("//") ||
+    parsed.pathname.includes("..") ||
+    parsed.hash.length > 0
+  ) {
+    return null;
+  }
+  const isStatic = ALLOWED_STATIC_PATHS.has(parsed.pathname);
+  const isGemini = GEMINI_ACTION_PATH_RE.test(parsed.pathname);
+  if (!isStatic && !isGemini) return null;
+  const entries = [...parsed.searchParams.entries()];
+  if (entries.length === 0) {
+    return parsed.search.length > 0 ? null : parsed.pathname;
+  }
+  if (!isGemini || entries.length !== 1) return null;
+  const [key, val] = entries[0]!;
+  if (key !== "alt" || val !== "sse") return null;
+  return `${parsed.pathname}?alt=sse`;
+}
+
+export function isAllowedPlaygroundPath(rawPath: string): boolean {
+  return normalizeAllowedPlaygroundPath(rawPath) !== null;
 }
 
 function buildTargetRequest(
@@ -69,11 +105,26 @@ function buildTargetRequest(
   const base = gatewayBaseUrl.replace(/\/+$/, "");
   if (input.protocol && input.model) {
     const protocol: PlaygroundOperation = input.protocol;
+    if (protocol === "gemini" && !SAFE_MODEL_SEGMENT_RE.test(input.model)) {
+      throw new GatewayError(
+        400,
+        "invalid_playground_path",
+        "Model identifier contains disallowed characters",
+      );
+    }
     const stream = input.stream ?? input.body.stream === true;
-    const targetPath = publicInferencePath(protocol, input.model, stream);
+    const rawTargetPath = publicInferencePath(protocol, input.model, stream);
+    const normalizedPath = normalizeAllowedPlaygroundPath(rawTargetPath);
+    if (!normalizedPath) {
+      throw new GatewayError(
+        400,
+        "invalid_playground_path",
+        "Path is not an allowed public inference endpoint",
+      );
+    }
     const payload = preparePlaygroundForwardBody(protocol, input.model, input.body, input.stream);
     return {
-      url: `${base}${targetPath}`,
+      url: `${base}${normalizedPath}`,
       headers: {
         ...publicApiKeyHeaders(protocol, input.api_key),
         ...playgroundProtocolHeaders(protocol),
@@ -82,8 +133,8 @@ function buildTargetRequest(
       body: JSON.stringify(payload),
     };
   }
-  const path = input.path!;
-  if (!isAllowedPlaygroundPath(path)) {
+  const normalizedPath = normalizeAllowedPlaygroundPath(input.path!);
+  if (!normalizedPath) {
     throw new GatewayError(
       400,
       "invalid_playground_path",
@@ -91,8 +142,9 @@ function buildTargetRequest(
     );
   }
   const isMessages =
-    path === publicInferencePaths.messages || path.startsWith(`${publicInferencePaths.messages}/`);
-  const isGemini = geminiModelRoutePrefixes.some((prefix) => path.startsWith(prefix));
+    normalizedPath === publicInferencePaths.messages ||
+    normalizedPath.startsWith(`${publicInferencePaths.messages}/`);
+  const isGemini = geminiModelRoutePrefixes.some((prefix) => normalizedPath.startsWith(prefix));
   const authHeaders: Record<string, string> = isMessages
     ? {
         ...publicApiKeyHeaders("messages", input.api_key),
@@ -102,13 +154,48 @@ function buildTargetRequest(
       ? publicApiKeyHeaders("gemini", input.api_key)
       : { authorization: `Bearer ${input.api_key}` };
   return {
-    url: `${base}${path}`,
+    url: `${base}${normalizedPath}`,
     headers: {
       ...authHeaders,
       "content-type": "application/json",
     },
     body: JSON.stringify(input.body),
   };
+}
+
+async function forwardPlaygroundToGateway(
+  c: Context<ConsoleEnv>,
+  deps: ConsoleDeps,
+  input: z.infer<typeof playgroundProxyBodySchema>,
+): Promise<Response> {
+  const target = buildTargetRequest(deps.config.gatewayBaseUrl, input);
+  const fetchFn = deps.playgroundFetch ?? fetch;
+  const started = performance.now();
+  const upstream = await fetchFn(target.url, {
+    method: "POST",
+    headers: target.headers,
+    body: target.body,
+    signal: c.req.raw.signal,
+  }).catch((error: unknown) => {
+    if (c.req.raw.signal.aborted) {
+      throw new GatewayError(499, "client_aborted", "Client disconnected");
+    }
+    throw new GatewayError(
+      502,
+      "gateway_unreachable",
+      `Failed to reach gateway: ${error instanceof Error ? error.message : String(error)}`,
+    );
+  });
+
+  const headers = new Headers({
+    "content-type": upstream.headers.get("content-type") ?? "application/json",
+    "x-playground-latency-ms": String(Math.round(performance.now() - started)),
+  });
+  for (const name of FORWARDED_RESPONSE_HEADERS) {
+    const val = upstream.headers.get(name);
+    if (val) headers.set(name, val);
+  }
+  return new Response(upstream.body, { status: upstream.status, headers });
 }
 
 export function registerClientPlaygroundRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDeps): void {
@@ -134,33 +221,15 @@ export function registerClientPlaygroundRoutes(app: Hono<ConsoleEnv>, deps: Cons
       );
     }
 
-    const target = buildTargetRequest(deps.config.gatewayBaseUrl, input);
-    const fetchFn = deps.playgroundFetch ?? fetch;
-    const started = performance.now();
-    const upstream = await fetchFn(target.url, {
-      method: "POST",
-      headers: target.headers,
-      body: target.body,
-      signal: c.req.raw.signal,
-    }).catch((error: unknown) => {
-      if (c.req.raw.signal.aborted) {
-        throw new GatewayError(499, "client_aborted", "Client disconnected");
-      }
-      throw new GatewayError(
-        502,
-        "gateway_unreachable",
-        `Failed to reach gateway: ${error instanceof Error ? error.message : String(error)}`,
-      );
-    });
+    return forwardPlaygroundToGateway(c, deps, input);
+  });
+}
 
-    const headers = new Headers({
-      "content-type": upstream.headers.get("content-type") ?? "application/json",
-      "x-playground-latency-ms": String(Math.round(performance.now() - started)),
-    });
-    for (const name of FORWARDED_RESPONSE_HEADERS) {
-      const val = upstream.headers.get(name);
-      if (val) headers.set(name, val);
-    }
-    return new Response(upstream.body, { status: upstream.status, headers });
+export function registerAdminPlaygroundRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDeps): void {
+  const requireAdmin = createSessionMiddleware(deps.db, deps.config, "admin");
+
+  app.post("/admin/v1/playground/completions", requireAdmin, async (c) => {
+    const input = await parseJsonBody(c, playgroundProxyBodySchema);
+    return forwardPlaygroundToGateway(c, deps, input);
   });
 }

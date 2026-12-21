@@ -36,7 +36,7 @@ export type PaymentProvider = "stripe" | "alipay" | "wechat" | "epay";
 export type PaymentOrderStatus =
   "PENDING" | "PAID" | "PARTIALLY_REFUNDED" | "REFUNDED" | "CHARGEBACK" | "FAILED" | "EXPIRED";
 export type PaymentRefundKind = "REFUND" | "CHARGEBACK";
-export type PaymentRefundStatus = "SUCCEEDED" | "FAILED";
+export type PaymentRefundStatus = "PENDING" | "SUCCEEDED" | "FAILED";
 export type InvoiceStatus = "ISSUED" | "VOID";
 export type ReferralTriggerType = "FIRST_TOPUP" | "TOPUP" | "USAGE";
 

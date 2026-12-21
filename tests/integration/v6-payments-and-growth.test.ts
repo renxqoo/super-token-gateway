@@ -33,6 +33,7 @@ import {
   createSign,
   generateKeyPairSync,
 } from "node:crypto";
+import { registerPaymentsR2Tests, type StripeRefundMockMode } from "./v6-payments-r2-cases.ts";
 import { seedBillingOrg, startIsolatedPgRedis, waitFor } from "./v6-test-infra.ts";
 
 let infra: Awaited<ReturnType<typeof startIsolatedPgRedis>> | null = null;
@@ -44,6 +45,7 @@ let mockBaseUrl = "";
 let orgSeq = 0;
 let stripeRefundCalls = 0;
 let stripeSessionSeq = 0;
+let stripeRefundMode: StripeRefundMockMode = "succeeded";
 
 const STRIPE_WHSEC = "whsec_v6_integration_secret";
 const EPAY_KEY = "epay_v6_integration_key";
@@ -224,9 +226,16 @@ beforeAll(async () => {
         const id = `cs_live_${++stripeSessionSeq}`;
         return Response.json({ id, url: `https://checkout.stripe.com/c/pay/${id}` });
       }
+      if (url.pathname.startsWith("/v1/checkout/sessions/")) {
+        const sid = url.pathname.split("/").pop()!;
+        return Response.json({ id: sid, payment_intent: `pi_${sid}` });
+      }
       if (url.pathname === "/v1/refunds") {
         stripeRefundCalls += 1;
-        return Response.json({ id: `re_live_${stripeRefundCalls}`, status: "succeeded" });
+        if (stripeRefundMode === "fail") return new Response("upstream failure", { status: 500 });
+        if (stripeRefundMode === "slow_succeeded") await Bun.sleep(60);
+        const st = stripeRefundMode === "pending" ? "pending" : "succeeded";
+        return Response.json({ id: `re_live_${stripeRefundCalls}`, status: st });
       }
       if (url.pathname.startsWith("/v1/invoices/")) {
         return Response.json({
@@ -240,14 +249,15 @@ beforeAll(async () => {
       if (url.pathname === "/api.php" && url.searchParams.get("act") === "order") {
         const out = url.searchParams.get("out_trade_no") ?? "";
         const entry = epayActiveLedger.get(out);
-        if (!entry) return Response.json({ code: -1, msg: "not found" });
-        return Response.json({
-          code: 1,
-          status: entry.status,
-          out_trade_no: out,
-          trade_no: entry.trade_no,
-          money: entry.money,
-        });
+        return entry
+          ? Response.json({
+              code: 1,
+              status: entry.status,
+              out_trade_no: out,
+              trade_no: entry.trade_no,
+              money: entry.money,
+            })
+          : Response.json({ code: -1, msg: "not found" });
       }
       return new Response("not found", { status: 404 });
     },
@@ -632,6 +642,7 @@ describe("v6 E3 & B5: Unified Payment SPI, Concurrency Idempotency, Growth & Con
     const disp = stripeEvent("evt_cb_dispute", "charge.dispute.created", {
       id: "dp_cb_001",
       amount: 1000,
+      currency: "usd",
       metadata: { order_id: cbOrd.order.id },
     });
     const [cbResult] = await Promise.all([
@@ -767,4 +778,18 @@ describe("v6 E3 & B5: Unified Payment SPI, Concurrency Idempotency, Growth & Con
     expect(usageCsv).toContain("8500000000");
     await assertConserved();
   });
+
+  registerPaymentsR2Tests(() => ({
+    db,
+    redis,
+    buildService,
+    seedOrg,
+    settleOne,
+    stripeEvent,
+    assertConserved,
+    getStripeRefundCalls: () => stripeRefundCalls,
+    setStripeRefundMode: (mode) => {
+      stripeRefundMode = mode;
+    },
+  }));
 });

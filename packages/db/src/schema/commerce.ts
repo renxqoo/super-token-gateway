@@ -201,7 +201,7 @@ export const paymentRefunds = pgTable(
     check("payment_refunds_fiat_cents_check", sql`${t.fiatCents} > 0`),
     check("payment_refunds_credit_atoms_check", sql`${t.creditAtoms} >= 0`),
     check("payment_refunds_bonus_clawback_check", sql`${t.bonusClawbackAtoms} >= 0`),
-    check("payment_refunds_status_check", sql`${t.status} IN ('SUCCEEDED', 'FAILED')`),
+    check("payment_refunds_status_check", sql`${t.status} IN ('PENDING', 'SUCCEEDED', 'FAILED')`),
   ],
 );
 

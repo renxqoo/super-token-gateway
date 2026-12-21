@@ -8,7 +8,9 @@ import {
   clearHostOnlyCookie,
   createSessionMiddleware,
   createSessionRecord,
+  getDummyPasswordHash,
   getSessionCookieName,
+  revokePriorSessionCookie,
   verifyPassword,
 } from "../security.ts";
 
@@ -56,11 +58,9 @@ export function registerAdminAuthRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDeps
       FROM public.users
       WHERE email = ${input.email}
     `;
-    if (!row || !row.password_hash) {
-      throw new GatewayError(401, "invalid_credentials", "Invalid email or password");
-    }
-    const valid = await verifyPassword(input.password, row.password_hash);
-    if (!valid) {
+    const hashToVerify = row?.password_hash ?? (await getDummyPasswordHash());
+    const valid = await verifyPassword(input.password, hashToVerify);
+    if (!row || !row.password_hash || !valid) {
       throw new GatewayError(401, "invalid_credentials", "Invalid email or password");
     }
     if (row.disabled) {
@@ -69,6 +69,12 @@ export function registerAdminAuthRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDeps
     if (row.role !== "SUPER_ADMIN") {
       throw new GatewayError(403, "forbidden", "Super administrator privileges required");
     }
+    await revokePriorSessionCookie({
+      sql: deps.db,
+      config: deps.config,
+      audience: "admin",
+      cookieHeader: c.req.header("cookie"),
+    });
     const sessionResult = await createSessionRecord({
       sql: deps.db,
       config: deps.config,

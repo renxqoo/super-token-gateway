@@ -17,8 +17,11 @@ import { registerClientAuthRoutes } from "./routes/client-auth.ts";
 import { registerClientBillingRoutes } from "./routes/client-billing.ts";
 import { registerClientCommerceRoutes } from "./routes/client-commerce.ts";
 import { registerClientOrgRoutes } from "./routes/client-orgs.ts";
-import { registerClientPlaygroundRoutes } from "./routes/client-playground.ts";
-import { createCsrfMiddleware } from "./security.ts";
+import {
+  registerAdminPlaygroundRoutes,
+  registerClientPlaygroundRoutes,
+} from "./routes/client-playground.ts";
+import { createCsrfMiddleware, PAYMENT_WEBHOOK_CSRF_EXEMPT_RE } from "./security.ts";
 
 export type CreateConsoleAppsOptions = CreateConsoleDepsOptions;
 
@@ -69,7 +72,7 @@ export function createConsoleApps(options: CreateConsoleAppsOptions): ConsoleApp
     "/api/v1/*",
     createCsrfMiddleware({
       allowedOrigins: deps.config.clientOrigins,
-      exemptPathPrefixes: ["/api/v1/webhooks/payments/"],
+      exemptPathPatterns: [PAYMENT_WEBHOOK_CSRF_EXEMPT_RE],
     }),
   );
   registerHealthEndpoints(clientApp, deps, "client");
@@ -109,6 +112,7 @@ export function createConsoleApps(options: CreateConsoleAppsOptions): ConsoleApp
   registerAdminCatalogRoutes(adminApp, deps);
   registerAdminBillingRoutes(adminApp, deps);
   registerAdminOpsRoutes(adminApp, deps);
+  registerAdminPlaygroundRoutes(adminApp, deps);
   adminApp.notFound((c) =>
     c.json({ error: { code: "not_found", message: "Route not found" } }, 404),
   );

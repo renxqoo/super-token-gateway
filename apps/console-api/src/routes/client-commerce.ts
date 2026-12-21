@@ -284,6 +284,17 @@ export function registerClientCommerceRoutes(app: Hono<ConsoleEnv>, deps: Consol
     });
   });
 
+  app.get("/api/v1/webhooks/payments/epay", async (c) => {
+    deps.metrics.webhookRequests += 1;
+    const rawQuery = new URL(c.req.url).search.slice(1);
+    const rawBody = new TextEncoder().encode(rawQuery);
+    const result = await deps.payments.handleWebhook("epay", rawBody, c.req.raw.headers);
+    return new Response(result.ack.body, {
+      status: toStatusCode(result.ack.status),
+      headers: { "content-type": result.ack.contentType },
+    });
+  });
+
   app.post("/api/v1/webhooks/payments/:provider", async (c) => {
     deps.metrics.webhookRequests += 1;
     const provider = paymentProviderSchema.parse(c.req.param("provider"));

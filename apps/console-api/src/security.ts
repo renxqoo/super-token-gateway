@@ -11,6 +11,9 @@ import type { AuthContext, ConsoleEnv } from "./deps.ts";
 import { errorJson, TS_ISO_FMT } from "./http.ts";
 
 const SAFE_HTTP_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
+export const PAYMENT_WEBHOOK_CSRF_EXEMPT_RE =
+  /^\/api\/v1\/webhooks\/payments\/(stripe|alipay|wechat|epay)$/;
+let dummyPasswordHashPromise: Promise<string> | null = null;
 
 export function getSessionCookieName(audience: SessionAudience, insecureLocalDev: boolean): string {
   const base = audience === "admin" ? "stg_admin_session" : "stg_client_session";
@@ -107,6 +110,29 @@ export function verifyPassword(password: string, hash: string): Promise<boolean>
   return Bun.password.verify(password, hash);
 }
 
+export function getDummyPasswordHash(): Promise<string> {
+  if (!dummyPasswordHashPromise) {
+    dummyPasswordHashPromise = hashPassword("stg-dummy-password-timing-guard");
+  }
+  return dummyPasswordHashPromise;
+}
+
+export async function revokePriorSessionCookie(input: {
+  readonly sql: SQL;
+  readonly config: ConsoleConfig;
+  readonly audience: SessionAudience;
+  readonly cookieHeader: string | undefined;
+}): Promise<void> {
+  const cookieName = getSessionCookieName(input.audience, input.config.insecureLocalDev);
+  const rawToken = readCookieValue(input.cookieHeader, cookieName);
+  if (!rawToken) return;
+  const tokenHash = hashSessionToken(rawToken, input.config.keyPepper);
+  await input.sql`
+    DELETE FROM public.sessions
+    WHERE token_hash = ${tokenHash} AND audience = ${input.audience}
+  `;
+}
+
 export type CsrfCheckResult =
   { readonly allowed: true } | { readonly allowed: false; readonly reason: string };
 
@@ -117,11 +143,15 @@ export function evaluateCsrfRequest(input: {
   readonly secFetchSiteHeader: string | undefined;
   readonly allowedOrigins: ReadonlySet<string>;
   readonly exemptPathPrefixes?: readonly string[] | undefined;
+  readonly exemptPathPatterns?: readonly RegExp[] | undefined;
 }): CsrfCheckResult {
   if (SAFE_HTTP_METHODS.has(input.method.toUpperCase())) {
     return { allowed: true };
   }
-  if (input.exemptPathPrefixes?.some((prefix) => input.path.startsWith(prefix))) {
+  if (
+    input.exemptPathPatterns?.some((pattern) => pattern.test(input.path)) ||
+    input.exemptPathPrefixes?.some((prefix) => input.path.startsWith(prefix))
+  ) {
     return { allowed: true };
   }
   const secFetchSite = input.secFetchSiteHeader?.trim().toLowerCase();
@@ -138,6 +168,9 @@ export function evaluateCsrfRequest(input: {
   } catch {
     return { allowed: false, reason: "Malformed Origin header" };
   }
+  if (parsedOrigin !== rawOrigin) {
+    return { allowed: false, reason: "Origin header contains extraneous path or components" };
+  }
   if (!input.allowedOrigins.has(parsedOrigin)) {
     return { allowed: false, reason: "Origin is not permitted for this listener" };
   }
@@ -147,6 +180,7 @@ export function evaluateCsrfRequest(input: {
 export function createCsrfMiddleware(options: {
   readonly allowedOrigins: readonly string[];
   readonly exemptPathPrefixes?: readonly string[] | undefined;
+  readonly exemptPathPatterns?: readonly RegExp[] | undefined;
 }): MiddlewareHandler<ConsoleEnv> {
   const allowedSet = new Set(options.allowedOrigins);
   return async (c, next) => {
@@ -157,6 +191,7 @@ export function createCsrfMiddleware(options: {
       secFetchSiteHeader: c.req.header("sec-fetch-site"),
       allowedOrigins: allowedSet,
       exemptPathPrefixes: options.exemptPathPrefixes,
+      exemptPathPatterns: options.exemptPathPatterns,
     });
     if (!verdict.allowed) {
       return errorJson(c, 403, "csrf_forbidden", verdict.reason);
