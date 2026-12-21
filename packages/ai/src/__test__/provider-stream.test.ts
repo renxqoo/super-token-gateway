@@ -3,10 +3,10 @@ import type { Protocol, UsageDialect } from "../values/vocabulary.ts";
 import { hasMessagePricingMismatch } from "../metering.ts";
 import { mergeAdapterOverrides } from "../provider/declarative.ts";
 import { observedMessagePricingAttributes } from "../provider/response-observation.ts";
+import { SSEParser } from "../protocol/sse.ts";
 import {
   createProviderStream,
   type DeclarativeProviderConfig,
-  SSEParser,
   type SSEEvent,
   UpstreamStreamError,
 } from "../index.ts";

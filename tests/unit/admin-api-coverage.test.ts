@@ -1,12 +1,16 @@
 import { expect, test } from "bun:test";
-import { createConsoleRuntime, loadConsoleConfigFromEnv } from "@gateway/console-api";
+import { createConsoleApps, loadConsoleConfig } from "@gateway/console-api";
 
 const placeholder = "00000000-0000-4000-8000-000000000000";
 const adminPrefix = "/admin/v1";
 
-type ApiModule = Record<string, (...args: unknown[]) => Promise<unknown>>;
+type ApiFn = (...args: unknown[]) => unknown;
+type ApiModule = Record<string, ApiFn>;
 type SessionStore = {
-  getState(): { setSession(session: Record<string, unknown>): void };
+  getState(): {
+    setSession(session: Record<string, unknown>): void;
+    reset(): void;
+  };
 };
 
 async function importFrontend<T>(path: string) {
@@ -14,24 +18,25 @@ async function importFrontend<T>(path: string) {
   return (await import(url.href)) as T;
 }
 
-function adminEndpoints() {
-  const { adminApp } = createConsoleRuntime({
-    config: loadConsoleConfigFromEnv({
-      CONSOLE_DATABASE_URL: "postgres://localhost/console_route_listing",
-      OUTBOX_WEBHOOK_TOKEN: "route-listing-webhook-token-000000000000",
-      GATEWAY_CATALOG_TOKEN: "catalog",
-      GATEWAY_SECURITY_TOKEN: "security",
-      GATEWAY_FINANCE_TOKEN: "finance",
-      GATEWAY_AUDITOR_TOKEN: "auditor",
-      GATEWAY_OPS_TOKEN: "ops",
-      GATEWAY_EVENTS_TOKEN: "events",
+async function adminEndpoints() {
+  const instance = createConsoleApps({
+    config: loadConsoleConfig({
+      DATABASE_URL: "postgres://127.0.0.1:5432/console_route_listing",
+      KEY_PEPPER: "route-listing-pepper-000000000000000000000000",
+      ENCRYPTION_KEY: `v1:${"11".repeat(32)}`,
+      CLIENT_ORIGIN: "http://127.0.0.1:8092",
+      ADMIN_ORIGIN: "http://127.0.0.1:8093",
     }),
   });
-  return new Set(
-    adminApp.routes
-      .filter(({ method, path }) => method !== "ALL" && path.startsWith(adminPrefix))
-      .map(({ method, path }) => `${method} ${path.replaceAll(/:\w+(?:\{[^}]+\})?/g, ":param")}`),
-  );
+  try {
+    return new Set(
+      instance.adminApp.routes
+        .filter(({ method, path }) => method !== "ALL" && path.startsWith(adminPrefix))
+        .map(({ method, path }) => `${method} ${path.replaceAll(/:\w+(?:\{[^}]+\})?/g, ":param")}`),
+    );
+  } finally {
+    await instance.close();
+  }
 }
 
 async function frontendEndpoints() {
@@ -54,9 +59,22 @@ async function frontendEndpoints() {
       "stores/auth-store.ts",
     );
     useAuthStore.getState().setSession({
-      accessToken: "expired-access-token",
-      refreshToken: "refresh-token",
-      user: { id: placeholder, email: "a@b.test", display_name: "A", is_platform_admin: true },
+      user: {
+        id: placeholder,
+        email: "admin@example.test",
+        email_verified: true,
+        name: "Admin",
+        avatar_url: null,
+        role: "SUPER_ADMIN",
+        disabled: false,
+        created_at: "2026-01-01T00:00:00.000Z",
+      },
+      session: {
+        id: placeholder,
+        audience: "admin",
+        expires_at: "2026-01-08T00:00:00.000Z",
+        created_at: "2026-01-01T00:00:00.000Z",
+      },
     });
     const modules = await importFrontend<Record<string, ApiModule>>("api/index.ts");
     for (const api of Object.values(modules)) {
@@ -73,14 +91,13 @@ async function frontendEndpoints() {
                 },
                 new AbortController().signal,
               ]
-            : [
-                placeholder,
-                placeholder,
-                name === "getProviderBalance" ? new AbortController().signal : placeholder,
-              ];
-        await call(...args).catch(() => undefined);
+            : [placeholder, placeholder, placeholder];
+        try {
+          await Promise.resolve(call(...args));
+        } catch {}
       }
     }
+    useAuthStore.getState().reset();
   } finally {
     if (previousOrigin === undefined) delete process.env.VITE_ADMIN_API_ORIGIN;
     else process.env.VITE_ADMIN_API_ORIGIN = previousOrigin;
@@ -90,7 +107,7 @@ async function frontendEndpoints() {
 }
 
 test("the admin frontend calls every Console admin endpoint and no unknown endpoint", async () => {
-  const backend = adminEndpoints();
+  const backend = await adminEndpoints();
   const frontend = await frontendEndpoints();
 
   expect(backend.size).toBeGreaterThan(0);

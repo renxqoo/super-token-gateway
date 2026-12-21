@@ -9,14 +9,14 @@ import {
   observeProviderResponse,
   providerTaskQueryError,
 } from "../provider/response-observation.ts";
+import { mergeOverridesForResolved } from "../provider/request-config.ts";
+import { prepareProviderPayload } from "../provider/request.ts";
 import {
   createProviderRelayStream,
   evaluateErrorRules,
   isKnownRequestParameter,
-  mergeOverridesForResolved,
   parseClientJson,
   parseProviderJson,
-  prepareProviderPayload,
   type DeclarativeProvider,
   type MessagesCompatConfig,
   stringifyExact,

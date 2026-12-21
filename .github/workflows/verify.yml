@@ -39,5 +39,19 @@ jobs:
       - run: bun run verify
       - if: always()
         run: bun run infra:down
+      - name: Install Playwright Chromium for frontend tests
+        run: bun run --cwd apps/front-admin test:browser:install
+      - name: Verify front-client
+        run: |
+          bun run --cwd apps/front-client typecheck
+          bun run --cwd apps/front-client lint
+          bun run --cwd apps/front-client test
+          bun run --cwd apps/front-client build
+      - name: Verify front-admin
+        run: |
+          bun run --cwd apps/front-admin typecheck
+          bun run --cwd apps/front-admin lint
+          bun run --cwd apps/front-admin test
+          bun run --cwd apps/front-admin build
       - uses: actions/upload-artifact@v4
         with: { name: gateway-artifacts, path: dist }

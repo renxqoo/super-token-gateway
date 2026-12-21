@@ -1,11 +1,6 @@
 import { expect, test } from "bun:test";
-import {
-  extractUsage,
-  parseClientJson,
-  parseProviderJson,
-  stringifyExact,
-  StreamTranslator,
-} from "../../index.ts";
+import { StreamTranslator } from "../stream.ts";
+import { extractUsage, parseClientJson, parseProviderJson, stringifyExact } from "../../index.ts";
 import { extractStreamUsage, validateUsageObject } from "../usage.ts";
 
 test.each([

@@ -1,559 +1,762 @@
-import { builtinAdapterVersionId } from "../tests/fixtures/provider-adapters.ts";
-import { writeLocalInternalAuth } from "./local-internal-auth.ts";
-import { spawn } from "node:child_process";
+import {
+  auditBillingConservation,
+  createRedisQuotaGuard,
+  creditTopup,
+  drainUsageDailyRollups,
+  type ConservationReport,
+  type QuotaGuard,
+} from "@gateway/billing";
+import { publicInferencePaths } from "@gateway/contracts";
+import { createDbPool, fastUuidV7, migrateDatabase } from "@gateway/db";
+import type { SettlementCurrency } from "@gateway/kernel";
+import { encryptWithKeyring, parseEncryptionKeyring, verifier } from "@gateway/runtime";
+import type { SQL } from "bun";
+import { spawn, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
-import { cp, mkdtemp, rm } from "node:fs/promises";
+import { appendFile, mkdtemp, rm } from "node:fs/promises";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
-import { basename, join, resolve } from "node:path";
-import { createDatabase, createLedgerEngine } from "@gateway/ledger";
-import { verifyCommittedReplay } from "./durability-idempotency.ts";
+import { join, resolve } from "node:path";
 
-const baseDbUrl = process.env.DATABASE_URL;
-if (!baseDbUrl) throw new Error("DATABASE_URL is required");
+const ENCRYPTION_KEYS = "v1:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+const KEY_PEPPER = "v6-durability-verification-pepper-0123456789";
+const REDIS_PREFIX = "stg_dur";
+const MOCK_CONTROL_TOKEN = "durability-mock-control-token";
+const USD_INFLIGHT_COUNT = 8;
+const POINTS_INFLIGHT_COUNT = 8;
+const TOTAL_INFLIGHT_HOLDS = USD_INFLIGHT_COUNT + POINTS_INFLIGHT_COUNT;
 
-const pgToolsDir =
-  process.env.PG_TOOLS_DIRECTORY ??
-  new URL("../.local/toolchain/pg17/bin", import.meta.url).pathname;
-
-const interruption = new AbortController();
-const stop = (exitCode: number) => {
-  if (interruption.signal.aborted) return;
-  process.exitCode = exitCode;
-  interruption.abort(new Error("Durability verification interrupted"));
+type SeededOrg = {
+  readonly orgId: string;
+  readonly keyId: string;
+  readonly rawKey: string;
+  readonly currency: SettlementCurrency;
 };
-const interrupt = () => stop(130);
-const terminate = () => stop(143);
-process.on("SIGINT", interrupt);
-process.on("SIGTERM", terminate);
 
-function drillFetch(url: string, init?: RequestInit) {
-  const signal = init?.signal
-    ? AbortSignal.any([interruption.signal, init.signal])
-    : interruption.signal;
-  return fetch(url, { ...init, signal });
+function resolvePgBin(name: string): string {
+  const dir = process.env.PG_TOOLS_DIRECTORY?.trim();
+  if (dir) return join(dir, name);
+  return Bun.which(name) ?? join("/opt/homebrew/opt/postgresql@17/bin", name);
+}
+
+function resolveRedisBin(): string {
+  const configured = process.env.DURABILITY_REDIS_SERVER?.trim();
+  if (configured) return configured;
+  return Bun.which("redis-server") ?? "/opt/homebrew/opt/redis/bin/redis-server";
+}
+
+function baseChildEnv(): Record<string, string> {
+  const env: Record<string, string> = { LC_ALL: "C", LANG: "C" };
+  for (const key of ["PATH", "HOME", "TMPDIR"] as const) {
+    if (process.env[key]) env[key] = process.env[key];
+  }
+  return env;
 }
 
 async function findFreePort(): Promise<number> {
-  return new Promise((resolvePort, rejectPort) => {
-    const srv = createServer();
-    srv.listen(0, "127.0.0.1", () => {
-      const addr = srv.address();
-      const port = typeof addr === "object" && addr ? addr.port : 0;
-      srv.close(() => resolvePort(port));
-    });
-    srv.on("error", rejectPort);
-  });
+  const srv = createServer();
+  srv.listen(0, "127.0.0.1");
+  await once(srv, "listening");
+  const addr = srv.address();
+  if (!addr || typeof addr !== "object") throw new Error("Failed to allocate port");
+  await new Promise<void>((done) => srv.close(() => done()));
+  return addr.port;
 }
 
-async function waitForJson(url: string): Promise<Record<string, unknown>> {
-  const deadline = Date.now() + 15_000;
+async function runBin(binPath: string, args: readonly string[]): Promise<string> {
+  const proc = Bun.spawn([binPath, ...args], {
+    stdout: "pipe",
+    stderr: "pipe",
+    env: { ...process.env, LC_ALL: "C", LANG: "C" },
+  });
+  const [code, out, err] = await Promise.all([
+    proc.exited,
+    new Response(proc.stdout).text(),
+    new Response(proc.stderr).text(),
+  ]);
+  if (code !== 0) {
+    throw new Error(`${binPath} ${args.join(" ")} exited ${code}: ${out}\n${err}`);
+  }
+  return out;
+}
+
+async function waitFor<T>(
+  fn: () => Promise<T | null | undefined>,
+  timeoutMs: number,
+  label: string,
+): Promise<T> {
+  const deadline = Date.now() + timeoutMs;
+  let lastErr: unknown;
   while (Date.now() < deadline) {
-    interruption.signal.throwIfAborted();
     try {
-      const res = await drillFetch(url);
-      if (res.ok) return (await res.json()) as Record<string, unknown>;
-    } catch {
-      void 0;
+      const value = await fn();
+      if (value !== null && value !== undefined) return value;
+    } catch (error) {
+      lastErr = error;
     }
-    await Bun.sleep(100);
+    await Bun.sleep(60);
   }
-  throw new Error(`Timed out waiting for ${url}`);
+  const detail = lastErr instanceof Error ? ` (${lastErr.message})` : "";
+  throw new Error(`Timed out waiting for ${label} after ${timeoutMs}ms${detail}`);
 }
 
-async function runCommand(
-  command: string,
-  args: string[],
-  options?: { cwd: string; env: Record<string, string> },
+async function waitForOkJson(
+  url: string,
+  timeoutMs = 20_000,
+  predicate?: (body: Record<string, unknown>) => boolean,
+): Promise<Record<string, unknown>> {
+  return waitFor(
+    async () => {
+      const res = await fetch(url, { signal: AbortSignal.timeout(2_000) });
+      if (!res.ok) return null;
+      const body = (await res.json()) as Record<string, unknown>;
+      return predicate && !predicate(body) ? null : body;
+    },
+    timeoutMs,
+    url,
+  );
+}
+
+function spawnBunProcess(entry: string, env: Record<string, string>): ChildProcess {
+  const proc = spawn(process.execPath, ["--no-env-file", resolve(entry)], {
+    cwd: process.cwd(),
+    env: { ...baseChildEnv(), ...env },
+    stdio: ["ignore", "ignore", "pipe"],
+  });
+  proc.stderr?.resume();
+  return proc;
+}
+
+async function stopProcessGracefully(
+  proc: ChildProcess | null,
+  label: string,
+  timeoutMs = 10_000,
 ): Promise<void> {
-  interruption.signal.throwIfAborted();
-  const proc = Bun.spawn([command, ...args], {
-    ...options,
-    stdout: "inherit",
-    stderr: "inherit",
-    signal: interruption.signal,
+  if (!proc || proc.exitCode !== null || proc.signalCode !== null) return;
+  await new Promise<void>((done) => {
+    const timer = setTimeout(() => proc.kill("SIGKILL"), timeoutMs);
+    proc.once("exit", () => {
+      clearTimeout(timer);
+      done();
+    });
+    proc.kill("SIGTERM");
   });
-  const code = await proc.exited;
-  interruption.signal.throwIfAborted();
-  if (code !== 0) throw new Error(`${basename(command)} exited with code ${code}`);
-}
-
-async function stopChild(child: ReturnType<typeof spawn>) {
-  if (child.exitCode !== null || child.signalCode !== null) return;
-  const exited = once(child, "exit");
-  const force = setTimeout(() => child.kill("SIGKILL"), 2000);
-  try {
-    child.kill("SIGTERM");
-    await exited;
-  } finally {
-    clearTimeout(force);
+  if (proc.exitCode === null && proc.signalCode === null) {
+    throw new Error(`${label} failed to terminate`);
   }
 }
 
-const tempDir = await mkdtemp(join(tmpdir(), "stg-durability-"));
-const dbName = `gateway_v4_dur_${crypto.randomUUID().replaceAll("-", "").slice(0, 12)}`;
-const restoredDbName = `${dbName}_restored`;
-const adminUrl = new URL(baseDbUrl);
-adminUrl.pathname = "/postgres";
-const targetUrl = new URL(baseDbUrl);
-targetUrl.pathname = `/${dbName}`;
-const restoredUrl = new URL(baseDbUrl);
-restoredUrl.pathname = `/${restoredDbName}`;
-
-const adminDb = createDatabase(adminUrl.toString(), 2);
-const procs: ReturnType<typeof spawn>[] = [];
-
-try {
-  await cp(resolve("dist"), join(tempDir, "dist"), { recursive: true });
-  interruption.signal.throwIfAborted();
-  await adminDb.unsafe(`CREATE DATABASE ${dbName}`);
-  interruption.signal.throwIfAborted();
-  await adminDb.unsafe(`CREATE DATABASE ${restoredDbName}`);
-
-  const [mockPort, gwPort, internalPort, workerPort] = await Promise.all([
-    findFreePort(),
-    findFreePort(),
-    findFreePort(),
-    findFreePort(),
-  ]);
-
-  const operatorToken = crypto.randomUUID() + crypto.randomUUID();
-  const internalAuthFile = join(tempDir, "internal-auth.json");
-  await writeLocalInternalAuth(internalAuthFile, operatorToken);
-  const env: Record<string, string> = {
-    PATH: process.env.PATH ?? "/usr/bin:/bin",
-    DATABASE_URL: targetUrl.toString(),
-    KEY_PEPPER: "durability-pepper-0123456789abcde",
-    ENCRYPTION_KEY: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
-    INTERNAL_AUTH_FILE: internalAuthFile,
-    ALLOW_PRIVATE_UPSTREAMS: "true",
-    ACCESS_LOG: "false",
-    HOLD_TTL_MS: "1500",
-    ATTEMPT_TIMEOUT_MS: "5000",
-    UNARY_CLIENT_ABORT_GRACE_MS: "0",
-    WORKER_SWEEP_MS: "300",
-    GATEWAY_HOST: "127.0.0.1",
-    GATEWAY_PORT: String(gwPort),
-    INTERNAL_HOST: "127.0.0.1",
-    INTERNAL_PORT: String(internalPort),
-    MOCK_HOST: "127.0.0.1",
-    MOCK_PORT: String(mockPort),
-    MOCK_CONTROL_TOKEN: "dur-mock-ctrl",
-    WORKER_HEALTH_HOST: "127.0.0.1",
-    WORKER_HEALTH_PORT: String(workerPort),
-  };
-
-  await runCommand(process.execPath, ["dist/tools/migrate.js"], { cwd: tempDir, env });
-
-  const mockProc = spawn(process.execPath, ["dist/mock-providers/main.js"], {
-    cwd: tempDir,
-    env,
-    stdio: "ignore",
-  });
-  const workerProc = spawn(process.execPath, ["dist/worker/main.js"], {
-    cwd: tempDir,
-    env,
-    stdio: "ignore",
-  });
-  const startGateway = () => {
-    interruption.signal.throwIfAborted();
-    const processHandle = spawn(process.execPath, ["dist/gateway/main.js", "--mode=gateway"], {
-      cwd: tempDir,
-      env,
-      stdio: "ignore",
+async function killProcessHard(proc: ChildProcess): Promise<NodeJS.Signals | null> {
+  if (proc.exitCode !== null || proc.signalCode !== null) return proc.signalCode;
+  return new Promise<NodeJS.Signals | null>((done, fail) => {
+    const timer = setTimeout(() => fail(new Error("SIGKILL exit timed out")), 5_000);
+    proc.once("exit", (_code, signal) => {
+      clearTimeout(timer);
+      done(signal);
     });
-    procs.push(processHandle);
-    return processHandle;
-  };
-  procs.push(mockProc, workerProc);
-  let gwProc = startGateway();
+    proc.kill("SIGKILL");
+  });
+}
 
-  await Promise.all([
-    waitForJson(`http://127.0.0.1:${mockPort}/healthz`),
-    waitForJson(`http://127.0.0.1:${gwPort}/readyz`),
-    waitForJson(`http://127.0.0.1:${workerPort}/readyz`),
-  ]);
-
-  const adminHeaders = {
-    authorization: `Bearer ${operatorToken}`,
-    "content-type": "application/json",
-  };
-  const callInternal = async (method: string, path: string, body?: unknown) => {
-    const res = await drillFetch(`http://127.0.0.1:${internalPort}${path}`, {
-      method,
-      headers: adminHeaders,
-      ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
-    });
-    if (!res.ok) throw new Error(`Internal ${path} failed: ${res.status} ${await res.text()}`);
-    return (await res.json()) as Record<string, unknown>;
-  };
-
-  const billingAccount = await callInternal("PUT", "/internal/v1/billing-accounts", {
-    name: "dur-proj",
-    currency: "USD",
-  });
-  const key = await callInternal("PUT", "/internal/v1/api-keys", {
-    billing_account_id: billingAccount.id,
-    name: "dur-key",
-  });
-  await callInternal("POST", `/internal/v1/wallets/${billingAccount.id}/credits`, {
-    currency: "USD",
-    external_ref: "dur-credit-1",
-    amount_atoms: "100000000",
-    kind: "CASH",
-  });
-  const acc = await callInternal("PUT", "/internal/v1/upstream-accounts", { name: "dur-acc" });
-  await callInternal("POST", `/internal/v1/upstream-accounts/${acc.id}/recharges`, {
-    currency: "USD",
-    external_ref: "dur-sup-1",
-    amount_atoms: "100000000",
-  });
-  const channelConfig = {
-    account_id: acc.id,
-    name: "dur-ch",
-    adapter_version_id: builtinAdapterVersionId("openai"),
-    base_url: `http://127.0.0.1:${mockPort}/openai`,
-    api_key: "sk-dur",
-  };
-  const ch = await callInternal("PUT", "/internal/v1/channels", channelConfig);
-  const verified = await callInternal("POST", `/internal/v1/channels/${ch.id}/probe`, {
-    mode: "models",
-    verify_connection: true,
-  });
-  if (!verified.verified_connection_revision)
-    throw new Error("Artifact channel verification failed");
-  const { api_key: _key, ...savedChannel } = channelConfig;
-  await callInternal("PUT", "/internal/v1/channels", {
-    ...savedChannel,
-    id: ch.id,
-    state: "ACTIVE",
-    expected_connection_revision: verified.verified_connection_revision,
-  });
-  await callInternal("PUT", "/internal/v1/models", {
-    name: "dur-gpt",
-    operations: ["chat"],
-    max_output_tokens: 64,
-  });
-  const custPrice = await callInternal("POST", "/internal/v1/prices", {
-    side: "CUSTOMER",
-    currency: "USD",
-    rates: {
-      input_tokens: { numerator: "10", denominator: "1" },
-      cached_input_tokens: { numerator: "5", denominator: "1" },
-      output_tokens: { numerator: "20", denominator: "1" },
-    },
-    ceilings: { input_tokens: "1000", cached_input_tokens: "1000", output_tokens: "64" },
-  });
-  const supPrice = await callInternal("POST", "/internal/v1/prices", {
-    side: "SUPPLIER",
-    currency: "USD",
-    rates: {
-      input_tokens: { numerator: "2", denominator: "1" },
-      cached_input_tokens: { numerator: "1", denominator: "1" },
-      output_tokens: { numerator: "4", denominator: "1" },
-    },
-    ceilings: { input_tokens: "1000", cached_input_tokens: "1000", output_tokens: "64" },
-  });
-  await callInternal("PUT", "/internal/v1/routes", {
-    model_name: "dur-gpt",
-    channel_id: ch.id,
-    upstream_model: "dur-slow",
-    operation_allowlist: ["chat"],
-    billing_price_id: custPrice.id,
-    cost_version_id: supPrice.id,
-  });
-
-  await drillFetch(`http://127.0.0.1:${mockPort}/__control/scenarios`, {
+async function configureMockScenario(
+  mockBaseUrl: string,
+  model: string,
+  scenario: Record<string, unknown>,
+): Promise<void> {
+  const res = await fetch(`${mockBaseUrl}/__control/scenarios`, {
     method: "POST",
     headers: {
-      authorization: `Bearer ${env.MOCK_CONTROL_TOKEN}`,
+      authorization: `Bearer ${MOCK_CONTROL_TOKEN}`,
       "content-type": "application/json",
     },
-    body: JSON.stringify({ model: "dur-slow", scenario: { headerDelayMs: 6000 } }),
+    body: JSON.stringify({ model, scenario }),
   });
-
-  const IN_FLIGHT = 16;
-  const inflightPromises = Array.from({ length: IN_FLIGHT }, () =>
-    drillFetch(`http://127.0.0.1:${gwPort}/v1/chat/completions`, {
-      method: "POST",
-      headers: { authorization: `Bearer ${key.key}`, "content-type": "application/json" },
-      body: JSON.stringify({
-        model: "dur-gpt",
-        messages: [{ role: "user", content: "crash recovery" }],
-        max_tokens: 32,
-      }),
-    }).catch(() => null),
-  );
-
-  const checkDb = createDatabase(targetUrl.toString(), 4);
-  try {
-    const deadline = Date.now() + 5000;
-    while (Date.now() < deadline) {
-      interruption.signal.throwIfAborted();
-      const rows =
-        await checkDb`SELECT count(*)::int AS n FROM public.billing_holds WHERE state = 'HELD'`;
-      if (Number(rows[0]!.n) === IN_FLIGHT) break;
-      await Bun.sleep(50);
-    }
-    const heldCount = Number(
-      (await checkDb`SELECT count(*)::int AS n FROM public.billing_holds WHERE state = 'HELD'`)[0]!
-        .n,
-    );
-    if (heldCount !== IN_FLIGHT) {
-      throw new Error(`Expected ${IN_FLIGHT} active HELD holds before SIGKILL, got ${heldCount}`);
-    }
-
-    gwProc.kill("SIGKILL");
-    await Promise.allSettled(inflightPromises);
-
-    const sweepDeadline = Date.now() + 45_000;
-    while (Date.now() < sweepDeadline) {
-      interruption.signal.throwIfAborted();
-      const [hRows, lRows] = await Promise.all([
-        checkDb`SELECT count(*)::int AS n FROM public.billing_holds WHERE state = 'UNKNOWN'`,
-        checkDb`
-          SELECT (
-            (SELECT count(*) FROM public.wallet_leases WHERE state = 'ACTIVE') +
-            (SELECT count(*) FROM public.supplier_leases WHERE state = 'ACTIVE')
-          )::int AS n
-        `,
-      ]);
-      if (Number(hRows[0]!.n) === IN_FLIGHT && Number(lRows[0]!.n) === 0) break;
-      await Bun.sleep(100);
-    }
-    const unknownCount = Number(
-      (
-        await checkDb`SELECT count(*)::int AS n FROM public.billing_holds WHERE state = 'UNKNOWN'`
-      )[0]!.n,
-    );
-    if (unknownCount !== IN_FLIGHT) {
-      throw new Error(
-        `Worker failed to sweep all ${IN_FLIGHT} holds to UNKNOWN; got ${unknownCount}`,
-      );
-    }
-
-    gwProc = startGateway();
-    await waitForJson(`http://127.0.0.1:${gwPort}/readyz`);
-
-    const unknownHolds = await callInternal("GET", "/internal/v1/holds?state=UNKNOWN&limit=100");
-    const items = unknownHolds.items as { requestId: string }[];
-    if (items.length !== IN_FLIGHT) {
-      throw new Error(`Expected ${IN_FLIGHT} UNKNOWN holds via API, got ${items.length}`);
-    }
-
-    const resolutions = items
-      .sort((a, b) => a.requestId.localeCompare(b.requestId))
-      .map(({ requestId }, index) => {
-        const settle = index % 2 === 1;
-        const input = index + 1;
-        const output = 2;
-        const supplier = settle ? input : 0;
-        const customer = settle ? input * 10 + output * 20 : 0;
-        const body = settle
-          ? {
-              action: "SETTLE",
-              billing_price_id: custPrice.id,
-              usage: {
-                input_tokens: String(input),
-                cached_input_tokens: "0",
-                output_tokens: String(output),
-              },
-              supplier_cost_atoms: String(supplier),
-              reason: "sigkill_verified_billed",
-            }
-          : { action: "RELEASE", reason: "sigkill_verified_unbilled" };
-        return { requestId, body, customer, supplier, state: settle ? "SETTLED" : "RELEASED" };
-      });
-    for (const item of [...resolutions, ...resolutions.toReversed()]) {
-      const path = `/internal/v1/requests/${item.requestId}`;
-      await callInternal("POST", `${path}/resolve`, item.body);
-      if (item.state === "RELEASED") {
-        const [hold] =
-          await checkDb`SELECT supplier_holds->0->>'attempt_id' AS attempt_id FROM public.billing_holds WHERE request_id=${item.requestId}`;
-        if (!hold?.attempt_id) throw new Error("Missing recovered supplier identity");
-        await callInternal("POST", `${path}/attempts/${hold.attempt_id}/resolve`, {
-          action: "RELEASE",
-          evidence_ref: `unbilled-${item.requestId}`,
-          reason: "simulated provider confirmed nonexecution",
-        });
-      }
-    }
-    async function verifyRecoveredRequests(db: ReturnType<typeof createDatabase>) {
-      for (const { requestId, customer, supplier, state } of resolutions) {
-        const [row] = await db`SELECT h.state, h.supplier_holds->0->>'state' AS supplier_state,
-          h.delivery_review->>'decision' AS decision, coalesce(c.customer_atoms,0)::text AS customer,
-          coalesce(c.supplier_cost_atoms,0)::text AS supplier FROM public.billing_holds h
-          LEFT JOIN public.billing_charges c ON c.request_id=h.request_id WHERE h.request_id=${requestId}::uuid`;
-        if (
-          row?.state !== state ||
-          row.supplier_state !== state ||
-          row.decision !== (state === "SETTLED" ? "SETTLE" : "RELEASE") ||
-          row.customer !== String(customer) ||
-          row.supplier !== String(supplier)
-        )
-          throw new Error(`Recovered amounts differ for ${requestId}: ${JSON.stringify(row)}`);
-      }
-    }
-    await verifyRecoveredRequests(checkDb);
-
-    const committedModel = "dur-commit-replay";
-    await callInternal("PUT", "/internal/v1/models", {
-      name: committedModel,
-      operations: ["chat"],
-      max_output_tokens: 64,
-    });
-    await callInternal("PUT", "/internal/v1/routes", {
-      model_name: committedModel,
-      channel_id: ch.id,
-      upstream_model: committedModel,
-      operation_allowlist: ["chat"],
-      billing_price_id: custPrice.id,
-      cost_version_id: supPrice.id,
-    });
-    await verifyCommittedReplay({
-      db: checkDb,
-      chatUrl: `http://127.0.0.1:${gwPort}/v1/chat/completions`,
-      billingAccountId: String(billingAccount.id),
-      key: String(key.key),
-      model: committedModel,
-      async restartGateway() {
-        const exited = once(gwProc, "exit", { signal: AbortSignal.timeout(5000) });
-        gwProc.kill("SIGKILL");
-        const [, signal] = await exited;
-        if (signal !== "SIGKILL") throw new Error("Gateway did not exit via SIGKILL");
-        gwProc = startGateway();
-        await waitForJson(`http://127.0.0.1:${gwPort}/readyz`);
-      },
-      async upstreamAttempts() {
-        const response = await drillFetch(`http://127.0.0.1:${mockPort}/__control/stats`, {
-          headers: { authorization: `Bearer ${env.MOCK_CONTROL_TOKEN}` },
-          signal: AbortSignal.timeout(5000),
-        });
-        if (!response.ok) throw new Error(`Mock stats returned HTTP ${response.status}`);
-        const { attempts } = (await response.json()) as { attempts: Record<string, number> };
-        return attempts[committedModel] ?? 0;
-      },
-    });
-
-    const auditBeforeDump = await callInternal("GET", "/internal/v1/audit/conservation");
-    if (
-      !auditBeforeDump.ok ||
-      auditBeforeDump.open_holds !== 0 ||
-      auditBeforeDump.unknown_holds !== 0
-    ) {
-      throw new Error(`Post-SIGKILL conservation failed: ${JSON.stringify(auditBeforeDump)}`);
-    }
-
-    const walletOrig = await callInternal(
-      "GET",
-      `/internal/v1/wallets/${billingAccount.id}?currency=USD`,
-    );
-    if (
-      walletOrig.reserved_atoms !== "0" ||
-      walletOrig.spent_atoms !== String(resolutions.reduce((sum, item) => sum + item.customer, 185))
-    ) {
-      throw new Error(
-        `Unexpected wallet state after SIGKILL recovery: ${JSON.stringify(walletOrig)}`,
-      );
-    }
-
-    const liveId = crypto.randomUUID();
-    const liveLedger = createLedgerEngine(checkDb, { enableLeases: false });
-    try {
-      const hold = await liveLedger.acquireHold({
-        request_id: liveId,
-        attempt_id: crypto.randomUUID(),
-        billing_account_id: String(billingAccount.id),
-        currency: "USD",
-        operation: "chat",
-        model: committedModel,
-        idempotency_key: liveId,
-        fingerprint: liveId,
-        customer_atoms: "47",
-        supplier_account_id: String(acc.id),
-        supplier_channel_id: String(ch.id),
-        supplier_currency: "USD",
-        supplier_atoms: "13",
-        expires_at: new Date(Date.now() + 300000).toISOString(),
-      });
-      if (!hold.ok || hold.replayed) throw Error("Failed to stage a live direct reservation");
-    } finally {
-      await liveLedger.drain();
-    }
-    const dumpFile = join(tempDir, "backup.sql");
-    await runCommand(join(pgToolsDir, "pg_dump"), [
-      "--dbname",
-      targetUrl.toString(),
-      "--file",
-      dumpFile,
-      "--no-owner",
-      "--no-privileges",
-    ]);
-    await runCommand(join(pgToolsDir, "psql"), [
-      "--quiet",
-      "--dbname",
-      restoredUrl.toString(),
-      "--set",
-      "ON_ERROR_STOP=1",
-      "--file",
-      dumpFile,
-    ]);
-
-    const restoredDb = createDatabase(restoredUrl.toString(), 4);
-    try {
-      await verifyRecoveredRequests(restoredDb);
-      const restoredLedger = createLedgerEngine(restoredDb, { enableLeases: false });
-      const liveAudit = await restoredLedger.auditConservation();
-      const balance = await restoredLedger.getSupplierBalance(String(acc.id), "USD");
-      if (!liveAudit.ok || liveAudit.open_holds !== 1 || balance?.reserved_atoms !== "13")
-        throw Error("Live supplier obligation was lost or counted twice during restore");
-      if (!(await restoredLedger.releaseHold(liveId)))
-        throw Error("Failed to release restored reservation");
-      await restoredLedger.drain();
-      const restoredAudit = await restoredLedger.auditConservation();
-      const restoredWallet = await restoredLedger.getWallet(String(billingAccount.id), "USD");
-      if (
-        !restoredAudit.ok ||
-        restoredAudit.open_holds !== 0 ||
-        restoredAudit.unknown_holds !== 0
-      ) {
-        throw new Error(`Restored DB conservation failed: ${JSON.stringify(restoredAudit)}`);
-      }
-      if (
-        restoredWallet?.available_atoms !== walletOrig.available_atoms ||
-        restoredWallet?.spent_atoms !== walletOrig.spent_atoms
-      ) {
-        throw new Error(`Restored wallet mismatch: ${JSON.stringify(restoredWallet)}`);
-      }
-      console.log(
-        JSON.stringify({
-          durability_verified: true,
-          sigkill_recovered_holds: IN_FLIGHT,
-          resolved_released: 8,
-          resolved_settled: 8,
-          post_commit_replay_verified: true,
-          pg_dump_restore_verified: true,
-          restored_direct_hold_released: true,
-          conservation: restoredAudit,
-        }),
-      );
-    } finally {
-      await restoredDb.close();
-    }
-  } finally {
-    await checkDb.close();
-  }
-} catch (error) {
-  if (error !== interruption.signal.reason) throw error;
-} finally {
-  try {
-    await Promise.all(procs.map(stopChild));
-    await adminDb.unsafe(`DROP DATABASE IF EXISTS ${dbName} WITH (FORCE)`);
-    await adminDb.unsafe(`DROP DATABASE IF EXISTS ${restoredDbName} WITH (FORCE)`);
-  } finally {
-    await adminDb.close();
-    await rm(tempDir, { recursive: true, force: true });
-    process.off("SIGINT", interrupt);
-    process.off("SIGTERM", terminate);
+  if (!res.ok) {
+    throw new Error(`Failed to configure mock scenario (${res.status}): ${await res.text()}`);
   }
 }
+
+function postChat(
+  gatewayBaseUrl: string,
+  rawKey: string,
+  prompt: string,
+  opts: { readonly stream: boolean; readonly maxTokens: number; readonly signal?: AbortSignal },
+): Promise<Response> {
+  return fetch(`${gatewayBaseUrl}${publicInferencePaths.chat}`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${rawKey}`, "content-type": "application/json" },
+    body: JSON.stringify({
+      model: "gpt-4o",
+      stream: opts.stream,
+      max_tokens: opts.maxTokens,
+      messages: [{ role: "user", content: prompt }],
+    }),
+    ...(opts.signal ? { signal: opts.signal } : {}),
+  });
+}
+
+async function waitForDrainedHolds(
+  quotaGuard: QuotaGuard,
+  orgIds: readonly string[],
+  timeoutMs: number,
+  label: string,
+): Promise<void> {
+  await waitFor(
+    async () => {
+      const [states, activeOrgs] = await Promise.all([
+        Promise.all(orgIds.map((id) => quotaGuard.inspectOrgState(id))),
+        quotaGuard.listActiveHoldOrgs(),
+      ]);
+      if (activeOrgs.length !== 0) return null;
+      for (const state of states) {
+        if (!state || state.holdsCount !== 0 || state.reservedAtoms !== 0n) return null;
+      }
+      return true;
+    },
+    timeoutMs,
+    label,
+  );
+}
+
+async function seedDurabilityData(
+  db: SQL,
+  quotaGuard: QuotaGuard,
+  mockBaseUrl: string,
+): Promise<{ readonly usdOrg: SeededOrg; readonly pointsOrg: SeededOrg }> {
+  const keyring = parseEncryptionKeyring(ENCRYPTION_KEYS);
+  const [modelId, channelId, channelKeyId] = [fastUuidV7(), fastUuidV7(), fastUuidV7()];
+  await db`
+    INSERT INTO public.models (id, public_id, display_name, provider_family, capabilities, context_window, max_output_tokens)
+    VALUES (${modelId}::uuid, 'gpt-4o', 'GPT-4o', 'openai', ARRAY['chat', 'responses'], 128000, 16384)
+  `;
+  await db`
+    INSERT INTO public.channels (id, name, provider_preset, base_url, routing_policy, cost_multiplier_bps, priority, weight)
+    VALUES (${channelId}::uuid, 'durability-openai', 'openai', ${`${mockBaseUrl}/openai`}, '{}'::jsonb, 10000, 100, 100)
+  `;
+  const encrypted = encryptWithKeyring(
+    "sk-durability-upstream",
+    keyring,
+    `channel_key:${channelId}:${channelKeyId}`,
+  );
+  await db`
+    INSERT INTO public.channel_keys (id, channel_id, label, encrypted_secret, secret_hint, weight)
+    VALUES (${channelKeyId}::uuid, ${channelId}::uuid, 'primary', ${encrypted}, '...ream', 100)
+  `;
+  await db`
+    INSERT INTO public.model_routes (id, model_id, channel_id, upstream_model_id, priority, weight)
+    VALUES (${fastUuidV7()}::uuid, ${modelId}::uuid, ${channelId}::uuid, 'gpt-4o', 100, 100)
+  `;
+  await db`
+    INSERT INTO public.pricing_catalog (id, model_id, version, effective_from, supplier_rates_usd, customer_rates_usd, source)
+    VALUES (
+      ${fastUuidV7()}::uuid, ${modelId}::uuid, 1, now() - INTERVAL '1 hour',
+      ${db.json({ input: "2.50", output: "10.00", cache_read: "1.25" })},
+      ${db.json({ input: "3.00", output: "12.00", cache_read: "1.50" })},
+      'MANUAL'
+    )
+  `;
+
+  async function seedOrg(
+    slug: string,
+    currency: SettlementCurrency,
+    topupAtoms: bigint,
+    spendLimitAtoms: bigint | null,
+  ): Promise<SeededOrg> {
+    const [orgId, keyId] = [fastUuidV7(), fastUuidV7()];
+    const rawKey = `sk-dur-${slug}-${crypto.randomUUID().replaceAll("-", "").slice(0, 12)}`;
+    const keyHash = verifier(rawKey, KEY_PEPPER);
+    await db`
+      INSERT INTO public.organizations (id, slug, name, settlement_currency, referral_code, max_concurrency)
+      VALUES (${orgId}::uuid, ${slug}, ${`Durability ${currency}`}, ${currency}, ${`REF${slug.toUpperCase()}`}, 64)
+    `;
+    await db`INSERT INTO public.wallets (organization_id, currency) VALUES (${orgId}::uuid, ${currency})`;
+    await db`
+      INSERT INTO public.api_keys (id, organization_id, name, key_prefix, key_hash, spend_limit_atoms, spend_limit_window)
+      VALUES (
+        ${keyId}::uuid, ${orgId}::uuid, ${`Durability ${currency} Key`}, ${rawKey.slice(0, 12)},
+        ${keyHash}, ${spendLimitAtoms?.toString() ?? null}::bigint, ${spendLimitAtoms ? "DAILY" : "LIFETIME"}
+      )
+    `;
+    await creditTopup(db, quotaGuard, {
+      organizationId: orgId,
+      cashAtoms: topupAtoms,
+      idempotencyKey: `durability-seed-${orgId}`,
+    });
+    return { orgId, keyId, rawKey, currency };
+  }
+
+  const usdOrg = await seedOrg("usd-org", "USD", 500_000_000n, 250_000_000n);
+  const pointsOrg = await seedOrg("pts-org", "POINTS", 500_000_000_000n, null);
+  return { usdOrg, pointsOrg };
+}
+
+function parseMetricValue(metricsText: string, metricName: string): number {
+  for (const line of metricsText.split("\n")) {
+    if (line.startsWith(`${metricName} `)) {
+      const value = Number(line.slice(metricName.length + 1).trim());
+      if (Number.isFinite(value)) return value;
+    }
+  }
+  return 0;
+}
+
+function assertConservationZero(report: ConservationReport): void {
+  const checks: [string, bigint | number | boolean][] = [
+    ["ok", report.ok],
+    ["i1CashDriftAtoms", report.i1CashDriftAtoms],
+    ["i2GrantDriftAtoms", report.i2GrantDriftAtoms],
+    ["i3SubscriptionDriftAtoms", report.i3SubscriptionDriftAtoms],
+    ["i4ChargeDriftAtoms", report.i4ChargeDriftAtoms],
+    ["i4RefundDriftAtoms", report.i4RefundDriftAtoms],
+    ["i4DuplicateRequestIds", report.i4DuplicateRequestIds],
+    ["i5BoundsViolations", report.i5BoundsViolations],
+    ["i6RedisDriftAtoms", report.i6RedisDriftAtoms],
+    ["i6RedisReservedAtoms", report.i6RedisReservedAtoms],
+    ["i6RedisHoldsCount", report.i6RedisHoldsCount],
+    ["i6KeySpendDriftAtoms", report.i6KeySpendDriftAtoms],
+  ];
+  const failures = checks
+    .filter(([name, value]) =>
+      name === "ok" ? value !== true : typeof value === "bigint" ? value !== 0n : value !== 0,
+    )
+    .map(([name, value]) => `${name}=${value}`);
+  if (failures.length > 0 || report.violations.length > 0) {
+    throw new Error(
+      `Billing conservation failed: ${failures.join(", ")} | violations=${JSON.stringify(report.violations)}`,
+    );
+  }
+}
+
+async function runAntiFreeRidingScenario(input: {
+  readonly db: SQL;
+  readonly quotaGuard: QuotaGuard;
+  readonly mockBaseUrl: string;
+  readonly gatewayBaseUrl: string;
+  readonly usdOrg: SeededOrg;
+}): Promise<{
+  readonly receivedBytes: number;
+  readonly chargedAtoms: bigint;
+  readonly outputTokens: bigint;
+}> {
+  await configureMockScenario(input.mockBaseUrl, "gpt-4o", {
+    output: "Anti free riding streaming verification payload segment with multiple tokens. ",
+    repeat: 24,
+    streamDurationMs: 4_000,
+  });
+
+  const controller = new AbortController();
+  const res = await postChat(
+    input.gatewayBaseUrl,
+    input.usdOrg.rawKey,
+    "Stream tokens for durability anti-free-riding test",
+    { stream: true, maxTokens: 512, signal: controller.signal },
+  );
+  if (res.status !== 200 || !res.body) {
+    throw new Error(`Anti-free-riding stream failed to start: HTTP ${res.status}`);
+  }
+
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let receivedText = "";
+  let receivedBytes = 0;
+  let chunks = 0;
+  try {
+    while (chunks < 2 || receivedBytes < 120 || !receivedText.includes("data:")) {
+      const part = await reader.read();
+      if (part.done) break;
+      receivedBytes += part.value.byteLength;
+      receivedText += decoder.decode(part.value, { stream: true });
+      chunks += 1;
+    }
+    controller.abort();
+    await reader.cancel().catch(() => undefined);
+  } catch (error) {
+    if (!controller.signal.aborted) throw error;
+  }
+  if (receivedBytes === 0 || !receivedText.includes("data:")) {
+    throw new Error("Expected non-empty SSE chunks before client abort");
+  }
+
+  const charge = await waitFor(
+    async () => {
+      const [row] = await input.db<
+        { status: string; customer_cost_atoms: string; output_tokens: string }[]
+      >`
+        SELECT status, customer_cost_atoms::text, output_tokens::text
+        FROM public.usage_charges
+        WHERE organization_id = ${input.usdOrg.orgId}::uuid
+        ORDER BY created_at DESC
+        LIMIT 1
+      `;
+      if (!row || row.status !== "SETTLED") return null;
+      const cost = BigInt(row.customer_cost_atoms);
+      return cost > 0n ? { chargedAtoms: cost, outputTokens: BigInt(row.output_tokens) } : null;
+    },
+    10_000,
+    "anti-free-riding settled usage_charges row",
+  );
+
+  await waitForDrainedHolds(
+    input.quotaGuard,
+    [input.usdOrg.orgId],
+    8_000,
+    "anti-free-riding hold release",
+  );
+  return { receivedBytes, chargedAtoms: charge.chargedAtoms, outputTokens: charge.outputTokens };
+}
+
+async function runPostRecoveryRequest(gatewayBaseUrl: string, org: SeededOrg): Promise<number> {
+  const res = await postChat(
+    gatewayBaseUrl,
+    org.rawKey,
+    `Post-SIGKILL recovery check for ${org.currency}`,
+    { stream: false, maxTokens: 64 },
+  );
+  if (res.status !== 200) {
+    throw new Error(
+      `Post-recovery ${org.currency} inference returned HTTP ${res.status}: ${await res.text()}`,
+    );
+  }
+  const payload = (await res.json()) as { choices?: { message?: { content?: string } }[] };
+  const content = payload.choices?.[0]?.message?.content ?? "";
+  if (!content.includes("Post-SIGKILL recovery verified")) {
+    throw new Error(`Unexpected post-recovery response content: ${content}`);
+  }
+  return res.status;
+}
+
+async function main(): Promise<void> {
+  const tempDir = await mkdtemp(join(tmpdir(), "stg-v6-durability-"));
+  const pgDataDir = join(tempDir, "pgdata");
+  const pgUser = "v6_durability_pg";
+  const dbName = "stg_v6_durability";
+
+  let pgStarted = false;
+  let redisProc: Bun.Subprocess | null = null;
+  let mockProc: ChildProcess | null = null;
+  let workerProc: ChildProcess | null = null;
+  let gw1Proc: ChildProcess | null = null;
+  let gw2Proc: ChildProcess | null = null;
+  let db: SQL | null = null;
+  let quotaGuard: QuotaGuard | null = null;
+
+  try {
+    const [pgPort, redisPort, mockPort, workerPort, gw1Port, gw2Port] = await Promise.all([
+      findFreePort(),
+      findFreePort(),
+      findFreePort(),
+      findFreePort(),
+      findFreePort(),
+      findFreePort(),
+    ]);
+
+    await runBin(resolvePgBin("initdb"), [
+      "-D",
+      pgDataDir,
+      "-U",
+      pgUser,
+      "-A",
+      "trust",
+      "--encoding=UTF8",
+      "--no-locale",
+    ]);
+    await appendFile(
+      join(pgDataDir, "postgresql.conf"),
+      [
+        "",
+        "listen_addresses = '127.0.0.1'",
+        `unix_socket_directories = '${tempDir}'`,
+        "max_connections = 96",
+        "shared_buffers = 64MB",
+        "fsync = on",
+        "full_page_writes = on",
+        "synchronous_commit = on",
+        "",
+      ].join("\n"),
+    );
+    await runBin(resolvePgBin("pg_ctl"), [
+      "-w",
+      "-t",
+      "15",
+      "-D",
+      pgDataDir,
+      "-l",
+      join(tempDir, "postgres.log"),
+      "-o",
+      `-p ${pgPort}`,
+      "start",
+    ]);
+    pgStarted = true;
+
+    const adminDb = createDbPool(`postgres://${pgUser}@127.0.0.1:${pgPort}/postgres`, "migration");
+    try {
+      await adminDb.unsafe(`CREATE DATABASE ${dbName}`);
+    } finally {
+      await adminDb.close({ timeout: 2 });
+    }
+
+    const databaseUrl = `postgres://${pgUser}@127.0.0.1:${pgPort}/${dbName}`;
+    const redisUrl = `redis://127.0.0.1:${redisPort}`;
+    const mockBaseUrl = `http://127.0.0.1:${mockPort}`;
+    const workerBaseUrl = `http://127.0.0.1:${workerPort}`;
+    const gw1BaseUrl = `http://127.0.0.1:${gw1Port}`;
+    const gw2BaseUrl = `http://127.0.0.1:${gw2Port}`;
+
+    redisProc = Bun.spawn(
+      [
+        resolveRedisBin(),
+        "--bind",
+        "127.0.0.1",
+        "--port",
+        String(redisPort),
+        "--save",
+        "",
+        "--appendonly",
+        "no",
+        "--dir",
+        tempDir,
+      ],
+      { stdout: "pipe", stderr: "pipe", env: { ...process.env, LC_ALL: "C", LANG: "C" } },
+    );
+
+    db = createDbPool(databaseUrl, "gateway");
+    await migrateDatabase(db);
+    quotaGuard = createRedisQuotaGuard(redisUrl, { keyPrefix: REDIS_PREFIX });
+    await waitFor(async () => ((await quotaGuard!.ping()) ? true : null), 10_000, "Redis ping");
+
+    const { usdOrg, pointsOrg } = await seedDurabilityData(db, quotaGuard, mockBaseUrl);
+
+    mockProc = spawnBunProcess("apps/mock-providers/src/main.ts", {
+      MOCK_HOST: "127.0.0.1",
+      MOCK_PORT: String(mockPort),
+      MOCK_CONTROL_TOKEN,
+    });
+    await waitForOkJson(`${mockBaseUrl}/healthz`, 15_000);
+
+    workerProc = spawnBunProcess("apps/worker/src/main.ts", {
+      DATABASE_URL: databaseUrl,
+      REDIS_URL: redisUrl,
+      REDIS_KEY_PREFIX: REDIS_PREFIX,
+      ENCRYPTION_KEYS,
+      HOST: "127.0.0.1",
+      PORT: String(workerPort),
+      WORKER_ORPHAN_SWEEP_MS: "500",
+      WORKER_RECONCILE_MS: "1000",
+      WORKER_ROLLUP_MS: "500",
+      WORKER_BILLING_MAINTENANCE_MS: "5000",
+      WORKER_CHANNEL_HEALTH_MS: "30000",
+      ALLOW_PRIVATE_UPSTREAM: "1",
+    });
+    await waitForOkJson(`${workerBaseUrl}/readyz`, 15_000, (body) => body.leader === true);
+
+    const gwSharedEnv = {
+      DATABASE_URL: databaseUrl,
+      REDIS_URL: redisUrl,
+      REDIS_KEY_PREFIX: REDIS_PREFIX,
+      ENCRYPTION_KEYS,
+      KEY_PEPPER,
+      HOST: "127.0.0.1",
+      HOLD_TTL_MS: "5000",
+      HOLD_RENEW_INTERVAL_MS: "2000",
+      ADAPTIVE_LOW_FLUSH_MS: "1",
+      ADAPTIVE_HIGH_FLUSH_MS: "2",
+      ALLOW_PRIVATE_UPSTREAM: "1",
+    };
+
+    gw1Proc = spawnBunProcess("apps/gateway/src/main.ts", {
+      ...gwSharedEnv,
+      PORT: String(gw1Port),
+      GATEWAY_INSTANCE_ID: "gw-durability-1",
+    });
+    await waitForOkJson(`${gw1BaseUrl}/readyz`, 15_000);
+
+    const antiFreeRiding = await runAntiFreeRidingScenario({
+      db,
+      quotaGuard,
+      mockBaseUrl,
+      gatewayBaseUrl: gw1BaseUrl,
+      usdOrg,
+    });
+
+    await configureMockScenario(mockBaseUrl, "gpt-4o", {
+      headerDelayMs: 15_000,
+      output: "Slow upstream response interrupted by SIGKILL",
+    });
+
+    const inflightRequests = [
+      ...Array.from({ length: USD_INFLIGHT_COUNT }, (_, i) =>
+        postChat(gw1BaseUrl, usdOrg.rawKey, `USD SIGKILL hold request ${i}`, {
+          stream: false,
+          maxTokens: 256,
+        }),
+      ),
+      ...Array.from({ length: POINTS_INFLIGHT_COUNT }, (_, i) =>
+        postChat(gw1BaseUrl, pointsOrg.rawKey, `POINTS SIGKILL hold request ${i}`, {
+          stream: false,
+          maxTokens: 256,
+        }),
+      ),
+    ].map((promise) =>
+      promise
+        .then((res) => res.arrayBuffer())
+        .then(() => undefined)
+        .catch(() => undefined),
+    );
+
+    const activeSnapshot = await waitFor(
+      async () => {
+        const [usdState, ptsState, activeOrgs] = await Promise.all([
+          quotaGuard!.inspectOrgState(usdOrg.orgId),
+          quotaGuard!.inspectOrgState(pointsOrg.orgId),
+          quotaGuard!.listActiveHoldOrgs(),
+        ]);
+        if (!usdState || !ptsState) return null;
+        const totalHolds = usdState.holdsCount + ptsState.holdsCount;
+        if (
+          usdState.holdsCount === USD_INFLIGHT_COUNT &&
+          ptsState.holdsCount === POINTS_INFLIGHT_COUNT &&
+          totalHolds === TOTAL_INFLIGHT_HOLDS &&
+          usdState.reservedAtoms > 0n &&
+          ptsState.reservedAtoms > 0n &&
+          activeOrgs.includes(usdOrg.orgId) &&
+          activeOrgs.includes(pointsOrg.orgId)
+        ) {
+          return {
+            totalHolds,
+            usdReservedAtoms: usdState.reservedAtoms,
+            pointsReservedAtoms: ptsState.reservedAtoms,
+          };
+        }
+        return null;
+      },
+      10_000,
+      "16 active Redis holds before SIGKILL",
+    );
+
+    const killStartedAt = Date.now();
+    const killSignal = await killProcessHard(gw1Proc);
+    gw1Proc = null;
+    if (killSignal !== "SIGKILL") {
+      throw new Error(`Expected gateway-1 to exit with SIGKILL, got ${String(killSignal)}`);
+    }
+    await Promise.allSettled(inflightRequests);
+
+    await waitForDrainedHolds(
+      quotaGuard,
+      [usdOrg.orgId, pointsOrg.orgId],
+      25_000,
+      "worker orphan-hold recovery after SIGKILL",
+    );
+    const recoveryMs = Date.now() - killStartedAt;
+
+    const workerMetricsText = await (await fetch(`${workerBaseUrl}/metrics`)).text();
+    const workerOrphanHoldsSwept = parseMetricValue(
+      workerMetricsText,
+      "stg_worker_orphan_holds_swept_total",
+    );
+    if (workerOrphanHoldsSwept < TOTAL_INFLIGHT_HOLDS) {
+      throw new Error(
+        `Expected worker to sweep >= ${TOTAL_INFLIGHT_HOLDS} orphan holds, observed ${workerOrphanHoldsSwept}`,
+      );
+    }
+
+    await configureMockScenario(mockBaseUrl, "gpt-4o", {
+      output: "Post-SIGKILL recovery verified",
+    });
+    gw2Proc = spawnBunProcess("apps/gateway/src/main.ts", {
+      ...gwSharedEnv,
+      PORT: String(gw2Port),
+      GATEWAY_INSTANCE_ID: "gw-durability-2",
+    });
+    await waitForOkJson(`${gw2BaseUrl}/readyz`, 15_000);
+
+    const [usdPostStatus, pointsPostStatus] = await Promise.all([
+      runPostRecoveryRequest(gw2BaseUrl, usdOrg),
+      runPostRecoveryRequest(gw2BaseUrl, pointsOrg),
+    ]);
+    await waitForDrainedHolds(
+      quotaGuard,
+      [usdOrg.orgId, pointsOrg.orgId],
+      8_000,
+      "post-recovery hold drain",
+    );
+
+    await drainUsageDailyRollups(db);
+    const conservation = await auditBillingConservation(db, quotaGuard);
+    assertConservationZero(conservation);
+
+    const [rollupCheck] = await db<{ drift: string; charges: string }[]>`
+      SELECT
+        coalesce((SELECT count(*)::bigint FROM public.usage_charges), 0)::text AS charges,
+        abs(
+          coalesce((SELECT sum(customer_cost_atoms)::bigint FROM public.usage_charges), 0) -
+          coalesce((SELECT sum(customer_cost_atoms)::bigint FROM public.usage_daily_rollups), 0)
+        )::text AS drift
+    `;
+    if (BigInt(rollupCheck?.drift ?? "1") !== 0n) {
+      throw new Error(`Daily rollup drift detected: ${rollupCheck?.drift ?? "unknown"}`);
+    }
+
+    console.log(
+      JSON.stringify({
+        durability_verified: true,
+        pg_durability_settings: { fsync: "on", full_page_writes: "on", synchronous_commit: "on" },
+        anti_freeriding_received_bytes: antiFreeRiding.receivedBytes,
+        anti_freeriding_charged_atoms: antiFreeRiding.chargedAtoms.toString(),
+        anti_freeriding_output_tokens: antiFreeRiding.outputTokens.toString(),
+        sigkill_inflight_holds: activeSnapshot.totalHolds,
+        sigkill_usd_reserved_atoms: activeSnapshot.usdReservedAtoms.toString(),
+        sigkill_points_reserved_atoms: activeSnapshot.pointsReservedAtoms.toString(),
+        worker_orphan_holds_swept: workerOrphanHoldsSwept,
+        recovery_ms: recoveryMs,
+        post_recovery_orphan_holds: 0,
+        post_recovery_reserved_atoms: "0",
+        post_recovery_usd_status: usdPostStatus,
+        post_recovery_points_status: pointsPostStatus,
+        total_settled_charges: Number(rollupCheck?.charges ?? 0),
+        rollup_drift_atoms: rollupCheck?.drift ?? "0",
+        conservation: {
+          ok: conservation.ok,
+          i1_cash_drift_atoms: conservation.i1CashDriftAtoms.toString(),
+          i2_grant_drift_atoms: conservation.i2GrantDriftAtoms.toString(),
+          i3_subscription_drift_atoms: conservation.i3SubscriptionDriftAtoms.toString(),
+          i4_charge_drift_atoms: conservation.i4ChargeDriftAtoms.toString(),
+          i4_refund_drift_atoms: conservation.i4RefundDriftAtoms.toString(),
+          i4_duplicate_request_ids: conservation.i4DuplicateRequestIds,
+          i5_bounds_violations: conservation.i5BoundsViolations,
+          i6_redis_drift_atoms: conservation.i6RedisDriftAtoms.toString(),
+          i6_redis_reserved_atoms: conservation.i6RedisReservedAtoms.toString(),
+          i6_redis_holds_count: conservation.i6RedisHoldsCount,
+          i6_key_spend_drift_atoms: conservation.i6KeySpendDriftAtoms.toString(),
+          violations: conservation.violations,
+        },
+      }),
+    );
+  } finally {
+    await stopProcessGracefully(gw2Proc, "gateway-2").catch(() => undefined);
+    await stopProcessGracefully(gw1Proc, "gateway-1").catch(() => undefined);
+    await stopProcessGracefully(workerProc, "worker").catch(() => undefined);
+    await stopProcessGracefully(mockProc, "mock-providers").catch(() => undefined);
+    await quotaGuard?.close().catch(() => undefined);
+    await db?.close({ timeout: 2 }).catch(() => undefined);
+    if (redisProc) {
+      redisProc.kill();
+      await redisProc.exited.catch(() => undefined);
+    }
+    if (pgStarted) {
+      await runBin(resolvePgBin("pg_ctl"), [
+        "-w",
+        "-t",
+        "15",
+        "-D",
+        pgDataDir,
+        "-m",
+        "immediate",
+        "stop",
+      ]).catch(() => undefined);
+    }
+    await rm(tempDir, { recursive: true, force: true }).catch(() => undefined);
+  }
+}
+
+await main();

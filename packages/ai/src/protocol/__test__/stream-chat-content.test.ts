@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
-import { hasSseText, SSEParser, StreamTranslator } from "../../index.ts";
+import { hasSseText, SSEParser } from "../sse.ts";
+import { StreamTranslator } from "../stream.ts";
 
 function convertChatContent(
   target: "chat" | "messages" | "gemini" | "responses",

@@ -20,8 +20,6 @@ export {
   createProviderUnaryBody,
   inspectProviderUnaryResponse,
 } from "./provider/unary-response.ts";
-export { prepareProviderPayload } from "./provider/request.ts";
-export { mergeOverridesForResolved } from "./provider/request-config.ts";
 export { validRequestParameterAlias } from "./provider/request-aliases.ts";
 export { type DeclarativeProvider } from "./provider/resolved.ts";
 export {
@@ -57,16 +55,12 @@ export {
   type TextReviewDecision,
   type TextReviewSession,
 } from "./protocol/review-stream.ts";
-export { StreamTranslator } from "./protocol/stream.ts";
 export { formatProtocolError, formatProtocolSseError } from "./protocol/errors.ts";
 export { copyExact, parseClientJson, parseProviderJson, stringifyExact } from "./protocol/json.ts";
 export {
   classifyUpstreamErrorSubcode,
   createTerminalBuffer,
-  encodeSSE,
-  hasSseText,
   type SSEEvent,
-  SSEParser,
 } from "./protocol/sse.ts";
 export { extractUsage } from "./protocol/usage.ts";
 export {
@@ -78,6 +72,5 @@ export {
   estimateTokensFromPlaintext,
   observeUnaryPlaintext,
   type PlaintextStats,
-  TokenizerOutputCapture,
 } from "./protocol/plaintext.ts";
 export { isProviderFailureResponse } from "./protocol/response.ts";

@@ -76,9 +76,17 @@ export function planProviderTokenCount(
   )
     return undefined;
   const inputTokensPath = assertSafeFieldPath(config.input_tokens_path);
+  const requestHeaders: Record<string, string> & {
+    accept: string;
+    "content-type": string;
+  } = {
+    ...headers,
+    accept: "application/json",
+    "content-type": "application/json",
+  };
   return {
     url,
-    headers: { ...headers, accept: "application/json", "content-type": "application/json" },
+    headers: requestHeaders,
     body: stringifyExact(applyBodyTransforms(payload, config.request_transforms ?? [])),
     timeoutMs: config.timeout_ms ?? 250,
     inputTokensPath,

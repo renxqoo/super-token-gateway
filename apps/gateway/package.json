@@ -5,9 +5,6 @@
   "exports": {
     ".": "./src/index.ts"
   },
-  "scripts": {
-    "test:litellm": "bun --env-file=../../.env.local test test/litellm --timeout 30000"
-  },
   "dependencies": {
     "@gateway/billing": "workspace:*",
     "@gateway/contracts": "workspace:*",

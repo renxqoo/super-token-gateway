@@ -200,6 +200,7 @@ describe("Gateway settlement, failover, and stream regressions (C1, C2, H2, H3)"
           operation: "chat",
           isStream: false,
           clientBody: {},
+          clientHeaders: new Headers(),
           rawModel: "gpt-4o",
           routing: {
             primaryModel: "gpt-4o",

@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
-import { SSEParser, StreamTranslator } from "../../index.ts";
+import { SSEParser } from "../sse.ts";
+import { StreamTranslator } from "../stream.ts";
 import { decodeRequest, encodeRequest } from "../request.ts";
 
 const schema = { type: "object", properties: { value: { type: "string" } }, required: ["value"] };

@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { decodeResponse, encodeResponse } from "../response.ts";
-import { SSEParser, StreamTranslator } from "../../index.ts";
+import { SSEParser } from "../sse.ts";
+import { StreamTranslator } from "../stream.ts";
 
 type Target = "chat" | "messages" | "gemini" | "responses";
 type Json = Record<string, unknown>;

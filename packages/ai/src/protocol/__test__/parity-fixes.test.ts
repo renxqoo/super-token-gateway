@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
-import { estimateRequestTokens, requestCharacters, StreamTranslator } from "../../index.ts";
+import { StreamTranslator } from "../stream.ts";
+import { estimateRequestTokens, requestCharacters } from "../../index.ts";
 import { measureRequestInputTokens } from "../characters.ts";
 import { decodeRequest, encodeRequest } from "../request.ts";
 

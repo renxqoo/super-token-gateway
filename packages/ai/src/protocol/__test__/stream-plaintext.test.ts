@@ -1,11 +1,8 @@
 import { expect, test } from "bun:test";
-import {
-  estimateTokensFromPlaintext,
-  type PlaintextStats,
-  SSEParser,
-  StreamTranslator,
-  TokenizerOutputCapture,
-} from "../../index.ts";
+import { SSEParser } from "../sse.ts";
+import { StreamTranslator } from "../stream.ts";
+import { TokenizerOutputCapture } from "../plaintext.ts";
+import { estimateTokensFromPlaintext, type PlaintextStats } from "../../index.ts";
 import { observeCompletionsPlaintext } from "../plaintext.ts";
 
 function feedEvents(translator: StreamTranslator, raw: string) {
