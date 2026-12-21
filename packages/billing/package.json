@@ -1,0 +1,13 @@
+{
+  "name": "@gateway/billing",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@gateway/kernel": "workspace:*",
+    "@gateway/contracts": "workspace:*",
+    "@gateway/db": "workspace:*"
+  }
+}

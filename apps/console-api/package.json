@@ -6,6 +6,7 @@
     ".": "./src/index.ts"
   },
   "dependencies": {
+    "@gateway/billing": "workspace:*",
     "@gateway/contracts": "workspace:*",
     "@gateway/kernel": "workspace:*",
     "@gateway/ai": "workspace:*",

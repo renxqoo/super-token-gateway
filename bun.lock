@@ -6,6 +6,7 @@
       "name": "super-token-gateway",
       "devDependencies": {
         "@gateway/ai": "workspace:*",
+        "@gateway/billing": "workspace:*",
         "@gateway/console-api": "workspace:*",
         "@gateway/contracts": "workspace:*",
         "@gateway/db": "workspace:*",
@@ -25,6 +26,7 @@
       "name": "@gateway/console-api",
       "dependencies": {
         "@gateway/ai": "workspace:*",
+        "@gateway/billing": "workspace:*",
         "@gateway/contracts": "workspace:*",
         "@gateway/kernel": "workspace:*",
         "@gateway/providers": "workspace:*",
@@ -188,6 +190,7 @@
       "name": "@gateway/gateway",
       "dependencies": {
         "@gateway/ai": "workspace:*",
+        "@gateway/billing": "workspace:*",
         "@gateway/contracts": "workspace:*",
         "@gateway/db": "workspace:*",
         "@gateway/kernel": "workspace:*",
@@ -208,6 +211,7 @@
       "name": "@gateway/worker",
       "dependencies": {
         "@gateway/ai": "workspace:*",
+        "@gateway/billing": "workspace:*",
         "@gateway/contracts": "workspace:*",
         "@gateway/db": "workspace:*",
         "@gateway/providers": "workspace:*",
@@ -216,6 +220,14 @@
     },
     "packages/ai": {
       "name": "@gateway/ai",
+    },
+    "packages/billing": {
+      "name": "@gateway/billing",
+      "dependencies": {
+        "@gateway/contracts": "workspace:*",
+        "@gateway/db": "workspace:*",
+        "@gateway/kernel": "workspace:*",
+      },
     },
     "packages/contracts": {
       "name": "@gateway/contracts",
@@ -389,6 +401,8 @@
     "@floating-ui/utils": ["@floating-ui/utils@0.2.12", "", {}, "sha512-HpCo8tmWzLVad5s2d19EhAz5zqrrQ6s69qd6moPMQvkOuSwDT1YgRfWSVuc4ennqrgv3OHppiOGMQ7oC13yIww=="],
 
     "@gateway/ai": ["@gateway/ai@workspace:packages/ai"],
+
+    "@gateway/billing": ["@gateway/billing@workspace:packages/billing"],
 
     "@gateway/console-api": ["@gateway/console-api@workspace:apps/console-api"],
 

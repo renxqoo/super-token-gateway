@@ -7,6 +7,7 @@
   },
   "dependencies": {
     "@gateway/ai": "workspace:*",
+    "@gateway/billing": "workspace:*",
     "@gateway/contracts": "workspace:*",
     "@gateway/db": "workspace:*",
     "@gateway/providers": "workspace:*",
