@@ -1,5 +1,3 @@
-import { useQuery } from '@tanstack/react-query'
-import { authApi } from '@/api'
 import { generateSdkTabs } from '@/lib/sdk-snippets'
 import { Badge } from '@/components/ui/badge'
 import { DetailList } from '@/components/display/detail-list'
@@ -8,11 +6,8 @@ import { PageLayout } from '@/components/page/page-layout'
 import { SectionCard } from '@/components/page/section-card'
 
 export function DocsPage() {
-  const metaQuery = useQuery({
-    queryKey: ['portal-meta'],
-    queryFn: authApi.getMeta,
-  })
-  const baseUrl = metaQuery.data?.gateway_public_url ?? 'http://127.0.0.1:8080'
+  const baseUrl =
+    import.meta.env.VITE_GATEWAY_PUBLIC_URL ?? 'http://127.0.0.1:8080'
   const tabs = generateSdkTabs(baseUrl, 'gpt-4o', [
     'chat',
     'responses',
@@ -20,10 +15,11 @@ export function DocsPage() {
     'gemini',
     'embeddings',
   ])
+
   return (
     <PageLayout
       title='API 接入文档'
-      description='使用平台 API Key 调用已开放的接口，查看接入地址和认证方式。'
+      description='使用组织 API Key 调用统一多协议推理网关，查看标准端点、鉴权头与多语言 SDK 示例。'
     >
       <SectionCard title='接入端点与认证方式'>
         <DetailList
@@ -37,7 +33,7 @@ export function DocsPage() {
               value: (
                 <code className='font-mono'>
                   POST {baseUrl}/v1/chat/completions (Authorization: Bearer
-                  $KEY)
+                  $STG_API_KEY)
                 </code>
               ),
             },
@@ -45,7 +41,8 @@ export function DocsPage() {
               label: 'OpenAI Responses',
               value: (
                 <code className='font-mono'>
-                  POST {baseUrl}/v1/responses (Authorization: Bearer $KEY)
+                  POST {baseUrl}/v1/responses (Authorization: Bearer
+                  $STG_API_KEY)
                 </code>
               ),
             },
@@ -53,7 +50,7 @@ export function DocsPage() {
               label: 'Anthropic Messages',
               value: (
                 <code className='font-mono'>
-                  POST {baseUrl}/v1/messages (x-api-key: $KEY,
+                  POST {baseUrl}/v1/messages (x-api-key: $STG_API_KEY,
                   anthropic-version: 2023-06-01)
                 </code>
               ),
@@ -63,19 +60,8 @@ export function DocsPage() {
               value: (
                 <code className='font-mono'>
                   POST {baseUrl}/v1beta/models/&#123;model&#125;:generateContent
-                  (x-goog-api-key: $KEY)
+                  (x-goog-api-key: $STG_API_KEY)
                 </code>
-              ),
-            },
-            {
-              label: 'Token 估算与元数据',
-              value: (
-                <span className='font-mono text-xs'>
-                  GET /v1/models · GET /v1/key · GET /v1/credits · GET
-                  /v1/generations/:id · POST /v1/messages/count_tokens · POST
-                  /v1/responses/input_tokens · POST
-                  /v1beta/models/:model:countTokens
-                </span>
               ),
             },
           ]}
@@ -87,8 +73,8 @@ export function DocsPage() {
       </SectionCard>
 
       <SectionCard
-        title='OpenRouter / LiteLLM 高级路由扩展'
-        description='无需修改业务代码，仅通过模型后缀、请求体参数或 Header 即可启用智能路由与容灾。'
+        title='智能路由与扩展能力'
+        description='无需修改业务代码，仅通过模型后缀或请求参数即可启用按价/按吞吐路由与故障回退。'
       >
         <div className='grid gap-4 md:grid-cols-2'>
           <div className='space-y-2 rounded-lg border p-4'>
@@ -97,44 +83,18 @@ export function DocsPage() {
               <code className='font-mono text-xs'>:floor / :nitro</code>
             </div>
             <p className='text-sm text-muted-foreground'>
-              使用 <code>model:floor</code> 自动按最低成本路由，使用{' '}
-              <code>model:nitro</code> 优先选择输出 Token 吞吐率最高的健康渠道。
+              使用 <code>model:floor</code> 按最低成本路由，使用{' '}
+              <code>model:nitro</code> 优先选择输出吞吐最高的健康上游渠道。
             </p>
           </div>
           <div className='space-y-2 rounded-lg border p-4'>
             <div className='flex items-center gap-2'>
-              <Badge>跨模型回退</Badge>
-              <code className='font-mono text-xs'>models: [...]</code>
+              <Badge>双币种结算</Badge>
+              <code className='font-mono text-xs'>USD / POINTS</code>
             </div>
             <p className='text-sm text-muted-foreground'>
-              在请求体传入 <code>models</code>{' '}
-              数组，主模型失败且执行状态允许回退时依次尝试备选模型，并在响应头{' '}
-              <code>x-gateway-routed-model</code> 返回实际路由模型。
-            </p>
-          </div>
-          <div className='space-y-2 rounded-lg border p-4'>
-            <div className='flex items-center gap-2'>
-              <Badge>供应商偏好</Badge>
-              <code className='font-mono text-xs'>
-                provider: &#123; order, only, ignore, sort &#125;
-              </code>
-            </div>
-            <p className='text-sm text-muted-foreground'>
-              精确指定优先供应商顺序、白名单、黑名单、排序策略（
-              <code>price</code> / <code>latency</code> /{' '}
-              <code>throughput</code>）以及是否允许回退。
-            </p>
-          </div>
-          <div className='space-y-2 rounded-lg border p-4'>
-            <div className='flex items-center gap-2'>
-              <Badge>缓存亲和性</Badge>
-              <code className='font-mono text-xs'>
-                prompt_cache_key / x-session-id
-              </code>
-            </div>
-            <p className='text-sm text-muted-foreground'>
-              相同会话自动粘滞路由到上次命中的健康渠道，最大化 Prompt Cache
-              命中率并降低推理成本。
+              每个组织绑定不可变结算币种，扣费按订阅额度 → 有效赠金 →
+              现金余额的优先级原子执行。
             </p>
           </div>
         </div>

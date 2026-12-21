@@ -1,10 +1,9 @@
-import { useEffect, useState } from 'react'
+import { useState, type ReactNode } from 'react'
 import { z } from 'zod'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { Link, useNavigate, useRouter } from '@tanstack/react-router'
 import { authApi, orgsApi } from '@/api'
-import { type ActivationPreview } from '@/api/auth'
-import { toSession } from '@/api/http'
+import { toClientSession } from '@/api/auth'
 import { useAuthStore } from '@/stores/auth-store'
 import { useWorkspaceStore } from '@/stores/workspace-store'
 import { describeError } from '@/lib/api-error'
@@ -19,9 +18,15 @@ import {
   CardHeader,
   CardTitle,
 } from '@/components/ui/card'
-import { Checkbox } from '@/components/ui/checkbox'
+import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
-import { ApiForm, PasswordField, TextField } from '@/components/form'
+import {
+  ApiForm,
+  PasswordField,
+  SelectField,
+  TextField,
+} from '@/components/form'
+import { OAuthButtons } from './oauth-buttons'
 
 function AuthShell({
   title,
@@ -30,7 +35,7 @@ function AuthShell({
 }: {
   title: string
   description: string
-  children: React.ReactNode
+  children: ReactNode
 }) {
   return (
     <div className='flex min-h-svh items-center justify-center bg-muted/30 p-4'>
@@ -61,15 +66,23 @@ const signInSchema = z.object({
   password: z.string().min(1, '请填写密码').max(128, '密码过长'),
 })
 
-export function SignInPage({ redirect }: { redirect?: string }) {
+export function SignInPage({
+  redirect,
+  referralCode,
+}: {
+  redirect?: string
+  referralCode?: string
+}) {
   const router = useRouter()
   const setSession = useAuthStore((state) => state.setSession)
+  const target = safeRedirect(redirect)
 
   return (
     <AuthShell
       title='登录开发者控制台'
-      description='使用邮箱和密码登录以管理 API Keys、体验多协议 Playground 与查看用量账单。'
+      description='使用 GitHub、Google 或邮箱密码登录，管理组织 API Keys、计费与多协议 Playground。'
     >
+      <OAuthButtons returnTo={target} referralCode={referralCode} />
       <ApiForm
         schema={signInSchema}
         defaultValues={{ email: '', password: '' }}
@@ -77,8 +90,8 @@ export function SignInPage({ redirect }: { redirect?: string }) {
         successText='登录成功'
         onSubmit={(values) => authApi.login(values)}
         onDone={({ data }) => {
-          setSession(toSession(data))
-          void router.navigate({ href: safeRedirect(redirect) })
+          setSession(toClientSession(data))
+          void router.navigate({ href: target })
         }}
       >
         {({ control }) => (
@@ -104,11 +117,18 @@ export function SignInPage({ redirect }: { redirect?: string }) {
         )}
       </ApiForm>
       <div className='flex flex-wrap justify-between gap-2 text-xs text-muted-foreground'>
-        <Link to='/register' className='underline underline-offset-4'>
+        <Link
+          to='/register'
+          search={{
+            redirect: target !== '/' ? target : undefined,
+            referral_code: referralCode,
+          }}
+          className='underline underline-offset-4'
+        >
           注册新账号
         </Link>
-        <Link to='/activate' className='underline underline-offset-4'>
-          通过邀请激活账号
+        <Link to='/join' className='underline underline-offset-4'>
+          接受组织邀请
         </Link>
       </div>
     </AuthShell>
@@ -118,49 +138,57 @@ export function SignInPage({ redirect }: { redirect?: string }) {
 const registerSchema = z
   .object({
     email: emailSchema,
-    display_name: requiredText('显示名称', 120),
+    name: requiredText('名称', 120),
     password: newPasswordSchema,
     confirmation: z.string(),
-    registration_token: z.string().trim().max(128),
+    settlement_currency: z.enum(['USD', 'POINTS']),
+    referral_code: z.string().trim().max(64),
   })
   .refine((val) => val.password === val.confirmation, {
     path: ['confirmation'],
     error: '两次填写的密码不一致',
   })
 
-export function RegisterPage() {
-  const navigate = useNavigate()
+export function RegisterPage({
+  redirect,
+  referralCode,
+}: {
+  redirect?: string
+  referralCode?: string
+}) {
+  const router = useRouter()
   const setSession = useAuthStore((state) => state.setSession)
+  const setOrg = useWorkspaceStore((state) => state.setOrg)
+  const target = safeRedirect(redirect)
 
   return (
     <AuthShell
       title='注册开发者账号'
-      description='注册后系统会自动为你创建个人工作空间与默认计费账户。'
+      description='注册后系统会自动为你创建个人组织和钱包。组织结算币种创建后将永久锁定。'
     >
+      <OAuthButtons returnTo={target} referralCode={referralCode} />
       <ApiForm
         schema={registerSchema}
         defaultValues={{
           email: '',
-          display_name: '',
+          name: '',
           password: '',
           confirmation: '',
-          registration_token: '',
+          settlement_currency: 'USD',
+          referral_code: referralCode ?? '',
         }}
         submitText='注册并登录'
         successText='注册成功'
-        onSubmit={({
-          confirmation: _confirmation,
-          registration_token,
-          ...values
-        }) =>
+        onSubmit={({ confirmation: _confirmation, referral_code, ...values }) =>
           authApi.register({
             ...values,
-            ...(registration_token ? { registration_token } : {}),
+            ...(referral_code ? { referral_code } : {}),
           })
         }
         onDone={({ data }) => {
-          setSession(toSession(data))
-          void navigate({ to: '/' })
+          setSession(toClientSession(data))
+          setOrg(data.organization.id)
+          void router.navigate({ href: target })
         }}
       >
         {({ control }) => (
@@ -171,9 +199,12 @@ export function RegisterPage() {
                 name='email'
                 label='邮箱'
                 type='email'
+                autoComplete='email'
               />
             </div>
-            <TextField control={control} name='display_name' label='显示名称' />
+            <div className='full'>
+              <TextField control={control} name='name' label='名称' />
+            </div>
             <PasswordField
               control={control}
               name='password'
@@ -187,10 +218,22 @@ export function RegisterPage() {
               autoComplete='new-password'
             />
             <div className='full'>
+              <SelectField
+                control={control}
+                name='settlement_currency'
+                label='个人工作空间结算币种（创建后锁定）'
+                options={[
+                  { value: 'USD', label: 'USD（美元 · 9 位小数）' },
+                  { value: 'POINTS', label: 'POINTS（积分 · 6 位小数）' },
+                ]}
+              />
+            </div>
+            <div className='full'>
               <TextField
                 control={control}
-                name='registration_token'
-                label='注册令牌（若平台开启限制则必填）'
+                name='referral_code'
+                label='推荐码（选填）'
+                placeholder='输入邀请方的组织推荐码'
               />
             </div>
           </>
@@ -198,152 +241,14 @@ export function RegisterPage() {
       </ApiForm>
       <div className='text-center text-xs text-muted-foreground'>
         已有账号？
-        <Link to='/sign-in' className='ml-1 underline underline-offset-4'>
-          返回登录
-        </Link>
-      </div>
-    </AuthShell>
-  )
-}
-
-const activateSchema = z.object({
-  invitation_token: z.string().trim().min(24, '请填写有效的邀请令牌').max(128),
-  email: emailSchema,
-  display_name: requiredText('显示名称', 120),
-  password: newPasswordSchema,
-})
-
-export function ActivatePage({ initialToken }: { initialToken?: string }) {
-  const navigate = useNavigate()
-  const setSession = useAuthStore((state) => state.setSession)
-  const [preview, setPreview] = useState<ActivationPreview | null>(null)
-  const [confirmEnterprise, setConfirmEnterprise] = useState(true)
-  const [previewError, setPreviewError] = useState<string | null>(null)
-
-  const previewMutation = useMutation({
-    mutationFn: (token: string) =>
-      authApi.previewUserInvitation({ invitation_token: token }),
-    onSuccess: ({ data }) => {
-      setPreview(data)
-      setPreviewError(null)
-    },
-    onError: (err) => {
-      setPreview(null)
-      setPreviewError(describeError(err).message)
-    },
-  })
-
-  const { mutate: triggerPreview } = previewMutation
-
-  useEffect(() => {
-    if (initialToken && initialToken.length >= 24) {
-      triggerPreview(initialToken)
-    }
-  }, [initialToken, triggerPreview])
-
-  return (
-    <AuthShell
-      title='激活受邀账号'
-      description='输入管理员签发的邀请令牌并设置登录密码以激活账号。'
-    >
-      {preview && (
-        <Alert>
-          <AlertTitle>邀请验证通过</AlertTitle>
-          <AlertDescription>
-            邮箱：{preview.email}
-            {preview.enterprise_opening
-              ? ` · 将自动成为企业「${preview.enterprise_opening.name}」所有者`
-              : ''}
-          </AlertDescription>
-        </Alert>
-      )}
-      {previewError && (
-        <Alert variant='destructive'>
-          <AlertTitle>邀请预览失败</AlertTitle>
-          <AlertDescription>{previewError}</AlertDescription>
-        </Alert>
-      )}
-      <ApiForm
-        key={preview?.email ?? 'initial'}
-        schema={activateSchema}
-        defaultValues={{
-          invitation_token: initialToken ?? '',
-          email: preview?.email ?? '',
-          display_name: preview?.display_name ?? '',
-          password: '',
-        }}
-        submitText='激活并登录'
-        successText='账号已激活'
-        onSubmit={(values) =>
-          authApi.acceptUserInvitation({
-            ...values,
-            ...(preview?.enterprise_opening
-              ? { confirm_enterprise_owner: confirmEnterprise }
-              : {}),
-          })
-        }
-        onDone={({ data }) => {
-          setSession(toSession(data))
-          void navigate({ to: '/' })
-        }}
-      >
-        {({ control, getValues }) => (
-          <>
-            <div className='full space-y-2'>
-              <TextField
-                control={control}
-                name='invitation_token'
-                label='邀请令牌'
-              />
-              <Button
-                type='button'
-                size='sm'
-                variant='outline'
-                disabled={previewMutation.isPending}
-                onClick={() => {
-                  const token = getValues('invitation_token').trim()
-                  if (token) previewMutation.mutate(token)
-                }}
-              >
-                {previewMutation.isPending ? '验证中…' : '验证令牌'}
-              </Button>
-            </div>
-            <div className='full'>
-              <TextField
-                control={control}
-                name='email'
-                label='邮箱'
-                type='email'
-              />
-            </div>
-            <TextField control={control} name='display_name' label='显示名称' />
-            <div className='full'>
-              <PasswordField
-                control={control}
-                name='password'
-                label='设置密码'
-                autoComplete='new-password'
-              />
-            </div>
-            {preview?.enterprise_opening && (
-              <div className='full flex items-center gap-2'>
-                <Checkbox
-                  id='confirm-ent'
-                  checked={confirmEnterprise}
-                  onCheckedChange={(checked) =>
-                    setConfirmEnterprise(checked === true)
-                  }
-                />
-                <Label htmlFor='confirm-ent' className='text-xs'>
-                  确认开通企业「{preview.enterprise_opening.name}」并担任所有者
-                </Label>
-              </div>
-            )}
-          </>
-        )}
-      </ApiForm>
-      <div className='text-center text-xs text-muted-foreground'>
-        <Link to='/sign-in' className='underline underline-offset-4'>
+        <Link
+          to='/sign-in'
+          search={{
+            redirect: target !== '/' ? target : undefined,
+            referral_code: referralCode,
+          }}
+          className='ml-1 underline underline-offset-4'
+        >
           返回登录
         </Link>
       </div>
@@ -359,11 +264,12 @@ export function JoinOrgPage({ initialToken }: { initialToken?: string }) {
   const [token, setToken] = useState(initialToken ?? '')
   const [done, setDone] = useState(false)
   const [error, setError] = useState<string | null>(null)
+
   const mutation = useMutation({
     mutationFn: (value: string) => orgsApi.acceptInvitation(value),
     onSuccess: ({ data }) => {
-      if (typeof data.org_id === 'string' && data.org_id) {
-        setOrg(data.org_id, null)
+      if (data.organization_id) {
+        setOrg(data.organization_id)
       }
       queryClient.removeQueries({ queryKey: ['client-orgs'] })
       setDone(true)
@@ -375,12 +281,12 @@ export function JoinOrgPage({ initialToken }: { initialToken?: string }) {
   return (
     <AuthShell
       title='接受组织邀请'
-      description='输入组织邀请令牌，将当前账号加入目标企业或团队工作空间。'
+      description='输入组织邀请令牌，将当前账号加入目标团队工作空间。'
     >
       {!session ? (
         <div className='space-y-3'>
           <p className='text-sm text-muted-foreground'>
-            请先登录开发者账号，再接受组织邀请。
+            请先登录与受邀邮箱一致的开发者账号，再接受组织邀请。
           </p>
           <Button asChild className='w-full'>
             <Link
@@ -417,17 +323,16 @@ export function JoinOrgPage({ initialToken }: { initialToken?: string }) {
           )}
           <div className='grid gap-1.5'>
             <Label htmlFor='join-token'>邀请令牌</Label>
-            <input
+            <Input
               id='join-token'
               value={token}
               onChange={(event) => setToken(event.target.value)}
               placeholder='粘贴邀请令牌…'
-              className='flex h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-sm shadow-xs'
             />
           </div>
           <Button
             className='w-full'
-            disabled={!token.trim() || mutation.isPending}
+            disabled={token.trim().length < 16 || mutation.isPending}
             onClick={() => mutation.mutate(token.trim())}
           >
             {mutation.isPending ? '提交中…' : '接受邀请并加入'}

@@ -1,138 +1,48 @@
 import { type PlaygroundRequest } from '@gateway/ai/playground'
-import {
-  type ModelCapability,
-  type PlaygroundOperation,
-} from '@gateway/ai/values'
-import type { TieredRates } from '@gateway/kernel'
 import { http } from './client'
-import { segment, type JsonObject, type Rates } from './shared'
+import { segment } from './shared'
 
-export type MarketplaceOverrideApplied = {
-  id: string
-  override_kind: 'EXACT_PRICE' | 'MULTIPLIER'
-  multiplier_numerator: string | null
-  multiplier_denominator: string | null
-  billing_price_id: string | null
+export type ModelPricingRates = {
+  input?: string
+  output?: string
+  cache_read?: string
+  cache_write_5m?: string
+  cache_write_1h?: string
+  reasoning?: string
+  image?: string
 }
 
-export type MarketplacePricing = {
-  currency: string
-  list_rates: Rates
-  list_currency?: string
-  effective_rates: Rates
-  tiered_rates?: TieredRates
-  override_applied: MarketplaceOverrideApplied | null
+export type MarketplaceModelPricing = {
+  version: number
+  customer_rates_usd: ModelPricingRates
+  customer_rates_points: ModelPricingRates | null
 }
 
 export type MarketplaceModel = {
-  name: string
-  display_name: string
-  provider_brand: string
-  description: string
-  capabilities: ModelCapability[]
-  context_length: number | null
-  max_output_tokens: number | null
-  operations: string[]
-  tags: string[]
-  pricing: MarketplacePricing | null
-}
-
-export type MarketplaceModelDetail = MarketplaceModel & {
-  pricing_by_operation: Record<string, MarketplacePricing>
-  sdk_snippets: Record<string, string>
-}
-
-export type ModelEndpointItem = {
   id: string
-  channel_id: string
-  channel_name: string
-  adapter_name: string | null
-  upstream_model: string
-  operations: string[]
-  priority: number
-  weight: number
-  zdr: boolean
-  data_collection: string
-  quantization: string | null
-  tags: string[]
-  status: string
-  ewma_latency_ms: number | null
-  ewma_tokens_per_sec: number | null
-  pricing: {
-    currency: string
-    rates: Rates
-  }
-}
-
-export type ModelEndpointsResponse = {
-  model: string
+  public_id: string
   display_name: string
-  context_length: number | null
+  provider_family: string
+  capabilities: string[]
+  context_window: number
   max_output_tokens: number
-  endpoints: ModelEndpointItem[]
-}
-
-export type ProviderSort = 'default' | 'price' | 'latency' | 'throughput'
-
-export type PlaygroundPreset = {
-  id: string
-  name: string
-  protocol: PlaygroundOperation
-  model: string
-  system_prompt: string
-  temperature: number
-  max_tokens: number
-} & JsonObject
-
-export type RoutingPreferences = {
-  billing_account_id: string
-  default_provider_sort: ProviderSort
-  allowed_providers: string[]
-  ignored_providers: string[]
-  fallback_models: string[]
-  zdr_only: boolean
-  playground_presets: PlaygroundPreset[]
-  gateway_synced?: boolean
-  updated_at: string | null
+  enabled: boolean
+  created_at: string
+  available_routes: number
+  pricing: MarketplaceModelPricing | null
 }
 
 export const marketplaceApi = {
-  listModels: (query?: {
-    capability?: ModelCapability
-    operation?: string
-    search?: string
-    billing_account_id?: string
-  }) =>
-    http.get<{ items: MarketplaceModel[]; total: number }>('/models', query),
-  getModel: (name: string, query?: { billing_account_id?: string }) =>
-    http.get<MarketplaceModelDetail>(`/models/${segment(name)}`, query),
-  getModelEndpoints: (name: string) =>
-    http.get<ModelEndpointsResponse>(`/models/${segment(name)}/endpoints`),
+  listModels: (query?: { capability?: string }) =>
+    http.get<{ items: MarketplaceModel[] }>('/models', query),
   invokePlayground: (
-    billingAccountId: string,
+    orgId: string,
     body: PlaygroundRequest,
     signal: AbortSignal
   ) =>
     http.postPlayground(
-      `/billing-accounts/${segment(billingAccountId)}/playground/invoke`,
+      `/orgs/${segment(orgId)}/playground/proxy`,
       body,
       signal
-    ),
-  getPreferences: (billingAccountId: string) =>
-    http.get<RoutingPreferences>(
-      `/billing-accounts/${segment(billingAccountId)}/preferences`
-    ),
-  updatePreferences: (
-    billingAccountId: string,
-    body: Partial<
-      Omit<
-        RoutingPreferences,
-        'billing_account_id' | 'updated_at' | 'gateway_synced'
-      >
-    >
-  ) =>
-    http.put<RoutingPreferences>(
-      `/billing-accounts/${segment(billingAccountId)}/preferences`,
-      body
     ),
 }

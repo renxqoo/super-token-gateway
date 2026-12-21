@@ -31,7 +31,10 @@ declare module '@tanstack/react-router' {
 }
 
 useAuthStore.subscribe((state, previous) => {
-  if (previous.session && previous.session.loginId !== state.session?.loginId) {
+  if (
+    previous.session &&
+    previous.session.session.id !== state.session?.session.id
+  ) {
     queryClient.clear()
     useWorkspaceStore.getState().reset()
   }
@@ -39,8 +42,8 @@ useAuthStore.subscribe((state, previous) => {
     const path = router.state.location.pathname
     if (
       path !== '/sign-in' &&
+      path !== '/login' &&
       path !== '/register' &&
-      path !== '/activate' &&
       path !== '/join'
     ) {
       void router.navigate({

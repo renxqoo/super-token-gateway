@@ -1,14 +1,21 @@
 import { useEffect, useState } from 'react'
-import { useQuery } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, Outlet, useLocation, useNavigate } from '@tanstack/react-router'
 import { authApi, billingApi } from '@/api'
-import { Building2, Command, LogOut, Menu, Shield, Wallet } from 'lucide-react'
+import {
+  AlertTriangle,
+  Command,
+  LogOut,
+  Menu,
+  Plus,
+  Shield,
+  Wallet,
+} from 'lucide-react'
 import { useAuthStore } from '@/stores/auth-store'
 import { useWorkspaceStore } from '@/stores/workspace-store'
-import { billingUnitLabel } from '@/lib/money'
+import { currencyBadgeLabel } from '@/lib/money'
 import { statusLabel } from '@/lib/status'
 import { cn } from '@/lib/utils'
-import { resolvePersonalWalletAtoms } from '@/lib/wallet-display'
 import { useWorkspace } from '@/hooks/use-workspace'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -37,16 +44,20 @@ import {
 } from '@/components/ui/select'
 import { Sheet, SheetContent, SheetTitle } from '@/components/ui/sheet'
 import { Amount } from '@/components/display/amount'
+import { FrozenDebtBanner } from '@/components/display/frozen-debt-banner'
 import { ThemeSwitch } from '@/components/theme-switch'
+import { CreateOrgDialog } from './create-org-dialog'
 import { clientNavGroups } from './nav-items'
 
-function SidebarBody({ onNavigate }: { onNavigate?: () => void }) {
+function SidebarBody({
+  onNavigate,
+  onCreateOrg,
+}: {
+  onNavigate?: () => void
+  onCreateOrg: () => void
+}) {
   const { pathname } = useLocation()
   const workspace = useWorkspace()
-  const isPersonal = workspace.org?.kind === 'PERSONAL'
-  const canEditPreferences = ['OWNER', 'ADMIN'].includes(
-    workspace.org?.role ?? ''
-  )
 
   return (
     <div className='flex h-full flex-col gap-4 p-4'>
@@ -69,27 +80,31 @@ function SidebarBody({ onNavigate }: { onNavigate?: () => void }) {
       </Link>
 
       <div className='space-y-2 rounded-lg border bg-muted/30 p-2.5'>
-        <div className='text-[11px] font-medium text-muted-foreground'>
-          工作空间
+        <div className='flex items-center justify-between gap-2'>
+          <span className='text-[11px] font-medium text-muted-foreground'>
+            当前组织
+          </span>
+          {workspace.org && (
+            <Badge
+              variant='secondary'
+              className='h-4 px-1.5 font-mono text-[10px]'
+            >
+              {workspace.org.settlement_currency}
+            </Badge>
+          )}
         </div>
         {workspace.orgs.length > 0 ? (
           <Select
             value={workspace.orgId ?? undefined}
-            onValueChange={(value) => {
-              const target = workspace.orgs.find((org) => org.id === value)
-              workspace.setOrg(
-                value,
-                target?.default_billing_account_id ?? null
-              )
-            }}
+            onValueChange={(value) => workspace.setOrg(value)}
           >
-            <SelectTrigger className='h-8 w-full text-xs'>
+            <SelectTrigger aria-label='切换组织' className='h-8 w-full text-xs'>
               <SelectValue placeholder='选择组织' />
             </SelectTrigger>
             <SelectContent>
               {workspace.orgs.map((org) => (
                 <SelectItem key={org.id} value={org.id}>
-                  {org.name} ({org.kind === 'ENTERPRISE' ? '企业' : '个人'})
+                  {org.name} · {org.settlement_currency}
                 </SelectItem>
               ))}
             </SelectContent>
@@ -97,37 +112,19 @@ function SidebarBody({ onNavigate }: { onNavigate?: () => void }) {
         ) : (
           <div className='text-xs text-muted-foreground'>加载工作空间…</div>
         )}
-        {workspace.billingAccounts.length > 1 && (
-          <Select
-            value={workspace.billingAccountId ?? undefined}
-            onValueChange={(value) => workspace.setBillingAccount(value)}
-          >
-            <SelectTrigger className='h-8 w-full text-xs'>
-              <SelectValue placeholder='选择计费账户' />
-            </SelectTrigger>
-            <SelectContent>
-              {workspace.billingAccounts.map((account) => (
-                <SelectItem key={account.id} value={account.id}>
-                  {account.name} ({billingUnitLabel(account.currency)})
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-        )}
-        {isPersonal && (
-          <Link
-            to='/organization'
-            search={{ apply: '1' } as never}
-            onClick={onNavigate}
-            className='flex items-center justify-between rounded-md border border-dashed border-primary/30 bg-background/80 px-2.5 py-1.5 text-xs font-medium text-primary transition-colors hover:bg-primary/5'
-          >
-            <span className='inline-flex items-center gap-1.5'>
-              <Building2 className='size-3.5' />
-              申请开通企业版
-            </span>
-            <span aria-hidden='true'>→</span>
-          </Link>
-        )}
+        <Button
+          type='button'
+          size='sm'
+          variant='outline'
+          className='h-7 w-full justify-start gap-1.5 text-xs'
+          onClick={() => {
+            onNavigate?.()
+            onCreateOrg()
+          }}
+        >
+          <Plus className='size-3.5' />
+          新建组织
+        </Button>
       </div>
 
       <nav className='flex-1 space-y-5 overflow-y-auto'>
@@ -142,12 +139,6 @@ function SidebarBody({ onNavigate }: { onNavigate?: () => void }) {
                 item.url === '/'
                   ? pathname === '/'
                   : pathname === item.url || pathname.startsWith(`${item.url}/`)
-              const label =
-                item.url === '/organization' && isPersonal
-                  ? '升级企业版'
-                  : item.title
-              const readOnlyHint =
-                item.url === '/preferences' && !canEditPreferences
               return (
                 <Link
                   key={item.url}
@@ -161,19 +152,7 @@ function SidebarBody({ onNavigate }: { onNavigate?: () => void }) {
                   )}
                 >
                   <Icon className='size-4 shrink-0' />
-                  <span className='truncate'>{label}</span>
-                  {readOnlyHint && (
-                    <Badge
-                      variant='outline'
-                      className={cn(
-                        'ms-auto h-4 px-1 text-[10px] font-normal',
-                        active &&
-                          'border-primary-foreground/40 text-primary-foreground'
-                      )}
-                    >
-                      只读
-                    </Badge>
-                  )}
+                  <span className='truncate'>{item.title}</span>
                 </Link>
               )
             })}
@@ -187,19 +166,20 @@ function SidebarBody({ onNavigate }: { onNavigate?: () => void }) {
 export function ClientShell() {
   const [mobileOpen, setMobileOpen] = useState(false)
   const [cmdOpen, setCmdOpen] = useState(false)
+  const [creatingOrg, setCreatingOrg] = useState(false)
   const { pathname } = useLocation()
   const navigate = useNavigate()
+  const queryClient = useQueryClient()
   const session = useAuthStore((state) => state.session)
   const clearSession = useAuthStore((state) => state.clear)
   const resetWorkspace = useWorkspaceStore((state) => state.reset)
   const workspace = useWorkspace()
-  const isPersonal = workspace.org?.kind === 'PERSONAL'
   const isWidePage = pathname === '/playground'
 
   const walletQuery = useQuery({
-    queryKey: ['client-wallet', workspace.billingAccountId],
-    queryFn: () => billingApi.getWallet(workspace.billingAccountId!),
-    enabled: Boolean(workspace.billingAccountId),
+    queryKey: ['client-wallet', workspace.orgId],
+    queryFn: () => billingApi.getWallet(workspace.orgId!),
+    enabled: Boolean(workspace.orgId),
   })
 
   useEffect(() => {
@@ -214,29 +194,32 @@ export function ClientShell() {
   }, [])
 
   async function handleSignOut() {
-    const loginId = useAuthStore.getState().session?.loginId
+    const activeSessionId = useAuthStore.getState().session?.session.id
     await authApi.logout().catch(() => undefined)
-    if (useAuthStore.getState().session?.loginId !== loginId) return
+    if (useAuthStore.getState().session?.session.id !== activeSessionId) return
+    queryClient.clear()
     clearSession()
     resetWorkspace()
     void navigate({ to: '/sign-in' })
   }
 
   const wallet = walletQuery.data
-  const displayAtoms = resolvePersonalWalletAtoms(wallet)
 
   return (
     <div className='flex min-h-svh w-full bg-background'>
       <aside className='hidden w-64 shrink-0 border-r bg-card/50 lg:block'>
         <div className='sticky top-0 h-svh'>
-          <SidebarBody />
+          <SidebarBody onCreateOrg={() => setCreatingOrg(true)} />
         </div>
       </aside>
 
       <Sheet open={mobileOpen} onOpenChange={setMobileOpen}>
         <SheetContent side='left' className='w-64 p-0'>
           <SheetTitle className='sr-only'>导航菜单</SheetTitle>
-          <SidebarBody onNavigate={() => setMobileOpen(false)} />
+          <SidebarBody
+            onNavigate={() => setMobileOpen(false)}
+            onCreateOrg={() => setCreatingOrg(true)}
+          />
         </SheetContent>
       </Sheet>
 
@@ -270,22 +253,42 @@ export function ClientShell() {
             {wallet && (
               <Link
                 to='/billing'
-                className='inline-flex items-center gap-1.5 rounded-full border bg-muted/40 px-3 py-1 text-xs font-medium hover:bg-muted'
+                search={{ tab: wallet.frozen_debt ? 'topup' : undefined }}
+                className={cn(
+                  'inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-medium transition-colors',
+                  wallet.frozen_debt
+                    ? 'border-destructive/50 bg-destructive/10 text-destructive hover:bg-destructive/15'
+                    : 'bg-muted/40 hover:bg-muted'
+                )}
               >
-                <Wallet className='size-3.5 text-primary' />
-                <span>
-                  {wallet.enterprise_managed ? '我的额度' : '可用余额'}
-                </span>
+                {wallet.frozen_debt ? (
+                  <AlertTriangle className='size-3.5 shrink-0' />
+                ) : (
+                  <Wallet className='size-3.5 text-primary' />
+                )}
+                <span>{wallet.frozen_debt ? '欠款冻结' : '可用余额'}</span>
                 <Amount
-                  atoms={displayAtoms}
+                  atoms={
+                    wallet.frozen_debt
+                      ? wallet.cash_atoms
+                      : wallet.available_atoms
+                  }
                   currency={wallet.currency}
                   className='font-mono'
                 />
               </Link>
             )}
             {workspace.org && (
-              <Badge variant='outline' className='hidden sm:inline-flex'>
-                {statusLabel('orgRole', workspace.org.role)}
+              <Badge
+                variant='outline'
+                className='hidden font-mono sm:inline-flex'
+              >
+                {currencyBadgeLabel(workspace.org.settlement_currency)}
+              </Badge>
+            )}
+            {workspace.org && (
+              <Badge variant='secondary' className='hidden md:inline-flex'>
+                {statusLabel('orgRole', workspace.role)}
               </Badge>
             )}
             <ThemeSwitch />
@@ -293,17 +296,17 @@ export function ClientShell() {
               <DropdownMenuTrigger asChild>
                 <Button variant='ghost' size='sm' className='gap-2'>
                   <span className='flex size-6 items-center justify-center rounded-full bg-primary/15 text-xs font-semibold text-primary'>
-                    {(session?.user.display_name || 'U').slice(0, 1)}
+                    {(session?.user.name || 'U').slice(0, 1).toUpperCase()}
                   </span>
                   <span className='hidden max-w-28 truncate sm:inline'>
-                    {session?.user.display_name}
+                    {session?.user.name}
                   </span>
                 </Button>
               </DropdownMenuTrigger>
               <DropdownMenuContent align='end' className='w-56'>
                 <DropdownMenuLabel>
                   <div className='truncate font-medium'>
-                    {session?.user.display_name}
+                    {session?.user.name}
                   </div>
                   <div className='truncate text-xs font-normal text-muted-foreground'>
                     {session?.user.email}
@@ -332,6 +335,12 @@ export function ClientShell() {
             !isWidePage && 'mx-auto max-w-7xl'
           )}
         >
+          <FrozenDebtBanner
+            wallet={wallet}
+            onTopUp={() =>
+              void navigate({ to: '/billing', search: { tab: 'topup' } })
+            }
+          />
           <Outlet />
         </main>
       </div>
@@ -350,15 +359,22 @@ export function ClientShell() {
                     void navigate({ to: item.url })
                   }}
                 >
-                  {item.url === '/organization' && isPersonal
-                    ? '升级企业版'
-                    : item.title}
+                  {item.title}
                 </CommandItem>
               ))}
             </CommandGroup>
           ))}
         </CommandList>
       </CommandDialog>
+
+      {creatingOrg && (
+        <CreateOrgDialog
+          onCreated={(org) => {
+            workspace.setOrg(org.id)
+          }}
+          onClose={() => setCreatingOrg(false)}
+        />
+      )}
     </div>
   )
 }

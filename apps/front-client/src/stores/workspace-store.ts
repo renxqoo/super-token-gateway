@@ -1,65 +1,43 @@
 import { create } from 'zustand'
 
-const storageKey = 'stg-client-workspace'
+const storageKey = 'stg-client-workspace-v6'
 
-type WorkspaceSelection = {
+type WorkspaceState = {
   orgId: string | null
-  billingAccountId: string | null
-}
-
-type WorkspaceState = WorkspaceSelection & {
-  setOrg: (orgId: string | null, billingAccountId?: string | null) => void
-  setBillingAccount: (billingAccountId: string | null) => void
+  setOrg: (orgId: string | null) => void
   reset: () => void
 }
 
-function readSelection(): WorkspaceSelection {
+function readOrgId(): string | null {
   try {
     const raw = sessionStorage.getItem(storageKey)
-    if (!raw) return { orgId: null, billingAccountId: null }
-    const parsed = JSON.parse(raw) as Partial<WorkspaceSelection>
-    return {
-      orgId: typeof parsed.orgId === 'string' ? parsed.orgId : null,
-      billingAccountId:
-        typeof parsed.billingAccountId === 'string'
-          ? parsed.billingAccountId
-          : null,
-    }
+    if (!raw) return null
+    const parsed = JSON.parse(raw) as { orgId?: unknown }
+    return typeof parsed.orgId === 'string' && parsed.orgId.length > 0
+      ? parsed.orgId
+      : null
   } catch {
-    return { orgId: null, billingAccountId: null }
+    return null
   }
 }
 
-function writeSelection(selection: WorkspaceSelection) {
+function writeOrgId(orgId: string | null) {
   try {
-    sessionStorage.setItem(storageKey, JSON.stringify(selection))
+    if (orgId) sessionStorage.setItem(storageKey, JSON.stringify({ orgId }))
+    else sessionStorage.removeItem(storageKey)
   } catch {
     return
   }
 }
 
-export const useWorkspaceStore = create<WorkspaceState>()((set, get) => ({
-  ...readSelection(),
-  setOrg: (orgId, billingAccountId) => {
-    const next: WorkspaceSelection = {
-      orgId,
-      billingAccountId:
-        billingAccountId === undefined ? null : billingAccountId,
-    }
-    writeSelection(next)
-    set(next)
-  },
-  setBillingAccount: (billingAccountId) => {
-    const next: WorkspaceSelection = {
-      orgId: get().orgId,
-      billingAccountId,
-    }
-    writeSelection(next)
-    set({ billingAccountId })
+export const useWorkspaceStore = create<WorkspaceState>()((set) => ({
+  orgId: readOrgId(),
+  setOrg: (orgId) => {
+    writeOrgId(orgId)
+    set({ orgId })
   },
   reset: () => {
-    const next: WorkspaceSelection = { orgId: null, billingAccountId: null }
-    writeSelection(next)
-    set(next)
+    writeOrgId(null)
+    set({ orgId: null })
   },
 }))

@@ -1,65 +1,97 @@
-import { type ClientUser } from '@/stores/auth-store'
-import { http } from './client'
-import { type SessionResponse } from './http'
-import { segment } from './shared'
+import { type SettlementCurrency } from '@gateway/kernel'
+import {
+  useAuthStore,
+  type ClientSession,
+  type ClientSessionInfo,
+  type ClientUser,
+  type OAuthAccountSummary,
+} from '@/stores/auth-store'
+import { safeRedirect } from '@/lib/safe-redirect'
+import { clientApiOrigin, http } from './client'
+import { type Organization } from './orgs'
 
-export type PortalMeta = {
-  gateway_public_url: string
-  protocols: ('chat' | 'responses' | 'messages' | 'gemini')[]
-  registration_enabled: boolean
-  mail_enabled: boolean
-  self_service_billing_unit: 'USD' | 'CNY' | 'POINTS'
+export type OAuthProviders = {
+  github: boolean
+  google: boolean
 }
 
-export type ClientSessionRow = {
-  id: string
-  scope: string
-  expires_at: string
-  refresh_expires_at: string
-  user_agent: string | null
-  ip_address: string | null
-  created_at: string
+export type AuthLoginResponse = {
+  user: ClientUser
+  session: ClientSessionInfo
 }
 
-export type ActivationPreview = {
-  email: string
-  display_name: string
-  expires_at: string
-  enterprise_opening?: {
-    id: string
-    name: string
-    billing_currency: string
-  } | null
+export type AuthRegisterResponse = {
+  user: ClientUser
+  session: ClientSessionInfo
+  organization: Organization
 }
+
+export type AuthMeResponse = {
+  user: ClientUser
+  session: ClientSessionInfo
+  oauth_accounts: OAuthAccountSummary[]
+}
+
+export function toClientSession(
+  response: AuthLoginResponse | AuthMeResponse
+): ClientSession {
+  return {
+    user: response.user,
+    session: response.session,
+    oauthAccounts: 'oauth_accounts' in response ? response.oauth_accounts : [],
+  }
+}
+
+export function buildOAuthStartUrl(
+  provider: 'github' | 'google',
+  options?: { returnTo?: string; referralCode?: string }
+): string {
+  const params = new URLSearchParams()
+  const safeReturnTo = safeRedirect(options?.returnTo, '/')
+  params.set('return_to', safeReturnTo)
+  const trimmedRef = options?.referralCode?.trim()
+  if (trimmedRef) {
+    params.set('referral_code', trimmedRef)
+  }
+  return `${clientApiOrigin}/api/v1/auth/oauth/${provider}/start?${params.toString()}`
+}
+
+let inflightSessionProbe: Promise<ClientSession | null> | null = null
 
 export const authApi = {
-  getMeta: () => http.get<PortalMeta>('/meta'),
+  getOAuthProviders: () => http.get<OAuthProviders>('/auth/oauth/providers'),
+  oauthStartUrl: buildOAuthStartUrl,
   login: (body: { email: string; password: string }) =>
-    http.post<SessionResponse>('/auth/login', body),
+    http.post<AuthLoginResponse>('/auth/login', body),
   register: (body: {
     email: string
     password: string
-    display_name: string
-    registration_token?: string
-  }) => http.post<SessionResponse>('/auth/register', body),
+    name: string
+    settlement_currency?: SettlementCurrency
+    referral_code?: string
+  }) => http.post<AuthRegisterResponse>('/auth/register', body),
   logout: () => http.post<{ ok: boolean }>('/auth/logout'),
-  me: () => http.get<{ user: ClientUser }>('/auth/me'),
-  updateMe: (body: { display_name: string }) =>
-    http.patch<{ user: ClientUser }>('/auth/me', body),
-  changePassword: (body: { current_password: string; new_password: string }) =>
-    http.post<{ ok: boolean }>('/auth/change-password', body),
-  listSessions: () => http.get<{ items: ClientSessionRow[] }>('/auth/sessions'),
-  revokeSession: (sessionId: string) =>
-    http.delete<{ id: string; revoked: boolean }>(
-      `/auth/sessions/${segment(sessionId)}`
-    ),
-  previewUserInvitation: (body: { invitation_token: string }) =>
-    http.post<ActivationPreview>('/auth/user-invitations/preview', body),
-  acceptUserInvitation: (body: {
-    invitation_token: string
-    email: string
-    password: string
-    display_name: string
-    confirm_enterprise_owner?: boolean
-  }) => http.post<SessionResponse>('/auth/user-invitations/accept', body),
+  me: () => http.get<AuthMeResponse>('/auth/me'),
+  ensureSession: async (): Promise<ClientSession | null> => {
+    const state = useAuthStore.getState()
+    if (state.session) return state.session
+    if (state.hydrated) return null
+    if (!inflightSessionProbe) {
+      inflightSessionProbe = http
+        .get<AuthMeResponse>('/auth/me')
+        .then((data) => {
+          const next = toClientSession(data)
+          useAuthStore.getState().setSession(next)
+          return next
+        })
+        .catch(() => {
+          useAuthStore.getState().clear()
+          return null
+        })
+        .finally(() => {
+          inflightSessionProbe = null
+        })
+    }
+    return inflightSessionProbe
+  },
 }

@@ -1,0 +1,294 @@
+import { useState } from 'react'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { commerceApi } from '@/api'
+import { type SettlementCurrency } from '@gateway/kernel'
+import { ExternalLink, Sparkles } from 'lucide-react'
+import { toast } from 'sonner'
+import { type PaymentProvider } from '@/api/commerce'
+import { describeError } from '@/lib/api-error'
+import { formatDateTime } from '@/lib/datetime'
+import { atomsShare, formatFiatCents } from '@/lib/money'
+import { statusLabel } from '@/lib/status'
+import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
+import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
+import {
+  Card,
+  CardContent,
+  CardDescription,
+  CardFooter,
+  CardHeader,
+  CardTitle,
+} from '@/components/ui/card'
+import { Label } from '@/components/ui/label'
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select'
+import { Amount } from '@/components/display/amount'
+import { DetailList } from '@/components/display/detail-list'
+import { ErrorAlert } from '@/components/display/error-alert'
+import { StatusBadge } from '@/components/display/status-badge'
+import { QueryContent } from '@/components/page/query-content'
+import { SectionCard } from '@/components/page/section-card'
+
+const providers: PaymentProvider[] = ['stripe', 'alipay', 'wechat', 'epay']
+
+type SubscriptionsPanelProps = {
+  orgId: string
+  currency: SettlementCurrency
+  canManageBilling: boolean
+}
+
+export function SubscriptionsPanel({
+  orgId,
+  currency,
+  canManageBilling,
+}: SubscriptionsPanelProps) {
+  const queryClient = useQueryClient()
+  const [provider, setProvider] = useState<PaymentProvider>('stripe')
+  const [checkoutUrl, setCheckoutUrl] = useState<string | null>(null)
+
+  const subQuery = useQuery({
+    queryKey: ['client-subscription', orgId],
+    queryFn: () => commerceApi.getSubscription(orgId),
+  })
+  const plansQuery = useQuery({
+    queryKey: ['client-plans', currency],
+    queryFn: () => commerceApi.listPlans({ currency }),
+  })
+
+  const checkoutMutation = useMutation({
+    mutationFn: (planId: string) => {
+      const returnUrl = `${window.location.origin}/billing?tab=subscriptions`
+      return commerceApi.createSubscriptionOrder(orgId, {
+        plan_id: planId,
+        provider,
+        return_url: returnUrl,
+        cancel_url: returnUrl,
+      })
+    },
+    onSuccess: ({ data }) => {
+      setCheckoutUrl(data.checkout_url)
+      toast.success('订阅支付单已创建')
+      void queryClient.invalidateQueries({ queryKey: ['client-orders', orgId] })
+      window.open(data.checkout_url, '_blank', 'noopener,noreferrer')
+    },
+    onError: (err) => toast.error(describeError(err).message),
+  })
+
+  return (
+    <div className='space-y-6'>
+      <SectionCard
+        title='当前订阅'
+        description='订阅额度会按套餐周期自动重置，推理扣费时优先消耗订阅额度。'
+      >
+        <QueryContent query={subQuery}>
+          {({ subscription }) =>
+            !subscription ? (
+              <p className='text-sm text-muted-foreground'>
+                当前组织暂无生效中的订阅套餐，可在下方选择匹配 {currency}{' '}
+                币种的套餐开通。
+              </p>
+            ) : (
+              <div className='space-y-4'>
+                <div className='flex flex-wrap items-center justify-between gap-2'>
+                  <div>
+                    <div className='text-base font-semibold'>
+                      {subscription.plan_name}{' '}
+                      <span className='font-mono text-xs text-muted-foreground'>
+                        ({subscription.plan_code})
+                      </span>
+                    </div>
+                  </div>
+                  <StatusBadge
+                    domain='subscriptionStatus'
+                    value={subscription.status}
+                  />
+                </div>
+                <div className='space-y-1.5'>
+                  <div className='flex items-center justify-between text-xs'>
+                    <span className='text-muted-foreground'>
+                      本周期剩余额度
+                    </span>
+                    <span className='font-mono font-medium'>
+                      <Amount
+                        atoms={subscription.remaining_atoms}
+                        currency={subscription.currency}
+                      />{' '}
+                      /{' '}
+                      <Amount
+                        atoms={subscription.allowance_atoms}
+                        currency={subscription.currency}
+                      />
+                    </span>
+                  </div>
+                  <div className='h-2 w-full overflow-hidden rounded-full bg-muted'>
+                    <div
+                      className='h-full bg-primary transition-all'
+                      style={{
+                        width: `${atomsShare(subscription.remaining_atoms, subscription.allowance_atoms)}%`,
+                      }}
+                    />
+                  </div>
+                </div>
+                <DetailList
+                  items={[
+                    {
+                      label: '账期开始',
+                      value: formatDateTime(subscription.period_start),
+                    },
+                    {
+                      label: '账期结束',
+                      value: formatDateTime(subscription.period_end),
+                    },
+                    {
+                      label: '下次额度重置',
+                      value: formatDateTime(
+                        subscription.next_allowance_reset_at
+                      ),
+                    },
+                  ]}
+                />
+              </div>
+            )
+          }
+        </QueryContent>
+      </SectionCard>
+
+      <SectionCard
+        title={`可用订阅套餐（${currency}）`}
+        description='仅展示与当前组织锁定结算币种一致的订阅计划。'
+        actions={
+          canManageBilling ? (
+            <div className='flex items-center gap-2'>
+              <Label htmlFor='sub-provider' className='text-xs'>
+                支付渠道
+              </Label>
+              <Select
+                value={provider}
+                onValueChange={(value) => setProvider(value as PaymentProvider)}
+              >
+                <SelectTrigger id='sub-provider' className='h-8 w-36 text-xs'>
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {providers.map((item) => (
+                    <SelectItem key={item} value={item}>
+                      {statusLabel('paymentProvider', item)}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+          ) : undefined
+        }
+      >
+        {checkoutMutation.isError && (
+          <div className='mb-4'>
+            <ErrorAlert error={checkoutMutation.error} write />
+          </div>
+        )}
+        {checkoutUrl && (
+          <Alert className='mb-4'>
+            <AlertTitle>订阅支付链接已生成</AlertTitle>
+            <AlertDescription className='mt-2 flex flex-wrap items-center justify-between gap-2'>
+              <span className='font-mono text-xs break-all'>{checkoutUrl}</span>
+              <Button size='sm' asChild>
+                <a href={checkoutUrl} target='_blank' rel='noopener noreferrer'>
+                  前往完成订阅 <ExternalLink className='size-3.5' />
+                </a>
+              </Button>
+            </AlertDescription>
+          </Alert>
+        )}
+        <QueryContent query={plansQuery}>
+          {({ items }) => {
+            const matching = items.filter((plan) => plan.currency === currency)
+            if (matching.length === 0) {
+              return (
+                <p className='text-sm text-muted-foreground'>
+                  当前暂无适用于 {currency} 的订阅套餐。
+                </p>
+              )
+            }
+            return (
+              <div className='grid gap-4 md:grid-cols-2 xl:grid-cols-3'>
+                {matching.map((plan) => {
+                  const isCurrent =
+                    subQuery.data?.subscription?.plan_id === plan.id &&
+                    subQuery.data.subscription.status === 'ACTIVE'
+                  return (
+                    <Card key={plan.id} className='flex flex-col'>
+                      <CardHeader>
+                        <div className='flex items-start justify-between gap-2'>
+                          <div>
+                            <CardTitle className='text-base'>
+                              {plan.name}
+                            </CardTitle>
+                            <CardDescription className='font-mono text-xs'>
+                              {plan.code}
+                            </CardDescription>
+                          </div>
+                          <Badge variant='outline'>
+                            {statusLabel('billingCycle', plan.billing_cycle)}
+                          </Badge>
+                        </div>
+                      </CardHeader>
+                      <CardContent className='flex-1 space-y-2'>
+                        <div className='text-2xl font-bold'>
+                          {formatFiatCents(
+                            plan.price_fiat_cents,
+                            plan.price_fiat_currency
+                          )}
+                          <span className='ms-1 text-xs font-normal text-muted-foreground'>
+                            / {plan.billing_cycle === 'YEARLY' ? '年' : '月'}
+                          </span>
+                        </div>
+                        <div className='rounded-md bg-muted/40 p-2.5 text-xs'>
+                          <div className='text-muted-foreground'>周期额度</div>
+                          <div className='mt-0.5 font-mono text-sm font-semibold'>
+                            <Amount
+                              atoms={plan.allowance_atoms}
+                              currency={plan.currency}
+                            />
+                          </div>
+                          <div className='mt-1 text-muted-foreground'>
+                            重置频率：
+                            {statusLabel('resetInterval', plan.reset_interval)}
+                          </div>
+                        </div>
+                      </CardContent>
+                      <CardFooter className='border-t pt-3'>
+                        <Button
+                          className='w-full'
+                          variant={isCurrent ? 'secondary' : 'default'}
+                          disabled={
+                            !canManageBilling ||
+                            isCurrent ||
+                            checkoutMutation.isPending
+                          }
+                          onClick={() => checkoutMutation.mutate(plan.id)}
+                        >
+                          <Sparkles />
+                          {isCurrent
+                            ? '当前生效套餐'
+                            : canManageBilling
+                              ? '订阅此套餐'
+                              : '仅管理员可订阅'}
+                        </Button>
+                      </CardFooter>
+                    </Card>
+                  )
+                })}
+              </div>
+            )
+          }}
+        </QueryContent>
+      </SectionCard>
+    </div>
+  )
+}

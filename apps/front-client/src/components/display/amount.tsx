@@ -1,27 +1,43 @@
-import { billingUnitLabel, formatAtoms, isNegativeAtoms } from '@/lib/money'
+import { type SettlementCurrency } from '@gateway/kernel'
+import {
+  formatCurrencyAtoms,
+  isNegativeAtoms,
+  resolveSettlementCurrency,
+} from '@/lib/money'
 import { cn } from '@/lib/utils'
 
 type AmountProps = {
-  atoms: string | null | undefined
-  currency?: string | null
+  atoms: string | bigint | null | undefined
+  currency?: SettlementCurrency | string | null
+  showSign?: boolean
+  minDecimals?: number
   className?: string
 }
 
-export function Amount({ atoms, currency, className }: AmountProps) {
+export function Amount({
+  atoms,
+  currency,
+  showSign = false,
+  minDecimals,
+  className,
+}: AmountProps) {
+  const resolvedCurrency = resolveSettlementCurrency(currency)
+  const rawString =
+    typeof atoms === 'bigint' ? atoms.toString() : (atoms ?? null)
+  const negative = rawString !== null && isNegativeAtoms(rawString)
+
   return (
     <span
       className={cn(
         'whitespace-nowrap tabular-nums',
-        atoms && isNegativeAtoms(atoms) && 'text-destructive',
+        negative && 'text-destructive',
         className
       )}
     >
-      {formatAtoms(atoms)}
-      {atoms && currency && (
-        <span className='ms-1 text-xs text-muted-foreground'>
-          {billingUnitLabel(currency)}
-        </span>
-      )}
+      {formatCurrencyAtoms(atoms, resolvedCurrency, {
+        showSign,
+        minDecimals,
+      })}
     </span>
   )
 }

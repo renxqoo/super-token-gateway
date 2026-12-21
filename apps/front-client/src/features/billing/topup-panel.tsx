@@ -1,0 +1,365 @@
+import { useMemo, useState } from 'react'
+import {
+  useInfiniteQuery,
+  useMutation,
+  useQueryClient,
+} from '@tanstack/react-query'
+import { type ColumnDef } from '@tanstack/react-table'
+import { commerceApi } from '@/api'
+import { ExternalLink, Wallet } from 'lucide-react'
+import { toast } from 'sonner'
+import { type CreatedCursor } from '@/api/billing'
+import {
+  type FiatCurrency,
+  type PaymentOrder,
+  type PaymentOrderStatus,
+  type PaymentProvider,
+} from '@/api/commerce'
+import { describeError } from '@/lib/api-error'
+import { formatDateTime } from '@/lib/datetime'
+import { formatFiatCents, parseFiatToCents } from '@/lib/money'
+import { statusLabel } from '@/lib/status'
+import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
+import { Button } from '@/components/ui/button'
+import { Input } from '@/components/ui/input'
+import { Label } from '@/components/ui/label'
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select'
+import { Amount } from '@/components/display/amount'
+import { CopyableText } from '@/components/display/copyable-text'
+import { ErrorAlert } from '@/components/display/error-alert'
+import { StatusBadge } from '@/components/display/status-badge'
+import { SectionCard } from '@/components/page/section-card'
+import { DataGrid } from '@/components/resource-table'
+
+const providers: PaymentProvider[] = ['stripe', 'alipay', 'wechat', 'epay']
+const presetAmounts: Record<FiatCurrency, string[]> = {
+  USD: ['10', '50', '100', '500'],
+  CNY: ['50', '100', '500', '1000'],
+}
+
+type TopUpPanelProps = {
+  orgId: string
+  canManageBilling: boolean
+}
+
+export function TopUpPanel({ orgId, canManageBilling }: TopUpPanelProps) {
+  const queryClient = useQueryClient()
+  const [provider, setProvider] = useState<PaymentProvider>('stripe')
+  const [fiatCurrency, setFiatCurrency] = useState<FiatCurrency>('USD')
+  const [amountInput, setAmountInput] = useState('50')
+  const [statusFilter, setStatusFilter] = useState<'ALL' | PaymentOrderStatus>(
+    'ALL'
+  )
+  const [latestCheckout, setLatestCheckout] = useState<{
+    orderId: string
+    checkoutUrl: string
+  } | null>(null)
+
+  const parsedCents = parseFiatToCents(amountInput)
+  const activeStatus = statusFilter !== 'ALL' ? statusFilter : undefined
+
+  const ordersQuery = useInfiniteQuery({
+    queryKey: ['client-orders', orgId, activeStatus],
+    initialPageParam: null as CreatedCursor | null,
+    queryFn: ({ pageParam }) =>
+      commerceApi.listOrders(orgId, {
+        limit: 30,
+        ...(activeStatus ? { status: activeStatus } : {}),
+        ...(pageParam ?? {}),
+      }),
+    getNextPageParam: (lastPage) => lastPage.next_cursor ?? undefined,
+  })
+
+  const topupMutation = useMutation({
+    mutationFn: () => {
+      if (parsedCents === null) {
+        throw new Error('请输入有效的充值金额（最多 2 位小数）')
+      }
+      const returnUrl = `${window.location.origin}/billing?tab=topup`
+      return commerceApi.createTopupOrder(orgId, {
+        provider,
+        fiat_currency: fiatCurrency,
+        fiat_amount_cents: parsedCents,
+        return_url: returnUrl,
+        cancel_url: returnUrl,
+      })
+    },
+    onSuccess: ({ data }) => {
+      setLatestCheckout({
+        orderId: data.order.id,
+        checkoutUrl: data.checkout_url,
+      })
+      toast.success('充值订单已创建，请完成支付')
+      void queryClient.invalidateQueries({ queryKey: ['client-orders', orgId] })
+      void queryClient.invalidateQueries({ queryKey: ['client-wallet', orgId] })
+      window.open(data.checkout_url, '_blank', 'noopener,noreferrer')
+    },
+    onError: (err) => toast.error(describeError(err).message),
+  })
+
+  const rows = useMemo(
+    () => ordersQuery.data?.pages.flatMap((page) => page.items) ?? [],
+    [ordersQuery.data]
+  )
+
+  const orderCols: ColumnDef<PaymentOrder>[] = [
+    {
+      accessorKey: 'created_at',
+      header: '创建时间',
+      cell: ({ row }) => formatDateTime(row.original.created_at),
+    },
+    {
+      accessorKey: 'kind',
+      header: '类型',
+      cell: ({ row }) => (
+        <StatusBadge domain='orderKind' value={row.original.kind} />
+      ),
+    },
+    {
+      accessorKey: 'provider',
+      header: '支付渠道',
+      cell: ({ row }) => (
+        <StatusBadge domain='paymentProvider' value={row.original.provider} />
+      ),
+    },
+    {
+      id: 'fiat_amount',
+      header: '法币金额',
+      cell: ({ row }) => (
+        <span className='font-mono'>
+          {formatFiatCents(
+            row.original.fiat_amount_cents,
+            row.original.fiat_currency
+          )}
+        </span>
+      ),
+    },
+    {
+      id: 'credit_atoms',
+      header: '预计入账',
+      cell: ({ row }) => (
+        <div className='text-xs'>
+          <Amount
+            atoms={row.original.credit_atoms}
+            currency={row.original.credit_currency}
+            className='font-mono'
+          />
+          {BigInt(row.original.bonus_atoms) > 0n && (
+            <div className='text-emerald-600 dark:text-emerald-400'>
+              +{' '}
+              <Amount
+                atoms={row.original.bonus_atoms}
+                currency={row.original.credit_currency}
+                className='font-mono'
+              />{' '}
+              赠金
+            </div>
+          )}
+        </div>
+      ),
+    },
+    {
+      accessorKey: 'status',
+      header: '状态',
+      cell: ({ row }) => (
+        <StatusBadge domain='orderStatus' value={row.original.status} />
+      ),
+    },
+    {
+      id: 'checkout',
+      header: '操作',
+      cell: ({ row }) =>
+        row.original.status === 'PENDING' && row.original.checkout_url ? (
+          <Button size='sm' variant='outline' asChild>
+            <a
+              href={row.original.checkout_url}
+              target='_blank'
+              rel='noopener noreferrer'
+            >
+              去支付 <ExternalLink className='size-3.5' />
+            </a>
+          </Button>
+        ) : (
+          <span className='text-xs text-muted-foreground'>
+            {row.original.paid_at ? formatDateTime(row.original.paid_at) : '—'}
+          </span>
+        ),
+    },
+  ]
+
+  return (
+    <div className='space-y-6'>
+      <SectionCard
+        title='余额充值'
+        description='选择支付渠道与法币金额创建充值订单，支付成功后自动入账现金余额并在欠款冻结时自动解冻。'
+      >
+        {!canManageBilling ? (
+          <Alert>
+            <AlertTitle>仅组织所有者或管理员可发起充值</AlertTitle>
+            <AlertDescription>
+              你当前是组织普通成员，可查看历史支付订单，如需充值请联系组织管理员。
+            </AlertDescription>
+          </Alert>
+        ) : (
+          <div className='space-y-4'>
+            <div className='grid gap-4 md:grid-cols-3'>
+              <div className='grid gap-1.5'>
+                <Label htmlFor='topup-provider'>支付渠道</Label>
+                <Select
+                  value={provider}
+                  onValueChange={(value) =>
+                    setProvider(value as PaymentProvider)
+                  }
+                >
+                  <SelectTrigger id='topup-provider'>
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {providers.map((item) => (
+                      <SelectItem key={item} value={item}>
+                        {statusLabel('paymentProvider', item)}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+              <div className='grid gap-1.5'>
+                <Label htmlFor='topup-fiat'>支付法币</Label>
+                <Select
+                  value={fiatCurrency}
+                  onValueChange={(value) => {
+                    const next = value as FiatCurrency
+                    setFiatCurrency(next)
+                    setAmountInput(presetAmounts[next][1] ?? '50')
+                  }}
+                >
+                  <SelectTrigger id='topup-fiat'>
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value='USD'>USD（美元）</SelectItem>
+                    <SelectItem value='CNY'>CNY（人民币）</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+              <div className='grid gap-1.5'>
+                <Label htmlFor='topup-amount'>充值金额（{fiatCurrency}）</Label>
+                <Input
+                  id='topup-amount'
+                  value={amountInput}
+                  onChange={(event) => setAmountInput(event.target.value)}
+                  placeholder='50.00'
+                />
+              </div>
+            </div>
+
+            <div className='flex flex-wrap items-center justify-between gap-3'>
+              <div className='flex flex-wrap gap-2'>
+                {presetAmounts[fiatCurrency].map((preset) => (
+                  <Button
+                    key={preset}
+                    type='button'
+                    size='sm'
+                    variant={amountInput === preset ? 'secondary' : 'outline'}
+                    onClick={() => setAmountInput(preset)}
+                  >
+                    {fiatCurrency === 'CNY' ? `¥${preset}` : `$${preset}`}
+                  </Button>
+                ))}
+              </div>
+              <Button
+                disabled={parsedCents === null || topupMutation.isPending}
+                onClick={() => topupMutation.mutate()}
+              >
+                <Wallet />
+                {topupMutation.isPending
+                  ? '正在创建支付单…'
+                  : parsedCents !== null
+                    ? `立即充值 ${formatFiatCents(parsedCents, fiatCurrency)}`
+                    : '请输入有效金额'}
+              </Button>
+            </div>
+
+            {topupMutation.isError && (
+              <ErrorAlert error={topupMutation.error} write />
+            )}
+
+            {latestCheckout && (
+              <Alert data-testid='topup-checkout-alert'>
+                <AlertTitle>支付收银台已就绪</AlertTitle>
+                <AlertDescription className='mt-2 flex flex-wrap items-center justify-between gap-2'>
+                  <CopyableText
+                    value={latestCheckout.checkoutUrl}
+                    className='max-w-full font-mono text-xs break-all'
+                  />
+                  <Button size='sm' asChild>
+                    <a
+                      href={latestCheckout.checkoutUrl}
+                      target='_blank'
+                      rel='noopener noreferrer'
+                    >
+                      前往支付收银台 <ExternalLink className='size-3.5' />
+                    </a>
+                  </Button>
+                </AlertDescription>
+              </Alert>
+            )}
+          </div>
+        )}
+      </SectionCard>
+
+      <SectionCard
+        title='支付订单历史'
+        actions={
+          <Select
+            value={statusFilter}
+            onValueChange={(value) =>
+              setStatusFilter(value as 'ALL' | PaymentOrderStatus)
+            }
+          >
+            <SelectTrigger className='w-36' aria-label='按订单状态筛选'>
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value='ALL'>全部状态</SelectItem>
+              <SelectItem value='PENDING'>待支付</SelectItem>
+              <SelectItem value='PAID'>已支付</SelectItem>
+              <SelectItem value='PARTIALLY_REFUNDED'>部分退款</SelectItem>
+              <SelectItem value='REFUNDED'>已退款</SelectItem>
+              <SelectItem value='CHARGEBACK'>已拒付</SelectItem>
+              <SelectItem value='FAILED'>支付失败</SelectItem>
+              <SelectItem value='EXPIRED'>已过期</SelectItem>
+            </SelectContent>
+          </Select>
+        }
+      >
+        <div className='space-y-3'>
+          <DataGrid
+            rows={rows}
+            columns={orderCols}
+            getRowId={(row) => row.id}
+            loading={ordersQuery.isPending}
+            emptyText='暂无支付订单记录。'
+          />
+          {ordersQuery.hasNextPage && (
+            <div className='flex justify-center'>
+              <Button
+                variant='outline'
+                disabled={ordersQuery.isFetchingNextPage}
+                onClick={() => void ordersQuery.fetchNextPage()}
+              >
+                {ordersQuery.isFetchingNextPage ? '加载中…' : '加载更多订单'}
+              </Button>
+            </div>
+          )}
+        </div>
+      </SectionCard>
+    </div>
+  )
+}

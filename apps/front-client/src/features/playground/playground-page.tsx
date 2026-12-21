@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { marketplaceApi } from '@/api'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { Link } from '@tanstack/react-router'
+import { keysApi, marketplaceApi } from '@/api'
 import {
   playgroundLabels,
   runPlayground,
@@ -12,9 +13,9 @@ import {
   type PlaygroundOperation,
 } from '@gateway/ai/values'
 import { publicInferenceDisplayPath } from '@gateway/contracts/public-inference'
-import { Columns2, Play, Save, Square, Trash2, X } from 'lucide-react'
+import { Columns2, KeyRound, Play, Square, Trash2 } from 'lucide-react'
 import { toast } from 'sonner'
-import { type MarketplaceModel, type PlaygroundPreset } from '@/api/marketplace'
+import { type MarketplaceModel } from '@/api/marketplace'
 import { describeError } from '@/lib/api-error'
 import { useWorkspace } from '@/hooks/use-workspace'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
@@ -52,25 +53,39 @@ type RunResult = {
   running: boolean
 }
 
+const capabilityForOperation: Record<PlaygroundOperation, string> = {
+  chat: 'text',
+  responses: 'text',
+  messages: 'text',
+  gemini: 'text',
+  images: 'image',
+  videos: 'video',
+  speech: 'audio',
+  music: 'music',
+  embeddings: 'embedding',
+  rerank: 'rerank',
+}
+
 function playgroundModels(
   models: MarketplaceModel[],
   protocol: PlaygroundOperation,
   selectedA: string | undefined,
   modelB: string
 ) {
-  const compatible = models.filter((item) => item.operations.includes(protocol))
+  const requiredCap = capabilityForOperation[protocol]
+  const compatible = models.filter(
+    (item) =>
+      item.capabilities.length === 0 || item.capabilities.includes(requiredCap)
+  )
   const options =
     compatible.length === 0
       ? models
-      : [
-          ...compatible,
-          ...models.filter((item) => !item.operations.includes(protocol)),
-        ]
-  const defaultA = compatible[0]?.name ?? ''
+      : [...compatible, ...models.filter((item) => !compatible.includes(item))]
+  const defaultA = compatible[0]?.public_id ?? ''
   const modelA = selectedA ?? defaultA
   const targetA = modelA.trim() || defaultA
   const defaultB =
-    compatible.find((item) => item.name !== targetA)?.name ?? defaultA
+    compatible.find((item) => item.public_id !== targetA)?.public_id ?? defaultA
   const targetB = modelB.trim() || defaultB || targetA
   return { options, modelA, defaultA, defaultB, targetA, targetB }
 }
@@ -90,7 +105,9 @@ function ModelPickerField({
   models: MarketplaceModel[]
   onChange: (next: string) => void
 }) {
-  const matchedOption = models.some((item) => item.name === value) ? value : ''
+  const matchedOption = models.some((item) => item.public_id === value)
+    ? value
+    : ''
 
   return (
     <div className='grid min-w-0 gap-1.5'>
@@ -105,9 +122,9 @@ function ModelPickerField({
           </SelectTrigger>
           <SelectContent>
             {models.map((item) => (
-              <SelectItem key={item.name} value={item.name}>
+              <SelectItem key={item.public_id} value={item.public_id}>
                 <span>
-                  {item.display_name || item.name}（{item.name}）
+                  {item.display_name || item.public_id}（{item.public_id}）
                 </span>
               </SelectItem>
             ))}
@@ -132,43 +149,36 @@ export function PlaygroundPage({
   initialModel?: string
   initialOperation?: PlaygroundOperation
 }) {
-  const { billingAccountId, org } = useWorkspace()
+  const { orgId } = useWorkspace()
   return (
-    <AccountPlayground
-      key={billingAccountId}
-      accountId={billingAccountId}
-      role={org?.role ?? 'VIEWER'}
+    <OrgPlayground
+      key={orgId ?? 'none'}
+      orgId={orgId}
       initialModel={initialModel}
       initialOperation={initialOperation}
     />
   )
 }
 
-function AccountPlayground({
-  accountId,
-  role,
+function OrgPlayground({
+  orgId,
   initialModel,
   initialOperation,
 }: {
-  accountId: string | null
-  role: string
+  orgId: string | null
   initialModel?: string
   initialOperation?: PlaygroundOperation
 }) {
   const queryClient = useQueryClient()
-  const canInvoke = ['OWNER', 'ADMIN', 'DEVELOPER'].includes(role)
 
   const modelsQuery = useQuery({
-    queryKey: ['client-models', accountId],
-    queryFn: () =>
-      marketplaceApi.listModels({
-        billing_account_id: accountId ?? undefined,
-      }),
+    queryKey: ['client-models'],
+    queryFn: () => marketplaceApi.listModels(),
   })
-  const prefsQuery = useQuery({
-    queryKey: ['client-preferences', accountId],
-    queryFn: () => marketplaceApi.getPreferences(accountId!),
-    enabled: Boolean(accountId),
+  const keysQuery = useQuery({
+    queryKey: ['client-api-keys', orgId],
+    queryFn: () => keysApi.list(orgId!),
+    enabled: Boolean(orgId),
   })
 
   const [protocol, setProtocol] = useState<PlaygroundOperation>(
@@ -178,7 +188,7 @@ function AccountPlayground({
   const [modelB, setModelB] = useState('')
   const [compareMode, setCompareMode] = useState(false)
   const [suffix, setSuffix] = useState<RoutingSuffix>('')
-  const [customApiKey, setCustomApiKey] = useState('')
+  const [apiKey, setApiKey] = useState('')
   const [systemPrompt, setSystemPrompt] = useState(
     'You are a concise, accurate AI engineering assistant.'
   )
@@ -189,7 +199,6 @@ function AccountPlayground({
   const [temperature, setTemperature] = useState('0.7')
   const [stream, setStream] = useState(true)
   const [history, setHistory] = useState<MessageTurn[]>([])
-  const [presetName, setPresetName] = useState('')
 
   const [paneA, setPaneA] = useState<RunResult>({
     output: '',
@@ -201,10 +210,19 @@ function AccountPlayground({
     reasoning: '',
     running: false,
   })
+
   const abortRef = useRef<AbortController | null>(null)
   useEffect(() => () => abortRef.current?.abort(), [])
+
   const audioA = paneA.audioUrl
   const audioB = paneB.audioUrl
+  useEffect(() => {
+    if (audioA) return () => URL.revokeObjectURL(audioA)
+  }, [audioA])
+  useEffect(() => {
+    if (audioB) return () => URL.revokeObjectURL(audioB)
+  }, [audioB])
+
   const {
     options: modelOptions,
     modelA,
@@ -218,27 +236,11 @@ function AccountPlayground({
     selectedA,
     modelB
   )
-  useEffect(() => {
-    if (audioA) return () => URL.revokeObjectURL(audioA)
-  }, [audioA])
-  useEffect(() => {
-    if (audioB) return () => URL.revokeObjectURL(audioB)
-  }, [audioB])
-
-  const savePresetMutation = useMutation({
-    mutationFn: (presets: PlaygroundPreset[]) =>
-      marketplaceApi.updatePreferences(accountId!, {
-        playground_presets: presets,
-      }),
-    onSuccess: () => {
-      toast.success('预设列表已更新')
-      setPresetName('')
-      void queryClient.invalidateQueries({ queryKey: ['client-preferences'] })
-    },
-    onError: (err) => toast.error(describeError(err).message),
-  })
 
   const canStream = isConversationalOperation(protocol)
+  const activeKeyCount = (keysQuery.data?.items ?? []).filter(
+    (item) => item.enabled
+  ).length
 
   async function runSingle(
     chosenModel: string,
@@ -252,7 +254,7 @@ function AccountPlayground({
       const result = await runPlayground({
         operation: protocol,
         model: routedInput,
-        apiKey: customApiKey,
+        apiKey: apiKey.trim(),
         systemPrompt,
         history: compareMode || !canStream ? [] : history,
         userPrompt,
@@ -261,7 +263,7 @@ function AccountPlayground({
         stream,
         signal,
         send: (input, abort) =>
-          marketplaceApi.invokePlayground(accountId!, input, abort),
+          marketplaceApi.invokePlayground(orgId!, input, abort),
         onResponse: (meta) => {
           requestId = meta.requestId
           setter((previous) => ({ ...previous, ...meta }))
@@ -299,8 +301,12 @@ function AccountPlayground({
 
   async function handleRun() {
     if (abortRef.current) return
-    if (!accountId) {
-      toast.error('当前没有可用的计费账户')
+    if (!orgId) {
+      toast.error('当前没有可用的组织工作空间')
+      return
+    }
+    if (!apiKey.trim()) {
+      toast.error('请先填写属于当前组织的 API Key（sk_live_...）')
       return
     }
     if (!targetA) {
@@ -338,12 +344,11 @@ function AccountPlayground({
   }
 
   const running = paneA.running || paneB.running
-  const presets = prefsQuery.data?.playground_presets ?? []
 
   return (
     <PageLayout
       title='交互式 Playground'
-      description='支持四大对话协议、多模态图像/视频/语音/音乐生成、双模型实时流式对比、思考过程折叠与路由后缀。'
+      description='支持四大对话协议、多模态图像/视频/语音/音乐生成与双模型实时流式对比，通过当前组织安全代理直连网关。'
       actions={
         <div className='flex flex-wrap gap-2'>
           {canStream && (
@@ -363,18 +368,38 @@ function AccountPlayground({
         </div>
       }
     >
-      {!canInvoke && (
+      {keysQuery.isSuccess && activeKeyCount === 0 && (
         <Alert>
-          <AlertTitle>只读权限提示</AlertTitle>
-          <AlertDescription>
-            当前角色（{role}）无权调用 Playground
-            推理接口，请联系组织管理员升级为 DEVELOPER 或更高角色。
+          <KeyRound className='size-4' />
+          <AlertTitle>当前组织尚未创建可用 API Key</AlertTitle>
+          <AlertDescription className='flex flex-wrap items-center justify-between gap-2'>
+            <span>
+              Playground 代理要求提供归属当前组织的启用中 API
+              Key（sk_live_...）。
+            </span>
+            <Button size='sm' variant='outline' asChild>
+              <Link to='/keys'>前往创建 API Key</Link>
+            </Button>
           </AlertDescription>
         </Alert>
       )}
+
       <div className='grid grid-cols-1 items-start gap-6 lg:grid-cols-[380px_minmax(0,1fr)]'>
         <SectionCard title='参数配置' className='min-w-0'>
           <div className='grid min-w-0 gap-3'>
+            <div className='grid min-w-0 gap-1.5'>
+              <Label htmlFor='cpg-key'>组织 API Key（必填）</Label>
+              <Input
+                id='cpg-key'
+                type='password'
+                placeholder='sk_live_...'
+                value={apiKey}
+                onChange={(event) => setApiKey(event.target.value)}
+              />
+              <p className='text-[11px] text-muted-foreground'>
+                仅保存在当前页面内存中用于本次代理调用，不会写入本地存储。
+              </p>
+            </div>
             <div className='grid min-w-0 gap-1.5'>
               <Label htmlFor='cpg-protocol'>协议 / 模态</Label>
               <Select
@@ -400,13 +425,13 @@ function AccountPlayground({
               id='cpg-model-a'
               label={compareMode && canStream ? '模型 A' : '模型'}
               value={modelA}
-              placeholder={defaultA || '选择或输入模型名'}
+              placeholder={defaultA || '选择或输入模型 ID'}
               models={modelOptions}
               onChange={setModelA}
             />
             <datalist id='client-pg-models'>
               {modelOptions.map((item) => (
-                <option key={item.name} value={item.name} />
+                <option key={item.public_id} value={item.public_id} />
               ))}
             </datalist>
             {compareMode && canStream && (
@@ -414,7 +439,7 @@ function AccountPlayground({
                 id='cpg-model-b'
                 label='模型 B'
                 value={modelB}
-                placeholder={defaultB || targetA || '对比模型名'}
+                placeholder={defaultB || targetA || '对比模型 ID'}
                 models={modelOptions}
                 onChange={setModelB}
               />
@@ -474,16 +499,6 @@ function AccountPlayground({
                 </div>
               </>
             )}
-            <div className='grid gap-1.5'>
-              <Label htmlFor='cpg-key'>自定义 API Key（留空自动鉴权）</Label>
-              <Input
-                id='cpg-key'
-                type='password'
-                placeholder='留空使用会话临时凭证'
-                value={customApiKey}
-                onChange={(event) => setCustomApiKey(event.target.value)}
-              />
-            </div>
             {(canStream || protocol === 'rerank') && (
               <div className='grid gap-1.5'>
                 <Label htmlFor='cpg-sys'>
@@ -497,83 +512,6 @@ function AccountPlayground({
                   value={systemPrompt}
                   onChange={(event) => setSystemPrompt(event.target.value)}
                 />
-              </div>
-            )}
-
-            {canInvoke && (
-              <div className='space-y-2 border-t pt-3'>
-                <Label>保存/加载预设</Label>
-                <div className='flex gap-2'>
-                  <Input
-                    placeholder='预设名称'
-                    value={presetName}
-                    onChange={(event) => setPresetName(event.target.value)}
-                  />
-                  <Button
-                    size='sm'
-                    variant='outline'
-                    disabled={
-                      !accountId ||
-                      !targetA ||
-                      !presetName.trim() ||
-                      savePresetMutation.isPending
-                    }
-                    onClick={() => {
-                      const parsedTemp = Number(temperature)
-                      const next: PlaygroundPreset = {
-                        id: crypto.randomUUID(),
-                        name: presetName.trim(),
-                        protocol,
-                        model: targetA,
-                        system_prompt: systemPrompt,
-                        temperature: Number.isFinite(parsedTemp)
-                          ? parsedTemp
-                          : 0.7,
-                        max_tokens: Number(maxTokens) || 512,
-                      }
-                      savePresetMutation.mutate([next, ...presets].slice(0, 30))
-                    }}
-                  >
-                    <Save /> 保存
-                  </Button>
-                </div>
-                {presets.length > 0 && (
-                  <div className='flex flex-wrap gap-1.5'>
-                    {presets.map((preset) => (
-                      <Badge
-                        key={preset.id}
-                        variant='secondary'
-                        className='gap-1 pr-1'
-                      >
-                        <button
-                          type='button'
-                          className='cursor-pointer'
-                          onClick={() => {
-                            setProtocol(preset.protocol)
-                            setModelA(preset.model)
-                            setSystemPrompt(preset.system_prompt)
-                            setTemperature(String(preset.temperature))
-                            setMaxTokens(String(preset.max_tokens))
-                          }}
-                        >
-                          {preset.name}
-                        </button>
-                        <button
-                          type='button'
-                          aria-label={`删除预设 ${preset.name}`}
-                          className='rounded-sm p-0.5 hover:bg-muted'
-                          onClick={() =>
-                            savePresetMutation.mutate(
-                              presets.filter((p) => p.id !== preset.id)
-                            )
-                          }
-                        >
-                          <X className='size-3' />
-                        </button>
-                      </Badge>
-                    ))}
-                  </div>
-                )}
               </div>
             )}
           </div>
@@ -590,10 +528,7 @@ function AccountPlayground({
                 placeholder='输入你的测试消息或生成提示词…'
               />
               <div className='flex gap-2'>
-                <Button
-                  disabled={running || !canInvoke}
-                  onClick={() => void handleRun()}
-                >
+                <Button disabled={running} onClick={() => void handleRun()}>
                   <Play /> {running ? '生成中…' : '发送请求'}
                 </Button>
                 {running && (
@@ -703,7 +638,7 @@ function AccountPlayground({
                     {result.output ||
                       (result.running
                         ? '等待流式输出…'
-                        : '发送提示词以查看实时输出。')}
+                        : '填写 API Key 并发送提示词以查看实时输出。')}
                   </div>
                 </div>
               </SectionCard>

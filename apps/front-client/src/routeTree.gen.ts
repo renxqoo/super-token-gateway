@@ -10,32 +10,23 @@
 
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as AuthenticatedRouteRouteImport } from './routes/_authenticated/route'
-import { Route as authActivateRouteImport } from './routes/(auth)/activate'
 import { Route as authJoinRouteImport } from './routes/(auth)/join'
 import { Route as authLoginRouteImport } from './routes/(auth)/login'
 import { Route as authRegisterRouteImport } from './routes/(auth)/register'
 import { Route as authSignInRouteImport } from './routes/(auth)/sign-in'
 import { Route as AuthenticatedIndexRouteImport } from './routes/_authenticated/index'
 import { Route as AuthenticatedAccountRouteImport } from './routes/_authenticated/account'
-import { Route as AuthenticatedAlertsRouteImport } from './routes/_authenticated/alerts'
-import { Route as AuthenticatedApiKeysRouteImport } from './routes/_authenticated/api-keys'
 import { Route as AuthenticatedBillingRouteImport } from './routes/_authenticated/billing'
 import { Route as AuthenticatedDocsRouteImport } from './routes/_authenticated/docs'
-import { Route as AuthenticatedLogsRouteImport } from './routes/_authenticated/logs'
+import { Route as AuthenticatedKeysRouteImport } from './routes/_authenticated/keys'
 import { Route as AuthenticatedOrganizationRouteImport } from './routes/_authenticated/organization'
 import { Route as AuthenticatedPlaygroundRouteImport } from './routes/_authenticated/playground'
-import { Route as AuthenticatedPreferencesRouteImport } from './routes/_authenticated/preferences'
 import { Route as AuthenticatedUsageRouteImport } from './routes/_authenticated/usage'
 import { Route as AuthenticatedModelsIndexRouteImport } from './routes/_authenticated/models/index'
 import { Route as AuthenticatedModelsModelNameRouteImport } from './routes/_authenticated/models/$modelName'
 
 const AuthenticatedRouteRoute = AuthenticatedRouteRouteImport.update({
   id: '/_authenticated',
-  getParentRoute: () => rootRouteImport,
-} as any)
-const authActivateRoute = authActivateRouteImport.update({
-  id: '/(auth)/activate',
-  path: '/activate',
   getParentRoute: () => rootRouteImport,
 } as any)
 const authJoinRoute = authJoinRouteImport.update({
@@ -68,16 +59,6 @@ const AuthenticatedAccountRoute = AuthenticatedAccountRouteImport.update({
   path: '/account',
   getParentRoute: () => AuthenticatedRouteRoute,
 } as any)
-const AuthenticatedAlertsRoute = AuthenticatedAlertsRouteImport.update({
-  id: '/alerts',
-  path: '/alerts',
-  getParentRoute: () => AuthenticatedRouteRoute,
-} as any)
-const AuthenticatedApiKeysRoute = AuthenticatedApiKeysRouteImport.update({
-  id: '/api-keys',
-  path: '/api-keys',
-  getParentRoute: () => AuthenticatedRouteRoute,
-} as any)
 const AuthenticatedBillingRoute = AuthenticatedBillingRouteImport.update({
   id: '/billing',
   path: '/billing',
@@ -88,9 +69,9 @@ const AuthenticatedDocsRoute = AuthenticatedDocsRouteImport.update({
   path: '/docs',
   getParentRoute: () => AuthenticatedRouteRoute,
 } as any)
-const AuthenticatedLogsRoute = AuthenticatedLogsRouteImport.update({
-  id: '/logs',
-  path: '/logs',
+const AuthenticatedKeysRoute = AuthenticatedKeysRouteImport.update({
+  id: '/keys',
+  path: '/keys',
   getParentRoute: () => AuthenticatedRouteRoute,
 } as any)
 const AuthenticatedOrganizationRoute =
@@ -104,12 +85,6 @@ const AuthenticatedPlaygroundRoute = AuthenticatedPlaygroundRouteImport.update({
   path: '/playground',
   getParentRoute: () => AuthenticatedRouteRoute,
 } as any)
-const AuthenticatedPreferencesRoute =
-  AuthenticatedPreferencesRouteImport.update({
-    id: '/preferences',
-    path: '/preferences',
-    getParentRoute: () => AuthenticatedRouteRoute,
-  } as any)
 const AuthenticatedUsageRoute = AuthenticatedUsageRouteImport.update({
   id: '/usage',
   path: '/usage',
@@ -130,39 +105,31 @@ const AuthenticatedModelsModelNameRoute =
 
 export interface FileRoutesByFullPath {
   '/': typeof AuthenticatedIndexRoute
-  '/activate': typeof authActivateRoute
   '/join': typeof authJoinRoute
   '/login': typeof authLoginRoute
   '/register': typeof authRegisterRoute
   '/sign-in': typeof authSignInRoute
   '/account': typeof AuthenticatedAccountRoute
-  '/alerts': typeof AuthenticatedAlertsRoute
-  '/api-keys': typeof AuthenticatedApiKeysRoute
   '/billing': typeof AuthenticatedBillingRoute
   '/docs': typeof AuthenticatedDocsRoute
-  '/logs': typeof AuthenticatedLogsRoute
+  '/keys': typeof AuthenticatedKeysRoute
   '/organization': typeof AuthenticatedOrganizationRoute
   '/playground': typeof AuthenticatedPlaygroundRoute
-  '/preferences': typeof AuthenticatedPreferencesRoute
   '/usage': typeof AuthenticatedUsageRoute
   '/models/$modelName': typeof AuthenticatedModelsModelNameRoute
   '/models/': typeof AuthenticatedModelsIndexRoute
 }
 export interface FileRoutesByTo {
-  '/activate': typeof authActivateRoute
   '/join': typeof authJoinRoute
   '/login': typeof authLoginRoute
   '/register': typeof authRegisterRoute
   '/sign-in': typeof authSignInRoute
   '/account': typeof AuthenticatedAccountRoute
-  '/alerts': typeof AuthenticatedAlertsRoute
-  '/api-keys': typeof AuthenticatedApiKeysRoute
   '/billing': typeof AuthenticatedBillingRoute
   '/docs': typeof AuthenticatedDocsRoute
-  '/logs': typeof AuthenticatedLogsRoute
+  '/keys': typeof AuthenticatedKeysRoute
   '/organization': typeof AuthenticatedOrganizationRoute
   '/playground': typeof AuthenticatedPlaygroundRoute
-  '/preferences': typeof AuthenticatedPreferencesRoute
   '/usage': typeof AuthenticatedUsageRoute
   '/': typeof AuthenticatedIndexRoute
   '/models/$modelName': typeof AuthenticatedModelsModelNameRoute
@@ -171,20 +138,16 @@ export interface FileRoutesByTo {
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/_authenticated': typeof AuthenticatedRouteRouteWithChildren
-  '/(auth)/activate': typeof authActivateRoute
   '/(auth)/join': typeof authJoinRoute
   '/(auth)/login': typeof authLoginRoute
   '/(auth)/register': typeof authRegisterRoute
   '/(auth)/sign-in': typeof authSignInRoute
   '/_authenticated/account': typeof AuthenticatedAccountRoute
-  '/_authenticated/alerts': typeof AuthenticatedAlertsRoute
-  '/_authenticated/api-keys': typeof AuthenticatedApiKeysRoute
   '/_authenticated/billing': typeof AuthenticatedBillingRoute
   '/_authenticated/docs': typeof AuthenticatedDocsRoute
-  '/_authenticated/logs': typeof AuthenticatedLogsRoute
+  '/_authenticated/keys': typeof AuthenticatedKeysRoute
   '/_authenticated/organization': typeof AuthenticatedOrganizationRoute
   '/_authenticated/playground': typeof AuthenticatedPlaygroundRoute
-  '/_authenticated/preferences': typeof AuthenticatedPreferencesRoute
   '/_authenticated/usage': typeof AuthenticatedUsageRoute
   '/_authenticated/': typeof AuthenticatedIndexRoute
   '/_authenticated/models/$modelName': typeof AuthenticatedModelsModelNameRoute
@@ -194,39 +157,31 @@ export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
   fullPaths:
     | '/'
-    | '/activate'
     | '/join'
     | '/login'
     | '/register'
     | '/sign-in'
     | '/account'
-    | '/alerts'
-    | '/api-keys'
     | '/billing'
     | '/docs'
-    | '/logs'
+    | '/keys'
     | '/organization'
     | '/playground'
-    | '/preferences'
     | '/usage'
     | '/models/$modelName'
     | '/models/'
   fileRoutesByTo: FileRoutesByTo
   to:
-    | '/activate'
     | '/join'
     | '/login'
     | '/register'
     | '/sign-in'
     | '/account'
-    | '/alerts'
-    | '/api-keys'
     | '/billing'
     | '/docs'
-    | '/logs'
+    | '/keys'
     | '/organization'
     | '/playground'
-    | '/preferences'
     | '/usage'
     | '/'
     | '/models/$modelName'
@@ -234,20 +189,16 @@ export interface FileRouteTypes {
   id:
     | '__root__'
     | '/_authenticated'
-    | '/(auth)/activate'
     | '/(auth)/join'
     | '/(auth)/login'
     | '/(auth)/register'
     | '/(auth)/sign-in'
     | '/_authenticated/account'
-    | '/_authenticated/alerts'
-    | '/_authenticated/api-keys'
     | '/_authenticated/billing'
     | '/_authenticated/docs'
-    | '/_authenticated/logs'
+    | '/_authenticated/keys'
     | '/_authenticated/organization'
     | '/_authenticated/playground'
-    | '/_authenticated/preferences'
     | '/_authenticated/usage'
     | '/_authenticated/'
     | '/_authenticated/models/$modelName'
@@ -256,7 +207,6 @@ export interface FileRouteTypes {
 }
 export interface RootRouteChildren {
   AuthenticatedRouteRoute: typeof AuthenticatedRouteRouteWithChildren
-  authActivateRoute: typeof authActivateRoute
   authJoinRoute: typeof authJoinRoute
   authLoginRoute: typeof authLoginRoute
   authRegisterRoute: typeof authRegisterRoute
@@ -270,13 +220,6 @@ declare module '@tanstack/react-router' {
       path: ''
       fullPath: '/'
       preLoaderRoute: typeof AuthenticatedRouteRouteImport
-      parentRoute: typeof rootRouteImport
-    }
-    '/(auth)/activate': {
-      id: '/(auth)/activate'
-      path: '/activate'
-      fullPath: '/activate'
-      preLoaderRoute: typeof authActivateRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/(auth)/join': {
@@ -321,20 +264,6 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthenticatedAccountRouteImport
       parentRoute: typeof AuthenticatedRouteRoute
     }
-    '/_authenticated/alerts': {
-      id: '/_authenticated/alerts'
-      path: '/alerts'
-      fullPath: '/alerts'
-      preLoaderRoute: typeof AuthenticatedAlertsRouteImport
-      parentRoute: typeof AuthenticatedRouteRoute
-    }
-    '/_authenticated/api-keys': {
-      id: '/_authenticated/api-keys'
-      path: '/api-keys'
-      fullPath: '/api-keys'
-      preLoaderRoute: typeof AuthenticatedApiKeysRouteImport
-      parentRoute: typeof AuthenticatedRouteRoute
-    }
     '/_authenticated/billing': {
       id: '/_authenticated/billing'
       path: '/billing'
@@ -349,11 +278,11 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthenticatedDocsRouteImport
       parentRoute: typeof AuthenticatedRouteRoute
     }
-    '/_authenticated/logs': {
-      id: '/_authenticated/logs'
-      path: '/logs'
-      fullPath: '/logs'
-      preLoaderRoute: typeof AuthenticatedLogsRouteImport
+    '/_authenticated/keys': {
+      id: '/_authenticated/keys'
+      path: '/keys'
+      fullPath: '/keys'
+      preLoaderRoute: typeof AuthenticatedKeysRouteImport
       parentRoute: typeof AuthenticatedRouteRoute
     }
     '/_authenticated/organization': {
@@ -368,13 +297,6 @@ declare module '@tanstack/react-router' {
       path: '/playground'
       fullPath: '/playground'
       preLoaderRoute: typeof AuthenticatedPlaygroundRouteImport
-      parentRoute: typeof AuthenticatedRouteRoute
-    }
-    '/_authenticated/preferences': {
-      id: '/_authenticated/preferences'
-      path: '/preferences'
-      fullPath: '/preferences'
-      preLoaderRoute: typeof AuthenticatedPreferencesRouteImport
       parentRoute: typeof AuthenticatedRouteRoute
     }
     '/_authenticated/usage': {
@@ -403,14 +325,11 @@ declare module '@tanstack/react-router' {
 
 interface AuthenticatedRouteRouteChildren {
   AuthenticatedAccountRoute: typeof AuthenticatedAccountRoute
-  AuthenticatedAlertsRoute: typeof AuthenticatedAlertsRoute
-  AuthenticatedApiKeysRoute: typeof AuthenticatedApiKeysRoute
   AuthenticatedBillingRoute: typeof AuthenticatedBillingRoute
   AuthenticatedDocsRoute: typeof AuthenticatedDocsRoute
-  AuthenticatedLogsRoute: typeof AuthenticatedLogsRoute
+  AuthenticatedKeysRoute: typeof AuthenticatedKeysRoute
   AuthenticatedOrganizationRoute: typeof AuthenticatedOrganizationRoute
   AuthenticatedPlaygroundRoute: typeof AuthenticatedPlaygroundRoute
-  AuthenticatedPreferencesRoute: typeof AuthenticatedPreferencesRoute
   AuthenticatedUsageRoute: typeof AuthenticatedUsageRoute
   AuthenticatedIndexRoute: typeof AuthenticatedIndexRoute
   AuthenticatedModelsModelNameRoute: typeof AuthenticatedModelsModelNameRoute
@@ -419,14 +338,11 @@ interface AuthenticatedRouteRouteChildren {
 
 const AuthenticatedRouteRouteChildren: AuthenticatedRouteRouteChildren = {
   AuthenticatedAccountRoute: AuthenticatedAccountRoute,
-  AuthenticatedAlertsRoute: AuthenticatedAlertsRoute,
-  AuthenticatedApiKeysRoute: AuthenticatedApiKeysRoute,
   AuthenticatedBillingRoute: AuthenticatedBillingRoute,
   AuthenticatedDocsRoute: AuthenticatedDocsRoute,
-  AuthenticatedLogsRoute: AuthenticatedLogsRoute,
+  AuthenticatedKeysRoute: AuthenticatedKeysRoute,
   AuthenticatedOrganizationRoute: AuthenticatedOrganizationRoute,
   AuthenticatedPlaygroundRoute: AuthenticatedPlaygroundRoute,
-  AuthenticatedPreferencesRoute: AuthenticatedPreferencesRoute,
   AuthenticatedUsageRoute: AuthenticatedUsageRoute,
   AuthenticatedIndexRoute: AuthenticatedIndexRoute,
   AuthenticatedModelsModelNameRoute: AuthenticatedModelsModelNameRoute,
@@ -438,7 +354,6 @@ const AuthenticatedRouteRouteWithChildren =
 
 const rootRouteChildren: RootRouteChildren = {
   AuthenticatedRouteRoute: AuthenticatedRouteRouteWithChildren,
-  authActivateRoute: authActivateRoute,
   authJoinRoute: authJoinRoute,
   authLoginRoute: authLoginRoute,
   authRegisterRoute: authRegisterRoute,

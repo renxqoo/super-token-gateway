@@ -12,7 +12,7 @@ type ClientRequest = {
   path: string
   params: Record<string, unknown>
   body: unknown
-  authorization: string | null
+  withCredentials: boolean
   signal?: AxiosRequestConfig['signal']
 }
 
@@ -34,8 +34,7 @@ const adapter: AxiosAdapter = async (config) => {
     params: (config.params ?? {}) as Record<string, unknown>,
     body:
       typeof config.data === 'string' ? JSON.parse(config.data) : config.data,
-    authorization: (config.headers.get('Authorization') ?? null) as
-      string | null,
+    withCredentials: Boolean(config.withCredentials),
     ...(config.signal ? { signal: config.signal } : {}),
   }
   requests.push(request)
@@ -67,23 +66,27 @@ const adapter: AxiosAdapter = async (config) => {
 export const http = createHttp({
   baseURL: '/api/v1',
   adapter,
-  session: {
-    get: () => useAuthStore.getState().session,
-    set: (session) => useAuthStore.getState().setSession(session),
-    clear: () => useAuthStore.getState().clear(),
-  },
+  onUnauthorized: () => useAuthStore.getState().clear(),
 })
 
 export const testSession: ClientSession = {
-  loginId: 'client-login-1',
-  accessToken: 'client-access-1',
-  refreshToken: 'client-refresh-1',
   user: {
     id: '10000000-0000-4000-8000-000000000001',
     email: 'dev@example.test',
-    display_name: 'Dev Alice',
-    is_platform_admin: false,
+    email_verified: true,
+    name: 'Dev Alice',
+    avatar_url: null,
+    role: 'USER',
+    disabled: false,
+    created_at: '2026-12-01T00:00:00.000Z',
   },
+  session: {
+    id: '40000000-0000-4000-8000-000000000001',
+    audience: 'client',
+    expires_at: '2027-01-01T00:00:00.000Z',
+    created_at: '2026-12-01T00:00:00.000Z',
+  },
+  oauthAccounts: [],
 }
 
 export const clientServer = {
@@ -94,6 +97,9 @@ export const clientServer = {
     return requests.filter(
       ({ method, path }) => `${method} ${path}` === endpoint
     )
+  },
+  allRequests() {
+    return [...requests]
   },
   reset() {
     handlers.clear()

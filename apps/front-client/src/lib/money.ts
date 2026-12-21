@@ -1,96 +1,184 @@
 import {
-  AMOUNT_DECIMALS,
+  CURRENCY_DECIMALS,
   formatAtomsToDecimal,
+  isSettlementCurrency,
   parseDecimalToAtoms,
-  SERVICE_POINTS,
+  type SettlementCurrency,
 } from '@gateway/kernel'
 
-export function billingUnitLabel(unit: string) {
-  return unit === SERVICE_POINTS ? '积分' : unit
-}
-
-export function formatMinorPrice(
-  minor: string,
-  currency: string,
-  digits: number
-) {
-  const padded = minor.padStart(digits + 1, '0')
-  const decimal = digits
-    ? `${padded.slice(0, -digits)}.${padded.slice(-digits)}`
-    : padded
-  return `${currency} ${groupThousands(decimal)}`
-}
-
-export function parseMinorPrice(value: string, digits: number) {
-  const match = /^(\d{1,13})(?:\.(\d+))?$/.exec(value.trim())
-  if (!match || (match[2] ?? '').length > digits) return null
-  const fraction = (match[2] ?? '').padEnd(digits, '0')
-  const minor =
-    BigInt(match[1]!) * 10n ** BigInt(digits) + BigInt(fraction || '0')
-  return minor > 0n ? minor.toString() : null
-}
-
-export function pointsForMinor(
-  digits: number,
-  minor: string,
-  anchor: { points_numerator: string; points_denominator: string }
-) {
-  const scale = 10n ** BigInt(AMOUNT_DECIMALS - digits)
-  return (
-    (BigInt(minor) * scale * BigInt(anchor.points_numerator)) /
-    BigInt(anchor.points_denominator)
-  ).toString()
-}
-
-type AmountRule = { allowZero?: boolean; allowNegative?: boolean }
+export type AmountRule = { allowZero?: boolean; allowNegative?: boolean }
 
 const atomsPattern = /^-?(0|[1-9][0-9]*)$/
 
-function groupThousands(decimal: string) {
+export function resolveSettlementCurrency(
+  value: string | null | undefined
+): SettlementCurrency {
+  return isSettlementCurrency(value) ? value : 'USD'
+}
+
+export function currencyDecimalsFor(currency: SettlementCurrency): number {
+  return CURRENCY_DECIMALS[currency]
+}
+
+export function currencyUnitLabel(currency: SettlementCurrency): string {
+  return currency === 'POINTS' ? 'pts' : 'USD'
+}
+
+export function currencyBadgeLabel(currency: SettlementCurrency): string {
+  return currency === 'POINTS' ? 'POINTS (pts)' : 'USD ($)'
+}
+
+export function groupThousands(decimal: string): string {
   const negative = decimal.startsWith('-')
   const [integer, fraction] = (negative ? decimal.slice(1) : decimal).split('.')
   const grouped = integer.replace(/\B(?=(\d{3})+(?!\d))/g, ',')
   return `${negative ? '-' : ''}${grouped}${fraction ? `.${fraction}` : ''}`
 }
 
-export function atomsToDecimal(atoms: string) {
-  return formatAtomsToDecimal(atoms, { trimTrailingZeros: true })
+export function atomsToDecimal(
+  atoms: string | bigint,
+  currency: SettlementCurrency
+): string {
+  return formatAtomsToDecimal(atoms, { currency, trimTrailingZeros: true })
 }
 
-export function formatAtoms(atoms: string | null | undefined) {
-  if (atoms === null || atoms === undefined || !atomsPattern.test(atoms))
-    return '—'
-  return groupThousands(
-    formatAtomsToDecimal(atoms, { trimTrailingZeros: true, minDecimals: 2 })
-  )
+export function formatAtomsNumeric(
+  atoms: string | bigint | null | undefined,
+  currency: SettlementCurrency,
+  options?: { minDecimals?: number; fixedDecimals?: number }
+): string {
+  if (atoms === null || atoms === undefined) return '—'
+  if (typeof atoms === 'string' && !atomsPattern.test(atoms)) return '—'
+  const raw =
+    options?.fixedDecimals !== undefined
+      ? formatAtomsToDecimal(atoms, {
+          currency,
+          fixedDecimals: options.fixedDecimals,
+        })
+      : formatAtomsToDecimal(atoms, {
+          currency,
+          trimTrailingZeros: true,
+          minDecimals: options?.minDecimals ?? 2,
+        })
+  return groupThousands(raw)
 }
 
-export function decimalToAtoms(value: string, rule: AmountRule = {}) {
-  return parseDecimalToAtoms(value, rule)
+export function formatCurrencyAtoms(
+  atoms: string | bigint | null | undefined,
+  currency: SettlementCurrency,
+  options?: {
+    minDecimals?: number
+    fixedDecimals?: number
+    showSign?: boolean
+  }
+): string {
+  if (atoms === null || atoms === undefined) return '—'
+  if (typeof atoms === 'string' && !atomsPattern.test(atoms)) return '—'
+  const numeric = typeof atoms === 'bigint' ? atoms : BigInt(atoms)
+  const negative = numeric < 0n
+  const positive = numeric > 0n
+  const abs = negative ? -numeric : numeric
+  const formatted = formatAtomsNumeric(abs, currency, options)
+  const prefix = negative ? '-' : options?.showSign && positive ? '+' : ''
+  if (currency === 'USD') return `${prefix}$${formatted}`
+  return `${prefix}${formatted} pts`
 }
 
-export function isValidAmount(value: string, rule: AmountRule = {}) {
+export function decimalToAtoms(
+  value: string,
+  currency: SettlementCurrency,
+  rule: AmountRule = {}
+): string {
+  return parseDecimalToAtoms(value.trim(), { currency, ...rule })
+}
+
+export function isValidCurrencyAmount(
+  value: string,
+  currency: SettlementCurrency,
+  rule: AmountRule = {}
+): boolean {
   try {
-    parseDecimalToAtoms(value, rule)
-    return /^-?\d{1,20}(\.\d{1,18})?$/.test(value)
+    parseDecimalToAtoms(value.trim(), { currency, ...rule })
+    return true
   } catch {
     return false
   }
 }
 
-export function isNegativeAtoms(atoms: string) {
+export function isNegativeAtoms(atoms: string): boolean {
   return atoms.startsWith('-')
 }
 
-export function atomsShare(atoms: string, maximum: string) {
+export function atomsShare(atoms: string, maximum: string): number {
   const value = BigInt(atoms)
   const limit = BigInt(maximum)
   if (value <= 0n || limit <= 0n) return 0
-  return Number((value * 1000n) / limit) / 10
+  return Math.min(100, Number((value * 1000n) / limit) / 10)
 }
 
-export function compareAtoms(left: string, right: string) {
-  const difference = BigInt(left) - BigInt(right)
-  if (difference === 0n) return 0
-  return difference > 0n ? 1 : -1
+export function formatFiatCents(
+  cents: number,
+  fiatCurrency: 'USD' | 'CNY'
+): string {
+  const negative = cents < 0
+  const abs = Math.abs(Math.trunc(cents))
+  const whole = Math.floor(abs / 100).toString()
+  const frac = String(abs % 100).padStart(2, '0')
+  const grouped = groupThousands(`${whole}.${frac}`)
+  const symbol = fiatCurrency === 'CNY' ? '¥' : '$'
+  return `${negative ? '-' : ''}${symbol}${grouped}`
+}
+
+export function parseFiatToCents(raw: string): number | null {
+  const trimmed = raw.trim()
+  const match = /^(\d{1,7})(?:\.(\d{1,2}))?$/.exec(trimmed)
+  if (!match) return null
+  const whole = Number(match[1])
+  const frac = Number((match[2] ?? '').padEnd(2, '0'))
+  const cents = whole * 100 + frac
+  if (!Number.isSafeInteger(cents) || cents < 1 || cents > 1_000_000_000) {
+    return null
+  }
+  return cents
+}
+
+export function parseRatePerMillionNumber(
+  raw: string | undefined
+): number | null {
+  if (!raw) return null
+  const trimmed = raw.trim()
+  if (!trimmed) return null
+  if (trimmed.includes('/')) {
+    const [numStr, denStr] = trimmed.split('/')
+    const num = Number(numStr)
+    const den = Number(denStr)
+    if (!Number.isFinite(num) || !Number.isFinite(den) || den === 0) return null
+    return num / den
+  }
+  const value = Number(trimmed)
+  return Number.isFinite(value) ? value : null
+}
+
+export function formatPerMillionRate(
+  raw: string | undefined,
+  currency: SettlementCurrency
+): string {
+  const value = parseRatePerMillionNumber(raw)
+  if (value === null) return '—'
+  const formatted =
+    value === 0
+      ? '0.00'
+      : value >= 1
+        ? groupThousands(
+            value
+              .toFixed(4)
+              .replace(/0+$/, '')
+              .replace(/\.$/, '')
+              .replace(/^(\d+)$/, '$1.00')
+              .replace(/\.(\d)$/, '.$10')
+          )
+        : value >= 0.01
+          ? value.toFixed(4).replace(/0+$/, '').replace(/\.$/, '')
+          : value.toPrecision(3)
+  return currency === 'USD' ? `$${formatted} / 1M` : `${formatted} pts / 1M`
 }

@@ -1,8 +1,6 @@
-import { authApi } from '@/api'
 import '@/styles/index.css'
 import { clientServer, testSession } from '@/test-utils/client-server'
 import { renderApp } from '@/test-utils/render-app'
-import type { TieredRates } from '@gateway/kernel'
 import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { page, userEvent } from 'vitest/browser'
 import { useAuthStore } from '@/stores/auth-store'
@@ -14,113 +12,47 @@ vi.mock('@/api/client', async () => {
 })
 
 const orgId = '20000000-0000-4000-8000-000000000001'
-const acctId = '30000000-0000-4000-8000-000000000001'
+const modelId = '30000000-0000-4000-8000-000000000001'
 
-function seedWorkspace(currency = 'USD') {
+function seedWorkspace(currency: 'USD' | 'POINTS' = 'USD') {
   useAuthStore.getState().setSession(testSession)
-  useWorkspaceStore.getState().setOrg(orgId, acctId)
+  useWorkspaceStore.getState().setOrg(orgId)
   clientServer.on('GET /orgs', () => ({
     body: {
       items: [
         {
           id: orgId,
-          slug: 'personal-alice',
           name: 'Alice Personal',
+          slug: 'personal-alice',
           kind: 'PERSONAL',
-          status: 'ACTIVE',
-          role: 'OWNER',
-          default_billing_account_id: acctId,
+          settlement_currency: currency,
+          referral_code: 'REF-ALICE',
+          referred_by_org_id: null,
+          min_balance_atoms: '0',
+          max_concurrency: 20,
+          disabled: false,
           created_at: '2026-12-01T00:00:00.000Z',
+          member_role: 'OWNER',
         },
       ],
     },
   }))
-  clientServer.on(`GET /orgs/${orgId}/billing-accounts`, () => ({
+  clientServer.on(`GET /orgs/${orgId}/wallet`, () => ({
     body: {
-      items: [
-        {
-          id: acctId,
-          orgId,
-          name: 'Default Wallet',
-          currency,
-          rpm: 600,
-          tpm: 1_000_000,
-          concurrency: 20,
-          developerKeySpendLimitAtoms: null,
-          developerMaxActiveKeys: null,
-          enabled: true,
-          enterpriseManaged: false,
-          createdAt: '2026-12-01T00:00:00.000Z',
-          updatedAt: '2026-12-01T00:00:00.000Z',
-        },
-      ],
-    },
-  }))
-  clientServer.on(`GET /billing-accounts/${acctId}/wallet`, () => ({
-    body: {
-      billing_account_id: acctId,
+      organization_id: orgId,
       currency,
-      available_atoms: '50000000000000000000',
+      cash_atoms: currency === 'USD' ? '50000000000' : '50000000',
+      grant_atoms: '0',
+      grant_remaining_atoms: '0',
+      subscription_atoms: '0',
+      subscription_remaining_atoms: '0',
+      available_atoms: currency === 'USD' ? '50000000000' : '50000000',
       reserved_atoms: '0',
-      spent_atoms: '12500000000000000000',
-      credit_limit_atoms: '0',
-      lots: [],
-    },
-  }))
-}
-
-function seedPlayground() {
-  seedWorkspace()
-  clientServer.on('GET /models', () => ({
-    body: {
-      items: [
-        {
-          name: 'gpt-4o',
-          display_name: 'GPT-4o',
-          provider_brand: 'OpenAI',
-          description: '',
-          capabilities: ['text'],
-          context_length: 128000,
-          max_output_tokens: 16384,
-          operations: ['chat', 'responses', 'messages', 'gemini'],
-          tags: [],
-          pricing: null,
-        },
-      ],
-      total: 1,
-    },
-  }))
-  clientServer.on(`GET /billing-accounts/${acctId}/preferences`, () => ({
-    body: {
-      billing_account_id: acctId,
-      default_provider_sort: 'default',
-      allowed_providers: [],
-      ignored_providers: [],
-      fallback_models: [],
-      zdr_only: false,
-      playground_presets: [],
-      updated_at: null,
-    },
-  }))
-}
-
-function seedModelCatalog(models: string[]) {
-  seedPlayground()
-  clientServer.on('GET /models', () => ({
-    body: {
-      items: models.map((name) => ({
-        name,
-        display_name: name,
-        provider_brand: 'Fixture',
-        description: '',
-        capabilities: name === 'image-only' ? ['image'] : ['text'],
-        context_length: 128000,
-        max_output_tokens: 16384,
-        operations: name === 'image-only' ? ['images'] : ['chat'],
-        tags: [],
-        pricing: null,
-      })),
-      total: models.length,
+      frozen_debt: false,
+      debt_atoms: '0',
+      balance_version: '1',
+      updated_at: '2026-12-01T00:00:00.000Z',
+      grants: [],
     },
   }))
 }
@@ -133,1176 +65,488 @@ async function setViewport(width: number, height: number) {
   await page.viewport(width, height)
 }
 
-function seedTieredModel(
-  operation: 'chat' | 'images',
-  tiered_rates: TieredRates
-) {
-  seedWorkspace('POINTS')
-  const pricing = {
-    currency: 'POINTS',
-    list_rates: {},
-    effective_rates: {},
-    tiered_rates,
-    override_applied: null,
-  }
-  const model = {
-    name: 'tiered',
-    display_name: 'Tiered model',
-    provider_brand: 'Test',
-    description: '',
-    operations: [operation],
-    capabilities: [operation === 'images' ? 'image' : 'text'],
-    tags: [],
-    pricing,
-  }
-  clientServer.on('GET /models', () => ({ body: { items: [model], total: 1 } }))
-  clientServer.on('GET /models/tiered', () => ({
-    body: {
-      ...model,
-      pricing_by_operation: { [operation]: pricing },
-      sdk_snippets: {},
-    },
-  }))
-  clientServer.on('GET /models/tiered/endpoints', () => ({
-    body: { endpoints: [] },
-  }))
-}
-
 beforeEach(() => {
   clientServer.reset()
   useAuthStore.getState().clear()
   useWorkspaceStore.getState().reset()
 })
 
-describe('front-client portal flows', () => {
-  it.each([390, 1440])(
-    'symptom: image payloads and long metadata overflow the Playground result at %i px',
-    async (width) => {
-      await setViewport(width, 900)
-      seedModelCatalog(['image-only', 'chat'])
-      const canvas = document.createElement('canvas')
-      const png = canvas.toDataURL()
-      const metadata = 'caption'.repeat(250)
-      const stub = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
-        Response.json({
-          data: [{ b64_json: png.split(',')[1], revised_prompt: metadata }],
-        })
-      )
-      try {
-        const { screen } = await renderApp(
-          '/playground?model=image-only&operation=images'
-        )
-        await userEvent.fill(screen.getByLabelText('用户输入'), '生成图像')
-        await userEvent.click(screen.getByRole('button', { name: '发送请求' }))
-        const preview = screen.getByRole('img', { name: '生成图像 1' })
-        await expect.element(preview).toHaveAttribute('src', png)
-        await expect
-          .element(screen.getByText(metadata, { exact: false }))
-          .toBeVisible()
-        expect.soft(document.body.textContent).not.toContain(png.split(',')[1])
-        expect(document.body.scrollWidth).toBeLessThanOrEqual(width)
-        const protocol = screen.getByRole('combobox', { name: '协议 / 模态' })
-        await userEvent.click(protocol)
-        await userEvent.click(
-          screen.getByRole('option', { name: /OpenAI Chat/ })
-        )
-        await expect.element(protocol).toHaveTextContent(/OpenAI Chat/)
-        expect(document.body.scrollWidth).toBeLessThanOrEqual(width)
-      } finally {
-        stub.mockRestore()
-      }
-    }
-  )
-
-  it('symptom: consumption rankings push the mobile overview beyond the viewport', async () => {
-    seedWorkspace()
-    const usage = `GET /billing-accounts/${acctId}/usage`
-    const summary = {
-      currency: 'USD',
-      request_count: 27,
-      customer_atoms: '1234567890123456789000',
-      input_tokens: 100,
-      output_tokens: 50,
-      cached_input_tokens: 10,
-      reasoning_tokens: 20,
-    }
-    clientServer.on(`${usage}/summary`, () => ({ body: summary }))
-    clientServer.on(`${usage}/timeseries`, () => ({
-      body: { currency: 'USD', granularity: 'hour', items: [] },
-    }))
-    const model = 'vision-model-with-a-long-release-name-2026'
-    const key = 'development-key-for-an-application-2026'
-    clientServer.on(`${usage}/by-model`, () => ({
-      body: {
-        currency: 'USD',
-        items: [{ ...summary, model, operation: 'images' }],
-      },
-    }))
-    clientServer.on(`${usage}/by-key`, () => ({
-      body: {
-        currency: 'USD',
-        items: [{ ...summary, key_name: key, key_prefix: 'sk-example' }],
-      },
-    }))
-    await setViewport(390, 844)
-    const { screen } = await renderApp('/')
-    for (const name of [model, key]) {
-      const item = screen.getByText(name, { exact: true })
-      await expect.element(item).toBeVisible()
-      expect
-        .soft(item.element().getBoundingClientRect().right)
-        .toBeLessThanOrEqual(390)
-    }
-    expect(document.body.scrollWidth).toBeLessThanOrEqual(390)
-  })
-
-  it.each([200, 401])(
-    'symptom: an HTTP %i response from the previous login is consumed after switching sessions',
-    async (status) => {
-      seedWorkspace()
-      let signalStarted = () => {}
-      let releaseResponse = () => {}
-      const started = new Promise<void>((resolve) => {
-        signalStarted = resolve
-      })
-      const released = new Promise<void>((resolve) => {
-        releaseResponse = resolve
-      })
-      clientServer.on('PATCH /auth/me', async ({ authorization }) => {
-        if (authorization === `Bearer ${testSession.accessToken}`) {
-          signalStarted()
-          await released
-          return status === 401
-            ? { status, body: { error: { code: 'unauthorized' } } }
-            : { body: { user: testSession.user } }
-        }
-        return { body: { user: testSession.user } }
-      })
-      const request = authApi.updateMe({ display_name: 'Previous login' }).then(
-        () => 'fulfilled',
-        () => 'rejected'
-      )
-      await started
-      useAuthStore.getState().setSession({
-        ...testSession,
-        loginId: 'another-login',
-        accessToken: 'next-access',
-        refreshToken: 'next-refresh',
-      })
-      releaseResponse()
-      expect(await request).toBe('rejected')
-      expect(clientServer.requestsTo('PATCH /auth/me')).toHaveLength(1)
-      expect(useAuthStore.getState().session?.accessToken).toBe('next-access')
-    }
-  )
-
-  it('redirects unauthenticated visitors to /sign-in and signs in successfully', async () => {
-    clientServer.on('POST /auth/login', () => ({
-      body: {
-        user: testSession.user,
-        session_id: '40000000-0000-4000-8000-000000000001',
-        access_token: 'tok_new',
-        refresh_token: 'ref_new',
-        expires_at: '2026-12-10T00:00:00.000Z',
-        refresh_expires_at: '2027-01-01T00:00:00.000Z',
-      },
-    }))
-    const { screen, router } = await renderApp('/models')
-    expect(router.state.location.pathname).toBe('/sign-in')
-    await userEvent.fill(screen.getByLabelText('邮箱'), 'dev@example.test')
-    await userEvent.fill(screen.getByLabelText('密码'), 'secret-pass-123')
-    await userEvent.click(screen.getByRole('button', { name: '登录' }))
-    await vi.waitFor(() =>
-      expect(useAuthStore.getState().session?.accessToken).toBe('tok_new')
-    )
-  })
-
-  it('renders model marketplace with override_applied pricing, endpoints health, and detail calculator', async () => {
-    seedWorkspace()
-    const model = {
-      name: 'claude-sonnet-4',
-      display_name: 'Claude Sonnet 4',
-      provider_brand: 'Anthropic',
-      description: 'Fast reasoning model',
-      capabilities: ['text'],
-      context_length: 200000,
-      max_output_tokens: 8192,
-      operations: ['chat', 'messages'],
-      tags: ['reasoning'],
-      pricing: {
-        currency: 'USD',
-        list_rates: {},
-        effective_rates: {
-          input_tokens: {
-            numerator: '3000000000000000000',
-            denominator: '1000000',
-          },
-          output_tokens: {
-            numerator: '15000000000000000000',
-            denominator: '1000000',
-          },
-        },
-        override_applied: {
-          id: 'ov-1',
-          override_kind: 'MULTIPLIER',
-          multiplier_numerator: '9',
-          multiplier_denominator: '10',
-          billing_price_id: null,
-        },
-      },
-    }
-    clientServer.on('GET /models', () => ({
-      body: { items: [model], total: 1 },
-    }))
-    clientServer.on('GET /models/claude-sonnet-4', () => ({
-      body: {
-        ...model,
-        pricing_by_operation: { chat: model.pricing },
-        sdk_snippets: {},
-      },
-    }))
-    clientServer.on('GET /models/claude-sonnet-4/endpoints', () => ({
-      body: {
-        model: 'claude-sonnet-4',
-        display_name: 'Claude Sonnet 4',
-        context_length: 200000,
-        max_output_tokens: 8192,
-        endpoints: [
-          {
-            id: 'rt-1',
-            channel_id: 'ch-1',
-            channel_name: 'Anthropic Primary',
-            adapter_name: 'anthropic',
-            upstream_model: 'claude-sonnet-4-20250514',
-            operations: ['chat', 'messages'],
-            priority: 0,
-            weight: 1,
-            zdr: true,
-            data_collection: 'deny',
-            quantization: null,
-            tags: [],
-            status: 'CLOSED',
-            ewma_latency_ms: 340,
-            ewma_tokens_per_sec: 82.4,
-            pricing: { currency: 'USD', rates: {} },
-          },
-        ],
-      },
-    }))
-    clientServer.on('GET /meta', () => ({
-      body: {
-        gateway_public_url: 'https://api.stg.test',
-        protocols: ['chat', 'responses', 'messages', 'gemini'],
-        registration_enabled: true,
-        mail_enabled: false,
-      },
-    }))
-    const { screen } = await renderApp('/models')
-    await expect.element(screen.getByText('Claude Sonnet 4')).toBeVisible()
-    await expect.element(screen.getByText('专属折扣价')).toBeVisible()
-    await userEvent.click(screen.getByRole('link', { name: /详情与 SDK/ }))
-    await expect.element(screen.getByText('实时成本估算器')).toBeVisible()
-    await expect.element(screen.getByText('0.6 USD')).toBeVisible()
-    await expect.element(screen.getByText('Anthropic Primary')).toBeVisible()
-    await expect.element(screen.getByText('吞吐 82.4 tok/s')).toBeVisible()
-    await expect.element(screen.getByText('ZDR', { exact: true })).toBeVisible()
-  })
-
-  it.each([
-    [
-      'POINTS',
-      'requests',
-      '14400000000000000000',
-      '1',
-      '请求数',
-      '3',
-      '14.4 积分',
-      '43.2 积分',
-    ],
-    [
-      'USD',
-      'requests',
-      '125000000000000000',
-      '1',
-      '请求数',
-      '3',
-      '0.125 USD',
-      '0.375 USD',
-    ],
-    [
-      'POINTS',
-      'input_tokens',
-      '1000000000000000000001000001000000000000000000001',
-      '1000000000000000003002000000000000000006',
-      '未命中缓存的输入 Token 数',
-      '300000',
-      '0.0001 积分',
-      '0.0003 积分',
-    ],
-  ])(
-    'shows a finite exact estimate for %s pricing of %s',
-    async (
-      currency,
-      dimension,
-      numerator,
-      denominator,
-      label,
-      quantity,
-      single,
-      triple
-    ) => {
-      seedWorkspace()
-      const rates = { [dimension]: { numerator, denominator } }
-      const price = {
-        currency,
-        list_rates: rates,
-        effective_rates: rates,
-        override_applied: null,
-      }
-      clientServer.on('GET /models/request-priced', () => ({
-        body: {
-          name: 'request-priced',
-          display_name: 'Request-priced model',
-          provider_brand: 'Local test',
-          capabilities: ['text'],
-          operations: ['chat'],
-          tags: [],
-          pricing: price,
-          pricing_by_operation: { chat: price },
-          sdk_snippets: {},
-        },
-      }))
-      clientServer.on('GET /models/request-priced/endpoints', () => ({
-        body: { endpoints: [] },
-      }))
-
-      const { screen } = await renderApp('/models/request-priced')
-      await expect
-        .element(screen.getByText(single, { exact: true }))
-        .toBeVisible()
-      await userEvent.fill(screen.getByLabelText(label), quantity)
-      await expect
-        .element(screen.getByText(triple, { exact: true }))
-        .toBeVisible()
-    }
-  )
-
-  it('symptom: context prices disappear and cache writes select the wrong point tier', async () => {
-    await setViewport(1440, 1000)
-    const rate = (points: number) => ({
-      numerator: `${points}000000000000`,
-      denominator: '1',
-    })
-    const rates = {
-      input_tokens: rate(1),
-      output_tokens: rate(2),
-      cached_input_tokens: rate(1),
-      cache_write_tokens: rate(3),
-      cache_write_12h_tokens: rate(5),
-    }
-    seedTieredModel('chat', {
-      kind: 'context',
-      driver: ['input_tokens', 'cached_input_tokens', 'cache_write_tokens'],
-      tiers: [
-        { min_driver: '0', rates },
-        {
-          min_driver: '100011',
-          rates: { ...rates, input_tokens: rate(4), output_tokens: rate(6) },
-        },
-      ],
-    })
-    const { screen } = await renderApp('/models')
-    await expect.element(screen.getByText('Tiered model')).toBeVisible()
-    expect.soft(document.body.textContent).toContain('1.00–4.00 积分/1M')
-    await userEvent.click(screen.getByRole('link', { name: /详情与 SDK/ }))
-    await expect.element(screen.getByText('实时成本估算器')).toBeVisible()
-    await expect
-      .element(screen.getByRole('heading', { name: /≤ 100,010 Token/ }))
-      .toBeVisible()
-    await expect
-      .element(screen.getByRole('heading', { name: /≥ 100,011 Token/ }))
-      .toBeVisible()
-    await expect
-      .element(screen.getByText('6 积分 / 1M', { exact: true }))
-      .toBeVisible()
-    await userEvent.fill(screen.getByLabelText('缓存命中 Token 数'), '4')
-    await userEvent.fill(screen.getByLabelText('缓存写入总 Token 数'), '6')
-    await userEvent.fill(
-      screen.getByLabelText('其中 12 小时缓存写入 Token 数'),
-      '2'
-    )
-    await expect
-      .element(screen.getByText('0.140026 积分', { exact: true }))
-      .toBeVisible()
-    await userEvent.fill(screen.getByLabelText('缓存命中 Token 数'), '5')
-    await expect
-      .element(screen.getByText('0.520027 积分', { exact: true }))
-      .toBeVisible()
-    await userEvent.fill(
-      screen.getByLabelText('其中 12 小时缓存写入 Token 数'),
-      '7'
-    )
-    await expect.element(screen.getByText('请输入有效的用量')).toBeVisible()
-  })
-
-  it('symptom: image size prices are missing in the marketplace and cost estimator', async () => {
-    const tier = (size: '1K' | '2K' | '4K', points: number) => ({
-      size,
-      rates: {
-        images: { numerator: `${points}000000000000000000`, denominator: '1' },
-      },
-    })
-    seedTieredModel('images', {
-      kind: 'image_size',
-      tiers: [tier('1K', 2), tier('2K', 5), tier('4K', 8)],
-    })
-    const { screen } = await renderApp('/models')
-    await expect.element(screen.getByText('Tiered model')).toBeVisible()
-    expect.soft(document.body.textContent).toContain('2.00–8.00 积分/张')
-    await userEvent.click(screen.getByRole('link', { name: /详情与 SDK/ }))
-    await expect.element(screen.getByText('实时成本估算器')).toBeVisible()
-    await expect
-      .element(screen.getByRole('heading', { name: '4K', exact: true }))
-      .toBeVisible()
-    await expect
-      .element(screen.getByText('8 积分 / 张', { exact: true }))
-      .toBeVisible()
-    await expect
-      .element(screen.getByText('2 积分', { exact: true }))
-      .toBeVisible()
-    await userEvent.fill(screen.getByLabelText('图像数量'), '3')
-    for (const [size, expected] of [
-      ['2K', '15 积分'],
-      ['4K', '24 积分'],
-      ['1K', '6 积分'],
-    ]) {
-      await userEvent.click(
-        screen.getByRole('button', { name: size, exact: true })
-      )
-      await expect
-        .element(screen.getByText(expected, { exact: true }))
-        .toBeVisible()
-    }
-  })
-
-  it('creates an API key with rpm/tpm/tags and reveals the one-time secret', async () => {
-    seedWorkspace()
-    const keyId = '50000000-0000-4000-8000-000000000001'
-    clientServer.on(`GET /billing-accounts/${acctId}/api-keys`, () => ({
-      body: { items: [] },
-    }))
-    clientServer.on(`POST /billing-accounts/${acctId}/api-keys`, () => ({
-      status: 201,
-      body: {
-        id: keyId,
-        billingAccountId: acctId,
-        name: 'My App Key',
-        keyPrefix: 'sk_live_99',
-        role: 'INVOKER',
-        allowedCidrs: [],
-        models: [],
-        operations: [],
-        rpm: 120,
-        tpm: 100000,
-        tags: ['prod'],
-        spendLimitAtoms: null,
-        spendLimitWindow: 'MONTHLY',
-        enabled: true,
-        expiresAt: null,
-        revokedAt: null,
-        syncStatus: 'SYNCED',
-        createdAt: '2026-12-01T00:00:00.000Z',
-        updatedAt: '2026-12-01T00:00:00.000Z',
-        key: 'sk_live_99_secret_once',
-      },
-    }))
-    const { screen } = await renderApp('/api-keys')
-    await userEvent.click(screen.getByRole('button', { name: '创建 API Key' }))
-    await userEvent.fill(screen.getByLabelText('密钥名称'), 'My App Key')
-    await userEvent.fill(
-      screen.getByLabelText('单键 RPM 限制（留空继承账户）'),
-      '120'
-    )
-    await userEvent.fill(screen.getByLabelText('归因标签（逗号分隔）'), 'prod')
-    await userEvent.click(screen.getByRole('button', { name: '创建密钥' }))
-    await expect
-      .element(screen.getByText('sk_live_99_secret_once', { exact: true }))
-      .toBeVisible()
-    expect(
-      clientServer.requestsTo(`POST /billing-accounts/${acctId}/api-keys`)[0]
-        ?.body
-    ).toMatchObject({ name: 'My App Key', rpm: 120, tags: ['prod'] })
-  })
-
-  it.each(
-    [0, 1, 2].flatMap((index) => [
-      { index, manual: '', expected: ['alpha', 'beta'] },
-      { index, manual: 'beta', expected: ['beta', 'alpha'] },
-      { index, manual: 'custom', expected: ['custom', 'alpha'] },
-    ])
-  )(
-    'symptom: an incompatible model at index $index changes the submitted Playground pair after editing "$manual"',
-    async ({ index, manual, expected }) => {
-      const models = ['alpha', 'beta']
-      models.splice(index, 0, 'image-only')
-      seedModelCatalog(models)
-      const prefs = `/billing-accounts/${acctId}/preferences`
-      clientServer.on(`PUT ${prefs}`, ({ body }) => ({
-        body: {
-          billing_account_id: acctId,
-          ...(body as Record<string, unknown>),
-        },
-      }))
-      const originalFetch = globalThis.fetch
-      const submitted: string[] = []
-      const stub = vi
-        .spyOn(globalThis, 'fetch')
-        .mockImplementation(async (input, init) => {
-          if (input !== `/api/v1/billing-accounts/${acctId}/playground/invoke`)
-            return originalFetch(input, init)
-          const { model } = await new Request(
-            new URL(input, location.origin),
-            init
-          ).json()
-          submitted.push(model)
-          return Response.json({
-            choices: [
-              { message: { role: 'assistant', content: `reply-${model}` } },
-            ],
-          })
-        })
-      try {
-        const { screen } = await renderApp('/playground')
-        await userEvent.click(
-          screen.getByRole('button', { name: '双模型对比' })
-        )
-        const first = screen.getByLabelText('模型 A', { exact: true })
-        await expect.element(first).toHaveValue('alpha')
-        await userEvent.fill(first, manual)
-        await userEvent.click(screen.getByLabelText('流式输出（SSE）'))
-        await userEvent.fill(screen.getByPlaceholder('预设名称'), 'Pair')
-        await userEvent.click(
-          screen.getByRole('button', { name: '保存', exact: true })
-        )
-        await vi.waitFor(() =>
-          expect(clientServer.requestsTo(`PUT ${prefs}`)).toHaveLength(1)
-        )
-        await userEvent.click(screen.getByRole('button', { name: '发送请求' }))
-        await expect.element(screen.getByText(/^reply-/).first()).toBeVisible()
-        await vi.waitFor(() => expect(submitted).toHaveLength(2))
-        expect({
-          submitted: [...submitted].sort(),
-          preset: clientServer.requestsTo(`PUT ${prefs}`)[0]?.body,
-        }).toMatchObject({
-          submitted: [...expected].sort(),
-          preset: { playground_presets: [{ model: expected[0] }] },
-        })
-        for (const model of expected)
-          await expect
-            .element(screen.getByText(`reply-${model}`, { exact: true }))
-            .toBeVisible()
-      } finally {
-        stub.mockRestore()
-      }
-    }
-  )
-
-  it('symptom: a catalog without a compatible Playground model silently chooses an image model for Chat', async () => {
-    seedModelCatalog(['image-only'])
-    const { screen } = await renderApp('/playground')
-    await expect
-      .element(screen.getByRole('combobox', { name: '选择在线模型' }))
-      .toBeVisible()
-    const model = screen.getByLabelText('模型', { exact: true })
-    await userEvent.fill(screen.getByPlaceholder('预设名称'), 'Custom')
-    const save = screen.getByRole('button', { name: '保存', exact: true })
-    await expect.element(model).toHaveValue('')
-    await expect.element(save).toBeDisabled()
-    await userEvent.fill(model, 'other-chat')
-    await expect.element(save).toBeEnabled()
-  })
-
-  it('invokes playground completion with top-level stream flag and saves temperature 0 preset', async () => {
-    seedWorkspace()
+describe('front-client v6 core portal flows', () => {
+  it('renders models marketplace with org currency pricing and detail estimator', async () => {
+    seedWorkspace('POINTS')
     clientServer.on('GET /models', () => ({
       body: {
         items: [
           {
-            name: 'gpt-4o',
-            display_name: 'GPT-4o',
-            provider_brand: 'OpenAI',
-            description: '',
+            id: modelId,
+            public_id: 'claude-sonnet-4',
+            display_name: 'Claude Sonnet 4',
+            provider_family: 'anthropic',
             capabilities: ['text'],
-            context_length: 128000,
+            context_window: 200000,
+            max_output_tokens: 8192,
+            enabled: true,
+            created_at: '2026-12-01T00:00:00.000Z',
+            available_routes: 2,
+            pricing: {
+              version: 3,
+              customer_rates_usd: { input: '3', output: '15' },
+              customer_rates_points: { input: '3000', output: '15000' },
+            },
+          },
+        ],
+      },
+    }))
+
+    const { screen } = await renderApp('/models')
+    await expect.element(screen.getByText('Claude Sonnet 4')).toBeVisible()
+    await expect.element(screen.getByText('3,000.00 pts / 1M')).toBeVisible()
+    await expect.element(screen.getByText('15,000.00 pts / 1M')).toBeVisible()
+
+    await userEvent.click(screen.getByRole('link', { name: /详情与 SDK/ }))
+    await expect.element(screen.getByText('费用估算器')).toBeVisible()
+    await expect.element(screen.getByText('600 pts')).toBeVisible()
+  })
+
+  it('creates an API key with spend limit and shows one-time secret dialog', async () => {
+    seedWorkspace('USD')
+    clientServer.on('GET /models', () => ({
+      body: {
+        items: [
+          {
+            id: modelId,
+            public_id: 'gpt-4o',
+            display_name: 'GPT-4o',
+            provider_family: 'openai',
+            capabilities: ['text'],
+            context_window: 128000,
             max_output_tokens: 16384,
-            operations: ['chat'],
-            tags: [],
+            enabled: true,
+            created_at: '2026-12-01T00:00:00.000Z',
+            available_routes: 1,
             pricing: null,
           },
         ],
-        total: 1,
       },
     }))
-    clientServer.on(`GET /billing-accounts/${acctId}/preferences`, () => ({
+    clientServer.on(`GET /orgs/${orgId}/api-keys`, () => ({
+      body: { items: [] },
+    }))
+    clientServer.on(`POST /orgs/${orgId}/api-keys`, () => ({
+      status: 201,
       body: {
-        billing_account_id: acctId,
-        default_provider_sort: 'default',
-        allowed_providers: [],
-        ignored_providers: [],
-        fallback_models: [],
-        zdr_only: false,
-        playground_presets: [],
-        gateway_synced: true,
-        updated_at: null,
+        api_key: {
+          id: '50000000-0000-4000-8000-000000000001',
+          organization_id: orgId,
+          created_by_user_id: testSession.user.id,
+          name: 'Backend Key',
+          key_prefix: 'sk_live_abc123',
+          allowed_models: null,
+          rpm_limit: 120,
+          tpm_limit: 500000,
+          max_concurrency: 10,
+          spend_limit_atoms: '25500000000',
+          spend_limit_window: 'MONTHLY',
+          enabled: true,
+          expires_at: null,
+          last_used_at: null,
+          created_at: '2026-12-01T00:00:00.000Z',
+        },
+        secret_key: 'sk_live_abc123_secret_once_value',
       },
     }))
-    clientServer.on(
-      `PUT /billing-accounts/${acctId}/preferences`,
-      ({ body }) => ({
-        body: {
-          billing_account_id: acctId,
-          default_provider_sort: 'default',
-          allowed_providers: [],
-          ignored_providers: [],
-          fallback_models: [],
-          zdr_only: false,
-          ...(body as Record<string, unknown>),
-          gateway_synced: true,
-          updated_at: '2026-12-03T00:00:00.000Z',
-        },
-      })
-    )
-    const { screen } = await renderApp('/playground')
-    await userEvent.click(screen.getByLabelText('流式输出（SSE）'))
-    await userEvent.clear(screen.getByLabelText('Temperature'))
-    await userEvent.fill(screen.getByLabelText('Temperature'), '0')
-    await userEvent.fill(screen.getByPlaceholder('预设名称'), 'ZeroTemp')
-    await userEvent.click(screen.getByRole('button', { name: '保存' }))
-    await vi.waitFor(() =>
-      expect(
-        clientServer.requestsTo(`PUT /billing-accounts/${acctId}/preferences`)
-      ).toHaveLength(1)
-    )
-    const savedPresets = (
-      clientServer.requestsTo(`PUT /billing-accounts/${acctId}/preferences`)[0]
-        ?.body as { playground_presets: { temperature: number }[] }
-    ).playground_presets
-    expect(savedPresets[0]?.temperature).toBe(0)
 
-    const calls: { body: unknown; authorization: string | null }[] = []
-    const invokePath = `/api/v1/billing-accounts/${acctId}/playground/invoke`
-    const nativeFetch = globalThis.fetch
-    const stub = vi
-      .spyOn(globalThis, 'fetch')
-      .mockImplementation(async (input, init) => {
-        if (input !== invokePath) return nativeFetch(input, init)
-        const request = new Request(new URL(invokePath, location.origin), init)
-        calls.push({
-          authorization: request.headers.get('authorization'),
-          body: await request.json(),
-        })
-        return Response.json({
-          choices: [
-            { message: { role: 'assistant', content: 'Gateway works!' } },
-          ],
-        })
-      })
-    try {
-      await userEvent.click(screen.getByRole('button', { name: '发送请求' }))
-      await expect
-        .element(screen.getByText('Gateway works!', { exact: true }))
-        .toBeVisible()
-      expect(calls).toEqual([
-        {
-          authorization: `Bearer ${testSession.accessToken}`,
-          body: {
-            protocol: 'chat',
-            model: 'gpt-4o',
-            stream: false,
-            body: expect.objectContaining({ stream: false, temperature: 0 }),
-          },
-        },
-      ])
-    } finally {
-      stub.mockRestore()
-    }
+    const { screen } = await renderApp('/keys')
+    await userEvent.click(screen.getByRole('button', { name: '创建 API Key' }))
+    await userEvent.fill(screen.getByLabelText('密钥名称'), 'Backend Key')
+    await userEvent.fill(
+      screen.getByLabelText('消费上限（USD，留空不限）'),
+      '25.5'
+    )
+    await userEvent.fill(screen.getByLabelText('RPM 限制（留空不限）'), '120')
+    await userEvent.fill(
+      screen.getByLabelText('TPM 限制（留空不限）'),
+      '500000'
+    )
+    await userEvent.fill(
+      screen.getByLabelText('最大并发数（留空继承组织）'),
+      '10'
+    )
+    await userEvent.click(screen.getByRole('button', { name: '创建密钥' }))
+
+    await expect
+      .element(screen.getByText('sk_live_abc123_secret_once_value'))
+      .toBeVisible()
+    expect(
+      clientServer.requestsTo(`POST /orgs/${orgId}/api-keys`)[0]?.body
+    ).toMatchObject({
+      name: 'Backend Key',
+      rpm_limit: 120,
+      tpm_limit: 500000,
+      max_concurrency: 10,
+      spend_limit_atoms: '25500000000',
+      spend_limit_window: 'MONTHLY',
+    })
   })
 
-  it.each([
-    {
-      label: 'OpenAI Chat (/v1/chat/completions)',
-      protocol: 'chat',
-      delta: (text: string) => ({ choices: [{ delta: { content: text } }] }),
-    },
-    {
-      label: 'OpenAI Responses (/v1/responses)',
-      protocol: 'responses',
-      delta: (text: string) => ({
-        type: 'response.output_text.delta',
-        delta: text,
-      }),
-    },
-    {
-      label: 'Anthropic Messages (/v1/messages)',
-      protocol: 'messages',
-      delta: (text: string) => ({
-        type: 'content_block_delta',
-        delta: { type: 'text_delta', text },
-      }),
-    },
-    {
-      label: 'Google Gemini (/v1beta/models/:model)',
-      protocol: 'gemini',
-      delta: (text: string) => ({
-        candidates: [{ content: { role: 'model', parts: [{ text }] } }],
-      }),
-    },
-  ])(
-    'renders $label streamed chunks and carries forward conversation history',
-    async ({ label, protocol, delta }) => {
-      seedPlayground()
-      const invokePath = `/api/v1/billing-accounts/${acctId}/playground/invoke`
-      const nativeFetch = globalThis.fetch
-      const calls: { body: unknown; authorization: string | null }[] = []
-      const stub = vi
-        .spyOn(globalThis, 'fetch')
-        .mockImplementation(async (input, init) => {
-          if (input !== invokePath) return nativeFetch(input, init)
-          const request = new Request(
-            new URL(invokePath, location.origin),
-            init
-          )
-          calls.push({
-            body: await request.json(),
-            authorization: request.headers.get('authorization'),
-          })
-          const fragments =
-            calls.length === 1 ? ['Total ', 'is 42'] : ['Confirmed ', '42']
-          const terminal = {
-            chat: '[DONE]',
-            responses: '{"type":"response.completed"}',
-            messages: '{"type":"message_stop"}',
-            gemini: '{"candidates":[{"finishReason":"STOP"}]}',
-          }[protocol]!
-          const sse =
-            fragments
-              .map((fragment) => `data: ${JSON.stringify(delta(fragment))}\n\n`)
-              .join('') + `data: ${terminal}\n\n`
-          return new Response(sse, {
-            headers: { 'content-type': 'text/event-stream' },
-          })
-        })
-      try {
-        const { screen } = await renderApp('/playground')
-        await userEvent.click(
-          screen.getByRole('combobox', { name: '协议 / 模态' })
-        )
-        await userEvent.click(screen.getByRole('option', { name: label }))
-        const prompt = screen.getByRole('textbox', { name: '用户输入' })
-        const send = screen.getByRole('button', { name: '发送请求' })
-        await userEvent.fill(prompt, 'Add 19 and 23')
-        await userEvent.click(send)
-        await expect
-          .element(screen.getByRole('button', { name: '清空对话（1 轮）' }))
-          .toBeVisible()
-        await expect
-          .element(screen.getByText('Total is 42', { exact: true }))
-          .toBeVisible()
-
-        await userEvent.fill(prompt, 'Confirm the previous total')
-        await userEvent.click(send)
-        await expect
-          .element(screen.getByRole('button', { name: '清空对话（2 轮）' }))
-          .toBeVisible()
-        await expect
-          .element(screen.getByText('Confirmed 42', { exact: true }))
-          .toBeVisible()
-
-        expect(calls).toHaveLength(2)
-        const conversation = [
-          { role: 'user', content: 'Add 19 and 23' },
-          { role: 'assistant', content: 'Total is 42' },
-          { role: 'user', content: 'Confirm the previous total' },
-        ]
-        const history =
-          protocol === 'gemini'
-            ? {
-                contents: [
-                  { role: 'user', parts: [{ text: 'Add 19 and 23' }] },
-                  { role: 'model', parts: [{ text: 'Total is 42' }] },
-                  {
-                    role: 'user',
-                    parts: [{ text: 'Confirm the previous total' }],
-                  },
-                ],
-              }
-            : {
-                [protocol === 'responses' ? 'input' : 'messages']: [
-                  ...(protocol === 'chat'
-                    ? [{ role: 'system', content: expect.any(String) }]
-                    : []),
-                  ...conversation,
-                ],
-              }
-        expect(calls[1]).toEqual({
-          authorization: `Bearer ${testSession.accessToken}`,
-          body: {
-            protocol,
-            model: 'gpt-4o',
-            stream: true,
-            body: expect.objectContaining({
-              ...(protocol === 'gemini' ? {} : { stream: true }),
-              ...history,
-            }),
-          },
-        })
-      } finally {
-        stub.mockRestore()
-      }
-    }
-  )
-
-  it('symptom: changing billing accounts forwards previous history and a manually entered key', async () => {
+  it('invokes v6 playground proxy with credentials: include and api_key', async () => {
     await setViewport(1280, 900)
-    seedPlayground()
-    const nextAccount = '30000000-0000-4000-8000-000000000002'
-    clientServer.on(`GET /orgs/${orgId}/billing-accounts`, () => ({
+    seedWorkspace('USD')
+    clientServer.on('GET /models', () => ({
       body: {
         items: [
-          { id: acctId, orgId, name: 'Default Wallet', currency: 'USD' },
-          { id: nextAccount, orgId, name: 'Second Wallet', currency: 'USD' },
+          {
+            id: modelId,
+            public_id: 'gpt-4o',
+            display_name: 'GPT-4o',
+            provider_family: 'openai',
+            capabilities: ['text'],
+            context_window: 128000,
+            max_output_tokens: 16384,
+            enabled: true,
+            created_at: '2026-12-01T00:00:00.000Z',
+            available_routes: 1,
+            pricing: null,
+          },
         ],
       },
     }))
-    const nativeFetch = globalThis.fetch
-    const calls: { path: string; body: unknown }[] = []
-    const stub = vi
-      .spyOn(globalThis, 'fetch')
-      .mockImplementation(async (path, init) => {
-        if (typeof path !== 'string' || !path.endsWith('/playground/invoke'))
-          return nativeFetch(path, init)
-        calls.push({ path, body: JSON.parse(String(init?.body)) })
-        return new Response(
-          'data: {"choices":[{"delta":{"content":"done"}}]}\n\ndata: [DONE]\n\n',
+    clientServer.on(`GET /orgs/${orgId}/api-keys`, () => ({
+      body: {
+        items: [
           {
-            headers: { 'content-type': 'text/event-stream' },
-          }
-        )
-      })
-    try {
-      const { screen } = await renderApp('/playground')
-      await userEvent.fill(
-        screen.getByPlaceholder('留空使用会话临时凭证'),
-        'sk_local_first'
-      )
-      await userEvent.fill(
-        screen.getByRole('textbox', { name: '用户输入' }),
-        'First account conversation'
-      )
-      await userEvent.click(screen.getByRole('button', { name: '发送请求' }))
-      await expect
-        .element(screen.getByRole('button', { name: '清空对话（1 轮）' }))
-        .toBeVisible()
-
-      await userEvent.click(
-        screen.getByText('Default Wallet (USD)', { exact: true })
-      )
-      await userEvent.click(
-        screen.getByRole('option', { name: 'Second Wallet (USD)' })
-      )
-      await userEvent.fill(
-        screen.getByRole('textbox', { name: '用户输入' }),
-        'Second account conversation'
-      )
-      await userEvent.click(screen.getByRole('button', { name: '发送请求' }))
-      await vi.waitFor(() => expect(calls).toHaveLength(2))
-      expect(calls[0]).toMatchObject({
-        path: `/api/v1/billing-accounts/${acctId}/playground/invoke`,
-        body: { api_key: 'sk_local_first' },
-      })
-      expect(calls[1]).toMatchObject({
-        path: `/api/v1/billing-accounts/${nextAccount}/playground/invoke`,
-        body: {
-          body: {
-            messages: [
-              { role: 'system', content: expect.any(String) },
-              { role: 'user', content: 'Second account conversation' },
-            ],
+            id: '50000000-0000-4000-8000-000000000001',
+            organization_id: orgId,
+            created_by_user_id: testSession.user.id,
+            name: 'PG Key',
+            key_prefix: 'sk_live_pg',
+            allowed_models: null,
+            rpm_limit: null,
+            tpm_limit: null,
+            max_concurrency: null,
+            spend_limit_atoms: null,
+            spend_limit_window: null,
+            enabled: true,
+            expires_at: null,
+            last_used_at: null,
+            created_at: '2026-12-01T00:00:00.000Z',
           },
-        },
-      })
-      expect(calls[1]?.body).not.toHaveProperty('api_key')
-    } finally {
-      stub.mockRestore()
-    }
-  })
-
-  it.each([
-    [
-      'OpenAI Chat',
-      { choices: [{ delta: { content: 'partial answer' } }] },
-      { error: { message: 'Failed during inference' } },
-    ],
-    [
-      'OpenAI Responses',
-      { type: 'response.output_text.delta', delta: 'partial answer' },
-      { type: 'error', message: 'Failed during inference' },
-    ],
-    [
-      'Anthropic Messages',
-      {
-        type: 'content_block_delta',
-        delta: { type: 'text_delta', text: 'partial answer' },
+        ],
       },
-      { type: 'error', error: { message: 'Failed during inference' } },
-    ],
-    [
-      'Google Gemini',
-      { candidates: [{ content: { parts: [{ text: 'partial answer' }] } }] },
-      { error: { code: 502, message: 'Failed during inference' } },
-    ],
-  ] as const)(
-    'symptom: %s Playground saves a failed partial answer as a completed turn',
-    async (label, delta, failure) => {
-      seedPlayground()
-      const nativeFetch = globalThis.fetch
-      const stub = vi
-        .spyOn(globalThis, 'fetch')
-        .mockImplementation(async (input, init) => {
-          if (
-            typeof input !== 'string' ||
-            !input.endsWith('/playground/invoke')
-          )
-            return nativeFetch(input, init)
-          const sse = `data: ${JSON.stringify(delta)}\r\n\r\ndata: ${JSON.stringify(failure)}\r\n\r\n`
-          return new Response(sse, {
-            headers: { 'content-type': 'text/event-stream' },
-          })
-        })
-      try {
-        const { screen } = await renderApp('/playground')
-        await userEvent.click(
-          screen.getByRole('combobox', { name: '协议 / 模态' })
-        )
-        await userEvent.click(
-          screen.getByRole('option', { name: new RegExp(label) })
-        )
-        await userEvent.click(screen.getByRole('button', { name: '发送请求' }))
-        await expect
-          .element(
-            screen.getByText('Failed during inference', { exact: true }),
-            { timeout: 1500 }
-          )
-          .toBeVisible()
-        await expect
-          .element(screen.getByText('partial answer', { exact: true }))
-          .toBeVisible()
-        await expect
-          .element(screen.getByRole('button', { name: '清空对话（1 轮）' }))
-          .not.toBeInTheDocument()
-      } finally {
-        stub.mockRestore()
-      }
-    }
-  )
+    }))
 
-  it('symptom: stopping an in-flight JSON inference leaves it running', async () => {
-    seedPlayground()
-    const path = `/api/v1/billing-accounts/${acctId}/playground/invoke`
+    const proxyPath = `/api/v1/orgs/${orgId}/playground/proxy`
+    const calls: { credentials?: RequestCredentials; body: unknown }[] = []
     const nativeFetch = globalThis.fetch
-    const requests: AbortSignal[] = []
-    let release!: () => void
-    const waiting = new Promise<Response>((resolve) => {
-      release = () => resolve(Response.json({}))
-    })
     const stub = vi
-      .spyOn(globalThis, 'fetch')
-      .mockImplementation((input, init) => {
-        if (input !== path) return nativeFetch(input, init)
-        if (!init?.signal)
-          throw new Error('Playground must forward the stop signal')
-        requests.push(init.signal)
-        init.signal.addEventListener('abort', release, { once: true })
-        return waiting
-      })
-    try {
-      const { screen } = await renderApp('/playground')
-      await userEvent.click(screen.getByLabelText('流式输出（SSE）'))
-      await userEvent.click(screen.getByRole('button', { name: '发送请求' }))
-      await vi.waitFor(() => expect(requests).toHaveLength(1))
-      await userEvent.click(screen.getByRole('button', { name: '停止' }))
-      expect(requests[0]?.aborted).toBe(true)
-      await expect
-        .element(screen.getByRole('button', { name: '发送请求' }))
-        .toBeEnabled()
-      await expect.element(screen.getByRole('alert')).not.toBeInTheDocument()
-    } finally {
-      release()
-      stub.mockRestore()
-    }
-  })
-
-  it('symptom: a model that only supports embeddings advertises Chat SDK examples', async () => {
-    seedWorkspace()
-    const model = {
-      name: 'embedding-model',
-      display_name: 'Embedding fixture',
-      provider_brand: 'OpenAI',
-      description: '',
-      capabilities: ['embedding'],
-      context_length: null,
-      max_output_tokens: null,
-      operations: ['embeddings'],
-      tags: [],
-      pricing: null,
-      pricing_by_operation: {},
-      sdk_snippets: {},
-    }
-    clientServer.on('GET /models/embedding-model', () => ({ body: model }))
-    clientServer.on('GET /meta', () => ({
-      body: { gateway_public_url: 'https://api.stg.test' },
-    }))
-    const { screen } = await renderApp('/models/embedding-model')
-    await expect
-      .element(screen.getByRole('tab', { name: 'Embeddings', exact: true }))
-      .toBeVisible()
-    expect(screen.getByRole('tab').elements()).toHaveLength(1)
-    await expect
-      .element(screen.getByRole('link', { name: '在 Playground 中试用' }))
-      .not.toBeInTheDocument()
-    await expect
-      .element(screen.getByText(/https:\/\/api\.stg\.test\/v1\/embeddings/))
-      .toBeVisible()
-  })
-
-  it('symptom: exporting charges drops the active request ID filter', async () => {
-    seedWorkspace()
-    const requestId = '70000000-0000-4000-8000-000000000001'
-    const exportPath = `GET /billing-accounts/${acctId}/export`
-    clientServer.on(`GET /billing-accounts/${acctId}/charges`, () => ({
-      body: { items: [] },
-    }))
-    clientServer.on(exportPath, () => ({ body: 'request_id\n' + requestId }))
-    const clickDownload = vi
-      .spyOn(HTMLAnchorElement.prototype, 'click')
-      .mockImplementation(() => {})
-    try {
-      const { screen } = await renderApp('/billing')
-      await userEvent.fill(
-        screen.getByPlaceholder('按请求 ID 精准过滤…'),
-        requestId
-      )
-      await userEvent.click(
-        screen.getByRole('button', { name: '导出消费 CSV' })
-      )
-      await vi.waitFor(() => expect(clickDownload).toHaveBeenCalledOnce())
-      expect(clientServer.requestsTo(exportPath)).toEqual([
-        expect.objectContaining({
-          params: { type: 'charges', request_id: requestId },
-        }),
-      ])
-    } finally {
-      clickDownload.mockRestore()
-    }
-  })
-
-  it('symptom: a streaming Playground request retries with the next login after a late 401', async () => {
-    seedWorkspace()
-    let signalStarted = () => {}
-    let releaseResponse = () => {}
-    const started = new Promise<void>((resolve) => {
-      signalStarted = resolve
-    })
-    const released = new Promise<void>((resolve) => {
-      releaseResponse = resolve
-    })
-    const sent: (string | null)[] = []
-    const fetchOriginal = globalThis.fetch
-    const fetchMock = vi
       .spyOn(globalThis, 'fetch')
       .mockImplementation(async (input, init) => {
-        if (
-          typeof input !== 'string' ||
-          !input.endsWith('/playground/invoke')
-        ) {
-          return fetchOriginal(input, init)
-        }
-        sent.push(new Headers(init?.headers).get('authorization'))
-        if (sent.length === 1) {
-          signalStarted()
-          await released
-          return Response.json(
-            { error: { code: 'unauthorized' } },
-            { status: 401 }
-          )
-        }
-        return new Response('data: [DONE]\n\n')
+        if (input !== proxyPath) return nativeFetch(input, init)
+        calls.push({
+          credentials: init?.credentials,
+          body: typeof init?.body === 'string' ? JSON.parse(init.body) : null,
+        })
+        return Response.json(
+          {
+            choices: [
+              {
+                message: { role: 'assistant', content: 'Hello from v6 proxy' },
+              },
+            ],
+          },
+          { headers: { 'x-playground-latency-ms': '42' } }
+        )
       })
+
     try {
       const { screen } = await renderApp('/playground')
-      await userEvent.fill(screen.getByLabelText('模型'), 'gpt-test')
+      await userEvent.fill(
+        screen.getByLabelText('组织 API Key（必填）'),
+        'sk_live_test_key_123'
+      )
+      await userEvent.click(screen.getByLabelText('流式输出（SSE）'))
       await userEvent.click(screen.getByRole('button', { name: '发送请求' }))
-      await started
-      useAuthStore.getState().setSession({
-        ...testSession,
-        loginId: 'next-stream-login',
-        accessToken: 'next-stream-token',
-        refreshToken: 'next-stream-refresh',
-      })
-      releaseResponse()
+
       await expect
-        .element(screen.getByRole('button', { name: '发送请求' }))
-        .toBeEnabled()
-      expect(sent).toEqual([`Bearer ${testSession.accessToken}`])
+        .element(screen.getByText('Hello from v6 proxy'))
+        .toBeVisible()
+      expect(calls).toHaveLength(1)
+      expect(calls[0]?.credentials).toBe('include')
+      expect(calls[0]?.body).toMatchObject({
+        protocol: 'chat',
+        model: 'gpt-4o',
+        stream: false,
+        api_key: 'sk_live_test_key_123',
+      })
     } finally {
-      releaseResponse()
-      fetchMock.mockRestore()
+      stub.mockRestore()
     }
   })
 
-  it('saves routing preferences and displays Gateway synced badge on /preferences', async () => {
-    seedWorkspace()
-    clientServer.on(`GET /billing-accounts/${acctId}/preferences`, () => ({
+  it('creates an organization with locked POINTS currency and invites a member', async () => {
+    seedWorkspace('USD')
+    clientServer.on(`GET /orgs/${orgId}`, () => ({
       body: {
-        billing_account_id: acctId,
-        default_provider_sort: 'default',
-        allowed_providers: [],
-        ignored_providers: [],
-        fallback_models: [],
-        zdr_only: false,
-        playground_presets: [],
-        gateway_synced: true,
-        updated_at: null,
+        organization: {
+          id: orgId,
+          name: 'Alice Personal',
+          slug: 'personal-alice',
+          kind: 'PERSONAL',
+          settlement_currency: 'USD',
+          referral_code: 'REF-ALICE',
+          referred_by_org_id: null,
+          min_balance_atoms: '0',
+          max_concurrency: 20,
+          disabled: false,
+          created_at: '2026-12-01T00:00:00.000Z',
+        },
+        role: 'OWNER',
       },
     }))
-    clientServer.on(
-      `PUT /billing-accounts/${acctId}/preferences`,
-      ({ body }) => ({
-        body: {
-          billing_account_id: acctId,
-          ...(body as Record<string, unknown>),
-          playground_presets: [],
-          gateway_synced: true,
-          updated_at: '2026-12-03T00:00:00.000Z',
+    clientServer.on(`GET /orgs/${orgId}/members`, () => ({
+      body: {
+        items: [
+          {
+            organization_id: orgId,
+            user_id: testSession.user.id,
+            role: 'OWNER',
+            email: testSession.user.email,
+            name: testSession.user.name,
+            created_at: '2026-12-01T00:00:00.000Z',
+          },
+        ],
+      },
+    }))
+    clientServer.on(`GET /orgs/${orgId}/invitations`, () => ({
+      body: { items: [] },
+    }))
+    clientServer.on('POST /orgs', () => ({
+      status: 201,
+      body: {
+        organization: {
+          id: '20000000-0000-4000-8000-000000000002',
+          name: 'Team Points',
+          slug: 'team-points',
+          kind: 'TEAM',
+          settlement_currency: 'POINTS',
+          referral_code: 'REF-TEAM',
+          referred_by_org_id: null,
+          min_balance_atoms: '0',
+          max_concurrency: 20,
+          disabled: false,
+          created_at: '2026-12-20T00:00:00.000Z',
         },
-      })
+      },
+    }))
+    clientServer.on(`POST /orgs/${orgId}/invitations`, () => ({
+      status: 201,
+      body: {
+        invitation: {
+          id: '90000000-0000-4000-8000-000000000001',
+          organization_id: orgId,
+          invited_by_user_id: testSession.user.id,
+          email: 'teammate@example.test',
+          role: 'ADMIN',
+          expires_at: '2026-12-27T00:00:00.000Z',
+          accepted_at: null,
+          created_at: '2026-12-20T00:00:00.000Z',
+        },
+        token: 'invite_secret_token_1234567890',
+      },
+    }))
+
+    const { screen } = await renderApp('/organization')
+    await expect.element(screen.getByText('创建后不可修改')).toBeVisible()
+
+    await userEvent.click(screen.getByRole('button', { name: '邀请成员' }))
+    await userEvent.fill(
+      screen.getByLabelText('受邀邮箱'),
+      'teammate@example.test'
     )
-    const { screen } = await renderApp('/preferences')
-    await expect.element(screen.getByText('已同步至网关实时生效')).toBeVisible()
+    await userEvent.click(screen.getByRole('button', { name: '生成邀请' }))
+    await expect
+      .element(screen.getByText(/\/join\?token=invite_secret_token_1234567890/))
+      .toBeVisible()
+
+    const main = screen.getByRole('main')
+    await userEvent.click(main.getByRole('button', { name: '新建组织' }))
+    const dialog = screen.getByRole('dialog', { name: '创建新组织' })
+    await userEvent.fill(dialog.getByLabelText('组织名称'), 'Team Points')
     await userEvent.click(
-      screen.getByLabelText('仅使用零数据留存（Zero Data Retention）端点')
+      dialog.getByRole('combobox', { name: '结算币种（创建后锁定）' })
     )
     await userEvent.click(
-      screen.getByRole('button', { name: '保存并同步至网关' })
+      screen.getByRole('option', { name: 'POINTS（积分 · 6 位小数）' })
     )
+    await userEvent.click(dialog.getByRole('button', { name: '创建组织' }))
+
+    await vi.waitFor(() =>
+      expect(clientServer.requestsTo('POST /orgs')).toHaveLength(1)
+    )
+    expect(clientServer.requestsTo('POST /orgs')[0]?.body).toEqual({
+      name: 'Team Points',
+      settlement_currency: 'POINTS',
+    })
+  })
+
+  it('loads usage rollups, keyset-paginated usage charges, and exports usage CSV', async () => {
+    seedWorkspace('USD')
+    clientServer.on('GET /models', () => ({
+      body: {
+        items: [
+          {
+            id: modelId,
+            public_id: 'gpt-4o',
+            display_name: 'GPT-4o',
+            provider_family: 'openai',
+            capabilities: ['text'],
+            context_window: 128000,
+            max_output_tokens: 16384,
+            enabled: true,
+            created_at: '2026-12-01T00:00:00.000Z',
+            available_routes: 1,
+            pricing: null,
+          },
+        ],
+      },
+    }))
+    clientServer.on(`GET /orgs/${orgId}/api-keys`, () => ({
+      body: { items: [] },
+    }))
+    clientServer.on(`GET /orgs/${orgId}/usage/summary`, () => ({
+      body: {
+        from: '2026-11-21',
+        to: '2026-12-21',
+        items: [
+          {
+            day: '2026-12-20',
+            organization_id: orgId,
+            api_key_id: '50000000-0000-4000-8000-000000000001',
+            model_id: modelId,
+            channel_id: '60000000-0000-4000-8000-000000000001',
+            customer_currency: 'USD',
+            request_count: '12',
+            error_count: '1',
+            input_tokens: '12000',
+            output_tokens: '3000',
+            cache_read_tokens: '0',
+            reasoning_tokens: '0',
+            customer_cost_atoms: '3500000000',
+            refunded_atoms: '500000000',
+            supplier_cost_usd_atoms: '2000000000',
+          },
+        ],
+        totals: {
+          request_count: '12',
+          error_count: '1',
+          input_tokens: '12000',
+          output_tokens: '3000',
+          customer_cost_atoms: '3500000000',
+          refunded_atoms: '500000000',
+          net_cost_atoms: '3000000000',
+        },
+      },
+    }))
+    clientServer.on(`GET /orgs/${orgId}/usage`, ({ params }) => ({
+      body: params.before_id
+        ? {
+            items: [
+              {
+                id: '91000000-0000-4000-8000-000000000002',
+                request_id: '92000000-0000-4000-8000-000000000002',
+                created_at: '2026-12-19T08:00:00.000Z',
+                organization_id: orgId,
+                api_key_id: null,
+                model_id: modelId,
+                channel_id: null,
+                channel_key_id: null,
+                operation: 'chat',
+                status: 'SETTLED',
+                input_tokens: '200',
+                output_tokens: '50',
+                cache_read_tokens: '0',
+                cache_write_5m_tokens: '0',
+                cache_write_1h_tokens: '0',
+                reasoning_tokens: '0',
+                media_units: '0',
+                customer_currency: 'USD',
+                customer_cost_atoms: '100000000',
+                sub_deducted_atoms: '0',
+                grant_deducted_atoms: '0',
+                cash_deducted_atoms: '100000000',
+                refunded_atoms: '0',
+                supplier_cost_usd_atoms: '50000000',
+                fx_rate_snapshot: null,
+                latency_ms: 210,
+                ttft_ms: 80,
+                error_code: null,
+              },
+            ],
+            next_cursor: null,
+          }
+        : {
+            items: [
+              {
+                id: '91000000-0000-4000-8000-000000000001',
+                request_id: '92000000-0000-4000-8000-000000000001',
+                created_at: '2026-12-20T10:00:00.000Z',
+                organization_id: orgId,
+                api_key_id: null,
+                model_id: modelId,
+                channel_id: null,
+                channel_key_id: null,
+                operation: 'chat',
+                status: 'SETTLED',
+                input_tokens: '1000',
+                output_tokens: '250',
+                cache_read_tokens: '0',
+                cache_write_5m_tokens: '0',
+                cache_write_1h_tokens: '0',
+                reasoning_tokens: '0',
+                media_units: '0',
+                customer_currency: 'USD',
+                customer_cost_atoms: '500000000',
+                sub_deducted_atoms: '500000000',
+                grant_deducted_atoms: '0',
+                cash_deducted_atoms: '0',
+                refunded_atoms: '0',
+                supplier_cost_usd_atoms: '250000000',
+                fx_rate_snapshot: null,
+                latency_ms: 340,
+                ttft_ms: 95,
+                error_code: null,
+              },
+            ],
+            next_cursor: {
+              before_created_at: '2026-12-20T10:00:00.000Z',
+              before_id: '91000000-0000-4000-8000-000000000001',
+            },
+          },
+    }))
+    clientServer.on(`GET /orgs/${orgId}/usage/export.csv`, () => ({
+      body: 'id,request_id\r\n1,2\r\n',
+    }))
+
+    const { screen } = await renderApp('/usage')
+    await expect.element(screen.getByText('$3.00').first()).toBeVisible()
+    await expect
+      .element(screen.getByText('92000000-0000-4000-8000-000000000001'))
+      .toBeVisible()
+
+    await userEvent.click(screen.getByRole('button', { name: '加载更多记录' }))
+    await expect
+      .element(screen.getByText('92000000-0000-4000-8000-000000000002'))
+      .toBeVisible()
+
+    await userEvent.click(screen.getByRole('button', { name: '导出用量 CSV' }))
     await vi.waitFor(() =>
       expect(
-        clientServer.requestsTo(`PUT /billing-accounts/${acctId}/preferences`)
+        clientServer.requestsTo(`GET /orgs/${orgId}/usage/export.csv`)
       ).toHaveLength(1)
     )
     expect(
-      clientServer.requestsTo(`PUT /billing-accounts/${acctId}/preferences`)[0]
-        .body
-    ).toMatchObject({ zdr_only: true })
+      clientServer.requestsTo(`GET /orgs/${orgId}/usage/export.csv`)[0]
+        ?.withCredentials
+    ).toBe(true)
   })
 })

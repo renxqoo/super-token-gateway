@@ -1,10 +1,24 @@
+import { z } from 'zod'
 import { createFileRoute, redirect } from '@tanstack/react-router'
 import { useAuthStore } from '@/stores/auth-store'
+import { safeRedirect } from '@/lib/safe-redirect'
 import { RegisterPage } from '@/features/auth/auth-pages'
 
 export const Route = createFileRoute('/(auth)/register')({
-  beforeLoad: () => {
-    if (useAuthStore.getState().session) throw redirect({ to: '/' })
+  validateSearch: z.object({
+    redirect: z.string().optional().catch(undefined),
+    referral_code: z.string().optional().catch(undefined),
+    ref: z.string().optional().catch(undefined),
+  }),
+  beforeLoad: ({ search }) => {
+    if (useAuthStore.getState().session) {
+      throw redirect({ to: safeRedirect(search.redirect) })
+    }
   },
-  component: RegisterPage,
+  component: function RegisterRoute() {
+    const { redirect: target, referral_code, ref } = Route.useSearch()
+    return (
+      <RegisterPage redirect={target} referralCode={referral_code ?? ref} />
+    )
+  },
 })

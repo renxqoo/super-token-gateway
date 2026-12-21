@@ -2,13 +2,14 @@ import { useId, useMemo, useState } from 'react'
 import {
   dailyUsageBuckets,
   hourlyUsageBuckets,
-  usageBucketLayout,
   sumUsageTokenCounts,
   totalUsageTokens,
+  usageBucketLayout,
+  type SettlementCurrency,
 } from '@gateway/kernel'
-import { type UsageTimeseriesPoint } from '@/api/billing'
+import { type UsageChartPoint } from '@/api/billing'
 import { formatDateTime } from '@/lib/datetime'
-import { atomsToDecimal } from '@/lib/money'
+import { atomsToDecimal, formatCurrencyAtoms } from '@/lib/money'
 import { cn } from '@/lib/utils'
 
 type ChartMetric = 'spend' | 'requests' | 'tokens'
@@ -19,29 +20,38 @@ const labels: Record<ChartMetric, string> = {
   tokens: 'Token 用量',
 }
 
-function pointMetric(point: UsageTimeseriesPoint, metric: ChartMetric) {
+function pointMetric(
+  point: UsageChartPoint,
+  metric: ChartMetric,
+  currency: SettlementCurrency
+) {
   if (metric === 'requests') return point.request_count
   if (metric === 'tokens') return Number(totalUsageTokens(point))
-  const value = Number(point.customer_decimal)
+  const value = Number(atomsToDecimal(point.customer_atoms, currency))
   return Number.isFinite(value) ? value : 0
 }
 
 function formatValue(
-  point: UsageTimeseriesPoint,
+  point: UsageChartPoint,
   metric: ChartMetric,
-  currency: string
+  currency: SettlementCurrency
 ) {
-  if (metric === 'spend')
-    return atomsToDecimal(point.customer_atoms) + ' ' + currency
-  if (metric === 'tokens')
+  if (metric === 'spend') {
+    return formatCurrencyAtoms(point.customer_atoms, currency, {
+      minDecimals: 0,
+    })
+  }
+  if (metric === 'tokens') {
     return totalUsageTokens(point).toLocaleString('zh-CN')
+  }
   return point.request_count.toLocaleString('zh-CN')
 }
 
 function combineUsage(
-  left: UsageTimeseriesPoint,
-  right: UsageTimeseriesPoint
-): UsageTimeseriesPoint {
+  left: UsageChartPoint,
+  right: UsageChartPoint,
+  currency: SettlementCurrency
+): UsageChartPoint {
   const customer_atoms = (
     BigInt(left.customer_atoms) + BigInt(right.customer_atoms)
   ).toString()
@@ -49,7 +59,7 @@ function combineUsage(
     ...left,
     ...sumUsageTokenCounts(left, right),
     customer_atoms,
-    customer_decimal: atomsToDecimal(customer_atoms),
+    customer_decimal: atomsToDecimal(customer_atoms, currency),
     request_count: left.request_count + right.request_count,
   }
 }
@@ -145,7 +155,7 @@ function buildMonotonePath(
   return d
 }
 
-function emptyPoint(bucket: string): UsageTimeseriesPoint {
+function emptyPoint(bucket: string): UsageChartPoint {
   return {
     bucket,
     request_count: 0,
@@ -159,9 +169,10 @@ function emptyPoint(bucket: string): UsageTimeseriesPoint {
 }
 
 function buildContinuousSeries(
-  items: UsageTimeseriesPoint[],
-  granularity: 'day' | 'hour'
-): { points: UsageTimeseriesPoint[]; singleLocalDay: boolean } {
+  items: UsageChartPoint[],
+  granularity: 'day' | 'hour',
+  currency: SettlementCurrency
+): { points: UsageChartPoint[]; singleLocalDay: boolean } {
   const { buckets, singleLocalDay } =
     granularity === 'hour'
       ? hourlyUsageBuckets(items)
@@ -170,7 +181,12 @@ function buildContinuousSeries(
   const points = buckets.map(({ bucket, entries }) => {
     const first = entries[0]
     if (!first) return emptyPoint(bucket)
-    return entries.slice(1).reduce(combineUsage, { ...first, bucket })
+    return entries
+      .slice(1)
+      .reduce((acc, next) => combineUsage(acc, next, currency), {
+        ...first,
+        bucket,
+      })
   })
   return { points, singleLocalDay }
 }
@@ -190,8 +206,8 @@ export function UsageChart({
   currency,
   granularity,
 }: {
-  items: UsageTimeseriesPoint[]
-  currency: string
+  items: UsageChartPoint[]
+  currency: SettlementCurrency
   granularity: 'day' | 'hour'
 }) {
   const [metric, setMetric] = useState<ChartMetric>('spend')
@@ -199,8 +215,8 @@ export function UsageChart({
   const gradientId = useId().replace(/:/g, '')
 
   const { points, singleLocalDay } = useMemo(
-    () => buildContinuousSeries(items, granularity),
-    [items, granularity]
+    () => buildContinuousSeries(items, granularity, currency),
+    [items, granularity, currency]
   )
 
   if (items.length === 0) {
@@ -211,11 +227,14 @@ export function UsageChart({
     )
   }
 
-  const values = points.map((point) => pointMetric(point, metric))
+  const values = points.map((point) => pointMetric(point, metric, currency))
   const rawMax = Math.max(...values, 0)
   const yMax = niceAxisMax(rawMax, metric)
   const total = formatValue(
-    items.reduce(combineUsage, emptyPoint('')),
+    items.reduce(
+      (acc, next) => combineUsage(acc, next, currency),
+      emptyPoint('')
+    ),
     metric,
     currency
   )

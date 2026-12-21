@@ -9,22 +9,30 @@ type ApiErrorInfo = {
 
 const codeMessages: Record<string, string> = {
   invalid_credentials: '邮箱或密码错误',
-  invalid_password: '当前密码不正确',
-  too_many_attempts: '尝试次数过多，请稍后再试',
-  email_exists: '该邮箱已有账号',
-  mail_unavailable: '邮件服务未配置或暂不可用',
-  gateway_unavailable: '网关暂不可用',
-  gateway_incompatible_api: '网关与控制台版本不匹配，请联系管理员更新服务',
-  gateway_timeout: '网关响应超时',
-  invalid_refresh_token: '登录已过期，请重新登录',
-  account_suspended: '账号已停用',
-  last_owner: '企业必须保留至少一名可用的所有者',
-  last_platform_admin: '平台必须保留至少一名可用的管理员',
-  activation_required: '该用户尚未激活账号，不能修改状态',
-  channel_secret_pending: '渠道密钥尚未同步，请重新填写 API Key 后提交',
-  stale_revision: '数据已被更新，请刷新后重试',
-  currency_mismatch: '币种与计费账户不一致',
-  payment_amount_out_of_range: '充值金额超出允许范围，请刷新后重新填写',
+  email_already_registered: '该邮箱已注册',
+  invalid_referral_code: '邀请码无效',
+  account_disabled: '账号已被停用',
+  unauthorized: '登录状态已失效，请重新登录',
+  forbidden: '当前组织权限不足',
+  csrf_forbidden: '来源校验未通过，请刷新页面重试',
+  immutable_field: '结算币种在组织创建后已锁定，不可修改',
+  api_key_revoked: '已吊销的 API Key 不可重新启用',
+  api_key_not_found: '未找到该 API Key',
+  invalid_api_key: 'API Key 无效、已停用或不属于当前组织',
+  gateway_unreachable: '无法连接到推理网关，请稍后重试',
+  cannot_demote_sole_owner: '组织必须保留至少一名所有者',
+  cannot_remove_sole_owner: '无法移除组织的唯一所有者',
+  invitation_not_found: '邀请令牌无效或不存在',
+  invitation_expired: '该邀请已过期',
+  invitation_already_accepted: '该邀请已被接受',
+  redeem_code_not_found: '兑换码不存在',
+  redeem_code_expired: '兑换码已过期',
+  redeem_code_exhausted: '兑换码使用次数已用尽',
+  redeem_code_already_claimed: '当前组织已领取过该兑换码',
+  currency_mismatch: '结算币种与当前组织不匹配',
+  oauth_provider_unconfigured: '该第三方登录方式暂未配置',
+  oauth_unverified_email: '第三方账号缺少已验证的邮箱',
+  invalid_date_range: '查询时间范围无效',
 }
 
 function readErrorBody(data: unknown) {
@@ -50,7 +58,15 @@ export function describeError(error: unknown): ApiErrorInfo {
     }
   }
   const status = error.response?.status ?? null
-  const body = readErrorBody(error.response?.data)
+  let rawData: unknown = error.response?.data
+  if (typeof rawData === 'string') {
+    try {
+      rawData = JSON.parse(rawData)
+    } catch {
+      rawData = undefined
+    }
+  }
+  const body = readErrorBody(rawData)
   const code = body?.code ?? null
   const fallback =
     status === null ? '无法连接到服务器' : `请求失败（HTTP ${status}）`
@@ -58,7 +74,6 @@ export function describeError(error: unknown): ApiErrorInfo {
     status,
     code,
     message: (code && codeMessages[code]) || body?.message || fallback,
-    outcomeUnknown:
-      status === null || (status >= 500 && code !== 'mail_unavailable'),
+    outcomeUnknown: status === null || status >= 500,
   }
 }

@@ -1,152 +1,90 @@
 import axios, {
   AxiosError,
-  CanceledError,
   type AxiosAdapter,
   type AxiosRequestConfig,
   type AxiosResponse,
-  type InternalAxiosRequestConfig,
 } from 'axios'
-import {
-  isRejectedConsoleSession,
-  postPlaygroundRequest,
-} from '@gateway/contracts/public-inference'
-import { type ClientSession } from '@/stores/auth-store'
-
-export type SessionResponse = {
-  user: ClientSession['user']
-  session_id: string
-  access_token: string
-  refresh_token: string
-  expires_at: string
-  refresh_expires_at: string
-}
+import { isRejectedConsoleSession } from '@gateway/contracts/public-inference'
 
 export type WriteResult<T> = { data: T; pending: boolean }
 
-type SessionAccess = {
-  get: () => ClientSession | null
-  set: (session: ClientSession) => void
-  clear: () => void
-}
-
 type HttpOptions = {
   baseURL: string
-  session: SessionAccess
+  onUnauthorized?: () => void
   adapter?: AxiosAdapter
 }
 
-type RetriableConfig = InternalAxiosRequestConfig & {
-  loginId?: string
-  sentToken?: string
-  retried?: boolean
-}
-
-const publicPaths = [
+const unauthenticatedPaths = new Set([
   '/auth/login',
   '/auth/register',
-  '/auth/refresh',
-  '/auth/user-invitations/preview',
-  '/auth/user-invitations/accept',
-  '/meta',
-]
+  '/auth/me',
+  '/auth/oauth/providers',
+])
 
-export function toSession(response: SessionResponse): ClientSession {
-  return {
-    loginId: response.session_id,
-    accessToken: response.access_token,
-    refreshToken: response.refresh_token,
-    user: response.user,
+export async function postPlaygroundRequest(
+  url: string,
+  body: unknown,
+  signal: AbortSignal,
+  onUnauthorized?: () => void
+): Promise<Response> {
+  signal.throwIfAborted()
+  const response = await fetch(url, {
+    method: 'POST',
+    credentials: 'include',
+    headers: {
+      'content-type': 'application/json',
+    },
+    body: JSON.stringify(body),
+    signal,
+  })
+  if (
+    response.status === 401 &&
+    !response.headers.has('x-playground-latency-ms')
+  ) {
+    const payload: unknown = await response
+      .clone()
+      .json()
+      .catch(() => undefined)
+    if (isRejectedConsoleSession(response.status, payload, false)) {
+      onUnauthorized?.()
+    }
   }
+  return response
 }
 
-export function createHttp({ baseURL, session, adapter }: HttpOptions) {
+export function createHttp({ baseURL, onUnauthorized, adapter }: HttpOptions) {
   const client = axios.create({
     baseURL,
     timeout: 60_000,
+    withCredentials: true,
     ...(adapter ? { adapter } : {}),
-  })
-  let refreshing: { loginId: string; token: Promise<string | null> } | null =
-    null
-
-  function assertCurrentLogin(loginId: string | undefined) {
-    if (loginId && session.get()?.loginId !== loginId) {
-      throw new CanceledError('Login changed')
-    }
-  }
-
-  async function rotate(current: ClientSession) {
-    const stillCurrent = () => {
-      const active = session.get()
-      return (
-        active?.loginId === current.loginId &&
-        active.refreshToken === current.refreshToken
-      )
-    }
-    try {
-      const { data } = await client.post<SessionResponse>('/auth/refresh', {
-        refresh_token: current.refreshToken,
-      })
-      if (!stillCurrent()) return null
-      session.set({ ...toSession(data), loginId: current.loginId })
-      return data.access_token
-    } catch (error) {
-      const status =
-        error instanceof AxiosError ? error.response?.status : undefined
-      if (status !== 400 && status !== 401 && status !== 403) throw error
-      if (stillCurrent()) session.clear()
-      return null
-    }
-  }
-
-  function renewToken(loginId: string, rejectedToken: string) {
-    const current = session.get()
-    if (current?.loginId !== loginId) return Promise.resolve(null)
-    if (current.accessToken !== rejectedToken)
-      return Promise.resolve(current.accessToken)
-    if (refreshing?.loginId === loginId) return refreshing.token
-    const token = rotate(current).finally(() => {
-      if (refreshing?.token === token) refreshing = null
-    })
-    refreshing = { loginId, token }
-    return token
-  }
-
-  client.interceptors.request.use((config: RetriableConfig) => {
-    assertCurrentLogin(config.loginId)
-    const current = session.get()
-    if (current && !publicPaths.includes(config.url ?? '')) {
-      config.headers.set('Authorization', `Bearer ${current.accessToken}`)
-      config.loginId = current.loginId
-      config.sentToken = current.accessToken
-    }
-    return config
   })
 
   client.interceptors.response.use(
-    (response) => {
-      assertCurrentLogin((response.config as RetriableConfig).loginId)
-      return response
-    },
-    async (error: unknown) => {
-      if (
-        !(error instanceof AxiosError) ||
-        !isRejectedConsoleSession(
-          error.response?.status,
-          error.response?.data,
-          error.response?.headers['x-playground-latency-ms'] !== undefined
-        )
-      )
-        throw error
-      const config = error.config as RetriableConfig | undefined
-      if (!config?.loginId || !config.sentToken) throw error
-      assertCurrentLogin(config.loginId)
-      if (config.retried) {
-        if (session.get()?.accessToken === config.sentToken) session.clear()
-        throw error
+    (response) => response,
+    (error: unknown) => {
+      if (error instanceof AxiosError) {
+        let responseData: unknown = error.response?.data
+        if (typeof responseData === 'string') {
+          try {
+            responseData = JSON.parse(responseData)
+          } catch {
+            responseData = error.response?.data
+          }
+        }
+        const requestPath = error.config?.url ?? ''
+        if (
+          !unauthenticatedPaths.has(requestPath) &&
+          isRejectedConsoleSession(
+            error.response?.status,
+            responseData,
+            error.response?.headers['x-playground-latency-ms'] !== undefined
+          )
+        ) {
+          onUnauthorized?.()
+        }
       }
-      const token = await renewToken(config.loginId, config.sentToken)
-      if (!token) throw error
-      return client.request({ ...config, retried: true } as AxiosRequestConfig)
+      return Promise.reject(error)
     }
   )
 
@@ -156,22 +94,11 @@ export function createHttp({ baseURL, session, adapter }: HttpOptions) {
 
   return {
     postPlayground(url: string, body: unknown, signal: AbortSignal) {
-      const current = session.get()
-      const loginId = current?.loginId
       return postPlaygroundRequest(
         `${baseURL}${url}`,
         body,
         signal,
-        current && loginId
-          ? {
-              accessToken: current.accessToken,
-              assertActive: () => assertCurrentLogin(loginId),
-              refresh: (token) => renewToken(loginId, token),
-              reject: (token) => {
-                if (session.get()?.accessToken === token) session.clear()
-              },
-            }
-          : undefined
+        onUnauthorized
       )
     },
     async get<T>(
