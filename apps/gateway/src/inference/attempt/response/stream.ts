@@ -114,6 +114,7 @@ async function handleConversationStream(input: HandleStreamInput): Promise<Attem
     organizationId: ctx.apiKey.organizationId,
     modelPublicId: candidate.model.publicId,
     chatReasoningPath: prepared.mergedOverrides.chatReasoningPath,
+    maxBufferBytes: deps.config.maxBodyBytes,
   });
 
   const headers = baseStreamHeaders(ctx, candidate);
@@ -377,16 +378,59 @@ async function handleConversationStream(input: HandleStreamInput): Promise<Attem
   ctx.handoffStreamLifecycle(streamLifetime);
 
   let streamClosed = false;
+  let controllerClosed = false;
+  let drainErrorEmitted = false;
   let completedCleanly = false;
   let deliveredBytes = initialOutChunks.length > 0;
   let settlementError: unknown = null;
   let finalizePromise: Promise<void> | null = null;
+  let initialFlushed = false;
+  let streamController: ReadableStreamDefaultController<Uint8Array> | null = null;
+
+  const closeController = (): void => {
+    if (controllerClosed || !streamController) return;
+    controllerClosed = true;
+    try {
+      streamController.close();
+    } catch {}
+  };
+
+  const emitDrainErrorFrame = (): void => {
+    if (drainErrorEmitted || controllerClosed || ctx.clientSignal.aborted || !streamController) {
+      return;
+    }
+    drainErrorEmitted = true;
+    try {
+      if (!initialFlushed) {
+        initialFlushed = true;
+        for (const chunk of initialOutChunks) {
+          deliveredBytes = true;
+          streamController.enqueue(chunk);
+        }
+        initialOutChunks.length = 0;
+      }
+      streamController.enqueue(
+        formatProtocolSseError(
+          decoded.operation,
+          503,
+          "gateway_draining",
+          "Gateway is shutting down",
+          ctx.requestId,
+        ),
+      );
+    } catch {}
+  };
 
   const onClientAbort = () => {
+    closeController();
     void finalizeDetached();
   };
   const onDrainAbort = () => {
-    void finalizeDetached();
+    void (async () => {
+      emitDrainErrorFrame();
+      await finalizeDetached();
+      closeController();
+    })();
   };
 
   const finalizeDetached = (): Promise<void> => {
@@ -456,24 +500,14 @@ async function handleConversationStream(input: HandleStreamInput): Promise<Attem
     return finalizePromise;
   };
 
-  if (ctx.clientSignal.aborted) {
-    onClientAbort();
-  } else {
-    ctx.clientSignal.addEventListener("abort", onClientAbort, { once: true });
-  }
-  if (ctx.drainSignal.aborted) {
-    onDrainAbort();
-  } else {
-    ctx.drainSignal.addEventListener("abort", onDrainAbort, { once: true });
-  }
-
-  let initialFlushed = false;
   const readable = new ReadableStream<Uint8Array>({
+    start(controller) {
+      streamController = controller;
+    },
     async pull(controller) {
-      if (streamClosed) {
-        try {
-          controller.close();
-        } catch {}
+      if (streamClosed || controllerClosed) {
+        await finalizeDetached();
+        closeController();
         return;
       }
       if (!initialFlushed) {
@@ -486,17 +520,16 @@ async function handleConversationStream(input: HandleStreamInput): Promise<Attem
         return;
       }
       try {
-        while (!streamClosed) {
+        while (!streamClosed && !controllerClosed) {
           const readRes = await readChunkWithIdleTimeout(
             reader,
             deps.config.streamIdleTimeoutMs,
             ctx.clientSignal,
             ctx.drainSignal,
           );
-          if (streamClosed) {
-            try {
-              controller.close();
-            } catch {}
+          if (streamClosed || controllerClosed) {
+            await finalizeDetached();
+            closeController();
             return;
           }
           if (readRes.done) {
@@ -526,9 +559,15 @@ async function handleConversationStream(input: HandleStreamInput): Promise<Attem
             for (const flushed of await policy.finalize(ctx.clientSignal)) {
               finalOut.push(flushed);
             }
+            if (streamClosed || controllerClosed || drainErrorEmitted) {
+              await finalizeDetached();
+              closeController();
+              return;
+            }
             ctx.clientSignal.removeEventListener("abort", onClientAbort);
             ctx.drainSignal.removeEventListener("abort", onDrainAbort);
             await finalizeDetached();
+            if (controllerClosed) return;
             if (settlementError) {
               const errStatus =
                 settlementError instanceof BillingError ? settlementError.httpStatus : 503;
@@ -547,22 +586,23 @@ async function handleConversationStream(input: HandleStreamInput): Promise<Attem
                   ctx.requestId,
                 ),
               );
-              try {
-                controller.close();
-              } catch {}
+              closeController();
               return;
             }
             for (const chunk of batch) controller.enqueue(chunk);
             for (const chunk of finalOut) controller.enqueue(chunk);
-            try {
-              controller.close();
-            } catch {}
+            closeController();
             return;
           }
           const { events, error } = decoder.read(readRes.value, false);
           if (error) throw error;
           const batch: Uint8Array[] = [];
           await consumeEvents(events, batch);
+          if (streamClosed || controllerClosed) {
+            await finalizeDetached();
+            closeController();
+            return;
+          }
           if (batch.length > 0) {
             deliveredBytes = true;
             for (const chunk of batch) controller.enqueue(chunk);
@@ -572,9 +612,15 @@ async function handleConversationStream(input: HandleStreamInput): Promise<Attem
       } catch (error) {
         ctx.clientSignal.removeEventListener("abort", onClientAbort);
         ctx.drainSignal.removeEventListener("abort", onDrainAbort);
-        const alreadyClosed = streamClosed;
+        if (ctx.drainSignal.aborted && !ctx.clientSignal.aborted) {
+          emitDrainErrorFrame();
+          await finalizeDetached();
+          closeController();
+          return;
+        }
+        const alreadyClosed = streamClosed || controllerClosed || drainErrorEmitted;
         await finalizeDetached();
-        if (!alreadyClosed) {
+        if (!alreadyClosed && !ctx.clientSignal.aborted) {
           const errStatus =
             error instanceof BillingError
               ? error.httpStatus
@@ -599,17 +645,29 @@ async function handleConversationStream(input: HandleStreamInput): Promise<Attem
                 ctx.requestId,
               ),
             );
-            controller.close();
           } catch {}
+          closeController();
         }
       }
     },
     cancel() {
+      controllerClosed = true;
       ctx.clientSignal.removeEventListener("abort", onClientAbort);
       ctx.drainSignal.removeEventListener("abort", onDrainAbort);
       void finalizeDetached();
     },
   });
+
+  if (ctx.clientSignal.aborted) {
+    onClientAbort();
+  } else {
+    ctx.clientSignal.addEventListener("abort", onClientAbort, { once: true });
+  }
+  if (ctx.drainSignal.aborted) {
+    onDrainAbort();
+  } else {
+    ctx.drainSignal.addEventListener("abort", onDrainAbort, { once: true });
+  }
 
   return {
     kind: "response",

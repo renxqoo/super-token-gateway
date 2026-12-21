@@ -125,6 +125,34 @@ export async function handleUnaryResponse(input: HandleUnaryInput): Promise<Atte
       });
       return { kind: "response", response: new Response(null, { status: 499 }) };
     }
+    if (ctx.drainSignal.aborted) {
+      await accounting.releaseOnFailure({
+        candidate,
+        latencyMs: performance.now() - decoded.startedAtMs,
+        errorCode: "gateway_draining",
+      });
+      return {
+        kind: "response",
+        response: new Response(
+          JSON.stringify(
+            formatProtocolError(
+              decoded.operation,
+              503,
+              "gateway_draining",
+              "Gateway is shutting down",
+              ctx.requestId,
+            ),
+          ),
+          {
+            status: 503,
+            headers: {
+              "content-type": "application/json",
+              "x-request-id": ctx.requestId,
+            },
+          },
+        ),
+      };
+    }
     return {
       kind: "retry",
       status: 502,

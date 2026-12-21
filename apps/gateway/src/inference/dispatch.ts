@@ -85,6 +85,36 @@ async function readErrorBody(
   }
 }
 
+async function finishDraining(
+  ctx: RequestContext,
+  accounting: RequestAccounting,
+  candidate: DispatchCandidate,
+): Promise<Response> {
+  await accounting.releaseOnFailure({
+    candidate,
+    latencyMs: performance.now() - ctx.decoded.startedAtMs,
+    errorCode: "gateway_draining",
+  });
+  return new Response(
+    JSON.stringify(
+      formatProtocolError(
+        ctx.decoded.operation,
+        503,
+        "gateway_draining",
+        "Gateway is shutting down",
+        ctx.requestId,
+      ),
+    ),
+    {
+      status: 503,
+      headers: {
+        "content-type": "application/json",
+        "x-request-id": ctx.requestId,
+      },
+    },
+  );
+}
+
 export async function dispatchInference(input: {
   deps: GatewayDeps;
   ctx: RequestContext;
@@ -105,6 +135,9 @@ export async function dispatchInference(input: {
         errorCode: "client_aborted",
       });
       return new Response(null, { status: 499 });
+    }
+    if (ctx.drainSignal.aborted) {
+      return finishDraining(ctx, accounting, candidate);
     }
 
     const attemptStartedAtMs = performance.now();
@@ -279,6 +312,9 @@ export async function dispatchInference(input: {
         if (accounting.isFinalized) {
           throw new GatewayError(streamRes.status, streamRes.code, streamRes.message);
         }
+        if (ctx.drainSignal.aborted) {
+          return finishDraining(ctx, accounting, candidate);
+        }
         applyRetryHealthEffects(deps, candidate, streamRes);
         lastError = streamRes;
         continue;
@@ -301,6 +337,9 @@ export async function dispatchInference(input: {
       if (accounting.isFinalized) {
         throw new GatewayError(unaryRes.status, unaryRes.code, unaryRes.message);
       }
+      if (ctx.drainSignal.aborted) {
+        return finishDraining(ctx, accounting, candidate);
+      }
       applyRetryHealthEffects(deps, candidate, unaryRes);
       lastError = unaryRes;
     } catch (error) {
@@ -312,6 +351,9 @@ export async function dispatchInference(input: {
           errorCode: "client_aborted",
         });
         return new Response(null, { status: 499 });
+      }
+      if (ctx.drainSignal.aborted) {
+        return finishDraining(ctx, accounting, candidate);
       }
       if (error instanceof ModelError && error.status >= 400 && error.status < 500) {
         await accounting.releaseOnFailure({

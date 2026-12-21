@@ -205,6 +205,330 @@ describe("Gateway content policies and malformed path regressions (H1, L3)", () 
     }
   });
 
+  test("R2-HIGH-1: streaming PII redacts multi-chunk RSA PEM private key without leaking secret body when END marker splits across chunks", async () => {
+    const encoder = new TextEncoder();
+    let mode: "split-end" | "short-suffix" = "split-end";
+    const upSrv = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch() {
+        const parts =
+          mode === "split-end"
+            ? [
+                "Here is the key:\n-----BEGIN RSA ",
+                "PRIVATE KEY-----\nMIIEpAIBAAKCAQEA7V5kSecretLineOne111111111111111111111111111111\n",
+                "SecretLineTwo222222222222222222222222222222222222222222222222222\n",
+                "SecretLineThree3333333333333333333333333333333333333333333333333\n-----END ",
+                "RSA PRIVATE KEY-----\nDone.",
+              ]
+            : [
+                "Prefix text before key:\n-----BEGIN RSA PRIVATE KEY-----\n",
+                "MIIEpAIBAAKCAQEA7V5kSecretLineOne111111111111111111111111111111\n",
+                "SecretLineTwo222222222222222222222222222222222222222222222222222\n",
+                "SecretLineThree3333333333333333333333333333333333333333333333333\n-----END RSA PRIVATE KEY-----\nEnd.",
+              ];
+        return new Response(
+          new ReadableStream({
+            async start(controller) {
+              for (const part of parts) {
+                controller.enqueue(
+                  encoder.encode(
+                    `data: ${JSON.stringify({
+                      id: "cmpl-pem",
+                      object: "chat.completion.chunk",
+                      created: 1,
+                      model: "gpt-4o",
+                      choices: [{ index: 0, delta: { content: part }, finish_reason: null }],
+                    })}\n\n`,
+                  ),
+                );
+                await Bun.sleep(2);
+              }
+              controller.enqueue(
+                encoder.encode(
+                  'data: {"id":"cmpl-pem","object":"chat.completion.chunk","created":1,"model":"gpt-4o","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}\n\n',
+                ),
+              );
+              controller.enqueue(encoder.encode("data: [DONE]\n\n"));
+              controller.close();
+            },
+          }),
+          { status: 200, headers: { "content-type": "text/event-stream" } },
+        );
+      },
+    });
+    const fx = makeGatewayUnitFixture({
+      upstreamBaseUrl: `http://127.0.0.1:${upSrv.port}/v1`,
+      piiMode: "redact",
+    });
+    try {
+      for (const scenario of ["split-end", "short-suffix"] as const) {
+        mode = scenario;
+        const res = await proxyInferenceRequest({
+          deps: fx.deps,
+          operation: "chat",
+          request: new Request("http://gw.local/v1/chat/completions", {
+            method: "POST",
+            headers: {
+              authorization: `Bearer ${TEST_RAW_KEY}`,
+              "content-type": "application/json",
+            },
+            body: JSON.stringify({
+              model: "gpt-4o",
+              stream: true,
+              messages: [{ role: "user", content: "give key" }],
+            }),
+          }),
+        });
+        expect(res.status).toBe(200);
+        const sseOut = await res.text();
+        expect(sseOut).toContain("[REDACTED_PRIVATE_KEY]");
+        expect(sseOut).not.toContain("MIIEpAIBAAKCAQEA7V5k");
+        expect(sseOut).not.toContain("SecretLineOne");
+        expect(sseOut).not.toContain("SecretLineTwo");
+        expect(sseOut).not.toContain("SecretLineThree");
+        expect(sseOut).not.toContain("BEGIN RSA PRIVATE KEY");
+        expect(sseOut).not.toContain("END RSA PRIVATE KEY");
+      }
+    } finally {
+      fx.close();
+      upSrv.stop(true);
+    }
+  });
+
+  test("R2-HIGH-2: response moderation webhook blocks 200-char multi-chunk stream with piiMode off without leaking bytes and honors redact action", async () => {
+    const encoder = new TextEncoder();
+    let modAction: "block" | "redact" = "block";
+    const modSrv = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      async fetch(req) {
+        const body = (await req.json()) as { stage: string; text: string };
+        if (body.stage === "response") {
+          if (modAction === "block") {
+            return Response.json({
+              action: "block",
+              http_status: 400,
+              rule_code: "mod_stream_blocked",
+              message: "Blocked by response moderation",
+            });
+          }
+          return Response.json({ action: "redact", text: "[SAFE]" });
+        }
+        return Response.json({ action: "allow" });
+      },
+    });
+    const upSrv = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch() {
+        return new Response(
+          new ReadableStream({
+            async start(controller) {
+              for (let i = 0; i < 10; i++) {
+                const delta =
+                  i === 0
+                    ? { role: "assistant", content: `FORBIDDEN_SEGMENT_${i}_0123456789 ` }
+                    : { content: `FORBIDDEN_SEGMENT_${i}_0123456789 ` };
+                controller.enqueue(
+                  encoder.encode(
+                    `data: ${JSON.stringify({
+                      id: "cmpl-mod",
+                      object: "chat.completion.chunk",
+                      created: 1,
+                      model: "gpt-4o",
+                      choices: [{ index: 0, delta, finish_reason: null }],
+                    })}\n\n`,
+                  ),
+                );
+                await Bun.sleep(2);
+              }
+              controller.enqueue(
+                encoder.encode(
+                  'data: {"id":"cmpl-mod","object":"chat.completion.chunk","created":1,"model":"gpt-4o","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}\n\n',
+                ),
+              );
+              controller.enqueue(encoder.encode("data: [DONE]\n\n"));
+              controller.close();
+            },
+          }),
+          { status: 200, headers: { "content-type": "text/event-stream" } },
+        );
+      },
+    });
+    const fx = makeGatewayUnitFixture({
+      upstreamBaseUrl: `http://127.0.0.1:${upSrv.port}/v1`,
+      piiMode: "off",
+      moderationUrl: `http://127.0.0.1:${modSrv.port}/mod`,
+    });
+    try {
+      modAction = "block";
+      const blockedRes = await proxyInferenceRequest({
+        deps: fx.deps,
+        operation: "chat",
+        request: new Request("http://gw.local/v1/chat/completions", {
+          method: "POST",
+          headers: { authorization: `Bearer ${TEST_RAW_KEY}`, "content-type": "application/json" },
+          body: JSON.stringify({
+            model: "gpt-4o",
+            stream: true,
+            messages: [{ role: "user", content: "hi" }],
+          }),
+        }),
+      });
+      expect(blockedRes.status).toBe(400);
+      const blockedBody = await blockedRes.text();
+      expect(blockedBody).toContain("mod_stream_blocked");
+      expect(blockedBody).not.toContain("FORBIDDEN_SEGMENT_");
+
+      modAction = "redact";
+      const redactedRes = await proxyInferenceRequest({
+        deps: fx.deps,
+        operation: "chat",
+        request: new Request("http://gw.local/v1/chat/completions", {
+          method: "POST",
+          headers: { authorization: `Bearer ${TEST_RAW_KEY}`, "content-type": "application/json" },
+          body: JSON.stringify({
+            model: "gpt-4o",
+            stream: true,
+            messages: [{ role: "user", content: "hi" }],
+          }),
+        }),
+      });
+      expect(redactedRes.status).toBe(200);
+      const redactedBody = await redactedRes.text();
+      expect(redactedBody).toContain("[SAFE]");
+      expect(redactedBody).not.toContain("FORBIDDEN_SEGMENT_");
+      expect(redactedBody).toContain("data: [DONE]");
+    } finally {
+      fx.close();
+      upSrv.stop(true);
+      modSrv.stop(true);
+    }
+  });
+
+  test("R2-MEDIUM-3: streaming /v1/completions enforces response PII redaction and response moderation webhook", async () => {
+    const encoder = new TextEncoder();
+    let modAction: "allow" | "block" | "redact" = "allow";
+    const modSrv = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      async fetch(req) {
+        const body = (await req.json()) as { stage: string; text: string };
+        if (body.stage === "response") {
+          if (modAction === "block") {
+            return Response.json({
+              action: "block",
+              http_status: 400,
+              rule_code: "mod_comp_blocked",
+              message: "Completion blocked by moderation",
+            });
+          }
+          if (modAction === "redact") {
+            return Response.json({ action: "redact", text: "[SAFE_COMPLETION]" });
+          }
+        }
+        return Response.json({ action: "allow" });
+      },
+    });
+    const upSrv = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch() {
+        return new Response(
+          new ReadableStream({
+            async start(controller) {
+              const parts = ["Contact ", "secret@", "example.com ", "today."];
+              for (const part of parts) {
+                controller.enqueue(
+                  encoder.encode(
+                    `data: ${JSON.stringify({
+                      id: "cmpl-txt-1",
+                      object: "text_completion",
+                      created: 1,
+                      model: "gpt-4o",
+                      choices: [{ text: part, index: 0, finish_reason: null }],
+                    })}\n\n`,
+                  ),
+                );
+                await Bun.sleep(2);
+              }
+              controller.enqueue(
+                encoder.encode(
+                  'data: {"id":"cmpl-txt-1","object":"text_completion","created":1,"model":"gpt-4o","choices":[{"text":"","index":0,"finish_reason":"stop"}]}\n\n',
+                ),
+              );
+              controller.enqueue(encoder.encode("data: [DONE]\n\n"));
+              controller.close();
+            },
+          }),
+          { status: 200, headers: { "content-type": "text/event-stream" } },
+        );
+      },
+    });
+
+    const fxPii = makeGatewayUnitFixture({
+      upstreamBaseUrl: `http://127.0.0.1:${upSrv.port}/v1`,
+      piiMode: "redact",
+    });
+    const fxMod = makeGatewayUnitFixture({
+      upstreamBaseUrl: `http://127.0.0.1:${upSrv.port}/v1`,
+      piiMode: "off",
+      moderationUrl: `http://127.0.0.1:${modSrv.port}/mod`,
+    });
+    try {
+      const piiRes = await proxyInferenceRequest({
+        deps: fxPii.deps,
+        operation: "completions",
+        request: new Request("http://gw.local/v1/completions", {
+          method: "POST",
+          headers: { authorization: `Bearer ${TEST_RAW_KEY}`, "content-type": "application/json" },
+          body: JSON.stringify({ model: "gpt-4o", prompt: "hello", stream: true }),
+        }),
+      });
+      expect(piiRes.status).toBe(200);
+      const piiBody = await piiRes.text();
+      expect(piiBody).toContain("[REDACTED_EMAIL]");
+      expect(piiBody).not.toContain("secret@example.com");
+      expect(piiBody).not.toContain("secret@");
+
+      modAction = "block";
+      const modBlocked = await proxyInferenceRequest({
+        deps: fxMod.deps,
+        operation: "completions",
+        request: new Request("http://gw.local/v1/completions", {
+          method: "POST",
+          headers: { authorization: `Bearer ${TEST_RAW_KEY}`, "content-type": "application/json" },
+          body: JSON.stringify({ model: "gpt-4o", prompt: "hello", stream: true }),
+        }),
+      });
+      expect(modBlocked.status).toBe(400);
+      const modBlockedBody = await modBlocked.text();
+      expect(modBlockedBody).toContain("mod_comp_blocked");
+      expect(modBlockedBody).not.toContain("secret@");
+
+      modAction = "redact";
+      const modRedacted = await proxyInferenceRequest({
+        deps: fxMod.deps,
+        operation: "completions",
+        request: new Request("http://gw.local/v1/completions", {
+          method: "POST",
+          headers: { authorization: `Bearer ${TEST_RAW_KEY}`, "content-type": "application/json" },
+          body: JSON.stringify({ model: "gpt-4o", prompt: "hello", stream: true }),
+        }),
+      });
+      expect(modRedacted.status).toBe(200);
+      const modRedactedBody = await modRedacted.text();
+      expect(modRedactedBody).toContain("[SAFE_COMPLETION]");
+      expect(modRedactedBody).not.toContain("secret@");
+    } finally {
+      fxPii.close();
+      fxMod.close();
+      upSrv.stop(true);
+      modSrv.stop(true);
+    }
+  });
+
   test("L3: GET /v1/models/:id returns 400 invalid_request on malformed percent-encoding", async () => {
     const mockDb = (async (strings: TemplateStringsArray) => {
       const q = strings.join("?");

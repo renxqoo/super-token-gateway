@@ -412,4 +412,148 @@ describe("Gateway settlement, failover, and stream regressions (C1, C2, H2, H3)"
     );
     expect(billing503.status).toBe(503);
   });
+
+  test("R2-LOW-4: pre-first-byte drain short-circuits candidate retries with 503 gateway_draining and mid-stream drain emits gateway_draining SSE error frame", async () => {
+    const encoder = new TextEncoder();
+    const decoder = new TextDecoder();
+    let backupHits = 0;
+
+    const slowPreFirstByteSrv = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch: () =>
+        new Response(
+          new ReadableStream({
+            async start(controller) {
+              await Bun.sleep(5_000);
+              controller.close();
+            },
+          }),
+          { status: 200, headers: { "content-type": "text/event-stream" } },
+        ),
+    });
+    const backupSrv = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch: () => {
+        backupHits += 1;
+        return Response.json({
+          id: "chatcmpl-backup",
+          object: "chat.completion",
+          created: 1,
+          model: "gpt-4o",
+          choices: [
+            { index: 0, message: { role: "assistant", content: "Backup" }, finish_reason: "stop" },
+          ],
+          usage: { prompt_tokens: 5, completion_tokens: 5, total_tokens: 10 },
+        });
+      },
+    });
+    const fxPre = makeGatewayUnitFixture({
+      upstreamBaseUrl: `http://127.0.0.1:${slowPreFirstByteSrv.port}/v1`,
+      secondUpstreamBaseUrl: `http://127.0.0.1:${backupSrv.port}/v1`,
+    });
+    try {
+      const reqPromise = proxyInferenceRequest({
+        deps: fxPre.deps,
+        operation: "chat",
+        request: new Request("http://gw.local/v1/chat/completions", {
+          method: "POST",
+          headers: { authorization: `Bearer ${TEST_RAW_KEY}`, "content-type": "application/json" },
+          body: JSON.stringify({
+            model: "gpt-4o",
+            stream: true,
+            messages: [{ role: "user", content: "hi" }],
+          }),
+        }),
+      });
+      await Bun.sleep(25);
+      const drainDone = fxPre.deps.lifecycle.drain(0, 5_000);
+      const preRes = await reqPromise;
+      expect(await drainDone).toBe(true);
+      expect(preRes.status).toBe(503);
+      expect(await preRes.text()).toContain("gateway_draining");
+      expect(backupHits).toBe(0);
+      const preState = await fxPre.quotaGuard.inspectOrgState(fxPre.apiKeyRecord.organizationId);
+      expect(preState?.reservedAtoms).toBe(0n);
+      expect(preState?.holdsCount).toBe(0);
+    } finally {
+      fxPre.close();
+      slowPreFirstByteSrv.stop(true);
+      backupSrv.stop(true);
+    }
+
+    const midStreamSrv = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch: () =>
+        new Response(
+          new ReadableStream({
+            async start(controller) {
+              controller.enqueue(
+                encoder.encode(
+                  'data: {"id":"cmpl-drain","object":"chat.completion.chunk","created":1,"model":"gpt-4o","choices":[{"index":0,"delta":{"role":"assistant","content":"Hello partial "},"finish_reason":null}]}\n\n',
+                ),
+              );
+              await Bun.sleep(5_000);
+              controller.close();
+            },
+          }),
+          { status: 200, headers: { "content-type": "text/event-stream" } },
+        ),
+    });
+
+    let settledCount = 0;
+    const fxMid = makeGatewayUnitFixture({
+      upstreamBaseUrl: `http://127.0.0.1:${midStreamSrv.port}/v1`,
+    });
+    const baseSubmit = fxMid.deps.settlementBatcher.submit.bind(fxMid.deps.settlementBatcher);
+    const trackingBatcher: SettlementBatcher = {
+      submit: async (item) => {
+        settledCount += 1;
+        return baseSubmit(item);
+      },
+      drain: () => fxMid.deps.settlementBatcher.drain(),
+    };
+    const depsWithTracker = { ...fxMid.deps, settlementBatcher: trackingBatcher };
+    try {
+      const midRes = await proxyInferenceRequest({
+        deps: depsWithTracker,
+        operation: "chat",
+        request: new Request("http://gw.local/v1/chat/completions", {
+          method: "POST",
+          headers: { authorization: `Bearer ${TEST_RAW_KEY}`, "content-type": "application/json" },
+          body: JSON.stringify({
+            model: "gpt-4o",
+            stream: true,
+            messages: [{ role: "user", content: "hi" }],
+          }),
+        }),
+      });
+      expect(midRes.status).toBe(200);
+      const reader = midRes.body!.getReader();
+      const firstRead = await reader.read();
+      expect(firstRead.done).toBe(false);
+      let fullText = decoder.decode(firstRead.value, { stream: true });
+      expect(fullText).toContain("Hello partial ");
+
+      const drainDone = depsWithTracker.lifecycle.drain(0, 5_000);
+      for (;;) {
+        const next = await reader.read();
+        if (next.done) break;
+        fullText += decoder.decode(next.value, { stream: true });
+      }
+      fullText += decoder.decode();
+      expect(await drainDone).toBe(true);
+      expect(fullText).toContain("gateway_draining");
+      expect(fullText).not.toContain("data: [DONE]");
+      expect(settledCount).toBe(1);
+      const midState = await fxMid.quotaGuard.inspectOrgState(fxMid.apiKeyRecord.organizationId);
+      expect(midState?.reservedAtoms).toBe(0n);
+      expect(midState?.holdsCount).toBe(0);
+    } finally {
+      fxMid.close();
+      midStreamSrv.stop(true);
+    }
+  });
 });

@@ -2,6 +2,7 @@ import {
   createProviderRelayStream,
   estimateTokensFromPlaintext,
   formatProtocolError,
+  isReviewedOperation,
   UpstreamStreamError,
   type PreparedUpstreamRequest,
 } from "@gateway/ai";
@@ -10,7 +11,7 @@ import { GatewayError, type FastUpstreamResult } from "@gateway/contracts";
 import type { DispatchCandidate } from "../../../routing.ts";
 import type { RequestAccounting } from "../../accounting.ts";
 import type { AttemptResult, GatewayDeps, RequestContext } from "../../types.ts";
-import type { PolicyBlockError } from "./stream-policy.ts";
+import { createStreamResponsePolicy, PolicyBlockError } from "./stream-policy.ts";
 
 export type HandleStreamInput = {
   readonly deps: GatewayDeps;
@@ -136,6 +137,34 @@ export async function handlePreFirstByteError(input: {
       errorCode: "client_aborted",
     });
     return { kind: "response", response: new Response(null, { status: 499 }) };
+  }
+  if (ctx.drainSignal.aborted) {
+    await accounting.releaseOnFailure({
+      candidate,
+      latencyMs: performance.now() - ctx.decoded.startedAtMs,
+      errorCode: "gateway_draining",
+    });
+    return {
+      kind: "response",
+      response: new Response(
+        JSON.stringify(
+          formatProtocolError(
+            ctx.decoded.operation,
+            503,
+            "gateway_draining",
+            "Gateway is shutting down",
+            ctx.requestId,
+          ),
+        ),
+        {
+          status: 503,
+          headers: {
+            "content-type": "application/json",
+            "x-request-id": ctx.requestId,
+          },
+        },
+      ),
+    };
   }
   if (isTerminalClientError(error)) {
     const status =
@@ -280,12 +309,52 @@ export async function handleRelayStream(input: HandleStreamInput): Promise<Attem
 
     const { events, error } = decoder.read(bytes, true);
     if (error) throw error;
-    const outChunks: Uint8Array[] = [];
     for (const event of events) {
       relay.observe(event);
-      outChunks.push(event.wireBytes ?? utf8Encoder.encode(event.wire));
     }
     relay.assertComplete(decoder.incomplete);
+    const outChunks: Uint8Array[] = [];
+    let policyError: PolicyBlockError | null = null;
+    if (
+      isReviewedOperation(decoded.operation) &&
+      (deps.config.piiGuardMode !== "off" || deps.moderationWebhook !== null)
+    ) {
+      const policy = createStreamResponsePolicy({
+        protocol: decoded.operation,
+        piiGuard: deps.piiGuard,
+        piiMode: deps.config.piiGuardMode,
+        moderationWebhook: deps.moderationWebhook,
+        requestId: ctx.requestId,
+        organizationId: ctx.apiKey.organizationId,
+        modelPublicId: candidate.model.publicId,
+        chatReasoningPath: prepared.mergedOverrides.chatReasoningPath,
+        maxBufferBytes: deps.config.maxBodyBytes,
+      });
+      try {
+        for (let i = 0; i < events.length; i++) {
+          const event = events[i]!;
+          const rawChunk = event.wireBytes ?? utf8Encoder.encode(event.wire);
+          const isTerminal = event.data === "[DONE]" || i === events.length - 1;
+          for (const processed of await policy.consumeChunk(rawChunk, isTerminal)) {
+            outChunks.push(processed);
+          }
+        }
+        for (const flushed of await policy.finalize(ctx.clientSignal)) {
+          outChunks.push(flushed);
+        }
+      } catch (err) {
+        await policy.cancelPending().catch(() => undefined);
+        if (err instanceof PolicyBlockError) {
+          policyError = err;
+        } else {
+          throw err;
+        }
+      }
+    } else {
+      for (const event of events) {
+        outChunks.push(event.wireBytes ?? utf8Encoder.encode(event.wire));
+      }
+    }
     const usage: Usage = {
       ...relay.media.usage,
       input_tokens: relay.media.usage?.input_tokens ?? String(decoded.estimatedInputTokens),
@@ -307,6 +376,9 @@ export async function handleRelayStream(input: HandleStreamInput): Promise<Attem
     await accounting.settleSuccess({ candidate, usage, latencyMs, ttftMs: latencyMs });
     deps.router.recordKeySuccess(candidate.channelKey.id);
     deps.router.recordChannelSuccess(candidate.route.channelId, latencyMs);
+    if (policyError) {
+      return buildBlockedPolicyResponse(ctx, candidate, policyError);
+    }
     return {
       kind: "response",
       response: new Response(concatChunks(outChunks) as BodyInit, { status: 200, headers }),

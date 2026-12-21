@@ -49,6 +49,7 @@ export {
   extractResponseText,
   isReviewedOperation,
   replaceResponseText,
+  type ReviewedOperation,
 } from "./protocol/review-response.ts";
 export {
   createStreamTextReview,
