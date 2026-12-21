@@ -2,41 +2,6 @@ import type { RedisClient } from "bun";
 import { withRedisDeadline } from "./cluster-redis.ts";
 import type { ChannelHealthSnapshot, CircuitTransition } from "./router.ts";
 
-import {
-  MAX_FUNDING_DENIALS_PER_SCOPE,
-  type SupplierFundingEvent,
-} from "./supplier-funding-cooldowns.ts";
-
-type FundingEnvelope = {
-  supplier_funding: SupplierFundingEvent;
-  funding_node_id: string;
-  issued_at_ms: number;
-  expires_at_epoch_ms?: number;
-};
-
-const exactUnsigned = /^(?:0|[1-9][0-9]{0,37})$/;
-
-export function isFundingEnvelope(event: unknown): event is FundingEnvelope {
-  if (!event || typeof event !== "object" || !("supplier_funding" in event)) return false;
-  const { funding_node_id: node, supplier_funding: funding } = event as Partial<FundingEnvelope>;
-  return (
-    typeof node === "string" &&
-    Boolean(
-      funding &&
-      typeof funding.account_id === "string" &&
-      typeof funding.currency === "string" &&
-      typeof funding.revision === "string" &&
-      exactUnsigned.test(funding.revision) &&
-      (funding.kind === "recharged" ||
-        (funding.kind === "denied" &&
-          typeof funding.channel_id === "string" &&
-          typeof funding.rejected_atoms === "string" &&
-          exactUnsigned.test(funding.rejected_atoms) &&
-          Number.isFinite(funding.expires_at_epoch_ms))),
-    )
-  );
-}
-
 export type ClusterCircuitEvent = CircuitTransition & { node_id: string };
 
 const channelTracks = new Set<string>([
@@ -85,7 +50,6 @@ export async function replayRedisActiveHealth(
   redis: RedisClient,
   activeHealthKey: string,
   onReplay: ((events: ClusterCircuitEvent[]) => void) | undefined,
-  onFundingReplay: (event: SupplierFundingEvent) => void,
 ): Promise<void> {
   try {
     const raw = await withRedisDeadline(redis.send("HGETALL", [activeHealthKey]), 500);
@@ -99,12 +63,6 @@ export async function replayRedisActiveHealth(
       try {
         const decoded: unknown = JSON.parse(value);
         for (const entry of Array.isArray(decoded) ? decoded : [decoded]) {
-          if (isFundingEnvelope(entry)) {
-            const funding = entry.supplier_funding;
-            if (funding.kind === "recharged" || funding.expires_at_epoch_ms > now)
-              onFundingReplay(funding);
-            continue;
-          }
           if (!isChannelHealthEvent(entry)) continue;
           const event = entry;
           const expiresAt =
@@ -170,27 +128,14 @@ local function save_windows(track, pending)
   if #pending > 1 then write(history, cjson.encode(pending), latest_expiry)
   else redis.call('HDEL', key, channel .. ':' .. history) end
 end
-local function decimal_lt(left, right)
-  return #left < #right or (#left == #right and left < right)
-end
 local function covers_window(left, right)
   if until_ms(left) < until_ms(right) then return false end
-  if left.supplier_funding and right.supplier_funding then
-    local a, b = left.supplier_funding, right.supplier_funding
-    return not decimal_lt(a.revision, b.revision) and not decimal_lt(b.rejected_atoms, a.rejected_atoms)
-  end
   return left.issued_at_ms >= right.issued_at_ms
 end
 local function newer_or_equal(current, previous)
-  if current.supplier_funding and previous.supplier_funding then
-    return not decimal_lt(current.supplier_funding.revision, previous.supplier_funding.revision)
-  end
   return current.issued_at_ms >= previous.issued_at_ms
 end
 local function covered(clearance, active)
-  if clearance and clearance.supplier_funding and active.supplier_funding then
-    return decimal_lt(active.supplier_funding.revision, clearance.supplier_funding.revision)
-  end
   return clearance and clearance.issued_at_ms >= active.issued_at_ms
     and (clearance.track ~= 'circuit' or clearance.circuit_id == active.circuit_id)
 end
@@ -219,7 +164,6 @@ elseif expires > now and not covered(read('manual_reset'), event) then
   for i=6,#ARGV do
     local track = ARGV[i]
     local clearance = nil
-    if track == 'funding_depleted' then clearance = read('funding_cleared') end
     if track == 'auth_quarantine' or track == 'quota_quarantine' then
       clearance = read('execution_probe_recovered')
     end
@@ -249,15 +193,6 @@ elseif expires > now and not covered(read('manual_reset'), event) then
           end
         end
         if not dominated then pending[#pending + 1] = event end
-        if event.supplier_funding and #pending > ${MAX_FUNDING_DENIALS_PER_SCOPE} then
-          table.sort(pending, function(left, right)
-            local a, b = left.supplier_funding, right.supplier_funding
-            if a.revision ~= b.revision then return decimal_lt(b.revision, a.revision) end
-            if a.rejected_atoms ~= b.rejected_atoms then return decimal_lt(a.rejected_atoms, b.rejected_atoms) end
-            return until_ms(left) > until_ms(right)
-          end)
-          for i=#pending,${MAX_FUNDING_DENIALS_PER_SCOPE} + 1,-1 do pending[i] = nil end
-        end
         save_windows(track, pending)
       end
     end
@@ -311,33 +246,6 @@ export function publishRedisCircuitEvent(
     expiresAt,
     marker,
     fields,
-  );
-}
-
-export function publishRedisSupplierFunding(
-  redis: RedisClient,
-  circuitTopic: string,
-  activeKey: string,
-  nodeId: string,
-  event: SupplierFundingEvent,
-): void {
-  const now = Date.now();
-  const expiresAt = event.kind === "denied" ? event.expires_at_epoch_ms : now;
-  const payload: FundingEnvelope = {
-    supplier_funding: event,
-    funding_node_id: nodeId,
-    issued_at_ms: now,
-    expires_at_epoch_ms: expiresAt,
-  };
-  persistHealthEvent(
-    redis,
-    activeKey,
-    circuitTopic,
-    `supplier-funding:${event.account_id}:${event.currency}`,
-    JSON.stringify(payload),
-    expiresAt,
-    event.kind === "recharged" ? "funding_cleared" : "",
-    ["funding_depleted"],
   );
 }
 

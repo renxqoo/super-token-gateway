@@ -8,11 +8,9 @@ import {
   compileProviderBinding,
   estimateTokensFromChars,
   hasAdaptedStreamContent,
-  hasWasmProviderHook,
   parseGeminiActionPath,
   parseGeminiCountTokensModel,
   type DeclarativeProvider,
-  type WasmProvider,
 } from "../index.ts";
 import { isImageOperation, modalitiesForOperations } from "../values/index.ts";
 
@@ -30,23 +28,6 @@ function makeDeclarativeProvider(
       usage_dialect: "openai",
       auth: { scheme: "bearer" },
       endpoints: { chat: { path: "/v1/chat/completions" } },
-      ...overrides,
-    },
-  };
-}
-
-function makeWasmProvider(overrides: Partial<WasmProvider["config"]> = {}): WasmProvider {
-  return {
-    name: "fixture-wasm",
-    version: "1.0.0",
-    source: "db_pinned",
-    plugin_id: "00000000-0000-4000-8000-000000000010",
-    kind: "WASM",
-    config: {
-      base_dialect: "openai_chat",
-      usage_dialect: "openai",
-      auth: { scheme: "bearer" },
-      hooks: ["adapt_request"],
       ...overrides,
     },
   };
@@ -100,7 +81,7 @@ test("bindingEnforcesOutputBound and bindingMinOutputTokens evaluate dialect, pa
   expect(bindingMinOutputTokens(messagesBinding, "embeddings", false, {})).toBe(0);
 });
 
-test("bindingExtractsHostedTool, bindingPartitionsCacheWrites, bindingUsesSharedConversion, and hasWasmProviderHook classify capabilities", () => {
+test("bindingExtractsHostedTool, bindingPartitionsCacheWrites, and bindingUsesSharedConversion classify capabilities", () => {
   const anthropic = compileProviderBinding(
     makeDeclarativeProvider({
       base_dialect: "anthropic_messages",
@@ -153,27 +134,6 @@ test("bindingExtractsHostedTool, bindingPartitionsCacheWrites, bindingUsesShared
   });
   expect(bindingPartitionsCacheWrites(openaiPlain)).toBe(false);
   expect(bindingExtractsHostedTool(openaiPlain, "chat", "web_search_calls", false)).toBe(false);
-
-  const wasmProvider = makeWasmProvider({
-    grants: ["extract_usage"],
-    hooks: ["adapt_request", "adapt_response"],
-    request_input: "client",
-  });
-  expect(hasWasmProviderHook(wasmProvider, "adapt_response")).toBe(true);
-  expect(hasWasmProviderHook(wasmProvider, "adapt_stream_event")).toBe(false);
-  expect(hasWasmProviderHook(anthropic.resolved, "adapt_response")).toBe(false);
-
-  const wasmBinding = compileProviderBinding(wasmProvider, {
-    baseUrl: "https://api.example.test",
-    upstreamModel: "m1",
-    channelAdapterConfig: undefined,
-    routeAdapterOverrides: undefined,
-    requestPolicy: undefined,
-  });
-  expect(bindingExtractsHostedTool(wasmBinding, "chat", "web_search_calls", false)).toBe(true);
-  expect(bindingExtractsHostedTool(wasmBinding, "chat", "web_search_calls", true)).toBe(false);
-  expect(bindingExtractsHostedTool(wasmBinding, "chat", "web_search_calls")).toBe(false);
-  expect(bindingUsesSharedConversion(wasmBinding, "messages", false)).toBe(false);
 });
 
 test("parseGeminiActionPath and parseGeminiCountTokensModel decode valid actions and reject malformed input", () => {

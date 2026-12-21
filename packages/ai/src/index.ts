@@ -80,7 +80,6 @@ export {
   providerErrorStatus,
   renderEndpointUrl,
   UpstreamStreamError,
-  wasmProviderError,
 } from "./provider/declarative.ts";
 export {
   assertSafeEndpointTemplate,
@@ -123,20 +122,8 @@ export { mergeOverridesForResolved } from "./provider/request-config.ts";
 export { validRequestParameterAlias } from "./provider/request-aliases.ts";
 export {
   type DeclarativeProvider,
-  hasWasmProviderHook,
-  ProviderCapacityError,
-  ProviderPluginFaultError,
   type ProviderRetryKind,
   type ProviderHealthScope,
-  requireWasmHooks,
-  type WasmProvider,
-  type WasmProviderHooks,
-  type WasmProviderRequestInput,
-  type WasmProviderRequestOutput,
-  type WasmProviderResponseInput,
-  type WasmProviderResponseOutput,
-  type WasmProviderStreamInput,
-  type WasmProviderStreamOutput,
 } from "./provider/resolved.ts";
 export { getProviderStreamFraming } from "./provider/stream-framing.ts";
 export { readProviderTokenCount } from "./provider/token-count.ts";
@@ -158,7 +145,6 @@ export {
   type ResponseTransformRule,
   supportsProviderTaskQuery,
   type UsageAliasRule,
-  type WasmProviderConfig,
 } from "./provider/config.ts";
 export {
   evaluateProbeResponse,

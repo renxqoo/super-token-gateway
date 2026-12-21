@@ -1,5 +1,4 @@
 import { expect, spyOn, test } from "bun:test";
-import { ClusterCoordinator } from "../cluster.ts";
 import {
   SmartRouter,
   type ChannelRuntimeOverride,
@@ -219,33 +218,6 @@ test("SmartRouter cold-start replay restores active anomalies and manual_reset c
   source.resetChannel("ch-open");
   coldNode.applyActiveAnomalySnapshot(emitted);
   expect(coldNode.peekAvailable("ch-open")).toBe(true);
-});
-
-test("ClusterCoordinator hourly subsidy budget enforces local hourly cap when Redis is not configured", async () => {
-  const cluster = new ClusterCoordinator();
-  const t0 = Date.UTC(2026, 11, 7, 1, 10, 0);
-  const first = await cluster.consumeHourlySubsidyBudget("global", 800n, 1000n, t0);
-  expect(first).toEqual({
-    allowed: true,
-    used_atoms: 800n,
-    limit_atoms: 1000n,
-    ratio: 0.8,
-    previous_ratio: 0,
-  });
-  const second = await cluster.consumeHourlySubsidyBudget("global", 250n, 1000n, t0);
-  expect(second.allowed).toBe(false);
-  expect(second.used_atoms).toBe(800n);
-
-  const nextHour = await cluster.consumeHourlySubsidyBudget("global", 250n, 1000n, t0 + 3_600_000);
-  expect(nextHour.allowed).toBe(true);
-  expect(nextHour.used_atoms).toBe(250n);
-});
-
-test("ClusterCoordinator fails closed on hourly subsidy budget when Redis is configured but disconnected", async () => {
-  const cluster = new ClusterCoordinator({ redisUrl: "redis://127.0.0.1:1" });
-  const res = await cluster.consumeHourlySubsidyBudget("model:m:USD", 100n, 1000n);
-  expect(res.allowed).toBe(false);
-  expect(res.limit_atoms).toBe(1000n);
 });
 
 test("SmartRouter keeps 300s default auth quarantine unclamped and applies remote execution_probe_recovered across differing circuit IDs", () => {

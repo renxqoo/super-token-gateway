@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { AMOUNT_DECIMALS, parseDecimalToAtoms } from "@gateway/kernel";
+import { CURRENCY_DECIMALS, parseDecimalToAtoms } from "@gateway/kernel";
 import { fiatCurrencySchema, providerBalanceQuerySchema } from "./billing.ts";
 
 export const supplierAccountingId = z.string().regex(/^[a-z0-9][a-z0-9_-]{0,63}$/);
@@ -25,7 +25,7 @@ const costDivisor = /^[1-9][0-9]{0,19}$/;
 const receiptStatusValue = z.union([z.string().min(1).max(64), z.int(), z.boolean()]);
 
 export function normalizeSupplierReceiptCost(value: string, format: unknown, divisor: unknown) {
-  if (format === "decimal") return parseDecimalToAtoms(value, { allowZero: true });
+  if (format === "decimal") return parseDecimalToAtoms(value, { currency: "USD", allowZero: true });
   if (format !== "scaled_integer") return value;
   if (
     typeof divisor !== "string" ||
@@ -33,7 +33,7 @@ export function normalizeSupplierReceiptCost(value: string, format: unknown, div
     !supplierCostAtomsPattern.test(value)
   )
     return;
-  const numerator = BigInt(value) * 10n ** BigInt(AMOUNT_DECIMALS);
+  const numerator = BigInt(value) * 10n ** BigInt(CURRENCY_DECIMALS.USD);
   const denominator = BigInt(divisor);
   return numerator % denominator === 0n ? String(numerator / denominator) : undefined;
 }

@@ -21,7 +21,6 @@ const passthrough: DeclarativeProviderConfig = {
 function open(
   protocol: Protocol,
   options: {
-    pluginUsage?: boolean;
     target?: Protocol;
     usageDialect?: UsageDialect;
     overrides?: Parameters<typeof mergeAdapterOverrides>[1];
@@ -35,7 +34,6 @@ function open(
     overrides: mergeAdapterOverrides(passthrough, options.overrides ?? {}),
     upstreamStatus: 200,
     includeChatUsage: false,
-    pluginUsage: options.pluginUsage ?? false,
   });
 }
 
@@ -326,75 +324,6 @@ test("symptom: raw Gemini terminal usage drops a previously reported billable al
   }
 });
 
-test("plugin chunks are framed under their type for Messages and Responses and unnamed for Chat", () => {
-  expect(
-    text(
-      open("messages", { pluginUsage: true }).consumePluginChunk(
-        { type: "message_start", message: { usage: { input_tokens: 1 } } },
-        false,
-      ).chunks,
-    ),
-  ).toStartWith("event: message_start\n");
-  expect(
-    text(
-      open("responses", { pluginUsage: true }).consumePluginChunk(
-        { type: "response.created", response: {} },
-        false,
-      ).chunks,
-    ),
-  ).toStartWith("event: response.created\n");
-  expect(
-    text(open("chat", { pluginUsage: true }).consumePluginChunk(content("a"), false).chunks),
-  ).toStartWith("data: ");
-});
-
-test("a plugin Chat stream holds output from the finish chunk and closes with DONE only for Chat", () => {
-  const chat = open("chat", { pluginUsage: true });
-  chat.consumePluginChunk(content("a"), false);
-  expect(chat.holdTerminal).toBe(false);
-  chat.consumePluginChunk(finish, false);
-  expect(chat.holdTerminal).toBe(true);
-  const closing = chat.reportPluginUsage(undefined, true);
-  expect(text(closing?.chunks ?? [])).toBe("data: [DONE]\n\n");
-  expect(chat.terminal).toBe(true);
-  expect(() => chat.assertComplete()).not.toThrow();
-
-  const messages = open("messages", { pluginUsage: true });
-  messages.consumePluginChunk({ type: "message_start", message: {} }, false);
-  messages.consumePluginChunk({ type: "message_stop" }, false);
-  expect(messages.reportPluginUsage(undefined, true)).toBeUndefined();
-  expect(messages.terminal).toBe(true);
-});
-
-test.each([
-  ["messages", [{ type: "message_start", message: {} }], { type: "message_stop" }],
-  [
-    "responses",
-    [{ type: "response.created", response: {} }],
-    { type: "response.completed", response: {} },
-  ],
-  [
-    "gemini",
-    [{ candidates: [{ content: { parts: [{ text: "answer" }] } }] }],
-    { candidates: [{ finishReason: "STOP" }] },
-  ],
-] as const)(
-  "property: WASM %s protocol completion alone allowed truncated plugin streams to succeed",
-  (protocol, prefix, terminal) => {
-    for (const protocolComplete of [false, true]) {
-      for (const pluginDone of [false, true]) {
-        const stream = open(protocol, { pluginUsage: true });
-        for (const chunk of prefix) stream.consumePluginChunk({ ...chunk }, false);
-        if (protocolComplete) stream.consumePluginChunk({ ...terminal }, false);
-        stream.reportPluginUsage(undefined, pluginDone);
-
-        if (protocolComplete && pluginDone) expect(() => stream.assertComplete()).not.toThrow();
-        else expect(() => stream.assertComplete()).toThrow();
-      }
-    }
-  },
-);
-
 test.each([
   [
     "chat",
@@ -417,150 +346,23 @@ test.each([
 ] as const)(
   "property: %s stream paths accepted a conflicting finish reason after a valid finish reason",
   (protocol, initial, usageTrailer, conflictingFinish) => {
-    for (const mode of ["passthrough", "converted", "wasm"] as const) {
+    for (const mode of ["passthrough", "converted"] as const) {
       const target = mode === "converted" ? (protocol === "chat" ? "responses" : "chat") : protocol;
       const stream = open(protocol, {
         target,
-        pluginUsage: mode === "wasm",
         ...(protocol === "gemini" && { usageDialect: "gemini" }),
       });
-      const consume = (body: Record<string, unknown>) =>
-        mode === "wasm"
-          ? stream.consumePluginChunk({ ...body }, false)
-          : stream.consume(frame(body), false);
+      const consume = (body: Record<string, unknown>) => stream.consume(frame(body), false);
       consume(initial);
       expect(() => consume(usageTrailer), mode).not.toThrow();
-      if (mode !== "wasm") {
-        const repeat = protocol === "gemini" ? { ...initial, ...usageTrailer } : initial;
-        expect(() => consume(repeat), mode).not.toThrow();
-      }
+      const repeat = protocol === "gemini" ? { ...initial, ...usageTrailer } : initial;
+      expect(() => consume(repeat), mode).not.toThrow();
       expect(() => consume(conflictingFinish), mode).toThrow(
         expect.objectContaining({ status: 502, code: "unexpected_trailing_event" }),
       );
     }
   },
 );
-
-test.each([
-  ["chat", [content("a"), finish], content("late")],
-  [
-    "messages",
-    [{ type: "message_start", message: {} }, { type: "message_stop" }],
-    { type: "ping" },
-  ],
-  [
-    "responses",
-    [{ type: "response.completed", response: {} }],
-    { type: "response.output_text.delta", output_index: 0, content_index: 0, delta: "late" },
-  ],
-] as const)(
-  "%s plugin output after the protocol completion is rejected",
-  (protocol, prefix, late) => {
-    const stream = open(protocol, { pluginUsage: true });
-    for (const chunk of prefix) stream.consumePluginChunk({ ...chunk }, false);
-    expect(() => stream.consumePluginChunk({ ...late }, false)).toThrow(
-      expect.objectContaining({ status: 502, code: "unexpected_trailing_event" }),
-    );
-  },
-);
-
-test("plugin output usage reported before later output is discarded, and final usage after it is kept", () => {
-  const stale = open("chat", { pluginUsage: true });
-  stale.consumePluginChunk(content("ab"), false);
-  stale.reportPluginUsage({ input_tokens: "5", output_tokens: "2" }, false);
-  stale.consumePluginChunk(content("cd"), false);
-  stale.consumePluginChunk(finish, false);
-  stale.reportPluginUsage(undefined, true);
-  expect(stale.billingEvidence()).toEqual({
-    usage: { input_tokens: "5" },
-    finalOutputUsage: false,
-    outputTokenFloor: "2",
-  });
-
-  const final = open("chat", { pluginUsage: true });
-  final.consumePluginChunk(content("ab"), false);
-  final.consumePluginChunk(finish, false);
-  final.reportPluginUsage({ input_tokens: "5", output_tokens: "2" }, true);
-  expect(final.billingEvidence()).toEqual({
-    usage: { input_tokens: "5", output_tokens: "2" },
-    finalOutputUsage: true,
-    outputTokenFloor: "2",
-  });
-});
-
-test.each(["audio", "image"] as const)(
-  "property: new %s content invalidates only prior media counts that no longer cover the stream",
-  (kind) => {
-    const dimension = `${kind}_output_tokens` as const;
-    const retainedDimension = kind === "audio" ? "image_output_tokens" : "audio_output_tokens";
-    const chunk = (data: string, done: boolean) => ({
-      candidates: [
-        {
-          content: {
-            parts: [
-              { inlineData: { mimeType: `${kind}/${kind === "audio" ? "wav" : "png"}`, data } },
-            ],
-          },
-          ...(done && { finishReason: "STOP" }),
-        },
-      ],
-    });
-    for (const [sameFrame, refreshed] of [
-      [false, false],
-      [true, false],
-      [false, true],
-      [true, true],
-    ] as const) {
-      const stream = open("gemini", { pluginUsage: true });
-      stream.consumePluginChunk(chunk("YQ==", false), false);
-      stream.reportPluginUsage(
-        { input_tokens: "7", output_tokens: "2", [dimension]: "2", [retainedDimension]: "3" },
-        false,
-      );
-      stream.consumePluginChunk(chunk("Yg==", sameFrame), false);
-      if (!sameFrame) stream.consumePluginChunk({ candidates: [{ finishReason: "STOP" }] }, false);
-      stream.reportPluginUsage(
-        { output_tokens: "6", ...(refreshed && { [dimension]: "5" }) },
-        true,
-      );
-      stream.assertComplete();
-      expect(stream.billingEvidence().usage).toEqual({
-        input_tokens: "7",
-        output_tokens: "6",
-        [retainedDimension]: "3",
-        ...(refreshed && { [dimension]: "5" }),
-      });
-    }
-  },
-);
-
-test("plugin usage rejects regressing cumulative output and a final zero output after streamed text", () => {
-  const regressing = open("chat", { pluginUsage: true });
-  regressing.reportPluginUsage({ output_tokens: "3" }, false);
-  expect(() => regressing.reportPluginUsage({ output_tokens: "2" }, false)).toThrow(
-    expect.objectContaining({ status: 502, code: "usage_alias_conflict" }),
-  );
-
-  const zero = open("chat", { pluginUsage: true });
-  zero.consumePluginChunk(content("ab"), false);
-  zero.consumePluginChunk(finish, false);
-  zero.reportPluginUsage({ input_tokens: "5", output_tokens: "0" }, true);
-  expect(() => zero.billingEvidence()).toThrow(
-    expect.objectContaining({ status: 502, code: "usage_alias_conflict" }),
-  );
-});
-
-test("frame usage inside plugin chunks is not billed; only the plugin report is", () => {
-  const stream = open("chat", { pluginUsage: true });
-  stream.consumePluginChunk(content("ab"), false);
-  stream.consumePluginChunk(
-    { choices: [], usage: { prompt_tokens: 99, completion_tokens: 99 } },
-    false,
-  );
-  stream.consumePluginChunk(finish, false);
-  stream.reportPluginUsage({ input_tokens: "5", output_tokens: "2" }, true);
-  expect(stream.billingEvidence().usage).toEqual({ input_tokens: "5", output_tokens: "2" });
-});
 
 test("a Chat frame carries routing content only when a choice adds text or a tool call", () => {
   const cases: [Record<string, unknown>, boolean][] = [

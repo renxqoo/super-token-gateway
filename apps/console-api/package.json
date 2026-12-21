@@ -11,7 +11,7 @@
     "@gateway/ai": "workspace:*",
     "@gateway/plugin-engine": "workspace:*",
     "drizzle-orm": "0.45.4",
-    "hono": "4.13.17",
+    "hono": "5.0.4",
     "zod": "4.6.7"
   }
 }

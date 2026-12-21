@@ -6,7 +6,6 @@ import {
   releaseRedisPermits,
   type PendingRelease,
 } from "./cluster-release.ts";
-import { createAcquireQueue } from "./cluster-acquire-queue.ts";
 import {
   buildPermitRenewalArgs,
   createActivePermit,
@@ -33,13 +32,12 @@ export type {
   NodeChannelHealthReport,
 } from "./cluster-connection.ts";
 
-import type { SubsidyBudgetCheckResult } from "./subsidy-budget.ts";
-export type { SubsidyBudgetCheckResult } from "./subsidy-budget.ts";
 import {
   BATCH_ACQUIRE_LUA,
   RENEW_LUA,
   BATCH_RENEW_LUA,
   buildBatchAcquireArgs,
+  createAcquireQueue,
   decodeAcquireFailure,
   failAcquire,
   renewSha,
@@ -62,7 +60,6 @@ const RELEASE_BATCH_MAX = 512;
 
 export class ClusterCoordinator {
   readonly nodeId: string;
-  readonly supplierFunding;
   private readonly connection: RedisClusterConnection;
   private readonly memberPrefix: string;
   private readonly localLimiter = new LocalRateLimiter();
@@ -97,7 +94,6 @@ export class ClusterCoordinator {
       },
     });
     this.nodeId = this.connection.nodeId;
-    this.supplierFunding = this.connection.supplierFunding;
     this.getKeyTriple = createQuotaKeyCache(this.connection.namespace);
     this.memberPrefix = `${crypto.randomUUID().replaceAll("-", "").slice(0, 12)}:`;
   }
@@ -137,16 +133,6 @@ export class ClusterCoordinator {
   ): ChannelLoadSnapshot {
     if (!this.connection.redisUrl) return this.localLimiter.getLoad(key, limits, estimatedTokens);
     return this.loadTracker.getLoad(this.getKeyTriple(key).concKey, limits, estimatedTokens);
-  }
-  consumeHourlySubsidyBudget(
-    scopeKey: string,
-    lossAtoms: bigint,
-    limitAtoms: bigint,
-    nowMs?: number,
-    reservationId?: string,
-  ): Promise<SubsidyBudgetCheckResult> {
-    const conn = this.connection;
-    return conn.consumeHourlySubsidyBudget(scopeKey, lossAtoms, limitAtoms, nowMs, reservationId);
   }
 
   private failPendingFor(client?: RedisClient): void {

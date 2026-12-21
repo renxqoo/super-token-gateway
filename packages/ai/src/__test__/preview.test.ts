@@ -1,5 +1,4 @@
 import { expect, test } from "bun:test";
-import { createProviderUnaryBody } from "../index.ts";
 import { bindingMinOutputTokens, compileProviderBinding } from "../binding.ts";
 import { planDeclarativeRequest } from "../plan.ts";
 import { previewProviderRequest } from "../preview.ts";
@@ -713,29 +712,4 @@ test("property: Gemini count and generation paths share a single model resource 
       );
     }
   }
-});
-
-test("shadow total inspection ignores malformed raw totals when a provider adapter supplied trusted usage", () => {
-  const prepared = planDeclarativeRequest({
-    binding: compileProviderBinding(provider, {
-      baseUrl,
-      upstreamModel,
-      channelAdapterConfig: undefined,
-      routeAdapterOverrides: undefined,
-      requestPolicy: undefined,
-    }),
-    signer,
-    operation: "chat",
-    clientBody,
-    isStream: false,
-  });
-  if (!prepared || "authorize" in prepared) throw new Error("Expected a static request plan");
-  const unary = createProviderUnaryBody(
-    prepared,
-    { usage: { total_tokens: "unavailable" } },
-    clientBody,
-    { usage: { input_tokens: "12", output_tokens: "6" } },
-  );
-  expect(unary.readUsage()).toMatchObject({ input_tokens: "12", output_tokens: "6" });
-  expect(unary.reportedTotal).toBeUndefined();
 });

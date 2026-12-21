@@ -6,7 +6,6 @@ import {
   declarativeProviderConfigSchema,
   previewProviderSchema,
   routeAdapterOverridesSchema,
-  wasmProviderConfigSchema,
 } from "../index.ts";
 import {
   binaryResponseSchema,
@@ -344,29 +343,6 @@ test("completeDeclarativeProviderConfigSchema blocks conditional request rules t
           headers: { "x-vendor-token": "forged" },
         },
       ],
-    }).success,
-  ).toBe(false);
-});
-
-test("wasmProviderConfigSchema enforces adapt_request and dialect requirements for client request_input", () => {
-  const baseWasm = {
-    base_dialect: "openai_chat" as const,
-    usage_dialect: "openai" as const,
-    auth: { scheme: "bearer" as const },
-    hooks: ["adapt_request" as const],
-  };
-  expect(wasmProviderConfigSchema.safeParse(baseWasm).success).toBe(true);
-  expect(
-    wasmProviderConfigSchema.safeParse({
-      ...baseWasm,
-      hooks: ["adapt_response"],
-    }).success,
-  ).toBe(false);
-  expect(
-    wasmProviderConfigSchema.safeParse({
-      ...baseWasm,
-      base_dialect: "passthrough",
-      request_input: "client",
     }).success,
   ).toBe(false);
 });

@@ -25,7 +25,7 @@ import {
 } from "./provider/request.ts";
 import { renderEndpointUrl, selectEndpointPath } from "./provider/declarative.ts";
 import { sanitizeProviderHeaders } from "./provider/guards.ts";
-import { hasWasmProviderHook, type ResolvedProvider } from "./provider/resolved.ts";
+import type { ResolvedProvider } from "./provider/resolved.ts";
 import { requestsExplicitReasoning } from "./protocol/request-reasoning.ts";
 import { multipartPaths } from "./payload.ts";
 
@@ -65,9 +65,8 @@ export function compileProviderBinding<P extends ResolvedProvider>(
   for (const [k, v] of Object.entries(sanitized)) {
     extraHeaderEntries.push([k.toLowerCase(), v]);
   }
-  const cfg = resolved.kind === "DECLARATIVE" ? resolved.config : null;
+  const cfg = resolved.config;
   const payloadPreservesMetering =
-    cfg !== null &&
     overrides.request_transforms.length === 0 &&
     !overrides.requestRules?.some((rule) => rule.body_transforms?.length) &&
     overrides.binary_response === undefined &&
@@ -160,10 +159,9 @@ export function renderMultipartEndpoint(
 ): URL {
   const { resolved, overrides } = binding;
   if (
-    resolved.kind === "DECLARATIVE" &&
-    (resolved.config.endpoints[operation] ||
-      resolved.config.endpoints.default ||
-      overrides.path_override)
+    resolved.config.endpoints[operation] ||
+    resolved.config.endpoints.default ||
+    overrides.path_override
   ) {
     return renderDeclarativeEndpoint(binding, resolved.config, operation, isStream);
   }
@@ -278,15 +276,6 @@ export function bindingExtractsHostedTool(
   isStream?: boolean,
 ): boolean {
   const { resolved, overrides } = binding;
-  if (resolved.kind === "WASM") {
-    if (!resolved.config.grants?.includes("extract_usage")) return false;
-    if (isStream === true) return hasWasmProviderHook(resolved, "adapt_stream_event");
-    if (isStream === false) return hasWasmProviderHook(resolved, "adapt_response");
-    return (
-      hasWasmProviderHook(resolved, "adapt_response") &&
-      hasWasmProviderHook(resolved, "adapt_stream_event")
-    );
-  }
   if (overrides.usage_aliases.some((alias) => alias.target === toolDim)) return true;
   const upstreamProto = tryPlannedProtocol(binding, operation, isStream ?? false);
   const usageDialect = resolved.config.usage_dialect;
@@ -314,9 +303,6 @@ export function bindingUsesSharedConversion(
   operation: Operation,
   isStream: boolean,
 ): boolean {
-  if (binding.resolved.kind === "WASM" && binding.resolved.config.request_input === "client") {
-    return false;
-  }
   const protocol = tryPlannedProtocol(binding, operation, isStream);
   return protocol !== null && protocol !== operation;
 }

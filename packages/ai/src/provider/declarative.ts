@@ -599,21 +599,6 @@ export function providerErrorStatus(kind: ProviderRetryKind): 400 | 429 | 502 {
   return kind === "client_error" ? 400 : kind === "rate_limit" ? 429 : 502;
 }
 
-export function wasmProviderError(output: {
-  retry_kind?: ProviderRetryKind;
-  health_scope?: ProviderHealthScope;
-  retry_after_ms?: number;
-  error_message?: string;
-}): MatchedProviderError | null {
-  if (!output.retry_kind) return null;
-  return {
-    retry_kind: output.retry_kind,
-    ...(output.health_scope ? { health_scope: output.health_scope } : {}),
-    ...(output.error_message !== undefined ? { message: output.error_message } : {}),
-    ...(output.retry_after_ms !== undefined ? { retry_after_ms: output.retry_after_ms } : {}),
-  };
-}
-
 export class UpstreamStreamError extends ModelError {
   constructor(
     readonly provider: MatchedProviderError,

@@ -8,7 +8,6 @@ import {
   streamFramings,
   usageAliasTargets,
   usageDialects,
-  wasmProviderHooks,
   wireDialects,
 } from "@gateway/ai/values";
 import {
@@ -23,7 +22,6 @@ import {
   type ProviderAdapterOverrides,
   type ResponseTransformRule,
   type UsageAliasRule,
-  type WasmProviderConfig,
 } from "@gateway/ai";
 import { requestPolicySchema } from "./public.ts";
 import { modelProfileSchema, modelProfilesSchema } from "./provider-profile-schemas.ts";
@@ -664,56 +662,6 @@ export const completeDeclarativeProviderConfigSchema = declarativeProviderConfig
       message: "messages_compat requires a single-segment reasoning_field",
     },
   );
-
-const rawWasmProviderConfigSchema = z
-  .object({
-    base_dialect: wireDialectSchema,
-    usage_dialect: usageDialectSchema,
-    stream_framing: streamFramingSchema.optional(),
-    auth: authSchemeSchema,
-    extra_headers: z.record(headerNameSchema, headerValueSchema).optional(),
-    error_diagnostics: providerErrorDiagnosticsSchema.optional(),
-    request_input: z.literal("client").optional(),
-    model_profiles: modelProfilesSchema.optional(),
-    async_task_config: asyncTaskProviderConfigSchema.optional(),
-    hooks: z
-      .array(z.enum(wasmProviderHooks))
-      .min(1)
-      .max(wasmProviderHooks.length)
-      .refine((hooks) => hooks.includes("adapt_request"), {
-        message: "WASM provider hooks must include adapt_request",
-      }),
-    grants: z.array(z.literal("extract_usage")).max(4).optional(),
-    fuel_budget: z.number().int().min(10_000).max(50_000_000).optional(),
-    max_memory_bytes: z
-      .number()
-      .int()
-      .min(65_536)
-      .max(64 * 1024 * 1024)
-      .optional(),
-    failure_policy: z.literal("FAIL_CLOSED").optional(),
-  })
-  .strict()
-  .refine((config) => config.request_input !== "client" || config.base_dialect !== "passthrough", {
-    path: ["request_input"],
-    message: "A client request input requires a declared upstream dialect",
-  })
-  .refine(
-    (config) =>
-      (config.request_input !== "client" && config.base_dialect !== "passthrough") ||
-      Object.values(config.model_profiles ?? {}).every((profile) =>
-        Object.values(profile.request_aliases ?? {}).every((rules) => !rules.length),
-      ),
-    {
-      path: ["model_profiles"],
-      message: "Provider request aliases require shared request conversion",
-    },
-  );
-
-export const wasmProviderConfigSchema = rawWasmProviderConfigSchema satisfies ExactSchemaFor<
-  WasmProviderConfig,
-  z.output<typeof rawWasmProviderConfigSchema>
->;
 
 export const previewProviderSchema = z
   .object({

@@ -2,9 +2,9 @@
   "name": "super-token-gateway",
   "private": true,
   "type": "module",
-  "packageManager": "bun@1.4.5",
+  "packageManager": "bun@1.5.0",
   "engines": {
-    "bun": "1.4.5"
+    "bun": "1.5.0"
   },
   "workspaces": [
     "apps/*",
@@ -12,7 +12,6 @@
   ],
   "scripts": {
     "dev": "bun --env-file=.env.local scripts/dev.ts",
-    "dev:aot": "bun --env-file=.env.local scripts/dev.ts --aot",
     "gateway": "bun --env-file=.env.local scripts/local-service.ts gateway",
     "worker": "bun --env-file=.env.local scripts/local-service.ts worker",
     "console": "bun --env-file=.env.local apps/console-api/src/main.ts",
@@ -21,7 +20,6 @@
     "infra:down": "bun --env-file=.env.local scripts/native-services.ts stop",
     "infra:status": "bun --env-file=.env.local scripts/native-services.ts status",
     "db:migrate": "bun --env-file=.env.local scripts/migrate.ts",
-    "console:migrate": "bun --env-file=.env.local scripts/console-migrate.ts",
     "console:reset-password": "bun --env-file=.env.local scripts/reset-password.ts",
     "db:archive": "bun --env-file=.env.local scripts/archive.ts",
     "setup:local": "bun scripts/setup-local.ts",
@@ -29,13 +27,10 @@
     "lint": "oxlint --deny-warnings",
     "fmt": "bun fmt --no-script",
     "fmt:check": "bun fmt --no-script --check",
-    "test": "bun test scripts/__test__ tests/unit apps/ops-cli/src/__test__ apps/gateway/src/__test__ apps/console-api/src/__test__ packages/kernel/src/__test__ packages/contracts/src/__test__ packages/runtime/src/__test__ packages/plugin-engine/src/__test__ packages/ledger/src/__test__ packages/ai/src",
+    "test": "bun test scripts/__test__ tests/unit apps/gateway/src/__test__ apps/console-api/src/__test__ packages/kernel/src/__test__ packages/contracts/src/__test__ packages/runtime/src/__test__ packages/plugin-engine/src/__test__ packages/ledger/src/__test__ packages/ai/src",
     "test:integration": "bun --env-file=.env.local test tests/integration --timeout 30000",
     "test:litellm": "bun run --filter @gateway/gateway test:litellm",
     "build": "bun scripts/build.ts",
-    "build:release": "bun scripts/build-release.ts",
-    "build:wasmtime": "cargo build --release --manifest-path native/plugin-wasmtime/Cargo.toml",
-    "build:plugins": "bun scripts/build-builtin-plugins.ts",
     "test:artifact": "bun --env-file=.env.local scripts/verify-artifact.ts",
     "test:console:deployment": "bun --no-env-file scripts/verify-console-deployment.ts",
     "test:durability": "bun --env-file=.env.local scripts/verify-durability.ts",
@@ -49,7 +44,6 @@
     "verify": "bun run check && bun run lint && bun run fmt:check && bun run openapi:check && bun run test && bun run test:integration && bun run build && bun run test:artifact && bun run test:durability"
   },
   "devDependencies": {
-    "@gateway/ops-cli": "workspace:*",
     "@gateway/console-api": "workspace:*",
     "@gateway/contracts": "workspace:*",
     "@gateway/gateway": "workspace:*",
@@ -59,7 +53,7 @@
     "@gateway/plugin-engine": "workspace:*",
     "@gateway/runtime": "workspace:*",
     "@gateway/worker": "workspace:*",
-    "@types/bun": "1.4.4",
+    "@types/bun": "1.5.0",
     "drizzle-kit": "0.31.11",
     "drizzle-orm": "0.45.4",
     "oxlint": "1.93.0",

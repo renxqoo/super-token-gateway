@@ -1,5 +1,8 @@
 import { dimensions, type Dimension, type Usage } from "@gateway/ai/values";
 import { DomainError } from "./errors.ts";
+import { CURRENCY_DECIMALS, currencyDecimals, type SettlementCurrency } from "./money.ts";
+import { perMillionRateToAtomRational, scaleRatesExact } from "./pricing/rational.ts";
+import type { Rational } from "./pricing/types.ts";
 import {
   partitionLongCacheWrites,
   completeCacheWriteUsage,
@@ -170,4 +173,33 @@ export function calculateCompiledCostAtoms(usage: Usage, compiled: CompiledPrici
   const result = (numerator + denominator - 1n) / denominator;
   if (result > maxAtoms) throw new RangeError("Cost exceeds NUMERIC(38,0)");
   return result;
+}
+
+export function pricingFromPerMillionRates(
+  currency: SettlementCurrency,
+  perMillionRates: Partial<Record<Dimension, string | Rational>>,
+): Pricing {
+  currencyDecimals(currency);
+  const rates: Pricing["rates"] = {};
+  for (const dimension of dimensions) {
+    const raw = perMillionRates[dimension];
+    if (raw === undefined) continue;
+    rates[dimension] = perMillionRateToAtomRational(raw, currency);
+  }
+  return { currency, rates };
+}
+
+export function convertUsdPricingToPoints(usdPricing: Pricing, pointsPerUsd: bigint): Pricing {
+  if (usdPricing.currency !== "USD") {
+    throw new TypeError("Expected USD pricing for USD-to-POINTS conversion");
+  }
+  if (pointsPerUsd <= 0n) {
+    throw new RangeError("pointsPerUsd must be positive");
+  }
+  const divisor = 10n ** BigInt(CURRENCY_DECIMALS.USD - CURRENCY_DECIMALS.POINTS);
+  const scaled = scaleRatesExact(usdPricing.rates, pointsPerUsd, divisor);
+  if (!scaled) {
+    throw new RangeError("Scaled POINTS rate exceeds NUMERIC(38,0)");
+  }
+  return { currency: "POINTS", rates: scaled };
 }

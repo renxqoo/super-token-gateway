@@ -1,6 +1,6 @@
 import { ModelError, object, providerObject } from "../values/errors.ts";
 import type { Protocol, Usage, UsageDialect } from "../values/vocabulary.ts";
-import { copyExact, parseProviderJson, stringifyExact } from "../protocol/json.ts";
+import { copyExact, parseProviderJson } from "../protocol/json.ts";
 import type { ThinkingDisplay } from "../protocol/request.ts";
 import type { ResponsesToolBindings } from "../protocol/responses-tools.ts";
 import type { SSEEvent } from "../protocol/sse.ts";
@@ -8,7 +8,7 @@ import { isNamedStreamFailure } from "../protocol/finish.ts";
 import { StreamTranslator } from "../protocol/stream.ts";
 import type { StreamNonTextOutput } from "../protocol/stream-decode.ts";
 import { clearStreamMediaUsage } from "../protocol/stream-usage.ts";
-import { cacheWriteUsage, clearCacheWriteUsage, validateUsageObject } from "../protocol/usage.ts";
+import { cacheWriteUsage, clearCacheWriteUsage } from "../protocol/usage.ts";
 import {
   hasPositivePromptCache,
   observedOutputUsageFloor,
@@ -49,7 +49,6 @@ export type ProviderStreamOptions = {
   responsesToolBindings?: ResponsesToolBindings | undefined;
   thinkingDisplay?: ThinkingDisplay | undefined;
   includeChatUsage: boolean;
-  pluginUsage: boolean;
   observeTerminalUsageError?: (error: ModelError) => void;
   observeResponse?: (
     body: Record<string, unknown> | undefined,
@@ -305,84 +304,6 @@ function readNativeBillingEvidence(
   };
 }
 
-function createPluginStreamUsage(translator: StreamTranslator) {
-  let usage: Usage | undefined;
-  let finalOutput = false;
-  let lastReportedOutput: string | undefined;
-  return {
-    resetOutput(nonText: StreamNonTextOutput | undefined): void {
-      if (!usage) return;
-      delete usage.output_tokens;
-      delete usage.reasoning_tokens;
-      clearStreamMediaUsage(usage, nonText);
-      finalOutput = false;
-    },
-    report(reported: unknown, done: boolean): void {
-      if (reported !== undefined) {
-        const validated = validateUsageObject(reported);
-        if (validated.cache_write_tokens !== undefined && usage) {
-          clearCacheWriteUsage(usage);
-        }
-        const merged = { ...usage, ...validated };
-        if (
-          merged.input_tokens === "0" &&
-          !hasPositivePromptCache(merged) &&
-          !(done && validated.input_tokens === "0")
-        ) {
-          if (usage?.input_tokens && usage.input_tokens !== "0")
-            merged.input_tokens = usage.input_tokens;
-          else delete merged.input_tokens;
-        }
-        if (validated.output_tokens !== undefined) {
-          if (
-            lastReportedOutput !== undefined &&
-            BigInt(validated.output_tokens) < BigInt(lastReportedOutput)
-          )
-            throw new ModelError(
-              502,
-              "usage_alias_conflict",
-              "Provider cumulative plugin output usage regressed",
-            );
-          lastReportedOutput = validated.output_tokens;
-        }
-        usage = validateUsageObject(merged);
-      }
-      if (done) finalOutput = usage?.output_tokens !== undefined;
-    },
-    evidence(): StreamBillingEvidence {
-      return streamOutputEvidence(
-        translator,
-        streamUsageForSettlement(usage, finalOutput),
-        finalOutput,
-        lastReportedOutput,
-      );
-    },
-  };
-}
-
-function pluginChunkEvent(protocol: Protocol, chunk: Record<string, unknown>): SSEEvent {
-  const name =
-    (protocol === "messages" || protocol === "responses") && typeof chunk.type === "string"
-      ? chunk.type
-      : undefined;
-  const data = stringifyExact(chunk);
-  return {
-    event: name ?? "message",
-    data,
-    id: "",
-    wire: `${name ? `event: ${name}\n` : ""}data: ${data}\n\n`,
-  };
-}
-
-const clientUsageDialect: Record<Protocol, UsageDialect> = {
-  chat: "openai",
-  responses: "openai",
-  messages: "anthropic",
-  gemini: "gemini",
-};
-
-const doneEvent: SSEEvent = { event: "message", data: "[DONE]", id: "", wire: "data: [DONE]\n\n" };
-
 export function parseProviderSseObject(event: SSEEvent): Record<string, unknown> | undefined {
   try {
     return providerObject(parseProviderJson(event.data));
@@ -392,11 +313,11 @@ export function parseProviderSseObject(event: SSEEvent): Record<string, unknown>
 }
 
 export function createProviderStream(options: ProviderStreamOptions) {
-  const { overrides, upstreamStatus, pluginUsage } = options;
+  const { overrides, upstreamStatus } = options;
   const translator = new StreamTranslator(
     options.source,
     options.target,
-    pluginUsage ? clientUsageDialect[options.target] : options.usageDialect,
+    options.usageDialect,
     options.model,
     {
       cachePartition: overrides.usage_cache_partition,
@@ -405,14 +326,10 @@ export function createProviderStream(options: ProviderStreamOptions) {
       responsesToolBindings: options.responsesToolBindings,
       thinkingDisplay: options.thinkingDisplay,
       includeChatUsage: options.includeChatUsage,
-      meterFrames: !pluginUsage,
-      strictTrailers: pluginUsage,
     },
   );
-  const errorRules = pluginUsage ? [] : overrides.error_rules;
-  const usageAliases = pluginUsage ? [] : overrides.usage_aliases;
-  const plugin = pluginUsage ? createPluginStreamUsage(translator) : undefined;
-  let pluginDone = false;
+  const errorRules = overrides.error_rules;
+  const usageAliases = overrides.usage_aliases;
   let hasTargetOutput = false;
   let aliases: StreamAliasedUsage | undefined;
   let failedFrame: Record<string, unknown> | undefined;
@@ -514,17 +431,7 @@ export function createProviderStream(options: ProviderStreamOptions) {
       return { chunks: [], terminal: frame.terminal };
     }
     if (frame.hasTargetContent) hasTargetOutput = true;
-    if (frame.hasNewOutput) plugin?.resetOutput(frame.nonTextOutput);
     return frame;
-  }
-
-  function assertPluginComplete(): void {
-    if (plugin && !pluginDone)
-      throw new ModelError(
-        502,
-        "stream_interrupted",
-        "Provider plugin ended without reporting completion",
-      );
   }
 
   return {
@@ -541,13 +448,10 @@ export function createProviderStream(options: ProviderStreamOptions) {
       return translator.terminal;
     },
     get protocolComplete(): boolean {
-      return translator.protocolComplete && (!plugin || pluginDone);
+      return translator.protocolComplete;
     },
     get holdTerminal(): boolean {
       return translator.holdTerminal;
-    },
-    get pluginDone(): boolean {
-      return pluginDone;
     },
     get failed(): boolean {
       return translator.failed;
@@ -556,24 +460,13 @@ export function createProviderStream(options: ProviderStreamOptions) {
       return failedFrame;
     },
     consume,
-    consumePluginChunk(chunk: Record<string, unknown>, trackSourceContent: boolean) {
-      return consume(pluginChunkEvent(options.target, chunk), trackSourceContent, chunk);
-    },
-    reportPluginUsage(usage: unknown, done: boolean): ProviderStreamFrame | undefined {
-      plugin?.report(usage, done);
-      pluginDone ||= done;
-      if (!done || options.target !== "chat" || translator.terminal) return undefined;
-      return consume(doneEvent, false);
-    },
     assertComplete(): void {
-      assertPluginComplete();
       translator.assertComplete();
     },
     billingEvidence(): StreamBillingEvidence {
-      return plugin ? plugin.evidence() : readNativeBillingEvidence(translator, aliases);
+      return readNativeBillingEvidence(translator, aliases);
     },
     finalize(usage: Usage | undefined): Uint8Array[] {
-      assertPluginComplete();
       return translator.finalize(usage);
     },
   };

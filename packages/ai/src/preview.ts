@@ -6,7 +6,7 @@ import type {
 } from "./provider/config.ts";
 import type { Operation, Usage } from "./values/vocabulary.ts";
 import { type MatchedProviderError, providerErrorStatus } from "./provider/declarative.ts";
-import type { ResolvedProvider, WasmProviderHooks } from "./provider/resolved.ts";
+import type { ResolvedProvider } from "./provider/resolved.ts";
 import {
   createProviderUnaryBody,
   inspectProviderUnaryResponse,
@@ -102,7 +102,6 @@ type ProviderRequestPreview = {
 
 export async function previewProviderRequest(options: {
   resolved: ResolvedProvider;
-  wasmHooks?: WasmProviderHooks;
   baseUrl: string;
   operation: Operation;
   upstreamModel: string;
@@ -120,7 +119,7 @@ export async function previewProviderRequest(options: {
     body: Record<string, unknown>;
   };
 }): Promise<ProviderRequestPreview> {
-  const { resolved, wasmHooks } = options;
+  const { resolved } = options;
   const binding = compileProviderBinding(resolved, {
     baseUrl: options.baseUrl,
     upstreamModel: options.upstreamModel,
@@ -154,7 +153,6 @@ export async function previewProviderRequest(options: {
     clientBody,
     isStream: options.stream,
     ...(outputBound !== undefined ? { outputBound } : {}),
-    ...(wasmHooks && { wasmHooks }),
     ...(options.unboundProviderRelease && { unboundProviderRelease: true }),
     onPreparedJson: (body) => {
       finalBody = body;
@@ -194,13 +192,7 @@ export async function previewProviderRequest(options: {
 
   if (options.mockUpstreamResponse) {
     const mock = options.mockUpstreamResponse;
-    const { error, wasm } = await inspectProviderUnaryResponse(
-      request,
-      operation,
-      options.upstreamModel,
-      mock,
-      () => (options.signal ? { signal: options.signal } : {}),
-    );
+    const { error } = inspectProviderUnaryResponse(request, mock);
     if (error) {
       result.decoded_response = {
         status: providerErrorStatus(error.retry_kind),
@@ -210,7 +202,7 @@ export async function previewProviderRequest(options: {
         extracted_usage: null,
       };
     } else {
-      const unary = createProviderUnaryBody(request, mock.body, clientBody, wasm);
+      const unary = createProviderUnaryBody(request, mock.body, clientBody);
       const usage = unary.readUsage();
       const clientModel =
         typeof clientBody.model === "string" ? clientBody.model : options.upstreamModel;
@@ -219,10 +211,8 @@ export async function previewProviderRequest(options: {
           ? unary.render(operation, clientModel, usage).body
           : unary.adaptedBody;
       result.decoded_response = {
-        status: wasm?.status ?? mock.status,
+        status: mock.status,
         retry_kind: null,
-        ...(wasm?.error_message ? { error_message: wasm.error_message } : {}),
-        ...(wasm?.retry_after_ms !== undefined ? { retry_after_ms: wasm.retry_after_ms } : {}),
         body,
         extracted_usage: usage ?? null,
       };

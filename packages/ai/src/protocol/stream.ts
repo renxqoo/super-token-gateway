@@ -88,8 +88,6 @@ export class StreamTranslator {
       responsesToolBindings?: ResponsesToolBindings | undefined;
       thinkingDisplay?: ThinkingDisplay | undefined;
       includeChatUsage?: boolean;
-      meterFrames?: boolean;
-      strictTrailers?: boolean;
     } = {},
   ) {
     const maxAggregate = options.maxAggregate ?? 1_048_576;
@@ -125,10 +123,6 @@ export class StreamTranslator {
       );
   }
 
-  private get metersFrames(): boolean {
-    return this.options.meterFrames !== false;
-  }
-
   get terminalChatUsageError(): ModelError | undefined {
     return this.metering.terminalChatUsageError;
   }
@@ -138,9 +132,7 @@ export class StreamTranslator {
   }
 
   private meter(...args: Parameters<StreamUsage["consume"]>) {
-    return this.metersFrames
-      ? this.metering.observeTerminalChatUsage(() => this.metering.consume(...args))
-      : undefined;
+    return this.metering.observeTerminalChatUsage(() => this.metering.consume(...args));
   }
 
   private failProviderStream(): never {
@@ -215,8 +207,7 @@ export class StreamTranslator {
       if (
         isNamedStreamFailure(rawType) ||
         !isConversationTrailer(this.source, body, this.kind) ||
-        (finishMarker !== undefined &&
-          (this.options.strictTrailers || finishMarker !== this.finishMarker))
+        (finishMarker !== undefined && finishMarker !== this.finishMarker)
       )
         this.failTrailingFrame();
       const metering = this.meter(body, {
@@ -255,8 +246,8 @@ export class StreamTranslator {
     }
     if (
       completedBefore &&
-      (!finishes || this.options.strictTrailers) &&
-      !isConversationTrailer(this.source, body, this.kind, rawType, !this.options.strictTrailers)
+      !finishes &&
+      !isConversationTrailer(this.source, body, this.kind, rawType, true)
     )
       this.failTrailingFrame();
     const chatWasCompleted = this.metering.chatChoiceFinished;
@@ -350,7 +341,7 @@ export class StreamTranslator {
   }
 
   assertComplete(): void {
-    if (this.metersFrames) this.metering.assertFinalUsage();
+    this.metering.assertFinalUsage();
     if (!this.terminal || this.failed)
       throw new ModelError(502, "stream_truncated", "Cannot finalize incomplete stream");
   }

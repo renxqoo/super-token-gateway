@@ -37,8 +37,6 @@ export const providerRetryKinds = [
 export type ProviderRetryKind = (typeof providerRetryKinds)[number];
 export const providerHealthScopes = ["route", "channel", "account"] as const;
 export type ProviderHealthScope = (typeof providerHealthScopes)[number];
-export const wasmProviderHooks = ["adapt_request", "adapt_response", "adapt_stream_event"] as const;
-export type WasmProviderHook = (typeof wasmProviderHooks)[number];
 export const pricingAttributeKeys = [
   "size",
   "quality",

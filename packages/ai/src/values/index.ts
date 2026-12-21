@@ -37,7 +37,5 @@ export {
   type Usage,
   usageAliasTargets,
   usageDialects,
-  type WasmProviderHook,
-  wasmProviderHooks,
   wireDialects,
 } from "./vocabulary.ts";

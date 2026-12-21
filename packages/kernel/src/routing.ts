@@ -323,8 +323,9 @@ export const ADAPTIVE_ROUTING_PRESET_POLICIES: Record<
     cache_affinity_min_tokens: 4096,
     fallback_margin_policy: {
       default_mode: "budgeted_subsidy",
-      max_loss_per_request_atoms: parseDecimalToAtoms("0.05"),
-      max_loss_per_hour_atoms: parseDecimalToAtoms("20"),
+      currency: "USD",
+      max_loss_per_request_atoms: parseDecimalToAtoms("0.05", { currency: "USD" }),
+      max_loss_per_hour_atoms: parseDecimalToAtoms("20", { currency: "USD" }),
     },
   },
   strict_margin: {

@@ -12,7 +12,6 @@ import type {
   UsageAliasTarget,
   UsageCachePartition,
   UsageDialect,
-  WasmProviderHook,
   WireDialect,
 } from "../values/vocabulary.ts";
 
@@ -306,24 +305,7 @@ export type DeclarativeProviderConfig = {
   async_task_config?: AsyncTaskProviderConfig;
 };
 
-export type WasmProviderConfig = {
-  base_dialect: WireDialect;
-  usage_dialect: UsageDialect;
-  stream_framing?: StreamFraming;
-  auth: AuthSchemeConfig;
-  extra_headers?: Record<string, string>;
-  error_diagnostics?: ProviderErrorDiagnostics;
-  hooks: WasmProviderHook[];
-  request_input?: "client";
-  model_profiles?: Record<string, ProviderModelProfile>;
-  async_task_config?: AsyncTaskProviderConfig;
-  grants?: "extract_usage"[];
-  fuel_budget?: number;
-  max_memory_bytes?: number;
-  failure_policy?: "FAIL_CLOSED";
-};
-
-export type ProviderPluginConfig = DeclarativeProviderConfig | WasmProviderConfig;
+export type ProviderPluginConfig = DeclarativeProviderConfig;
 
 export type ProviderAdapterOverrides = {
   extra_headers?: Record<string, string>;

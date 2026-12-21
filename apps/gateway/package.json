@@ -16,7 +16,7 @@
     "@gateway/plugin-engine": "workspace:*",
     "@gateway/runtime": "workspace:*",
     "@gateway/worker": "workspace:*",
-    "hono": "4.13.17",
+    "hono": "5.0.4",
     "zod": "4.6.7"
   }
 }
