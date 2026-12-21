@@ -119,6 +119,7 @@ export const paymentOrders = pgTable(
       .notNull()
       .references(() => organizations.id, { onDelete: "restrict" }),
     kind: text("kind").$type<PaymentOrderKind>().notNull(),
+    planId: uuid("plan_id").references(() => plans.id, { onDelete: "restrict" }),
     provider: text("provider").$type<PaymentProvider>().notNull(),
     externalId: text("external_id"),
     fiatCurrency: text("fiat_currency").$type<FiatCurrency>().notNull(),
@@ -141,6 +142,10 @@ export const paymentOrders = pgTable(
       .where(sql`${t.externalId} IS NOT NULL`),
     index("payment_orders_org_created_idx").on(t.organizationId, t.createdAt),
     check("payment_orders_kind_check", sql`${t.kind} IN ('TOPUP', 'SUBSCRIPTION')`),
+    check(
+      "payment_orders_subscription_plan_check",
+      sql`${t.kind} <> 'SUBSCRIPTION' OR ${t.planId} IS NOT NULL`,
+    ),
     check(
       "payment_orders_provider_check",
       sql`${t.provider} IN ('stripe', 'alipay', 'wechat', 'epay')`,

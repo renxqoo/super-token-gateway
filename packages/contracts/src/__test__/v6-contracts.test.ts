@@ -377,6 +377,7 @@ describe("v6 billing & commerce contracts", () => {
         id: CHARGE_ID,
         organization_id: ORG_ID,
         kind: "TOPUP",
+        plan_id: null,
         provider: "stripe",
         external_id: "cs_test_123",
         fiat_currency: "USD",
@@ -392,6 +393,48 @@ describe("v6 billing & commerce contracts", () => {
         created_at: NOW,
       }).success,
     ).toBe(false);
+    expect(
+      paymentOrderSchema.safeParse({
+        id: CHARGE_ID,
+        organization_id: ORG_ID,
+        kind: "SUBSCRIPTION",
+        plan_id: null,
+        provider: "stripe",
+        external_id: "cs_sub_123",
+        fiat_currency: "USD",
+        fiat_amount_cents: 2900,
+        credit_currency: "USD",
+        credit_atoms: "0",
+        bonus_atoms: "0",
+        refunded_fiat_cents: 0,
+        refunded_credit_atoms: "0",
+        status: "PENDING",
+        checkout_url: null,
+        paid_at: null,
+        created_at: NOW,
+      }).success,
+    ).toBe(false);
+    expect(
+      paymentOrderSchema.safeParse({
+        id: CHARGE_ID,
+        organization_id: ORG_ID,
+        kind: "SUBSCRIPTION",
+        plan_id: MODEL_ID,
+        provider: "stripe",
+        external_id: "cs_sub_123",
+        fiat_currency: "USD",
+        fiat_amount_cents: 2900,
+        credit_currency: "USD",
+        credit_atoms: "0",
+        bonus_atoms: "0",
+        refunded_fiat_cents: 0,
+        refunded_credit_atoms: "0",
+        status: "PENDING",
+        checkout_url: null,
+        paid_at: null,
+        created_at: NOW,
+      }).success,
+    ).toBe(true);
     expect(
       redeemCodeSchema.safeParse({
         id: CHARGE_ID,

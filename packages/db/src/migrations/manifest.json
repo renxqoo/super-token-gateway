@@ -5,7 +5,7 @@
       "files": [
         {
           "path": "./migrations/0001_v6_baseline.sql",
-          "checksum": "5e2fe2fa2c825ad9eea5db325ccd214c6c4d1b28752dba676bb55f5fbe8d399c"
+          "checksum": "91e630734fc8b43ceffbb210a3f09bd9eeaef317656b59012fefc9f69bf453d2"
         }
       ]
     }

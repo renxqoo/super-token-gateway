@@ -121,6 +121,7 @@ export const paymentOrderSchema = z
     id: z.uuid(),
     organization_id: z.uuid(),
     kind: paymentOrderKindSchema,
+    plan_id: z.uuid().nullable(),
     provider: paymentProviderSchema,
     external_id: z.string().nullable(),
     fiat_currency: fiatCurrencySchema,
@@ -137,6 +138,13 @@ export const paymentOrderSchema = z
   })
   .strict()
   .superRefine((order, ctx) => {
+    if (order.kind === "SUBSCRIPTION" && order.plan_id === null) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["plan_id"],
+        message: "plan_id is required for SUBSCRIPTION orders",
+      });
+    }
     if (order.refunded_fiat_cents > order.fiat_amount_cents) {
       ctx.addIssue({
         code: "custom",

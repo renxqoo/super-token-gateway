@@ -12,6 +12,7 @@
         "@gateway/db": "workspace:*",
         "@gateway/gateway": "workspace:*",
         "@gateway/kernel": "workspace:*",
+        "@gateway/payments": "workspace:*",
         "@gateway/providers": "workspace:*",
         "@gateway/runtime": "workspace:*",
         "@gateway/worker": "workspace:*",
@@ -196,7 +197,6 @@
         "@gateway/kernel": "workspace:*",
         "@gateway/providers": "workspace:*",
         "@gateway/runtime": "workspace:*",
-        "@gateway/worker": "workspace:*",
         "hono": "5.0.4",
         "zod": "4.6.7",
       },
@@ -210,10 +210,10 @@
     "apps/worker": {
       "name": "@gateway/worker",
       "dependencies": {
-        "@gateway/ai": "workspace:*",
         "@gateway/billing": "workspace:*",
         "@gateway/contracts": "workspace:*",
         "@gateway/db": "workspace:*",
+        "@gateway/kernel": "workspace:*",
         "@gateway/providers": "workspace:*",
         "@gateway/runtime": "workspace:*",
       },
@@ -249,6 +249,16 @@
       "name": "@gateway/kernel",
       "dependencies": {
         "@gateway/ai": "workspace:*",
+      },
+    },
+    "packages/payments": {
+      "name": "@gateway/payments",
+      "dependencies": {
+        "@gateway/billing": "workspace:*",
+        "@gateway/contracts": "workspace:*",
+        "@gateway/db": "workspace:*",
+        "@gateway/kernel": "workspace:*",
+        "@gateway/runtime": "workspace:*",
       },
     },
     "packages/providers": {
@@ -417,6 +427,8 @@
     "@gateway/gateway": ["@gateway/gateway@workspace:apps/gateway"],
 
     "@gateway/kernel": ["@gateway/kernel@workspace:packages/kernel"],
+
+    "@gateway/payments": ["@gateway/payments@workspace:packages/payments"],
 
     "@gateway/providers": ["@gateway/providers@workspace:packages/providers"],
 
