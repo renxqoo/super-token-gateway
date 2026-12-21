@@ -29,13 +29,13 @@ describe('SignOutDialog', () => {
     useAuthStore.getState().setSession(testSession)
   })
 
-  it('revokes the server session before clearing this tab', async () => {
+  it('revokes the cookie session before clearing this tab without sending bearer tokens', async () => {
     adminServer.on('POST /auth/logout', () => ({ body: { ok: true } }))
     await signOut()
 
     await expect.poll(() => useAuthStore.getState().session).toBeNull()
     expect(adminServer.requestsTo('POST /auth/logout')).toMatchObject([
-      { authorization: `Bearer ${testSession.accessToken}` },
+      { withCredentials: true, authorization: null },
     ])
   })
 

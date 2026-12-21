@@ -1,9 +1,11 @@
 import { z } from 'zod'
+import { type SettlementCurrency } from '@gateway/kernel'
 import { localInputToIso } from './datetime'
-import { hasUnsafeInteger, parseJsonObject } from './json'
-import { isValidAmount } from './money'
-
-type AmountRule = { allowZero?: boolean; allowNegative?: boolean }
+import {
+  currencyDecimalsFor,
+  isValidCurrencyAmount,
+  type AmountRule,
+} from './money'
 
 export function requiredText(label: string, max: number) {
   return z
@@ -29,48 +31,52 @@ export function integer(label: string, min: number, max: number) {
     .max(max, `${label}不能大于 ${max}`)
 }
 
-export const weightSchema = z
-  .number({ error: '请填写权重' })
-  .gt(0, '权重必须大于 0')
-  .max(1000, '权重不能大于 1000')
-
-export function amount(label: string, rule: AmountRule = {}) {
-  const sign = rule.allowNegative ? '可以为负数' : '不能为负数'
-  const zero = rule.allowZero ? '' : '，且不能为 0'
+export function currencyAmount(
+  label: string,
+  currency: SettlementCurrency,
+  rule: AmountRule = {}
+) {
+  const maxDec = currencyDecimalsFor(currency)
+  const sign = rule.allowNegative ? '支持正负值' : '不能为负数'
+  const zero = rule.allowZero ? '' : '且不能为 0'
   return z
     .string()
     .trim()
     .min(1, `请填写${label}`)
-    .refine((value) => isValidAmount(value, rule), {
-      error: `${label}格式不正确：最多 18 位小数，${sign}${zero}`,
+    .refine((value) => isValidCurrencyAmount(value, currency, rule), {
+      error: `${label}格式不正确：最多 ${maxDec} 位小数，${sign}${zero}`,
     })
 }
 
-export const currencySchema = z
+export const ratePerMillionSchema = z
   .string()
   .trim()
-  .regex(/^[A-Z]{3,8}$/, '币种应为 3–8 位大写字母')
+  .regex(
+    /^(?:(?:0|[1-9][0-9]{0,37})(?:\.[0-9]{1,18})?|(?:0|[1-9][0-9]{0,37})\/[1-9][0-9]{0,37})$/,
+    '请填写非负数字或分数格式的每百万 Token 单价'
+  )
 
-export const uuidSchema = z.uuid('请选择或填写正确的 ID')
+export const optionalRatePerMillionSchema = z
+  .string()
+  .trim()
+  .refine(
+    (value) => value === '' || ratePerMillionSchema.safeParse(value).success,
+    '请填写非负数字或分数格式的每百万 Token 单价'
+  )
+
+export const planCodeSchema = z
+  .string()
+  .trim()
+  .regex(
+    /^[a-z0-9][a-z0-9_-]{1,63}$/,
+    '编码须为 2–64 位，以小写字母或数字开头，仅含小写字母、数字、- 或 _'
+  )
+
+export const uuidSchema = z.uuid('请填写有效的 UUID')
 
 export const optionalUuid = z
-  .union([z.literal(''), z.uuid('ID 格式不正确')])
+  .union([z.literal(''), z.uuid('UUID 格式不正确')])
   .transform((value) => value || undefined)
-
-export const modelNameSchema = z
-  .string()
-  .trim()
-  .regex(/^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,149}$/, '模型名称格式不正确')
-
-export function identifier(label: string) {
-  return z
-    .string()
-    .trim()
-    .regex(
-      /^[a-z0-9][a-z0-9_-]{1,63}$/,
-      `${label}须为 2–64 个字符，以小写字母或数字开头，只能包含小写字母、数字、- 或 _`
-    )
-}
 
 export const httpUrlSchema = z
   .url({ protocol: /^https?$/, error: '请填写正确的 HTTP(S) 地址' })
@@ -83,26 +89,6 @@ export const newPasswordSchema = z
   .min(8, '密码至少 8 个字符')
   .max(128, '密码不能超过 128 个字符')
 
-export const operationsSchema = z
-  .array(z.string())
-  .min(1, '请至少选择一种操作类型')
-
-export const reasonSchema = requiredText('原因', 500)
-
-export const referenceSchema = requiredText('外部参考号', 200)
-
-export const jsonObjectText = z.string().transform((value, ctx) => {
-  const parsed = parseJsonObject(value)
-  if (parsed && !hasUnsafeInteger(parsed)) return parsed
-  ctx.addIssue({
-    code: 'custom',
-    message: parsed
-      ? 'JSON 中有整数超出安全范围，提交后会失真'
-      : '请填写有效的 JSON 对象',
-  })
-  return z.NEVER
-})
-
 export function optionalDateTimeInput(original?: string | null) {
   return z.string().transform((value, ctx) => {
     if (!value) return undefined
@@ -113,4 +99,10 @@ export function optionalDateTimeInput(original?: string | null) {
   })
 }
 
-export const optionalDateTime = optionalDateTimeInput()
+export function createIdempotencyKey(prefix: string): string {
+  const random =
+    typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+      ? crypto.randomUUID()
+      : `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
+  return `${prefix}_${random}`
+}

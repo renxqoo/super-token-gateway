@@ -1,41 +1,44 @@
+import { type SettlementCurrency } from '@gateway/kernel'
 import {
-  billingUnitLabel,
-  formatAtoms,
-  formatCompactAtoms,
+  formatCurrencyAtoms,
   isNegativeAtoms,
+  resolveSettlementCurrency,
 } from '@/lib/money'
 import { cn } from '@/lib/utils'
 
 type AmountProps = {
-  atoms: string | null | undefined
-  currency?: string | null
-  compact?: boolean
+  atoms: string | bigint | null | undefined
+  currency?: SettlementCurrency | string | null
+  showSign?: boolean
+  minDecimals?: number
   className?: string
 }
 
-export function Amount({ atoms, currency, compact, className }: AmountProps) {
-  const exact = formatAtoms(atoms)
-  const shown = compact ? formatCompactAtoms(atoms) : exact
-  const showTitle = compact && shown !== exact
+export function Amount({
+  atoms,
+  currency,
+  showSign,
+  minDecimals,
+  className,
+}: AmountProps) {
+  const resolved = resolveSettlementCurrency(currency)
+  const text = formatCurrencyAtoms(atoms, resolved, {
+    ...(showSign !== undefined ? { showSign } : {}),
+    ...(minDecimals !== undefined ? { minDecimals } : {}),
+  })
+  const negative =
+    typeof atoms === 'bigint'
+      ? atoms < 0n
+      : typeof atoms === 'string' && isNegativeAtoms(atoms)
   return (
     <span
-      title={
-        showTitle
-          ? `${exact}${currency ? ` ${billingUnitLabel(currency)}` : ''}`
-          : undefined
-      }
       className={cn(
         'whitespace-nowrap tabular-nums',
-        atoms && isNegativeAtoms(atoms) && 'text-destructive',
+        negative && 'text-destructive',
         className
       )}
     >
-      {shown}
-      {atoms && currency && (
-        <span className='ms-1 text-xs text-muted-foreground'>
-          {billingUnitLabel(currency)}
-        </span>
-      )}
+      {text}
     </span>
   )
 }

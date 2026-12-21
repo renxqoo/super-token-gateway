@@ -1,0 +1,282 @@
+import { adminServer, testSession } from '@/test-utils/admin-server'
+import { renderApp } from '@/test-utils/render-app'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { userEvent } from 'vitest/browser'
+import { useAuthStore } from '@/stores/auth-store'
+
+vi.mock('@/api/client', async () => {
+  const { http } = await import('@/test-utils/admin-server')
+  return { http }
+})
+
+describe('Overview, Commercial Operations, Wallet Adjust/Grant & Audit Logs', () => {
+  beforeEach(() => {
+    adminServer.reset()
+    useAuthStore.getState().setSession(testSession)
+  })
+
+  it('renders dual-currency gross margin overview and health counts', async () => {
+    adminServer.on('GET /quickstart/status', () => ({
+      body: {
+        initialized: true,
+        has_super_admin: true,
+        has_channel: true,
+        has_model: true,
+      },
+    }))
+    adminServer.on('GET /dashboard/overview', () => ({
+      body: {
+        from: '2026-11-21',
+        to: '2026-12-21',
+        revenue_by_currency: {
+          USD: {
+            request_count: '1200',
+            error_count: '12',
+            customer_revenue_atoms: '150000000000',
+            refunded_atoms: '10000000000',
+            net_revenue_atoms: '140000000000',
+            supplier_cost_usd_atoms: '80000000000',
+          },
+          POINTS: {
+            request_count: '800',
+            error_count: '4',
+            customer_revenue_atoms: '25000000000',
+            refunded_atoms: '0',
+            net_revenue_atoms: '25000000000',
+            supplier_cost_usd_atoms: '15000000000',
+          },
+        },
+        usd_summary: {
+          points_per_usd: '1000',
+          net_customer_revenue_usd_atoms: '165000000000',
+          supplier_cost_usd_atoms: '95000000000',
+          gross_margin_usd_atoms: '70000000000',
+        },
+        organizations: {
+          total: 24,
+          active: 21,
+          disabled: 3,
+          frozen_debt: 2,
+        },
+        channel_health: {
+          channels_total: 6,
+          channels_enabled: 5,
+          channels_auto_disabled: 1,
+          keys_total: 12,
+          keys_healthy: 10,
+          keys_cooling_down: 1,
+          keys_disabled: 1,
+        },
+      },
+    }))
+
+    const { screen } = await renderApp('/')
+
+    await expect.element(screen.getByText('$165.00')).toBeVisible()
+    await expect.element(screen.getByText('$95.00')).toBeVisible()
+    await expect.element(screen.getByText('+$70.00')).toBeVisible()
+    await expect
+      .element(screen.getByText('25,000.00 pts').first())
+      .toBeVisible()
+    await expect.element(screen.getByText('欠费冻结 2')).toBeVisible()
+    await expect.element(screen.getByText('冷却中 1')).toBeVisible()
+  })
+
+  it('triggers order refund and single-charge refund from /orders', async () => {
+    const orderId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
+    const chargeId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
+
+    adminServer.on('GET /orders', () => ({
+      body: {
+        items: [
+          {
+            id: orderId,
+            organization_id: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc',
+            kind: 'TOPUP',
+            plan_id: null,
+            provider: 'stripe',
+            external_id: 'cs_test_1',
+            fiat_currency: 'USD',
+            fiat_amount_cents: 5000,
+            credit_currency: 'USD',
+            credit_atoms: '50000000000',
+            bonus_atoms: '0',
+            refunded_fiat_cents: 0,
+            refunded_credit_atoms: '0',
+            status: 'PAID',
+            checkout_url: null,
+            paid_at: '2026-12-20T00:00:00.000Z',
+            created_at: '2026-12-20T00:00:00.000Z',
+          },
+        ],
+        next_cursor: null,
+      },
+    }))
+    adminServer.on(`POST /orders/${orderId}/refund`, () => ({
+      body: {
+        applied: true,
+        refund_id: 'dddddddd-dddd-4ddd-8ddd-dddddddddddd',
+        external_refund_id: 're_test_1',
+        order_status: 'REFUNDED',
+        credit_atoms: '50000000000',
+        bonus_clawback_atoms: '0',
+        referral_clawback_atoms: '0',
+        invoice_voided: true,
+      },
+    }))
+    adminServer.on(`POST /charges/${chargeId}/refund`, () => ({
+      body: {
+        applied: true,
+        transaction_id: 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee',
+        cash_refund_atoms: '1500000000',
+        grant_refund_atoms: '0',
+        refund_grant_id: null,
+        balance_version: '9',
+      },
+    }))
+
+    const { screen } = await renderApp('/orders')
+
+    await expect.element(screen.getByText('$50.00').first()).toBeVisible()
+    await userEvent.click(screen.getByRole('button', { name: '退款 / 拒付' }))
+    await userEvent.fill(screen.getByLabelText('原因说明'), '客户要求全额退款')
+    await userEvent.click(screen.getByRole('button', { name: '确认执行' }))
+
+    await expect
+      .element(screen.getByText(/订单退款已完成（新状态：REFUNDED）/))
+      .toBeVisible()
+
+    await userEvent.fill(
+      screen.getByLabelText('调用账单 ID（charge_id UUID）'),
+      chargeId
+    )
+    await userEvent.fill(screen.getByLabelText('退款金额（USD）'), '1.5')
+    await userEvent.fill(screen.getByLabelText('退款原因'), '上游超时补偿')
+    await userEvent.click(
+      screen.getByRole('button', { name: '执行单笔调用退款' })
+    )
+
+    await expect.element(screen.getByText('单笔费用退款成功')).toBeVisible()
+
+    expect(
+      adminServer.requestsTo(`POST /orders/${orderId}/refund`)
+    ).toHaveLength(1)
+    expect(
+      adminServer.requestsTo(`POST /charges/${chargeId}/refund`)[0]?.body
+    ).toMatchObject({
+      amount_atoms: '1500000000',
+      reason: '上游超时补偿',
+    })
+  })
+
+  it('executes org wallet adjust and grant dialogs from /orgs', async () => {
+    const orgId = '99999999-9999-4999-8999-999999999999'
+
+    adminServer.on('GET /orgs', () => ({
+      body: {
+        items: [
+          {
+            id: orgId,
+            name: 'Acme AI Team',
+            slug: 'acme-ai',
+            kind: 'TEAM',
+            settlement_currency: 'POINTS',
+            referral_code: 'ACME2026',
+            referred_by_org_id: null,
+            min_balance_atoms: '0',
+            max_concurrency: 50,
+            disabled: false,
+            created_at: '2026-12-01T00:00:00.000Z',
+            cash_atoms: '-500000',
+            balance_version: '4',
+            frozen_debt: true,
+          },
+        ],
+      },
+    }))
+    adminServer.on(`POST /orgs/${orgId}/wallet/adjust`, () => ({
+      body: {
+        applied: true,
+        transaction_id: '10101010-1010-4010-8010-101010101010',
+        audit_log_id: '20202020-2020-4020-8020-202020202020',
+        balance_version: '5',
+        cash_atoms: '99500000',
+        available_atoms: '99500000',
+        frozen_debt: false,
+      },
+    }))
+    adminServer.on(`POST /orgs/${orgId}/wallet/grant`, () => ({
+      body: {
+        applied: true,
+        transaction_id: '30303030-3030-4030-8030-303030303030',
+        grant_id: '40404040-4040-4040-8040-404040404040',
+        balance_version: '6',
+        available_atoms: '149500000',
+      },
+    }))
+
+    const { screen } = await renderApp('/orgs')
+
+    await expect.element(screen.getByText('Acme AI Team')).toBeVisible()
+    await expect
+      .element(screen.getByText('欠费冻结（frozen_debt）'))
+      .toBeVisible()
+
+    await userEvent.click(screen.getByRole('button', { name: '调账' }))
+    await userEvent.fill(
+      screen.getByLabelText('现金变动额（pts，支持负值）'),
+      '100'
+    )
+    await userEvent.fill(screen.getByLabelText('调账原因'), '线下打款核销欠费')
+    await userEvent.click(screen.getByRole('button', { name: '确认调账' }))
+
+    const adjustReqs = adminServer.requestsTo(
+      `POST /orgs/${orgId}/wallet/adjust`
+    )
+    expect(adjustReqs).toHaveLength(1)
+    expect(adjustReqs[0]?.body).toMatchObject({
+      cash_delta_atoms: '100000000',
+      reason: '线下打款核销欠费',
+    })
+
+    await userEvent.click(screen.getByRole('button', { name: '赠金' }))
+    await userEvent.fill(screen.getByLabelText('赠金额度（pts）'), '50')
+    await userEvent.fill(screen.getByLabelText('发放原因'), '大客户试点赠送')
+    await userEvent.click(screen.getByRole('button', { name: '确认发放' }))
+
+    const grantReqs = adminServer.requestsTo(`POST /orgs/${orgId}/wallet/grant`)
+    expect(grantReqs).toHaveLength(1)
+    expect(grantReqs[0]?.body).toMatchObject({
+      amount_atoms: '50000000',
+      reason: '大客户试点赠送',
+    })
+  })
+
+  it('renders admin_audit_logs and inspects JSON payload in drawer', async () => {
+    adminServer.on('GET /audit-logs', () => ({
+      body: {
+        items: [
+          {
+            id: '50505050-5050-4050-8050-505050505050',
+            actor_user_id: testSession.user.id,
+            action: 'wallet.admin_grant',
+            target_type: 'organization',
+            target_id: '99999999-9999-4999-8999-999999999999',
+            payload: { amount_atoms: '50000000', reason: '大客户试点赠送' },
+            ip: '127.0.0.1',
+            created_at: '2026-12-21T08:00:00.000Z',
+          },
+        ],
+        next_cursor: null,
+      },
+    }))
+
+    const { screen } = await renderApp('/audit-logs')
+
+    await expect.element(screen.getByText('wallet.admin_grant')).toBeVisible()
+    await userEvent.click(screen.getByRole('button', { name: '查看负载' }))
+    await expect
+      .element(screen.getByText(/"amount_atoms": "50000000"/))
+      .toBeVisible()
+  })
+})

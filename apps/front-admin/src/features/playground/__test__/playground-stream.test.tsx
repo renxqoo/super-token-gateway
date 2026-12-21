@@ -12,6 +12,7 @@ vi.mock('@/api/client', async () => {
 it('symptom: enabling Gemini streaming sends a non-streaming request', async () => {
   adminServer.reset()
   useAuthStore.getState().setSession(testSession)
+  adminServer.on('GET /models', () => ({ body: { items: [] } }))
   const nativeFetch = globalThis.fetch
   const stub = vi
     .spyOn(globalThis, 'fetch')
@@ -57,6 +58,7 @@ it('symptom: enabling Gemini streaming sends a non-streaming request', async () 
 it('symptom: admin Playground hides a streamed failure after partial output', async () => {
   adminServer.reset()
   useAuthStore.getState().setSession(testSession)
+  adminServer.on('GET /models', () => ({ body: { items: [] } }))
   const nativeFetch = globalThis.fetch
   const stub = vi
     .spyOn(globalThis, 'fetch')
@@ -87,9 +89,10 @@ it('symptom: admin Playground hides a streamed failure after partial output', as
   }
 })
 
-it('opens logs and billing for the complete inference request ID', async () => {
+it('renders the complete inference request ID for copy and diagnosis', async () => {
   adminServer.reset()
   useAuthStore.getState().setSession(testSession)
+  adminServer.on('GET /models', () => ({ body: { items: [] } }))
   const id = '01234567-89ab-7000-8000-0123456789ab'
   const original = globalThis.fetch
   const stub = vi
@@ -110,11 +113,8 @@ it('opens logs and billing for the complete inference request ID', async () => {
     await userEvent.fill(screen.getByLabelText('推理 API Key'), 'sk_local')
     await userEvent.click(screen.getByRole('button', { name: '发送请求' }))
     await expect
-      .element(screen.getByRole('link', { name: '本次请求日志' }))
-      .toHaveAttribute('href', '/ops/requests?request_id=' + id)
-    await expect
-      .element(screen.getByRole('link', { name: '本次请求账务' }))
-      .toHaveAttribute('href', '/requests/' + id)
+      .element(screen.getByRole('button', { name: `复制 ${id}` }))
+      .toBeVisible()
   } finally {
     stub.mockRestore()
     useAuthStore.getState().clear()

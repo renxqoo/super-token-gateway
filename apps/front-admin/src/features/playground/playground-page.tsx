@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
-import { Link } from '@tanstack/react-router'
-import { parityApi } from '@/api'
+import { useQuery } from '@tanstack/react-query'
+import { catalogApi, opsApi } from '@/api'
 import {
   buildPlaygroundCurl,
   playgroundLabels,
@@ -35,13 +35,16 @@ import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
 import { CopyableText } from '@/components/display/copyable-text'
 import { JsonView } from '@/components/display/json-view'
-import { SearchSelect } from '@/components/form/search-select'
 import { PageLayout } from '@/components/page/page-layout'
 import { SectionCard } from '@/components/page/section-card'
-import { useModels } from '@/features/shared/entity-options'
 
 export function AdminPlaygroundPage() {
-  const models = useModels()
+  const modelsQuery = useQuery({
+    queryKey: ['admin-models'],
+    queryFn: () => catalogApi.listModels(),
+  })
+  const modelOptions = modelsQuery.data?.items ?? []
+
   const [protocol, setProtocol] = useState<PlaygroundOperation>('chat')
   const [model, setModel] = useState('')
   const [apiKey, setApiKey] = useState('')
@@ -78,7 +81,8 @@ export function AdminPlaygroundPage() {
   const canStream = isConversationalOperation(protocol)
 
   function copyCurl() {
-    const chosenModel = model.trim() || models.options[0]?.value || 'your-model'
+    const chosenModel =
+      model.trim() || modelOptions[0]?.public_id || 'your-model'
     const streaming = canStream && stream
     const parsedTemperature = Number(temperature)
     const curl = buildPlaygroundCurl({
@@ -102,7 +106,7 @@ export function AdminPlaygroundPage() {
 
   async function run() {
     if (abortRef.current) return
-    const chosenModel = model.trim() || models.options[0]?.value || ''
+    const chosenModel = model.trim() || modelOptions[0]?.public_id || ''
     if (!chosenModel) {
       setError('请选择或填写模型名称')
       return
@@ -134,7 +138,7 @@ export function AdminPlaygroundPage() {
         temperature,
         stream,
         signal,
-        send: parityApi.runPlayground,
+        send: opsApi.runPlayground,
         captureFrames: true,
         onResponse: (received) =>
           setMeta({ ...received, latencyMs: `${received.latencyMs} ms` }),
@@ -163,7 +167,7 @@ export function AdminPlaygroundPage() {
   return (
     <PageLayout
       title='协议调试台'
-      description='选择接口和模型，验证当前路由的实际响应。'
+      description='选择接口和模型，验证当前路由的实际响应或生成脱敏 cURL 命令。'
     >
       <div className='grid items-start gap-6 xl:grid-cols-2'>
         <SectionCard title='请求配置'>
@@ -199,18 +203,25 @@ export function AdminPlaygroundPage() {
                   placeholder='选择模型或填写模型 ID'
                   onChange={(event) => setModel(event.target.value)}
                 />
-                <SearchSelect
-                  aria-label='从模型目录快速选择'
+                <Select
                   value={
-                    models.options.some((o) => o.value === model) ? model : ''
+                    modelOptions.some((o) => o.public_id === model) ? model : ''
                   }
                   onValueChange={(next) => {
                     if (next) setModel(next)
                   }}
-                  options={models.options}
-                  loading={models.loading}
-                  emptyLabel='从目录选择模型'
-                />
+                >
+                  <SelectTrigger aria-label='从模型目录快速选择'>
+                    <SelectValue placeholder='从目录选择模型' />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {modelOptions.map((item) => (
+                      <SelectItem key={item.id} value={item.public_id}>
+                        {item.public_id}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
               </div>
               <div className='flex flex-wrap gap-1.5'>
                 {[':floor', ':nitro', ':thinking'].map((suffix) => (
@@ -223,7 +234,7 @@ export function AdminPlaygroundPage() {
                     onClick={() => {
                       const base = (
                         model.trim() ||
-                        models.options[0]?.value ||
+                        modelOptions[0]?.public_id ||
                         ''
                       ).replace(/:(floor|nitro|thinking)$/, '')
                       if (base) setModel(`${base}${suffix}`)
@@ -241,7 +252,7 @@ export function AdminPlaygroundPage() {
                   id='pg-apikey'
                   type={showKey ? 'text' : 'password'}
                   value={apiKey}
-                  placeholder='sk_...'
+                  placeholder='sk_live_...'
                   onChange={(event) => setApiKey(event.target.value)}
                 />
                 <Button
@@ -352,25 +363,7 @@ export function AdminPlaygroundPage() {
               )}
               {meta.cost && <Badge variant='outline'>费用 {meta.cost}</Badge>}
               {meta.requestId && (
-                <>
-                  <CopyableText value={meta.requestId} className='max-w-none' />
-                  <Button asChild size='sm' variant='link'>
-                    <Link
-                      to='/ops/requests'
-                      search={{ request_id: meta.requestId } as never}
-                    >
-                      本次请求日志
-                    </Link>
-                  </Button>
-                  <Button asChild size='sm' variant='link'>
-                    <Link
-                      to='/requests/$requestId'
-                      params={{ requestId: meta.requestId }}
-                    >
-                      本次请求账务
-                    </Link>
-                  </Button>
-                </>
+                <CopyableText value={meta.requestId} className='max-w-none' />
               )}
             </div>
             {error && (

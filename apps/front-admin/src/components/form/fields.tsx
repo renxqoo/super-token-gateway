@@ -21,7 +21,6 @@ import {
 import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
 import { PasswordInput } from '@/components/password-input'
-import { MultiSelect } from './multi-select'
 
 export type Option = { value: string; label: string }
 
@@ -271,42 +270,6 @@ export function SwitchField<In extends FieldValues, Out>({
               disabled={disabled}
             />
           </FormControl>
-        </FormItem>
-      )}
-    />
-  )
-}
-
-export function MultiSelectField<In extends FieldValues, Out>({
-  control,
-  name,
-  label,
-  description,
-  disabled,
-  options,
-  allowCustom,
-}: FieldProps<In, Out> & {
-  options: readonly Option[]
-  allowCustom?: boolean
-}) {
-  return (
-    <FormField
-      control={control}
-      name={name}
-      render={({ field }) => (
-        <FormItem className='content-start'>
-          <FormLabel>{label}</FormLabel>
-          <FormControl>
-            <MultiSelect
-              value={field.value}
-              onChange={field.onChange}
-              options={options}
-              disabled={disabled}
-              allowCustom={allowCustom}
-            />
-          </FormControl>
-          {description && <FormDescription>{description}</FormDescription>}
-          <FormMessage />
         </FormItem>
       )}
     />

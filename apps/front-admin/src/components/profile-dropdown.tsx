@@ -29,7 +29,7 @@ export function ProfileDropdown() {
               <Shield className='size-3.5' />
             </span>
             <span className='hidden max-w-36 truncate text-xs font-medium sm:inline'>
-              {user.display_name || user.email}
+              {user.name || user.email}
             </span>
           </Button>
         </DropdownMenuTrigger>

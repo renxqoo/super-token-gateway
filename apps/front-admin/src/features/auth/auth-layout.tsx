@@ -1,49 +1,33 @@
 import { type ReactNode } from 'react'
 import { Logo } from '@/assets/logo'
-import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardFooter,
-  CardHeader,
-  CardTitle,
-} from '@/components/ui/card'
+import { Card, CardContent } from '@/components/ui/card'
 
 type AuthLayoutProps = {
-  title: string
-  description: string
-  footer: ReactNode
   children: ReactNode
+  wide?: boolean
 }
 
-export function AuthLayout({
-  title,
-  description,
-  footer,
-  children,
-}: AuthLayoutProps) {
+export function AuthLayout({ children, wide = false }: AuthLayoutProps) {
   return (
-    <main className='grid min-h-svh place-items-center p-4'>
-      <div className='w-full max-w-md space-y-6'>
-        <div className='flex items-center justify-center'>
-          <Logo className='me-2' />
-          <span className='text-xl font-medium'>
-            Super Token Gateway 管理后台
-          </span>
+    <div className='flex min-h-svh flex-col items-center justify-center bg-muted/30 px-4 py-10'>
+      <div
+        className={
+          wide ? 'w-full max-w-3xl space-y-6' : 'w-full max-w-md space-y-6'
+        }
+      >
+        <div className='flex items-center justify-center gap-2.5'>
+          <Logo className='size-7' />
+          <div className='leading-tight'>
+            <p className='text-base font-bold tracking-tight'>
+              Super Token Gateway
+            </p>
+            <p className='text-xs text-muted-foreground'>平台管理后台</p>
+          </div>
         </div>
         <Card>
-          <CardHeader>
-            <CardTitle>
-              <h1>{title}</h1>
-            </CardTitle>
-            <CardDescription>{description}</CardDescription>
-          </CardHeader>
-          <CardContent>{children}</CardContent>
-          <CardFooter className='text-sm text-muted-foreground'>
-            {footer}
-          </CardFooter>
+          <CardContent className='pt-6'>{children}</CardContent>
         </Card>
       </div>
-    </main>
+    </div>
   )
 }

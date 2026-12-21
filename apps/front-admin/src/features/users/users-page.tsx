@@ -1,212 +1,298 @@
 import { useState } from 'react'
-import { Link } from '@tanstack/react-router'
-import { type ColumnDef } from '@tanstack/react-table'
-import { usersApi } from '@/api'
-import { UserPlus } from 'lucide-react'
-import { type PlatformUser } from '@/api/users'
-import { useAuthStore } from '@/stores/auth-store'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { opsApi } from '@/api'
+import { Pencil, ShieldAlert } from 'lucide-react'
+import { toast } from 'sonner'
+import { useAuthStore, type AdminUser } from '@/stores/auth-store'
+import { describeError } from '@/lib/api-error'
 import { formatDateTime } from '@/lib/datetime'
-import { statusOptions } from '@/lib/status'
-import { Badge } from '@/components/ui/badge'
+import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog'
+import { Input } from '@/components/ui/input'
+import { Label } from '@/components/ui/label'
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select'
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from '@/components/ui/table'
+import { ConfirmDialog } from '@/components/confirm-dialog'
 import { CopyableText } from '@/components/display/copyable-text'
 import { StatusBadge } from '@/components/display/status-badge'
-import { ConfirmAction } from '@/components/form'
 import { PageLayout } from '@/components/page/page-layout'
-import {
-  ResourceTable,
-  RowActions,
-  type FilterField,
-} from '@/components/resource-table'
-import { ResetPasswordDialog, UserFormDialog } from './user-form-dialog'
+import { QueryContent } from '@/components/page/query-content'
 
-const filters: FilterField[] = [
-  { key: 'search', label: '关键词（姓名/邮箱）' },
-  {
-    key: 'is_platform_admin',
-    label: '角色',
-    options: [
-      { value: 'true', label: '平台管理员' },
-      { value: 'false', label: '客户' },
-    ],
-  },
-  { key: 'status', label: '状态', options: statusOptions('user') },
-]
+function EditUserDialog({
+  user,
+  isSelf,
+  onClose,
+}: {
+  user: AdminUser
+  isSelf: boolean
+  onClose: () => void
+}) {
+  const queryClient = useQueryClient()
+  const [name, setName] = useState(user.name)
+  const [role, setRole] = useState<'USER' | 'SUPER_ADMIN'>(user.role)
+  const [error, setError] = useState<string | null>(null)
 
-type UserChange = {
-  user: PlatformUser
-  kind: 'status' | 'role'
-}
+  const mutation = useMutation({
+    mutationFn: () => {
+      if (!name.trim()) throw new Error('请填写姓名')
+      return opsApi.updateUser(user.id, {
+        name: name.trim(),
+        ...(isSelf ? {} : { role }),
+      })
+    },
+    onSuccess: () => {
+      toast.success('用户信息已更新')
+      void queryClient.invalidateQueries({ queryKey: ['admin-users'] })
+      onClose()
+    },
+    onError: (err) => setError(describeError(err).message),
+  })
 
-function describeChange({ user, kind }: UserChange) {
-  if (kind === 'role')
-    return user.is_platform_admin
-      ? {
-          title: '取消管理员权限',
-          description: `${user.email} 将失去平台管理权限，并退出所有登录。`,
-          body: { is_platform_admin: false },
-          destructive: true,
-        }
-      : {
-          title: '设为平台管理员',
-          description: `${user.email} 将获得全部平台管理权限，无法再使用客户端，并会退出所有登录。`,
-          body: { is_platform_admin: true },
-          destructive: true,
-        }
-  return user.status === 'ACTIVE'
-    ? {
-        title: '停用用户',
-        description: `${user.email} 将无法登录，并会退出所有登录。`,
-        body: { status: 'SUSPENDED' as const },
-        destructive: true,
-      }
-    : {
-        title: '恢复用户',
-        description: `${user.email} 将可以重新登录。`,
-        body: { status: 'ACTIVE' as const },
-        destructive: false,
-      }
+  return (
+    <Dialog open onOpenChange={(next) => !next && onClose()}>
+      <DialogContent className='sm:max-w-md'>
+        <DialogHeader>
+          <DialogTitle>编辑用户</DialogTitle>
+          <DialogDescription>{user.email}</DialogDescription>
+        </DialogHeader>
+        <form
+          onSubmit={(event) => {
+            event.preventDefault()
+            setError(null)
+            mutation.mutate()
+          }}
+          className='space-y-4'
+        >
+          {error && (
+            <Alert variant='destructive'>
+              <AlertDescription>{error}</AlertDescription>
+            </Alert>
+          )}
+          <div className='grid gap-1.5'>
+            <Label htmlFor='eu-name'>名称</Label>
+            <Input
+              id='eu-name'
+              value={name}
+              onChange={(event) => setName(event.target.value)}
+              required
+            />
+          </div>
+          <div className='grid gap-1.5'>
+            <Label htmlFor='eu-role'>角色</Label>
+            <Select
+              value={role}
+              disabled={isSelf}
+              onValueChange={(value) =>
+                setRole(value as 'USER' | 'SUPER_ADMIN')
+              }
+            >
+              <SelectTrigger id='eu-role'>
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value='USER'>普通用户（USER）</SelectItem>
+                <SelectItem value='SUPER_ADMIN'>
+                  超级管理员（SUPER_ADMIN）
+                </SelectItem>
+              </SelectContent>
+            </Select>
+            {isSelf && (
+              <p className='text-xs text-muted-foreground'>
+                不可降级当前登录的超级管理员账号。
+              </p>
+            )}
+          </div>
+          <DialogFooter>
+            <Button type='button' variant='outline' onClick={onClose}>
+              取消
+            </Button>
+            <Button type='submit' disabled={mutation.isPending}>
+              {mutation.isPending ? '保存中…' : '保存'}
+            </Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
+  )
 }
 
 export function UsersPage() {
+  const queryClient = useQueryClient()
   const currentUserId = useAuthStore((state) => state.session?.user.id)
-  const [creating, setCreating] = useState(false)
-  const [change, setChange] = useState<UserChange | null>(null)
-  const [resetting, setResetting] = useState<PlatformUser | null>(null)
-  const details = change && describeChange(change)
+  const [emailQuery, setEmailQuery] = useState('')
+  const [editing, setEditing] = useState<AdminUser | null>(null)
+  const [toggling, setToggling] = useState<AdminUser | null>(null)
 
-  const columns: ColumnDef<PlatformUser>[] = [
-    {
-      accessorKey: 'display_name',
-      header: '名称',
-      cell: ({ row }) => (
-        <Link
-          to='/users/$userId'
-          params={{ userId: row.original.id }}
-          className='font-medium text-primary underline underline-offset-4'
-        >
-          {row.original.display_name || row.original.email}
-        </Link>
-      ),
+  const usersQuery = useQuery({
+    queryKey: ['admin-users', emailQuery.trim()],
+    queryFn: () =>
+      opsApi.listUsers({
+        limit: 100,
+        ...(emailQuery.trim() ? { email: emailQuery.trim() } : {}),
+      }),
+  })
+
+  const toggleMutation = useMutation({
+    mutationFn: (user: AdminUser) =>
+      opsApi.updateUser(user.id, { disabled: !user.disabled }),
+    onSuccess: (_res, user) => {
+      toast.success(
+        user.disabled
+          ? '用户已重新启用'
+          : '用户已停用，其活跃会话与个人 API Key 已吊销'
+      )
+      setToggling(null)
+      void queryClient.invalidateQueries({ queryKey: ['admin-users'] })
     },
-    { accessorKey: 'email', header: '邮箱' },
-    {
-      accessorKey: 'is_platform_admin',
-      header: '角色',
-      cell: ({ row }) => (
-        <Badge
-          variant={row.original.is_platform_admin ? 'default' : 'secondary'}
-        >
-          {row.original.is_platform_admin ? '平台管理员' : '客户'}
-        </Badge>
-      ),
-    },
-    {
-      accessorKey: 'status',
-      header: '状态',
-      cell: ({ row }) => (
-        <StatusBadge domain='user' value={row.original.status} />
-      ),
-    },
-    {
-      accessorKey: 'org_count',
-      header: '组织数',
-      cell: ({ row }) => row.original.org_count ?? '—',
-    },
-    {
-      accessorKey: 'billing_account_count',
-      header: '计费账户数',
-      cell: ({ row }) => row.original.billing_account_count ?? '—',
-    },
-    {
-      accessorKey: 'last_login_at',
-      header: '最近登录',
-      cell: ({ row }) =>
-        row.original.last_login_at
-          ? formatDateTime(row.original.last_login_at)
-          : '从未登录',
-    },
-    {
-      accessorKey: 'id',
-      header: '用户 ID',
-      cell: ({ row }) => <CopyableText value={row.original.id} />,
-    },
-    {
-      accessorKey: 'created_at',
-      header: '创建时间',
-      cell: ({ row }) => formatDateTime(row.original.created_at),
-    },
-    {
-      id: 'actions',
-      cell: ({ row }) => {
-        const user = row.original
-        const disabled =
-          user.status === 'PENDING_ACTIVATION' || user.id === currentUserId
-        return (
-          <RowActions
-            actions={[
-              {
-                label: user.status === 'SUSPENDED' ? '恢复' : '停用',
-                destructive: user.status !== 'SUSPENDED',
-                disabled,
-                onSelect: () => setChange({ user, kind: 'status' }),
-              },
-              {
-                label: '重置密码',
-                disabled,
-                onSelect: () => setResetting(user),
-              },
-              {
-                label: user.is_platform_admin ? '取消管理员权限' : '设为管理员',
-                disabled,
-                onSelect: () => setChange({ user, kind: 'role' }),
-              },
-            ]}
-          />
-        )
-      },
-    },
-  ]
+    onError: (err) => toast.error(describeError(err).message),
+  })
 
   return (
     <PageLayout
-      title='用户'
-      description='管理账号状态和平台管理员权限。待激活的用户和当前登录账号不能在这里修改。'
-      actions={
-        <Button onClick={() => setCreating(true)}>
-          <UserPlus /> 创建用户
-        </Button>
-      }
+      title='用户管理'
+      description='检索平台用户、调整超级管理员角色及停用/启用账号。停用用户将立即吊销其活跃会话和个人名下 API Key。'
     >
-      <ResourceTable
-        resource='users'
-        fetchPage={usersApi.list}
-        columns={columns}
-        filters={filters}
-        getRowId={(user) => user.id}
+      <div className='flex flex-wrap items-center gap-3'>
+        <Input
+          value={emailQuery}
+          onChange={(event) => setEmailQuery(event.target.value)}
+          placeholder='按邮箱关键词搜索…'
+          className='max-w-sm'
+        />
+      </div>
+
+      <QueryContent query={usersQuery}>
+        {({ items }) =>
+          items.length === 0 ? (
+            <div className='rounded-lg border border-dashed p-8 text-center text-sm text-muted-foreground'>
+              暂无匹配用户。
+            </div>
+          ) : (
+            <div className='overflow-x-auto rounded-md border'>
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>用户 / 邮箱</TableHead>
+                    <TableHead>用户 ID</TableHead>
+                    <TableHead>角色</TableHead>
+                    <TableHead>状态</TableHead>
+                    <TableHead>注册时间</TableHead>
+                    <TableHead className='text-right'>操作</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {items.map((user) => {
+                    const isSelf = user.id === currentUserId
+                    return (
+                      <TableRow key={user.id}>
+                        <TableCell>
+                          <div className='font-medium'>
+                            {user.name || '—'}
+                            {isSelf && (
+                              <span className='ms-1.5 text-xs text-muted-foreground'>
+                                （当前账号）
+                              </span>
+                            )}
+                          </div>
+                          <div className='text-xs text-muted-foreground'>
+                            {user.email}
+                          </div>
+                        </TableCell>
+                        <TableCell>
+                          <CopyableText value={user.id} />
+                        </TableCell>
+                        <TableCell>
+                          <StatusBadge domain='userRole' value={user.role} />
+                        </TableCell>
+                        <TableCell>
+                          <StatusBadge
+                            domain='disabled'
+                            value={user.disabled}
+                          />
+                        </TableCell>
+                        <TableCell className='text-xs text-muted-foreground'>
+                          {formatDateTime(user.created_at)}
+                        </TableCell>
+                        <TableCell className='text-right'>
+                          <div className='inline-flex items-center gap-1'>
+                            <Button
+                              type='button'
+                              size='icon'
+                              variant='ghost'
+                              aria-label={`编辑用户 ${user.email}`}
+                              onClick={() => setEditing(user)}
+                            >
+                              <Pencil className='size-4' />
+                            </Button>
+                            <Button
+                              type='button'
+                              size='sm'
+                              variant={
+                                user.disabled ? 'outline' : 'destructive'
+                              }
+                              disabled={isSelf}
+                              onClick={() => setToggling(user)}
+                            >
+                              <ShieldAlert className='size-3.5' />
+                              {user.disabled ? '启用' : '停用'}
+                            </Button>
+                          </div>
+                        </TableCell>
+                      </TableRow>
+                    )
+                  })}
+                </TableBody>
+              </Table>
+            </div>
+          )
+        }
+      </QueryContent>
+
+      {editing && (
+        <EditUserDialog
+          key={editing.id}
+          user={editing}
+          isSelf={editing.id === currentUserId}
+          onClose={() => setEditing(null)}
+        />
+      )}
+
+      <ConfirmDialog
+        open={Boolean(toggling)}
+        onOpenChange={(open) => !open && setToggling(null)}
+        title={toggling?.disabled ? '启用用户账号' : '停用用户账号'}
+        desc={
+          toggling?.disabled
+            ? `确定重新启用用户「${toggling.email}」？`
+            : `停用「${toggling?.email ?? ''}」后，将立即吊销其所有活跃会话（Sessions）以及由其创建或个人工作空间名下的全部 API Key。确定继续？`
+        }
+        cancelBtnText='取消'
+        confirmText={toggling?.disabled ? '确认启用' : '确认停用并吊销'}
+        destructive={!toggling?.disabled}
+        isLoading={toggleMutation.isPending}
+        handleConfirm={() => toggling && toggleMutation.mutate(toggling)}
       />
-      {creating && (
-        <UserFormDialog mode='create' onClose={() => setCreating(false)} />
-      )}
-      {resetting && (
-        <ResetPasswordDialog
-          user={resetting}
-          onClose={() => setResetting(null)}
-        />
-      )}
-      {change && details && (
-        <ConfirmAction
-          title={details.title}
-          description={details.description}
-          confirmText={details.title}
-          destructive={details.destructive}
-          successText='用户已更新'
-          pendingText='用户已更新，企业权限正在同步'
-          refresh={['users']}
-          onConfirm={() => usersApi.update(change.user.id, details.body)}
-          onClose={() => setChange(null)}
-        />
-      )}
     </PageLayout>
   )
 }

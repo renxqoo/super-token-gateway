@@ -1,0 +1,463 @@
+import { useState } from 'react'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { billingApi } from '@/api'
+import { type SettlementCurrency } from '@gateway/kernel'
+import { Pencil, Plus } from 'lucide-react'
+import { toast } from 'sonner'
+import {
+  type FiatCurrency,
+  type Plan,
+  type PlanBillingCycle,
+  type PlanResetInterval,
+} from '@/api/billing'
+import { describeError } from '@/lib/api-error'
+import {
+  atomsToDecimal,
+  decimalToAtoms,
+  formatFiatCents,
+  isValidCurrencyAmount,
+  parseFiatAllowZeroToCents,
+} from '@/lib/money'
+import { planCodeSchema } from '@/lib/validation'
+import { Alert, AlertDescription } from '@/components/ui/alert'
+import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog'
+import { Input } from '@/components/ui/input'
+import { Label } from '@/components/ui/label'
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select'
+import { Switch } from '@/components/ui/switch'
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from '@/components/ui/table'
+import { Amount } from '@/components/display/amount'
+import { StatusBadge } from '@/components/display/status-badge'
+import { PageLayout } from '@/components/page/page-layout'
+import { QueryContent } from '@/components/page/query-content'
+
+function PlanDialog({
+  open,
+  onClose,
+  plan,
+}: {
+  open: boolean
+  onClose: () => void
+  plan: Plan | null
+}) {
+  const isEdit = Boolean(plan)
+  const queryClient = useQueryClient()
+  const [code, setCode] = useState(plan?.code ?? '')
+  const [name, setName] = useState(plan?.name ?? '')
+  const [currency, setCurrency] = useState<SettlementCurrency>(
+    plan?.currency ?? 'USD'
+  )
+  const [billingCycle, setBillingCycle] = useState<PlanBillingCycle>(
+    plan?.billing_cycle ?? 'MONTHLY'
+  )
+  const [fiatCurrency, setFiatCurrency] = useState<FiatCurrency>(
+    plan?.price_fiat_currency ?? 'USD'
+  )
+  const [priceFiat, setPriceFiat] = useState(
+    plan ? (plan.price_fiat_cents / 100).toFixed(2) : '20.00'
+  )
+  const [allowance, setAllowance] = useState(
+    plan ? atomsToDecimal(plan.allowance_atoms, plan.currency) : '25'
+  )
+  const [resetInterval, setResetInterval] = useState<PlanResetInterval>(
+    plan?.reset_interval ?? 'MONTHLY'
+  )
+  const [stripePriceId, setStripePriceId] = useState(
+    plan?.stripe_price_id ?? ''
+  )
+  const [enabled, setEnabled] = useState(plan?.enabled ?? true)
+  const [error, setError] = useState<string | null>(null)
+
+  const mutation = useMutation({
+    mutationFn: () => {
+      if (!name.trim()) throw new Error('请填写套餐名称')
+      const priceCents = parseFiatAllowZeroToCents(priceFiat)
+      if (priceCents === null) throw new Error('法币售价格式无效')
+      if (!isValidCurrencyAmount(allowance, currency)) {
+        throw new Error(`周期额度格式无效（${currency} 正数）`)
+      }
+      const allowanceAtoms = decimalToAtoms(allowance, currency)
+      if (plan) {
+        return billingApi.updatePlan(plan.id, {
+          name: name.trim(),
+          price_fiat_cents: priceCents,
+          allowance_atoms: allowanceAtoms,
+          reset_interval: resetInterval,
+          stripe_price_id: stripePriceId.trim() || null,
+          enabled,
+        })
+      }
+      if (!planCodeSchema.safeParse(code.trim()).success) {
+        throw new Error('套餐编码须为小写字母/数字开头，2–64 位')
+      }
+      return billingApi.createPlan({
+        code: code.trim(),
+        name: name.trim(),
+        currency,
+        billing_cycle: billingCycle,
+        price_fiat_cents: priceCents,
+        price_fiat_currency: fiatCurrency,
+        allowance_atoms: allowanceAtoms,
+        reset_interval: resetInterval,
+        stripe_price_id: stripePriceId.trim() || null,
+        enabled,
+      })
+    },
+    onSuccess: () => {
+      toast.success(isEdit ? '套餐已更新' : '套餐已创建')
+      void queryClient.invalidateQueries({ queryKey: ['admin-plans'] })
+      onClose()
+    },
+    onError: (err) => setError(describeError(err).message),
+  })
+
+  return (
+    <Dialog open={open} onOpenChange={(next) => !next && onClose()}>
+      <DialogContent className='sm:max-w-xl'>
+        <DialogHeader>
+          <DialogTitle>{isEdit ? '编辑订阅套餐' : '新建订阅套餐'}</DialogTitle>
+          <DialogDescription>
+            支持 USD / POINTS 结算币种、月付/年付周期与按日/按月额度重置。
+          </DialogDescription>
+        </DialogHeader>
+        <form
+          onSubmit={(event) => {
+            event.preventDefault()
+            setError(null)
+            mutation.mutate()
+          }}
+          className='space-y-4'
+        >
+          {error && (
+            <Alert variant='destructive'>
+              <AlertDescription>{error}</AlertDescription>
+            </Alert>
+          )}
+          <div className='grid gap-4 sm:grid-cols-2'>
+            <div className='grid gap-1.5'>
+              <Label htmlFor='pl-code'>套餐编码（code）</Label>
+              <Input
+                id='pl-code'
+                value={code}
+                disabled={isEdit}
+                onChange={(event) => setCode(event.target.value)}
+                placeholder='pro-monthly-usd'
+                required
+              />
+            </div>
+            <div className='grid gap-1.5'>
+              <Label htmlFor='pl-name'>套餐名称</Label>
+              <Input
+                id='pl-name'
+                value={name}
+                onChange={(event) => setName(event.target.value)}
+                placeholder='Pro 月度套餐'
+                required
+              />
+            </div>
+          </div>
+          <div className='grid gap-4 sm:grid-cols-3'>
+            <div className='grid gap-1.5'>
+              <Label htmlFor='pl-currency'>结算币种</Label>
+              <Select
+                value={currency}
+                disabled={isEdit}
+                onValueChange={(value) =>
+                  setCurrency(value as SettlementCurrency)
+                }
+              >
+                <SelectTrigger id='pl-currency'>
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value='USD'>USD</SelectItem>
+                  <SelectItem value='POINTS'>POINTS</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+            <div className='grid gap-1.5'>
+              <Label htmlFor='pl-cycle'>计费周期</Label>
+              <Select
+                value={billingCycle}
+                disabled={isEdit}
+                onValueChange={(value) =>
+                  setBillingCycle(value as PlanBillingCycle)
+                }
+              >
+                <SelectTrigger id='pl-cycle'>
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value='MONTHLY'>按月（MONTHLY）</SelectItem>
+                  <SelectItem value='YEARLY'>按年（YEARLY）</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+            <div className='grid gap-1.5'>
+              <Label htmlFor='pl-reset'>额度重置周期</Label>
+              <Select
+                value={resetInterval}
+                onValueChange={(value) =>
+                  setResetInterval(value as PlanResetInterval)
+                }
+              >
+                <SelectTrigger id='pl-reset'>
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value='DAILY'>每日（DAILY）</SelectItem>
+                  <SelectItem value='MONTHLY'>每月（MONTHLY）</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+          </div>
+          <div className='grid gap-4 sm:grid-cols-3'>
+            <div className='grid gap-1.5'>
+              <Label htmlFor='pl-fiat-cur'>法币币种</Label>
+              <Select
+                value={fiatCurrency}
+                disabled={isEdit}
+                onValueChange={(value) =>
+                  setFiatCurrency(value as FiatCurrency)
+                }
+              >
+                <SelectTrigger id='pl-fiat-cur'>
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value='USD'>USD ($)</SelectItem>
+                  <SelectItem value='CNY'>CNY (¥)</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+            <div className='grid gap-1.5'>
+              <Label htmlFor='pl-price'>售价（{fiatCurrency}）</Label>
+              <Input
+                id='pl-price'
+                value={priceFiat}
+                onChange={(event) => setPriceFiat(event.target.value)}
+                required
+              />
+            </div>
+            <div className='grid gap-1.5'>
+              <Label htmlFor='pl-allowance'>
+                周期额度（{currency === 'USD' ? 'USD' : 'pts'}）
+              </Label>
+              <Input
+                id='pl-allowance'
+                value={allowance}
+                onChange={(event) => setAllowance(event.target.value)}
+                required
+              />
+            </div>
+          </div>
+          <div className='grid gap-1.5'>
+            <Label htmlFor='pl-stripe'>Stripe Price ID（可选）</Label>
+            <Input
+              id='pl-stripe'
+              value={stripePriceId}
+              onChange={(event) => setStripePriceId(event.target.value)}
+              placeholder='price_...'
+              className='font-mono text-xs'
+            />
+          </div>
+          <div className='flex items-center justify-between rounded-md border px-3 py-2'>
+            <Label htmlFor='pl-enabled'>启用售卖</Label>
+            <Switch
+              id='pl-enabled'
+              checked={enabled}
+              onCheckedChange={setEnabled}
+            />
+          </div>
+          <DialogFooter>
+            <Button type='button' variant='outline' onClick={onClose}>
+              取消
+            </Button>
+            <Button type='submit' disabled={mutation.isPending}>
+              {mutation.isPending ? '保存中…' : '保存套餐'}
+            </Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
+  )
+}
+
+export function PlansPage() {
+  const queryClient = useQueryClient()
+  const [dialogOpen, setDialogOpen] = useState(false)
+  const [editing, setEditing] = useState<Plan | null>(null)
+
+  const plansQuery = useQuery({
+    queryKey: ['admin-plans'],
+    queryFn: () => billingApi.listPlans(),
+  })
+
+  const toggleMutation = useMutation({
+    mutationFn: ({ id, enabled }: { id: string; enabled: boolean }) =>
+      billingApi.updatePlan(id, { enabled }),
+    onSuccess: () => {
+      toast.success('套餐状态已更新')
+      void queryClient.invalidateQueries({ queryKey: ['admin-plans'] })
+    },
+    onError: (err) => toast.error(describeError(err).message),
+  })
+
+  return (
+    <PageLayout
+      title='订阅套餐管理'
+      description='配置面向 USD 与 POINTS 组织的周期订阅套餐、额度重置规则及 Stripe 映射。'
+      actions={
+        <Button
+          onClick={() => {
+            setEditing(null)
+            setDialogOpen(true)
+          }}
+        >
+          <Plus className='size-4' /> 新建套餐
+        </Button>
+      }
+    >
+      <QueryContent query={plansQuery}>
+        {({ items }) =>
+          items.length === 0 ? (
+            <div className='rounded-lg border border-dashed p-8 text-center text-sm text-muted-foreground'>
+              暂无订阅套餐，点击右上角「新建套餐」创建。
+            </div>
+          ) : (
+            <div className='overflow-x-auto rounded-md border'>
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>名称 / 编码</TableHead>
+                    <TableHead>币种 / 周期</TableHead>
+                    <TableHead>法币售价</TableHead>
+                    <TableHead>周期额度 / 重置</TableHead>
+                    <TableHead>Stripe Price</TableHead>
+                    <TableHead>状态</TableHead>
+                    <TableHead className='text-right'>操作</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {items.map((plan) => (
+                    <TableRow key={plan.id}>
+                      <TableCell>
+                        <div className='font-medium'>{plan.name}</div>
+                        <div className='font-mono text-xs text-muted-foreground'>
+                          {plan.code}
+                        </div>
+                      </TableCell>
+                      <TableCell>
+                        <div className='flex flex-wrap gap-1'>
+                          <StatusBadge
+                            domain='currency'
+                            value={plan.currency}
+                          />
+                          <StatusBadge
+                            domain='planCycle'
+                            value={plan.billing_cycle}
+                          />
+                        </div>
+                      </TableCell>
+                      <TableCell className='font-medium tabular-nums'>
+                        {formatFiatCents(
+                          plan.price_fiat_cents,
+                          plan.price_fiat_currency
+                        )}
+                      </TableCell>
+                      <TableCell className='space-y-1'>
+                        <div>
+                          <Amount
+                            atoms={plan.allowance_atoms}
+                            currency={plan.currency}
+                          />
+                        </div>
+                        <StatusBadge
+                          domain='resetInterval'
+                          value={plan.reset_interval}
+                        />
+                      </TableCell>
+                      <TableCell className='font-mono text-xs'>
+                        {plan.stripe_price_id ? (
+                          <Badge
+                            variant='outline'
+                            className='font-mono text-xs'
+                          >
+                            {plan.stripe_price_id}
+                          </Badge>
+                        ) : (
+                          <span className='text-muted-foreground'>—</span>
+                        )}
+                      </TableCell>
+                      <TableCell>
+                        <div className='flex items-center gap-2'>
+                          <Switch
+                            aria-label={`切换套餐 ${plan.name} 启用状态`}
+                            checked={plan.enabled}
+                            disabled={toggleMutation.isPending}
+                            onCheckedChange={(checked) =>
+                              toggleMutation.mutate({
+                                id: plan.id,
+                                enabled: checked,
+                              })
+                            }
+                          />
+                          <StatusBadge domain='enabled' value={plan.enabled} />
+                        </div>
+                      </TableCell>
+                      <TableCell className='text-right'>
+                        <Button
+                          type='button'
+                          size='icon'
+                          variant='ghost'
+                          aria-label={`编辑套餐 ${plan.name}`}
+                          onClick={() => {
+                            setEditing(plan)
+                            setDialogOpen(true)
+                          }}
+                        >
+                          <Pencil className='size-4' />
+                        </Button>
+                      </TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+            </div>
+          )
+        }
+      </QueryContent>
+
+      {dialogOpen && (
+        <PlanDialog
+          key={editing?.id ?? 'new'}
+          open={dialogOpen}
+          onClose={() => setDialogOpen(false)}
+          plan={editing}
+        />
+      )}
+    </PageLayout>
+  )
+}

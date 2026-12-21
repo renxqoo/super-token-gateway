@@ -5,7 +5,6 @@ import { RouterProvider, createRouter } from '@tanstack/react-router'
 import { useAuthStore } from '@/stores/auth-store'
 import { describeError } from '@/lib/api-error'
 import { handleServerError } from '@/lib/handle-server-error'
-import { parseAdminSearch } from '@/lib/parse-search'
 import { safeRedirect } from '@/lib/safe-redirect'
 import { DirectionProvider } from './context/direction-provider'
 import { ThemeProvider } from './context/theme-provider'
@@ -25,7 +24,6 @@ const queryClient = new QueryClient({
 
 const router = createRouter({
   routeTree,
-  parseSearch: parseAdminSearch,
   context: { queryClient },
   defaultPreload: false,
 })
@@ -37,11 +35,11 @@ declare module '@tanstack/react-router' {
 }
 
 useAuthStore.subscribe((state, previous) => {
-  if (state.session?.user.id === previous.session?.user.id) return
+  if (state.session?.session.id === previous.session?.session.id) return
   queryClient.clear()
   if (state.session) return
   const { href, pathname } = router.state.location
-  if (pathname === '/sign-in' || pathname === '/bootstrap') return
+  if (pathname === '/sign-in' || pathname === '/quickstart') return
   void router.navigate({
     to: '/sign-in',
     search: { redirect: safeRedirect(href) },

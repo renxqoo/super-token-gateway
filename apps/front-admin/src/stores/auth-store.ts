@@ -1,62 +1,40 @@
-import { z } from 'zod'
 import { create } from 'zustand'
 
-const storageKey = 'stg-admin-session'
+export type AdminUser = {
+  id: string
+  email: string
+  email_verified: boolean
+  name: string
+  avatar_url: string | null
+  role: 'USER' | 'SUPER_ADMIN'
+  disabled: boolean
+  created_at: string
+}
 
-const userSchema = z.object({
-  id: z.string(),
-  email: z.string(),
-  display_name: z.string(),
-  is_platform_admin: z.boolean(),
-})
+export type AdminSessionInfo = {
+  id: string
+  audience: 'client' | 'admin'
+  expires_at: string
+  created_at: string
+}
 
-const sessionSchema = z.object({
-  loginId: z.string().min(1).optional(),
-  accessToken: z.string().min(1),
-  refreshToken: z.string().min(1),
-  user: userSchema,
-})
-
-export type AdminUser = z.infer<typeof userSchema>
-export type AdminSession = z.infer<typeof sessionSchema>
+export type AdminSession = {
+  user: AdminUser
+  session: AdminSessionInfo
+}
 
 type AuthState = {
   session: AdminSession | null
+  hydrated: boolean
   setSession: (session: AdminSession) => void
-  setUser: (user: AdminUser) => void
   clear: () => void
+  reset: () => void
 }
 
-function readSession() {
-  try {
-    const raw = sessionStorage.getItem(storageKey)
-    return raw ? (sessionSchema.safeParse(JSON.parse(raw)).data ?? null) : null
-  } catch {
-    return null
-  }
-}
-
-function writeSession(session: AdminSession | null) {
-  try {
-    if (session) sessionStorage.setItem(storageKey, JSON.stringify(session))
-    else sessionStorage.removeItem(storageKey)
-  } catch {
-    return
-  }
-}
-
-export const useAuthStore = create<AuthState>()((set, get) => ({
-  session: readSession(),
-  setSession: (session) => {
-    writeSession(session)
-    set({ session })
-  },
-  setUser: (user) => {
-    const { session } = get()
-    if (session) get().setSession({ ...session, user })
-  },
-  clear: () => {
-    writeSession(null)
-    set({ session: null })
-  },
+export const useAuthStore = create<AuthState>()((set) => ({
+  session: null,
+  hydrated: false,
+  setSession: (session) => set({ session, hydrated: true }),
+  clear: () => set({ session: null, hydrated: true }),
+  reset: () => set({ session: null, hydrated: false }),
 }))

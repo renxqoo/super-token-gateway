@@ -106,7 +106,7 @@ describe('SearchProvider and CommandMenu', () => {
     await openCommandPalette(screen)
 
     await userEvent.click(
-      screen.getByRole('option', { name: '渠道管理', exact: true })
+      screen.getByRole('option', { name: '渠道与密钥池', exact: true })
     )
 
     expect(mocks.navigate).toHaveBeenCalledWith({ to: '/channels' })
@@ -121,10 +121,10 @@ describe('SearchProvider and CommandMenu', () => {
     await openCommandPalette(screen)
 
     await userEvent.click(
-      screen.getByRole('option', { name: '价格与调价', exact: true })
+      screen.getByRole('option', { name: '定价与社区同步', exact: true })
     )
 
-    expect(mocks.navigate).toHaveBeenCalledWith({ to: '/pricing/rules' })
+    expect(mocks.navigate).toHaveBeenCalledWith({ to: '/pricing' })
     await expect
       .element(screen.getByPlaceholder(COMMAND_MENU_PLACEHOLDER))
       .not.toBeInTheDocument()
@@ -136,11 +136,13 @@ describe('SearchProvider and CommandMenu', () => {
     await openCommandPalette(screen)
     await userEvent.fill(
       screen.getByPlaceholder(COMMAND_MENU_PLACEHOLDER),
-      '价格与调价'
+      '定价与社区同步'
     )
 
     await expect
-      .element(screen.getByRole('option', { name: '价格与调价', exact: true }))
+      .element(
+        screen.getByRole('option', { name: '定价与社区同步', exact: true })
+      )
       .toBeInTheDocument()
   })
 

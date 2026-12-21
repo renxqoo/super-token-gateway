@@ -10,78 +10,29 @@
 
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as AuthenticatedRouteRouteImport } from './routes/_authenticated/route'
-import { Route as authBootstrapRouteImport } from './routes/(auth)/bootstrap'
+import { Route as authQuickstartRouteImport } from './routes/(auth)/quickstart'
 import { Route as authSignInRouteImport } from './routes/(auth)/sign-in'
 import { Route as AuthenticatedIndexRouteImport } from './routes/_authenticated/index'
 import { Route as AuthenticatedAccountRouteImport } from './routes/_authenticated/account'
-import { Route as AuthenticatedApiKeysRouteImport } from './routes/_authenticated/api-keys'
-import { Route as AuthenticatedAsyncTasksRouteImport } from './routes/_authenticated/async-tasks'
 import { Route as AuthenticatedAuditLogsRouteImport } from './routes/_authenticated/audit-logs'
-import { Route as AuthenticatedChannelHealthRouteImport } from './routes/_authenticated/channel-health'
 import { Route as AuthenticatedChannelsRouteImport } from './routes/_authenticated/channels'
-import { Route as AuthenticatedChargesRouteImport } from './routes/_authenticated/charges'
-import { Route as AuthenticatedCreditPolicyRouteImport } from './routes/_authenticated/credit-policy'
-import { Route as AuthenticatedCurrenciesRouteImport } from './routes/_authenticated/currencies'
-import { Route as AuthenticatedEnterpriseApplicationsRouteImport } from './routes/_authenticated/enterprise-applications'
-import { Route as AuthenticatedEnterpriseOpeningsRouteImport } from './routes/_authenticated/enterprise-openings'
-import { Route as AuthenticatedEnterpriseOperationsRouteImport } from './routes/_authenticated/enterprise-operations'
-import { Route as AuthenticatedEnterpriseOverrunsRouteImport } from './routes/_authenticated/enterprise-overruns'
-import { Route as AuthenticatedFxRatesRouteImport } from './routes/_authenticated/fx-rates'
-import { Route as AuthenticatedHoldsRouteImport } from './routes/_authenticated/holds'
-import { Route as AuthenticatedInvitationsRouteImport } from './routes/_authenticated/invitations'
-import { Route as AuthenticatedLedgerEntriesRouteImport } from './routes/_authenticated/ledger-entries'
-import { Route as AuthenticatedModelOnboardingRouteImport } from './routes/_authenticated/model-onboarding'
-import { Route as AuthenticatedModelRoutesRouteImport } from './routes/_authenticated/model-routes'
+import { Route as AuthenticatedGrowthRouteImport } from './routes/_authenticated/growth'
+import { Route as AuthenticatedModelsRouteImport } from './routes/_authenticated/models'
+import { Route as AuthenticatedOrdersRouteImport } from './routes/_authenticated/orders'
+import { Route as AuthenticatedOrgsRouteImport } from './routes/_authenticated/orgs'
+import { Route as AuthenticatedPlansRouteImport } from './routes/_authenticated/plans'
 import { Route as AuthenticatedPlaygroundRouteImport } from './routes/_authenticated/playground'
-import { Route as AuthenticatedPluginCenterRouteImport } from './routes/_authenticated/plugin-center'
-import { Route as AuthenticatedPluginReleasesRouteImport } from './routes/_authenticated/plugin-releases'
-import { Route as AuthenticatedPluginsRouteImport } from './routes/_authenticated/plugins'
-import { Route as AuthenticatedPricingModifiersRouteImport } from './routes/_authenticated/pricing-modifiers'
-import { Route as AuthenticatedPricingOverridesRouteImport } from './routes/_authenticated/pricing-overrides'
-import { Route as AuthenticatedProviderPreviewRouteImport } from './routes/_authenticated/provider-preview'
-import { Route as AuthenticatedReconciliationRouteImport } from './routes/_authenticated/reconciliation'
-import { Route as AuthenticatedRequestLogsRouteImport } from './routes/_authenticated/request-logs'
-import { Route as AuthenticatedRouteReleasesRouteImport } from './routes/_authenticated/route-releases'
-import { Route as AuthenticatedSyncRouteImport } from './routes/_authenticated/sync'
-import { Route as AuthenticatedTransactionsRouteImport } from './routes/_authenticated/transactions'
-import { Route as AuthenticatedUpstreamAccountsRouteImport } from './routes/_authenticated/upstream-accounts'
-import { Route as AuthenticatedUsageMonitorRouteImport } from './routes/_authenticated/usage-monitor'
-import { Route as AuthenticatedlegacyPricingTemplatesRouteImport } from './routes/_authenticated/(legacy)/pricing-templates'
-import { Route as AuthenticatedBillingAccountsIndexRouteImport } from './routes/_authenticated/billing-accounts/index'
-import { Route as AuthenticatedBillingAccountsAccountIdRouteImport } from './routes/_authenticated/billing-accounts/$accountId'
-import { Route as AuthenticatedFinanceFlowsRouteImport } from './routes/_authenticated/finance/flows'
-import { Route as AuthenticatedFinanceLedgerRouteImport } from './routes/_authenticated/finance/ledger'
-import { Route as AuthenticatedFinancePointsRouteImport } from './routes/_authenticated/finance/points'
-import { Route as AuthenticatedFinanceReconciliationRouteImport } from './routes/_authenticated/finance/reconciliation'
-import { Route as AuthenticatedFinanceTransfersRouteImport } from './routes/_authenticated/finance/transfers'
-import { Route as AuthenticatedModelsIndexRouteImport } from './routes/_authenticated/models/index'
-import { Route as AuthenticatedModelsOnboardingRouteImport } from './routes/_authenticated/models/onboarding'
-import { Route as AuthenticatedOpsAuditLogsRouteImport } from './routes/_authenticated/ops/audit-logs'
-import { Route as AuthenticatedOpsHealthRouteImport } from './routes/_authenticated/ops/health'
-import { Route as AuthenticatedOpsRequestsRouteImport } from './routes/_authenticated/ops/requests'
-import { Route as AuthenticatedOrganizationsIndexRouteImport } from './routes/_authenticated/organizations/index'
-import { Route as AuthenticatedOrganizationsOrgIdRouteImport } from './routes/_authenticated/organizations/$orgId'
-import { Route as AuthenticatedPointsIndexRouteImport } from './routes/_authenticated/points/index'
-import { Route as AuthenticatedPointsProductsRouteImport } from './routes/_authenticated/points/products'
-import { Route as AuthenticatedPointsSalesRouteImport } from './routes/_authenticated/points/sales'
-import { Route as AuthenticatedPricingFxRouteImport } from './routes/_authenticated/pricing/fx'
-import { Route as AuthenticatedPricingPointsRouteImport } from './routes/_authenticated/pricing/points'
-import { Route as AuthenticatedPricingRulesRouteImport } from './routes/_authenticated/pricing/rules'
-import { Route as AuthenticatedPricingTemplatesRouteImport } from './routes/_authenticated/pricing/templates'
-import { Route as AuthenticatedRequestsIndexRouteImport } from './routes/_authenticated/requests/index'
-import { Route as AuthenticatedRequestsRequestIdRouteImport } from './routes/_authenticated/requests/$requestId'
-import { Route as AuthenticatedUsersIndexRouteImport } from './routes/_authenticated/users/index'
-import { Route as AuthenticatedUsersUserIdRouteImport } from './routes/_authenticated/users/$userId'
-import { Route as AuthenticatedPointsOrdersIndexRouteImport } from './routes/_authenticated/points/orders/index'
-import { Route as AuthenticatedPointsOrdersOrderIdRouteImport } from './routes/_authenticated/points/orders/$orderId'
+import { Route as AuthenticatedPricingRouteImport } from './routes/_authenticated/pricing'
+import { Route as AuthenticatedSettingsRouteImport } from './routes/_authenticated/settings'
+import { Route as AuthenticatedUsersRouteImport } from './routes/_authenticated/users'
 
 const AuthenticatedRouteRoute = AuthenticatedRouteRouteImport.update({
   id: '/_authenticated',
   getParentRoute: () => rootRouteImport,
 } as any)
-const authBootstrapRoute = authBootstrapRouteImport.update({
-  id: '/(auth)/bootstrap',
-  path: '/bootstrap',
+const authQuickstartRoute = authQuickstartRouteImport.update({
+  id: '/(auth)/quickstart',
+  path: '/quickstart',
   getParentRoute: () => rootRouteImport,
 } as any)
 const authSignInRoute = authSignInRouteImport.update({
@@ -99,758 +50,173 @@ const AuthenticatedAccountRoute = AuthenticatedAccountRouteImport.update({
   path: '/account',
   getParentRoute: () => AuthenticatedRouteRoute,
 } as any)
-const AuthenticatedApiKeysRoute = AuthenticatedApiKeysRouteImport.update({
-  id: '/api-keys',
-  path: '/api-keys',
-  getParentRoute: () => AuthenticatedRouteRoute,
-} as any)
-const AuthenticatedAsyncTasksRoute = AuthenticatedAsyncTasksRouteImport.update({
-  id: '/async-tasks',
-  path: '/async-tasks',
-  getParentRoute: () => AuthenticatedRouteRoute,
-} as any)
 const AuthenticatedAuditLogsRoute = AuthenticatedAuditLogsRouteImport.update({
   id: '/audit-logs',
   path: '/audit-logs',
   getParentRoute: () => AuthenticatedRouteRoute,
 } as any)
-const AuthenticatedChannelHealthRoute =
-  AuthenticatedChannelHealthRouteImport.update({
-    id: '/channel-health',
-    path: '/channel-health',
-    getParentRoute: () => AuthenticatedRouteRoute,
-  } as any)
 const AuthenticatedChannelsRoute = AuthenticatedChannelsRouteImport.update({
   id: '/channels',
   path: '/channels',
   getParentRoute: () => AuthenticatedRouteRoute,
 } as any)
-const AuthenticatedChargesRoute = AuthenticatedChargesRouteImport.update({
-  id: '/charges',
-  path: '/charges',
+const AuthenticatedGrowthRoute = AuthenticatedGrowthRouteImport.update({
+  id: '/growth',
+  path: '/growth',
   getParentRoute: () => AuthenticatedRouteRoute,
 } as any)
-const AuthenticatedCreditPolicyRoute =
-  AuthenticatedCreditPolicyRouteImport.update({
-    id: '/credit-policy',
-    path: '/credit-policy',
-    getParentRoute: () => AuthenticatedRouteRoute,
-  } as any)
-const AuthenticatedCurrenciesRoute = AuthenticatedCurrenciesRouteImport.update({
-  id: '/currencies',
-  path: '/currencies',
+const AuthenticatedModelsRoute = AuthenticatedModelsRouteImport.update({
+  id: '/models',
+  path: '/models',
   getParentRoute: () => AuthenticatedRouteRoute,
 } as any)
-const AuthenticatedEnterpriseApplicationsRoute =
-  AuthenticatedEnterpriseApplicationsRouteImport.update({
-    id: '/enterprise-applications',
-    path: '/enterprise-applications',
-    getParentRoute: () => AuthenticatedRouteRoute,
-  } as any)
-const AuthenticatedEnterpriseOpeningsRoute =
-  AuthenticatedEnterpriseOpeningsRouteImport.update({
-    id: '/enterprise-openings',
-    path: '/enterprise-openings',
-    getParentRoute: () => AuthenticatedRouteRoute,
-  } as any)
-const AuthenticatedEnterpriseOperationsRoute =
-  AuthenticatedEnterpriseOperationsRouteImport.update({
-    id: '/enterprise-operations',
-    path: '/enterprise-operations',
-    getParentRoute: () => AuthenticatedRouteRoute,
-  } as any)
-const AuthenticatedEnterpriseOverrunsRoute =
-  AuthenticatedEnterpriseOverrunsRouteImport.update({
-    id: '/enterprise-overruns',
-    path: '/enterprise-overruns',
-    getParentRoute: () => AuthenticatedRouteRoute,
-  } as any)
-const AuthenticatedFxRatesRoute = AuthenticatedFxRatesRouteImport.update({
-  id: '/fx-rates',
-  path: '/fx-rates',
+const AuthenticatedOrdersRoute = AuthenticatedOrdersRouteImport.update({
+  id: '/orders',
+  path: '/orders',
   getParentRoute: () => AuthenticatedRouteRoute,
 } as any)
-const AuthenticatedHoldsRoute = AuthenticatedHoldsRouteImport.update({
-  id: '/holds',
-  path: '/holds',
+const AuthenticatedOrgsRoute = AuthenticatedOrgsRouteImport.update({
+  id: '/orgs',
+  path: '/orgs',
   getParentRoute: () => AuthenticatedRouteRoute,
 } as any)
-const AuthenticatedInvitationsRoute =
-  AuthenticatedInvitationsRouteImport.update({
-    id: '/invitations',
-    path: '/invitations',
-    getParentRoute: () => AuthenticatedRouteRoute,
-  } as any)
-const AuthenticatedLedgerEntriesRoute =
-  AuthenticatedLedgerEntriesRouteImport.update({
-    id: '/ledger-entries',
-    path: '/ledger-entries',
-    getParentRoute: () => AuthenticatedRouteRoute,
-  } as any)
-const AuthenticatedModelOnboardingRoute =
-  AuthenticatedModelOnboardingRouteImport.update({
-    id: '/model-onboarding',
-    path: '/model-onboarding',
-    getParentRoute: () => AuthenticatedRouteRoute,
-  } as any)
-const AuthenticatedModelRoutesRoute =
-  AuthenticatedModelRoutesRouteImport.update({
-    id: '/model-routes',
-    path: '/model-routes',
-    getParentRoute: () => AuthenticatedRouteRoute,
-  } as any)
+const AuthenticatedPlansRoute = AuthenticatedPlansRouteImport.update({
+  id: '/plans',
+  path: '/plans',
+  getParentRoute: () => AuthenticatedRouteRoute,
+} as any)
 const AuthenticatedPlaygroundRoute = AuthenticatedPlaygroundRouteImport.update({
   id: '/playground',
   path: '/playground',
   getParentRoute: () => AuthenticatedRouteRoute,
 } as any)
-const AuthenticatedPluginCenterRoute =
-  AuthenticatedPluginCenterRouteImport.update({
-    id: '/plugin-center',
-    path: '/plugin-center',
-    getParentRoute: () => AuthenticatedRouteRoute,
-  } as any)
-const AuthenticatedPluginReleasesRoute =
-  AuthenticatedPluginReleasesRouteImport.update({
-    id: '/plugin-releases',
-    path: '/plugin-releases',
-    getParentRoute: () => AuthenticatedRouteRoute,
-  } as any)
-const AuthenticatedPluginsRoute = AuthenticatedPluginsRouteImport.update({
-  id: '/plugins',
-  path: '/plugins',
+const AuthenticatedPricingRoute = AuthenticatedPricingRouteImport.update({
+  id: '/pricing',
+  path: '/pricing',
   getParentRoute: () => AuthenticatedRouteRoute,
 } as any)
-const AuthenticatedPricingModifiersRoute =
-  AuthenticatedPricingModifiersRouteImport.update({
-    id: '/pricing-modifiers',
-    path: '/pricing-modifiers',
-    getParentRoute: () => AuthenticatedRouteRoute,
-  } as any)
-const AuthenticatedPricingOverridesRoute =
-  AuthenticatedPricingOverridesRouteImport.update({
-    id: '/pricing-overrides',
-    path: '/pricing-overrides',
-    getParentRoute: () => AuthenticatedRouteRoute,
-  } as any)
-const AuthenticatedProviderPreviewRoute =
-  AuthenticatedProviderPreviewRouteImport.update({
-    id: '/provider-preview',
-    path: '/provider-preview',
-    getParentRoute: () => AuthenticatedRouteRoute,
-  } as any)
-const AuthenticatedReconciliationRoute =
-  AuthenticatedReconciliationRouteImport.update({
-    id: '/reconciliation',
-    path: '/reconciliation',
-    getParentRoute: () => AuthenticatedRouteRoute,
-  } as any)
-const AuthenticatedRequestLogsRoute =
-  AuthenticatedRequestLogsRouteImport.update({
-    id: '/request-logs',
-    path: '/request-logs',
-    getParentRoute: () => AuthenticatedRouteRoute,
-  } as any)
-const AuthenticatedRouteReleasesRoute =
-  AuthenticatedRouteReleasesRouteImport.update({
-    id: '/route-releases',
-    path: '/route-releases',
-    getParentRoute: () => AuthenticatedRouteRoute,
-  } as any)
-const AuthenticatedSyncRoute = AuthenticatedSyncRouteImport.update({
-  id: '/sync',
-  path: '/sync',
+const AuthenticatedSettingsRoute = AuthenticatedSettingsRouteImport.update({
+  id: '/settings',
+  path: '/settings',
   getParentRoute: () => AuthenticatedRouteRoute,
 } as any)
-const AuthenticatedTransactionsRoute =
-  AuthenticatedTransactionsRouteImport.update({
-    id: '/transactions',
-    path: '/transactions',
-    getParentRoute: () => AuthenticatedRouteRoute,
-  } as any)
-const AuthenticatedUpstreamAccountsRoute =
-  AuthenticatedUpstreamAccountsRouteImport.update({
-    id: '/upstream-accounts',
-    path: '/upstream-accounts',
-    getParentRoute: () => AuthenticatedRouteRoute,
-  } as any)
-const AuthenticatedUsageMonitorRoute =
-  AuthenticatedUsageMonitorRouteImport.update({
-    id: '/usage-monitor',
-    path: '/usage-monitor',
-    getParentRoute: () => AuthenticatedRouteRoute,
-  } as any)
-const AuthenticatedlegacyPricingTemplatesRoute =
-  AuthenticatedlegacyPricingTemplatesRouteImport.update({
-    id: '/(legacy)/pricing-templates',
-    path: '/pricing-templates',
-    getParentRoute: () => AuthenticatedRouteRoute,
-  } as any)
-const AuthenticatedBillingAccountsIndexRoute =
-  AuthenticatedBillingAccountsIndexRouteImport.update({
-    id: '/billing-accounts/',
-    path: '/billing-accounts/',
-    getParentRoute: () => AuthenticatedRouteRoute,
-  } as any)
-const AuthenticatedBillingAccountsAccountIdRoute =
-  AuthenticatedBillingAccountsAccountIdRouteImport.update({
-    id: '/billing-accounts/$accountId',
-    path: '/billing-accounts/$accountId',
-    getParentRoute: () => AuthenticatedRouteRoute,
-  } as any)
-const AuthenticatedFinanceFlowsRoute =
-  AuthenticatedFinanceFlowsRouteImport.update({
-    id: '/finance/flows',
-    path: '/finance/flows',
-    getParentRoute: () => AuthenticatedRouteRoute,
-  } as any)
-const AuthenticatedFinanceLedgerRoute =
-  AuthenticatedFinanceLedgerRouteImport.update({
-    id: '/finance/ledger',
-    path: '/finance/ledger',
-    getParentRoute: () => AuthenticatedRouteRoute,
-  } as any)
-const AuthenticatedFinancePointsRoute =
-  AuthenticatedFinancePointsRouteImport.update({
-    id: '/finance/points',
-    path: '/finance/points',
-    getParentRoute: () => AuthenticatedRouteRoute,
-  } as any)
-const AuthenticatedFinanceReconciliationRoute =
-  AuthenticatedFinanceReconciliationRouteImport.update({
-    id: '/finance/reconciliation',
-    path: '/finance/reconciliation',
-    getParentRoute: () => AuthenticatedRouteRoute,
-  } as any)
-const AuthenticatedFinanceTransfersRoute =
-  AuthenticatedFinanceTransfersRouteImport.update({
-    id: '/finance/transfers',
-    path: '/finance/transfers',
-    getParentRoute: () => AuthenticatedRouteRoute,
-  } as any)
-const AuthenticatedModelsIndexRoute =
-  AuthenticatedModelsIndexRouteImport.update({
-    id: '/models/',
-    path: '/models/',
-    getParentRoute: () => AuthenticatedRouteRoute,
-  } as any)
-const AuthenticatedModelsOnboardingRoute =
-  AuthenticatedModelsOnboardingRouteImport.update({
-    id: '/models/onboarding',
-    path: '/models/onboarding',
-    getParentRoute: () => AuthenticatedRouteRoute,
-  } as any)
-const AuthenticatedOpsAuditLogsRoute =
-  AuthenticatedOpsAuditLogsRouteImport.update({
-    id: '/ops/audit-logs',
-    path: '/ops/audit-logs',
-    getParentRoute: () => AuthenticatedRouteRoute,
-  } as any)
-const AuthenticatedOpsHealthRoute = AuthenticatedOpsHealthRouteImport.update({
-  id: '/ops/health',
-  path: '/ops/health',
+const AuthenticatedUsersRoute = AuthenticatedUsersRouteImport.update({
+  id: '/users',
+  path: '/users',
   getParentRoute: () => AuthenticatedRouteRoute,
 } as any)
-const AuthenticatedOpsRequestsRoute =
-  AuthenticatedOpsRequestsRouteImport.update({
-    id: '/ops/requests',
-    path: '/ops/requests',
-    getParentRoute: () => AuthenticatedRouteRoute,
-  } as any)
-const AuthenticatedOrganizationsIndexRoute =
-  AuthenticatedOrganizationsIndexRouteImport.update({
-    id: '/organizations/',
-    path: '/organizations/',
-    getParentRoute: () => AuthenticatedRouteRoute,
-  } as any)
-const AuthenticatedOrganizationsOrgIdRoute =
-  AuthenticatedOrganizationsOrgIdRouteImport.update({
-    id: '/organizations/$orgId',
-    path: '/organizations/$orgId',
-    getParentRoute: () => AuthenticatedRouteRoute,
-  } as any)
-const AuthenticatedPointsIndexRoute =
-  AuthenticatedPointsIndexRouteImport.update({
-    id: '/points/',
-    path: '/points/',
-    getParentRoute: () => AuthenticatedRouteRoute,
-  } as any)
-const AuthenticatedPointsProductsRoute =
-  AuthenticatedPointsProductsRouteImport.update({
-    id: '/points/products',
-    path: '/points/products',
-    getParentRoute: () => AuthenticatedRouteRoute,
-  } as any)
-const AuthenticatedPointsSalesRoute =
-  AuthenticatedPointsSalesRouteImport.update({
-    id: '/points/sales',
-    path: '/points/sales',
-    getParentRoute: () => AuthenticatedRouteRoute,
-  } as any)
-const AuthenticatedPricingFxRoute = AuthenticatedPricingFxRouteImport.update({
-  id: '/pricing/fx',
-  path: '/pricing/fx',
-  getParentRoute: () => AuthenticatedRouteRoute,
-} as any)
-const AuthenticatedPricingPointsRoute =
-  AuthenticatedPricingPointsRouteImport.update({
-    id: '/pricing/points',
-    path: '/pricing/points',
-    getParentRoute: () => AuthenticatedRouteRoute,
-  } as any)
-const AuthenticatedPricingRulesRoute =
-  AuthenticatedPricingRulesRouteImport.update({
-    id: '/pricing/rules',
-    path: '/pricing/rules',
-    getParentRoute: () => AuthenticatedRouteRoute,
-  } as any)
-const AuthenticatedPricingTemplatesRoute =
-  AuthenticatedPricingTemplatesRouteImport.update({
-    id: '/pricing/templates',
-    path: '/pricing/templates',
-    getParentRoute: () => AuthenticatedRouteRoute,
-  } as any)
-const AuthenticatedRequestsIndexRoute =
-  AuthenticatedRequestsIndexRouteImport.update({
-    id: '/requests/',
-    path: '/requests/',
-    getParentRoute: () => AuthenticatedRouteRoute,
-  } as any)
-const AuthenticatedRequestsRequestIdRoute =
-  AuthenticatedRequestsRequestIdRouteImport.update({
-    id: '/requests/$requestId',
-    path: '/requests/$requestId',
-    getParentRoute: () => AuthenticatedRouteRoute,
-  } as any)
-const AuthenticatedUsersIndexRoute = AuthenticatedUsersIndexRouteImport.update({
-  id: '/users/',
-  path: '/users/',
-  getParentRoute: () => AuthenticatedRouteRoute,
-} as any)
-const AuthenticatedUsersUserIdRoute =
-  AuthenticatedUsersUserIdRouteImport.update({
-    id: '/users/$userId',
-    path: '/users/$userId',
-    getParentRoute: () => AuthenticatedRouteRoute,
-  } as any)
-const AuthenticatedPointsOrdersIndexRoute =
-  AuthenticatedPointsOrdersIndexRouteImport.update({
-    id: '/points/orders/',
-    path: '/points/orders/',
-    getParentRoute: () => AuthenticatedRouteRoute,
-  } as any)
-const AuthenticatedPointsOrdersOrderIdRoute =
-  AuthenticatedPointsOrdersOrderIdRouteImport.update({
-    id: '/points/orders/$orderId',
-    path: '/points/orders/$orderId',
-    getParentRoute: () => AuthenticatedRouteRoute,
-  } as any)
 
 export interface FileRoutesByFullPath {
   '/': typeof AuthenticatedIndexRoute
-  '/bootstrap': typeof authBootstrapRoute
+  '/quickstart': typeof authQuickstartRoute
   '/sign-in': typeof authSignInRoute
   '/account': typeof AuthenticatedAccountRoute
-  '/api-keys': typeof AuthenticatedApiKeysRoute
-  '/async-tasks': typeof AuthenticatedAsyncTasksRoute
   '/audit-logs': typeof AuthenticatedAuditLogsRoute
-  '/channel-health': typeof AuthenticatedChannelHealthRoute
   '/channels': typeof AuthenticatedChannelsRoute
-  '/charges': typeof AuthenticatedChargesRoute
-  '/credit-policy': typeof AuthenticatedCreditPolicyRoute
-  '/currencies': typeof AuthenticatedCurrenciesRoute
-  '/enterprise-applications': typeof AuthenticatedEnterpriseApplicationsRoute
-  '/enterprise-openings': typeof AuthenticatedEnterpriseOpeningsRoute
-  '/enterprise-operations': typeof AuthenticatedEnterpriseOperationsRoute
-  '/enterprise-overruns': typeof AuthenticatedEnterpriseOverrunsRoute
-  '/fx-rates': typeof AuthenticatedFxRatesRoute
-  '/holds': typeof AuthenticatedHoldsRoute
-  '/invitations': typeof AuthenticatedInvitationsRoute
-  '/ledger-entries': typeof AuthenticatedLedgerEntriesRoute
-  '/model-onboarding': typeof AuthenticatedModelOnboardingRoute
-  '/model-routes': typeof AuthenticatedModelRoutesRoute
+  '/growth': typeof AuthenticatedGrowthRoute
+  '/models': typeof AuthenticatedModelsRoute
+  '/orders': typeof AuthenticatedOrdersRoute
+  '/orgs': typeof AuthenticatedOrgsRoute
+  '/plans': typeof AuthenticatedPlansRoute
   '/playground': typeof AuthenticatedPlaygroundRoute
-  '/plugin-center': typeof AuthenticatedPluginCenterRoute
-  '/plugin-releases': typeof AuthenticatedPluginReleasesRoute
-  '/plugins': typeof AuthenticatedPluginsRoute
-  '/pricing-modifiers': typeof AuthenticatedPricingModifiersRoute
-  '/pricing-overrides': typeof AuthenticatedPricingOverridesRoute
-  '/provider-preview': typeof AuthenticatedProviderPreviewRoute
-  '/reconciliation': typeof AuthenticatedReconciliationRoute
-  '/request-logs': typeof AuthenticatedRequestLogsRoute
-  '/route-releases': typeof AuthenticatedRouteReleasesRoute
-  '/sync': typeof AuthenticatedSyncRoute
-  '/transactions': typeof AuthenticatedTransactionsRoute
-  '/upstream-accounts': typeof AuthenticatedUpstreamAccountsRoute
-  '/usage-monitor': typeof AuthenticatedUsageMonitorRoute
-  '/pricing-templates': typeof AuthenticatedlegacyPricingTemplatesRoute
-  '/billing-accounts/$accountId': typeof AuthenticatedBillingAccountsAccountIdRoute
-  '/finance/flows': typeof AuthenticatedFinanceFlowsRoute
-  '/finance/ledger': typeof AuthenticatedFinanceLedgerRoute
-  '/finance/points': typeof AuthenticatedFinancePointsRoute
-  '/finance/reconciliation': typeof AuthenticatedFinanceReconciliationRoute
-  '/finance/transfers': typeof AuthenticatedFinanceTransfersRoute
-  '/models/onboarding': typeof AuthenticatedModelsOnboardingRoute
-  '/ops/audit-logs': typeof AuthenticatedOpsAuditLogsRoute
-  '/ops/health': typeof AuthenticatedOpsHealthRoute
-  '/ops/requests': typeof AuthenticatedOpsRequestsRoute
-  '/organizations/$orgId': typeof AuthenticatedOrganizationsOrgIdRoute
-  '/points/products': typeof AuthenticatedPointsProductsRoute
-  '/points/sales': typeof AuthenticatedPointsSalesRoute
-  '/pricing/fx': typeof AuthenticatedPricingFxRoute
-  '/pricing/points': typeof AuthenticatedPricingPointsRoute
-  '/pricing/rules': typeof AuthenticatedPricingRulesRoute
-  '/pricing/templates': typeof AuthenticatedPricingTemplatesRoute
-  '/requests/$requestId': typeof AuthenticatedRequestsRequestIdRoute
-  '/users/$userId': typeof AuthenticatedUsersUserIdRoute
-  '/billing-accounts/': typeof AuthenticatedBillingAccountsIndexRoute
-  '/models/': typeof AuthenticatedModelsIndexRoute
-  '/organizations/': typeof AuthenticatedOrganizationsIndexRoute
-  '/points/': typeof AuthenticatedPointsIndexRoute
-  '/requests/': typeof AuthenticatedRequestsIndexRoute
-  '/users/': typeof AuthenticatedUsersIndexRoute
-  '/points/orders/$orderId': typeof AuthenticatedPointsOrdersOrderIdRoute
-  '/points/orders/': typeof AuthenticatedPointsOrdersIndexRoute
+  '/pricing': typeof AuthenticatedPricingRoute
+  '/settings': typeof AuthenticatedSettingsRoute
+  '/users': typeof AuthenticatedUsersRoute
 }
 export interface FileRoutesByTo {
-  '/bootstrap': typeof authBootstrapRoute
+  '/quickstart': typeof authQuickstartRoute
   '/sign-in': typeof authSignInRoute
   '/account': typeof AuthenticatedAccountRoute
-  '/api-keys': typeof AuthenticatedApiKeysRoute
-  '/async-tasks': typeof AuthenticatedAsyncTasksRoute
   '/audit-logs': typeof AuthenticatedAuditLogsRoute
-  '/channel-health': typeof AuthenticatedChannelHealthRoute
   '/channels': typeof AuthenticatedChannelsRoute
-  '/charges': typeof AuthenticatedChargesRoute
-  '/credit-policy': typeof AuthenticatedCreditPolicyRoute
-  '/currencies': typeof AuthenticatedCurrenciesRoute
-  '/enterprise-applications': typeof AuthenticatedEnterpriseApplicationsRoute
-  '/enterprise-openings': typeof AuthenticatedEnterpriseOpeningsRoute
-  '/enterprise-operations': typeof AuthenticatedEnterpriseOperationsRoute
-  '/enterprise-overruns': typeof AuthenticatedEnterpriseOverrunsRoute
-  '/fx-rates': typeof AuthenticatedFxRatesRoute
-  '/holds': typeof AuthenticatedHoldsRoute
-  '/invitations': typeof AuthenticatedInvitationsRoute
-  '/ledger-entries': typeof AuthenticatedLedgerEntriesRoute
-  '/model-onboarding': typeof AuthenticatedModelOnboardingRoute
-  '/model-routes': typeof AuthenticatedModelRoutesRoute
+  '/growth': typeof AuthenticatedGrowthRoute
+  '/models': typeof AuthenticatedModelsRoute
+  '/orders': typeof AuthenticatedOrdersRoute
+  '/orgs': typeof AuthenticatedOrgsRoute
+  '/plans': typeof AuthenticatedPlansRoute
   '/playground': typeof AuthenticatedPlaygroundRoute
-  '/plugin-center': typeof AuthenticatedPluginCenterRoute
-  '/plugin-releases': typeof AuthenticatedPluginReleasesRoute
-  '/plugins': typeof AuthenticatedPluginsRoute
-  '/pricing-modifiers': typeof AuthenticatedPricingModifiersRoute
-  '/pricing-overrides': typeof AuthenticatedPricingOverridesRoute
-  '/provider-preview': typeof AuthenticatedProviderPreviewRoute
-  '/reconciliation': typeof AuthenticatedReconciliationRoute
-  '/request-logs': typeof AuthenticatedRequestLogsRoute
-  '/route-releases': typeof AuthenticatedRouteReleasesRoute
-  '/sync': typeof AuthenticatedSyncRoute
-  '/transactions': typeof AuthenticatedTransactionsRoute
-  '/upstream-accounts': typeof AuthenticatedUpstreamAccountsRoute
-  '/usage-monitor': typeof AuthenticatedUsageMonitorRoute
+  '/pricing': typeof AuthenticatedPricingRoute
+  '/settings': typeof AuthenticatedSettingsRoute
+  '/users': typeof AuthenticatedUsersRoute
   '/': typeof AuthenticatedIndexRoute
-  '/pricing-templates': typeof AuthenticatedlegacyPricingTemplatesRoute
-  '/billing-accounts/$accountId': typeof AuthenticatedBillingAccountsAccountIdRoute
-  '/finance/flows': typeof AuthenticatedFinanceFlowsRoute
-  '/finance/ledger': typeof AuthenticatedFinanceLedgerRoute
-  '/finance/points': typeof AuthenticatedFinancePointsRoute
-  '/finance/reconciliation': typeof AuthenticatedFinanceReconciliationRoute
-  '/finance/transfers': typeof AuthenticatedFinanceTransfersRoute
-  '/models/onboarding': typeof AuthenticatedModelsOnboardingRoute
-  '/ops/audit-logs': typeof AuthenticatedOpsAuditLogsRoute
-  '/ops/health': typeof AuthenticatedOpsHealthRoute
-  '/ops/requests': typeof AuthenticatedOpsRequestsRoute
-  '/organizations/$orgId': typeof AuthenticatedOrganizationsOrgIdRoute
-  '/points/products': typeof AuthenticatedPointsProductsRoute
-  '/points/sales': typeof AuthenticatedPointsSalesRoute
-  '/pricing/fx': typeof AuthenticatedPricingFxRoute
-  '/pricing/points': typeof AuthenticatedPricingPointsRoute
-  '/pricing/rules': typeof AuthenticatedPricingRulesRoute
-  '/pricing/templates': typeof AuthenticatedPricingTemplatesRoute
-  '/requests/$requestId': typeof AuthenticatedRequestsRequestIdRoute
-  '/users/$userId': typeof AuthenticatedUsersUserIdRoute
-  '/billing-accounts': typeof AuthenticatedBillingAccountsIndexRoute
-  '/models': typeof AuthenticatedModelsIndexRoute
-  '/organizations': typeof AuthenticatedOrganizationsIndexRoute
-  '/points': typeof AuthenticatedPointsIndexRoute
-  '/requests': typeof AuthenticatedRequestsIndexRoute
-  '/users': typeof AuthenticatedUsersIndexRoute
-  '/points/orders/$orderId': typeof AuthenticatedPointsOrdersOrderIdRoute
-  '/points/orders': typeof AuthenticatedPointsOrdersIndexRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/_authenticated': typeof AuthenticatedRouteRouteWithChildren
-  '/(auth)/bootstrap': typeof authBootstrapRoute
+  '/(auth)/quickstart': typeof authQuickstartRoute
   '/(auth)/sign-in': typeof authSignInRoute
   '/_authenticated/account': typeof AuthenticatedAccountRoute
-  '/_authenticated/api-keys': typeof AuthenticatedApiKeysRoute
-  '/_authenticated/async-tasks': typeof AuthenticatedAsyncTasksRoute
   '/_authenticated/audit-logs': typeof AuthenticatedAuditLogsRoute
-  '/_authenticated/channel-health': typeof AuthenticatedChannelHealthRoute
   '/_authenticated/channels': typeof AuthenticatedChannelsRoute
-  '/_authenticated/charges': typeof AuthenticatedChargesRoute
-  '/_authenticated/credit-policy': typeof AuthenticatedCreditPolicyRoute
-  '/_authenticated/currencies': typeof AuthenticatedCurrenciesRoute
-  '/_authenticated/enterprise-applications': typeof AuthenticatedEnterpriseApplicationsRoute
-  '/_authenticated/enterprise-openings': typeof AuthenticatedEnterpriseOpeningsRoute
-  '/_authenticated/enterprise-operations': typeof AuthenticatedEnterpriseOperationsRoute
-  '/_authenticated/enterprise-overruns': typeof AuthenticatedEnterpriseOverrunsRoute
-  '/_authenticated/fx-rates': typeof AuthenticatedFxRatesRoute
-  '/_authenticated/holds': typeof AuthenticatedHoldsRoute
-  '/_authenticated/invitations': typeof AuthenticatedInvitationsRoute
-  '/_authenticated/ledger-entries': typeof AuthenticatedLedgerEntriesRoute
-  '/_authenticated/model-onboarding': typeof AuthenticatedModelOnboardingRoute
-  '/_authenticated/model-routes': typeof AuthenticatedModelRoutesRoute
+  '/_authenticated/growth': typeof AuthenticatedGrowthRoute
+  '/_authenticated/models': typeof AuthenticatedModelsRoute
+  '/_authenticated/orders': typeof AuthenticatedOrdersRoute
+  '/_authenticated/orgs': typeof AuthenticatedOrgsRoute
+  '/_authenticated/plans': typeof AuthenticatedPlansRoute
   '/_authenticated/playground': typeof AuthenticatedPlaygroundRoute
-  '/_authenticated/plugin-center': typeof AuthenticatedPluginCenterRoute
-  '/_authenticated/plugin-releases': typeof AuthenticatedPluginReleasesRoute
-  '/_authenticated/plugins': typeof AuthenticatedPluginsRoute
-  '/_authenticated/pricing-modifiers': typeof AuthenticatedPricingModifiersRoute
-  '/_authenticated/pricing-overrides': typeof AuthenticatedPricingOverridesRoute
-  '/_authenticated/provider-preview': typeof AuthenticatedProviderPreviewRoute
-  '/_authenticated/reconciliation': typeof AuthenticatedReconciliationRoute
-  '/_authenticated/request-logs': typeof AuthenticatedRequestLogsRoute
-  '/_authenticated/route-releases': typeof AuthenticatedRouteReleasesRoute
-  '/_authenticated/sync': typeof AuthenticatedSyncRoute
-  '/_authenticated/transactions': typeof AuthenticatedTransactionsRoute
-  '/_authenticated/upstream-accounts': typeof AuthenticatedUpstreamAccountsRoute
-  '/_authenticated/usage-monitor': typeof AuthenticatedUsageMonitorRoute
+  '/_authenticated/pricing': typeof AuthenticatedPricingRoute
+  '/_authenticated/settings': typeof AuthenticatedSettingsRoute
+  '/_authenticated/users': typeof AuthenticatedUsersRoute
   '/_authenticated/': typeof AuthenticatedIndexRoute
-  '/_authenticated/(legacy)/pricing-templates': typeof AuthenticatedlegacyPricingTemplatesRoute
-  '/_authenticated/billing-accounts/$accountId': typeof AuthenticatedBillingAccountsAccountIdRoute
-  '/_authenticated/finance/flows': typeof AuthenticatedFinanceFlowsRoute
-  '/_authenticated/finance/ledger': typeof AuthenticatedFinanceLedgerRoute
-  '/_authenticated/finance/points': typeof AuthenticatedFinancePointsRoute
-  '/_authenticated/finance/reconciliation': typeof AuthenticatedFinanceReconciliationRoute
-  '/_authenticated/finance/transfers': typeof AuthenticatedFinanceTransfersRoute
-  '/_authenticated/models/onboarding': typeof AuthenticatedModelsOnboardingRoute
-  '/_authenticated/ops/audit-logs': typeof AuthenticatedOpsAuditLogsRoute
-  '/_authenticated/ops/health': typeof AuthenticatedOpsHealthRoute
-  '/_authenticated/ops/requests': typeof AuthenticatedOpsRequestsRoute
-  '/_authenticated/organizations/$orgId': typeof AuthenticatedOrganizationsOrgIdRoute
-  '/_authenticated/points/products': typeof AuthenticatedPointsProductsRoute
-  '/_authenticated/points/sales': typeof AuthenticatedPointsSalesRoute
-  '/_authenticated/pricing/fx': typeof AuthenticatedPricingFxRoute
-  '/_authenticated/pricing/points': typeof AuthenticatedPricingPointsRoute
-  '/_authenticated/pricing/rules': typeof AuthenticatedPricingRulesRoute
-  '/_authenticated/pricing/templates': typeof AuthenticatedPricingTemplatesRoute
-  '/_authenticated/requests/$requestId': typeof AuthenticatedRequestsRequestIdRoute
-  '/_authenticated/users/$userId': typeof AuthenticatedUsersUserIdRoute
-  '/_authenticated/billing-accounts/': typeof AuthenticatedBillingAccountsIndexRoute
-  '/_authenticated/models/': typeof AuthenticatedModelsIndexRoute
-  '/_authenticated/organizations/': typeof AuthenticatedOrganizationsIndexRoute
-  '/_authenticated/points/': typeof AuthenticatedPointsIndexRoute
-  '/_authenticated/requests/': typeof AuthenticatedRequestsIndexRoute
-  '/_authenticated/users/': typeof AuthenticatedUsersIndexRoute
-  '/_authenticated/points/orders/$orderId': typeof AuthenticatedPointsOrdersOrderIdRoute
-  '/_authenticated/points/orders/': typeof AuthenticatedPointsOrdersIndexRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
   fullPaths:
     | '/'
-    | '/bootstrap'
+    | '/quickstart'
     | '/sign-in'
     | '/account'
-    | '/api-keys'
-    | '/async-tasks'
     | '/audit-logs'
-    | '/channel-health'
     | '/channels'
-    | '/charges'
-    | '/credit-policy'
-    | '/currencies'
-    | '/enterprise-applications'
-    | '/enterprise-openings'
-    | '/enterprise-operations'
-    | '/enterprise-overruns'
-    | '/fx-rates'
-    | '/holds'
-    | '/invitations'
-    | '/ledger-entries'
-    | '/model-onboarding'
-    | '/model-routes'
+    | '/growth'
+    | '/models'
+    | '/orders'
+    | '/orgs'
+    | '/plans'
     | '/playground'
-    | '/plugin-center'
-    | '/plugin-releases'
-    | '/plugins'
-    | '/pricing-modifiers'
-    | '/pricing-overrides'
-    | '/provider-preview'
-    | '/reconciliation'
-    | '/request-logs'
-    | '/route-releases'
-    | '/sync'
-    | '/transactions'
-    | '/upstream-accounts'
-    | '/usage-monitor'
-    | '/pricing-templates'
-    | '/billing-accounts/$accountId'
-    | '/finance/flows'
-    | '/finance/ledger'
-    | '/finance/points'
-    | '/finance/reconciliation'
-    | '/finance/transfers'
-    | '/models/onboarding'
-    | '/ops/audit-logs'
-    | '/ops/health'
-    | '/ops/requests'
-    | '/organizations/$orgId'
-    | '/points/products'
-    | '/points/sales'
-    | '/pricing/fx'
-    | '/pricing/points'
-    | '/pricing/rules'
-    | '/pricing/templates'
-    | '/requests/$requestId'
-    | '/users/$userId'
-    | '/billing-accounts/'
-    | '/models/'
-    | '/organizations/'
-    | '/points/'
-    | '/requests/'
-    | '/users/'
-    | '/points/orders/$orderId'
-    | '/points/orders/'
+    | '/pricing'
+    | '/settings'
+    | '/users'
   fileRoutesByTo: FileRoutesByTo
   to:
-    | '/bootstrap'
+    | '/quickstart'
     | '/sign-in'
     | '/account'
-    | '/api-keys'
-    | '/async-tasks'
     | '/audit-logs'
-    | '/channel-health'
     | '/channels'
-    | '/charges'
-    | '/credit-policy'
-    | '/currencies'
-    | '/enterprise-applications'
-    | '/enterprise-openings'
-    | '/enterprise-operations'
-    | '/enterprise-overruns'
-    | '/fx-rates'
-    | '/holds'
-    | '/invitations'
-    | '/ledger-entries'
-    | '/model-onboarding'
-    | '/model-routes'
-    | '/playground'
-    | '/plugin-center'
-    | '/plugin-releases'
-    | '/plugins'
-    | '/pricing-modifiers'
-    | '/pricing-overrides'
-    | '/provider-preview'
-    | '/reconciliation'
-    | '/request-logs'
-    | '/route-releases'
-    | '/sync'
-    | '/transactions'
-    | '/upstream-accounts'
-    | '/usage-monitor'
-    | '/'
-    | '/pricing-templates'
-    | '/billing-accounts/$accountId'
-    | '/finance/flows'
-    | '/finance/ledger'
-    | '/finance/points'
-    | '/finance/reconciliation'
-    | '/finance/transfers'
-    | '/models/onboarding'
-    | '/ops/audit-logs'
-    | '/ops/health'
-    | '/ops/requests'
-    | '/organizations/$orgId'
-    | '/points/products'
-    | '/points/sales'
-    | '/pricing/fx'
-    | '/pricing/points'
-    | '/pricing/rules'
-    | '/pricing/templates'
-    | '/requests/$requestId'
-    | '/users/$userId'
-    | '/billing-accounts'
+    | '/growth'
     | '/models'
-    | '/organizations'
-    | '/points'
-    | '/requests'
+    | '/orders'
+    | '/orgs'
+    | '/plans'
+    | '/playground'
+    | '/pricing'
+    | '/settings'
     | '/users'
-    | '/points/orders/$orderId'
-    | '/points/orders'
+    | '/'
   id:
     | '__root__'
     | '/_authenticated'
-    | '/(auth)/bootstrap'
+    | '/(auth)/quickstart'
     | '/(auth)/sign-in'
     | '/_authenticated/account'
-    | '/_authenticated/api-keys'
-    | '/_authenticated/async-tasks'
     | '/_authenticated/audit-logs'
-    | '/_authenticated/channel-health'
     | '/_authenticated/channels'
-    | '/_authenticated/charges'
-    | '/_authenticated/credit-policy'
-    | '/_authenticated/currencies'
-    | '/_authenticated/enterprise-applications'
-    | '/_authenticated/enterprise-openings'
-    | '/_authenticated/enterprise-operations'
-    | '/_authenticated/enterprise-overruns'
-    | '/_authenticated/fx-rates'
-    | '/_authenticated/holds'
-    | '/_authenticated/invitations'
-    | '/_authenticated/ledger-entries'
-    | '/_authenticated/model-onboarding'
-    | '/_authenticated/model-routes'
+    | '/_authenticated/growth'
+    | '/_authenticated/models'
+    | '/_authenticated/orders'
+    | '/_authenticated/orgs'
+    | '/_authenticated/plans'
     | '/_authenticated/playground'
-    | '/_authenticated/plugin-center'
-    | '/_authenticated/plugin-releases'
-    | '/_authenticated/plugins'
-    | '/_authenticated/pricing-modifiers'
-    | '/_authenticated/pricing-overrides'
-    | '/_authenticated/provider-preview'
-    | '/_authenticated/reconciliation'
-    | '/_authenticated/request-logs'
-    | '/_authenticated/route-releases'
-    | '/_authenticated/sync'
-    | '/_authenticated/transactions'
-    | '/_authenticated/upstream-accounts'
-    | '/_authenticated/usage-monitor'
+    | '/_authenticated/pricing'
+    | '/_authenticated/settings'
+    | '/_authenticated/users'
     | '/_authenticated/'
-    | '/_authenticated/(legacy)/pricing-templates'
-    | '/_authenticated/billing-accounts/$accountId'
-    | '/_authenticated/finance/flows'
-    | '/_authenticated/finance/ledger'
-    | '/_authenticated/finance/points'
-    | '/_authenticated/finance/reconciliation'
-    | '/_authenticated/finance/transfers'
-    | '/_authenticated/models/onboarding'
-    | '/_authenticated/ops/audit-logs'
-    | '/_authenticated/ops/health'
-    | '/_authenticated/ops/requests'
-    | '/_authenticated/organizations/$orgId'
-    | '/_authenticated/points/products'
-    | '/_authenticated/points/sales'
-    | '/_authenticated/pricing/fx'
-    | '/_authenticated/pricing/points'
-    | '/_authenticated/pricing/rules'
-    | '/_authenticated/pricing/templates'
-    | '/_authenticated/requests/$requestId'
-    | '/_authenticated/users/$userId'
-    | '/_authenticated/billing-accounts/'
-    | '/_authenticated/models/'
-    | '/_authenticated/organizations/'
-    | '/_authenticated/points/'
-    | '/_authenticated/requests/'
-    | '/_authenticated/users/'
-    | '/_authenticated/points/orders/$orderId'
-    | '/_authenticated/points/orders/'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
   AuthenticatedRouteRoute: typeof AuthenticatedRouteRouteWithChildren
-  authBootstrapRoute: typeof authBootstrapRoute
+  authQuickstartRoute: typeof authQuickstartRoute
   authSignInRoute: typeof authSignInRoute
 }
 
@@ -863,11 +229,11 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthenticatedRouteRouteImport
       parentRoute: typeof rootRouteImport
     }
-    '/(auth)/bootstrap': {
-      id: '/(auth)/bootstrap'
-      path: '/bootstrap'
-      fullPath: '/bootstrap'
-      preLoaderRoute: typeof authBootstrapRouteImport
+    '/(auth)/quickstart': {
+      id: '/(auth)/quickstart'
+      path: '/quickstart'
+      fullPath: '/quickstart'
+      preLoaderRoute: typeof authQuickstartRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/(auth)/sign-in': {
@@ -891,32 +257,11 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthenticatedAccountRouteImport
       parentRoute: typeof AuthenticatedRouteRoute
     }
-    '/_authenticated/api-keys': {
-      id: '/_authenticated/api-keys'
-      path: '/api-keys'
-      fullPath: '/api-keys'
-      preLoaderRoute: typeof AuthenticatedApiKeysRouteImport
-      parentRoute: typeof AuthenticatedRouteRoute
-    }
-    '/_authenticated/async-tasks': {
-      id: '/_authenticated/async-tasks'
-      path: '/async-tasks'
-      fullPath: '/async-tasks'
-      preLoaderRoute: typeof AuthenticatedAsyncTasksRouteImport
-      parentRoute: typeof AuthenticatedRouteRoute
-    }
     '/_authenticated/audit-logs': {
       id: '/_authenticated/audit-logs'
       path: '/audit-logs'
       fullPath: '/audit-logs'
       preLoaderRoute: typeof AuthenticatedAuditLogsRouteImport
-      parentRoute: typeof AuthenticatedRouteRoute
-    }
-    '/_authenticated/channel-health': {
-      id: '/_authenticated/channel-health'
-      path: '/channel-health'
-      fullPath: '/channel-health'
-      preLoaderRoute: typeof AuthenticatedChannelHealthRouteImport
       parentRoute: typeof AuthenticatedRouteRoute
     }
     '/_authenticated/channels': {
@@ -926,95 +271,39 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthenticatedChannelsRouteImport
       parentRoute: typeof AuthenticatedRouteRoute
     }
-    '/_authenticated/charges': {
-      id: '/_authenticated/charges'
-      path: '/charges'
-      fullPath: '/charges'
-      preLoaderRoute: typeof AuthenticatedChargesRouteImport
+    '/_authenticated/growth': {
+      id: '/_authenticated/growth'
+      path: '/growth'
+      fullPath: '/growth'
+      preLoaderRoute: typeof AuthenticatedGrowthRouteImport
       parentRoute: typeof AuthenticatedRouteRoute
     }
-    '/_authenticated/credit-policy': {
-      id: '/_authenticated/credit-policy'
-      path: '/credit-policy'
-      fullPath: '/credit-policy'
-      preLoaderRoute: typeof AuthenticatedCreditPolicyRouteImport
+    '/_authenticated/models': {
+      id: '/_authenticated/models'
+      path: '/models'
+      fullPath: '/models'
+      preLoaderRoute: typeof AuthenticatedModelsRouteImport
       parentRoute: typeof AuthenticatedRouteRoute
     }
-    '/_authenticated/currencies': {
-      id: '/_authenticated/currencies'
-      path: '/currencies'
-      fullPath: '/currencies'
-      preLoaderRoute: typeof AuthenticatedCurrenciesRouteImport
+    '/_authenticated/orders': {
+      id: '/_authenticated/orders'
+      path: '/orders'
+      fullPath: '/orders'
+      preLoaderRoute: typeof AuthenticatedOrdersRouteImport
       parentRoute: typeof AuthenticatedRouteRoute
     }
-    '/_authenticated/enterprise-applications': {
-      id: '/_authenticated/enterprise-applications'
-      path: '/enterprise-applications'
-      fullPath: '/enterprise-applications'
-      preLoaderRoute: typeof AuthenticatedEnterpriseApplicationsRouteImport
+    '/_authenticated/orgs': {
+      id: '/_authenticated/orgs'
+      path: '/orgs'
+      fullPath: '/orgs'
+      preLoaderRoute: typeof AuthenticatedOrgsRouteImport
       parentRoute: typeof AuthenticatedRouteRoute
     }
-    '/_authenticated/enterprise-openings': {
-      id: '/_authenticated/enterprise-openings'
-      path: '/enterprise-openings'
-      fullPath: '/enterprise-openings'
-      preLoaderRoute: typeof AuthenticatedEnterpriseOpeningsRouteImport
-      parentRoute: typeof AuthenticatedRouteRoute
-    }
-    '/_authenticated/enterprise-operations': {
-      id: '/_authenticated/enterprise-operations'
-      path: '/enterprise-operations'
-      fullPath: '/enterprise-operations'
-      preLoaderRoute: typeof AuthenticatedEnterpriseOperationsRouteImport
-      parentRoute: typeof AuthenticatedRouteRoute
-    }
-    '/_authenticated/enterprise-overruns': {
-      id: '/_authenticated/enterprise-overruns'
-      path: '/enterprise-overruns'
-      fullPath: '/enterprise-overruns'
-      preLoaderRoute: typeof AuthenticatedEnterpriseOverrunsRouteImport
-      parentRoute: typeof AuthenticatedRouteRoute
-    }
-    '/_authenticated/fx-rates': {
-      id: '/_authenticated/fx-rates'
-      path: '/fx-rates'
-      fullPath: '/fx-rates'
-      preLoaderRoute: typeof AuthenticatedFxRatesRouteImport
-      parentRoute: typeof AuthenticatedRouteRoute
-    }
-    '/_authenticated/holds': {
-      id: '/_authenticated/holds'
-      path: '/holds'
-      fullPath: '/holds'
-      preLoaderRoute: typeof AuthenticatedHoldsRouteImport
-      parentRoute: typeof AuthenticatedRouteRoute
-    }
-    '/_authenticated/invitations': {
-      id: '/_authenticated/invitations'
-      path: '/invitations'
-      fullPath: '/invitations'
-      preLoaderRoute: typeof AuthenticatedInvitationsRouteImport
-      parentRoute: typeof AuthenticatedRouteRoute
-    }
-    '/_authenticated/ledger-entries': {
-      id: '/_authenticated/ledger-entries'
-      path: '/ledger-entries'
-      fullPath: '/ledger-entries'
-      preLoaderRoute: typeof AuthenticatedLedgerEntriesRouteImport
-      parentRoute: typeof AuthenticatedRouteRoute
-    }
-    '/_authenticated/model-onboarding': {
-      id: '/_authenticated/model-onboarding'
-      path: '/model-onboarding'
-      fullPath: '/model-onboarding'
-      preLoaderRoute: typeof AuthenticatedModelOnboardingRouteImport
-      parentRoute: typeof AuthenticatedRouteRoute
-    }
-    '/_authenticated/model-routes': {
-      id: '/_authenticated/model-routes'
-      path: '/model-routes'
-      fullPath: '/model-routes'
-      preLoaderRoute: typeof AuthenticatedModelRoutesRouteImport
+    '/_authenticated/plans': {
+      id: '/_authenticated/plans'
+      path: '/plans'
+      fullPath: '/plans'
+      preLoaderRoute: typeof AuthenticatedPlansRouteImport
       parentRoute: typeof AuthenticatedRouteRoute
     }
     '/_authenticated/playground': {
@@ -1024,291 +313,25 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthenticatedPlaygroundRouteImport
       parentRoute: typeof AuthenticatedRouteRoute
     }
-    '/_authenticated/plugin-center': {
-      id: '/_authenticated/plugin-center'
-      path: '/plugin-center'
-      fullPath: '/plugin-center'
-      preLoaderRoute: typeof AuthenticatedPluginCenterRouteImport
+    '/_authenticated/pricing': {
+      id: '/_authenticated/pricing'
+      path: '/pricing'
+      fullPath: '/pricing'
+      preLoaderRoute: typeof AuthenticatedPricingRouteImport
       parentRoute: typeof AuthenticatedRouteRoute
     }
-    '/_authenticated/plugin-releases': {
-      id: '/_authenticated/plugin-releases'
-      path: '/plugin-releases'
-      fullPath: '/plugin-releases'
-      preLoaderRoute: typeof AuthenticatedPluginReleasesRouteImport
+    '/_authenticated/settings': {
+      id: '/_authenticated/settings'
+      path: '/settings'
+      fullPath: '/settings'
+      preLoaderRoute: typeof AuthenticatedSettingsRouteImport
       parentRoute: typeof AuthenticatedRouteRoute
     }
-    '/_authenticated/plugins': {
-      id: '/_authenticated/plugins'
-      path: '/plugins'
-      fullPath: '/plugins'
-      preLoaderRoute: typeof AuthenticatedPluginsRouteImport
-      parentRoute: typeof AuthenticatedRouteRoute
-    }
-    '/_authenticated/pricing-modifiers': {
-      id: '/_authenticated/pricing-modifiers'
-      path: '/pricing-modifiers'
-      fullPath: '/pricing-modifiers'
-      preLoaderRoute: typeof AuthenticatedPricingModifiersRouteImport
-      parentRoute: typeof AuthenticatedRouteRoute
-    }
-    '/_authenticated/pricing-overrides': {
-      id: '/_authenticated/pricing-overrides'
-      path: '/pricing-overrides'
-      fullPath: '/pricing-overrides'
-      preLoaderRoute: typeof AuthenticatedPricingOverridesRouteImport
-      parentRoute: typeof AuthenticatedRouteRoute
-    }
-    '/_authenticated/provider-preview': {
-      id: '/_authenticated/provider-preview'
-      path: '/provider-preview'
-      fullPath: '/provider-preview'
-      preLoaderRoute: typeof AuthenticatedProviderPreviewRouteImport
-      parentRoute: typeof AuthenticatedRouteRoute
-    }
-    '/_authenticated/reconciliation': {
-      id: '/_authenticated/reconciliation'
-      path: '/reconciliation'
-      fullPath: '/reconciliation'
-      preLoaderRoute: typeof AuthenticatedReconciliationRouteImport
-      parentRoute: typeof AuthenticatedRouteRoute
-    }
-    '/_authenticated/request-logs': {
-      id: '/_authenticated/request-logs'
-      path: '/request-logs'
-      fullPath: '/request-logs'
-      preLoaderRoute: typeof AuthenticatedRequestLogsRouteImport
-      parentRoute: typeof AuthenticatedRouteRoute
-    }
-    '/_authenticated/route-releases': {
-      id: '/_authenticated/route-releases'
-      path: '/route-releases'
-      fullPath: '/route-releases'
-      preLoaderRoute: typeof AuthenticatedRouteReleasesRouteImport
-      parentRoute: typeof AuthenticatedRouteRoute
-    }
-    '/_authenticated/sync': {
-      id: '/_authenticated/sync'
-      path: '/sync'
-      fullPath: '/sync'
-      preLoaderRoute: typeof AuthenticatedSyncRouteImport
-      parentRoute: typeof AuthenticatedRouteRoute
-    }
-    '/_authenticated/transactions': {
-      id: '/_authenticated/transactions'
-      path: '/transactions'
-      fullPath: '/transactions'
-      preLoaderRoute: typeof AuthenticatedTransactionsRouteImport
-      parentRoute: typeof AuthenticatedRouteRoute
-    }
-    '/_authenticated/upstream-accounts': {
-      id: '/_authenticated/upstream-accounts'
-      path: '/upstream-accounts'
-      fullPath: '/upstream-accounts'
-      preLoaderRoute: typeof AuthenticatedUpstreamAccountsRouteImport
-      parentRoute: typeof AuthenticatedRouteRoute
-    }
-    '/_authenticated/usage-monitor': {
-      id: '/_authenticated/usage-monitor'
-      path: '/usage-monitor'
-      fullPath: '/usage-monitor'
-      preLoaderRoute: typeof AuthenticatedUsageMonitorRouteImport
-      parentRoute: typeof AuthenticatedRouteRoute
-    }
-    '/_authenticated/(legacy)/pricing-templates': {
-      id: '/_authenticated/(legacy)/pricing-templates'
-      path: '/pricing-templates'
-      fullPath: '/pricing-templates'
-      preLoaderRoute: typeof AuthenticatedlegacyPricingTemplatesRouteImport
-      parentRoute: typeof AuthenticatedRouteRoute
-    }
-    '/_authenticated/billing-accounts/': {
-      id: '/_authenticated/billing-accounts/'
-      path: '/billing-accounts'
-      fullPath: '/billing-accounts/'
-      preLoaderRoute: typeof AuthenticatedBillingAccountsIndexRouteImport
-      parentRoute: typeof AuthenticatedRouteRoute
-    }
-    '/_authenticated/billing-accounts/$accountId': {
-      id: '/_authenticated/billing-accounts/$accountId'
-      path: '/billing-accounts/$accountId'
-      fullPath: '/billing-accounts/$accountId'
-      preLoaderRoute: typeof AuthenticatedBillingAccountsAccountIdRouteImport
-      parentRoute: typeof AuthenticatedRouteRoute
-    }
-    '/_authenticated/finance/flows': {
-      id: '/_authenticated/finance/flows'
-      path: '/finance/flows'
-      fullPath: '/finance/flows'
-      preLoaderRoute: typeof AuthenticatedFinanceFlowsRouteImport
-      parentRoute: typeof AuthenticatedRouteRoute
-    }
-    '/_authenticated/finance/ledger': {
-      id: '/_authenticated/finance/ledger'
-      path: '/finance/ledger'
-      fullPath: '/finance/ledger'
-      preLoaderRoute: typeof AuthenticatedFinanceLedgerRouteImport
-      parentRoute: typeof AuthenticatedRouteRoute
-    }
-    '/_authenticated/finance/points': {
-      id: '/_authenticated/finance/points'
-      path: '/finance/points'
-      fullPath: '/finance/points'
-      preLoaderRoute: typeof AuthenticatedFinancePointsRouteImport
-      parentRoute: typeof AuthenticatedRouteRoute
-    }
-    '/_authenticated/finance/reconciliation': {
-      id: '/_authenticated/finance/reconciliation'
-      path: '/finance/reconciliation'
-      fullPath: '/finance/reconciliation'
-      preLoaderRoute: typeof AuthenticatedFinanceReconciliationRouteImport
-      parentRoute: typeof AuthenticatedRouteRoute
-    }
-    '/_authenticated/finance/transfers': {
-      id: '/_authenticated/finance/transfers'
-      path: '/finance/transfers'
-      fullPath: '/finance/transfers'
-      preLoaderRoute: typeof AuthenticatedFinanceTransfersRouteImport
-      parentRoute: typeof AuthenticatedRouteRoute
-    }
-    '/_authenticated/models/': {
-      id: '/_authenticated/models/'
-      path: '/models'
-      fullPath: '/models/'
-      preLoaderRoute: typeof AuthenticatedModelsIndexRouteImport
-      parentRoute: typeof AuthenticatedRouteRoute
-    }
-    '/_authenticated/models/onboarding': {
-      id: '/_authenticated/models/onboarding'
-      path: '/models/onboarding'
-      fullPath: '/models/onboarding'
-      preLoaderRoute: typeof AuthenticatedModelsOnboardingRouteImport
-      parentRoute: typeof AuthenticatedRouteRoute
-    }
-    '/_authenticated/ops/audit-logs': {
-      id: '/_authenticated/ops/audit-logs'
-      path: '/ops/audit-logs'
-      fullPath: '/ops/audit-logs'
-      preLoaderRoute: typeof AuthenticatedOpsAuditLogsRouteImport
-      parentRoute: typeof AuthenticatedRouteRoute
-    }
-    '/_authenticated/ops/health': {
-      id: '/_authenticated/ops/health'
-      path: '/ops/health'
-      fullPath: '/ops/health'
-      preLoaderRoute: typeof AuthenticatedOpsHealthRouteImport
-      parentRoute: typeof AuthenticatedRouteRoute
-    }
-    '/_authenticated/ops/requests': {
-      id: '/_authenticated/ops/requests'
-      path: '/ops/requests'
-      fullPath: '/ops/requests'
-      preLoaderRoute: typeof AuthenticatedOpsRequestsRouteImport
-      parentRoute: typeof AuthenticatedRouteRoute
-    }
-    '/_authenticated/organizations/': {
-      id: '/_authenticated/organizations/'
-      path: '/organizations'
-      fullPath: '/organizations/'
-      preLoaderRoute: typeof AuthenticatedOrganizationsIndexRouteImport
-      parentRoute: typeof AuthenticatedRouteRoute
-    }
-    '/_authenticated/organizations/$orgId': {
-      id: '/_authenticated/organizations/$orgId'
-      path: '/organizations/$orgId'
-      fullPath: '/organizations/$orgId'
-      preLoaderRoute: typeof AuthenticatedOrganizationsOrgIdRouteImport
-      parentRoute: typeof AuthenticatedRouteRoute
-    }
-    '/_authenticated/points/': {
-      id: '/_authenticated/points/'
-      path: '/points'
-      fullPath: '/points/'
-      preLoaderRoute: typeof AuthenticatedPointsIndexRouteImport
-      parentRoute: typeof AuthenticatedRouteRoute
-    }
-    '/_authenticated/points/products': {
-      id: '/_authenticated/points/products'
-      path: '/points/products'
-      fullPath: '/points/products'
-      preLoaderRoute: typeof AuthenticatedPointsProductsRouteImport
-      parentRoute: typeof AuthenticatedRouteRoute
-    }
-    '/_authenticated/points/sales': {
-      id: '/_authenticated/points/sales'
-      path: '/points/sales'
-      fullPath: '/points/sales'
-      preLoaderRoute: typeof AuthenticatedPointsSalesRouteImport
-      parentRoute: typeof AuthenticatedRouteRoute
-    }
-    '/_authenticated/pricing/fx': {
-      id: '/_authenticated/pricing/fx'
-      path: '/pricing/fx'
-      fullPath: '/pricing/fx'
-      preLoaderRoute: typeof AuthenticatedPricingFxRouteImport
-      parentRoute: typeof AuthenticatedRouteRoute
-    }
-    '/_authenticated/pricing/points': {
-      id: '/_authenticated/pricing/points'
-      path: '/pricing/points'
-      fullPath: '/pricing/points'
-      preLoaderRoute: typeof AuthenticatedPricingPointsRouteImport
-      parentRoute: typeof AuthenticatedRouteRoute
-    }
-    '/_authenticated/pricing/rules': {
-      id: '/_authenticated/pricing/rules'
-      path: '/pricing/rules'
-      fullPath: '/pricing/rules'
-      preLoaderRoute: typeof AuthenticatedPricingRulesRouteImport
-      parentRoute: typeof AuthenticatedRouteRoute
-    }
-    '/_authenticated/pricing/templates': {
-      id: '/_authenticated/pricing/templates'
-      path: '/pricing/templates'
-      fullPath: '/pricing/templates'
-      preLoaderRoute: typeof AuthenticatedPricingTemplatesRouteImport
-      parentRoute: typeof AuthenticatedRouteRoute
-    }
-    '/_authenticated/requests/': {
-      id: '/_authenticated/requests/'
-      path: '/requests'
-      fullPath: '/requests/'
-      preLoaderRoute: typeof AuthenticatedRequestsIndexRouteImport
-      parentRoute: typeof AuthenticatedRouteRoute
-    }
-    '/_authenticated/requests/$requestId': {
-      id: '/_authenticated/requests/$requestId'
-      path: '/requests/$requestId'
-      fullPath: '/requests/$requestId'
-      preLoaderRoute: typeof AuthenticatedRequestsRequestIdRouteImport
-      parentRoute: typeof AuthenticatedRouteRoute
-    }
-    '/_authenticated/users/': {
-      id: '/_authenticated/users/'
+    '/_authenticated/users': {
+      id: '/_authenticated/users'
       path: '/users'
-      fullPath: '/users/'
-      preLoaderRoute: typeof AuthenticatedUsersIndexRouteImport
-      parentRoute: typeof AuthenticatedRouteRoute
-    }
-    '/_authenticated/users/$userId': {
-      id: '/_authenticated/users/$userId'
-      path: '/users/$userId'
-      fullPath: '/users/$userId'
-      preLoaderRoute: typeof AuthenticatedUsersUserIdRouteImport
-      parentRoute: typeof AuthenticatedRouteRoute
-    }
-    '/_authenticated/points/orders/': {
-      id: '/_authenticated/points/orders/'
-      path: '/points/orders'
-      fullPath: '/points/orders/'
-      preLoaderRoute: typeof AuthenticatedPointsOrdersIndexRouteImport
-      parentRoute: typeof AuthenticatedRouteRoute
-    }
-    '/_authenticated/points/orders/$orderId': {
-      id: '/_authenticated/points/orders/$orderId'
-      path: '/points/orders/$orderId'
-      fullPath: '/points/orders/$orderId'
-      preLoaderRoute: typeof AuthenticatedPointsOrdersOrderIdRouteImport
+      fullPath: '/users'
+      preLoaderRoute: typeof AuthenticatedUsersRouteImport
       parentRoute: typeof AuthenticatedRouteRoute
     }
   }
@@ -1316,138 +339,34 @@ declare module '@tanstack/react-router' {
 
 interface AuthenticatedRouteRouteChildren {
   AuthenticatedAccountRoute: typeof AuthenticatedAccountRoute
-  AuthenticatedApiKeysRoute: typeof AuthenticatedApiKeysRoute
-  AuthenticatedAsyncTasksRoute: typeof AuthenticatedAsyncTasksRoute
   AuthenticatedAuditLogsRoute: typeof AuthenticatedAuditLogsRoute
-  AuthenticatedChannelHealthRoute: typeof AuthenticatedChannelHealthRoute
   AuthenticatedChannelsRoute: typeof AuthenticatedChannelsRoute
-  AuthenticatedChargesRoute: typeof AuthenticatedChargesRoute
-  AuthenticatedCreditPolicyRoute: typeof AuthenticatedCreditPolicyRoute
-  AuthenticatedCurrenciesRoute: typeof AuthenticatedCurrenciesRoute
-  AuthenticatedEnterpriseApplicationsRoute: typeof AuthenticatedEnterpriseApplicationsRoute
-  AuthenticatedEnterpriseOpeningsRoute: typeof AuthenticatedEnterpriseOpeningsRoute
-  AuthenticatedEnterpriseOperationsRoute: typeof AuthenticatedEnterpriseOperationsRoute
-  AuthenticatedEnterpriseOverrunsRoute: typeof AuthenticatedEnterpriseOverrunsRoute
-  AuthenticatedFxRatesRoute: typeof AuthenticatedFxRatesRoute
-  AuthenticatedHoldsRoute: typeof AuthenticatedHoldsRoute
-  AuthenticatedInvitationsRoute: typeof AuthenticatedInvitationsRoute
-  AuthenticatedLedgerEntriesRoute: typeof AuthenticatedLedgerEntriesRoute
-  AuthenticatedModelOnboardingRoute: typeof AuthenticatedModelOnboardingRoute
-  AuthenticatedModelRoutesRoute: typeof AuthenticatedModelRoutesRoute
+  AuthenticatedGrowthRoute: typeof AuthenticatedGrowthRoute
+  AuthenticatedModelsRoute: typeof AuthenticatedModelsRoute
+  AuthenticatedOrdersRoute: typeof AuthenticatedOrdersRoute
+  AuthenticatedOrgsRoute: typeof AuthenticatedOrgsRoute
+  AuthenticatedPlansRoute: typeof AuthenticatedPlansRoute
   AuthenticatedPlaygroundRoute: typeof AuthenticatedPlaygroundRoute
-  AuthenticatedPluginCenterRoute: typeof AuthenticatedPluginCenterRoute
-  AuthenticatedPluginReleasesRoute: typeof AuthenticatedPluginReleasesRoute
-  AuthenticatedPluginsRoute: typeof AuthenticatedPluginsRoute
-  AuthenticatedPricingModifiersRoute: typeof AuthenticatedPricingModifiersRoute
-  AuthenticatedPricingOverridesRoute: typeof AuthenticatedPricingOverridesRoute
-  AuthenticatedProviderPreviewRoute: typeof AuthenticatedProviderPreviewRoute
-  AuthenticatedReconciliationRoute: typeof AuthenticatedReconciliationRoute
-  AuthenticatedRequestLogsRoute: typeof AuthenticatedRequestLogsRoute
-  AuthenticatedRouteReleasesRoute: typeof AuthenticatedRouteReleasesRoute
-  AuthenticatedSyncRoute: typeof AuthenticatedSyncRoute
-  AuthenticatedTransactionsRoute: typeof AuthenticatedTransactionsRoute
-  AuthenticatedUpstreamAccountsRoute: typeof AuthenticatedUpstreamAccountsRoute
-  AuthenticatedUsageMonitorRoute: typeof AuthenticatedUsageMonitorRoute
+  AuthenticatedPricingRoute: typeof AuthenticatedPricingRoute
+  AuthenticatedSettingsRoute: typeof AuthenticatedSettingsRoute
+  AuthenticatedUsersRoute: typeof AuthenticatedUsersRoute
   AuthenticatedIndexRoute: typeof AuthenticatedIndexRoute
-  AuthenticatedlegacyPricingTemplatesRoute: typeof AuthenticatedlegacyPricingTemplatesRoute
-  AuthenticatedBillingAccountsAccountIdRoute: typeof AuthenticatedBillingAccountsAccountIdRoute
-  AuthenticatedFinanceFlowsRoute: typeof AuthenticatedFinanceFlowsRoute
-  AuthenticatedFinanceLedgerRoute: typeof AuthenticatedFinanceLedgerRoute
-  AuthenticatedFinancePointsRoute: typeof AuthenticatedFinancePointsRoute
-  AuthenticatedFinanceReconciliationRoute: typeof AuthenticatedFinanceReconciliationRoute
-  AuthenticatedFinanceTransfersRoute: typeof AuthenticatedFinanceTransfersRoute
-  AuthenticatedModelsOnboardingRoute: typeof AuthenticatedModelsOnboardingRoute
-  AuthenticatedOpsAuditLogsRoute: typeof AuthenticatedOpsAuditLogsRoute
-  AuthenticatedOpsHealthRoute: typeof AuthenticatedOpsHealthRoute
-  AuthenticatedOpsRequestsRoute: typeof AuthenticatedOpsRequestsRoute
-  AuthenticatedOrganizationsOrgIdRoute: typeof AuthenticatedOrganizationsOrgIdRoute
-  AuthenticatedPointsProductsRoute: typeof AuthenticatedPointsProductsRoute
-  AuthenticatedPointsSalesRoute: typeof AuthenticatedPointsSalesRoute
-  AuthenticatedPricingFxRoute: typeof AuthenticatedPricingFxRoute
-  AuthenticatedPricingPointsRoute: typeof AuthenticatedPricingPointsRoute
-  AuthenticatedPricingRulesRoute: typeof AuthenticatedPricingRulesRoute
-  AuthenticatedPricingTemplatesRoute: typeof AuthenticatedPricingTemplatesRoute
-  AuthenticatedRequestsRequestIdRoute: typeof AuthenticatedRequestsRequestIdRoute
-  AuthenticatedUsersUserIdRoute: typeof AuthenticatedUsersUserIdRoute
-  AuthenticatedBillingAccountsIndexRoute: typeof AuthenticatedBillingAccountsIndexRoute
-  AuthenticatedModelsIndexRoute: typeof AuthenticatedModelsIndexRoute
-  AuthenticatedOrganizationsIndexRoute: typeof AuthenticatedOrganizationsIndexRoute
-  AuthenticatedPointsIndexRoute: typeof AuthenticatedPointsIndexRoute
-  AuthenticatedRequestsIndexRoute: typeof AuthenticatedRequestsIndexRoute
-  AuthenticatedUsersIndexRoute: typeof AuthenticatedUsersIndexRoute
-  AuthenticatedPointsOrdersOrderIdRoute: typeof AuthenticatedPointsOrdersOrderIdRoute
-  AuthenticatedPointsOrdersIndexRoute: typeof AuthenticatedPointsOrdersIndexRoute
 }
 
 const AuthenticatedRouteRouteChildren: AuthenticatedRouteRouteChildren = {
   AuthenticatedAccountRoute: AuthenticatedAccountRoute,
-  AuthenticatedApiKeysRoute: AuthenticatedApiKeysRoute,
-  AuthenticatedAsyncTasksRoute: AuthenticatedAsyncTasksRoute,
   AuthenticatedAuditLogsRoute: AuthenticatedAuditLogsRoute,
-  AuthenticatedChannelHealthRoute: AuthenticatedChannelHealthRoute,
   AuthenticatedChannelsRoute: AuthenticatedChannelsRoute,
-  AuthenticatedChargesRoute: AuthenticatedChargesRoute,
-  AuthenticatedCreditPolicyRoute: AuthenticatedCreditPolicyRoute,
-  AuthenticatedCurrenciesRoute: AuthenticatedCurrenciesRoute,
-  AuthenticatedEnterpriseApplicationsRoute:
-    AuthenticatedEnterpriseApplicationsRoute,
-  AuthenticatedEnterpriseOpeningsRoute: AuthenticatedEnterpriseOpeningsRoute,
-  AuthenticatedEnterpriseOperationsRoute:
-    AuthenticatedEnterpriseOperationsRoute,
-  AuthenticatedEnterpriseOverrunsRoute: AuthenticatedEnterpriseOverrunsRoute,
-  AuthenticatedFxRatesRoute: AuthenticatedFxRatesRoute,
-  AuthenticatedHoldsRoute: AuthenticatedHoldsRoute,
-  AuthenticatedInvitationsRoute: AuthenticatedInvitationsRoute,
-  AuthenticatedLedgerEntriesRoute: AuthenticatedLedgerEntriesRoute,
-  AuthenticatedModelOnboardingRoute: AuthenticatedModelOnboardingRoute,
-  AuthenticatedModelRoutesRoute: AuthenticatedModelRoutesRoute,
+  AuthenticatedGrowthRoute: AuthenticatedGrowthRoute,
+  AuthenticatedModelsRoute: AuthenticatedModelsRoute,
+  AuthenticatedOrdersRoute: AuthenticatedOrdersRoute,
+  AuthenticatedOrgsRoute: AuthenticatedOrgsRoute,
+  AuthenticatedPlansRoute: AuthenticatedPlansRoute,
   AuthenticatedPlaygroundRoute: AuthenticatedPlaygroundRoute,
-  AuthenticatedPluginCenterRoute: AuthenticatedPluginCenterRoute,
-  AuthenticatedPluginReleasesRoute: AuthenticatedPluginReleasesRoute,
-  AuthenticatedPluginsRoute: AuthenticatedPluginsRoute,
-  AuthenticatedPricingModifiersRoute: AuthenticatedPricingModifiersRoute,
-  AuthenticatedPricingOverridesRoute: AuthenticatedPricingOverridesRoute,
-  AuthenticatedProviderPreviewRoute: AuthenticatedProviderPreviewRoute,
-  AuthenticatedReconciliationRoute: AuthenticatedReconciliationRoute,
-  AuthenticatedRequestLogsRoute: AuthenticatedRequestLogsRoute,
-  AuthenticatedRouteReleasesRoute: AuthenticatedRouteReleasesRoute,
-  AuthenticatedSyncRoute: AuthenticatedSyncRoute,
-  AuthenticatedTransactionsRoute: AuthenticatedTransactionsRoute,
-  AuthenticatedUpstreamAccountsRoute: AuthenticatedUpstreamAccountsRoute,
-  AuthenticatedUsageMonitorRoute: AuthenticatedUsageMonitorRoute,
+  AuthenticatedPricingRoute: AuthenticatedPricingRoute,
+  AuthenticatedSettingsRoute: AuthenticatedSettingsRoute,
+  AuthenticatedUsersRoute: AuthenticatedUsersRoute,
   AuthenticatedIndexRoute: AuthenticatedIndexRoute,
-  AuthenticatedlegacyPricingTemplatesRoute:
-    AuthenticatedlegacyPricingTemplatesRoute,
-  AuthenticatedBillingAccountsAccountIdRoute:
-    AuthenticatedBillingAccountsAccountIdRoute,
-  AuthenticatedFinanceFlowsRoute: AuthenticatedFinanceFlowsRoute,
-  AuthenticatedFinanceLedgerRoute: AuthenticatedFinanceLedgerRoute,
-  AuthenticatedFinancePointsRoute: AuthenticatedFinancePointsRoute,
-  AuthenticatedFinanceReconciliationRoute:
-    AuthenticatedFinanceReconciliationRoute,
-  AuthenticatedFinanceTransfersRoute: AuthenticatedFinanceTransfersRoute,
-  AuthenticatedModelsOnboardingRoute: AuthenticatedModelsOnboardingRoute,
-  AuthenticatedOpsAuditLogsRoute: AuthenticatedOpsAuditLogsRoute,
-  AuthenticatedOpsHealthRoute: AuthenticatedOpsHealthRoute,
-  AuthenticatedOpsRequestsRoute: AuthenticatedOpsRequestsRoute,
-  AuthenticatedOrganizationsOrgIdRoute: AuthenticatedOrganizationsOrgIdRoute,
-  AuthenticatedPointsProductsRoute: AuthenticatedPointsProductsRoute,
-  AuthenticatedPointsSalesRoute: AuthenticatedPointsSalesRoute,
-  AuthenticatedPricingFxRoute: AuthenticatedPricingFxRoute,
-  AuthenticatedPricingPointsRoute: AuthenticatedPricingPointsRoute,
-  AuthenticatedPricingRulesRoute: AuthenticatedPricingRulesRoute,
-  AuthenticatedPricingTemplatesRoute: AuthenticatedPricingTemplatesRoute,
-  AuthenticatedRequestsRequestIdRoute: AuthenticatedRequestsRequestIdRoute,
-  AuthenticatedUsersUserIdRoute: AuthenticatedUsersUserIdRoute,
-  AuthenticatedBillingAccountsIndexRoute:
-    AuthenticatedBillingAccountsIndexRoute,
-  AuthenticatedModelsIndexRoute: AuthenticatedModelsIndexRoute,
-  AuthenticatedOrganizationsIndexRoute: AuthenticatedOrganizationsIndexRoute,
-  AuthenticatedPointsIndexRoute: AuthenticatedPointsIndexRoute,
-  AuthenticatedRequestsIndexRoute: AuthenticatedRequestsIndexRoute,
-  AuthenticatedUsersIndexRoute: AuthenticatedUsersIndexRoute,
-  AuthenticatedPointsOrdersOrderIdRoute: AuthenticatedPointsOrdersOrderIdRoute,
-  AuthenticatedPointsOrdersIndexRoute: AuthenticatedPointsOrdersIndexRoute,
 }
 
 const AuthenticatedRouteRouteWithChildren =
@@ -1455,7 +374,7 @@ const AuthenticatedRouteRouteWithChildren =
 
 const rootRouteChildren: RootRouteChildren = {
   AuthenticatedRouteRoute: AuthenticatedRouteRouteWithChildren,
-  authBootstrapRoute: authBootstrapRoute,
+  authQuickstartRoute: authQuickstartRoute,
   authSignInRoute: authSignInRoute,
 }
 export const routeTree = rootRouteImport

@@ -1,88 +1,52 @@
 import {
-  ArrowLeftRight,
-  ArrowRightLeft,
   Building2,
   Cable,
-  CircleDollarSign,
-  Coins,
-  HeartPulse,
-  KeyRound,
-  Landmark,
+  CreditCard,
+  Gift,
   LayoutDashboard,
   Percent,
-  Puzzle,
   ReceiptText,
+  Rocket,
   Route,
-  Scale,
   ScrollText,
-  Server,
+  Settings,
   Terminal,
   Users,
-  Wallet,
 } from 'lucide-react'
 import { type NavGroup } from '../types'
 
 export const navGroups: NavGroup[] = [
   {
     title: '工作台',
-    items: [{ title: '经营概览', url: '/', icon: LayoutDashboard }],
-  },
-  {
-    title: '客户与组织',
     items: [
-      { title: '用户与邀请', url: '/users', icon: Users },
-      { title: '组织与企业', url: '/organizations', icon: Building2 },
-      { title: '计费账户', url: '/billing-accounts', icon: Wallet },
-      { title: 'API Key 治理', url: '/api-keys', icon: KeyRound },
+      { title: '经营概览', url: '/', icon: LayoutDashboard },
+      { title: '60秒快速向导', url: '/quickstart', icon: Rocket },
+      { title: '协议调试台', url: '/playground', icon: Terminal },
     ],
   },
   {
-    title: '供给与模型',
+    title: '供给与目录',
     items: [
-      { title: '上游账户', url: '/upstream-accounts', icon: Server },
-      { title: '渠道管理', url: '/channels', icon: Cable },
+      { title: '渠道与密钥池', url: '/channels', icon: Cable },
       { title: '模型与路由', url: '/models', icon: Route },
-      { title: '插件中心', url: '/plugins', icon: Puzzle },
+      { title: '定价与社区同步', url: '/pricing', icon: Percent },
     ],
   },
   {
-    title: '定价与商业化',
+    title: '商业化与账务',
     items: [
-      { title: '价格与调价', url: '/pricing/rules', icon: Percent },
-      { title: '积分商品与锚定价', url: '/pricing/points', icon: Coins },
-      { title: '币种与汇率', url: '/pricing/fx', icon: ArrowLeftRight },
+      { title: '订单与退款', url: '/orders', icon: ReceiptText },
+      { title: '订阅套餐', url: '/plans', icon: CreditCard },
+      { title: '兑换码与返佣', url: '/growth', icon: Gift },
     ],
   },
   {
-    title: '财务与对账',
+    title: '租户与运维',
     items: [
-      {
-        title: '积分订单与预收',
-        url: '/finance/points',
-        activePrefixes: ['/points/orders'],
-        icon: ReceiptText,
-      },
-      {
-        title: '费用与资金流水',
-        url: '/finance/flows',
-        icon: CircleDollarSign,
-      },
-      { title: '资金划转', url: '/finance/transfers', icon: ArrowRightLeft },
-      { title: '资金预扣与账本', url: '/finance/ledger', icon: Landmark },
-      { title: '异常与对账', url: '/finance/reconciliation', icon: Scale },
-    ],
-  },
-  {
-    title: '运维与审计',
-    items: [
-      { title: '渠道 SLA 与监控', url: '/ops/health', icon: HeartPulse },
-      {
-        title: '请求、任务与调试',
-        url: '/ops/requests',
-        activePrefixes: ['/requests'],
-        icon: Terminal,
-      },
-      { title: '审计日志', url: '/ops/audit-logs', icon: ScrollText },
+      { title: '组织与钱包', url: '/orgs', icon: Building2 },
+      { title: '用户管理', url: '/users', icon: Users },
+      { title: '平台设置', url: '/settings', icon: Settings },
+      { title: '审计日志', url: '/audit-logs', icon: ScrollText },
     ],
   },
 ]
