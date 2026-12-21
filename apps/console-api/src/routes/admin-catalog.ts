@@ -1,738 +1,487 @@
-import { configuredRouteCount } from "../model-availability.ts";
-import { Hono, type Context } from "hono";
 import {
-  and,
-  desc,
-  eq,
-  getTableColumns,
-  ilike,
-  or,
-  sql,
-  type SQL as DrizzleSQL,
-} from "drizzle-orm";
-import { z } from "zod";
-import {
-  adaptiveRoutingSchema,
+  createModelInputSchema,
+  createModelRouteInputSchema,
+  createPricingCatalogEntryInputSchema,
   GatewayError,
-  pricingSchema,
-  operationListSchema,
+  pricingSyncApplyInputSchema,
+  pricingSyncPreviewInputSchema,
+  updateModelInputSchema,
+  updateModelRouteInputSchema,
+  type ModelPricingRates,
+  type ModelRouteView,
+  type ModelView,
+  type PricingCatalogEntryView,
 } from "@gateway/contracts";
-import type { Pricing, PricingSpec } from "@gateway/kernel";
-import { SERVICE_POINTS } from "@gateway/kernel";
-import { recordAuditLog } from "../auth.ts";
+import { fastUuidV7 } from "@gateway/db";
 import {
-  modelCatalog,
-  priceVersionSnapshots,
-  pricingOverrides,
-  pricingTemplates,
-  routes,
-} from "../db/schema.ts";
-import { readLockedRouteTemplatePrices } from "../sync-pricing-template.ts";
+  computePricingSyncDiff,
+  fetchCommunityPricingCatalog,
+  type CurrentPricingCatalogModel,
+} from "@gateway/providers";
+import type { Hono } from "hono";
+import type { ConsoleDeps, ConsoleEnv } from "../deps.ts";
 import {
-  currencySchema,
-  nonNegativeAtomsSchema,
-  operationEnum,
-  parseBillingAccountFilter,
+  getClientIp,
   parseJsonBody,
-  parseLimitOffset,
-  parseUuid,
-  validatePricingRates,
-  type ConsoleDeps,
-  type ConsoleEnv,
-} from "./shared.ts";
-import { createRouteSchema, updateRouteSchema } from "./admin-route-input.ts";
-import { registerAdminUpstreamRoutes } from "./admin-upstream.ts";
+  parseJsonField,
+  requireUuid,
+  TS_ISO_FMT,
+  writeAuditLog,
+} from "../http.ts";
+import { createSessionMiddleware } from "../security.ts";
 
-const createPricingTemplateSchema = z
-  .object({
-    name: z.string().trim().min(1).max(120),
-    side: z.enum(["CUSTOMER", "SUPPLIER"]),
-    currency: currencySchema.default("USD"),
-    basis: z
-      .enum(["PROVIDER_USAGE", "REQUEST_COMPLETION", "INPUT_CHARACTERS"])
-      .default("PROVIDER_USAGE"),
-    rates: pricingSchema.shape.rates,
-    ceilings: z.record(z.string(), nonNegativeAtomsSchema).default({}),
-    pricing_spec: z.record(z.string(), z.unknown()).nullable().optional(),
-  })
-  .strict()
-  .refine((v) => v.side === "CUSTOMER" || v.currency !== SERVICE_POINTS, {
-    path: ["currency"],
-    message: "Supplier prices require a currency",
-  })
-  .superRefine((v, ctx) => validatePricingRates(v.currency, v.rates, ctx));
+type RawPricingRow = Omit<
+  PricingCatalogEntryView,
+  "supplier_rates_usd" | "customer_rates_usd" | "customer_rates_points"
+> & {
+  supplier_rates_usd: ModelPricingRates | string;
+  customer_rates_usd: ModelPricingRates | string;
+  customer_rates_points: ModelPricingRates | string | null;
+};
 
-const updatePricingTemplateSchema = z
-  .object({
-    name: z.string().trim().min(1).max(120).optional(),
-    basis: z.enum(["PROVIDER_USAGE", "REQUEST_COMPLETION", "INPUT_CHARACTERS"]).optional(),
-    rates: pricingSchema.shape.rates.optional(),
-    ceilings: z.record(z.string(), nonNegativeAtomsSchema).optional(),
-    pricing_spec: z.record(z.string(), z.unknown()).nullable().optional(),
-  })
-  .strict()
-  .superRefine((v, ctx) => {
-    if (v.rates !== undefined) validatePricingRates("USD", v.rates, ctx);
+const MODEL_COLUMNS = `
+  id,
+  public_id,
+  display_name,
+  provider_family,
+  capabilities,
+  context_window,
+  max_output_tokens,
+  enabled,
+  to_char(created_at AT TIME ZONE 'UTC', '${TS_ISO_FMT}') AS created_at
+`;
+
+function mapPricing(row: RawPricingRow): PricingCatalogEntryView {
+  return {
+    ...row,
+    supplier_rates_usd: parseJsonField(row.supplier_rates_usd, {}),
+    customer_rates_usd: parseJsonField(row.customer_rates_usd, {}),
+    customer_rates_points:
+      row.customer_rates_points !== null ? parseJsonField(row.customer_rates_points, {}) : null,
+  };
+}
+
+export function registerAdminCatalogRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDeps): void {
+  const requireAdmin = createSessionMiddleware(deps.db, deps.config, "admin");
+
+  app.get("/admin/v1/models", requireAdmin, async (c) => {
+    const rows = await deps.db.unsafe<ModelView[]>(
+      `SELECT ${MODEL_COLUMNS} FROM public.models ORDER BY public_id ASC`,
+    );
+    return c.json({ items: rows });
   });
 
-const modelNameSchema = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,149}$/);
-
-const modelSettingsSchema = z
-  .object({
-    display_name: z.string().trim().min(1).max(150),
-    provider_brand: z.string().trim().min(1).max(80).optional(),
-    description: z.string().max(2000).optional(),
-    context_length: z.number().int().min(1).max(100_000_000).nullable().optional(),
-    max_output_tokens: z.number().int().min(1).max(10_000_000).optional(),
-    operations: operationListSchema,
-    routing_strategy: z.enum(["WEIGHTED", "ROUND_ROBIN", "LEAST_LATENCY"]).optional(),
-    adaptive_routing: adaptiveRoutingSchema.optional(),
-    tags: z.array(z.string().min(1).max(40)).max(32).optional(),
-    market_price_version_id: z.uuid().nullable().optional(),
-    is_public: z.boolean().optional(),
-    enabled: z.boolean().optional(),
-  })
-  .strict();
-
-const createModelSchema = modelSettingsSchema.extend({ name: modelNameSchema });
-const updateModelSchema = modelSettingsSchema.partial();
-
-const multiplierIntSchema = z.string().regex(/^[1-9][0-9]{0,12}$/);
-
-const upsertPricingOverrideSchema = z
-  .object({
-    billing_account_id: z.uuid(),
-    model_name: z.union([z.literal("*"), z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,149}$/)]),
-    operation: z.union([z.literal("*"), operationEnum]).default("*"),
-    override_kind: z.enum(["EXACT_PRICE", "MULTIPLIER"]),
-    billing_price_id: z.uuid().nullable().optional(),
-    billing_template_id: z.uuid().nullable().optional(),
-    multiplier_numerator: multiplierIntSchema.nullable().optional(),
-    multiplier_denominator: multiplierIntSchema.nullable().optional(),
-    enabled: z.boolean().default(true),
-  })
-  .strict()
-  .superRefine((v, ctx) => {
-    if (v.override_kind === "EXACT_PRICE") {
-      if (v.model_name === "*") {
-        ctx.addIssue({
-          code: "custom",
-          path: ["model_name"],
-          message: "EXACT_PRICE override requires a concrete model_name",
-        });
-      }
-      if (!v.billing_price_id && !v.billing_template_id) {
-        ctx.addIssue({
-          code: "custom",
-          path: ["billing_price_id"],
-          message: "billing_price_id or billing_template_id is required for EXACT_PRICE",
-        });
-      }
-    } else if (!v.multiplier_numerator || !v.multiplier_denominator) {
-      ctx.addIssue({
-        code: "custom",
-        path: ["multiplier_numerator"],
-        message: "multiplier_numerator and multiplier_denominator are required for MULTIPLIER",
-      });
-    }
-  });
-
-export function createAdminCatalogRoutes(deps: ConsoleDeps) {
-  const app = new Hono<ConsoleEnv>();
-
-  async function resolveTemplatePriceId(templateId: string, expectedSide: "CUSTOMER" | "SUPPLIER") {
-    const [tpl] = await deps.orm
-      .select()
-      .from(pricingTemplates)
-      .where(eq(pricingTemplates.id, templateId))
-      .limit(1);
-    if (!tpl || tpl.side !== expectedSide) {
-      throw new GatewayError(
-        400,
-        "invalid_template",
-        `Pricing template not found for ${expectedSide}`,
+  app.post("/admin/v1/models", requireAdmin, async (c) => {
+    const auth = c.get("auth")!;
+    const input = await parseJsonBody(c, createModelInputSchema);
+    const id = fastUuidV7();
+    const ip = getClientIp(c);
+    const model = await deps.db.begin("isolation level read committed", async (tx) => {
+      const [row] = await tx.unsafe<ModelView[]>(
+        `INSERT INTO public.models (
+           id, public_id, display_name, provider_family, capabilities,
+           context_window, max_output_tokens, enabled
+         )
+         VALUES ($1::uuid, $2, $3, $4, $5::text[], $6, $7, $8)
+         RETURNING ${MODEL_COLUMNS}`,
+        [
+          id,
+          input.public_id,
+          input.display_name,
+          input.provider_family,
+          input.capabilities,
+          input.context_window,
+          input.max_output_tokens,
+          input.enabled,
+        ],
       );
-    }
-    const synced = await deps.sync.catalog.syncPricingTemplate(tpl.id);
-    if (!synced.currentPriceVersionId) {
-      throw new GatewayError(500, "template_sync_error", "Template price version missing");
-    }
-    return synced;
-  }
-
-  async function prepareRoutePriceTemplates(body: {
-    billing_price_id?: string | undefined;
-    cost_version_id?: string | undefined;
-    billing_template_id?: string | undefined;
-    cost_template_id?: string | undefined;
-  }) {
-    const customer =
-      !body.billing_price_id && body.billing_template_id
-        ? await resolveTemplatePriceId(body.billing_template_id, "CUSTOMER")
-        : undefined;
-    const supplier =
-      !body.cost_version_id && body.cost_template_id
-        ? await resolveTemplatePriceId(body.cost_template_id, "SUPPLIER")
-        : undefined;
-    return { customer: customer?.id, supplier: supplier?.id };
-  }
-
-  async function ensureCustomerPriceSnapshot(
-    priceId: string,
-    errorCode = "invalid_price_override",
-  ): Promise<void> {
-    const [local] = await deps.orm
-      .select({ id: priceVersionSnapshots.id, side: priceVersionSnapshots.side })
-      .from(priceVersionSnapshots)
-      .where(eq(priceVersionSnapshots.id, priceId))
-      .limit(1);
-    if (local) {
-      if (local.side !== "CUSTOMER") {
-        throw new GatewayError(400, errorCode, "A customer price version is required");
-      }
-      return;
-    }
-    const remote = await deps.gateway.getPriceVersion(priceId);
-    if (remote.side !== "CUSTOMER") {
-      throw new GatewayError(400, errorCode, "A customer price version is required");
-    }
-    await deps.orm
-      .insert(priceVersionSnapshots)
-      .values({
-        id: remote.id,
-        templateId: null,
-        side: remote.side,
-        currency: remote.currency,
-        basis: remote.basis,
-        rates: remote.rates,
-        ceilings: remote.ceilings,
-        pricingSpec: remote.pricing_spec ?? null,
-      })
-      .onConflictDoNothing({ target: priceVersionSnapshots.id });
-  }
-
-  registerAdminUpstreamRoutes({ app, deps });
-
-  app.get("/pricing-templates", async (c) => {
-    const { limit, offset } = parseLimitOffset(c, 100, 200);
-    const search = c.req.query("search")?.trim();
-    const side = c.req.query("side")?.trim();
-    const currency = c.req.query("currency")?.trim().toUpperCase();
-    const conds: DrizzleSQL[] = [];
-    if (search) conds.push(ilike(pricingTemplates.name, `%${search}%`));
-    if (side === "CUSTOMER" || side === "SUPPLIER") conds.push(eq(pricingTemplates.side, side));
-    if (currency) conds.push(eq(pricingTemplates.currency, currency));
-    const where = conds.length > 0 ? and(...conds) : undefined;
-    const [items, countRows] = await Promise.all([
-      deps.orm
-        .select({
-          ...getTableColumns(pricingTemplates),
-          boundRouteCount: sql<number>`(
-            SELECT count(DISTINCT r.id)::int
-            FROM public.routes r
-            WHERE (
-              "pricing_templates"."side" = 'CUSTOMER' AND (
-                r.billing_price_id = "pricing_templates"."current_price_version_id"
-                OR EXISTS (
-                  SELECT 1 FROM public.price_version_snapshots pvs
-                  WHERE pvs.id = r.billing_price_id AND pvs.template_id = "pricing_templates"."id"
-                )
-              )
-            ) OR (
-              "pricing_templates"."side" = 'SUPPLIER' AND (
-                r.cost_version_id = "pricing_templates"."current_price_version_id"
-                OR EXISTS (
-                  SELECT 1 FROM public.price_version_snapshots pvs
-                  WHERE pvs.id = r.cost_version_id AND pvs.template_id = "pricing_templates"."id"
-                )
-              )
-            )
-          )`,
-        })
-        .from(pricingTemplates)
-        .where(where)
-        .orderBy(desc(pricingTemplates.createdAt), pricingTemplates.id)
-        .limit(limit)
-        .offset(offset),
-      deps.orm
-        .select({ total: sql<number>`count(*)::int` })
-        .from(pricingTemplates)
-        .where(where),
-    ]);
-    return c.json({ items, total: Number(countRows[0]?.total ?? 0), limit, offset });
-  });
-
-  app.post("/pricing-templates", async (c) => {
-    const actor = c.get("user");
-    const body = await parseJsonBody(c, createPricingTemplateSchema);
-    const id = crypto.randomUUID();
-    await deps.orm.insert(pricingTemplates).values({
-      id,
-      name: body.name,
-      side: body.side,
-      currency: body.currency,
-      basis: body.basis,
-      rates: body.rates as Pricing["rates"],
-      ceilings: body.ceilings,
-      pricingSpec: (body.pricing_spec as PricingSpec | null | undefined) ?? null,
-      syncStatus: "PENDING",
-    });
-    try {
-      const synced = await deps.sync.catalog.syncPricingTemplate(id);
-      await recordAuditLog(deps.orm, {
-        actor,
-        action: "admin.pricing_template.create",
-        targetType: "pricing_template",
+      await writeAuditLog(tx, {
+        actorUserId: auth.user.id,
+        action: "model.create",
+        targetType: "model",
         targetId: id,
-        metadata: { price_version_id: synced.currentPriceVersionId },
+        payload: { public_id: input.public_id },
+        ip,
       });
-      return c.json(synced, 201);
-    } catch (err) {
-      if (err instanceof GatewayError && err.status >= 400 && err.status < 500) {
-        await deps.orm.delete(pricingTemplates).where(eq(pricingTemplates.id, id));
-      }
-      throw err;
-    }
-  });
-
-  app.patch("/pricing-templates/:id", async (c) => {
-    const actor = c.get("user");
-    const id = parseUuid(c.req.param("id"), "id");
-    const body = await parseJsonBody(c, updatePricingTemplateSchema);
-    const [existing] = await deps.orm
-      .select()
-      .from(pricingTemplates)
-      .where(eq(pricingTemplates.id, id))
-      .limit(1);
-    if (!existing) throw new GatewayError(404, "not_found", "Pricing template not found");
-
-    const pricingChanged =
-      body.basis !== undefined ||
-      body.rates !== undefined ||
-      body.ceilings !== undefined ||
-      body.pricing_spec !== undefined;
-    const [updated] = await deps.orm
-      .update(pricingTemplates)
-      .set({
-        ...(body.name !== undefined ? { name: body.name } : {}),
-        ...(body.basis !== undefined ? { basis: body.basis } : {}),
-        ...(body.rates !== undefined ? { rates: body.rates as Pricing["rates"] } : {}),
-        ...(body.ceilings !== undefined ? { ceilings: body.ceilings } : {}),
-        ...(body.pricing_spec !== undefined
-          ? { pricingSpec: body.pricing_spec as PricingSpec | null }
-          : {}),
-        ...(pricingChanged
-          ? {
-              pendingPriceVersionId: null,
-              pendingPriceRevision: null,
-              desiredRevision: sql`${pricingTemplates.desiredRevision} + 1`,
-              syncStatus: "PENDING",
-            }
-          : {}),
-        updatedAt: sql`now()`,
-      })
-      .where(eq(pricingTemplates.id, id))
-      .returning();
-
-    const synced = pricingChanged ? await deps.sync.catalog.syncPricingTemplate(id) : updated!;
-    await recordAuditLog(deps.orm, {
-      actor,
-      action: "admin.pricing_template.update",
-      targetType: "pricing_template",
-      targetId: id,
-      metadata: { new_price_version_id: synced.currentPriceVersionId },
+      return row!;
     });
-    return c.json(synced);
+    await deps.invalidator.bumpConfigEpoch();
+    return c.json({ model }, 201);
   });
 
-  app.get("/pricing-templates/versions/:id", async (c) => {
-    const id = parseUuid(c.req.param("id"), "id");
-    const [price, [template]] = await Promise.all([
-      deps.gateway.getPriceVersion(id),
-      deps.orm
-        .select({ name: pricingTemplates.name })
-        .from(priceVersionSnapshots)
-        .innerJoin(pricingTemplates, eq(pricingTemplates.id, priceVersionSnapshots.templateId))
-        .where(eq(priceVersionSnapshots.id, id)),
-    ]);
-    return c.json({ ...price, templateName: template?.name ?? null });
-  });
+  app.patch("/admin/v1/models/:modelId", requireAdmin, async (c) => {
+    const auth = c.get("auth")!;
+    const modelId = requireUuid(c.req.param("modelId"), "modelId");
+    const input = await parseJsonBody(c, updateModelInputSchema);
 
-  app.get("/models", async (c) => {
-    const { limit, offset } = parseLimitOffset(c, 100, 200);
-    const search = c.req.query("search")?.trim();
-    const brand = c.req.query("brand")?.trim();
-    const isPublic = c.req.query("is_public")?.trim();
-    const enabled = c.req.query("enabled")?.trim();
-    const conds: DrizzleSQL[] = [];
-    if (search) {
-      conds.push(
-        or(
-          ilike(modelCatalog.name, `%${search}%`),
-          ilike(modelCatalog.displayName, `%${search}%`),
-          ilike(modelCatalog.providerBrand, `%${search}%`),
-        )!,
+    const sets: string[] = [];
+    const params: unknown[] = [];
+    const push = (col: string, val: unknown, cast = "") => {
+      params.push(val);
+      sets.push(`${col} = $${params.length}${cast}`);
+    };
+    if (input.display_name !== undefined) push("display_name", input.display_name);
+    if (input.provider_family !== undefined) push("provider_family", input.provider_family);
+    if (input.capabilities !== undefined) push("capabilities", input.capabilities, "::text[]");
+    if (input.context_window !== undefined) push("context_window", input.context_window);
+    if (input.max_output_tokens !== undefined) push("max_output_tokens", input.max_output_tokens);
+    if (input.enabled !== undefined) push("enabled", input.enabled);
+    if (sets.length === 0) {
+      throw new GatewayError(400, "validation_error", "At least one field must be provided");
+    }
+
+    const ip = getClientIp(c);
+    const model = await deps.db.begin("isolation level read committed", async (tx) => {
+      params.push(modelId);
+      const [row] = await tx.unsafe<ModelView[]>(
+        `UPDATE public.models SET ${sets.join(", ")} WHERE id = $${params.length}::uuid RETURNING ${MODEL_COLUMNS}`,
+        params,
       );
-    }
-    if (brand) conds.push(eq(modelCatalog.providerBrand, brand));
-    if (isPublic === "true" || isPublic === "false") {
-      conds.push(eq(modelCatalog.isPublic, isPublic === "true"));
-    }
-    if (enabled === "true" || enabled === "false") {
-      conds.push(eq(modelCatalog.enabled, enabled === "true"));
-    }
-    const {
-      creationId: _creationId,
-      pendingConfiguration: _pendingConfiguration,
-      ...modelColumns
-    } = getTableColumns(modelCatalog);
-    const where = conds.length > 0 ? and(...conds) : undefined;
-    const [items, countRows] = await Promise.all([
-      deps.orm
-        .select({
-          model: modelColumns,
-          enabledRouteCount: configuredRouteCount(),
-          marketPrice: {
-            id: priceVersionSnapshots.id,
-            rates: priceVersionSnapshots.rates,
-            currency: priceVersionSnapshots.currency,
-          },
-          marketPriceTemplateName: pricingTemplates.name,
-        })
-        .from(modelCatalog)
-        .leftJoin(
-          priceVersionSnapshots,
-          eq(priceVersionSnapshots.id, modelCatalog.marketPriceVersionId),
+      if (!row) throw new GatewayError(404, "model_not_found", "Model not found");
+      await writeAuditLog(tx, {
+        actorUserId: auth.user.id,
+        action: "model.update",
+        targetType: "model",
+        targetId: modelId,
+        payload: { updated_fields: Object.keys(input) },
+        ip,
+      });
+      return row;
+    });
+    await deps.invalidator.bumpConfigEpoch();
+    return c.json({ model });
+  });
+
+  app.delete("/admin/v1/models/:modelId", requireAdmin, async (c) => {
+    const auth = c.get("auth")!;
+    const modelId = requireUuid(c.req.param("modelId"), "modelId");
+    const ip = getClientIp(c);
+    await deps.db.begin("isolation level read committed", async (tx) => {
+      const [deleted] = await tx<{ id: string; public_id: string }[]>`
+        DELETE FROM public.models WHERE id = ${modelId}::uuid RETURNING id, public_id
+      `;
+      if (!deleted) throw new GatewayError(404, "model_not_found", "Model not found");
+      await writeAuditLog(tx, {
+        actorUserId: auth.user.id,
+        action: "model.delete",
+        targetType: "model",
+        targetId: modelId,
+        payload: { public_id: deleted.public_id },
+        ip,
+      });
+    });
+    await deps.invalidator.bumpConfigEpoch();
+    return c.json({ deleted: true });
+  });
+
+  app.get("/admin/v1/routes", requireAdmin, async (c) => {
+    const modelId = c.req.query("model_id")
+      ? requireUuid(c.req.query("model_id")!, "model_id")
+      : null;
+    const channelId = c.req.query("channel_id")
+      ? requireUuid(c.req.query("channel_id")!, "channel_id")
+      : null;
+    const rows = await deps.db<ModelRouteView[]>`
+      SELECT id, model_id, channel_id, upstream_model_id, priority, weight, enabled
+      FROM public.model_routes
+      WHERE (${modelId}::uuid IS NULL OR model_id = ${modelId}::uuid)
+        AND (${channelId}::uuid IS NULL OR channel_id = ${channelId}::uuid)
+      ORDER BY priority DESC, weight DESC, id ASC
+    `;
+    return c.json({ items: rows });
+  });
+
+  app.post("/admin/v1/routes", requireAdmin, async (c) => {
+    const auth = c.get("auth")!;
+    const input = await parseJsonBody(c, createModelRouteInputSchema);
+    const id = fastUuidV7();
+    const ip = getClientIp(c);
+    const route = await deps.db.begin("isolation level read committed", async (tx) => {
+      const [row] = await tx<ModelRouteView[]>`
+        INSERT INTO public.model_routes (
+          id, model_id, channel_id, upstream_model_id, priority, weight, enabled
         )
-        .leftJoin(pricingTemplates, eq(pricingTemplates.id, priceVersionSnapshots.templateId))
-        .where(where)
-        .orderBy(desc(modelCatalog.createdAt), modelCatalog.name)
-        .limit(limit)
-        .offset(offset),
-      deps.orm
-        .select({ total: sql<number>`count(*)::int` })
-        .from(modelCatalog)
-        .where(where),
-    ]);
-    return c.json({
-      items: items.map(({ model, ...row }) => ({ ...model, ...row })),
-      total: Number(countRows[0]?.total ?? 0),
-      limit,
-      offset,
-      catalogStale: c.get("catalogStale"),
-    });
-  });
-
-  async function saveModel(
-    c: Context<ConsoleEnv>,
-    write: Parameters<typeof deps.sync.catalog.saveModel>[0],
-    body: z.infer<typeof updateModelSchema>,
-  ) {
-    const actor = c.get("user");
-    if (body.market_price_version_id)
-      await ensureCustomerPriceSnapshot(body.market_price_version_id, "invalid_market_price");
-    const {
-      creationId: _creationId,
-      pendingConfiguration: _pendingConfiguration,
-      ...model
-    } = await deps.sync.catalog.saveModel(write, {
-      ...(body.display_name !== undefined ? { displayName: body.display_name } : {}),
-      ...(body.provider_brand !== undefined ? { providerBrand: body.provider_brand } : {}),
-      ...(body.description !== undefined ? { description: body.description } : {}),
-      ...(body.context_length !== undefined ? { contextLength: body.context_length } : {}),
-      ...(body.max_output_tokens !== undefined ? { maxOutputTokens: body.max_output_tokens } : {}),
-      ...(body.operations !== undefined ? { operations: body.operations } : {}),
-      ...(body.routing_strategy !== undefined ? { routingStrategy: body.routing_strategy } : {}),
-      ...(body.adaptive_routing !== undefined ? { adaptiveRouting: body.adaptive_routing } : {}),
-      ...(body.tags !== undefined ? { tags: body.tags } : {}),
-      ...(body.market_price_version_id !== undefined
-        ? { marketPriceVersionId: body.market_price_version_id }
-        : {}),
-      ...(body.is_public !== undefined ? { isPublic: body.is_public } : {}),
-      ...(body.enabled !== undefined ? { enabled: body.enabled } : {}),
-    });
-    await recordAuditLog(deps.orm, {
-      actor,
-      action: write.kind === "create" ? "admin.model.create" : "admin.model.update",
-      targetType: "model",
-      targetId: write.name,
-    });
-    return c.json(model, write.kind === "create" ? 201 : 200);
-  }
-
-  app.post("/models", async (c) => {
-    const { name, display_name, operations, ...body } = await parseJsonBody(c, createModelSchema);
-    return saveModel(c, { kind: "create", name, displayName: display_name, operations }, body);
-  });
-
-  app.patch("/models/:name", async (c) => {
-    const name = modelNameSchema.safeParse(c.req.param("name"));
-    if (!name.success) throw new GatewayError(400, "validation_error", "Invalid model name");
-    return saveModel(
-      c,
-      { kind: "update", name: name.data },
-      await parseJsonBody(c, updateModelSchema),
-    );
-  });
-
-  app.get("/routes", async (c) => {
-    const { limit, offset } = parseLimitOffset(c, 100, 200);
-    const search = c.req.query("search")?.trim();
-    const modelName = c.req.query("model_name")?.trim();
-    const channelId = c.req.query("channel_id")?.trim();
-    const enabled = c.req.query("enabled")?.trim();
-    const conds: DrizzleSQL[] = [];
-    if (search) {
-      conds.push(
-        or(ilike(routes.modelName, `%${search}%`), ilike(routes.upstreamModel, `%${search}%`))!,
-      );
-    }
-    if (modelName) conds.push(eq(routes.modelName, modelName));
-    if (channelId) conds.push(eq(routes.channelId, parseUuid(channelId, "channel_id")));
-    if (enabled === "true" || enabled === "false") {
-      conds.push(eq(routes.enabled, enabled === "true"));
-    }
-    const where = conds.length > 0 ? and(...conds) : undefined;
-    const [items, countRows] = await Promise.all([
-      deps.orm
-        .select({
-          ...getTableColumns(routes),
-          effectiveOperations: sql<string[]>`COALESCE(${routes.operationAllowlist},
-            (SELECT m.operations FROM public.model_catalog m WHERE m.name = ${routes.modelName}))`,
-          channelName: sql<
-            string | null
-          >`(SELECT ch.name FROM public.channels ch WHERE ch.id = "routes"."channel_id")`,
-          billingTemplateName: sql<string | null>`(
-            SELECT pt.name
-            FROM public.price_version_snapshots pvs
-            JOIN public.pricing_templates pt ON pt.id = pvs.template_id
-            WHERE pvs.id = "routes"."billing_price_id"
-            LIMIT 1
-          )`,
-          costTemplateName: sql<string | null>`(
-            SELECT pt.name
-            FROM public.price_version_snapshots pvs
-            JOIN public.pricing_templates pt ON pt.id = pvs.template_id
-            WHERE pvs.id = "routes"."cost_version_id"
-            LIMIT 1
-          )`,
-          billingCurrency: sql<
-            string | null
-          >`(SELECT pvs.currency FROM public.price_version_snapshots pvs WHERE pvs.id = "routes"."billing_price_id" LIMIT 1)`,
-          billingRates: sql<
-            Pricing["rates"] | null
-          >`(SELECT pvs.rates FROM public.price_version_snapshots pvs WHERE pvs.id = "routes"."billing_price_id" LIMIT 1)`,
-          costCurrency: sql<
-            string | null
-          >`(SELECT pvs.currency FROM public.price_version_snapshots pvs WHERE pvs.id = "routes"."cost_version_id" LIMIT 1)`,
-          costRates: sql<
-            Pricing["rates"] | null
-          >`(SELECT pvs.rates FROM public.price_version_snapshots pvs WHERE pvs.id = "routes"."cost_version_id" LIMIT 1)`,
-        })
-        .from(routes)
-        .where(where)
-        .orderBy(desc(routes.createdAt), routes.id)
-        .limit(limit)
-        .offset(offset),
-      deps.orm
-        .select({ total: sql<number>`count(*)::int` })
-        .from(routes)
-        .where(where),
-    ]);
-    return c.json({
-      items,
-      total: Number(countRows[0]?.total ?? 0),
-      limit,
-      offset,
-      catalogStale: c.get("catalogStale"),
-    });
-  });
-
-  app.post("/routes", async (c) => {
-    const actor = c.get("user");
-    const body = await parseJsonBody(c, createRouteSchema);
-    const templates = await prepareRoutePriceTemplates(body);
-    const id = crypto.randomUUID();
-    await deps.orm.transaction(async (tx) => {
-      const prices = await readLockedRouteTemplatePrices(tx, templates);
-      const billingPriceId = body.billing_price_id ?? prices.billingPriceId;
-      const costVersionId = body.cost_version_id ?? prices.costVersionId;
-      if (!billingPriceId || !costVersionId) {
-        throw new GatewayError(
-          400,
-          "validation_error",
-          "billing_price_id/billing_template_id and cost_version_id/cost_template_id are required",
-        );
-      }
-      const [model] = await tx
-        .select()
-        .from(modelCatalog)
-        .where(eq(modelCatalog.name, body.model_name))
-        .for("update");
-      if (!model) throw new GatewayError(404, "not_found", "Model not found");
-      if (
-        model.pendingReleaseId ||
-        (model.syncStatus !== "SYNCED" && model.desiredRevision > model.syncedRevision)
-      ) {
-        throw new GatewayError(409, "model_onboarding_conflict", "Model is awaiting confirmation");
-      }
-      if (body.operation_allowlist?.some((operation) => !model.operations.includes(operation))) {
-        throw new GatewayError(
-          400,
-          "invalid_route_operations",
-          "Route operations must belong to the model",
-        );
-      }
-      await tx.insert(routes).values({
-        id,
-        modelName: body.model_name,
-        channelId: body.channel_id,
-        upstreamModel: body.upstream_model,
-        operationAllowlist: body.operation_allowlist,
-        priority: body.priority,
-        weight: body.weight,
-        billingPriceId,
-        costVersionId,
-        requestPolicy: body.request_policy,
-        adapterOverrides: body.adapter_overrides,
-        retryPolicy: body.retry_policy,
-        enabled: body.enabled,
-        syncStatus: "PENDING",
-      });
-    });
-    try {
-      const synced = await deps.sync.catalog.syncRoute(id, false);
-      await recordAuditLog(deps.orm, {
-        actor,
-        action: "admin.route.create",
-        targetType: "route",
+        VALUES (
+          ${id}::uuid,
+          ${input.model_id}::uuid,
+          ${input.channel_id}::uuid,
+          ${input.upstream_model_id},
+          ${input.priority},
+          ${input.weight},
+          ${input.enabled}
+        )
+        RETURNING id, model_id, channel_id, upstream_model_id, priority, weight, enabled
+      `;
+      await writeAuditLog(tx, {
+        actorUserId: auth.user.id,
+        action: "route.create",
+        targetType: "model_route",
         targetId: id,
+        payload: {
+          model_id: input.model_id,
+          channel_id: input.channel_id,
+          upstream_model_id: input.upstream_model_id,
+        },
+        ip,
       });
-      return c.json(synced, 201);
-    } catch (err) {
-      if (err instanceof GatewayError && err.status >= 400 && err.status < 500) {
-        await deps.orm.delete(routes).where(eq(routes.id, id));
-      }
-      throw err;
-    }
+      return row!;
+    });
+    await deps.invalidator.bumpConfigEpoch();
+    return c.json({ route }, 201);
   });
 
-  app.patch("/routes/:id", async (c) => {
-    const actor = c.get("user");
-    const id = parseUuid(c.req.param("id"), "id");
-    const body = await parseJsonBody(c, updateRouteSchema);
-    const [known] = await deps.orm.select({ id: routes.id }).from(routes).where(eq(routes.id, id));
-    if (!known || body.expected_revision !== undefined) await deps.sync.refreshInventory();
-    const templates = await prepareRoutePriceTemplates(body);
-    const synced = await deps.sync.catalog.updateRoute(
-      id,
+  app.patch("/admin/v1/routes/:routeId", requireAdmin, async (c) => {
+    const auth = c.get("auth")!;
+    const routeId = requireUuid(c.req.param("routeId"), "routeId");
+    const input = await parseJsonBody(c, updateModelRouteInputSchema);
+    const sets: string[] = [];
+    const params: unknown[] = [];
+    const push = (col: string, val: unknown) => {
+      params.push(val);
+      sets.push(`${col} = $${params.length}`);
+    };
+    if (input.upstream_model_id !== undefined) push("upstream_model_id", input.upstream_model_id);
+    if (input.priority !== undefined) push("priority", input.priority);
+    if (input.weight !== undefined) push("weight", input.weight);
+    if (input.enabled !== undefined) push("enabled", input.enabled);
+    if (sets.length === 0) {
+      throw new GatewayError(400, "validation_error", "At least one field must be provided");
+    }
+    const ip = getClientIp(c);
+    const route = await deps.db.begin("isolation level read committed", async (tx) => {
+      params.push(routeId);
+      const [row] = await tx.unsafe<ModelRouteView[]>(
+        `UPDATE public.model_routes
+         SET ${sets.join(", ")}
+         WHERE id = $${params.length}::uuid
+         RETURNING id, model_id, channel_id, upstream_model_id, priority, weight, enabled`,
+        params,
+      );
+      if (!row) throw new GatewayError(404, "route_not_found", "Model route not found");
+      await writeAuditLog(tx, {
+        actorUserId: auth.user.id,
+        action: "route.update",
+        targetType: "model_route",
+        targetId: routeId,
+        payload: { updated_fields: Object.keys(input) },
+        ip,
+      });
+      return row;
+    });
+    await deps.invalidator.bumpConfigEpoch();
+    return c.json({ route });
+  });
+
+  app.delete("/admin/v1/routes/:routeId", requireAdmin, async (c) => {
+    const auth = c.get("auth")!;
+    const routeId = requireUuid(c.req.param("routeId"), "routeId");
+    const ip = getClientIp(c);
+    await deps.db.begin("isolation level read committed", async (tx) => {
+      const [deleted] = await tx<{ id: string }[]>`
+        DELETE FROM public.model_routes WHERE id = ${routeId}::uuid RETURNING id
+      `;
+      if (!deleted) throw new GatewayError(404, "route_not_found", "Model route not found");
+      await writeAuditLog(tx, {
+        actorUserId: auth.user.id,
+        action: "route.delete",
+        targetType: "model_route",
+        targetId: routeId,
+        payload: {},
+        ip,
+      });
+    });
+    await deps.invalidator.bumpConfigEpoch();
+    return c.json({ deleted: true });
+  });
+
+  app.get("/admin/v1/pricing", requireAdmin, async (c) => {
+    const modelId = c.req.query("model_id")
+      ? requireUuid(c.req.query("model_id")!, "model_id")
+      : null;
+    const rows = await deps.db<RawPricingRow[]>`
+      SELECT
+        id,
+        model_id,
+        version,
+        to_char(effective_from AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS effective_from,
+        supplier_rates_usd,
+        customer_rates_usd,
+        customer_rates_points,
+        source,
+        to_char(created_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS created_at
+      FROM public.pricing_catalog
+      WHERE (${modelId}::uuid IS NULL OR model_id = ${modelId}::uuid)
+      ORDER BY model_id ASC, version DESC
+    `;
+    return c.json({ items: rows.map(mapPricing) });
+  });
+
+  app.post("/admin/v1/pricing", requireAdmin, async (c) => {
+    const auth = c.get("auth")!;
+    const input = await parseJsonBody(c, createPricingCatalogEntryInputSchema);
+    const ip = getClientIp(c);
+    const entry = await deps.db.begin("isolation level read committed", async (tx) => {
+      const [modelRow] = await tx<{ id: string }[]>`
+        SELECT id FROM public.models WHERE id = ${input.model_id}::uuid FOR UPDATE
+      `;
+      if (!modelRow) throw new GatewayError(404, "model_not_found", "Model not found");
+      const [ver] = await tx<{ next_version: number }[]>`
+        SELECT coalesce(max(version), 0) + 1 AS next_version
+        FROM public.pricing_catalog
+        WHERE model_id = ${input.model_id}::uuid
+      `;
+      const id = fastUuidV7();
+      const [row] = await tx<RawPricingRow[]>`
+        INSERT INTO public.pricing_catalog (
+          id, model_id, version, effective_from,
+          supplier_rates_usd, customer_rates_usd, customer_rates_points, source
+        )
+        VALUES (
+          ${id}::uuid,
+          ${input.model_id}::uuid,
+          ${ver!.next_version},
+          coalesce(${input.effective_from ?? null}::timestamptz, now()),
+          ${tx.json(input.supplier_rates_usd)},
+          ${tx.json(input.customer_rates_usd)},
+          ${input.customer_rates_points !== undefined && input.customer_rates_points !== null ? tx.json(input.customer_rates_points) : null},
+          ${input.source}
+        )
+        RETURNING
+          id,
+          model_id,
+          version,
+          to_char(effective_from AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS effective_from,
+          supplier_rates_usd,
+          customer_rates_usd,
+          customer_rates_points,
+          source,
+          to_char(created_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS created_at
+      `;
+      await writeAuditLog(tx, {
+        actorUserId: auth.user.id,
+        action: "pricing.create",
+        targetType: "pricing_catalog",
+        targetId: id,
+        payload: { model_id: input.model_id, version: ver!.next_version, source: input.source },
+        ip,
+      });
+      return mapPricing(row!);
+    });
+    await deps.invalidator.bumpConfigEpoch();
+    return c.json({ pricing: entry }, 201);
+  });
+
+  app.post("/admin/v1/pricing/sync/preview", requireAdmin, async (c) => {
+    const input = await parseJsonBody(c, pricingSyncPreviewInputSchema);
+    const parsed = await fetchCommunityPricingCatalog(input.source, {
+      catalogUrl: input.catalog_url,
+      allowPrivate: deps.config.allowPrivateUpstream,
+      privateCidrs: deps.config.privateUpstreamCidrs,
+    });
+    const currentRows = await deps.db<
       {
-        ...(body.channel_id !== undefined ? { channelId: body.channel_id } : {}),
-        ...(body.upstream_model !== undefined ? { upstreamModel: body.upstream_model } : {}),
-        ...(body.operation_allowlist !== undefined
-          ? { operationAllowlist: body.operation_allowlist }
-          : {}),
-        ...(body.priority !== undefined ? { priority: body.priority } : {}),
-        ...(body.weight !== undefined ? { weight: body.weight } : {}),
-        ...(body.billing_price_id !== undefined ? { billingPriceId: body.billing_price_id } : {}),
-        ...(body.cost_version_id !== undefined ? { costVersionId: body.cost_version_id } : {}),
-        ...(body.request_policy !== undefined ? { requestPolicy: body.request_policy } : {}),
-        ...(body.adapter_overrides !== undefined
-          ? { adapterOverrides: body.adapter_overrides }
-          : {}),
-        ...(body.retry_policy !== undefined ? { retryPolicy: body.retry_policy } : {}),
-        ...(body.enabled !== undefined ? { enabled: body.enabled } : {}),
-      },
-      templates,
-      body.expected_revision,
-    );
-    await recordAuditLog(deps.orm, {
-      actor,
-      action: "admin.route.update",
-      targetType: "route",
-      targetId: id,
+        model_id: string;
+        public_id: string;
+        supplier_rates_usd: ModelPricingRates | string | null;
+      }[]
+    >`
+      SELECT
+        m.id AS model_id,
+        m.public_id,
+        p.supplier_rates_usd
+      FROM public.models m
+      LEFT JOIN LATERAL (
+        SELECT supplier_rates_usd
+        FROM public.pricing_catalog
+        WHERE model_id = m.id
+        ORDER BY version DESC
+        LIMIT 1
+      ) p ON true
+    `;
+    const currentCatalog: CurrentPricingCatalogModel[] = currentRows.map((row) => ({
+      model_id: row.model_id,
+      public_id: row.public_id,
+      supplier_rates_usd:
+        row.supplier_rates_usd !== null ? parseJsonField(row.supplier_rates_usd, {}) : null,
+    }));
+    const preview = computePricingSyncDiff(parsed, currentCatalog, {
+      markupBps: input.markup_bps,
+      modelIds: input.model_ids,
     });
-    return c.json(synced);
+    return c.json(preview);
   });
 
-  app.get("/pricing-overrides", async (c) => {
-    const billingAccountId = parseBillingAccountFilter(c, "limit", "offset");
-    const { limit, offset } = parseLimitOffset(c, 100, 200);
-    const items = billingAccountId
-      ? await deps.orm
-          .select()
-          .from(pricingOverrides)
-          .where(
-            eq(
-              pricingOverrides.billingAccountId,
-              parseUuid(billingAccountId, "billing_account_id"),
-            ),
+  app.post("/admin/v1/pricing/sync/apply", requireAdmin, async (c) => {
+    const auth = c.get("auth")!;
+    const input = await parseJsonBody(c, pricingSyncApplyInputSchema);
+    const ip = getClientIp(c);
+    const entries = await deps.db.begin("isolation level read committed", async (tx) => {
+      const modelIds = [...new Set(input.entries.map((entry) => entry.model_id))].sort();
+      const lockedModels = await tx<{ id: string }[]>`
+        SELECT id
+        FROM public.models
+        WHERE id = ANY(${tx.array(modelIds, "UUID")})
+        ORDER BY id ASC
+        FOR UPDATE
+      `;
+      const existingSet = new Set(lockedModels.map((m) => m.id));
+      for (const id of modelIds) {
+        if (!existingSet.has(id)) {
+          throw new GatewayError(404, "model_not_found", `Model not found: ${id}`);
+        }
+      }
+      const created: PricingCatalogEntryView[] = [];
+      for (const item of input.entries) {
+        const [ver] = await tx<{ next_version: number }[]>`
+          SELECT coalesce(max(version), 0) + 1 AS next_version
+          FROM public.pricing_catalog
+          WHERE model_id = ${item.model_id}::uuid
+        `;
+        const id = fastUuidV7();
+        const [row] = await tx<RawPricingRow[]>`
+          INSERT INTO public.pricing_catalog (
+            id, model_id, version, effective_from,
+            supplier_rates_usd, customer_rates_usd, customer_rates_points, source
           )
-          .orderBy(desc(pricingOverrides.createdAt))
-          .limit(limit)
-          .offset(offset)
-      : await deps.orm
-          .select()
-          .from(pricingOverrides)
-          .orderBy(desc(pricingOverrides.createdAt))
-          .limit(limit)
-          .offset(offset);
-    return c.json({ items, limit, offset });
-  });
-
-  app.put("/pricing-overrides", async (c) => {
-    const actor = c.get("user");
-    const body = await parseJsonBody(c, upsertPricingOverrideSchema);
-    let billingPriceId = body.billing_price_id ?? null;
-    if (body.override_kind === "EXACT_PRICE") {
-      if (!billingPriceId && body.billing_template_id) {
-        const tpl = await resolveTemplatePriceId(body.billing_template_id, "CUSTOMER");
-        billingPriceId = tpl.currentPriceVersionId;
+          VALUES (
+            ${id}::uuid,
+            ${item.model_id}::uuid,
+            ${ver!.next_version},
+            coalesce(${input.effective_from ?? null}::timestamptz, now()),
+            ${tx.json(item.supplier_rates_usd)},
+            ${tx.json(item.customer_rates_usd)},
+            ${item.customer_rates_points !== undefined && item.customer_rates_points !== null ? tx.json(item.customer_rates_points) : null},
+            'SYNC'
+          )
+          RETURNING
+            id,
+            model_id,
+            version,
+            to_char(effective_from AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS effective_from,
+            supplier_rates_usd,
+            customer_rates_usd,
+            customer_rates_points,
+            source,
+            to_char(created_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS created_at
+        `;
+        created.push(mapPricing(row!));
       }
-      if (!billingPriceId) {
-        throw new GatewayError(400, "validation_error", "billing_price_id is required");
-      }
-      await ensureCustomerPriceSnapshot(billingPriceId);
-    }
-
-    const synced = await deps.sync.catalog.upsertPricingOverride({
-      billingAccountId: body.billing_account_id,
-      modelName: body.model_name,
-      operation: body.operation,
-      overrideKind: body.override_kind,
-      billingPriceId: body.override_kind === "EXACT_PRICE" ? billingPriceId : null,
-      multiplierNumerator:
-        body.override_kind === "MULTIPLIER" ? (body.multiplier_numerator ?? null) : null,
-      multiplierDenominator:
-        body.override_kind === "MULTIPLIER" ? (body.multiplier_denominator ?? null) : null,
-      enabled: body.enabled,
+      await writeAuditLog(tx, {
+        actorUserId: auth.user.id,
+        action: "pricing.sync_apply",
+        targetType: "pricing_catalog",
+        targetId: input.source,
+        payload: {
+          source: input.source,
+          markup_bps: input.markup_bps,
+          applied_count: created.length,
+          model_ids: modelIds,
+        },
+        ip,
+      });
+      return created;
     });
-    await recordAuditLog(deps.orm, {
-      actor,
-      action: "admin.pricing_override.upsert",
-      targetType: "pricing_override",
-      targetId: synced.id,
-      metadata: {
-        billing_account_id: body.billing_account_id,
-        model_name: body.model_name,
-        override_kind: body.override_kind,
-      },
-    });
-    return c.json(synced);
+    await deps.invalidator.bumpConfigEpoch();
+    return c.json({ applied_count: entries.length, entries });
   });
-
-  app.post("/sync/reconcile", async (c) => {
-    const actor = c.get("user");
-    const result = await deps.sync.reconcilePending();
-    await recordAuditLog(deps.orm, {
-      actor,
-      action: "admin.sync.reconcile",
-      targetType: "system",
-      targetId: "reconciler",
-      metadata: result,
-    });
-    return c.json(result);
-  });
-
-  return app;
 }

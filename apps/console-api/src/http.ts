@@ -1,0 +1,188 @@
+import { BillingError } from "@gateway/billing";
+import { GatewayError } from "@gateway/contracts";
+import { fastUuidV7 } from "@gateway/db";
+import { PaymentError } from "@gateway/payments";
+import type { SQL } from "bun";
+import type { Context } from "hono";
+import type { ContentfulStatusCode } from "hono/utils/http-status";
+import { ZodError, z } from "zod";
+import type { ConsoleEnv } from "./deps.ts";
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export const TS_ISO_FMT = 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"';
+
+export function tsIsoExpr(column: string, alias?: string): string {
+  return `to_char(${column} AT TIME ZONE 'UTC', '${TS_ISO_FMT}') AS ${alias ?? column}`;
+}
+
+export function extractPgCode(error: unknown): string | undefined {
+  for (
+    let cur: unknown = error;
+    cur && typeof cur === "object";
+    cur = (cur as { cause?: unknown }).cause
+  ) {
+    const rec = cur as Record<string, unknown>;
+    const errno = rec.errno;
+    if (typeof errno === "string" && /^[0-9A-Z]{5}$/.test(errno)) return errno;
+    const code = rec.code;
+    if (typeof code === "string" && /^[0-9A-Z]{5}$/.test(code)) return code;
+  }
+  return undefined;
+}
+
+export function extractPgConstraint(error: unknown): string | undefined {
+  for (
+    let cur: unknown = error;
+    cur && typeof cur === "object";
+    cur = (cur as { cause?: unknown }).cause
+  ) {
+    const constraint = (cur as Record<string, unknown>).constraint;
+    if (typeof constraint === "string" && constraint.length > 0) return constraint;
+  }
+  return undefined;
+}
+
+export function toStatusCode(status: number): ContentfulStatusCode {
+  if (status >= 200 && status <= 599) return status as ContentfulStatusCode;
+  return 500;
+}
+
+export function errorJson(c: Context, status: number, code: string, message: string): Response {
+  return c.json({ error: { code, message } }, toStatusCode(status));
+}
+
+export function handleConsoleError(c: Context, error: unknown): Response {
+  if (error instanceof GatewayError) {
+    return errorJson(c, error.status, error.code, error.message);
+  }
+  if (error instanceof BillingError) {
+    return errorJson(c, error.httpStatus, error.code.toLowerCase(), error.message);
+  }
+  if (error instanceof PaymentError) {
+    return errorJson(c, error.statusCode, error.code.toLowerCase(), error.message);
+  }
+  if (error instanceof ZodError) {
+    const first = error.issues[0];
+    const path = first?.path.length ? `${first.path.join(".")}: ` : "";
+    return errorJson(c, 400, "validation_error", `${path}${first?.message ?? "Invalid input"}`);
+  }
+  const pgCode = extractPgCode(error);
+  if (pgCode === "23505") {
+    const constraint = extractPgConstraint(error);
+    return errorJson(
+      c,
+      409,
+      "conflict",
+      constraint ? `Duplicate value violates ${constraint}` : "Resource already exists",
+    );
+  }
+  if (pgCode === "22P02") {
+    return errorJson(c, 400, "invalid_input", "Malformed identifier or parameter");
+  }
+  if (pgCode === "P0409") {
+    return errorJson(c, 400, "immutable_field", "Field cannot be modified after creation");
+  }
+  if (pgCode === "23503") {
+    return errorJson(c, 400, "reference_error", "Referenced resource does not exist");
+  }
+  if (pgCode === "23514") {
+    return errorJson(c, 400, "constraint_violation", "Input violates data constraint");
+  }
+  console.error(
+    JSON.stringify({
+      service: "console-api",
+      event: "unhandled_error",
+      error: error instanceof Error ? error.message : String(error),
+    }),
+  );
+  return errorJson(c, 500, "internal_error", "Internal server error");
+}
+
+export async function readRawJsonObject(c: Context): Promise<Record<string, unknown>> {
+  let raw: unknown;
+  try {
+    raw = await c.req.json();
+  } catch {
+    throw new GatewayError(400, "invalid_json", "Request body must be valid JSON");
+  }
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    throw new GatewayError(400, "invalid_json", "Request body must be a JSON object");
+  }
+  return raw as Record<string, unknown>;
+}
+
+export async function parseJsonBody<T>(c: Context, schema: z.ZodType<T>): Promise<T> {
+  let raw: unknown;
+  try {
+    raw = await c.req.json();
+  } catch {
+    throw new GatewayError(400, "invalid_json", "Request body must be valid JSON");
+  }
+  return schema.parse(raw);
+}
+
+export function parseQuery<T>(c: Context, schema: z.ZodType<T>): T {
+  const url = new URL(c.req.url);
+  const query: Record<string, string> = {};
+  for (const [key, value] of url.searchParams.entries()) {
+    query[key] = value;
+  }
+  return schema.parse(query);
+}
+
+export function requireUuid(value: string, label: string): string {
+  const trimmed = value.trim();
+  if (!UUID_RE.test(trimmed)) {
+    throw new GatewayError(400, "invalid_uuid", `Invalid UUID for ${label}`);
+  }
+  return trimmed;
+}
+
+export function getClientIp(c: Context<ConsoleEnv>): string | null {
+  const forwarded = c.req.header("x-forwarded-for")?.split(",")[0]?.trim();
+  if (forwarded) return forwarded.slice(0, 128);
+  const realIp = c.req.header("x-real-ip")?.trim();
+  if (realIp) return realIp.slice(0, 128);
+  const peer = c.get("clientIp")?.trim();
+  return peer ? peer.slice(0, 128) : null;
+}
+
+export function parseJsonField<T>(raw: T | string | null | undefined, fallback: T): T {
+  if (raw === null || raw === undefined) return fallback;
+  if (typeof raw === "string") {
+    try {
+      return JSON.parse(raw) as T;
+    } catch {
+      return fallback;
+    }
+  }
+  return raw;
+}
+
+export async function writeAuditLog(
+  sql: SQL,
+  entry: {
+    actorUserId: string | null;
+    action: string;
+    targetType: string;
+    targetId: string;
+    payload?: Record<string, unknown> | undefined;
+    ip?: string | null | undefined;
+  },
+): Promise<string> {
+  const id = fastUuidV7();
+  await sql`
+    INSERT INTO public.admin_audit_logs (id, actor_user_id, action, target_type, target_id, payload, ip)
+    VALUES (
+      ${id}::uuid,
+      ${entry.actorUserId}::uuid,
+      ${entry.action},
+      ${entry.targetType},
+      ${entry.targetId},
+      ${sql.json(entry.payload ?? {})},
+      ${entry.ip ?? null}
+    )
+  `;
+  return id;
+}

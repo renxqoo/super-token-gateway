@@ -1,0 +1,405 @@
+import {
+  capabilitiesForOperations,
+  modelCapabilities,
+  operations as allOperations,
+  type Operation,
+} from "@gateway/ai/values";
+import { hydrateOrgBalance } from "@gateway/billing";
+import {
+  GatewayError,
+  usageChargesQuerySchema,
+  walletTransactionsQuerySchema,
+  type ModelPricingRates,
+  type UsageChargeView,
+  type UsageDailyRollupView,
+  type WalletGrantView,
+  type WalletTransactionView,
+} from "@gateway/contracts";
+import type { Hono } from "hono";
+import { z } from "zod";
+import type { ConsoleDeps, ConsoleEnv } from "../deps.ts";
+import { parseJsonField, parseQuery, requireUuid, TS_ISO_FMT } from "../http.ts";
+import { createSessionMiddleware } from "../security.ts";
+import { requireOrgMember } from "./client-orgs.ts";
+
+const OPERATION_SET = new Set<string>(allOperations);
+const CAPABILITY_SET = new Set<string>(modelCapabilities);
+
+function normalizeModelCapabilities(raw: readonly string[] | null): string[] {
+  if (!raw || raw.length === 0) return capabilitiesForOperations(["chat"]);
+  const directCaps = raw.filter((item) => CAPABILITY_SET.has(item));
+  const ops = raw.filter((item): item is Operation => OPERATION_SET.has(item));
+  const derived = ops.length > 0 ? capabilitiesForOperations(ops) : [];
+  const combined = new Set([...directCaps, ...derived]);
+  return combined.size > 0 ? [...combined] : [...raw];
+}
+
+const usageSummaryQuerySchema = z
+  .object({
+    from: z.iso.date().optional(),
+    to: z.iso.date().optional(),
+    model_id: z.uuid().optional(),
+    api_key_id: z.uuid().optional(),
+  })
+  .strict()
+  .refine((q) => !q.from || !q.to || q.from <= q.to, {
+    path: ["to"],
+    message: "to date must be on or after from date",
+  });
+
+const usageExportQuerySchema = z
+  .object({
+    from: z.iso.datetime({ offset: true }),
+    to: z.iso.datetime({ offset: true }),
+  })
+  .strict();
+
+type MarketplaceModelRow = {
+  id: string;
+  public_id: string;
+  display_name: string;
+  provider_family: string;
+  capabilities: string[] | null;
+  context_window: number;
+  max_output_tokens: number;
+  enabled: boolean;
+  created_at: string;
+  pricing_version: number | null;
+  customer_rates_usd: ModelPricingRates | string | null;
+  customer_rates_points: ModelPricingRates | string | null;
+  route_count: string;
+};
+
+function defaultUtcDateRange(days: number): { from: string; to: string } {
+  const now = new Date();
+  const to = now.toISOString().slice(0, 10);
+  const from = new Date(now.getTime() - days * 86_400_000).toISOString().slice(0, 10);
+  return { from, to };
+}
+
+export function registerClientBillingRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDeps): void {
+  const requireClient = createSessionMiddleware(deps.db, deps.config, "client");
+
+  app.get("/api/v1/models", async (c) => {
+    const capabilityFilter = c.req.query("capability")?.trim();
+    const rows = await deps.db<MarketplaceModelRow[]>`
+      SELECT
+        m.id,
+        m.public_id,
+        m.display_name,
+        m.provider_family,
+        m.capabilities,
+        m.context_window,
+        m.max_output_tokens,
+        m.enabled,
+        to_char(m.created_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS created_at,
+        p.version AS pricing_version,
+        p.customer_rates_usd,
+        p.customer_rates_points,
+        coalesce(r.route_count, 0)::text AS route_count
+      FROM public.models m
+      LEFT JOIN LATERAL (
+        SELECT version, customer_rates_usd, customer_rates_points
+        FROM public.pricing_catalog
+        WHERE model_id = m.id AND effective_from <= now()
+        ORDER BY effective_from DESC, version DESC
+        LIMIT 1
+      ) p ON true
+      LEFT JOIN LATERAL (
+        SELECT count(*)::bigint AS route_count
+        FROM public.model_routes mr
+        JOIN public.channels ch ON ch.id = mr.channel_id AND ch.enabled = true
+        WHERE mr.model_id = m.id AND mr.enabled = true
+      ) r ON true
+      WHERE m.enabled = true
+      ORDER BY m.public_id ASC
+    `;
+    const items = rows
+      .map((row) => ({
+        id: row.id,
+        public_id: row.public_id,
+        display_name: row.display_name,
+        provider_family: row.provider_family,
+        capabilities: normalizeModelCapabilities(row.capabilities),
+        context_window: row.context_window,
+        max_output_tokens: row.max_output_tokens,
+        enabled: row.enabled,
+        created_at: row.created_at,
+        available_routes: Number(row.route_count),
+        pricing:
+          row.pricing_version !== null
+            ? {
+                version: row.pricing_version,
+                customer_rates_usd: parseJsonField<ModelPricingRates>(row.customer_rates_usd, {}),
+                customer_rates_points:
+                  row.customer_rates_points !== null
+                    ? parseJsonField<ModelPricingRates>(row.customer_rates_points, {})
+                    : null,
+              }
+            : null,
+      }))
+      .filter((item) => !capabilityFilter || item.capabilities.includes(capabilityFilter));
+    return c.json({ items });
+  });
+
+  app.get("/api/v1/orgs/:orgId/wallet", requireClient, async (c) => {
+    const auth = c.get("auth")!;
+    const orgId = requireUuid(c.req.param("orgId"), "orgId");
+    await requireOrgMember(deps.db, orgId, auth.user.id);
+
+    const [hydrated, redisState, walletMetaRows, grants] = await Promise.all([
+      hydrateOrgBalance(deps.db, orgId),
+      deps.quotaGuard.inspectOrgState(orgId).catch(() => null),
+      deps.db<{ updated_at: string }[]>`
+        SELECT to_char(updated_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS updated_at
+        FROM public.wallets
+        WHERE organization_id = ${orgId}::uuid
+      `,
+      deps.db<WalletGrantView[]>`
+        SELECT
+          id,
+          organization_id,
+          currency,
+          source,
+          initial_atoms::text,
+          remaining_atoms::text,
+          to_char(expires_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS expires_at,
+          to_char(expired_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS expired_at,
+          reference_id,
+          to_char(created_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS created_at
+        FROM public.wallet_grants
+        WHERE organization_id = ${orgId}::uuid
+          AND remaining_atoms > 0
+          AND (expires_at IS NULL OR expires_at > now())
+        ORDER BY expires_at ASC NULLS LAST, created_at ASC
+      `,
+    ]);
+
+    const debtAtoms = hydrated.cashAtoms < 0n ? (-hydrated.cashAtoms).toString() : "0";
+    const reservedAtoms = redisState ? redisState.reservedAtoms.toString() : "0";
+    const updatedAt = walletMetaRows[0]?.updated_at ?? new Date().toISOString();
+    return c.json({
+      organization_id: hydrated.organizationId,
+      currency: hydrated.currency,
+      cash_atoms: hydrated.cashAtoms.toString(),
+      grant_atoms: hydrated.grantAtoms.toString(),
+      grant_remaining_atoms: hydrated.grantAtoms.toString(),
+      subscription_atoms: hydrated.subscriptionAtoms.toString(),
+      subscription_remaining_atoms: hydrated.subscriptionAtoms.toString(),
+      available_atoms: hydrated.exactAvailAtoms.toString(),
+      reserved_atoms: reservedAtoms,
+      frozen_debt: hydrated.frozenDebt,
+      debt_atoms: debtAtoms,
+      balance_version: hydrated.balanceVersion.toString(),
+      updated_at: updatedAt,
+      grants,
+    });
+  });
+
+  app.get("/api/v1/orgs/:orgId/transactions", requireClient, async (c) => {
+    const auth = c.get("auth")!;
+    const orgId = requireUuid(c.req.param("orgId"), "orgId");
+    await requireOrgMember(deps.db, orgId, auth.user.id);
+    const query = parseQuery(c, walletTransactionsQuerySchema);
+
+    const rows = await deps.db<
+      (Omit<WalletTransactionView, "grant_breakdown"> & {
+        grant_breakdown: WalletTransactionView["grant_breakdown"] | string;
+      })[]
+    >`
+      SELECT
+        id,
+        organization_id,
+        idempotency_key,
+        kind,
+        currency,
+        sub_delta_atoms::text,
+        grant_delta_atoms::text,
+        cash_delta_atoms::text,
+        grant_breakdown,
+        subscription_id,
+        reference_type,
+        reference_id,
+        balance_version::text,
+        to_char(created_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS created_at
+      FROM public.wallet_transactions
+      WHERE organization_id = ${orgId}::uuid
+        AND (${query.kind ?? null}::text IS NULL OR kind = ${query.kind ?? null}::text)
+        AND (
+          ${query.before_created_at ?? null}::timestamptz IS NULL
+          OR (created_at, id) < (${query.before_created_at ?? null}::timestamptz, ${query.before_id ?? null}::uuid)
+        )
+      ORDER BY created_at DESC, id DESC
+      LIMIT ${query.limit + 1}
+    `;
+
+    const hasMore = rows.length > query.limit;
+    const items: WalletTransactionView[] = rows.slice(0, query.limit).map((row) => ({
+      ...row,
+      grant_breakdown: parseJsonField(row.grant_breakdown, []),
+    }));
+    const last = items.at(-1);
+    return c.json({
+      items,
+      next_cursor:
+        hasMore && last ? { before_created_at: last.created_at, before_id: last.id } : null,
+    });
+  });
+
+  app.get("/api/v1/orgs/:orgId/usage", requireClient, async (c) => {
+    const auth = c.get("auth")!;
+    const orgId = requireUuid(c.req.param("orgId"), "orgId");
+    await requireOrgMember(deps.db, orgId, auth.user.id);
+    const query = parseQuery(c, usageChargesQuerySchema);
+
+    const nowMs = Date.now();
+    const toIso = query.to ?? new Date(nowMs).toISOString();
+    const fromIso = query.from ?? new Date(Date.parse(toIso) - 30 * 86_400_000).toISOString();
+    const fromMs = Date.parse(fromIso);
+    const toMs = Date.parse(toIso);
+    if (fromMs > toMs) {
+      throw new GatewayError(400, "invalid_date_range", "from must not exceed to");
+    }
+    if (toMs - fromMs > 93 * 86_400_000) {
+      throw new GatewayError(400, "invalid_date_range", "Usage query range cannot exceed 93 days");
+    }
+
+    const rows = await deps.db<UsageChargeView[]>`
+      SELECT
+        id,
+        request_id,
+        to_char(created_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS created_at,
+        organization_id,
+        api_key_id,
+        model_id,
+        channel_id,
+        channel_key_id,
+        operation,
+        status,
+        input_tokens::text,
+        output_tokens::text,
+        cache_read_tokens::text,
+        cache_write_5m_tokens::text,
+        cache_write_1h_tokens::text,
+        reasoning_tokens::text,
+        media_units::text,
+        customer_currency,
+        customer_cost_atoms::text,
+        sub_deducted_atoms::text,
+        grant_deducted_atoms::text,
+        cash_deducted_atoms::text,
+        refunded_atoms::text,
+        supplier_cost_usd_atoms::text,
+        fx_rate_snapshot::text,
+        latency_ms,
+        ttft_ms,
+        error_code
+      FROM public.usage_charges
+      WHERE organization_id = ${orgId}::uuid
+        AND created_at >= ${fromIso}::timestamptz
+        AND created_at <= ${toIso}::timestamptz
+        AND (${query.model_id ?? null}::uuid IS NULL OR model_id = ${query.model_id ?? null}::uuid)
+        AND (${query.api_key_id ?? null}::uuid IS NULL OR api_key_id = ${query.api_key_id ?? null}::uuid)
+        AND (${query.status ?? null}::text IS NULL OR status = ${query.status ?? null}::text)
+        AND (
+          ${query.before_created_at ?? null}::timestamptz IS NULL
+          OR (created_at, id) < (${query.before_created_at ?? null}::timestamptz, ${query.before_id ?? null}::uuid)
+        )
+      ORDER BY created_at DESC, id DESC
+      LIMIT ${query.limit + 1}
+    `;
+
+    const hasMore = rows.length > query.limit;
+    const items = rows.slice(0, query.limit);
+    const last = items.at(-1);
+    return c.json({
+      items,
+      next_cursor:
+        hasMore && last ? { before_created_at: last.created_at, before_id: last.id } : null,
+    });
+  });
+
+  app.get("/api/v1/orgs/:orgId/usage/summary", requireClient, async (c) => {
+    const auth = c.get("auth")!;
+    const orgId = requireUuid(c.req.param("orgId"), "orgId");
+    await requireOrgMember(deps.db, orgId, auth.user.id);
+    const query = parseQuery(c, usageSummaryQuerySchema);
+    const defaults = defaultUtcDateRange(30);
+    const from = query.from ?? defaults.from;
+    const to = query.to ?? defaults.to;
+
+    const rows = await deps.db<UsageDailyRollupView[]>`
+      SELECT
+        to_char(day, 'YYYY-MM-DD') AS day,
+        organization_id,
+        api_key_id,
+        model_id,
+        channel_id,
+        customer_currency,
+        request_count::text,
+        error_count::text,
+        input_tokens::text,
+        output_tokens::text,
+        cache_read_tokens::text,
+        reasoning_tokens::text,
+        customer_cost_atoms::text,
+        refunded_atoms::text,
+        supplier_cost_usd_atoms::text
+      FROM public.usage_daily_rollups
+      WHERE organization_id = ${orgId}::uuid
+        AND day >= ${from}::date
+        AND day <= ${to}::date
+        AND (${query.model_id ?? null}::uuid IS NULL OR model_id = ${query.model_id ?? null}::uuid)
+        AND (${query.api_key_id ?? null}::uuid IS NULL OR api_key_id = ${query.api_key_id ?? null}::uuid)
+      ORDER BY day DESC, model_id ASC
+    `;
+
+    let requestCount = 0n;
+    let errorCount = 0n;
+    let inputTokens = 0n;
+    let outputTokens = 0n;
+    let customerCostAtoms = 0n;
+    let refundedAtoms = 0n;
+    for (const row of rows) {
+      requestCount += BigInt(row.request_count);
+      errorCount += BigInt(row.error_count);
+      inputTokens += BigInt(row.input_tokens);
+      outputTokens += BigInt(row.output_tokens);
+      customerCostAtoms += BigInt(row.customer_cost_atoms);
+      refundedAtoms += BigInt(row.refunded_atoms);
+    }
+    return c.json({
+      from,
+      to,
+      items: rows,
+      totals: {
+        request_count: requestCount.toString(),
+        error_count: errorCount.toString(),
+        input_tokens: inputTokens.toString(),
+        output_tokens: outputTokens.toString(),
+        customer_cost_atoms: customerCostAtoms.toString(),
+        refunded_atoms: refundedAtoms.toString(),
+        net_cost_atoms: (customerCostAtoms - refundedAtoms).toString(),
+      },
+    });
+  });
+
+  app.get("/api/v1/orgs/:orgId/usage/export.csv", requireClient, async (c) => {
+    const auth = c.get("auth")!;
+    const orgId = requireUuid(c.req.param("orgId"), "orgId");
+    await requireOrgMember(deps.db, orgId, auth.user.id);
+    const query = parseQuery(c, usageExportQuerySchema);
+    const csv = await deps.payments.exportUsageChargesCsv({
+      organizationId: orgId,
+      from: query.from,
+      to: query.to,
+    });
+    return new Response(csv, {
+      status: 200,
+      headers: {
+        "content-type": "text/csv; charset=utf-8",
+        "content-disposition": `attachment; filename="usage-${orgId}.csv"`,
+      },
+    });
+  });
+}

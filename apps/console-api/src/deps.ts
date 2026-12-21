@@ -1,0 +1,253 @@
+import { randomBytes } from "node:crypto";
+import {
+  createMemoryQuotaGuard,
+  createRedisQuotaGuard,
+  grantCredit,
+  type QuotaGuard,
+} from "@gateway/billing";
+import type { AuthSessionResponse, AuthUserView } from "@gateway/contracts";
+type AuthSessionInfo = AuthSessionResponse["session"];
+import { createDbPool, fastUuidV7, type OrganizationKind } from "@gateway/db";
+import type { SettlementCurrency } from "@gateway/kernel";
+import {
+  createAlipayAdapter,
+  createEpayAdapter,
+  createPaymentsService,
+  createStripeAdapter,
+  createWechatAdapter,
+  type PaymentAdapter,
+  type PaymentsService,
+} from "@gateway/payments";
+import type { SQL } from "bun";
+import type { ConsoleConfig } from "./config.ts";
+import { parseJsonField } from "./http.ts";
+import { createOAuthStateStore, type OAuthFetchFn, type OAuthStateStore } from "./oauth.ts";
+import { createGatewayInvalidator, type GatewayInvalidator } from "./security.ts";
+
+export type AuthContext = {
+  readonly user: AuthUserView;
+  readonly session: AuthSessionInfo;
+};
+
+export type ConsoleEnv = {
+  Variables: {
+    auth?: AuthContext | undefined;
+    clientIp?: string | undefined;
+  };
+};
+
+export type ConsoleMetrics = {
+  clientRequests: number;
+  adminRequests: number;
+  webhookRequests: number;
+  oauthLogins: number;
+  renderPrometheus(): string;
+};
+
+export function createConsoleMetrics(): ConsoleMetrics {
+  const metrics: ConsoleMetrics = {
+    clientRequests: 0,
+    adminRequests: 0,
+    webhookRequests: 0,
+    oauthLogins: 0,
+    renderPrometheus() {
+      return [
+        "# HELP stg_console_client_requests_total Total client API requests.",
+        "# TYPE stg_console_client_requests_total counter",
+        `stg_console_client_requests_total ${metrics.clientRequests}`,
+        "# HELP stg_console_admin_requests_total Total admin API requests.",
+        "# TYPE stg_console_admin_requests_total counter",
+        `stg_console_admin_requests_total ${metrics.adminRequests}`,
+        "# HELP stg_console_webhook_requests_total Total payment webhook requests.",
+        "# TYPE stg_console_webhook_requests_total counter",
+        `stg_console_webhook_requests_total ${metrics.webhookRequests}`,
+        "# HELP stg_console_oauth_logins_total Total completed OAuth logins.",
+        "# TYPE stg_console_oauth_logins_total counter",
+        `stg_console_oauth_logins_total ${metrics.oauthLogins}`,
+        "",
+      ].join("\n");
+    },
+  };
+  return metrics;
+}
+
+export type ConsoleDeps = {
+  readonly config: ConsoleConfig;
+  readonly db: SQL;
+  readonly ownsDb: boolean;
+  readonly quotaGuard: QuotaGuard;
+  readonly ownsQuotaGuard: boolean;
+  readonly invalidator: GatewayInvalidator;
+  readonly payments: PaymentsService;
+  readonly oauthStateStore: OAuthStateStore;
+  readonly oauthFetch?: OAuthFetchFn | undefined;
+  readonly playgroundFetch?: typeof fetch | undefined;
+  readonly metrics: ConsoleMetrics;
+};
+
+export type CreateConsoleDepsOptions = {
+  readonly config: ConsoleConfig;
+  readonly db?: SQL | undefined;
+  readonly quotaGuard?: QuotaGuard | undefined;
+  readonly paymentAdapters?:
+    Readonly<Partial<Record<"stripe" | "alipay" | "wechat" | "epay", PaymentAdapter>>> | undefined;
+  readonly oauthFetch?: OAuthFetchFn | undefined;
+  readonly playgroundFetch?: typeof fetch | undefined;
+};
+
+export function createConsoleDeps(options: CreateConsoleDepsOptions): ConsoleDeps {
+  const { config } = options;
+  const ownsDb = !options.db;
+  const db =
+    options.db ?? createDbPool(config.databaseUrl, "console", { max: config.dbMaxConnections });
+  const ownsQuotaGuard = !options.quotaGuard;
+  const quotaGuard =
+    options.quotaGuard ??
+    (config.redisUrl
+      ? createRedisQuotaGuard(config.redisUrl, { keyPrefix: config.redisKeyPrefix })
+      : createMemoryQuotaGuard());
+  const invalidator = createGatewayInvalidator({
+    quotaGuard,
+    redisUrl: config.redisUrl,
+    redisKeyPrefix: config.redisKeyPrefix,
+  });
+
+  const adapters: Partial<Record<"stripe" | "alipay" | "wechat" | "epay", PaymentAdapter>> = {
+    ...(config.payments.stripe ? { stripe: createStripeAdapter(config.payments.stripe) } : {}),
+    ...(config.payments.alipay ? { alipay: createAlipayAdapter(config.payments.alipay) } : {}),
+    ...(config.payments.wechat ? { wechat: createWechatAdapter(config.payments.wechat) } : {}),
+    ...(config.payments.epay ? { epay: createEpayAdapter(config.payments.epay) } : {}),
+    ...options.paymentAdapters,
+  };
+  const payments = createPaymentsService({ db, quotaGuard, adapters });
+  const oauthStateStore = createOAuthStateStore({
+    redisUrl: config.redisUrl,
+    redisKeyPrefix: config.redisKeyPrefix,
+  });
+  const metrics = createConsoleMetrics();
+
+  return {
+    config,
+    db,
+    ownsDb,
+    quotaGuard,
+    ownsQuotaGuard,
+    invalidator,
+    payments,
+    oauthStateStore,
+    oauthFetch: options.oauthFetch,
+    playgroundFetch: options.playgroundFetch,
+    metrics,
+  };
+}
+
+export function generateReferralCode(): string {
+  const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+  const bytes = randomBytes(8);
+  let out = "REF";
+  for (const byte of bytes) {
+    out += alphabet[byte % alphabet.length]!;
+  }
+  return out;
+}
+
+export function generateOrganizationSlug(name: string): string {
+  const base = name
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 40);
+  const suffix = randomBytes(4).toString("hex");
+  return base.length >= 2 ? `${base}-${suffix}` : `org-${suffix}`;
+}
+
+export async function readDefaultSettlementCurrency(sql: SQL): Promise<SettlementCurrency> {
+  const [row] = await sql<{ value: unknown }[]>`
+    SELECT value FROM public.platform_settings WHERE key = 'default_settlement_currency'
+  `;
+  const val = parseJsonField<unknown>(row?.value, "USD");
+  return val === "POINTS" ? "POINTS" : "USD";
+}
+
+export async function readSignupBonusAtoms(
+  sql: SQL,
+  currency: SettlementCurrency,
+): Promise<bigint> {
+  const key = currency === "POINTS" ? "signup_bonus_points_atoms" : "signup_bonus_usd_atoms";
+  const [row] = await sql<{ value: unknown }[]>`
+    SELECT value FROM public.platform_settings WHERE key = ${key}
+  `;
+  const val = parseJsonField<unknown>(row?.value, 0);
+  if (typeof val === "number" && Number.isInteger(val) && val > 0) return BigInt(val);
+  if (typeof val === "string" && /^[1-9][0-9]*$/.test(val.trim())) return BigInt(val.trim());
+  return 0n;
+}
+
+export async function resolveReferralOrgId(
+  sql: SQL,
+  referralCode: string | undefined,
+): Promise<string | null> {
+  if (!referralCode) return null;
+  const trimmed = referralCode.trim();
+  if (!trimmed) return null;
+  const [row] = await sql<{ id: string }[]>`
+    SELECT id FROM public.organizations WHERE referral_code = ${trimmed} AND disabled = false
+  `;
+  return row?.id ?? null;
+}
+
+export async function createOrgWithWalletInTx(
+  tx: SQL,
+  input: {
+    readonly ownerUserId: string;
+    readonly name: string;
+    readonly slug?: string | undefined;
+    readonly kind: OrganizationKind;
+    readonly settlementCurrency: SettlementCurrency;
+    readonly referredByOrgId?: string | null | undefined;
+  },
+): Promise<{ readonly id: string; readonly slug: string; readonly referralCode: string }> {
+  const id = fastUuidV7();
+  const slug = input.slug ?? generateOrganizationSlug(input.name);
+  const referralCode = generateReferralCode();
+  await tx`
+    INSERT INTO public.organizations (
+      id, name, slug, kind, settlement_currency, referral_code, referred_by_org_id
+    )
+    VALUES (
+      ${id}::uuid,
+      ${input.name},
+      ${slug},
+      ${input.kind},
+      ${input.settlementCurrency},
+      ${referralCode},
+      ${input.referredByOrgId ?? null}::uuid
+    )
+  `;
+  await tx`
+    INSERT INTO public.org_members (organization_id, user_id, role)
+    VALUES (${id}::uuid, ${input.ownerUserId}::uuid, 'OWNER')
+  `;
+  await tx`
+    INSERT INTO public.wallets (organization_id, currency)
+    VALUES (${id}::uuid, ${input.settlementCurrency})
+  `;
+  return { id, slug, referralCode };
+}
+
+export async function maybeApplySignupBonus(
+  deps: ConsoleDeps,
+  organizationId: string,
+  currency: SettlementCurrency,
+): Promise<void> {
+  const bonus = await readSignupBonusAtoms(deps.db, currency);
+  if (bonus <= 0n) return;
+  await grantCredit(deps.db, deps.quotaGuard, {
+    organizationId,
+    source: "SIGNUP_BONUS",
+    amountAtoms: bonus,
+    idempotencyKey: `signup_bonus:${organizationId}`,
+    referenceType: "signup_bonus",
+    referenceId: organizationId,
+  });
+}

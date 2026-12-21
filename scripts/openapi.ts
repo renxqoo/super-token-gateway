@@ -1,35 +1,41 @@
-import { z } from "zod";
-import {
-  ENTERPRISE_MEMBER_QUOTA_QUERY_PATH,
-  SUPPLIER_BALANCE_QUERY_PATH,
-  enterpriseMemberQuotaResponseSchema,
-  providerBalanceResponseSchema,
-  supplierBalanceAccountIdsSchema,
-  supplierBalanceQueryResponseSchema,
-} from "@gateway/contracts";
-import { SCHEMA_VERSION } from "@gateway/ledger";
 import { fileURLToPath } from "node:url";
-import { createGatewayRuntime } from "../apps/gateway/src/app.ts";
-import { loadConfigFromEnv } from "../apps/gateway/src/config.ts";
+import { createMemoryQuotaGuard } from "@gateway/billing";
+import { geminiModelRoutePrefixes, publicInferencePaths } from "@gateway/contracts";
+import { createDbPool, SCHEMA_VERSION } from "@gateway/db";
+import { createConsoleApps, loadConsoleConfig } from "../apps/console-api/src/index.ts";
+import { createGatewayApp, loadGatewayConfig } from "../apps/gateway/src/index.ts";
 
-const { publicApp, internalApp, internalRequestBodies, internalRouteRoles, close } =
-  createGatewayRuntime({
-    config: loadConfigFromEnv(
-      {
-        GATEWAY_MODE: "gateway",
-        DATABASE_URL: "postgres://openapi@127.0.0.1:1/openapi",
-        KEY_PEPPER: "openapi-generation-only",
-        INTERNAL_AUTH_FILE: fileURLToPath(
-          new URL("../tests/fixtures/internal-auth.json", import.meta.url),
-        ),
-        ENCRYPTION_KEY: "0".repeat(64),
-      },
-      [],
-    ),
-    wasmExecutor: null,
-  });
+type SurfaceName = "gateway" | "client" | "admin";
 
-const bearerAuth = { type: "http", scheme: "bearer" };
+const DUMMY_DATABASE_URL = "postgres://openapi@127.0.0.1:1/openapi";
+const DUMMY_ENCRYPTION_KEYS = `v1:${"0".repeat(64)}`;
+const DUMMY_KEY_PEPPER = "openapi-generation-only";
+
+const db = createDbPool(DUMMY_DATABASE_URL, "console", { max: 1 });
+const quotaGuard = createMemoryQuotaGuard();
+
+const gateway = createGatewayApp({
+  db,
+  quotaGuard,
+  config: loadGatewayConfig({
+    DATABASE_URL: DUMMY_DATABASE_URL,
+    ENCRYPTION_KEYS: DUMMY_ENCRYPTION_KEYS,
+    KEY_PEPPER: DUMMY_KEY_PEPPER,
+  }),
+});
+
+const consoleApps = createConsoleApps({
+  db,
+  quotaGuard,
+  config: loadConsoleConfig({
+    DATABASE_URL: DUMMY_DATABASE_URL,
+    ENCRYPTION_KEYS: DUMMY_ENCRYPTION_KEYS,
+    KEY_PEPPER: DUMMY_KEY_PEPPER,
+    CLIENT_ORIGIN: "https://app.example.com",
+    ADMIN_ORIGIN: "https://admin.example.com",
+  }),
+});
+
 const jsonObject = { type: "object", additionalProperties: true };
 const errorSchema = {
   type: "object",
@@ -43,407 +49,264 @@ const errorSchema = {
   },
 };
 const jsonError = {
-  description: "Gateway error",
+  description: "API error response",
   content: { "application/json": { schema: errorSchema } },
 };
-const multipartPaths = new Set([
-  "/v1/images/edits",
-  "/v1/audio/transcriptions",
-  "/v1/audio/translations",
-  "/v1/files",
-]);
-const queryParameters: Record<string, string[]> = {
-  "/internal/v1/upstream-accounts/:accountId/provider-balance": ["channel_id"],
-  "/internal/v1/catalog/inventory": ["known_stamp", "stamp_only"],
-  "/v1/generation": ["id"],
-  "/v1/videos": ["status", "limit", "offset"],
-  "/internal/v1/request-logs": [
-    "limit",
-    "request_id",
-    "billing_account_id",
-    "enterprise_member_id",
-    "model",
-    "channel",
-    "channel_id",
-    "failure_kind",
-    "failed_channel_id",
-    "outcome",
-    "before_started_at",
-    "before_request_id",
-  ],
-  "/internal/v1/health/channels": ["include_all"],
-  "/internal/v1/health/channels/summary": ["window", "channel_id", "model", "node_id"],
-  "/internal/v1/health/channels/timeseries": [
-    "from",
-    "to",
-    "window",
-    "granularity",
-    "channel_id",
-    "model",
-    "node_id",
-  ],
-  "/internal/v1/health/channels/events": [
-    "channel_id",
-    "event_type",
-    "severity",
-    "limit",
-    "before_occurred_at",
-    "before_id",
-  ],
-  "/internal/v1/plugins": ["capability"],
-  "/internal/v1/plugins/builtins": ["capability"],
-  "/internal/v1/releases": ["kind", "model_name", "limit", "offset"],
-  "/internal/v1/pricing-overrides": ["billing_account_id"],
-  "/internal/v1/wallet-transfers": ["reference", "limit", "offset"],
-  "/internal/v1/wallets/:billingAccountId/transfer-balance": ["currency"],
-  "/internal/v1/wallets/:billingAccountId": ["currency"],
-  "/internal/v1/upstream-accounts/:accountId/balance": ["currency"],
-  "/internal/v1/charges": [
-    "billing_account_id",
-    "api_key_id",
-    "request_id",
-    "member_id",
-    "outcome",
-    "from",
-    "to",
-    "limit",
-    "offset",
-    "pagination",
-    "before_created_at",
-    "before_id",
-    "include_settlement_basis",
-  ],
-  "/internal/v1/async-tasks": [
-    "billing_account_id",
-    "status",
-    "refund_eligibility",
-    "limit",
-    "offset",
-  ],
-  "/internal/v1/reconciliation/cases": [
-    "limit",
-    "offset",
-    "min_age_days",
-    "filter",
-    "billing_account_id",
-    "account_id",
-    "channel_id",
-    "request_id",
-  ],
-  "/internal/v1/ledger-entries": [
-    "side",
-    "entity_id",
-    "journal_id",
-    "request_id",
-    "kind",
-    "from",
-    "to",
-    "limit",
-    "offset",
-    "pagination",
-    "before_created_at",
-    "before_journal_id",
-    "before_ordinal",
-  ],
-  "/internal/v1/holds": ["state", "billing_account_id", "limit", "offset"],
-  "/internal/v1/funding-operations": [
-    "side",
-    "entity_id",
-    "billing_account_id",
-    "account_id",
-    "kind",
-    "currency",
-    "from",
-    "to",
-    "limit",
-    "offset",
-    "pagination",
-    "before_created_at",
-    "before_id",
-  ],
-  "/internal/v1/finance/summary": ["billing_account_id", "currency", "from", "to"],
-  "/internal/v1/finance/statements/suppliers": ["account_id", "currency", "from", "to"],
-  "/internal/v1/finance/statements/customers": [
-    "billing_account_id",
-    "currency",
-    "from",
-    "to",
-    "limit",
-    "offset",
-    "order",
-  ],
-  "/internal/v1/console/billing-accounts/:billingAccountId/enterprise/balance": [
-    "member_id",
-    "self_member_id",
-  ],
-  "/internal/v1/console/billing-accounts/:billingAccountId/enterprise/allocations/operations/:operationId":
-    ["member_id"],
-  "/internal/v1/console/enterprise-overruns": [
-    "billing_account_id",
-    "from",
-    "to",
-    "limit",
-    "offset",
-  ],
-};
 
-const paths: Record<string, Record<string, unknown>> = {};
-try {
-  for (const [listener, routes] of [
-    ["public", publicApp.routes],
-    ["internal", internalApp.routes],
-  ] as const) {
-    for (const { method, path } of routes) {
-      if (method === "ALL" || path.endsWith("*")) continue;
-      const internal = listener === "internal";
-      const taskStatusPath = path.startsWith("/v1/videos/:taskId");
-      const videoPoll = taskStatusPath && method === "GET";
-      const videoCancel = taskStatusPath && method === "POST";
-      const inference =
-        !internal &&
-        method === "POST" &&
-        !taskStatusPath &&
-        path !== "/v1/messages/count_tokens" &&
-        path !== "/v1/responses/input_tokens";
-      const publicMetadataPaths = new Set([
-        "/v1/models",
-        "/v1/models/:model",
-        "/v1/key",
-        "/v1/credits",
-        "/v1/generation",
-        "/v1/generations/:id",
-        "/v1/messages/count_tokens",
-        "/v1/responses/input_tokens",
-      ]);
-      const apiKeyRequired =
-        inference ||
-        publicMetadataPaths.has(path) ||
-        taskStatusPath ||
-        (path === "/v1/videos" && method === "GET");
-      const security: Record<string, string[]>[] = [];
-      if (internal) security.push({ internalBearer: [] });
-      if (apiKeyRequired) security.push({ billingAccountBearer: [] });
-      if (
-        path === "/v1/messages" ||
-        path === "/v1/messages/count_tokens" ||
-        path === "/v1/models" ||
-        path === "/v1/models/:model"
-      )
-        security.push({ anthropicKey: [] });
-      if (
-        path === "/v1beta/models/:action" ||
-        path === "/v1/models" ||
-        path === "/v1/models/:model"
-      ) {
-        security.push({ geminiHeaderKey: [] }, { geminiQueryKey: [] });
-      }
-      const parameters: Record<string, unknown>[] = [...path.matchAll(/:([\w]+)/g)].map(
-        ([, name]) => ({
-          name,
-          in: "path",
-          required: true,
-          schema:
-            name?.endsWith("Id") && name !== "taskId"
-              ? { type: "string", format: "uuid" }
-              : { type: "string" },
-          ...(name === "action"
-            ? {
-                description:
-                  "MODEL:generateContent, MODEL:streamGenerateContent, or MODEL:countTokens",
-              }
-            : {}),
-        }),
-      );
-      if (inference) {
-        parameters.push({
-          name: "Idempotency-Key",
-          in: "header",
-          required: false,
-          schema: { type: "string" },
-        });
-      }
-      if (method === "GET") {
-        for (const name of queryParameters[path] ?? []) {
-          parameters.push({
-            name,
-            in: "query",
-            required:
-              path === "/internal/v1/upstream-accounts/:accountId/provider-balance" ||
-              (path === "/internal/v1/wallets/:billingAccountId/transfer-balance" &&
-                name === "currency"),
-            schema: name.endsWith("_id") ? { type: "string", format: "uuid" } : { type: "string" },
-          });
-        }
-      }
-      if (path === SUPPLIER_BALANCE_QUERY_PATH && method === "GET") {
-        const { $schema: _schema, ...schema } = z.toJSONSchema(supplierBalanceAccountIdsSchema);
-        parameters.push({
-          name: "account_ids",
-          in: "query",
-          required: true,
-          style: "form",
-          explode: false,
-          schema,
-        });
-      }
-      const jsonBody = internalRequestBodies.get(`${method} ${path}`);
-      const role = internalRouteRoles.get(`${method} ${path}`);
-      if (internal && !role) throw new Error(`Missing authorization role for ${method} ${path}`);
-      if (internal && method !== "GET" && !jsonBody) {
-        throw new Error(`Missing request schema for ${method} ${path}`);
-      }
-      const requestContent: Record<string, unknown> = {};
-      if (jsonBody) {
-        const schema = z.toJSONSchema(jsonBody.schema, { io: "input" });
-        delete schema.$schema;
-        requestContent["application/json"] = { schema };
-      }
-      if (inference) {
-        requestContent["application/json"] = {
-          schema: {
-            ...jsonObject,
-            ...(path !== "/v1beta/models/:action"
-              ? { required: ["model"], properties: { model: { type: "string" } } }
-              : {}),
-          },
-        };
-      }
+const inferencePathSet = new Set<string>(Object.values(publicInferencePaths));
+const multipartPaths = new Set<string>([
+  publicInferencePaths.image_edits,
+  publicInferencePaths.transcription,
+  publicInferencePaths.translation,
+  publicInferencePaths.files,
+]);
+const publicClientRoutes = new Set<string>([
+  "POST /api/v1/auth/register",
+  "POST /api/v1/auth/login",
+  "GET /api/v1/auth/oauth/providers",
+  "GET /api/v1/auth/oauth/:provider/start",
+  "GET /api/v1/auth/oauth/:provider/callback",
+  "GET /api/v1/models",
+  "GET /api/v1/plans",
+  "POST /api/v1/webhooks/payments/:provider",
+]);
+const publicAdminRoutes = new Set<string>([
+  "POST /admin/v1/auth/login",
+  "GET /admin/v1/quickstart/status",
+  "POST /admin/v1/quickstart/bootstrap",
+]);
+const csvPaths = new Set<string>([
+  "/api/v1/orgs/:orgId/usage/export.csv",
+  "/api/v1/orgs/:orgId/invoices/export.csv",
+]);
+const redirectPaths = new Set<string>([
+  "/api/v1/auth/oauth/:provider/start",
+  "/api/v1/auth/oauth/:provider/callback",
+]);
+
+function normalizeOpenApiPath(rawPath: string): string {
+  return rawPath.replace(/:([\w]+)(?:\{[^}]+\})?/g, "{$1}");
+}
+
+function extractPathParams(rawPath: string): Record<string, unknown>[] {
+  const params: Record<string, unknown>[] = [];
+  for (const match of rawPath.matchAll(/:([\w]+)(?:\{[^}]+\})?/g)) {
+    const name = match[1]!;
+    params.push({
+      name,
+      in: "path",
+      required: true,
+      schema:
+        name.endsWith("Id") && name !== "taskId"
+          ? { type: "string", format: "uuid" }
+          : { type: "string" },
+    });
+  }
+  return params;
+}
+
+function isInferenceRoute(surface: SurfaceName, method: string, path: string): boolean {
+  if (surface !== "gateway" || method !== "POST") return false;
+  if (inferencePathSet.has(path)) return true;
+  return geminiModelRoutePrefixes.some((prefix) => path === `${prefix}:action`);
+}
+
+function resolveSecurity(
+  surface: SurfaceName,
+  method: string,
+  path: string,
+): Record<string, string[]>[] {
+  if (path === "/livez" || path === "/readyz" || path === "/metrics") return [];
+  const routeKey = `${method} ${path}`;
+  if (surface === "client") {
+    return publicClientRoutes.has(routeKey) ? [] : [{ clientSessionCookie: [] }];
+  }
+  if (surface === "admin") {
+    return publicAdminRoutes.has(routeKey) ? [] : [{ adminSessionCookie: [] }];
+  }
+  const schemes: Record<string, string[]>[] = [{ apiKeyBearer: [] }];
+  if (
+    path === publicInferencePaths.messages ||
+    path === `${publicInferencePaths.messages}/count_tokens` ||
+    path === "/v1/models" ||
+    path.startsWith("/v1/models/:id")
+  ) {
+    schemes.push({ anthropicKey: [] });
+  }
+  if (
+    geminiModelRoutePrefixes.some((prefix) => path.startsWith(prefix)) ||
+    path === "/v1/models" ||
+    path.startsWith("/v1/models/:id")
+  ) {
+    schemes.push({ geminiHeaderKey: [] }, { geminiQueryKey: [] });
+  }
+  return schemes;
+}
+
+function buildOperation(
+  surface: SurfaceName,
+  method: string,
+  path: string,
+): Record<string, unknown> {
+  const inference = isInferenceRoute(surface, method, path);
+  const security = resolveSecurity(surface, method, path);
+  const parameters = extractPathParams(path);
+
+  const requestContent: Record<string, unknown> = {};
+  if (method === "POST" || method === "PATCH" || method === "PUT") {
+    if (path === "/api/v1/webhooks/payments/:provider") {
+      requestContent["application/json"] = { schema: jsonObject };
+      requestContent["application/x-www-form-urlencoded"] = { schema: { type: "string" } };
+    } else {
+      requestContent["application/json"] = { schema: jsonObject };
       if (multipartPaths.has(path)) {
         requestContent["multipart/form-data"] = { schema: jsonObject };
       }
-      let responseSchema = {};
-      if (path === SUPPLIER_BALANCE_QUERY_PATH && method === "GET") {
-        const { $schema: _schema, ...schema } = z.toJSONSchema(supplierBalanceQueryResponseSchema);
-        responseSchema = schema;
-      } else if (
-        path === "/internal/v1/upstream-accounts/:accountId/provider-balance" &&
-        method === "GET"
-      ) {
-        const { $schema: _schema, ...schema } = z.toJSONSchema(
-          providerBalanceResponseSchema.extend({ config_revision: z.number().int().positive() }),
-        );
-        responseSchema = schema;
-      } else if (path === ENTERPRISE_MEMBER_QUOTA_QUERY_PATH && method === "POST") {
-        const { $schema: _schema, ...schema } = z.toJSONSchema(enterpriseMemberQuotaResponseSchema);
-        responseSchema = schema;
-      }
-      const responseContent: Record<string, unknown> =
-        path === "/metrics"
-          ? { "text/plain": { schema: { type: "string" } } }
-          : { "application/json": { schema: responseSchema } };
-      if (inference) {
-        responseContent["text/event-stream"] = { schema: { type: "string" } };
-        responseContent["*/*"] = { schema: { type: "string", format: "binary" } };
-      }
-      const openapiPath = path.replace(/:([\w]+)/g, "{$1}");
-      (paths[openapiPath] ??= {})[method.toLowerCase()] = {
-        "x-stg-listener": listener,
-        ...(path === "/metrics" ? { "x-stg-production-listener": "internal" } : {}),
-        ...(role ? { "x-stg-role": role } : {}),
-        security,
-        ...(parameters.length ? { parameters } : {}),
-        ...(Object.keys(requestContent).length
-          ? { requestBody: { required: jsonBody?.required ?? true, content: requestContent } }
-          : {}),
-        responses: {
-          "200": {
-            description: videoPoll
-              ? "Current task state. A successfully queried task may be failed or cancelled."
-              : videoCancel
-                ? "Task state after local cancellation. A completed task keeps its recorded state."
-                : "Successful response",
-            content: responseContent,
-            ...(path === "/v1/chat/completions" && {
-              headers: {
-                "x-gateway-billing-status": {
-                  description: "Pending customer settlement. No final cost is available.",
-                  schema: { type: "string", const: "pending" },
-                },
-              },
-            }),
-          },
-          ...(inference
-            ? {
-                "409": { $ref: "#/components/responses/InferenceConflict" },
-                "502": { $ref: "#/components/responses/InferenceUpstreamFailure" },
-              }
-            : {}),
-          ...(internal || apiKeyRequired ? { default: jsonError } : {}),
-          ...(!internal && apiKeyRequired
-            ? {
-                "413": { $ref: "#/components/responses/BodyTooLarge" },
-                "415": { $ref: "#/components/responses/UnsupportedRequestEncoding" },
-                "429": { $ref: "#/components/responses/IngressRateLimited" },
-                "503": { $ref: "#/components/responses/IngressUnavailable" },
-              }
-            : {}),
-          ...(taskStatusPath ? { "404": { ...jsonError, description: "Task not found" } } : {}),
-          ...(videoPoll
-            ? {
-                "400": { ...jsonError, description: "Upstream query input was rejected" },
-                "502": { ...jsonError, description: "Upstream query or response failed" },
-                "504": { ...jsonError, description: "Upstream query timed out" },
-              }
-            : {}),
-          ...(path === "/readyz"
-            ? {
-                "503": {
-                  description: "Dependency unavailable or draining",
-                  content: responseContent,
-                },
-              }
-            : {}),
+    }
+  }
+
+  let responses: Record<string, unknown>;
+  if (redirectPaths.has(path)) {
+    responses = {
+      "302": { description: "Redirect response" },
+      default: jsonError,
+    };
+  } else if (path === "/metrics") {
+    responses = {
+      "200": {
+        description: "Prometheus metrics exposition",
+        content: { "text/plain": { schema: { type: "string" } } },
+      },
+    };
+  } else if (csvPaths.has(path)) {
+    responses = {
+      "200": {
+        description: "CSV export stream",
+        content: { "text/csv": { schema: { type: "string" } } },
+      },
+      default: jsonError,
+    };
+  } else if (path === "/api/v1/webhooks/payments/:provider") {
+    responses = {
+      "200": {
+        description: "Provider webhook acknowledgement",
+        content: {
+          "application/json": { schema: jsonObject },
+          "text/plain": { schema: { type: "string" } },
         },
-      };
+      },
+      default: jsonError,
+    };
+  } else {
+    const responseContent: Record<string, unknown> = {
+      "application/json": { schema: jsonObject },
+    };
+    if (inference || path === "/api/v1/orgs/:orgId/playground/proxy") {
+      responseContent["text/event-stream"] = { schema: { type: "string" } };
+    }
+    responses = {
+      "200": { description: "Successful response", content: responseContent },
+      ...(path === "/readyz"
+        ? { "503": { description: "Dependency unavailable", content: responseContent } }
+        : {}),
+      ...(path !== "/livez" && path !== "/readyz" ? { default: jsonError } : {}),
+    };
+  }
+
+  const csrfRequired =
+    (surface === "client" || surface === "admin") &&
+    method !== "GET" &&
+    method !== "HEAD" &&
+    method !== "OPTIONS" &&
+    !path.startsWith("/api/v1/webhooks/payments/");
+
+  return {
+    tags: [surface],
+    "x-stg-surface": surface,
+    ...(csrfRequired ? { "x-stg-csrf": "strict-origin" } : {}),
+    security,
+    ...(parameters.length > 0 ? { parameters } : {}),
+    ...(Object.keys(requestContent).length > 0
+      ? { requestBody: { required: true, content: requestContent } }
+      : {}),
+    responses,
+  };
+}
+
+const collected = new Map<string, Map<string, Record<string, unknown>>>();
+
+try {
+  const surfaces: readonly (readonly [SurfaceName, readonly { method: string; path: string }[]])[] =
+    [
+      ["gateway", gateway.app.routes],
+      ["client", consoleApps.clientApp.routes],
+      ["admin", consoleApps.adminApp.routes],
+    ];
+
+  for (const [surface, routes] of surfaces) {
+    for (const route of routes) {
+      const method = route.method.toUpperCase();
+      if (method === "ALL" || route.path.endsWith("*")) continue;
+      const openapiPath = normalizeOpenApiPath(route.path);
+      const methodKey = method.toLowerCase();
+      let methods = collected.get(openapiPath);
+      if (!methods) {
+        methods = new Map<string, Record<string, unknown>>();
+        collected.set(openapiPath, methods);
+      }
+      const existing = methods.get(methodKey);
+      if (existing) {
+        const prev = existing["x-stg-surfaces"];
+        const surfacesList = Array.isArray(prev)
+          ? [...new Set([...(prev as string[]), surface])].sort()
+          : [...new Set([String(existing["x-stg-surface"]), surface])].sort();
+        existing["x-stg-surfaces"] = surfacesList;
+        existing.tags = surfacesList;
+      } else {
+        methods.set(methodKey, buildOperation(surface, method, route.path));
+      }
     }
   }
 } finally {
-  await close();
+  await Promise.allSettled([gateway.close(), consoleApps.close(), quotaGuard.close()]);
+  await db.close({ timeout: 1 }).catch(() => undefined);
+}
+
+const sortedPaths: Record<string, Record<string, unknown>> = {};
+for (const path of [...collected.keys()].sort()) {
+  const methodMap = collected.get(path)!;
+  const sortedMethods: Record<string, unknown> = {};
+  for (const method of [...methodMap.keys()].sort()) {
+    sortedMethods[method] = methodMap.get(method)!;
+  }
+  sortedPaths[path] = sortedMethods;
 }
 
 const spec = {
   openapi: "3.1.0",
   info: {
-    title: "Super Token Gateway",
-    version: String(SCHEMA_VERSION),
+    title: "Super Token Gateway v6",
+    version: `6.${SCHEMA_VERSION}.0`,
     description:
-      "Public and internal routes use separate listeners. Inference payloads and success responses depend on the endpoint protocol and provider adapter.",
+      "Three-surface commercial gateway API: public inference (gateway :8080), developer portal (client :8092), and operator control plane (admin :8093).",
   },
-  paths,
+  paths: sortedPaths,
   components: {
-    responses: {
-      InferenceConflict: {
-        ...jsonError,
-        description: "Idempotency conflict or replay",
-        headers: { "x-should-retry": { schema: { type: "string", const: "false" } } },
-      },
-      InferenceUpstreamFailure: {
-        ...jsonError,
-        description:
-          "Upstream request or metering failed. Do not repeat an operation when x-should-retry is false.",
-        headers: { "x-should-retry": { schema: { type: "string", const: "false" } } },
-      },
-      BodyTooLarge: { description: "The request exceeds the configured body size limit" },
-      UnsupportedRequestEncoding: {
-        description: "Unsupported request Content-Encoding",
-        headers: { "Accept-Encoding": { schema: { type: "string", const: "identity" } } },
-      },
-      IngressRateLimited: {
-        description: "The IP, billing account, or upstream request quota is exhausted",
-        headers: { "Retry-After": { schema: { type: "integer", minimum: 1 } } },
-      },
-      IngressUnavailable: {
-        description:
-          "An admission dependency or resource is unavailable. Inference cost limits return risk_budget_exhausted.",
-        headers: { "Retry-After": { schema: { type: "integer", minimum: 1 } } },
-      },
-    },
     securitySchemes: {
-      billingAccountBearer: bearerAuth,
-      internalBearer: bearerAuth,
+      apiKeyBearer: { type: "http", scheme: "bearer" },
       anthropicKey: { type: "apiKey", in: "header", name: "x-api-key" },
       geminiHeaderKey: { type: "apiKey", in: "header", name: "x-goog-api-key" },
       geminiQueryKey: { type: "apiKey", in: "query", name: "key" },
+      clientSessionCookie: {
+        type: "apiKey",
+        in: "cookie",
+        name: "__Host-stg_client_session",
+      },
+      adminSessionCookie: {
+        type: "apiKey",
+        in: "cookie",
+        name: "__Host-stg_admin_session",
+      },
     },
   },
 };

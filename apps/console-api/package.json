@@ -6,12 +6,14 @@
     ".": "./src/index.ts"
   },
   "dependencies": {
+    "@gateway/ai": "workspace:*",
     "@gateway/billing": "workspace:*",
     "@gateway/contracts": "workspace:*",
+    "@gateway/db": "workspace:*",
     "@gateway/kernel": "workspace:*",
-    "@gateway/ai": "workspace:*",
+    "@gateway/payments": "workspace:*",
     "@gateway/providers": "workspace:*",
-    "drizzle-orm": "0.45.4",
+    "@gateway/runtime": "workspace:*",
     "hono": "5.0.4",
     "zod": "4.6.7"
   }

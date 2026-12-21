@@ -1,59 +1,49 @@
-import { createConsoleRuntime } from "./app.ts";
-import { maybeRunConsoleTool } from "./cli-tools.ts";
-import { loadConsoleConfigFromEnv } from "./config.ts";
+import { createConsoleApps } from "./app.ts";
+import { loadConsoleConfig } from "./config.ts";
 
-if (await maybeRunConsoleTool(process.argv.slice(2))) {
-  process.exit(0);
-}
-
-const config = loadConsoleConfigFromEnv();
-const runtime = createConsoleRuntime({ config });
+const config = loadConsoleConfig();
+const consoleApps = createConsoleApps({ config });
 
 let clientServer: ReturnType<typeof Bun.serve> | null = null;
 let adminServer: ReturnType<typeof Bun.serve> | null = null;
 
 try {
-  await runtime.start();
+  await consoleApps.start();
 
   clientServer = Bun.serve({
     hostname: config.host,
-    port: config.port,
+    port: config.clientPort,
     idleTimeout: 60,
-    fetch: (req, server) => runtime.fetchClient(req, server.requestIP(req)?.address),
+    fetch: (req) => consoleApps.clientApp.fetch(req),
   });
 
   adminServer = Bun.serve({
     hostname: config.adminHost,
     port: config.adminPort,
     idleTimeout: 60,
-    fetch: (req, server) => runtime.fetchAdmin(req, server.requestIP(req)?.address),
+    fetch: (req) => consoleApps.adminApp.fetch(req),
   });
-} catch (err) {
+} catch (error) {
   await Promise.allSettled([
     clientServer ? clientServer.stop() : Promise.resolve(),
     adminServer ? adminServer.stop() : Promise.resolve(),
   ]);
-  await runtime.close(5_000);
-  throw err;
+  await consoleApps.close();
+  throw error;
 }
 
 let shuttingDown = false;
 async function shutdown(): Promise<void> {
   if (shuttingDown) return;
   shuttingDown = true;
-  const servers = [clientServer, adminServer];
   const deadline = setTimeout(() => process.exit(1), 10_000);
-  const grace = Promise.withResolvers<void>();
-  const drainTimer = setTimeout(grace.resolve, 4_000);
   try {
-    await Promise.race([
-      Promise.allSettled(servers.map((server) => server?.stop())),
-      grace.promise,
+    await Promise.allSettled([
+      clientServer ? clientServer.stop() : Promise.resolve(),
+      adminServer ? adminServer.stop() : Promise.resolve(),
     ]);
-    await Promise.allSettled(servers.map((server) => server?.stop(true)));
-    await runtime.close(5_000);
+    await consoleApps.close();
   } finally {
-    clearTimeout(drainTimer);
     clearTimeout(deadline);
   }
   process.exit(0);

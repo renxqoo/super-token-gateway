@@ -1,0 +1,417 @@
+import { grantCredit } from "@gateway/billing";
+import {
+  atomsSchema,
+  GatewayError,
+  normalizedEmailSchema,
+  quickstartBootstrapInputSchema,
+  type AuthUserView,
+  type ChannelKeyView,
+  type ChannelView,
+  type ModelRouteView,
+  type ModelView,
+} from "@gateway/contracts";
+import { fastUuidV7 } from "@gateway/db";
+import { getProviderPresetReadonly } from "@gateway/providers";
+import { encryptWithKeyring } from "@gateway/runtime";
+import type { Hono } from "hono";
+import { z } from "zod";
+import {
+  createOrgWithWalletInTx,
+  readDefaultSettlementCurrency,
+  type ConsoleDeps,
+  type ConsoleEnv,
+} from "../deps.ts";
+import { getClientIp, parseJsonBody, parseJsonField, TS_ISO_FMT, writeAuditLog } from "../http.ts";
+import {
+  appendSetCookie,
+  createSessionRecord,
+  generateApiKey,
+  hashApiKey,
+  hashPassword,
+  maskSecret,
+  resolveSessionFromRequest,
+} from "../security.ts";
+
+const QUICKSTART_BOOTSTRAP_LOCK_KEY = 88421020;
+
+const quickstartBootstrapExtendedSchema = quickstartBootstrapInputSchema
+  .extend({
+    admin_email: normalizedEmailSchema.optional(),
+    admin_password: z.string().min(8).max(128).optional(),
+    admin_name: z.string().trim().min(1).max(120).optional(),
+    initial_grant_atoms: atomsSchema.optional(),
+  })
+  .strict();
+
+type QuickstartStatusRow = {
+  has_super_admin: boolean;
+  has_channel: boolean;
+  has_model: boolean;
+};
+
+type RawChannelRow = Omit<ChannelView, "routing_policy"> & {
+  routing_policy: ChannelView["routing_policy"] | string;
+};
+
+export function registerAdminQuickstartRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDeps): void {
+  app.get("/admin/v1/quickstart/status", async (c) => {
+    const [row] = await deps.db<QuickstartStatusRow[]>`
+      SELECT
+        EXISTS (
+          SELECT 1 FROM public.users WHERE role = 'SUPER_ADMIN' AND disabled = false
+        ) AS has_super_admin,
+        EXISTS (SELECT 1 FROM public.channels WHERE enabled = true) AS has_channel,
+        EXISTS (SELECT 1 FROM public.models WHERE enabled = true) AS has_model
+    `;
+    const hasSuperAdmin = row?.has_super_admin === true;
+    const hasChannel = row?.has_channel === true;
+    const hasModel = row?.has_model === true;
+    return c.json({
+      initialized: hasSuperAdmin && hasChannel && hasModel,
+      has_super_admin: hasSuperAdmin,
+      has_channel: hasChannel,
+      has_model: hasModel,
+    });
+  });
+
+  app.post("/admin/v1/quickstart/bootstrap", async (c) => {
+    const input = await parseJsonBody(c, quickstartBootstrapExtendedSchema);
+    const preset = getProviderPresetReadonly(input.provider_preset);
+    if (!preset) {
+      throw new GatewayError(
+        400,
+        "invalid_provider_preset",
+        `Unknown preset: ${input.provider_preset}`,
+      );
+    }
+    const baseUrl = input.base_url ?? preset.default_base_url;
+    if (!baseUrl) {
+      throw new GatewayError(
+        400,
+        "missing_base_url",
+        "base_url is required for this provider preset",
+      );
+    }
+
+    const sessionCheck = await resolveSessionFromRequest({
+      db: deps.db,
+      config: deps.config,
+      audience: "admin",
+      cookieHeader: c.req.header("cookie"),
+    });
+    const passwordHash = input.admin_password ? await hashPassword(input.admin_password) : null;
+    const ip = getClientIp(c);
+    const userAgent = c.req.header("user-agent")?.slice(0, 512) ?? null;
+
+    const result = await deps.db.begin("isolation level read committed", async (tx) => {
+      await tx`SELECT pg_advisory_xact_lock(${QUICKSTART_BOOTSTRAP_LOCK_KEY})`;
+
+      const [adminExists] = await tx<{ exists: boolean }[]>`
+        SELECT EXISTS (SELECT 1 FROM public.users WHERE role = 'SUPER_ADMIN') AS exists
+      `;
+      const hasSuperAdmin = adminExists?.exists === true;
+
+      let actorUser: AuthUserView;
+      let organizationId: string;
+      let newAdminCookie: string | null = null;
+
+      if (!hasSuperAdmin) {
+        if (!input.admin_email || !passwordHash) {
+          throw new GatewayError(
+            400,
+            "validation_error",
+            "admin_email and admin_password are required for initial bootstrap",
+          );
+        }
+        const adminName = input.admin_name ?? input.admin_email.split("@")[0] ?? "Admin";
+        const [createdUser] = await tx<AuthUserView[]>`
+          INSERT INTO public.users (email, email_verified, password_hash, name, role)
+          VALUES (${input.admin_email}, true, ${passwordHash}, ${adminName}, 'SUPER_ADMIN')
+          RETURNING
+            id,
+            email,
+            email_verified,
+            name,
+            avatar_url,
+            role,
+            disabled,
+            to_char(created_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS created_at
+        `;
+        actorUser = createdUser!;
+        if (input.default_settlement_currency) {
+          await tx`
+            INSERT INTO public.platform_settings (key, value, updated_at)
+            VALUES (
+              'default_settlement_currency',
+              ${tx.json(input.default_settlement_currency)},
+              now()
+            )
+            ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()
+          `;
+        }
+        const currency =
+          input.default_settlement_currency ?? (await readDefaultSettlementCurrency(tx));
+        const org = await createOrgWithWalletInTx(tx, {
+          ownerUserId: actorUser.id,
+          name: `${adminName}'s Workspace`,
+          kind: "PERSONAL",
+          settlementCurrency: currency,
+        });
+        organizationId = org.id;
+        const createdSession = await createSessionRecord({
+          sql: tx,
+          config: deps.config,
+          userId: actorUser.id,
+          audience: "admin",
+          ip,
+          userAgent,
+        });
+        newAdminCookie = createdSession.cookieHeader;
+      } else {
+        if (!sessionCheck.ok) {
+          throw new GatewayError(sessionCheck.status, sessionCheck.code, sessionCheck.message);
+        }
+        actorUser = sessionCheck.auth.user;
+        if (input.default_settlement_currency) {
+          await tx`
+            INSERT INTO public.platform_settings (key, value, updated_at)
+            VALUES (
+              'default_settlement_currency',
+              ${tx.json(input.default_settlement_currency)},
+              now()
+            )
+            ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()
+          `;
+        }
+        const [personalOrg] = await tx<{ id: string }[]>`
+          SELECT o.id
+          FROM public.organizations o
+          JOIN public.org_members m ON m.organization_id = o.id
+          WHERE m.user_id = ${actorUser.id}::uuid
+          ORDER BY (o.kind = 'PERSONAL') DESC, o.created_at ASC
+          LIMIT 1
+        `;
+        if (personalOrg) {
+          organizationId = personalOrg.id;
+        } else {
+          const currency =
+            input.default_settlement_currency ?? (await readDefaultSettlementCurrency(tx));
+          const created = await createOrgWithWalletInTx(tx, {
+            ownerUserId: actorUser.id,
+            name: `${actorUser.name || "Admin"}'s Workspace`,
+            kind: "PERSONAL",
+            settlementCurrency: currency,
+          });
+          organizationId = created.id;
+        }
+      }
+
+      const channelId = fastUuidV7();
+      const [rawChannel] = await tx<RawChannelRow[]>`
+        INSERT INTO public.channels (id, name, provider_preset, base_url, routing_policy)
+        VALUES (${channelId}::uuid, ${input.channel_name}, ${preset.key}, ${baseUrl}, '{}'::jsonb)
+        RETURNING
+          id,
+          name,
+          provider_preset,
+          base_url,
+          routing_policy,
+          cost_multiplier_bps,
+          soft_budget_usd_atoms::text,
+          soft_budget_window,
+          priority,
+          weight,
+          enabled,
+          auto_disabled_reason,
+          to_char(created_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS created_at
+      `;
+      const channel: ChannelView = {
+        ...rawChannel!,
+        routing_policy: parseJsonField(rawChannel!.routing_policy, {}),
+      };
+
+      const channelKeyId = fastUuidV7();
+      const encryptedSecret = encryptWithKeyring(
+        input.api_key,
+        deps.config.encryptionKeyring,
+        `channel_key:${channelId}:${channelKeyId}`,
+      );
+      const secretHint = maskSecret(input.api_key);
+      const [channelKey] = await tx<ChannelKeyView[]>`
+        INSERT INTO public.channel_keys (id, channel_id, label, encrypted_secret, secret_hint)
+        VALUES (
+          ${channelKeyId}::uuid,
+          ${channelId}::uuid,
+          ${input.key_label},
+          ${encryptedSecret},
+          ${secretHint}
+        )
+        RETURNING
+          id,
+          channel_id,
+          label,
+          secret_hint,
+          weight,
+          enabled,
+          to_char(cooldown_until AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS cooldown_until,
+          consecutive_failures,
+          last_error_code,
+          to_char(created_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS created_at
+      `;
+
+      const models: ModelView[] = [];
+      const routes: ModelRouteView[] = [];
+      for (const seed of input.models) {
+        const [existingModel] = await tx<ModelView[]>`
+          SELECT
+            id,
+            public_id,
+            display_name,
+            provider_family,
+            capabilities,
+            context_window,
+            max_output_tokens,
+            enabled,
+            to_char(created_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS created_at
+          FROM public.models
+          WHERE public_id = ${seed.public_id}
+        `;
+        let model: ModelView;
+        if (existingModel) {
+          model = existingModel;
+        } else {
+          const [insertedModel] = await tx<ModelView[]>`
+            INSERT INTO public.models (
+              public_id, display_name, provider_family, capabilities
+            )
+            VALUES (
+              ${seed.public_id},
+              ${seed.display_name ?? seed.public_id},
+              ${preset.key},
+              ARRAY['text']::text[]
+            )
+            RETURNING
+              id,
+              public_id,
+              display_name,
+              provider_family,
+              capabilities,
+              context_window,
+              max_output_tokens,
+              enabled,
+              to_char(created_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS created_at
+          `;
+          model = insertedModel!;
+        }
+        models.push(model);
+
+        const [route] = await tx<ModelRouteView[]>`
+          INSERT INTO public.model_routes (model_id, channel_id, upstream_model_id)
+          VALUES (${model.id}::uuid, ${channelId}::uuid, ${seed.upstream_model_id})
+          RETURNING id, model_id, channel_id, upstream_model_id, priority, weight, enabled
+        `;
+        routes.push(route!);
+
+        const supplierRates = seed.supplier_rates_usd ?? { input: "0", output: "0" };
+        const customerRates = seed.customer_rates_usd ?? supplierRates;
+        const [verRow] = await tx<{ next_version: number }[]>`
+          SELECT coalesce(max(version), 0) + 1 AS next_version
+          FROM public.pricing_catalog
+          WHERE model_id = ${model.id}::uuid
+        `;
+        await tx`
+          INSERT INTO public.pricing_catalog (
+            model_id, version, effective_from, supplier_rates_usd, customer_rates_usd, source
+          )
+          VALUES (
+            ${model.id}::uuid,
+            ${verRow!.next_version},
+            now(),
+            ${tx.json(supplierRates)},
+            ${tx.json(customerRates)},
+            'MANUAL'
+          )
+        `;
+      }
+
+      let demoApiKey: { id: string; key_prefix: string; secret_key: string } | null = null;
+      if (input.create_demo_api_key) {
+        const generated = generateApiKey();
+        const keyHash = hashApiKey(generated.secretKey, deps.config.keyPepper);
+        const [insertedKey] = await tx<{ id: string }[]>`
+          INSERT INTO public.api_keys (
+            organization_id, created_by_user_id, name, key_prefix, key_hash
+          )
+          VALUES (
+            ${organizationId}::uuid,
+            ${actorUser.id}::uuid,
+            'Quickstart API Key',
+            ${generated.keyPrefix},
+            ${keyHash}
+          )
+          RETURNING id
+        `;
+        demoApiKey = {
+          id: insertedKey!.id,
+          key_prefix: generated.keyPrefix,
+          secret_key: generated.secretKey,
+        };
+      }
+
+      await writeAuditLog(tx, {
+        actorUserId: actorUser.id,
+        action: "quickstart.bootstrap",
+        targetType: "channel",
+        targetId: channelId,
+        payload: {
+          channel_name: channel.name,
+          provider_preset: channel.provider_preset,
+          model_count: models.length,
+          first_run: !hasSuperAdmin,
+        },
+        ip,
+      });
+
+      return {
+        channel,
+        channel_key: channelKey!,
+        models,
+        routes,
+        demo_api_key: demoApiKey,
+        organization_id: organizationId,
+        admin_user: actorUser,
+        newAdminCookie,
+      };
+    });
+
+    const initialGrant = input.initial_grant_atoms ? BigInt(input.initial_grant_atoms) : 0n;
+    if (initialGrant > 0n) {
+      await grantCredit(deps.db, deps.quotaGuard, {
+        organizationId: result.organization_id,
+        source: "ADMIN_GRANT",
+        amountAtoms: initialGrant,
+        idempotencyKey: `quickstart_grant:${result.channel.id}`,
+        referenceType: "quickstart_bootstrap",
+        referenceId: result.channel.id,
+      });
+    }
+
+    await deps.invalidator.bumpConfigEpoch();
+    if (result.newAdminCookie) {
+      appendSetCookie(c, result.newAdminCookie);
+    }
+
+    return c.json(
+      {
+        channel: result.channel,
+        channel_key: result.channel_key,
+        models: result.models,
+        routes: result.routes,
+        demo_api_key: result.demo_api_key,
+        organization_id: result.organization_id,
+        admin_user: result.admin_user,
+      },
+      201,
+    );
+  });
+}

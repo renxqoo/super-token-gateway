@@ -1,731 +1,540 @@
-import { Hono } from "hono";
 import {
-  and,
-  count,
-  desc,
-  eq,
-  getTableColumns,
-  gte,
-  ilike,
-  isNull,
-  lt,
-  lte,
-  or,
-  sql,
-  type SQL as DrizzleSQL,
-} from "drizzle-orm";
+  atomsSchema,
+  GatewayError,
+  settlementCurrencySchema,
+  updateOrganizationInputSchema,
+  userRoleSchema,
+  type AuthUserView,
+  type OrganizationView,
+} from "@gateway/contracts";
+import type { SettlementCurrency } from "@gateway/kernel";
+import type { Hono } from "hono";
 import { z } from "zod";
-import { GatewayError, previewProviderSchema } from "@gateway/contracts";
-import { listAdminUserOrganizations } from "../admin-user-accounts.ts";
-import { hashPassword, recordAuditLog } from "../auth.ts";
-import { listPendingSyncItems, type PendingSyncEntityType } from "../pending-sync.ts";
+import type { ConsoleDeps, ConsoleEnv } from "../deps.ts";
 import {
-  identifyRequestLogUsers,
-  resolveRequestLogUserScope,
-  type GatewayRequestLogPage,
-} from "../request-log-users.ts";
-import { syncEnterpriseMember } from "../enterprise-members.ts";
-import {
-  consoleAuditLogs,
-  organizations,
-  billingAccounts,
-  sessions,
-  users,
-  channels,
-  routes,
-} from "../db/schema.ts";
-import {
-  nonNegativeAtomsSchema,
-  parseIsoDatetimeParam,
+  getClientIp,
   parseJsonBody,
-  parseLimitOffset,
-  parseOptionalJsonObject,
-  parseUuid,
-  type ConsoleDeps,
-  type ConsoleEnv,
-} from "./shared.ts";
+  parseJsonField,
+  parseQuery,
+  readRawJsonObject,
+  requireUuid,
+  TS_ISO_FMT,
+  writeAuditLog,
+} from "../http.ts";
+import { createSessionMiddleware } from "../security.ts";
 
-const jsonObjectSchema = z.record(z.string(), z.unknown());
-
-const adminUserFields = {
-  id: users.id,
-  email: users.email,
-  display_name: users.displayName,
-  is_platform_admin: users.isPlatformAdmin,
-  status: users.status,
-  last_login_at: sql<
-    string | null
-  >`(SELECT to_char(max(s.created_at) AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') FROM public.sessions s WHERE s.user_id = "users"."id")`,
-  created_at: users.createdAt,
-};
-
-const updateUserSchema = z
-  .object({
-    status: z.enum(["ACTIVE", "SUSPENDED"]).optional(),
-    is_platform_admin: z.boolean().optional(),
-  })
-  .strict();
-
-const resetUserPasswordSchema = z
-  .object({
-    password: z.string().min(8).max(128),
-  })
-  .strict();
-
-const updateOrgStatusSchema = z
-  .object({
-    status: z.enum(["ACTIVE", "SUSPENDED"]),
-  })
-  .strict();
-
-const adminUpdateBillingAccountSchema = z
+const updateAdminUserSchema = z
   .object({
     name: z.string().trim().min(1).max(120).optional(),
-    rpm: z.number().int().min(1).max(10_000_000).optional(),
-    tpm: z.number().int().min(1).max(9_007_199_254_740_991).optional(),
-    concurrency: z.number().int().min(1).max(1_000_000).optional(),
-    customer_group_id: z.string().trim().min(1).max(120).nullable().optional(),
-    developer_key_spend_limit_atoms: nonNegativeAtomsSchema.nullable().optional(),
-    developer_max_active_keys: z.number().int().min(1).max(1000).nullable().optional(),
-    enabled: z.boolean().optional(),
+    role: userRoleSchema.optional(),
+    disabled: z.boolean().optional(),
   })
   .strict();
 
-async function syncReleasedChannelBindings(deps: ConsoleDeps, release: Record<string, unknown>) {
-  try {
-    await deps.sync.refreshChannelBindings(release.channel_bindings);
-  } catch {
-    console.error(
-      JSON.stringify({
-        service: "console-api",
-        level: "error",
-        event: "plugin_release_binding_projection_failed",
-        release_id: release.id,
-      }),
-    );
-  }
+const listPaginationSchema = z
+  .object({
+    limit: z.coerce.number().int().min(1).max(200).default(50),
+    email: z.string().trim().max(254).optional(),
+  })
+  .strict();
+
+const dashboardQuerySchema = z
+  .object({
+    from: z.iso.date().optional(),
+    to: z.iso.date().optional(),
+  })
+  .strict()
+  .refine((q) => !q.from || !q.to || q.from <= q.to, {
+    path: ["to"],
+    message: "to date must be on or after from date",
+  });
+
+const updatePlatformSettingsSchema = z
+  .object({
+    default_settlement_currency: settlementCurrencySchema.optional(),
+    points_per_usd: z.number().int().min(1).max(1_000_000_000).optional(),
+    cny_per_usd_bps: z.number().int().min(1_000).max(1_000_000).optional(),
+    signup_bonus_usd_atoms: atomsSchema.optional(),
+    signup_bonus_points_atoms: atomsSchema.optional(),
+    referral_rate_bps: z.number().int().min(0).max(10_000).optional(),
+    global_min_balance_usd_atoms: atomsSchema.optional(),
+    global_min_balance_points_atoms: atomsSchema.optional(),
+  })
+  .strict();
+
+const auditLogsQuerySchema = z
+  .object({
+    limit: z.coerce.number().int().min(1).max(200).default(50),
+    action: z.string().trim().max(128).optional(),
+    target_type: z.string().trim().max(64).optional(),
+    actor_user_id: z.uuid().optional(),
+    before_created_at: z.iso.datetime({ offset: true }).optional(),
+    before_id: z.uuid().optional(),
+  })
+  .strict()
+  .refine((q) => (q.before_created_at === undefined) === (q.before_id === undefined), {
+    message: "before_created_at and before_id must be provided together",
+  });
+
+type CurrencyRollupAggRow = {
+  customer_currency: SettlementCurrency;
+  request_count: string;
+  error_count: string;
+  customer_cost_atoms: string;
+  refunded_atoms: string;
+  supplier_cost_usd_atoms: string;
+};
+
+type AdminOrgRow = OrganizationView & {
+  cash_atoms: string;
+  balance_version: string;
+  frozen_debt: boolean;
+};
+
+type AuditLogRow = {
+  id: string;
+  actor_user_id: string | null;
+  action: string;
+  target_type: string;
+  target_id: string;
+  payload: Record<string, unknown> | string;
+  ip: string | null;
+  created_at: string;
+};
+
+function defaultDateWindow(): { from: string; to: string } {
+  const now = new Date();
+  return {
+    from: new Date(now.getTime() - 30 * 86_400_000).toISOString().slice(0, 10),
+    to: now.toISOString().slice(0, 10),
+  };
 }
 
-export function createAdminOpsRoutes(deps: ConsoleDeps) {
-  const app = new Hono<ConsoleEnv>();
+function parsePositiveBigInt(raw: unknown, fallback: bigint): bigint {
+  if (typeof raw === "number" && Number.isInteger(raw) && raw > 0) return BigInt(raw);
+  if (typeof raw === "string" && /^[1-9][0-9]*$/.test(raw.trim())) return BigInt(raw.trim());
+  return fallback;
+}
 
-  app.get("/plugins", async (c) => {
-    return c.json(await deps.gateway.listPlugins(c.req.query("capability")));
+export function registerAdminOpsRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDeps): void {
+  const requireAdmin = createSessionMiddleware(deps.db, deps.config, "admin");
+
+  app.get("/admin/v1/users", requireAdmin, async (c) => {
+    const query = parseQuery(c, listPaginationSchema);
+    const emailPattern = query.email ? `%${query.email.toLowerCase()}%` : null;
+    const rows = await deps.db<AuthUserView[]>`
+      SELECT
+        id,
+        email,
+        email_verified,
+        name,
+        avatar_url,
+        role,
+        disabled,
+        to_char(created_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS created_at
+      FROM public.users
+      WHERE (${emailPattern}::text IS NULL OR email LIKE ${emailPattern}::text)
+      ORDER BY created_at DESC
+      LIMIT ${query.limit}
+    `;
+    return c.json({ items: rows });
   });
 
-  app.get("/plugins/builtins", async (c) => {
-    return c.json(await deps.gateway.listBuiltinPlugins(c.req.query("capability")));
-  });
-
-  app.post("/plugins/builtins/:name/install", async (c) => {
-    const actor = c.get("user");
-    const name = c.req.param("name");
-    const body = await parseOptionalJsonObject(c);
-    const res = await deps.gateway.installBuiltinPlugin(name, body);
-    await recordAuditLog(deps.orm, {
-      actor,
-      action: "admin.plugin.install_builtin",
-      targetType: "plugin",
-      targetId: name,
-    });
-    return c.json(res);
-  });
-
-  app.put("/plugins", async (c) => {
-    const actor = c.get("user");
-    const body = await parseJsonBody(c, jsonObjectSchema);
-    const res = await deps.gateway.upsertPlugin(body);
-    await recordAuditLog(deps.orm, {
-      actor,
-      action: "admin.plugin.upsert",
-      targetType: "plugin",
-      targetId: String(res.id ?? "unknown"),
-    });
-    return c.json(res);
-  });
-
-  app.post("/plugin-releases/validate", async (c) => {
-    const body = await parseJsonBody(c, jsonObjectSchema);
-    return c.json(await deps.gateway.validatePluginRelease(body));
-  });
-
-  app.post("/plugin-releases", async (c) => {
-    const actor = c.get("user");
-    const body = await parseJsonBody(c, jsonObjectSchema);
-    const res = await deps.gateway.publishPluginRelease(body);
-    await syncReleasedChannelBindings(deps, res);
-    await recordAuditLog(deps.orm, {
-      actor,
-      action: "admin.plugin_release.publish",
-      targetType: "plugin_release",
-      targetId: String(body.id ?? "unknown"),
-    });
-    return c.json(res);
-  });
-
-  app.post("/plugin-releases/:releaseId/rollback", async (c) => {
-    const actor = c.get("user");
-    const releaseId = parseUuid(c.req.param("releaseId"), "releaseId");
-    const body = await parseJsonBody(c, jsonObjectSchema);
-    const res = await deps.gateway.rollbackPluginRelease(releaseId, body);
-    await syncReleasedChannelBindings(deps, res);
-    await recordAuditLog(deps.orm, {
-      actor,
-      action: "admin.plugin_release.rollback",
-      targetType: "plugin_release",
-      targetId: releaseId,
-    });
-    return c.json(res);
-  });
-
-  app.post("/plugins/:pluginId/revoke", async (c) => {
-    const actor = c.get("user");
-    const pluginId = parseUuid(c.req.param("pluginId"), "pluginId");
-    const body = await parseJsonBody(
-      c,
-      z.object({ reason: z.string().trim().min(1).max(1024) }).strict(),
-    );
-    const res = await deps.gateway.revokePlugin(pluginId, body.reason);
-    await recordAuditLog(deps.orm, {
-      actor,
-      action: "admin.plugin.revoke",
-      targetType: "plugin",
-      targetId: pluginId,
-      metadata: { reason: body.reason },
-    });
-    return c.json(res);
-  });
-
-  app.post("/providers/preview", async (c) => {
-    const body = await parseJsonBody(c, previewProviderSchema);
-    return c.json(await deps.gateway.previewProvider(body));
-  });
-
-  app.get("/request-logs", async (c) => {
-    const { user_id, ...query } = c.req.query();
-    const user = user_id?.trim();
-    const scope = user
-      ? await resolveRequestLogUserScope(deps.db, parseUuid(user, "user_id"))
-      : undefined;
-    const page = (await (scope
-      ? deps.gateway.ext.searchRequestLogsByUser(query, scope)
-      : deps.gateway.listRequestLogs(query))) as GatewayRequestLogPage;
-    return c.json({ ...page, items: await identifyRequestLogUsers(deps.db, page.items) });
-  });
-
-  app.get("/audit-logs", async (c) => {
-    const { limit, offset } = parseLimitOffset(c, 50, 200);
-    const actor = c.req.query("actor")?.trim();
-    const action = c.req.query("action")?.trim();
-    const targetType = c.req.query("target_type")?.trim();
-    const targetId = c.req.query("target_id")?.trim();
-    const from = parseIsoDatetimeParam(c.req.query("from"), "from");
-    const to = parseIsoDatetimeParam(c.req.query("to"), "to");
-    const conds: DrizzleSQL[] = [];
-    if (actor) {
-      const parsedUuid = z.uuid().safeParse(actor);
-      conds.push(
-        parsedUuid.success
-          ? or(
-              eq(consoleAuditLogs.actorUserId, parsedUuid.data.toLowerCase()),
-              ilike(consoleAuditLogs.actorEmail, `%${actor}%`),
-            )!
-          : ilike(consoleAuditLogs.actorEmail, `%${actor}%`),
-      );
-    }
-    if (action) conds.push(ilike(consoleAuditLogs.action, `%${action}%`));
-    if (targetType) conds.push(eq(consoleAuditLogs.targetType, targetType));
-    if (targetId) conds.push(ilike(consoleAuditLogs.targetId, `%${targetId}%`));
-    if (from) conds.push(gte(consoleAuditLogs.createdAt, from));
-    if (to) conds.push(lte(consoleAuditLogs.createdAt, to));
-    const where = conds.length > 0 ? and(...conds) : undefined;
-    const [items, countRows] = await Promise.all([
-      deps.orm
-        .select()
-        .from(consoleAuditLogs)
-        .where(where)
-        .orderBy(desc(consoleAuditLogs.createdAt), desc(consoleAuditLogs.id))
-        .limit(limit)
-        .offset(offset),
-      deps.orm
-        .select({ total: sql<number>`count(*)::int` })
-        .from(consoleAuditLogs)
-        .where(where),
-    ]);
-    return c.json({ items, total: Number(countRows[0]?.total ?? 0), limit, offset });
-  });
-
-  app.get("/users", async (c) => {
-    const { limit, offset } = parseLimitOffset(c, 50, 200);
-    const search = c.req.query("search")?.trim();
-    const status = c.req.query("status")?.trim();
-    const isAdmin = c.req.query("is_platform_admin")?.trim();
-    const conds: DrizzleSQL[] = [];
-    if (search) {
-      conds.push(or(ilike(users.email, `%${search}%`), ilike(users.displayName, `%${search}%`))!);
-    }
-    if (status === "ACTIVE" || status === "SUSPENDED" || status === "PENDING_ACTIVATION") {
-      conds.push(eq(users.status, status));
-    }
-    if (isAdmin === "true" || isAdmin === "false") {
-      conds.push(eq(users.isPlatformAdmin, isAdmin === "true"));
-    }
-    const where = conds.length > 0 ? and(...conds) : undefined;
-    const [items, countRows] = await Promise.all([
-      deps.orm
-        .select({
-          ...adminUserFields,
-          org_count: sql<number>`(SELECT count(*)::int FROM public.org_members om WHERE om.user_id = "users"."id")`,
-          billing_account_count: sql<number>`(SELECT count(DISTINCT ba.id)::int FROM public.org_members om JOIN public.billing_accounts ba ON ba.org_id = om.org_id WHERE om.user_id = "users"."id")`,
-        })
-        .from(users)
-        .where(where)
-        .orderBy(desc(users.createdAt), users.id)
-        .limit(limit)
-        .offset(offset),
-      deps.orm
-        .select({ total: sql<number>`count(*)::int` })
-        .from(users)
-        .where(where),
-    ]);
-    return c.json({ items, total: Number(countRows[0]?.total ?? 0), limit, offset });
-  });
-
-  app.get("/users/:userId", async (c) => {
-    const userId = parseUuid(c.req.param("userId"), "userId");
-    const [user] = await deps.orm.select(adminUserFields).from(users).where(eq(users.id, userId));
-    if (!user) throw new GatewayError(404, "not_found", "User not found");
-    const organizations = await listAdminUserOrganizations(deps, userId);
-    return c.json({ user, organizations });
-  });
-
-  app.patch("/users/:userId", async (c) => {
-    const actor = c.get("user");
-    const userId = parseUuid(c.req.param("userId"), "userId");
-    const body = await parseJsonBody(c, updateUserSchema);
-    const updated = await deps.orm.transaction(async (tx) => {
-      await tx.execute(sql`SELECT pg_advisory_xact_lock(88421001)`);
-      const [target] = await tx.select().from(users).where(eq(users.id, userId)).for("update");
-      if (!target) throw new GatewayError(404, "not_found", "User not found");
-      if (target.status === "PENDING_ACTIVATION")
-        throw new GatewayError(
-          409,
-          "activation_required",
-          "The customer must activate the account first",
-        );
-      const hadClientAccess = target.status === "ACTIVE" && !target.isPlatformAdmin;
-      const hasClientAccess =
-        (body.status ?? target.status) === "ACTIVE" &&
-        !(body.is_platform_admin ?? target.isPlatformAdmin);
-      if (hadClientAccess && !hasClientAccess) {
-        const [lastOwner] = await tx.execute(sql`
-          SELECT o.id FROM public.organizations o
-          JOIN public.org_members m ON m.org_id = o.id
-          WHERE m.user_id = ${userId} AND m.role = 'OWNER'
-            AND NOT m.enterprise_removal_pending
-            AND EXISTS (SELECT 1 FROM public.billing_accounts WHERE org_id = o.id AND enterprise_managed)
-            AND NOT EXISTS (
-              SELECT 1 FROM public.org_members other JOIN public.users u ON u.id = other.user_id
-              WHERE other.org_id = o.id AND other.user_id <> ${userId} AND other.role = 'OWNER'
-                AND u.status = 'ACTIVE' AND NOT u.is_platform_admin
-                AND other.enterprise_synced AND NOT other.enterprise_removal_pending
-            )
-          LIMIT 1
-        `);
-        if (lastOwner)
-          throw new GatewayError(409, "last_owner", "An enterprise must retain an active OWNER");
-      }
-      const removingAdminPower =
-        target.isPlatformAdmin &&
-        target.status === "ACTIVE" &&
-        (body.is_platform_admin === false || body.status === "SUSPENDED");
-      if (removingAdminPower) {
-        const activeAdmins = await tx
-          .select({ id: users.id })
-          .from(users)
-          .where(and(eq(users.isPlatformAdmin, true), eq(users.status, "ACTIVE")));
-        if (activeAdmins.length <= 1) {
-          throw new GatewayError(
-            400,
-            "last_platform_admin",
-            "Platform must retain at least one active administrator",
-          );
-        }
-      }
-      const [row] = await tx
-        .update(users)
-        .set({
-          ...(body.status !== undefined ? { status: body.status } : {}),
-          ...(body.is_platform_admin !== undefined
-            ? { isPlatformAdmin: body.is_platform_admin }
-            : {}),
-          updatedAt: sql`now()`,
-        })
-        .where(eq(users.id, userId))
-        .returning({
-          id: users.id,
-          email: users.email,
-          display_name: users.displayName,
-          is_platform_admin: users.isPlatformAdmin,
-          status: users.status,
-        });
-      if (
-        body.status === "SUSPENDED" ||
-        body.is_platform_admin === false ||
-        body.is_platform_admin === true
-      ) {
-        await tx
-          .update(sessions)
-          .set({ revokedAt: sql`now()` })
-          .where(and(eq(sessions.userId, userId), isNull(sessions.revokedAt)));
-      }
-      if (hasClientAccess !== hadClientAccess) {
-        await tx.execute(sql`
-          UPDATE public.org_members m SET enterprise_synced = false, enterprise_revision = enterprise_revision + 1,
-            enterprise_sync_retry_at = NULL
-          WHERE m.user_id = ${userId}
-            AND EXISTS (SELECT 1 FROM public.billing_accounts a WHERE a.org_id = m.org_id AND a.enterprise_managed)
-        `);
-      }
-      const memberships = await tx.execute(sql`
-        SELECT m.scope_id FROM public.org_members m WHERE m.user_id = ${userId}
-          AND NOT m.enterprise_synced
-          AND EXISTS (SELECT 1 FROM public.billing_accounts a WHERE a.org_id = m.org_id AND a.enterprise_managed)
-        ORDER BY m.scope_id
-      `);
-      return {
-        user: row!,
-        membershipIds: memberships.map((membership) => String(membership.scope_id)),
-      };
-    });
-    await recordAuditLog(deps.orm, {
-      actor,
-      action: "admin.user.update",
-      targetType: "user",
-      targetId: userId,
-      metadata: body,
-    });
-    const results = await Promise.allSettled(
-      updated.membershipIds.slice(0, 10).map((id) => syncEnterpriseMember(deps, id)),
-    );
-    const pending =
-      updated.membershipIds.length > results.length ||
-      results.some((result) => result.status === "rejected" || !result.value);
-    return c.json(
-      { ...updated.user, ...(pending ? { enterprise_sync_pending: true } : {}) },
-      pending ? 202 : 200,
-    );
-  });
-
-  app.post("/users/:userId/reset-password", async (c) => {
-    const actor = c.get("user");
-    const userId = parseUuid(c.req.param("userId"), "userId");
-    if (userId === actor.id) {
-      throw new GatewayError(
-        400,
-        "self_modification_forbidden",
-        "Use your account settings to change your own password",
-      );
-    }
-    const body = await parseJsonBody(c, resetUserPasswordSchema);
-    const [existing] = await deps.orm
-      .select({ id: users.id, status: users.status, email: users.email })
-      .from(users)
-      .where(eq(users.id, userId))
-      .limit(1);
-    if (!existing) throw new GatewayError(404, "not_found", "User not found");
-    if (existing.status === "PENDING_ACTIVATION") {
+  app.patch("/admin/v1/users/:userId", requireAdmin, async (c) => {
+    const auth = c.get("auth")!;
+    const userId = requireUuid(c.req.param("userId"), "userId");
+    const input = await parseJsonBody(c, updateAdminUserSchema);
+    if (userId === auth.user.id && (input.disabled === true || input.role === "USER")) {
       throw new GatewayError(
         409,
-        "user_pending_activation",
-        "Pending user must activate via their invitation link",
+        "cannot_modify_self",
+        "Cannot disable or demote your own admin account",
       );
     }
-    const passwordHash = await deps.loginLimiter.runPasswordWork(() => hashPassword(body.password));
-    await deps.orm.transaction(async (tx) => {
-      await tx
-        .update(users)
-        .set({ passwordHash, updatedAt: sql`now()` })
-        .where(eq(users.id, userId));
-      await tx
-        .update(sessions)
-        .set({ revokedAt: sql`now()` })
-        .where(and(eq(sessions.userId, userId), isNull(sessions.revokedAt)));
+
+    const sets: string[] = [];
+    const params: unknown[] = [];
+    const push = (col: string, val: unknown) => {
+      params.push(val);
+      sets.push(`${col} = $${params.length}`);
+    };
+    if (input.name !== undefined) push("name", input.name);
+    if (input.role !== undefined) push("role", input.role);
+    if (input.disabled !== undefined) push("disabled", input.disabled);
+    if (sets.length === 0) {
+      throw new GatewayError(400, "validation_error", "At least one field must be provided");
+    }
+
+    const ip = getClientIp(c);
+    const result = await deps.db.begin("isolation level read committed", async (tx) => {
+      params.push(userId);
+      const [row] = await tx.unsafe<AuthUserView[]>(
+        `UPDATE public.users
+         SET ${sets.join(", ")}
+         WHERE id = $${params.length}::uuid
+         RETURNING
+           id, email, email_verified, name, avatar_url, role, disabled,
+           to_char(created_at AT TIME ZONE 'UTC', '${TS_ISO_FMT}') AS created_at`,
+        params,
+      );
+      if (!row) throw new GatewayError(404, "user_not_found", "User not found");
+
+      const revokedHashes: string[] = [];
+      if (input.disabled === true) {
+        await tx`DELETE FROM public.sessions WHERE user_id = ${userId}::uuid`;
+        const keys = await tx<{ key_hash: string }[]>`
+          UPDATE public.api_keys
+          SET enabled = false
+          WHERE created_by_user_id = ${userId}::uuid
+            OR organization_id IN (
+              SELECT o.id
+              FROM public.organizations o
+              JOIN public.org_members m ON m.organization_id = o.id
+              WHERE m.user_id = ${userId}::uuid
+                AND o.kind = 'PERSONAL'
+                AND m.role = 'OWNER'
+            )
+          RETURNING key_hash
+        `;
+        for (const k of keys) revokedHashes.push(k.key_hash);
+      }
+
+      await writeAuditLog(tx, {
+        actorUserId: auth.user.id,
+        action: "user.update",
+        targetType: "user",
+        targetId: userId,
+        payload: {
+          updated_fields: Object.keys(input),
+          revoked_api_keys: revokedHashes.length,
+        },
+        ip,
+      });
+      return { user: row, revokedHashes };
     });
-    await recordAuditLog(deps.orm, {
-      actor,
-      action: "admin.user.reset_password",
-      targetType: "user",
-      targetId: userId,
-    });
-    return c.json({ ok: true, id: userId });
+
+    if (result.revokedHashes.length > 0) {
+      await deps.invalidator.revokeApiKeyHashes(result.revokedHashes);
+    }
+    return c.json({ user: result.user });
   });
 
-  app.patch("/orgs/:orgId", async (c) => {
-    const actor = c.get("user");
-    const orgId = parseUuid(c.req.param("orgId"), "orgId");
-    const body = await parseJsonBody(c, updateOrgStatusSchema);
-    const { inferenceRevision, inferenceSyncedRevision, inferenceTargetStatus, ...organization } =
-      await deps.sync.admission.changeOrganizationStatus(orgId, body.status);
-    const pending = inferenceRevision !== inferenceSyncedRevision;
-    await recordAuditLog(deps.orm, {
-      actor,
-      orgId,
-      action: "admin.org.update",
-      targetType: "organization",
-      targetId: orgId,
-      metadata: {
-        status: body.status,
-        inference_revision: inferenceRevision,
-        inference_sync_pending: pending,
-      },
+  app.get("/admin/v1/orgs", requireAdmin, async (c) => {
+    const query = parseQuery(c, listPaginationSchema);
+    const rows = await deps.db<AdminOrgRow[]>`
+      SELECT
+        o.id,
+        o.name,
+        o.slug,
+        o.kind,
+        o.settlement_currency,
+        o.referral_code,
+        o.referred_by_org_id,
+        o.min_balance_atoms::text,
+        o.max_concurrency,
+        o.disabled,
+        to_char(o.created_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS created_at,
+        w.cash_atoms::text,
+        w.balance_version::text,
+        w.frozen_debt
+      FROM public.organizations o
+      JOIN public.wallets w ON w.organization_id = o.id
+      ORDER BY o.created_at DESC
+      LIMIT ${query.limit}
+    `;
+    return c.json({ items: rows });
+  });
+
+  app.patch("/admin/v1/orgs/:orgId", requireAdmin, async (c) => {
+    const auth = c.get("auth")!;
+    const orgId = requireUuid(c.req.param("orgId"), "orgId");
+    const raw = await readRawJsonObject(c);
+    if ("settlement_currency" in raw) {
+      throw new GatewayError(
+        400,
+        "immutable_field",
+        "settlement_currency is locked and cannot be modified",
+      );
+    }
+    const input = updateOrganizationInputSchema.parse(raw);
+
+    const sets: string[] = [];
+    const params: unknown[] = [];
+    const push = (col: string, val: unknown, cast = "") => {
+      params.push(val);
+      sets.push(`${col} = $${params.length}${cast}`);
+    };
+    if (input.name !== undefined) push("name", input.name);
+    if (input.min_balance_atoms !== undefined) {
+      push("min_balance_atoms", input.min_balance_atoms, "::bigint");
+    }
+    if (input.max_concurrency !== undefined) push("max_concurrency", input.max_concurrency);
+    if (input.disabled !== undefined) push("disabled", input.disabled);
+    if (sets.length === 0) {
+      throw new GatewayError(400, "validation_error", "At least one field must be provided");
+    }
+
+    const ip = getClientIp(c);
+    const organization = await deps.db.begin("isolation level read committed", async (tx) => {
+      params.push(orgId);
+      const [row] = await tx.unsafe<OrganizationView[]>(
+        `UPDATE public.organizations
+         SET ${sets.join(", ")}
+         WHERE id = $${params.length}::uuid
+         RETURNING
+           id, name, slug, kind, settlement_currency, referral_code, referred_by_org_id,
+           min_balance_atoms::text, max_concurrency, disabled,
+           to_char(created_at AT TIME ZONE 'UTC', '${TS_ISO_FMT}') AS created_at`,
+        params,
+      );
+      if (!row) throw new GatewayError(404, "organization_not_found", "Organization not found");
+      await writeAuditLog(tx, {
+        actorUserId: auth.user.id,
+        action: "organization.update",
+        targetType: "organization",
+        targetId: orgId,
+        payload: { updated_fields: Object.keys(input) },
+        ip,
+      });
+      return row;
     });
-    return c.json(
-      {
-        ...organization,
-        requested_status: inferenceTargetStatus,
-        inference_revision: inferenceRevision,
-        inference_sync_pending: pending,
-      },
-      pending ? 202 : 200,
-    );
+
+    await deps.invalidator.bumpConfigEpoch();
+    return c.json({ organization });
   });
 
-  app.get("/sync/organizations", async (c) => {
-    const [row] = await deps.orm
-      .select({ pending: count() })
-      .from(organizations)
-      .where(lt(organizations.inferenceSyncedRevision, organizations.inferenceRevision));
-    return c.json({ pending: row?.pending ?? 0 });
-  });
+  app.get("/admin/v1/dashboard/overview", requireAdmin, async (c) => {
+    const query = parseQuery(c, dashboardQuerySchema);
+    const defaults = defaultDateWindow();
+    const from = query.from ?? defaults.from;
+    const to = query.to ?? defaults.to;
 
-  app.get("/sync/catalog", async (c) => {
-    const catalog = await deps.sync.refreshInventory(true);
-    const [localChannels, localRoutes] = await Promise.all([
-      deps.orm.$count(channels),
-      deps.orm.$count(routes),
+    const [rollupRows, [orgStats], [channelStats], [keyStats], [ptsSetting]] = await Promise.all([
+      deps.db<CurrencyRollupAggRow[]>`
+        SELECT
+          customer_currency,
+          coalesce(sum(request_count), 0)::text AS request_count,
+          coalesce(sum(error_count), 0)::text AS error_count,
+          coalesce(sum(customer_cost_atoms), 0)::text AS customer_cost_atoms,
+          coalesce(sum(refunded_atoms), 0)::text AS refunded_atoms,
+          coalesce(sum(supplier_cost_usd_atoms), 0)::text AS supplier_cost_usd_atoms
+        FROM public.usage_daily_rollups
+        WHERE day >= ${from}::date AND day <= ${to}::date
+        GROUP BY customer_currency
+      `,
+      deps.db<
+        {
+          total_orgs: string;
+          active_orgs: string;
+          disabled_orgs: string;
+          frozen_debt_orgs: string;
+        }[]
+      >`
+        SELECT
+          count(*)::text AS total_orgs,
+          count(*) FILTER (WHERE NOT o.disabled)::text AS active_orgs,
+          count(*) FILTER (WHERE o.disabled)::text AS disabled_orgs,
+          count(*) FILTER (WHERE w.frozen_debt)::text AS frozen_debt_orgs
+        FROM public.organizations o
+        JOIN public.wallets w ON w.organization_id = o.id
+      `,
+      deps.db<
+        { total_channels: string; enabled_channels: string; auto_disabled_channels: string }[]
+      >`
+        SELECT
+          count(*)::text AS total_channels,
+          count(*) FILTER (WHERE enabled)::text AS enabled_channels,
+          count(*) FILTER (WHERE auto_disabled_reason IS NOT NULL)::text AS auto_disabled_channels
+        FROM public.channels
+      `,
+      deps.db<
+        {
+          total_keys: string;
+          healthy_keys: string;
+          cooling_down_keys: string;
+          disabled_keys: string;
+        }[]
+      >`
+        SELECT
+          count(*)::text AS total_keys,
+          count(*) FILTER (WHERE enabled AND (cooldown_until IS NULL OR cooldown_until <= now()))::text AS healthy_keys,
+          count(*) FILTER (WHERE enabled AND cooldown_until IS NOT NULL AND cooldown_until > now())::text AS cooling_down_keys,
+          count(*) FILTER (WHERE NOT enabled)::text AS disabled_keys
+        FROM public.channel_keys
+      `,
+      deps.db<{ value: unknown }[]>`
+        SELECT value FROM public.platform_settings WHERE key = 'points_per_usd'
+      `,
     ]);
-    return c.json({
-      ...catalog,
-      local: { channels: localChannels, routes: localRoutes },
-    });
-  });
 
-  app.get("/sync/pending", async (c) => {
-    const entityType = c.req.query("entity_type")?.trim() as PendingSyncEntityType | undefined;
-    const rawStatus = c.req.query("sync_status")?.trim();
-    const syncStatus =
-      rawStatus === "PENDING" || rawStatus === "FAILED" || rawStatus === "CONFLICT"
-        ? rawStatus
-        : undefined;
-    const hasPaging = c.req.query("limit") !== undefined || c.req.query("offset") !== undefined;
-    const paging = hasPaging ? parseLimitOffset(c, 50, 200) : undefined;
-    return c.json(
-      await listPendingSyncItems(deps.orm, {
-        ...(entityType ? { entityType } : {}),
-        ...(syncStatus ? { syncStatus } : {}),
-        ...(paging ? { limit: paging.limit, offset: paging.offset } : {}),
-      }),
-    );
-  });
-
-  app.get("/billing-accounts", async (c) => {
-    const { limit, offset } = parseLimitOffset(c, 50, 200);
-    const search = c.req.query("search")?.trim();
-    const currency = c.req.query("currency")?.trim().toUpperCase();
-    const enabled = c.req.query("enabled")?.trim();
-    const frozen = c.req.query("frozen")?.trim();
-    const hasDebt = c.req.query("has_debt")?.trim();
-    const kind = c.req.query("kind")?.trim();
-    const enterpriseManaged = c.req.query("enterprise_managed")?.trim();
-    const conds: DrizzleSQL[] = [];
-    const owner = c.req.query("owner_user_id");
-    if (owner !== undefined)
-      conds.push(
-        eq(organizations.ownerUserId, parseUuid(owner, "owner_user_id")),
-        eq(organizations.status, "ACTIVE"),
-      );
-    if (search) {
-      conds.push(
-        or(
-          ilike(billingAccounts.name, `%${search}%`),
-          ilike(organizations.name, `%${search}%`),
-          sql`${billingAccounts.id}::text ILIKE ${`%${search}%`}`,
-        )!,
-      );
-    }
-    if (currency) conds.push(eq(billingAccounts.currency, currency));
-    if (enabled === "true" || enabled === "false") {
-      conds.push(eq(billingAccounts.enabled, enabled === "true"));
-    }
-    if (kind === "ENTERPRISE" || kind === "PERSONAL") {
-      conds.push(eq(organizations.kind, kind));
-    }
-    if (enterpriseManaged === "true" || enterpriseManaged === "false") {
-      conds.push(eq(billingAccounts.enterpriseManaged, enterpriseManaged === "true"));
-    }
-    const where = conds.length > 0 ? and(...conds) : undefined;
-    const needsWalletFilter =
-      frozen === "true" || frozen === "false" || hasDebt === "true" || hasDebt === "false";
-
-    const baseSelect = {
-      ...getTableColumns(billingAccounts),
-      org_name: organizations.name,
-      org_kind: organizations.kind,
-      active_key_count: sql<number>`(SELECT count(*)::int FROM public.api_key_records ak WHERE ak.billing_account_id = "billing_accounts"."id" AND ak.revoked_at IS NULL AND ak.enabled = true)`,
+    const pointsPerUsd = parsePositiveBigInt(parseJsonField(ptsSetting?.value, 1000), 1000n);
+    const byCurrency: Record<
+      SettlementCurrency,
+      {
+        request_count: string;
+        error_count: string;
+        customer_revenue_atoms: string;
+        refunded_atoms: string;
+        net_revenue_atoms: string;
+        supplier_cost_usd_atoms: string;
+      }
+    > = {
+      USD: {
+        request_count: "0",
+        error_count: "0",
+        customer_revenue_atoms: "0",
+        refunded_atoms: "0",
+        net_revenue_atoms: "0",
+        supplier_cost_usd_atoms: "0",
+      },
+      POINTS: {
+        request_count: "0",
+        error_count: "0",
+        customer_revenue_atoms: "0",
+        refunded_atoms: "0",
+        net_revenue_atoms: "0",
+        supplier_cost_usd_atoms: "0",
+      },
     };
 
-    const [rows, countRows] = needsWalletFilter
-      ? [
-          await deps.orm
-            .select(baseSelect)
-            .from(billingAccounts)
-            .innerJoin(organizations, eq(organizations.id, billingAccounts.orgId))
-            .where(where)
-            .orderBy(
-              desc(billingAccounts.enterpriseManaged),
-              desc(billingAccounts.createdAt),
-              billingAccounts.id,
-            ),
-          [],
-        ]
-      : await Promise.all([
-          deps.orm
-            .select(baseSelect)
-            .from(billingAccounts)
-            .innerJoin(organizations, eq(organizations.id, billingAccounts.orgId))
-            .where(where)
-            .orderBy(
-              desc(billingAccounts.enterpriseManaged),
-              desc(billingAccounts.createdAt),
-              billingAccounts.id,
-            )
-            .limit(limit)
-            .offset(offset),
-          deps.orm
-            .select({ total: sql<number>`count(*)::int` })
-            .from(billingAccounts)
-            .innerJoin(organizations, eq(organizations.id, billingAccounts.orgId))
-            .where(where),
-        ]);
-
-    const gatewayIds = rows.map((row) => row.gatewayBillingAccountId);
-    const walletsByKey =
-      gatewayIds.length > 0
-        ? await deps.gateway.ext.queryWallets(gatewayIds).catch(() => null)
-        : new Map();
-    if (needsWalletFilter && walletsByKey === null) {
-      throw new GatewayError(
-        503,
-        "wallet_summary_unavailable",
-        "Wallet filter requires live gateway wallet summaries",
-      );
-    }
-
-    const enriched = rows.map((row) => {
-      const wallet = walletsByKey?.get(`${row.gatewayBillingAccountId}:${row.currency}`) ?? null;
-      return {
-        ...row,
-        wallet: wallet
-          ? {
-              available_atoms: wallet.available_atoms,
-              reserved_atoms: wallet.reserved_atoms,
-              spent_atoms: wallet.spent_atoms,
-              debt_atoms: wallet.debt_atoms,
-              credit_limit_atoms: wallet.credit_limit_atoms,
-              manual_frozen: wallet.manual_frozen,
-              evidence_disputed: wallet.evidence_disputed,
-              freeze_reason: wallet.freeze_reason,
-            }
-          : null,
+    let totalSupplierUsd = 0n;
+    let usdNetRevenue = 0n;
+    let pointsNetRevenue = 0n;
+    for (const row of rollupRows) {
+      const gross = BigInt(row.customer_cost_atoms);
+      const refunded = BigInt(row.refunded_atoms);
+      const net = gross - refunded;
+      const supplier = BigInt(row.supplier_cost_usd_atoms);
+      totalSupplierUsd += supplier;
+      if (row.customer_currency === "USD") usdNetRevenue += net;
+      else pointsNetRevenue += net;
+      byCurrency[row.customer_currency] = {
+        request_count: row.request_count,
+        error_count: row.error_count,
+        customer_revenue_atoms: gross.toString(),
+        refunded_atoms: refunded.toString(),
+        net_revenue_atoms: net.toString(),
+        supplier_cost_usd_atoms: supplier.toString(),
       };
-    });
-
-    if (!needsWalletFilter) {
-      return c.json({
-        items: enriched,
-        total: Number(countRows[0]?.total ?? 0),
-        limit,
-        offset,
-        wallet_summary_available: walletsByKey !== null,
-      });
     }
 
-    const filtered = enriched.filter((row) => {
-      const isFrozen = Boolean(
-        row.wallet?.manual_frozen || row.wallet?.evidence_disputed || row.wallet?.freeze_reason,
-      );
-      const isIndebted = Boolean(row.wallet && BigInt(row.wallet.debt_atoms) > 0n);
-      if (frozen === "true" && !isFrozen) return false;
-      if (frozen === "false" && isFrozen) return false;
-      if (hasDebt === "true" && !isIndebted) return false;
-      if (hasDebt === "false" && isIndebted) return false;
-      return true;
-    });
+    const pointsRevenueUsdAtoms = (pointsNetRevenue * 1000n) / pointsPerUsd;
+    const totalRevenueUsdAtoms = usdNetRevenue + pointsRevenueUsdAtoms;
+    const grossMarginUsdAtoms = totalRevenueUsdAtoms - totalSupplierUsd;
+
     return c.json({
-      items: filtered.slice(offset, offset + limit),
-      total: filtered.length,
-      limit,
-      offset,
-      wallet_summary_available: true,
+      from,
+      to,
+      revenue_by_currency: byCurrency,
+      usd_summary: {
+        points_per_usd: pointsPerUsd.toString(),
+        net_customer_revenue_usd_atoms: totalRevenueUsdAtoms.toString(),
+        supplier_cost_usd_atoms: totalSupplierUsd.toString(),
+        gross_margin_usd_atoms: grossMarginUsdAtoms.toString(),
+      },
+      organizations: {
+        total: Number(orgStats?.total_orgs ?? "0"),
+        active: Number(orgStats?.active_orgs ?? "0"),
+        disabled: Number(orgStats?.disabled_orgs ?? "0"),
+        frozen_debt: Number(orgStats?.frozen_debt_orgs ?? "0"),
+      },
+      channel_health: {
+        channels_total: Number(channelStats?.total_channels ?? "0"),
+        channels_enabled: Number(channelStats?.enabled_channels ?? "0"),
+        channels_auto_disabled: Number(channelStats?.auto_disabled_channels ?? "0"),
+        keys_total: Number(keyStats?.total_keys ?? "0"),
+        keys_healthy: Number(keyStats?.healthy_keys ?? "0"),
+        keys_cooling_down: Number(keyStats?.cooling_down_keys ?? "0"),
+        keys_disabled: Number(keyStats?.disabled_keys ?? "0"),
+      },
     });
   });
 
-  app.patch("/billing-accounts/:billingAccountId", async (c) => {
-    const actor = c.get("user");
-    const billingAccountId = parseUuid(c.req.param("billingAccountId"), "billingAccountId");
-    const body = await parseJsonBody(c, adminUpdateBillingAccountSchema);
-    const [existing] = await deps.orm
-      .select()
-      .from(billingAccounts)
-      .where(eq(billingAccounts.id, billingAccountId))
-      .limit(1);
-    if (!existing) throw new GatewayError(404, "not_found", "Billing account not found");
-    const touchesGateway =
-      body.name !== undefined ||
-      body.rpm !== undefined ||
-      body.tpm !== undefined ||
-      body.concurrency !== undefined ||
-      body.enabled !== undefined ||
-      body.customer_group_id !== undefined;
-    const [updated] = await deps.orm
-      .update(billingAccounts)
-      .set({
-        ...(body.name !== undefined ? { name: body.name } : {}),
-        ...(body.rpm !== undefined ? { rpm: body.rpm } : {}),
-        ...(body.tpm !== undefined ? { tpm: body.tpm } : {}),
-        ...(body.concurrency !== undefined ? { concurrency: body.concurrency } : {}),
-        ...(body.customer_group_id !== undefined
-          ? { customerGroupId: body.customer_group_id }
-          : {}),
-        ...(body.developer_key_spend_limit_atoms !== undefined
-          ? { developerKeySpendLimitAtoms: body.developer_key_spend_limit_atoms }
-          : {}),
-        ...(body.developer_max_active_keys !== undefined
-          ? { developerMaxActiveKeys: body.developer_max_active_keys }
-          : {}),
-        ...(body.enabled !== undefined ? { enabled: body.enabled } : {}),
-        ...(touchesGateway
-          ? { desiredRevision: sql`${billingAccounts.desiredRevision} + 1`, syncStatus: "PENDING" }
-          : {}),
-        updatedAt: sql`now()`,
-      })
-      .where(eq(billingAccounts.id, billingAccountId))
-      .returning();
-    const synced =
-      touchesGateway && updated!.gatewaySynced
-        ? await deps.sync.admission.ensureBillingAccountSynced(billingAccountId)
-        : updated!;
-    await recordAuditLog(deps.orm, {
-      actor,
-      orgId: existing.orgId,
-      action: "admin.billing_account.update",
-      targetType: "billing_account",
-      targetId: billingAccountId,
-      metadata: body,
-    });
-    return c.json(synced);
+  app.get("/admin/v1/settings", requireAdmin, async (c) => {
+    const rows = await deps.db<{ key: string; value: unknown; updated_at: string }[]>`
+      SELECT
+        key,
+        value,
+        to_char(updated_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS updated_at
+      FROM public.platform_settings
+      ORDER BY key ASC
+    `;
+    const settings: Record<string, unknown> = {};
+    for (const row of rows) {
+      settings[row.key] = parseJsonField(row.value, row.value);
+    }
+    return c.json({ settings });
   });
 
-  return app;
+  app.patch("/admin/v1/settings", requireAdmin, async (c) => {
+    const auth = c.get("auth")!;
+    const input = await parseJsonBody(c, updatePlatformSettingsSchema);
+    const entries = Object.entries(input).filter(([, value]) => value !== undefined);
+    if (entries.length === 0) {
+      throw new GatewayError(400, "validation_error", "At least one setting must be provided");
+    }
+    const ip = getClientIp(c);
+    await deps.db.begin("isolation level read committed", async (tx) => {
+      for (const [key, value] of entries) {
+        await tx`
+          INSERT INTO public.platform_settings (key, value, updated_at)
+          VALUES (${key}, ${tx.json(value)}, now())
+          ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()
+        `;
+      }
+      await writeAuditLog(tx, {
+        actorUserId: auth.user.id,
+        action: "settings.update",
+        targetType: "platform_settings",
+        targetId: "global",
+        payload: Object.fromEntries(entries),
+        ip,
+      });
+    });
+    await deps.invalidator.bumpConfigEpoch();
+    const rows = await deps.db<{ key: string; value: unknown }[]>`
+      SELECT key, value FROM public.platform_settings ORDER BY key ASC
+    `;
+    const settings: Record<string, unknown> = {};
+    for (const row of rows) {
+      settings[row.key] = parseJsonField(row.value, row.value);
+    }
+    return c.json({ settings });
+  });
+
+  app.get("/admin/v1/audit-logs", requireAdmin, async (c) => {
+    const query = parseQuery(c, auditLogsQuerySchema);
+    const rows = await deps.db<AuditLogRow[]>`
+      SELECT
+        id,
+        actor_user_id,
+        action,
+        target_type,
+        target_id,
+        payload,
+        ip,
+        to_char(created_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS created_at
+      FROM public.admin_audit_logs
+      WHERE (${query.action ?? null}::text IS NULL OR action = ${query.action ?? null}::text)
+        AND (${query.target_type ?? null}::text IS NULL OR target_type = ${query.target_type ?? null}::text)
+        AND (${query.actor_user_id ?? null}::uuid IS NULL OR actor_user_id = ${query.actor_user_id ?? null}::uuid)
+        AND (
+          ${query.before_created_at ?? null}::timestamptz IS NULL
+          OR (created_at, id) < (${query.before_created_at ?? null}::timestamptz, ${query.before_id ?? null}::uuid)
+        )
+      ORDER BY created_at DESC, id DESC
+      LIMIT ${query.limit + 1}
+    `;
+    const hasMore = rows.length > query.limit;
+    const items = rows.slice(0, query.limit).map((row) => ({
+      ...row,
+      payload: parseJsonField<Record<string, unknown>>(row.payload, {}),
+    }));
+    const last = items.at(-1);
+    return c.json({
+      items,
+      next_cursor:
+        hasMore && last ? { before_created_at: last.created_at, before_id: last.id } : null,
+    });
+  });
 }
