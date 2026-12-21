@@ -529,13 +529,22 @@ test("R2 #1 symptom: deterministic acquire_leased_holds vs commit_leased_fast_ba
   });
 });
 
-test("R2 #2 symptom: prune_ledger_hot_tables preserves key_reserved_atoms > 0 holds for refund decrement and unlimited getApiKeySpend", async () => {
+test("R2 #2 symptom: prune_ledger_hot_tables preserves uncounted legacy holds and prunes key_spend_counted holds without breaking refund or unlimited getApiKeySpend", async () => {
   await withLedgerDb(async (db) => {
     const f = await seedFixture(db);
     const acctId = f.billingAccount.id;
     await fundAccount(f, acctId, "r2-2");
     const expiresAt = new Date(Date.now() + 60_000).toISOString();
     const keyId = await createApiKeyRow(db, acctId, "r2-limited", "10000", "LIFETIME");
+
+    const legacyReq = await acquireReq(f.ledger, f, acctId, expiresAt, { api_key_id: keyId });
+    expect(legacyReq.res.ok).toBe(true);
+    const legacyCommitted = await settleReq(f.ledger, f, legacyReq, acctId, "10", "10", {
+      api_key_id: keyId,
+    });
+    expect(legacyCommitted.ok).toBe(true);
+    if (!legacyCommitted.ok) throw new Error(legacyCommitted.message);
+    await db`UPDATE public.billing_charges SET key_spend_counted = false WHERE id = ${legacyCommitted.charge_id}::uuid`;
 
     const req = await acquireReq(f.ledger, f, acctId, expiresAt, { api_key_id: keyId });
     expect(req.res.ok).toBe(true);
@@ -546,16 +555,19 @@ test("R2 #2 symptom: prune_ledger_hot_tables preserves key_reserved_atoms > 0 ho
     await db`
       UPDATE public.billing_holds
       SET closed_at = now() - interval '60 days'
-      WHERE request_id = ${req.requestId}::uuid
+      WHERE request_id IN (${legacyReq.requestId}::uuid, ${req.requestId}::uuid)
     `;
     const [pruned] = await db<{ res: { pruned_holds: number } }[]>`
       SELECT public.prune_ledger_hot_tables(now(), now(), now(), 100) AS res
     `;
-    expect(pruned!.res.pruned_holds).toBe(0);
+    expect(pruned!.res.pruned_holds).toBe(1);
     const [stillThere] = await db<{ key_reserved_atoms: string }[]>`
-      SELECT key_reserved_atoms::text FROM public.billing_holds WHERE request_id = ${req.requestId}::uuid
+      SELECT key_reserved_atoms::text FROM public.billing_holds WHERE request_id = ${legacyReq.requestId}::uuid
     `;
     expect(BigInt(stillThere!.key_reserved_atoms)).toBeGreaterThan(0n);
+    expect(
+      await db`SELECT count(*)::int AS n FROM public.billing_holds WHERE request_id = ${req.requestId}::uuid`,
+    ).toEqual([{ n: 0 }]);
 
     await f.ledger.refundCharge({
       charge_id: committed.charge_id,
@@ -563,10 +575,10 @@ test("R2 #2 symptom: prune_ledger_hot_tables preserves key_reserved_atoms > 0 ho
       amount_atoms: "20",
       reason: "partial refund on limited key",
     });
-    expect((await getApiKeySpend(db, keyId))?.spent_atoms).toBe("30");
+    expect((await getApiKeySpend(db, keyId))?.spent_atoms).toBe("50");
 
     await db`UPDATE public.api_keys SET spend_limit_atoms = NULL WHERE id = ${keyId}::uuid`;
-    expect((await getApiKeySpend(db, keyId))?.spent_atoms).toBe("30");
+    expect((await getApiKeySpend(db, keyId))?.spent_atoms).toBe("50");
     expect(await f.ledger.auditConservation()).toEqual(CONSERVATION_CLEAN);
   });
 });

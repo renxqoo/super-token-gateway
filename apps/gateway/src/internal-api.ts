@@ -9,7 +9,7 @@ import {
   createInferenceRequestLogReader,
   createPluginReleaseRepository,
   getApiKeySpend,
-  resetApiKeySpend,
+  resetApiKeySpendWithEpoch,
   type AdapterOverrides,
   type PluginPipelineStep,
   type PriceBasis,
@@ -420,6 +420,7 @@ export function createInternalApi(deps: InternalApiDeps) {
       spend_limit_window: body.spend_limit_window as SpendLimitWindow,
       ...(body.source_revision !== undefined ? { source_revision: body.source_revision } : {}),
     });
+    deps.ledger.invalidateApiKey(rec.id, rec.billing_account_id);
     await onConfigUpdated(rec.config_epoch);
     const { created, verifier: _verifier, ...publicRec } = rec;
     return c.json(created ? { ...publicRec, key: rawKey } : publicRec);
@@ -439,11 +440,13 @@ export function createInternalApi(deps: InternalApiDeps) {
     resetApiKeySpendSchema,
     async (c) => {
       const keyId = parseUuid(c.req.param("keyId"), "keyId");
-      const spend = await resetApiKeySpend(deps.db, keyId);
-      if (!spend) {
+      const result = await resetApiKeySpendWithEpoch(deps.db, keyId);
+      if (!result) {
         return c.json({ error: { code: "not_found", message: "API key not found" } }, 404);
       }
-      return c.json(spend);
+      deps.ledger.invalidateApiKey(keyId, result.spend.billing_account_id);
+      await onConfigUpdated(result.config_epoch);
+      return c.json(result.spend);
     },
   );
 

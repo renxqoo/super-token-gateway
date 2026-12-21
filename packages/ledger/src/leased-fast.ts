@@ -41,22 +41,25 @@ export function createLeasedFastController(
   let riskGeneration = 0;
   let riskProbe: Promise<boolean> | null = null;
 
-  const accountEligibility = new Map<string, { eligible: boolean; expiresAtMs: number }>();
+  const accountEligibility = new Map<
+    string,
+    { eligible: boolean; keySpendLimited: boolean; expiresAtMs: number }
+  >();
   const accountGenerations = new Map<string, number>();
   let globalAccountGeneration = 0;
-  const accountProbes = new Map<string, Promise<boolean>>();
+  const accountProbes = new Map<string, Promise<{ eligible: boolean; keySpendLimited: boolean }>>();
   const inFlightMaterializations = new Map<string, Promise<MaterializeResult>>();
 
   let transactionalFallback: ((input: AcquireHoldInput) => Promise<AcquireHoldResult>) | null =
     null;
 
   const eligibilityKey = (billingAccountId: string, apiKeyId: string | null) =>
-    `${billingAccountId}:${apiKeyId ?? ""}`;
+    `${billingAccountId.toLowerCase()}:${apiKeyId ? apiKeyId.toLowerCase() : ""}`;
 
   async function queryRiskLimits(): Promise<boolean> {
     const gen = ++riskGeneration;
     const [row] = await db<{ active: boolean }[]>`
-      SELECT EXISTS (SELECT 1 FROM public.inference_risk_limits) AS active
+      SELECT EXISTS (SELECT 1 FROM public.inference_risk_limits WHERE mode = 'ENFORCE') AS active
     `;
     const active = Boolean(row?.active);
     if (gen === riskGeneration) {
@@ -100,8 +103,9 @@ export function createLeasedFastController(
   }
 
   function invalidateAccount(billingAccountId: string): void {
-    accountGenerations.set(billingAccountId, (accountGenerations.get(billingAccountId) ?? 0) + 1);
-    const prefix = `${billingAccountId}:`;
+    const acct = billingAccountId.toLowerCase();
+    accountGenerations.set(acct, (accountGenerations.get(acct) ?? 0) + 1);
+    const prefix = `${acct}:`;
     for (const key of accountEligibility.keys()) {
       if (key.startsWith(prefix)) accountEligibility.delete(key);
     }
@@ -127,61 +131,73 @@ export function createLeasedFastController(
     billingAccountId: string,
     apiKeyId: string | null,
     eligible: boolean,
+    keySpendLimited = false,
   ): void {
-    if (!enabled) return;
     if (accountEligibility.size >= MAX_ACCOUNT_CACHE_ENTRIES) accountEligibility.clear();
     accountEligibility.set(eligibilityKey(billingAccountId, apiKeyId), {
       eligible,
+      keySpendLimited,
       expiresAtMs: Date.now() + accountCacheTtlMs,
     });
+  }
+
+  function isKeySpendLimited(billingAccountId: string, apiKeyId: string | null): boolean {
+    if (!apiKeyId) return false;
+    const cached = accountEligibility.get(eligibilityKey(billingAccountId, apiKeyId));
+    return cached !== undefined && Date.now() < cached.expiresAtMs && cached.keySpendLimited;
   }
 
   function ensureAccountKeyEligible(
     billingAccountId: string,
     apiKeyId: string | null,
-  ): Promise<boolean> {
-    const key = eligibilityKey(billingAccountId, apiKeyId);
+  ): Promise<{ eligible: boolean; keySpendLimited: boolean }> {
+    const acct = billingAccountId.toLowerCase();
+    const key = eligibilityKey(acct, apiKeyId);
     const cached = accountEligibility.get(key);
     if (cached !== undefined && Date.now() < cached.expiresAtMs) {
-      return Promise.resolve(cached.eligible);
+      return Promise.resolve({
+        eligible: cached.eligible,
+        keySpendLimited: cached.keySpendLimited,
+      });
     }
     const existing = accountProbes.get(key);
     if (existing) return existing;
     const globalGen = globalAccountGeneration;
-    const gen = accountGenerations.get(billingAccountId) ?? 0;
+    const gen = accountGenerations.get(acct) ?? 0;
     const run = (async () => {
       const [row] = apiKeyId
-        ? await db<{ eligible: boolean }[]>`
+        ? await db<{ eligible: boolean; spend_limited: boolean }[]>`
             SELECT
               NOT EXISTS (
                 SELECT 1 FROM public.enterprise_accounts
-                WHERE billing_account_id = ${billingAccountId}::uuid
+                WHERE billing_account_id = ${acct}::uuid
               )
-              AND EXISTS (
-                SELECT 1 FROM public.api_keys
-                WHERE id = ${apiKeyId}::uuid
-                  AND billing_account_id = ${billingAccountId}::uuid
-                  AND spend_limit_atoms IS NULL
-              ) AS eligible
+              AND k.id IS NOT NULL
+              AND k.billing_account_id = ${acct}::uuid AS eligible,
+              coalesce(k.spend_limit_atoms IS NOT NULL, false) AS spend_limited
+            FROM (SELECT ${apiKeyId}::uuid AS id) req
+            LEFT JOIN public.api_keys k ON k.id = req.id
           `
-        : await db<{ eligible: boolean }[]>`
-            SELECT NOT EXISTS (
-              SELECT 1 FROM public.enterprise_accounts
-              WHERE billing_account_id = ${billingAccountId}::uuid
-            ) AS eligible
+        : await db<{ eligible: boolean; spend_limited: boolean }[]>`
+            SELECT
+              NOT EXISTS (
+                SELECT 1 FROM public.enterprise_accounts
+                WHERE billing_account_id = ${acct}::uuid
+              ) AS eligible,
+              false AS spend_limited
           `;
-      const eligible = Boolean(row?.eligible);
-      if (
-        globalGen === globalAccountGeneration &&
-        (accountGenerations.get(billingAccountId) ?? 0) === gen
-      ) {
+      const result = {
+        eligible: Boolean(row?.eligible),
+        keySpendLimited: Boolean(row?.spend_limited),
+      };
+      if (globalGen === globalAccountGeneration && (accountGenerations.get(acct) ?? 0) === gen) {
         if (accountEligibility.size >= MAX_ACCOUNT_CACHE_ENTRIES) accountEligibility.clear();
         accountEligibility.set(key, {
-          eligible,
+          ...result,
           expiresAtMs: Date.now() + accountCacheTtlMs,
         });
       }
-      return eligible;
+      return result;
     })().finally(() => {
       if (accountProbes.get(key) === run) accountProbes.delete(key);
     });
@@ -204,12 +220,23 @@ export function createLeasedFastController(
     const slFreeBefore = reserved.supplierLease.freeInMemory + reserved.supplierAtoms;
     if (wlFreeBefore < reserved.customerAtoms * minHeadroomMultiplier) return false;
     if (slFreeBefore < reserved.supplierAtoms) return false;
+    if (reserved.apiKeyLease) {
+      const klFreeBefore = reserved.apiKeyLease.freeInMemory + reserved.customerAtoms;
+      if (klFreeBefore < reserved.customerAtoms * minHeadroomMultiplier) return false;
+      if (
+        reserved.apiKeyLease.windowExpiresAtMs !== null &&
+        Date.now() + 1000 >= reserved.apiKeyLease.windowExpiresAtMs
+      ) {
+        return false;
+      }
+    }
     return true;
   }
 
   function checkCachedEligibilitySync(
     billingAccountId: string,
     apiKeyId: string | null,
+    hasApiKeyLease = false,
   ): boolean | null {
     const nowMs = Date.now();
     let riskKnown: boolean | null = null;
@@ -221,6 +248,7 @@ export function createLeasedFastController(
     let acctKnown: boolean | null = null;
     if (acct !== undefined && nowMs < acct.expiresAtMs) {
       if (!acct.eligible) return false;
+      if (acct.keySpendLimited && !hasApiKeyLease) return false;
       acctKnown = true;
     }
     return riskKnown === true && acctKnown === true ? true : null;
@@ -229,12 +257,13 @@ export function createLeasedFastController(
   async function verifyEligibility(
     billingAccountId: string,
     apiKeyId: string | null,
+    hasApiKeyLease = false,
   ): Promise<boolean> {
-    const [riskActive, acctEligible] = await Promise.all([
+    const [riskActive, acct] = await Promise.all([
       ensureRiskLimitsChecked(),
       ensureAccountKeyEligible(billingAccountId, apiKeyId),
     ]);
-    return !riskActive && acctEligible;
+    return !riskActive && acct.eligible && (!acct.keySpendLimited || hasApiKeyLease);
   }
 
   async function tryLeasedMaterialize(
@@ -242,7 +271,9 @@ export function createLeasedFastController(
     input: AcquireHoldInput,
   ): Promise<{ admitted: boolean; needsTransactional: boolean }> {
     const apiKeyId = input.api_key_id ?? null;
-    const lockedKeys = apiKeyId
+    const apiKeyLeaseId = meta.apiKeyLeaseId;
+    const checkUnlimitedKey = apiKeyId !== null && apiKeyLeaseId === null;
+    const lockedKeys = checkUnlimitedKey
       ? db`
           SELECT id, billing_account_id, spend_limit_atoms
           FROM public.api_keys
@@ -250,6 +281,7 @@ export function createLeasedFastController(
           FOR SHARE
         `
       : db`SELECT NULL::uuid AS id, NULL::uuid AS billing_account_id, NULL::numeric AS spend_limit_atoms WHERE false`;
+    const uniqueKeyLeases = apiKeyLeaseId ? [apiKeyLeaseId] : [];
     const insert = db`public.acquire_leased_holds(
       ${leases.nodeId},
       ${[meta.walletLeaseId]}::uuid[],
@@ -269,7 +301,9 @@ export function createLeasedFastController(
       ${[meta.walletLeaseId]}::uuid[],
       ${[meta.supplierLeaseId]}::uuid[],
       ${[input.expires_at]}::timestamptz[],
-      ${[null]}::text[]
+      ${[null]}::text[],
+      ${uniqueKeyLeases}::uuid[],
+      ${[apiKeyLeaseId]}::uuid[]
     )`;
     const [row] = await db<{ needs_transactional: boolean; admitted: string[] | null }[]>`
       WITH locked_keys AS MATERIALIZED (
@@ -281,7 +315,7 @@ export function createLeasedFastController(
             WHERE e.billing_account_id = ${meta.billingAccountId}::uuid
           )
           OR (
-            ${apiKeyId}::uuid IS NOT NULL
+            ${checkUnlimitedKey}::boolean
             AND NOT EXISTS (
               SELECT 1 FROM locked_keys k
               WHERE k.id = ${apiKeyId}::uuid
@@ -486,6 +520,7 @@ export function createLeasedFastController(
       transactionalFallback = fn;
     },
     isRequestShapeEligible,
+    isKeySpendLimited,
     checkCachedEligibilitySync,
     verifyEligibility,
     refreshRiskLimits,

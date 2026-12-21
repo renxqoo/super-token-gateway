@@ -24,6 +24,7 @@ export class MicroBatchQueue<I, O> {
     private readonly waitMs: number,
     private readonly maxConcurrency: number,
     private readonly mode: "immediate" | "collect-bursts" | "adaptive" = "immediate",
+    private readonly coalesceThreshold?: number,
   ) {}
 
   enqueue(input: I, admission?: Admission<O>): Promise<O> {
@@ -84,14 +85,14 @@ export class MicroBatchQueue<I, O> {
           this.timer = undefined;
         }
         this.pump();
-      } else if (this.inflight === 0 && !burst) {
+      } else if (this.inflight === 0 && !burst && !this.timer) {
         if (!this.microtaskScheduled) {
           this.microtaskScheduled = true;
           queueMicrotask(() => {
             this.microtaskScheduled = false;
             const canFlush =
               this.mode === "adaptive" ? this.inflight === 0 : this.inflight < this.maxConcurrency;
-            if (this.pending.length > 0 && canFlush) {
+            if (this.pending.length > 0 && canFlush && !(this.mode === "adaptive" && this.timer)) {
               if (this.timer) {
                 clearTimeout(this.timer);
                 this.timer = undefined;
@@ -122,8 +123,33 @@ export class MicroBatchQueue<I, O> {
 
   private finishBatch(): void {
     this.inflight--;
-    if (this.pending.length === 0) this.checkDrained();
-    else if (this.mode === "immediate" || this.mode === "adaptive" || !this.timer) this.pump();
+    if (this.pending.length === 0) {
+      this.checkDrained();
+      return;
+    }
+    if (
+      this.mode === "adaptive" &&
+      this.coalesceThreshold !== undefined &&
+      this.waitMs > 0 &&
+      this.drainWaiters.length === 0 &&
+      this.pending.length >= this.coalesceThreshold &&
+      this.pending.length < this.maxBatch
+    ) {
+      if (!this.timer) {
+        this.timer = setTimeout(() => {
+          this.timer = undefined;
+          this.pump();
+        }, this.waitMs);
+      }
+      return;
+    }
+    if (this.mode === "immediate" || this.mode === "adaptive" || !this.timer) {
+      if (this.timer) {
+        clearTimeout(this.timer);
+        this.timer = undefined;
+      }
+      this.pump();
+    }
   }
 
   private pump(): void {

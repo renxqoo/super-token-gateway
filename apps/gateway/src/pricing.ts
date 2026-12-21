@@ -76,6 +76,22 @@ const resolvedCacheBySnapshot = new WeakMap<
   LruMap<string, EffectiveCustomerPrice>
 >();
 const compiledPlanBySnapshot = new WeakMap<ConfigSnapshot, CompiledRatingPlan>();
+const frozenRates = new WeakSet<object>();
+
+function freezeRates(rates: PriceVersionRecord["rates"]): PriceVersionRecord["rates"] {
+  if (frozenRates.has(rates)) return rates;
+  for (const rate of Object.values(rates)) {
+    if (rate && typeof rate === "object" && !Object.isFrozen(rate)) Object.freeze(rate);
+  }
+  frozenRates.add(Object.isFrozen(rates) ? rates : Object.freeze(rates));
+  return rates;
+}
+
+function deepFreeze<T>(value: T): T {
+  if (value === null || typeof value !== "object" || Object.isFrozen(value)) return value;
+  for (const child of Object.values(value as Record<string, unknown>)) deepFreeze(child);
+  return Object.freeze(value);
+}
 
 export function resolveEffectiveCustomerPrice(
   snap: ConfigSnapshot,
@@ -85,16 +101,16 @@ export function resolveEffectiveCustomerPrice(
   basePrice: PriceVersionRecord,
   targetCurrency?: string,
 ): EffectiveCustomerPrice {
+  freezeRates(basePrice.rates);
+  const baseResolved: EffectiveCustomerPrice = {
+    price: basePrice,
+    overrideId: null,
+    discountNumerator: null,
+    discountDenominator: null,
+    cacheKey: basePrice.id,
+  };
   const overrides = snap.pricingOverridesByBillingAccount.get(billingAccountId);
-  if (!overrides || overrides.length === 0) {
-    return {
-      price: basePrice,
-      overrideId: null,
-      discountNumerator: null,
-      discountDenominator: null,
-      cacheKey: basePrice.id,
-    };
-  }
+  if (!overrides || overrides.length === 0) return baseResolved;
 
   let snapCache = resolvedCacheBySnapshot.get(snap);
   if (!snapCache) {
@@ -115,17 +131,12 @@ export function resolveEffectiveCustomerPrice(
     exactPricesById: snap.prices,
     fallbackCurrency: basePrice.currency,
   });
-  let resolved: EffectiveCustomerPrice = {
-    price: basePrice,
-    overrideId: null,
-    discountNumerator: null,
-    discountDenominator: null,
-    cacheKey: basePrice.id,
-  };
+  let resolved = baseResolved;
 
   if (matched.kind === "EXACT_PRICE") {
     const customPrice = snap.prices.get(matched.billing_price_id);
     if (customPrice) {
+      freezeRates(customPrice.rates);
       resolved = {
         price: customPrice,
         overrideId: matched.override_id,
@@ -138,7 +149,7 @@ export function resolveEffectiveCustomerPrice(
     resolved = {
       price: {
         ...basePrice,
-        rates: matched.rates,
+        rates: freezeRates(matched.rates),
       },
       overrideId: matched.override_id,
       discountNumerator: matched.multiplier_numerator,
@@ -569,6 +580,7 @@ export function resolveAttemptPricing(input: {
   isStream?: boolean;
 }): EffectiveCustomerPrice {
   const { snap, billingAccount, modelName, operation, candidate, signals, isStream } = input;
+  freezeRates(candidate.costPrice.rates);
   const base = resolveEffectiveCustomerPrice(
     snap,
     billingAccount.id,
@@ -764,6 +776,11 @@ export function resolveAttemptPricing(input: {
     supplierSnapshot !== undefined &&
     (signals.hostedTools.size > 0 || !isTrivialSnapshot(supplierSnapshot, candidate.costPrice));
 
+  if (keepCustomerSnapshot && customerSnapshot) deepFreeze(customerSnapshot);
+  if (keepSupplierSnapshot && supplierSnapshot) deepFreeze(supplierSnapshot);
+  if (supplierTierSnapshots) {
+    for (const s of supplierTierSnapshots.values()) deepFreeze(s);
+  }
   return {
     ...base,
     overrideId: effectiveOverrideId,

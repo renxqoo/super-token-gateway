@@ -798,6 +798,15 @@
           "checksum": "59a9b259101fc3398078821c2126afca005d1895134513574a89ee76ece26389"
         }
       ]
+    },
+    {
+      "version": 2026122101,
+      "files": [
+        {
+          "path": "./migrations/0087_ledger_v5_1_commercial.sql",
+          "checksum": "dc044d46b1fa8445e271adadd5816416e19e5e3a22377e85470f3b90fd67fa9f"
+        }
+      ]
     }
   ]
 }

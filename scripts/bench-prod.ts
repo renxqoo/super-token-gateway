@@ -30,8 +30,10 @@ import { createProductionBenchmarkLoad } from "./bench-prod-load.ts";
 import { seedProductionBenchmarkCatalog } from "./bench-prod-catalog.ts";
 import {
   countAckedOutboxItems,
+  countActiveLeases,
   findFreePort,
   parseLedgerV5BenchEnv,
+  queryKeySpendReconciliation,
   queryLeaseFastPathSummary,
   resolveRedisServerBin,
   resolveWalCompression,
@@ -353,6 +355,8 @@ try {
     isMixed,
     billingAccountCount,
     webhookOverlapBytes,
+    keySpendLimitAtoms: v5Bench.keySpendLimitAtoms,
+    keySpendWindow: v5Bench.keySpendWindow,
   });
 
   await Bun.sleep(withRedis ? 250 : 2200);
@@ -562,14 +566,17 @@ try {
         if (n === 0) break;
       }
       outboxDrainMs = Number((performance.now() - drainStart).toFixed(2));
-      const [rem] = await db<{ backlog: number }[]>`
-        SELECT count(*)::int AS backlog
-        FROM public.outbox_events e
-        JOIN public.outbox_consumer_shards cs
-          ON cs.name = ${outboxConsumerName} AND cs.shard = e.shard
-        WHERE e.seq > cs.acked_seq
-      `;
-      outboxBacklog = rem?.backlog ?? -1;
+      outboxBacklog = await db.begin(async (tx) => {
+        await tx`SET LOCAL statement_timeout = '90s'`;
+        const [rem] = await tx<{ backlog: number }[]>`
+          SELECT count(*)::int AS backlog
+          FROM public.outbox_events e
+          JOIN public.outbox_consumer_shards cs
+            ON cs.name = ${outboxConsumerName} AND cs.shard = e.shard
+          WHERE e.seq > cs.acked_seq
+        `;
+        return rem?.backlog ?? -1;
+      });
     }
 
     const mixedWalBytes =
@@ -589,20 +596,11 @@ try {
       );
     const inFlight = nodeMetrics(/gateway_in_flight (\d+)/, -1);
     const failovers = nodeMetrics(/gateway_failovers_total (\d+)/, 0);
-    async function countActiveLeases() {
-      const [row] = await db<{ n: number }[]>`
-          SELECT (
-            (SELECT count(*) FROM public.wallet_leases WHERE state = 'ACTIVE') +
-            (SELECT count(*) FROM public.supplier_leases WHERE state = 'ACTIVE')
-          )::int AS n
-        `;
-      return row!.n;
-    }
-    const firstLeaseProbe = await countActiveLeases();
+    const firstLeaseProbe = await countActiveLeases(db);
     let activeLeases = firstLeaseProbe;
     while (activeLeases > 0 && performance.now() - idleStarted < leaseDrainBudgetMs) {
       await Bun.sleep(100);
-      activeLeases = await countActiveLeases();
+      activeLeases = await countActiveLeases(db);
     }
     const idleElapsedMs = Number((performance.now() - idleStarted).toFixed(2));
     const ckptAfter = await readCheckpointerStats(db);
@@ -616,32 +614,37 @@ try {
     ) => reader`SELECT count(*) AS total, count(DISTINCT request_id) AS unique,
         count(*) FILTER (WHERE outcome = 'SETTLED') AS settled
       FROM public.billing_charges`;
-    const verified = mixedPlugins
-      ? await db.begin(async (tx) => {
-          await tx`SET LOCAL statement_timeout = '90s'`;
-          const counts = await chargeCounts(tx);
-          const audit = await auditConservation(tx);
-          const exact = await verifyMixedCharges(tx, mixedPlugins);
-          const { holdless_charges: _mixedHoldless, ...balances } = await verifyMixedBalances(
-            tx,
-            v5Bench.ledgerReservationMode,
-          );
-          const leaseFastPath = await queryLeaseFastPathSummary(tx);
-          const [storage] = await tx`
-            SELECT pg_database_size(current_database())::text AS db_bytes, blks_read::text,
-              blks_hit::text, temp_bytes::text, xact_commit::text
-            FROM pg_stat_database WHERE datname = current_database()
-          `;
-          return { counts, audit, exact, balances, leaseFastPath, storage };
-        })
-      : {
-          counts: await chargeCounts(db),
-          audit: await callInternal("GET", "/internal/v1/audit/conservation"),
+    const verified = await db.begin(async (tx) => {
+      await tx`SET LOCAL statement_timeout = '90s'`;
+      const keySpend =
+        v5Bench.keySpendLimitAtoms !== undefined ? await queryKeySpendReconciliation(tx) : null;
+      const counts = await chargeCounts(tx);
+      const audit = await auditConservation(tx);
+      const leaseFastPath = await queryLeaseFastPathSummary(tx);
+      if (!mixedPlugins) {
+        return {
+          keySpend,
+          counts,
+          audit,
           exact: null,
           balances: null,
-          leaseFastPath: await queryLeaseFastPathSummary(db),
+          leaseFastPath,
           storage: null,
         };
+      }
+      const exact = await verifyMixedCharges(tx, mixedPlugins);
+      const { holdless_charges: _mixedHoldless, ...balances } = await verifyMixedBalances(
+        tx,
+        v5Bench.ledgerReservationMode,
+      );
+      const [storage] = await tx`
+        SELECT pg_database_size(current_database())::text AS db_bytes, blks_read::text,
+          blks_hit::text, temp_bytes::text, xact_commit::text
+        FROM pg_stat_database WHERE datname = current_database()
+      `;
+      return { keySpend, counts, audit, exact, balances, leaseFastPath, storage };
+    });
+    const keySpend = verified.keySpend;
     const charges = verified.counts[0]!;
     const totalCharges = Number(charges.total);
     const uniqueCharges = Number(charges.unique);
@@ -714,6 +717,7 @@ try {
           duplicate_request_charges: totalCharges - uniqueCharges,
           lease_fast_path: verified.leaseFastPath,
           active_leases_after_idle: activeLeases,
+          ...(keySpend ? { key_spend_reconciled: keySpend.reconciled, key_spend: keySpend } : {}),
           lease_drain: {
             active_at_first_probe: firstLeaseProbe,
             elapsed_ms: idleElapsedMs,
@@ -761,6 +765,7 @@ try {
       idleElapsedMs > leaseDrainBudgetMs ||
       Object.values(inFlight).some((count) => count !== 0) ||
       activeLeases !== 0 ||
+      (keySpend !== null && !keySpend.reconciled) ||
       (verifyOutboxAck && (outboxBacklog !== 0 || outboxAcked < totalSettledCharges))
     ) {
       throw new Error("Production stress benchmark invariant check failed");

@@ -39,12 +39,14 @@ import {
 } from "./funds.ts";
 import {
   countKeySpend,
+  flushAndInvalidateApiKeyLeasesTx,
   flushDirtyKeySpends,
   keySpendColumns,
   toKeySpendRow,
   type KeySpendRow,
 } from "./key-spend.ts";
 import { assertWalletBillingUnit, createWalletAdministration } from "./wallet-administration.ts";
+import { normalizeChargeLotAllocations } from "./charge-lot-allocations.ts";
 import { collectDebtInTx, findWalletsWithCollectableDebt } from "./wallet-debt.ts";
 import {
   flushActiveWalletLeaseSpendTx,
@@ -61,7 +63,8 @@ async function lockChargeContext(
   pendingLeaseSpend: PendingLeaseSpend[];
 }> {
   const metaRows = await tx`
-    SELECT c.wallet_id, h.api_key_id, coalesce(h.key_reserved_atoms > 0, false) AS counted,
+    SELECT c.wallet_id, coalesce(h.api_key_id, c.api_key_id) AS api_key_id,
+      (coalesce(h.key_reserved_atoms > 0, false) OR c.key_spend_counted) AS counted,
       coalesce(h.created_at, c.created_at) AS held_at
     FROM public.billing_charges c
     LEFT JOIN public.billing_holds h ON h.request_id = c.request_id
@@ -74,13 +77,16 @@ async function lockChargeContext(
   let keySpend: { row: KeySpendRow; heldAtMs: number } | null = null;
   if (countedKeyId) {
     const kRows = await tx`
-      SELECT ${keySpendColumns(tx)}
+      SELECT ${keySpendColumns(tx)},
+        floor(extract(epoch from clock_timestamp()) * 1000)::bigint AS clock_ms
       FROM public.api_keys
       WHERE id = ${countedKeyId}
       FOR NO KEY UPDATE
     `;
     if (kRows.length > 0) {
-      keySpend = { row: toKeySpendRow(kRows[0]!), heldAtMs: timestampMs(metaRows[0]!.held_at) };
+      const keyRow = toKeySpendRow({ ...kRows[0]!, now_ms: kRows[0]!.clock_ms });
+      await flushAndInvalidateApiKeyLeasesTx(tx, keyRow, "flush_only");
+      keySpend = { row: keyRow, heldAtMs: timestampMs(metaRows[0]!.held_at) };
     }
   }
   const pendingLeaseSpend = await lockActiveWalletLeaseSpendTx(tx, walletId);
@@ -118,7 +124,7 @@ export async function refundChargeInTransaction(
   const chRows = await tx`
       SELECT id, request_id, billing_account_id, wallet_id, api_key_id, model, operation, currency,
         customer_atoms::text, funded_atoms::text, debt_atoms::text, refunded_atoms::text,
-        debt_refunded_atoms::text, lot_allocations
+        debt_refunded_atoms::text, primary_lot_id::text, lot_allocations
       FROM public.billing_charges WHERE id = ${input.charge_id} FOR UPDATE
     `;
   if (!chRows.length) throw new Error("Charge not found");
@@ -178,9 +184,11 @@ export async function refundChargeInTransaction(
   let rem = atoms - waivedDebt;
   const refundedFromFunded = rem;
 
-  const allocs = [...((ch.lot_allocations ?? []) as ChargeLotAllocation[])].map((a) => ({
-    ...a,
-  }));
+  const allocs = normalizeChargeLotAllocations(
+    ch.lot_allocations as ChargeLotAllocation[] | null | undefined,
+    ch.primary_lot_id ? String(ch.primary_lot_id) : null,
+    String(ch.funded_atoms),
+  );
   const lotIds = allocs.map((a) => a.lot_id);
   const lotsById = await lockLotsById(tx, lotIds);
 
@@ -255,6 +263,7 @@ export async function refundChargeInTransaction(
             THEN 'SETTLED' ELSE outcome END,
           debt_refunded_atoms = ${(BigInt(String(ch.debt_refunded_atoms)) + waivedDebt).toString()}::numeric,
           refunded_atoms = ${(alreadyRefunded + atoms).toString()}::numeric,
+          primary_lot_id = NULL,
           lot_allocations = ${allocs}::jsonb
       WHERE id = ${ch.id}
     `;

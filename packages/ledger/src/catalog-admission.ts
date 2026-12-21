@@ -8,7 +8,12 @@ import type {
 import { sql, and, eq } from "drizzle-orm";
 import { billingAccounts, wallets, apiKeys, createDrizzle, type LedgerDrizzle } from "./schema.ts";
 import { bumpEpoch } from "./catalog-epoch.ts";
-import { moveApiKeySpendWindow } from "./key-spend.ts";
+import {
+  flushAndInvalidateApiKeyLeasesTx,
+  keySpendColumns,
+  moveApiKeySpendWindow,
+  toKeySpendRow,
+} from "./key-spend.ts";
 import { apiKeyRecord, billingAccountRecord } from "./catalog-records.ts";
 import type { SQL } from "bun";
 
@@ -285,7 +290,10 @@ export function createCatalogAdmissionOperations({ db, orm }: { db: SQL; orm: Le
             billingAccountId: apiKeys.billingAccountId,
             scope: apiKeys.resourceScopeId,
             enterpriseMemberId: apiKeys.enterpriseMemberId,
+            spendLimitAtoms: apiKeys.spendLimitAtoms,
             spendLimitWindow: apiKeys.spendLimitWindow,
+            enabled: apiKeys.enabled,
+            expiresAt: apiKeys.expiresAt,
             sourceRevision: apiKeys.sourceRevision,
           })
           .from(apiKeys)
@@ -347,6 +355,7 @@ export function createCatalogAdmissionOperations({ db, orm }: { db: SQL; orm: Le
           }
           resourceScopeId = parentScope!;
         }
+        await connection`SELECT pg_advisory_xact_lock(88421007, hashtext(${id}::uuid::text))`;
         const sameScope =
           resourceScopeId === null ? undefined : eq(apiKeys.resourceScopeId, resourceScopeId);
         const canUpdate = and(
@@ -357,8 +366,26 @@ export function createCatalogAdmissionOperations({ db, orm }: { db: SQL; orm: Le
         );
         const activeWindow =
           existed && spendLimitAtoms === null ? existed.spendLimitWindow : spendLimitWindow;
+        const existedExpiresAtMs = existed?.expiresAt ? existed.expiresAt.getTime() : null;
+        const nextExpiresAtMs = expiresAt ? expiresAt.getTime() : null;
+        const leasePolicyChanged =
+          existed !== undefined &&
+          (existed.spendLimitAtoms !== spendLimitAtoms ||
+            existed.spendLimitWindow !== activeWindow ||
+            (existed.enabled && !enabled) ||
+            existedExpiresAtMs !== nextExpiresAtMs);
         if (existed && existed.spendLimitWindow !== activeWindow) {
           await moveApiKeySpendWindow(connection, id, activeWindow);
+        } else if (leasePolicyChanged) {
+          const [lockedKey] = await connection`
+            SELECT ${keySpendColumns(connection)},
+              floor(extract(epoch from clock_timestamp()) * 1000)::bigint AS clock_ms
+            FROM public.api_keys WHERE id = ${id}::uuid
+          `;
+          if (lockedKey) {
+            const keyRow = toKeySpendRow({ ...lockedKey, now_ms: lockedKey.clock_ms });
+            await flushAndInvalidateApiKeyLeasesTx(connection, keyRow, "close_or_expire");
+          }
         }
         const fields = {
           name: input.name,

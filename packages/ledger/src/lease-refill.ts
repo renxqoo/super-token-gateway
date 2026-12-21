@@ -2,6 +2,7 @@ import type { SQL } from "bun";
 import { SERVICE_POINTS } from "@gateway/kernel";
 import type { LeaseLotAllocation } from "./types.ts";
 import { earliestExpiryOf, type ActiveSupplierLease, type ActiveWalletLease } from "./leases.ts";
+import type { ActiveApiKeyLease } from "./key-leases.ts";
 import {
   MAX_ATOMS,
   SETTLEMENT_LANES,
@@ -17,6 +18,7 @@ import {
   toWalletRow,
   walletColumns,
   type LotRow,
+  type SettlementLanes,
 } from "./funds.ts";
 
 export const LEASE_MIN_MULTIPLIER = 64n;
@@ -233,6 +235,7 @@ export async function refillSupplierLeaseInPg(
   nodeId: string,
   currentLease: ActiveSupplierLease,
   ttlMs: number,
+  settlementLanes: SettlementLanes = SETTLEMENT_LANES,
 ): Promise<ActiveSupplierLease | null> {
   return db
     .begin(async (tx) => {
@@ -257,7 +260,7 @@ export async function refillSupplierLeaseInPg(
       const free = cell.balance_atoms - cell.reserved_atoms;
       const nowMs = Date.now();
       const maxQuote = currentLease.maxObservedQuote > 0n ? currentLease.maxObservedQuote : 1n;
-      const lanes = BigInt(SETTLEMENT_LANES);
+      const lanes = BigInt(settlementLanes);
       const chunk = computeAdaptiveLeaseChunk({
         burnedAtoms: currentLease.burnedAtoms,
         elapsedMs: nowMs - currentLease.burnWindowStartMs,
@@ -318,20 +321,30 @@ export function createLeaseRefillController(deps: {
   db: SQL;
   nodeId: string;
   leaseTtlMs: number;
+  settlementLanes: SettlementLanes;
   canAcquire: () => boolean;
   activeWallet: (key: string) => ActiveWalletLease | undefined;
   activeSupplier: (key: string) => ActiveSupplierLease | undefined;
+  activeApiKey: (key: string) => ActiveApiKeyLease | undefined;
   registerWallet: (lease: ActiveWalletLease) => void;
   registerSupplier: (lease: ActiveSupplierLease) => void;
+  registerApiKey: (lease: ActiveApiKeyLease) => void;
   discardWallet: (lease: ActiveWalletLease) => Promise<boolean>;
   discardSupplier: (lease: ActiveSupplierLease) => Promise<boolean>;
+  discardApiKey: (lease: ActiveApiKeyLease) => Promise<boolean>;
+  refillApiKeyLease: (current: ActiveApiKeyLease) => Promise<ActiveApiKeyLease | null>;
 }) {
   const refillingWallets = new Map<string, Promise<void>>();
   const refillingSuppliers = new Map<string, Promise<void>>();
+  const refillingApiKeys = new Map<string, Promise<void>>();
   const walletCooldownUntil = new Map<string, number>();
   const supplierCooldownUntil = new Map<string, number>();
+  const apiKeyCooldownUntil = new Map<string, number>();
   const walletInvalidationEpoch = new Map<string, number>();
   const supplierInvalidationEpoch = new Map<string, number>();
+  const apiKeyInvalidationEpoch = new Map<string, number>();
+  const grantingApiKeys = new Map<string, number>();
+  let globalApiKeyInvalidationEpoch = 0;
 
   function bumpWalletInvalidation(wk: string): void {
     walletInvalidationEpoch.set(wk, (walletInvalidationEpoch.get(wk) ?? 0) + 1);
@@ -343,6 +356,17 @@ export function createLeaseRefillController(deps: {
     supplierCooldownUntil.delete(sk);
   }
 
+  function bumpApiKeyInvalidation(kk: string): void {
+    const key = kk.toLowerCase();
+    apiKeyInvalidationEpoch.set(key, (apiKeyInvalidationEpoch.get(key) ?? 0) + 1);
+    apiKeyCooldownUntil.delete(key);
+  }
+
+  function bumpAllApiKeyInvalidations(): void {
+    globalApiKeyInvalidationEpoch++;
+    apiKeyCooldownUntil.clear();
+  }
+
   function prune(nowMs: number): void {
     for (const [k, until] of walletCooldownUntil) {
       if (until <= nowMs) walletCooldownUntil.delete(k);
@@ -350,12 +374,49 @@ export function createLeaseRefillController(deps: {
     for (const [k, until] of supplierCooldownUntil) {
       if (until <= nowMs) supplierCooldownUntil.delete(k);
     }
+    for (const [k, until] of apiKeyCooldownUntil) {
+      if (until <= nowMs) apiKeyCooldownUntil.delete(k);
+    }
     for (const k of walletInvalidationEpoch.keys()) {
       if (!refillingWallets.has(k)) walletInvalidationEpoch.delete(k);
     }
     for (const k of supplierInvalidationEpoch.keys()) {
       if (!refillingSuppliers.has(k)) supplierInvalidationEpoch.delete(k);
     }
+    for (const k of apiKeyInvalidationEpoch.keys()) {
+      if (!refillingApiKeys.has(k) && !grantingApiKeys.has(k)) apiKeyInvalidationEpoch.delete(k);
+    }
+  }
+
+  function beginApiKeyGrant(apiKeyIds: Iterable<string>) {
+    const globalEpoch = globalApiKeyInvalidationEpoch;
+    const keyEpochs = new Map<string, number>();
+    for (const rawKey of apiKeyIds) {
+      const key = rawKey.toLowerCase();
+      if (keyEpochs.has(key)) continue;
+      grantingApiKeys.set(key, (grantingApiKeys.get(key) ?? 0) + 1);
+      keyEpochs.set(key, apiKeyInvalidationEpoch.get(key) ?? 0);
+    }
+    let finished = false;
+    return {
+      isStale(apiKeyId: string): boolean {
+        const key = apiKeyId.toLowerCase();
+        return (
+          !deps.canAcquire() ||
+          globalEpoch !== globalApiKeyInvalidationEpoch ||
+          (apiKeyInvalidationEpoch.get(key) ?? 0) !== (keyEpochs.get(key) ?? 0)
+        );
+      },
+      finish(): void {
+        if (finished) return;
+        finished = true;
+        for (const key of keyEpochs.keys()) {
+          const next = (grantingApiKeys.get(key) ?? 0) - 1;
+          if (next <= 0) grantingApiKeys.delete(key);
+          else grantingApiKeys.set(key, next);
+        }
+      },
+    };
   }
 
   function maybeRefillWallet(current: ActiveWalletLease, key: string, nowMs: number): void {
@@ -397,7 +458,13 @@ export function createLeaseRefillController(deps: {
     let run!: Promise<void>;
     run = (async () => {
       try {
-        const fresh = await refillSupplierLeaseInPg(deps.db, deps.nodeId, current, deps.leaseTtlMs);
+        const fresh = await refillSupplierLeaseInPg(
+          deps.db,
+          deps.nodeId,
+          current,
+          deps.leaseTtlMs,
+          deps.settlementLanes,
+        );
         if (!fresh) {
           supplierCooldownUntil.set(key, Date.now() + LEASE_REFILL_COOLDOWN_MS);
           return;
@@ -422,19 +489,63 @@ export function createLeaseRefillController(deps: {
     refillingSuppliers.set(key, run);
   }
 
+  function maybeRefillApiKey(current: ActiveApiKeyLease, rawKey: string, nowMs: number): void {
+    const key = rawKey.toLowerCase();
+    if (!deps.canAcquire() || current.closing) return;
+    if (refillingApiKeys.has(key) || (apiKeyCooldownUntil.get(key) ?? 0) > nowMs) return;
+    const epoch = apiKeyInvalidationEpoch.get(key) ?? 0;
+    const globalEpoch = globalApiKeyInvalidationEpoch;
+    let run!: Promise<void>;
+    run = (async () => {
+      try {
+        const fresh = await deps.refillApiKeyLease(current);
+        if (!fresh) {
+          apiKeyCooldownUntil.set(key, Date.now() + LEASE_REFILL_COOLDOWN_MS);
+          return;
+        }
+        const active = deps.activeApiKey(key);
+        if (
+          !deps.canAcquire() ||
+          globalEpoch !== globalApiKeyInvalidationEpoch ||
+          (apiKeyInvalidationEpoch.get(key) ?? 0) !== epoch ||
+          (active !== undefined && active !== current)
+        ) {
+          await deps.discardApiKey(fresh);
+          return;
+        }
+        apiKeyCooldownUntil.delete(key);
+        deps.registerApiKey(fresh);
+      } catch {
+        apiKeyCooldownUntil.set(key, Date.now() + LEASE_REFILL_COOLDOWN_MS);
+      } finally {
+        if (refillingApiKeys.get(key) === run) refillingApiKeys.delete(key);
+      }
+    })();
+    refillingApiKeys.set(key, run);
+  }
+
   async function awaitInFlight(): Promise<void> {
-    if (refillingWallets.size > 0 || refillingSuppliers.size > 0) {
-      await Promise.allSettled([...refillingWallets.values(), ...refillingSuppliers.values()]);
+    if (refillingWallets.size > 0 || refillingSuppliers.size > 0 || refillingApiKeys.size > 0) {
+      await Promise.allSettled([
+        ...refillingWallets.values(),
+        ...refillingSuppliers.values(),
+        ...refillingApiKeys.values(),
+      ]);
     }
   }
 
   return {
     bumpWalletInvalidation,
     bumpSupplierInvalidation,
+    bumpApiKeyInvalidation,
+    bumpAllApiKeyInvalidations,
+    beginApiKeyGrant,
     pendingForWallet: (key: string) => refillingWallets.get(key),
+    pendingForApiKey: (key: string) => refillingApiKeys.get(key.toLowerCase()),
     prune,
     maybeRefillWallet,
     maybeRefillSupplier,
+    maybeRefillApiKey,
     awaitInFlight,
   };
 }

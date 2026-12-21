@@ -1,5 +1,6 @@
 import { recordLeasedChargeEvidence } from "./charge-settlement-basis.ts";
 import type { SQL } from "bun";
+import { lockLeaseAdvisoryTx } from "./lease-advisory.ts";
 import { carveFromLeaseLots, earliestExpiryOf } from "./leases.ts";
 import type {
   ChargeLotAllocation,
@@ -12,6 +13,7 @@ import type { LeaseManager } from "./lease-manager.ts";
 import { tryLockAllCells } from "./supplier-cell-locks.ts";
 import {
   cellKey,
+  fastUuid,
   type JournalLine,
   journalInsert,
   lockLotsById,
@@ -107,7 +109,7 @@ export async function commitLeasedBatch(
 
   await db.begin(async (tx) => {
     const holdRows = await tx`
-        SELECT request_id, state, wallet_lease_id, supplier_lease_id, key_reserved_atoms::text, supplier_holds
+        SELECT request_id, state, wallet_lease_id, supplier_lease_id, api_key_lease_id, key_reserved_atoms::text, supplier_holds
         FROM public.billing_holds
         WHERE request_id = ANY(${reqIds}::uuid[])
         ORDER BY request_id
@@ -119,6 +121,7 @@ export async function commitLeasedBatch(
         state: string;
         wallet_lease_id: string | null;
         supplier_lease_id: string | null;
+        api_key_lease_id: string | null;
         key_reserved_atoms: bigint;
         supplier_holds: SupplierHoldEntry[];
       }
@@ -128,11 +131,13 @@ export async function commitLeasedBatch(
         state: String(r.state),
         wallet_lease_id: r.wallet_lease_id ? String(r.wallet_lease_id) : null,
         supplier_lease_id: r.supplier_lease_id ? String(r.supplier_lease_id) : null,
+        api_key_lease_id: r.api_key_lease_id ? String(r.api_key_lease_id) : null,
         key_reserved_atoms: BigInt(String(r.key_reserved_atoms ?? "0")),
         supplier_holds: (r.supplier_holds ?? []) as SupplierHoldEntry[],
       });
     }
 
+    await lockLeaseAdvisoryTx(tx, "wallet", wLeaseIds);
     const wlRows = await tx`
         SELECT id, wallet_id, currency, lot_allocations, remaining_atoms::text, spent_lot_id, earliest_lot_expires_at, expires_at, state
         FROM public.wallet_leases
@@ -170,6 +175,7 @@ export async function commitLeasedBatch(
       });
     }
 
+    await lockLeaseAdvisoryTx(tx, "supplier", sLeaseIds);
     const slRows = await tx`
         SELECT id, account_id, currency, cell, remaining_atoms::text, expires_at, state
         FROM public.supplier_leases
@@ -287,6 +293,8 @@ export async function commitLeasedBatch(
             attempt.state === "HELD",
         ) ||
         h.key_reserved_atoms !== 0n ||
+        h.api_key_lease_id !== null ||
+        cand.meta.apiKeyLeaseId !== null ||
         h.wallet_lease_id !== cand.meta.walletLeaseId ||
         h.supplier_lease_id !== cand.meta.supplierLeaseId ||
         !wl ||
@@ -394,7 +402,7 @@ export async function commitLeasedBatch(
 
     const journals: JournalLine[] = [];
     for (const g of custGroups.values()) {
-      const jid = crypto.randomUUID();
+      const jid = fastUuid();
       const singleReqId = g.items.length === 1 ? g.items[0]!.cand.item.request_id : null;
       const ref = singleReqId ? `settle:${singleReqId}` : `settle_batch:${jid}`;
       for (const it of g.items) it.customerJournalId = jid;
@@ -428,7 +436,7 @@ export async function commitLeasedBatch(
     }
 
     for (const sg of supGroups.values()) {
-      const sj = crypto.randomUUID();
+      const sj = fastUuid();
       const singleReqId = sg.items.length === 1 ? sg.items[0]!.cand.item.request_id : null;
       const ref = singleReqId
         ? `supplier_cost:${sg.items[0]!.cand.item.selected_attempt_id}`
@@ -561,7 +569,7 @@ export async function commitLeasedBatch(
               pricing_override_id, discount_numerator, discount_denominator,
               usage, usage_digest,
               customer_atoms, funded_atoms, debt_atoms, supplier_cost_atoms, supplier_currency,
-              lot_allocations, plugin_audit, charge_policy, outcome, customer_journal_id, supplier_journal_id, observed_basis
+              primary_lot_id, lot_allocations, plugin_audit, charge_policy, outcome, customer_journal_id, supplier_journal_id, observed_basis
             )
             SELECT
               u.id, u.request_id, u.billing_account_id, u.wallet_id, u.api_key_id, u.selected_attempt_id, u.channel_id,
@@ -569,7 +577,7 @@ export async function commitLeasedBatch(
               u.pricing_override_id, u.discount_numerator, u.discount_denominator,
               u.usage::jsonb, u.usage_digest,
               u.customer_atoms, u.customer_atoms, 0, u.supplier_cost_atoms, u.supplier_currency,
-              u.lot_allocations::jsonb, u.plugin_audit::jsonb, u.charge_policy, 'SETTLED',
+              u.primary_lot_id, u.lot_allocations::jsonb, u.plugin_audit::jsonb, u.charge_policy, 'SETTLED',
               u.customer_journal_id, u.supplier_journal_id, u.observed_basis
             FROM unnest(
               ${prepared.map((p) => p.chargeId)}::uuid[],
@@ -592,7 +600,16 @@ export async function commitLeasedBatch(
               ${prepared.map((p) => p.customerAtomsText)}::numeric[],
               ${prepared.map((p) => p.supplierAtomsText)}::numeric[],
               ${prepared.map((p) => p.cand.item.supplier_currency)}::text[],
-              ${prepared.map((p) => JSON.stringify(p.chargeAllocations))}::text[],
+              ${prepared.map((p) =>
+                p.chargeAllocations.length === 1 && BigInt(p.customerAtomsText) > 0n
+                  ? p.chargeAllocations[0]!.lot_id
+                  : null,
+              )}::uuid[],
+              ${prepared.map((p) =>
+                p.chargeAllocations.length === 1 && BigInt(p.customerAtomsText) > 0n
+                  ? "[]"
+                  : JSON.stringify(p.chargeAllocations),
+              )}::text[],
               ${prepared.map((p) => p.pluginAuditJson)}::text[],
               ${prepared.map((p) => p.cand.item.charge_policy ?? "CHARGE_CUSTOMER")}::text[],
               ${prepared.map((p) => p.customerJournalId)}::uuid[],
@@ -604,8 +621,9 @@ export async function commitLeasedBatch(
               pricing_override_id, discount_numerator, discount_denominator,
               usage, usage_digest,
               customer_atoms, supplier_cost_atoms, supplier_currency,
-              lot_allocations, plugin_audit, charge_policy, customer_journal_id, supplier_journal_id, observed_basis
+              primary_lot_id, lot_allocations, plugin_audit, charge_policy, customer_journal_id, supplier_journal_id, observed_basis
             )
+            ORDER BY u.id
           ),
           ins_le AS (${journalInsert(tx, journals)})
         SELECT
@@ -621,26 +639,21 @@ export async function commitLeasedBatch(
       tx,
       prepared.map((p) => ({
         eventId: p.eventId,
+        chargeId: p.chargeId,
         requestId: p.cand.item.request_id,
         billingAccountId: p.cand.meta.billingAccountId,
-        payloadJson: JSON.stringify({
-          charge_id: p.chargeId,
-          request_id: p.cand.item.request_id,
-          api_key_id: p.cand.item.api_key_id ?? p.cand.meta.apiKeyId,
-          attempt_id: p.cand.item.selected_attempt_id,
-          channel_id: p.cand.item.channel_id,
-          model: p.cand.meta.model,
-          operation: p.cand.meta.operation,
-          currency: p.cand.meta.currency,
-          pricing_override_id: p.pricingOverrideId,
-          usage: p.cand.item.usage,
-          customer_atoms: p.customerAtomsText,
-          funded_atoms: p.customerAtomsText,
-          debt_atoms: "0",
-          supplier_cost_atoms: p.supplierAtomsText,
-          outcome: "SETTLED",
-          wallet_available_atoms: (wAvailAfter.get(p.cand.meta.walletId) ?? 0n).toString(),
-        }),
+        apiKeyId: p.cand.item.api_key_id ?? p.cand.meta.apiKeyId,
+        attemptId: p.cand.item.selected_attempt_id,
+        channelId: p.cand.item.channel_id,
+        model: p.cand.meta.model,
+        operation: p.cand.meta.operation,
+        currency: p.cand.meta.currency,
+        pricingOverrideId: p.pricingOverrideId,
+        usage: p.cand.item.usage,
+        usageJson: p.usageJson,
+        customerAtoms: p.customerAtomsText,
+        supplierCostAtoms: p.supplierAtomsText,
+        walletAvailableAtoms: (wAvailAfter.get(p.cand.meta.walletId) ?? 0n).toString(),
       })),
       options.coalesceOutbox,
     );

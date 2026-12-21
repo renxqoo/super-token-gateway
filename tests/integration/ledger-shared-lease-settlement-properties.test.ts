@@ -6,6 +6,7 @@ import {
   type CommitTerminalInput,
 } from "@gateway/ledger";
 import { acquireChatHold, seedFixture, withLedgerDb } from "./ledger-fixture.ts";
+import { lockLeaseAdvisoryTx } from "../../packages/ledger/src/lease-advisory.ts";
 
 type AdmissionDiscount = Pick<AcquireHoldInput, "discount_numerator" | "discount_denominator">;
 
@@ -272,6 +273,7 @@ test.each(["wallet", "supplier"] as const)(
         let settling: ReturnType<typeof owner.commitTerminal> | undefined;
         try {
           await db.begin(async (tx) => {
+            await lockLeaseAdvisoryTx(tx, side, [leaseId]);
             const [blocker] = await tx<{ pid: number }[]>`
               SELECT pg_backend_pid() AS pid FROM ${leaseTable} WHERE id = ${leaseId}::uuid FOR KEY SHARE`;
             if (!blocker) throw new Error("Expected KEY SHARE admission lock");

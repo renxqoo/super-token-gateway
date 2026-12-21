@@ -6,6 +6,7 @@ import {
   type CommitTerminalInput,
 } from "@gateway/ledger";
 import { seedFixture, withLedgerDb } from "./ledger-fixture.ts";
+import { lockLeaseAdvisoryTx } from "../../packages/ledger/src/lease-advisory.ts";
 
 type AdmissionDiscount = Pick<AcquireHoldInput, "discount_numerator" | "discount_denominator">;
 
@@ -544,6 +545,7 @@ test("symptom: fast settlement uses a wallet lease expiring while waiting for it
       let settlement: ReturnType<typeof owner.commitTerminal> | undefined;
       try {
         await db.begin(async (tx) => {
+          await lockLeaseAdvisoryTx(tx, "supplier", [supplierLeaseId]);
           const [blocker] = await tx<{ pid: number }[]>`SELECT pg_backend_pid() AS pid
           FROM public.supplier_leases WHERE id = ${supplierLeaseId}::uuid FOR NO KEY UPDATE`;
           if (!blocker) throw new Error("Expected the supplier lease lock");

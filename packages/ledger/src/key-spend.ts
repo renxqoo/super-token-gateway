@@ -1,5 +1,6 @@
 import type { SQL } from "bun";
 import { timestampMs } from "./funds.ts";
+import { lockActiveApiKeyLeasesAdvisoryTx } from "./lease-advisory.ts";
 import type { ApiKeySpendSnapshot, SpendLimitWindow } from "./types.ts";
 
 type KeySpendCounter = { start_ms: number; spent_atoms: bigint };
@@ -136,6 +137,96 @@ export async function flushDirtyKeySpends(tx: SQL, rows: Iterable<KeySpendRow>):
   `;
 }
 
+export async function flushAndInvalidateApiKeyLeasesTx(
+  tx: SQL,
+  keyRow: KeySpendRow,
+  mode: "flush_only" | "close_or_expire",
+): Promise<void> {
+  const lockedIds = await lockActiveApiKeyLeasesAdvisoryTx(tx, keyRow.id);
+  if (lockedIds.length === 0) return;
+  const leases = await tx<
+    {
+      id: string;
+      window_start: Date | string;
+      remaining_atoms: string;
+      spent_atoms: string;
+    }[]
+  >`
+    SELECT id::text AS id, window_start, remaining_atoms::text AS remaining_atoms,
+      spent_atoms::text AS spent_atoms
+    FROM public.api_key_leases
+    WHERE id = ANY(${lockedIds}::uuid[]) AND state = 'ACTIVE'
+    ORDER BY id
+    FOR UPDATE
+  `;
+  if (leases.length === 0) return;
+
+  const busyIds = new Set<string>();
+  if (mode === "close_or_expire") {
+    const leaseIds = leases.map((l) => l.id);
+    const busyRows = await tx<{ api_key_lease_id: string }[]>`
+      SELECT DISTINCT api_key_lease_id::text AS api_key_lease_id
+      FROM public.billing_holds
+      WHERE api_key_lease_id = ANY(${leaseIds}::uuid[])
+        AND state IN ('HELD', 'UNKNOWN')
+    `;
+    for (const r of busyRows) {
+      busyIds.add(r.api_key_lease_id.toLowerCase());
+    }
+  }
+
+  const closeIds: string[] = [];
+  const expireIds: string[] = [];
+  const flushIds: string[] = [];
+  for (const lease of leases) {
+    const leaseId = lease.id.toLowerCase();
+    const spent = BigInt(lease.spent_atoms);
+    const remaining = BigInt(lease.remaining_atoms);
+    if (spent > 0n) {
+      countKeySpend(keyRow, timestampMs(lease.window_start), spent);
+      keyRow.reserved_atoms = keyRow.reserved_atoms >= spent ? keyRow.reserved_atoms - spent : 0n;
+      keyRow.dirty = true;
+    }
+    if (mode === "close_or_expire") {
+      if (!busyIds.has(leaseId)) {
+        if (remaining > 0n) {
+          keyRow.reserved_atoms =
+            keyRow.reserved_atoms >= remaining ? keyRow.reserved_atoms - remaining : 0n;
+          keyRow.dirty = true;
+        }
+        closeIds.push(leaseId);
+      } else {
+        expireIds.push(leaseId);
+      }
+    } else if (spent > 0n) {
+      flushIds.push(leaseId);
+    }
+  }
+
+  await flushDirtyKeySpends(tx, [keyRow]);
+  if (closeIds.length > 0) {
+    await tx`
+      UPDATE public.api_key_leases
+      SET state = 'CLOSED', remaining_atoms = 0, spent_atoms = 0, updated_at = now()
+      WHERE id = ANY(${closeIds}::uuid[])
+    `;
+  }
+  if (expireIds.length > 0) {
+    await tx`
+      UPDATE public.api_key_leases
+      SET spent_atoms = 0, expires_at = LEAST(expires_at, clock_timestamp()), updated_at = now()
+      WHERE id = ANY(${expireIds}::uuid[])
+    `;
+  }
+  if (flushIds.length > 0) {
+    await tx`
+      UPDATE public.api_key_leases
+      SET spent_atoms = 0, updated_at = now()
+      WHERE id = ANY(${flushIds}::uuid[])
+    `;
+  }
+}
+
 export async function moveApiKeySpendWindow(
   tx: SQL,
   keyId: string,
@@ -148,7 +239,11 @@ export async function moveApiKeySpendWindow(
     SELECT floor(extract(epoch from clock_timestamp()) * 1000)::bigint AS now_ms
   `;
   const row = toKeySpendRow({ ...locked, ...clock });
-  changeKeySpendWindow(row, window, Number(clock!.now_ms));
+  await flushAndInvalidateApiKeyLeasesTx(tx, row, "close_or_expire");
+  const [postClock] = await tx`
+    SELECT floor(extract(epoch from clock_timestamp()) * 1000)::bigint AS now_ms
+  `;
+  changeKeySpendWindow(row, window, Number(postClock!.now_ms));
   await flushDirtyKeySpends(tx, [row]);
   await tx`
     UPDATE public.api_keys
@@ -191,40 +286,118 @@ function keySpendSnapshot(row: KeySpendRow): ApiKeySpendSnapshot {
   };
 }
 
-export async function getApiKeySpend(db: SQL, keyId: string): Promise<ApiKeySpendSnapshot | null> {
-  const rows = await db`
-    SELECT ${keySpendColumns(db)}, spend_window_start::text AS stored_window_start
-    FROM public.api_keys WHERE id = ${keyId}
+async function applyActiveKeyLeaseSpend(sql: SQL, row: KeySpendRow): Promise<void> {
+  const [leaseSpend] = await sql<
+    { current_spent: string; lease_reserved: string; leased_hold_reserved: string }[]
+  >`
+    SELECT
+      coalesce(sum(l.spent_atoms) FILTER (
+        WHERE l.window_start >= ${new Date(row.current.start_ms).toISOString()}::timestamptz
+      ), 0)::text AS current_spent,
+      coalesce(sum(l.remaining_atoms + l.spent_atoms), 0)::text AS lease_reserved,
+      coalesce((
+        SELECT sum(h.held_atoms)
+        FROM public.billing_holds h
+        JOIN public.api_key_leases hl ON hl.id = h.api_key_lease_id
+        WHERE hl.api_key_id = ${row.id}::uuid
+          AND hl.state = 'ACTIVE'
+          AND h.state IN ('HELD', 'UNKNOWN')
+      ), 0)::text AS leased_hold_reserved
+    FROM public.api_key_leases l
+    WHERE l.api_key_id = ${row.id}::uuid AND l.state = 'ACTIVE'
   `;
-  if (!rows.length) return null;
-  const row = toKeySpendRow(rows[0]!);
-  if (row.spend_limit_atoms === null) {
-    const [usage] = await db<{ spent_atoms: string }[]>`
-      SELECT coalesce(sum(c.customer_atoms - c.refunded_atoms), 0)::text AS spent_atoms
-      FROM public.billing_charges c
-      LEFT JOIN public.billing_holds h ON h.request_id = c.request_id
-      WHERE c.api_key_id = ${keyId} AND coalesce(h.key_reserved_atoms, 0) = 0
-        AND coalesce(h.created_at, c.created_at) >= greatest(
-          ${new Date(row.current.start_ms).toISOString()}::timestamptz,
-          ${String(rows[0]!.stored_window_start)}::timestamptz
-        )
+  const currentLeaseSpent = BigInt(leaseSpend?.current_spent ?? "0");
+  const leaseReserved = BigInt(leaseSpend?.lease_reserved ?? "0");
+  const leasedHoldReserved = BigInt(leaseSpend?.leased_hold_reserved ?? "0");
+  row.current.spent_atoms += currentLeaseSpent;
+  const directReserved =
+    row.reserved_atoms > leaseReserved ? row.reserved_atoms - leaseReserved : 0n;
+  row.reserved_atoms = directReserved + leasedHoldReserved;
+}
+
+export async function getApiKeySpend(db: SQL, keyId: string): Promise<ApiKeySpendSnapshot | null> {
+  return db.begin("ISOLATION LEVEL REPEATABLE READ READ ONLY", async (tx) => {
+    const rows = await tx`
+      SELECT ${keySpendColumns(tx)}, spend_window_start::text AS stored_window_start,
+        floor(extract(epoch from clock_timestamp()) * 1000)::bigint AS clock_ms
+      FROM public.api_keys WHERE id = ${keyId}
     `;
-    row.current.spent_atoms += BigInt(usage!.spent_atoms);
-  }
-  return keySpendSnapshot(row);
+    if (!rows.length) return null;
+    const row = toKeySpendRow({ ...rows[0]!, now_ms: rows[0]!.clock_ms });
+    await applyActiveKeyLeaseSpend(tx, row);
+    if (row.spend_limit_atoms === null) {
+      const [usage] = await tx<{ spent_atoms: string }[]>`
+        SELECT coalesce(sum(c.customer_atoms - c.refunded_atoms), 0)::text AS spent_atoms
+        FROM public.billing_charges c
+        LEFT JOIN public.billing_holds h ON h.request_id = c.request_id
+        WHERE c.billing_account_id = ${row.billing_account_id}::uuid
+          AND c.api_key_id = ${keyId}
+          AND coalesce(h.key_reserved_atoms, 0) = 0
+          AND NOT c.key_spend_counted
+          AND c.created_at >= greatest(
+            ${new Date(row.current.start_ms).toISOString()}::timestamptz,
+            ${String(rows[0]!.stored_window_start)}::timestamptz
+          )
+          AND coalesce(h.created_at, c.created_at) >= greatest(
+            ${new Date(row.current.start_ms).toISOString()}::timestamptz,
+            ${String(rows[0]!.stored_window_start)}::timestamptz
+          )
+      `;
+      row.current.spent_atoms += BigInt(usage!.spent_atoms);
+    }
+    return keySpendSnapshot(row);
+  });
+}
+
+export async function resetApiKeySpendWithEpoch(
+  db: SQL,
+  keyId: string,
+): Promise<{ spend: ApiKeySpendSnapshot; config_epoch: number } | null> {
+  return db.begin(async (tx) => {
+    const lockedRows = await tx`
+      SELECT ${keySpendColumns(tx)},
+        floor(extract(epoch from clock_timestamp()) * 1000)::bigint AS clock_ms
+      FROM public.api_keys
+      WHERE id = ${keyId}
+      FOR UPDATE
+    `;
+    if (!lockedRows.length) return null;
+    await tx`SELECT pg_advisory_xact_lock(88421007, hashtext(${keyId}::uuid::text))`;
+    const keyRow = toKeySpendRow({ ...lockedRows[0]!, now_ms: lockedRows[0]!.clock_ms });
+    await flushAndInvalidateApiKeyLeasesTx(tx, keyRow, "close_or_expire");
+    const rows = await tx`
+      WITH ts AS (
+        SELECT clock_timestamp() AS now_ts
+      )
+      UPDATE public.api_keys
+      SET spent_atoms = 0, spend_window_start = ts.now_ts,
+        monthly_spent_atoms = 0, monthly_window_start = ts.now_ts,
+        lifetime_spent_atoms = 0, lifetime_window_start = ts.now_ts
+      FROM ts
+      WHERE id = ${keyId}
+      RETURNING ${keySpendColumns(tx)},
+        floor(extract(epoch from ts.now_ts) * 1000)::bigint AS clock_ms
+    `;
+    if (!rows.length) return null;
+    const [epochRow] = await tx<{ version: number }[]>`
+      UPDATE public.config_epoch
+      SET version = version + 1, updated_at = now()
+      WHERE id = 1
+      RETURNING version::int AS version
+    `;
+    const updated = toKeySpendRow({ ...rows[0]!, now_ms: rows[0]!.clock_ms });
+    await applyActiveKeyLeaseSpend(tx, updated);
+    return {
+      spend: keySpendSnapshot(updated),
+      config_epoch: Number(epochRow?.version ?? 0),
+    };
+  });
 }
 
 export async function resetApiKeySpend(
   db: SQL,
   keyId: string,
 ): Promise<ApiKeySpendSnapshot | null> {
-  const rows = await db`
-    UPDATE public.api_keys
-    SET spent_atoms = 0, spend_window_start = now(),
-      monthly_spent_atoms = 0, monthly_window_start = now(),
-      lifetime_spent_atoms = 0, lifetime_window_start = now()
-    WHERE id = ${keyId}
-    RETURNING ${keySpendColumns(db)}
-  `;
-  return rows.length ? keySpendSnapshot(toKeySpendRow(rows[0]!)) : null;
+  const result = await resetApiKeySpendWithEpoch(db, keyId);
+  return result ? result.spend : null;
 }

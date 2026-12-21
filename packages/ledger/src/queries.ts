@@ -18,6 +18,7 @@ import {
   type SQL as DrizzleSQL,
 } from "drizzle-orm";
 import { billingCharges, billingHolds, createDrizzle, ledgerEntries, wallets } from "./schema.ts";
+import { effectiveChargeLotAllocationsSql } from "./charge-lot-allocations.ts";
 import { chargeSettlementBasisSelect } from "./charge-settlement-basis.ts";
 import { reviewedSupplierCost, reviewedSupplierCostDrizzle } from "./supplier-overrun.ts";
 import { getFinanceSummary, type FinanceSummaryFilter } from "./finance-summary.ts";
@@ -107,6 +108,7 @@ function convertedSupplierCostExpression() {
 
 export function createLedgerQueries(db: SQL) {
   const orm = createDrizzle(db);
+  const { primaryLotId: _primaryLotId, ...chargeColumns } = getTableColumns(billingCharges);
 
   return {
     async getRoutingCostReport({ model, from, to }: { model: string; from: Date; to: Date }) {
@@ -225,8 +227,21 @@ export function createLedgerQueries(db: SQL) {
         eq(billingHolds.billingAccountId, billingCharges.billingAccountId),
       );
       const conds: DrizzleSQL[] = [];
-      if (input.billing_account_id)
-        conds.push(eq(billingCharges.billingAccountId, input.billing_account_id));
+      let billingAccountId = input.billing_account_id;
+      if (input.api_key_id && !billingAccountId) {
+        const [owner] = await db<{ billing_account_id: string }[]>`
+          SELECT billing_account_id::text AS billing_account_id
+          FROM public.api_keys
+          WHERE id = ${input.api_key_id}::uuid
+        `;
+        if (!owner) {
+          return paginate
+            ? { items: [], next_cursor: null }
+            : { items: [], total: 0, limit, offset };
+        }
+        billingAccountId = owner.billing_account_id;
+      }
+      if (billingAccountId) conds.push(eq(billingCharges.billingAccountId, billingAccountId));
       if (input.api_key_id) conds.push(eq(billingCharges.apiKeyId, input.api_key_id));
       if (input.request_id) conds.push(eq(billingCharges.requestId, input.request_id));
       if (input.member_id) conds.push(eq(billingHolds.enterpriseMemberId, input.member_id));
@@ -241,7 +256,8 @@ export function createLedgerQueries(db: SQL) {
       const [items, countRows] = await Promise.all([
         orm
           .select({
-            ...getTableColumns(billingCharges),
+            ...chargeColumns,
+            lotAllocations: effectiveChargeLotAllocationsSql(),
             ...(input.includeSettlementBasis
               ? { settlementBasis: chargeSettlementBasisSelect() }
               : {}),
@@ -561,7 +577,8 @@ export function createLedgerQueries(db: SQL) {
               .where(eq(billingHolds.requestId, requestId)),
             tx
               .select({
-                ...getTableColumns(billingCharges),
+                ...chargeColumns,
+                lotAllocations: effectiveChargeLotAllocationsSql(),
                 ...(includeSettlementBasis
                   ? { settlementBasis: chargeSettlementBasisSelect() }
                   : {}),

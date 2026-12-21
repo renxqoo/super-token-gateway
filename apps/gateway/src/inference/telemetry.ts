@@ -1,7 +1,15 @@
-import type { PublicRequestLog } from "../inference-request-log.ts";
+import { logErrorCode, type PublicRequestLog } from "../inference-request-log.ts";
 import { safeProviderIdentifier } from "@gateway/ai";
 import { isConversationalOperation, type Operation, type Protocol } from "@gateway/ai/values";
-import { generationResponseIdDigest, type ApiKeyRecord } from "@gateway/ledger";
+import {
+  generationResponseIdDigest,
+  type ApiKeyRecord,
+  type InferenceAttemptDiagnostic,
+  type InferenceAttemptWrite,
+  type InferenceRequestDiagnostic,
+  type ReconciliationReason,
+  type ReservationPolicyDiagnostic,
+} from "@gateway/ledger";
 import type { RequestFailureKind } from "@gateway/kernel";
 import { fastUuid } from "../proxy-state.ts";
 import type { AccessLogRecord, TraceContext } from "../observability.ts";
@@ -18,17 +26,8 @@ import {
   type RoutingOutcome,
 } from "./attempt/observation.ts";
 import type { TraceAttempt } from "../trace-types.ts";
-
-import { logErrorCode } from "../inference-request-log.ts";
 import { classifyRequestFailureKind } from "./attempt/response/http.ts";
 import type { ProxyDependencies } from "./types.ts";
-import type {
-  InferenceAttemptDiagnostic,
-  InferenceAttemptWrite,
-  InferenceRequestDiagnostic,
-  ReconciliationReason,
-  ReservationPolicyDiagnostic,
-} from "@gateway/ledger";
 
 type InferenceTelemetryDependencies = Pick<
   ProxyDependencies,
@@ -180,8 +179,9 @@ export class InferenceTelemetry {
   }
 
   observeAttempt(observation: Partial<InferenceAttemptDiagnostic>): void {
-    const active = this.activeAttemptId ? this.attempts.get(this.activeAttemptId) : undefined;
-    if (!active) return;
+    const activeId = this.activeAttemptId;
+    const current = activeId ? this.attempts.get(activeId) : undefined;
+    if (!current) return;
     const {
       finish_reasons,
       adapted_finish_reasons,
@@ -190,16 +190,16 @@ export class InferenceTelemetry {
       upstream_hosted_tool_calls,
       ...fields
     } = observation;
-    this.snapshots.delete(active);
+    const snapshotted = this.snapshots.has(current);
+    const active = snapshotted ? { ...current } : current;
+    if (snapshotted) this.attempts.set(activeId!, active);
     Object.assign(active, fields);
     if (upstream_hosted_tool_calls !== undefined)
       active.upstream_hosted_tool_calls = Math.max(
         active.upstream_hosted_tool_calls ?? 0,
         upstream_hosted_tool_calls,
       );
-    if (provider_error) {
-      active.provider_error = { ...active.provider_error, ...provider_error };
-    }
+    if (provider_error) active.provider_error = { ...active.provider_error, ...provider_error };
     if (response_body_limit)
       active.response_body_limit = { ...active.response_body_limit, ...response_body_limit };
     for (const [key, reasons] of [
@@ -207,7 +207,7 @@ export class InferenceTelemetry {
       ["adapted_finish_reasons", adapted_finish_reasons],
     ] as const) {
       if (!reasons) continue;
-      const existing = active[key] ?? [];
+      const existing = active[key] ? [...active[key]] : [];
       for (const finish of reasons) {
         if (
           existing.length < 32 &&
@@ -275,6 +275,10 @@ export class InferenceTelemetry {
     return "upstream_outcome_unobserved";
   }
 
+  attemptDetails(id = this.activeAttemptId): Readonly<InferenceAttemptDiagnostic> | undefined {
+    return id ? this.attempts.get(id) : undefined;
+  }
+
   attemptSnapshot(attemptId = this.activeAttemptId): InferenceAttemptWrite | undefined {
     const details = attemptId && this.attempts.get(attemptId);
     if (!details || !attemptId) return undefined;
@@ -284,7 +288,7 @@ export class InferenceTelemetry {
       attempt_id: attemptId,
       request_id: this.requestId,
       write_version: ++this.attemptWriteVersion,
-      details: structuredClone(details),
+      details,
     };
     this.snapshots.set(details, snapshot);
     return snapshot;
@@ -410,9 +414,8 @@ export class InferenceTelemetry {
 
   noteRoutingDispatch(dispatch: RoutingDispatch): void {
     this.observeDispatch(dispatch);
-    if (this.routingAttempt && this.routingAttempt.dispatch !== "sent") {
+    if (this.routingAttempt && this.routingAttempt.dispatch !== "sent")
       this.routingAttempt.dispatch = dispatch;
-    }
   }
 
   get waitingForRoutingContent(): boolean {
@@ -439,17 +442,15 @@ export class InferenceTelemetry {
   }
 
   excludeRoutingProcessing(startedAt: number | undefined): void {
-    if (startedAt !== undefined && this.routingAttempt) {
+    if (startedAt !== undefined && this.routingAttempt)
       this.routingAttempt.processingMs =
         (this.routingAttempt.processingMs ?? 0) + (performance.now() - startedAt);
-    }
   }
 
   observeRoutingUnaryBody(): void {
     const attempt = this.routingAttempt;
-    if (this.adaptiveFeedback && attempt?.writtenAt !== undefined) {
+    if (this.adaptiveFeedback && attempt?.writtenAt !== undefined)
       this.observeRoutingLatency(performance.now() - attempt.writtenAt);
-    }
   }
 
   private observeRoutingLatency(elapsedMs: number): void {
@@ -510,9 +511,8 @@ export class InferenceTelemetry {
   }
 
   noteTokenizer(result: NonNullable<typeof this.logTokenizer>): void {
-    if (result.mode === "shadow") {
-      this.deps.metrics.observeTokenizerShadow(this.requestId, result);
-    } else this.logTokenizer = result;
+    if (result.mode === "shadow") this.deps.metrics.observeTokenizerShadow(this.requestId, result);
+    else this.logTokenizer = result;
   }
 
   noteEstimatedUsage(): void {

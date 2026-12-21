@@ -33,7 +33,6 @@ import type {
   ChargePricingSnapshot,
   EstimatedTokenDimension,
   HoldLotAllocation,
-  LeaseLotAllocation,
   PluginAuditEntry,
   SettlementBasis,
   SupplierHoldEntry,
@@ -76,7 +75,9 @@ import * as auditSchema from "./schema-audit.ts";
 export { adminAuditEvents, adminAuditPending } from "./schema-audit.ts";
 import { channelHealthSchema } from "./schema-health.ts";
 import { fundingOperations, ledgerEntries } from "./schema-journal.ts";
+import { apiKeyLeases, supplierLeases, walletLeases } from "./schema-leases.ts";
 export { wallets, walletLots } from "./schema-wallets.ts";
+export { apiKeyLeases, supplierLeases, walletLeases } from "./schema-leases.ts";
 export { channelHealthEvents, channelHealthMinuteRollups } from "./schema-health.ts";
 export { fundingOperations, ledgerEntries } from "./schema-journal.ts";
 export {
@@ -135,64 +136,6 @@ export const supplierCells = pgTable(
   ],
 );
 
-export const walletLeases = pgTable(
-  "wallet_leases",
-  {
-    id: uuid("id").primaryKey(),
-    nodeId: text("node_id").notNull(),
-    walletId: uuid("wallet_id")
-      .notNull()
-      .references(() => wallets.id),
-    currency: text("currency").notNull(),
-    lotAllocations: pgJsonb<LeaseLotAllocation[]>("lot_allocations")
-      .notNull()
-      .default(sql`'[]'::jsonb`),
-    remainingAtoms: numeric("remaining_atoms", { precision: 38, scale: 0 }).notNull(),
-    spentAtoms: numeric("spent_atoms", { precision: 38, scale: 0 }).notNull().default("0"),
-    spentLotId: uuid("spent_lot_id"),
-    earliestLotExpiresAt: pgTimestamptz("earliest_lot_expires_at"),
-    state: text("state").$type<"ACTIVE" | "CLOSED">().notNull().default("ACTIVE"),
-    expiresAt: pgTimestamptz("expires_at").notNull(),
-    createdAt: pgTimestamptz("created_at")
-      .notNull()
-      .default(sql`now()`),
-    updatedAt: pgTimestamptz("updated_at")
-      .notNull()
-      .default(sql`now()`),
-  },
-  (t) => [
-    index("wallet_leases_active_idx").on(t.expiresAt),
-    index("wallet_leases_wallet_idx").on(t.walletId),
-  ],
-);
-
-export const supplierLeases = pgTable(
-  "supplier_leases",
-  {
-    id: uuid("id").primaryKey(),
-    nodeId: text("node_id").notNull(),
-    accountId: uuid("account_id")
-      .notNull()
-      .references(() => upstreamAccounts.id),
-    currency: text("currency").notNull(),
-    cell: smallint("cell").notNull(),
-    remainingAtoms: numeric("remaining_atoms", { precision: 38, scale: 0 }).notNull(),
-    spentAtoms: numeric("spent_atoms", { precision: 38, scale: 0 }).notNull().default("0"),
-    state: text("state").$type<"ACTIVE" | "CLOSED">().notNull().default("ACTIVE"),
-    expiresAt: pgTimestamptz("expires_at").notNull(),
-    createdAt: pgTimestamptz("created_at")
-      .notNull()
-      .default(sql`now()`),
-    updatedAt: pgTimestamptz("updated_at")
-      .notNull()
-      .default(sql`now()`),
-  },
-  (t) => [
-    index("supplier_leases_active_idx").on(t.expiresAt),
-    index("supplier_leases_account_active_idx").on(t.accountId, t.currency, t.cell),
-  ],
-);
-
 export const billingHolds = pgTable(
   "billing_holds",
   {
@@ -221,6 +164,7 @@ export const billingHolds = pgTable(
       .default(sql`'[]'::jsonb`),
     walletLeaseId: uuid("wallet_lease_id"),
     supplierLeaseId: uuid("supplier_lease_id"),
+    apiKeyLeaseId: uuid("api_key_lease_id"),
     state: text("state")
       .$type<"HELD" | "SETTLED" | "RELEASED" | "UNKNOWN" | "CONFLICT">()
       .notNull()
@@ -257,6 +201,9 @@ export const billingHolds = pgTable(
       .on(t.customerDeadlineAt, t.requestId)
       .where(sql`${t.customerDeadlineAt} IS NOT NULL AND ${t.state}='UNKNOWN'`),
     index("billing_holds_open_idx").on(t.expiresAt),
+    index("billing_holds_open_key_lease_idx")
+      .on(t.apiKeyLeaseId)
+      .where(sql`${t.state} IN ('HELD', 'UNKNOWN') AND ${t.apiKeyLeaseId} IS NOT NULL`),
     index("billing_holds_supplier_receipt_identity_idx")
       .using("gin", t.supplierHolds.op("jsonb_path_ops"))
       .where(sql`${t.supplierHolds} @? '$[*].provider_request_id'`),
@@ -308,9 +255,11 @@ export const billingCharges = pgTable(
       .notNull()
       .default("0"),
     supplierCurrency: text("supplier_currency"),
+    primaryLotId: uuid("primary_lot_id"),
     lotAllocations: pgJsonb<ChargeLotAllocation[]>("lot_allocations")
       .notNull()
       .default(sql`'[]'::jsonb`),
+    keySpendCounted: boolean("key_spend_counted").notNull().default(false),
     pluginAudit: pgJsonb<PluginAuditEntry[]>("plugin_audit")
       .notNull()
       .default(sql`'[]'::jsonb`),
@@ -328,6 +277,14 @@ export const billingCharges = pgTable(
   (t) => [
     index("billing_charges_billing_account_created_idx").on(t.billingAccountId, t.createdAt),
     index("billing_charges_wallet_debt_idx").on(t.walletId, t.createdAt),
+    index("billing_charges_supplier_journal_idx")
+      .using("brin", t.supplierJournalId)
+      .with({ pages_per_range: 16, autosummarize: "on" })
+      .where(sql`${t.supplierJournalId} IS NOT NULL`),
+    check(
+      "billing_charges_primary_lot_exclusive_chk",
+      sql`${t.primaryLotId} IS NULL OR ${t.lotAllocations} = '[]'::jsonb`,
+    ),
   ],
 );
 
@@ -758,6 +715,7 @@ export const ledgerSchema = {
   inferenceRiskTotals,
   walletLeases,
   supplierLeases,
+  apiKeyLeases,
   billingHolds,
   billingCharges,
   billingChargeSettlementBases,

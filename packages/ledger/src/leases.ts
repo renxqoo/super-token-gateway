@@ -23,6 +23,7 @@ import {
   type StoredSupplierHoldEntry,
   type SupplierLeaseReservation,
 } from "./supplier-reservations.ts";
+import { lockActiveWalletLeasesAdvisoryTx, lockLeaseAdvisoryTx } from "./lease-advisory.ts";
 
 export class HoldFundingError extends Error {}
 
@@ -247,10 +248,12 @@ export async function lockActiveWalletLeaseSpendTx(
   tx: SQL,
   walletId: string,
 ): Promise<PendingLeaseSpend[]> {
+  const leaseIds = await lockActiveWalletLeasesAdvisoryTx(tx, walletId);
+  if (leaseIds.length === 0) return [];
   const rows = await tx<{ id: string; spent_lot_id: string | null; spent_atoms: string }[]>`
     SELECT id::text AS id, spent_lot_id::text AS spent_lot_id, spent_atoms::text AS spent_atoms
     FROM public.wallet_leases
-    WHERE wallet_id = ${walletId}::uuid AND state = 'ACTIVE'
+    WHERE id = ANY(${leaseIds}::uuid[]) AND state = 'ACTIVE'
     ORDER BY id
     FOR NO KEY UPDATE
   `;
@@ -378,6 +381,7 @@ export type LeasedHoldMeta = {
   requestId: string;
   walletLeaseId: string;
   supplierLeaseId: string;
+  apiKeyLeaseId: string | null;
   walletId: string;
   billingAccountId: string;
   apiKeyId: string | null;
@@ -442,20 +446,64 @@ export function earliestExpiryOf(lots: readonly LeaseLotAllocation[]): number | 
   return min;
 }
 
+async function isApiKeyLeaseBacked(
+  tx: SQL,
+  leaseId: string,
+  apiKeyId: string,
+  billingAccountId: string,
+  remaining: bigint,
+): Promise<boolean> {
+  const holds = await tx<
+    {
+      api_key_id: string | null;
+      billing_account_id: string;
+      held_atoms: string;
+      key_reserved_atoms: string;
+    }[]
+  >`
+    SELECT api_key_id::text AS api_key_id, billing_account_id::text AS billing_account_id,
+      held_atoms::text AS held_atoms, key_reserved_atoms::text AS key_reserved_atoms
+    FROM public.billing_holds
+    WHERE api_key_lease_id = ${leaseId}::uuid
+      AND state IN ('HELD', 'UNKNOWN')
+  `;
+  const expectedKey = apiKeyId.toLowerCase();
+  const expectedAcct = billingAccountId.toLowerCase();
+  let available = remaining;
+  for (const hold of holds) {
+    const claimed = BigInt(hold.held_atoms);
+    if (
+      hold.api_key_id?.toLowerCase() !== expectedKey ||
+      hold.billing_account_id.toLowerCase() !== expectedAcct ||
+      BigInt(hold.key_reserved_atoms) !== 0n ||
+      claimed > available
+    ) {
+      return false;
+    }
+    available -= claimed;
+  }
+  return true;
+}
+
 export async function detachHoldFromLeaseTx(
   tx: SQL,
   hold: {
     request_id: string;
+    billing_account_id?: string | null;
     wallet_id: string;
+    api_key_id?: string | null;
     held_atoms: bigint;
     credit_atoms: bigint;
+    key_reserved_atoms?: bigint;
     state: string;
     wallet_lease_id: string | null;
     supplier_lease_id: string | null;
+    api_key_lease_id?: string | null;
     lot_allocations: HoldLotAllocation[];
     supplier_holds: readonly StoredSupplierHoldEntry[];
   },
   options: {
+    detachApiKey?: boolean;
     detachWallet?: boolean;
     detachSupplier?: boolean;
     nowait?: boolean;
@@ -468,17 +516,30 @@ export async function detachHoldFromLeaseTx(
   } = {},
 ): Promise<{
   lot_allocations: HoldLotAllocation[];
+  key_reserved_atoms: bigint;
+  detachedApiKeyLeaseId: string | null;
   detachedWalletLeaseId: string | null;
   detachedSupplierLeaseId: string | null;
   detachedSupplierAtoms: bigint;
 }> {
+  const detachApiKey = options.detachApiKey ?? true;
   const detachWallet = options.detachWallet ?? true;
   const detachSupplier = options.detachSupplier ?? true;
   const nowait = options.nowait ?? false;
   let lotAllocations = hold.lot_allocations;
+  let keyReservedAtoms = hold.key_reserved_atoms ?? 0n;
+  let detachedApiKeyLeaseId: string | null = null;
   let detachedWalletLeaseId: string | null = null;
   let detachedSupplierLeaseId: string | null = null;
   let detachedSupplierAtoms = 0n;
+  let lockedApiKeyLease:
+    | {
+        id: string;
+        apiKeyId: string;
+        billingAccountId: string;
+        remaining: bigint;
+      }
+    | undefined;
   let lockedWalletLease:
     | {
         id: string;
@@ -498,7 +559,40 @@ export async function detachHoldFromLeaseTx(
       }
     | undefined;
 
+  if (detachApiKey && hold.api_key_lease_id) {
+    await lockLeaseAdvisoryTx(tx, "api_key", [hold.api_key_lease_id], nowait);
+    const [kl] = await tx`
+      SELECT id::text AS id, api_key_id::text AS api_key_id,
+        billing_account_id::text AS billing_account_id,
+        remaining_atoms::text AS remaining_atoms, state
+      FROM public.api_key_leases WHERE id = ${hold.api_key_lease_id}::uuid
+      FOR UPDATE ${nowait ? tx`NOWAIT` : tx``}
+    `;
+    if (kl?.state !== "ACTIVE") {
+      throw new LeaseFundingMismatch(`API key lease ${hold.api_key_lease_id} is not active`);
+    }
+    const leaseRem = BigInt(String(kl.remaining_atoms));
+    const klApiKeyId = String(kl.api_key_id).toLowerCase();
+    const klAccountId = String(kl.billing_account_id).toLowerCase();
+    if (
+      !hold.api_key_id ||
+      hold.api_key_id.toLowerCase() !== klApiKeyId ||
+      (hold.billing_account_id && hold.billing_account_id.toLowerCase() !== klAccountId) ||
+      keyReservedAtoms !== 0n ||
+      hold.held_atoms > leaseRem
+    ) {
+      throw new LeaseFundingMismatch(`API key lease ${hold.api_key_lease_id} cannot back hold`);
+    }
+    lockedApiKeyLease = {
+      id: hold.api_key_lease_id.toLowerCase(),
+      apiKeyId: klApiKeyId,
+      billingAccountId: klAccountId,
+      remaining: leaseRem,
+    };
+  }
+
   if (detachWallet && hold.wallet_lease_id) {
+    await lockLeaseAdvisoryTx(tx, "wallet", [hold.wallet_lease_id], nowait);
     const [wl] = await tx`
       SELECT id, wallet_id, currency, lot_allocations, remaining_atoms::text, spent_atoms::text, spent_lot_id, state
       FROM public.wallet_leases WHERE id = ${hold.wallet_lease_id}
@@ -531,6 +625,7 @@ export async function detachHoldFromLeaseTx(
   }
 
   if (detachSupplier && hold.supplier_lease_id) {
+    await lockLeaseAdvisoryTx(tx, "supplier", [hold.supplier_lease_id], nowait);
     const [sl] = await tx`
       SELECT account_id, currency, cell, remaining_atoms::text, spent_atoms::text, state
       FROM public.supplier_leases WHERE id = ${hold.supplier_lease_id}
@@ -555,6 +650,21 @@ export async function detachHoldFromLeaseTx(
       reservation,
       claim,
     };
+  }
+
+  if (lockedApiKeyLease) {
+    const backed = await isApiKeyLeaseBacked(
+      tx,
+      lockedApiKeyLease.id,
+      lockedApiKeyLease.apiKeyId,
+      lockedApiKeyLease.billingAccountId,
+      lockedApiKeyLease.remaining,
+    );
+    if (!backed) {
+      throw new LeaseFundingMismatch(`API key lease ${lockedApiKeyLease.id} cannot back hold`);
+    }
+    detachedApiKeyLeaseId = lockedApiKeyLease.id;
+    keyReservedAtoms = hold.held_atoms;
   }
 
   let walletUpdate:
@@ -647,6 +757,15 @@ export async function detachHoldFromLeaseTx(
     detachedSupplierAtoms = claim;
   }
 
+  if (lockedApiKeyLease) {
+    await tx`
+      UPDATE public.api_key_leases
+      SET remaining_atoms = ${(lockedApiKeyLease.remaining - hold.held_atoms).toString()}::numeric,
+          updated_at = now()
+      WHERE id = ${lockedApiKeyLease.id}::uuid
+    `;
+  }
+
   if (walletUpdate) {
     await tx`
       UPDATE public.wallet_leases SET lot_allocations = ${walletUpdate.lots}::jsonb,
@@ -656,31 +775,22 @@ export async function detachHoldFromLeaseTx(
     `;
   }
 
-  if (detachedWalletLeaseId && detachedSupplierLeaseId) {
+  if (detachedApiKeyLeaseId || detachedWalletLeaseId || detachedSupplierLeaseId) {
     await tx`
       UPDATE public.billing_holds
-      SET lot_allocations = ${lotAllocations}::jsonb,
-          wallet_lease_id = NULL,
-          supplier_lease_id = NULL
-      WHERE request_id = ${hold.request_id}
-    `;
-  } else if (detachedWalletLeaseId) {
-    await tx`
-      UPDATE public.billing_holds
-      SET lot_allocations = ${lotAllocations}::jsonb,
-          wallet_lease_id = NULL
-      WHERE request_id = ${hold.request_id}
-    `;
-  } else if (detachedSupplierLeaseId) {
-    await tx`
-      UPDATE public.billing_holds
-      SET supplier_lease_id = NULL
+      SET lot_allocations = CASE WHEN ${detachedWalletLeaseId !== null} THEN ${lotAllocations}::jsonb ELSE lot_allocations END,
+          wallet_lease_id = CASE WHEN ${detachedWalletLeaseId !== null} THEN NULL ELSE wallet_lease_id END,
+          supplier_lease_id = CASE WHEN ${detachedSupplierLeaseId !== null} THEN NULL ELSE supplier_lease_id END,
+          key_reserved_atoms = CASE WHEN ${detachedApiKeyLeaseId !== null} THEN ${keyReservedAtoms.toString()}::numeric ELSE key_reserved_atoms END,
+          api_key_lease_id = CASE WHEN ${detachedApiKeyLeaseId !== null} THEN NULL ELSE api_key_lease_id END
       WHERE request_id = ${hold.request_id}
     `;
   }
 
   return {
     lot_allocations: lotAllocations,
+    key_reserved_atoms: keyReservedAtoms,
+    detachedApiKeyLeaseId,
     detachedWalletLeaseId,
     detachedSupplierLeaseId,
     detachedSupplierAtoms,

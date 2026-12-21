@@ -2,30 +2,32 @@ import { SupplierCellBlocked, retryOutsideCustomerLocks } from "./supplier-cell-
 import { initialSupplierHold } from "./supplier-reservations.ts";
 import type { SQL } from "bun";
 import { SERVICE_POINTS } from "@gateway/kernel";
-import { earliestExpiryOf, type ActiveSupplierLease, type ActiveWalletLease } from "./leases.ts";
+import type { ActiveSupplierLease, ActiveWalletLease } from "./leases.ts";
 import {
-  LEASE_MIN_MULTIPLIER,
-  LEASE_MIN_SUPPLIER_CHUNK,
-  LEASE_MIN_WALLET_CHUNK,
-  LEASE_SUPPLIER_TARGET_MULTIPLIER,
-  LEASE_TARGET_MULTIPLIER,
-  allocateWalletLeaseLots,
-  computeAdaptiveLeaseChunk,
-} from "./lease-refill.ts";
+  insertWalletAndSupplierLeasesTx,
+  prepareWalletAndSupplierLeases,
+  type SupplierLeaseDemand,
+  type WalletLeaseDemand,
+} from "./transactional-lease-grants.ts";
 import type {
   AcquireHoldInput,
   AcquireHoldResult,
   HoldLotAllocation,
-  LeaseLotAllocation,
   SupplierHoldEntry,
 } from "./types.ts";
 import type { LeaseManager } from "./lease-manager.ts";
+import {
+  apiKeyLeaseKey,
+  insertApiKeyLeasesTx,
+  prepareNewApiKeyLeases,
+  type ActiveApiKeyLease,
+  type ApiKeyLeaseDemand,
+} from "./key-leases.ts";
 import { flushDirtyKeySpends } from "./key-spend.ts";
 import {
-  SETTLEMENT_LANES,
-  SUPPLIER_CELLS_PER_LANE,
-  MAX_ATOMS,
+  supplierCellsPerLane,
   walletLane,
+  type SettlementLanes,
   parseAtoms,
   walletAdmissionError,
   preferredCell,
@@ -39,7 +41,6 @@ import {
   isRetryableLedgerTransactionError,
   expireLotsInMemory,
   fundStateUpdates,
-  type WalletRow,
   type SupplierCellRow,
   type JournalLine,
   lotExpired,
@@ -80,10 +81,13 @@ export function createTransactionalHoldBatch(
   leases: LeaseManager,
   enqueueContended?: (input: AcquireHoldInput) => Promise<AcquireHoldResult>,
   checkExistingCharges = false,
+  settlementLanes: SettlementLanes = leases.settlementLanes,
 ) {
+  const cellsPerLane = supplierCellsPerLane(settlementLanes);
   const cellOffsets = new Bun.CryptoHasher("sha256").update(leases.nodeId).digest();
   const recentWalletHits = new Map<string, { count: number; windowStart: number }>();
   const recentSupplierHits = new Map<string, { count: number; windowStart: number }>();
+  const recentApiKeyHits = new Map<string, { count: number; windowStart: number }>();
   const demandWindowMs =
     leases.walletIdleReleaseMs <= 0
       ? 0
@@ -108,6 +112,8 @@ export function createTransactionalHoldBatch(
 
     const createdWalletLeases: ActiveWalletLease[] = [];
     const createdSupplierLeases: ActiveSupplierLease[] = [];
+    const createdApiKeyLeases: ActiveApiKeyLease[] = [];
+    const apiKeyGrant = leases.beginApiKeyGrant(keyIds);
 
     const apply = async (tx: SQL) => {
       const batchStartedAt = Date.now();
@@ -118,6 +124,9 @@ export function createTransactionalHoldBatch(
         for (const [key, hit] of recentSupplierHits) {
           if (batchStartedAt - hit.windowStart > DEMAND_WINDOW_MS) recentSupplierHits.delete(key);
         }
+        for (const [key, hit] of recentApiKeyHits) {
+          if (batchStartedAt - hit.windowStart > demandWindowMs) recentApiKeyHits.delete(key);
+        }
         pruneDemandAt = batchStartedAt + Math.max(demandWindowMs, 1000);
       }
 
@@ -125,6 +134,8 @@ export function createTransactionalHoldBatch(
         walletsById,
         enterpriseAccounts,
         enterpriseKeys,
+        enabledKeys,
+        dbNowMs,
         lotsByWallet,
         walletsByKey,
         activeAccounts,
@@ -146,6 +157,7 @@ export function createTransactionalHoldBatch(
         items,
         fundingLock,
         checkExistingCharges,
+        settlementLanes,
       });
 
       const nowMs = Date.now();
@@ -178,20 +190,9 @@ export function createTransactionalHoldBatch(
         expires_at: string;
       }[] = [];
 
-      const walletLeaseDemand = new Map<
-        string,
-        { wallet: WalletRow; maxQuote: bigint; count: number }
-      >();
-      const supplierLeaseDemand = new Map<
-        string,
-        {
-          accountCurrency: string;
-          lane: number;
-          cell: SupplierCellRow;
-          maxQuote: bigint;
-          count: number;
-        }
-      >();
+      const walletLeaseDemand = new Map<string, WalletLeaseDemand>();
+      const apiKeyLeaseDemand = new Map<string, ApiKeyLeaseDemand>();
+      const supplierLeaseDemand = new Map<string, SupplierLeaseDemand>();
 
       for (let i = 0; i < parsed.length; i++) {
         const {
@@ -267,14 +268,17 @@ export function createTransactionalHoldBatch(
           };
           continue;
         }
-        const keySpendRow = item.api_key_id ? keySpendsById.get(item.api_key_id) : undefined;
+        const normalizedApiKeyId = item.api_key_id?.toLowerCase();
+        const keySpendRow = normalizedApiKeyId ? keySpendsById.get(normalizedApiKeyId) : undefined;
         if (item.api_key_id && keySpendRow?.billing_account_id !== item.billing_account_id) {
           results[i] = holdTemporarilyUnavailable();
           continue;
         }
         const enterprise = enterpriseAccounts.has(item.billing_account_id);
         const memberId =
-          enterprise && item.api_key_id ? (enterpriseKeys.get(item.api_key_id) ?? null) : null;
+          enterprise && normalizedApiKeyId
+            ? (enterpriseKeys.get(normalizedApiKeyId) ?? null)
+            : null;
         if (enterprise && !memberId) {
           results[i] = {
             ok: false,
@@ -309,10 +313,10 @@ export function createTransactionalHoldBatch(
         supplierAtoms = allocated.supplierAtoms;
 
         const acctCurKey = supplierKey(item.supplier_account_id, item.supplier_currency);
-        const lane = walletLane(item.billing_account_id);
-        const firstCell = lane * SUPPLIER_CELLS_PER_LANE;
+        const lane = walletLane(item.billing_account_id, settlementLanes);
+        const firstCell = lane * cellsPerLane;
         const sameLane = (cell: SupplierCellRow) =>
-          cell.cell >= firstCell && cell.cell < firstCell + SUPPLIER_CELLS_PER_LANE;
+          cell.cell >= firstCell && cell.cell < firstCell + cellsPerLane;
         const acctCells = cellsByAcctCur.get(acctCurKey) ?? [];
         const preferred = preferredCell(item.attempt_id);
         let chosenCell =
@@ -345,7 +349,7 @@ export function createTransactionalHoldBatch(
             WHERE account_id = ${item.supplier_account_id} AND currency = ${item.supplier_currency}
               AND cell <> ALL(${[...targetCells, ...acctCells.map((cell) => cell.cell)]}::smallint[])
               AND balance_atoms - reserved_atoms >= ${supplierAtoms.toString()}::numeric
-            ORDER BY (cell < ${firstCell} OR cell >= ${firstCell + SUPPLIER_CELLS_PER_LANE}), cell
+            ORDER BY (cell < ${firstCell} OR cell >= ${firstCell + cellsPerLane}), cell
             LIMIT 1
           `;
           const [extra] = await tx`${select} FOR NO KEY UPDATE SKIP LOCKED`;
@@ -457,7 +461,6 @@ export function createTransactionalHoldBatch(
           leases.canAcquire() &&
           item.customer_pricing_snapshot === undefined &&
           item.supplier_pricing_snapshot === undefined &&
-          (keySpendRow === undefined || keySpendRow.spend_limit_atoms === null) &&
           creditPart === 0n &&
           customerAtoms > 0n
         ) {
@@ -467,8 +470,10 @@ export function createTransactionalHoldBatch(
             supplierAtoms > 0n && sameLane(chosenCell)
               ? recordHit(recentSupplierHits, demandKey, nowMs, DEMAND_WINDOW_MS)
               : 0;
-          const highLoadSupplier = sHits >= 32 || leases.hasSupplier(acctCurKey, lane);
-          const walletHot = wHits >= 16 || (highLoadSupplier && wHits >= 2);
+          const supplierLeased = leases.hasSupplier(acctCurKey, lane);
+          const highLoadSupplier = sHits >= 32 || supplierLeased;
+          const walletHot =
+            wHits >= 16 || (supplierLeased && wHits >= 1) || (highLoadSupplier && wHits >= 2);
           if (!leases.hasWallet(wk)) {
             const d = walletLeaseDemand.get(wk);
             if (d) {
@@ -481,6 +486,33 @@ export function createTransactionalHoldBatch(
           if (walletHot && !leases.hasWallet(wk)) {
             const d = walletLeaseDemand.get(wk);
             if (d && d.count < 4) d.count = 4;
+          }
+          if (
+            keySpendRow &&
+            keySpendRow.spend_limit_atoms !== null &&
+            enabledKeys.has(keySpendRow.id.toLowerCase()) &&
+            !leases.hasApiKey(keySpendRow.id)
+          ) {
+            const kk = apiKeyLeaseKey(keySpendRow.id);
+            const kHits = recordHit(recentApiKeyHits, kk, nowMs, demandWindowMs);
+            const apiKeyHot =
+              kHits >= 16 || (supplierLeased && kHits >= 1) || (highLoadSupplier && kHits >= 2);
+            const kd = apiKeyLeaseDemand.get(kk);
+            if (kd) {
+              if (customerAtoms > kd.maxQuote) kd.maxQuote = customerAtoms;
+              kd.count++;
+            } else {
+              apiKeyLeaseDemand.set(kk, {
+                keyRow: keySpendRow,
+                walletKey: wk,
+                maxQuote: customerAtoms,
+                count: 1,
+              });
+            }
+            if (apiKeyHot) {
+              const cur = apiKeyLeaseDemand.get(kk);
+              if (cur && cur.count < 4) cur.count = 4;
+            }
           }
           if (supplierAtoms > 0n && sameLane(chosenCell) && !leases.hasSupplier(acctCurKey, lane)) {
             const demand = supplierLeaseDemand.get(demandKey);
@@ -524,132 +556,28 @@ export function createTransactionalHoldBatch(
         };
       }
 
-      const newWalletLeaseRows: {
-        id: string;
-        wallet_id: string;
-        currency: string;
-        lot_allocations: LeaseLotAllocation[];
-        remaining_atoms: string;
-        earliest_lot_expires_at: string | null;
-        expires_at: string;
-      }[] = [];
+      const preparedFundLeases = prepareWalletAndSupplierLeases(
+        walletLeaseDemand,
+        supplierLeaseDemand,
+        lotsByWallet,
+        leases,
+        nowMs,
+        settlementLanes,
+      );
+      createdWalletLeases.push(...preparedFundLeases.createdWallets);
+      createdSupplierLeases.push(...preparedFundLeases.createdSuppliers);
 
-      for (const [wk, demand] of walletLeaseDemand) {
-        if (demand.count < 4 || leases.hasWallet(wk)) continue;
-        const w = demand.wallet;
-        if (w.freeze_reason !== null || w.debt_atoms > 0n || w.credit_reserved_atoms > 0n) continue;
-        if (w.available_atoms < demand.maxQuote * LEASE_MIN_MULTIPLIER) continue;
-        const wLots = lotsByWallet.get(w.id) ?? [];
-        const activeLots = wLots.filter((l) => l.available_atoms > 0n);
-        if (activeLots.length === 0) continue;
-        if (activeLots.some((l) => l.models.length > 0 || l.operations.length > 0)) continue;
-        const chunk = computeAdaptiveLeaseChunk({
-          burnedAtoms: 0n,
-          elapsedMs: 0,
-          maxQuote: demand.maxQuote,
-          baseTargetMultiplier: LEASE_TARGET_MULTIPLIER,
-          minChunk: LEASE_MIN_WALLET_CHUNK,
-          availableCap: w.available_atoms,
-          storageHeadroom: MAX_ATOMS - w.reserved_atoms,
-        });
-        if (chunk === 0n) continue;
-
-        const allocatedLease = allocateWalletLeaseLots(activeLots, chunk, demand.maxQuote * 8n);
-        if (!allocatedLease) continue;
-        const { leaseLots, reserved } = allocatedLease;
-        w.available_atoms -= reserved;
-        w.reserved_atoms += reserved;
-        w.dirty = true;
-        const leaseId = crypto.randomUUID();
-        const earliestMs = earliestExpiryOf(leaseLots);
-        const expiresAtMs = nowMs + leases.ttlMs;
-        newWalletLeaseRows.push({
-          id: leaseId,
-          wallet_id: w.id,
-          currency: w.currency,
-          lot_allocations: leaseLots,
-          remaining_atoms: reserved.toString(),
-          earliest_lot_expires_at: earliestMs === null ? null : new Date(earliestMs).toISOString(),
-          expires_at: new Date(expiresAtMs).toISOString(),
-        });
-        createdWalletLeases.push({
-          leaseId,
-          walletId: w.id,
-          billingAccountId: w.billing_account_id,
-          currency: w.currency,
-          initialGrantAtoms: reserved,
-          burnedAtoms: 0n,
-          burnWindowStartMs: nowMs,
-          maxObservedQuote: demand.maxQuote,
-          remainingInPg: reserved,
-          freeInMemory: reserved,
-          earliestLotExpiresAtMs: earliestMs,
-          expiresAtMs,
-          inFlightHolds: 0,
-          closing: false,
-          lastUsedAtMs: nowMs,
-        });
-      }
-
-      const newSupplierLeaseRows: {
-        id: string;
-        account_id: string;
-        currency: string;
-        cell: number;
-        remaining_atoms: string;
-        expires_at: string;
-      }[] = [];
-
-      const hasAnyWalletLease = leases.hasAnyWallet() || createdWalletLeases.length > 0;
-      for (const demand of supplierLeaseDemand.values()) {
-        const { accountCurrency, lane } = demand;
-        if (!hasAnyWalletLease || demand.count < 4 || leases.hasSupplier(accountCurrency, lane))
-          continue;
-        const cell = demand.cell;
-        const free = cell.balance_atoms - cell.reserved_atoms;
-        if (free < demand.maxQuote * LEASE_MIN_MULTIPLIER) continue;
-        const budget = BigInt(SETTLEMENT_LANES);
-        const chunk = computeAdaptiveLeaseChunk({
-          burnedAtoms: 0n,
-          elapsedMs: 0,
-          maxQuote: demand.maxQuote,
-          baseTargetMultiplier: LEASE_SUPPLIER_TARGET_MULTIPLIER / budget,
-          minChunk: LEASE_MIN_SUPPLIER_CHUNK / budget,
-          availableCap: free,
-          storageHeadroom: MAX_ATOMS - cell.reserved_atoms,
-        });
-        if (chunk === 0n) continue;
-        cell.reserved_atoms += chunk;
-        cell.revision += 1n;
-        cell.dirty = true;
-        const leaseId = crypto.randomUUID();
-        const expiresAtMs = nowMs + leases.ttlMs;
-        newSupplierLeaseRows.push({
-          id: leaseId,
-          account_id: cell.account_id,
-          currency: cell.currency,
-          cell: cell.cell,
-          remaining_atoms: chunk.toString(),
-          expires_at: new Date(expiresAtMs).toISOString(),
-        });
-        createdSupplierLeases.push({
-          lane,
-          leaseId,
-          accountId: cell.account_id,
-          currency: cell.currency,
-          cell: cell.cell,
-          initialGrantAtoms: chunk,
-          burnedAtoms: 0n,
-          burnWindowStartMs: nowMs,
-          maxObservedQuote: demand.maxQuote,
-          remainingInPg: chunk,
-          freeInMemory: chunk,
-          expiresAtMs,
-          inFlightHolds: 0,
-          closing: false,
-          lastUsedAtMs: nowMs,
-        });
-      }
+      const createdWalletKeys = new Set(
+        createdWalletLeases.map((l) => walletKey(l.billingAccountId, l.currency)),
+      );
+      const preparedApiKeyLeases = prepareNewApiKeyLeases(
+        apiKeyLeaseDemand,
+        leases,
+        createdWalletKeys,
+        dbNowMs,
+        nowMs,
+      );
+      createdApiKeyLeases.push(...preparedApiKeyLeases.created);
 
       await flushDirtyKeySpends(tx, keySpendsById.values());
       const dirtyWallets = [...walletsById.values()].filter((w) => w.dirty);
@@ -706,49 +634,30 @@ export function createTransactionalHoldBatch(
         `;
       }
       await insertJournalLines(tx, journals);
-
-      if (newWalletLeaseRows.length > 0) {
-        await tx`
-          INSERT INTO public.wallet_leases (
-            id, node_id, wallet_id, currency, lot_allocations, remaining_atoms, earliest_lot_expires_at, state, expires_at
-          )
-          SELECT
-            u.id, ${leases.nodeId}, u.wallet_id, u.currency, u.lot_allocations::jsonb, u.remaining_atoms,
-            u.earliest_lot_expires_at, 'ACTIVE', u.expires_at
-          FROM unnest(
-            ${newWalletLeaseRows.map((l) => l.id)}::uuid[],
-            ${newWalletLeaseRows.map((l) => l.wallet_id)}::uuid[],
-            ${newWalletLeaseRows.map((l) => l.currency)}::text[],
-            ${newWalletLeaseRows.map((l) => JSON.stringify(l.lot_allocations))}::text[],
-            ${newWalletLeaseRows.map((l) => l.remaining_atoms)}::numeric[],
-            ${newWalletLeaseRows.map((l) => l.earliest_lot_expires_at)}::timestamptz[],
-            ${newWalletLeaseRows.map((l) => l.expires_at)}::timestamptz[]
-          ) AS u(id, wallet_id, currency, lot_allocations, remaining_atoms, earliest_lot_expires_at, expires_at)
-        `;
-      }
-
-      if (newSupplierLeaseRows.length > 0) {
-        await tx`
-          INSERT INTO public.supplier_leases (
-            id, node_id, account_id, currency, cell, remaining_atoms, state, expires_at
-          )
-          SELECT
-            u.id, ${leases.nodeId}, u.account_id, u.currency, u.cell, u.remaining_atoms, 'ACTIVE', u.expires_at
-          FROM unnest(
-            ${newSupplierLeaseRows.map((l) => l.id)}::uuid[],
-            ${newSupplierLeaseRows.map((l) => l.account_id)}::uuid[],
-            ${newSupplierLeaseRows.map((l) => l.currency)}::text[],
-            ${newSupplierLeaseRows.map((l) => l.cell)}::smallint[],
-            ${newSupplierLeaseRows.map((l) => l.remaining_atoms)}::numeric[],
-            ${newSupplierLeaseRows.map((l) => l.expires_at)}::timestamptz[]
-          ) AS u(id, account_id, currency, cell, remaining_atoms, expires_at)
-        `;
-      }
+      await insertWalletAndSupplierLeasesTx(
+        tx,
+        leases.nodeId,
+        preparedFundLeases.walletRows,
+        preparedFundLeases.supplierRows,
+      );
+      await insertApiKeyLeasesTx(tx, leases.nodeId, preparedApiKeyLeases.rows);
     };
-    await db.begin(classifyLedgerStatementCancellation(apply));
+    const staleApiKeyLeases: ActiveApiKeyLease[] = [];
+    try {
+      await db.begin(classifyLedgerStatementCancellation(apply));
 
-    for (const lease of createdWalletLeases) leases.registerWallet(lease);
-    for (const lease of createdSupplierLeases) leases.registerSupplier(lease);
+      for (const lease of createdWalletLeases) leases.registerWallet(lease);
+      for (const lease of createdSupplierLeases) leases.registerSupplier(lease);
+      for (const lease of createdApiKeyLeases) {
+        if (apiKeyGrant.isStale(lease.apiKeyId)) staleApiKeyLeases.push(lease);
+        else leases.registerApiKey(lease);
+      }
+    } finally {
+      apiKeyGrant.finish();
+    }
+    if (staleApiKeyLeases.length > 0) {
+      await Promise.all(staleApiKeyLeases.map((lease) => leases.discardApiKey(lease)));
+    }
     return { results, retry };
   }
 

@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import type { SQL } from "bun";
-import { assertSchemaVersion, migrate, SCHEMA_VERSION } from "@gateway/ledger";
+import { assertSchemaVersion, createLedgerQueries, migrate, SCHEMA_VERSION } from "@gateway/ledger";
+import { expandIncomingOutboxEvents } from "../../apps/console-api/src/outbox-batch.ts";
 import { seedFixture, withLedgerDb } from "./ledger-fixture.ts";
 import { applyRolesSql, asRole, pgArray } from "./helpers/ledger-v5-helpers.ts";
 import {
@@ -126,20 +127,27 @@ async function runCommitFn(
   return row!.res;
 }
 
-test("0086 upgrades cleanly from 2026121410, sets hot-table fillfactor=80, replaces signatures, and enforces role isolation", () =>
+test("0086 and 0087 upgrade cleanly from 2026121410, set hot-table fillfactor=80, replace signatures, and enforce role isolation", () =>
   withLedgerDb(
     async (db) => {
       await migrate(db, 2026121410);
       await migrate(db);
       expect(await assertSchemaVersion(db)).toBe(SCHEMA_VERSION);
-      expect(SCHEMA_VERSION).toBe(2026122001);
+      expect(SCHEMA_VERSION).toBe(2026122101);
 
       const reloptions = await db<{ relname: string; reloptions: string[] | null }[]>`
         SELECT c.relname, c.reloptions FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
-        WHERE n.nspname = 'public' AND c.relname IN ('wallet_leases', 'supplier_leases', 'wallets', 'wallet_lots', 'supplier_cells')
+        WHERE n.nspname = 'public' AND c.relname IN ('api_key_leases', 'wallet_leases', 'supplier_leases', 'wallets', 'wallet_lots', 'supplier_cells')
         ORDER BY c.relname`;
-      expect(reloptions).toHaveLength(5);
+      expect(reloptions).toHaveLength(6);
       for (const row of reloptions) expect(row.reloptions, row.relname).toContain("fillfactor=80");
+
+      const chargeCols = await db<{ column_name: string }[]>`
+        SELECT column_name FROM information_schema.columns
+        WHERE table_schema = 'public' AND table_name = 'billing_charges'
+          AND column_name IN ('primary_lot_id', 'key_spend_counted')
+        ORDER BY column_name`;
+      expect(chargeCols.map((c) => c.column_name)).toEqual(["key_spend_counted", "primary_lot_id"]);
 
       const procs = await db<{ proname: string; pronargs: number }[]>`
         SELECT p.proname, p.pronargs::int AS pronargs FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
@@ -152,9 +160,9 @@ test("0086 upgrades cleanly from 2026121410, sets hot-table fillfactor=80, repla
         )
         ORDER BY p.proname, p.pronargs`;
       expect([...procs]).toEqual([
-        { proname: "acquire_leased_holds", pronargs: 19 },
-        { proname: "commit_leased_batch", pronargs: 30 },
-        { proname: "commit_leased_fast_batch", pronargs: 30 },
+        { proname: "acquire_leased_holds", pronargs: 21 },
+        { proname: "commit_leased_batch", pronargs: 31 },
+        { proname: "commit_leased_fast_batch", pronargs: 31 },
         { proname: "open_settled_delivery_review", pronargs: 2 },
         { proname: "prune_ledger_hot_tables", pronargs: 4 },
       ]);
@@ -162,10 +170,10 @@ test("0086 upgrades cleanly from 2026121410, sets hot-table fillfactor=80, repla
       await applyRolesSql(db);
       const sigs = {
         acquire:
-          "public.acquire_leased_holds(text,uuid[],uuid[],uuid[],uuid[],uuid[],uuid[],uuid[],numeric[],numeric[],text[],text[],text[],numeric[],text[],uuid[],uuid[],timestamptz[],text[])",
+          "public.acquire_leased_holds(text,uuid[],uuid[],uuid[],uuid[],uuid[],uuid[],uuid[],numeric[],numeric[],text[],text[],text[],numeric[],text[],uuid[],uuid[],timestamptz[],text[],uuid[],uuid[])",
         commit:
-          "public.commit_leased_batch(uuid[],uuid[],uuid[],uuid[],uuid[],uuid[],uuid[],numeric[],numeric[],uuid[],uuid[],uuid[],uuid[],text[],text[],text[],uuid[],uuid[],text[],text[],numeric[],numeric[],text[],text[],text[],timestamptz,timestamptz,timestamptz,boolean,boolean[])",
-        fast: "public.commit_leased_fast_batch(uuid[],uuid[],uuid[],uuid[],uuid[],uuid[],uuid[],numeric[],numeric[],uuid[],uuid[],uuid[],uuid[],text[],text[],text[],uuid[],uuid[],text[],text[],numeric[],numeric[],text[],text[],text[],timestamptz,timestamptz,timestamptz,boolean,boolean[])",
+          "public.commit_leased_batch(uuid[],uuid[],uuid[],uuid[],uuid[],uuid[],uuid[],numeric[],numeric[],uuid[],uuid[],uuid[],uuid[],text[],text[],text[],uuid[],uuid[],text[],text[],numeric[],numeric[],text[],text[],text[],timestamptz,timestamptz,timestamptz,boolean,boolean[],uuid[])",
+        fast: "public.commit_leased_fast_batch(uuid[],uuid[],uuid[],uuid[],uuid[],uuid[],uuid[],numeric[],numeric[],uuid[],uuid[],uuid[],uuid[],text[],text[],text[],uuid[],uuid[],text[],text[],numeric[],numeric[],text[],text[],text[],timestamptz,timestamptz,timestamptz,boolean,boolean[],uuid[])",
         prune: "public.prune_ledger_hot_tables(timestamptz,timestamptz,timestamptz,integer)",
         review: "public.open_settled_delivery_review(uuid,jsonb)",
       };
@@ -441,69 +449,95 @@ test("commit_leased_batch settles 2 wallet_leases of the same wallet on the fast
     expect(commitRes.fast).toBe(true);
 
     const charges = await db<
-      { id: string; lot_allocations: unknown[]; customer_journal_id: string }[]
+      {
+        id: string;
+        primary_lot_id: string | null;
+        lot_allocations: unknown[];
+        key_spend_counted: boolean;
+        customer_journal_id: string;
+      }[]
     >`
-      SELECT id::text, lot_allocations, customer_journal_id::text FROM public.billing_charges
+      SELECT id::text, primary_lot_id::text, lot_allocations, key_spend_counted, customer_journal_id::text
+      FROM public.billing_charges
       WHERE id = ANY(${specs.map((s) => s.charge)}::uuid[])`;
     const chA = charges.find((c) => c.id === specs[0]!.charge)!;
     const chB = charges.find((c) => c.id === specs[1]!.charge)!;
-    expect(chA.lot_allocations).toEqual([
+    expect(chA).toMatchObject({
+      primary_lot_id: lot1.lot_id,
+      lot_allocations: [],
+      key_spend_counted: false,
+    });
+    expect(chB).toMatchObject({
+      primary_lot_id: lot2.lot_id,
+      lot_allocations: [],
+      key_spend_counted: false,
+    });
+    expect(chA.customer_journal_id).not.toBe(chB.customer_journal_id);
+
+    const queries = createLedgerQueries(db);
+    expect((await queries.getRequestBilling(specs[0]!.req)).charge?.lotAllocations).toEqual([
       { lot_id: lot1.lot_id, amount_atoms: "120", refunded_atoms: "0" },
     ]);
-    expect(chB.lot_allocations).toEqual([
+    expect((await queries.getRequestBilling(specs[1]!.req)).charge?.lotAllocations).toEqual([
       { lot_id: lot2.lot_id, amount_atoms: "150", refunded_atoms: "0" },
     ]);
-    expect(chA.customer_journal_id).not.toBe(chB.customer_journal_id);
 
     const outbox = await db<
       {
         shard: number;
         event_id: string;
+        kind: string;
         request_id: string | null;
         billing_account_id: string;
-        payload: { version: number; count: number; items: Record<string, unknown>[] };
+        payload: {
+          version: number;
+          count: number;
+          dict: Record<string, unknown[]>;
+          rows: unknown[][];
+        };
       }[]
-    >`SELECT shard::int AS shard, event_id::text, request_id::text, billing_account_id::text, payload FROM public.outbox_events WHERE kind = 'billing.settled_batch' ORDER BY shard ASC`;
+    >`SELECT shard::int AS shard, event_id::text, kind, request_id::text, billing_account_id::text, payload FROM public.outbox_events WHERE kind = 'billing.settled_batch' ORDER BY shard ASC`;
     expect(outbox).toHaveLength(2);
     const s1 = outbox.find((r) => r.shard === shard1)!;
     const s2 = outbox.find((r) => r.shard === shard2)!;
+    const b64 = (id: string) => Buffer.from(id.replaceAll("-", ""), "hex").toString("base64url");
     expect(s1).toMatchObject({
       event_id: specs[0]!.event,
       request_id: null,
       billing_account_id: f.billingAccount.id,
+      payload: { version: 2, count: 2, dict: { accounts: [b64(f.billingAccount.id)] } },
     });
-    expect(s1.payload.version).toBe(1);
-    expect(s1.payload.count).toBe(2);
-    expect(s1.payload.items.map((x) => x.event_id)).toEqual([specs[0]!.event, specs[1]!.event]);
-    expect(s1.payload.items[0]).toMatchObject({
-      charge_id: specs[0]!.charge,
-      request_id: specs[0]!.req,
-      customer_atoms: "120",
-      supplier_cost_atoms: "40",
-      wallet_available_atoms: "1000",
-      outcome: "SETTLED",
-    });
-    expect(s1.payload.items[1]).toMatchObject({
-      charge_id: specs[1]!.charge,
-      request_id: specs[1]!.req,
-      customer_atoms: "150",
-      supplier_cost_atoms: "55",
-      wallet_available_atoms: "1000",
-    });
+    expect(s1.payload.rows).toHaveLength(2);
+    expect(Array.isArray(s1.payload.dict.usages)).toBe(true);
+    expect(
+      s1.payload.rows.every(
+        (r) => [0, 1, 2, 3].every((k) => String(r[k]).length === 22) && typeof r[12] === "number",
+      ),
+    ).toBe(true);
     expect(s2).toMatchObject({
       event_id: specs[2]!.event,
       request_id: null,
       billing_account_id: acct2Id,
+      payload: { version: 2, count: 1 },
     });
-    expect(s2.payload.count).toBe(1);
-    expect(s2.payload.items[0]).toMatchObject({
-      event_id: specs[2]!.event,
-      charge_id: specs[2]!.charge,
-      request_id: specs[2]!.req,
-      customer_atoms: "80",
-      supplier_cost_atoms: "25",
-      wallet_available_atoms: "500",
-    });
+    expect(s2.payload.rows).toHaveLength(1);
+
+    const expanded = expandIncomingOutboxEvents([s1, s2]);
+    expect(expanded.map((x) => x.event_id)).toEqual(specs.map((s) => s.event));
+    for (const [idx, sp] of specs.entries()) {
+      expect(expanded[idx]!.payload).toMatchObject({
+        event_id: sp.event,
+        charge_id: sp.charge,
+        request_id: sp.req,
+        billing_account_id: sp.acct,
+        customer_atoms: sp.cust,
+        funded_atoms: sp.cust,
+        debt_atoms: "0",
+        supplier_cost_atoms: sp.sup,
+        wallet_available_atoms: idx < 2 ? "1000" : "500",
+        outcome: "SETTLED",
+      });
+    }
     expect(await f.ledger.auditConservation()).toEqual(CLEAN);
   }));
 
@@ -572,8 +606,26 @@ test("commit_leased_fast_batch settles with zero billing_holds under stg_data an
       await db`SELECT count(*)::int AS n FROM public.billing_charges WHERE request_id IN (${item1.requestId}::uuid, ${item2.requestId}::uuid)`,
     ).toEqual([{ n: 2 }]);
     expect(
-      await db`SELECT kind, (payload->>'count')::int AS count FROM public.outbox_events WHERE event_id = ${item1.eventId}::uuid`,
-    ).toEqual([{ kind: "billing.settled_batch", count: 2 }]);
+      await db`SELECT kind, (payload->>'version')::int AS version, (payload->>'count')::int AS count FROM public.outbox_events WHERE event_id = ${item1.eventId}::uuid`,
+    ).toEqual([{ kind: "billing.settled_batch", version: 2, count: 2 }]);
+    const fastCharges = await db<
+      {
+        request_id: string;
+        primary_lot_id: string | null;
+        lot_allocations: unknown[];
+        key_spend_counted: boolean;
+      }[]
+    >`SELECT request_id::text, primary_lot_id::text, lot_allocations, key_spend_counted FROM public.billing_charges WHERE request_id IN (${item1.requestId}::uuid, ${item2.requestId}::uuid)`;
+    expect(fastCharges.find((c) => c.request_id === item1.requestId)).toMatchObject({
+      primary_lot_id: c1.lot_id,
+      lot_allocations: [],
+      key_spend_counted: false,
+    });
+    expect(fastCharges.find((c) => c.request_id === item2.requestId)).toMatchObject({
+      primary_lot_id: c2.lot_id,
+      lot_allocations: [],
+      key_spend_counted: false,
+    });
 
     const single = mk({ walletLeaseId: wl1, customerAtoms: "75", supplierAtoms: "30" });
     expect((await runFast([single], false)).fast).toBe(true);

@@ -1,6 +1,7 @@
 import type { SQL } from "bun";
 import { SERVICE_POINTS } from "@gateway/kernel";
 import type { ChargeLotAllocation } from "./types.ts";
+import { normalizeChargeLotAllocations } from "./charge-lot-allocations.ts";
 import {
   computeFreezeReason,
   sortLots,
@@ -65,7 +66,7 @@ export async function collectDebtInTx(tx: SQL, walletId: string): Promise<number
   if (wallet.debt_atoms <= 0n || wallet.available_atoms <= 0n) return 0;
 
   const chargeRows = await tx`
-      SELECT id, request_id, model, operation, debt_atoms::text, funded_atoms::text, lot_allocations
+      SELECT id, request_id, model, operation, debt_atoms::text, funded_atoms::text, primary_lot_id::text, lot_allocations
       FROM public.billing_charges charge
       WHERE wallet_id = ${walletId} AND debt_atoms > 0 AND EXISTS (
         SELECT 1 FROM public.wallet_lots cash
@@ -91,9 +92,13 @@ export async function collectDebtInTx(tx: SQL, walletId: string): Promise<number
     let debt = BigInt(String(ch.debt_atoms));
     if (debt <= 0n) continue;
     let paid = 0n;
-    const allocs = [...((ch.lot_allocations ?? []) as ChargeLotAllocation[])];
+    const allocs = normalizeChargeLotAllocations(
+      ch.lot_allocations as ChargeLotAllocation[] | null | undefined,
+      ch.primary_lot_id ? String(ch.primary_lot_id) : null,
+      String(ch.funded_atoms),
+    );
     const allocByLot = new Map<string, ChargeLotAllocation>();
-    for (const a of allocs) allocByLot.set(a.lot_id, { ...a });
+    for (const a of allocs) allocByLot.set(a.lot_id, a);
     const lines: { account: string; atoms: bigint }[] = [];
     for (const lot of lots) {
       if (debt === 0n) break;
@@ -146,6 +151,7 @@ export async function collectDebtInTx(tx: SQL, walletId: string): Promise<number
         UPDATE public.billing_charges
         SET funded_atoms = ${newFunded.toString()}::numeric,
             debt_atoms = ${debt.toString()}::numeric,
+            primary_lot_id = NULL,
             lot_allocations = ${[...allocByLot.values()]}::jsonb,
             outcome = ${newOutcome}
         WHERE id = ${ch.id}

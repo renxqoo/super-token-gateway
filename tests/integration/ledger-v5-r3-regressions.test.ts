@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import type { SQL } from "bun";
 import { createLedgerEngine, fastUuid, type CommitTerminalInput } from "@gateway/ledger";
-import { walletLane } from "../../packages/ledger/src/funds.ts";
+import { resolveSettlementLanes, walletLane } from "../../packages/ledger/src/funds.ts";
 import { closeWalletLease } from "../../packages/ledger/src/lease-closure.ts";
 import { seedFixture, withLedgerDb } from "./ledger-fixture.ts";
 import {
@@ -556,12 +556,13 @@ test("R3 #5 symptom: acquire_leased_holds and hold-acquisition isolate mixed-lea
   await withLedgerDb(async (db) => {
     const f = await seedFixture(db);
     const acctA = f.billingAccount.id;
-    const targetLane = walletLane(acctA);
+    const strictLanes = resolveSettlementLanes("strict");
+    const targetLane = walletLane(acctA, strictLanes);
     let acctB = crypto.randomUUID();
-    for (let i = 0; i < 256 && walletLane(acctB) !== targetLane; i++) {
+    for (let i = 0; i < 256 && walletLane(acctB, strictLanes) !== targetLane; i++) {
       acctB = crypto.randomUUID();
     }
-    expect(walletLane(acctB)).toBe(targetLane);
+    expect(walletLane(acctB, strictLanes)).toBe(targetLane);
     await f.catalog.upsertBillingAccount({
       id: acctB,
       name: "r3-5-same-lane-b",

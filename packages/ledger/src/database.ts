@@ -1,3 +1,4 @@
+import { effectiveChargeLotAllocationsSql } from "./charge-lot-allocations.ts";
 import { recordedChargeSettlementBasisSelect } from "./charge-settlement-basis.ts";
 import { SQL } from "bun";
 import { and, asc, getTableColumns, gte, lt, sql } from "drizzle-orm";
@@ -326,10 +327,12 @@ export async function exportLedgerArchive(
     const doc = await db.begin("isolation level repeatable read read only", async (tx) => {
       const version = await assertSchemaVersion(tx);
       const orm = createDrizzle(tx);
-      const charges = archivePages((cursor?: typeof billingCharges.$inferSelect) =>
+      const { primaryLotId: _primaryLotId, ...chargeColumns } = getTableColumns(billingCharges);
+      const charges = archivePages((cursor?: { id: string; createdAt: string }) =>
         orm
           .select({
-            ...getTableColumns(billingCharges),
+            ...chargeColumns,
+            lotAllocations: effectiveChargeLotAllocationsSql(),
             settlementBasis: recordedChargeSettlementBasisSelect(),
             createdAt: sql<string>`to_char(${billingCharges.createdAt} AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`,
           })

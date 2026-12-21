@@ -5,8 +5,10 @@ import {
   walletKey,
   type LotRow,
   sortLots,
-  SUPPLIER_CELLS_PER_LANE,
+  SETTLEMENT_LANES,
+  supplierCellsPerLane,
   walletLane,
+  type SettlementLanes,
   type SupplierCellRow,
   toCellRow,
   supplierKey,
@@ -30,6 +32,7 @@ export async function lockTransactionalHoldState({
   items,
   fundingLock,
   checkExistingCharges,
+  settlementLanes = SETTLEMENT_LANES,
 }: {
   keyIds: string[];
   tx: SQL;
@@ -39,6 +42,7 @@ export async function lockTransactionalHoldState({
   items: AcquireHoldInput[];
   fundingLock: SupplierFundingLock;
   checkExistingCharges: boolean;
+  settlementLanes?: SettlementLanes;
 }) {
   const intents = items.filter((item) => item.idempotency_key !== null);
   if (intents.length > 0) {
@@ -126,21 +130,27 @@ export async function lockTransactionalHoldState({
     items.map((item) => walletKey(item.billing_account_id, item.currency)),
   );
   const keySpendsById = new Map<string, KeySpendRow>();
+  const enabledKeys = new Set<string>();
   const enterpriseKeys = new Map<string, string>();
+  let dbNowMs = Date.now();
   if (keyIds.length > 0) {
     const lockedKeys = await tx`
           SELECT ${keySpendColumns(tx)}, enterprise_member_id,
-            enabled AND (expires_at IS NULL OR expires_at > clock_timestamp()) AS currently_enabled
+            enabled AND (expires_at IS NULL OR expires_at > clock_timestamp()) AS currently_enabled,
+            floor(extract(epoch from clock_timestamp()) * 1000)::bigint AS clock_ms
           FROM public.api_keys
           WHERE id = ANY(${keyIds}::uuid[])
           ORDER BY id
           FOR NO KEY UPDATE
         `;
     for (const r of lockedKeys) {
-      const row = toKeySpendRow(r);
-      keySpendsById.set(row.id, row);
+      dbNowMs = Number(r.clock_ms);
+      const row = toKeySpendRow({ ...r, now_ms: dbNowMs });
+      const id = row.id.toLowerCase();
+      keySpendsById.set(id, row);
+      if (r.currently_enabled) enabledKeys.add(id);
       if (r.enterprise_member_id && r.currently_enabled) {
-        enterpriseKeys.set(row.id, String(r.enterprise_member_id));
+        enterpriseKeys.set(id, String(r.enterprise_member_id));
       }
     }
   }
@@ -203,16 +213,17 @@ export async function lockTransactionalHoldState({
     if (r.state === "ACTIVE") activeAccounts.add(String(r.id));
   }
 
-  const neededLanes = [...new Set(items.map((item) => walletLane(item.billing_account_id)))].sort(
-    (a, b) => a - b,
-  );
-  const laneOffsets = neededLanes.map((lane) => cellOffsets[lane]! % SUPPLIER_CELLS_PER_LANE);
+  const cellsPerLane = supplierCellsPerLane(settlementLanes);
+  const neededLanes = [
+    ...new Set(items.map((item) => walletLane(item.billing_account_id, settlementLanes))),
+  ].sort((a, b) => a - b);
+  const laneOffsets = neededLanes.map((lane) => cellOffsets[lane]! % cellsPerLane);
   const lockLaneCells = async () =>
     tx`
       SELECT c.account_id, c.currency, c.cell, c.balance_atoms::text, c.reserved_atoms::text, c.spent_atoms::text, c.revision::text
       FROM (
         SELECT DISTINCT account_id, currency, lane
-        FROM unnest(${items.map((item) => item.supplier_account_id)}::uuid[], ${items.map((item) => item.supplier_currency)}::text[], ${items.map((item) => walletLane(item.billing_account_id))}::smallint[])
+        FROM unnest(${items.map((item) => item.supplier_account_id)}::uuid[], ${items.map((item) => item.supplier_currency)}::text[], ${items.map((item) => walletLane(item.billing_account_id, settlementLanes))}::smallint[])
           AS requested(account_id, currency, lane)
         ORDER BY account_id, currency, lane
       ) pairs
@@ -222,8 +233,8 @@ export async function lockTransactionalHoldState({
         FROM public.supplier_cells c
         WHERE c.account_id = pairs.account_id
           AND c.currency = pairs.currency
-          AND c.cell >= ln.lane * ${SUPPLIER_CELLS_PER_LANE}
-          AND c.cell < (ln.lane + 1) * ${SUPPLIER_CELLS_PER_LANE}
+          AND c.cell >= ln.lane * ${cellsPerLane}
+          AND c.cell < (ln.lane + 1) * ${cellsPerLane}
         ORDER BY
           (c.balance_atoms - c.reserved_atoms <= 0),
           (
@@ -235,7 +246,7 @@ export async function lockTransactionalHoldState({
               AND sl.state = 'ACTIVE'
               AND sl.expires_at > clock_timestamp()
           ) ASC,
-          ((c.cell - ln.cell_offset + ${SUPPLIER_CELLS_PER_LANE}::int) % ${SUPPLIER_CELLS_PER_LANE}::int) / 2,
+          ((c.cell - ln.cell_offset + ${cellsPerLane}::int) % ${cellsPerLane}::int) / 2,
           (c.reserved_atoms > 0) ASC,
           c.revision ASC, c.cell
         LIMIT 1
@@ -277,6 +288,8 @@ export async function lockTransactionalHoldState({
     walletsById,
     enterpriseAccounts,
     enterpriseKeys,
+    enabledKeys,
+    dbNowMs,
     lotsByWallet,
     walletsByKey,
     activeAccounts,

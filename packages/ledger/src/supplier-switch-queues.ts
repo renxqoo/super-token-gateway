@@ -33,6 +33,7 @@ import {
   writeInferenceAttempts,
   type InferenceAttemptWrite,
 } from "./inference-attempt-diagnostics.ts";
+import { lockLeaseAdvisoryTx } from "./lease-advisory.ts";
 
 export function createSupplierSwitchQueues({
   db,
@@ -264,6 +265,7 @@ export function createSupplierSwitchQueues({
         const slIds = [...slIdSet].sort();
         const slById = new Map<string, SupplierLeaseReservation & { id: string; dirty: boolean }>();
         if (slIds.length > 0) {
+          await lockLeaseAdvisoryTx(tx, "supplier", slIds);
           const slRows = await tx`
             SELECT id, account_id, currency, cell, remaining_atoms::text, spent_atoms::text, state
             FROM public.supplier_leases

@@ -1,22 +1,30 @@
 import type { SQL } from "bun";
 import { type ActiveSupplierLease, type ActiveWalletLease, type LeasedHoldMeta } from "./leases.ts";
 import {
-  closeIdleWalletLeaseBatch,
   closeSupplierLease,
-  closeWalletLease,
   renewOwnedLeases,
   sweepExpiredLeaseBatch,
   type LeaseSweepCursor,
 } from "./lease-closure.ts";
 import { createLeaseRefillController } from "./lease-refill.ts";
+import { refillApiKeyLeaseInPg, type ActiveApiKeyLease } from "./key-leases.ts";
+import { createApiKeyLeaseStore } from "./key-lease-store.ts";
+import { createWalletLeaseStore } from "./wallet-lease-store.ts";
 import { initialSupplierHold } from "./supplier-reservations.ts";
 import type { AcquireHoldInput, SupplierHoldEntry } from "./types.ts";
-import { walletKey, supplierKey, walletLane } from "./funds.ts";
+import {
+  SETTLEMENT_LANES,
+  walletKey,
+  supplierKey,
+  walletLane,
+  type SettlementLanes,
+} from "./funds.ts";
 
 type HoldAttachments = {
   meta: LeasedHoldMeta;
   wallet: boolean;
   supplier: boolean;
+  apiKey: boolean;
 };
 
 const LEASE_TTL_MS = 15_000;
@@ -36,6 +44,7 @@ export type LeaseOptions = {
   leaseIdleReleaseMs?: number;
   walletLeaseIdleReleaseMs?: number;
   leaseTtlMs?: number;
+  settlementLanes?: SettlementLanes;
   onLeaseRenewalFailure?: () => void;
 };
 
@@ -46,6 +55,7 @@ export type FastHoldRequest = {
   supplierAtoms: bigint;
   walletLease: ActiveWalletLease;
   supplierLease: ActiveSupplierLease;
+  apiKeyLease?: ActiveApiKeyLease;
 };
 
 export type LeaseManager = ReturnType<typeof createLeaseManager>;
@@ -56,12 +66,9 @@ export function createLeaseManager(db: SQL, options: LeaseOptions, walletCloseBa
   const leaseIdleReleaseMs = options.leaseIdleReleaseMs ?? LEASE_IDLE_RELEASE_MS;
   const walletLeaseIdleReleaseMs = options.walletLeaseIdleReleaseMs ?? leaseIdleReleaseMs;
   const leaseTtlMs = options.leaseTtlMs ?? LEASE_TTL_MS;
+  const settlementLanes = options.settlementLanes ?? SETTLEMENT_LANES;
   const renewMarginMs = Math.min(LEASE_RENEW_MARGIN_MS, Math.floor(leaseTtlMs / 2));
   let draining = false;
-  const activeWalletLeases = new Map<string, ActiveWalletLease>();
-  const walletLeasesById = new Map<string, ActiveWalletLease>();
-  const closingWalletLeases = new Set<ActiveWalletLease>();
-
   const activeSupplierLeases = new Map<string, ActiveSupplierLease>();
   const supplierLeasesById = new Map<string, ActiveSupplierLease>();
   const closingSupplierLeases = new Set<ActiveSupplierLease>();
@@ -70,40 +77,82 @@ export function createLeaseManager(db: SQL, options: LeaseOptions, walletCloseBa
   const releasedUnmaterializedIds = new Set<string>();
   const pendingDetachments = new Map<
     string,
-    { count: number; wallet: boolean; supplier: boolean }
+    { count: number; wallet: boolean; supplier: boolean; apiKey: boolean }
   >();
   const releasingLeases = new Map<string, Promise<unknown>>();
+  let walletStore!: ReturnType<typeof createWalletLeaseStore>;
+  let apiKeyStore!: ReturnType<typeof createApiKeyLeaseStore>;
   const refills = createLeaseRefillController({
     db,
     nodeId,
     leaseTtlMs,
+    settlementLanes,
     canAcquire: () => leaseEnabled && !draining,
-    activeWallet: (key) => activeWalletLeases.get(key),
+    activeWallet: (key) => walletStore.active(key),
     activeSupplier: (key) => activeSupplierLeases.get(key),
-    registerWallet,
+    activeApiKey: (key) => apiKeyStore.active(key),
+    registerWallet: (lease) => walletStore.register(lease),
     registerSupplier,
-    discardWallet: (fresh) => {
-      fresh.closing = true;
-      walletLeasesById.set(fresh.leaseId, fresh);
-      closingWalletLeases.add(fresh);
-      return closeWalletLeaseInPg(fresh.leaseId, false).catch(() => false);
-    },
+    registerApiKey: (lease) => apiKeyStore.register(lease),
+    discardWallet: (fresh) => walletStore.discard(fresh),
     discardSupplier: (fresh) => {
       fresh.closing = true;
       supplierLeasesById.set(fresh.leaseId, fresh);
       closingSupplierLeases.add(fresh);
       return closeSupplierLeaseInPg(fresh.leaseId, false).catch(() => false);
     },
+    discardApiKey: (fresh) => apiKeyStore.discard(fresh),
+    refillApiKeyLease: (current) => refillApiKeyLeaseInPg(db, nodeId, current, leaseTtlMs),
   });
-
-  function retireWalletLease(lease: ActiveWalletLease): void {
-    lease.closing = true;
-    const wk = walletKey(lease.billingAccountId, lease.currency);
-    if (activeWalletLeases.get(wk) === lease) {
-      activeWalletLeases.delete(wk);
-    }
-    closingWalletLeases.add(lease);
-  }
+  walletStore = createWalletLeaseStore({
+    db,
+    nodeId,
+    leaseTtlMs,
+    idleReleaseMs: walletLeaseIdleReleaseMs,
+    renewMarginMs,
+    closeBatchSize: walletCloseBatchSize,
+    ...(options.onLeaseRenewalFailure
+      ? { onLeaseRenewalFailure: options.onLeaseRenewalFailure }
+      : {}),
+    releasingLeases,
+    bumpInvalidation: refills.bumpWalletInvalidation,
+    pendingRefill: refills.pendingForWallet,
+  });
+  apiKeyStore = createApiKeyLeaseStore({
+    db,
+    nodeId,
+    leaseTtlMs,
+    idleReleaseMs: walletLeaseIdleReleaseMs,
+    renewMarginMs,
+    closeBatchSize: walletCloseBatchSize,
+    ...(options.onLeaseRenewalFailure
+      ? { onLeaseRenewalFailure: options.onLeaseRenewalFailure }
+      : {}),
+    releasingLeases,
+    bumpInvalidation: refills.bumpApiKeyInvalidation,
+    bumpAllInvalidations: refills.bumpAllApiKeyInvalidations,
+    pendingRefill: refills.pendingForApiKey,
+    hasUnmaterialized: (leaseId) => {
+      for (const attachment of leasedHolds.values()) {
+        if (
+          attachment.apiKey &&
+          attachment.meta.materialized === false &&
+          attachment.meta.apiKeyLeaseId?.toLowerCase() === leaseId
+        ) {
+          return true;
+        }
+      }
+      return false;
+    },
+    onClosed: (leaseId) => {
+      for (const [key, attachment] of leasedHolds) {
+        if (attachment.apiKey && attachment.meta.apiKeyLeaseId?.toLowerCase() === leaseId) {
+          attachment.apiKey = false;
+          if (!attachment.wallet && !attachment.supplier) leasedHolds.delete(key);
+        }
+      }
+    },
+  });
 
   const supplierLeaseKey = (key: string, lane: number) => `${key}:${lane}`;
 
@@ -117,16 +166,9 @@ export function createLeaseManager(db: SQL, options: LeaseOptions, walletCloseBa
     closingSupplierLeases.add(lease);
   }
 
-  function invalidateWallet(billingAccountId: string, currency: string): void {
-    const wk = walletKey(billingAccountId, currency);
-    refills.bumpWalletInvalidation(wk);
-    const existing = activeWalletLeases.get(wk);
-    if (existing) retireWalletLease(existing);
-  }
-
   function detachLocalSide(
     requestId: string,
-    side: "wallet" | "supplier",
+    side: "wallet" | "supplier" | "apiKey",
     detachedLeaseId: string | null,
     atoms: bigint,
   ): void {
@@ -134,17 +176,33 @@ export function createLeaseManager(db: SQL, options: LeaseOptions, walletCloseBa
     const attachment = leasedHolds.get(key);
     if (!attachment?.[side]) return;
     const ownId =
-      side === "wallet" ? attachment.meta.walletLeaseId : attachment.meta.supplierLeaseId;
-    if (detachedLeaseId && detachedLeaseId !== ownId) return;
+      side === "wallet"
+        ? attachment.meta.walletLeaseId
+        : side === "supplier"
+          ? attachment.meta.supplierLeaseId
+          : attachment.meta.apiKeyLeaseId;
+    if (!ownId) {
+      attachment[side] = false;
+      if (!attachment.wallet && !attachment.supplier && !attachment.apiKey) leasedHolds.delete(key);
+      return;
+    }
+    if (detachedLeaseId && detachedLeaseId.toLowerCase() !== ownId.toLowerCase()) return;
     attachment[side] = false;
-    if (!attachment.wallet && !attachment.supplier) leasedHolds.delete(key);
-    const lease = side === "wallet" ? walletLeasesById.get(ownId) : supplierLeasesById.get(ownId);
+    if (!attachment.wallet && !attachment.supplier && !attachment.apiKey) leasedHolds.delete(key);
+    const lease =
+      side === "wallet"
+        ? walletStore.byId(ownId)
+        : side === "supplier"
+          ? supplierLeasesById.get(ownId)
+          : apiKeyStore.byId(ownId);
     if (!lease) return;
     if (lease.inFlightHolds > 0) lease.inFlightHolds--;
     if (detachedLeaseId) {
       lease.remainingInPg = lease.remainingInPg >= atoms ? lease.remainingInPg - atoms : 0n;
     } else if ("walletId" in lease) {
-      retireWalletLease(lease);
+      walletStore.retire(lease);
+    } else if ("apiKeyId" in lease) {
+      apiKeyStore.retire(lease);
     } else {
       retireSupplierLease(lease);
     }
@@ -152,7 +210,7 @@ export function createLeaseManager(db: SQL, options: LeaseOptions, walletCloseBa
 
   function notifyLocalSide(
     requestId: string,
-    side: "wallet" | "supplier",
+    side: "wallet" | "supplier" | "apiKey",
     detachedLeaseId: string | null,
     atoms: bigint,
   ): void {
@@ -170,9 +228,11 @@ export function createLeaseManager(db: SQL, options: LeaseOptions, walletCloseBa
     heldCustomer: bigint,
     detachedSupplierLeaseId: string | null,
     detachedSupplierAtoms: bigint,
+    detachedApiKeyLeaseId: string | null = null,
   ): void {
     notifyLocalSide(requestId, "wallet", detachedWalletLeaseId, heldCustomer);
     notifyLocalSide(requestId, "supplier", detachedSupplierLeaseId, detachedSupplierAtoms);
+    notifyLocalSide(requestId, "apiKey", detachedApiKeyLeaseId, heldCustomer);
   }
 
   async function trackHoldDetachment<T>(requestId: string, run: () => Promise<T>): Promise<T> {
@@ -181,6 +241,7 @@ export function createLeaseManager(db: SQL, options: LeaseOptions, walletCloseBa
       count: 0,
       wallet: false,
       supplier: false,
+      apiKey: false,
     };
     pendingDetachments.set(key, pending);
     pending.count++;
@@ -191,6 +252,7 @@ export function createLeaseManager(db: SQL, options: LeaseOptions, walletCloseBa
         pendingDetachments.delete(key);
         if (pending.wallet) detachLocalSide(requestId, "wallet", null, 0n);
         if (pending.supplier) detachLocalSide(requestId, "supplier", null, 0n);
+        if (pending.apiKey) detachLocalSide(requestId, "apiKey", null, 0n);
       }
     }
   }
@@ -207,68 +269,6 @@ export function createLeaseManager(db: SQL, options: LeaseOptions, walletCloseBa
     const meta = leasedHolds.get(requestId.toLowerCase())?.meta;
     if (!meta) return;
     meta.attempt = attempt;
-  }
-
-  function forgetClosedWalletLease(leaseId: string): void {
-    const local = walletLeasesById.get(leaseId);
-    if (!local) return;
-    retireWalletLease(local);
-    closingWalletLeases.delete(local);
-    walletLeasesById.delete(leaseId);
-  }
-
-  function closeWalletLeaseInPg(leaseId: string, expiredOnly = false): Promise<boolean> {
-    if (releasingLeases.has(leaseId)) return Promise.resolve(false);
-    let run!: Promise<boolean>;
-    run = (async () => {
-      try {
-        const closed = await closeWalletLease(db, leaseId, expiredOnly);
-        if (closed === null || (expiredOnly && !closed)) return false;
-        forgetClosedWalletLease(leaseId);
-        return closed;
-      } finally {
-        if (releasingLeases.get(leaseId) === run) releasingLeases.delete(leaseId);
-      }
-    })();
-    releasingLeases.set(leaseId, run);
-    return run;
-  }
-
-  async function closeIdleWalletLeases(items: ActiveWalletLease[]): Promise<void> {
-    if (items.length < 2 || walletCloseBatchSize < 2) return;
-    const byWallet = new Map<string, ActiveWalletLease>();
-    for (const lease of items) {
-      if (
-        lease.inFlightHolds === 0 &&
-        lease.earliestLotExpiresAtMs === null &&
-        !releasingLeases.has(lease.leaseId)
-      ) {
-        byWallet.set(lease.walletId, lease);
-      }
-    }
-    const eligible = [...byWallet.values()];
-    for (let i = 0; i < eligible.length; i += walletCloseBatchSize) {
-      const ids = eligible
-        .slice(i, i + walletCloseBatchSize)
-        .map((lease) => lease.leaseId)
-        .filter((id) => !releasingLeases.has(id));
-      if (ids.length < 2) continue;
-      let run!: Promise<void>;
-      run = (async () => {
-        try {
-          const closed = await closeIdleWalletLeaseBatch(db, nodeId, ids);
-          for (const id of closed) forgetClosedWalletLease(id);
-        } catch {
-          void 0;
-        } finally {
-          for (const id of ids) {
-            if (releasingLeases.get(id) === run) releasingLeases.delete(id);
-          }
-        }
-      })();
-      for (const id of ids) releasingLeases.set(id, run);
-      await run;
-    }
   }
 
   function closeSupplierLeaseInPg(leaseId: string, expiredOnly = false): Promise<boolean> {
@@ -296,30 +296,8 @@ export function createLeaseManager(db: SQL, options: LeaseOptions, walletCloseBa
   async function maintainLeases(forceReleaseAll = false): Promise<void> {
     const nowMs = Date.now();
     refills.prune(nowMs);
-    const wlToClose: ActiveWalletLease[] = [];
-    const wlToRenew: string[] = [];
     const slToClose: ActiveSupplierLease[] = [];
     const slToRenew: string[] = [];
-
-    for (const wl of activeWalletLeases.values()) {
-      const lotNearExpiry =
-        wl.earliestLotExpiresAtMs !== null && nowMs + 1000 >= wl.earliestLotExpiresAtMs;
-      if (
-        forceReleaseAll ||
-        lotNearExpiry ||
-        (wl.inFlightHolds === 0 &&
-          (nowMs >= wl.expiresAtMs || nowMs - wl.lastUsedAtMs >= walletLeaseIdleReleaseMs))
-      ) {
-        retireWalletLease(wl);
-      } else if (wl.inFlightHolds > 0 && wl.expiresAtMs - nowMs < LEASE_RENEW_MARGIN_MS) {
-        wlToRenew.push(wl.leaseId);
-      }
-    }
-    for (const wl of closingWalletLeases) {
-      if (forceReleaseAll || wl.inFlightHolds === 0) {
-        wlToClose.push(wl);
-      }
-    }
 
     for (const sl of activeSupplierLeases.values()) {
       if (
@@ -327,7 +305,7 @@ export function createLeaseManager(db: SQL, options: LeaseOptions, walletCloseBa
         (sl.inFlightHolds === 0 && nowMs - sl.lastUsedAtMs >= leaseIdleReleaseMs)
       ) {
         retireSupplierLease(sl);
-      } else if (sl.inFlightHolds > 0 && sl.expiresAtMs - nowMs < LEASE_RENEW_MARGIN_MS) {
+      } else if (sl.inFlightHolds > 0 && sl.expiresAtMs - nowMs < renewMarginMs) {
         slToRenew.push(sl.leaseId);
       }
     }
@@ -337,23 +315,6 @@ export function createLeaseManager(db: SQL, options: LeaseOptions, walletCloseBa
       }
     }
 
-    if (wlToRenew.length > 0) {
-      const expiries = await renewOwnedLeases(
-        db,
-        "wallet",
-        nodeId,
-        wlToRenew,
-        leaseTtlMs,
-        options.onLeaseRenewalFailure,
-      );
-      for (const id of wlToRenew) {
-        const lease = walletLeasesById.get(id);
-        if (!lease) continue;
-        const expires = expiries.get(id);
-        if (expires === undefined) retireWalletLease(lease);
-        else lease.expiresAtMs = Math.max(lease.expiresAtMs, expires);
-      }
-    }
     if (slToRenew.length > 0) {
       const expiries = await renewOwnedLeases(
         db,
@@ -397,11 +358,8 @@ export function createLeaseManager(db: SQL, options: LeaseOptions, walletCloseBa
       await close(leaseId).catch(() => undefined);
     }
 
-    await closeIdleWalletLeases(wlToClose);
-    await closeInParallel(
-      wlToClose.filter((wl) => closingWalletLeases.has(wl)),
-      (wl) => closeOwnedLease(wl.leaseId, closeWalletLeaseInPg),
-    );
+    await apiKeyStore.maintain(nowMs, forceReleaseAll, closeInParallel, closeOwnedLease);
+    await walletStore.maintain(nowMs, forceReleaseAll, closeInParallel, closeOwnedLease);
     await closeInParallel(slToClose, (sl) => closeOwnedLease(sl.leaseId, closeSupplierLeaseInPg));
   }
 
@@ -425,15 +383,22 @@ export function createLeaseManager(db: SQL, options: LeaseOptions, walletCloseBa
     maintenanceTimer.unref();
   }
 
-  function reserveHold(input: AcquireHoldInput, cust: bigint, sup: bigint): FastHoldRequest | null {
+  function reserveHold(
+    input: AcquireHoldInput,
+    cust: bigint,
+    sup: bigint,
+    keyIsSpendLimited = false,
+  ): FastHoldRequest | null {
     const nowMs = Date.now();
     const wk = walletKey(input.billing_account_id, input.currency);
     const sk = supplierLeaseKey(
       supplierKey(input.supplier_account_id, input.supplier_currency),
-      walletLane(input.billing_account_id),
+      walletLane(input.billing_account_id, settlementLanes),
     );
-    const wl = activeWalletLeases.get(wk);
+    const apiKeyId = input.api_key_id?.toLowerCase() ?? null;
+    const wl = walletStore.active(wk);
     const sl = activeSupplierLeases.get(sk);
+    const kl = apiKeyId ? apiKeyStore.active(apiKeyId) : undefined;
     if (
       wl &&
       (nowMs + 2000 >= wl.expiresAtMs ||
@@ -442,7 +407,7 @@ export function createLeaseManager(db: SQL, options: LeaseOptions, walletCloseBa
           wl.freeInMemory <= (wl.initialGrantAtoms * 35n) / 100n &&
           cust < wl.initialGrantAtoms))
     ) {
-      retireWalletLease(wl);
+      walletStore.retire(wl);
     }
     if (
       sl &&
@@ -453,8 +418,22 @@ export function createLeaseManager(db: SQL, options: LeaseOptions, walletCloseBa
     ) {
       retireSupplierLease(sl);
     }
-    const activeWl = activeWalletLeases.get(wk);
+    if (
+      kl &&
+      (nowMs + 2000 >= kl.expiresAtMs ||
+        kl.billingAccountId !== input.billing_account_id.toLowerCase() ||
+        (kl.windowExpiresAtMs !== null && nowMs + 2000 >= kl.windowExpiresAtMs) ||
+        (kl.freeInMemory < cust &&
+          kl.freeInMemory <= (kl.initialGrantAtoms * 35n) / 100n &&
+          cust < kl.initialGrantAtoms))
+    ) {
+      apiKeyStore.retire(kl);
+    }
+    const activeWl = walletStore.active(wk);
     const activeSl = activeSupplierLeases.get(sk);
+    const activeKl = apiKeyId ? apiKeyStore.active(apiKeyId) : undefined;
+    if (apiKeyId && !activeKl && keyIsSpendLimited) return null;
+    if (activeKl && (activeKl.closing || activeKl.freeInMemory < cust)) return null;
     if (
       activeWl &&
       activeSl &&
@@ -474,6 +453,13 @@ export function createLeaseManager(db: SQL, options: LeaseOptions, walletCloseBa
       activeSl.lastUsedAtMs = nowMs;
       activeSl.burnedAtoms += sup;
       if (sup > activeSl.maxObservedQuote) activeSl.maxObservedQuote = sup;
+      if (activeKl) {
+        activeKl.freeInMemory -= cust;
+        activeKl.inFlightHolds++;
+        activeKl.lastUsedAtMs = nowMs;
+        activeKl.burnedAtoms += cust;
+        if (cust > activeKl.maxObservedQuote) activeKl.maxObservedQuote = cust;
+      }
       if (leaseEnabled && !draining) {
         if (
           activeWl.freeInMemory <= (activeWl.initialGrantAtoms * 35n) / 100n ||
@@ -487,6 +473,14 @@ export function createLeaseManager(db: SQL, options: LeaseOptions, walletCloseBa
         ) {
           refills.maybeRefillSupplier(activeSl, sk, nowMs);
         }
+        if (
+          activeKl &&
+          (activeKl.windowExpiresAtMs === null || activeKl.windowExpiresAtMs - nowMs > 2000) &&
+          (activeKl.freeInMemory <= (activeKl.initialGrantAtoms * 35n) / 100n ||
+            activeKl.expiresAtMs - nowMs <= renewMarginMs)
+        ) {
+          refills.maybeRefillApiKey(activeKl, apiKeyId!, nowMs);
+        }
       }
       return {
         input,
@@ -495,12 +489,14 @@ export function createLeaseManager(db: SQL, options: LeaseOptions, walletCloseBa
         attempt,
         walletLease: activeWl,
         supplierLease: activeSl,
+        ...(activeKl ? { apiKeyLease: activeKl } : {}),
       };
     }
     return null;
   }
   let walletSweepAfter: LeaseSweepCursor | undefined;
   let supplierSweepAfter: LeaseSweepCursor | undefined;
+  let apiKeySweepAfter: LeaseSweepCursor | undefined;
 
   async function sweepExpiredLeases(limit = 100): Promise<number> {
     const wallet = await sweepExpiredLeaseBatch(
@@ -508,7 +504,7 @@ export function createLeaseManager(db: SQL, options: LeaseOptions, walletCloseBa
       "wallet",
       limit,
       walletSweepAfter,
-      closeWalletLeaseInPg,
+      walletStore.closeInPg,
     );
     walletSweepAfter = wallet.next;
     const supplier = await sweepExpiredLeaseBatch(
@@ -519,7 +515,15 @@ export function createLeaseManager(db: SQL, options: LeaseOptions, walletCloseBa
       closeSupplierLeaseInPg,
     );
     supplierSweepAfter = supplier.next;
-    return wallet.closed + supplier.closed;
+    const apiKey = await sweepExpiredLeaseBatch(
+      db,
+      "api_key",
+      limit,
+      apiKeySweepAfter,
+      apiKeyStore.closeInPg,
+    );
+    apiKeySweepAfter = apiKey.next;
+    return wallet.closed + supplier.closed + apiKey.closed;
   }
 
   function markUnmaterializedReleased(requestId: string): void {
@@ -539,11 +543,12 @@ export function createLeaseManager(db: SQL, options: LeaseOptions, walletCloseBa
     wlExpiresAtMs: number,
     slExpiresAtMs: number,
     postNow: number,
+    klExpiresAtMs = 0,
   ): void {
     if (!leasedHolds.delete(meta.requestId.toLowerCase())) return;
     meta.fastState = "closed";
     delete meta.fastInput;
-    const wl = walletLeasesById.get(meta.walletLeaseId);
+    const wl = walletStore.byId(meta.walletLeaseId);
     if (wl) {
       wl.remainingInPg -= customerAtoms;
       wl.freeInMemory += meta.heldCustomerAtoms - customerAtoms;
@@ -558,6 +563,14 @@ export function createLeaseManager(db: SQL, options: LeaseOptions, walletCloseBa
       if (sl.inFlightHolds > 0) sl.inFlightHolds--;
       if (slExpiresAtMs > sl.expiresAtMs) sl.expiresAtMs = slExpiresAtMs;
       sl.lastUsedAtMs = postNow;
+    }
+    const kl = meta.apiKeyLeaseId ? apiKeyStore.byId(meta.apiKeyLeaseId) : undefined;
+    if (kl) {
+      kl.remainingInPg -= customerAtoms;
+      kl.freeInMemory += meta.heldCustomerAtoms - customerAtoms;
+      if (kl.inFlightHolds > 0) kl.inFlightHolds--;
+      if (klExpiresAtMs > kl.expiresAtMs) kl.expiresAtMs = klExpiresAtMs;
+      kl.lastUsedAtMs = postNow;
     }
   }
 
@@ -577,7 +590,7 @@ export function createLeaseManager(db: SQL, options: LeaseOptions, walletCloseBa
     attachment.meta.fastState = "closed";
     delete attachment.meta.fastInput;
     if (markReleased) markUnmaterializedReleased(requestId);
-    const wl = walletLeasesById.get(attachment.meta.walletLeaseId);
+    const wl = walletStore.byId(attachment.meta.walletLeaseId);
     if (wl && attachment.wallet) {
       if (restoreMemory) {
         wl.freeInMemory += attachment.meta.heldCustomerAtoms;
@@ -587,7 +600,7 @@ export function createLeaseManager(db: SQL, options: LeaseOptions, walletCloseBa
             : 0n;
       }
       if (wl.inFlightHolds > 0) wl.inFlightHolds--;
-      if (retireLeases) retireWalletLease(wl);
+      if (retireLeases) walletStore.retire(wl);
     }
     const sl = supplierLeasesById.get(attachment.meta.supplierLeaseId);
     if (sl && attachment.supplier) {
@@ -601,15 +614,21 @@ export function createLeaseManager(db: SQL, options: LeaseOptions, walletCloseBa
       if (sl.inFlightHolds > 0) sl.inFlightHolds--;
       if (retireLeases) retireSupplierLease(sl);
     }
+    const kl = attachment.meta.apiKeyLeaseId
+      ? apiKeyStore.byId(attachment.meta.apiKeyLeaseId)
+      : undefined;
+    if (kl && attachment.apiKey) {
+      if (restoreMemory) {
+        kl.freeInMemory += attachment.meta.heldCustomerAtoms;
+        kl.burnedAtoms =
+          kl.burnedAtoms >= attachment.meta.heldCustomerAtoms
+            ? kl.burnedAtoms - attachment.meta.heldCustomerAtoms
+            : 0n;
+      }
+      if (kl.inFlightHolds > 0) kl.inFlightHolds--;
+      if (retireLeases) apiKeyStore.retire(kl);
+    }
     return true;
-  }
-
-  function registerWallet(lease: ActiveWalletLease) {
-    const key = walletKey(lease.billingAccountId, lease.currency);
-    const previous = activeWalletLeases.get(key);
-    if (previous) retireWalletLease(previous);
-    walletLeasesById.set(lease.leaseId, lease);
-    activeWalletLeases.set(key, lease);
   }
 
   function registerSupplier(lease: ActiveSupplierLease) {
@@ -620,150 +639,58 @@ export function createLeaseManager(db: SQL, options: LeaseOptions, walletCloseBa
     activeSupplierLeases.set(key, lease);
   }
 
-  function leaseIsReclaimable(lease: ActiveWalletLease, attachedLeaseId?: string | null): boolean {
-    return (
-      lease.inFlightHolds === 0 ||
-      (attachedLeaseId !== undefined &&
-        attachedLeaseId !== null &&
-        lease.leaseId === attachedLeaseId &&
-        lease.inFlightHolds === 1)
-    );
-  }
-
-  function runWalletLeaseReclaim(
-    predicate: (lease: ActiveWalletLease) => boolean,
-    includeActive: boolean,
-    attachedLeaseId?: string | null,
-  ): Promise<void> | null {
-    const seen = new Set<string>();
-    const waits: Promise<unknown>[] = [];
-    const followUpIds: string[] = [];
-    const consider = (lease: ActiveWalletLease, isActive: boolean) => {
-      if (seen.has(lease.leaseId) || !predicate(lease)) return;
-      seen.add(lease.leaseId);
-      if (includeActive) {
-        const wk = walletKey(lease.billingAccountId, lease.currency);
-        refills.bumpWalletInvalidation(wk);
-        const pendingRefill = refills.pendingForWallet(wk);
-        if (pendingRefill) waits.push(pendingRefill);
-      }
-      const inFlight = releasingLeases.get(lease.leaseId);
-      const reclaimable = leaseIsReclaimable(lease, attachedLeaseId);
-      if (inFlight) {
-        waits.push(inFlight);
-        if (reclaimable && (!isActive || includeActive)) {
-          if (isActive) retireWalletLease(lease);
-          followUpIds.push(lease.leaseId);
-        }
-        return;
-      }
-      if (!reclaimable) return;
-      if (isActive) {
-        if (!includeActive) return;
-        retireWalletLease(lease);
-      }
-      waits.push(closeWalletLeaseInPg(lease.leaseId, false).catch(() => false));
-    };
-    for (const lease of activeWalletLeases.values()) consider(lease, true);
-    for (const lease of closingWalletLeases) consider(lease, false);
-    if (waits.length === 0) return null;
-    return (async () => {
-      await Promise.allSettled(waits);
-      for (const id of followUpIds) {
-        const stillOpen = walletLeasesById.get(id);
-        if (!stillOpen || !leaseIsReclaimable(stillOpen, attachedLeaseId)) continue;
-        const pending = releasingLeases.get(id);
-        if (pending) {
-          await pending.catch(() => undefined);
-        } else {
-          await closeWalletLeaseInPg(id, false).catch(() => false);
-        }
-      }
-    })();
-  }
-
-  function reclaimIdleWalletLease(
-    billingAccountId: string,
-    currency: string,
-    includeActive = false,
-  ): Promise<void> | null {
-    return runWalletLeaseReclaim(
-      (lease) => lease.billingAccountId === billingAccountId && lease.currency === currency,
-      includeActive,
-    );
-  }
-
-  function hasIdleActiveWalletLease(billingAccountId: string, currency: string): boolean {
-    const active = activeWalletLeases.get(walletKey(billingAccountId, currency));
-    return Boolean(active && active.inFlightHolds === 0);
-  }
-
-  function hasIdleWalletLeaseByWalletId(
-    walletId: string,
-    attachedLeaseId?: string | null,
-  ): boolean {
-    for (const lease of activeWalletLeases.values()) {
-      if (
-        lease.walletId === walletId &&
-        (leaseIsReclaimable(lease, attachedLeaseId) || releasingLeases.has(lease.leaseId))
-      ) {
-        return true;
-      }
-    }
-    for (const lease of closingWalletLeases) {
-      if (
-        lease.walletId === walletId &&
-        (leaseIsReclaimable(lease, attachedLeaseId) || releasingLeases.has(lease.leaseId))
-      ) {
-        return true;
-      }
-    }
-    return false;
-  }
-
-  function reclaimIdleWalletLeaseByWalletId(
-    walletId: string,
-    includeActive = false,
-    attachedLeaseId?: string | null,
-  ): Promise<void> | null {
-    return runWalletLeaseReclaim(
-      (lease) => lease.walletId === walletId,
-      includeActive,
-      attachedLeaseId,
-    );
-  }
-
   return {
     nodeId,
     ttlMs: leaseTtlMs,
     walletIdleReleaseMs: walletLeaseIdleReleaseMs,
+    settlementLanes,
     canAcquire: () => leaseEnabled && !draining,
     reserveHold,
-    reclaimIdleWalletLease,
-    hasIdleActiveWalletLease,
-    hasIdleWalletLeaseByWalletId,
-    reclaimIdleWalletLeaseByWalletId,
-    hasWallet: (key: string) => activeWalletLeases.has(key),
+    reclaimIdleWalletLease: walletStore.reclaimIdle,
+    hasIdleActiveWalletLease: walletStore.hasIdleActive,
+    hasIdleWalletLeaseByWalletId: walletStore.hasIdleByWalletId,
+    reclaimIdleWalletLeaseByWalletId: walletStore.reclaimIdleByWalletId,
+    reclaimIdleApiKeyLease: apiKeyStore.reclaimIdle,
+    hasIdleActiveApiKeyLease: apiKeyStore.hasIdleActive,
+    hasIdleApiKeyLease: apiKeyStore.hasIdle,
+    hasWallet: walletStore.has,
     hasSupplier: (key: string, lane: number) =>
       activeSupplierLeases.has(supplierLeaseKey(key, lane)),
-    hasAnyWallet: () => activeWalletLeases.size > 0,
-    walletById: (id: string) => walletLeasesById.get(id),
+    hasApiKey: apiKeyStore.has,
+    hasAnyWallet: walletStore.hasAny,
+    walletById: walletStore.byId,
     supplierById: (id: string) => supplierLeasesById.get(id),
+    apiKeyById: apiKeyStore.byId,
     holdAccountById: (id: string) => leasedHolds.get(id.toLowerCase())?.meta.billingAccountId,
     holdById: (id: string) => {
       const attachment = leasedHolds.get(id.toLowerCase());
-      return attachment?.wallet && attachment.supplier ? attachment.meta : undefined;
+      return attachment?.wallet &&
+        attachment.supplier &&
+        (attachment.meta.apiKeyLeaseId === null || attachment.apiKey)
+        ? attachment.meta
+        : undefined;
     },
     trackHold: (meta: LeasedHoldMeta) => {
       const key = meta.requestId.toLowerCase();
       releasedUnmaterializedIds.delete(key);
-      leasedHolds.set(key, { meta, wallet: true, supplier: true });
+      leasedHolds.set(key, {
+        meta,
+        wallet: true,
+        supplier: true,
+        apiKey: meta.apiKeyLeaseId !== null,
+      });
     },
-    retireWalletLease,
+    retireWalletLease: walletStore.retire,
     retireSupplierLease,
-    invalidateWallet,
-    registerWallet,
+    retireApiKeyLease: apiKeyStore.retire,
+    invalidateWallet: walletStore.invalidate,
+    invalidateApiKey: apiKeyStore.invalidate,
+    invalidateAllApiKeys: apiKeyStore.invalidateAll,
+    beginApiKeyGrant: refills.beginApiKeyGrant,
+    discardApiKey: apiKeyStore.discard,
+    registerWallet: walletStore.register,
     registerSupplier,
+    registerApiKey: apiKeyStore.register,
     notifyDetachedLocal,
     trackHoldDetachment,
     notifySupplierDetachedLocal,

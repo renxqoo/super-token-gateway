@@ -1,6 +1,6 @@
 # 发布、容量与故障恢复
 
-[系统架构](architecture.md) · [ADR 0011 生产运行与恢复](docs/decisions/0011-production-operations.md) · [ADR 0018 Ledger v5 热路径与隔离](docs/decisions/0018-ledger-v5-tiered-netting-and-hot-wallet-isolation.md) · [Console 部署与验收](docs/console-api.md#部署与验收)
+[系统架构](architecture.md) · [ADR 0011 生产运行与恢复](docs/decisions/0011-production-operations.md) · [ADR 0018 Ledger v5 热路径与隔离](docs/decisions/0018-ledger-v5-tiered-netting-and-hot-wallet-isolation.md) · [ADR 0019 Ledger v5.1 商业级加固](docs/decisions/0019-ledger-v5-1-commercial-hardening.md) · [Console 部署与验收](docs/console-api.md#部署与验收)
 
 ## 本地环境
 
@@ -24,6 +24,8 @@
 当前 Gateway schema 为 `2026112902`，Console schema 为 `2026112901`。两库各自顺序执行路由发布、模型上架和显式执行策略迁移。旧显式策略补齐为 `protected`，迁移保留已有来源版本、待同步状态与供应商上限。Gateway 最新迁移依据同一请求的单笔足额退款操作补齐视频任务凭证。分笔退款或无法确认凭证归属的任务改为 `MANUAL_REVIEW`，由运营核对。若当前仍是插件发布版，升级会迁移原插件发布记录及节点确认表。部署时先摘除公开流量并排空，停止旧 Gateway、Worker 和 Console 进程，再对两库分别执行迁移及角色授权，最后启动新版并核对就绪和节点确认。主备路由变更可通过反向发布回退，新模型发布后可以按现有流程停用。 [上架与状态契约](docs/console-api.md#新模型上架与价格预览)
 
 Ledger v5（迁移 `2026122001`，见 [ADR 0018](docs/decisions/0018-ledger-v5-tiered-netting-and-hot-wallet-isolation.md)）保持默认 `LEDGER_RESERVATION_MODE=strict`、`OUTBOX_COALESCING_MODE=per_event` 与 `REQUEST_LOG_MODE=sync` 向后兼容；生产环境可在启用 PostgreSQL `wal_compression`（`lz4` 优先，不支持时回退 `pglz`）的基础上按需切换高效档位（`LEDGER_RESERVATION_MODE=leased_fast`、`OUTBOX_COALESCING_MODE=batch`、`REQUEST_LOG_MODE=errors_only`），并通过 Worker 的 `LEDGER_PRUNE_ENABLED=true` 及保留期变量（`LEDGER_SETTLED_HOLD_RETENTION_HOURS`、`LEDGER_OUTBOX_RETENTION_HOURS`、`LEDGER_REQUEST_LOG_RETENTION_DAYS`、`LEDGER_PRUNE_BATCH_LIMIT`）启用仅主节点执行的热表安全清理（`prune_ledger_hot_tables`）。升级顺序为：先应用账本迁移 `2026122001` 与更新后的 `infra/postgres/roles.sql`，再滚动发布支持 `billing.settled_batch` 展开的 Console API，最后滚动发布 Gateway 与 Worker。
+
+Ledger v5.1（迁移 `2026122101`，见 [ADR 0019](docs/decisions/0019-ledger-v5-1-commercial-hardening.md)）在此基础上新增限额 Key 持久化租约（`api_key_leases`）、`billing_charges.primary_lot_id` 单 lot 紧凑存储、`settle_batch` 紧凑客户批凭证、零 WAL 咨询锁 `88421007` 与直接租约更新、`billing.settled_batch` v2 字典压缩元组、仅 `SHADOW` 风控规则下允许 `leased_fast`，以及模式感知默认分片车道（`strict` 默认 `4`、`leased_fast` 默认 `2`，均整除 `CELL_COUNT=16`，可通过 `LEDGER_SETTLEMENT_LANES=1|2|4` 覆盖）用于按租户分布调优微批聚合与并发度。生产升级顺序为：先执行账本迁移 `2026122101` 与更新后的 `infra/postgres/roles.sql`，再滚动发布同时支持 `billing.settled_batch` v1/v2 展开的 Console API，最后滚动发布 Gateway 与 Worker。
 
 ## 可用性与故障行为
 

@@ -26,6 +26,7 @@ export type NewCharge = {
   supplier_cost_atoms: string;
   supplier_currency: string;
   lot_allocations: ChargeLotAllocation[];
+  key_spend_counted: boolean;
   plugin_audit: unknown[];
   charge_policy: "CHARGE_CUSTOMER" | "PLATFORM_ABSORB";
   outcome: "SETTLED" | "RELEASED" | "DEBT" | "MODERATION_BLOCKED" | "UNKNOWN_RESOLVED";

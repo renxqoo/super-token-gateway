@@ -64,6 +64,7 @@ import {
   supplierFundingShortfall,
 } from "./supplier-coverage.ts";
 import { allocateOrClampSwitchCustomerHold } from "./hold-clamping.ts";
+import { lockLeaseAdvisoryTx } from "./lease-advisory.ts";
 
 export function activeSupplierAttemptIndex(
   holds: readonly StoredSupplierHoldEntry[],
@@ -115,6 +116,7 @@ export async function checkSupplierRebindFunding(
     ),
   ];
   const accountIds = [...new Set(candidates.map(({ source }) => source.account_id))];
+  await lockLeaseAdvisoryTx(tx, "supplier", leaseIds);
   const [snapshot] = await tx<
     {
       leases: (CellTarget & {
@@ -241,12 +243,14 @@ class RetryWithAllCells extends Error {
   }
 }
 
-class ReclaimWalletLease extends Error {
+class ReclaimLocalLeases extends Error {
   constructor(
-    readonly walletId: string,
-    readonly attachedLeaseId: string | null,
+    readonly walletId: string | null,
+    readonly attachedWalletLeaseId: string | null,
+    readonly apiKeyId: string | null,
+    readonly attachedApiKeyLeaseId: string | null,
   ) {
-    super("reclaim_wallet_lease");
+    super("reclaim_local_leases");
   }
 }
 
@@ -264,21 +268,22 @@ export function createSupplierSwitch({
   ): Promise<SwitchSupplierResult> => {
     const executeSwitch = async (
       lockAllNextCells: boolean,
-      reclaimedWalletLease: boolean,
+      reclaimedLocalLeases: boolean,
     ): Promise<SwitchSupplierResult> => {
       let reboundAttempt: SupplierHoldEntry | undefined;
-      let keptWalletLease = false;
+      let keptCustomerLease = false;
       const detached: {
         wlId: string | null;
         heldCust: bigint;
         slId: string | null;
         supAtoms: bigint;
-      } = { wlId: null, heldCust: 0n, slId: null, supAtoms: 0n };
+        klId: string | null;
+      } = { wlId: null, heldCust: 0n, slId: null, supAtoms: 0n, klId: null };
       const result = await db
         .begin(async (tx): Promise<SwitchSupplierResult> => {
           const holdRows = await tx`
             SELECT request_id, billing_account_id, wallet_id, api_key_id, enterprise_member_id, key_reserved_atoms::text, operation, model, held_atoms::text, credit_atoms::text,
-              lot_allocations, supplier_holds::text, wallet_lease_id, supplier_lease_id, state
+              lot_allocations, supplier_holds::text, wallet_lease_id, supplier_lease_id, api_key_lease_id, state
             FROM public.billing_holds WHERE request_id = ${input.request_id} FOR NO KEY UPDATE
           `;
           if (!holdRows.length || holdRows[0]!.state !== "HELD") {
@@ -358,9 +363,11 @@ export function createSupplierSwitch({
           }
 
           const hasWalletLease = hold.wallet_lease_id !== null;
+          const hasApiKeyLease = hold.api_key_lease_id !== null;
           const hasSupplierLease = hold.supplier_lease_id !== null;
           const detachWallet = reallocateCustomer && hasWalletLease;
-          keptWalletLease = hasWalletLease && !detachWallet;
+          const detachApiKey = reallocateCustomer && hasApiKeyLease;
+          keptCustomerLease = !reallocateCustomer && (hasWalletLease || hasApiKeyLease);
           let lockedKeySpend: KeySpendRow | null = null;
           if (reallocateCustomer && holdApiKeyId) {
             const kRows = await tx`
@@ -371,8 +378,13 @@ export function createSupplierSwitch({
               `;
             if (kRows.length > 0) lockedKeySpend = toKeySpendRow(kRows[0]!);
           }
+          if (detachApiKey) {
+            await lockLeaseAdvisoryTx(tx, "api_key", [String(hold.api_key_lease_id)]);
+            await tx`SELECT id FROM public.api_key_leases WHERE id = ${hold.api_key_lease_id}::uuid FOR UPDATE`;
+          }
           const leaseLotIds = new Set<string>();
           if (detachWallet) {
+            await lockLeaseAdvisoryTx(tx, "wallet", [String(hold.wallet_lease_id)]);
             const [wl] = await tx<
               {
                 lot_allocations: HoldLotAllocation[] | null;
@@ -395,6 +407,7 @@ export function createSupplierSwitch({
             }
           }
           if (hasSupplierLease) {
+            await lockLeaseAdvisoryTx(tx, "supplier", [String(hold.supplier_lease_id)]);
             await tx`SELECT id FROM public.supplier_leases WHERE id = ${hold.supplier_lease_id} FOR UPDATE`;
           }
 
@@ -431,28 +444,35 @@ export function createSupplierSwitch({
             );
             const lotsById = new Map(allLots.map((lot) => [lot.id, lot]));
             const sharedReserves = (await readWalletReserves(tx, [walletId])).get(walletId);
-            if (detachWallet) {
+            if (detachWallet || detachApiKey) {
               const det = await detachHoldFromLeaseTx(
                 tx,
                 {
                   request_id: String(hold.request_id),
+                  billing_account_id: String(hold.billing_account_id),
                   wallet_id: walletId,
+                  api_key_id: holdApiKeyId,
                   held_atoms: heldAtoms,
                   credit_atoms: creditAtoms,
+                  key_reserved_atoms: keyReservedAtoms,
                   state: String(hold.state),
-                  wallet_lease_id: String(hold.wallet_lease_id),
+                  wallet_lease_id: detachWallet ? String(hold.wallet_lease_id) : null,
                   supplier_lease_id: null,
+                  api_key_lease_id: detachApiKey ? String(hold.api_key_lease_id) : null,
                   lot_allocations: lotAllocs,
                   supplier_holds: supplierHolds,
                 },
                 {
-                  detachWallet: true,
+                  detachApiKey,
+                  detachWallet,
                   detachSupplier: false,
                   walletFunding: { wallet, lotsById, sharedReserves: sharedReserves ?? null },
                 },
               );
               lotAllocs = det.lot_allocations;
+              keyReservedAtoms = det.key_reserved_atoms;
               detached.wlId = det.detachedWalletLeaseId;
+              detached.klId = det.detachedApiKeyLeaseId;
               detached.heldCust = heldAtoms;
             }
             const reservations =
@@ -491,10 +511,16 @@ export function createSupplierSwitch({
             expireLotsInMemory(wallet, switchingModel ? allLots : lots, journals);
             const admissionError = walletAdmissionError(wallet);
             const attachedLeaseId = hold.wallet_lease_id ? String(hold.wallet_lease_id) : null;
-            const canReclaimLocalLease =
+            const attachedKeyLeaseId = hold.api_key_lease_id ? String(hold.api_key_lease_id) : null;
+            const canReclaimWalletLease =
               !admissionError &&
-              !reclaimedWalletLease &&
+              !reclaimedLocalLeases &&
               leases.hasIdleWalletLeaseByWalletId(wallet.id, attachedLeaseId);
+            const canReclaimKeyLease =
+              !admissionError &&
+              !reclaimedLocalLeases &&
+              Boolean(holdApiKeyId && leases.hasIdleApiKeyLease(holdApiKeyId, attachedKeyLeaseId));
+            const canReclaimLocalLease = canReclaimWalletLease || canReclaimKeyLease;
             const switched = allocateOrClampSwitchCustomerHold({
               wallet,
               admissionError,
@@ -513,7 +539,12 @@ export function createSupplierSwitch({
             });
             if (!switched.ok) {
               if (canReclaimLocalLease) {
-                throw new ReclaimWalletLease(wallet.id, attachedLeaseId);
+                throw new ReclaimLocalLeases(
+                  canReclaimWalletLease ? wallet.id : null,
+                  attachedLeaseId,
+                  canReclaimKeyLease ? holdApiKeyId : null,
+                  attachedKeyLeaseId,
+                );
               }
               throw new SupplierSwitchRejected(switched);
             }
@@ -715,34 +746,44 @@ export function createSupplierSwitch({
       if (result.ok) {
         if (reboundAttempt) {
           leases.rebindHoldAttempt(input.request_id, reboundAttempt);
-        } else if (keptWalletLease) {
+        } else if (keptCustomerLease) {
           leases.notifySupplierDetachedLocal(input.request_id, detached.slId, detached.supAtoms);
         } else {
-          const { wlId, heldCust, slId, supAtoms } = detached;
-          leases.notifyDetachedLocal(input.request_id, wlId, heldCust, slId, supAtoms);
+          const { wlId, heldCust, slId, supAtoms, klId } = detached;
+          leases.notifyDetachedLocal(input.request_id, wlId, heldCust, slId, supAtoms, klId);
         }
       }
       return result;
     };
 
-    let reclaimedWalletLease = false;
+    let reclaimedLocalLeases = false;
     return withPgConcurrencyRetry(async () => {
       for (;;) {
         try {
-          return await executeSwitch(false, reclaimedWalletLease).catch((error: unknown) => {
+          return await executeSwitch(false, reclaimedLocalLeases).catch((error: unknown) => {
             if (error instanceof RetryWithAllCells)
-              return executeSwitch(true, reclaimedWalletLease);
+              return executeSwitch(true, reclaimedLocalLeases);
             throw error;
           });
         } catch (error) {
-          if (error instanceof ReclaimWalletLease && !reclaimedWalletLease) {
-            reclaimedWalletLease = true;
-            const pending = leases.reclaimIdleWalletLeaseByWalletId(
-              error.walletId,
-              true,
-              error.attachedLeaseId,
-            );
-            if (pending) await pending;
+          if (error instanceof ReclaimLocalLeases && !reclaimedLocalLeases) {
+            reclaimedLocalLeases = true;
+            const walletWait = error.walletId
+              ? leases.reclaimIdleWalletLeaseByWalletId(
+                  error.walletId,
+                  true,
+                  error.attachedWalletLeaseId,
+                )
+              : null;
+            const keyWait = error.apiKeyId
+              ? leases.reclaimIdleApiKeyLease(
+                  error.apiKeyId,
+                  true,
+                  error.attachedApiKeyLeaseId,
+                  true,
+                )
+              : null;
+            if (walletWait || keyWait) await Promise.all([walletWait, keyWait]);
             continue;
           }
           throw error;

@@ -18,6 +18,7 @@ import {
   type SupplierLeaseReservation,
 } from "./supplier-reservations.ts";
 import { lockExactCells } from "./supplier-cell-locks.ts";
+import { lockLeaseAdvisoryTx } from "./lease-advisory.ts";
 import { carveFromLeaseLots, lockWalletLeaseFunding, walletLeaseReservations } from "./leases.ts";
 
 export async function closeIdleWalletLeaseBatch(
@@ -25,7 +26,9 @@ export async function closeIdleWalletLeaseBatch(
   nodeId: string,
   leaseIds: string[],
 ): Promise<string[]> {
+  if (leaseIds.length === 0) return [];
   return db.begin(async (tx) => {
+    await lockLeaseAdvisoryTx(tx, "wallet", leaseIds);
     const locked = await tx<{ id: string }[]>`
       SELECT id FROM public.wallet_leases
       WHERE id = ANY(${leaseIds}::uuid[]) AND node_id = ${nodeId} AND state = 'ACTIVE'
@@ -165,6 +168,7 @@ export async function closeWalletLease(
 ): Promise<boolean | null> {
   return db
     .begin(async (tx) => {
+      await lockLeaseAdvisoryTx(tx, "wallet", [leaseId]);
       const wlRows = await tx`
           SELECT id, wallet_id, currency, lot_allocations, remaining_atoms::text,
             spent_atoms::text, spent_lot_id, state
@@ -323,6 +327,7 @@ export async function closeSupplierLease(
 ): Promise<boolean | null> {
   return db
     .begin(async (tx) => {
+      await lockLeaseAdvisoryTx(tx, "supplier", [leaseId]);
       const slRows = await tx`
           SELECT id, account_id, currency, cell, remaining_atoms::text, spent_atoms::text, state
           FROM public.supplier_leases
@@ -410,12 +415,17 @@ export type LeaseSweepCursor = { id: string; expires_at: string };
 
 export async function sweepExpiredLeaseBatch(
   db: SQL,
-  side: "wallet" | "supplier",
+  side: "wallet" | "supplier" | "api_key",
   limit: number,
   after: LeaseSweepCursor | undefined,
   close: (leaseId: string, expiredOnly: boolean) => Promise<boolean>,
 ): Promise<{ closed: number; next: LeaseSweepCursor | undefined }> {
-  const table = side === "wallet" ? db`public.wallet_leases` : db`public.supplier_leases`;
+  const table =
+    side === "wallet"
+      ? db`public.wallet_leases`
+      : side === "supplier"
+        ? db`public.supplier_leases`
+        : db`public.api_key_leases`;
   const load = (cursor?: LeaseSweepCursor) => db<LeaseSweepCursor[]>`
     SELECT l.id::text, l.expires_at::text FROM ${table} l
     WHERE l.state = 'ACTIVE' AND l.expires_at <= now()
@@ -445,43 +455,44 @@ export async function renewOwnedLeases(
   onFailure?: () => void,
 ): Promise<Map<string, number>> {
   if (leaseIds.length === 0) return new Map();
-  const rows =
-    side === "wallet"
-      ? await db<{ id: string; expires_ms: number }[]>`
-          WITH eligible AS MATERIALIZED (
-            SELECT l.id
-            FROM public.wallet_leases l
-            JOIN public.wallets w ON w.id = l.wallet_id
-            WHERE l.id = ANY(${leaseIds}::uuid[]) AND l.node_id = ${nodeId}
-              AND l.state = 'ACTIVE' AND l.expires_at > clock_timestamp() AND w.freeze_reason IS NULL
-            ORDER BY l.id FOR NO KEY UPDATE OF l
-          )
-          UPDATE public.wallet_leases l
-          SET expires_at = GREATEST(l.expires_at, clock_timestamp() + ${leaseTtlMs} * interval '1 millisecond'), updated_at = now()
-          FROM eligible
-          WHERE l.id = eligible.id AND l.expires_at > clock_timestamp()
-          RETURNING l.id, (extract(epoch FROM l.expires_at) * 1000)::float8 AS expires_ms
-        `.catch(() => {
-          onFailure?.();
-          return [];
-        })
-      : await db<{ id: string; expires_ms: number }[]>`
-          WITH eligible AS MATERIALIZED (
-            SELECT l.id
-            FROM public.supplier_leases l
-            JOIN public.upstream_accounts a ON a.id = l.account_id
-            WHERE l.id = ANY(${leaseIds}::uuid[]) AND l.node_id = ${nodeId}
-              AND l.state = 'ACTIVE' AND l.expires_at > clock_timestamp() AND a.state = 'ACTIVE'
-            ORDER BY l.id FOR NO KEY UPDATE OF l
-          )
-          UPDATE public.supplier_leases l
-          SET expires_at = GREATEST(l.expires_at, clock_timestamp() + ${leaseTtlMs} * interval '1 millisecond'), updated_at = now()
-          FROM eligible
-          WHERE l.id = eligible.id AND l.expires_at > clock_timestamp()
-          RETURNING l.id, (extract(epoch FROM l.expires_at) * 1000)::float8 AS expires_ms
-        `.catch(() => {
-          onFailure?.();
-          return [];
-        });
+  const rows = await db
+    .begin(async (tx) => {
+      await lockLeaseAdvisoryTx(tx, side, leaseIds);
+      return side === "wallet"
+        ? tx<{ id: string; expires_ms: number }[]>`
+            WITH eligible AS MATERIALIZED (
+              SELECT l.id
+              FROM public.wallet_leases l
+              JOIN public.wallets w ON w.id = l.wallet_id
+              WHERE l.id = ANY(${leaseIds}::uuid[]) AND l.node_id = ${nodeId}
+                AND l.state = 'ACTIVE' AND l.expires_at > clock_timestamp() AND w.freeze_reason IS NULL
+              ORDER BY l.id FOR NO KEY UPDATE OF l
+            )
+            UPDATE public.wallet_leases l
+            SET expires_at = GREATEST(l.expires_at, clock_timestamp() + ${leaseTtlMs} * interval '1 millisecond'), updated_at = now()
+            FROM eligible
+            WHERE l.id = eligible.id AND l.expires_at > clock_timestamp()
+            RETURNING l.id, (extract(epoch FROM l.expires_at) * 1000)::float8 AS expires_ms
+          `
+        : tx<{ id: string; expires_ms: number }[]>`
+            WITH eligible AS MATERIALIZED (
+              SELECT l.id
+              FROM public.supplier_leases l
+              JOIN public.upstream_accounts a ON a.id = l.account_id
+              WHERE l.id = ANY(${leaseIds}::uuid[]) AND l.node_id = ${nodeId}
+                AND l.state = 'ACTIVE' AND l.expires_at > clock_timestamp() AND a.state = 'ACTIVE'
+              ORDER BY l.id FOR NO KEY UPDATE OF l
+            )
+            UPDATE public.supplier_leases l
+            SET expires_at = GREATEST(l.expires_at, clock_timestamp() + ${leaseTtlMs} * interval '1 millisecond'), updated_at = now()
+            FROM eligible
+            WHERE l.id = eligible.id AND l.expires_at > clock_timestamp()
+            RETURNING l.id, (extract(epoch FROM l.expires_at) * 1000)::float8 AS expires_ms
+          `;
+    })
+    .catch(() => {
+      onFailure?.();
+      return [];
+    });
   return new Map(rows.map((r) => [String(r.id), Number(r.expires_ms)]));
 }

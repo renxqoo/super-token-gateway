@@ -157,6 +157,7 @@ test("ingestOutboxEvents produces identical usage_events, rollups, alerts, and i
   const orm = createConsoleDrizzle(h.conDb);
   const createdAt = "2026-12-20T14:30:00.000Z";
   const batchModel = "batch-equiv-model";
+  const batchV2Model = "batch-v2-equiv-model";
   const singleModel = "single-equiv-model";
 
   const makeItems = (model: string) => [
@@ -236,6 +237,7 @@ test("ingestOutboxEvents produces identical usage_events, rollups, alerts, and i
   ];
 
   const batchItems = makeItems(batchModel);
+  const batchV2Items = makeItems(batchV2Model);
   const singleItems = makeItems(singleModel);
   const batchEvent: IncomingOutboxEvent = {
     seq: "5001",
@@ -244,6 +246,52 @@ test("ingestOutboxEvents produces identical usage_events, rollups, alerts, and i
     request_id: null,
     billing_account_id: primaryAccountId,
     payload: { version: 1, count: batchItems.length, items: batchItems },
+    created_at: createdAt,
+  };
+  const b64 = (uuid: string) => Buffer.from(uuid.replaceAll("-", ""), "hex").toString("base64url");
+  const v2Accounts = [primaryAccountId, secondaryAccountId];
+  const v2Keys = batchV2Items.map((item) => item.api_key_id);
+  const v2Channels = batchV2Items.map((item) => item.channel_id);
+  const v2Balances = batchV2Items.map((item) => item.wallet_available_atoms);
+  const v2Usages = batchV2Items.map((item) => item.usage);
+  const batchV2Event: IncomingOutboxEvent = {
+    seq: "5501",
+    event_id: batchV2Items[0]!.event_id,
+    kind: "billing.settled_batch",
+    request_id: null,
+    billing_account_id: primaryAccountId,
+    payload: {
+      version: 2,
+      count: batchV2Items.length,
+      dict: {
+        accounts: v2Accounts,
+        keys: v2Keys,
+        channels: v2Channels,
+        models: [batchV2Model],
+        operations: ["chat"],
+        currencies: ["USD"],
+        overrides: [null],
+        balances: v2Balances,
+        usages: v2Usages,
+      },
+      rows: batchV2Items.map((item, idx) => [
+        b64(item.event_id),
+        b64(item.charge_id),
+        b64(item.request_id),
+        b64(item.attempt_id),
+        v2Accounts.indexOf(item.billing_account_id),
+        idx,
+        idx,
+        0,
+        0,
+        0,
+        0,
+        idx,
+        idx,
+        item.customer_atoms,
+        item.supplier_cost_atoms,
+      ]),
+    },
     created_at: createdAt,
   };
   const singleEvents: IncomingOutboxEvent[] = singleItems.map((item, idx) => ({
@@ -258,16 +306,24 @@ test("ingestOutboxEvents produces identical usage_events, rollups, alerts, and i
 
   const batchRes = await ingestOutboxEvents(h.conDb, orm, [batchEvent]);
   expect(batchRes).toEqual({ received: 3, ingested: 3 });
+  const batchV2Res = await ingestOutboxEvents(h.conDb, orm, [batchV2Event]);
+  expect(batchV2Res).toEqual({ received: 3, ingested: 3 });
   const singleRes = await ingestOutboxEvents(h.conDb, orm, singleEvents);
   expect(singleRes).toEqual({ received: 3, ingested: 3 });
 
-  const [replayBatch1, replayBatch2, replayIndividual] = await Promise.all([
+  const [replayBatch1, replayBatch2, replayBatchV2, replayIndividual] = await Promise.all([
     ingestOutboxEvents(h.conDb, orm, [batchEvent]),
     h.adminApi<{ received: number; ingested: number }>(
       "POST",
       "/internal/outbox/events",
       h.outboxToken,
       { events: [batchEvent] },
+    ),
+    h.adminApi<{ received: number; ingested: number }>(
+      "POST",
+      "/internal/outbox/events",
+      h.outboxToken,
+      { events: [batchV2Event] },
     ),
     ingestOutboxEvents(
       h.conDb,
@@ -286,6 +342,8 @@ test("ingestOutboxEvents produces identical usage_events, rollups, alerts, and i
   expect(replayBatch1).toEqual({ received: 3, ingested: 0 });
   expect(replayBatch2.status).toBe(200);
   expect(replayBatch2.data).toMatchObject({ received: 3, ingested: 0 });
+  expect(replayBatchV2.status).toBe(200);
+  expect(replayBatchV2.data).toMatchObject({ received: 3, ingested: 0 });
   expect(replayIndividual).toEqual({ received: 3, ingested: 0 });
 
   const queryProjection = async (model: string) => {
@@ -331,7 +389,9 @@ test("ingestOutboxEvents produces identical usage_events, rollups, alerts, and i
     return { events, daily, hourly };
   };
 
-  expect(await queryProjection(batchModel)).toEqual(await queryProjection(singleModel));
+  const singleProjection = await queryProjection(singleModel);
+  expect(await queryProjection(batchModel)).toEqual(singleProjection);
+  expect(await queryProjection(batchV2Model)).toEqual(singleProjection);
   const queuedAlerts = await h.conDb<{ billing_account_id: string }[]>`
     SELECT billing_account_id::text
     FROM public.alert_eval_queue
@@ -371,12 +431,14 @@ test("Gateway batch outbox events flow through Worker webhook delivery and Conso
     await res.text();
   }
 
-  const outboxKinds = await h.gwDb<{ kind: string; cnt: number }[]>`
-    SELECT kind, count(*)::int AS cnt
+  const outboxKinds = await h.gwDb<{ kind: string; version: string | null; cnt: number }[]>`
+    SELECT kind, payload->>'version' AS version, count(*)::int AS cnt
     FROM public.outbox_events
-    GROUP BY kind
+    GROUP BY kind, payload->>'version'
   `;
-  expect(outboxKinds.some((row) => row.kind === "billing.settled_batch")).toBe(true);
+  expect(
+    outboxKinds.some((row) => row.kind === "billing.settled_batch" && row.version === "2"),
+  ).toBe(true);
 
   const workerStats = await h.worker!.runOnce(false);
   expect(workerStats.is_leader).toBe(true);

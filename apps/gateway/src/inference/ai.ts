@@ -128,7 +128,8 @@ export function createAttemptPricing(
   candidate: HydratedCandidate,
   customer: EffectiveCustomerPrice,
   prepared: PreparedUpstreamRequest,
-  telemetry: Pick<InferenceTelemetry, "observeAttempt" | "attemptSnapshot">,
+  telemetry: Pick<InferenceTelemetry, "observeAttempt"> &
+    Partial<Pick<InferenceTelemetry, "attemptDetails" | "attemptSnapshot">>,
   observeBoundUsage?: AttemptPricing["observeBoundUsage"],
 ): AttemptPricing {
   const { outputLimit, inputMeasurement } = prepared;
@@ -143,7 +144,8 @@ export function createAttemptPricing(
     customer.supplierTierSnapshots
       ? supplierSettlementSnapshot(
           customer,
-          telemetry.attemptSnapshot()?.details.upstream_service_tier,
+          (telemetry.attemptDetails?.() ?? telemetry.attemptSnapshot?.()?.details)
+            ?.upstream_service_tier,
         )
       : customer.supplierSnapshot;
   const usesProviderUsage = () =>

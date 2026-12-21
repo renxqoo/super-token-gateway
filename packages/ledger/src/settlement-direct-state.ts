@@ -12,6 +12,7 @@ import { lockExactCells, type CellTarget } from "./supplier-cell-locks.ts";
 import { readWalletReserves } from "./leases.ts";
 import type { CommitTerminalInput, HoldLotAllocation } from "./types.ts";
 import { type KeySpendRow, keySpendColumns, toKeySpendRow } from "./key-spend.ts";
+import { hasApiKeyLeaseSchema } from "./key-leases.ts";
 import {
   type WalletRow,
   toWalletRow,
@@ -27,6 +28,7 @@ import {
   UUID_PATTERN,
 } from "./funds.ts";
 import type { SQL } from "bun";
+import { lockLeaseAdvisoryTx } from "./lease-advisory.ts";
 import { matchesSettlementAuthorization } from "./settlement-pricing.ts";
 
 export type DirectSettlementEntry = {
@@ -40,6 +42,7 @@ export type DetachedHold = {
   heldCust: bigint;
   slId: string | null;
   supAtoms: bigint;
+  klId: string | null;
 };
 
 export async function hasBlockingReconciliationReceipt(
@@ -108,19 +111,22 @@ async function recoverSupplierSettlement(
 
 export async function loadDirectSettlementState({
   tx,
+  db,
   entries,
   lockAccounts,
 }: {
   tx: SQL;
+  db?: SQL;
   entries: readonly DirectSettlementEntry[];
   lockAccounts: boolean;
 }) {
+  const keyLeaseSchema = await hasApiKeyLeaseSchema(tx, db);
   const requestIds = [...new Set(entries.map(({ item }) => item.request_id))].sort();
   const holdRows = await tx`
         SELECT request_id, delivery_review, billing_account_id, wallet_id, api_key_id, enterprise_member_id, key_reserved_atoms::text,
           pricing_override_id, discount_numerator::text, discount_denominator::text,
           operation, model, held_atoms::text, credit_atoms::text,
-          lot_allocations, supplier_holds::text, wallet_lease_id, supplier_lease_id, state, created_at
+          lot_allocations, supplier_holds::text, wallet_lease_id, supplier_lease_id, ${keyLeaseSchema ? tx`api_key_lease_id,` : tx``} state, created_at
         FROM public.billing_holds
         WHERE request_id = ANY(${requestIds}::uuid[])
         ORDER BY request_id
@@ -146,6 +152,7 @@ export async function loadDirectSettlementState({
       supplier_holds: StoredSupplierHoldEntry[];
       wallet_lease_id: string | null;
       supplier_lease_id: string | null;
+      api_key_lease_id: string | null;
       state: string;
       created_at_ms: number;
       pendingDeliveryReview: boolean;
@@ -170,6 +177,7 @@ export async function loadDirectSettlementState({
       supplier_holds: decodeSupplierHolds(r.supplier_holds),
       wallet_lease_id: r.wallet_lease_id ? String(r.wallet_lease_id) : null,
       supplier_lease_id: r.supplier_lease_id ? String(r.supplier_lease_id) : null,
+      api_key_lease_id: r.api_key_lease_id ? String(r.api_key_lease_id) : null,
       state: String(r.state),
       created_at_ms: timestampMs(r.created_at),
       pendingDeliveryReview: Boolean(r.delivery_review),
@@ -260,7 +268,10 @@ export async function loadDirectSettlementState({
   const keyIdsWithTracking = [
     ...new Set(
       approvedHolds
-        .filter((h) => h.api_key_id !== null && h.key_reserved_atoms > 0n)
+        .filter(
+          (h) =>
+            h.api_key_id !== null && (h.key_reserved_atoms > 0n || h.api_key_lease_id !== null),
+        )
         .map((h) => h.api_key_id!),
     ),
   ].sort();
@@ -281,8 +292,14 @@ export async function loadDirectSettlementState({
 
   const walletIds = [...new Set(approvedHolds.map((h) => h.wallet_id))].sort();
   const holdsNeedingDetach = approvedHolds.filter(
-    (h) => h.wallet_lease_id !== null || h.supplier_lease_id !== null,
+    (h) =>
+      h.wallet_lease_id !== null || h.supplier_lease_id !== null || h.api_key_lease_id !== null,
   );
+  const klIds = [
+    ...new Set(
+      holdsNeedingDetach.map((h) => h.api_key_lease_id).filter((x): x is string => x !== null),
+    ),
+  ].sort();
   const wlIds = [
     ...new Set(
       holdsNeedingDetach.map((h) => h.wallet_lease_id).filter((x): x is string => x !== null),
@@ -293,33 +310,50 @@ export async function loadDirectSettlementState({
       holdsNeedingDetach.map((h) => h.supplier_lease_id).filter((x): x is string => x !== null),
     ),
   ].sort();
+  if (klIds.length > 0) {
+    await lockLeaseAdvisoryTx(tx, "api_key", klIds);
+    await tx`SELECT id FROM public.api_key_leases WHERE id = ANY(${klIds}::uuid[]) ORDER BY id FOR UPDATE`;
+  }
   if (wlIds.length > 0 || walletIds.length > 0) {
-    const lockedLeases = await tx<
-      {
-        lot_allocations: HoldLotAllocation[] | null;
-        remaining_atoms: string;
-        spent_lot_id: string | null;
-      }[]
-    >`
-      SELECT CASE WHEN id = ANY(${wlIds}::uuid[]) THEN lot_allocations END AS lot_allocations,
-        remaining_atoms::text,
-        CASE WHEN id = ANY(${wlIds}::uuid[]) THEN spent_lot_id::text END AS spent_lot_id
-      FROM public.wallet_leases
-      WHERE id = ANY(${wlIds}::uuid[]) OR (wallet_id = ANY(${walletIds}::uuid[]) AND state = 'ACTIVE')
-      ORDER BY id
-      FOR ${wlIds.length > 0 ? tx`UPDATE` : tx`NO KEY UPDATE`}
-    `;
-    for (const lease of lockedLeases) {
-      if (!lease.lot_allocations) continue;
-      const reservations = readWalletLotReservations(
-        lease.lot_allocations,
-        BigInt(lease.remaining_atoms),
-      );
-      if (reservations) recordZeroLots(reservations);
-      if (lease.spent_lot_id) zeroLotIds.add(lease.spent_lot_id);
+    const activeWlRows =
+      walletIds.length > 0
+        ? await tx<{ id: string }[]>`
+            SELECT id::text AS id
+            FROM public.wallet_leases
+            WHERE wallet_id = ANY(${walletIds}::uuid[]) AND state = 'ACTIVE'
+          `
+        : [];
+    const targetWlIds = [...new Set([...wlIds, ...activeWlRows.map((r) => r.id)])].sort();
+    if (targetWlIds.length > 0) {
+      await lockLeaseAdvisoryTx(tx, "wallet", targetWlIds);
+      const lockedLeases = await tx<
+        {
+          lot_allocations: HoldLotAllocation[] | null;
+          remaining_atoms: string;
+          spent_lot_id: string | null;
+        }[]
+      >`
+        SELECT CASE WHEN id = ANY(${wlIds}::uuid[]) THEN lot_allocations END AS lot_allocations,
+          remaining_atoms::text,
+          CASE WHEN id = ANY(${wlIds}::uuid[]) THEN spent_lot_id::text END AS spent_lot_id
+        FROM public.wallet_leases
+        WHERE id = ANY(${targetWlIds}::uuid[])
+        ORDER BY id
+        FOR ${wlIds.length > 0 ? tx`UPDATE` : tx`NO KEY UPDATE`}
+      `;
+      for (const lease of lockedLeases) {
+        if (!lease.lot_allocations) continue;
+        const reservations = readWalletLotReservations(
+          lease.lot_allocations,
+          BigInt(lease.remaining_atoms),
+        );
+        if (reservations) recordZeroLots(reservations);
+        if (lease.spent_lot_id) zeroLotIds.add(lease.spent_lot_id);
+      }
     }
   }
   if (slIds.length > 0) {
+    await lockLeaseAdvisoryTx(tx, "supplier", slIds);
     await tx`SELECT id FROM public.supplier_leases WHERE id = ANY(${slIds}::uuid[]) ORDER BY id FOR UPDATE`;
   }
   const mayHaveExistingCharge =
@@ -430,6 +464,7 @@ export async function loadDirectSettlementState({
   );
 
   return {
+    keyLeaseSchema,
     holdsByReq,
     selectedAttempts,
     reconciliationConflicts,

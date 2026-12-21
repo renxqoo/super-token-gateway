@@ -1,6 +1,6 @@
 # 系统架构与数据归属
 
-当前系统采用 [ADR 0009](docs/decisions/0009-enterprise-gateway-worker-architecture.md) 确立的 Gateway + Worker 架构，并结合 [ADR 0018](docs/decisions/0018-ledger-v5-tiered-netting-and-hot-wallet-isolation.md) 提供的 Ledger v5 热路径分级准入、合并 Outbox、分层请求日志与热点钱包隔离能力。Gateway 在进程内调用 `@gateway/ledger`，直接访问 PostgreSQL 完成预扣和结算。Worker 负责恢复、维护、可选热表清理与 Outbox 投递。Console API 使用独立数据库，通过 Gateway 私网 HTTP 接口同步配置、查询账务并消费单笔或合批事件。运行拓扑与请求时序见 [架构图](diagrams.md)。
+当前系统采用 [ADR 0009](docs/decisions/0009-enterprise-gateway-worker-architecture.md) 确立的 Gateway + Worker 架构，并结合 [ADR 0018](docs/decisions/0018-ledger-v5-tiered-netting-and-hot-wallet-isolation.md) 与 [ADR 0019](docs/decisions/0019-ledger-v5-1-commercial-hardening.md) 提供的 Ledger v5 / v5.1 热路径分级准入、限额 API Key 持久化租约（`api_key_leases`）、单 lot 紧凑存储、合并 Outbox v2、分层请求日志与热点钱包隔离能力。Gateway 在进程内调用 `@gateway/ledger`，直接访问 PostgreSQL 完成预扣和结算。Worker 负责恢复、维护、可选热表清理与 Outbox 投递。Console API 使用独立数据库，通过 Gateway 私网 HTTP 接口同步配置、查询账务并消费单笔或合批事件。运行拓扑与请求时序见 [架构图](diagrams.md)。
 
 ## 模块边界
 
@@ -24,7 +24,7 @@ Console 按 revision 同步管理与准入配置。Gateway 持有推理使用的
 
 ## 请求与账务数据流
 
-推理请求横跨授权、上游派发和本地结算三个边界。默认 `strict` 模式下 Gateway 先持久化预扣再派发；启用 `LEDGER_RESERVATION_MODE=leased_fast` 后，满足安全前提的高水位租约请求仅在已持久化本地租约内做内存预占，异常或切换路径先物化 `billing_holds` 再推进状态。所有模式均在提交结算后交付成功终态，无法判断是否执行的上游尝试进入核账。`OUTBOX_COALESCING_MODE=batch` 下结算事件按分片合并为 `billing.settled_batch`，Console 解包并提交本地事务投影后确认消费；`REQUEST_LOG_MODE` 支持 `sync`、`async` 与 `errors_only` 分层写入请求日志。
+推理请求横跨授权、上游派发和本地结算三个边界。默认 `strict` 模式下 Gateway 先持久化预扣再派发；启用 `LEDGER_RESERVATION_MODE=leased_fast` 后，满足安全前提的高水位租约请求（包括通过 `api_key_leases` 获得租约的限额 API Key，以及仅配置观测型 `SHADOW` 风控规则的集群）仅在已持久化本地租约内做内存预占，异常或切换路径先物化 `billing_holds` 再推进状态。所有模式均在提交结算后交付成功终态，无法判断是否执行的上游尝试进入核账，并支持按预扣模式默认启用分道并发度（`strict` 默认 `4`、`leased_fast` 默认 `2`，可通过 `LEDGER_SETTLEMENT_LANES=1|2|4` 显式覆盖）。`OUTBOX_COALESCING_MODE=batch` 下结算事件按分片合并为字典压缩的 `billing.settled_batch` v2，Console 同时兼容 v1/v2 解包并提交本地事务投影后确认消费；`REQUEST_LOG_MODE` 支持 `sync`、`async` 与 `errors_only` 分层写入请求日志。
 
 [路由、重试和流式收口](routing-and-execution.md) · [资金与定价](funds-and-billing.md)
 

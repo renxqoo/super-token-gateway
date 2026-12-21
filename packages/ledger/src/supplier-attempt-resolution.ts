@@ -9,6 +9,7 @@ import {
 } from "./supplier-reservations.ts";
 import { findSupplierAttempt, settleSupplierAttempt } from "./supplier-overrun.ts";
 import {
+  fastUuid,
   toCellRow,
   parseAtoms,
   insertJournalLines,
@@ -79,7 +80,7 @@ export async function resolveSupplierAttemptInTx(
   await isolateSupplierAccounts(tx, underfundedAccounts);
   if (cost > 0n) {
     const journal = {
-      journal_id: crypto.randomUUID(),
+      journal_id: fastUuid(),
       side: "SUPPLIER",
       entity_id: attempt.account_id,
       request_id: input.request_id,
