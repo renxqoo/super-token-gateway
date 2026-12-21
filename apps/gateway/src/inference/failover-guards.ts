@@ -502,7 +502,7 @@ export async function runInPlaceCacheRetry(input: {
     retryAttemptId,
     retryQuote,
   );
-  const policy = telemetry.attemptSnapshot(activeAttemptId)?.details.reservation_policy;
+  const policy = telemetry.attemptDetails(activeAttemptId)?.reservation_policy;
   if (policy) telemetry.setReservationPolicy(retryAttemptId, policy);
   if (!switched.ok) {
     if (switched.code === "supplier_insufficient_balance")

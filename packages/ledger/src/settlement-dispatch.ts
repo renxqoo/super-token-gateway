@@ -26,9 +26,9 @@ import {
   isTransientPgConcurrencyError,
   LedgerStatementCancelled,
   postgresState,
-  SETTLEMENT_LANES,
   walletLane,
   withPgConcurrencyRetry,
+  type SettlementLanes,
 } from "./funds.ts";
 import { matchesSettlementAuthorization, priceSettlement } from "./settlement-pricing.ts";
 
@@ -67,7 +67,7 @@ async function commitDirectBatch(
       classifyLedgerStatementCancellation(async (tx) => {
         staged.length = 0;
         skipped.clear();
-        return applyDirectSettlements(tx, entries, staged, lockAccounts, skipped);
+        return applyDirectSettlements(tx, entries, staged, lockAccounts, skipped, db);
       }),
     );
   const detached = await settle(false).catch((error: unknown) => {
@@ -79,7 +79,7 @@ async function commitDirectBatch(
     if (staged[index] !== undefined) results[index] = staged[index]!;
   }
   for (const d of detached) {
-    notifyDetachedLocal(d.requestId, d.wlId, d.heldCust, d.slId, d.supAtoms);
+    notifyDetachedLocal(d.requestId, d.wlId, d.heldCust, d.slId, d.supAtoms, d.klId);
   }
 }
 
@@ -93,6 +93,7 @@ export function createSettlementQueue(
   batchWindowMs: number,
   maxBatchSize: number,
   settlementOptions: LeasedSettlementOptions,
+  settlementLanes: SettlementLanes = leases.settlementLanes,
 ) {
   type DelayedSettlement = {
     item: CommitTerminalInput;
@@ -275,9 +276,14 @@ export function createSettlementQueue(
       ) {
         const wl = leases.walletById(meta.walletLeaseId);
         const sl = leases.supplierById(meta.supplierLeaseId);
+        const kl = meta.apiKeyLeaseId ? leases.apiKeyById(meta.apiKeyLeaseId) : undefined;
         const lotValid =
           wl && (wl.earliestLotExpiresAtMs === null || wl.earliestLotExpiresAtMs > nowMs + 500);
-        if (wl && sl && lotValid) {
+        const keyLeaseValid =
+          meta.apiKeyLeaseId === null ||
+          (kl !== undefined &&
+            (kl.windowExpiresAtMs === null || kl.windowExpiresAtMs > nowMs + 500));
+        if (wl && sl && lotValid && keyLeaseValid) {
           try {
             const { customerAtoms: custAtoms, supplierAtoms: supAtoms } = priceSettlement(item);
             if (custAtoms <= meta.heldCustomerAtoms && supAtoms <= meta.heldSupplierAtoms) {
@@ -387,6 +393,15 @@ export function createSettlementQueue(
             if (!isTransientPgConcurrencyError(error)) throw error;
             return settle();
           });
+          if (fallback.length > 0) {
+            const fallbackIndices = new Set(fallback.map((entry) => entry.index));
+            for (const cand of materializedCandidates) {
+              if (fallbackIndices.has(cand.index) && cand.meta.apiKeyLeaseId) {
+                const kl = leases.apiKeyById(cand.meta.apiKeyLeaseId);
+                if (kl) leases.retireApiKeyLease(kl);
+              }
+            }
+          }
           for (const entry of fallback) directEntries.push(entry);
         } catch (error) {
           const code = postgresState(error);
@@ -397,6 +412,10 @@ export function createSettlementQueue(
             if (wl) leases.retireWalletLease(wl);
             const sl = leases.supplierById(candidate.meta.supplierLeaseId);
             if (sl) leases.retireSupplierLease(sl);
+            if (candidate.meta.apiKeyLeaseId) {
+              const kl = leases.apiKeyById(candidate.meta.apiKeyLeaseId);
+              if (kl) leases.retireApiKeyLease(kl);
+            }
             if (retryViaDirect) directEntries.push(candidate);
             else failures.set(candidate.index, error);
           }
@@ -429,8 +448,14 @@ export function createSettlementQueue(
             for (const cand of unmaterializedCandidates) finishClaim(cand.item.request_id);
           } else {
             for (const cand of unmaterializedCandidates) {
-              await handoffCandidateToDirect(cand);
+              if (cand.meta.apiKeyLeaseId) {
+                const kl = leases.apiKeyById(cand.meta.apiKeyLeaseId);
+                if (kl) leases.retireApiKeyLease(kl);
+              }
             }
+            await Promise.all(
+              unmaterializedCandidates.map((cand) => handoffCandidateToDirect(cand)),
+            );
           }
         } else {
           const error = fastRpc.error;
@@ -444,6 +469,10 @@ export function createSettlementQueue(
             if (wl) leases.retireWalletLease(wl);
             const sl = leases.supplierById(candidate.meta.supplierLeaseId);
             if (sl) leases.retireSupplierLease(sl);
+            if (candidate.meta.apiKeyLeaseId) {
+              const kl = leases.apiKeyById(candidate.meta.apiKeyLeaseId);
+              if (kl) leases.retireApiKeyLease(kl);
+            }
             if (retryViaDirect) {
               await handoffCandidateToDirect(candidate);
             } else {
@@ -538,9 +567,20 @@ export function createSettlementQueue(
     });
   }
 
+  const coalesceWaitMs =
+    fast.enabled && batchWindowMs > 0 ? Math.min(Math.max(batchWindowMs, 2) * 2, 4) : batchWindowMs;
+  const coalesceThreshold = fast.enabled && batchWindowMs > 0 ? 40 : undefined;
   const queues = Array.from(
-    { length: SETTLEMENT_LANES },
-    () => new MicroBatchQueue(runCommitBatch, maxBatchSize, batchWindowMs, 1, "adaptive"),
+    { length: settlementLanes },
+    () =>
+      new MicroBatchQueue(
+        runCommitBatch,
+        maxBatchSize,
+        coalesceWaitMs,
+        1,
+        "adaptive",
+        coalesceThreshold,
+      ),
   );
   function dispatchDirect(jobs: ScheduledSettlement[]) {
     return runCommitBatch(
@@ -548,7 +588,12 @@ export function createSettlementQueue(
       jobs.map((job) => job.retry),
     );
   }
-  const directQueues = createWalletBatches(dispatchDirect, maxBatchSize, batchWindowMs);
+  const directQueues = createWalletBatches(
+    dispatchDirect,
+    maxBatchSize,
+    batchWindowMs,
+    settlementLanes,
+  );
   const directFallback = new MicroBatchQueue(
     dispatchDirect,
     maxBatchSize,
@@ -578,7 +623,7 @@ export function createSettlementQueue(
       const accountId = leases.holdAccountById(normalized.request_id);
       if (accountId) {
         return leases.trackHoldDetachment(normalized.request_id, () =>
-          queues[walletLane(accountId)]!.enqueue(normalized),
+          queues[walletLane(accountId, settlementLanes)]!.enqueue(normalized),
         );
       }
       return scheduleDirect(normalized);

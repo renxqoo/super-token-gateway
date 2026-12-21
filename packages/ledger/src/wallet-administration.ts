@@ -306,6 +306,7 @@ export function createWalletAdministration({
           wallet.dirty = true;
           wallet.freeze_reason = computeFreezeReason(wallet);
           await flushDirtyWallets(tx, [wallet]);
+          const collected = await collectDebtInTx(tx, wallet.id);
           await insertJournalLines(tx, [
             {
               journal_id: opId,
@@ -332,7 +333,6 @@ export function createWalletAdministration({
               atoms: -delta,
             },
           ]);
-          const collected = await collectDebtInTx(tx, wallet.id);
           const [refreshed] = await tx<
             {
               available_atoms: string;

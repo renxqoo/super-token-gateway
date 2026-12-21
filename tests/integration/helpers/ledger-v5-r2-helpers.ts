@@ -16,6 +16,7 @@ import {
   callFastCommitRpc,
   createManualLeases,
   makeRequestLogRow,
+  pgArray,
   waitForLockWaiter,
   type LedgerFixture,
 } from "./ledger-v5-helpers.ts";
@@ -570,4 +571,77 @@ export async function runC1RiskPolicyMix(
       });
     }),
   );
+}
+
+export type AcquireRowSpec = {
+  reqId: string;
+  apiKeyId: string | null;
+  sh: string;
+  itemKlId: string | null;
+  heldAtoms?: string;
+};
+
+export type LeasedRpcContext = {
+  f: LedgerFixture;
+  acctId: string;
+  walletId: string;
+  nodeId: string;
+  expires: string;
+  wlId: string;
+  slId: string;
+};
+
+export async function callAcquireLeasedHolds(
+  db: SQL,
+  s: LeasedRpcContext,
+  klIds: string[] | null,
+  rows: AcquireRowSpec[],
+) {
+  const col = (fn: (r: AcquireRowSpec) => string | null) => pgArray(rows.map(fn));
+  const nulls = col(() => null);
+  const [out] = await db<{ admitted: string[] }[]>`
+    SELECT public.acquire_leased_holds(
+      ${s.nodeId}, ${pgArray([s.wlId])}::uuid[], ${pgArray([s.slId])}::uuid[],
+      ${col((r) => r.reqId)}::uuid[], ${col(() => s.acctId)}::uuid[], ${col(() => s.walletId)}::uuid[],
+      ${col((r) => r.apiKeyId)}::uuid[], ${nulls}::uuid[], ${nulls}::numeric[], ${nulls}::numeric[],
+      ${col(() => "chat")}::text[], ${col(() => "gpt-4o")}::text[], ${col(() => "fp-t6")}::text[],
+      ${col((r) => r.heldAtoms ?? "10")}::numeric[], ${col((r) => r.sh)}::text[],
+      ${col(() => s.wlId)}::uuid[], ${col(() => s.slId)}::uuid[], ${col(() => s.expires)}::timestamptz[],
+      ${nulls}::text[], ${klIds === null ? null : pgArray(klIds)}::uuid[], ${col((r) => r.itemKlId)}::uuid[]
+    ) AS admitted`;
+  return out!.admitted;
+}
+
+export async function callLeasedCommitRpc(
+  tx: SQL,
+  fn: "commit_leased_fast_batch" | "commit_leased_batch",
+  p: LeasedRpcContext & {
+    apiKeyId: string | null;
+    klId: string | null;
+    custAtoms: string;
+    supAtoms: string;
+    reqId?: string;
+    attId?: string;
+  },
+) {
+  const now = Date.now();
+  const args = tx`(
+    ${pgArray([fastUuid()])}::uuid[], ${pgArray([fastUuid()])}::uuid[], ${pgArray([p.reqId ?? fastUuid()])}::uuid[],
+    ${pgArray([p.acctId])}::uuid[], ${pgArray([p.walletId])}::uuid[], ${pgArray([p.apiKeyId])}::uuid[],
+    ${pgArray([null])}::uuid[], ${pgArray([null])}::numeric[], ${pgArray([null])}::numeric[],
+    ${pgArray([p.wlId])}::uuid[], ${pgArray([p.slId])}::uuid[],
+    ${pgArray([p.attId ?? fastUuid()])}::uuid[], ${pgArray([p.f.channelA.id])}::uuid[],
+    ${pgArray(["gpt-4o"])}::text[], ${pgArray(["chat"])}::text[], ${pgArray(["PTS"])}::text[],
+    ${pgArray([p.f.flatBillingPrice.id])}::uuid[], ${pgArray([p.f.costPrice.id])}::uuid[],
+    ${pgArray(['{"input_tokens":"1","output_tokens":"0"}'])}::text[], ${pgArray(["0".repeat(64)])}::text[],
+    ${pgArray([p.custAtoms])}::numeric[], ${pgArray([p.supAtoms])}::numeric[],
+    ${pgArray(["USD"])}::text[], ${pgArray(["[]"])}::text[], ${pgArray(["CHARGE_CUSTOMER"])}::text[],
+    ${new Date(now + 120_000).toISOString()}::timestamptz,
+    ${new Date(now + 90_000).toISOString()}::timestamptz,
+    ${new Date(now).toISOString()}::timestamptz,
+    false, ${pgArray(["false"])}::boolean[], ${pgArray([p.klId])}::uuid[]
+  )`;
+  return fn === "commit_leased_fast_batch"
+    ? await tx<{ res: { fast: boolean } }[]>`SELECT public.commit_leased_fast_batch${args} AS res`
+    : await tx<{ res: { fast: boolean } }[]>`SELECT public.commit_leased_batch${args} AS res`;
 }

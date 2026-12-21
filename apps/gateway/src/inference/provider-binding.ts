@@ -51,7 +51,20 @@ type CachedHooks = {
   readonly hooks: WasmProviderHooks;
 };
 
+type AdaptiveRouteProfileResult = {
+  readonly compatibility: string;
+  readonly revision: string;
+};
+
+type CachedAdaptiveProfile = {
+  readonly snapshot: ConfigSnapshot;
+  readonly channel: ChannelRecord;
+  stream?: AdaptiveRouteProfileResult | null;
+  unary?: AdaptiveRouteProfileResult | null;
+};
+
 const bindings = new WeakMap<RouteRecord, CachedBinding>();
+const adaptiveProfiles = new WeakMap<RouteRecord, CachedAdaptiveProfile>();
 const hooksByPlugin = new WeakMap<PluginRecord, CachedHooks>();
 
 export function compileRouteBinding(
@@ -234,7 +247,15 @@ export function adaptiveRouteProfile(
   channel: ChannelRecord,
   route: RouteRecord,
   isStream: boolean,
-) {
+): AdaptiveRouteProfileResult | undefined {
+  let entry = adaptiveProfiles.get(route);
+  if (!entry || entry.snapshot !== snapshot || entry.channel !== channel) {
+    entry = { snapshot, channel };
+    adaptiveProfiles.set(route, entry);
+  }
+  const slot = isStream ? "stream" : "unary";
+  const cached = entry[slot];
+  if (cached !== undefined) return cached ?? undefined;
   try {
     const plan = bindProvider(snapshot, channel, route);
     const { resolved, overrides, extraHeaderEntries } = plan;
@@ -291,8 +312,11 @@ export function adaptiveRouteProfile(
         }),
       )
       .digest("hex");
-    return { compatibility, revision };
+    const result = Object.freeze({ compatibility, revision });
+    entry[slot] = result;
+    return result;
   } catch {
+    entry[slot] = null;
     return undefined;
   }
 }

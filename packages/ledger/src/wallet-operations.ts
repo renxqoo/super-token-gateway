@@ -39,12 +39,14 @@ import {
 } from "./funds.ts";
 import {
   countKeySpend,
+  flushAndInvalidateApiKeyLeasesTx,
   flushDirtyKeySpends,
   keySpendColumns,
   toKeySpendRow,
   type KeySpendRow,
 } from "./key-spend.ts";
 import { assertWalletBillingUnit, createWalletAdministration } from "./wallet-administration.ts";
+import { normalizeChargeLotAllocations } from "./charge-lot-allocations.ts";
 import { collectDebtInTx, findWalletsWithCollectableDebt } from "./wallet-debt.ts";
 import {
   flushActiveWalletLeaseSpendTx,
@@ -61,7 +63,8 @@ async function lockChargeContext(
   pendingLeaseSpend: PendingLeaseSpend[];
 }> {
   const metaRows = await tx`
-    SELECT c.wallet_id, h.api_key_id, coalesce(h.key_reserved_atoms > 0, false) AS counted,
+    SELECT c.wallet_id, coalesce(h.api_key_id, c.api_key_id) AS api_key_id,
+      (coalesce(h.key_reserved_atoms > 0, false) OR c.key_spend_counted) AS counted,
       coalesce(h.created_at, c.created_at) AS held_at
     FROM public.billing_charges c
     LEFT JOIN public.billing_holds h ON h.request_id = c.request_id
@@ -74,13 +77,16 @@ async function lockChargeContext(
   let keySpend: { row: KeySpendRow; heldAtMs: number } | null = null;
   if (countedKeyId) {
     const kRows = await tx`
-      SELECT ${keySpendColumns(tx)}
+      SELECT ${keySpendColumns(tx)},
+        floor(extract(epoch from clock_timestamp()) * 1000)::bigint AS clock_ms
       FROM public.api_keys
       WHERE id = ${countedKeyId}
       FOR NO KEY UPDATE
     `;
     if (kRows.length > 0) {
-      keySpend = { row: toKeySpendRow(kRows[0]!), heldAtMs: timestampMs(metaRows[0]!.held_at) };
+      const keyRow = toKeySpendRow({ ...kRows[0]!, now_ms: kRows[0]!.clock_ms });
+      await flushAndInvalidateApiKeyLeasesTx(tx, keyRow, "flush_only");
+      keySpend = { row: keyRow, heldAtMs: timestampMs(metaRows[0]!.held_at) };
     }
   }
   const pendingLeaseSpend = await lockActiveWalletLeaseSpendTx(tx, walletId);
@@ -118,7 +124,7 @@ export async function refundChargeInTransaction(
   const chRows = await tx`
       SELECT id, request_id, billing_account_id, wallet_id, api_key_id, model, operation, currency,
         customer_atoms::text, funded_atoms::text, debt_atoms::text, refunded_atoms::text,
-        debt_refunded_atoms::text, lot_allocations
+        debt_refunded_atoms::text, primary_lot_id::text, lot_allocations, created_at::text
       FROM public.billing_charges WHERE id = ${input.charge_id} FOR UPDATE
     `;
   if (!chRows.length) throw new Error("Charge not found");
@@ -178,9 +184,11 @@ export async function refundChargeInTransaction(
   let rem = atoms - waivedDebt;
   const refundedFromFunded = rem;
 
-  const allocs = [...((ch.lot_allocations ?? []) as ChargeLotAllocation[])].map((a) => ({
-    ...a,
-  }));
+  const allocs = normalizeChargeLotAllocations(
+    ch.lot_allocations as ChargeLotAllocation[] | null | undefined,
+    ch.primary_lot_id ? String(ch.primary_lot_id) : null,
+    String(ch.funded_atoms),
+  );
   const lotIds = allocs.map((a) => a.lot_id);
   const lotsById = await lockLotsById(tx, lotIds);
 
@@ -226,28 +234,13 @@ export async function refundChargeInTransaction(
   }
 
   await flushDirtyLots(tx, lotsById.values());
+  const enterpriseReturnJournals: JournalLine[] = [];
   if ([...lotsById.values()].some((lot) => lot.enterprise_allocation_id !== null)) {
-    await returnClosedEnterpriseAllocations(tx, [wallet.id]);
+    await returnClosedEnterpriseAllocations(tx, [wallet.id], enterpriseReturnJournals);
   }
   await flushDirtyWallets(tx, [wallet]);
 
   const opId = crypto.randomUUID();
-  await insertJournalLines(
-    tx,
-    lines.map((line, ord) => ({
-      journal_id: opId,
-      ordinal: ord,
-      side: "CUSTOMER",
-      entity_id: wallet.id,
-      request_id: String(ch.request_id),
-      reference: `refund:${input.external_ref}`,
-      kind: "REFUND",
-      currency: wallet.currency,
-      account: line.account,
-      atoms: line.atoms,
-    })),
-  );
-
   await tx`
       UPDATE public.billing_charges
       SET debt_atoms = ${(chargeDebt - waivedDebt).toString()}::numeric,
@@ -255,18 +248,38 @@ export async function refundChargeInTransaction(
             THEN 'SETTLED' ELSE outcome END,
           debt_refunded_atoms = ${(BigInt(String(ch.debt_refunded_atoms)) + waivedDebt).toString()}::numeric,
           refunded_atoms = ${(alreadyRefunded + atoms).toString()}::numeric,
+          primary_lot_id = NULL,
           lot_allocations = ${allocs}::jsonb
-      WHERE id = ${ch.id}
+      WHERE id = ${ch.id} AND created_at = ${String(ch.created_at)}::timestamptz
     `;
+  await insertJournalLines(tx, [
+    ...enterpriseReturnJournals,
+    ...lines.map((line, ord) => ({
+      journal_id: opId,
+      ordinal: ord,
+      side: "CUSTOMER" as const,
+      entity_id: wallet.id,
+      request_id: String(ch.request_id),
+      reference: `refund:${input.external_ref}`,
+      kind: "REFUND" as const,
+      currency: wallet.currency,
+      account: line.account,
+      atoms: line.atoms,
+    })),
+  ]);
   const receipt = {
     refunded_atoms: atoms.toString(),
     waived_debt_atoms: waivedDebt.toString(),
     expired_atoms: expBack.toString(),
   };
+  const opPayload = {
+    billing_account_id: String(ch.billing_account_id),
+    wallet_id: wallet.id,
+    charge_id: String(ch.id),
+  };
   await tx`
-      INSERT INTO public.funding_operations (id, side, entity_id, kind, external_ref, fingerprint, amount_atoms, currency, reason, payload, receipt)
-      VALUES (${opId}, 'CUSTOMER', ${ch.id}, ${kind}, ${input.external_ref}, ${fingerprint(input.amount_atoms ?? atoms.toString())}, ${(chargeAdjustment ? -atoms : atoms).toString()}::numeric, ${wallet.currency}, ${input.reason}, '{}'::jsonb, ${chargeAdjustment ? { ...receipt, delta_atoms: (-atoms).toString() } : receipt}::jsonb)
-    `;
+    INSERT INTO public.funding_operations (id, side, entity_id, kind, external_ref, fingerprint, amount_atoms, currency, reason, payload, receipt)
+    VALUES (${opId}, 'CUSTOMER', ${ch.id}, ${kind}, ${input.external_ref}, ${fingerprint(input.amount_atoms ?? atoms.toString())}, ${(chargeAdjustment ? -atoms : atoms).toString()}::numeric, ${wallet.currency}, ${input.reason}, ${opPayload}::jsonb, ${chargeAdjustment ? { ...receipt, delta_atoms: (-atoms).toString() } : receipt}::jsonb)`;
   const outboxPayload = {
     operation_id: opId,
     charge_id: String(ch.id),
@@ -296,16 +309,16 @@ export async function refundChargeInTransaction(
   };
 }
 
-async function expireWalletLotsInTx(tx: SQL, wallet: WalletRow): Promise<boolean> {
+async function expireWalletLotsInTx(tx: SQL, wallet: WalletRow, outJournals?: JournalLine[]) {
   const lots = await lockLots(
     tx,
     tx`wallet_id = ${wallet.id} AND available_atoms > 0 AND expires_at <= statement_timestamp()`,
   );
-  const journals: JournalLine[] = [];
+  const journals: JournalLine[] = outJournals ?? [];
   if (expireLotsInMemory(wallet, lots, journals) === 0n) return false;
   await flushDirtyWallets(tx, [wallet]);
   await flushDirtyLots(tx, lots);
-  await insertJournalLines(tx, journals);
+  if (!outJournals) await insertJournalLines(tx, journals);
   return true;
 }
 
@@ -472,6 +485,7 @@ export function createWalletOperations(
             );
           }
         }
+        const expiredJournals: JournalLine[] = [];
         try {
           await addAvailableWalletFunds(tx, wallet, atoms);
         } catch (error) {
@@ -481,7 +495,7 @@ export function createWalletOperations(
             error.code !== "wallet_balance_limit_exceeded"
           )
             throw error;
-          if (!(await expireWalletLotsInTx(tx, wallet))) throw error;
+          if (!(await expireWalletLotsInTx(tx, wallet, expiredJournals))) throw error;
           await addAvailableWalletFunds(tx, wallet, atoms);
         }
         const lotId = crypto.randomUUID();
@@ -497,8 +511,10 @@ export function createWalletOperations(
         `;
         await flushDirtyWallets(tx, [wallet]);
 
+        const collected = await collectDebtInTx(tx, wallet.id);
         const jid = crypto.randomUUID();
         await insertJournalLines(tx, [
+          ...expiredJournals,
           {
             journal_id: jid,
             ordinal: 0,
@@ -524,8 +540,6 @@ export function createWalletOperations(
             atoms: -atoms,
           },
         ]);
-
-        const collected = await collectDebtInTx(tx, wallet.id);
         const refreshed =
           await tx`SELECT available_atoms::text FROM public.wallets WHERE id = ${wallet.id}`;
         const receipt = {
@@ -587,7 +601,7 @@ export function createWalletOperations(
         );
         const chRows = await tx`
           SELECT id, request_id, billing_account_id, wallet_id, api_key_id, model, operation, currency,
-            customer_atoms::text, debt_atoms::text
+            customer_atoms::text, debt_atoms::text, created_at::text
           FROM public.billing_charges WHERE id = ${input.charge_id} FOR UPDATE
         `;
         if (!chRows.length) throw new Error("Charge not found");
@@ -633,6 +647,10 @@ export function createWalletOperations(
         wallet.dirty = true;
         await flushDirtyWallets(tx, [wallet]);
         const opId = crypto.randomUUID();
+        await tx`UPDATE public.billing_charges
+          SET customer_atoms = ${(BigInt(String(ch.customer_atoms)) + delta).toString()}::numeric,
+              debt_atoms = ${(BigInt(String(ch.debt_atoms)) + delta).toString()}::numeric,
+              outcome = 'DEBT' WHERE id = ${ch.id} AND created_at = ${String(ch.created_at)}::timestamptz`;
         await insertJournalLines(tx, [
           {
             journal_id: opId,
@@ -659,17 +677,13 @@ export function createWalletOperations(
             atoms: delta,
           },
         ]);
-        await tx`
-          UPDATE public.billing_charges
-          SET customer_atoms = ${(BigInt(String(ch.customer_atoms)) + delta).toString()}::numeric,
-              debt_atoms = ${(BigInt(String(ch.debt_atoms)) + delta).toString()}::numeric,
-              outcome = 'DEBT'
-          WHERE id = ${ch.id}
-        `;
-        await tx`
-          INSERT INTO public.funding_operations (id, side, entity_id, kind, external_ref, fingerprint, amount_atoms, currency, reason, receipt)
-          VALUES (${opId}, 'CUSTOMER', ${ch.id}, 'ADJUST', ${input.external_ref}, ${fingerprint}, ${delta.toString()}::numeric, ${wallet.currency}, ${input.reason}, ${{ delta_atoms: delta.toString() }}::jsonb)
-        `;
+        const opPayload = {
+          billing_account_id: String(ch.billing_account_id),
+          wallet_id: wallet.id,
+          charge_id: String(ch.id),
+        };
+        await tx`INSERT INTO public.funding_operations (id, side, entity_id, kind, external_ref, fingerprint, amount_atoms, currency, reason, payload, receipt)
+          VALUES (${opId}, 'CUSTOMER', ${ch.id}, 'ADJUST', ${input.external_ref}, ${fingerprint}, ${delta.toString()}::numeric, ${wallet.currency}, ${input.reason}, ${opPayload}::jsonb, ${{ delta_atoms: delta.toString() }}::jsonb)`;
         const adjustPayload = {
           operation_id: opId,
           charge_id: String(ch.id),

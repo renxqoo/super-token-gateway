@@ -12,7 +12,7 @@ import type {
   ReconciliationReceipt,
   SupplierHoldEntry,
 } from "./types.ts";
-import { notifyHoldRelease, releaseHoldInTx } from "./hold-transitions.ts";
+import { notifyHoldRelease, releaseHoldInTx } from "./hold-release.ts";
 import { HoldFundingError } from "./leases.ts";
 import { applyReviewedSettlement } from "./settlement-dispatch.ts";
 import { findSupplierAttempt } from "./supplier-overrun.ts";
@@ -66,6 +66,7 @@ type UnknownHold = {
   supplier_holds: StoredSupplierHoldEntry[];
   supplier_lease_id: string | null;
   wallet_lease_id: string | null;
+  api_key_lease_id: string | null;
   enterprise_member_id: string | null;
   held_atoms: string;
 };
@@ -99,6 +100,7 @@ async function settleAuthorizedCustomer(
     hold.state !== "UNKNOWN" ||
     hold.supplier_lease_id ||
     hold.wallet_lease_id ||
+    hold.api_key_lease_id ||
     typeof attempt.customer_price_version_id !== "string" ||
     !UUID_PATTERN.test(attempt.customer_price_version_id) ||
     !hasValidPriceAdjustment(attempt.customer_price_adjustment) ||
@@ -383,7 +385,7 @@ export function createEvidenceReconciliation(
     const outcome = await withPgConcurrencyRetry(() =>
       db.begin(async (tx) => {
         const [holdRow] = await tx<UnknownHoldRow[]>`
-        SELECT h.request_id,h.delivery_review,h.delivery_write, h.customer_deadline_at<=clock_timestamp() AS expired, h.state, h.supplier_holds::text, h.supplier_lease_id, h.wallet_lease_id,
+        SELECT h.request_id,h.delivery_review,h.delivery_write, h.customer_deadline_at<=clock_timestamp() AS expired, h.state, h.supplier_holds::text, h.supplier_lease_id, h.wallet_lease_id, h.api_key_lease_id,
           h.held_atoms::text, h.enterprise_member_id
         FROM public.billing_reconciliation_receipts r JOIN public.billing_holds h USING (request_id)
         WHERE r.state='PENDING' AND h.state<>'HELD'
@@ -461,7 +463,7 @@ export function createEvidenceReconciliation(
           LIMIT 1
         ) p ON true
         JOIN public.billing_reconciliation_budgets b ON b.currency=p.supplier_currency
-        WHERE h.state='UNKNOWN' AND h.delivery_review IS NULL AND h.wallet_lease_id IS NULL AND h.supplier_lease_id IS NULL
+        WHERE h.state='UNKNOWN' AND h.delivery_review IS NULL AND h.wallet_lease_id IS NULL AND h.supplier_lease_id IS NULL AND h.api_key_lease_id IS NULL
           ${after ? tx`AND (h.created_at, h.request_id) > (${after.created_at}::timestamptz, ${after.request_id}::uuid)` : tx``}
           AND jsonb_array_length(h.supplier_holds)=1 AND h.supplier_holds->0->>'state' IN ('HELD','UNKNOWN')
           AND h.delivery_confirmation_due_at IS NULL
@@ -580,7 +582,7 @@ export function createEvidenceReconciliation(
         SELECT h.request_id FROM public.inference_request_logs l
         JOIN public.billing_holds h ON h.request_id=l.request_id
         WHERE (l.status IS NULL OR l.status>=400) AND (l.diagnostics->>'business_output') IS DISTINCT FROM 'true'
-          AND NOT EXISTS (SELECT 1 FROM public.billing_charges b WHERE b.request_id=h.request_id AND b.outcome='MODERATION_BLOCKED')
+          AND EXISTS (SELECT 1 FROM public.billing_charges b WHERE b.request_id=h.request_id AND b.outcome<>'MODERATION_BLOCKED')
           AND l.started_at<=now()-interval '15 minutes'
           AND h.state='SETTLED' AND h.delivery_review IS NULL AND h.delivery_write IS NULL AND h.operation<>'videos'
           AND h.closed_at<=now()-interval '15 minutes'

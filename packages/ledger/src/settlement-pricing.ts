@@ -25,8 +25,52 @@ export type FrozenPriceDigests = {
   tiers?: Record<string, string>;
 };
 
-function priceDigest(pricing: Pricing, basis: PriceBasis, snapshot?: PricingSnapshot): string {
-  return sha256Hex(snapshot ?? { currency: pricing.currency, basis, rates: pricing.rates });
+const frozenRatesDigestCache = new WeakMap<object, Map<string, string>>();
+const frozenSnapshotDigestCache = new WeakMap<object, string>();
+
+function isDeeplyFrozen(value: unknown): boolean {
+  if (value === null || typeof value !== "object") return true;
+  if (!Object.isFrozen(value)) return false;
+  for (const child of Object.values(value as Record<string, unknown>)) {
+    if (child !== null && typeof child === "object" && !isDeeplyFrozen(child)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function snapshotDigest(snapshot: PricingSnapshot): string {
+  const cached = frozenSnapshotDigestCache.get(snapshot);
+  if (cached !== undefined) return cached;
+  const digest = sha256Hex(snapshot);
+  if (isDeeplyFrozen(snapshot)) {
+    frozenSnapshotDigestCache.set(snapshot, digest);
+  }
+  return digest;
+}
+
+export function priceDigest(
+  pricing: Pricing,
+  basis: PriceBasis,
+  snapshot?: PricingSnapshot,
+): string {
+  if (snapshot) return snapshotDigest(snapshot);
+  const rates = pricing.rates;
+  const key = `${pricing.currency}\0${basis}`;
+  let byKey = frozenRatesDigestCache.get(rates);
+  if (byKey) {
+    const cached = byKey.get(key);
+    if (cached !== undefined) return cached;
+  }
+  const digest = sha256Hex({ currency: pricing.currency, basis, rates });
+  if (isDeeplyFrozen(rates)) {
+    if (!byKey) {
+      byKey = new Map<string, string>();
+      frozenRatesDigestCache.set(rates, byKey);
+    }
+    byKey.set(key, digest);
+  }
+  return digest;
 }
 
 export function freezePriceDigests(
@@ -39,7 +83,7 @@ export function freezePriceDigests(
     supplier: priceDigest(terms.supplier, terms.supplier.basis, supplier),
     ...(terms.supplier_tiers && {
       tiers: Object.fromEntries(
-        [...terms.supplier_tiers].map(([tier, snapshot]) => [tier ?? "", sha256Hex(snapshot)]),
+        [...terms.supplier_tiers].map(([tier, snapshot]) => [tier ?? "", snapshotDigest(snapshot)]),
       ),
     }),
   };
@@ -78,9 +122,11 @@ function matchesFrozenPrices(item: CommitTerminalInput, attempt: StoredSupplierH
     const supplier = attempt.supplier_pricing_snapshot;
     return (
       (!customer ||
-        Boolean(suppliedCustomer && sha256Hex(customer) === sha256Hex(suppliedCustomer))) &&
+        Boolean(
+          suppliedCustomer && snapshotDigest(customer) === snapshotDigest(suppliedCustomer),
+        )) &&
       (!supplier ||
-        Boolean(suppliedSupplier && sha256Hex(supplier) === sha256Hex(suppliedSupplier)))
+        Boolean(suppliedSupplier && snapshotDigest(supplier) === snapshotDigest(suppliedSupplier)))
     );
   }
   return (

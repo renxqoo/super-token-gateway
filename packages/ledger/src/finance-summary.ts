@@ -222,7 +222,12 @@ export function getFinanceSummary(
             THEN (f.receipt->>'lot_id')::uuid
             ELSE NULL
           END
-        WHERE (${billingAccountId}::uuid IS NULL OR (f.side = 'CUSTOMER' AND coalesce(w.billing_account_id, bc.billing_account_id) = ${billingAccountId}::uuid))
+        WHERE (${billingAccountId}::uuid IS NULL OR (f.side = 'CUSTOMER' AND coalesce(
+          w.billing_account_id,
+          bc.billing_account_id,
+          CASE WHEN (f.payload->>'billing_account_id') ~ '^[0-9a-fA-F-]{36}$'
+            THEN (f.payload->>'billing_account_id')::uuid END
+        ) = ${billingAccountId}::uuid))
           AND (${currency}::text IS NULL OR f.currency = ${currency}::text)
           AND (${from}::timestamptz IS NULL OR f.created_at >= ${from}::timestamptz)
           AND (${to}::timestamptz IS NULL OR f.created_at < ${to}::timestamptz)

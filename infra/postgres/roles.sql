@@ -40,7 +40,8 @@ GRANT SELECT, DELETE ON public.async_task_admissions TO stg_worker;
 GRANT UPDATE (expires_at) ON public.async_task_admissions TO stg_worker;
 GRANT SELECT ON public.async_tasks TO stg_audit;
 GRANT SELECT ON public.wallets, public.wallet_lots, public.supplier_cells, public.wallet_leases,
-  public.supplier_leases, public.billing_holds, public.billing_charges, public.ledger_entries
+  public.supplier_leases, public.api_key_leases, public.billing_holds, public.billing_charges,
+  public.billing_charges_archived_months, public.ledger_entries
   TO stg_data, stg_control, stg_worker;
 GRANT EXECUTE ON FUNCTION public.required_supplier_atoms(uuid, text, smallint) TO stg_data, stg_control, stg_worker;
 GRANT SELECT ON public.inference_risk_limits TO stg_data;
@@ -63,10 +64,10 @@ GRANT SELECT ON public.wallet_transfers TO stg_audit;
 GRANT SELECT, INSERT ON public.point_purchase_credit_blocks TO stg_control;
 REVOKE SELECT ON public.point_refund_capacity FROM stg_data, stg_worker;
 GRANT SELECT, INSERT, DELETE ON public.point_refund_capacity TO stg_control;
-GRANT SELECT ON public.billing_charges, public.ledger_entries, public.admin_audit_events,
+GRANT SELECT ON public.billing_charges, public.billing_charges_archived_months, public.ledger_entries, public.admin_audit_events,
   public.price_versions, public.pricing_modifiers, public.fx_rate_versions TO stg_audit;
 
-GRANT INSERT ON public.wallet_leases, public.supplier_leases, public.billing_holds TO stg_data;
+GRANT INSERT ON public.wallet_leases, public.supplier_leases, public.api_key_leases, public.billing_holds TO stg_data;
 GRANT UPDATE (available_atoms, reserved_atoms, spent_atoms, expired_atoms, debt_atoms,
   credit_reserved_atoms, evidence_disputed, freeze_reason) ON public.wallets TO stg_data, stg_worker;
 GRANT UPDATE (available_atoms, reserved_atoms, spent_atoms, expired_atoms)
@@ -89,8 +90,10 @@ GRANT UPDATE (state, remaining_atoms, spent_atoms, spent_lot_id, lot_allocations
   ON public.wallet_leases TO stg_data, stg_control, stg_worker;
 GRANT UPDATE (state, remaining_atoms, spent_atoms, expires_at, updated_at)
   ON public.supplier_leases TO stg_data, stg_control, stg_worker;
+GRANT UPDATE (state, remaining_atoms, spent_atoms, expires_at, updated_at)
+  ON public.api_key_leases TO stg_data, stg_control, stg_worker;
 GRANT UPDATE (state, held_atoms, credit_atoms, key_reserved_atoms, lot_allocations, supplier_holds, wallet_lease_id,
-  supplier_lease_id, expires_at, closed_at) ON public.billing_holds TO stg_data, stg_control;
+  supplier_lease_id, api_key_lease_id, expires_at, closed_at) ON public.billing_holds TO stg_data, stg_control;
 GRANT UPDATE (model) ON public.billing_holds TO stg_data;
 GRANT UPDATE (delivery_write) ON public.billing_holds TO stg_data, stg_worker;
 GRANT UPDATE (customer_overrun_atoms) ON public.billing_holds TO stg_data, stg_worker, stg_control;
@@ -100,7 +103,7 @@ GRANT SELECT ON public.billing_metering_decisions TO stg_control, stg_audit;
 GRANT SELECT, INSERT ON public.billing_metering_operations TO stg_control;
 GRANT SELECT ON public.billing_metering_operations TO stg_audit;
 GRANT UPDATE (delivery_review) ON public.billing_holds TO stg_data, stg_control;
-GRANT UPDATE (state, lot_allocations, wallet_lease_id, supplier_lease_id)
+GRANT UPDATE (state, lot_allocations, wallet_lease_id, supplier_lease_id, api_key_lease_id, key_reserved_atoms)
   ON public.billing_holds TO stg_worker;
 GRANT UPDATE (state, revision, updated_at) ON public.upstream_accounts TO stg_data;
 GRANT UPDATE ON public.supplier_root_balances TO stg_control, stg_worker;
@@ -108,7 +111,7 @@ GRANT UPDATE (balance_atoms, revision) ON public.supplier_root_balances TO stg_d
 GRANT EXECUTE ON FUNCTION public.isolate_underfunded_supplier_accounts(UUID[], TEXT[])
   TO stg_data, stg_control, stg_worker;
 GRANT UPDATE ON public.billing_charges TO stg_control;
-GRANT UPDATE (funded_atoms, debt_atoms, lot_allocations, outcome) ON public.billing_charges TO stg_worker;
+GRANT UPDATE (funded_atoms, debt_atoms, lot_allocations, primary_lot_id, outcome) ON public.billing_charges TO stg_worker;
 GRANT INSERT ON public.billing_charges TO stg_data, stg_control;
 GRANT SELECT ON public.billing_charge_settlement_bases TO stg_data, stg_control, stg_worker, stg_audit;
 GRANT INSERT ON public.billing_charge_settlement_bases TO stg_data, stg_control, stg_worker;
@@ -131,6 +134,16 @@ GRANT INSERT ON public.price_versions, public.fx_rate_versions, public.funding_o
 GRANT INSERT, DELETE ON public.admin_audit_pending TO stg_control;
 GRANT SELECT (request_id) ON public.admin_audit_pending TO stg_control;
 GRANT EXECUTE ON FUNCTION public.prepare_ledger_month(DATE) TO stg_worker;
+REVOKE ALL ON FUNCTION public.book_inference_risk() FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.serialize_inference_risk_policy() FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.initialize_inference_risk() FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.enforce_billing_charges_uniqueness() FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.drop_archived_billing_charges_month(
+  DATE, TEXT, TIMESTAMPTZ, BIGINT, NUMERIC, NUMERIC, NUMERIC, NUMERIC, NUMERIC, NUMERIC
+) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.drop_archived_billing_charges_month(
+  DATE, TEXT, TIMESTAMPTZ, BIGINT, NUMERIC, NUMERIC, NUMERIC, NUMERIC, NUMERIC, NUMERIC
+) TO stg_control;
 GRANT EXECUTE ON FUNCTION public.operations_health(TEXT) TO stg_worker;
 GRANT EXECUTE ON FUNCTION public.prune_ledger_hot_tables(
   TIMESTAMPTZ, TIMESTAMPTZ, TIMESTAMPTZ, INTEGER
@@ -145,13 +158,13 @@ GRANT EXECUTE ON FUNCTION public.commit_leased_batch(
   UUID[], UUID[], UUID[], UUID[], UUID[], UUID[], UUID[], NUMERIC[], NUMERIC[],
   UUID[], UUID[], UUID[], UUID[], TEXT[], TEXT[], TEXT[], UUID[], UUID[],
   TEXT[], TEXT[], NUMERIC[], NUMERIC[], TEXT[], TEXT[], TEXT[],
-  TIMESTAMPTZ, TIMESTAMPTZ, TIMESTAMPTZ, BOOLEAN, BOOLEAN[]
+  TIMESTAMPTZ, TIMESTAMPTZ, TIMESTAMPTZ, BOOLEAN, BOOLEAN[], UUID[]
 ) TO stg_data;
 GRANT EXECUTE ON FUNCTION public.commit_leased_fast_batch(
   UUID[], UUID[], UUID[], UUID[], UUID[], UUID[], UUID[], NUMERIC[], NUMERIC[],
   UUID[], UUID[], UUID[], UUID[], TEXT[], TEXT[], TEXT[], UUID[], UUID[],
   TEXT[], TEXT[], NUMERIC[], NUMERIC[], TEXT[], TEXT[], TEXT[],
-  TIMESTAMPTZ, TIMESTAMPTZ, TIMESTAMPTZ, BOOLEAN, BOOLEAN[]
+  TIMESTAMPTZ, TIMESTAMPTZ, TIMESTAMPTZ, BOOLEAN, BOOLEAN[], UUID[]
 ) TO stg_data;
 GRANT EXECUTE ON FUNCTION public.funded_leased_settlements(
   UUID[], UUID[], UUID[], UUID[], UUID[], NUMERIC[], NUMERIC[], TIMESTAMPTZ
@@ -162,7 +175,7 @@ GRANT EXECUTE ON FUNCTION public.wallet_lease_hold_is_exclusive(
 GRANT EXECUTE ON FUNCTION public.acquire_leased_holds(
   TEXT, UUID[], UUID[],
   UUID[], UUID[], UUID[], UUID[], UUID[], NUMERIC[], NUMERIC[],
-  TEXT[], TEXT[], TEXT[], NUMERIC[], TEXT[], UUID[], UUID[], TIMESTAMPTZ[], TEXT[]
+  TEXT[], TEXT[], TEXT[], NUMERIC[], TEXT[], UUID[], UUID[], TIMESTAMPTZ[], TEXT[], UUID[], UUID[]
 ) TO stg_data;
 
 GRANT SELECT (request_id) ON public.billing_reconciliation_receipts TO stg_data;

@@ -173,6 +173,7 @@ export async function readEnterpriseFunding(tx: SQL, candidates: readonly LotRow
 export async function returnClosedEnterpriseAllocations(
   tx: SQL,
   walletIds: readonly string[],
+  outJournals?: JournalLine[],
 ): Promise<number> {
   if (walletIds.length === 0) return 0;
   const closed = await tx<
@@ -196,7 +197,7 @@ export async function returnClosedEnterpriseAllocations(
       AND (a.revoked_at IS NOT NULL OR m.revoked_at IS NOT NULL OR a.expires_at <= statement_timestamp())
     ORDER BY l.id FOR NO KEY UPDATE OF l
   `;
-  const journals: JournalLine[] = [];
+  const journals: JournalLine[] = outJournals ?? [];
   for (const lot of closed) {
     await tx`
       UPDATE public.wallet_lots SET available_atoms = 0, issued_atoms = issued_atoms - ${lot.amount_atoms}::numeric
@@ -220,7 +221,7 @@ export async function returnClosedEnterpriseAllocations(
       ),
     );
   }
-  await insertJournalLines(tx, journals);
+  if (!outJournals) await insertJournalLines(tx, journals);
   return closed.length;
 }
 

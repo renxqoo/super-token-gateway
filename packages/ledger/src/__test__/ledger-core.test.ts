@@ -204,6 +204,100 @@ test("adaptive MicroBatchQueue flushes immediately when pending reaches maxBatch
   await queue.drain();
 });
 
+test("adaptive MicroBatchQueue with coalesceThreshold flushes immediately below threshold, coalesces up to maxBatch or waitMs at/above threshold, and drain flushes immediately", async () => {
+  const firstStarted = Promise.withResolvers<void>();
+  const releaseFirst = Promise.withResolvers<void>();
+  const batches: number[][] = [];
+  const queue = new MicroBatchQueue<number, number>(
+    async (items) => {
+      batches.push(items);
+      if (items[0] === 1) {
+        firstStarted.resolve();
+        await releaseFirst.promise;
+      }
+      return items;
+    },
+    6,
+    80,
+    1,
+    "adaptive",
+    3,
+  );
+
+  const p1 = queue.enqueue(1);
+  await firstStarted.promise;
+  const lowBatch = [queue.enqueue(2), queue.enqueue(3)];
+  releaseFirst.resolve();
+  const tLow = performance.now();
+  expect(await Promise.all([p1, ...lowBatch])).toEqual([1, 2, 3]);
+  expect(performance.now() - tLow).toBeLessThan(40);
+  expect(batches).toEqual([[1], [2, 3]]);
+
+  const holdStarted = Promise.withResolvers<void>();
+  const releaseHold = Promise.withResolvers<void>();
+  const batches2: number[][] = [];
+  const queue2 = new MicroBatchQueue<number, number>(
+    async (items) => {
+      batches2.push(items);
+      if (items[0] === 10) {
+        holdStarted.resolve();
+        await releaseHold.promise;
+      }
+      return items;
+    },
+    6,
+    60,
+    1,
+    "adaptive",
+    3,
+  );
+  const h1 = queue2.enqueue(10);
+  await holdStarted.promise;
+  const mid = [queue2.enqueue(11), queue2.enqueue(12), queue2.enqueue(13)];
+  releaseHold.resolve();
+  expect(await h1).toBe(10);
+  await Bun.sleep(10);
+  expect(batches2).toEqual([[10]]);
+  const tail = [queue2.enqueue(14), queue2.enqueue(15), queue2.enqueue(16)];
+  const tFull = performance.now();
+  expect(await Promise.all([...mid, ...tail])).toEqual([11, 12, 13, 14, 15, 16]);
+  expect(performance.now() - tFull).toBeLessThan(35);
+  expect(batches2).toEqual([[10], [11, 12, 13, 14, 15, 16]]);
+
+  const drainStarted = Promise.withResolvers<void>();
+  const releaseDrain = Promise.withResolvers<void>();
+  const batches3: number[][] = [];
+  const queue3 = new MicroBatchQueue<number, number>(
+    async (items) => {
+      batches3.push(items);
+      if (items[0] === 20) {
+        drainStarted.resolve();
+        await releaseDrain.promise;
+      }
+      return items;
+    },
+    6,
+    5_000,
+    1,
+    "adaptive",
+    3,
+  );
+  const d1 = queue3.enqueue(20);
+  await drainStarted.promise;
+  const dRest = [queue3.enqueue(21), queue3.enqueue(22), queue3.enqueue(23)];
+  releaseDrain.resolve();
+  expect(await d1).toBe(20);
+  await Bun.sleep(5);
+  expect(batches3).toEqual([[20]]);
+  const tDrain = performance.now();
+  await queue3.drain();
+  expect(performance.now() - tDrain).toBeLessThan(500);
+  expect(await Promise.all(dRest)).toEqual([21, 22, 23]);
+  expect(batches3).toEqual([[20], [21, 22, 23]]);
+  await queue.drain();
+  await queue2.drain();
+});
+
 test("calculateCompiledCostAtoms prices safe, large, fractional, and duration usage exactly", () => {
   const pricingInt: Pricing = {
     currency: "USD",

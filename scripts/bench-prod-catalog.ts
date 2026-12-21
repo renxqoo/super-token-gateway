@@ -13,6 +13,8 @@ export async function seedProductionBenchmarkCatalog({
   isMixed,
   billingAccountCount,
   webhookOverlapBytes,
+  keySpendLimitAtoms,
+  keySpendWindow,
 }: {
   internalPorts: number[];
   adminHeaders: { authorization: string; "content-type": string };
@@ -25,6 +27,8 @@ export async function seedProductionBenchmarkCatalog({
   isMixed: boolean;
   billingAccountCount: number;
   webhookOverlapBytes: number | null;
+  keySpendLimitAtoms?: string | undefined;
+  keySpendWindow?: "DAILY" | "MONTHLY" | "LIFETIME";
 }) {
   const callInternal = async (method: string, path: string, body?: unknown) => {
     const res = await fetch(`http://127.0.0.1:${internalPorts[0]}${path}`, {
@@ -213,6 +217,12 @@ export async function seedProductionBenchmarkCatalog({
     const k = await callInternal("PUT", "/internal/v1/api-keys", {
       billing_account_id: p.id,
       name: `k-${i}`,
+      ...(keySpendLimitAtoms !== undefined
+        ? {
+            spend_limit_atoms: keySpendLimitAtoms,
+            spend_limit_window: keySpendWindow ?? "DAILY",
+          }
+        : {}),
     });
     await callInternal("POST", `/internal/v1/wallets/${p.id}/credits`, {
       currency: "USD",

@@ -73,13 +73,20 @@ export function rateCardFromPriceVersion(price: PriceVersionRecord): RateCard {
   return card;
 }
 
+function freezeRates(rates: Pricing["rates"]): Pricing["rates"] {
+  for (const rate of Object.values(rates)) {
+    if (rate && typeof rate === "object" && !Object.isFrozen(rate)) Object.freeze(rate);
+  }
+  return Object.isFrozen(rates) ? rates : Object.freeze(rates);
+}
+
 function toPriceVersionRecord(row: typeof priceVersions.$inferSelect): PriceVersionRecord {
   return {
     id: row.id,
     side: row.side,
     currency: row.currency,
     basis: row.basis,
-    rates: row.rates,
+    rates: freezeRates(row.rates),
     ceilings: row.ceilings,
     ...(row.pricingSpec ? { pricing_spec: row.pricingSpec } : {}),
     source_digest: row.sourceDigest,

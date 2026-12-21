@@ -93,6 +93,8 @@ export function resolveWalCompression(raw: string | undefined): WalCompressionMo
   throw new Error("BENCH_WAL_COMPRESSION must be auto, off, pglz, lz4, or zstd");
 }
 
+export type KeySpendWindowMode = "DAILY" | "MONTHLY" | "LIFETIME";
+
 export type LedgerV5BenchOptions = {
   ledgerReservationMode: "strict" | "leased_fast";
   leasedFastMinHeadroomMultiplier: number;
@@ -100,6 +102,9 @@ export type LedgerV5BenchOptions = {
   requestLogMode: "sync" | "async" | "errors_only";
   idempotency: boolean;
   hotWalletShare: number;
+  keySpendLimitAtoms: string | undefined;
+  keySpendWindow: KeySpendWindowMode;
+  settlementLanes: 1 | 2 | 4 | undefined;
   gatewayEnv: Record<string, string>;
   optionsFields: {
     ledger_reservation_mode: "strict" | "leased_fast";
@@ -108,6 +113,9 @@ export type LedgerV5BenchOptions = {
     request_log_mode: "sync" | "async" | "errors_only";
     idempotency: boolean;
     hot_wallet_share: number;
+    key_spend_limit_atoms?: string;
+    key_spend_window?: KeySpendWindowMode;
+    settlement_lanes?: 1 | 2 | 4;
   };
 };
 
@@ -142,6 +150,24 @@ export function parseLedgerV5BenchEnv(
   if (!Number.isFinite(hotWalletShare) || hotWalletShare < 0 || hotWalletShare > 1) {
     throw new Error("BENCH_HOT_WALLET_SHARE must be a number between 0 and 1");
   }
+  const rawKeySpendLimit = env.BENCH_KEY_SPEND_LIMIT_ATOMS;
+  const keySpendLimitAtoms =
+    rawKeySpendLimit === undefined || rawKeySpendLimit === "" ? undefined : rawKeySpendLimit;
+  if (keySpendLimitAtoms !== undefined && !/^[1-9]\d{0,37}$/.test(keySpendLimitAtoms)) {
+    throw new Error("BENCH_KEY_SPEND_LIMIT_ATOMS must be a positive integer string");
+  }
+  const keySpendWindow = env.BENCH_KEY_SPEND_WINDOW ?? "DAILY";
+  if (keySpendWindow !== "DAILY" && keySpendWindow !== "MONTHLY" && keySpendWindow !== "LIFETIME") {
+    throw new Error("BENCH_KEY_SPEND_WINDOW must be DAILY, MONTHLY, or LIFETIME");
+  }
+  const rawLanes = env.BENCH_SETTLEMENT_LANES;
+  let settlementLanes: 1 | 2 | 4 | undefined;
+  if (rawLanes !== undefined && rawLanes !== "") {
+    if (rawLanes === "1") settlementLanes = 1;
+    else if (rawLanes === "2") settlementLanes = 2;
+    else if (rawLanes === "4") settlementLanes = 4;
+    else throw new Error("BENCH_SETTLEMENT_LANES must be 1, 2, or 4");
+  }
   return {
     ledgerReservationMode,
     leasedFastMinHeadroomMultiplier,
@@ -149,11 +175,17 @@ export function parseLedgerV5BenchEnv(
     requestLogMode,
     idempotency,
     hotWalletShare,
+    keySpendLimitAtoms,
+    keySpendWindow,
+    settlementLanes,
     gatewayEnv: {
       LEDGER_RESERVATION_MODE: ledgerReservationMode,
       LEASED_FAST_MIN_HEADROOM_MULTIPLIER: String(leasedFastMinHeadroomMultiplier),
       OUTBOX_COALESCING_MODE: outboxCoalescingMode,
       REQUEST_LOG_MODE: requestLogMode,
+      ...(settlementLanes !== undefined
+        ? { LEDGER_SETTLEMENT_LANES: String(settlementLanes) }
+        : {}),
     },
     optionsFields: {
       ledger_reservation_mode: ledgerReservationMode,
@@ -162,6 +194,10 @@ export function parseLedgerV5BenchEnv(
       request_log_mode: requestLogMode,
       idempotency,
       hot_wallet_share: hotWalletShare,
+      ...(keySpendLimitAtoms !== undefined
+        ? { key_spend_limit_atoms: keySpendLimitAtoms, key_spend_window: keySpendWindow }
+        : {}),
+      ...(settlementLanes !== undefined ? { settlement_lanes: settlementLanes } : {}),
     },
   };
 }
@@ -204,16 +240,52 @@ export async function queryLeaseFastPathSummary(db: SQL) {
   };
 }
 
+export async function countActiveLeases(db: SQL): Promise<number> {
+  const [row] = await db<{ n: number }[]>`
+    SELECT (
+      (SELECT count(*) FROM public.wallet_leases WHERE state = 'ACTIVE') +
+      (SELECT count(*) FROM public.supplier_leases WHERE state = 'ACTIVE') +
+      (SELECT count(*) FROM public.api_key_leases WHERE state = 'ACTIVE')
+    )::int AS n
+  `;
+  return row!.n;
+}
+
+export async function queryKeySpendReconciliation(db: SQL): Promise<{
+  key_spent_atoms: string;
+  charge_customer_atoms: string;
+  reconciled: boolean;
+}> {
+  const [row] = await db<{ key_spent: string; charge_atoms: string }[]>`
+    SELECT
+      coalesce((SELECT sum(spent_atoms) FROM public.api_keys), 0)::text AS key_spent,
+      coalesce((SELECT sum(customer_atoms) FROM public.billing_charges WHERE outcome = 'SETTLED'), 0)::text AS charge_atoms
+  `;
+  const keySpent = row?.key_spent ?? "0";
+  const chargeAtoms = row?.charge_atoms ?? "0";
+  return {
+    key_spent_atoms: keySpent,
+    charge_customer_atoms: chargeAtoms,
+    reconciled: keySpent === chargeAtoms,
+  };
+}
+
 export function countAckedOutboxItems(
   events: readonly { kind?: string; payload?: Record<string, unknown> }[],
 ): number {
   let total = 0;
   for (const ev of events) {
     if (ev.kind === "billing.settled_batch") {
-      const count = ev.payload?.count;
+      const rows = ev.payload?.rows;
       const items = ev.payload?.items;
-      const n = Number(count ?? (Array.isArray(items) ? items.length : 1));
-      total += Number.isFinite(n) && n > 0 ? Math.trunc(n) : 1;
+      const count = ev.payload?.count;
+      const derived = Array.isArray(rows)
+        ? rows.length
+        : Array.isArray(items)
+          ? items.length
+          : count;
+      const n = Number(derived ?? 1);
+      total += Number.isFinite(n) && n >= 0 ? Math.trunc(n) : 1;
     } else {
       total += 1;
     }

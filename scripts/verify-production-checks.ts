@@ -456,6 +456,9 @@ export async function verifyLeastPrivilegeDenials(
       data`SELECT public.prune_ledger_hot_tables(now(), now(), now(), 1)`,
       auditDb`SELECT public.prune_ledger_hot_tables(now(), now(), now(), 1)`,
       auditDb`SELECT public.open_settled_delivery_review(${crypto.randomUUID()}::uuid, '{"reason":"UNCONFIRMED"}'::jsonb)`,
+      data`SELECT public.drop_archived_billing_charges_month('2020-01-01'::date)`,
+      limitedWorker`SELECT public.drop_archived_billing_charges_month('2020-01-01'::date)`,
+      auditDb`SELECT public.drop_archived_billing_charges_month('2020-01-01'::date)`,
       emptyFastBatch(limitedWorker),
       emptyFastBatch(auditDb),
     ].map(async (query) => {

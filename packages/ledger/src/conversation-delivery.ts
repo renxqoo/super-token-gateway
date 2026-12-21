@@ -1,4 +1,5 @@
 import type { SQL } from "bun";
+import { normalizeChargeLotAllocations } from "./charge-lot-allocations.ts";
 import { reduceConversationReservation } from "./conversation-reservation.ts";
 import type { ChargeLotAllocation, DeliveryReview } from "./types.ts";
 import type { DeliveryWrite } from "./types-reconciliation.ts";
@@ -118,19 +119,26 @@ export async function recordSettledDeliveryReviewTombstone(
       model: string;
       usage_digest: string;
       customer_atoms: string;
+      funded_atoms: string;
+      primary_lot_id: string | null;
       lot_allocations: ChargeLotAllocation[];
       created_at: Date;
     }[]
   >`
     SELECT request_id::text, billing_account_id::text, wallet_id::text, api_key_id::text,
       pricing_override_id::text, discount_numerator::text, discount_denominator::text,
-      operation, model, usage_digest, customer_atoms::text, lot_allocations, created_at
+      operation, model, usage_digest, customer_atoms::text, funded_atoms::text,
+      primary_lot_id::text, lot_allocations, created_at
     FROM public.billing_charges
     WHERE request_id = ${requestId}::uuid
     LIMIT 1
   `;
   if (!charge) return false;
-  const lotAllocations = (charge.lot_allocations ?? []).map((entry) => ({
+  const lotAllocations = normalizeChargeLotAllocations(
+    charge.lot_allocations,
+    charge.primary_lot_id,
+    charge.funded_atoms,
+  ).map((entry) => ({
     lot_id: entry.lot_id,
     amount_atoms: entry.amount_atoms,
   }));

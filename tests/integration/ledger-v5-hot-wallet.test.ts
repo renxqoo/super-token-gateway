@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import type { SQL } from "bun";
 import { SERVICE_POINTS } from "@gateway/kernel";
-import { createLedgerEngine, type AcquireHoldInput } from "@gateway/ledger";
+import { createLedgerEngine, createLedgerQueries, type AcquireHoldInput } from "@gateway/ledger";
 import { seedFixture, withLedgerDb } from "./ledger-fixture.ts";
 
 const CONSERVATION_CLEAN = {
@@ -510,11 +510,26 @@ test("double-buffered proactive refill acquires a replacement lease while old ho
       expect(secondLeaseRow?.state).toBe("ACTIVE");
       expect(BigInt(secondLeaseRow?.spent_atoms ?? "0")).toBeGreaterThanOrEqual(15_000n);
 
-      const chargeJournals = await db<{ request_id: string; customer_journal_id: string }[]>`
-        SELECT request_id::text, customer_journal_id::text
+      const chargeJournals = await db<
+        {
+          request_id: string;
+          customer_journal_id: string;
+          primary_lot_id: string | null;
+          lot_allocations: unknown[];
+        }[]
+      >`
+        SELECT request_id::text, customer_journal_id::text, primary_lot_id::text, lot_allocations
         FROM public.billing_charges
         WHERE request_id = ANY(${[...inFlightOld, ...inFlightNew].map((h) => h.requestId)}::uuid[])
       `;
+      for (const row of chargeJournals) {
+        expect(row.primary_lot_id).toBe(credit.lot_id);
+        expect(row.lot_allocations).toEqual([]);
+      }
+      const queries = createLedgerQueries(db);
+      expect(
+        (await queries.getRequestBilling(inFlightOld[0]!.requestId)).charge?.lotAllocations,
+      ).toEqual([{ lot_id: credit.lot_id, amount_atoms: "1000", refunded_atoms: "0" }]);
       const oldJournals = new Set(
         inFlightOld.map(
           (h) => chargeJournals.find((c) => c.request_id === h.requestId)!.customer_journal_id,
@@ -689,21 +704,39 @@ test("SERVICE_POINTS wallets never acquire wallet leases for idempotent or non-i
         ),
       ).toMatchObject({ ok: true, customer_atoms: "100" });
 
+      const queries = createLedgerQueries(db);
       const [firstCharge] = await db<
-        { lot_allocations: { lot_id: string; amount_atoms: string; refunded_atoms: string }[] }[]
+        {
+          primary_lot_id: string | null;
+          lot_allocations: { lot_id: string; amount_atoms: string; refunded_atoms: string }[];
+        }[]
       >`
-        SELECT lot_allocations FROM public.billing_charges WHERE request_id = ${idemReq.requestId}::uuid
+        SELECT primary_lot_id::text, lot_allocations FROM public.billing_charges WHERE request_id = ${idemReq.requestId}::uuid
       `;
+      expect(firstCharge?.primary_lot_id).toBeNull();
       expect(firstCharge?.lot_allocations).toEqual([
+        { lot_id: grant.lot_id, amount_atoms: "100", refunded_atoms: "0" },
+      ]);
+      expect((await queries.getRequestBilling(idemReq.requestId)).charge?.lotAllocations).toEqual([
         { lot_id: grant.lot_id, amount_atoms: "100", refunded_atoms: "0" },
       ]);
 
       const [secondCharge] = await db<
-        { lot_allocations: { lot_id: string; amount_atoms: string; refunded_atoms: string }[] }[]
+        {
+          primary_lot_id: string | null;
+          lot_allocations: { lot_id: string; amount_atoms: string; refunded_atoms: string }[];
+        }[]
       >`
-        SELECT lot_allocations FROM public.billing_charges WHERE request_id = ${nonIdemReq.requestId}::uuid
+        SELECT primary_lot_id::text, lot_allocations FROM public.billing_charges WHERE request_id = ${nonIdemReq.requestId}::uuid
       `;
+      expect(secondCharge?.primary_lot_id).toBeNull();
       expect(secondCharge?.lot_allocations).toEqual([
+        { lot_id: grant.lot_id, amount_atoms: "50", refunded_atoms: "0" },
+        { lot_id: cash.lot_id, amount_atoms: "50", refunded_atoms: "0" },
+      ]);
+      expect(
+        (await queries.getRequestBilling(nonIdemReq.requestId)).charge?.lotAllocations,
+      ).toEqual([
         { lot_id: grant.lot_id, amount_atoms: "50", refunded_atoms: "0" },
         { lot_id: cash.lot_id, amount_atoms: "50", refunded_atoms: "0" },
       ]);

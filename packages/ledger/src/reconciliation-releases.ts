@@ -1,5 +1,5 @@
 import type { SQL } from "bun";
-import { notifyHoldRelease, releaseHoldInTx } from "./hold-transitions.ts";
+import { notifyHoldRelease, releaseHoldInTx } from "./hold-release.ts";
 import { HoldFundingError } from "./leases.ts";
 import { isTransientPgConcurrencyError } from "./funds.ts";
 import type { LeaseManager } from "./lease-manager.ts";

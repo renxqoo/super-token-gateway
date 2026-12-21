@@ -28,7 +28,7 @@ import type {
 } from "./types.ts";
 import { hasPricingSpec, rateCardFromPriceVersion } from "./catalog-pricing.ts";
 import { parseAtoms, withPgConcurrencyRetry } from "./funds.ts";
-import { notifyHoldRelease, releaseHoldInTx } from "./hold-transitions.ts";
+import { notifyHoldRelease, releaseHoldInTx } from "./hold-release.ts";
 import { hasBlockingReconciliationReceipt } from "./settlement-direct-state.ts";
 import { samePriceVersion } from "./settlement-pricing.ts";
 import { applyReviewedSettlement } from "./settlement-dispatch.ts";
@@ -558,9 +558,9 @@ export function createReconciliation(
         notifyHoldRelease(notifyDetachedLocal, input.request_id, settled.release);
       } else if (settled.kind === "settle") {
         for (const d of settled.detached) {
-          notifyDetachedLocal(d.requestId, d.wlId, d.heldCust, d.slId, d.supAtoms);
+          notifyDetachedLocal(d.requestId, d.wlId, d.heldCust, d.slId, d.supAtoms, d.klId);
         }
-        notifyDetachedLocal(input.request_id, null, 0n, null, 0n);
+        notifyDetachedLocal(input.request_id, null, 0n, null, 0n, null);
       }
       return { replayed: settled.kind === "replay", state: settled.state };
     },

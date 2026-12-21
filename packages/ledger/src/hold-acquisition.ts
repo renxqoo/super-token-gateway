@@ -13,8 +13,8 @@ import {
   parseAtoms,
   postgresState,
   riskBudgetRefusal,
-  SETTLEMENT_LANES,
   walletLane,
+  type SettlementLanes,
 } from "./funds.ts";
 
 export function createHoldAcquirer(
@@ -24,6 +24,7 @@ export function createHoldAcquirer(
   batchWindowMs: number,
   maxBatchSize: number,
   maxBatchConcurrency: number,
+  settlementLanes: SettlementLanes = leases.settlementLanes,
 ) {
   const restoreWalletReservation = (item: FastHoldRequest) => {
     if (item.walletLease.inFlightHolds > 0) item.walletLease.inFlightHolds--;
@@ -41,9 +42,19 @@ export function createHoldAcquirer(
         ? item.supplierLease.burnedAtoms - item.supplierAtoms
         : 0n;
   };
+  const restoreApiKeyReservation = (item: FastHoldRequest) => {
+    if (!item.apiKeyLease) return;
+    if (item.apiKeyLease.inFlightHolds > 0) item.apiKeyLease.inFlightHolds--;
+    item.apiKeyLease.freeInMemory += item.customerAtoms;
+    item.apiKeyLease.burnedAtoms =
+      item.apiKeyLease.burnedAtoms >= item.customerAtoms
+        ? item.apiKeyLease.burnedAtoms - item.customerAtoms
+        : 0n;
+  };
   const restorePendingReservation = (item: FastHoldRequest) => {
     restoreWalletReservation(item);
     restoreSupplierReservation(item);
+    restoreApiKeyReservation(item);
   };
   function admission(input: AcquireHoldInput, reserved?: FastHoldRequest) {
     if (!input.admission) return undefined;
@@ -68,15 +79,19 @@ export function createHoldAcquirer(
     const retireLeases = (item: FastHoldRequest) => {
       if (item.walletLease.inFlightHolds > 0) item.walletLease.inFlightHolds--;
       if (item.supplierLease.inFlightHolds > 0) item.supplierLease.inFlightHolds--;
+      if (item.apiKeyLease && item.apiKeyLease.inFlightHolds > 0) item.apiKeyLease.inFlightHolds--;
       leases.retireWalletLease(item.walletLease);
       leases.retireSupplierLease(item.supplierLease);
+      if (item.apiKeyLease) leases.retireApiKeyLease(item.apiKeyLease);
     };
     let admitted: Set<string>;
     const requiresTransactional = new Set<string>();
+    const spendLimitedTransactional = new Set<string>();
     const acquire = async (eligible: FastHoldRequest[]) => {
       const n = eligible.length;
       const wlSet = new Set<string>();
       const slSet = new Set<string>();
+      const klSet = new Set<string>();
       const keySet = new Set<string>();
       const requestIds: string[] = [];
       const conversationIds: string[] = [];
@@ -93,6 +108,7 @@ export function createHoldAcquirer(
       const supplierHolds: string[] = [];
       const itemWalletLeaseIds: string[] = [];
       const itemSupplierLeaseIds: string[] = [];
+      const itemApiKeyLeaseIds: (string | null)[] = [];
       const expiresAts: string[] = [];
       const idempotencyKeys: (string | null)[] = [];
       for (let i = 0; i < n; i++) {
@@ -100,9 +116,11 @@ export function createHoldAcquirer(
         const inp = x.input;
         const wlId = x.walletLease.leaseId;
         const slId = x.supplierLease.leaseId;
+        const klId = x.apiKeyLease?.leaseId ?? null;
         wlSet.add(wlId);
         slSet.add(slId);
-        if (inp.api_key_id) keySet.add(inp.api_key_id.toLowerCase());
+        if (klId) klSet.add(klId);
+        if (inp.api_key_id && klId === null) keySet.add(inp.api_key_id.toLowerCase());
         requestIds.push(inp.request_id);
         if (x.attempt.usage_authorization?.conversation_v1) conversationIds.push(inp.request_id);
         billingAccountIds.push(inp.billing_account_id);
@@ -118,11 +136,13 @@ export function createHoldAcquirer(
         supplierHolds.push(JSON.stringify([x.attempt]));
         itemWalletLeaseIds.push(wlId);
         itemSupplierLeaseIds.push(slId);
+        itemApiKeyLeaseIds.push(klId);
         expiresAts.push(inp.expires_at);
         idempotencyKeys.push(inp.idempotency_key);
       }
       const uniqueWalletLeaseIds = [...wlSet];
       const uniqueSupplierLeaseIds = [...slSet];
+      const uniqueApiKeyLeaseIds = [...klSet];
       const insert = db`public.acquire_leased_holds(
           ${leases.nodeId},
           ${uniqueWalletLeaseIds}::uuid[],
@@ -142,9 +162,15 @@ export function createHoldAcquirer(
           ${itemWalletLeaseIds}::uuid[],
           ${itemSupplierLeaseIds}::uuid[],
           ${expiresAts}::timestamptz[],
-          ${idempotencyKeys}::text[]
+          ${idempotencyKeys}::text[],
+          ${uniqueApiKeyLeaseIds}::uuid[],
+          ${itemApiKeyLeaseIds}::uuid[]
         )`;
-      type BatchAdmission = { admitted: string[] | null; transactional?: string[] };
+      type BatchAdmission = {
+        admitted: string[] | null;
+        transactional?: string[];
+        spend_limited?: string[];
+      };
       const sortedKeys = [...keySet].sort();
       const lockedKeys = sortedKeys.length
         ? db`
@@ -162,19 +188,11 @@ export function createHoldAcquirer(
       const [row] = await db<BatchAdmission[]>`
             WITH locked_keys AS MATERIALIZED (
               ${lockedKeys}
-            ), checked AS MATERIALIZED (
-              SELECT ARRAY(
-                SELECT item.request_id
-                FROM unnest(${requestIds}::uuid[], ${apiKeyIds}::uuid[], ${billingAccountIds}::uuid[], ${walletIds}::uuid[])
-                  AS item(request_id, key_id, billing_account_id, wallet_id)
-                LEFT JOIN locked_keys k ON k.id = item.key_id
-                LEFT JOIN LATERAL (
-                  SELECT e0.billing_account_id
-                  FROM public.enterprise_accounts e0
-                  WHERE e0.billing_account_id = item.billing_account_id
-                  LIMIT 1
-                ) e ON true
-                WHERE e.billing_account_id IS NOT NULL
+            ), inspected AS MATERIALIZED (
+              SELECT
+                item.request_id,
+                (
+                  e.billing_account_id IS NOT NULL
                   ${
                     conversationIds.length
                       ? db`OR (item.request_id = ANY(${conversationIds}::uuid[])
@@ -182,17 +200,45 @@ export function createHoldAcquirer(
                       : db``
                   }
                   OR (
-                  item.key_id IS NOT NULL
-                  AND (k.billing_account_id IS DISTINCT FROM item.billing_account_id OR k.spend_limit_atoms IS NOT NULL)
-                )
-              ) AS transactional
+                    item.key_id IS NOT NULL
+                    AND item.api_key_lease_id IS NULL
+                    AND (k.billing_account_id IS DISTINCT FROM item.billing_account_id OR k.spend_limit_atoms IS NOT NULL)
+                  )
+                ) AS needs_tx,
+                (
+                  e.billing_account_id IS NULL
+                  AND item.key_id IS NOT NULL
+                  AND item.api_key_lease_id IS NULL
+                  AND k.billing_account_id = item.billing_account_id
+                  AND k.spend_limit_atoms IS NOT NULL
+                ) AS spend_limited
+              FROM unnest(
+                ${requestIds}::uuid[],
+                ${apiKeyIds}::uuid[],
+                ${billingAccountIds}::uuid[],
+                ${walletIds}::uuid[],
+                ${itemApiKeyLeaseIds}::uuid[]
+              ) AS item(request_id, key_id, billing_account_id, wallet_id, api_key_lease_id)
+              LEFT JOIN locked_keys k ON k.id = item.key_id AND item.api_key_lease_id IS NULL
+              LEFT JOIN LATERAL (
+                SELECT e0.billing_account_id
+                FROM public.enterprise_accounts e0
+                WHERE e0.billing_account_id = item.billing_account_id
+                LIMIT 1
+              ) e ON true
+            ), checked AS MATERIALIZED (
+              SELECT
+                COALESCE(array_agg(request_id) FILTER (WHERE needs_tx), '{}'::uuid[]) AS transactional,
+                COALESCE(array_agg(request_id) FILTER (WHERE spend_limited), '{}'::uuid[]) AS spend_limited
+              FROM inspected
             )
-            SELECT transactional, CASE WHEN cardinality(transactional) = 0 THEN ${insert} END AS admitted
+            SELECT transactional, spend_limited, CASE WHEN cardinality(transactional) = 0 THEN ${insert} END AS admitted
             FROM checked
           `;
       return {
         admitted: new Set(row?.admitted ?? []),
         transactional: row?.transactional ?? [],
+        spendLimited: row?.spend_limited ?? [],
       };
     };
     const seenReqIds = new Set<string>();
@@ -218,12 +264,14 @@ export function createHoldAcquirer(
       const result = await acquire(uniqueItems);
       admitted = new Set([...result.admitted].map((id) => id.toLowerCase()));
       for (const id of result.transactional) requiresTransactional.add(id.toLowerCase());
+      for (const id of result.spendLimited) spendLimitedTransactional.add(id.toLowerCase());
       if (requiresTransactional.size > 0 && requiresTransactional.size < uniqueItems.length) {
         const eligible = uniqueItems.filter(
           ({ input }) => !requiresTransactional.has(input.request_id.toLowerCase()),
         );
         const retryResult = await acquire(eligible);
         admitted = new Set([...retryResult.admitted].map((id) => id.toLowerCase()));
+        for (const id of retryResult.spendLimited) spendLimitedTransactional.add(id.toLowerCase());
         if (retryResult.transactional.length > 0) {
           for (const { input } of eligible)
             requiresTransactional.add(input.request_id.toLowerCase());
@@ -259,12 +307,14 @@ export function createHoldAcquirer(
 
     const admittedWalletLeases = new Set<string>();
     const admittedSupplierLeases = new Set<string>();
+    const admittedApiKeyLeases = new Set<string>();
     for (let i = 0; i < items.length; i++) {
       if (duplicateReqIndices.has(i)) continue;
       const x = items[i]!;
       if (admitted.has(x.input.request_id.toLowerCase())) {
         admittedWalletLeases.add(x.walletLease.leaseId);
         admittedSupplierLeases.add(x.supplierLease.leaseId);
+        if (x.apiKeyLease) admittedApiKeyLeases.add(x.apiKeyLease.leaseId);
       }
     }
 
@@ -282,10 +332,12 @@ export function createHoldAcquirer(
       if (!admitted.delete(reqKey)) {
         if (requiresTransactional.has(reqKey)) {
           if (!x.attempt.usage_authorization?.conversation_v1) {
+            const isSpendLimited = spendLimitedTransactional.has(reqKey);
             fast.recordAccountEligibility(
               x.input.billing_account_id,
               x.input.api_key_id ?? null,
-              false,
+              isSpendLimited,
+              isSpendLimited,
             );
           }
           restorePendingReservation(x);
@@ -294,9 +346,10 @@ export function createHoldAcquirer(
           restorePendingReservation(x);
           const wlAdmitted = admittedWalletLeases.has(x.walletLease.leaseId);
           const slAdmitted = admittedSupplierLeases.has(x.supplierLease.leaseId);
+          const klAdmitted = !x.apiKeyLease || admittedApiKeyLeases.has(x.apiKeyLease.leaseId);
           const fallback = enqueueTransactional(x.input);
           out[i] =
-            !wlAdmitted || !slAdmitted
+            !wlAdmitted || !slAdmitted || !klAdmitted
               ? trackPending(
                   fallback.then(
                     (res) => {
@@ -306,12 +359,14 @@ export function createHoldAcquirer(
                       if (!isIdemHit) {
                         if (!wlAdmitted) leases.retireWalletLease(x.walletLease);
                         if (!slAdmitted) leases.retireSupplierLease(x.supplierLease);
+                        if (!klAdmitted && x.apiKeyLease) leases.retireApiKeyLease(x.apiKeyLease);
                       }
                       return res;
                     },
                     (err) => {
                       if (!wlAdmitted) leases.retireWalletLease(x.walletLease);
                       if (!slAdmitted) leases.retireSupplierLease(x.supplierLease);
+                      if (!klAdmitted && x.apiKeyLease) leases.retireApiKeyLease(x.apiKeyLease);
                       throw err;
                     },
                   ),
@@ -320,7 +375,12 @@ export function createHoldAcquirer(
         }
         continue;
       }
-      fast.recordAccountEligibility(x.input.billing_account_id, x.input.api_key_id ?? null, true);
+      fast.recordAccountEligibility(
+        x.input.billing_account_id,
+        x.input.api_key_id ?? null,
+        true,
+        Boolean(x.apiKeyLease),
+      );
       if (leases.holdAccountById(x.input.request_id) !== undefined) {
         restorePendingReservation(x);
         out[i] = routeTrackedDuplicate(x.input);
@@ -330,6 +390,7 @@ export function createHoldAcquirer(
         requestId: x.input.request_id,
         walletLeaseId: x.walletLease.leaseId,
         supplierLeaseId: x.supplierLease.leaseId,
+        apiKeyLeaseId: x.apiKeyLease?.leaseId ?? null,
         walletId: x.walletLease.walletId,
         billingAccountId: x.input.billing_account_id,
         apiKeyId: x.input.api_key_id ?? null,
@@ -358,7 +419,7 @@ export function createHoldAcquirer(
   }
 
   const contendedQueue = new MicroBatchQueue(
-    createTransactionalHoldBatch(db, leases, undefined, fast.enabled),
+    createTransactionalHoldBatch(db, leases, undefined, fast.enabled, settlementLanes),
     1,
     batchWindowMs,
     maxBatchConcurrency,
@@ -375,6 +436,7 @@ export function createHoldAcquirer(
       leases,
       (input) => contendedQueue.enqueue(input, admission(input)),
       fast.enabled,
+      settlementLanes,
     ),
     maxBatchSize,
     batchWindowMs,
@@ -387,12 +449,14 @@ export function createHoldAcquirer(
       leases,
       (input) => retryBatches.enqueue(input, admission(input)),
       fast.enabled,
+      settlementLanes,
     ),
     maxBatchSize,
     batchWindowMs,
+    settlementLanes,
   );
   const fastHoldQueues = Array.from(
-    { length: SETTLEMENT_LANES },
+    { length: settlementLanes },
     () =>
       new MicroBatchQueue(
         (items: FastHoldRequest[]) => runFastHoldBatch(items),
@@ -438,19 +502,30 @@ export function createHoldAcquirer(
 
   function enqueueTransactional(input: AcquireHoldInput): Promise<AcquireHoldResult> {
     const queue = acquireQueues.forAccount(input.billing_account_id);
-    const closingReclaim = leases.reclaimIdleWalletLease(
+    const apiKeyId = input.api_key_id ?? null;
+    const closingWalletReclaim = leases.reclaimIdleWalletLease(
       input.billing_account_id,
       input.currency,
       false,
     );
-    const hasIdleActive = leases.hasIdleActiveWalletLease(input.billing_account_id, input.currency);
-    if (!closingReclaim && !hasIdleActive) {
+    const closingKeyReclaim = apiKeyId ? leases.reclaimIdleApiKeyLease(apiKeyId, false) : null;
+    const hasIdleActiveWallet = leases.hasIdleActiveWalletLease(
+      input.billing_account_id,
+      input.currency,
+    );
+    const hasIdleActiveKey = apiKeyId ? leases.hasIdleApiKeyLease(apiKeyId) : false;
+    if (!closingWalletReclaim && !closingKeyReclaim && !hasIdleActiveWallet && !hasIdleActiveKey) {
       return queue.enqueue(input, admission(input));
     }
     return trackPending(
       (async () => {
-        if (closingReclaim) await closingReclaim;
-        if (!leases.hasIdleActiveWalletLease(input.billing_account_id, input.currency)) {
+        if (closingWalletReclaim || closingKeyReclaim) {
+          await Promise.all([closingWalletReclaim, closingKeyReclaim]);
+        }
+        if (
+          !leases.hasIdleActiveWalletLease(input.billing_account_id, input.currency) &&
+          !(apiKeyId && leases.hasIdleApiKeyLease(apiKeyId))
+        ) {
           return queue.enqueue(input, admission(input));
         }
         const strippedClamp = input.clamp_to_budget !== undefined;
@@ -462,13 +537,18 @@ export function createHoldAcquirer(
           : input;
         const first = await queue.enqueue(firstInput, admission(firstInput));
         if (!isBudgetShortfall(first)) return first;
-        const reclaimed = leases.reclaimIdleWalletLease(
+        const reclaimedWallet = leases.reclaimIdleWalletLease(
           input.billing_account_id,
           input.currency,
           true,
         );
-        if (reclaimed) await reclaimed;
-        if (reclaimed || strippedClamp) {
+        const reclaimedKey = apiKeyId
+          ? leases.reclaimIdleApiKeyLease(apiKeyId, true, undefined, true)
+          : null;
+        if (reclaimedWallet || reclaimedKey) {
+          await Promise.all([reclaimedWallet, reclaimedKey]);
+        }
+        if (reclaimedWallet || reclaimedKey || strippedClamp) {
           return queue.enqueue(input, admission(input));
         }
         return first;
@@ -503,6 +583,7 @@ export function createHoldAcquirer(
       requestId: x.input.request_id,
       walletLeaseId: x.walletLease.leaseId,
       supplierLeaseId: x.supplierLease.leaseId,
+      apiKeyLeaseId: x.apiKeyLease?.leaseId ?? null,
       walletId: x.walletLease.walletId,
       billingAccountId: x.input.billing_account_id,
       apiKeyId: x.input.api_key_id ?? null,
@@ -534,7 +615,11 @@ export function createHoldAcquirer(
     const { input } = reserved;
     let eligible = false;
     try {
-      eligible = await fast.verifyEligibility(input.billing_account_id, input.api_key_id ?? null);
+      eligible = await fast.verifyEligibility(
+        input.billing_account_id,
+        input.api_key_id ?? null,
+        Boolean(reserved.apiKeyLease),
+      );
     } catch {
       eligible = false;
     }
@@ -562,11 +647,16 @@ export function createHoldAcquirer(
       nowMs + 1000 < reserved.walletLease.expiresAtMs &&
       nowMs + 1000 < reserved.supplierLease.expiresAtMs &&
       (reserved.walletLease.earliestLotExpiresAtMs === null ||
-        nowMs + 1000 < reserved.walletLease.earliestLotExpiresAtMs)
+        nowMs + 1000 < reserved.walletLease.earliestLotExpiresAtMs) &&
+      (!reserved.apiKeyLease ||
+        (!reserved.apiKeyLease.closing &&
+          nowMs + 1000 < reserved.apiKeyLease.expiresAtMs &&
+          (reserved.apiKeyLease.windowExpiresAtMs === null ||
+            nowMs + 1000 < reserved.apiKeyLease.windowExpiresAtMs)))
     ) {
       return admitUnmaterialized(reserved);
     }
-    return fastHoldQueues[walletLane(input.billing_account_id)]!.enqueue(
+    return fastHoldQueues[walletLane(input.billing_account_id, settlementLanes)]!.enqueue(
       reserved,
       admission(input, reserved),
     );
@@ -618,12 +708,18 @@ export function createHoldAcquirer(
         const customerAtoms = parseAtoms(input.customer_atoms);
         const supplierAtoms = parseAtoms(input.supplier_atoms);
         if (customerAtoms !== null && supplierAtoms !== null) {
-          const reserved = leases.reserveHold(input, customerAtoms, supplierAtoms);
+          const reserved = leases.reserveHold(
+            input,
+            customerAtoms,
+            supplierAtoms,
+            fast.isKeySpendLimited(input.billing_account_id, input.api_key_id ?? null),
+          );
           if (reserved) {
             if (fast.isRequestShapeEligible(input, reserved)) {
               const cached = fast.checkCachedEligibilitySync(
                 input.billing_account_id,
                 input.api_key_id ?? null,
+                Boolean(reserved.apiKeyLease),
               );
               if (cached === true) return Promise.resolve(admitUnmaterialized(reserved));
               if (cached === null) {
@@ -634,7 +730,7 @@ export function createHoldAcquirer(
             }
             return trackInFlightFast(
               reqKey,
-              fastHoldQueues[walletLane(input.billing_account_id)]!.enqueue(
+              fastHoldQueues[walletLane(input.billing_account_id, settlementLanes)]!.enqueue(
                 reserved,
                 admission(input, reserved),
               ),

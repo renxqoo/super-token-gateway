@@ -1,5 +1,5 @@
 import type { SQL } from "bun";
-import { SETTLEMENT_LANES, walletLane } from "./funds.ts";
+import { SETTLEMENT_LANES, walletLane, type SettlementLanes } from "./funds.ts";
 import { MicroBatchQueue } from "./micro-batch.ts";
 
 const MAX_TRACKED_ACCOUNTS = 4096;
@@ -25,6 +25,7 @@ export function createWalletBatches<
   execute: (items: I[]) => Promise<(O | PromiseLike<O>)[]>,
   maxBatchSize: number,
   batchWindowMs: number,
+  settlementLanes: SettlementLanes = SETTLEMENT_LANES,
 ) {
   const recent = new Map<string, { last: number; requests: Set<string> }>();
   function dispatch(items: I[]) {
@@ -42,7 +43,7 @@ export function createWalletBatches<
     return execute(items);
   }
   const queues = Array.from(
-    { length: SETTLEMENT_LANES * 2 },
+    { length: settlementLanes * 2 },
     () => new MicroBatchQueue(dispatch, maxBatchSize, batchWindowMs, 1, "adaptive"),
   );
   return {
@@ -55,7 +56,7 @@ export function createWalletBatches<
         recent.delete(id);
         recent.set(id, hit);
       }
-      return queues[walletLane(id) + (busy ? SETTLEMENT_LANES : 0)]!;
+      return queues[walletLane(id, settlementLanes) + (busy ? settlementLanes : 0)]!;
     },
     async drain() {
       await Promise.all(queues.map((queue) => queue.drain()));

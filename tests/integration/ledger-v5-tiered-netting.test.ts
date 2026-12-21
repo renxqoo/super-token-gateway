@@ -14,6 +14,7 @@ import {
   createPublicRequestLogging,
   publicRequestLog,
 } from "../../apps/gateway/src/inference-request-log.ts";
+import { expandIncomingOutboxEvents } from "../../apps/console-api/src/outbox-batch.ts";
 import { walletLane } from "../../packages/ledger/src/funds.ts";
 import { seedFixture, withLedgerDb } from "./ledger-fixture.ts";
 
@@ -625,22 +626,22 @@ test("OUTBOX_COALESCING_MODE=batch emits one billing.settled_batch per shard mat
       );
       expect(settled.every((r) => r.ok && !r.replayed)).toBe(true);
 
-      type BatchItem = {
-        charge_id: string;
-        request_id: string;
-        billing_account_id: string;
-        customer_atoms: string;
-        supplier_cost_atoms: string;
-        outcome: string;
-      };
       const events = await db<
         {
+          seq: string;
+          event_id: string;
           shard: number;
           kind: string;
           request_id: string | null;
-          payload: { version: number; count: number; items: BatchItem[] };
+          billing_account_id: string | null;
+          payload: {
+            version: number;
+            count: number;
+            dict: Record<string, unknown[]>;
+            rows: unknown[][];
+          };
         }[]
-      >`SELECT shard::int AS shard, kind, request_id::text, payload FROM public.outbox_events ORDER BY seq ASC`;
+      >`SELECT seq::text, event_id::text, shard::int AS shard, kind, request_id::text, billing_account_id::text, payload FROM public.outbox_events ORDER BY seq ASC`;
       expect(events.length).toBeGreaterThanOrEqual(2);
       expect(events.every((e) => e.kind === "billing.settled_batch" && e.request_id === null)).toBe(
         true,
@@ -648,12 +649,15 @@ test("OUTBOX_COALESCING_MODE=batch emits one billing.settled_batch per shard mat
       const shardsSeen = new Set(events.map((e) => e.shard));
       expect(shardsSeen.has(shard1)).toBe(true);
       expect(shardsSeen.has(shard2)).toBe(true);
+      for (const e of events) {
+        expect(e.payload.version).toBe(2);
+        expect(e.payload.count).toBe(e.payload.rows.length);
+        expect(Array.isArray(e.payload.dict.accounts) && Array.isArray(e.payload.dict.usages)).toBe(
+          true,
+        );
+      }
 
-      const expanded = events.flatMap((e) => {
-        expect(e.payload.version).toBe(1);
-        expect(e.payload.count).toBe(e.payload.items.length);
-        return e.payload.items;
-      });
+      const expanded = expandIncomingOutboxEvents(events);
       expect(expanded).toHaveLength(4);
 
       const dbCharges = await db<
@@ -668,11 +672,15 @@ test("OUTBOX_COALESCING_MODE=batch emits one billing.settled_batch per shard mat
       >`SELECT id::text, request_id::text, billing_account_id::text, customer_atoms::text, supplier_cost_atoms::text, outcome FROM public.billing_charges WHERE request_id = ANY(${holds.map((h) => h.requestId)}::uuid[])`;
       expect(dbCharges).toHaveLength(4);
       for (const ch of dbCharges) {
-        expect(expanded.find((x) => x.request_id === ch.request_id)).toMatchObject({
+        const match = expanded.find((x) => x.request_id === ch.request_id);
+        expect(match?.kind).toBe("billing.settled");
+        expect(match?.payload).toMatchObject({
           charge_id: ch.id,
           request_id: ch.request_id,
           billing_account_id: ch.billing_account_id,
           customer_atoms: ch.customer_atoms,
+          funded_atoms: ch.customer_atoms,
+          debt_atoms: "0",
           supplier_cost_atoms: ch.supplier_cost_atoms,
           outcome: ch.outcome,
         });

@@ -42,7 +42,7 @@ export async function reduceConversationReservation(tx: SQL, requestId: string) 
       AND h.delivery_write->'missing_dimensions'='["cached_input_tokens"]'::jsonb
       AND h.delivery_write->>'original_held_atoms'=h.held_atoms::text
       AND h.delivery_write->>'leased'='false'
-      AND h.wallet_lease_id IS NULL AND h.supplier_lease_id IS NULL
+      AND h.wallet_lease_id IS NULL AND h.supplier_lease_id IS NULL AND h.api_key_lease_id IS NULL
       AND h.credit_atoms=0 AND h.enterprise_member_id IS NULL
       AND h.key_reserved_atoms IN (0,h.held_atoms)
       AND jsonb_array_length(h.supplier_holds)=1

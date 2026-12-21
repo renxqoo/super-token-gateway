@@ -25,6 +25,7 @@ import {
   walletBacksSharedReservation,
 } from "./leases.ts";
 import {
+  fastUuid,
   sha256Hex,
   computeFreezeReason,
   lotEligible,
@@ -53,9 +54,11 @@ export async function applyDirectSettlements(
   results: CommitTerminalResult[],
   lockAccounts: boolean,
   deferred?: Map<number, CellTarget>,
+  db?: SQL,
 ): Promise<DetachedHold[]> {
   const detachedNotifications: DetachedHold[] = [];
   const {
+    keyLeaseSchema,
     holdsByReq,
     selectedAttempts,
     reconciliationConflicts,
@@ -71,6 +74,7 @@ export async function applyDirectSettlements(
     supplierRoots,
   } = await loadDirectSettlementState({
     tx,
+    ...(db ? { db } : {}),
     entries: directEntries,
     lockAccounts,
   });
@@ -240,7 +244,8 @@ export async function applyDirectSettlements(
       };
       continue;
     }
-    if (hold.wallet_lease_id || hold.supplier_lease_id) {
+    let detachedApiKeyLeaseId: string | null = null;
+    if (hold.wallet_lease_id || hold.supplier_lease_id || hold.api_key_lease_id) {
       const detachment = await detachHoldFromLeaseTx(tx, hold, {
         walletFunding: { wallet, lotsById, sharedReserves: sharedReserves ?? null },
         backedSupplierCells: backedCells,
@@ -257,12 +262,16 @@ export async function applyDirectSettlements(
         continue;
       }
       hold.lot_allocations = detachment.lot_allocations;
+      hold.key_reserved_atoms = detachment.key_reserved_atoms;
+      hold.api_key_lease_id = null;
+      detachedApiKeyLeaseId = detachment.detachedApiKeyLeaseId;
       detachedNotifications.push({
         requestId: hold.request_id,
         wlId: detachment.detachedWalletLeaseId,
         heldCust: hold.held_atoms,
         slId: detachment.detachedSupplierLeaseId,
         supAtoms: detachment.detachedSupplierAtoms,
+        klId: detachment.detachedApiKeyLeaseId,
       });
     }
 
@@ -367,7 +376,7 @@ export async function applyDirectSettlements(
 
     let customerJournalId: string | null = null;
     if (custLines.length >= 2) {
-      const jid = crypto.randomUUID();
+      const jid = fastUuid();
       customerJournalId = jid;
       const kind = billableCustomerAtoms === 0n ? "EXPIRE" : "SETTLE";
       for (let ord = 0; ord < custLines.length; ord++) {
@@ -387,7 +396,7 @@ export async function applyDirectSettlements(
     }
 
     if (waivedCustomerAtoms > 0n) {
-      const mj = crypto.randomUUID();
+      const mj = fastUuid();
       if (!customerJournalId) customerJournalId = mj;
       journals.push(
         {
@@ -437,7 +446,7 @@ export async function applyDirectSettlements(
         cell.balance_atoms -= supplierCostAtoms;
         cell.spent_atoms += supplierCostAtoms;
         if (supplierCostAtoms > 0n) {
-          const sj = crypto.randomUUID();
+          const sj = fastUuid();
           supplierJournalId = sj;
           journals.push(
             {
@@ -489,10 +498,11 @@ export async function applyDirectSettlements(
             ? "DEBT"
             : "SETTLED";
 
-    const chargeId = crypto.randomUUID();
+    const chargeId = fastUuid();
     const usageDigest = sha256Hex(item.usage);
 
-    if (hold.api_key_id && hold.key_reserved_atoms > 0n) {
+    const keySpendCounted = hold.key_reserved_atoms > 0n || detachedApiKeyLeaseId !== null;
+    if (hold.api_key_id && keySpendCounted) {
       const kRow = keySpendsById.get(hold.api_key_id);
       if (kRow) {
         kRow.reserved_atoms =
@@ -557,6 +567,7 @@ export async function applyDirectSettlements(
       supplier_cost_atoms: supplierCostAtoms.toString(),
       supplier_currency: item.supplier_currency,
       lot_allocations: chargeAllocations,
+      key_spend_counted: keySpendCounted,
       plugin_audit: item.plugin_audit ?? [],
       charge_policy: chargePolicy,
       outcome,
@@ -579,7 +590,7 @@ export async function applyDirectSettlements(
       });
     }
     outboxBatch.push({
-      event_id: crypto.randomUUID(),
+      event_id: fastUuid(),
       kind: "billing.settled",
       request_id: item.request_id,
       billing_account_id: hold.billing_account_id,
@@ -654,13 +665,25 @@ export async function applyDirectSettlements(
     underfundedAccounts = await restoreSupplierCoverage(tx, supplierRoots, cellsByKey.values());
   }
   const dirtyCells = [...cellsByKey.values()].filter((c) => c.dirty);
+  const enterpriseWalletIds = [
+    ...new Set(
+      dirtyLots.filter((lot) => lot.enterprise_allocation_id !== null).map((lot) => lot.wallet_id),
+    ),
+  ];
+  const preFlushFunds = underfundedAccounts.length > 0 || enterpriseWalletIds.length > 0;
+  if (preFlushFunds) {
+    if (dirtyWallets.length > 0 || dirtyLots.length > 0 || dirtyCells.length > 0) {
+      await tx`WITH ${fundStateUpdates(tx, dirtyWallets, dirtyLots, dirtyCells)} SELECT 1`;
+    }
+    await isolateSupplierAccounts(tx, underfundedAccounts);
+    await returnClosedEnterpriseAllocations(tx, enterpriseWalletIds, journals);
+  }
   const diagnostics = directEntries.flatMap(({ index, item, source }) =>
     !source && results[index]?.ok && item.diagnostics ? [item.diagnostics] : [],
   );
   if (
-    dirtyWallets.length > 0 ||
-    dirtyLots.length > 0 ||
-    dirtyCells.length > 0 ||
+    (!preFlushFunds &&
+      (dirtyWallets.length > 0 || dirtyLots.length > 0 || dirtyCells.length > 0)) ||
     journals.length > 0 ||
     holdUpdates.length > 0 ||
     newCharges.length > 0 ||
@@ -668,20 +691,7 @@ export async function applyDirectSettlements(
   ) {
     await tx`
       WITH
-        ${fundStateUpdates(tx, dirtyWallets, dirtyLots, dirtyCells)},
-        ins_le AS (${journalInsert(tx, journals)}),
-        upd_h AS (
-          UPDATE public.billing_holds AS h SET
-            state = u.state,
-            supplier_holds = u.supplier_holds::jsonb,
-            closed_at = now()
-          FROM unnest(
-            ${holdUpdates.map((h) => h.request_id)}::uuid[],
-            ${holdUpdates.map((h) => h.state)}::text[],
-            ${holdUpdates.map((h) => JSON.stringify(h.supplier_holds))}::text[]
-          ) AS u(request_id, state, supplier_holds)
-          WHERE h.request_id = u.request_id
-        ),
+        ${preFlushFunds ? tx`noop AS (SELECT 1)` : fundStateUpdates(tx, dirtyWallets, dirtyLots, dirtyCells)},
         ins_ch AS (
           INSERT INTO public.billing_charges (
             id, request_id, billing_account_id, wallet_id, api_key_id, selected_attempt_id, channel_id,
@@ -689,7 +699,7 @@ export async function applyDirectSettlements(
             pricing_override_id, discount_numerator, discount_denominator, pricing_snapshot,
             usage, usage_digest,
             customer_atoms, funded_atoms, debt_atoms, supplier_cost_atoms, supplier_currency,
-            lot_allocations, plugin_audit, charge_policy, outcome, customer_journal_id, supplier_journal_id
+            lot_allocations, ${keyLeaseSchema ? tx`key_spend_counted,` : tx``} plugin_audit, charge_policy, outcome, customer_journal_id, supplier_journal_id
           )
           SELECT
             u.id, u.request_id, u.billing_account_id, u.wallet_id, u.api_key_id, u.selected_attempt_id, u.channel_id,
@@ -697,7 +707,7 @@ export async function applyDirectSettlements(
             u.pricing_override_id, u.discount_numerator, u.discount_denominator, u.pricing_snapshot::jsonb,
             u.usage::jsonb, u.usage_digest,
             u.customer_atoms, u.funded_atoms, u.debt_atoms, u.supplier_cost_atoms, u.supplier_currency,
-            u.lot_allocations::jsonb, u.plugin_audit::jsonb, u.charge_policy, u.outcome,
+            u.lot_allocations::jsonb, ${keyLeaseSchema ? tx`u.key_spend_counted,` : tx``} u.plugin_audit::jsonb, u.charge_policy, u.outcome,
             u.customer_journal_id, u.supplier_journal_id
           FROM unnest(
             ${newCharges.map((c) => c.id)}::uuid[],
@@ -724,6 +734,7 @@ export async function applyDirectSettlements(
             ${newCharges.map((c) => c.supplier_cost_atoms)}::numeric[],
             ${newCharges.map((c) => c.supplier_currency)}::text[],
             ${newCharges.map((c) => JSON.stringify(c.lot_allocations))}::text[],
+            ${keyLeaseSchema ? tx`${newCharges.map((c) => c.key_spend_counted)}::boolean[],` : tx``}
             ${newCharges.map((c) => JSON.stringify(c.plugin_audit))}::text[],
             ${newCharges.map((c) => c.charge_policy)}::text[],
             ${newCharges.map((c) => c.outcome)}::text[],
@@ -735,8 +746,21 @@ export async function applyDirectSettlements(
             pricing_override_id, discount_numerator, discount_denominator, pricing_snapshot,
             usage, usage_digest,
             customer_atoms, funded_atoms, debt_atoms, supplier_cost_atoms, supplier_currency,
-            lot_allocations, plugin_audit, charge_policy, outcome, customer_journal_id, supplier_journal_id
+            lot_allocations, ${keyLeaseSchema ? tx`key_spend_counted,` : tx``} plugin_audit, charge_policy, outcome, customer_journal_id, supplier_journal_id
           )
+        ),
+        ins_le AS (${journalInsert(tx, journals)}),
+        upd_h AS (
+          UPDATE public.billing_holds AS h SET
+            state = u.state,
+            supplier_holds = u.supplier_holds::jsonb,
+            closed_at = now()
+          FROM unnest(
+            ${holdUpdates.map((h) => h.request_id)}::uuid[],
+            ${holdUpdates.map((h) => h.state)}::text[],
+            ${holdUpdates.map((h) => JSON.stringify(h.supplier_holds))}::text[]
+          ) AS u(request_id, state, supplier_holds)
+          WHERE h.request_id = u.request_id
         ),
         ins_charge_basis AS (${insertChargeSettlementBases(tx, newChargeBases)})
         ${diagnostics.length ? tx`, recorded AS (${inferenceAttemptInsert(tx, diagnostics)})` : tx.unsafe("")}
@@ -748,18 +772,11 @@ export async function applyDirectSettlements(
   for (const item of deliveries) {
     await registerDelivery(tx, item.request_id, { attempt_id: item.selected_attempt_id });
   }
-  await isolateSupplierAccounts(tx, underfundedAccounts);
   for (const { index, input } of taskRegistrations) {
     const task = await registerAdmittedTask(tx, input);
     const result = results[index];
     if (result?.ok) result.async_task_id = task.id;
   }
-  const enterpriseWalletIds = [
-    ...new Set(
-      dirtyLots.filter((lot) => lot.enterprise_allocation_id !== null).map((lot) => lot.wallet_id),
-    ),
-  ];
-  await returnClosedEnterpriseAllocations(tx, enterpriseWalletIds);
   if (outboxBatch.length) {
     await tx`
       INSERT INTO public.outbox_events (event_id, kind, request_id, billing_account_id, payload)

@@ -18,6 +18,7 @@ import { createEvidenceReconciliation } from "./reconciliation-evidence.ts";
 import { createOutbox } from "./outbox.ts";
 import { auditConservation } from "./conservation.ts";
 import { createEnterpriseAllocationOperations } from "./enterprise-allocations.ts";
+import { resolveSettlementLanes } from "./funds.ts";
 
 export type LedgerOptions = LeaseOptions & {
   batchWindowMs?: number;
@@ -35,6 +36,7 @@ export function createLedgerEngine(db: SQL, options: LedgerOptions = {}) {
   const batchWindowMs = options.batchWindowMs ?? 2;
   const maxBatchSize = options.maxBatchSize ?? 128;
   const reservationMode = options.reservationMode ?? "strict";
+  const settlementLanes = resolveSettlementLanes(reservationMode, options.settlementLanes);
   const leasedFastMinHeadroomMultiplier = options.leasedFastMinHeadroomMultiplier ?? 10;
   if (
     !Number.isSafeInteger(leasedFastMinHeadroomMultiplier) ||
@@ -50,7 +52,7 @@ export function createLedgerEngine(db: SQL, options: LedgerOptions = {}) {
     throw new RangeError("riskLimitsCacheMs must be >= 0");
   }
 
-  const leases = createLeaseManager(db, options, maxBatchSize);
+  const leases = createLeaseManager(db, { ...options, settlementLanes }, maxBatchSize);
   const fast = createLeasedFastController(db, leases, {
     reservationMode,
     minHeadroomMultiplier: leasedFastMinHeadroomMultiplier,
@@ -67,11 +69,20 @@ export function createLedgerEngine(db: SQL, options: LedgerOptions = {}) {
     batchWindowMs,
     maxBatchSize,
     options.maxBatchConcurrency ?? 4,
+    settlementLanes,
   );
-  const settlement = createSettlementQueue(db, leases, fast, batchWindowMs, maxBatchSize, {
-    coalesceOutbox: outboxCoalescingMode === "batch",
-    compactSettlementEvidence,
-  });
+  const settlement = createSettlementQueue(
+    db,
+    leases,
+    fast,
+    batchWindowMs,
+    maxBatchSize,
+    {
+      coalesceOutbox: outboxCoalescingMode === "batch",
+      compactSettlementEvidence,
+    },
+    settlementLanes,
+  );
   const holds = createHoldTransitions(
     db,
     leases,
@@ -100,7 +111,15 @@ export function createLedgerEngine(db: SQL, options: LedgerOptions = {}) {
     ...createEvidenceReconciliation(db, leases.notifyDetachedLocal),
     ...createOutbox(orm),
     refreshRiskLimits: fast.refreshRiskLimits,
-    invalidateFastCaches: fast.invalidateAll,
+    invalidateFastCaches() {
+      fast.invalidateAll();
+      leases.invalidateAllApiKeys();
+    },
+    invalidateApiKey(apiKeyId: string, billingAccountId?: string) {
+      leases.invalidateApiKey(apiKeyId);
+      if (billingAccountId) fast.invalidateAccount(billingAccountId);
+      else fast.invalidateAll();
+    },
     sweepExpiredLeases: leases.sweepExpiredLeases,
     releaseIdleLeases: leases.releaseIdleLeases,
     auditConservation: () => auditConservation(db),

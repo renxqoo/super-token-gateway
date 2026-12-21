@@ -18,6 +18,7 @@ import {
   type SQL as DrizzleSQL,
 } from "drizzle-orm";
 import { billingCharges, billingHolds, createDrizzle, ledgerEntries, wallets } from "./schema.ts";
+import { effectiveChargeLotAllocationsSql } from "./charge-lot-allocations.ts";
 import { chargeSettlementBasisSelect } from "./charge-settlement-basis.ts";
 import { reviewedSupplierCost, reviewedSupplierCostDrizzle } from "./supplier-overrun.ts";
 import { getFinanceSummary, type FinanceSummaryFilter } from "./finance-summary.ts";
@@ -107,6 +108,7 @@ function convertedSupplierCostExpression() {
 
 export function createLedgerQueries(db: SQL) {
   const orm = createDrizzle(db);
+  const { primaryLotId: _primaryLotId, ...chargeColumns } = getTableColumns(billingCharges);
 
   return {
     async getRoutingCostReport({ model, from, to }: { model: string; from: Date; to: Date }) {
@@ -225,8 +227,21 @@ export function createLedgerQueries(db: SQL) {
         eq(billingHolds.billingAccountId, billingCharges.billingAccountId),
       );
       const conds: DrizzleSQL[] = [];
-      if (input.billing_account_id)
-        conds.push(eq(billingCharges.billingAccountId, input.billing_account_id));
+      let billingAccountId = input.billing_account_id;
+      if (input.api_key_id && !billingAccountId) {
+        const [owner] = await db<{ billing_account_id: string }[]>`
+          SELECT billing_account_id::text AS billing_account_id
+          FROM public.api_keys
+          WHERE id = ${input.api_key_id}::uuid
+        `;
+        if (!owner) {
+          return paginate
+            ? { items: [], next_cursor: null }
+            : { items: [], total: 0, limit, offset };
+        }
+        billingAccountId = owner.billing_account_id;
+      }
+      if (billingAccountId) conds.push(eq(billingCharges.billingAccountId, billingAccountId));
       if (input.api_key_id) conds.push(eq(billingCharges.apiKeyId, input.api_key_id));
       if (input.request_id) conds.push(eq(billingCharges.requestId, input.request_id));
       if (input.member_id) conds.push(eq(billingHolds.enterpriseMemberId, input.member_id));
@@ -241,7 +256,8 @@ export function createLedgerQueries(db: SQL) {
       const [items, countRows] = await Promise.all([
         orm
           .select({
-            ...getTableColumns(billingCharges),
+            ...chargeColumns,
+            lotAllocations: effectiveChargeLotAllocationsSql(),
             ...(input.includeSettlementBasis
               ? { settlementBasis: chargeSettlementBasisSelect() }
               : {}),
@@ -333,7 +349,12 @@ export function createLedgerQueries(db: SQL) {
         LEFT JOIN public.billing_charges bc ON f.side = 'CUSTOMER' AND bc.id = f.entity_id
         WHERE (${side}::text IS NULL OR f.side = ${side}::text)
           AND (${entityId}::uuid IS NULL OR f.entity_id = ${entityId}::uuid)
-          AND (${billingAccountId}::uuid IS NULL OR coalesce(w.billing_account_id, bc.billing_account_id) = ${billingAccountId}::uuid)
+          AND (${billingAccountId}::uuid IS NULL OR coalesce(
+            w.billing_account_id,
+            bc.billing_account_id,
+            CASE WHEN f.side = 'CUSTOMER' AND (f.payload->>'billing_account_id') ~ '^[0-9a-fA-F-]{36}$'
+              THEN (f.payload->>'billing_account_id')::uuid END
+          ) = ${billingAccountId}::uuid)
           AND (${accountId}::uuid IS NULL OR (f.side = 'SUPPLIER' AND f.entity_id = ${accountId}::uuid))
           AND (${kind}::text IS NULL OR transaction.kind = ${kind}::text)
           AND (${currency}::text IS NULL OR f.currency = ${currency}::text)
@@ -356,9 +377,23 @@ export function createLedgerQueries(db: SQL) {
             f.id::text AS id,
             f.side,
             f.entity_id::text AS entity_id,
-            coalesce(w.billing_account_id, bc.billing_account_id)::text AS billing_account_id,
-            coalesce(w.id, bc.wallet_id)::text AS wallet_id,
-            bc.id::text AS charge_id,
+            coalesce(
+              w.billing_account_id,
+              bc.billing_account_id,
+              CASE WHEN f.side = 'CUSTOMER' AND (f.payload->>'billing_account_id') ~ '^[0-9a-fA-F-]{36}$'
+                THEN (f.payload->>'billing_account_id')::uuid END
+            )::text AS billing_account_id,
+            coalesce(
+              w.id,
+              bc.wallet_id,
+              CASE WHEN f.side = 'CUSTOMER' AND (f.payload->>'wallet_id') ~ '^[0-9a-fA-F-]{36}$'
+                THEN (f.payload->>'wallet_id')::uuid END
+            )::text AS wallet_id,
+            coalesce(
+              bc.id,
+              CASE WHEN f.side = 'CUSTOMER' AND (f.payload->>'charge_id') ~ '^[0-9a-fA-F-]{36}$'
+                THEN (f.payload->>'charge_id')::uuid END
+            )::text AS charge_id,
             CASE WHEN f.side = 'SUPPLIER' THEN f.entity_id::text ELSE NULL END AS account_id,
             transaction.kind,
             f.external_ref,
@@ -561,7 +596,8 @@ export function createLedgerQueries(db: SQL) {
               .where(eq(billingHolds.requestId, requestId)),
             tx
               .select({
-                ...getTableColumns(billingCharges),
+                ...chargeColumns,
+                lotAllocations: effectiveChargeLotAllocationsSql(),
                 ...(includeSettlementBasis
                   ? { settlementBasis: chargeSettlementBasisSelect() }
                   : {}),

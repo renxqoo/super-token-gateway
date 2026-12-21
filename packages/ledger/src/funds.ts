@@ -16,7 +16,13 @@ export function pgTextArray(items: readonly (string | null)[]): string {
   for (let i = 0; i < items.length; i++) {
     if (i !== 0) encoded += ",";
     const value = items[i]!;
-    encoded += value === null ? "NULL" : '"' + value.replace(/[\\"]/g, "\\$&") + '"';
+    if (value === null) {
+      encoded += "NULL";
+    } else if (!value.includes('"') && !value.includes("\\")) {
+      encoded += '"' + value + '"';
+    } else {
+      encoded += '"' + value.replace(/[\\"]/g, "\\$&") + '"';
+    }
   }
   return encoded + "}";
 }
@@ -299,6 +305,13 @@ function isSimpleAsciiNum(val: unknown): val is string {
   return true;
 }
 
+const STD_USAGE_KEYS = [
+  "cached_input_tokens",
+  "input_tokens",
+  "output_tokens",
+  "reasoning_tokens",
+] as const;
+
 function fastFlatCanonical(value: unknown): string | null {
   if (value === null || typeof value !== "object" || Array.isArray(value)) return null;
   const obj = value as Record<string, unknown>;
@@ -318,37 +331,16 @@ function fastFlatCanonical(value: unknown): string | null {
   if (count === 0) return "{}";
   if (count === stdCount) {
     let out = "{";
-    let first = true;
     let stdSeen = 0;
-    const c = obj.cached_input_tokens;
-    if (c !== undefined) {
-      if (!isSimpleAsciiNum(c)) return null;
-      out += `"cached_input_tokens":"${c}"`;
-      first = false;
+    for (const key of STD_USAGE_KEYS) {
+      const v = obj[key];
+      if (v === undefined) continue;
+      if (!isSimpleAsciiNum(v)) return null;
+      if (stdSeen > 0) out += ",";
+      out += `"${key}":"${v}"`;
       stdSeen++;
     }
-    const i = obj.input_tokens;
-    if (i !== undefined) {
-      if (!isSimpleAsciiNum(i)) return null;
-      out += `${first ? "" : ","}"input_tokens":"${i}"`;
-      first = false;
-      stdSeen++;
-    }
-    const o = obj.output_tokens;
-    if (o !== undefined) {
-      if (!isSimpleAsciiNum(o)) return null;
-      out += `${first ? "" : ","}"output_tokens":"${o}"`;
-      first = false;
-      stdSeen++;
-    }
-    const r = obj.reasoning_tokens;
-    if (r !== undefined) {
-      if (!isSimpleAsciiNum(r)) return null;
-      out += `${first ? "" : ","}"reasoning_tokens":"${r}"`;
-      stdSeen++;
-    }
-    if (stdSeen !== stdCount) return null;
-    return `${out}}`;
+    return stdSeen === stdCount ? `${out}}` : null;
   }
   if (count > 12) return null;
   const keys = Object.keys(obj);
@@ -459,8 +451,32 @@ export function preferredCell(seed: string): number {
   return (h >>> 0) % CELL_COUNT;
 }
 
-export const SETTLEMENT_LANES = 2;
-export const SUPPLIER_CELLS_PER_LANE = CELL_COUNT / SETTLEMENT_LANES;
+export type SettlementLanes = 1 | 2 | 4;
+
+export function parseSettlementLanes(raw: string | undefined): SettlementLanes {
+  if (raw === undefined || raw === "") return 2;
+  if (raw === "1") return 1;
+  if (raw === "2") return 2;
+  if (raw === "4") return 4;
+  throw new Error(`Invalid LEDGER_SETTLEMENT_LANES=${raw}: expected 1, 2, or 4`);
+}
+
+export function resolveSettlementLanes(
+  reservationMode: "strict" | "leased_fast",
+  explicit?: SettlementLanes,
+): SettlementLanes {
+  if (explicit !== undefined) return explicit;
+  const raw = process.env.LEDGER_SETTLEMENT_LANES;
+  if (raw !== undefined && raw !== "") return parseSettlementLanes(raw);
+  return reservationMode === "strict" ? 4 : 2;
+}
+
+export function supplierCellsPerLane(lanes: SettlementLanes = SETTLEMENT_LANES): number {
+  return CELL_COUNT / lanes;
+}
+
+export const SETTLEMENT_LANES = parseSettlementLanes(process.env.LEDGER_SETTLEMENT_LANES);
+export const SUPPLIER_CELLS_PER_LANE = supplierCellsPerLane(SETTLEMENT_LANES);
 export const OUTBOX_SHARDS = 16;
 
 function hexNibble(code: number): number {
@@ -478,8 +494,8 @@ export function outboxShard(billingAccountId: string | null | undefined): number
   return (first ^ last) & (OUTBOX_SHARDS - 1);
 }
 
-export function walletLane(billingAccountId: string): number {
-  return outboxShard(billingAccountId) % SETTLEMENT_LANES;
+export function walletLane(billingAccountId: string, lanes: number = SETTLEMENT_LANES): number {
+  return outboxShard(billingAccountId) % lanes;
 }
 
 export function cellKey(accountId: string, currency: string, cell: number): string {

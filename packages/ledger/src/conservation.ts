@@ -103,7 +103,12 @@ export async function auditConservation(db: SQL): Promise<ConservationAudit> {
         ), key_claims AS (
           SELECT api_key_id, sum(key_reserved_atoms) AS reserved
           FROM open_holds
-          WHERE api_key_id IS NOT NULL AND key_reserved_atoms > 0
+          WHERE api_key_id IS NOT NULL AND api_key_lease_id IS NULL AND key_reserved_atoms > 0
+          GROUP BY api_key_id
+        ), key_grants AS (
+          SELECT api_key_id, sum(remaining_atoms + spent_atoms) AS reserved
+          FROM public.api_key_leases
+          WHERE state = 'ACTIVE'
           GROUP BY api_key_id
         ), customer_ledger AS (
           SELECT entity_id AS wallet_id,
@@ -180,10 +185,16 @@ export async function auditConservation(db: SQL): Promise<ConservationAudit> {
               OR (supplier_lease_id IS NOT NULL AND NOT open_hold)) +
           (SELECT count(*) FROM open_holds h
             LEFT JOIN public.wallets wallet ON wallet.id = h.wallet_id
+            LEFT JOIN public.api_key_leases kl ON kl.id = h.api_key_lease_id
             LEFT JOIN public.wallet_leases w ON w.id = h.wallet_lease_id
             LEFT JOIN public.supplier_leases s ON s.id = h.supplier_lease_id
             LEFT JOIN supplier_lease_claims c ON c.request_id = h.request_id
-            WHERE (h.wallet_lease_id IS NOT NULL AND (
+            WHERE (h.api_key_lease_id IS NOT NULL AND (
+                kl.state IS DISTINCT FROM 'ACTIVE'
+                OR kl.api_key_id IS DISTINCT FROM h.api_key_id
+                OR kl.billing_account_id IS DISTINCT FROM h.billing_account_id
+                OR h.key_reserved_atoms <> 0))
+               OR (h.wallet_lease_id IS NOT NULL AND (
                 w.state IS DISTINCT FROM 'ACTIVE' OR w.wallet_id IS DISTINCT FROM h.wallet_id
                 OR w.currency IS DISTINCT FROM wallet.currency
                 OR h.credit_atoms <> 0 OR h.lot_allocations <> '[]'::jsonb))
@@ -202,6 +213,15 @@ export async function auditConservation(db: SQL): Promise<ConservationAudit> {
                OR (h.state = 'UNKNOWN' AND jsonb_array_length(h.supplier_holds) = 0)
           ) +
           (SELECT count(*) FROM (
+            SELECT kl.id
+            FROM open_holds h
+            JOIN public.api_key_leases kl ON kl.id = h.api_key_lease_id
+              AND kl.api_key_id = h.api_key_id
+              AND kl.billing_account_id = h.billing_account_id
+              AND kl.state = 'ACTIVE'
+            GROUP BY kl.id, kl.remaining_atoms
+            HAVING sum(h.held_atoms) > kl.remaining_atoms
+            UNION ALL
             SELECT w.id
             FROM open_holds h
             JOIN public.wallet_leases w ON w.id = h.wallet_lease_id
@@ -214,9 +234,13 @@ export async function auditConservation(db: SQL): Promise<ConservationAudit> {
             HAVING sum(reserved) > remaining_atoms
           ) overcommitted_leases
           ) +
+          (SELECT count(*) FROM public.api_key_leases kl
+            WHERE kl.state <> 'ACTIVE' AND (kl.remaining_atoms <> 0 OR kl.spent_atoms <> 0)
+          ) +
           (SELECT count(*) FROM public.api_keys k
             LEFT JOIN key_claims kc ON kc.api_key_id = k.id
-            WHERE k.reserved_atoms <> coalesce(kc.reserved, 0)
+            LEFT JOIN key_grants kg ON kg.api_key_id = k.id
+            WHERE k.reserved_atoms <> coalesce(kc.reserved, 0) + coalesce(kg.reserved, 0)
           ) AS reservation_mismatches,
           (SELECT count(*) FROM public.wallets w
             LEFT JOIN wallet_grants g ON g.wallet_id = w.id

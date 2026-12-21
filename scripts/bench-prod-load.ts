@@ -149,9 +149,12 @@ export function createProductionBenchmarkLoad({
         ? targets.map((t) => keyPool.map((k) => buildIdempotentPostParts(t, k, payload)))
         : null;
     const latencies: number[] = [];
+    const firstHalfLatencies: number[] = [];
+    const secondHalfLatencies: number[] = [];
     const walBefore = await walLsnBytes();
     const rssBefore = await readCombinedGatewayRss();
     const started = performance.now();
+    const midpoint = started + seconds * 500;
     const stopAt = started + seconds * 1000;
     let cursor = 0;
     let hotCursor = 0;
@@ -215,7 +218,10 @@ export function createProductionBenchmarkLoad({
           if (sampleErrors.length < 5)
             sampleErrors.push(`${result.status} ${result.errText ?? ""}`);
         }
-        latencies.push(performance.now() - t0);
+        const elapsedMs = performance.now() - t0;
+        latencies.push(elapsedMs);
+        if (t0 < midpoint) firstHalfLatencies.push(elapsedMs);
+        else secondHalfLatencies.push(elapsedMs);
       }
     }
 
@@ -224,6 +230,13 @@ export function createProductionBenchmarkLoad({
     const walAfter = await walLsnBytes();
     const rssAfter = await readCombinedGatewayRss();
     latencies.sort((a, b) => a - b);
+    firstHalfLatencies.sort((a, b) => a - b);
+    secondHalfLatencies.sort((a, b) => a - b);
+    const firstHalfP50 = percentile(firstHalfLatencies, 0.5);
+    const secondHalfP50 = percentile(secondHalfLatencies, 0.5);
+    const firstHalfP99 = percentile(firstHalfLatencies, 0.99);
+    const secondHalfP99 = percentile(secondHalfLatencies, 0.99);
+    const tailDriftRatio = firstHalfP99 > 0 ? Number((secondHalfP99 / firstHalfP99).toFixed(3)) : 0;
     return {
       phase: label,
       gateway_nodes: gatewayNodes,
@@ -237,6 +250,11 @@ export function createProductionBenchmarkLoad({
       p50_ms: percentile(latencies, 0.5),
       p95_ms: percentile(latencies, 0.95),
       p99_ms: percentile(latencies, 0.99),
+      first_half_p50_ms: firstHalfP50,
+      second_half_p50_ms: secondHalfP50,
+      first_half_p99_ms: firstHalfP99,
+      second_half_p99_ms: secondHalfP99,
+      tail_drift_ratio: tailDriftRatio,
       wal_bytes_per_req: completed > 0 ? Number((walAfter - walBefore) / BigInt(completed)) : 0,
       combined_gw_rss_mb_before: rssBefore,
       combined_gw_rss_mb_after: rssAfter,
