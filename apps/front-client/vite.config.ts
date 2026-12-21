@@ -36,6 +36,41 @@ export default defineConfig({
       '@': path.resolve(import.meta.dirname, './src'),
     },
   },
+  build: {
+    rolldownOptions: {
+      output: {
+        codeSplitting: {
+          groups: [
+            {
+              name: 'vendor-react',
+              test: /node_modules[\\/](?:react|react-dom|scheduler)[\\/]/,
+              priority: 30,
+            },
+            {
+              name: 'vendor-tanstack',
+              test: /node_modules[\\/]@tanstack[\\/]/,
+              priority: 25,
+            },
+            {
+              name: 'vendor-radix',
+              test: /node_modules[\\/]@radix-ui[\\/]/,
+              priority: 20,
+            },
+            {
+              name: 'vendor-icons',
+              test: /node_modules[\\/]lucide-react[\\/]/,
+              priority: 15,
+            },
+            {
+              name: 'vendor-forms',
+              test: /node_modules[\\/](?:zod|react-hook-form|@hookform|axios|zustand|date-fns)[\\/]/,
+              priority: 10,
+            },
+          ],
+        },
+      },
+    },
+  },
   optimizeDeps: {
     entries: ['index.html', 'src/**/*.{ts,tsx}'],
   },

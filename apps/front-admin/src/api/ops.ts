@@ -135,6 +135,15 @@ export const opsApi = {
       '/audit-logs',
       query
     ),
-  runPlayground: (body: PlaygroundRequest, signal: AbortSignal) =>
-    http.postPlayground('/playground/completions', body, signal),
+  runPlayground: (body: PlaygroundRequest, signal: AbortSignal) => {
+    const apiKey = body.api_key?.trim()
+    if (!apiKey) {
+      return Promise.reject(new Error('请填写用于测试的推理 API Key'))
+    }
+    return http.postPlayground(
+      '/playground/completions',
+      { ...body, api_key: apiKey },
+      signal
+    )
+  },
 }

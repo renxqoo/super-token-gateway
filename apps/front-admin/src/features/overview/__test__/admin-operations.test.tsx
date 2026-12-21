@@ -1,4 +1,4 @@
-import { adminServer, testSession } from '@/test-utils/admin-server'
+import { adminServer, errorReply, testSession } from '@/test-utils/admin-server'
 import { renderApp } from '@/test-utils/render-app'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { userEvent } from 'vitest/browser'
@@ -158,15 +158,144 @@ describe('Overview, Commercial Operations, Wallet Adjust/Grant & Audit Logs', ()
 
     await expect.element(screen.getByText('单笔费用退款成功')).toBeVisible()
 
-    expect(
-      adminServer.requestsTo(`POST /orders/${orderId}/refund`)
-    ).toHaveLength(1)
+    const orderRefundReqs = adminServer.requestsTo(
+      `POST /orders/${orderId}/refund`
+    )
+    expect(orderRefundReqs).toHaveLength(1)
+    const refundBody = orderRefundReqs[0]?.body as {
+      fiat_cents: number
+      kind: string
+      reason: string
+      idempotency_key: string
+    }
+    expect(refundBody).toMatchObject({
+      fiat_cents: 5000,
+      kind: 'REFUND',
+      reason: '客户要求全额退款',
+    })
+    expect(refundBody.idempotency_key).toMatch(/^[0-9a-f-]{36}$/i)
     expect(
       adminServer.requestsTo(`POST /charges/${chargeId}/refund`)[0]?.body
     ).toMatchObject({
       amount_atoms: '1500000000',
       reason: '上游超时补偿',
     })
+  })
+
+  it('preserves refund idempotency_key across retries, resets on new dialog, supports PENDING status, and displays raw referral clawback atoms', async () => {
+    const orderId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaa02'
+    let attempts = 0
+    adminServer.on('GET /orders', () => ({
+      body: {
+        items: [
+          {
+            id: orderId,
+            organization_id: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc',
+            kind: 'TOPUP',
+            plan_id: null,
+            provider: 'wechat',
+            external_id: 'wx_order_1',
+            fiat_currency: 'USD',
+            fiat_amount_cents: 5000,
+            credit_currency: 'USD',
+            credit_atoms: '50000000000',
+            bonus_atoms: '0',
+            refunded_fiat_cents: 0,
+            refunded_credit_atoms: '0',
+            status: 'PAID',
+            checkout_url: null,
+            paid_at: '2026-12-20T00:00:00.000Z',
+            created_at: '2026-12-20T00:00:00.000Z',
+          },
+        ],
+        next_cursor: null,
+      },
+    }))
+    adminServer.on(`POST /orders/${orderId}/refund`, () => {
+      attempts += 1
+      if (attempts === 1) {
+        return errorReply(502, 'psp_unavailable', 'Temporary PSP error')
+      }
+      return {
+        body: {
+          applied: true,
+          refund_id: 'dddddddd-dddd-4ddd-8ddd-dddddddddd02',
+          external_refund_id: 'wx_ref_pending_1',
+          order_status: 'PARTIALLY_REFUNDED',
+          refund_status: 'PENDING',
+          credit_atoms: '10000000000',
+          bonus_clawback_atoms: '0',
+          referral_clawback_atoms: '1000000',
+          invoice_voided: false,
+        },
+      }
+    })
+
+    const { screen } = await renderApp('/orders')
+
+    await userEvent.click(screen.getByRole('button', { name: '退款 / 拒付' }))
+    await userEvent.fill(screen.getByLabelText('原因说明'), '重试测试退款')
+    await userEvent.click(screen.getByRole('button', { name: '确认执行' }))
+    await expect.element(screen.getByText('Temporary PSP error')).toBeVisible()
+
+    await userEvent.click(screen.getByRole('button', { name: '确认执行' }))
+    await expect
+      .element(screen.getByText(/订单退款处理中（新状态：PARTIALLY_REFUNDED）/))
+      .toBeVisible()
+    await expect
+      .element(screen.getByText('退款处理中', { exact: true }))
+      .toBeVisible()
+    await expect
+      .element(screen.getByText(/1000000 atoms（按推荐人组织结算币种计）/))
+      .toBeVisible()
+    expect(screen.getByText(/\$0\.001/).query()).toBeNull()
+
+    await userEvent.click(screen.getByRole('button', { name: '退款 / 拒付' }))
+    await userEvent.fill(screen.getByLabelText('原因说明'), '新对话框退款')
+    await userEvent.click(screen.getByRole('button', { name: '确认执行' }))
+
+    const reqs = adminServer.requestsTo(`POST /orders/${orderId}/refund`)
+    expect(reqs).toHaveLength(3)
+    const key1 = (reqs[0]?.body as { idempotency_key: string }).idempotency_key
+    const key2 = (reqs[1]?.body as { idempotency_key: string }).idempotency_key
+    const key3 = (reqs[2]?.body as { idempotency_key: string }).idempotency_key
+    expect(key1).toBe(key2)
+    expect(key3).not.toBe(key1)
+  })
+
+  it('preserves redirect query and hash parameters after admin sign-in', async () => {
+    useAuthStore.getState().clear()
+    adminServer.on('GET /auth/me', () =>
+      errorReply(401, 'unauthorized', 'Not logged in')
+    )
+    adminServer.on('GET /quickstart/status', () => ({
+      body: {
+        initialized: true,
+        has_super_admin: true,
+        has_channel: true,
+        has_model: true,
+      },
+    }))
+    adminServer.on('POST /auth/login', () => ({
+      body: { user: testSession.user, session: testSession.session },
+    }))
+    adminServer.on('GET /orders', () => ({
+      body: { items: [], next_cursor: null },
+    }))
+
+    const { screen, router } = await renderApp(
+      '/sign-in?redirect=%2Forders%3Fstatus%3DPAID%23latest'
+    )
+    await userEvent.fill(
+      screen.getByLabelText('管理员邮箱'),
+      'admin@example.test'
+    )
+    await userEvent.fill(screen.getByLabelText('密码'), 'password123')
+    await userEvent.click(screen.getByRole('button', { name: '登录管理后台' }))
+
+    await vi.waitFor(() =>
+      expect(router.state.location.href).toBe('/orders?status=PAID#latest')
+    )
   })
 
   it('executes org wallet adjust and grant dialogs from /orgs', async () => {

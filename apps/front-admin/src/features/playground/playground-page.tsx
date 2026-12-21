@@ -111,8 +111,17 @@ export function AdminPlaygroundPage() {
       setError('请选择或填写模型名称')
       return
     }
-    if (!apiKey.trim()) {
+    if (chosenModel.length > 150) {
+      setError('模型名称不能超过 150 个字符')
+      return
+    }
+    const trimmedKey = apiKey.trim()
+    if (!trimmedKey) {
       setError('请填写用于测试的推理 API Key（如 sk_...）')
+      return
+    }
+    if (trimmedKey.length > 256) {
+      setError('推理 API Key 不能超过 256 个字符')
       return
     }
     setAudioUrl(null)

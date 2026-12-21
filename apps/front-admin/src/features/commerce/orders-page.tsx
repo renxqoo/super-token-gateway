@@ -75,6 +75,19 @@ const PAYMENT_PROVIDERS: readonly PaymentProvider[] = [
   'epay',
 ]
 
+function createOrderRefundIdempotencyKey(): string {
+  return typeof crypto !== 'undefined' &&
+    typeof crypto.randomUUID === 'function'
+    ? crypto.randomUUID()
+    : createIdempotencyKey('order_refund')
+}
+
+function formatReferralClawbackAtoms(atoms: string): string {
+  const value = BigInt(atoms)
+  if (value === 0n) return '0 atoms'
+  return `${atoms} atoms（按推荐人组织结算币种计）`
+}
+
 function OrderRefundDialog({
   order,
   onClose,
@@ -93,6 +106,9 @@ function OrderRefundDialog({
   )
   const [kind, setKind] = useState<PaymentRefundKind>('REFUND')
   const [reason, setReason] = useState('')
+  const [idempotencyKey, setIdempotencyKey] = useState(() =>
+    createOrderRefundIdempotencyKey()
+  )
   const [externalRefundId, setExternalRefundId] = useState('')
   const [error, setError] = useState<string | null>(null)
 
@@ -106,17 +122,27 @@ function OrderRefundDialog({
         )
       }
       if (!reason.trim()) throw new Error('请填写退款原因')
+      if (idempotencyKey.trim().length < 8) {
+        throw new Error('幂等键长度须至少 8 个字符')
+      }
       return billingApi.refundOrder(order.id, {
         fiat_cents: cents,
         kind,
         reason: reason.trim(),
+        idempotency_key: idempotencyKey.trim(),
         ...(externalRefundId.trim()
           ? { external_refund_id: externalRefundId.trim() }
           : {}),
       })
     },
     onSuccess: ({ data }) => {
-      toast.success(kind === 'CHARGEBACK' ? '拒付争议已登记' : '订单退款已处理')
+      toast.success(
+        data.refund_status === 'PENDING'
+          ? '订单退款已受理，等待渠道确认（PENDING）'
+          : kind === 'CHARGEBACK'
+            ? '拒付争议已登记'
+            : '订单退款已处理'
+      )
       void queryClient.invalidateQueries({ queryKey: ['admin-orders'] })
       if (order) onCompleted(order, data)
       onClose()
@@ -187,6 +213,16 @@ function OrderRefundDialog({
             />
           </div>
           <div className='grid gap-1.5'>
+            <Label htmlFor='ref-idem'>幂等键（idempotency_key）</Label>
+            <Input
+              id='ref-idem'
+              value={idempotencyKey}
+              onChange={(event) => setIdempotencyKey(event.target.value)}
+              className='font-mono text-xs'
+              required
+            />
+          </div>
+          <div className='grid gap-1.5'>
             <Label htmlFor='ref-ext'>外部渠道退款号（可选）</Label>
             <Input
               id='ref-ext'
@@ -228,6 +264,7 @@ export function OrdersPage() {
 
   const [refundOrderTarget, setRefundOrderTarget] =
     useState<PaymentOrder | null>(null)
+  const [refundDialogNonce, setRefundDialogNonce] = useState(0)
   const [lastOrderRefund, setLastOrderRefund] = useState<{
     order: PaymentOrder
     result: OrderRefundResult
@@ -310,8 +347,18 @@ export function OrdersPage() {
       {lastOrderRefund && (
         <Alert>
           <CheckCircle2 className='size-4 text-emerald-600' />
-          <AlertTitle>
-            订单退款已完成（新状态：{lastOrderRefund.result.order_status}）
+          <AlertTitle className='flex flex-wrap items-center gap-2'>
+            <span>
+              {lastOrderRefund.result.refund_status === 'PENDING'
+                ? `订单退款处理中（新状态：${lastOrderRefund.result.order_status}）`
+                : `订单退款已完成（新状态：${lastOrderRefund.result.order_status}）`}
+            </span>
+            {lastOrderRefund.result.refund_status && (
+              <StatusBadge
+                domain='paymentRefund'
+                value={lastOrderRefund.result.refund_status}
+              />
+            )}
           </AlertTitle>
           <AlertDescription className='space-y-1 text-xs'>
             <p>
@@ -330,9 +377,8 @@ export function OrdersPage() {
                 lastOrderRefund.order.credit_currency
               )}{' '}
               · 返佣追回：
-              {formatCurrencyAtoms(
-                lastOrderRefund.result.referral_clawback_atoms,
-                lastOrderRefund.order.credit_currency
+              {formatReferralClawbackAtoms(
+                lastOrderRefund.result.referral_clawback_atoms
               )}{' '}
               · 发票作废：{lastOrderRefund.result.invoice_voided ? '是' : '否'}
             </p>
@@ -503,7 +549,10 @@ export function OrdersPage() {
                                   type='button'
                                   size='sm'
                                   variant='outline'
-                                  onClick={() => setRefundOrderTarget(order)}
+                                  onClick={() => {
+                                    setRefundDialogNonce((prev) => prev + 1)
+                                    setRefundOrderTarget(order)
+                                  }}
                                 >
                                   <RotateCcw className='size-3.5' /> 退款 / 拒付
                                 </Button>
@@ -662,7 +711,7 @@ export function OrdersPage() {
 
       {refundOrderTarget && (
         <OrderRefundDialog
-          key={refundOrderTarget.id}
+          key={`${refundOrderTarget.id}-${refundDialogNonce}`}
           order={refundOrderTarget}
           onClose={() => setRefundOrderTarget(null)}
           onCompleted={(order, result) => setLastOrderRefund({ order, result })}

@@ -324,4 +324,161 @@ describe('v6 billing and commercialization flows', () => {
       openSpy.mockRestore()
     }
   })
+
+  it('symptom: unsafe javascript: and data: URLs in checkout and invoice PDF render executable links or open windows', async () => {
+    seedBillingWorkspace({ currency: 'USD' })
+    const openSpy = vi.spyOn(window, 'open').mockImplementation(() => null)
+    clientServer.on(`GET /orgs/${orgId}/orders`, () => ({
+      body: {
+        items: [
+          {
+            id: '70000000-0000-4000-8000-000000000091',
+            organization_id: orgId,
+            kind: 'TOPUP',
+            plan_id: null,
+            provider: 'stripe',
+            external_id: 'bad-order',
+            fiat_currency: 'USD',
+            fiat_amount_cents: 1000,
+            credit_currency: 'USD',
+            credit_atoms: '10000000000',
+            bonus_atoms: '0',
+            refunded_fiat_cents: 0,
+            refunded_credit_atoms: '0',
+            status: 'PENDING',
+            checkout_url: 'javascript:alert(1)',
+            paid_at: null,
+            created_at: '2026-12-20T01:00:00.000Z',
+          },
+        ],
+        next_cursor: null,
+      },
+    }))
+    clientServer.on(`POST /orgs/${orgId}/orders/topup`, () => ({
+      status: 201,
+      body: {
+        order: { id: '70000000-0000-4000-8000-000000000092' },
+        checkout_url: 'javascript:alert(1)',
+      },
+    }))
+    clientServer.on(`GET /orgs/${orgId}/subscription`, () => ({
+      body: { subscription: null },
+    }))
+    clientServer.on('GET /plans', () => ({
+      body: {
+        items: [
+          {
+            id: planId,
+            code: 'pro-usd',
+            name: 'Pro USD',
+            currency: 'USD',
+            billing_cycle: 'MONTHLY',
+            price_fiat_cents: 2900,
+            price_fiat_currency: 'USD',
+            allowance_atoms: '40000000000',
+            reset_interval: 'MONTHLY',
+            stripe_price_id: 'price_pro',
+            enabled: true,
+            created_at: '2026-12-01T00:00:00.000Z',
+          },
+        ],
+      },
+    }))
+    clientServer.on(`POST /orgs/${orgId}/orders/subscription`, () => ({
+      status: 201,
+      body: {
+        order: { id: '70000000-0000-4000-8000-000000000093' },
+        checkout_url: 'data:text/html,<script>alert(1)</script>',
+      },
+    }))
+    clientServer.on(`GET /orgs/${orgId}/invoices`, () => ({
+      body: {
+        items: [
+          {
+            id: '75000000-0000-4000-8000-000000000091',
+            organization_id: orgId,
+            payment_order_id: '70000000-0000-4000-8000-000000000091',
+            invoice_number: 'INV-UNSAFE-01',
+            currency: 'USD',
+            amount_cents: 1000,
+            status: 'ISSUED',
+            billing_profile: {},
+            external_pdf_url: 'data:text/html,<svg onload=alert(1)>',
+            issued_at: '2026-12-18T10:00:00.000Z',
+          },
+        ],
+      },
+    }))
+
+    try {
+      const { screen } = await renderApp('/billing')
+      await expect.element(screen.getByText('$10.00').first()).toBeVisible()
+      expect(screen.getByRole('link', { name: /去支付/ }).query()).toBeNull()
+
+      await userEvent.click(screen.getByRole('button', { name: /立即充值/ }))
+      await vi.waitFor(() =>
+        expect(
+          clientServer.requestsTo(`POST /orgs/${orgId}/orders/topup`)
+        ).toHaveLength(1)
+      )
+      expect(openSpy).not.toHaveBeenCalled()
+      expect(screen.getByTestId('topup-checkout-alert').query()).toBeNull()
+      expect(document.querySelector('a[href^="javascript:"]')).toBeNull()
+
+      await userEvent.click(screen.getByRole('tab', { name: '订阅套餐' }))
+      await expect.element(screen.getByText('Pro USD')).toBeVisible()
+      await userEvent.click(screen.getByRole('button', { name: '订阅此套餐' }))
+      await vi.waitFor(() =>
+        expect(
+          clientServer.requestsTo(`POST /orgs/${orgId}/orders/subscription`)
+        ).toHaveLength(1)
+      )
+      expect(openSpy).not.toHaveBeenCalled()
+      expect(
+        screen.getByTestId('subscription-checkout-alert').query()
+      ).toBeNull()
+      expect(document.querySelector('a[href^="data:"]')).toBeNull()
+
+      await userEvent.click(screen.getByRole('tab', { name: '发票与导出' }))
+      await expect.element(screen.getByText('INV-UNSAFE-01')).toBeVisible()
+      expect(screen.getByRole('link', { name: /下载 PDF/ }).query()).toBeNull()
+      expect(document.querySelector('a[href^="data:"]')).toBeNull()
+    } finally {
+      openSpy.mockRestore()
+    }
+  })
+
+  it('renders copyable QR payment link without window.open for weixin://wxpay URIs', async () => {
+    seedBillingWorkspace({ currency: 'USD' })
+    const openSpy = vi.spyOn(window, 'open').mockImplementation(() => null)
+    const wechatUri = 'weixin://wxpay/bizpayurl?pr=qrtest123'
+    clientServer.on(`POST /orgs/${orgId}/orders/topup`, () => ({
+      status: 201,
+      body: {
+        order: { id: '70000000-0000-4000-8000-000000000095' },
+        checkout_url: wechatUri,
+      },
+    }))
+
+    try {
+      const { screen } = await renderApp('/billing')
+      await userEvent.click(screen.getByRole('button', { name: /立即充值/ }))
+      await expect
+        .element(screen.getByTestId('topup-checkout-alert'))
+        .toBeVisible()
+      await expect
+        .element(screen.getByText('微信扫码支付链接已就绪'))
+        .toBeVisible()
+      await expect
+        .element(screen.getByRole('button', { name: `复制 ${wechatUri}` }))
+        .toBeVisible()
+      expect(openSpy).not.toHaveBeenCalled()
+      expect(
+        screen.getByRole('link', { name: /前往支付收银台/ }).query()
+      ).toBeNull()
+      expect(document.querySelector('a[href^="weixin:"]')).toBeNull()
+    } finally {
+      openSpy.mockRestore()
+    }
+  })
 })

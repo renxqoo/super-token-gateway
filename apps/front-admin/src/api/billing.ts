@@ -14,6 +14,7 @@ export type PaymentOrderStatus =
   | 'FAILED'
   | 'EXPIRED'
 export type PaymentRefundKind = 'REFUND' | 'CHARGEBACK'
+export type PaymentRefundStatus = 'PENDING' | 'SUCCEEDED' | 'FAILED'
 export type PlanBillingCycle = 'MONTHLY' | 'YEARLY'
 export type PlanResetInterval = 'DAILY' | 'MONTHLY'
 export type ReferralTriggerType = 'FIRST_TOPUP' | 'TOPUP' | 'USAGE'
@@ -42,6 +43,7 @@ export type OrderRefundInput = {
   fiat_cents: number
   kind: PaymentRefundKind
   reason: string
+  idempotency_key: string
   external_refund_id?: string
 }
 
@@ -50,6 +52,7 @@ export type OrderRefundResult = {
   refund_id: string
   external_refund_id: string
   order_status: PaymentOrderStatus
+  refund_status?: PaymentRefundStatus
   credit_atoms: string
   bonus_clawback_atoms: string
   referral_clawback_atoms: string

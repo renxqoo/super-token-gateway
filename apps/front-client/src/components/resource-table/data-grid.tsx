@@ -42,7 +42,6 @@ export function DataGrid<Row>({
   columnOptions = false,
 }: DataGridProps<Row>) {
   const [columnVisibility, setColumnVisibility] = useState<VisibilityState>({})
-  // eslint-disable-next-line react-hooks/incompatible-library
   const table = useReactTable({
     data: rows,
     columns,

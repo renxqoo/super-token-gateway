@@ -120,3 +120,100 @@ it('renders the complete inference request ID for copy and diagnosis', async () 
     useAuthStore.getState().clear()
   }
 })
+
+it('maintains strict contract parity with POST /admin/v1/playground/completions including headers and 401 session semantics', async () => {
+  adminServer.reset()
+  useAuthStore.getState().setSession(testSession)
+  adminServer.on('GET /models', () => ({ body: { items: [] } }))
+  const calls: {
+    credentials?: RequestCredentials
+    contentType: string | null
+    body: Record<string, unknown>
+  }[] = []
+  let mode: 'ok' | 'upstream401' | 'session401' = 'ok'
+  const original = globalThis.fetch
+  const stub = vi
+    .spyOn(globalThis, 'fetch')
+    .mockImplementation(async (input, init) => {
+      if (input !== '/admin/v1/playground/completions') {
+        return original(input, init)
+      }
+      const headers = new Headers(init?.headers)
+      calls.push({
+        credentials: init?.credentials,
+        contentType: headers.get('content-type'),
+        body: JSON.parse(String(init?.body)) as Record<string, unknown>,
+      })
+      if (mode === 'upstream401') {
+        return Response.json(
+          {
+            error: { code: 'invalid_api_key', message: 'Invalid upstream key' },
+          },
+          { status: 401, headers: { 'x-playground-latency-ms': '18' } }
+        )
+      }
+      if (mode === 'session401') {
+        return Response.json(
+          { error: { code: 'unauthorized', message: 'Session expired' } },
+          { status: 401 }
+        )
+      }
+      return Response.json(
+        { choices: [{ message: { content: 'Parity OK' } }] },
+        {
+          headers: {
+            'x-playground-latency-ms': '35',
+            'x-request-id': 'req-parity-001',
+            'x-gateway-routed-model': 'gpt-4o-mini',
+            'x-gateway-cost-decimal': '0.00042',
+            'x-gateway-cost-currency': 'USD',
+          },
+        }
+      )
+    })
+  try {
+    const { screen } = await renderApp('/playground')
+    await userEvent.click(screen.getByLabelText('启用流式输出（SSE）'))
+    await userEvent.fill(screen.getByLabelText(/模型名称/), 'gpt-4o')
+    await userEvent.fill(
+      screen.getByLabelText('推理 API Key'),
+      '  sk_live_admin_parity  '
+    )
+    await userEvent.click(screen.getByRole('button', { name: '发送请求' }))
+
+    await expect
+      .element(screen.getByText('Parity OK', { exact: true }))
+      .toBeVisible()
+    await expect.element(screen.getByText('路由模型 gpt-4o-mini')).toBeVisible()
+    await expect.element(screen.getByText('费用 0.00042 USD')).toBeVisible()
+    expect(calls[0]?.credentials).toBe('include')
+    expect(calls[0]?.contentType).toBe('application/json')
+    expect(Object.keys(calls[0]?.body ?? {}).sort()).toEqual([
+      'api_key',
+      'body',
+      'model',
+      'protocol',
+      'stream',
+    ])
+    expect(calls[0]?.body).toMatchObject({
+      protocol: 'chat',
+      model: 'gpt-4o',
+      stream: false,
+      api_key: 'sk_live_admin_parity',
+    })
+
+    mode = 'upstream401'
+    await userEvent.click(screen.getByRole('button', { name: '发送请求' }))
+    await expect
+      .element(screen.getByText('HTTP 401: Invalid upstream key'))
+      .toBeVisible()
+    expect(useAuthStore.getState().session).not.toBeNull()
+
+    mode = 'session401'
+    await userEvent.click(screen.getByRole('button', { name: '发送请求' }))
+    await vi.waitFor(() => expect(useAuthStore.getState().session).toBeNull())
+  } finally {
+    stub.mockRestore()
+    useAuthStore.getState().clear()
+  }
+})

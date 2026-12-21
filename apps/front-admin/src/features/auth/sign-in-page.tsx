@@ -82,7 +82,7 @@ export function SignInPage({ redirectTo }: SignInPageProps) {
               return
             }
             const target = safeRedirect(redirectTo)
-            void navigate({ to: target as '/', replace: true })
+            void navigate({ href: target, replace: true })
           }}
         >
           {({ control }) => (

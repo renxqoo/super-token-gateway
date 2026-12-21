@@ -3,7 +3,9 @@ import { safeRedirect } from '../safe-redirect'
 
 describe('safeRedirect', () => {
   it('keeps an internal path with its search and hash', () => {
-    expect(safeRedirect('/charges?page=2#top')).toBe('/charges?page=2#top')
+    expect(safeRedirect('/orders?status=PAID#top')).toBe(
+      '/orders?status=PAID#top'
+    )
   })
 
   it.each([
@@ -16,11 +18,16 @@ describe('safeRedirect', () => {
     '/.//evil.example/',
     '/a/..//evil.example/',
     'javascript:alert(1)',
+    '/\t/evil.com',
+    '/\n/evil.com',
+    '/\r/evil.com',
+    '/a\u0000b',
+    '/a\u007fb',
   ])('falls back to the home page for the unsafe target %j', (target) => {
     expect(safeRedirect(target)).toBe('/')
   })
 
-  it.each(['/sign-in?redirect=/users', '/bootstrap'])(
+  it.each(['/sign-in?redirect=/users', '/quickstart', '/quickstart?step=2'])(
     'does not return to the public page %s',
     (target) => {
       expect(safeRedirect(target)).toBe('/')

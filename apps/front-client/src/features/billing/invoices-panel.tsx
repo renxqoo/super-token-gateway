@@ -9,6 +9,7 @@ import { describeError } from '@/lib/api-error'
 import { formatDateTime } from '@/lib/datetime'
 import { triggerCsvDownload } from '@/lib/download'
 import { formatFiatCents } from '@/lib/money'
+import { safeExternalHttpUrl } from '@/lib/safe-url'
 import { Button } from '@/components/ui/button'
 import {
   Select,
@@ -95,20 +96,18 @@ export function InvoicesPanel({ orgId }: { orgId: string }) {
     {
       id: 'pdf',
       header: '电子票据',
-      cell: ({ row }) =>
-        row.original.external_pdf_url ? (
+      cell: ({ row }) => {
+        const safePdfUrl = safeExternalHttpUrl(row.original.external_pdf_url)
+        return safePdfUrl ? (
           <Button size='sm' variant='outline' asChild>
-            <a
-              href={row.original.external_pdf_url}
-              target='_blank'
-              rel='noopener noreferrer'
-            >
+            <a href={safePdfUrl} target='_blank' rel='noopener noreferrer'>
               下载 PDF <ExternalLink className='size-3.5' />
             </a>
           </Button>
         ) : (
           <span className='text-xs text-muted-foreground'>—</span>
-        ),
+        )
+      },
     },
   ]
 

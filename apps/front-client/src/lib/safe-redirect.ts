@@ -1,16 +1,26 @@
+import { hasControlChar } from './safe-url'
+
 export function safeRedirect(target: string | undefined, fallback = '/') {
-  if (!target || !target.startsWith('/') || target.startsWith('//')) {
+  if (
+    !target ||
+    !target.startsWith('/') ||
+    target.startsWith('//') ||
+    target.includes('\\') ||
+    hasControlChar(target)
+  ) {
     return fallback
   }
-  if (target.includes('\\')) return fallback
   try {
     const base = 'http://internal.invalid'
     const url = new URL(target, base)
     if (url.origin !== base || url.pathname.startsWith('//')) return fallback
     if (
       url.pathname === '/sign-in' ||
+      url.pathname.startsWith('/sign-in/') ||
       url.pathname === '/login' ||
-      url.pathname === '/register'
+      url.pathname.startsWith('/login/') ||
+      url.pathname === '/register' ||
+      url.pathname.startsWith('/register/')
     ) {
       return fallback
     }

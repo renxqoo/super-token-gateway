@@ -18,6 +18,7 @@ import {
 import { describeError } from '@/lib/api-error'
 import { formatDateTime } from '@/lib/datetime'
 import { formatFiatCents, parseFiatToCents } from '@/lib/money'
+import { isWechatPayUri, safeExternalHttpUrl } from '@/lib/safe-url'
 import { statusLabel } from '@/lib/status'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
@@ -59,6 +60,7 @@ export function TopUpPanel({ orgId, canManageBilling }: TopUpPanelProps) {
   const [latestCheckout, setLatestCheckout] = useState<{
     orderId: string
     checkoutUrl: string
+    kind: 'http' | 'wechat'
   } | null>(null)
 
   const parsedCents = parseFiatToCents(amountInput)
@@ -91,14 +93,30 @@ export function TopUpPanel({ orgId, canManageBilling }: TopUpPanelProps) {
       })
     },
     onSuccess: ({ data }) => {
-      setLatestCheckout({
-        orderId: data.order.id,
-        checkoutUrl: data.checkout_url,
-      })
-      toast.success('充值订单已创建，请完成支付')
       void queryClient.invalidateQueries({ queryKey: ['client-orders', orgId] })
       void queryClient.invalidateQueries({ queryKey: ['client-wallet', orgId] })
-      window.open(data.checkout_url, '_blank', 'noopener,noreferrer')
+      const safeUrl = safeExternalHttpUrl(data.checkout_url)
+      if (safeUrl) {
+        setLatestCheckout({
+          orderId: data.order.id,
+          checkoutUrl: safeUrl,
+          kind: 'http',
+        })
+        toast.success('充值订单已创建，请完成支付')
+        window.open(safeUrl, '_blank', 'noopener,noreferrer')
+        return
+      }
+      if (isWechatPayUri(data.checkout_url)) {
+        setLatestCheckout({
+          orderId: data.order.id,
+          checkoutUrl: data.checkout_url.trim(),
+          kind: 'wechat',
+        })
+        toast.success('微信扫码支付链接已生成，请复制后在微信中支付')
+        return
+      }
+      setLatestCheckout(null)
+      toast.error('支付链接协议不受支持，已阻止打开')
     },
     onError: (err) => toast.error(describeError(err).message),
   })
@@ -174,22 +192,36 @@ export function TopUpPanel({ orgId, canManageBilling }: TopUpPanelProps) {
     {
       id: 'checkout',
       header: '操作',
-      cell: ({ row }) =>
-        row.original.status === 'PENDING' && row.original.checkout_url ? (
-          <Button size='sm' variant='outline' asChild>
-            <a
-              href={row.original.checkout_url}
-              target='_blank'
-              rel='noopener noreferrer'
-            >
-              去支付 <ExternalLink className='size-3.5' />
-            </a>
-          </Button>
-        ) : (
+      cell: ({ row }) => {
+        if (row.original.status === 'PENDING') {
+          const safeUrl = safeExternalHttpUrl(row.original.checkout_url)
+          if (safeUrl) {
+            return (
+              <Button size='sm' variant='outline' asChild>
+                <a href={safeUrl} target='_blank' rel='noopener noreferrer'>
+                  去支付 <ExternalLink className='size-3.5' />
+                </a>
+              </Button>
+            )
+          }
+          if (
+            row.original.checkout_url &&
+            isWechatPayUri(row.original.checkout_url)
+          ) {
+            return (
+              <CopyableText
+                value={row.original.checkout_url.trim()}
+                className='max-w-44 font-mono text-xs'
+              />
+            )
+          }
+        }
+        return (
           <span className='text-xs text-muted-foreground'>
             {row.original.paid_at ? formatDateTime(row.original.paid_at) : '—'}
           </span>
-        ),
+        )
+      },
     },
   ]
 
@@ -292,21 +324,31 @@ export function TopUpPanel({ orgId, canManageBilling }: TopUpPanelProps) {
 
             {latestCheckout && (
               <Alert data-testid='topup-checkout-alert'>
-                <AlertTitle>支付收银台已就绪</AlertTitle>
+                <AlertTitle>
+                  {latestCheckout.kind === 'wechat'
+                    ? '微信扫码支付链接已就绪'
+                    : '支付收银台已就绪'}
+                </AlertTitle>
                 <AlertDescription className='mt-2 flex flex-wrap items-center justify-between gap-2'>
                   <CopyableText
                     value={latestCheckout.checkoutUrl}
                     className='max-w-full font-mono text-xs break-all'
                   />
-                  <Button size='sm' asChild>
-                    <a
-                      href={latestCheckout.checkoutUrl}
-                      target='_blank'
-                      rel='noopener noreferrer'
-                    >
-                      前往支付收银台 <ExternalLink className='size-3.5' />
-                    </a>
-                  </Button>
+                  {latestCheckout.kind === 'http' ? (
+                    <Button size='sm' asChild>
+                      <a
+                        href={latestCheckout.checkoutUrl}
+                        target='_blank'
+                        rel='noopener noreferrer'
+                      >
+                        前往支付收银台 <ExternalLink className='size-3.5' />
+                      </a>
+                    </Button>
+                  ) : (
+                    <span className='text-xs text-muted-foreground'>
+                      请复制上方微信支付二维码链接，在微信客户端中完成支付
+                    </span>
+                  )}
                 </AlertDescription>
               </Alert>
             )}

@@ -29,6 +29,9 @@ const codeMessages: Record<string, string> = {
   validation_error: '提交参数校验未通过',
   insufficient_balance: '余额不足',
   refund_amount_exceeded: '退款金额超出当前可退额度',
+  invalid_playground_path: '请求的推理路径或模型标识不受允许',
+  gateway_unreachable: '无法连接到上游推理网关',
+  csrf_forbidden: '请求来源校验未通过，请刷新页面后重试',
   mail_unavailable: '邮件服务暂不可用',
 }
 

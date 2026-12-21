@@ -51,6 +51,11 @@ const statuses = {
     TOPUP: { label: '余额充值', tone: 'info' },
     SUBSCRIPTION: { label: '套餐订阅', tone: 'success' },
   },
+  paymentRefund: {
+    PENDING: { label: '退款处理中', tone: 'warning' },
+    SUCCEEDED: { label: '退款成功', tone: 'success' },
+    FAILED: { label: '退款失败', tone: 'danger' },
+  },
   planCycle: {
     MONTHLY: { label: '按月', tone: 'info' },
     YEARLY: { label: '按年', tone: 'success' },

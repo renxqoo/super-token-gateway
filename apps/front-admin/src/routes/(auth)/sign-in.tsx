@@ -13,7 +13,7 @@ export const Route = createFileRoute('/(auth)/sign-in')({
   beforeLoad: async ({ search }) => {
     const session = await authApi.ensureSession()
     if (session) {
-      throw redirect({ to: safeRedirect(search.redirect) as '/' })
+      throw redirect({ href: safeRedirect(search.redirect), replace: true })
     }
   },
   component: function SignInRouteComponent() {

@@ -87,8 +87,6 @@ export type UsageCharge = {
   organization_id: string
   api_key_id: string | null
   model_id: string
-  channel_id: string | null
-  channel_key_id: string | null
   operation: Operation
   status: UsageChargeStatus
   input_tokens: string
@@ -104,7 +102,6 @@ export type UsageCharge = {
   grant_deducted_atoms: string
   cash_deducted_atoms: string
   refunded_atoms: string
-  supplier_cost_usd_atoms: string
   fx_rate_snapshot: string | null
   latency_ms: number
   ttft_ms: number | null
@@ -114,9 +111,8 @@ export type UsageCharge = {
 export type UsageDailyRollup = {
   day: string
   organization_id: string
-  api_key_id: string
+  api_key_id: string | null
   model_id: string
-  channel_id: string
   customer_currency: SettlementCurrency
   request_count: string
   error_count: string
@@ -126,7 +122,6 @@ export type UsageDailyRollup = {
   reasoning_tokens: string
   customer_cost_atoms: string
   refunded_atoms: string
-  supplier_cost_usd_atoms: string
 }
 
 export type UsageSummaryTotals = {

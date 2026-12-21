@@ -12,7 +12,7 @@ export const Route = createFileRoute('/(auth)/register')({
   }),
   beforeLoad: ({ search }) => {
     if (useAuthStore.getState().session) {
-      throw redirect({ to: safeRedirect(search.redirect) })
+      throw redirect({ href: safeRedirect(search.redirect) })
     }
   },
   component: function RegisterRoute() {

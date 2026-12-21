@@ -8,6 +8,7 @@ import { type PaymentProvider } from '@/api/commerce'
 import { describeError } from '@/lib/api-error'
 import { formatDateTime } from '@/lib/datetime'
 import { atomsShare, formatFiatCents } from '@/lib/money'
+import { isWechatPayUri, safeExternalHttpUrl } from '@/lib/safe-url'
 import { statusLabel } from '@/lib/status'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
@@ -29,6 +30,7 @@ import {
   SelectValue,
 } from '@/components/ui/select'
 import { Amount } from '@/components/display/amount'
+import { CopyableText } from '@/components/display/copyable-text'
 import { DetailList } from '@/components/display/detail-list'
 import { ErrorAlert } from '@/components/display/error-alert'
 import { StatusBadge } from '@/components/display/status-badge'
@@ -50,7 +52,10 @@ export function SubscriptionsPanel({
 }: SubscriptionsPanelProps) {
   const queryClient = useQueryClient()
   const [provider, setProvider] = useState<PaymentProvider>('stripe')
-  const [checkoutUrl, setCheckoutUrl] = useState<string | null>(null)
+  const [checkoutTarget, setCheckoutTarget] = useState<{
+    url: string
+    kind: 'http' | 'wechat'
+  } | null>(null)
 
   const subQuery = useQuery({
     queryKey: ['client-subscription', orgId],
@@ -72,10 +77,21 @@ export function SubscriptionsPanel({
       })
     },
     onSuccess: ({ data }) => {
-      setCheckoutUrl(data.checkout_url)
-      toast.success('订阅支付单已创建')
       void queryClient.invalidateQueries({ queryKey: ['client-orders', orgId] })
-      window.open(data.checkout_url, '_blank', 'noopener,noreferrer')
+      const safeUrl = safeExternalHttpUrl(data.checkout_url)
+      if (safeUrl) {
+        setCheckoutTarget({ url: safeUrl, kind: 'http' })
+        toast.success('订阅支付单已创建')
+        window.open(safeUrl, '_blank', 'noopener,noreferrer')
+        return
+      }
+      if (isWechatPayUri(data.checkout_url)) {
+        setCheckoutTarget({ url: data.checkout_url.trim(), kind: 'wechat' })
+        toast.success('微信扫码支付链接已生成，请复制后在微信中支付')
+        return
+      }
+      setCheckoutTarget(null)
+      toast.error('支付链接协议不受支持，已阻止打开')
     },
     onError: (err) => toast.error(describeError(err).message),
   })
@@ -192,16 +208,33 @@ export function SubscriptionsPanel({
             <ErrorAlert error={checkoutMutation.error} write />
           </div>
         )}
-        {checkoutUrl && (
-          <Alert className='mb-4'>
-            <AlertTitle>订阅支付链接已生成</AlertTitle>
+        {checkoutTarget && (
+          <Alert className='mb-4' data-testid='subscription-checkout-alert'>
+            <AlertTitle>
+              {checkoutTarget.kind === 'wechat'
+                ? '微信扫码支付链接已生成'
+                : '订阅支付链接已生成'}
+            </AlertTitle>
             <AlertDescription className='mt-2 flex flex-wrap items-center justify-between gap-2'>
-              <span className='font-mono text-xs break-all'>{checkoutUrl}</span>
-              <Button size='sm' asChild>
-                <a href={checkoutUrl} target='_blank' rel='noopener noreferrer'>
-                  前往完成订阅 <ExternalLink className='size-3.5' />
-                </a>
-              </Button>
+              <CopyableText
+                value={checkoutTarget.url}
+                className='max-w-full font-mono text-xs break-all'
+              />
+              {checkoutTarget.kind === 'http' ? (
+                <Button size='sm' asChild>
+                  <a
+                    href={checkoutTarget.url}
+                    target='_blank'
+                    rel='noopener noreferrer'
+                  >
+                    前往完成订阅 <ExternalLink className='size-3.5' />
+                  </a>
+                </Button>
+              ) : (
+                <span className='text-xs text-muted-foreground'>
+                  请复制上方微信支付二维码链接，在微信客户端中完成订阅支付
+                </span>
+              )}
             </AlertDescription>
           </Alert>
         )}
