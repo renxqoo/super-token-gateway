@@ -70,22 +70,59 @@ async function expectPaymentErr(fn: () => Promise<unknown>, code: string, status
 }
 
 describe("R2 adapter security regressions (C1, H3, M4)", () => {
-  test("C1: Stripe extracts payment_intent, resolves cs_->pi_ on refund, handles refund.updated and unexpanded charge.refunded, validates currency", async () => {
+  test("C1 & R2b-1/2: Stripe extracts payment_intent, resolves cs_->pi_/invoice->pi_/ch_ on refund, resolves canonical re_ list for charge.refunded, validates currency", async () => {
     const secret = "whsec_r2_c1";
     const seenUrls: string[] = [];
     const seenBodies: string[] = [];
+    const chargeRefundLists = new Map<string, unknown[]>([
+      [
+        "ch_1",
+        [
+          { id: "re_unexp_2", status: "succeeded", amount: 400, currency: "usd", created: 200 },
+          { id: "re_unexp_pend", status: "pending", amount: 100, currency: "usd", created: 250 },
+          { id: "re_unexp_1", status: "succeeded", amount: 300, currency: "usd", created: 100 },
+        ],
+      ],
+    ]);
     const adapter = createStripeAdapter({
       secretKey: "sk_test_r2",
       webhookSecret: secret,
       nowSec: () => NOW_SEC,
       http: {
         fetchFn: async (url, init) => {
-          seenUrls.push(`${init.method ?? "GET"} ${url.pathname}`);
+          seenUrls.push(`${init.method ?? "GET"} ${url.pathname}${url.search}`);
           if (typeof init.body === "string") seenBodies.push(init.body);
           if (url.pathname === "/v1/checkout/sessions/cs_live_100") {
             return Response.json({ id: "cs_live_100", payment_intent: "pi_resolved_100" });
           }
-          if (url.pathname === "/v1/refunds") {
+          if (url.pathname === "/v1/checkout/sessions/cs_sub_pi") {
+            return Response.json({ id: "cs_sub_pi", payment_intent: null, invoice: "in_sub_pi" });
+          }
+          if (url.pathname === "/v1/invoices/in_sub_pi") {
+            return Response.json({ id: "in_sub_pi", payment_intent: "pi_sub_1" });
+          }
+          if (url.pathname === "/v1/checkout/sessions/cs_sub_ch") {
+            return Response.json({ id: "cs_sub_ch", payment_intent: null, invoice: "in_sub_ch" });
+          }
+          if (url.pathname === "/v1/invoices/in_sub_ch") {
+            return Response.json({ id: "in_sub_ch", payment_intent: null, charge: "ch_sub_2" });
+          }
+          if (url.pathname === "/v1/checkout/sessions/cs_sub_none") {
+            return Response.json({
+              id: "cs_sub_none",
+              payment_intent: null,
+              invoice: "in_sub_none",
+            });
+          }
+          if (url.pathname === "/v1/invoices/in_sub_none") {
+            return Response.json({ id: "in_sub_none", payment_intent: null, charge: null });
+          }
+          if (url.pathname === "/v1/refunds" && (init.method ?? "GET") === "GET") {
+            const ch = url.searchParams.get("charge") ?? "";
+            if (ch === "ch_err") return new Response("stripe down", { status: 500 });
+            return Response.json({ object: "list", data: chargeRefundLists.get(ch) ?? [] });
+          }
+          if (url.pathname === "/v1/refunds" && init.method === "POST") {
             return Response.json({ id: "re_r2_100", status: "succeeded" });
           }
           return new Response("not found", { status: 404 });
@@ -126,6 +163,42 @@ describe("R2 adapter security regressions (C1, H3, M4)", () => {
     expect(refunded).toEqual({ externalRefundId: "re_r2_100", status: "SUCCEEDED" });
     expect(seenUrls).toEqual(["GET /v1/checkout/sessions/cs_live_100", "POST /v1/refunds"]);
     expect(seenBodies[0]).toContain("payment_intent=pi_resolved_100");
+
+    const subPiRef = await adapter.refund({
+      orderId: ORDER_ID,
+      externalOrderId: "cs_sub_pi",
+      refundRequestId: "idem-cs-sub-pi",
+      fiatCurrency: "USD",
+      fiatCents: 2000,
+      totalFiatCents: 2000,
+    });
+    expect(subPiRef).toEqual({ externalRefundId: "re_r2_100", status: "SUCCEEDED" });
+    expect(seenBodies.at(-1)).toContain("payment_intent=pi_sub_1");
+
+    const subChRef = await adapter.refund({
+      orderId: ORDER_ID,
+      externalOrderId: "cs_sub_ch",
+      refundRequestId: "idem-cs-sub-ch",
+      fiatCurrency: "USD",
+      fiatCents: 2000,
+      totalFiatCents: 2000,
+    });
+    expect(subChRef).toEqual({ externalRefundId: "re_r2_100", status: "SUCCEEDED" });
+    expect(seenBodies.at(-1)).toContain("charge=ch_sub_2");
+
+    await expectPaymentErr(
+      () =>
+        adapter.refund({
+          orderId: ORDER_ID,
+          externalOrderId: "cs_sub_none",
+          refundRequestId: "idem-cs-sub-none",
+          fiatCurrency: "USD",
+          fiatCents: 2000,
+          totalFiatCents: 2000,
+        }),
+      "MISSING_PAYMENT_INTENT",
+      409,
+    );
 
     const pendingRefundRaw = new TextEncoder().encode(
       JSON.stringify({
@@ -203,11 +276,62 @@ describe("R2 adapter security regressions (C1, H3, M4)", () => {
       provider: "stripe",
       orderId: undefined,
       externalOrderId: "pi_resolved_100",
-      externalRefundId: "evt_chg_unexp",
-      fiatCents: 700,
+      externalRefundId: "re_unexp_2",
+      fiatCents: 400,
       fiatCurrency: "USD",
-      isCumulative: true,
+      refundItems: [
+        { externalRefundId: "re_unexp_1", fiatCents: 300 },
+        { externalRefundId: "re_unexp_2", fiatCents: 400 },
+      ],
     });
+    expect(seenUrls).toContain("GET /v1/refunds?charge=ch_1&limit=100");
+
+    const failedListRaw = new TextEncoder().encode(
+      JSON.stringify({
+        id: "evt_chg_err",
+        type: "charge.refunded",
+        data: {
+          object: {
+            id: "ch_err",
+            payment_intent: "pi_resolved_100",
+            currency: "usd",
+            amount_refunded: 400,
+          },
+        },
+      }),
+    );
+    await expectPaymentErr(
+      () =>
+        adapter.verifyWebhook(
+          failedListRaw,
+          new Headers({ "stripe-signature": stripeSig(failedListRaw, secret) }),
+        ),
+      "STRIPE_API_ERROR",
+      502,
+    );
+
+    const missingChargeRaw = new TextEncoder().encode(
+      JSON.stringify({
+        id: "evt_chg_noid",
+        type: "charge.refunded",
+        data: {
+          object: {
+            payment_intent: "pi_resolved_100",
+            currency: "usd",
+            amount_refunded: 400,
+          },
+        },
+      }),
+    );
+    await expectPaymentErr(
+      () =>
+        adapter.verifyWebhook(
+          missingChargeRaw,
+          new Headers({ "stripe-signature": stripeSig(missingChargeRaw, secret) }),
+        ),
+      "INVALID_WEBHOOK_PAYLOAD",
+      400,
+    );
 
     const mismatchCurrRaw = new TextEncoder().encode(
       JSON.stringify({

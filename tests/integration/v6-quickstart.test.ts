@@ -82,6 +82,20 @@ let gatewayOrigin = "";
 let clientOrigin = "";
 let adminOrigin = "";
 let externalMockOrigin = "";
+let stripeRefundStatus: "pending" | "succeeded" = "pending";
+
+function postJson(origin: string, path: string, body: unknown, cookie?: string) {
+  return fetch(`${origin}${path}`, {
+    method: "POST",
+    headers: {
+      ...(cookie ? { cookie } : {}),
+      origin,
+      "sec-fetch-site": "same-origin",
+      "content-type": "application/json",
+    },
+    body: JSON.stringify(body),
+  });
+}
 
 beforeAll(async () => {
   infra = await startIsolatedPgRedis({
@@ -101,10 +115,17 @@ beforeAll(async () => {
 
   const extApp = new Hono();
   let stripeSessionSeq = 0;
+  let stripeRefundSeq = 0;
   extApp.post("/stripe/v1/checkout/sessions", (c) => {
     const id = `cs_test_${++stripeSessionSeq}`;
     return c.json({ id, url: `https://checkout.stripe.test/pay/${id}` });
   });
+  extApp.get("/stripe/v1/checkout/sessions/:id", (c) =>
+    c.json({ id: c.req.param("id"), payment_intent: `pi_${c.req.param("id")}` }),
+  );
+  extApp.post("/stripe/v1/refunds", (c) =>
+    c.json({ id: `re_qs_${++stripeRefundSeq}`, status: stripeRefundStatus }),
+  );
   extApp.get("/openrouter/models", (c) =>
     c.json({
       data: [
@@ -539,93 +560,135 @@ describe("Dimension A2, E1, E3: 60s Quickstart, Pricing Sync, Payment Webhooks, 
     expect(createKeyRes.status).toBe(201);
     devApiKey = ((await createKeyRes.json()) as { secret_key: string }).secret_key;
 
-    const playgroundRes = await fetch(`${clientOrigin}/api/v1/orgs/${devOrgId}/playground/proxy`, {
-      method: "POST",
-      headers: {
-        cookie: devCookie,
-        origin: clientOrigin,
-        "sec-fetch-site": "same-origin",
-        "content-type": "application/json",
-      },
-      body: JSON.stringify({
+    const playgroundRes = await postJson(
+      clientOrigin,
+      `/api/v1/orgs/${devOrgId}/playground/proxy`,
+      {
         protocol: "chat",
         model: "gpt-4o-mini",
         api_key: devApiKey,
         body: { messages: [{ role: "user", content: "hello via playground" }] },
-      }),
-    });
+      },
+      devCookie,
+    );
     expect(playgroundRes.status).toBe(200);
     expect(playgroundRes.headers.get("x-playground-latency-ms")).toBeTruthy();
 
-    const adminPgUnauth = await fetch(`${adminOrigin}/admin/v1/playground/completions`, {
-      method: "POST",
-      headers: {
-        origin: adminOrigin,
-        "sec-fetch-site": "same-origin",
-        "content-type": "application/json",
-      },
-      body: JSON.stringify({
-        protocol: "chat",
-        model: "gpt-4o-mini",
-        api_key: devApiKey,
-        body: { messages: [{ role: "user", content: "unauth" }] },
-      }),
+    const adminPgUnauth = await postJson(adminOrigin, "/admin/v1/playground/completions", {
+      protocol: "chat",
+      model: "gpt-4o-mini",
+      api_key: devApiKey,
+      body: { messages: [{ role: "user", content: "unauth" }] },
     });
     expect(adminPgUnauth.status).toBe(401);
     expect(adminPgUnauth.headers.has("x-playground-latency-ms")).toBe(false);
 
-    const adminPgBadPath = await fetch(`${adminOrigin}/admin/v1/playground/completions`, {
-      method: "POST",
-      headers: {
-        cookie: adminCookie,
-        origin: adminOrigin,
-        "sec-fetch-site": "same-origin",
-        "content-type": "application/json",
-      },
-      body: JSON.stringify({
-        path: "/v1beta/models/%2e%2e/%2e%2e/metrics",
-        api_key: devApiKey,
-        body: {},
-      }),
-    });
+    const adminPgBadPath = await postJson(
+      adminOrigin,
+      "/admin/v1/playground/completions",
+      { path: "/v1beta/models/%2e%2e/%2e%2e/metrics", api_key: devApiKey, body: {} },
+      adminCookie,
+    );
     expect(adminPgBadPath.status).toBe(400);
 
-    const adminPgRes = await fetch(`${adminOrigin}/admin/v1/playground/completions`, {
-      method: "POST",
-      headers: {
-        cookie: adminCookie,
-        origin: adminOrigin,
-        "sec-fetch-site": "same-origin",
-        "content-type": "application/json",
-      },
-      body: JSON.stringify({
+    const adminPgRes = await postJson(
+      adminOrigin,
+      "/admin/v1/playground/completions",
+      {
         protocol: "chat",
         model: "gpt-4o-mini",
         api_key: devApiKey,
         stream: false,
         body: { messages: [{ role: "user", content: "hello via admin playground" }] },
-      }),
-    });
+      },
+      adminCookie,
+    );
     expect(adminPgRes.status).toBe(200);
     expect(adminPgRes.headers.get("x-playground-latency-ms")).toBeTruthy();
+
+    const geminiSuffixRes = await postJson(
+      clientOrigin,
+      `/api/v1/orgs/${devOrgId}/playground/proxy`,
+      {
+        protocol: "gemini",
+        model: "gemini-2.5-pro:floor",
+        api_key: devApiKey,
+        stream: false,
+        body: { contents: [{ role: "user", parts: [{ text: "hello suffix" }] }] },
+      },
+      devCookie,
+    );
+    expect(geminiSuffixRes.status).not.toBe(400);
+    expect(geminiSuffixRes.headers.get("x-playground-latency-ms")).toBeTruthy();
 
     const [paidOrder] = await db<{ id: string }[]>`
       SELECT id FROM public.payment_orders WHERE organization_id = ${devOrgId}::uuid AND status = 'PAID' LIMIT 1
     `;
-    const missingIdemRefund = await fetch(
-      `${adminOrigin}/admin/v1/orders/${paidOrder!.id}/refund`,
-      {
-        method: "POST",
-        headers: {
-          cookie: adminCookie,
-          origin: adminOrigin,
-          "sec-fetch-site": "same-origin",
-          "content-type": "application/json",
-        },
-        body: JSON.stringify({ fiat_cents: 100, kind: "REFUND", reason: "missing key" }),
-      },
+    const missingIdemRefund = await postJson(
+      adminOrigin,
+      `/admin/v1/orders/${paidOrder!.id}/refund`,
+      { fiat_cents: 100, kind: "REFUND", reason: "missing key" },
+      adminCookie,
     );
     expect(missingIdemRefund.status).toBe(400);
+
+    stripeRefundStatus = "pending";
+    const pendRefundRes = await postJson(
+      adminOrigin,
+      `/admin/v1/orders/${stripeOrder.id}/refund`,
+      {
+        fiat_cents: 100,
+        kind: "REFUND",
+        reason: "pending refund status check",
+        idempotency_key: `qs-ord-pend-${stripeOrder.id}`,
+      },
+      adminCookie,
+    );
+    expect(pendRefundRes.status).toBe(200);
+    const pendRefundBody = (await pendRefundRes.json()) as {
+      applied: boolean;
+      refund_status: string;
+      external_refund_id: string;
+    };
+    expect(pendRefundBody.applied).toBe(true);
+    expect(pendRefundBody.refund_status).toBe("PENDING");
+
+    const finalizeWh = buildStripeSignedWebhook({
+      id: "evt_qs_ref_fin_1",
+      type: "refund.updated",
+      data: {
+        object: {
+          id: pendRefundBody.external_refund_id,
+          status: "succeeded",
+          amount: 100,
+          currency: "usd",
+          metadata: { order_id: stripeOrder.id },
+        },
+      },
+    });
+    const finalizeRes = await fetch(`${clientOrigin}/api/v1/webhooks/payments/stripe`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "stripe-signature": finalizeWh.signature },
+      body: finalizeWh.rawBody,
+    });
+    expect(finalizeRes.status).toBe(200);
+
+    stripeRefundStatus = "succeeded";
+    const okRefundRes = await postJson(
+      adminOrigin,
+      `/admin/v1/orders/${stripeOrder.id}/refund`,
+      {
+        fiat_cents: 100,
+        kind: "REFUND",
+        reason: "succeeded refund status check",
+        idempotency_key: `qs-ord-ok-${stripeOrder.id}`,
+      },
+      adminCookie,
+    );
+    expect(okRefundRes.status).toBe(200);
+    const okRefundBody = (await okRefundRes.json()) as { applied: boolean; refund_status: string };
+    expect(okRefundBody.applied).toBe(true);
+    expect(okRefundBody.refund_status).toBe("SUCCEEDED");
 
     const chargeRow = await waitFor(async () => {
       const [row] = await db<{ id: string; customer_cost_atoms: string }[]>`

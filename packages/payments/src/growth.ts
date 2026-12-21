@@ -36,7 +36,7 @@ const genCode = () => {
 export async function isEligibleReferralPairInTx(tx: SQL, refId: string, eeId: string) {
   if (refId === eeId) return false;
   const [r]: { ok: boolean }[] =
-    await tx`SELECT (NOT o.disabled AND NOT EXISTS (SELECT 1 FROM public.org_members a JOIN public.org_members b ON a.user_id = b.user_id WHERE a.organization_id = ${refId}::uuid AND b.organization_id = ${eeId}::uuid AND a.role = 'OWNER' AND b.role = 'OWNER')) AS ok FROM public.organizations o WHERE o.id = ${refId}::uuid`;
+    await tx`SELECT (NOT o.disabled AND NOT EXISTS (SELECT 1 FROM public.org_members a JOIN public.org_members b ON a.user_id = b.user_id WHERE a.organization_id = ${refId}::uuid AND b.organization_id = ${eeId}::uuid)) AS ok FROM public.organizations o WHERE o.id = ${refId}::uuid`;
   return r?.ok === true;
 }
 

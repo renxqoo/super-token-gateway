@@ -3,13 +3,8 @@ import type * as P from "../types.ts";
 import { failPayment as fail } from "../types.ts";
 import * as H from "./http.ts";
 
-const [rec, str, reqStr, posInt, fiat] = [
-  H.asRecord,
-  H.nonEmptyStr,
-  H.requireNonEmptyStr,
-  H.requirePosInt,
-  H.normalizeFiatCurrency,
-];
+const { asRecord: rec, nonEmptyStr: str, requireNonEmptyStr: reqStr } = H;
+const { requirePosInt: posInt, normalizeFiatCurrency: fiat } = H;
 
 function parseStripeSig(header: string) {
   let tsRaw: string | undefined;
@@ -29,6 +24,7 @@ function parseStripeSig(header: string) {
   return { ts, v1 };
 }
 
+const enc = encodeURIComponent;
 const idOf = (v: unknown) => str(v) ?? str(rec(v)?.id);
 const invUrl = (o: Record<string, unknown>) =>
   H.sanitizeHttpUrl(
@@ -85,21 +81,19 @@ export function createStripeAdapter(cfg: P.StripeAdapterConfig): P.PaymentAdapte
       });
       if (isSub && i.plan?.stripePriceId) p.set("line_items[0][price]", i.plan.stripePriceId);
       else {
-        p.set("line_items[0][price_data][currency]", i.fiatCurrency.toLowerCase());
-        p.set("line_items[0][price_data][unit_amount]", String(i.fiatAmountCents));
-        p.set("line_items[0][price_data][product_data][name]", i.description);
+        const pre = "line_items[0][price_data]";
+        p.set(`${pre}[currency]`, i.fiatCurrency.toLowerCase());
+        p.set(`${pre}[unit_amount]`, String(i.fiatAmountCents));
+        p.set(`${pre}[product_data][name]`, i.description);
         if (isSub)
           p.set(
-            "line_items[0][price_data][recurring][interval]",
+            `${pre}[recurring][interval]`,
             i.plan?.billingCycle === "YEARLY" ? "year" : "month",
           );
       }
       const d = await postForm("/v1/checkout/sessions", p, `checkout_${i.orderId}`);
-      return {
-        externalId: reqStr(d.id, "session.id"),
-        checkoutUrl: reqStr(d.url, "session.url"),
-        raw: d,
-      };
+      const [externalId, checkoutUrl] = [reqStr(d.id, "session.id"), reqStr(d.url, "session.url")];
+      return { externalId, checkoutUrl, raw: d };
     },
 
     async verifyWebhook(
@@ -169,23 +163,16 @@ export function createStripeAdapter(cfg: P.StripeAdapterConfig): P.PaymentAdapte
           externalInvoicePdfUrl: invUrl(obj),
         };
       }
-      if (type === "customer.subscription.deleted")
+      if (type === "customer.subscription.deleted" || type === "invoice.payment_failed") {
+        const failEv = type === "invoice.payment_failed";
+        const externalSubscriptionId = failEv ? subIdOf(obj) : reqStr(obj.id, "subscription.id");
+        if (!externalSubscriptionId) return null;
         return {
-          type: "subscription.cancelled",
+          type: failEv ? "subscription.payment_failed" : "subscription.cancelled",
           provider: "stripe",
-          externalSubscriptionId: reqStr(obj.id, "subscription.id"),
+          externalSubscriptionId,
           eventId,
         };
-      if (type === "invoice.payment_failed") {
-        const externalSubscriptionId = subIdOf(obj);
-        return externalSubscriptionId
-          ? {
-              type: "subscription.payment_failed",
-              provider: "stripe",
-              externalSubscriptionId,
-              eventId,
-            }
-          : null;
       }
       const mkRef = (
         t: "order.refunded" | "order.chargeback",
@@ -193,7 +180,7 @@ export function createStripeAdapter(cfg: P.StripeAdapterConfig): P.PaymentAdapte
         er: string,
         fiatCents: number,
         fiatCurrency: ReturnType<typeof fiat>,
-        cum?: boolean,
+        refundItems?: readonly { externalRefundId: string; fiatCents: number }[],
       ): P.VerifiedWebhookEvent => ({
         type: t,
         provider: "stripe",
@@ -202,72 +189,80 @@ export function createStripeAdapter(cfg: P.StripeAdapterConfig): P.PaymentAdapte
         externalRefundId: er,
         fiatCents,
         fiatCurrency,
-        ...(cum ? { isCumulative: true } : {}),
+        ...(refundItems ? { refundItems } : {}),
       });
-      if (type === "refund.created" || type === "refund.updated")
-        return obj.status === "succeeded"
-          ? mkRef(
-              "order.refunded",
-              idOf(obj.payment_intent) ?? idOf(obj.charge),
-              reqStr(obj.id, "refund.id"),
-              posInt(obj.amount, "refund.amount"),
-              fiat(obj.currency),
-            )
-          : null;
+      if (
+        type === "refund.created" ||
+        type === "refund.updated" ||
+        type === "charge.dispute.created"
+      ) {
+        const isDisp = type === "charge.dispute.created";
+        if (!isDisp && obj.status !== "succeeded") return null;
+        const lbl = isDisp ? "dispute" : "refund";
+        return mkRef(
+          isDisp ? "order.chargeback" : "order.refunded",
+          idOf(obj.payment_intent) ?? idOf(obj.charge),
+          reqStr(obj.id, `${lbl}.id`),
+          posInt(obj.amount, `${lbl}.amount`),
+          fiat(obj.currency),
+        );
+      }
       if (type === "charge.refunded") {
         const [cur, ext, refs] = [
           fiat(obj.currency),
           idOf(obj.payment_intent) ?? str(obj.id),
           rec(obj.refunds),
         ];
-        if (Array.isArray(refs?.data) && refs.data.length > 0) {
-          const ok = refs.data
-            .map(rec)
-            .filter((r): r is Record<string, unknown> => Boolean(r && r.status === "succeeded"));
-          if (!ok.length) return null;
-          const lt = ok.reduce((a, b) =>
-            typeof b.created === "number" &&
-            (typeof a.created !== "number" || b.created > a.created)
-              ? b
-              : a,
-          );
-          if (lt.currency !== undefined && fiat(lt.currency) !== cur)
-            fail("CURRENCY_MISMATCH", "Refund currency mismatch", 409);
-          return mkRef(
-            "order.refunded",
-            ext,
-            reqStr(lt.id, "refund.id"),
-            posInt(lt.amount, "refund.amount"),
-            cur,
-          );
+        let list =
+          Array.isArray(refs?.data) && refs.data.length && refs.has_more !== true
+            ? refs.data
+            : undefined;
+        if (!list) {
+          const ch = str(obj.id) ?? fail("INVALID_WEBHOOK_PAYLOAD", "Missing charge.id");
+          const ls = await getJson(`/v1/refunds?charge=${enc(ch)}&limit=100`, "refunds");
+          if (!Array.isArray(ls.data))
+            fail("STRIPE_API_ERROR", "Malformed Stripe refunds list", 502);
+          list = ls.data;
         }
-        return mkRef(
-          "order.refunded",
-          ext,
-          eventId,
-          posInt(obj.amount_refunded, "amount_refunded"),
-          cur,
-          true,
-        );
+        const ok = list
+          .map((item, idx) => ({ r: rec(item), idx }))
+          .filter(
+            (x): x is { r: Record<string, unknown>; idx: number } => x.r?.status === "succeeded",
+          )
+          .sort((a, b) =>
+            typeof a.r.created === "number" &&
+            typeof b.r.created === "number" &&
+            a.r.created !== b.r.created
+              ? a.r.created - b.r.created
+              : b.idx - a.idx,
+          );
+        if (!ok.length) return null;
+        const items = ok.map(({ r }) => {
+          if (r.currency !== undefined && fiat(r.currency) !== cur)
+            fail("CURRENCY_MISMATCH", "Refund currency mismatch", 409);
+          return {
+            externalRefundId: reqStr(r.id, "refund.id"),
+            fiatCents: posInt(r.amount, "refund.amount"),
+          };
+        });
+        const lt = items.at(-1)!;
+        return mkRef("order.refunded", ext, lt.externalRefundId, lt.fiatCents, cur, items);
       }
-      if (type === "charge.dispute.created")
-        return mkRef(
-          "order.chargeback",
-          idOf(obj.payment_intent) ?? idOf(obj.charge),
-          reqStr(obj.id, "dispute.id"),
-          posInt(obj.amount, "dispute.amount"),
-          fiat(obj.currency),
-        );
       return null;
     },
 
     async refund(i: P.RefundCheckoutInput) {
       let target = i.externalOrderId;
       if (target.startsWith("cs_")) {
-        const s = await getJson(`/v1/checkout/sessions/${encodeURIComponent(target)}`, "session");
+        const s = await getJson(`/v1/checkout/sessions/${enc(target)}`, "session");
+        let resolved = idOf(s.payment_intent);
+        const invId = !resolved ? idOf(s.invoice) : undefined;
+        if (invId) {
+          const inv = await getJson(`/v1/invoices/${enc(invId)}`, "invoice");
+          resolved = idOf(inv.payment_intent) ?? idOf(inv.charge);
+        }
         target =
-          idOf(s.payment_intent) ??
-          fail("MISSING_PAYMENT_INTENT", "Stripe session missing payment_intent", 409);
+          resolved ?? fail("MISSING_PAYMENT_INTENT", "Stripe session missing payment_intent", 409);
       }
       const p = new URLSearchParams({
         [target.startsWith("ch_") ? "charge" : "payment_intent"]: target,
@@ -275,16 +270,13 @@ export function createStripeAdapter(cfg: P.StripeAdapterConfig): P.PaymentAdapte
         "metadata[order_id]": i.orderId,
       });
       const d = await postForm("/v1/refunds", p, `refund_${i.refundRequestId}`);
-      return {
-        externalRefundId: reqStr(d.id, "refund.id"),
-        status: d.status === "succeeded" ? "SUCCEEDED" : "PENDING",
-      };
+      const status = d.status === "succeeded" ? "SUCCEEDED" : "PENDING";
+      return { externalRefundId: reqStr(d.id, "refund.id"), status };
     },
 
     async getInvoiceUrl(externalId: string) {
-      return (
-        invUrl(await getJson(`/v1/invoices/${encodeURIComponent(externalId)}`, "invoice")) ?? null
-      );
+      const d = await getJson(`/v1/invoices/${enc(externalId)}`, "invoice");
+      return invUrl(d) ?? null;
     },
   };
 }

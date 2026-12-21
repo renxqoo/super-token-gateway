@@ -1,9 +1,10 @@
 import { expect, test } from "bun:test";
-import { type QuotaGuard, creditTopup } from "@gateway/billing";
+import { type QuotaGuard, creditTopup, expireDueGrants } from "@gateway/billing";
 import { fastUuidV7 } from "@gateway/db";
 import type { SettlementCurrency } from "@gateway/kernel";
 import {
   type PaymentsService,
+  createStripeAdapter,
   getInvoice,
   initiateOrderRefund,
   listInvoices,
@@ -30,11 +31,20 @@ export type PaymentsR2Context = {
   readonly assertConserved: () => Promise<void>;
   readonly getStripeRefundCalls: () => number;
   readonly setStripeRefundMode: (mode: StripeRefundMockMode) => void;
+  readonly setStripeChargeRefunds: (chargeId: string, refunds: Record<string, unknown>[]) => void;
 };
 
 export function registerPaymentsR2Tests(getCtx: () => PaymentsR2Context): void {
-  test("C1: Stripe cumulative unexpanded charge.refunded delta, post-admin-refund webhook no-op, empty-metadata dispute, and currency mismatch", async () => {
-    const { db, redis, buildService, seedOrg, stripeEvent, assertConserved } = getCtx();
+  test("C1: Stripe canonical unexpanded charge.refunded list, post-admin-refund webhook no-op, empty-metadata dispute, and currency mismatch", async () => {
+    const {
+      db,
+      redis,
+      buildService,
+      seedOrg,
+      stripeEvent,
+      assertConserved,
+      setStripeChargeRefunds,
+    } = getCtx();
     const svc = buildService();
     const { orgId } = await seedOrg("USD");
     const ord = await svc.createTopupOrder("stripe", {
@@ -43,6 +53,7 @@ export function registerPaymentsR2Tests(getCtx: () => PaymentsR2Context): void {
       fiatAmountCents: 1000,
     });
     const pi = `pi_r2_c1_${ord.order.id.slice(0, 8)}`;
+    const ch = `ch_${pi}`;
     const paidEv = stripeEvent(`evt_c1_paid_${pi}`, "checkout.session.completed", {
       id: ord.order.external_id,
       payment_intent: pi,
@@ -57,8 +68,11 @@ export function registerPaymentsR2Tests(getCtx: () => PaymentsR2Context): void {
     `;
     expect(stored!.external_id).toBe(pi);
 
+    setStripeChargeRefunds(ch, [
+      { id: `re_c1_1_${pi}`, status: "succeeded", amount: 300, currency: "usd", created: 100 },
+    ]);
     const ref1 = stripeEvent(`evt_c1_ref1_${pi}`, "charge.refunded", {
-      id: `ch_${pi}`,
+      id: ch,
       payment_intent: pi,
       currency: "usd",
       amount_refunded: 300,
@@ -66,8 +80,12 @@ export function registerPaymentsR2Tests(getCtx: () => PaymentsR2Context): void {
     expect((await svc.handleWebhook("stripe", ref1.raw, ref1.headers)).applied).toBe(true);
     expect((await redis.inspectOrgState(orgId))?.availAtoms).toBe(7_000_000_000n);
 
+    setStripeChargeRefunds(ch, [
+      { id: `re_c1_2_${pi}`, status: "succeeded", amount: 200, currency: "usd", created: 200 },
+      { id: `re_c1_1_${pi}`, status: "succeeded", amount: 300, currency: "usd", created: 100 },
+    ]);
     const ref2 = stripeEvent(`evt_c1_ref2_${pi}`, "charge.refunded", {
-      id: `ch_${pi}`,
+      id: ch,
       payment_intent: pi,
       currency: "usd",
       amount_refunded: 500,
@@ -84,10 +102,22 @@ export function registerPaymentsR2Tests(getCtx: () => PaymentsR2Context): void {
       adapter: svc.getAdapter("stripe"),
     });
     expect(adminRef.applied).toBe(true);
+    expect(adminRef.refundStatus).toBe("SUCCEEDED");
     expect((await redis.inspectOrgState(orgId))?.availAtoms).toBe(3_000_000_000n);
 
+    setStripeChargeRefunds(ch, [
+      {
+        id: adminRef.externalRefundId,
+        status: "succeeded",
+        amount: 200,
+        currency: "usd",
+        created: 300,
+      },
+      { id: `re_c1_2_${pi}`, status: "succeeded", amount: 200, currency: "usd", created: 200 },
+      { id: `re_c1_1_${pi}`, status: "succeeded", amount: 300, currency: "usd", created: 100 },
+    ]);
     const ref3 = stripeEvent(`evt_c1_ref3_${pi}`, "charge.refunded", {
-      id: `ch_${pi}`,
+      id: ch,
       payment_intent: pi,
       currency: "usd",
       amount_refunded: 700,
@@ -96,7 +126,7 @@ export function registerPaymentsR2Tests(getCtx: () => PaymentsR2Context): void {
     expect((await redis.inspectOrgState(orgId))?.availAtoms).toBe(3_000_000_000n);
 
     const badCurr = stripeEvent(`evt_c1_badcur_${pi}`, "charge.refunded", {
-      id: `ch_${pi}`,
+      id: ch,
       payment_intent: pi,
       currency: "cny",
       amount_refunded: 800,
@@ -303,6 +333,7 @@ export function registerPaymentsR2Tests(getCtx: () => PaymentsR2Context): void {
         adapter: svc.getAdapter("stripe"),
       });
       expect(idempotentRetry.applied).toBe(false);
+      expect(idempotentRetry.refundStatus).toBe("SUCCEEDED");
       expect(getStripeRefundCalls()).toBe(callsBeforeRetry);
 
       setStripeRefundMode("pending");
@@ -315,7 +346,18 @@ export function registerPaymentsR2Tests(getCtx: () => PaymentsR2Context): void {
         adapter: svc.getAdapter("stripe"),
       });
       expect(pendRef.applied).toBe(true);
+      expect(pendRef.refundStatus).toBe("PENDING");
       expect(pendRef.invoiceVoided).toBe(false);
+      const pendRetry = await initiateOrderRefund(db, redis, {
+        paymentOrderId: ord.order.id,
+        fiatCents: 600,
+        kind: "REFUND",
+        reason: "async pending retry",
+        idempotencyKey: `idem-c3-pend-${pi}`,
+        adapter: svc.getAdapter("stripe"),
+      });
+      expect(pendRetry.applied).toBe(false);
+      expect(pendRetry.refundStatus).toBe("PENDING");
       expect((await redis.inspectOrgState(orgId))?.availAtoms).toBe(0n);
       expect((await getInvoice(db, { invoiceId: paid.invoiceId! })).status).toBe("ISSUED");
 
@@ -350,6 +392,20 @@ export function registerPaymentsR2Tests(getCtx: () => PaymentsR2Context): void {
         refereeOrgId: orgB.orgId,
         triggerType: "TOPUP",
         triggerId: `c4-self-${orgB.orgId}`,
+        baseAtoms: 1_000_000_000n,
+      }),
+    ).rejects.toMatchObject({ code: "SELF_REFERRAL_FORBIDDEN" });
+
+    const memOrgA = await seedOrg("USD");
+    const memOrgB = await seedOrg("USD", memOrgA.orgId);
+    const sharedMemberId = fastUuidV7();
+    await db`INSERT INTO public.users (id, email, name) VALUES (${sharedMemberId}::uuid, ${`r2b-mem-${sharedMemberId}@example.com`}, 'Shared Member')`;
+    await db`INSERT INTO public.org_members (organization_id, user_id, role) VALUES (${memOrgA.orgId}::uuid, ${sharedMemberId}::uuid, 'MEMBER'), (${memOrgB.orgId}::uuid, ${sharedMemberId}::uuid, 'MEMBER')`;
+    await expect(
+      triggerReferralReward(db, redis, {
+        refereeOrgId: memOrgB.orgId,
+        triggerType: "TOPUP",
+        triggerId: `r2b-shared-member-${memOrgB.orgId}`,
         baseAtoms: 1_000_000_000n,
       }),
     ).rejects.toMatchObject({ code: "SELF_REFERRAL_FORBIDDEN" });
@@ -431,6 +487,175 @@ export function registerPaymentsR2Tests(getCtx: () => PaymentsR2Context): void {
       false,
     );
     expect((await redis.inspectOrgState(subOrg.orgId))?.availAtoms).toBe(0n);
+    await assertConserved();
+  });
+
+  test("R2b-1: out-of-order unexpanded charge.refunded before refund.created deducts once and multi-partial charge.refunded deduplicates canonical re_ IDs", async () => {
+    const {
+      db,
+      redis,
+      buildService,
+      seedOrg,
+      stripeEvent,
+      assertConserved,
+      setStripeChargeRefunds,
+    } = getCtx();
+    const svc = buildService();
+    const { orgId } = await seedOrg("USD");
+    const ord = await svc.createTopupOrder("stripe", {
+      organizationId: orgId,
+      fiatCurrency: "USD",
+      fiatAmountCents: 1000,
+    });
+    const pi = `pi_r2b1_${ord.order.id.slice(0, 8)}`;
+    const ch = `ch_${pi}`;
+    const paidEv = stripeEvent(`evt_r2b1_paid_${pi}`, "checkout.session.completed", {
+      id: ord.order.external_id,
+      payment_intent: pi,
+      payment_status: "paid",
+      amount_total: 1000,
+      currency: "usd",
+      metadata: { order_id: ord.order.id },
+    });
+    expect((await svc.handleWebhook("stripe", paidEv.raw, paidEv.headers)).applied).toBe(true);
+
+    const re1 = `re_r2b1_1_${pi}`;
+    const re2 = `re_r2b1_2_${pi}`;
+    setStripeChargeRefunds(ch, [
+      { id: re1, status: "succeeded", amount: 400, currency: "usd", created: 100 },
+    ]);
+    const chg1 = stripeEvent(`evt_r2b1_chg1_${pi}`, "charge.refunded", {
+      id: ch,
+      payment_intent: pi,
+      currency: "usd",
+      amount_refunded: 400,
+    });
+    expect((await svc.handleWebhook("stripe", chg1.raw, chg1.headers)).applied).toBe(true);
+    expect((await redis.inspectOrgState(orgId))?.availAtoms).toBe(6_000_000_000n);
+
+    const refCreated1 = stripeEvent(`evt_r2b1_rc1_${pi}`, "refund.created", {
+      id: re1,
+      status: "succeeded",
+      amount: 400,
+      currency: "usd",
+      payment_intent: pi,
+    });
+    expect((await svc.handleWebhook("stripe", refCreated1.raw, refCreated1.headers)).applied).toBe(
+      false,
+    );
+    expect((await redis.inspectOrgState(orgId))?.availAtoms).toBe(6_000_000_000n);
+    const rowsAfter1 = await db<{ external_refund_id: string; fiat_cents: number }[]>`
+      SELECT external_refund_id, fiat_cents FROM public.payment_refunds WHERE payment_order_id = ${ord.order.id}::uuid ORDER BY created_at ASC
+    `;
+    expect(rowsAfter1).toEqual([{ external_refund_id: re1, fiat_cents: 400 }]);
+    await assertConserved();
+
+    setStripeChargeRefunds(ch, [
+      { id: re2, status: "succeeded", amount: 400, currency: "usd", created: 200 },
+      { id: re1, status: "succeeded", amount: 400, currency: "usd", created: 100 },
+    ]);
+    const chg2 = stripeEvent(`evt_r2b1_chg2_${pi}`, "charge.refunded", {
+      id: ch,
+      payment_intent: pi,
+      currency: "usd",
+      amount_refunded: 800,
+    });
+    expect((await svc.handleWebhook("stripe", chg2.raw, chg2.headers)).applied).toBe(true);
+    expect((await redis.inspectOrgState(orgId))?.availAtoms).toBe(2_000_000_000n);
+
+    const refUpdated2 = stripeEvent(`evt_r2b1_ru2_${pi}`, "refund.updated", {
+      id: re2,
+      status: "succeeded",
+      amount: 400,
+      currency: "usd",
+      payment_intent: pi,
+    });
+    expect((await svc.handleWebhook("stripe", refUpdated2.raw, refUpdated2.headers)).applied).toBe(
+      false,
+    );
+    expect((await redis.inspectOrgState(orgId))?.availAtoms).toBe(2_000_000_000n);
+    const rowsAfter2 = await db<{ external_refund_id: string; fiat_cents: number }[]>`
+      SELECT external_refund_id, fiat_cents FROM public.payment_refunds WHERE payment_order_id = ${ord.order.id}::uuid ORDER BY external_refund_id ASC
+    `;
+    expect(rowsAfter2).toEqual([
+      { external_refund_id: re1, fiat_cents: 400 },
+      { external_refund_id: re2, fiat_cents: 400 },
+    ]);
+    await assertConserved();
+  });
+
+  test("R2b-3: compensateFailedRefund skips resurrecting grants expired in flight so expireDueGrants never hits 23505 and I1-I6 stay 0", async () => {
+    const { db, redis, buildService, seedOrg, stripeEvent, assertConserved } = getCtx();
+    const svc = buildService();
+    const referrer = await seedOrg("USD");
+    const referee = await seedOrg("USD", referrer.orgId);
+    const ord = await svc.createTopupOrder("stripe", {
+      organizationId: referee.orgId,
+      fiatCurrency: "USD",
+      fiatAmountCents: 1000,
+      bonusAtoms: 2_000_000_000n,
+    });
+    const pi = `pi_r2b3_${ord.order.id.slice(0, 8)}`;
+    const paidEv = stripeEvent(`evt_r2b3_paid_${pi}`, "checkout.session.completed", {
+      id: ord.order.external_id,
+      payment_intent: pi,
+      payment_status: "paid",
+      amount_total: 1000,
+      currency: "usd",
+      metadata: { order_id: ord.order.id },
+    });
+    const bonusExp = new Date(Date.now() + 60_000).toISOString();
+    const paidRes = await svc.handleWebhook("stripe", paidEv.raw, paidEv.headers, {
+      bonusExpiresAt: bonusExp,
+    });
+    expect(paidRes.applied).toBe(true);
+    expect(paidRes.referralRewardId).toBeTruthy();
+
+    const [bonusGrant] = await db<{ id: string }[]>`
+      SELECT id FROM public.wallet_grants WHERE organization_id = ${referee.orgId}::uuid AND source = 'TOPUP_BONUS' AND reference_id = ${ord.order.id}
+    `;
+    const [refGrant] = await db<{ id: string }[]>`
+      SELECT wallet_grant_id AS id FROM public.referral_rewards WHERE id = ${paidRes.referralRewardId!}::uuid
+    `;
+    await db`UPDATE public.wallet_grants SET expires_at = ${bonusExp}::timestamptz WHERE id = ${refGrant!.id}::uuid`;
+
+    const inflightFailAdapter = createStripeAdapter({
+      secretKey: "sk_test_r2b3",
+      webhookSecret: "whsec_unused",
+      http: {
+        fetchFn: async () => {
+          await db`UPDATE public.wallet_grants SET expires_at = now() - interval '1 second' WHERE id IN (${bonusGrant!.id}::uuid, ${refGrant!.id}::uuid)`;
+          const expRes = await expireDueGrants(db, redis);
+          expect(expRes.expiredGrantCount).toBe(2);
+          return new Response("psp failure", { status: 500 });
+        },
+      },
+    });
+
+    await expect(
+      initiateOrderRefund(db, redis, {
+        paymentOrderId: ord.order.id,
+        fiatCents: 500,
+        kind: "REFUND",
+        reason: "in-flight grant expiry compensation",
+        idempotencyKey: `idem-r2b3-${pi}`,
+        adapter: inflightFailAdapter,
+      }),
+    ).rejects.toMatchObject({ code: "STRIPE_API_ERROR" });
+
+    const grantsAfter = await db<
+      { id: string; remaining_atoms: string; expired_at: unknown }[]
+    >`SELECT id, remaining_atoms::text, expired_at FROM public.wallet_grants WHERE id IN (${bonusGrant!.id}::uuid, ${refGrant!.id}::uuid)`;
+    expect(grantsAfter).toHaveLength(2);
+    for (const g of grantsAfter) {
+      expect(g.remaining_atoms).toBe("0");
+      expect(g.expired_at).not.toBeNull();
+    }
+    expect((await redis.inspectOrgState(referee.orgId))?.availAtoms).toBe(10_000_000_000n);
+    expect((await redis.inspectOrgState(referrer.orgId))?.availAtoms).toBe(0n);
+
+    const secondExpire = await expireDueGrants(db, redis);
+    expect(secondExpire.expiredGrantCount).toBe(0);
     await assertConserved();
   });
 }

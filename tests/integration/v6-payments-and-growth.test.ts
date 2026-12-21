@@ -62,6 +62,7 @@ const [alipayMerchant, alipayPlatform, wechatMerchant, wechatPlatform] = [
   generateKeyPairSync("rsa", rsaOpts),
 ];
 const epayActiveLedger = new Map<string, { status: number; trade_no: string; money: string }>();
+const stripeChargeRefunds = new Map<string, Record<string, unknown>[]>();
 
 function stripeEvent(id: string, type: string, object: Record<string, unknown>) {
   const raw = new TextEncoder().encode(JSON.stringify({ id, type, data: { object } }));
@@ -231,6 +232,10 @@ beforeAll(async () => {
         return Response.json({ id: sid, payment_intent: `pi_${sid}` });
       }
       if (url.pathname === "/v1/refunds") {
+        if (req.method === "GET") {
+          const data = stripeChargeRefunds.get(url.searchParams.get("charge") ?? "") ?? [];
+          return Response.json({ object: "list", data });
+        }
         stripeRefundCalls += 1;
         if (stripeRefundMode === "fail") return new Response("upstream failure", { status: 500 });
         if (stripeRefundMode === "slow_succeeded") await Bun.sleep(60);
@@ -250,13 +255,7 @@ beforeAll(async () => {
         const out = url.searchParams.get("out_trade_no") ?? "";
         const entry = epayActiveLedger.get(out);
         return entry
-          ? Response.json({
-              code: 1,
-              status: entry.status,
-              out_trade_no: out,
-              trade_no: entry.trade_no,
-              money: entry.money,
-            })
+          ? Response.json({ code: 1, out_trade_no: out, ...entry })
           : Response.json({ code: -1, msg: "not found" });
       }
       return new Response("not found", { status: 404 });
@@ -788,8 +787,11 @@ describe("v6 E3 & B5: Unified Payment SPI, Concurrency Idempotency, Growth & Con
     stripeEvent,
     assertConserved,
     getStripeRefundCalls: () => stripeRefundCalls,
-    setStripeRefundMode: (mode) => {
-      stripeRefundMode = mode;
+    setStripeRefundMode: (m) => {
+      stripeRefundMode = m;
+    },
+    setStripeChargeRefunds: (ch, list) => {
+      stripeChargeRefunds.set(ch, list);
     },
   }));
 });

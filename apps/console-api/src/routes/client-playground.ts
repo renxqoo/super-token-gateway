@@ -23,7 +23,7 @@ const ALLOWED_STATIC_PATHS = new Set<string>([
 
 const PLAYGROUND_FORBIDDEN_RE = /%2e|%2f|%5c/i;
 const GEMINI_ACTION_PATH_RE =
-  /^\/v1(?:beta)?\/models\/[A-Za-z0-9._:@-]+:(?:generateContent|streamGenerateContent)$/;
+  /^\/v1(?:beta)?\/models\/(?:[A-Za-z0-9._:@-]|%3[Aa]|%40)+:(?:generateContent|streamGenerateContent)$/;
 const SAFE_MODEL_SEGMENT_RE = /^[A-Za-z0-9._:@-]+$/;
 
 const playgroundProxyBodySchema = z

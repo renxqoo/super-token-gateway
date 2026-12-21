@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { publicInferencePaths, safeReturnToSchema } from "@gateway/contracts";
+import { publicInferencePath, publicInferencePaths, safeReturnToSchema } from "@gateway/contracts";
 import { verifier } from "@gateway/runtime";
 import { Hono } from "hono";
 import type { ConsoleEnv } from "../deps.ts";
@@ -217,6 +217,27 @@ describe("console-api security primitives", () => {
     expect(
       isAllowedPlaygroundPath("/v1beta/models/gemini-2.5%2f..%2fmetrics:generateContent"),
     ).toBe(false);
+    expect(isAllowedPlaygroundPath("/v1beta/models/gemini-2.5%5c..:generateContent")).toBe(false);
+    expect(isAllowedPlaygroundPath("/v1beta/models/gemini-2.5%253Afloor:generateContent")).toBe(
+      false,
+    );
+    expect(
+      normalizeAllowedPlaygroundPath(publicInferencePath("gemini", "gemini-2.5-pro:floor", false)),
+    ).toBe("/v1beta/models/gemini-2.5-pro%3Afloor:generateContent");
+    expect(
+      normalizeAllowedPlaygroundPath(publicInferencePath("gemini", "gemini-2.5-pro:nitro", true)),
+    ).toBe("/v1beta/models/gemini-2.5-pro%3Anitro:streamGenerateContent?alt=sse");
+    expect(
+      normalizeAllowedPlaygroundPath(
+        publicInferencePath("gemini", "gemini-2.5-pro:thinking", false),
+      ),
+    ).toBe("/v1beta/models/gemini-2.5-pro%3Athinking:generateContent");
+    expect(
+      normalizeAllowedPlaygroundPath(publicInferencePath("gemini", "gemini-2.5-pro@001", false)),
+    ).toBe("/v1beta/models/gemini-2.5-pro%40001:generateContent");
+    expect(
+      normalizeAllowedPlaygroundPath("/v1beta/models/gemini-2.5-pro%3afloor:generateContent"),
+    ).toBe("/v1beta/models/gemini-2.5-pro%3afloor:generateContent");
     expect(isAllowedPlaygroundPath("/v1beta/models/gemini-2.5:generateContent?alt=sse")).toBe(true);
     expect(
       normalizeAllowedPlaygroundPath("/v1beta/models/gemini-2.5:streamGenerateContent?alt=sse"),

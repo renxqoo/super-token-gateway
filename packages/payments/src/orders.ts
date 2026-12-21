@@ -19,6 +19,7 @@ type OrgR = {
   wallet_currency: SettlementCurrency;
 };
 type RefRow = Omit<C.PaymentRefundView, "provider" | "created_at">;
+type RefSt = "PENDING" | "SUCCEEDED";
 type SubLock = L.StrRow<"id" | "allowance_atoms" | "remaining_atoms"> & {
   status: DB.SubscriptionStatus;
 };
@@ -42,7 +43,6 @@ type ExecOpts = P.PR<"oid" | "eoid", string | undefined> & {
   prov?: DB.PaymentProvider | undefined;
   fiat: number;
   cur?: DB.FiatCurrency | undefined;
-  cum?: boolean | undefined;
   kind: DB.PaymentRefundKind;
   ik: string;
   res: boolean;
@@ -197,6 +197,11 @@ const voidInv = async (tx: SQL, oid: string, st: DB.PaymentOrderStatus) => {
 };
 const adjGrant = (tx: SQL, id: string, d: bigint) =>
   tx`UPDATE public.wallet_grants SET remaining_atoms = remaining_atoms + ${`${d}`}::bigint WHERE id = ${id}::uuid`;
+const isLiveGrant = async (tx: SQL, id: string) => {
+  const [g]: { expired_at: unknown; expired: boolean }[] =
+    await tx`SELECT id, expired_at, (expires_at IS NOT NULL AND expires_at <= now()) AS expired FROM public.wallet_grants WHERE id = ${id}::uuid FOR UPDATE`;
+  return Boolean(g && g.expired_at === null && !g.expired);
+};
 
 async function adjRefClaw(
   tx: SQL,
@@ -240,6 +245,7 @@ async function executeOrderRefund(db: SQL, qg: QuotaGuard | null, o: ExecOpts) {
         externalRefundId: ext ?? r?.external_refund_id ?? o.ik,
         orderId: order.id,
         orderStatus: order.status,
+        refundStatus: (!applied && r?.status === "PENDING" ? "PENDING" : "SUCCEEDED") as RefSt,
         creditAtoms: r ? bi(r.credit_atoms, "c") : 0n,
         bonusClawbackAtoms: r ? bi(r.bonus_clawback_atoms, "b") : 0n,
         referralClawbackAtoms: 0n,
@@ -276,21 +282,18 @@ async function executeOrderRefund(db: SQL, qg: QuotaGuard | null, o: ExecOpts) {
       [order.id],
     );
     if (pend) {
-      if (o.wh && !o.cum && pend.kind === o.kind && pend.fiat_cents === o.fiat) {
+      if (o.wh && pend.kind === o.kind && pend.fiat_cents === o.fiat) {
         await tx`UPDATE public.payment_refunds SET status = 'SUCCEEDED', external_refund_id = ${o.ik} WHERE id = ${pend.id}::uuid`;
         return noop(true, pend, await voidInv(tx, order.id, order.status), o.ik);
       }
-      if (o.wh && o.cum && o.fiat <= order.refunded_fiat_cents) return noop(false, pend);
       fail("REFUND_IN_PROGRESS", "Another refund is already in progress", 409);
     }
-    const eff = o.cum ? o.fiat - order.refunded_fiat_cents : o.fiat;
-    if (o.cum && eff <= 0) return noop(false);
     if (order.status !== "PAID" && order.status !== "PARTIALLY_REFUNDED")
       fail("ORDER_NOT_REFUNDABLE", "Order not refundable", 409);
     if (o.res && (!o.adapter || o.adapter.provider !== order.provider))
       fail("ADAPTER_REQUIRED", "Matching adapter required");
     if (o.res && !order.external_id) fail("MISSING_EXTERNAL_ID", "Order missing external_id", 409);
-    if (eff <= 0 || order.refunded_fiat_cents + eff > order.fiat_amount_cents)
+    if (order.refunded_fiat_cents + o.fiat > order.fiat_amount_cents)
       fail("REFUND_EXCEEDS_ORDER", "Refund exceeds order", 409);
     const refs: RefRw[] =
       order.kind === "TOPUP"
@@ -310,7 +313,7 @@ async function executeOrderRefund(db: SQL, qg: QuotaGuard | null, o: ExecOpts) {
     const ref: [string, string] = ["payment_refund", rid];
     if (order.kind === "TOPUP") {
       const [ordC, ordB] = [bi(order.credit_atoms, "oc"), bi(order.bonus_atoms, "ob")];
-      c = computeProportionalCreditAtoms(order, eff);
+      c = computeProportionalCreditAtoms(order, o.fiat);
       if (prevC + c > ordC) fail("REFUND_EXCEEDS_ORDER", "Refund exceeds order", 409);
       if (o.kind === "REFUND" && w.cashAtoms < c)
         fail("INSUFFICIENT_CASH_FOR_REFUND", "Insufficient cash balance", 409);
@@ -364,18 +367,18 @@ async function executeOrderRefund(db: SQL, qg: QuotaGuard | null, o: ExecOpts) {
       if (used > 0n || prior === 0n) await dlt(tx, w, txKey, o.kind, [0n, 0n, -used], { ref });
       c = used;
     }
-    const newF = order.refunded_fiat_cents + eff;
+    const newF = order.refunded_fiat_cents + o.fiat;
     const full =
       newF === order.fiat_amount_cents &&
       (order.kind === "SUBSCRIPTION" || newC === bi(order.credit_atoms, "oc"));
     const orderStatus: DB.PaymentOrderStatus =
       o.kind === "CHARGEBACK" ? "CHARGEBACK" : full ? "REFUNDED" : "PARTIALLY_REFUNDED";
     await tx`UPDATE public.payment_orders SET refunded_fiat_cents = ${newF}, refunded_credit_atoms = ${`${newC}`}::bigint, status = ${orderStatus} WHERE id = ${order.id}::uuid`;
-    const rSt: DB.PaymentRefundStatus = o.res ? "PENDING" : "SUCCEEDED";
-    await tx`INSERT INTO public.payment_refunds (id, payment_order_id, provider, external_refund_id, kind, fiat_cents, credit_atoms, bonus_clawback_atoms, status) VALUES (${rid}::uuid, ${order.id}::uuid, ${order.provider}, ${o.ik}, ${o.kind}, ${eff}, ${`${c}`}::bigint, ${`${b}`}::bigint, ${rSt})`;
+    const rSt: RefSt = o.res ? "PENDING" : "SUCCEEDED";
+    await tx`INSERT INTO public.payment_refunds (id, payment_order_id, provider, external_refund_id, kind, fiat_cents, credit_atoms, bonus_clawback_atoms, status) VALUES (${rid}::uuid, ${order.id}::uuid, ${order.provider}, ${o.ik}, ${o.kind}, ${o.fiat}, ${`${c}`}::bigint, ${`${b}`}::bigint, ${rSt})`;
     const invoiceVoided = o.res ? false : await voidInv(tx, order.id, orderStatus);
     const undo: Undo | undefined = o.res
-      ? { rid, o: order, fiat: eff, k: o.kind, ik: o.ik, c, b, bc, rcs, sub: subU }
+      ? { rid, o: order, fiat: o.fiat, k: o.kind, ik: o.ik, c, b, bc, rcs, sub: subU }
       : undefined;
     return {
       val: {
@@ -384,6 +387,7 @@ async function executeOrderRefund(db: SQL, qg: QuotaGuard | null, o: ExecOpts) {
         externalRefundId: o.ik,
         orderId: order.id,
         orderStatus,
+        refundStatus: rSt,
         creditAtoms: c,
         bonusClawbackAtoms: b,
         referralClawbackAtoms: rc,
@@ -411,13 +415,17 @@ async function compensateFailedRefund(db: SQL, qg: QuotaGuard | null, u: Undo) {
     ];
     const ref: [string, string] = ["payment_refund_revert", u.rid];
     if (u.o.kind === "TOPUP") {
+      let restoredB = 0n;
       const gb: DB.WalletTransactionGrantBreakdownItem[] = [];
       for (const [gid, a] of u.bc) {
+        if (!(await isLiveGrant(tx, gid))) continue;
         await adjGrant(tx, gid, a);
+        restoredB += a;
         gb.push({ grant_id: gid, delta_atoms: `${a}` });
       }
-      await dlt(tx, w, `${txKey}:revert`, u.k, [0n, u.b, u.c], { gb, ref });
+      await dlt(tx, w, `${txKey}:revert`, u.k, [0n, restoredB, u.c], { gb, ref });
       for (const [rrId, orgId, gid, a] of u.rcs) {
+        if (!(await isLiveGrant(tx, gid))) continue;
         await adjRefClaw(tx, locked.get(orgId)!, rrId, gid, `${txKey}:ref:${rrId}:revert`, a);
         touched.add(orgId);
       }
@@ -457,11 +465,11 @@ export async function initiateOrderRefund(
   qg: QuotaGuard | null,
   i: InitiateOrderRefundParams,
 ) {
-  const rawIk = i.idempotencyKey ?? i.refundRequestId ?? i.externalRefundId ?? crypto.randomUUID();
-  const ik = rawIk.trim();
+  const rawIk = i.idempotencyKey ?? i.refundRequestId ?? i.externalRefundId;
+  const ik = (rawIk ?? crypto.randomUUID()).trim();
   if (!ik) fail("INVALID_ARGUMENT", "idempotencyKey must be non-empty");
   const needsPsp = !i.externalRefundId;
-  const op: ExecOpts = {
+  const { undo, ...res } = await executeOrderRefund(db, qg, {
     oid: i.paymentOrderId,
     fiat: i.fiatCents,
     kind: i.kind,
@@ -469,8 +477,7 @@ export async function initiateOrderRefund(
     res: needsPsp,
     wh: false,
     adapter: i.adapter,
-  };
-  const { undo, ...res } = await executeOrderRefund(db, qg, op);
+  });
   if (!res.applied || !needsPsp || !undo) return res;
   let ext: P.RefundCheckoutResult;
   try {
@@ -487,12 +494,18 @@ export async function initiateOrderRefund(
     await compensateFailedRefund(db, qg, undo);
     throw err;
   }
-  const invoiceVoided = await db.begin("isolation level read committed", async (tx) => {
-    const st: DB.PaymentRefundStatus = ext.status === "SUCCEEDED" ? "SUCCEEDED" : "PENDING";
-    await tx`UPDATE public.payment_refunds SET status = ${st}, external_refund_id = COALESCE(${ext.externalRefundId}, external_refund_id) WHERE id = ${res.refundId}::uuid AND status = 'PENDING'`;
-    return st === "SUCCEEDED" ? voidInv(tx, res.orderId, res.orderStatus) : false;
+  const st: RefSt = ext.status === "SUCCEEDED" ? "SUCCEEDED" : "PENDING";
+  const post = await db.begin("isolation level read committed", async (tx) => {
+    const [u]: { status: RefSt }[] =
+      await tx`UPDATE public.payment_refunds SET status = ${st}, external_refund_id = COALESCE(${ext.externalRefundId}, external_refund_id) WHERE id = ${res.refundId}::uuid AND status = 'PENDING' RETURNING status`;
+    const refundStatus = u?.status ?? "SUCCEEDED";
+    return {
+      refundStatus,
+      invoiceVoided:
+        refundStatus === "SUCCEEDED" ? await voidInv(tx, res.orderId, res.orderStatus) : false,
+    };
   });
-  return { ...res, externalRefundId: ext.externalRefundId || ik, invoiceVoided };
+  return { ...res, externalRefundId: ext.externalRefundId || ik, ...post };
 }
 
 export async function applyWebhookOrderRefund(
@@ -501,18 +514,27 @@ export async function applyWebhookOrderRefund(
   ev: Extract<P.VerifiedWebhookEvent, { type: "order.refunded" | "order.chargeback" }>,
 ) {
   const kind = ev.type === "order.chargeback" ? "CHARGEBACK" : "REFUND";
-  const r = await executeOrderRefund(db, qg, {
-    oid: ev.orderId,
-    eoid: ev.externalOrderId,
-    prov: ev.provider,
-    fiat: ev.fiatCents,
-    cur: ev.fiatCurrency,
-    cum: ev.isCumulative,
-    kind,
-    ik: ev.externalRefundId,
-    res: false,
-    wh: true,
-  });
-  const refundId = r.refundId || undefined;
-  return { applied: r.applied, orderId: r.orderId, orderStatus: r.orderStatus, refundId };
+  const items =
+    ev.type === "order.refunded" && ev.refundItems?.length
+      ? ev.refundItems
+      : [{ externalRefundId: ev.externalRefundId, fiatCents: ev.fiatCents }];
+  const run = (it: { externalRefundId: string; fiatCents: number }) =>
+    executeOrderRefund(db, qg, {
+      oid: ev.orderId,
+      eoid: ev.externalOrderId,
+      prov: ev.provider,
+      fiat: it.fiatCents,
+      cur: ev.fiatCurrency,
+      kind,
+      ik: it.externalRefundId,
+      res: false,
+      wh: true,
+    });
+  let last = await run(items[0]!);
+  let [applied, refundId] = [last.applied, last.refundId || undefined];
+  for (const it of items.slice(1)) {
+    last = await run(it);
+    if (last.applied) [applied, refundId] = [true, last.refundId || undefined];
+  }
+  return { applied, orderId: last.orderId, orderStatus: last.orderStatus, refundId };
 }

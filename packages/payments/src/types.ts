@@ -77,7 +77,7 @@ export type VerifiedWebhookEvent =
       externalRefundId: string;
       fiatCents: number;
       fiatCurrency: DB.FiatCurrency;
-      isCumulative?: U<boolean>;
+      refundItems?: U<readonly { externalRefundId: string; fiatCents: number }[]>;
     })
   | (R<"externalSubscriptionId" | "externalInvoiceId" | "periodStart" | "periodEnd", string> & {
       type: "subscription.renewed";
