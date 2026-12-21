@@ -9,7 +9,6 @@
   "dependencies": {
     "@gateway/contracts": "workspace:*",
     "@gateway/kernel": "workspace:*",
-    "@gateway/ledger": "workspace:*",
     "@gateway/ai": "workspace:*"
   }
 }

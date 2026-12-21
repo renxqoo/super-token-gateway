@@ -8,9 +8,9 @@
         "@gateway/ai": "workspace:*",
         "@gateway/console-api": "workspace:*",
         "@gateway/contracts": "workspace:*",
+        "@gateway/db": "workspace:*",
         "@gateway/gateway": "workspace:*",
         "@gateway/kernel": "workspace:*",
-        "@gateway/ledger": "workspace:*",
         "@gateway/plugin-engine": "workspace:*",
         "@gateway/runtime": "workspace:*",
         "@gateway/worker": "workspace:*",
@@ -189,8 +189,8 @@
       "dependencies": {
         "@gateway/ai": "workspace:*",
         "@gateway/contracts": "workspace:*",
+        "@gateway/db": "workspace:*",
         "@gateway/kernel": "workspace:*",
-        "@gateway/ledger": "workspace:*",
         "@gateway/plugin-engine": "workspace:*",
         "@gateway/runtime": "workspace:*",
         "@gateway/worker": "workspace:*",
@@ -209,7 +209,7 @@
       "dependencies": {
         "@gateway/ai": "workspace:*",
         "@gateway/contracts": "workspace:*",
-        "@gateway/ledger": "workspace:*",
+        "@gateway/db": "workspace:*",
         "@gateway/plugin-engine": "workspace:*",
         "@gateway/runtime": "workspace:*",
       },
@@ -225,18 +225,18 @@
         "zod": "4.6.7",
       },
     },
+    "packages/db": {
+      "name": "@gateway/db",
+      "dependencies": {
+        "@gateway/contracts": "workspace:*",
+        "@gateway/kernel": "workspace:*",
+        "drizzle-orm": "0.45.4",
+      },
+    },
     "packages/kernel": {
       "name": "@gateway/kernel",
       "dependencies": {
         "@gateway/ai": "workspace:*",
-      },
-    },
-    "packages/ledger": {
-      "name": "@gateway/ledger",
-      "dependencies": {
-        "@gateway/ai": "workspace:*",
-        "@gateway/kernel": "workspace:*",
-        "drizzle-orm": "0.45.4",
       },
     },
     "packages/plugin-engine": {
@@ -245,7 +245,6 @@
         "@gateway/ai": "workspace:*",
         "@gateway/contracts": "workspace:*",
         "@gateway/kernel": "workspace:*",
-        "@gateway/ledger": "workspace:*",
       },
     },
     "packages/runtime": {
@@ -394,6 +393,8 @@
 
     "@gateway/contracts": ["@gateway/contracts@workspace:packages/contracts"],
 
+    "@gateway/db": ["@gateway/db@workspace:packages/db"],
+
     "@gateway/front-admin": ["@gateway/front-admin@workspace:apps/front-admin"],
 
     "@gateway/front-client": ["@gateway/front-client@workspace:apps/front-client"],
@@ -401,8 +402,6 @@
     "@gateway/gateway": ["@gateway/gateway@workspace:apps/gateway"],
 
     "@gateway/kernel": ["@gateway/kernel@workspace:packages/kernel"],
-
-    "@gateway/ledger": ["@gateway/ledger@workspace:packages/ledger"],
 
     "@gateway/plugin-engine": ["@gateway/plugin-engine@workspace:packages/plugin-engine"],
 

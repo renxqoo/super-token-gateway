@@ -11,7 +11,7 @@
   "dependencies": {
     "@gateway/contracts": "workspace:*",
     "@gateway/kernel": "workspace:*",
-    "@gateway/ledger": "workspace:*",
+    "@gateway/db": "workspace:*",
     "@gateway/ai": "workspace:*",
     "@gateway/plugin-engine": "workspace:*",
     "@gateway/runtime": "workspace:*",

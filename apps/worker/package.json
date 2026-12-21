@@ -8,7 +8,7 @@
   "dependencies": {
     "@gateway/ai": "workspace:*",
     "@gateway/contracts": "workspace:*",
-    "@gateway/ledger": "workspace:*",
+    "@gateway/db": "workspace:*",
     "@gateway/plugin-engine": "workspace:*",
     "@gateway/runtime": "workspace:*"
   }
