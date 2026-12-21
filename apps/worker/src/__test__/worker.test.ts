@@ -1,8 +1,11 @@
 import { describe, expect, test } from "bun:test";
 import { SCHEMA_VERSION } from "@gateway/db";
+import { encryptWithKeyring, parseEncryptionKeyring } from "@gateway/runtime";
 import type { SQL } from "bun";
-import { checkChannelSoftBudgets } from "../channel-health-job.ts";
+import { computeNextResetAt } from "../billing-maintenance-job.ts";
+import { checkChannelSoftBudgets, probeCooledDownKeys } from "../channel-health-job.ts";
 import { loadWorkerConfig } from "../config.ts";
+import { runPricingSyncJob } from "../pricing-sync-job.ts";
 import { createWorkerHttpHandler, type WorkerRunner } from "../runner.ts";
 
 describe("Worker config, HTTP endpoints, and soft-budget guard", () => {
@@ -20,6 +23,13 @@ describe("Worker config, HTTP endpoints, and soft-budget guard", () => {
       loadWorkerConfig({
         DATABASE_URL: "postgres://u:p@127.0.0.1:5432/db",
         WORKER_DB_MAX: "5",
+      }),
+    ).toThrow(RangeError);
+
+    expect(() =>
+      loadWorkerConfig({
+        DATABASE_URL: "postgres://u:p@127.0.0.1:5432/db",
+        WORKER_DB_MAX: "2",
       }),
     ).toThrow(RangeError);
 
@@ -160,7 +170,7 @@ describe("Worker config, HTTP endpoints, and soft-budget guard", () => {
       invalidateConfig: async (reason) => {
         invalidations.push(reason);
       },
-      alertWebhookUrl: "https://alerts.example.test/hook",
+      alertWebhookUrl: "https://93.184.216.34/hook",
       fetchImpl: fakeFetch,
     });
 
@@ -175,8 +185,217 @@ describe("Worker config, HTTP endpoints, and soft-budget guard", () => {
       true,
     );
     expect(webhookCalls).toHaveLength(1);
-    expect(webhookCalls[0]?.url).toBe("https://alerts.example.test/hook");
+    expect(webhookCalls[0]?.url).toBe("https://93.184.216.34/hook");
     expect(webhookCalls[0]?.body.event).toBe("channel.soft_budget_disabled");
     expect(webhookCalls[0]?.body.channel_name).toBe("over-budget-ch");
+  });
+
+  test("M1: checkChannelSoftBudgets blocks private loopback alert webhook via safeFetch when allowPrivateUpstream is false", async () => {
+    let fetchCalled = false;
+    const mockSql = Object.assign(
+      async (strings: TemplateStringsArray, ...values: unknown[]) => {
+        const sqlText = strings.join("?").replace(/\s+/g, " ").trim();
+        if (sqlText.startsWith("SELECT id, name, soft_budget_usd_atoms")) {
+          return [
+            {
+              id: "01960000-0000-7000-8000-000000000009",
+              name: "ssrf-ch",
+              soft_budget_usd_atoms: "100",
+              soft_budget_window: "DAILY",
+            },
+          ];
+        }
+        if (sqlText.includes("FROM public.usage_daily_rollups")) {
+          return [{ spent_usd_atoms: "200" }];
+        }
+        if (sqlText.startsWith("UPDATE public.channels")) {
+          return [{ id: String(values[1]) }];
+        }
+        return [];
+      },
+      { json: (v: unknown) => v },
+    );
+    const fakeFetch: typeof fetch = Object.assign(
+      async () => {
+        fetchCalled = true;
+        return new Response("ok", { status: 200 });
+      },
+      { preconnect: () => undefined },
+    );
+
+    const summary = await checkChannelSoftBudgets(mockSql as unknown as SQL, {
+      keyring: null,
+      quotaGuard: null,
+      alertWebhookUrl: "http://127.0.0.1:9999/internal-hook",
+      allowPrivateUpstream: false,
+      fetchImpl: fakeFetch,
+    });
+    expect(summary.channelsAutoDisabled).toBe(1);
+    expect(fetchCalled).toBe(false);
+  });
+
+  test("H4: probeCooledDownKeys filters cooldown_until <= now(), skips undecryptable keys, and guards recovery UPDATE", async () => {
+    const keyring = parseEncryptionKeyring(
+      "v1:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+    );
+    const otherKeyring = parseEncryptionKeyring(
+      "v1:fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210",
+    );
+    const queries: string[] = [];
+    const probeServer = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch: () => Response.json({ data: [] }),
+    });
+    const pastIso = new Date(Date.now() - 10_000).toISOString();
+    const keyOkId = "01960000-0000-7000-8000-0000000000a1";
+    const keyBadId = "01960000-0000-7000-8000-0000000000a2";
+    const chId = "01960000-0000-7000-8000-0000000000c1";
+    const goodSecret = encryptWithKeyring("sk-ok", keyring, `channel_key:${chId}:${keyOkId}`);
+    const badSecret = encryptWithKeyring("sk-bad", otherKeyring, `channel_key:${chId}:${keyBadId}`);
+
+    const mockSql = (async (strings: TemplateStringsArray) => {
+      const q = strings.join("?").replace(/\s+/g, " ").trim();
+      queries.push(q);
+      if (q.startsWith("SELECT k.id AS key_id")) {
+        return [
+          {
+            key_id: keyBadId,
+            channel_id: chId,
+            encrypted_secret: badSecret,
+            cooldown_until: pastIso,
+            provider_preset: "openai",
+            base_url: `http://127.0.0.1:${probeServer.port}`,
+            routing_policy: {},
+          },
+          {
+            key_id: keyOkId,
+            channel_id: chId,
+            encrypted_secret: goodSecret,
+            cooldown_until: pastIso,
+            provider_preset: "openai",
+            base_url: `http://127.0.0.1:${probeServer.port}`,
+            routing_policy: {},
+          },
+        ];
+      }
+      if (q.startsWith("UPDATE public.channel_keys")) {
+        return [{ id: keyOkId }];
+      }
+      return [];
+    }) as unknown as SQL;
+
+    try {
+      const res = await probeCooledDownKeys(mockSql, {
+        keyring,
+        quotaGuard: null,
+        allowPrivateUpstream: true,
+      });
+      expect(res.keysProbed).toBe(1);
+      expect(res.keysRecovered).toBe(1);
+      expect(queries[0]).toContain("AND k.cooldown_until <= now()");
+      const updates = queries.filter((q) => q.startsWith("UPDATE public.channel_keys"));
+      expect(updates).toHaveLength(1);
+      expect(updates[0]).toContain("AND cooldown_until =");
+    } finally {
+      probeServer.stop(true);
+    }
+  });
+
+  test("M5: computeNextResetAt clamps monthly day-of-month to target month last day (Jan 31 -> Feb 28/29)", () => {
+    expect(
+      computeNextResetAt(
+        "2025-01-31T00:00:00.000Z",
+        "2025-12-31T00:00:00.000Z",
+        "MONTHLY",
+        Date.UTC(2025, 0, 31, 0, 0, 0),
+      ),
+    ).toBe("2025-02-28T00:00:00.000Z");
+
+    expect(
+      computeNextResetAt(
+        "2024-01-31T08:30:00.000Z",
+        "2024-12-31T00:00:00.000Z",
+        "MONTHLY",
+        Date.UTC(2024, 0, 31, 8, 30, 0),
+      ),
+    ).toBe("2024-02-29T08:30:00.000Z");
+
+    expect(
+      computeNextResetAt(
+        "2026-03-31T00:00:00.000Z",
+        "2026-12-31T00:00:00.000Z",
+        "MONTHLY",
+        Date.UTC(2026, 2, 31, 0, 0, 0),
+      ),
+    ).toBe("2026-04-30T00:00:00.000Z");
+  });
+
+  test("M6: runPricingSyncJob locks target models FOR UPDATE, filters effective_from <= now(), and preserves customer_rates_points", async () => {
+    const catalogServer = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch: () =>
+        Response.json({
+          data: [
+            {
+              id: "gpt-4o",
+              pricing: { prompt: "0.0000025", completion: "0.00001" },
+            },
+          ],
+        }),
+    });
+    const queries: string[] = [];
+    const insertedValues: unknown[][] = [];
+    const txFn = Object.assign(
+      async (strings: TemplateStringsArray, ...values: unknown[]) => {
+        const q = strings.join("?").replace(/\s+/g, " ").trim();
+        queries.push(q);
+        if (q.includes("coalesce(max(version), 0) + 1")) return [{ next_version: 2 }];
+        if (q.includes("SELECT customer_rates_points")) {
+          return [{ customer_rates_points: { input: "2500", output: "10000" } }];
+        }
+        if (q.startsWith("INSERT INTO public.pricing_catalog")) {
+          insertedValues.push(values);
+        }
+        return [];
+      },
+      { array: (v: unknown) => v, json: (v: unknown) => v },
+    );
+    const dbMock = Object.assign(
+      async (strings: TemplateStringsArray) => {
+        const q = strings.join("?").replace(/\s+/g, " ").trim();
+        queries.push(q);
+        return [
+          {
+            model_id: "01960000-0000-7000-8000-0000000000m1",
+            public_id: "gpt-4o",
+            supplier_rates_usd: { input: "1.00", output: "2.00" },
+          },
+        ];
+      },
+      {
+        begin: async (_iso: string, fn: (tx: unknown) => Promise<unknown>) => fn(txFn),
+      },
+    ) as unknown as SQL;
+
+    try {
+      const res = await runPricingSyncJob(dbMock, {
+        source: "openrouter",
+        catalogUrl: `http://127.0.0.1:${catalogServer.port}/models`,
+        allowPrivateUpstream: true,
+      });
+      expect(res.updatedModels).toBe(1);
+      expect(queries[0]).toContain("AND pc.effective_from <= now()");
+      expect(
+        queries.some(
+          (q) => q.includes("FROM public.models") && q.includes("ORDER BY id ASC FOR UPDATE"),
+        ),
+      ).toBe(true);
+      expect(insertedValues).toHaveLength(1);
+      expect(insertedValues[0]?.[4]).toBe(JSON.stringify({ input: "2500", output: "10000" }));
+    } finally {
+      catalogServer.stop(true);
+    }
   });
 });

@@ -1,12 +1,15 @@
 import { describe, expect, test } from "bun:test";
 import { MAX_LUA_SAFE_ATOMS } from "@gateway/kernel";
+import type { SQL } from "bun";
 import {
   BILLING_LUA_SCRIPTS,
   BillingError,
   type HydratedKeySpend,
   type HydratedOrgBalance,
+  type QuotaGuard,
   computeSpendWindowKey,
   createMemoryQuotaGuard,
+  createSettlementBatcher,
   inferWindowFromKey,
   windowExpireAtEpochSec,
 } from "../index.ts";
@@ -420,8 +423,16 @@ describe("MemoryQuotaGuard", () => {
     ).toBe("OK");
 
     now += 1_000;
-    const swept = await qg.sweepOrphanHolds();
-    expect(swept).toEqual({ orgsScanned: 1, holdsSwept: 2 });
+    const sweptEarly = await qg.sweepOrphanHolds();
+    expect(sweptEarly).toEqual({ orgsScanned: 1, holdsSwept: 1 });
+    const midSt = await qg.inspectOrgState(ORG_A);
+    expect(midSt?.reservedAtoms).toBe(350n);
+    expect(midSt?.holdsCount).toBe(2);
+
+    now += 14_500;
+    await qg.heartbeat("gw-alive", 15);
+    const sweptDead = await qg.sweepOrphanHolds();
+    expect(sweptDead).toEqual({ orgsScanned: 1, holdsSwept: 1 });
     const st = await qg.inspectOrgState(ORG_A);
     expect(st?.reservedAtoms).toBe(100n);
     expect(st?.holdsCount).toBe(1);
@@ -437,5 +448,133 @@ describe("MemoryQuotaGuard", () => {
     await expect(
       qg.reserve({ organizationId: "bad|org", requestId: "r-bad", maxEstAtoms: 1n }),
     ).rejects.toThrow(BillingError);
+  });
+
+  test("C2: syncSettleBatch isolates bad item so healthy siblings still release holds", async () => {
+    const now = 1_700_000_000_000;
+    const qg = createMemoryQuotaGuard({ now: () => now });
+    await qg.hydrateOrg(makeOrgSnap({ exactAvailAtoms: 1_000n, balanceVersion: 1n }));
+    expect(
+      (await qg.reserve({ organizationId: ORG_A, requestId: "ok-1", maxEstAtoms: 100n })).status,
+    ).toBe("OK");
+    expect(
+      (await qg.reserve({ organizationId: ORG_A, requestId: "ok-2", maxEstAtoms: 200n })).status,
+    ).toBe("OK");
+
+    await expect(
+      qg.syncSettleBatch([
+        {
+          organizationId: ORG_A,
+          requestId: "ok-1",
+          orgBalance: makeOrgSnap({ exactAvailAtoms: 900n, balanceVersion: 2n }),
+        },
+        {
+          organizationId: ORG_A,
+          requestId: "bad-item",
+          orgBalance: makeOrgSnap({ exactAvailAtoms: MAX_LUA_SAFE_ATOMS + 1n, balanceVersion: 3n }),
+        },
+        {
+          organizationId: ORG_A,
+          requestId: "ok-2",
+          orgBalance: makeOrgSnap({ exactAvailAtoms: 700n, balanceVersion: 4n }),
+        },
+      ]),
+    ).rejects.toThrow(BillingError);
+
+    const st = await qg.inspectOrgState(ORG_A);
+    expect(st?.reservedAtoms).toBe(0n);
+    expect(st?.holdsCount).toBe(0);
+    expect(st?.availAtoms).toBe(700n);
+  });
+
+  test("M4: MemoryQuotaGuard prunes expired rpm, tpm, keySpend, and revoked entries on sweep", async () => {
+    let now = Date.UTC(2026, 4, 15, 12, 0, 0);
+    const qg = createMemoryQuotaGuard({ now: () => now });
+    await qg.hydrateOrg(makeOrgSnap({ exactAvailAtoms: 10_000n, balanceVersion: 1n }));
+    await qg.hydrateKey(
+      makeKeySnap({ windowKey: "2026-05-15", spentAtoms: 10n, spendVersion: 1n }),
+    );
+    await qg.revokeKeyTombstone("old-hash", 5);
+    const res = await qg.reserve({
+      organizationId: ORG_A,
+      requestId: "prune-1",
+      apiKeyId: KEY_1,
+      maxEstAtoms: 50n,
+      rpmLimit: 10,
+      tpmLimit: 10_000n,
+      estTokens: 100n,
+      spendLimitAtoms: 1_000n,
+      spendLimitWindow: "DAILY",
+    });
+    expect(res.status).toBe("OK");
+    await qg.releaseHold(ORG_A, "prune-1");
+
+    now = Date.UTC(2026, 4, 19, 0, 0, 0);
+    await qg.sweepOrphanHolds();
+    expect(await qg.isKeyRevoked("old-hash")).toBe(false);
+    expect(await qg.inspectKeySpend(KEY_1, "2026-05-15")).toBeNull();
+  });
+
+  test("C2: settlementBatcher resolves PG-committed items even if post-commit Redis sync fails", async () => {
+    const fakeTx = Object.assign(
+      async (strings: TemplateStringsArray) => {
+        const q = strings.join("?");
+        if (q.includes("AS now_iso")) return [{ now_iso: "2026-12-21T00:00:00.000000Z" }];
+        if (q.includes("FROM public.wallets WHERE organization_id")) {
+          return [
+            {
+              organization_id: ORG_A,
+              currency: "USD",
+              cash_atoms: "1000",
+              balance_version: "1",
+              frozen_debt: false,
+            },
+          ];
+        }
+        if (q.includes("INSERT INTO public.usage_charges")) return [{ id: "chg-1" }];
+        if (q.includes("WITH eff AS")) {
+          return [
+            {
+              organization_id: ORG_A,
+              currency: "USD",
+              cash_atoms: "900",
+              balance_version: "2",
+              frozen_debt: false,
+              hydrated_as_of_ms: "1700000000000",
+              grant_atoms: "0",
+              sub_atoms: "0",
+              next_expiry_ms: "0",
+            },
+          ];
+        }
+        return [];
+      },
+      { array: (v: unknown) => v, json: (v: unknown) => v },
+    );
+    const fakeDb = {
+      begin: async (_iso: string, fn: (tx: unknown) => Promise<unknown>) => fn(fakeTx),
+    } as unknown as SQL;
+    const failingQg = {
+      syncSettleBatch: async () => {
+        throw new Error("redis_down_after_pg_commit");
+      },
+      releaseHold: async () => {
+        throw new Error("redis_down");
+      },
+    } as unknown as QuotaGuard;
+
+    const batcher = createSettlementBatcher(fakeDb, failingQg, { lowLoadFlushMs: 1 });
+    const itemRes = await batcher.submit({
+      requestId: "01960000-0000-7000-8000-000000000099",
+      organizationId: ORG_A,
+      modelId: "01960000-0000-7000-8000-000000000055",
+      operation: "chat",
+      status: "SETTLED",
+      customerCurrency: "USD",
+      customerCostAtoms: 100n,
+    });
+    await batcher.drain();
+    expect(itemRes.status).toBe("COMMITTED");
+    expect(itemRes.cashDeductedAtoms).toBe(100n);
   });
 });

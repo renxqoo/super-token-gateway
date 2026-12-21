@@ -87,7 +87,7 @@ export async function auditBillingConservation(
       flag(rOrg.frozenDebt !== pgOrg.frozenDebt, `I6 frozen org=${pgOrg.organizationId}`);
       flag(rOrg.reservedAtoms !== 0n, `I6 res org=${pgOrg.organizationId}`);
       if (rOrg.holdsCount !== 0 || rOrg.inflight !== 0) {
-        i6RedisHoldsCount += rOrg.holdsCount;
+        i6RedisHoldsCount += Math.max(rOrg.holdsCount, rOrg.inflight);
         violations.push(`I6 holds org=${pgOrg.organizationId}`);
       }
     }

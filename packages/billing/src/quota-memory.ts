@@ -12,6 +12,7 @@ type HoldEntry = {
   apiKeyId: string;
   windowKey: string;
   gwId: string;
+  createdAtMs: number;
   expiresAtMs: number;
 };
 type KeyEntry = B.QuotaKeySpendState & { expireAtMs: number };
@@ -36,6 +37,23 @@ export function createMemoryQuotaGuard(options?: MemoryQuotaGuardOptions): B.Quo
   const rpm = new Map<string, number>();
   const tpm = new Map<string, bigint>();
   let configEpoch = 0;
+  let reserveOps = 0;
+
+  const pruneMaps = (nowMs: number) => {
+    const minBucket = Math.floor(nowMs / 60_000) - 1;
+    for (const k of rpm.keys()) {
+      if (Number(k.slice(k.lastIndexOf(":") + 1)) < minBucket) rpm.delete(k);
+    }
+    for (const k of tpm.keys()) {
+      if (Number(k.slice(k.lastIndexOf(":") + 1)) < minBucket) tpm.delete(k);
+    }
+    for (const [k, e] of keySpend) {
+      if (e.expireAtMs > 0 && nowMs >= e.expireAtMs && e.reservedAtoms === 0n) keySpend.delete(k);
+    }
+    for (const [h, exp] of revoked) {
+      if (exp > 0 && nowMs >= exp) revoked.delete(h);
+    }
+  };
 
   const ksKey = (k: string, w: string) => `${k}\0${w}`;
   const activeKey = (k: string, w: string, nowMs: number) => {
@@ -128,6 +146,7 @@ export function createMemoryQuotaGuard(options?: MemoryQuotaGuardOptions): B.Quo
   return {
     async reserve(req: B.ReserveRequest): Promise<B.ReserveResult> {
       const nowMs = Math.trunc(req.nowMs ?? clock());
+      if ((++reserveOps & 255) === 0) pruneMaps(nowMs);
       const n = B.normalizeReserveRequest(req, defTtl, defGw, nowMs);
       const rej = (reason: B.ReserveRejectReason): B.ReserveResult => ({
         status: "REJECT",
@@ -175,6 +194,7 @@ export function createMemoryQuotaGuard(options?: MemoryQuotaGuardOptions): B.Quo
         apiKeyId: n.apiKeyId,
         windowKey: boundWin,
         gwId: n.gwId,
+        createdAtMs: nowMs,
         expiresAtMs: nowMs + n.ttlMs,
       });
       o.reservedAtoms += n.maxEst;
@@ -217,8 +237,14 @@ export function createMemoryQuotaGuard(options?: MemoryQuotaGuardOptions): B.Quo
           : false;
       return { released: h !== null, orgUpdated, keyUpdated };
     },
-    syncSettleBatch(reqs) {
-      return Promise.all(reqs.map((r) => this.syncSettle(r)));
+    async syncSettleBatch(reqs) {
+      if (!reqs.length) return [];
+      const settled = await Promise.allSettled(
+        reqs.map((r) => Promise.resolve().then(() => this.syncSettle(r))),
+      );
+      const failed = settled.find((r): r is PromiseRejectedResult => r.status === "rejected");
+      if (failed) throw failed.reason;
+      return settled.map((r) => (r as PromiseFulfilledResult<B.SyncSettleResult>).value);
     },
     syncBalance,
     hydrateOrg: syncBalance,
@@ -227,8 +253,13 @@ export function createMemoryQuotaGuard(options?: MemoryQuotaGuardOptions): B.Quo
       B.assertNoPipe(gwId, "gwId");
       gwAlive.set(gwId, Math.trunc(clock()) + Math.max(1, Math.trunc(ttlSec)) * 1000);
     },
-    async sweepOrphanHolds() {
+    async sweepOrphanHolds(sweepOpts) {
       const nowMs = Math.trunc(clock());
+      const graceMs = Math.max(
+        0,
+        Math.trunc(sweepOpts?.deadGraceMs ?? B.DEFAULT_GATEWAY_HEARTBEAT_TTL_SEC * 1000),
+      );
+      pruneMaps(nowMs);
       const ids = [...holdsByOrg.keys()];
       let holdsSwept = 0;
       for (const id of ids) {
@@ -236,7 +267,7 @@ export function createMemoryQuotaGuard(options?: MemoryQuotaGuardOptions): B.Quo
         const m = holdsByOrg.get(id);
         if (!m) continue;
         for (const [reqId, h] of m)
-          if (h.gwId && (gwAlive.get(h.gwId) ?? 0) <= nowMs) {
+          if (h.gwId && nowMs - h.createdAtMs >= graceMs && (gwAlive.get(h.gwId) ?? 0) <= nowMs) {
             m.delete(reqId);
             releaseEntry(id, h);
             holdsSwept += 1;

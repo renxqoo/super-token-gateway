@@ -3,7 +3,7 @@ import { optionalObject, type Operation } from "@gateway/ai/values";
 import type { RoutingStrategy } from "./config.ts";
 import { getSupplierRateBundle, type CatalogPricingRecord } from "./pricing.ts";
 import {
-  getRouteProfile,
+  getRouteMetadata,
   type CatalogChannel,
   type CatalogChannelKey,
   type CatalogModel,
@@ -40,6 +40,7 @@ type KeyHealthState = {
   consecutiveFailures: number;
   backoffLevel: number;
   lastErrorCode: string | null;
+  source: "local" | "snapshot";
 };
 
 type ChannelMetricState = {
@@ -214,9 +215,20 @@ export function stripRoutingExtensions(
   return copyExact(clientBody, copy);
 }
 
+function gcd(a: number, b: number): number {
+  let x = Math.abs(Math.trunc(a));
+  let y = Math.abs(Math.trunc(b));
+  while (y !== 0) {
+    const t = x % y;
+    x = y;
+    y = t;
+  }
+  return x || 1;
+}
+
 function matchesProviderToken(route: CatalogModelRoute, token: string): boolean {
   const normalized = token.toLowerCase();
-  const profile = getRouteProfile(route, undefined);
+  const profile = getRouteMetadata(route);
   return (
     route.channel.name.toLowerCase() === normalized ||
     route.channel.id.toLowerCase() === normalized ||
@@ -237,10 +249,14 @@ export class GatewayRouter {
 
   syncSnapshotCooldowns(snapshot: GatewaySnapshot): void {
     const nowMs = this.now();
+    const activeKeyIds = new Set<string>();
+    const activeChannelIds = new Set<string>();
     for (const channel of snapshot.channelsById.values()) {
+      activeChannelIds.add(channel.id);
       for (const key of channel.keys) {
+        activeKeyIds.add(key.id);
+        const existing = this.keyHealth.get(key.id);
         if (key.cooldownUntilMs > nowMs) {
-          const existing = this.keyHealth.get(key.id);
           if (!existing || existing.cooldownUntilMs < key.cooldownUntilMs) {
             this.keyHealth.set(key.id, {
               cooldownUntilMs: key.cooldownUntilMs,
@@ -250,10 +266,22 @@ export class GatewayRouter {
               ),
               backoffLevel: existing?.backoffLevel ?? 0,
               lastErrorCode: key.lastErrorCode,
+              source: "snapshot",
             });
           }
+        } else if (existing?.source === "snapshot") {
+          this.keyHealth.delete(key.id);
         }
       }
+    }
+    for (const keyId of this.keyHealth.keys()) {
+      if (!activeKeyIds.has(keyId)) this.keyHealth.delete(keyId);
+    }
+    for (const channelId of this.channelMetrics.keys()) {
+      if (!activeChannelIds.has(channelId)) this.channelMetrics.delete(channelId);
+    }
+    for (const channelId of this.keyCursors.keys()) {
+      if (!activeChannelIds.has(channelId)) this.keyCursors.delete(channelId);
     }
   }
 
@@ -275,6 +303,7 @@ export class GatewayRouter {
       consecutiveFailures: 0,
       backoffLevel: 0,
       lastErrorCode: null,
+      source: "local" as const,
     };
     const defaultDuration = Math.min(
       MAX_RATE_LIMIT_COOLDOWN_MS,
@@ -288,6 +317,7 @@ export class GatewayRouter {
     state.backoffLevel = Math.min(state.backoffLevel + 1, 4);
     state.cooldownUntilMs = nowMs + durationMs;
     state.lastErrorCode = "rate_limit_429";
+    state.source = "local";
     this.keyHealth.set(keyId, state);
     return state.cooldownUntilMs;
   }
@@ -299,9 +329,11 @@ export class GatewayRouter {
       consecutiveFailures: 0,
       backoffLevel: 0,
       lastErrorCode: null,
+      source: "local" as const,
     };
     state.consecutiveFailures += 1;
     state.lastErrorCode = errorCode;
+    state.source = "local";
     if (kind === "auth") {
       state.cooldownUntilMs = nowMs + AUTH_ERROR_COOLDOWN_MS;
       state.backoffLevel = Math.min(state.backoffLevel + 1, 4);
@@ -356,18 +388,36 @@ export class GatewayRouter {
     };
   }
 
+  hasHealthyKey(channel: CatalogChannel, nowMs = this.now()): boolean {
+    return channel.keys.some(
+      (key) => key.enabled && key.weight > 0 && !this.isKeyInCooldown(key, nowMs),
+    );
+  }
+
   selectHealthyKeys(channel: CatalogChannel, nowMs = this.now()): CatalogChannelKey[] {
-    const healthy = channel.keys.filter((key) => key.enabled && !this.isKeyInCooldown(key, nowMs));
+    const healthy = channel.keys.filter(
+      (key) => key.enabled && key.weight > 0 && !this.isKeyInCooldown(key, nowMs),
+    );
     if (healthy.length <= 1) return healthy;
     const sorted = [...healthy].sort((a, b) => b.weight - a.weight || a.id.localeCompare(b.id));
-    const cursor = this.keyCursors.get(channel.id) ?? 0;
-    const topWeight = sorted[0]!.weight;
-    if (sorted.every((key) => key.weight === topWeight)) {
-      this.keyCursors.set(channel.id, (cursor + 1) % sorted.length);
-      const start = cursor % sorted.length;
-      return [...sorted.slice(start), ...sorted.slice(0, start)];
+    let totalWeight = 0;
+    let step = 0;
+    for (const key of sorted) {
+      totalWeight += key.weight;
+      step = step === 0 ? key.weight : gcd(step, key.weight);
     }
-    return sorted;
+    const cursor = (this.keyCursors.get(channel.id) ?? 0) % totalWeight;
+    this.keyCursors.set(channel.id, (cursor + step) % totalWeight);
+    let acc = 0;
+    let start = 0;
+    for (let i = 0; i < sorted.length; i++) {
+      acc += sorted[i]!.weight;
+      if (cursor < acc) {
+        start = i;
+        break;
+      }
+    }
+    return [...sorted.slice(start), ...sorted.slice(0, start)];
   }
 
   selectCandidatesForModel(input: {
@@ -382,8 +432,15 @@ export class GatewayRouter {
     const { model, pricing, strategy, providerPrefs } = input;
 
     let eligible = input.routes.filter((route) => {
-      if (!route.enabled || !route.channel.enabled) return false;
-      if (providerPrefs?.zdr === true && !getRouteProfile(route, pricing).zdr) return false;
+      if (
+        !route.enabled ||
+        !route.channel.enabled ||
+        route.weight <= 0 ||
+        route.channel.weight <= 0
+      ) {
+        return false;
+      }
+      if (providerPrefs?.zdr === true && !getRouteMetadata(route).zdr) return false;
       if (providerPrefs?.only?.length) {
         if (!providerPrefs.only.some((token) => matchesProviderToken(route, token))) return false;
       }
@@ -393,7 +450,7 @@ export class GatewayRouter {
       if (providerPrefs?.ignore?.length) {
         if (providerPrefs.ignore.some((token) => matchesProviderToken(route, token))) return false;
       }
-      return this.selectHealthyKeys(route.channel, nowMs).length > 0;
+      return this.hasHealthyKey(route.channel, nowMs);
     });
 
     if (eligible.length === 0) return [];

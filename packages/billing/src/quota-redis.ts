@@ -162,8 +162,9 @@ export function createRedisQuotaGuard(
         n.tpmLimit,
         n.estTokens,
         n.spendLimit ?? -1n,
-        n.windowKey,
-        n.winExpSec,
+        n.explicitWindowKey ? n.windowKey : "",
+        n.explicitWindowKey ? n.winExpSec : 0,
+        n.spendWindow ?? "",
       ].map(String);
       const reply = await runLua("RESERVE", keys, args);
       if (!Array.isArray(reply) || reply.length < 4)
@@ -186,8 +187,19 @@ export function createRedisQuotaGuard(
       ),
     releaseHold: (orgId, reqId) => luaFlag("RELEASE_HOLD", orgK(orgId), [p, orgId, reqId]),
     syncSettle: async (req) => parseSync(await syncSettleCall(req)),
-    syncSettleBatch: async (reqs) =>
-      reqs.length ? (await Promise.all(reqs.map(syncSettleCall))).map(parseSync) : [],
+    async syncSettleBatch(reqs) {
+      if (!reqs.length) return [];
+      const settled = await Promise.allSettled(
+        reqs.map((r) =>
+          Promise.resolve()
+            .then(() => syncSettleCall(r))
+            .then(parseSync),
+        ),
+      );
+      const failed = settled.find((r): r is PromiseRejectedResult => r.status === "rejected");
+      if (failed) throw failed.reason;
+      return settled.map((r) => (r as PromiseFulfilledResult<B.SyncSettleResult>).value);
+    },
     syncBalance,
     hydrateOrg: syncBalance,
     hydrateKey: (s: B.HydratedKeySpend, win?: ApiKeySpendWindow) => {
@@ -202,11 +214,19 @@ export function createRedisQuotaGuard(
       B.assertNoPipe(gwId, "gwId");
       await send("SET", [`${p}:gw:alive:${gwId}`, "1", "EX", Math.max(1, Math.trunc(ttlSec))]);
     },
-    async sweepOrphanHolds() {
+    async sweepOrphanHolds(sweepOpts) {
       const raw = await send("SMEMBERS", [actK]);
       const ids = Array.isArray(raw) ? raw.map(String) : [];
       if (!ids.length) return { orgsScanned: 0, holdsSwept: 0 };
-      const counts = await Promise.all(ids.map((id) => runLua("SWEEP_EXPIRED", orgK(id), [p, id])));
+      const grace = String(
+        Math.max(
+          0,
+          Math.trunc(sweepOpts?.deadGraceMs ?? B.DEFAULT_GATEWAY_HEARTBEAT_TTL_SEC * 1000),
+        ),
+      );
+      const counts = await Promise.all(
+        ids.map((id) => runLua("SWEEP_EXPIRED", orgK(id), [p, id, grace])),
+      );
       return {
         orgsScanned: ids.length,
         holdsSwept: counts.reduce<number>((s, c) => s + B.toNum(c, "sw"), 0),

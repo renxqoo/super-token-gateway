@@ -89,12 +89,10 @@ export type RouteProfile = {
   readonly priceDigest: string | null;
 };
 
-const routeProfileCache = new WeakMap<CatalogModelRoute, RouteProfile>();
+type RouteBaseProfile = Omit<RouteProfile, "priceDigest">;
+const routeProfileCache = new WeakMap<CatalogModelRoute, RouteBaseProfile>();
 
-export function getRouteProfile(
-  route: CatalogModelRoute,
-  pricing: CatalogPricingRecord | undefined,
-): RouteProfile {
+export function getRouteMetadata(route: CatalogModelRoute): RouteBaseProfile {
   let profile = routeProfileCache.get(route);
   if (!profile) {
     const policy = route.channel.routingPolicy;
@@ -111,11 +109,21 @@ export function getRouteProfile(
           : undefined,
       quantization: typeof policy.quantization === "string" ? policy.quantization : undefined,
       tags: rawTags,
-      priceDigest: pricing ? getPriceDigest(pricing) : null,
     };
     routeProfileCache.set(route, profile);
   }
   return profile;
+}
+
+export function getRouteProfile(
+  route: CatalogModelRoute,
+  pricing: CatalogPricingRecord | undefined,
+): RouteProfile {
+  const base = getRouteMetadata(route);
+  return {
+    ...base,
+    priceDigest: pricing ? getPriceDigest(pricing) : null,
+  };
 }
 
 type ModelRow = {
@@ -291,7 +299,16 @@ export async function loadGatewaySnapshot(
         keyring,
         `channel_key:${row.channel_id}:${row.id}`,
       );
-    } catch {
+    } catch (error) {
+      console.error(
+        JSON.stringify({
+          service: "gateway",
+          event: "channel_key_decrypt_failed",
+          channel_id: row.channel_id,
+          key_id: row.id,
+          error: error instanceof Error ? error.message : String(error),
+        }),
+      );
       continue;
     }
     const cooldownMs = row.cooldown_until ? Date.parse(row.cooldown_until) : 0;

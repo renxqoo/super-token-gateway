@@ -433,10 +433,13 @@ export function createSettlementBatcher(
           const res = await settleChargeBatch(db, items);
           if (qg) {
             const syncs: B.SyncSettleRequest[] = [];
-            const rels: Promise<boolean>[] = [];
+            const tasks: Promise<unknown>[] = [];
             for (const it of items) {
               const orgBalance = res.orgSnapshots.get(it.organizationId);
-              if (!orgBalance) rels.push(qg.releaseHold(it.organizationId, it.requestId));
+              if (!orgBalance)
+                tasks.push(
+                  Promise.resolve().then(() => qg.releaseHold(it.organizationId, it.requestId)),
+                );
               else {
                 const k =
                   it.apiKeyId && it.spendWindowKey ? ksId(it.apiKeyId, it.spendWindowKey) : "";
@@ -448,7 +451,16 @@ export function createSettlementBatcher(
                 });
               }
             }
-            await Promise.all([syncs.length ? qg.syncSettleBatch(syncs) : null, ...rels]);
+            if (syncs.length) tasks.push(Promise.resolve().then(() => qg.syncSettleBatch(syncs)));
+            for (const s of await Promise.allSettled(tasks))
+              if (s.status === "rejected")
+                console.error(
+                  JSON.stringify({
+                    service: "billing",
+                    event: "redis_sync_failed",
+                    error: s.reason instanceof Error ? s.reason.message : String(s.reason),
+                  }),
+                );
           }
           batch.forEach((e, i) => e.resolve(res.items[i]!));
         } catch (e) {

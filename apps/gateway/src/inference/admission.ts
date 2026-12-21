@@ -10,7 +10,13 @@ import {
 } from "@gateway/billing";
 import { GatewayError } from "@gateway/contracts";
 import type { AuthenticatedApiKey } from "../auth.ts";
-import { clampOutputForBudget, estimateMaxCostAtoms, getCustomerRateBundle } from "../pricing.ts";
+import {
+  clampOutputForBudget,
+  estimateMaxCostAtoms,
+  estimateMaxCostAtomsForBundles,
+  getCustomerRateBundle,
+  type CompiledRateBundle,
+} from "../pricing.ts";
 import type { CatalogModel, GatewaySnapshot } from "../snapshot.ts";
 import type { AdmittedRequest, DecodedInferenceRequest, GatewayDeps } from "./types.ts";
 
@@ -86,13 +92,39 @@ export async function admitInferenceRequest(input: {
   apiKey: AuthenticatedApiKey;
   snapshot: GatewaySnapshot;
   model: CatalogModel;
+  candidateModels?: readonly CatalogModel[] | undefined;
   decoded: DecodedInferenceRequest;
 }): Promise<AdmittedRequest> {
   const { deps, apiKey, snapshot, model, decoded } = input;
-  const pricing = snapshot.pricingByModelId.get(model.id);
-  const customerBundle = pricing
-    ? getCustomerRateBundle(pricing, apiKey.orgSettlementCurrency, snapshot.settings.pointsPerUsd)
-    : null;
+  const distinctModels: CatalogModel[] = [];
+  const seenModelIds = new Set<string>();
+  for (const m of input.candidateModels && input.candidateModels.length > 0
+    ? input.candidateModels
+    : [model]) {
+    if (seenModelIds.has(m.id)) continue;
+    seenModelIds.add(m.id);
+    distinctModels.push(m);
+  }
+  const bundleByModelId = new Map<string, CompiledRateBundle | null>();
+  for (const m of distinctModels) {
+    const pricing = snapshot.pricingByModelId.get(m.id);
+    bundleByModelId.set(
+      m.id,
+      pricing
+        ? getCustomerRateBundle(
+            pricing,
+            apiKey.orgSettlementCurrency,
+            snapshot.settings.pointsPerUsd,
+          )
+        : null,
+    );
+  }
+  const firstModel = distinctModels[0] ?? model;
+  const customerBundle = bundleByModelId.get(firstModel.id) ?? null;
+  const allPricedBundles = distinctModels
+    .map((m) => bundleByModelId.get(m.id))
+    .filter((b): b is CompiledRateBundle => b !== null);
+
   const globalMin =
     apiKey.orgSettlementCurrency === "POINTS"
       ? snapshot.settings.globalMinBalancePointsAtoms
@@ -101,9 +133,12 @@ export async function admitInferenceRequest(input: {
     apiKey.orgMinBalanceAtoms > globalMin ? apiKey.orgMinBalanceAtoms : globalMin;
 
   let effectiveOutputBound = decoded.requestedOutputBound;
-  let maxEstAtoms = customerBundle
-    ? estimateMaxCostAtoms(customerBundle, decoded.estimatedInputTokens, effectiveOutputBound)
-    : 0n;
+  let maxEstAtoms = estimateMaxCostAtomsForBundles(
+    allPricedBundles,
+    decoded.estimatedInputTokens,
+    effectiveOutputBound,
+  );
+  let admittedModels: CatalogModel[] = distinctModels;
 
   const buildReserveReq = (estAtoms: bigint, outBound: number): ReserveRequest => ({
     organizationId: apiKey.organizationId,
@@ -124,7 +159,7 @@ export async function admitInferenceRequest(input: {
   });
 
   const canClampOutput =
-    customerBundle !== null &&
+    allPricedBundles.length > 0 &&
     effectiveOutputBound > 0 &&
     (isConversationalOperation(decoded.operation) || decoded.operation === "completions");
 
@@ -141,8 +176,8 @@ export async function admitInferenceRequest(input: {
 
     if (
       result.status === "REJECT" &&
-      canClampOutput &&
-      (result.reason === "INSUFFICIENT_BALANCE" || result.reason === "KEY_SPEND_LIMIT_EXCEEDED")
+      (result.reason === "INSUFFICIENT_BALANCE" || result.reason === "KEY_SPEND_LIMIT_EXCEEDED") &&
+      (canClampOutput || distinctModels.length > 1)
     ) {
       const availableBudgetAtoms = await computeAvailableBudgetAtoms({
         deps,
@@ -150,17 +185,87 @@ export async function admitInferenceRequest(input: {
         minBalanceAtoms,
         nowMs: result.nowMs,
       });
-      const clamped = clampOutputForBudget({
-        bundle: customerBundle,
-        estimatedInputTokens: decoded.estimatedInputTokens,
-        requestedOutputBound: effectiveOutputBound,
-        availableBudgetAtoms,
-        minClampedOutputTokens: deps.config.minClampedOutputTokens,
-        requiredOutputTokens: decoded.requiredOutputTokens,
-      });
-      if (clamped.clamped && clamped.affordable) {
-        effectiveOutputBound = clamped.outputBound;
-        maxEstAtoms = clamped.maxEstAtoms;
+
+      let retryEstAtoms: bigint | null = null;
+      let retryOutputBound = effectiveOutputBound;
+      let retryModels = distinctModels;
+
+      if (canClampOutput) {
+        const clampedAll = clampOutputForBudget({
+          bundles: allPricedBundles,
+          estimatedInputTokens: decoded.estimatedInputTokens,
+          requestedOutputBound: effectiveOutputBound,
+          availableBudgetAtoms,
+          minClampedOutputTokens: deps.config.minClampedOutputTokens,
+          requiredOutputTokens: decoded.requiredOutputTokens,
+        });
+        if (clampedAll.affordable) {
+          retryEstAtoms = clampedAll.maxEstAtoms;
+          retryOutputBound = clampedAll.outputBound;
+        }
+      }
+
+      if (retryEstAtoms === null && distinctModels.length > 1) {
+        const minOut = canClampOutput
+          ? Math.max(deps.config.minClampedOutputTokens, decoded.requiredOutputTokens)
+          : effectiveOutputBound;
+        const affordableModels = distinctModels.filter((m) => {
+          const b = bundleByModelId.get(m.id);
+          if (!b) return true;
+          return (
+            estimateMaxCostAtoms(
+              b,
+              decoded.estimatedInputTokens,
+              Math.min(effectiveOutputBound, minOut),
+            ) <= availableBudgetAtoms
+          );
+        });
+        if (affordableModels.length > 0) {
+          const affordableBundles = affordableModels
+            .map((m) => bundleByModelId.get(m.id))
+            .filter((b): b is CompiledRateBundle => b !== null);
+          if (affordableBundles.length === 0) {
+            retryModels = affordableModels;
+            retryEstAtoms = 0n;
+          } else if (canClampOutput) {
+            const clampedSubset = clampOutputForBudget({
+              bundles: affordableBundles,
+              estimatedInputTokens: decoded.estimatedInputTokens,
+              requestedOutputBound: effectiveOutputBound,
+              availableBudgetAtoms,
+              minClampedOutputTokens: deps.config.minClampedOutputTokens,
+              requiredOutputTokens: decoded.requiredOutputTokens,
+            });
+            if (clampedSubset.affordable) {
+              retryModels = affordableModels;
+              retryEstAtoms = clampedSubset.maxEstAtoms;
+              retryOutputBound = clampedSubset.outputBound;
+            }
+          } else {
+            const subsetCost = estimateMaxCostAtomsForBundles(
+              affordableBundles,
+              decoded.estimatedInputTokens,
+              effectiveOutputBound,
+            );
+            if (subsetCost <= availableBudgetAtoms) {
+              retryModels = affordableModels;
+              retryEstAtoms = subsetCost;
+            }
+          }
+        }
+      }
+
+      if (retryEstAtoms !== null) {
+        effectiveOutputBound = retryOutputBound;
+        maxEstAtoms = retryEstAtoms;
+        admittedModels = retryModels.filter((m) => {
+          const b = bundleByModelId.get(m.id);
+          if (!b) return true;
+          return (
+            estimateMaxCostAtoms(b, decoded.estimatedInputTokens, effectiveOutputBound) <=
+            maxEstAtoms
+          );
+        });
         result = await admitWithHydration(
           deps.db,
           deps.quotaGuard,
@@ -185,6 +290,17 @@ export async function admitInferenceRequest(input: {
     throw new GatewayError(503, "quota_unavailable", "Quota admission could not be completed");
   }
 
+  const admittedModelIds = new Set<string>();
+  for (const m of admittedModels) {
+    const b = bundleByModelId.get(m.id);
+    if (
+      !b ||
+      estimateMaxCostAtoms(b, decoded.estimatedInputTokens, effectiveOutputBound) <= maxEstAtoms
+    ) {
+      admittedModelIds.add(m.id);
+    }
+  }
+
   let renewStopped = false;
   const renewTimer = setInterval(() => {
     if (renewStopped) return;
@@ -205,6 +321,7 @@ export async function admitInferenceRequest(input: {
     effectiveOutputBound,
     maxEstAtoms,
     customerBundle,
+    admittedModelIds,
     stopRenew,
   };
 }

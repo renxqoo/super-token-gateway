@@ -1,10 +1,11 @@
 import type { Usage } from "@gateway/ai/values";
-import type { SettlementItem, SettlementItemResult } from "@gateway/billing";
+import { BillingError, type SettlementItem, type SettlementItemResult } from "@gateway/billing";
 import {
   computeBundleCostAtoms,
   getCustomerRateBundle,
   getSupplierRateBundle,
 } from "../pricing.ts";
+import type { DispatchCandidate } from "../routing.ts";
 import type {
   FailureReleaseInput,
   GatewayDeps,
@@ -14,6 +15,7 @@ import type {
 
 export type RequestAccounting = {
   readonly isFinalized: boolean;
+  estimateCustomerCostAtoms(candidate: DispatchCandidate, usage: Usage): bigint;
   settleSuccess(input: SettleSuccessInput): Promise<{
     result: SettlementItemResult;
     customerCostAtoms: bigint;
@@ -37,12 +39,19 @@ function extractMediaUnits(usage: Usage): bigint {
   );
 }
 
-function runWithTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {
+function runWithTimeout<T>(
+  promise: Promise<T>,
+  timeoutMs: number,
+  onTimeout?: () => void,
+): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   return Promise.race([
     promise,
     new Promise<never>((_resolve, reject) => {
-      timer = setTimeout(() => reject(new Error("settlement_timeout")), timeoutMs);
+      timer = setTimeout(() => {
+        onTimeout?.();
+        reject(new BillingError("SETTLEMENT_TIMEOUT", "settlement_timeout", 503));
+      }, timeoutMs);
       timer.unref();
     }),
   ]).finally(() => {
@@ -54,10 +63,20 @@ export function createRequestAccounting(deps: GatewayDeps, ctx: RequestContext):
   const { apiKey, snapshot, decoded, primaryModel, admitted } = ctx;
   let finalized = false;
 
+  const resolveCustomerCost = (candidate: DispatchCandidate, usage: Usage): bigint => {
+    const pricing = candidate.pricing ?? snapshot.pricingByModelId.get(candidate.model.id);
+    const customerBundle = pricing
+      ? getCustomerRateBundle(pricing, apiKey.orgSettlementCurrency, snapshot.settings.pointsPerUsd)
+      : admitted.customerBundle;
+    return customerBundle ? computeBundleCostAtoms(usage, customerBundle) : 0n;
+  };
+
   return {
     get isFinalized() {
       return finalized;
     },
+
+    estimateCustomerCostAtoms: resolveCustomerCost,
 
     async settleSuccess(input: SettleSuccessInput) {
       if (finalized) {
@@ -76,23 +95,16 @@ export function createRequestAccounting(deps: GatewayDeps, ctx: RequestContext):
         };
       }
       finalized = true;
+      let timedOut = false;
+      let metricRecorded = false;
       try {
         const pricing =
           input.candidate.pricing ?? snapshot.pricingByModelId.get(input.candidate.model.id);
-        const customerBundle = pricing
-          ? getCustomerRateBundle(
-              pricing,
-              apiKey.orgSettlementCurrency,
-              snapshot.settings.pointsPerUsd,
-            )
-          : admitted.customerBundle;
         const supplierBundle = pricing
           ? getSupplierRateBundle(pricing, input.candidate.route.channel.costMultiplierBps)
           : null;
 
-        const customerCostAtoms = customerBundle
-          ? computeBundleCostAtoms(input.usage, customerBundle)
-          : 0n;
+        const customerCostAtoms = resolveCustomerCost(input.candidate, input.usage);
         const supplierCostUsdAtoms = supplierBundle
           ? computeBundleCostAtoms(input.usage, supplierBundle)
           : 0n;
@@ -139,15 +151,34 @@ export function createRequestAccounting(deps: GatewayDeps, ctx: RequestContext):
         const result = await runWithTimeout(
           deps.settlementBatcher.submit(item),
           deps.config.settlementTimeoutMs,
+          () => {
+            timedOut = true;
+          },
         );
+        metricRecorded = true;
         deps.metrics.recordSettlementBatch(result.status !== "ERROR");
+        if (result.status === "ERROR") {
+          throw new BillingError(
+            result.errorCode ?? "SETTLEMENT_ERROR",
+            result.error ?? "Settlement failed",
+            503,
+          );
+        }
         return { result, customerCostAtoms, supplierCostUsdAtoms };
       } catch (error) {
-        deps.metrics.recordSettlementBatch(false);
-        await deps.quotaGuard
-          .releaseHold(apiKey.organizationId, decoded.requestId)
-          .catch(() => undefined);
-        throw error;
+        if (!metricRecorded) deps.metrics.recordSettlementBatch(false);
+        if (!timedOut) {
+          await deps.quotaGuard
+            .releaseHold(apiKey.organizationId, decoded.requestId)
+            .catch(() => undefined);
+        }
+        if (error instanceof BillingError) throw error;
+        throw new BillingError(
+          timedOut ? "SETTLEMENT_TIMEOUT" : "SETTLEMENT_ERROR",
+          error instanceof Error ? error.message : "Settlement failed",
+          503,
+          { cause: error },
+        );
       } finally {
         admitted.stopRenew();
       }

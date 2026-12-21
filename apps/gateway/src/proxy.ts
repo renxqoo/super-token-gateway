@@ -1,5 +1,6 @@
 import { encodeTokenCount, formatProtocolError } from "@gateway/ai";
 import { ModelError, type Operation } from "@gateway/ai/values";
+import { BillingError } from "@gateway/billing";
 import { GatewayError } from "@gateway/contracts";
 import { assertModelAllowed, authenticateRequest } from "./auth.ts";
 import { createRequestAccounting } from "./inference/accounting.ts";
@@ -22,9 +23,18 @@ export function formatErrorResponse(
   error: unknown,
   requestId: string,
 ): Response {
-  const status = error instanceof ModelError ? error.status : 500;
-  const code = error instanceof ModelError ? error.code : "internal_error";
-  const message = error instanceof ModelError ? error.message : "Internal gateway error";
+  const status =
+    error instanceof ModelError
+      ? error.status
+      : error instanceof BillingError
+        ? error.httpStatus
+        : 500;
+  const code =
+    error instanceof ModelError || error instanceof BillingError ? error.code : "internal_error";
+  const message =
+    error instanceof ModelError || error instanceof BillingError
+      ? error.message
+      : "Internal gateway error";
   return new Response(
     JSON.stringify(formatProtocolError(operation, status, code, message, requestId)),
     {
@@ -44,6 +54,15 @@ export async function proxyInferenceRequest(input: ProxyInferenceInput): Promise
   const slot = deps.lifecycle.enterCallback(() => {
     drainController.abort(new Error("gateway_draining"));
   });
+  let streamHandoff = false;
+  const handoffStreamLifecycle = (done: Promise<void>) => {
+    if (streamHandoff) return;
+    streamHandoff = true;
+    const tracked = done.finally(() => {
+      slot.release();
+    });
+    deps.lifecycle.track(tracked);
+  };
   let requestId: string = crypto.randomUUID();
   let statusForMetrics = 500;
 
@@ -80,11 +99,7 @@ export async function proxyInferenceRequest(input: ProxyInferenceInput): Promise
       const resolved = resolveModelSuffix(rawCandidateModel, snapshot.modelsByPublicId);
       const model = snapshot.modelsByPublicId.get(resolved.modelName);
       if (!model) continue;
-      if (
-        apiKey.allowedModels !== null &&
-        apiKey.allowedModels.length > 0 &&
-        !apiKey.allowedModels.includes(model.publicId)
-      ) {
+      if (apiKey.allowedModels !== null && !apiKey.allowedModels.includes(model.publicId)) {
         continue;
       }
       const routes = snapshot.routesByModelId.get(model.id) ?? [];
@@ -107,13 +122,25 @@ export async function proxyInferenceRequest(input: ProxyInferenceInput): Promise
       );
     }
 
+    const candidateModels = [...new Map(candidates.map((c) => [c.model.id, c.model])).values()];
+
     const admitted = await admitInferenceRequest({
       deps,
       apiKey,
       snapshot,
       model: primaryModel,
+      candidateModels,
       decoded,
     });
+
+    const admittedCandidates = candidates.filter((c) => admitted.admittedModelIds.has(c.model.id));
+    if (admittedCandidates.length === 0) {
+      admitted.stopRenew();
+      await deps.quotaGuard
+        .releaseHold(apiKey.organizationId, decoded.requestId)
+        .catch(() => undefined);
+      throw new GatewayError(402, "insufficient_balance", "Insufficient organization balance");
+    }
 
     const ctx: RequestContext = {
       requestId: decoded.requestId,
@@ -123,6 +150,8 @@ export async function proxyInferenceRequest(input: ProxyInferenceInput): Promise
       primaryModel,
       admitted,
       clientSignal: request.signal,
+      drainSignal: drainController.signal,
+      handoffStreamLifecycle,
     };
     const accounting = createRequestAccounting(deps, ctx);
 
@@ -131,7 +160,7 @@ export async function proxyInferenceRequest(input: ProxyInferenceInput): Promise
         deps,
         ctx,
         accounting,
-        candidates,
+        candidates: admittedCandidates,
       });
       statusForMetrics = response.status;
       return response;
@@ -139,7 +168,7 @@ export async function proxyInferenceRequest(input: ProxyInferenceInput): Promise
       if (!accounting.isFinalized) {
         await accounting
           .releaseOnFailure({
-            candidate: candidates[0],
+            candidate: admittedCandidates[0],
             latencyMs: performance.now() - startedAtMs,
             errorCode: error instanceof ModelError ? error.code : "dispatch_error",
           })
@@ -152,7 +181,9 @@ export async function proxyInferenceRequest(input: ProxyInferenceInput): Promise
     statusForMetrics = response.status;
     return response;
   } finally {
-    slot.release();
+    if (!streamHandoff) {
+      slot.release();
+    }
     deps.metrics.recordRequest(operation, statusForMetrics, performance.now() - startedAtMs);
   }
 }

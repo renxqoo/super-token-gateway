@@ -58,6 +58,7 @@ export function createGatewayApp(options: CreateGatewayAppOptions): GatewayInsta
   });
 
   const router = options.router ?? new GatewayRouter();
+  const apiKeyCache = createApiKeyCache(db, config.apiKeyCacheTtlMs);
   const snapshotStore = createSnapshotStore({
     db,
     keyring: config.encryptionKeyring,
@@ -65,9 +66,11 @@ export function createGatewayApp(options: CreateGatewayAppOptions): GatewayInsta
     redisUrl: config.redisUrl,
     redisKeyPrefix: config.redisKeyPrefix,
     refreshIntervalMs: config.snapshotRefreshMs,
-    onReload: (snapshot) => router.syncSnapshotCooldowns(snapshot),
+    onReload: (snapshot) => {
+      router.syncSnapshotCooldowns(snapshot);
+      apiKeyCache.clear();
+    },
   });
-  const apiKeyCache = createApiKeyCache(db, config.apiKeyCacheTtlMs);
   const metrics = createGatewayMetrics();
   const transport = createTransport(1024);
   const vertexTokens = new VertexTokens();
@@ -147,10 +150,7 @@ export function createGatewayApp(options: CreateGatewayAppOptions): GatewayInsta
         checkRevocationNow: true,
       });
       const snapshot = snapshotStore.get();
-      const allowed =
-        apiKey.allowedModels && apiKey.allowedModels.length > 0
-          ? new Set(apiKey.allowedModels)
-          : null;
+      const allowed = apiKey.allowedModels !== null ? new Set(apiKey.allowedModels) : null;
       const data = [...snapshot.modelsByPublicId.values()]
         .filter((model) => !allowed || allowed.has(model.publicId))
         .map((model) => ({
@@ -180,14 +180,24 @@ export function createGatewayApp(options: CreateGatewayAppOptions): GatewayInsta
         quotaGuard,
         checkRevocationNow: true,
       });
-      const modelId = decodeURIComponent(c.req.param("id"));
+      let modelId: string;
+      try {
+        modelId = decodeURIComponent(c.req.param("id"));
+      } catch (error) {
+        if (error instanceof URIError) {
+          return formatErrorResponse(
+            "chat",
+            new GatewayError(400, "invalid_request", "Malformed URL-encoded model identifier"),
+            requestId,
+          );
+        }
+        throw error;
+      }
       const snapshot = snapshotStore.get();
       const model = snapshot.modelsByPublicId.get(modelId);
       if (
         !model ||
-        (apiKey.allowedModels &&
-          apiKey.allowedModels.length > 0 &&
-          !apiKey.allowedModels.includes(model.publicId))
+        (apiKey.allowedModels !== null && !apiKey.allowedModels.includes(model.publicId))
       ) {
         return formatErrorResponse(
           "chat",
@@ -280,10 +290,20 @@ export function createGatewayApp(options: CreateGatewayAppOptions): GatewayInsta
     async start() {
       closed = false;
       await snapshotStore.start();
-      await quotaGuard.heartbeat(config.instanceId, 15).catch(() => undefined);
+      const logHeartbeatError = (error: unknown) => {
+        console.error(
+          JSON.stringify({
+            service: "gateway",
+            event: "heartbeat_failed",
+            instance_id: config.instanceId,
+            error: error instanceof Error ? error.message : String(error),
+          }),
+        );
+      };
+      await quotaGuard.heartbeat(config.instanceId, 15).catch(logHeartbeatError);
       heartbeatTimer = setInterval(() => {
         if (closed) return;
-        void quotaGuard.heartbeat(config.instanceId, 15).catch(() => undefined);
+        void quotaGuard.heartbeat(config.instanceId, 15).catch(logHeartbeatError);
       }, 5_000);
       heartbeatTimer.unref();
     },

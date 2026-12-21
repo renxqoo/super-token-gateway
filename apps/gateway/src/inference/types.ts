@@ -47,6 +47,7 @@ export type AdmittedRequest = {
   readonly effectiveOutputBound: number;
   readonly maxEstAtoms: bigint;
   readonly customerBundle: CompiledRateBundle | null;
+  readonly admittedModelIds: ReadonlySet<string>;
   readonly stopRenew: () => void;
 };
 
@@ -58,6 +59,8 @@ export type RequestContext = {
   readonly primaryModel: CatalogModel;
   readonly admitted: AdmittedRequest;
   readonly clientSignal: AbortSignal;
+  readonly drainSignal: AbortSignal;
+  readonly handoffStreamLifecycle: (done: Promise<void>) => void;
 };
 
 export type AttemptRetrySignal = {

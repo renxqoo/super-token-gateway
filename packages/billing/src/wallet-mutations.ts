@@ -1,6 +1,7 @@
 import {
   NIL_UUID,
   type PaymentOrderStatus,
+  type PaymentProvider,
   type SubscriptionStatus,
   type WalletGrantSource,
   type WalletTransactionGrantBreakdownItem,
@@ -19,7 +20,7 @@ export type LockedWallet = {
   balanceVersion: bigint;
   frozenDebt: boolean;
 };
-type ExTxR = B.StrRow<"id" | "cash_delta_atoms" | "grant_delta_atoms"> & {
+type ExTxR = B.StrRow<"id" | "organization_id" | "cash_delta_atoms" | "grant_delta_atoms"> & {
   grant_breakdown: WalletTransactionGrantBreakdownItem[] | string;
   subscription_id: string | null;
 };
@@ -43,6 +44,7 @@ type ChargeR = B.StrRow<
 type OrderR = B.StrRow<
   "id" | "organization_id" | "credit_atoms" | "bonus_atoms" | "refunded_credit_atoms"
 > & {
+  provider: PaymentProvider;
   fiat_amount_cents: number;
   refunded_fiat_cents: number;
   credit_currency: SettlementCurrency;
@@ -159,11 +161,14 @@ async function runOrgMut<T extends Record<string, unknown>>(
   qg: B.QuotaGuard | null,
   key: { organizationId: string; idempotencyKey: string },
   fn: (tx: SQL, w: LockedWallet, ex?: ExTxR) => Promise<T & { applied?: boolean }>,
-): Promise<T & { applied: boolean; snapshot: B.HydratedOrgBalance }> {
+): Promise<Omit<T, "applied"> & { applied: boolean; snapshot: B.HydratedOrgBalance }> {
   const res = await db.begin("isolation level read committed", async (tx) => {
     const w = (await lockWalletsAsc(tx, [key.organizationId])).get(key.organizationId)!;
     const [ex]: ExTxR[] =
-      await tx`SELECT id, cash_delta_atoms::text, grant_delta_atoms::text, grant_breakdown, subscription_id FROM public.wallet_transactions WHERE idempotency_key = ${key.idempotencyKey}`;
+      await tx`SELECT id, organization_id, cash_delta_atoms::text, grant_delta_atoms::text, grant_breakdown, subscription_id FROM public.wallet_transactions WHERE idempotency_key = ${key.idempotencyKey}`;
+    if (ex && ex.organization_id !== key.organizationId) {
+      fail("IDEMPOTENCY_KEY_CONFLICT", "Idempotency key belongs to another organization", 409);
+    }
     const out = await fn(tx, w, ex);
     const applied = out.applied ?? !ex;
     return { ...out, applied, snapshot: await readOrgBalanceInTx(tx, key.organizationId) };
@@ -265,25 +270,42 @@ export function activateOrResetSubscription(
   qg: B.QuotaGuard | null,
   i: B.ActivateOrResetSubscriptionInput,
 ) {
-  assertPos(i.allowanceAtoms, "allowanceAtoms");
+  const guarded = i.mode === "RESET" && Boolean(i.expectedSubscriptionId || i.expectedResetAt);
+  if (!guarded) assertPos(i.allowanceAtoms, "allowanceAtoms");
   return runOrgMut(db, qg, i, async (tx, w, ex) => {
     if (ex)
       return { subscriptionId: ex.subscription_id ?? "", transactionId: ex.id, expiredAtoms: 0n };
-    type ActR = B.StrRow<"id" | "plan_id" | "remaining_atoms">;
-    const [plan]: { currency: SettlementCurrency }[] =
-      await tx`SELECT currency FROM public.plans WHERE id = ${i.planId}::uuid`;
-    if (!plan) fail("PLAN_NOT_FOUND", "Plan not found", 404);
-    if (plan.currency !== w.currency) fail("CURRENCY_MISMATCH", "Plan currency mismatch");
-    const [active]: ActR[] =
-      await tx`SELECT id, plan_id, remaining_atoms::text FROM public.subscriptions WHERE organization_id = ${w.organizationId}::uuid AND status = 'ACTIVE' FOR UPDATE`;
-    let [expiredAtoms, subscriptionId] = [0n, ""];
-    let kind: "SUBSCRIPTION_GRANT" | "SUBSCRIPTION_RESET" = "SUBSCRIPTION_GRANT";
-    const amt = `${i.allowanceAtoms}`;
+    type SubR = B.StrRow<"id" | "plan_id" | "allowance_atoms" | "remaining_atoms">;
+    const checkPlan = async () => {
+      const [plan]: { currency: SettlementCurrency }[] =
+        await tx`SELECT currency FROM public.plans WHERE id = ${i.planId}::uuid`;
+      if (!plan) fail("PLAN_NOT_FOUND", "Plan not found", 404);
+      if (plan.currency !== w.currency) fail("CURRENCY_MISMATCH", "Plan currency mismatch");
+    };
+    const expSubId = i.expectedSubscriptionId ?? null;
+    const expResetAt = i.expectedResetAt ?? null;
+    const [active]: SubR[] =
+      i.mode === "RESET"
+        ? await tx`SELECT id, plan_id, allowance_atoms::text, remaining_atoms::text FROM public.subscriptions WHERE organization_id = ${w.organizationId}::uuid AND status = 'ACTIVE' AND period_end > now() AND (${expSubId}::uuid IS NULL OR id = ${expSubId}::uuid) AND (${expResetAt}::timestamptz IS NULL OR next_allowance_reset_at = ${expResetAt}::timestamptz) FOR UPDATE`
+        : await tx`SELECT id, plan_id, allowance_atoms::text, remaining_atoms::text FROM public.subscriptions WHERE organization_id = ${w.organizationId}::uuid AND status = 'ACTIVE' FOR UPDATE`;
+    if (i.mode === "RESET" && !active) {
+      return {
+        applied: false,
+        subscriptionId: expSubId ?? "",
+        transactionId: "",
+        expiredAtoms: 0n,
+      };
+    }
+    if (!guarded) await checkPlan();
+    const allowance = guarded ? B.toBigInt(active!.allowance_atoms, "al") : i.allowanceAtoms;
+    const amt = `${allowance}`;
     const createSub = async () => {
       const rows: B.StrRow<"id">[] =
         await tx`INSERT INTO public.subscriptions (organization_id, plan_id, currency, status, allowance_atoms, remaining_atoms, period_start, period_end, next_allowance_reset_at, external_subscription_id) VALUES (${w.organizationId}::uuid, ${i.planId}::uuid, ${w.currency}, 'ACTIVE', ${amt}::bigint, ${amt}::bigint, ${i.periodStart}::timestamptz, ${i.periodEnd}::timestamptz, ${i.nextAllowanceResetAt}::timestamptz, ${i.externalSubscriptionId ?? null}) RETURNING id`;
       return rows[0]!.id;
     };
+    let [expiredAtoms, subscriptionId] = [0n, ""];
+    let kind: "SUBSCRIPTION_GRANT" | "SUBSCRIPTION_RESET" = "SUBSCRIPTION_GRANT";
     if (active) {
       const prior = B.toBigInt(active.remaining_atoms, "rem");
       if (prior > 0n) {
@@ -294,33 +316,26 @@ export function activateOrResetSubscription(
           `${i.idempotencyKey}:expire`,
           "SUBSCRIPTION_EXPIRE",
           [-prior, 0n, 0n],
-          {
-            subId: active.id,
-            ref: ["subscription", active.id],
-            skipWallet: true,
-          },
+          { subId: active.id, ref: ["subscription", active.id], skipWallet: true },
         );
       }
       if (i.mode === "RESET" || (i.mode === undefined && active.plan_id === i.planId)) {
         subscriptionId = active.id;
         kind = "SUBSCRIPTION_RESET";
-        await tx`UPDATE public.subscriptions SET plan_id = ${i.planId}::uuid, allowance_atoms = ${amt}::bigint, remaining_atoms = ${amt}::bigint, period_start = ${i.periodStart}::timestamptz, period_end = ${i.periodEnd}::timestamptz, next_allowance_reset_at = ${i.nextAllowanceResetAt}::timestamptz, updated_at = now() WHERE id = ${active.id}::uuid`;
+        if (guarded) {
+          await tx`UPDATE public.subscriptions SET remaining_atoms = allowance_atoms, next_allowance_reset_at = LEAST(${i.nextAllowanceResetAt}::timestamptz, period_end), updated_at = now() WHERE id = ${active.id}::uuid`;
+        } else {
+          await tx`UPDATE public.subscriptions SET plan_id = ${i.planId}::uuid, allowance_atoms = ${amt}::bigint, remaining_atoms = ${amt}::bigint, period_start = ${i.periodStart}::timestamptz, period_end = ${i.periodEnd}::timestamptz, next_allowance_reset_at = ${i.nextAllowanceResetAt}::timestamptz, updated_at = now() WHERE id = ${active.id}::uuid`;
+        }
       } else {
         await tx`UPDATE public.subscriptions SET status = 'EXPIRED', remaining_atoms = 0, updated_at = now() WHERE id = ${active.id}::uuid`;
         subscriptionId = await createSub();
       }
     } else subscriptionId = await createSub();
-    const transactionId = await applyDelta(
-      tx,
-      w,
-      i.idempotencyKey,
-      kind,
-      [i.allowanceAtoms, 0n, 0n],
-      {
-        subId: subscriptionId,
-        ref: ["subscription", subscriptionId],
-      },
-    );
+    const transactionId = await applyDelta(tx, w, i.idempotencyKey, kind, [allowance, 0n, 0n], {
+      subId: subscriptionId,
+      ref: ["subscription", subscriptionId],
+    });
     return { subscriptionId, transactionId, expiredAtoms };
   });
 }
@@ -472,23 +487,32 @@ export async function refundOrChargebackOrder(
     try {
       const res = await db.begin("isolation level read committed", async (tx) => {
         const locked = await lockWalletsAsc(tx, lockIds);
-        const [exRef]: B.StrRow<"id" | "bonus_clawback_atoms">[] =
-          await tx`SELECT id, bonus_clawback_atoms::text FROM public.payment_refunds WHERE provider = ${i.provider} AND external_refund_id = ${i.externalRefundId}`;
+        const [exRef]: B.StrRow<"id" | "payment_order_id" | "bonus_clawback_atoms">[] =
+          await tx`SELECT id, payment_order_id, bonus_clawback_atoms::text FROM public.payment_refunds WHERE provider = ${i.provider} AND external_refund_id = ${i.externalRefundId}`;
         if (exRef) {
-          const [ord]: { status: PaymentOrderStatus }[] =
-            await tx`SELECT status FROM public.payment_orders WHERE id = ${i.paymentOrderId}::uuid`;
+          if (exRef.payment_order_id !== i.paymentOrderId) {
+            fail("IDEMPOTENCY_KEY_CONFLICT", "Refund belongs to another payment order", 409);
+          }
+          const [ord]: { status: PaymentOrderStatus; provider: PaymentProvider }[] =
+            await tx`SELECT status, provider FROM public.payment_orders WHERE id = ${i.paymentOrderId}::uuid`;
+          if (!ord || ord.provider !== i.provider) {
+            fail("PROVIDER_MISMATCH", "Payment provider mismatch", 409);
+          }
           return {
             applied: false,
             refundId: exRef.id,
-            orderStatus: ord!.status,
+            orderStatus: ord.status,
             bonusClawbackAtoms: B.toBigInt(exRef.bonus_clawback_atoms, "bc"),
             referralClawbackAtoms: 0n,
             snapshots: await readOrgBalancesInTx(tx, [...locked.keys()]),
           };
         }
         const [order]: OrderR[] =
-          await tx`SELECT id, organization_id, fiat_amount_cents, credit_currency, credit_atoms::text, bonus_atoms::text, refunded_fiat_cents, refunded_credit_atoms::text, status FROM public.payment_orders WHERE id = ${i.paymentOrderId}::uuid FOR UPDATE`;
+          await tx`SELECT id, organization_id, provider, fiat_amount_cents, credit_currency, credit_atoms::text, bonus_atoms::text, refunded_fiat_cents, refunded_credit_atoms::text, status FROM public.payment_orders WHERE id = ${i.paymentOrderId}::uuid FOR UPDATE`;
         if (!order) fail("ORDER_NOT_FOUND", "Order not found", 404);
+        if (order.provider !== i.provider) {
+          fail("PROVIDER_MISMATCH", "Payment provider mismatch", 409);
+        }
         if (order.status !== "PAID" && order.status !== "PARTIALLY_REFUNDED")
           fail("ORDER_NOT_REFUNDABLE", "Order not refundable");
         const ordCredit = B.toBigInt(order.credit_atoms, "oc");

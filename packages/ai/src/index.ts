@@ -50,6 +50,11 @@ export {
   isReviewedOperation,
   replaceResponseText,
 } from "./protocol/review-response.ts";
+export {
+  createStreamTextReview,
+  type TextReviewDecision,
+  type TextReviewSession,
+} from "./protocol/review-stream.ts";
 export { StreamTranslator } from "./protocol/stream.ts";
 export { formatProtocolError, formatProtocolSseError } from "./protocol/errors.ts";
 export { copyExact, parseClientJson, parseProviderJson, stringifyExact } from "./protocol/json.ts";

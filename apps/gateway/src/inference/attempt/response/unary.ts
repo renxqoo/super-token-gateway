@@ -237,6 +237,14 @@ export async function handleUnaryResponse(input: HandleUnaryInput): Promise<Atte
     binaryResponse = rendered.binaryResponse;
   } catch (error) {
     if (error instanceof ModelError) {
+      if (error.status >= 400 && error.status < 500) {
+        await accounting.releaseOnFailure({
+          candidate,
+          latencyMs,
+          errorCode: error.code,
+        });
+        throw error;
+      }
       return {
         kind: "retry",
         status: error.status,
@@ -259,18 +267,20 @@ export async function handleUnaryResponse(input: HandleUnaryInput): Promise<Atte
     imageCount,
   );
 
+  let blockedStatus = 400;
+  let blockedCode = "content_blocked";
   let blockedMessage: string | undefined;
   if (
     !binaryResponse &&
-    deps.config.piiGuardMode !== "off" &&
-    isReviewedOperation(decoded.operation)
+    isReviewedOperation(decoded.operation) &&
+    (deps.config.piiGuardMode !== "off" || deps.moderationWebhook !== null)
   ) {
-    const respText = extractResponseText(
+    let respText = extractResponseText(
       clientJson,
       decoded.operation,
       prepared.mergedOverrides.chatReasoningPath,
     );
-    if (respText.length > 0) {
+    if (respText.length > 0 && deps.config.piiGuardMode !== "off") {
       const checked = deps.piiGuard.inspect(respText);
       if (checked.action === "blocked") {
         blockedMessage = `Response blocked by PII guard policy (${checked.findings[0]?.rule ?? "pii_detected"})`;
@@ -280,6 +290,35 @@ export async function handleUnaryResponse(input: HandleUnaryInput): Promise<Atte
           decoded.operation,
           respText,
           checked.text,
+          ctx.requestId,
+          prepared.mergedOverrides.chatReasoningPath,
+        );
+        respText = checked.text;
+        responseModified = true;
+      }
+    }
+    if (!blockedMessage && respText.length > 0 && deps.moderationWebhook) {
+      const decision = await deps.moderationWebhook.check(
+        {
+          request_id: ctx.requestId,
+          stage: "response",
+          model: candidate.model.publicId,
+          operation: decoded.operation,
+          organization_id: apiKey.organizationId,
+          text: respText,
+        },
+        attemptSignal,
+      );
+      if (decision.action === "block") {
+        blockedStatus = decision.http_status;
+        blockedCode = decision.rule_code;
+        blockedMessage = decision.message;
+      } else if (decision.action === "redact" && decision.text !== respText) {
+        clientJson = replaceResponseText(
+          clientJson,
+          decoded.operation,
+          respText,
+          decision.text,
           ctx.requestId,
           prepared.mergedOverrides.chatReasoningPath,
         );
@@ -316,13 +355,13 @@ export async function handleUnaryResponse(input: HandleUnaryInput): Promise<Atte
         JSON.stringify(
           formatProtocolError(
             decoded.operation,
-            400,
-            "content_blocked",
+            blockedStatus,
+            blockedCode,
             blockedMessage,
             ctx.requestId,
           ),
         ),
-        { status: 400, headers: { ...headers, "content-type": "application/json" } },
+        { status: blockedStatus, headers: { ...headers, "content-type": "application/json" } },
       ),
     };
   }

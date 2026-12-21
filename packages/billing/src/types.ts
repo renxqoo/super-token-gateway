@@ -141,9 +141,12 @@ export function normalizeReserveRequest(
   assertNonNegAtoms(req.maxEstAtoms, "maxEstAtoms");
   assertNonNegAtoms(minBal, "minBalanceAtoms");
   let [spendLimit, windowKey, winExpSec]: [bigint | null, string, number] = [null, "", 0];
+  let spendWindow: ApiKeySpendWindow | null = null;
+  const explicitWindowKey = req.windowKey !== undefined;
   if (apiKeyId && req.spendLimitAtoms !== null && req.spendLimitAtoms !== undefined) {
     assertNonNegAtoms(req.spendLimitAtoms, "spendLimitAtoms");
     const win = req.spendLimitWindow ?? "LIFETIME";
+    spendWindow = win;
     windowKey = req.windowKey ?? computeSpendWindowKey(win, nowMs);
     assertNoPipe(windowKey, "windowKey");
     [spendLimit, winExpSec] = [req.spendLimitAtoms, windowExpireAtEpochSec(win, windowKey)];
@@ -163,6 +166,8 @@ export function normalizeReserveRequest(
     tpmLimit: req.tpmLimit ?? 0n,
     estTokens: req.estTokens ?? 0n,
     spendLimit,
+    spendWindow,
+    explicitWindowKey,
     windowKey,
     winExpSec,
     toLease: (
@@ -248,7 +253,7 @@ export interface QuotaGuard {
   hydrateOrg(snapshot: HydratedOrgBalance): Promise<boolean>;
   hydrateKey(snapshot: HydratedKeySpend, window?: ApiKeySpendWindow): Promise<boolean>;
   heartbeat(gwId: string, ttlSec?: number): Promise<void>;
-  sweepOrphanHolds(): Promise<SweepOrphanHoldsResult>;
+  sweepOrphanHolds(opts?: { readonly deadGraceMs?: U<number> }): Promise<SweepOrphanHoldsResult>;
   publishConfigEpoch(): Promise<number>;
   getConfigEpoch(): Promise<number>;
   revokeKeyTombstone(keyHash: string, ttlSec?: number): Promise<void>;
@@ -311,6 +316,8 @@ export type ActivateOrResetSubscriptionInput = R<"organizationId" | "planId", st
     allowanceAtoms: bigint;
     externalSubscriptionId?: NU<string>;
     mode?: U<"ACTIVATE" | "RESET">;
+    expectedSubscriptionId?: NU<string>;
+    expectedResetAt?: NU<string>;
   };
 export type CancelOrExpireSubscriptionInput = R<
   "organizationId" | "subscriptionId" | "idempotencyKey",

@@ -25,9 +25,21 @@ local function upd_key(kk, sp, ver, exp)
 end`;
 
 const RESERVE_SCRIPT = `${LUA_COMMON}
+local function ymd(ds)
+  local z = ds + 719468; local era = math.floor(z / 146097); local doe = z - era * 146097
+  local yoe = math.floor((doe - math.floor(doe / 1460) + math.floor(doe / 36524) - math.floor(doe / 146096)) / 365)
+  local doy = doe - (365 * yoe + math.floor(yoe / 4) - math.floor(yoe / 100))
+  local mp = math.floor((5 * doy + 2) / 153); local m = mp < 10 and (mp + 3) or (mp - 9)
+  return yoe + era * 400 + (m <= 2 and 1 or 0), m, doy - math.floor((153 * mp + 2) / 5) + 1
+end
+local function ymd_days(y, m, d)
+  if m <= 2 then y = y - 1 end; local era = math.floor(y / 400); local yoe = y - era * 400
+  local doy = math.floor((153 * (m > 2 and (m - 3) or (m + 9)) + 2) / 5) + d - 1
+  return era * 146097 + yoe * 365 + math.floor(yoe / 4) - math.floor(yoe / 100) + doy - 719468
+end
 local ok, hmk, hek, aok, ek, rk = KEYS[1], KEYS[2], KEYS[3], KEYS[4], KEYS[5], KEYS[6]
 local p, oid, rid, kid, gw = ARGV[1], ARGV[2], ARGV[3], ARGV[4], ARGV[5]
-local mest, mbal, ttl, omc, kmc, rpm, tpm, tok, ksl, wk, wexp = tonumber(ARGV[6]), tonumber(ARGV[7]), tonumber(ARGV[8]), tonumber(ARGV[9]), tonumber(ARGV[10]), tonumber(ARGV[11]), tonumber(ARGV[12]), tonumber(ARGV[13]), tonumber(ARGV[14]), ARGV[15], tonumber(ARGV[16])
+local mest, mbal, ttl, omc, kmc, rpm, tpm, tok, ksl, wk, wexp, wm = tonumber(ARGV[6]), tonumber(ARGV[7]), tonumber(ARGV[8]), tonumber(ARGV[9]), tonumber(ARGV[10]), tonumber(ARGV[11]), tonumber(ARGV[12]), tonumber(ARGV[13]), tonumber(ARGV[14]), ARGV[15], tonumber(ARGV[16]), ARGV[17] or ''
 local now, ep = now_ms(), tonumber(redis.call('GET', ek) or '0')
 if rk ~= '' and redis.call('EXISTS', rk) == 1 then return {'REJECT', 'KEY_REVOKED', fmt(now), fmt(ep), '0'} end
 local ex = redis.call('ZRANGEBYSCORE', hek, '-inf', now, 'LIMIT', 0, 64)
@@ -51,6 +63,14 @@ end
 if (av - res) < (mbal > mest and mbal or mest) then return {'REJECT', 'INSUFFICIENT_BALANCE', fmt(now), fmt(ep), fmt(ver)} end
 local kqk, mwk = '', ''
 if ksl >= 0 and kid ~= '' then
+  if wk == '' then
+    if wm == 'LIFETIME' then wk = 'LIFETIME'; wexp = 0
+    else
+      local ds = math.floor(now / 86400000); local y, mo, dy = ymd(ds)
+      if wm == 'DAILY' then wk = string.format('%04d-%02d-%02d', y, mo, dy); wexp = (ds + 3) * 86400
+      elseif wm == 'MONTHLY' then wk = string.format('%04d-%02d', y, mo); wexp = (ymd_days(mo == 12 and (y + 1) or y, mo == 12 and 1 or (mo + 1), 1) + 2) * 86400 end
+    end
+  end
   kqk = p .. ':quota:key:' .. kid .. ':' .. wk
   if redis.call('EXISTS', kqk) == 0 then return {'KEY_CACHE_MISS', wk, fmt(now), fmt(ep), fmt(ver)} end
   local kf = redis.call('HMGET', kqk, 'spent_atoms', 'reserved_atoms')
@@ -99,14 +119,15 @@ return upd_key(KEYS[1], ARGV[1], tonumber(ARGV[2]), tonumber(ARGV[3]))`;
 
 const SWEEP_EXPIRED_SCRIPT = `${LUA_COMMON}
 local ok, hmk, hek, aok = KEYS[1], KEYS[2], KEYS[3], KEYS[4]
-local p, oid, now, swept = ARGV[1], ARGV[2], now_ms(), 0
+local p, oid, grace, now, swept = ARGV[1], ARGV[2], tonumber(ARGV[3] or '15000'), now_ms(), 0
 local ex = redis.call('ZRANGEBYSCORE', hek, '-inf', now)
 for i = 1, #ex do local m = redis.call('HGET', hmk, ex[i]); redis.call('ZREM', hek, ex[i]); if m and redis.call('HDEL', hmk, ex[i]) == 1 then rel_meta(p, ok, m); swept = swept + 1 end end
 local alive, entries = {}, redis.call('HGETALL', hmk)
 for i = 1, #entries, 2 do
   local rid, m = entries[i], entries[i + 1]
-  local _, _, _, gw = string.match(m, '^([^|]*)|([^|]*)|([^|]*)|([^|]*)|([^|]*)$')
-  if gw and gw ~= '' then
+  local _, _, _, gw, ts = string.match(m, '^([^|]*)|([^|]*)|([^|]*)|([^|]*)|([^|]*)$')
+  local cr = tonumber(ts) or 0
+  if gw and gw ~= '' and (now - cr) >= grace then
     if alive[gw] == nil then alive[gw] = redis.call('EXISTS', p .. ':gw:alive:' .. gw) == 1 end
     if not alive[gw] then redis.call('ZREM', hek, rid); if redis.call('HDEL', hmk, rid) == 1 then rel_meta(p, ok, m); swept = swept + 1 end end
   end

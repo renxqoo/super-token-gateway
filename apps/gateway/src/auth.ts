@@ -46,7 +46,7 @@ type ApiKeyRow = {
 };
 
 type CacheEntry = {
-  readonly record: AuthenticatedApiKey | null;
+  readonly record: AuthenticatedApiKey;
   readonly expiresAtMs: number;
 };
 
@@ -56,23 +56,50 @@ export type ApiKeyCache = {
   clear(): void;
 };
 
-export function createApiKeyCache(db: SQL, ttlMs = 30_000, maxEntries = 10_000): ApiKeyCache {
+export function createApiKeyCache(
+  db: SQL,
+  ttlMs = 30_000,
+  maxEntries = 10_000,
+  negativeTtlMs = 5_000,
+  maxNegativeEntries = 1_000,
+): ApiKeyCache {
   const entries = new Map<string, CacheEntry>();
+  const negativeCache = new Map<string, number>();
 
-  function setEntry(keyHash: string, record: AuthenticatedApiKey | null, nowMs: number): void {
-    if (entries.size >= maxEntries) {
+  function setPositive(keyHash: string, record: AuthenticatedApiKey, nowMs: number): void {
+    negativeCache.delete(keyHash);
+    if (entries.has(keyHash)) {
+      entries.delete(keyHash);
+    } else if (entries.size >= maxEntries) {
       const oldest = entries.keys().next().value;
       if (oldest !== undefined) entries.delete(oldest);
     }
     entries.set(keyHash, { record, expiresAtMs: nowMs + ttlMs });
   }
 
+  function setNegative(keyHash: string, nowMs: number): void {
+    entries.delete(keyHash);
+    if (negativeCache.has(keyHash)) {
+      negativeCache.delete(keyHash);
+    } else if (negativeCache.size >= maxNegativeEntries) {
+      const oldest = negativeCache.keys().next().value;
+      if (oldest !== undefined) negativeCache.delete(oldest);
+    }
+    negativeCache.set(keyHash, nowMs + negativeTtlMs);
+  }
+
   return {
     async get(keyHash: string): Promise<AuthenticatedApiKey | null> {
       const nowMs = Date.now();
       const cached = entries.get(keyHash);
-      if (cached && cached.expiresAtMs > nowMs) {
-        return cached.record;
+      if (cached) {
+        if (cached.expiresAtMs > nowMs) return cached.record;
+        entries.delete(keyHash);
+      }
+      const negExp = negativeCache.get(keyHash);
+      if (negExp !== undefined) {
+        if (negExp > nowMs) return null;
+        negativeCache.delete(keyHash);
       }
       const [row] = await db<ApiKeyRow[]>`
         SELECT
@@ -98,7 +125,7 @@ export function createApiKeyCache(db: SQL, ttlMs = 30_000, maxEntries = 10_000):
         WHERE k.key_hash = ${keyHash}
       `;
       if (!row) {
-        setEntry(keyHash, null, nowMs);
+        setNegative(keyHash, nowMs);
         return null;
       }
       const expiresAtMs = row.expires_at ? Date.parse(row.expires_at) : null;
@@ -121,14 +148,16 @@ export function createApiKeyCache(db: SQL, ttlMs = 30_000, maxEntries = 10_000):
         orgMaxConcurrency: row.org_max_concurrency,
         orgDisabled: row.org_disabled,
       };
-      setEntry(keyHash, record, nowMs);
+      setPositive(keyHash, record, nowMs);
       return record;
     },
     invalidate(keyHash: string): void {
       entries.delete(keyHash);
+      negativeCache.delete(keyHash);
     },
     clear(): void {
       entries.clear();
+      negativeCache.clear();
     },
   };
 }
@@ -182,11 +211,7 @@ export async function authenticateRequest(input: {
 }
 
 export function assertModelAllowed(apiKey: AuthenticatedApiKey, publicModelId: string): void {
-  if (
-    apiKey.allowedModels !== null &&
-    apiKey.allowedModels.length > 0 &&
-    !apiKey.allowedModels.includes(publicModelId)
-  ) {
+  if (apiKey.allowedModels !== null && !apiKey.allowedModels.includes(publicModelId)) {
     throw new GatewayError(
       403,
       "model_not_allowed",

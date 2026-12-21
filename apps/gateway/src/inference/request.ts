@@ -34,15 +34,36 @@ async function parseRequestPayload(
   clientBody: Record<string, unknown>;
   multipartEntries?: [string, string | File][];
 }> {
-  const contentType = request.headers.get("content-type")?.toLowerCase() ?? "";
-  if (isMultipartOperation(operation) && contentType.includes("multipart/form-data")) {
-    const form = await request.formData();
+  const contentType = request.headers.get("content-type") ?? "";
+  if (
+    isMultipartOperation(operation) &&
+    contentType.toLowerCase().includes("multipart/form-data")
+  ) {
+    const bytes = await readBounded(request.body, maxBodyBytes, request.signal);
+    if (bytes.byteLength === 0) {
+      throw new GatewayError(400, "invalid_request", "Request body must not be empty");
+    }
+    let form: FormData;
+    try {
+      form = await new Request(request.url, {
+        method: "POST",
+        headers: { "content-type": contentType },
+        body: bytes as BodyInit,
+      }).formData();
+    } catch {
+      throw new GatewayError(400, "invalid_request", "Invalid multipart form-data body");
+    }
     const entries: [string, string | File][] = [];
     const clientBody: Record<string, unknown> = {};
     for (const [key, value] of form.entries()) {
       entries.push([key, value]);
       if (typeof value === "string") {
-        clientBody[key] = value;
+        const existing = clientBody[key];
+        if (existing === undefined) {
+          clientBody[key] = value;
+        } else if (key !== "model") {
+          clientBody[key] = Array.isArray(existing) ? [...existing, value] : [existing, value];
+        }
       }
     }
     return { clientBody, multipartEntries: entries };
@@ -180,6 +201,23 @@ export async function decodeInferenceRequest(
     signal: request.signal,
   });
 
+  let syncedMultipartEntries: [string, string | File][] | undefined;
+  if (multipartEntries) {
+    const arrayCursors = new Map<string, number>();
+    syncedMultipartEntries = multipartEntries.map(([key, value]): [string, string | File] => {
+      if (typeof value !== "string") return [key, value];
+      const updated = clientBody[key];
+      if (typeof updated === "string") return [key, updated];
+      if (Array.isArray(updated)) {
+        const idx = arrayCursors.get(key) ?? 0;
+        arrayCursors.set(key, idx + 1);
+        const item = updated[idx];
+        return [key, typeof item === "string" ? item : value];
+      }
+      return [key, value];
+    });
+  }
+
   const isStream =
     streamFromPath === true ||
     clientBody.stream === true ||
@@ -198,7 +236,7 @@ export async function decodeInferenceRequest(
     operation,
     isStream,
     clientBody,
-    ...(multipartEntries ? { multipartEntries } : {}),
+    ...(syncedMultipartEntries ? { multipartEntries: syncedMultipartEntries } : {}),
     rawModel,
     routing,
     estimatedInputTokens,

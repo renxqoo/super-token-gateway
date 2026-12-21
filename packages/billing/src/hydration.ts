@@ -105,9 +105,9 @@ export async function admitWithHydration(
   qg: B.QuotaGuard,
   req: B.ReserveRequest,
 ): Promise<B.ReserveResult> {
-  for (let attempt = 0; attempt <= 2; attempt++) {
+  for (let attempt = 0; attempt <= 3; attempt++) {
     const res = await qg.reserve(req);
-    if (res.status === "OK" || res.status === "REJECT" || attempt === 2) return res;
+    if (res.status === "OK" || res.status === "REJECT" || attempt === 3) return res;
     if (res.status === "KEY_CACHE_MISS") {
       if (!req.apiKeyId) throw new B.BillingError("INVALID_ARGUMENT", "apiKeyId required");
       await qg.hydrateKey(
@@ -134,11 +134,31 @@ export async function admitWithHydration(
   throw new B.BillingError("QUOTA_HYDRATION_FAILED", "Exceeded hydration retries", 503);
 }
 
+async function runChunked<T>(items: readonly T[], fn: (item: T) => Promise<unknown>) {
+  let ok = 0;
+  for (let i = 0; i < items.length; i += 16) {
+    const res = await Promise.allSettled(
+      items.slice(i, i + 16).map((x) => Promise.resolve().then(() => fn(x))),
+    );
+    for (const r of res)
+      if (r.status === "fulfilled") ok += 1;
+      else
+        console.error(
+          JSON.stringify({
+            service: "billing",
+            event: "reconcile_failed",
+            error: r.reason instanceof Error ? r.reason.message : String(r.reason),
+          }),
+        );
+  }
+  return ok;
+}
+
 export async function reconcileQuotaCache(db: SQL, qg: B.QuotaGuard) {
   const { orgs, keys } = await db.begin("isolation level repeatable read read only", async (tx) => {
     const orgs = await readOrgBalancesInTx(tx);
     const bRows: BuckR[] =
-      await tx`SELECT api_key_id, window_key, currency, spent_atoms::text, spend_version::text FROM public.api_key_spend_buckets ORDER BY api_key_id ASC, window_key ASC`;
+      await tx`SELECT api_key_id, window_key, currency, spent_atoms::text, spend_version::text FROM public.api_key_spend_buckets WHERE window_key = 'LIFETIME' OR (window_key ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$' AND window_key >= to_char((now() AT TIME ZONE 'UTC')::date - 2, 'YYYY-MM-DD')) OR (window_key ~ '^[0-9]{4}-[0-9]{2}$' AND window_key >= to_char(now() AT TIME ZONE 'UTC' - INTERVAL '48 hours', 'YYYY-MM')) ORDER BY api_key_id ASC, window_key ASC`;
     return {
       orgs,
       keys: bRows.map((b) => ({
@@ -150,6 +170,8 @@ export async function reconcileQuotaCache(db: SQL, qg: B.QuotaGuard) {
       })),
     };
   });
-  await Promise.all([...orgs.map((s) => qg.syncBalance(s)), ...keys.map((b) => qg.hydrateKey(b))]);
-  return { orgsSynced: orgs.length, keyBucketsSynced: keys.length };
+  return {
+    orgsSynced: await runChunked(orgs, (s) => qg.syncBalance(s)),
+    keyBucketsSynced: await runChunked(keys, (b) => qg.hydrateKey(b)),
+  };
 }

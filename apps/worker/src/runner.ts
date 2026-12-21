@@ -360,14 +360,21 @@ export function createWorkerRunner(options: WorkerRunnerOptions): WorkerRunner {
       stopped = false;
       const leader = await ensureLeadership();
       if (leader) {
-        const maintenance = await runBillingMaintenance(db, quotaGuard, {
-          partitionRunwayMonths: targetRunway,
-        }).catch(() => null);
-        if (maintenance) {
-          expiredGrantsTotal += maintenance.expiredGrantCount;
-          partitionRunwayMonths = maintenance.partitionRunwayMonths;
-          lastMaintenanceAt = new Date().toISOString();
-        }
+        const initWork = lanes.maintenance
+          .then(async () => {
+            if (stopped) return;
+            const maintenance = await runBillingMaintenance(db, quotaGuard, {
+              partitionRunwayMonths: targetRunway,
+            }).catch(() => null);
+            if (maintenance) {
+              expiredGrantsTotal += maintenance.expiredGrantCount;
+              partitionRunwayMonths = maintenance.partitionRunwayMonths;
+              lastMaintenanceAt = new Date().toISOString();
+            }
+          })
+          .catch(() => undefined);
+        lanes.maintenance = initWork;
+        await initWork;
       } else {
         partitionRunwayMonths = await getPartitionRunwayMonths(db).catch(() => 0);
       }

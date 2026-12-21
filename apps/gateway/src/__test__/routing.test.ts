@@ -9,11 +9,13 @@ import {
   resolveModelSuffix,
   stripRoutingExtensions,
 } from "../routing.ts";
-import type {
-  CatalogChannel,
-  CatalogChannelKey,
-  CatalogModel,
-  CatalogModelRoute,
+import {
+  getRouteProfile,
+  type CatalogChannel,
+  type CatalogChannelKey,
+  type CatalogModel,
+  type CatalogModelRoute,
+  type GatewaySnapshot,
 } from "../snapshot.ts";
 
 function makeModel(publicId: string): CatalogModel {
@@ -368,5 +370,125 @@ describe("GatewayRouter strategies and OpenRouter extensions", () => {
     expect(afterSecond5xx).toBe(clock + 15_000);
     expect(router.isKeyInCooldown(keyB, clock)).toBe(true);
     expect(router.isKeyInCooldown(keyA, clock)).toBe(false);
+  });
+
+  test("H7: equal-weight keys receive exact 50/50 split without double cursor advance, zero-weight excluded, unequal weights distributed", () => {
+    const router = new GatewayRouter({ now: () => 1_000_000 });
+    const model = makeModel("gpt-4o");
+    const k1 = makeKey("k1", "ch-rr", { weight: 100 });
+    const k2 = makeKey("k2", "ch-rr", { weight: 100 });
+    const kZero = makeKey("k0", "ch-rr", { weight: 0 });
+    const route = makeRoute({
+      id: "r-rr",
+      model,
+      channelId: "ch-rr",
+      channelName: "rr-main",
+      keys: [k1, k2, kZero],
+    });
+    const zeroRoute = makeRoute({
+      id: "r-zero",
+      model,
+      channelId: "ch-zero",
+      channelName: "zero-ch",
+      weight: 0,
+    });
+
+    const picks: string[] = [];
+    for (let i = 0; i < 6; i++) {
+      const cands = router.selectCandidatesForModel({
+        model,
+        routes: [route, zeroRoute],
+        pricing: samplePricing,
+        strategy: "priority",
+        providerPrefs: undefined,
+      });
+      expect(cands.map((c) => c.channelKey.id)).not.toContain("k0");
+      expect(cands.map((c) => c.route.id)).not.toContain("r-zero");
+      picks.push(cands[0]!.channelKey.id);
+    }
+    expect(picks).toEqual(["k1", "k2", "k1", "k2", "k1", "k2"]);
+
+    const wRouter = new GatewayRouter({ now: () => 1_000_000 });
+    const wRoute = makeRoute({
+      id: "r-wrr",
+      model,
+      channelId: "ch-wrr",
+      channelName: "wrr-main",
+      keys: [makeKey("ka", "ch-wrr", { weight: 30 }), makeKey("kb", "ch-wrr", { weight: 10 })],
+    });
+    const wCounts = new Map<string, number>();
+    for (let i = 0; i < 8; i++) {
+      const first = wRouter.selectCandidatesForModel({
+        model,
+        routes: [wRoute],
+        pricing: samplePricing,
+        strategy: "priority",
+        providerPrefs: undefined,
+      })[0]!.channelKey.id;
+      wCounts.set(first, (wCounts.get(first) ?? 0) + 1);
+    }
+    expect(wCounts.get("ka")).toBe(6);
+    expect(wCounts.get("kb")).toBe(2);
+  });
+
+  test("M7 & M8: getRouteProfile does not poison priceDigest and syncSnapshotCooldowns prunes and clears recovered PG cooldowns", () => {
+    let clock = 2_000_000;
+    const router = new GatewayRouter({ now: () => clock });
+    const model = makeModel("gpt-4o");
+    const route = makeRoute({
+      id: "r-meta",
+      model,
+      channelId: "ch-meta",
+      channelName: "meta-ch",
+      routingPolicy: { zdr: true, tags: ["tier-1"] },
+    });
+
+    router.selectCandidatesForModel({
+      model,
+      routes: [route],
+      pricing: samplePricing,
+      strategy: "priority",
+      providerPrefs: { only: ["tier-1"], zdr: true },
+    });
+    expect(getRouteProfile(route, undefined).priceDigest).toBeNull();
+    expect(getRouteProfile(route, samplePricing).priceDigest).not.toBeNull();
+
+    const cooledKey = makeKey("key-pg", "ch-meta", { cooldownUntilMs: clock + 60_000 });
+    const localKey = makeKey("key-local", "ch-meta");
+    const removedKey = makeKey("key-gone", "ch-gone");
+    router.recordKeyRateLimit(localKey.id, 60_000);
+    router.recordKeyRateLimit(removedKey.id, 60_000);
+
+    const snap1: GatewaySnapshot = {
+      loadedAtMs: clock,
+      configEpoch: 1,
+      settings: {
+        defaultSettlementCurrency: "USD",
+        pointsPerUsd: 1_000n,
+        globalMinBalanceUsdAtoms: 0n,
+        globalMinBalancePointsAtoms: 0n,
+      },
+      modelsByPublicId: new Map([[model.publicId, model]]),
+      modelsById: new Map([[model.id, model]]),
+      channelsById: new Map([
+        [route.channel.id, { ...route.channel, keys: [cooledKey, localKey] }],
+      ]),
+      routesByModelId: new Map(),
+      pricingByModelId: new Map(),
+    };
+    router.syncSnapshotCooldowns(snap1);
+    expect(router.getKeyCooldownUntilMs(cooledKey.id)).toBe(clock + 60_000);
+    expect(router.getKeyCooldownUntilMs(removedKey.id)).toBe(0);
+
+    const recoveredKey = makeKey("key-pg", "ch-meta", { cooldownUntilMs: 0 });
+    router.syncSnapshotCooldowns({
+      ...snap1,
+      configEpoch: 2,
+      channelsById: new Map([
+        [route.channel.id, { ...route.channel, keys: [recoveredKey, localKey] }],
+      ]),
+    });
+    expect(router.getKeyCooldownUntilMs(cooledKey.id)).toBe(0);
+    expect(router.getKeyCooldownUntilMs(localKey.id)).toBeGreaterThan(clock);
   });
 });

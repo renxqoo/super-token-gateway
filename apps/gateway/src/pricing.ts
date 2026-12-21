@@ -257,6 +257,13 @@ export function computeBundleCostAtoms(usage: Usage, bundle: CompiledRateBundle)
   return calculateCompiledCostAtoms(normalized, bundle.compiled);
 }
 
+const WORST_INPUT_DIMENSIONS = [
+  "input_tokens",
+  "cache_write_5m_tokens",
+  "cache_write_1h_tokens",
+  "cache_write_tokens",
+] as const;
+
 export function estimateMaxCostAtoms(
   bundle: CompiledRateBundle,
   estimatedInputTokens: number,
@@ -264,23 +271,52 @@ export function estimateMaxCostAtoms(
 ): bigint {
   const inputCount = Math.max(0, Math.ceil(estimatedInputTokens));
   const outputCount = Math.max(0, Math.ceil(outputBound));
-  const standardCost = computeBundleCostAtoms(
-    {
-      input_tokens: String(inputCount),
-      output_tokens: String(outputCount),
-    },
-    bundle,
-  );
+  const inStr = String(inputCount);
+  const outStr = String(outputCount);
+  let worstDim: (typeof WORST_INPUT_DIMENSIONS)[number] = "input_tokens";
+  if (inputCount > 0) {
+    let bestNum = 0n;
+    let bestDen = 1n;
+    for (const dim of WORST_INPUT_DIMENSIONS) {
+      const rate = bundle.pricing.rates[dim];
+      if (!rate) continue;
+      const num = BigInt(rate.numerator);
+      const den = BigInt(rate.denominator);
+      if (num * bestDen > bestNum * den) {
+        bestNum = num;
+        bestDen = den;
+        worstDim = dim;
+      }
+    }
+  }
+  const baseUsage: Usage = {
+    input_tokens: worstDim === "input_tokens" ? inStr : "0",
+    ...(worstDim !== "input_tokens" && inputCount > 0 ? { [worstDim]: inStr } : {}),
+    output_tokens: outStr,
+  };
+  const standardCost = computeBundleCostAtoms(baseUsage, bundle);
   if (!bundle.reasoningRate || outputCount === 0) return standardCost;
   const allReasoningCost = computeBundleCostAtoms(
     {
-      input_tokens: String(inputCount),
-      output_tokens: String(outputCount),
-      reasoning_tokens: String(outputCount),
+      ...baseUsage,
+      reasoning_tokens: outStr,
     },
     bundle,
   );
   return allReasoningCost > standardCost ? allReasoningCost : standardCost;
+}
+
+export function estimateMaxCostAtomsForBundles(
+  bundles: readonly CompiledRateBundle[],
+  estimatedInputTokens: number,
+  outputBound: number,
+): bigint {
+  let maxAtoms = 0n;
+  for (const bundle of bundles) {
+    const cost = estimateMaxCostAtoms(bundle, estimatedInputTokens, outputBound);
+    if (cost > maxAtoms) maxAtoms = cost;
+  }
+  return maxAtoms;
 }
 
 export type BudgetClampDecision =
@@ -304,18 +340,19 @@ export type BudgetClampDecision =
     };
 
 export function clampOutputForBudget(input: {
-  bundle: CompiledRateBundle;
+  bundle?: CompiledRateBundle | undefined;
+  bundles?: readonly CompiledRateBundle[] | undefined;
   estimatedInputTokens: number;
   requestedOutputBound: number;
   availableBudgetAtoms: bigint;
   minClampedOutputTokens: number;
   requiredOutputTokens?: number | undefined;
 }): BudgetClampDecision {
-  const fullCost = estimateMaxCostAtoms(
-    input.bundle,
-    input.estimatedInputTokens,
-    input.requestedOutputBound,
-  );
+  const activeBundles =
+    input.bundles && input.bundles.length > 0 ? input.bundles : input.bundle ? [input.bundle] : [];
+  const quoteCost = (bound: number) =>
+    estimateMaxCostAtomsForBundles(activeBundles, input.estimatedInputTokens, bound);
+  const fullCost = quoteCost(input.requestedOutputBound);
   if (fullCost <= input.availableBudgetAtoms) {
     return {
       clamped: false,
@@ -338,11 +375,7 @@ export function clampOutputForBudget(input: {
     requiredOutputTokens: input.requiredOutputTokens ?? 0,
     originalSupplierAtoms: fullCost,
     quoteForBound: (bound) => {
-      const atoms = estimateMaxCostAtoms(
-        input.bundle,
-        input.estimatedInputTokens,
-        bound,
-      ).toString();
+      const atoms = quoteCost(bound).toString();
       return { customerAtoms: atoms, supplierAtoms: atoms };
     },
   });

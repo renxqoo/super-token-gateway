@@ -1,0 +1,324 @@
+import {
+  createProviderRelayStream,
+  estimateTokensFromPlaintext,
+  formatProtocolError,
+  UpstreamStreamError,
+  type PreparedUpstreamRequest,
+} from "@gateway/ai";
+import { ModelError, type Usage } from "@gateway/ai/values";
+import { GatewayError, type FastUpstreamResult } from "@gateway/contracts";
+import type { DispatchCandidate } from "../../../routing.ts";
+import type { RequestAccounting } from "../../accounting.ts";
+import type { AttemptResult, GatewayDeps, RequestContext } from "../../types.ts";
+import type { PolicyBlockError } from "./stream-policy.ts";
+
+export type HandleStreamInput = {
+  readonly deps: GatewayDeps;
+  readonly ctx: RequestContext;
+  readonly accounting: RequestAccounting;
+  readonly candidate: DispatchCandidate;
+  readonly prepared: PreparedUpstreamRequest;
+  readonly fastResult: FastUpstreamResult;
+  readonly upstreamStatus: number;
+  readonly attemptStartedAtMs: number;
+};
+
+export const EMPTY_BYTES = new Uint8Array(0);
+const utf8Encoder = new TextEncoder();
+
+export function concatChunks(chunks: readonly Uint8Array[]): Uint8Array {
+  if (chunks.length === 0) return EMPTY_BYTES;
+  if (chunks.length === 1) return chunks[0]!;
+  let total = 0;
+  for (const chunk of chunks) total += chunk.byteLength;
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    out.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return out;
+}
+
+export function readChunkWithIdleTimeout(
+  reader: ReadableStreamDefaultReader<Uint8Array>,
+  idleTimeoutMs: number,
+  clientSignal?: AbortSignal,
+  drainSignal?: AbortSignal,
+) {
+  if (clientSignal?.aborted) {
+    return Promise.reject(new ModelError(499, "client_aborted", "Client disconnected"));
+  }
+  if (drainSignal?.aborted) {
+    return Promise.reject(new ModelError(503, "gateway_draining", "Gateway is shutting down"));
+  }
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let onClientAbort: (() => void) | undefined;
+  let onDrainAbort: (() => void) | undefined;
+  return Promise.race([
+    reader.read(),
+    new Promise<never>((_resolve, reject) => {
+      timer = setTimeout(
+        () => reject(new ModelError(502, "stream_idle_timeout", "Upstream stream idle timeout")),
+        idleTimeoutMs,
+      );
+      timer.unref();
+      if (clientSignal) {
+        onClientAbort = () => reject(new ModelError(499, "client_aborted", "Client disconnected"));
+        clientSignal.addEventListener("abort", onClientAbort, { once: true });
+      }
+      if (drainSignal) {
+        onDrainAbort = () =>
+          reject(new ModelError(503, "gateway_draining", "Gateway is shutting down"));
+        drainSignal.addEventListener("abort", onDrainAbort, { once: true });
+      }
+    }),
+  ]).finally(() => {
+    if (timer !== undefined) clearTimeout(timer);
+    if (clientSignal && onClientAbort) clientSignal.removeEventListener("abort", onClientAbort);
+    if (drainSignal && onDrainAbort) drainSignal.removeEventListener("abort", onDrainAbort);
+  });
+}
+
+function mapStreamRetryReason(error: unknown): {
+  reason: "rate_limit" | "auth_error" | "upstream_5xx" | "stream_error";
+  retryAfterMs?: number;
+} {
+  if (error instanceof UpstreamStreamError) {
+    const rk = error.provider.retry_kind;
+    if (rk === "rate_limit") {
+      return {
+        reason: "rate_limit",
+        ...(error.provider.retry_after_ms !== undefined
+          ? { retryAfterMs: error.provider.retry_after_ms }
+          : {}),
+      };
+    }
+    if (rk === "auth_error" || rk === "quota_depleted") return { reason: "auth_error" };
+    return { reason: "upstream_5xx" };
+  }
+  return { reason: "stream_error" };
+}
+
+export function baseStreamHeaders(
+  ctx: RequestContext,
+  candidate: DispatchCandidate,
+): Record<string, string> {
+  return {
+    "content-type": "text/event-stream; charset=utf-8",
+    "cache-control": "no-cache",
+    "x-request-id": ctx.requestId,
+    "x-gateway-channel": candidate.route.channel.name,
+  };
+}
+
+function isTerminalClientError(error: unknown): boolean {
+  if (error instanceof UpstreamStreamError) {
+    return error.provider.retry_kind === "client_error";
+  }
+  return error instanceof ModelError && error.status >= 400 && error.status < 500;
+}
+
+export async function handlePreFirstByteError(input: {
+  error: unknown;
+  ctx: RequestContext;
+  accounting: RequestAccounting;
+  candidate: DispatchCandidate;
+  attemptStartedAtMs: number;
+  fallbackMessage: string;
+}): Promise<AttemptResult> {
+  const { error, ctx, accounting, candidate, attemptStartedAtMs, fallbackMessage } = input;
+  if (accounting.isFinalized) throw error;
+  if (ctx.clientSignal.aborted) {
+    await accounting.releaseOnFailure({
+      candidate,
+      latencyMs: performance.now() - ctx.decoded.startedAtMs,
+      errorCode: "client_aborted",
+    });
+    return { kind: "response", response: new Response(null, { status: 499 }) };
+  }
+  if (isTerminalClientError(error)) {
+    const status =
+      error instanceof ModelError && error.status >= 400 && error.status < 500 ? error.status : 400;
+    const code =
+      error instanceof UpstreamStreamError && typeof error.provider.code === "string"
+        ? error.provider.code
+        : error instanceof ModelError
+          ? error.code
+          : "upstream_client_error";
+    const message = error instanceof Error ? error.message : fallbackMessage;
+    await accounting.releaseOnFailure({
+      candidate,
+      latencyMs: performance.now() - attemptStartedAtMs,
+      errorCode: code,
+    });
+    return {
+      kind: "response",
+      response: new Response(
+        JSON.stringify(
+          formatProtocolError(ctx.decoded.operation, status, code, message, ctx.requestId),
+        ),
+        {
+          status,
+          headers: {
+            "content-type": "application/json",
+            "x-request-id": ctx.requestId,
+          },
+        },
+      ),
+    };
+  }
+  const mapped = mapStreamRetryReason(error);
+  return {
+    kind: "retry",
+    status: error instanceof ModelError ? error.status : 502,
+    code: error instanceof ModelError ? error.code : "upstream_stream_error",
+    message: error instanceof Error ? error.message : fallbackMessage,
+    reason: mapped.reason,
+    retryAfterMs: mapped.retryAfterMs,
+  };
+}
+
+export function buildBlockedPolicyResponse(
+  ctx: RequestContext,
+  candidate: DispatchCandidate,
+  error: PolicyBlockError,
+): AttemptResult {
+  return {
+    kind: "response",
+    response: new Response(
+      JSON.stringify(
+        formatProtocolError(
+          ctx.decoded.operation,
+          error.status,
+          error.code,
+          error.message,
+          ctx.requestId,
+        ),
+      ),
+      {
+        status: error.status,
+        headers: {
+          "content-type": "application/json",
+          "x-request-id": ctx.requestId,
+          "x-gateway-channel": candidate.route.channel.name,
+        },
+      },
+    ),
+  };
+}
+
+export async function handleRelayStream(input: HandleStreamInput): Promise<AttemptResult> {
+  const {
+    deps,
+    ctx,
+    accounting,
+    candidate,
+    prepared,
+    fastResult,
+    upstreamStatus,
+    attemptStartedAtMs,
+  } = input;
+  const { decoded } = ctx;
+  const decoder = prepared.streamFraming.createDecoder();
+  const relay = createProviderRelayStream(
+    decoded.operation,
+    prepared.usageDialect,
+    prepared.mergedOverrides,
+    upstreamStatus,
+  );
+  const headers = baseStreamHeaders(ctx, candidate);
+
+  try {
+    let bytes: Uint8Array;
+    if (fastResult.fast) {
+      if (fastResult.body.byteLength > deps.config.maxBodyBytes) {
+        throw new GatewayError(
+          502,
+          "invalid_upstream",
+          "Upstream stream exceeds configured size limit",
+        );
+      }
+      bytes = fastResult.body;
+    } else {
+      const reader = fastResult.response.body?.getReader();
+      if (!reader) {
+        bytes = EMPTY_BYTES;
+      } else {
+        const parts: Uint8Array[] = [];
+        let totalBytes = 0;
+        try {
+          for (;;) {
+            const res = await readChunkWithIdleTimeout(
+              reader,
+              deps.config.streamIdleTimeoutMs,
+              ctx.clientSignal,
+              ctx.drainSignal,
+            );
+            if (res.done) break;
+            totalBytes += res.value.byteLength;
+            if (totalBytes > deps.config.maxBodyBytes) {
+              throw new GatewayError(
+                502,
+                "invalid_upstream",
+                "Upstream stream exceeds configured size limit",
+              );
+            }
+            parts.push(res.value);
+          }
+        } catch (err) {
+          await reader.cancel().catch(() => undefined);
+          throw err;
+        } finally {
+          try {
+            reader.releaseLock();
+          } catch {}
+        }
+        bytes = concatChunks(parts);
+      }
+    }
+
+    const { events, error } = decoder.read(bytes, true);
+    if (error) throw error;
+    const outChunks: Uint8Array[] = [];
+    for (const event of events) {
+      relay.observe(event);
+      outChunks.push(event.wireBytes ?? utf8Encoder.encode(event.wire));
+    }
+    relay.assertComplete(decoder.incomplete);
+    const usage: Usage = {
+      ...relay.media.usage,
+      input_tokens: relay.media.usage?.input_tokens ?? String(decoded.estimatedInputTokens),
+      output_tokens:
+        relay.media.usage?.output_tokens ??
+        (relay.outputStats.chunks > 0
+          ? String(
+              estimateTokensFromPlaintext(
+                relay.outputStats.asciiChars,
+                relay.outputStats.nonAsciiChars,
+              ),
+            )
+          : "0"),
+      ...(relay.media.imageCount !== undefined && relay.media.usage?.images === undefined
+        ? { images: String(relay.media.imageCount) }
+        : {}),
+    };
+    const latencyMs = performance.now() - attemptStartedAtMs;
+    await accounting.settleSuccess({ candidate, usage, latencyMs, ttftMs: latencyMs });
+    deps.router.recordKeySuccess(candidate.channelKey.id);
+    deps.router.recordChannelSuccess(candidate.route.channelId, latencyMs);
+    return {
+      kind: "response",
+      response: new Response(concatChunks(outChunks) as BodyInit, { status: 200, headers }),
+    };
+  } catch (error) {
+    return handlePreFirstByteError({
+      error,
+      ctx,
+      accounting,
+      candidate,
+      attemptStartedAtMs,
+      fallbackMessage: "Upstream media stream error",
+    });
+  }
+}

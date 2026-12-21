@@ -5,14 +5,10 @@ import {
   creditTopup,
   type QuotaGuard,
 } from "@gateway/billing";
-import { createDbPool, fastUuidV7, migrateDatabase } from "@gateway/db";
+import { createDbPool, fastUuidV7 } from "@gateway/db";
 import type { SettlementCurrency } from "@gateway/kernel";
 import { encryptWithKeyring, parseEncryptionKeyring, verifier } from "@gateway/runtime";
 import type { SQL } from "bun";
-import { once } from "node:events";
-import { appendFile, mkdtemp, rm } from "node:fs/promises";
-import { createServer } from "node:net";
-import { join } from "node:path";
 import {
   createGatewayApp,
   loadGatewayConfig,
@@ -24,45 +20,11 @@ import {
   createWorkerRunner,
   type WorkerRunner,
 } from "../../apps/worker/src/index.ts";
+import { startIsolatedPgRedis, waitFor } from "./v6-test-infra.ts";
 
-const PG_BIN = process.env.PG_TOOLS_DIRECTORY ?? "/opt/homebrew/opt/postgresql@17/bin";
-const REDIS_BIN = process.env.DURABILITY_REDIS_SERVER ?? "/opt/homebrew/opt/redis/bin/redis-server";
-const PG_USER = "v6_gw_worker_pg";
-const TEST_DB_NAME = "stg_v6_gw_worker";
 const ENCRYPTION_KEYS_RAW = "v1:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 const KEY_PEPPER = "v6-integration-pepper";
 const REDIS_PREFIX = "stg_e2e";
-
-async function findFreePort(): Promise<number> {
-  const srv = createServer();
-  srv.listen(0, "127.0.0.1");
-  await once(srv, "listening");
-  const addr = srv.address();
-  if (!addr || typeof addr !== "object") throw new Error("Failed to allocate port");
-  await new Promise<void>((r) => srv.close(() => r()));
-  return addr.port;
-}
-
-async function runBin(binPath: string, args: string[]): Promise<string> {
-  const proc = Bun.spawn([binPath, ...args], { stdout: "pipe", stderr: "pipe" });
-  const [code, out, err] = await Promise.all([
-    proc.exited,
-    new Response(proc.stdout).text(),
-    new Response(proc.stderr).text(),
-  ]);
-  if (code !== 0) throw new Error(`${binPath} exited ${code}: ${out}\n${err}`);
-  return out;
-}
-
-async function waitFor<T>(fn: () => Promise<T | null | undefined>, timeoutMs = 8_000): Promise<T> {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    const val = await fn();
-    if (val !== null && val !== undefined) return val;
-    await Bun.sleep(40);
-  }
-  throw new Error("Timed out waiting for condition");
-}
 
 function postJson(
   url: string,
@@ -80,11 +42,9 @@ function postJson(
   });
 }
 
-let tempDir = "";
-let pgDataDir = "";
+let infra: Awaited<ReturnType<typeof startIsolatedPgRedis>> | null = null;
 let databaseUrl = "";
 let redisUrl = "";
-let redisProc: ReturnType<typeof Bun.spawn> | null = null;
 let db!: SQL;
 let workerDb1!: SQL;
 let workerDb2!: SQL;
@@ -224,70 +184,17 @@ async function startExtraGateway(piiMode: "redact" | "block"): Promise<string> {
 }
 
 beforeAll(async () => {
-  tempDir = await mkdtemp("/tmp/stg-v6-gw-worker-");
-  pgDataDir = join(tempDir, "pgdata");
-  const [pgPort, redisPort] = await Promise.all([findFreePort(), findFreePort()]);
-  const initArgs = [
-    "-D",
-    pgDataDir,
-    "-U",
-    PG_USER,
-    "-A",
-    "trust",
-    "--encoding=UTF8",
-    "--no-locale",
-  ];
-  await runBin(join(PG_BIN, "initdb"), initArgs);
-  await appendFile(
-    join(pgDataDir, "postgresql.conf"),
-    `\nlisten_addresses = '127.0.0.1'\nunix_socket_directories = '${tempDir}'\nmax_connections = 96\nshared_buffers = 64MB\n`,
-  );
-  const pgStartArgs = [
-    "-w",
-    "-t",
-    "15",
-    "-D",
-    pgDataDir,
-    "-l",
-    join(tempDir, "postgres.log"),
-    "-o",
-    `-p ${pgPort}`,
-    "start",
-  ];
-  await runBin(join(PG_BIN, "pg_ctl"), pgStartArgs);
-
-  const adminDb = createDbPool(`postgres://${PG_USER}@127.0.0.1:${pgPort}/postgres`, "migration");
-  try {
-    await adminDb.unsafe(`CREATE DATABASE ${TEST_DB_NAME}`);
-  } finally {
-    await adminDb.close({ timeout: 2 });
-  }
-
-  databaseUrl = `postgres://${PG_USER}@127.0.0.1:${pgPort}/${TEST_DB_NAME}`;
-  db = createDbPool(databaseUrl, "gateway");
+  infra = await startIsolatedPgRedis({
+    prefix: "/tmp/stg-v6-gw-worker-",
+    pgUser: "v6_gw_worker_pg",
+    dbName: "stg_v6_gw_worker",
+  });
+  databaseUrl = infra.databaseUrl;
+  redisUrl = infra.redisUrl;
+  db = infra.db;
   workerDb1 = createDbPool(databaseUrl, "worker");
   workerDb2 = createDbPool(databaseUrl, "worker");
-  await migrateDatabase(db);
 
-  const redisArgs = [
-    REDIS_BIN,
-    "--bind",
-    "127.0.0.1",
-    "--port",
-    String(redisPort),
-    "--save",
-    "",
-    "--appendonly",
-    "no",
-    "--dir",
-    tempDir,
-  ];
-  redisProc = Bun.spawn(redisArgs, {
-    stdout: "pipe",
-    stderr: "pipe",
-    env: { ...process.env, LC_ALL: "C", LANG: "C" },
-  });
-  redisUrl = `redis://127.0.0.1:${redisPort}`;
   quotaGuard = createRedisQuotaGuard(redisUrl, {
     keyPrefix: REDIS_PREFIX,
     defaultGwId: "gw-e2e-main",
@@ -335,25 +242,9 @@ afterAll(async () => {
   webhookServer?.stop(true);
   await quotaGuard?.close().catch(() => undefined);
   await Promise.all(
-    [workerDb1, workerDb2, db].map((c) => c?.close({ timeout: 2 }).catch(() => undefined)),
+    [workerDb1, workerDb2].map((c) => c?.close({ timeout: 2 }).catch(() => undefined)),
   );
-  if (redisProc) {
-    redisProc.kill();
-    await redisProc.exited.catch(() => undefined);
-  }
-  if (pgDataDir) {
-    await runBin(join(PG_BIN, "pg_ctl"), [
-      "-w",
-      "-t",
-      "15",
-      "-D",
-      pgDataDir,
-      "-m",
-      "immediate",
-      "stop",
-    ]).catch(() => undefined);
-  }
-  if (tempDir) await rm(tempDir, { recursive: true, force: true }).catch(() => undefined);
+  if (infra) await infra.stop();
 });
 
 describe("v6 Gateway + Worker real PG17 + Redis8.4 integration", () => {
@@ -684,7 +575,107 @@ describe("v6 Gateway + Worker real PG17 + Redis8.4 integration", () => {
     expect(await blockRes.text()).toContain("content_blocked");
     expect(mock.stats.requests).toBe(reqCountBefore);
 
+    mock.scenarios.set("gpt-4o", {
+      chunkDelayMs: 5,
+      chunkBytes: 10,
+      output: "Reach out to secret@example.com for details.",
+    });
+    const streamPiiRes = await postJson(`${redactBase}/v1/chat/completions`, usdRawKey, {
+      model: "gpt-4o",
+      stream: true,
+      messages: [{ role: "user", content: "give contact" }],
+    });
+    expect(streamPiiRes.status).toBe(200);
+    const streamPiiText = await streamPiiRes.text();
+    expect(streamPiiText).not.toContain("secret@example.com");
+    expect(streamPiiText).toContain("[REDACTED_EMAIL]");
+
     mock.scenarios.clear();
+    await assertConserved();
+  });
+
+  test("C3 & C5 & H5: fallback pricing clamp, graceful shutdown draining active SSE stream to PG, and apiKeyCache clear on reload", async () => {
+    const cheapBudgetOrg = await seedOrgAndKey("USD", 2_000_000n);
+    mock.scenarios.set("claude-sonnet", {
+      promptTokensOverride: 50,
+      outputTokens: 30,
+      output: "Fallback reply",
+    });
+    const ignoreRes = await postJson(
+      `${gatewayBaseUrl}/v1/chat/completions`,
+      cheapBudgetOrg.rawKey,
+      {
+        model: "gpt-4o",
+        models: ["gpt-4o", "claude-sonnet"],
+        provider: { ignore: ["openai-pool"] },
+        max_tokens: 4000,
+        messages: [{ role: "user", content: "hi" }],
+      },
+    );
+    expect(ignoreRes.status).toBe(200);
+    const claudeSentMax = Number(mock.stats.lastRequestBody?.max_tokens ?? 0);
+    expect(claudeSentMax).toBeGreaterThanOrEqual(16);
+    expect(claudeSentMax).toBeLessThanOrEqual(100);
+
+    const drainOrg = await seedOrgAndKey("USD", 10_000_000_000n);
+    const drainGwCfg = buildGwConfig({ GATEWAY_INSTANCE_ID: "gw-c5-drain" });
+    const drainGw = createGatewayApp({ db, config: drainGwCfg, quotaGuard });
+    await drainGw.start();
+    const drainSrv = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: drainGw.app.fetch });
+    mock.scenarios.set("gpt-4o", {
+      chunkDelayMs: 35,
+      chunkBytes: 12,
+      output: "Graceful shutdown must finish and settle this entire stream cleanly.",
+    });
+    try {
+      const sseRes = await postJson(
+        `http://127.0.0.1:${drainSrv.port}/v1/chat/completions`,
+        drainOrg.rawKey,
+        { model: "gpt-4o", stream: true, messages: [{ role: "user", content: "drain test" }] },
+      );
+      expect(sseRes.status).toBe(200);
+      const reader = sseRes.body!.getReader();
+      const first = await reader.read();
+      expect(first.done).toBe(false);
+
+      const closePromise = drainGw.close();
+      while (!(await reader.read()).done) {
+        void 0;
+      }
+      await closePromise;
+
+      const [settled] = await db<{ status: string; customer_cost_atoms: string }[]>`
+        SELECT status, customer_cost_atoms::text FROM public.usage_charges
+        WHERE organization_id = ${drainOrg.orgId}::uuid
+        ORDER BY created_at DESC LIMIT 1
+      `;
+      expect(settled?.status).toBe("SETTLED");
+      expect(BigInt(settled!.customer_cost_atoms)).toBeGreaterThan(0n);
+    } finally {
+      drainSrv.stop(true);
+      await drainGw.close().catch(() => undefined);
+    }
+
+    const cacheOrg = await seedOrgAndKey("USD", 5_000_000_000n);
+    mock.scenarios.clear();
+    expect(
+      (
+        await postJson(`${gatewayBaseUrl}/v1/chat/completions`, cacheOrg.rawKey, {
+          model: "gpt-4o",
+          messages: [{ role: "user", content: "warm cache" }],
+        })
+      ).status,
+    ).toBe(200);
+    await db`UPDATE public.api_keys SET enabled = false WHERE id = ${cacheOrg.keyId}::uuid`;
+    await gateway.deps.snapshotStore.reload();
+    expect(
+      (
+        await postJson(`${gatewayBaseUrl}/v1/chat/completions`, cacheOrg.rawKey, {
+          model: "gpt-4o",
+          messages: [{ role: "user", content: "disabled after reload" }],
+        })
+      ).status,
+    ).toBe(401);
     await assertConserved();
   });
 

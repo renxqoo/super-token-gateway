@@ -1,0 +1,273 @@
+import { compileProviderBinding } from "@gateway/ai";
+import {
+  createMemoryQuotaGuard,
+  type SettlementBatcher,
+  type SettlementItem,
+  type SettlementItemResult,
+} from "@gateway/billing";
+import {
+  createModerationWebhookClient,
+  createPiiGuard,
+  resolveChannelProvider,
+} from "@gateway/providers";
+import { createTransport, Lifecycle, verifier, VertexTokens } from "@gateway/runtime";
+import type { SQL } from "bun";
+import type { ApiKeyCache, AuthenticatedApiKey } from "../auth.ts";
+import { loadGatewayConfig } from "../config.ts";
+import type { GatewayDeps } from "../inference/types.ts";
+import { createGatewayMetrics } from "../metrics.ts";
+import type { CatalogPricingRecord } from "../pricing.ts";
+import { GatewayRouter } from "../routing.ts";
+import type {
+  CatalogChannel,
+  CatalogChannelKey,
+  CatalogModel,
+  CatalogModelRoute,
+  GatewaySnapshot,
+  SnapshotStore,
+} from "../snapshot.ts";
+
+export const TEST_KEYRING = "v1:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+export const TEST_KEY_PEPPER = "remediation-pepper";
+export const TEST_RAW_KEY = "sk-test-rem-key";
+export const TEST_KEY_HASH = verifier(TEST_RAW_KEY, TEST_KEY_PEPPER);
+
+export function makeGatewayUnitFixture(opts: {
+  upstreamBaseUrl: string;
+  preset?: string;
+  piiMode?: "off" | "redact" | "block";
+  moderationUrl?: string;
+  maxBodyBytes?: number;
+  settlementTimeoutMs?: number;
+  batcher?: SettlementBatcher;
+  secondUpstreamBaseUrl?: string;
+  operationCap?: string[];
+  modelPublicId?: string;
+  errorRules?: readonly {
+    path: string;
+    equals: string;
+    retry_kind: "client_error" | "rate_limit" | "retryable";
+    message_path?: string;
+  }[];
+}) {
+  const modelPublicId = opts.modelPublicId ?? "gpt-4o";
+  const model: CatalogModel = {
+    id: "01960000-0000-7000-8000-000000000001",
+    publicId: modelPublicId,
+    displayName: modelPublicId,
+    providerFamily: "openai",
+    capabilities: opts.operationCap ?? ["chat", "audio"],
+    contextWindow: 128_000,
+    maxOutputTokens: 4_096,
+    enabled: true,
+  };
+  const pricing: CatalogPricingRecord = {
+    id: "01960000-0000-7000-8000-000000000002",
+    modelId: model.id,
+    version: 1,
+    effectiveFrom: "2026-01-01T00:00:00.000Z",
+    supplierRatesUsd: { input: "1.00", output: "2.00" },
+    customerRatesUsd: { input: "2.00", output: "4.00" },
+    customerRatesPoints: null,
+    source: "MANUAL",
+  };
+
+  const makeRoute = (id: string, chId: string, name: string, baseUrl: string, priority: number) => {
+    const resolved = resolveChannelProvider(opts.preset ?? "openai", { base_url: baseUrl })!;
+    const key: CatalogChannelKey = {
+      id: `${chId}-key`,
+      channelId: chId,
+      label: "k1",
+      secret: "sk-up-secret",
+      secretHint: "...cret",
+      weight: 100,
+      enabled: true,
+      cooldownUntilMs: 0,
+      consecutiveFailures: 0,
+      lastErrorCode: null,
+    };
+    const channel: CatalogChannel = {
+      id: chId,
+      name,
+      providerPreset: opts.preset ?? "openai",
+      baseUrl: resolved.baseUrl,
+      routingPolicy: {},
+      costMultiplierBps: 10_000,
+      softBudgetUsdAtoms: null,
+      softBudgetWindow: null,
+      priority,
+      weight: 100,
+      enabled: true,
+      autoDisabledReason: null,
+      keys: [key],
+      resolvedProvider: resolved,
+    };
+    const binding = compileProviderBinding(resolved.provider, {
+      baseUrl: channel.baseUrl,
+      upstreamModel: model.publicId,
+      channelAdapterConfig: undefined,
+      routeAdapterOverrides: opts.errorRules ? { error_rules: [...opts.errorRules] } : undefined,
+      requestPolicy: undefined,
+    });
+    const route: CatalogModelRoute = {
+      id,
+      modelId: model.id,
+      channelId: chId,
+      upstreamModelId: model.publicId,
+      priority,
+      weight: 100,
+      enabled: true,
+      channel,
+      binding,
+    };
+    return { channel, route };
+  };
+
+  const r1 = makeRoute(
+    "01960000-0000-7000-8000-000000000011",
+    "01960000-0000-7000-8000-000000000021",
+    "ch-primary",
+    opts.upstreamBaseUrl,
+    100,
+  );
+  const channelsById = new Map<string, CatalogChannel>([[r1.channel.id, r1.channel]]);
+  const routes: CatalogModelRoute[] = [r1.route];
+  if (opts.secondUpstreamBaseUrl) {
+    const r2 = makeRoute(
+      "01960000-0000-7000-8000-000000000012",
+      "01960000-0000-7000-8000-000000000022",
+      "ch-backup",
+      opts.secondUpstreamBaseUrl,
+      50,
+    );
+    channelsById.set(r2.channel.id, r2.channel);
+    routes.push(r2.route);
+  }
+
+  const snapshot: GatewaySnapshot = {
+    loadedAtMs: Date.now(),
+    configEpoch: 1,
+    settings: {
+      defaultSettlementCurrency: "USD",
+      pointsPerUsd: 1_000n,
+      globalMinBalanceUsdAtoms: 0n,
+      globalMinBalancePointsAtoms: 0n,
+    },
+    modelsByPublicId: new Map([[model.publicId, model]]),
+    modelsById: new Map([[model.id, model]]),
+    channelsById,
+    routesByModelId: new Map([[model.id, routes]]),
+    pricingByModelId: new Map([[model.id, pricing]]),
+  };
+
+  const apiKeyRecord: AuthenticatedApiKey = {
+    id: "01960000-0000-7000-8000-000000000031",
+    organizationId: "01960000-0000-7000-8000-000000000041",
+    keyHash: TEST_KEY_HASH,
+    keyPrefix: "sk-test-",
+    name: "rem-key",
+    allowedModels: null,
+    rpmLimit: null,
+    tpmLimit: null,
+    maxConcurrency: null,
+    spendLimitAtoms: null,
+    spendLimitWindow: null,
+    enabled: true,
+    expiresAtMs: null,
+    orgSettlementCurrency: "USD",
+    orgMinBalanceAtoms: 0n,
+    orgMaxConcurrency: 100,
+    orgDisabled: false,
+  };
+
+  const quotaGuard = createMemoryQuotaGuard({ defaultGwId: "gw-test" });
+  void quotaGuard.hydrateOrg({
+    organizationId: apiKeyRecord.organizationId,
+    currency: "USD",
+    cashAtoms: 10_000_000_000n,
+    grantAtoms: 0n,
+    subscriptionAtoms: 0n,
+    exactAvailAtoms: 10_000_000_000n,
+    balanceVersion: 1n,
+    hydratedAsOfMs: Date.now(),
+    frozenDebt: false,
+    nextExpiryMs: 0,
+  });
+
+  const defaultBatcher: SettlementBatcher = {
+    submit: async (item: SettlementItem): Promise<SettlementItemResult> => {
+      await quotaGuard.releaseHold(item.organizationId, item.requestId);
+      return {
+        requestId: item.requestId,
+        chargeId: "01960000-0000-7000-8000-000000000099",
+        organizationId: item.organizationId,
+        status: "COMMITTED",
+        subDeductedAtoms: 0n,
+        grantDeductedAtoms: 0n,
+        cashDeductedAtoms: item.customerCostAtoms,
+      };
+    },
+    drain: async () => undefined,
+  };
+
+  const config = loadGatewayConfig({
+    DATABASE_URL: "postgres://u:p@127.0.0.1:5432/db",
+    ENCRYPTION_KEYS: TEST_KEYRING,
+    KEY_PEPPER: TEST_KEY_PEPPER,
+    ALLOW_PRIVATE_UPSTREAM: "1",
+    PII_GUARD_MODE: opts.piiMode ?? "off",
+    MAX_BODY_BYTES: String(opts.maxBodyBytes ?? 1024 * 1024),
+    SETTLEMENT_TIMEOUT_MS: String(opts.settlementTimeoutMs ?? 5_000),
+    ...(opts.moderationUrl ? { MODERATION_WEBHOOK_URL: opts.moderationUrl } : {}),
+  });
+
+  const apiKeyCache: ApiKeyCache = {
+    get: async (h) => (h === TEST_KEY_HASH ? apiKeyRecord : null),
+    invalidate: () => undefined,
+    clear: () => undefined,
+  };
+  const snapshotStore: SnapshotStore = {
+    get: () => snapshot,
+    reload: async () => snapshot,
+    notifyEpoch: () => undefined,
+    start: async () => undefined,
+    close: async () => undefined,
+  };
+  const transport = createTransport(32);
+  const moderationWebhook = opts.moderationUrl
+    ? createModerationWebhookClient({
+        url: opts.moderationUrl,
+        allowPrivate: true,
+        timeoutMs: 2_000,
+        failurePolicy: "fail_closed",
+      })
+    : null;
+
+  const deps: GatewayDeps = {
+    db: {} as unknown as SQL,
+    quotaGuard,
+    settlementBatcher: opts.batcher ?? defaultBatcher,
+    snapshotStore,
+    apiKeyCache,
+    router: new GatewayRouter(),
+    metrics: createGatewayMetrics(),
+    transport,
+    vertexTokens: new VertexTokens(),
+    lifecycle: new Lifecycle(100),
+    piiGuard: createPiiGuard({ mode: config.piiGuardMode }),
+    moderationWebhook,
+    config,
+  };
+
+  return {
+    deps,
+    apiKeyRecord,
+    model,
+    snapshot,
+    quotaGuard,
+    close: () => {
+      moderationWebhook?.close();
+      transport.close();
+    },
+  };
+}

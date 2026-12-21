@@ -1,9 +1,11 @@
 import { describe, expect, test } from "bun:test";
 import type { QuotaGuard } from "@gateway/billing";
 import { verifier } from "@gateway/runtime";
+import type { SQL } from "bun";
 import {
   assertModelAllowed,
   authenticateRequest,
+  createApiKeyCache,
   extractRawApiKey,
   type ApiKeyCache,
   type AuthenticatedApiKey,
@@ -168,5 +170,61 @@ describe("Gateway config, auth, and Prometheus metrics", () => {
     metrics.decrementActiveStreams();
     metrics.decrementActiveStreams();
     expect(metrics.renderPrometheus()).toContain("stg_gateway_active_streams 0");
+  });
+
+  test("H5: negative-cache flood cannot evict valid cached API keys and clear resets both caches", async () => {
+    let dbLookups = 0;
+    const validHash = verifier("sk-valid-customer", "pepper-1");
+    const mockDb = (async (_strings: TemplateStringsArray, hash: string) => {
+      dbLookups += 1;
+      if (hash !== validHash) return [];
+      return [
+        {
+          id: "key-valid",
+          organization_id: "org-1",
+          key_hash: validHash,
+          key_prefix: "sk-valid",
+          name: "valid",
+          allowed_models: null,
+          rpm_limit: null,
+          tpm_limit: null,
+          max_concurrency: null,
+          spend_limit_atoms: null,
+          spend_limit_window: null,
+          enabled: true,
+          expires_at: null,
+          settlement_currency: "USD",
+          min_balance_atoms: "0",
+          org_max_concurrency: 100,
+          org_disabled: false,
+        },
+      ];
+    }) as unknown as SQL;
+
+    const cache = createApiKeyCache(mockDb, 30_000, 10, 5_000, 50);
+    const first = await cache.get(validHash);
+    expect(first?.id).toBe("key-valid");
+    expect(dbLookups).toBe(1);
+
+    for (let i = 0; i < 200; i++) {
+      expect(await cache.get(`bad-hash-${i}`)).toBeNull();
+    }
+    const lookupsAfterFlood = dbLookups;
+    const second = await cache.get(validHash);
+    expect(second?.id).toBe("key-valid");
+    expect(dbLookups).toBe(lookupsAfterFlood);
+
+    cache.clear();
+    await cache.get(validHash);
+    expect(dbLookups).toBe(lookupsAfterFlood + 1);
+  });
+
+  test("M7: allowedModels empty array denies all models while null allows all", () => {
+    const denyAll = makeApiKeyRecord({ allowedModels: [] });
+    expect(() => assertModelAllowed(denyAll, "gpt-4o")).toThrow(
+      expect.objectContaining({ status: 403, code: "model_not_allowed" }),
+    );
+    const allowAll = makeApiKeyRecord({ allowedModels: null });
+    expect(() => assertModelAllowed(allowAll, "gpt-4o")).not.toThrow();
   });
 });

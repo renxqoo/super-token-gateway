@@ -37,24 +37,32 @@ type DueResetSubRow = {
   reset_interval: PlanResetInterval;
 };
 
-function computeNextResetAt(
+export function computeNextResetAt(
   currentResetIso: string,
   periodEndIso: string,
   interval: PlanResetInterval,
   nowMs: number,
 ): string {
   const periodEndMs = Date.parse(periodEndIso);
-  let cursor = new Date(Math.max(Date.parse(currentResetIso), nowMs));
+  const base = new Date(Math.max(Date.parse(currentResetIso), nowMs));
+  const y = base.getUTCFullYear();
+  const m = base.getUTCMonth();
+  const d = base.getUTCDate();
+  const hh = base.getUTCHours();
+  const mm = base.getUTCMinutes();
+  const ss = base.getUTCSeconds();
+  const ms = base.getUTCMilliseconds();
+  let nextMs: number;
   if (interval === "DAILY") {
-    cursor = new Date(
-      Date.UTC(cursor.getUTCFullYear(), cursor.getUTCMonth(), cursor.getUTCDate() + 1),
-    );
+    nextMs = Date.UTC(y, m, d + 1, hh, mm, ss, ms);
   } else {
-    cursor = new Date(
-      Date.UTC(cursor.getUTCFullYear(), cursor.getUTCMonth() + 1, cursor.getUTCDate()),
-    );
+    const targetYear = m === 11 ? y + 1 : y;
+    const targetMonth = (m + 1) % 12;
+    const lastDayOfTargetMonth = new Date(Date.UTC(targetYear, targetMonth + 1, 0)).getUTCDate();
+    const clampedDay = Math.min(d, lastDayOfTargetMonth);
+    nextMs = Date.UTC(targetYear, targetMonth, clampedDay, hh, mm, ss, ms);
   }
-  const targetMs = Math.min(cursor.getTime(), periodEndMs);
+  const targetMs = Math.min(nextMs, periodEndMs);
   return new Date(targetMs).toISOString();
 }
 
@@ -72,67 +80,83 @@ export async function runBillingMaintenance(
 
   const grantResult = await expireDueGrants(db, quotaGuard, nowMs);
 
-  const expiredSubRows = await db<ExpiredSubRow[]>`
-    SELECT
-      id,
-      organization_id,
-      to_char(period_end AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS period_end
-    FROM public.subscriptions
-    WHERE status = 'ACTIVE'
-      AND period_end <= ${nowIso}::timestamptz
-    ORDER BY period_end ASC, id ASC
-    LIMIT 100
-  `;
-
   let expiredSubscriptions = 0;
-  for (const row of expiredSubRows) {
-    const res = await cancelOrExpireSubscription(db, quotaGuard, {
-      organizationId: row.organization_id,
-      subscriptionId: row.id,
-      status: "EXPIRED",
-      idempotencyKey: `worker:sub_expire:${row.id}:${row.period_end}`,
-    });
-    if (res.applied) expiredSubscriptions += 1;
+  for (let iter = 0; iter < 50; iter++) {
+    const expiredSubRows = await db<ExpiredSubRow[]>`
+      SELECT
+        id,
+        organization_id,
+        to_char(period_end AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS period_end
+      FROM public.subscriptions
+      WHERE status = 'ACTIVE'
+        AND period_end <= ${nowIso}::timestamptz
+      ORDER BY period_end ASC, id ASC
+      LIMIT 100
+    `;
+    if (expiredSubRows.length === 0) break;
+    let iterApplied = 0;
+    for (const row of expiredSubRows) {
+      const res = await cancelOrExpireSubscription(db, quotaGuard, {
+        organizationId: row.organization_id,
+        subscriptionId: row.id,
+        status: "EXPIRED",
+        idempotencyKey: `worker:sub_expire:${row.id}:${row.period_end}`,
+      });
+      if (res.applied) {
+        expiredSubscriptions += 1;
+        iterApplied += 1;
+      }
+    }
+    if (expiredSubRows.length < 100 || iterApplied === 0) break;
   }
 
-  const dueResetRows = await db<DueResetSubRow[]>`
-    SELECT
-      s.id,
-      s.organization_id,
-      s.plan_id,
-      s.allowance_atoms::text,
-      to_char(s.period_start AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS period_start,
-      to_char(s.period_end AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS period_end,
-      to_char(s.next_allowance_reset_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS next_allowance_reset_at,
-      p.reset_interval
-    FROM public.subscriptions s
-    JOIN public.plans p ON p.id = s.plan_id
-    WHERE s.status = 'ACTIVE'
-      AND s.period_end > ${nowIso}::timestamptz
-      AND s.next_allowance_reset_at <= ${nowIso}::timestamptz
-    ORDER BY s.next_allowance_reset_at ASC, s.id ASC
-    LIMIT 100
-  `;
-
   let resetSubscriptions = 0;
-  for (const row of dueResetRows) {
-    const nextResetAt = computeNextResetAt(
-      row.next_allowance_reset_at,
-      row.period_end,
-      row.reset_interval,
-      nowMs,
-    );
-    const res = await activateOrResetSubscription(db, quotaGuard, {
-      organizationId: row.organization_id,
-      planId: row.plan_id,
-      allowanceAtoms: BigInt(row.allowance_atoms),
-      periodStart: row.period_start,
-      periodEnd: row.period_end,
-      nextAllowanceResetAt: nextResetAt,
-      idempotencyKey: `worker:sub_reset:${row.id}:${row.next_allowance_reset_at}`,
-      mode: "RESET",
-    });
-    if (res.applied) resetSubscriptions += 1;
+  for (let iter = 0; iter < 50; iter++) {
+    const dueResetRows = await db<DueResetSubRow[]>`
+      SELECT
+        s.id,
+        s.organization_id,
+        s.plan_id,
+        s.allowance_atoms::text,
+        to_char(s.period_start AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS period_start,
+        to_char(s.period_end AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS period_end,
+        to_char(s.next_allowance_reset_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS next_allowance_reset_at,
+        p.reset_interval
+      FROM public.subscriptions s
+      JOIN public.plans p ON p.id = s.plan_id
+      WHERE s.status = 'ACTIVE'
+        AND s.period_end > ${nowIso}::timestamptz
+        AND s.next_allowance_reset_at <= ${nowIso}::timestamptz
+      ORDER BY s.next_allowance_reset_at ASC, s.id ASC
+      LIMIT 100
+    `;
+    if (dueResetRows.length === 0) break;
+    let iterApplied = 0;
+    for (const row of dueResetRows) {
+      const nextResetAt = computeNextResetAt(
+        row.next_allowance_reset_at,
+        row.period_end,
+        row.reset_interval,
+        nowMs,
+      );
+      const res = await activateOrResetSubscription(db, quotaGuard, {
+        organizationId: row.organization_id,
+        planId: row.plan_id,
+        allowanceAtoms: BigInt(row.allowance_atoms),
+        periodStart: row.period_start,
+        periodEnd: row.period_end,
+        nextAllowanceResetAt: nextResetAt,
+        idempotencyKey: `worker:sub_reset:${row.id}:${row.next_allowance_reset_at}`,
+        mode: "RESET",
+        expectedSubscriptionId: row.id,
+        expectedResetAt: row.next_allowance_reset_at,
+      });
+      if (res.applied) {
+        resetSubscriptions += 1;
+        iterApplied += 1;
+      }
+    }
+    if (dueResetRows.length < 100 || iterApplied === 0) break;
   }
 
   const ensuredMonths = await ensureUsageChargesPartitionRunway(db, targetRunway);

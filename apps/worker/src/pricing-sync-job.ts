@@ -56,6 +56,7 @@ export async function runPricingSyncJob(
       SELECT supplier_rates_usd
       FROM public.pricing_catalog pc
       WHERE pc.model_id = m.id
+        AND pc.effective_from <= now()
       ORDER BY pc.effective_from DESC, pc.version DESC
       LIMIT 1
     ) p ON true
@@ -97,12 +98,34 @@ export async function runPricingSyncJob(
   }
 
   await db.begin("isolation level read committed", async (tx) => {
-    for (const item of applicable) {
+    const sorted = [...applicable].sort((a, b) =>
+      a.model_id! < b.model_id! ? -1 : a.model_id! > b.model_id! ? 1 : 0,
+    );
+    const targetIds = sorted.map((item) => item.model_id!);
+    await tx`
+      SELECT id
+      FROM public.models
+      WHERE id = ANY(${tx.array(targetIds, "UUID")})
+      ORDER BY id ASC
+      FOR UPDATE
+    `;
+    for (const item of sorted) {
       const [verRow] = await tx<{ next_version: number }[]>`
         SELECT coalesce(max(version), 0) + 1 AS next_version
         FROM public.pricing_catalog
         WHERE model_id = ${item.model_id!}::uuid
       `;
+      const [prevPointsRow] = await tx<
+        { customer_rates_points: ModelPricingRates | string | null }[]
+      >`
+        SELECT customer_rates_points
+        FROM public.pricing_catalog
+        WHERE model_id = ${item.model_id!}::uuid
+          AND effective_from <= now()
+        ORDER BY effective_from DESC, version DESC
+        LIMIT 1
+      `;
+      const existingPoints = parseRates(prevPointsRow?.customer_rates_points ?? null);
       const nextVersion = verRow?.next_version ?? 1;
       await tx`
         INSERT INTO public.pricing_catalog (
@@ -120,7 +143,7 @@ export async function runPricingSyncJob(
           now(),
           ${tx.json(item.proposed_supplier_rates_usd!)},
           ${tx.json(item.proposed_customer_rates_usd!)},
-          NULL,
+          ${existingPoints !== null ? JSON.stringify(existingPoints) : null}::jsonb,
           'SYNC'
         )
       `;

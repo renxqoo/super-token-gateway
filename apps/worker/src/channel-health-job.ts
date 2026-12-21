@@ -1,7 +1,12 @@
 import type { QuotaGuard } from "@gateway/billing";
 import { fastUuidV7, type ChannelRoutingPolicy, type ChannelSoftBudgetWindow } from "@gateway/db";
 import { resolveChannelProvider } from "@gateway/providers";
-import { createTransport, decryptWithKeyring, type EncryptionKeyring } from "@gateway/runtime";
+import {
+  createTransport,
+  decryptWithKeyring,
+  safeFetch,
+  type EncryptionKeyring,
+} from "@gateway/runtime";
 import type { SQL } from "bun";
 
 export type ConfigInvalidator = (reason: string) => Promise<void>;
@@ -124,6 +129,7 @@ export async function probeCooledDownKeys(
     WHERE k.enabled = true
       AND c.enabled = true
       AND k.cooldown_until IS NOT NULL
+      AND k.cooldown_until <= now()
     ORDER BY k.cooldown_until ASC, k.id ASC
     LIMIT 64
   `;
@@ -140,6 +146,7 @@ export async function probeCooledDownKeys(
       const cooldownMs = Date.parse(row.cooldown_until);
       const expired = Number.isFinite(cooldownMs) && cooldownMs <= nowMs;
       let recovered = false;
+      let decryptFailed = false;
 
       if (options.keyring) {
         let secret: string | null = null;
@@ -149,59 +156,72 @@ export async function probeCooledDownKeys(
             options.keyring,
             `channel_key:${row.channel_id}:${row.key_id}`,
           );
-        } catch {
-          secret = null;
+        } catch (error) {
+          decryptFailed = true;
+          console.error(
+            JSON.stringify({
+              service: "worker",
+              event: "channel_key_decrypt_failed",
+              channel_id: row.channel_id,
+              key_id: row.key_id,
+              error: error instanceof Error ? error.message : String(error),
+            }),
+          );
         }
-        const target =
-          secret !== null
-            ? buildProbeTarget(
-                row.provider_preset,
-                row.base_url,
-                parsePolicy(row.routing_policy),
-                secret,
-              )
-            : null;
-        if (target) {
-          keysProbed += 1;
-          const controller = new AbortController();
-          const timer = setTimeout(() => controller.abort(new Error("probe_timeout")), timeoutMs);
-          timer.unref();
-          try {
-            const result = await transport.fetchFast(
-              target.url,
-              {
-                method: "GET",
-                headers: target.headers,
-                signal: controller.signal,
-                dispatchDeadline: performance.now() + timeoutMs,
-              },
-              options.allowPrivateUpstream ?? false,
-              options.privateUpstreamCidrs ?? [],
-            );
-            const status = result.fast ? result.status : result.response.status;
-            if (!result.fast) {
-              void result.response.body?.cancel().catch(() => undefined);
+        if (!decryptFailed) {
+          const target =
+            secret !== null
+              ? buildProbeTarget(
+                  row.provider_preset,
+                  row.base_url,
+                  parsePolicy(row.routing_policy),
+                  secret,
+                )
+              : null;
+          if (target) {
+            keysProbed += 1;
+            const controller = new AbortController();
+            const timer = setTimeout(() => controller.abort(new Error("probe_timeout")), timeoutMs);
+            timer.unref();
+            try {
+              const result = await transport.fetchFast(
+                target.url,
+                {
+                  method: "GET",
+                  headers: target.headers,
+                  signal: controller.signal,
+                  dispatchDeadline: performance.now() + timeoutMs,
+                },
+                options.allowPrivateUpstream ?? false,
+                options.privateUpstreamCidrs ?? [],
+              );
+              const status = result.fast ? result.status : result.response.status;
+              if (!result.fast) {
+                void result.response.body?.cancel().catch(() => undefined);
+              }
+              recovered = status >= 200 && status < 300;
+            } catch {
+              recovered = false;
+            } finally {
+              clearTimeout(timer);
             }
-            recovered = status >= 200 && status < 300;
-          } catch {
-            recovered = false;
-          } finally {
-            clearTimeout(timer);
+          } else {
+            recovered = expired;
           }
-        } else {
-          recovered = expired;
         }
       } else {
         recovered = expired;
       }
 
-      if (recovered) {
-        await db`
+      if (recovered && !decryptFailed) {
+        const updated = await db<{ id: string }[]>`
           UPDATE public.channel_keys
           SET cooldown_until = NULL, consecutive_failures = 0, last_error_code = NULL
           WHERE id = ${row.key_id}::uuid
+            AND cooldown_until = ${row.cooldown_until}::timestamptz
+          RETURNING id
         `;
-        keysRecovered += 1;
+        if (updated.length > 0) keysRecovered += 1;
       }
     }
   } finally {
@@ -217,14 +237,31 @@ export async function probeCooledDownKeys(
 async function sendSoftBudgetAlert(
   webhookUrl: string,
   payload: Record<string, unknown>,
-  fetchImpl: typeof fetch,
+  options: {
+    readonly allowPrivate: boolean;
+    readonly privateCidrs: readonly string[];
+    readonly fetchImpl?: typeof fetch | undefined;
+  },
 ): Promise<void> {
-  await fetchImpl(webhookUrl, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify(payload),
-    signal: AbortSignal.timeout(5_000),
-  })
+  let parsedUrl: URL;
+  try {
+    parsedUrl = new URL(webhookUrl);
+  } catch {
+    return;
+  }
+  const send = options.fetchImpl;
+  await safeFetch(
+    parsedUrl,
+    {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(5_000),
+    },
+    options.allowPrivate,
+    options.privateCidrs,
+    send ? (url, init) => send(url, init) : fetch,
+  )
     .then((res) => res.body?.cancel().catch(() => undefined))
     .catch(() => undefined);
 }
@@ -307,7 +344,11 @@ export async function checkChannelSoftBudgets(
           soft_budget_usd_atoms: budget.toString(),
           occurred_at: now.toISOString(),
         },
-        options.fetchImpl ?? fetch,
+        {
+          allowPrivate: options.allowPrivateUpstream ?? false,
+          privateCidrs: options.privateUpstreamCidrs ?? [],
+          fetchImpl: options.fetchImpl,
+        },
       );
     }
   }

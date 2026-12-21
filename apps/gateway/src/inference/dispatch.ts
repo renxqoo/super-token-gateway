@@ -96,6 +96,7 @@ export async function dispatchInference(input: {
   let lastError: AttemptRetrySignal | null = null;
 
   for (let i = 0; i < candidates.length; i++) {
+    if (accounting.isFinalized) break;
     const candidate = candidates[i]!;
     if (ctx.clientSignal.aborted) {
       await accounting.releaseOnFailure({
@@ -116,7 +117,10 @@ export async function dispatchInference(input: {
     }, timeoutMs);
     attemptTimer.unref();
     const onClientAbort = () => attemptController.abort(ctx.clientSignal.reason);
+    const onDrainAbort = () => attemptController.abort(ctx.drainSignal.reason);
     ctx.clientSignal.addEventListener("abort", onClientAbort, { once: true });
+    ctx.drainSignal.addEventListener("abort", onDrainAbort, { once: true });
+    if (ctx.drainSignal.aborted) onDrainAbort();
 
     try {
       const outboundBody = stripRoutingExtensions(
@@ -260,6 +264,7 @@ export async function dispatchInference(input: {
       if (decoded.isStream && isSseContentType(upstreamContentType)) {
         clearTimeout(attemptTimer);
         ctx.clientSignal.removeEventListener("abort", onClientAbort);
+        ctx.drainSignal.removeEventListener("abort", onDrainAbort);
         const streamRes = await handleStreamResponse({
           deps,
           ctx,
@@ -271,6 +276,9 @@ export async function dispatchInference(input: {
           attemptStartedAtMs,
         });
         if (streamRes.kind === "response") return streamRes.response;
+        if (accounting.isFinalized) {
+          throw new GatewayError(streamRes.status, streamRes.code, streamRes.message);
+        }
         applyRetryHealthEffects(deps, candidate, streamRes);
         lastError = streamRes;
         continue;
@@ -290,9 +298,13 @@ export async function dispatchInference(input: {
         attemptSignal: attemptController.signal,
       });
       if (unaryRes.kind === "response") return unaryRes.response;
+      if (accounting.isFinalized) {
+        throw new GatewayError(unaryRes.status, unaryRes.code, unaryRes.message);
+      }
       applyRetryHealthEffects(deps, candidate, unaryRes);
       lastError = unaryRes;
     } catch (error) {
+      if (accounting.isFinalized) throw error;
       if (ctx.clientSignal.aborted) {
         await accounting.releaseOnFailure({
           candidate,
@@ -321,6 +333,7 @@ export async function dispatchInference(input: {
     } finally {
       clearTimeout(attemptTimer);
       ctx.clientSignal.removeEventListener("abort", onClientAbort);
+      ctx.drainSignal.removeEventListener("abort", onDrainAbort);
     }
   }
 

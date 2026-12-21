@@ -3,6 +3,7 @@ import {
   clampOutputForBudget,
   computeBundleCostAtoms,
   estimateMaxCostAtoms,
+  estimateMaxCostAtomsForBundles,
   getCustomerRateBundle,
   getPriceDigest,
   getSupplierRateBundle,
@@ -105,10 +106,32 @@ describe("Gateway exact dual-currency pricing and budget clamping", () => {
     expect(digest1.length).toBe(64);
   });
 
-  test("estimateMaxCostAtoms uses worst-case reasoning rate when higher than standard output rate", () => {
+  test("H6: estimateMaxCostAtoms accounts for worst-case 2x 1h cache write rate and reasoning rate", () => {
     const usdBundle = getCustomerRateBundle(claudePricing, "USD", 1_000n);
     const maxEst = estimateMaxCostAtoms(usdBundle, 1_000, 1_000);
-    expect(maxEst).toBe(4_000_000n + 25_000_000n);
+    expect(maxEst).toBe(8_000_000n + 25_000_000n);
+
+    const standardBundle = getCustomerRateBundle(explicitPointsPricing, "USD", 1_000n);
+    expect(estimateMaxCostAtoms(standardBundle, 1_000, 1_000)).toBe(2_000_000n + 4_000_000n);
+  });
+
+  test("C3: multi-bundle estimation and budget clamping covers most expensive candidate model", () => {
+    const cheapBundle = getCustomerRateBundle(explicitPointsPricing, "USD", 1_000n);
+    const expensiveBundle = getCustomerRateBundle(claudePricing, "USD", 1_000n);
+    const maxAcross = estimateMaxCostAtomsForBundles([cheapBundle, expensiveBundle], 1_000, 1_000);
+    expect(maxAcross).toBe(33_000_000n);
+
+    const clamped = clampOutputForBudget({
+      bundles: [cheapBundle, expensiveBundle],
+      estimatedInputTokens: 1_000,
+      requestedOutputBound: 1_000,
+      availableBudgetAtoms: 13_000_000n,
+      minClampedOutputTokens: 16,
+    });
+    expect(clamped.affordable).toBe(true);
+    expect(clamped.clamped).toBe(true);
+    expect(clamped.outputBound).toBe(200);
+    expect(clamped.maxEstAtoms).toBeLessThanOrEqual(13_000_000n);
   });
 
   test("clampOutputForBudget clamps max output tokens to fit tight budget and rejects unaffordable requests", () => {

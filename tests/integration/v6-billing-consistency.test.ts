@@ -22,49 +22,19 @@ import {
   type ReserveRequest,
   type SettlementItem,
 } from "@gateway/billing";
-import { createDbPool, fastUuidV7, migrateDatabase, prepareUsageChargesMonth } from "@gateway/db";
+import { fastUuidV7, prepareUsageChargesMonth } from "@gateway/db";
 import type { SettlementCurrency } from "@gateway/kernel";
 import type { SQL } from "bun";
-import { once } from "node:events";
-import { appendFile, mkdtemp, rm } from "node:fs/promises";
-import { createServer } from "node:net";
-import { join } from "node:path";
+import {
+  addUtcMonths,
+  findFreePort,
+  seedBillingOrg,
+  seedBillingPlan,
+  startIsolatedPgRedis,
+  waitFor,
+} from "./v6-test-infra.ts";
 
-const PG_BIN = process.env.PG_TOOLS_DIRECTORY ?? "/opt/homebrew/opt/postgresql@17/bin";
-const REDIS_BIN = process.env.DURABILITY_REDIS_SERVER ?? "/opt/homebrew/opt/redis/bin/redis-server";
-const PG_USER = "v6_billing_pg";
-const TEST_DB_NAME = "stg_v6_billing_consistency";
-
-async function findFreePort(): Promise<number> {
-  const srv = createServer();
-  srv.listen(0, "127.0.0.1");
-  await once(srv, "listening");
-  const addr = srv.address();
-  if (!addr || typeof addr !== "object") throw new Error("Failed to allocate port");
-  await new Promise<void>((r) => srv.close(() => r()));
-  return addr.port;
-}
-
-async function runBin(binPath: string, args: string[]): Promise<string> {
-  const proc = Bun.spawn([binPath, ...args], { stdout: "pipe", stderr: "pipe" });
-  const [code, out, err] = await Promise.all([
-    proc.exited,
-    new Response(proc.stdout).text(),
-    new Response(proc.stderr).text(),
-  ]);
-  if (code !== 0) throw new Error(`${binPath} exited ${code}: ${out}\n${err}`);
-  return out;
-}
-
-function addUtcMonths(month: string, offset: number): string {
-  const [y, m] = month.split("-").map(Number);
-  const d = new Date(Date.UTC(y!, m! - 1 + offset, 1));
-  return `${String(d.getUTCFullYear()).padStart(4, "0")}-${String(d.getUTCMonth() + 1).padStart(2, "0")}`;
-}
-
-let tempDir = "";
-let pgDataDir = "";
-let redisProc: ReturnType<typeof Bun.spawn> | null = null;
+let infra: Awaited<ReturnType<typeof startIsolatedPgRedis>> | null = null;
 let db!: SQL;
 let redis!: QuotaGuard;
 let modelId = "";
@@ -121,64 +91,20 @@ async function assertConserved() {
   expect(report.ok).toBe(true);
 }
 
-async function createOrgFixture(
+const createOrgFixture = (
   currency: SettlementCurrency,
   opts?: { spendLimitAtoms?: bigint; spendLimitWindow?: "DAILY" | "MONTHLY" | "LIFETIME" },
-) {
-  const n = ++orgSeq;
-  const [orgId, keyId] = [fastUuidV7(), fastUuidV7()];
-  await db`INSERT INTO public.organizations (id, slug, name, settlement_currency, referral_code) VALUES (${orgId}::uuid, ${`org-${n}`}, ${`Org ${n}`}, ${currency}, ${`ref-${n}-${orgId.slice(-6)}`})`;
-  await db`INSERT INTO public.wallets (organization_id, currency) VALUES (${orgId}::uuid, ${currency})`;
-  await db`INSERT INTO public.api_keys (id, organization_id, name, key_prefix, key_hash, spend_limit_atoms, spend_limit_window) VALUES (${keyId}::uuid, ${orgId}::uuid, ${`Key ${n}`}, ${`sk-${n}`}, ${`hash-${n}-${orgId}`}, ${opts?.spendLimitAtoms?.toString() ?? null}::bigint, ${opts?.spendLimitWindow ?? "LIFETIME"})`;
-  return { orgId, keyId };
-}
-
-async function createPlanFixture(currency: SettlementCurrency, allowanceAtoms: bigint) {
-  const planId = fastUuidV7();
-  await db`INSERT INTO public.plans (id, code, name, currency, billing_cycle, price_fiat_cents, price_fiat_currency, allowance_atoms, reset_interval) VALUES (${planId}::uuid, ${`plan-${planId.slice(-8)}`}, 'Pro', ${currency}, 'MONTHLY', 2000, 'USD', ${allowanceAtoms.toString()}::bigint, 'MONTHLY')`;
-  return planId;
-}
+) => seedBillingOrg(db, ++orgSeq, currency, opts);
+const createPlanFixture = (currency: SettlementCurrency, allowanceAtoms: bigint) =>
+  seedBillingPlan(db, currency, allowanceAtoms);
 
 beforeAll(async () => {
-  tempDir = await mkdtemp("/tmp/stg-v6-billing-");
-  pgDataDir = join(tempDir, "pgdata");
-  const [pgPort, redisPort] = await Promise.all([findFreePort(), findFreePort()]);
-  await runBin(join(PG_BIN, "initdb"), [
-    "-D",
-    pgDataDir,
-    "-U",
-    PG_USER,
-    "-A",
-    "trust",
-    "--encoding=UTF8",
-    "--no-locale",
-  ]);
-  await appendFile(
-    join(pgDataDir, "postgresql.conf"),
-    `\nlisten_addresses = '127.0.0.1'\nunix_socket_directories = '${tempDir}'\nmax_connections = 96\nshared_buffers = 64MB\n`,
-  );
-  await runBin(join(PG_BIN, "pg_ctl"), [
-    "-w",
-    "-t",
-    "15",
-    "-D",
-    pgDataDir,
-    "-l",
-    join(tempDir, "postgres.log"),
-    "-o",
-    `-p ${pgPort}`,
-    "start",
-  ]);
-
-  const adminDb = createDbPool(`postgres://${PG_USER}@127.0.0.1:${pgPort}/postgres`, "migration");
-  try {
-    await adminDb.unsafe(`CREATE DATABASE ${TEST_DB_NAME}`);
-  } finally {
-    await adminDb.close({ timeout: 2 });
-  }
-
-  db = createDbPool(`postgres://${PG_USER}@127.0.0.1:${pgPort}/${TEST_DB_NAME}`, "gateway");
-  await migrateDatabase(db);
+  infra = await startIsolatedPgRedis({
+    prefix: "/tmp/stg-v6-billing-",
+    pgUser: "v6_billing_pg",
+    dbName: "stg_v6_billing_consistency",
+  });
+  db = infra.db;
   const [mRow] = await db<
     { month: string }[]
   >`SELECT to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM') AS month`;
@@ -186,56 +112,16 @@ beforeAll(async () => {
   modelId = fastUuidV7();
   await db`INSERT INTO public.models (id, public_id, display_name, provider_family) VALUES (${modelId}::uuid, 'gpt-test', 'GPT Test', 'openai')`;
 
-  redisProc = Bun.spawn(
-    [
-      REDIS_BIN,
-      "--bind",
-      "127.0.0.1",
-      "--port",
-      String(redisPort),
-      "--save",
-      "",
-      "--appendonly",
-      "no",
-      "--dir",
-      tempDir,
-    ],
-    { stdout: "pipe", stderr: "pipe", env: { ...process.env, LC_ALL: "C", LANG: "C" } },
-  );
-  redis = createRedisQuotaGuard(`redis://127.0.0.1:${redisPort}`, {
+  redis = createRedisQuotaGuard(infra.redisUrl, {
     keyPrefix: "stg_t1",
     defaultGwId: "gw-test",
   });
-  let ready = false;
-  for (let i = 0; i < 40; i++) {
-    if (await redis.ping()) {
-      ready = true;
-      break;
-    }
-    await Bun.sleep(50);
-  }
-  if (!ready) throw new Error("Isolated Redis failed to start");
+  await waitFor(async () => ((await redis.ping()) ? true : null), 3_000);
 });
 
 afterAll(async () => {
   if (redis) await redis.close().catch(() => undefined);
-  if (db) await db.close({ timeout: 2 }).catch(() => undefined);
-  if (redisProc) {
-    redisProc.kill();
-    await redisProc.exited.catch(() => undefined);
-  }
-  if (pgDataDir)
-    await runBin(join(PG_BIN, "pg_ctl"), [
-      "-w",
-      "-t",
-      "15",
-      "-D",
-      pgDataDir,
-      "-m",
-      "immediate",
-      "stop",
-    ]).catch(() => undefined);
-  if (tempDir) await rm(tempDir, { recursive: true, force: true }).catch(() => undefined);
+  if (infra) await infra.stop();
 });
 
 describe("v6 billing consistency (PG 17 + Redis)", () => {
@@ -663,7 +549,15 @@ describe("v6 billing consistency (PG 17 + Redis)", () => {
     }
 
     await Bun.sleep(150);
-    expect((await redis.sweepOrphanHolds()).holdsSwept).toBe(2);
+    expect((await redis.sweepOrphanHolds()).holdsSwept).toBe(1);
+    const spared = await redis.inspectOrgState(orgId);
+    expect([spared?.reservedAtoms, spared?.holdsCount, spared?.inflight]).toEqual([
+      1_400_000n,
+      2,
+      2,
+    ]);
+
+    expect((await redis.sweepOrphanHolds({ deadGraceMs: 100 })).holdsSwept).toBe(1);
     const mid = await redis.inspectOrgState(orgId);
     expect([mid?.reservedAtoms, mid?.holdsCount, mid?.inflight]).toEqual([500_000n, 1, 1]);
 
@@ -794,6 +688,106 @@ describe("v6 billing consistency (PG 17 + Redis)", () => {
     expect(frozenRej.status === "REJECT" && frozenRej.reason).toBe("FROZEN_DEBT");
 
     await reconcileQuotaCache(db, redis);
+    await assertConserved();
+  });
+
+  test("C4 & H8 & M2: guarded reset never resurrects cancelled/upgraded sub, cross-org idempotency/refund returns 409, reconcile filters old buckets", async () => {
+    const [{ orgId: org1, keyId: key1 }, { orgId: org2 }] = await Promise.all([
+      createOrgFixture("USD"),
+      createOrgFixture("USD"),
+    ]);
+    const [planA, planB] = await Promise.all([
+      createPlanFixture("USD", 500n),
+      createPlanFixture("USD", 2_000n),
+    ]);
+    const now = Date.now();
+    const [pStart, pEnd, dueAt, nextAt] = [-3_600_000, 86_400_000, -1_000, 43_200_000].map((d) =>
+      new Date(now + d).toISOString(),
+    );
+    const subAct = (
+      orgId: string,
+      planId: string,
+      allowanceAtoms: bigint,
+      nextAllowanceResetAt: string,
+      idempotencyKey: string,
+      extra?: Partial<Parameters<typeof activateOrResetSubscription>[2]>,
+    ) =>
+      activateOrResetSubscription(db, redis, {
+        organizationId: orgId,
+        planId,
+        allowanceAtoms,
+        periodStart: pStart!,
+        periodEnd: pEnd!,
+        nextAllowanceResetAt,
+        idempotencyKey,
+        ...extra,
+      });
+
+    const sub1 = await subAct(org1, planA, 500n, dueAt!, `c4-act1-${org1}`);
+    await cancelOrExpireSubscription(db, redis, {
+      organizationId: org1,
+      subscriptionId: sub1.subscriptionId,
+      status: "CANCELLED",
+      idempotencyKey: `c4-cancel1-${org1}`,
+    });
+    const staleC = await subAct(org1, planA, 500n, nextAt!, `c4-stale-c-${org1}`, {
+      mode: "RESET",
+      expectedSubscriptionId: sub1.subscriptionId,
+      expectedResetAt: dueAt!,
+    });
+    expect(staleC.applied).toBe(false);
+    expect(
+      await db`SELECT id FROM public.subscriptions WHERE organization_id = ${org1}::uuid AND status = 'ACTIVE'`,
+    ).toHaveLength(0);
+
+    const subOrig = await subAct(org2, planA, 500n, dueAt!, `c4-orig-${org2}`);
+    const subUp = await subAct(org2, planB, 2_000n, nextAt!, `c4-up-${org2}`, { mode: "ACTIVATE" });
+    const staleU = await subAct(org2, planA, 500n, nextAt!, `c4-stale-u-${org2}`, {
+      mode: "RESET",
+      expectedSubscriptionId: subOrig.subscriptionId,
+      expectedResetAt: dueAt!,
+    });
+    expect(staleU.applied).toBe(false);
+    const [cur2] = await db<
+      { id: string; plan_id: string; remaining_atoms: string }[]
+    >`SELECT id, plan_id, remaining_atoms::text FROM public.subscriptions WHERE organization_id = ${org2}::uuid AND status = 'ACTIVE'`;
+    expect([cur2!.id, cur2!.plan_id, cur2!.remaining_atoms]).toEqual([
+      subUp.subscriptionId,
+      planB,
+      "2000",
+    ]);
+
+    const sharedKey = `h8-shared-${org1}`;
+    await topup(org1, 1_000n, sharedKey);
+    await expect(topup(org2, 1_000n, sharedKey)).rejects.toMatchObject({
+      code: "IDEMPOTENCY_KEY_CONFLICT",
+      httpStatus: 409,
+    });
+
+    const [ord1, ord2] = [fastUuidV7(), fastUuidV7()];
+    await db`INSERT INTO public.payment_orders (id, organization_id, kind, provider, external_id, status, fiat_currency, fiat_amount_cents, credit_currency, credit_atoms, bonus_atoms, paid_at) VALUES (${ord1}::uuid, ${org1}::uuid, 'TOPUP', 'stripe', ${`ext-${ord1}`}, 'PAID', 'USD', 500, 'USD', 500, 0, now()), (${ord2}::uuid, ${org1}::uuid, 'TOPUP', 'alipay', ${`ext-${ord2}`}, 'PAID', 'USD', 500, 'USD', 500, 0, now())`;
+    const refCall = (paymentOrderId: string, externalRefundId: string) =>
+      refundOrChargebackOrder(db, redis, {
+        paymentOrderId,
+        provider: "stripe",
+        externalRefundId,
+        kind: "REFUND",
+        fiatCents: 100,
+        creditAtoms: 100n,
+      });
+    await expect(refCall(ord2, `re-prov-${ord2}`)).rejects.toMatchObject({
+      code: "PROVIDER_MISMATCH",
+      httpStatus: 409,
+    });
+    await refCall(ord1, `re-cross-${ord1}`);
+    await expect(refCall(ord2, `re-cross-${ord1}`)).rejects.toMatchObject({
+      code: "IDEMPOTENCY_KEY_CONFLICT",
+      httpStatus: 409,
+    });
+
+    await db`INSERT INTO public.api_key_spend_buckets (api_key_id, window_key, currency, spent_atoms, spend_version) VALUES (${key1}::uuid, '2020-01-01', 'USD', 999, 1)`;
+    await reconcileQuotaCache(db, redis);
+    expect(await redis.inspectKeySpend(key1, "2020-01-01")).toBeNull();
     await assertConserved();
   });
 });
