@@ -1,12 +1,4 @@
-export {
-  isPlainObject,
-  ModelError,
-  object,
-  optionalObject,
-  providerObject,
-  sanitizeHttpErrorStatus,
-  text,
-} from "./errors.ts";
+export { ModelError, object, optionalObject, providerObject, text } from "./errors.ts";
 export { cacheWritePartitionMatches, count, normalizedNumber } from "./numbers.ts";
 export {
   type AttrValue,
@@ -22,7 +14,6 @@ export {
   isConversationalOperation,
   isImageOperation,
   type ModelCapability,
-  modalitiesForOperations,
   modelCapabilities,
   type Operation,
   operations,

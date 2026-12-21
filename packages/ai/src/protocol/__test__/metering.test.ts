@@ -5,9 +5,8 @@ import {
   parseProviderJson,
   stringifyExact,
   StreamTranslator,
-  validateUsageObject,
 } from "../../index.ts";
-import { extractStreamUsage } from "../usage.ts";
+import { extractStreamUsage, validateUsageObject } from "../usage.ts";
 
 test.each([
   ["audio_seconds", "invalid", "invalid_numeric_literal"],

@@ -305,25 +305,13 @@ test("provider architecture eliminates hardcoded vendor enums and channel.kind s
 test("ai entry points export an explicit list in which every name has a production consumer", async () => {
   const testOnlyExports = new Set(
     [
-      "applyBodyTransforms",
-      "backfillMissingReasoningOnToolTurns",
-      "capKnownOutput",
-      "createProviderMediaStream",
-      "estimateTextGeminiInput",
-      "estimateTextInputForProtocol",
-      "estimateTextMessagesInput",
-      "estimateTextResponsesInput",
+      "encodeSSE",
       "extractUsage",
-      "extractUsageAliases",
-      "getProviderStreamFraming",
-      "mergeAdapterOverrides",
       "mergeOverridesForResolved",
-      "observePlaintext",
-      "renderEndpointUrl",
+      "prepareProviderPayload",
+      "requestCharacters",
       "StreamTranslator",
-      "stripCustomToolType",
-      "upstreamProtocolFor",
-      "validateProviderPayload",
+      "TokenizerOutputCapture",
     ].map((name) => `@gateway/ai:${name}`),
   );
   const manifest = (await Bun.file("packages/ai/package.json").json()) as {

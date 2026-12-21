@@ -1,116 +1,87 @@
-import type { UpstreamSemanticErrorKind } from "@gateway/ai";
-import type { RecordInferenceRequest } from "../inference-request-log.ts";
-import type { Operation } from "@gateway/ai/values";
-import type {
-  ApiKeyRecord,
-  ConfigSnapshot,
-  createAsyncTasksRepository,
-  createLedgerEngine,
-  createTokenizerBoundStore,
-  ModelRecord,
-  BillingAccountRecord,
-} from "@gateway/ledger";
-import type { PluginPipelineEngine, WasmRuntimeExecutor } from "@gateway/plugin-engine";
-import type {
-  Lifecycle,
-  SmartRouter,
-  VertexTokens,
-  ClusterCoordinator,
-  createTransport,
-} from "@gateway/runtime";
-import type { ContentfulStatusCode } from "hono/utils/http-status";
+import type { Operation, Usage } from "@gateway/ai/values";
+import type { HoldLease, QuotaGuard, SettlementBatcher } from "@gateway/billing";
+import type { ModerationWebhookClient, PiiGuard } from "@gateway/providers";
+import type { createTransport, Lifecycle, VertexTokens } from "@gateway/runtime";
+import type { SQL } from "bun";
+import type { ApiKeyCache, AuthenticatedApiKey } from "../auth.ts";
 import type { GatewayConfig } from "../config.ts";
-import type { ConsoleAdmissionCheck } from "../console-admission.ts";
-import type { ProxyRuntimeState } from "../proxy-state.ts";
-import type { GatewayMetrics, TraceContext } from "../observability.ts";
-import type { createTraceQueue } from "../trace-queue.ts";
-import type { SnapshotManager } from "../snapshot.ts";
-import type { DeferredIngressIp } from "../public-ingress.ts";
-import type { ChannelHealthCollector } from "../channel-health-collector.ts";
-import type { InferenceRoutingPolicy } from "./routing-policy.ts";
-import type { ProviderRoutingPreferences, StickyAffinityContext } from "./routing-extensions.ts";
+import type { GatewayMetrics } from "../metrics.ts";
+import type { CompiledRateBundle } from "../pricing.ts";
+import type { DispatchCandidate, GatewayRouter, ParsedRoutingRequest } from "../routing.ts";
+import type { CatalogModel, GatewaySnapshot, SnapshotStore } from "../snapshot.ts";
 
-export type InferenceFastHandoff = {
-  preAuth?: {
-    snap: ConfigSnapshot;
-    key: ApiKeyRecord;
-    billingAccount: BillingAccountRecord;
-  };
-  declaredSize?: number | undefined;
-  deferredIngress?: DeferredIngressIp;
+export type GatewayTransport = ReturnType<typeof createTransport>;
+
+export type GatewayDeps = {
+  readonly db: SQL;
+  readonly quotaGuard: QuotaGuard;
+  readonly settlementBatcher: SettlementBatcher;
+  readonly snapshotStore: SnapshotStore;
+  readonly apiKeyCache: ApiKeyCache;
+  readonly router: GatewayRouter;
+  readonly metrics: GatewayMetrics;
+  readonly transport: GatewayTransport;
+  readonly vertexTokens: VertexTokens;
+  readonly lifecycle: Lifecycle;
+  readonly piiGuard: PiiGuard;
+  readonly moderationWebhook: ModerationWebhookClient | null;
+  readonly config: GatewayConfig;
 };
 
-export interface InferenceContext {
-  req: {
-    raw: Request;
-    query(name: string): string | undefined;
-  };
-  json(data: unknown, status?: ContentfulStatusCode, headers?: Record<string, string>): Response;
-}
-
-type LedgerEngine = ReturnType<typeof createLedgerEngine>;
-type AsyncTasksRepo = ReturnType<typeof createAsyncTasksRepository>;
-type Transport = ReturnType<typeof createTransport>;
-
-export type ProxyDependencies = {
-  config: GatewayConfig;
-  tokenizerBounds?: ReturnType<typeof createTokenizerBoundStore>;
-  checkConsoleAdmission: ConsoleAdmissionCheck;
-  snapshot: SnapshotManager;
-  ledger: LedgerEngine;
-  asyncTasks?: AsyncTasksRepo;
-  router: SmartRouter;
-  routeQuarantine?: import("../route-quarantine.ts").RouteQuarantines;
-  cluster: ClusterCoordinator;
-  transport: Transport;
-  vertexTokens: VertexTokens;
-  pluginEngine: PluginPipelineEngine;
-  wasmExecutor: WasmRuntimeExecutor | null;
-  getTokenizerExecutor?: () => WasmRuntimeExecutor | null;
-  lifecycle: Lifecycle;
-  metrics: GatewayMetrics;
-  healthCollector?: ChannelHealthCollector;
-  traceQueue?: ReturnType<typeof createTraceQueue>;
-  recordInferenceRequest?: RecordInferenceRequest;
-  state: ProxyRuntimeState;
-  bodyBufferBudget?: { reserve(bytes: number): () => void };
+export type DecodedInferenceRequest = {
+  readonly requestId: string;
+  readonly operation: Operation;
+  readonly isStream: boolean;
+  readonly clientBody: Record<string, unknown>;
+  readonly multipartEntries?: readonly [string, string | File][] | undefined;
+  readonly rawModel: string;
+  readonly routing: ParsedRoutingRequest;
+  readonly estimatedInputTokens: number;
+  readonly requestedOutputBound: number;
+  readonly requiredOutputTokens: number;
+  readonly startedAtMs: number;
 };
-export type InferenceRequest = {
-  c: InferenceContext;
-  deps: ProxyDependencies;
-  state: ProxyRuntimeState;
-  requestId: string;
-  operation: Operation;
-  trace: TraceContext;
-  requestStart: number;
-  snap: ConfigSnapshot;
-  key: ApiKeyRecord;
-  billingAccount: BillingAccountRecord;
-  model: ModelRecord;
-  clientBody: Record<string, unknown>;
-  multipartEntries: [string, string | File][] | undefined;
-  isMultipartOp: boolean;
-  isStream: boolean;
-  includeChatUsage: boolean;
-  outputBound: number;
-  maxOutputBound: number;
-  initialChars: number | undefined;
-  routing: InferenceRoutingPolicy;
-  firstByteDeadlineMs: number | null;
-  maxStreamDurationMs: number;
-  providerPrefs?: ProviderRoutingPreferences | undefined;
-  explicitProviderPrefs?: ProviderRoutingPreferences | undefined;
-  stickyKey?: string | undefined;
-  stickyAffinity?: StickyAffinityContext | undefined;
-  fallbackModels?: readonly string[] | undefined;
-  routedFromFallback?: boolean | undefined;
-  fallbackReason?: UpstreamSemanticErrorKind | undefined;
-  hasContextWindowFallback?: boolean | undefined;
-  hasContentPolicyFallback?: boolean | undefined;
-  includeUsageCost?: boolean | undefined;
-  identityBody?: Record<string, unknown> | undefined;
-  identityModel?: string | null;
-  appReferer?: string | undefined;
-  appTitle?: string | undefined;
-  requestTags?: readonly string[] | undefined;
+
+export type AdmittedRequest = {
+  readonly lease: HoldLease;
+  readonly effectiveOutputBound: number;
+  readonly maxEstAtoms: bigint;
+  readonly customerBundle: CompiledRateBundle | null;
+  readonly stopRenew: () => void;
+};
+
+export type RequestContext = {
+  readonly requestId: string;
+  readonly apiKey: AuthenticatedApiKey;
+  readonly snapshot: GatewaySnapshot;
+  readonly decoded: DecodedInferenceRequest;
+  readonly primaryModel: CatalogModel;
+  readonly admitted: AdmittedRequest;
+  readonly clientSignal: AbortSignal;
+};
+
+export type AttemptRetrySignal = {
+  readonly kind: "retry";
+  readonly status: number;
+  readonly code: string;
+  readonly message: string;
+  readonly reason: "rate_limit" | "auth_error" | "upstream_5xx" | "network" | "stream_error";
+  readonly retryAfterMs?: number | undefined;
+};
+
+export type AttemptResult =
+  { readonly kind: "response"; readonly response: Response } | AttemptRetrySignal;
+
+export type SettleSuccessInput = {
+  readonly candidate: DispatchCandidate;
+  readonly usage: Usage;
+  readonly latencyMs: number;
+  readonly ttftMs?: number | null | undefined;
+};
+
+export type FailureReleaseInput = {
+  readonly candidate?: DispatchCandidate | undefined;
+  readonly latencyMs: number;
+  readonly errorCode: string;
+  readonly recordErrorCharge?: boolean | undefined;
 };

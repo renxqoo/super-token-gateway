@@ -1,0 +1,148 @@
+import type { PricingSyncSource } from "@gateway/providers";
+import { parseEncryptionKeyring, type EncryptionKeyring } from "@gateway/runtime";
+
+export type WorkerConfig = {
+  readonly databaseUrl: string;
+  readonly redisUrl: string | undefined;
+  readonly redisKeyPrefix: string;
+  readonly port: number;
+  readonly host: string;
+  readonly encryptionKeyring: EncryptionKeyring | null;
+  readonly dbMaxConnections: number;
+  readonly leaderLockKey: number;
+  readonly orphanSweepIntervalMs: number;
+  readonly reconcileIntervalMs: number;
+  readonly rollupIntervalMs: number;
+  readonly billingMaintenanceIntervalMs: number;
+  readonly channelHealthIntervalMs: number;
+  readonly pricingSyncIntervalMs: number;
+  readonly pricingSyncSource: PricingSyncSource | undefined;
+  readonly pricingSyncUrl: string | undefined;
+  readonly pricingSyncMarkupBps: number;
+  readonly partitionRunwayTargetMonths: number;
+  readonly alertWebhookUrl: string | undefined;
+  readonly allowPrivateUpstream: boolean;
+  readonly privateUpstreamCidrs: readonly string[];
+};
+
+function parseIntInRange(
+  raw: string | undefined,
+  fallback: number,
+  min: number,
+  max: number,
+  name: string,
+): number {
+  if (raw === undefined || raw.trim() === "") return fallback;
+  const parsed = Number(raw);
+  if (!Number.isInteger(parsed) || parsed < min || parsed > max) {
+    throw new RangeError(`${name} must be an integer between ${min} and ${max}`);
+  }
+  return parsed;
+}
+
+function parseBool(raw: string | undefined, fallback: boolean): boolean {
+  if (raw === undefined || raw.trim() === "") return fallback;
+  const normalized = raw.trim().toLowerCase();
+  if (normalized === "1" || normalized === "true" || normalized === "yes") return true;
+  if (normalized === "0" || normalized === "false" || normalized === "no") return false;
+  throw new TypeError(`Invalid boolean value: ${raw}`);
+}
+
+function parsePricingSource(raw: string | undefined): PricingSyncSource | undefined {
+  if (!raw || raw.trim() === "") return undefined;
+  const normalized = raw.trim().toLowerCase();
+  if (normalized === "openrouter" || normalized === "litellm") return normalized;
+  throw new TypeError(`Invalid WORKER_PRICING_SYNC_SOURCE: ${raw}`);
+}
+
+function parseCidrs(raw: string | undefined): string[] {
+  if (!raw || raw.trim() === "") return [];
+  return raw
+    .split(",")
+    .map((entry) => entry.trim())
+    .filter((entry) => entry.length > 0);
+}
+
+export function loadWorkerConfig(
+  env: Readonly<Record<string, string | undefined>> = process.env,
+): WorkerConfig {
+  const databaseUrl = env.DATABASE_URL?.trim();
+  if (!databaseUrl) {
+    throw new Error("DATABASE_URL is required");
+  }
+  const rawKeys = env.ENCRYPTION_KEYS?.trim();
+  const portRaw = env.PORT ?? env.WORKER_HEALTH_PORT;
+  const hostRaw = env.HOST ?? env.WORKER_HEALTH_HOST;
+
+  return {
+    databaseUrl,
+    redisUrl: env.REDIS_URL?.trim() || undefined,
+    redisKeyPrefix: env.REDIS_KEY_PREFIX?.trim() || "stg",
+    port: parseIntInRange(portRaw, 8082, 0, 65535, "PORT"),
+    host: hostRaw?.trim() || "0.0.0.0",
+    encryptionKeyring: rawKeys ? parseEncryptionKeyring(rawKeys) : null,
+    dbMaxConnections: parseIntInRange(env.WORKER_DB_MAX, 4, 2, 4, "WORKER_DB_MAX"),
+    leaderLockKey: parseIntInRange(
+      env.WORKER_LEADER_LOCK_KEY,
+      88421001,
+      1,
+      2_147_483_647,
+      "WORKER_LEADER_LOCK_KEY",
+    ),
+    orphanSweepIntervalMs: parseIntInRange(
+      env.WORKER_ORPHAN_SWEEP_MS,
+      30_000,
+      500,
+      300_000,
+      "WORKER_ORPHAN_SWEEP_MS",
+    ),
+    reconcileIntervalMs: parseIntInRange(
+      env.WORKER_RECONCILE_MS,
+      60_000,
+      1_000,
+      600_000,
+      "WORKER_RECONCILE_MS",
+    ),
+    rollupIntervalMs: parseIntInRange(env.WORKER_ROLLUP_MS, 1_000, 100, 60_000, "WORKER_ROLLUP_MS"),
+    billingMaintenanceIntervalMs: parseIntInRange(
+      env.WORKER_BILLING_MAINTENANCE_MS,
+      60_000,
+      1_000,
+      3_600_000,
+      "WORKER_BILLING_MAINTENANCE_MS",
+    ),
+    channelHealthIntervalMs: parseIntInRange(
+      env.WORKER_CHANNEL_HEALTH_MS,
+      30_000,
+      1_000,
+      300_000,
+      "WORKER_CHANNEL_HEALTH_MS",
+    ),
+    pricingSyncIntervalMs: parseIntInRange(
+      env.WORKER_PRICING_SYNC_MS,
+      0,
+      0,
+      86_400_000,
+      "WORKER_PRICING_SYNC_MS",
+    ),
+    pricingSyncSource: parsePricingSource(env.WORKER_PRICING_SYNC_SOURCE),
+    pricingSyncUrl: env.WORKER_PRICING_SYNC_URL?.trim() || undefined,
+    pricingSyncMarkupBps: parseIntInRange(
+      env.WORKER_PRICING_SYNC_MARKUP_BPS,
+      0,
+      0,
+      1_000_000,
+      "WORKER_PRICING_SYNC_MARKUP_BPS",
+    ),
+    partitionRunwayTargetMonths: parseIntInRange(
+      env.WORKER_PARTITION_RUNWAY_MONTHS,
+      3,
+      1,
+      12,
+      "WORKER_PARTITION_RUNWAY_MONTHS",
+    ),
+    alertWebhookUrl: env.ALERT_WEBHOOK_URL?.trim() || undefined,
+    allowPrivateUpstream: parseBool(env.ALLOW_PRIVATE_UPSTREAM, false),
+    privateUpstreamCidrs: parseCidrs(env.PRIVATE_UPSTREAM_CIDRS),
+  };
+}

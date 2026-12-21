@@ -1,9 +1,9 @@
 import { expect, test } from "bun:test";
 import type { Operation } from "../values/vocabulary.ts";
+import { mergeAdapterOverrides } from "../provider/declarative.ts";
 import {
   type DeclarativeProviderConfig,
   createProviderRelayStream,
-  mergeAdapterOverrides,
   type SSEEvent,
   UpstreamStreamError,
 } from "../index.ts";

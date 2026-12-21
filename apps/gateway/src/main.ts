@@ -1,59 +1,27 @@
-import { maybeRunGatewayTool } from "./cli-tools.ts";
-import { loadConfigFromEnv } from "./config.ts";
-import { createGatewayRuntime } from "./app.ts";
+import { createDbPool } from "@gateway/db";
+import { createGatewayApp } from "./app.ts";
+import { loadGatewayConfig } from "./config.ts";
 
-if (await maybeRunGatewayTool(process.argv.slice(2))) {
-  process.exit(0);
-}
+const config = loadGatewayConfig();
+const db = createDbPool(config.databaseUrl, "gateway", { max: config.dbMaxConnections });
+const gateway = createGatewayApp({ db, config });
 
-const config = loadConfigFromEnv();
-const runtime = createGatewayRuntime({ config });
-await runtime.start();
+await gateway.start();
 
-const publicIdleTimeout = 120;
-const publicServer = Bun.serve({
+const server = Bun.serve({
   hostname: config.host,
   port: config.port,
-  idleTimeout: publicIdleTimeout,
-  ...(config.reusePort ? { reusePort: true } : {}),
-  fetch(req, server) {
-    const socket = { server, idleTimeoutSeconds: publicIdleTimeout };
-    if (config.ingressIp) {
-      return runtime.fetchPublic(req, server.requestIP(req)?.address, socket);
-    }
-    return runtime.fetchPublic(
-      req,
-      { getPeerAddress: () => server.requestIP(req)?.address },
-      socket,
-    );
-  },
-});
-
-const internalServer = Bun.serve({
-  hostname: config.internalHost,
-  port: config.internalPort,
-  idleTimeout: 60,
-  fetch(req) {
-    if (req.method === "GET" && new URL(req.url).pathname === "/metrics") {
-      return runtime.metricsResponse();
-    }
-    if (!runtime.lifecycle.accepting) {
-      return Response.json(
-        { error: { code: "overloaded", message: "Gateway is draining" } },
-        { status: 503 },
-      );
-    }
-    return runtime.lifecycle.track(Promise.resolve(runtime.internalApp.fetch(req)));
-  },
+  fetch: gateway.app.fetch,
+  idleTimeout: 120,
 });
 
 console.log(
   JSON.stringify({
     service: "gateway",
-    mode: config.mode,
-    public_port: publicServer.port,
-    internal_port: internalServer.port,
-    epoch: runtime.snapshot.get().epoch,
+    instance_id: config.instanceId,
+    host: config.host,
+    port: server.port,
+    redis_enabled: Boolean(config.redisUrl),
   }),
 );
 
@@ -61,10 +29,9 @@ let shuttingDown = false;
 async function shutdown(): Promise<void> {
   if (shuttingDown) return;
   shuttingDown = true;
-  runtime.lifecycle.accepting = false;
-  const listeners = [publicServer.stop(), internalServer.stop()];
-  await runtime.close(10_000);
-  await Promise.all(listeners);
+  await server.stop();
+  await gateway.close();
+  await db.close({ timeout: 5 });
   process.exit(0);
 }
 

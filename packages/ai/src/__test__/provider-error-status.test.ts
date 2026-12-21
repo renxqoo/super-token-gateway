@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { providerErrorStatus } from "../index.ts";
+import { providerErrorStatus } from "../provider/declarative.ts";
 
 test.each([
   ["client_error", 400],

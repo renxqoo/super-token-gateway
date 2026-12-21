@@ -6,13 +6,15 @@ import {
   bindingPartitionsCacheWrites,
   bindingUsesSharedConversion,
   compileProviderBinding,
-  estimateTokensFromChars,
-  hasAdaptedStreamContent,
+} from "../binding.ts";
+import { estimateTokensFromChars } from "../protocol/characters.ts";
+import { hasAdaptedStreamContent } from "../protocol/sse.ts";
+import {
   parseGeminiActionPath,
   parseGeminiCountTokensModel,
   type DeclarativeProvider,
 } from "../index.ts";
-import { isImageOperation, modalitiesForOperations } from "../values/index.ts";
+import { isImageOperation, modalitiesForOperations } from "../values/vocabulary.ts";
 
 function makeDeclarativeProvider(
   overrides: Partial<DeclarativeProvider["config"]> = {},

@@ -1,188 +1,182 @@
-import type { SQL } from "bun";
+import type { QuotaGuard } from "@gateway/billing";
 import {
-  createAsyncTasksRepository,
-  createChannelHealthStore,
-  createGatewayConfigNodeRepository,
-  createLedgerEngine,
-  createSupplierAccountingRepository,
-  createSupplierReceiptInbox,
-  prepareLedgerMonth,
-} from "@gateway/ledger";
-import { createReconciliationPoller } from "./reconciliation-poll.ts";
+  checkDbReadiness,
+  getPartitionRunwayMonths,
+  releaseAdvisorySessionLock,
+  tryAdvisorySessionLock,
+} from "@gateway/db";
+import type { PricingSyncSource } from "@gateway/providers";
+import type { EncryptionKeyring } from "@gateway/runtime";
+import { RedisClient, type SQL } from "bun";
+import { runBillingMaintenance } from "./billing-maintenance-job.ts";
+import { runChannelHealthJob, type ConfigInvalidator } from "./channel-health-job.ts";
+import { runOrphanHoldsSweep } from "./orphan-holds-job.ts";
+import { runPricingSyncJob } from "./pricing-sync-job.ts";
+import { runRollupsRefresh } from "./rollups-job.ts";
 
-type WorkerTickStats = {
-  is_leader: boolean;
-  swept_holds: number;
-  swept_leases: number;
-  expired_wallets: number;
-  collected_debts: number;
-  rebalanced_accounts: number;
-  delivered_outbox_events: number;
-  prepared_months: string[];
+export type WorkerRunnerOptions = {
+  readonly db: SQL;
+  readonly quotaGuard?: QuotaGuard | null | undefined;
+  readonly redisUrl?: string | undefined;
+  readonly redisKeyPrefix?: string | undefined;
+  readonly keyring?: EncryptionKeyring | null | undefined;
+  readonly leaderLockKey?: number | undefined;
+  readonly orphanSweepIntervalMs?: number | undefined;
+  readonly reconcileIntervalMs?: number | undefined;
+  readonly rollupIntervalMs?: number | undefined;
+  readonly billingMaintenanceIntervalMs?: number | undefined;
+  readonly channelHealthIntervalMs?: number | undefined;
+  readonly pricingSyncIntervalMs?: number | undefined;
+  readonly pricingSyncSource?: PricingSyncSource | undefined;
+  readonly pricingSyncUrl?: string | undefined;
+  readonly pricingSyncMarkupBps?: number | undefined;
+  readonly partitionRunwayTargetMonths?: number | undefined;
+  readonly alertWebhookUrl?: string | undefined;
+  readonly allowPrivateUpstream?: boolean | undefined;
+  readonly privateUpstreamCidrs?: readonly string[] | undefined;
+  readonly fetchImpl?: typeof fetch | undefined;
 };
 
-type WorkerRunnerOptions = {
-  db: SQL;
-  sweepIntervalMs?: number;
-  maintenanceIntervalMs?: number;
-  outboxIntervalMs?: number;
-  partitionIntervalMs?: number;
-  monitorIntervalMs?: number;
-  businessWebhookUrl?: string;
-  businessWebhookToken?: string;
-  outboxConsumerName?: string;
-  leaseKey?: number;
-  fetchImpl?: typeof fetch;
-  supplierPoll?: {
-    env: Record<string, string | undefined>;
-    transport: Parameters<typeof import("@gateway/runtime").fetchSupplierAccountingBody>[0];
+export type WorkerTickResult = {
+  readonly isLeader: boolean;
+  readonly holdsSwept: number;
+  readonly rollupRowsProcessed: number;
+  readonly expiredGrants: number;
+  readonly expiredSubscriptions: number;
+  readonly resetSubscriptions: number;
+  readonly partitionRunwayMonths: number;
+  readonly keysRecovered: number;
+  readonly channelsAutoDisabled: number;
+  readonly pricingModelsUpdated: number;
+};
+
+export type WorkerRunner = {
+  isLeader(): boolean;
+  status(): {
+    leader: boolean;
+    partition_runway_months: number;
+    last_rollup_at: string | null;
+    last_sweep_at: string | null;
+    last_maintenance_at: string | null;
   };
-  healthDb?: SQL;
-  probeChannels?: (signal: AbortSignal) => Promise<number>;
-  probeIntervalMs?: number;
-  channelHealthRetentionDays?: number;
+  metrics(): string;
+  runOnce(options?: {
+    readonly includePricingSync?: boolean | undefined;
+  }): Promise<WorkerTickResult>;
+  start(): Promise<void>;
+  stop(): Promise<void>;
 };
 
-function currentAndNextMonths(now = new Date()): [string, string] {
-  const fmt = (d: Date) => `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, "0")}`;
-  const current = fmt(now);
-  const nextDate = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1));
-  return [current, fmt(nextDate)];
-}
-
-export function createWorkerRunner(options: WorkerRunnerOptions) {
-  const db = options.db;
-  const ledger = createLedgerEngine(db, { enableLeases: false });
-  const asyncTasks = createAsyncTasksRepository(db);
-  const configNodes = createGatewayConfigNodeRepository(db);
-  const channelHealth = createChannelHealthStore(options.healthDb ?? db);
-  const healthRetentionDays = options.channelHealthRetentionDays ?? 30;
-  const leaseKey = options.leaseKey ?? 81442599;
-  const consumerName = options.outboxConsumerName ?? "business_webhook";
-  const fetchImpl = options.fetchImpl ?? fetch;
-  const reconciliationInterval = Number(process.env.WORKER_RECONCILIATION_MS ?? 5000);
-  const reconciliationBatch = Number(process.env.WORKER_RECONCILIATION_BATCH ?? 16);
-  if (
-    ![reconciliationInterval, reconciliationBatch].every(
-      (value) => Number.isSafeInteger(value) && value > 0,
-    )
-  )
-    throw new Error("Worker reconciliation interval and batch must be positive integers");
+export function createWorkerRunner(options: WorkerRunnerOptions): WorkerRunner {
+  const { db } = options;
+  const quotaGuard = options.quotaGuard ?? null;
+  const redisKeyPrefix = options.redisKeyPrefix ?? "stg";
+  const leaderLockKey = options.leaderLockKey ?? 88421001;
+  const targetRunway = options.partitionRunwayTargetMonths ?? 3;
 
   let reservedConn: Awaited<ReturnType<SQL["reserve"]>> | null = null;
   let hasLeadership = false;
-  let leadershipProbe: AbortController | undefined;
-  let activeProbe: Promise<void> | undefined;
   let running = false;
   let stopped = false;
+  let leadershipCheck: Promise<boolean> | null = null;
+  let pubClient: RedisClient | null = null;
+
   const timers: ReturnType<typeof setInterval>[] = [];
   const lanes = {
-    ledger: Promise.resolve(),
-    outbox: Promise.resolve(),
-    monitoring: Promise.resolve(),
-    reconciliation: Promise.resolve(),
-    supplierPolling: Promise.resolve(),
-    probing: Promise.resolve(),
+    rollups: Promise.resolve(),
+    holds: Promise.resolve(),
+    maintenance: Promise.resolve(),
+    health: Promise.resolve(),
+    pricing: Promise.resolve(),
   };
-  let leadershipCheck: Promise<boolean> | null = null;
-  let lastSuccessfulSweep: string | null = null;
-  let lastSuccessfulDelivery: string | null = null;
-  let lastOperationsSample = 0;
-  let operationsSample: Record<string, number> = {};
-  let deliveryFailures = 0;
-  let sweptHoldsTotal = 0;
-  let sweptLeasesTotal = 0;
-  let reconciledReceiptsTotal = 0;
-  let reconciledWaiversTotal = 0;
-  let reconciliationLookupsTotal = 0;
-  let reconciliationImportsTotal = 0;
-  let probedChannelsTotal = 0;
-  let prunedHealthRowsTotal = 0;
-  let reconciliationStop = new AbortController();
-  const supplierInbox = createSupplierReceiptInbox(db, ledger);
-  const accounting = createSupplierAccountingRepository(db);
-  let receiptPoller = createReconciliationPoller(
-    ledger,
-    accounting,
-    supplierInbox,
-    options.supplierPoll?.env,
-    options.supplierPoll?.transport,
-  );
 
-  async function pollEvidence() {
-    const { requested, imported } = await receiptPoller
-      .run(reconciliationBatch, reconciliationStop.signal)
-      .catch((error: unknown) => {
-        console.error(
-          JSON.stringify({
-            event: "reconciliation_poll_failed",
-            message: error instanceof Error ? error.name : "unknown",
-          }),
-        );
-        return { requested: 0, imported: 0 };
-      });
-    reconciliationLookupsTotal += requested;
-    reconciliationImportsTotal += imported;
-  }
+  let partitionRunwayMonths = 0;
+  let orphanHoldsSweptTotal = 0;
+  let rollupRowsProcessedTotal = 0;
+  let expiredGrantsTotal = 0;
+  let softBudgetDisablesTotal = 0;
+  let recoveredKeysTotal = 0;
+  let pricingSyncUpdatesTotal = 0;
+  let lastRollupAt: string | null = null;
+  let lastSweepAt: string | null = null;
+  let lastMaintenanceAt: string | null = null;
 
-  async function reconcileEvidence() {
-    await supplierInbox.apply(reconciliationBatch, reconciliationStop.signal);
-    if (reconciliationStop.signal.aborted) return;
-    const { receipts, waivers } = await ledger.processReconciliation(reconciliationBatch);
-    reconciledReceiptsTotal += receipts;
-    reconciledWaiversTotal += waivers;
-  }
-
-  function ensureLeadership(): Promise<boolean> {
-    leadershipCheck ??= checkLeadership().finally(() => {
-      leadershipCheck = null;
-    });
-    return leadershipCheck;
-  }
-
-  function revokeLeadership(): void {
-    hasLeadership = false;
-    leadershipProbe?.abort();
-    leadershipProbe = undefined;
-  }
+  const invalidateConfig: ConfigInvalidator = async (reason) => {
+    let epoch = 0;
+    if (quotaGuard) {
+      epoch = await quotaGuard.publishConfigEpoch().catch(() => 0);
+    }
+    if (!options.redisUrl) return;
+    try {
+      if (!pubClient) {
+        pubClient = new RedisClient(options.redisUrl, {
+          connectionTimeout: 2000,
+          autoReconnect: true,
+          maxRetries: 2,
+        });
+      }
+      if (!pubClient.connected) {
+        await pubClient.connect();
+      }
+      await pubClient.send("PUBLISH", [
+        `${redisKeyPrefix}:config:invalidate`,
+        JSON.stringify({ epoch, reason, at: Date.now() }),
+      ]);
+    } catch {
+      void 0;
+    }
+  };
 
   async function checkLeadership(): Promise<boolean> {
     if (stopped) return false;
     if (hasLeadership && reservedConn) {
       try {
-        const [lock] = await reservedConn`SELECT NOT pg_is_in_recovery() AND EXISTS (
-          SELECT FROM pg_locks WHERE locktype = 'advisory' AND pid = pg_backend_pid()
-            AND objsubid = 1 AND ((classid::bigint << 32) | objid::bigint) = ${leaseKey}
-            AND mode = 'ExclusiveLock' AND granted
-        ) AS held`;
+        const [lock] = await reservedConn<{ held: boolean }[]>`
+          SELECT NOT pg_is_in_recovery() AND EXISTS (
+            SELECT 1
+            FROM pg_locks
+            WHERE locktype = 'advisory'
+              AND pid = pg_backend_pid()
+              AND objsubid = 1
+              AND ((classid::bigint << 32) | objid::bigint) = ${leaderLockKey}
+              AND mode = 'ExclusiveLock'
+              AND granted
+          ) AS held
+        `;
         if (lock?.held) return true;
-        throw new Error("Worker session no longer owns the ledger lock");
       } catch {
-        revokeLeadership();
-        try {
-          reservedConn.release();
-        } catch {
-          void 0;
-        }
-        reservedConn = null;
+        void 0;
       }
+      hasLeadership = false;
+      try {
+        reservedConn.release();
+      } catch {
+        void 0;
+      }
+      reservedConn = null;
     }
+
     try {
       if (!reservedConn) {
         reservedConn = await db.reserve();
       }
-      const rows = await reservedConn`SELECT CASE WHEN NOT pg_is_in_recovery()
-        AND current_setting('transaction_read_only') = 'off'
-        THEN pg_try_advisory_lock(${leaseKey}) ELSE false END AS locked`;
-      hasLeadership = Boolean(rows[0]?.locked);
-      if (!hasLeadership) {
+      const [writableRow] = await reservedConn<{ writable: boolean }[]>`
+        SELECT NOT pg_is_in_recovery() AND current_setting('transaction_read_only') = 'off' AS writable
+      `;
+      if (!writableRow?.writable) {
+        reservedConn.release();
+        reservedConn = null;
+        return false;
+      }
+      const locked = await tryAdvisorySessionLock(reservedConn, leaderLockKey);
+      hasLeadership = locked;
+      if (!locked) {
         reservedConn.release();
         reservedConn = null;
       }
-      if (hasLeadership) leadershipProbe = new AbortController();
       return hasLeadership;
     } catch {
-      revokeLeadership();
+      hasLeadership = false;
       if (reservedConn) {
         try {
           reservedConn.release();
@@ -195,15 +189,22 @@ export function createWorkerRunner(options: WorkerRunnerOptions) {
     }
   }
 
+  function ensureLeadership(): Promise<boolean> {
+    leadershipCheck ??= checkLeadership().finally(() => {
+      leadershipCheck = null;
+    });
+    return leadershipCheck;
+  }
+
   async function releaseLeadership(): Promise<void> {
     const wasLeader = hasLeadership;
-    revokeLeadership();
+    hasLeadership = false;
     if (!reservedConn) return;
     const conn = reservedConn;
     reservedConn = null;
     try {
       if (wasLeader) {
-        await conn`SELECT pg_advisory_unlock(${leaseKey})`;
+        await releaseAdvisorySessionLock(conn, leaderLockKey);
       }
     } catch {
       void 0;
@@ -216,161 +217,22 @@ export function createWorkerRunner(options: WorkerRunnerOptions) {
     }
   }
 
-  async function rebalanceImbalancedSuppliers(): Promise<number> {
-    const candidates = await db`
-      SELECT account_id, currency
-      FROM public.supplier_cells
-      GROUP BY account_id, currency
-      HAVING sum(balance_atoms - reserved_atoms) > 0
-         AND min(balance_atoms - reserved_atoms) * 4 < max(balance_atoms - reserved_atoms)
-      LIMIT 32
-    `;
-    let count = 0;
-    for (const row of candidates) {
-      const ok = await ledger.rebalanceSupplierCells(String(row.account_id), String(row.currency));
-      if (ok) count++;
-    }
-    return count;
-  }
-
-  async function deliverOutboxBatch(limit = 500): Promise<number> {
-    if (!options.businessWebhookUrl) return 0;
-    const batch = await ledger.claimOutboxEvents(consumerName, limit);
-    if (batch.events.length === 0) return 0;
-    const headers: Record<string, string> = { "content-type": "application/json" };
-    if (options.businessWebhookToken) {
-      headers.authorization = `Bearer ${options.businessWebhookToken}`;
-    }
-    const res = await fetchImpl(options.businessWebhookUrl, {
-      method: "POST",
-      headers,
-      body: JSON.stringify({
-        consumer: consumerName,
-        events: batch.events,
-      }),
-      signal: AbortSignal.timeout(5000),
-    });
-    await res.body?.cancel().catch(() => undefined);
-    if (!res.ok) throw new Error(`Outbox HTTP delivery failed with status ${res.status}`);
-    const lastSeq = batch.events.at(-1)!.seq;
-    if (!(await ledger.ackOutboxEvents(consumerName, batch.lease_token, lastSeq))) {
-      throw new Error("Outbox acknowledgement no longer owns the claimed batch");
-    }
-    lastSuccessfulDelivery = new Date().toISOString();
-    return batch.events.length;
-  }
-
-  async function ensurePartitions(): Promise<string[]> {
-    const months = currentAndNextMonths();
-    for (const m of months) {
-      await prepareLedgerMonth(db, m);
-    }
-    return months;
-  }
-
-  async function drainExpired(budgetMs: number): Promise<{ holds: number; leases: number }> {
-    const holdBatch = 500;
-    const leaseBatch = 100;
-    const until = performance.now() + budgetMs;
-    let holds = 0;
-    let leases = 0;
-    let moreHolds = true;
-    let moreLeases = true;
-    do {
-      if (stopped || !hasLeadership) break;
-      if (moreHolds) {
-        const h = await ledger.sweepTimedOutHolds(holdBatch);
-        holds += h;
-        sweptHoldsTotal += h;
-        moreHolds = h >= holdBatch;
-      }
-      if (stopped || !hasLeadership) break;
-      if (moreLeases) {
-        const l = await ledger.sweepExpiredLeases(leaseBatch);
-        leases += l;
-        sweptLeasesTotal += l;
-        moreLeases = l >= leaseBatch;
-      }
-    } while ((moreHolds || moreLeases) && !stopped && hasLeadership && performance.now() < until);
-    return { holds, leases };
-  }
-
-  async function maintainLedger() {
-    const expiredWallets = await ledger.expireAllLots(100);
-    await ledger.sweepClosedEnterpriseAllocations(100);
-    const collectedDebts = await ledger.collectAllDebts(100);
-    const rebalancedAccounts = await rebalanceImbalancedSuppliers();
-    await asyncTasks.expireTaskAdmissions();
-    await asyncTasks.expireStaleTasks(2 * 3_600_000, 100);
+  function healthJobOptions() {
     return {
-      expired_wallets: expiredWallets,
-      collected_debts: collectedDebts,
-      rebalanced_accounts: rebalancedAccounts,
+      keyring: options.keyring ?? null,
+      quotaGuard,
+      invalidateConfig,
+      alertWebhookUrl: options.alertWebhookUrl,
+      allowPrivateUpstream: options.allowPrivateUpstream,
+      privateUpstreamCidrs: options.privateUpstreamCidrs,
+      fetchImpl: options.fetchImpl,
     };
   }
 
-  function probeAsLeader(): Promise<void> {
-    if (!options.probeChannels) return Promise.resolve();
-    const probe = options.probeChannels;
-    activeProbe ??= (async () => {
-      if (!(await ensureLeadership())) return;
-      const term = leadershipProbe;
-      if (!term || stopped) return;
-      const heartbeat = setInterval(
-        () => void ensureLeadership(),
-        Math.min(options.probeIntervalMs ?? 5_000, 1000),
-      );
-      heartbeat.unref();
-      try {
-        const count = await probe(term.signal);
-        if (!term.signal.aborted) probedChannelsTotal += count;
-      } finally {
-        clearInterval(heartbeat);
-      }
-    })().finally(() => {
-      activeProbe = undefined;
-    });
-    return activeProbe;
-  }
-
-  async function runOnce(includePartitions = true): Promise<WorkerTickStats> {
-    const leader = await ensureLeadership();
-    if (!leader) {
-      return {
-        is_leader: false,
-        swept_holds: 0,
-        swept_leases: 0,
-        expired_wallets: 0,
-        collected_debts: 0,
-        rebalanced_accounts: 0,
-        delivered_outbox_events: 0,
-        prepared_months: [],
-      };
-    }
-    const swept = await drainExpired(1000);
-    const swept_holds = swept.holds;
-    const swept_leases = swept.leases;
-    lastSuccessfulSweep = new Date().toISOString();
-    await pollEvidence();
-    await reconcileEvidence();
-    const maintenance = await maintainLedger();
-    const delivered_outbox_events = await deliverOutboxBatch();
-    await probeAsLeader().catch(() => undefined);
-    const prepared_months = includePartitions ? await ensurePartitions() : [];
-    return {
-      is_leader: true,
-      swept_holds,
-      swept_leases,
-      ...maintenance,
-      delivered_outbox_events,
-      prepared_months,
-    };
-  }
-
-  function scheduleTask(
-    fn: () => Promise<unknown>,
+  function scheduleLane(
+    lane: keyof typeof lanes,
     intervalMs: number,
-    lane: keyof typeof lanes = "ledger",
+    task: () => Promise<void>,
   ): void {
     let pending = false;
     const timer = setInterval(() => {
@@ -379,14 +241,16 @@ export function createWorkerRunner(options: WorkerRunnerOptions) {
       lanes[lane] = lanes[lane]
         .then(async () => {
           if (stopped) return;
-          await fn();
+          if (!(await ensureLeadership())) return;
+          await task();
         })
-        .catch((err: unknown) => {
+        .catch((error: unknown) => {
           console.error(
             JSON.stringify({
               service: "worker",
+              lane,
               level: "error",
-              error: err instanceof Error ? err.message : String(err),
+              error: error instanceof Error ? error.message : String(error),
             }),
           );
         })
@@ -394,156 +258,220 @@ export function createWorkerRunner(options: WorkerRunnerOptions) {
           pending = false;
         });
     }, intervalMs);
+    timer.unref();
     timers.push(timer);
   }
 
-  return {
-    isLeader(): boolean {
-      return hasLeadership;
-    },
-
-    status() {
+  async function runOnce(runOpts?: {
+    readonly includePricingSync?: boolean | undefined;
+  }): Promise<WorkerTickResult> {
+    const leader = await ensureLeadership();
+    if (!leader) {
+      partitionRunwayMonths = await getPartitionRunwayMonths(db).catch(() => partitionRunwayMonths);
       return {
-        leader: hasLeadership,
-        last_successful_sweep: lastSuccessfulSweep,
-        last_successful_delivery: lastSuccessfulDelivery,
+        isLeader: false,
+        holdsSwept: 0,
+        rollupRowsProcessed: 0,
+        expiredGrants: 0,
+        expiredSubscriptions: 0,
+        resetSubscriptions: 0,
+        partitionRunwayMonths,
+        keysRecovered: 0,
+        channelsAutoDisabled: 0,
+        pricingModelsUpdated: 0,
       };
-    },
+    }
 
-    metrics(): string {
-      const values = {
-        leader: Number(hasLeadership),
-        last_successful_sweep_timestamp_seconds: lastSuccessfulSweep
-          ? Date.parse(lastSuccessfulSweep) / 1000
-          : 0,
-        last_successful_delivery_timestamp_seconds: lastSuccessfulDelivery
-          ? Date.parse(lastSuccessfulDelivery) / 1000
-          : 0,
-        outbox_enabled: Number(Boolean(options.businessWebhookUrl)),
-        outbox_delivery_failures_total: deliveryFailures,
-        swept_holds_total: sweptHoldsTotal,
-        swept_leases_total: sweptLeasesTotal,
-        reconciliation_receipts_processed_total: reconciledReceiptsTotal,
-        reconciliation_waivers_total: reconciledWaiversTotal,
-        reconciliation_lookups_total: reconciliationLookupsTotal,
-        reconciliation_imports_total: reconciliationImportsTotal,
-        channel_probes_total: probedChannelsTotal,
-        channel_health_pruned_rows_total: prunedHealthRowsTotal,
-        operations_sample_timestamp_seconds: lastOperationsSample,
-        ...operationsSample,
-      };
-      return Object.entries(values)
-        .map(([key, value]) => `stg_worker_${key} ${value}\n`)
-        .join("");
-    },
+    const rollups = await runRollupsRefresh(db);
+    rollupRowsProcessedTotal += rollups.processedRows;
+    lastRollupAt = new Date().toISOString();
+
+    const holds = await runOrphanHoldsSweep(db, quotaGuard, { forceReconcile: true });
+    orphanHoldsSweptTotal += holds.holdsSwept;
+    lastSweepAt = new Date().toISOString();
+
+    const maintenance = await runBillingMaintenance(db, quotaGuard, {
+      partitionRunwayMonths: targetRunway,
+    });
+    expiredGrantsTotal += maintenance.expiredGrantCount;
+    partitionRunwayMonths = maintenance.partitionRunwayMonths;
+    lastMaintenanceAt = new Date().toISOString();
+
+    const health = await runChannelHealthJob(db, healthJobOptions());
+    recoveredKeysTotal += health.keysRecovered;
+    softBudgetDisablesTotal += health.channelsAutoDisabled;
+
+    let pricingModelsUpdated = 0;
+    if (runOpts?.includePricingSync && options.pricingSyncSource) {
+      const sync = await runPricingSyncJob(db, {
+        source: options.pricingSyncSource,
+        catalogUrl: options.pricingSyncUrl,
+        markupBps: options.pricingSyncMarkupBps,
+        allowPrivateUpstream: options.allowPrivateUpstream,
+        privateUpstreamCidrs: options.privateUpstreamCidrs,
+        invalidateConfig,
+      });
+      pricingModelsUpdated = sync.updatedModels;
+      pricingSyncUpdatesTotal += sync.updatedModels;
+    }
+
+    return {
+      isLeader: true,
+      holdsSwept: holds.holdsSwept,
+      rollupRowsProcessed: rollups.processedRows,
+      expiredGrants: maintenance.expiredGrantCount,
+      expiredSubscriptions: maintenance.expiredSubscriptions,
+      resetSubscriptions: maintenance.resetSubscriptions,
+      partitionRunwayMonths,
+      keysRecovered: health.keysRecovered,
+      channelsAutoDisabled: health.channelsAutoDisabled,
+      pricingModelsUpdated,
+    };
+  }
+
+  return {
+    isLeader: () => hasLeadership,
+
+    status: () => ({
+      leader: hasLeadership,
+      partition_runway_months: partitionRunwayMonths,
+      last_rollup_at: lastRollupAt,
+      last_sweep_at: lastSweepAt,
+      last_maintenance_at: lastMaintenanceAt,
+    }),
+
+    metrics: () =>
+      [
+        `stg_worker_is_leader ${hasLeadership ? 1 : 0}`,
+        `stg_worker_partition_runway_months ${partitionRunwayMonths}`,
+        `stg_worker_orphan_holds_swept_total ${orphanHoldsSweptTotal}`,
+        `stg_worker_rollup_rows_processed_total ${rollupRowsProcessedTotal}`,
+        `stg_worker_expired_grants_total ${expiredGrantsTotal}`,
+        `stg_worker_soft_budget_disables_total ${softBudgetDisablesTotal}`,
+        `stg_worker_recovered_keys_total ${recoveredKeysTotal}`,
+        `stg_worker_pricing_sync_updates_total ${pricingSyncUpdatesTotal}`,
+      ].join("\n") + "\n",
 
     runOnce,
 
-    async start(): Promise<void> {
+    async start() {
       if (running) return;
-      if (reconciliationStop.signal.aborted) {
-        reconciliationStop = new AbortController();
-        receiptPoller = createReconciliationPoller(
-          ledger,
-          accounting,
-          supplierInbox,
-          options.supplierPoll?.env,
-          options.supplierPoll?.transport,
-        );
-      }
       running = true;
       stopped = false;
       const leader = await ensureLeadership();
       if (leader) {
-        await ensurePartitions().catch(() => undefined);
+        const maintenance = await runBillingMaintenance(db, quotaGuard, {
+          partitionRunwayMonths: targetRunway,
+        }).catch(() => null);
+        if (maintenance) {
+          expiredGrantsTotal += maintenance.expiredGrantCount;
+          partitionRunwayMonths = maintenance.partitionRunwayMonths;
+          lastMaintenanceAt = new Date().toISOString();
+        }
+      } else {
+        partitionRunwayMonths = await getPartitionRunwayMonths(db).catch(() => 0);
       }
       if (stopped) return;
-      const sweepIntervalMs = options.sweepIntervalMs ?? 2000;
-      scheduleTask(async () => {
-        if (await ensureLeadership()) {
-          await drainExpired(Math.min(sweepIntervalMs, 1000));
-          if (hasLeadership) lastSuccessfulSweep = new Date().toISOString();
-        }
-      }, sweepIntervalMs);
-      scheduleTask(
-        async () => {
-          if (await ensureLeadership()) await pollEvidence();
-        },
-        reconciliationInterval,
-        "supplierPolling",
-      );
-      scheduleTask(
-        async () => {
-          if (await ensureLeadership()) await reconcileEvidence();
-        },
-        reconciliationInterval,
-        "reconciliation",
-      );
-      scheduleTask(
-        async () => {
-          if (!hasLeadership) return;
-          const monitorConsumer = options.businessWebhookUrl ? consumerName : null;
-          const [row] = await db`SELECT * FROM public.operations_health(${monitorConsumer}::text)`;
-          operationsSample = Object.fromEntries(
-            Object.entries(row ?? {}).map(([key, value]) => [
-              `${key}_timestamp_seconds`,
-              Number(value),
-            ]),
-          );
-          lastOperationsSample = Date.now() / 1000;
-        },
-        options.monitorIntervalMs ?? 15_000,
-        "monitoring",
-      );
-      scheduleTask(async () => {
-        if (await ensureLeadership()) await maintainLedger();
-      }, options.maintenanceIntervalMs ?? 15_000);
-      if (options.businessWebhookUrl) {
-        scheduleTask(
-          async () => {
-            if (!(await ensureLeadership())) return;
-            const until = performance.now() + (options.outboxIntervalMs ?? 1000);
-            const batchSize = 500;
-            try {
-              do {
-                if ((await deliverOutboxBatch(batchSize)) < batchSize) break;
-              } while (!stopped && performance.now() < until);
-            } catch (error) {
-              deliveryFailures++;
-              throw error;
-            }
-          },
-          options.outboxIntervalMs ?? 1000,
-          "outbox",
-        );
+
+      scheduleLane("rollups", options.rollupIntervalMs ?? 1_000, async () => {
+        const res = await runRollupsRefresh(db);
+        rollupRowsProcessedTotal += res.processedRows;
+        lastRollupAt = new Date().toISOString();
+      });
+
+      let lastReconcileAtMs = 0;
+      const reconcileIntervalMs = options.reconcileIntervalMs ?? 60_000;
+      scheduleLane("holds", options.orphanSweepIntervalMs ?? 30_000, async () => {
+        const nowMs = Date.now();
+        const shouldReconcile = nowMs - lastReconcileAtMs >= reconcileIntervalMs;
+        const res = await runOrphanHoldsSweep(db, quotaGuard, { forceReconcile: shouldReconcile });
+        orphanHoldsSweptTotal += res.holdsSwept;
+        if (shouldReconcile || res.holdsSwept > 0) lastReconcileAtMs = nowMs;
+        lastSweepAt = new Date().toISOString();
+      });
+
+      scheduleLane("maintenance", options.billingMaintenanceIntervalMs ?? 60_000, async () => {
+        const res = await runBillingMaintenance(db, quotaGuard, {
+          partitionRunwayMonths: targetRunway,
+        });
+        expiredGrantsTotal += res.expiredGrantCount;
+        partitionRunwayMonths = res.partitionRunwayMonths;
+        lastMaintenanceAt = new Date().toISOString();
+      });
+
+      scheduleLane("health", options.channelHealthIntervalMs ?? 30_000, async () => {
+        const res = await runChannelHealthJob(db, healthJobOptions());
+        recoveredKeysTotal += res.keysRecovered;
+        softBudgetDisablesTotal += res.channelsAutoDisabled;
+      });
+
+      if ((options.pricingSyncIntervalMs ?? 0) > 0 && options.pricingSyncSource) {
+        const source = options.pricingSyncSource;
+        scheduleLane("pricing", options.pricingSyncIntervalMs!, async () => {
+          const res = await runPricingSyncJob(db, {
+            source,
+            catalogUrl: options.pricingSyncUrl,
+            markupBps: options.pricingSyncMarkupBps,
+            allowPrivateUpstream: options.allowPrivateUpstream,
+            privateUpstreamCidrs: options.privateUpstreamCidrs,
+            invalidateConfig,
+          });
+          pricingSyncUpdatesTotal += res.updatedModels;
+        });
       }
-      if (options.probeChannels) {
-        scheduleTask(probeAsLeader, options.probeIntervalMs ?? 5_000, "probing");
-      }
-      scheduleTask(async () => {
-        if (await ensureLeadership()) {
-          await ensurePartitions();
-          await configNodes.pruneStaleNodes(24).catch(() => undefined);
-          const pruned = await channelHealth
-            .pruneExpired(healthRetentionDays)
-            .catch(() => ({ deleted_rollups: 0, deleted_events: 0 }));
-          prunedHealthRowsTotal += pruned.deleted_rollups + pruned.deleted_events;
-        }
-      }, options.partitionIntervalMs ?? 3_600_000);
     },
 
-    async stop(): Promise<void> {
+    async stop() {
       stopped = true;
       running = false;
-      reconciliationStop.abort();
-      leadershipProbe?.abort();
-      for (const t of timers) clearInterval(t);
+      for (const timer of timers) clearInterval(timer);
       timers.length = 0;
-      await Promise.all([...Object.values(lanes), activeProbe?.catch(() => undefined)]);
+      await Promise.all(Object.values(lanes));
       await leadershipCheck;
-      receiptPoller.close();
-      await ledger.drain();
       await releaseLeadership();
+      if (pubClient) {
+        pubClient.close();
+        pubClient = null;
+      }
     },
+  };
+}
+
+export function createWorkerHttpHandler(input: {
+  readonly db: SQL;
+  readonly quotaGuard?: QuotaGuard | null | undefined;
+  readonly runner: WorkerRunner;
+}): (req: Request) => Promise<Response> {
+  const { db, quotaGuard, runner } = input;
+  return async (req: Request) => {
+    const path = new URL(req.url).pathname;
+    if (path === "/livez") {
+      return Response.json({ status: "ok" });
+    }
+    if (path === "/metrics") {
+      return new Response(runner.metrics(), {
+        status: 200,
+        headers: { "content-type": "text/plain; version=0.0.4; charset=utf-8" },
+      });
+    }
+    if (path === "/readyz") {
+      const [dbReady, runwayMonths, redisOk] = await Promise.all([
+        checkDbReadiness(db),
+        getPartitionRunwayMonths(db).catch(() => 0),
+        quotaGuard ? quotaGuard.ping().catch(() => false) : Promise.resolve(true),
+      ]);
+      const ready = dbReady.ok && runwayMonths >= 1 && redisOk;
+      return Response.json(
+        {
+          status: ready ? "ready" : "not_ready",
+          ...runner.status(),
+          partition_runway_months: runwayMonths,
+          db: dbReady,
+          redis_ok: redisOk,
+        },
+        { status: ready ? 200 : 503 },
+      );
+    }
+    return new Response("Not Found", { status: 404 });
   };
 }
