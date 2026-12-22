@@ -1,3 +1,4 @@
+import type { CurrencyCode } from "@gateway/kernel";
 import { sql } from "drizzle-orm";
 import { customType, integer, pgTable, text } from "drizzle-orm/pg-core";
 
@@ -6,9 +7,25 @@ export type OAuthProvider = "github" | "google";
 export type SessionAudience = "client" | "admin";
 export type OrganizationKind = "PERSONAL" | "TEAM";
 export type OrgMemberRole = "OWNER" | "ADMIN" | "MEMBER";
+export type OrgProviderSort = "default" | "price" | "latency" | "throughput";
 export type ApiKeySpendWindow = "DAILY" | "MONTHLY" | "LIFETIME";
 export type ChannelSoftBudgetWindow = "DAILY" | "MONTHLY";
+export type ChannelForcedStatus = "NORMAL" | "DRAINING" | "DISABLED";
+export type ChannelHealthEventKind =
+  | "PROBE_OK"
+  | "PROBE_FAIL"
+  | "CIRCUIT_OPEN"
+  | "CIRCUIT_RESET"
+  | "SOFT_BUDGET_DISABLED"
+  | "RUNTIME_OVERRIDE";
+export type CurrencyKind = "FIAT" | "VIRTUAL";
+export type PriceSide = "CUSTOMER" | "SUPPLIER";
+export type PriceBasis = "PROVIDER_USAGE" | "INPUT_CHARACTERS" | "REQUEST_COMPLETION";
 export type PricingSource = "MANUAL" | "SYNC";
+export type ModifierLayer = "PRODUCT" | "COMMERCIAL";
+export type ModifierKind = "MULTIPLIER" | "EXACT_RATE_CARD";
+export type ModifierStacking = "MULTIPLY" | "BEST_FOR_CUSTOMER" | "EXCLUSIVE";
+export type OrgOverrideKind = "EXACT_PRICE" | "MULTIPLIER";
 export type WalletGrantSource =
   "SIGNUP_BONUS" | "TOPUP_BONUS" | "REDEEM_CODE" | "REFERRAL_REWARD" | "ADMIN_GRANT";
 export type WalletTransactionKind =
@@ -27,8 +44,35 @@ export type WalletTransactionKind =
   | "REFERRAL_CLAWBACK"
   | "ADMIN_ADJUST";
 export type UsageChargeStatus = "SETTLED" | "ERROR";
+export type AsyncTaskOperation = "videos" | "batches";
+export type AsyncTaskStatus = "QUEUED" | "PROCESSING" | "SUCCEEDED" | "FAILED" | "CANCELLED";
+export type AsyncTaskFailureCategory =
+  | "UPSTREAM_SYSTEM"
+  | "TIMEOUT"
+  | "USER_CANCELLED"
+  | "CONTENT_POLICY"
+  | "INVALID_INPUT"
+  | "UPSTREAM_BILLED"
+  | "UNKNOWN";
+export type AsyncTaskRefundEligibility =
+  | "PENDING"
+  | "AUTO_REFUNDED"
+  | "DENIED_USER_CANCELLED"
+  | "DENIED_POLICY_OR_CLIENT"
+  | "DENIED_UPSTREAM_BILLED"
+  | "DENIED_ABUSE_LIMIT"
+  | "MANUAL_REVIEW"
+  | "NOT_APPLICABLE";
+export type AlertRuleKind = "LOW_BALANCE" | "DAILY_SPEND" | "ERROR_RATE";
+export type AlertDeliveryChannel = "WEBHOOK" | "EMAIL";
+export type AlertDeliveryStatus = "PENDING" | "DELIVERED" | "FAILED";
+export type UsageMonitorRuleCode = "SPEND_SPIKE" | "ERROR_BURST" | "HIGH_REJECT_RATE" | "KEY_ABUSE";
+export type UsageMonitorSeverity = "INFO" | "WARN" | "CRITICAL";
+export type UsageMonitorStatus = "OPEN" | "ACKNOWLEDGED" | "RESOLVED";
+export type MailJobTemplate = "ORG_INVITE" | "ALERT" | "PASSWORD_RESET";
+export type MailJobStatus = "PENDING" | "SENT" | "FAILED";
 export type PlanBillingCycle = "MONTHLY" | "YEARLY";
-export type FiatCurrency = "USD" | "CNY";
+export type FiatCurrency = CurrencyCode;
 export type PlanResetInterval = "DAILY" | "MONTHLY";
 export type SubscriptionStatus = "ACTIVE" | "PAST_DUE" | "CANCELLED" | "EXPIRED";
 export type PaymentOrderKind = "TOPUP" | "SUBSCRIPTION";
@@ -49,6 +93,41 @@ export type ChannelRoutingPolicy = {
   zdr?: boolean;
   region?: string;
   extra_headers?: Record<string, string>;
+};
+
+export type UpstreamBalanceSnapshot = {
+  status: "ok" | "unsupported" | "error";
+  currency: CurrencyCode | null;
+  balance: string | null;
+  checked_at: string;
+  error_message?: string | null;
+  raw_detail?: Record<string, unknown>;
+};
+
+export type FallbackSubsidyPolicy = {
+  enabled?: boolean;
+  max_subsidy_per_request_atoms?: string;
+  max_subsidy_per_hour_atoms?: string;
+};
+
+export type InferenceLogAttempt = {
+  channel_id: string;
+  channel_key_hint?: string | null;
+  upstream_model: string;
+  status: number;
+  latency_ms: number;
+  ttft_ms?: number | null;
+  retry_kind?: string | null;
+  error_code?: string | null;
+};
+
+export type PricingSnapshotSummary = {
+  rc?: string;
+  sc?: string;
+  mods?: string[];
+  fx?: string;
+  tier?: number;
+  [key: string]: unknown;
 };
 
 export type WalletTransactionGrantBreakdownItem = {

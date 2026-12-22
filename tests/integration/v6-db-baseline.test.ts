@@ -187,9 +187,9 @@ describe("v6 PostgreSQL 17 baseline schema, triggers, and partition lifecycle", 
       ORDER BY c.relname
     `;
     const tableNames = tableRows.map((row) => row.relname);
-    expect(tableNames).toHaveLength(30);
+    expect(tableNames).toHaveLength(46);
     expect(tableNames).toContain("schema_migrations");
-    expect(tableNames.filter((name) => name !== "schema_migrations")).toHaveLength(29);
+    expect(tableNames.filter((name) => name !== "schema_migrations")).toHaveLength(45);
 
     const settingsRows = await db<{ key: string }[]>`
       SELECT key FROM public.platform_settings ORDER BY key
@@ -293,13 +293,37 @@ describe("v6 PostgreSQL 17 baseline schema, triggers, and partition lifecycle", 
       .set({ name: "Acme USD Updated" })
       .where(eq(organizations.id, usdOrgId));
 
+    await orm.insert(wallets).values({
+      organizationId: usdOrgId,
+      currency: "USD",
+      cashAtoms: 500n,
+      balanceVersion: 1n,
+    });
+
+    await orm
+      .update(organizations)
+      .set({ settlementCurrency: "CNY" })
+      .where(eq(organizations.id, usdOrgId));
+    await orm
+      .update(organizations)
+      .set({ settlementCurrency: "USD" })
+      .where(eq(organizations.id, usdOrgId));
+
+    await db`
+      INSERT INTO public.wallet_transactions (
+        organization_id, idempotency_key, kind, currency, cash_delta_atoms, balance_version
+      ) VALUES (
+        ${usdOrgId}::uuid, 'baseline-lock-seed', 'TOPUP', 'USD', 500, 3
+      )
+    `;
+
     await expectSqlError(
       () =>
         orm
           .update(organizations)
           .set({ settlementCurrency: "POINTS" })
           .where(eq(organizations.id, usdOrgId)),
-      "P0409",
+      "23514",
     );
 
     await expectSqlError(
@@ -321,12 +345,6 @@ describe("v6 PostgreSQL 17 baseline schema, triggers, and partition lifecycle", 
       "23514",
     );
 
-    await orm.insert(wallets).values({
-      organizationId: usdOrgId,
-      currency: "USD",
-      cashAtoms: 500n,
-      balanceVersion: 1n,
-    });
     const [positiveWallet] = await orm
       .select()
       .from(wallets)
@@ -335,7 +353,7 @@ describe("v6 PostgreSQL 17 baseline schema, triggers, and partition lifecycle", 
 
     await orm
       .update(wallets)
-      .set({ cashAtoms: -1n, balanceVersion: 2n })
+      .set({ cashAtoms: -1n, balanceVersion: 4n })
       .where(eq(wallets.organizationId, usdOrgId));
     const [debtWallet] = await orm
       .select()
@@ -361,7 +379,7 @@ describe("v6 PostgreSQL 17 baseline schema, triggers, and partition lifecycle", 
     `;
     const btreeCount = indexRows.filter((row) => row.amname === "btree").length;
     const brinIndexes = indexRows.filter((row) => row.amname === "brin");
-    expect(btreeCount).toBe(3);
+    expect(btreeCount).toBe(4);
     expect(brinIndexes).toHaveLength(1);
     expect(brinIndexes[0]?.reloptions).toEqual(
       expect.arrayContaining(["pages_per_range=16", "autosummarize=on"]),

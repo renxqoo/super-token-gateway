@@ -68,11 +68,13 @@ describe("anchor rates", () => {
 });
 
 describe("points prices", () => {
-  test("derive from the fiat card through the anchor and record the anchor version", () => {
+  test("derive from the fiat card through the anchor and record the anchor version with hetero-decimal scaling", () => {
     const plan = compileRatingPlan({ rateCards: [yuanCard], fxRates: [anchor] });
     const snapshot = resolvePricingSnapshot(plan, context("POINTS"));
     expect(snapshot.fx_version_id).toBe(anchor.id);
-    expect(evaluateSnapshotAtoms(snapshot, usage)).toBe(12_000n);
+    expect(snapshot.fx_rate).toEqual(R("100"));
+    expect(snapshot.atom_fx_rate).toEqual(R("1", "10"));
+    expect(evaluateSnapshotAtoms(snapshot, usage)).toBe(12n);
   });
 
   test("use an explicit points card ahead of the derived price", () => {
@@ -100,9 +102,7 @@ describe("modifier billing unit scope", () => {
   });
 
   test("a unit-scoped modifier skips other units", () => {
-    expect(evaluateSnapshotAtoms(resolvePricingSnapshot(plan, context("POINTS")), usage)).toBe(
-      12_000n,
-    );
+    expect(evaluateSnapshotAtoms(resolvePricingSnapshot(plan, context("POINTS")), usage)).toBe(12n);
   });
 
   test("an unscoped modifier applies to fiat and derived points prices alike", () => {
@@ -115,7 +115,7 @@ describe("modifier billing unit scope", () => {
       240n,
     );
     expect(evaluateSnapshotAtoms(resolvePricingSnapshot(unscoped, context("POINTS")), usage)).toBe(
-      24_000n,
+      24n,
     );
   });
 

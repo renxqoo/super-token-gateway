@@ -8,6 +8,15 @@
           "checksum": "0ab7b343680491eba1e9fe52d5db61e0fd8b4e9d36b6ec6052b4181719d10b3b"
         }
       ]
+    },
+    {
+      "version": 2026122201,
+      "files": [
+        {
+          "path": "./migrations/0002_v6_business_parity.sql",
+          "checksum": "7954bd5f2f439e915a9efa7ee5b41bba645df870166141c61e9aff84f8a880c5"
+        }
+      ]
     }
   ]
 }

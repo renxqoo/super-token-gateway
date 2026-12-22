@@ -1,4 +1,9 @@
 import { dimensions, type Dimension } from "@gateway/ai/values";
+import {
+  currencyDecimals,
+  scaleRationalByDecimalsDiff,
+  type CurrencyDecimalsMap,
+} from "../money.ts";
 import { parseDecimalToRational, parseRational } from "./rational.ts";
 import { compileTimeWindow, parseIsoTimestampMs, type CompiledTimeWindow } from "./time.ts";
 import { validateFxRateVersion, validatePriceModifier, validateRateCard } from "./validate.ts";
@@ -57,8 +62,17 @@ export type CompiledModifier = {
 export type CompiledFxRate = {
   raw: FxRateVersion;
   rate: ExactRational;
+  atomRate: ExactRational;
   fromMs: number | null;
   toMs: number | null;
+};
+
+export type CompileRatingPlanInput = {
+  rateCards: readonly RateCard[];
+  modifiers?: readonly PriceModifier[];
+  fxRates?: readonly FxRateVersion[];
+  currencyDecimals?: CurrencyDecimalsMap;
+  requireCeilings?: boolean;
 };
 
 export type CompiledRatingPlan = {
@@ -143,12 +157,7 @@ export function compileRateCard(card: RateCard): CompiledRateCard {
   };
 }
 
-export function compileRatingPlan(input: {
-  rateCards: readonly RateCard[];
-  modifiers?: readonly PriceModifier[];
-  fxRates?: readonly FxRateVersion[];
-  requireCeilings?: boolean;
-}): CompiledRatingPlan {
+export function compileRatingPlan(input: CompileRatingPlanInput): CompiledRatingPlan {
   const cardsBySideModel: Record<PricingSide, Map<string, RateCard[]>> = {
     CUSTOMER: new Map(),
     SUPPLIER: new Map(),
@@ -221,9 +230,13 @@ export function compileRatingPlan(input: {
   const fxByQuote = new Map<string, CompiledFxRate[]>();
   for (const fx of input.fxRates ?? []) {
     validateFxRateVersion(fx);
+    const nominalRate = parseRational(fx.rate);
+    const baseDecimals = currencyDecimals(fx.base_currency, input.currencyDecimals);
+    const quoteDecimals = currencyDecimals(fx.quote_currency, input.currencyDecimals);
     const compiledFx: CompiledFxRate = {
       raw: fx,
-      rate: parseRational(fx.rate),
+      rate: nominalRate,
+      atomRate: scaleRationalByDecimalsDiff(nominalRate, baseDecimals, quoteDecimals),
       fromMs: fx.effective_from !== undefined ? parseIsoTimestampMs(fx.effective_from) : null,
       toMs: fx.effective_to !== undefined ? parseIsoTimestampMs(fx.effective_to) : null,
     };

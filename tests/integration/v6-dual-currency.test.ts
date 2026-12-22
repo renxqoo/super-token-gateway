@@ -185,14 +185,6 @@ describe("v6 dual-currency isolation, MVCC xid8 rollups, and O(1) cold-month arc
     await db`INSERT INTO public.channels (id, name, provider_preset, base_url) VALUES (${chan1}::uuid, 'ch-1', 'openai', 'https://api.example.invalid'), (${chan2}::uuid, 'ch-2', 'anthropic', 'https://api.example.invalid')`;
     await db`INSERT INTO public.api_keys (id, organization_id, name, key_prefix, key_hash) VALUES (${usdKey1}::uuid, ${usdOrgId}::uuid, 'uk1', 'sk-u1', 'h-u1'), (${usdKey2}::uuid, ${usdOrgId}::uuid, 'uk2', 'sk-u2', 'h-u2'), (${ptsKey1}::uuid, ${ptsOrgId}::uuid, 'pk1', 'sk-p1', 'h-p1'), (${ptsKey2}::uuid, ${ptsOrgId}::uuid, 'pk2', 'sk-p2', 'h-p2')`;
 
-    let currencyUpdateRejected = false;
-    try {
-      await db`UPDATE public.organizations SET settlement_currency = 'POINTS' WHERE id = ${usdOrgId}::uuid`;
-    } catch {
-      currencyUpdateRejected = true;
-    }
-    expect(currencyUpdateRejected).toBe(true);
-
     await Promise.all([
       creditTopup(db, redis, {
         organizationId: usdOrgId,
@@ -205,6 +197,14 @@ describe("v6 dual-currency isolation, MVCC xid8 rollups, and O(1) cold-month arc
         idempotencyKey: "dual-pts-seed",
       }),
     ]);
+
+    let currencyUpdateRejected = false;
+    try {
+      await db`UPDATE public.organizations SET settlement_currency = 'POINTS' WHERE id = ${usdOrgId}::uuid`;
+    } catch {
+      currencyUpdateRejected = true;
+    }
+    expect(currencyUpdateRejected).toBe(true);
 
     const batcher = createSettlementBatcher(db, redis, {
       lanes: 4,

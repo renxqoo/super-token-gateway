@@ -15,6 +15,7 @@ import {
   oauthStartQuerySchema,
 } from "@gateway/contracts";
 import type { OAuthProvider } from "@gateway/db";
+import type { SettlementCurrency } from "@gateway/kernel";
 import { safeFetch, secureEqual, sha256 } from "@gateway/runtime";
 import { RedisClient, type SQL } from "bun";
 import type { Hono } from "hono";
@@ -440,7 +441,7 @@ async function resolveOAuthAccountTx(
 ): Promise<{
   readonly userId: string;
   readonly revokedKeyHashes: readonly string[];
-  readonly newPersonalOrg: { readonly id: string; readonly currency: "USD" | "POINTS" } | null;
+  readonly newPersonalOrg: { readonly id: string; readonly currency: SettlementCurrency } | null;
 }> {
   const [linked] = await tx<{ user_id: string }[]>`
     SELECT user_id
@@ -481,7 +482,8 @@ async function resolveOAuthAccountTx(
       throw new GatewayError(403, "account_disabled", "User account is disabled");
     }
     const revokedKeyHashes: string[] = [];
-    let newPersonalOrg: { readonly id: string; readonly currency: "USD" | "POINTS" } | null = null;
+    let newPersonalOrg: { readonly id: string; readonly currency: SettlementCurrency } | null =
+      null;
     if (!byEmail.email_verified) {
       await tx`
         UPDATE public.users

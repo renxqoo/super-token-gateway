@@ -5,23 +5,28 @@ import {
   bigint,
   boolean,
   check,
+  foreignKey,
   index,
   integer,
   pgTable,
   primaryKey,
   text,
   unique,
+  uniqueIndex,
   uuid,
 } from "drizzle-orm/pg-core";
 import {
   type ApiKeySpendWindow,
   type OAuthProvider,
   type OrgMemberRole,
+  type OrgProviderSort,
   type OrganizationKind,
   type SessionAudience,
   type UserRole,
+  pgJsonb,
   pgTimestamptz,
 } from "./columns.ts";
+import { currencies } from "./currencies.ts";
 
 export const users = pgTable(
   "users",
@@ -104,7 +109,11 @@ export const organizations = pgTable(
     name: text("name").notNull(),
     slug: text("slug").notNull().unique(),
     kind: text("kind").$type<OrganizationKind>().notNull().default("PERSONAL"),
-    settlementCurrency: text("settlement_currency").$type<SettlementCurrency>().notNull(),
+    settlementCurrency: text("settlement_currency")
+      .$type<SettlementCurrency>()
+      .notNull()
+      .references(() => currencies.code, { onDelete: "restrict" }),
+    customerGroupId: text("customer_group_id"),
     referralCode: text("referral_code").notNull().unique(),
     referredByOrgId: uuid("referred_by_org_id").references((): AnyPgColumn => organizations.id, {
       onDelete: "set null",
@@ -118,7 +127,6 @@ export const organizations = pgTable(
   },
   (t) => [
     check("organizations_kind_check", sql`${t.kind} IN ('PERSONAL', 'TEAM')`),
-    check("organizations_currency_check", sql`${t.settlementCurrency} IN ('USD', 'POINTS')`),
     check("organizations_not_self_referred_check", sql`${t.referredByOrgId} <> ${t.id}`),
     check("organizations_max_concurrency_check", sql`${t.maxConcurrency} >= 1`),
   ],
@@ -134,6 +142,7 @@ export const orgMembers = pgTable(
       .notNull()
       .references(() => users.id, { onDelete: "cascade" }),
     role: text("role").$type<OrgMemberRole>().notNull(),
+    suspended: boolean("suspended").notNull().default(false),
     createdAt: pgTimestamptz("created_at")
       .notNull()
       .default(sql`now()`),
@@ -175,6 +184,72 @@ export const orgInvitations = pgTable(
   ],
 );
 
+export const orgBillingProfiles = pgTable(
+  "org_billing_profiles",
+  {
+    organizationId: uuid("organization_id")
+      .primaryKey()
+      .references(() => organizations.id, { onDelete: "cascade" }),
+    legalName: text("legal_name").notNull().default(""),
+    taxId: text("tax_id"),
+    billingEmail: text("billing_email"),
+    addressLine1: text("address_line1"),
+    city: text("city"),
+    country: text("country"),
+    updatedAt: pgTimestamptz("updated_at")
+      .notNull()
+      .default(sql`now()`),
+  },
+  (t) => [
+    check(
+      "org_billing_profiles_country_check",
+      sql`${t.country} IS NULL OR ${t.country} ~ '^[A-Z]{2}$'`,
+    ),
+  ],
+);
+
+export const orgRoutingPreferences = pgTable(
+  "org_routing_preferences",
+  {
+    organizationId: uuid("organization_id")
+      .primaryKey()
+      .references(() => organizations.id, { onDelete: "cascade" }),
+    defaultProviderSort: text("default_provider_sort")
+      .$type<OrgProviderSort>()
+      .notNull()
+      .default("default"),
+    allowedProviders: text("allowed_providers")
+      .array()
+      .notNull()
+      .default(sql`'{}'::text[]`),
+    ignoredProviders: text("ignored_providers")
+      .array()
+      .notNull()
+      .default(sql`'{}'::text[]`),
+    fallbackModels: text("fallback_models")
+      .array()
+      .notNull()
+      .default(sql`'{}'::text[]`),
+    zdrOnly: boolean("zdr_only").notNull().default(false),
+    playgroundPresets: pgJsonb<Record<string, unknown>>("playground_presets")
+      .notNull()
+      .default(sql`'{}'::jsonb`),
+    updatedAt: pgTimestamptz("updated_at")
+      .notNull()
+      .default(sql`now()`),
+  },
+  (t) => [
+    check(
+      "org_routing_preferences_sort_check",
+      sql`${t.defaultProviderSort} IN ('default', 'price', 'latency', 'throughput')`,
+    ),
+    check(
+      "org_routing_preferences_presets_check",
+      sql`jsonb_typeof(${t.playgroundPresets}) = 'object'`,
+    ),
+  ],
+);
+
 export const apiKeys = pgTable(
   "api_keys",
   {
@@ -187,10 +262,15 @@ export const apiKeys = pgTable(
     createdByUserId: uuid("created_by_user_id").references(() => users.id, {
       onDelete: "set null",
     }),
+    memberUserId: uuid("member_user_id"),
     name: text("name").notNull(),
     keyPrefix: text("key_prefix").notNull(),
     keyHash: text("key_hash").notNull().unique(),
     allowedModels: text("allowed_models").array(),
+    tags: text("tags")
+      .array()
+      .notNull()
+      .default(sql`'{}'::text[]`),
     rpmLimit: integer("rpm_limit"),
     tpmLimit: bigint("tpm_limit", { mode: "bigint" }),
     maxConcurrency: integer("max_concurrency"),
@@ -204,8 +284,16 @@ export const apiKeys = pgTable(
       .default(sql`now()`),
   },
   (t) => [
+    foreignKey({
+      name: "api_keys_member_fkey",
+      columns: [t.organizationId, t.memberUserId],
+      foreignColumns: [orgMembers.organizationId, orgMembers.userId],
+    }).onDelete("cascade"),
     index("api_keys_org_idx").on(t.organizationId),
     index("api_keys_created_by_idx").on(t.createdByUserId),
+    index("api_keys_org_member_idx")
+      .on(t.organizationId, t.memberUserId)
+      .where(sql`${t.memberUserId} IS NOT NULL`),
     check("api_keys_rpm_limit_check", sql`${t.rpmLimit} IS NULL OR ${t.rpmLimit} >= 1`),
     check("api_keys_tpm_limit_check", sql`${t.tpmLimit} IS NULL OR ${t.tpmLimit} >= 1`),
     check(
@@ -224,5 +312,48 @@ export const apiKeys = pgTable(
       "api_keys_spend_limit_pair_check",
       sql`${t.spendLimitAtoms} IS NULL OR ${t.spendLimitWindow} IS NOT NULL`,
     ),
+  ],
+);
+
+export const enterpriseMemberAllocations = pgTable(
+  "enterprise_member_allocations",
+  {
+    id: uuid("id")
+      .primaryKey()
+      .default(sql`gen_random_uuid()`),
+    organizationId: uuid("organization_id")
+      .notNull()
+      .references(() => organizations.id, { onDelete: "cascade" }),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    currency: text("currency")
+      .$type<SettlementCurrency>()
+      .notNull()
+      .references(() => currencies.code, { onDelete: "restrict" }),
+    allocatedAtoms: bigint("allocated_atoms", { mode: "bigint" }).notNull(),
+    spentAtoms: bigint("spent_atoms", { mode: "bigint" }).notNull().default(0n),
+    expiresAt: pgTimestamptz("expires_at"),
+    revokedAt: pgTimestamptz("revoked_at"),
+    revokedByUserId: uuid("revoked_by_user_id").references(() => users.id, {
+      onDelete: "set null",
+    }),
+    reason: text("reason"),
+    allocationVersion: bigint("allocation_version", { mode: "bigint" }).notNull().default(0n),
+    createdAt: pgTimestamptz("created_at")
+      .notNull()
+      .default(sql`now()`),
+  },
+  (t) => [
+    uniqueIndex("enterprise_member_allocations_active_uidx")
+      .on(t.organizationId, t.userId)
+      .where(sql`${t.revokedAt} IS NULL`),
+    index("enterprise_member_allocations_org_idx").on(t.organizationId, t.createdAt),
+    index("enterprise_member_allocations_expiry_idx")
+      .on(t.expiresAt)
+      .where(sql`${t.revokedAt} IS NULL AND ${t.expiresAt} IS NOT NULL`),
+    check("enterprise_member_allocations_allocated_check", sql`${t.allocatedAtoms} > 0`),
+    check("enterprise_member_allocations_spent_check", sql`${t.spentAtoms} >= 0`),
+    check("enterprise_member_allocations_version_check", sql`${t.allocationVersion} >= 0`),
   ],
 );

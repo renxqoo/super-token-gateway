@@ -118,7 +118,7 @@ describe("v6 auth contracts", () => {
 });
 
 describe("v6 organization & API key contracts", () => {
-  test("organization create requires USD or POINTS and update rejects settlement_currency mutation", () => {
+  test("organization create accepts dynamic uppercase currency codes, rejects malformed codes, and update rejects settlement_currency mutation", () => {
     const created = createOrganizationInputSchema.parse({
       name: "Acme AI",
       settlement_currency: "POINTS",
@@ -126,11 +126,26 @@ describe("v6 organization & API key contracts", () => {
     expect(created.kind).toBe("TEAM");
     expect(created.settlement_currency).toBe("POINTS");
     expect(
-      createOrganizationInputSchema.safeParse({
-        name: "Bad Currency",
+      createOrganizationInputSchema.parse({
+        name: "CNY Org",
+        settlement_currency: "CNY",
+      }).settlement_currency,
+    ).toBe("CNY");
+    expect(
+      createOrganizationInputSchema.parse({
+        name: "EUR Org",
         settlement_currency: "EUR",
-      }).success,
-    ).toBe(false);
+      }).settlement_currency,
+    ).toBe("EUR");
+    for (const badCurrency of ["eur", "US", "TOOLONGCODE", "US1", ""]) {
+      expect(
+        createOrganizationInputSchema.safeParse({
+          name: "Bad Currency",
+          settlement_currency: badCurrency,
+        }).success,
+        badCurrency,
+      ).toBe(false);
+    }
     expect(
       updateOrganizationInputSchema.safeParse({
         name: "Renamed",

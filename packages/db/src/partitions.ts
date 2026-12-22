@@ -550,3 +550,49 @@ export async function dropArchivedUsageChargesMonth(
   const inTransaction = typeof (db as { savepoint?: unknown }).savepoint === "function";
   return inTransaction ? invokeDrop(db) : db.begin(invokeDrop);
 }
+
+export async function prepareInferenceRequestLogsMonth(db: SQL, month: string): Promise<boolean> {
+  if (!MONTH_PATTERN.test(month)) {
+    throw new Error("Expected YYYY-MM month");
+  }
+  const [row] = await db<{ created: boolean }[]>`
+    SELECT public.prepare_inference_request_logs_month(${`${month}-01`}::date) AS created
+  `;
+  return row?.created === true;
+}
+
+export async function ensureInferenceRequestLogPartitions(
+  db: SQL,
+  monthsAhead = 3,
+): Promise<string[]> {
+  if (!Number.isInteger(monthsAhead) || monthsAhead < 0 || monthsAhead > 24) {
+    throw new RangeError("monthsAhead must be an integer between 0 and 24");
+  }
+  const [row] = await db<{ current_month: string }[]>`
+    SELECT to_char(date_trunc('month', clock_timestamp() AT TIME ZONE 'UTC')::date, 'YYYY-MM') AS current_month
+  `;
+  const currentMonth = row?.current_month;
+  if (!currentMonth || !MONTH_PATTERN.test(currentMonth)) {
+    throw new Error("Failed to determine current UTC month from PostgreSQL");
+  }
+  const ensured: string[] = [];
+  for (let offset = 0; offset <= monthsAhead; offset++) {
+    const month = addUtcMonths(currentMonth, offset);
+    await prepareInferenceRequestLogsMonth(db, month);
+    ensured.push(month);
+  }
+  return ensured;
+}
+
+export async function dropExpiredInferenceRequestLogPartitions(
+  db: SQL,
+  retentionDays = 30,
+): Promise<string[]> {
+  if (!Number.isInteger(retentionDays) || retentionDays < 1 || retentionDays > 3650) {
+    throw new RangeError("retentionDays must be an integer between 1 and 3650");
+  }
+  const [row] = await db<{ dropped: string[] | null }[]>`
+    SELECT public.drop_expired_inference_request_logs_partitions(${retentionDays}::integer) AS dropped
+  `;
+  return Array.isArray(row?.dropped) ? row.dropped : [];
+}

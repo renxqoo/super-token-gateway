@@ -520,7 +520,7 @@ function resolveFromBaseCard(
 
   let combined = multiplyRational(productRes.multiplier, commercialRes.multiplier);
   if (activeFx) {
-    combined = multiplyRational(combined, activeFx.rate);
+    combined = multiplyRational(combined, activeFx.atomRate);
   }
 
   return {
@@ -536,6 +536,7 @@ function resolveFromBaseCard(
     applied_modifiers: [...appliedProduct, ...commercialRes.applied],
     fx_version_id: activeFx ? activeFx.raw.id : null,
     fx_rate: activeFx ? activeFx.raw.rate : null,
+    atom_fx_rate: activeFx ? formatRational(activeFx.atomRate) : null,
     combined_multiplier: formatRational(combined),
   };
 }

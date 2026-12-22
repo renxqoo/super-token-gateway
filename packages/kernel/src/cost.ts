@@ -1,6 +1,11 @@
 import { dimensions, type Dimension, type Usage } from "@gateway/ai/values";
 import { DomainError } from "./errors.ts";
-import { CURRENCY_DECIMALS, currencyDecimals, type SettlementCurrency } from "./money.ts";
+import {
+  CURRENCY_DECIMALS,
+  currencyDecimals,
+  type CurrencyDecimalsMap,
+  type SettlementCurrency,
+} from "./money.ts";
 import { perMillionRateToAtomRational, scaleRatesExact } from "./pricing/rational.ts";
 import type { Rational } from "./pricing/types.ts";
 import {
@@ -178,13 +183,14 @@ export function calculateCompiledCostAtoms(usage: Usage, compiled: CompiledPrici
 export function pricingFromPerMillionRates(
   currency: SettlementCurrency,
   perMillionRates: Partial<Record<Dimension, string | Rational>>,
+  decimalsMap?: CurrencyDecimalsMap,
 ): Pricing {
-  currencyDecimals(currency);
+  currencyDecimals(currency, decimalsMap);
   const rates: Pricing["rates"] = {};
   for (const dimension of dimensions) {
     const raw = perMillionRates[dimension];
     if (raw === undefined) continue;
-    rates[dimension] = perMillionRateToAtomRational(raw, currency);
+    rates[dimension] = perMillionRateToAtomRational(raw, currency, decimalsMap);
   }
   return { currency, rates };
 }

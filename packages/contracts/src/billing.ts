@@ -1,10 +1,9 @@
 import { operations } from "@gateway/ai/values";
-import { SETTLEMENT_CURRENCIES } from "@gateway/kernel";
 import { z } from "zod";
 
-export const settlementCurrencySchema = z.enum(SETTLEMENT_CURRENCIES);
 export const currencySchema = z.string().regex(/^[A-Z]{3,8}$/);
-export const fiatCurrencySchema = z.enum(["USD", "CNY"]);
+export const settlementCurrencySchema = currencySchema;
+export const fiatCurrencySchema = currencySchema;
 export const atomsSchema = z.string().regex(/^(0|[1-9][0-9]{0,37})$/);
 export const positiveAtomsSchema = z.string().regex(/^[1-9][0-9]{0,37}$/);
 export const signedAtomsSchema = z.string().regex(/^-?(0|[1-9][0-9]{0,37})$/);
@@ -149,8 +148,14 @@ export const usageChargeSchema = z
     grant_deducted_atoms: atomsSchema,
     cash_deducted_atoms: atomsSchema,
     refunded_atoms: atomsSchema,
+    supplier_currency: currencySchema.optional(),
+    supplier_cost_atoms: atomsSchema.optional(),
     supplier_cost_usd_atoms: atomsSchema,
+    subsidy_atoms: atomsSchema.optional(),
     fx_rate_snapshot: quantityStringSchema.nullable(),
+    pricing_snapshot: z.record(z.string(), z.unknown()).nullable().optional(),
+    member_user_id: z.uuid().nullable().optional(),
+    response_id: z.string().max(256).nullable().optional(),
     latency_ms: z.number().int().min(0),
     ttft_ms: z.number().int().min(0).nullable(),
     error_code: z.string().max(128).nullable(),
@@ -198,6 +203,7 @@ export const usageDailyRollupSchema = z
     customer_cost_atoms: atomsSchema,
     refunded_atoms: atomsSchema,
     supplier_cost_usd_atoms: atomsSchema,
+    subsidy_atoms: atomsSchema.optional(),
   })
   .strict();
 

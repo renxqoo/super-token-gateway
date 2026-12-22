@@ -176,6 +176,7 @@ export type PricingSnapshot = {
   applied_modifiers: readonly AppliedModifier[];
   fx_version_id: string | null;
   fx_rate: Rational | null;
+  atom_fx_rate?: Rational | null;
   combined_multiplier: Rational;
 };
 

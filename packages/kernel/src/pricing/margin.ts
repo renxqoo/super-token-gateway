@@ -1,3 +1,8 @@
+import {
+  currencyDecimals,
+  scaleRationalByDecimalsDiff,
+  type CurrencyDecimalsMap,
+} from "../money.ts";
 import { ceilRational, multiplyRational, parseRational } from "./rational.ts";
 import type { MarginEvaluation, MarginPolicy, Rational } from "./types.ts";
 
@@ -7,6 +12,7 @@ export function evaluateMargin(input: {
   supplierCurrency: string;
   supplierAtoms: bigint;
   supplierToCustomerFx?: Rational | null;
+  decimalsMap?: CurrencyDecimalsMap;
   policy?: MarginPolicy;
 }): MarginEvaluation {
   const { customerCurrency, customerAtoms, supplierCurrency, supplierAtoms, policy } = input;
@@ -19,8 +25,11 @@ export function evaluateMargin(input: {
   } else if (input.supplierToCustomerFx) {
     const fx = parseRational(input.supplierToCustomerFx);
     if (fx.numerator > 0n) {
+      const baseDecimals = currencyDecimals(supplierCurrency, input.decimalsMap);
+      const quoteDecimals = currencyDecimals(customerCurrency, input.decimalsMap);
+      const atomFx = scaleRationalByDecimalsDiff(fx, baseDecimals, quoteDecimals);
       normalizedSupplierAtoms = ceilRational(
-        multiplyRational({ numerator: supplierAtoms, denominator: 1n }, fx),
+        multiplyRational({ numerator: supplierAtoms, denominator: 1n }, atomFx),
       );
     }
   }

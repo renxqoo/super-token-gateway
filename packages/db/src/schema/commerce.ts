@@ -29,6 +29,7 @@ import {
   pgJsonb,
   pgTimestamptz,
 } from "./columns.ts";
+import { currencies, fxRateVersions } from "./currencies.ts";
 import { organizations } from "./identity.ts";
 
 export const plans = pgTable(
@@ -39,10 +40,16 @@ export const plans = pgTable(
       .default(sql`gen_random_uuid()`),
     code: text("code").notNull().unique(),
     name: text("name").notNull(),
-    currency: text("currency").$type<SettlementCurrency>().notNull(),
+    currency: text("currency")
+      .$type<SettlementCurrency>()
+      .notNull()
+      .references(() => currencies.code, { onDelete: "restrict" }),
     billingCycle: text("billing_cycle").$type<PlanBillingCycle>().notNull(),
     priceFiatCents: integer("price_fiat_cents").notNull(),
-    priceFiatCurrency: text("price_fiat_currency").$type<FiatCurrency>().notNull(),
+    priceFiatCurrency: text("price_fiat_currency")
+      .$type<FiatCurrency>()
+      .notNull()
+      .references(() => currencies.code, { onDelete: "restrict" }),
     allowanceAtoms: bigint("allowance_atoms", { mode: "bigint" }).notNull(),
     resetInterval: text("reset_interval").$type<PlanResetInterval>().notNull(),
     stripePriceId: text("stripe_price_id"),
@@ -52,10 +59,8 @@ export const plans = pgTable(
       .default(sql`now()`),
   },
   (t) => [
-    check("plans_currency_check", sql`${t.currency} IN ('USD', 'POINTS')`),
     check("plans_billing_cycle_check", sql`${t.billingCycle} IN ('MONTHLY', 'YEARLY')`),
     check("plans_price_fiat_cents_check", sql`${t.priceFiatCents} >= 0`),
-    check("plans_price_fiat_currency_check", sql`${t.priceFiatCurrency} IN ('USD', 'CNY')`),
     check("plans_allowance_atoms_check", sql`${t.allowanceAtoms} > 0`),
     check("plans_reset_interval_check", sql`${t.resetInterval} IN ('DAILY', 'MONTHLY')`),
   ],
@@ -73,7 +78,10 @@ export const subscriptions = pgTable(
     planId: uuid("plan_id")
       .notNull()
       .references(() => plans.id, { onDelete: "restrict" }),
-    currency: text("currency").$type<SettlementCurrency>().notNull(),
+    currency: text("currency")
+      .$type<SettlementCurrency>()
+      .notNull()
+      .references(() => currencies.code, { onDelete: "restrict" }),
     status: text("status").$type<SubscriptionStatus>().notNull(),
     allowanceAtoms: bigint("allowance_atoms", { mode: "bigint" }).notNull(),
     remainingAtoms: bigint("remaining_atoms", { mode: "bigint" }).notNull(),
@@ -95,7 +103,6 @@ export const subscriptions = pgTable(
     index("subscriptions_expiry_idx")
       .on(t.periodEnd)
       .where(sql`${t.status} = 'ACTIVE'`),
-    check("subscriptions_currency_check", sql`${t.currency} IN ('USD', 'POINTS')`),
     check(
       "subscriptions_status_check",
       sql`${t.status} IN ('ACTIVE', 'PAST_DUE', 'CANCELLED', 'EXPIRED')`,
@@ -122,13 +129,23 @@ export const paymentOrders = pgTable(
     planId: uuid("plan_id").references(() => plans.id, { onDelete: "restrict" }),
     provider: text("provider").$type<PaymentProvider>().notNull(),
     externalId: text("external_id"),
-    fiatCurrency: text("fiat_currency").$type<FiatCurrency>().notNull(),
+    fiatCurrency: text("fiat_currency")
+      .$type<FiatCurrency>()
+      .notNull()
+      .references(() => currencies.code, { onDelete: "restrict" }),
     fiatAmountCents: integer("fiat_amount_cents").notNull(),
-    creditCurrency: text("credit_currency").$type<SettlementCurrency>().notNull(),
+    creditCurrency: text("credit_currency")
+      .$type<SettlementCurrency>()
+      .notNull()
+      .references(() => currencies.code, { onDelete: "restrict" }),
     creditAtoms: bigint("credit_atoms", { mode: "bigint" }).notNull(),
     bonusAtoms: bigint("bonus_atoms", { mode: "bigint" }).notNull().default(0n),
     refundedFiatCents: integer("refunded_fiat_cents").notNull().default(0),
     refundedCreditAtoms: bigint("refunded_credit_atoms", { mode: "bigint" }).notNull().default(0n),
+    fxRateVersionId: uuid("fx_rate_version_id").references(() => fxRateVersions.id, {
+      onDelete: "restrict",
+    }),
+    fxRateSnapshot: text("fx_rate_snapshot"),
     status: text("status").$type<PaymentOrderStatus>().notNull().default("PENDING"),
     checkoutUrl: text("checkout_url"),
     paidAt: pgTimestamptz("paid_at"),
@@ -150,9 +167,7 @@ export const paymentOrders = pgTable(
       "payment_orders_provider_check",
       sql`${t.provider} IN ('stripe', 'alipay', 'wechat', 'epay')`,
     ),
-    check("payment_orders_fiat_currency_check", sql`${t.fiatCurrency} IN ('USD', 'CNY')`),
     check("payment_orders_fiat_amount_check", sql`${t.fiatAmountCents} > 0`),
-    check("payment_orders_credit_currency_check", sql`${t.creditCurrency} IN ('USD', 'POINTS')`),
     check("payment_orders_credit_atoms_check", sql`${t.creditAtoms} >= 0`),
     check("payment_orders_bonus_atoms_check", sql`${t.bonusAtoms} >= 0`),
     check(
@@ -219,7 +234,10 @@ export const invoices = pgTable(
       .unique()
       .references(() => paymentOrders.id, { onDelete: "restrict" }),
     invoiceNumber: text("invoice_number").notNull().unique(),
-    currency: text("currency").$type<FiatCurrency>().notNull(),
+    currency: text("currency")
+      .$type<FiatCurrency>()
+      .notNull()
+      .references(() => currencies.code, { onDelete: "restrict" }),
     amountCents: integer("amount_cents").notNull(),
     status: text("status").$type<InvoiceStatus>().notNull().default("ISSUED"),
     billingProfile: pgJsonb<Record<string, unknown>>("billing_profile")
@@ -232,7 +250,6 @@ export const invoices = pgTable(
   },
   (t) => [
     index("invoices_org_issued_idx").on(t.organizationId, t.issuedAt),
-    check("invoices_currency_check", sql`${t.currency} IN ('USD', 'CNY')`),
     check("invoices_amount_cents_check", sql`${t.amountCents} >= 0`),
     check("invoices_status_check", sql`${t.status} IN ('ISSUED', 'VOID')`),
     check("invoices_billing_profile_check", sql`jsonb_typeof(${t.billingProfile}) = 'object'`),
@@ -247,7 +264,10 @@ export const redeemCodes = pgTable(
       .default(sql`gen_random_uuid()`),
     codeHash: text("code_hash").notNull().unique(),
     codePrefix: text("code_prefix").notNull(),
-    currency: text("currency").$type<SettlementCurrency>().notNull(),
+    currency: text("currency")
+      .$type<SettlementCurrency>()
+      .notNull()
+      .references(() => currencies.code, { onDelete: "restrict" }),
     grantAtoms: bigint("grant_atoms", { mode: "bigint" }).notNull(),
     expiresAt: pgTimestamptz("expires_at"),
     maxUses: integer("max_uses").notNull().default(1),
@@ -257,7 +277,6 @@ export const redeemCodes = pgTable(
       .default(sql`now()`),
   },
   (t) => [
-    check("redeem_codes_currency_check", sql`${t.currency} IN ('USD', 'POINTS')`),
     check("redeem_codes_grant_atoms_check", sql`${t.grantAtoms} > 0`),
     check("redeem_codes_max_uses_check", sql`${t.maxUses} >= 1`),
     check(
@@ -303,7 +322,10 @@ export const referralRewards = pgTable(
       .references(() => organizations.id, { onDelete: "restrict" }),
     triggerType: text("trigger_type").$type<ReferralTriggerType>().notNull(),
     triggerId: text("trigger_id").notNull(),
-    currency: text("currency").$type<SettlementCurrency>().notNull(),
+    currency: text("currency")
+      .$type<SettlementCurrency>()
+      .notNull()
+      .references(() => currencies.code, { onDelete: "restrict" }),
     rewardAtoms: bigint("reward_atoms", { mode: "bigint" }).notNull(),
     clawedBackAtoms: bigint("clawed_back_atoms", { mode: "bigint" }).notNull().default(0n),
     walletGrantId: uuid("wallet_grant_id")
@@ -321,7 +343,6 @@ export const referralRewards = pgTable(
       "referral_rewards_trigger_type_check",
       sql`${t.triggerType} IN ('FIRST_TOPUP', 'TOPUP', 'USAGE')`,
     ),
-    check("referral_rewards_currency_check", sql`${t.currency} IN ('USD', 'POINTS')`),
     check("referral_rewards_reward_atoms_check", sql`${t.rewardAtoms} > 0`),
     check(
       "referral_rewards_clawed_back_check",

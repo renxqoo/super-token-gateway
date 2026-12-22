@@ -33,7 +33,7 @@ type AppliedMigrationRow = {
 const MIGRATE_ADVISORY_LOCK_KEY = 81442591;
 
 export const MIGRATION_MANIFEST: MigrationManifest = manifest;
-export const SCHEMA_VERSION = 2026122110;
+export const SCHEMA_VERSION = 2026122201;
 
 if (MIGRATION_MANIFEST.migrations.at(-1)?.version !== SCHEMA_VERSION) {
   throw new Error("SCHEMA_VERSION does not match the latest migration in manifest.json");

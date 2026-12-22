@@ -1,4 +1,9 @@
-import { CURRENCY_DECIMALS, currencyDecimals, type SettlementCurrency } from "../money.ts";
+import {
+  CURRENCY_DECIMALS,
+  currencyDecimals,
+  type CurrencyCode,
+  type CurrencyDecimalsMap,
+} from "../money.ts";
 import type { Pricing } from "../values.ts";
 import type { ExactRational, Rational } from "./types.ts";
 
@@ -191,19 +196,21 @@ export function parseRateInput(raw: string | Rational): ExactRational {
 
 export function perMillionRateToAtomRational(
   ratePerMillion: string | Rational,
-  currency: SettlementCurrency,
+  currency: CurrencyCode,
+  decimalsMap?: CurrencyDecimalsMap,
 ): Rational {
   const exact = parseRateInput(ratePerMillion);
-  const scale = 10n ** BigInt(currencyDecimals(currency));
+  const scale = 10n ** BigInt(currencyDecimals(currency, decimalsMap));
   return formatRational(reduceRational(exact.numerator * scale, exact.denominator * 1_000_000n));
 }
 
 export function perUnitRateToAtomRational(
   ratePerUnit: string | Rational,
-  currency: SettlementCurrency,
+  currency: CurrencyCode,
+  decimalsMap?: CurrencyDecimalsMap,
 ): Rational {
   const exact = parseRateInput(ratePerUnit);
-  const scale = 10n ** BigInt(currencyDecimals(currency));
+  const scale = 10n ** BigInt(currencyDecimals(currency, decimalsMap));
   return formatRational(reduceRational(exact.numerator * scale, exact.denominator));
 }
 

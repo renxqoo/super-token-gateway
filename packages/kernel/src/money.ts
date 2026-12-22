@@ -1,29 +1,138 @@
-export const SETTLEMENT_CURRENCIES = ["USD", "POINTS"] as const;
-export type SettlementCurrency = (typeof SETTLEMENT_CURRENCIES)[number];
+export const BUILTIN_CURRENCIES = ["USD", "CNY", "POINTS"] as const;
+export const SETTLEMENT_CURRENCIES = BUILTIN_CURRENCIES;
+export type CurrencyCode = string;
+export type SettlementCurrency = CurrencyCode;
+export type CurrencyDecimalsMap = Readonly<Record<string, number>>;
 
-export const CURRENCY_DECIMALS = {
+export const DEFAULT_CURRENCY_DECIMALS: CurrencyDecimalsMap & {
+  readonly USD: 9;
+  readonly CNY: 9;
+  readonly POINTS: 6;
+} = {
   USD: 9,
+  CNY: 9,
   POINTS: 6,
-} as const satisfies Record<SettlementCurrency, number>;
+};
+
+export const CURRENCY_DECIMALS = DEFAULT_CURRENCY_DECIMALS;
 
 export const SERVICE_POINTS: SettlementCurrency = "POINTS";
 export const MAX_LUA_SAFE_ATOMS = (1n << 52n) - 1n;
 
+const CURRENCY_CODE_PATTERN = /^[A-Z]{3,8}$/;
 const MAX_ATOMS = 10n ** 38n - 1n;
-const USD_TO_POINTS_SCALE_DIVISOR = 10n ** BigInt(CURRENCY_DECIMALS.USD - CURRENCY_DECIMALS.POINTS);
+const USD_TO_POINTS_SCALE_DIVISOR =
+  10n ** BigInt(DEFAULT_CURRENCY_DECIMALS.USD - DEFAULT_CURRENCY_DECIMALS.POINTS);
 
-export function isSettlementCurrency(value: unknown): value is SettlementCurrency {
-  return value === "USD" || value === "POINTS";
+function gcdBigInt(a: bigint, b: bigint): bigint {
+  let x = a < 0n ? -a : a;
+  let y = b < 0n ? -b : b;
+  while (y !== 0n) {
+    const r = x % y;
+    x = y;
+    y = r;
+  }
+  return x === 0n ? 1n : x;
 }
 
-export function currencyDecimals(currency: SettlementCurrency): number {
-  if (currency === "USD") return CURRENCY_DECIMALS.USD;
-  if (currency === "POINTS") return CURRENCY_DECIMALS.POINTS;
-  throw new TypeError(`Unsupported settlement currency: ${String(currency)}`);
+function assertValidDecimals(decimals: number, label: string): number {
+  if (!Number.isInteger(decimals) || decimals < 0 || decimals > 18) {
+    throw new RangeError(`${label} must be an integer between 0 and 18`);
+  }
+  return decimals;
+}
+
+export function isCurrencyCode(value: unknown): value is CurrencyCode {
+  return typeof value === "string" && CURRENCY_CODE_PATTERN.test(value);
+}
+
+export function isSettlementCurrency(value: unknown): value is SettlementCurrency {
+  return isCurrencyCode(value);
+}
+
+export function currencyDecimals(currency: string, decimalsMap?: CurrencyDecimalsMap): number {
+  if (!isCurrencyCode(currency)) {
+    throw new TypeError(`Unsupported currency: ${String(currency)}`);
+  }
+  const fromMap =
+    decimalsMap !== undefined && Object.hasOwn(decimalsMap, currency)
+      ? decimalsMap[currency]
+      : undefined;
+  const resolved =
+    fromMap !== undefined
+      ? fromMap
+      : Object.hasOwn(DEFAULT_CURRENCY_DECIMALS, currency)
+        ? DEFAULT_CURRENCY_DECIMALS[currency]
+        : undefined;
+  if (resolved === undefined) {
+    throw new TypeError(`Unsupported currency: ${String(currency)}`);
+  }
+  return assertValidDecimals(resolved, `decimals for ${currency}`);
 }
 
 export function isLuaSafeAtoms(atoms: bigint): boolean {
   return atoms >= -MAX_LUA_SAFE_ATOMS && atoms <= MAX_LUA_SAFE_ATOMS;
+}
+
+export function scaleRationalByDecimalsDiff(
+  rate: { numerator: bigint; denominator: bigint },
+  baseDecimals: number,
+  quoteDecimals: number,
+): { numerator: bigint; denominator: bigint } {
+  if (rate.numerator < 0n) {
+    throw new RangeError("rate.numerator must be nonnegative");
+  }
+  if (rate.denominator <= 0n) {
+    throw new RangeError("rate.denominator must be positive");
+  }
+  assertValidDecimals(baseDecimals, "baseDecimals");
+  assertValidDecimals(quoteDecimals, "quoteDecimals");
+  if (rate.numerator === 0n) {
+    return { numerator: 0n, denominator: 1n };
+  }
+  const diff = quoteDecimals - baseDecimals;
+  const numerator = diff > 0 ? rate.numerator * 10n ** BigInt(diff) : rate.numerator;
+  const denominator = diff < 0 ? rate.denominator * 10n ** BigInt(-diff) : rate.denominator;
+  const divisor = gcdBigInt(numerator, denominator);
+  return {
+    numerator: numerator / divisor,
+    denominator: denominator / divisor,
+  };
+}
+
+export function convertAtomsWithFx(input: {
+  atoms: bigint;
+  rateNumerator: bigint;
+  rateDenominator: bigint;
+  baseDecimals: number;
+  quoteDecimals: number;
+  rounding?: "ceil" | "floor";
+}): bigint {
+  const { atoms, rateNumerator, rateDenominator, baseDecimals, quoteDecimals } = input;
+  const rounding = input.rounding ?? "ceil";
+  if (atoms < 0n) {
+    throw new RangeError("atoms must be nonnegative");
+  }
+  if (rateNumerator <= 0n) {
+    throw new RangeError("rateNumerator must be positive");
+  }
+  if (rateDenominator <= 0n) {
+    throw new RangeError("rateDenominator must be positive");
+  }
+  if (rounding !== "ceil" && rounding !== "floor") {
+    throw new TypeError(`Unsupported rounding mode: ${String(rounding)}`);
+  }
+  const effective = scaleRationalByDecimalsDiff(
+    { numerator: rateNumerator, denominator: rateDenominator },
+    baseDecimals,
+    quoteDecimals,
+  );
+  if (atoms === 0n) return 0n;
+  const scaled = atoms * effective.numerator;
+  if (rounding === "floor") {
+    return scaled / effective.denominator;
+  }
+  return (scaled + effective.denominator - 1n) / effective.denominator;
 }
 
 export function convertUsdToPointsAtoms(
@@ -71,8 +180,8 @@ export function convertPointsToUsdAtoms(
 }
 
 export type CurrencyOrDecimals =
-  | { currency: SettlementCurrency; decimals?: undefined }
-  | { decimals: number; currency?: undefined };
+  | { currency: CurrencyCode; decimalsMap?: CurrencyDecimalsMap | undefined; decimals?: undefined }
+  | { decimals: number; currency?: undefined; decimalsMap?: undefined };
 
 export type ParseDecimalOptions = CurrencyOrDecimals & {
   allowNegative?: boolean;
@@ -93,15 +202,12 @@ function resolveDecimals(options: CurrencyOrDecimals): number {
     throw new TypeError("Specify either currency or decimals, not both");
   }
   if (options.currency !== undefined) {
-    return currencyDecimals(options.currency);
+    return currencyDecimals(options.currency, options.decimalsMap);
   }
   if (options.decimals === undefined) {
     throw new TypeError("Explicit currency or decimals option is required");
   }
-  if (!Number.isInteger(options.decimals) || options.decimals < 0 || options.decimals > 18) {
-    throw new RangeError("decimals must be an integer between 0 and 18");
-  }
-  return options.decimals;
+  return assertValidDecimals(options.decimals, "decimals");
 }
 
 export function parseDecimalToAtoms(raw: string, options: ParseDecimalOptions): string {

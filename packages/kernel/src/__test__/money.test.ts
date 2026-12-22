@@ -179,13 +179,19 @@ test("integral tariff terms and fractional duration share one final rounding", (
   ).toBe("3");
 });
 
-test("explicit USD (9) and POINTS (6) fixed-point parsing and formatting preserve exact precision without implicit defaults", () => {
-  expect(CURRENCY_DECIMALS).toEqual({ USD: 9, POINTS: 6 });
+test("explicit USD (9), CNY (9), POINTS (6), and custom currency fixed-point parsing and formatting preserve exact precision without implicit defaults", () => {
+  expect(CURRENCY_DECIMALS).toEqual({ USD: 9, CNY: 9, POINTS: 6 });
   expect(currencyDecimals("USD")).toBe(9);
+  expect(currencyDecimals("CNY")).toBe(9);
   expect(currencyDecimals("POINTS")).toBe(6);
+  expect(currencyDecimals("EUR", { EUR: 9 })).toBe(9);
   expect(isSettlementCurrency("USD")).toBe(true);
+  expect(isSettlementCurrency("CNY")).toBe(true);
   expect(isSettlementCurrency("POINTS")).toBe(true);
-  expect(isSettlementCurrency("EUR")).toBe(false);
+  expect(isSettlementCurrency("EUR")).toBe(true);
+  expect(isSettlementCurrency("usd")).toBe(false);
+  expect(isSettlementCurrency("US")).toBe(false);
+  expect(isSettlementCurrency("TOOLONGCCY")).toBe(false);
   expect(() => currencyDecimals("EUR" as SettlementCurrency)).toThrow(TypeError);
 
   expect(parseDecimalToAtoms("1", { currency: "USD" })).toBe("1000000000");
@@ -381,6 +387,7 @@ test("sub-nanodollar per-1M-token rational pricing stays exact in USD (9) and PO
 
   const fx = usdToPointsAtomFxRate(500n);
   expect(fx).toEqual({ numerator: "1", denominator: "2" });
+  const nominalFx = { numerator: "500", denominator: "1" };
   const usdCard: RateCard = {
     id: "ultra-cheap-usd",
     side: "CUSTOMER",
@@ -398,7 +405,7 @@ test("sub-nanodollar per-1M-token rational pricing stays exact in USD (9) and PO
         id: "fx-usd-points-500",
         base_currency: "USD",
         quote_currency: "POINTS",
-        rate: fx,
+        rate: nominalFx,
         effective_from: "2026-01-01T00:00:00Z",
       },
     ],
@@ -410,6 +417,8 @@ test("sub-nanodollar per-1M-token rational pricing stays exact in USD (9) and PO
     currency: "POINTS",
     rated_at: "2026-12-08T00:00:00Z",
   });
+  expect(snapshot.fx_rate).toEqual(nominalFx);
+  expect(snapshot.atom_fx_rate).toEqual(fx);
   expect(
     evaluateSnapshotAtoms(snapshot, {
       input_tokens: "1000000",
@@ -423,7 +432,7 @@ test("sub-nanodollar per-1M-token rational pricing stays exact in USD (9) and PO
     customerAtoms: 600_000_000n,
     supplierCurrency: "USD",
     supplierAtoms: 1_000_000_000n,
-    supplierToCustomerFx: fx,
+    supplierToCustomerFx: nominalFx,
   });
   expect(margin.comparable).toBe(true);
   expect(margin.normalized_supplier_atoms).toBe(500_000_000n);

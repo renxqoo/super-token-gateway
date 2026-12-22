@@ -350,10 +350,10 @@ function validateTimeWindow(window: TimeWindow): void {
     window.start_minute < 0 ||
     window.start_minute >= 1440 ||
     window.end_minute < 0 ||
-    window.end_minute >= 1440 ||
+    window.end_minute > 1440 ||
     window.start_minute === window.end_minute
   ) {
-    throw new TypeError("TimeWindow requires valid non-empty minute boundaries in [0, 1439]");
+    throw new TypeError("TimeWindow requires valid non-empty minute boundaries in [0, 1440]");
   }
   if (window.days_of_week !== undefined) {
     if (!Array.isArray(window.days_of_week) || window.days_of_week.length === 0) {
@@ -456,5 +456,8 @@ export function validatePricingSnapshot(snapshot: PricingSnapshot): void {
   if (snapshot.fx_rate) {
     const fx = parseRational(snapshot.fx_rate);
     if (fx.numerator <= 0n) throw new TypeError("Snapshot fx_rate must be positive");
+  }
+  if (snapshot.atom_fx_rate) {
+    parseDerivedPositiveRational(snapshot.atom_fx_rate);
   }
 }

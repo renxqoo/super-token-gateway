@@ -15,7 +15,6 @@ import {
   multiplyRational,
   parseDecimalToRational,
   parseDerivedPositiveRational,
-  parseRational,
   quantizeQuantity,
   reduceRational,
   ZERO_RATIONAL,
@@ -45,7 +44,8 @@ export function compileSnapshot(snapshot: PricingSnapshot): CompiledSnapshot {
   validatePricingSnapshot(snapshot);
   const card = compileRateCard(snapshot.effective_card);
   const combinedMultiplier = parseDerivedPositiveRational(snapshot.combined_multiplier);
-  const fxRate = snapshot.fx_rate ? parseRational(snapshot.fx_rate) : null;
+  const rawAtomFx = snapshot.atom_fx_rate ?? snapshot.fx_rate;
+  const fxRate = rawAtomFx ? parseDerivedPositiveRational(rawAtomFx) : null;
   const effectiveMinChargeAtoms =
     card.minChargeAtoms !== null
       ? fxRate
