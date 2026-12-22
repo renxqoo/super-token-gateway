@@ -117,6 +117,30 @@ function defaultCeilingForDimension(
   }
 }
 
+const CONTEXT_CEILING_DIMS: ReadonlySet<Dimension> = new Set<Dimension>([
+  "input_tokens",
+  "cached_input_tokens",
+  "cache_write_tokens",
+  "cache_write_5m_tokens",
+  "cache_write_1h_tokens",
+  "cache_write_12h_tokens",
+]);
+
+function parsePositiveCeiling(raw: string | undefined): bigint | null {
+  if (!raw || !/^[1-9][0-9]*$/.test(raw)) return null;
+  return BigInt(raw);
+}
+
+function modelTokenFloorForDimension(
+  dim: Dimension,
+  model?: { contextWindow: number; maxOutputTokens: number },
+): bigint | null {
+  if (!model) return null;
+  if (dim === "output_tokens") return BigInt(Math.max(1, model.maxOutputTokens));
+  if (CONTEXT_CEILING_DIMS.has(dim)) return BigInt(Math.max(1, model.contextWindow));
+  return null;
+}
+
 export function backfillCardCeilings(
   card: RateCard,
   model?: { contextWindow: number; maxOutputTokens: number },
@@ -146,12 +170,25 @@ export function backfillCardCeilings(
   let ceilings = card.ceilings;
   let changed = false;
   for (const dim of needed) {
-    if (ceilings[dim] === undefined) {
+    const existingRaw = ceilings[dim];
+    if (existingRaw === undefined) {
       if (!changed) {
         ceilings = { ...ceilings };
         changed = true;
       }
       ceilings[dim] = defaultCeilingForDimension(dim, model);
+      continue;
+    }
+    const floor = modelTokenFloorForDimension(dim, model);
+    if (floor !== null) {
+      const existing = parsePositiveCeiling(existingRaw);
+      if (existing !== null && existing < floor) {
+        if (!changed) {
+          ceilings = { ...ceilings };
+          changed = true;
+        }
+        ceilings[dim] = floor.toString();
+      }
     }
   }
   return changed ? { ...card, ceilings } : card;

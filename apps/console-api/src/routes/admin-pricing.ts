@@ -443,18 +443,16 @@ export function registerAdminPricingRoutes(app: Hono<ConsoleEnv>, deps: ConsoleD
     const synced = await deps.db.begin("isolation level read committed", async (tx) => {
       const decimalsMap = await loadCurrencyDecimalsMap(tx);
       const modelIds = [...new Set(input.entries.map((entry) => entry.model_id))].sort();
-      const lockedModels = await tx<
-        { id: string; context_window: number; max_output_tokens: number }[]
-      >`
-        SELECT id, context_window, max_output_tokens
+      const lockedModels = await tx<{ id: string }[]>`
+        SELECT id
         FROM public.models
         WHERE id = ANY(${tx.array(modelIds, "UUID")})
         ORDER BY id ASC
         FOR UPDATE
       `;
-      const modelsById = new Map(lockedModels.map((m) => [m.id, m]));
+      const lockedModelIds = new Set(lockedModels.map((m) => m.id));
       for (const id of modelIds) {
-        if (!modelsById.has(id)) {
+        if (!lockedModelIds.has(id)) {
           throw new GatewayError(404, "model_not_found", `Model not found: ${id}`);
         }
       }
@@ -463,7 +461,6 @@ export function registerAdminPricingRoutes(app: Hono<ConsoleEnv>, deps: ConsoleD
       const allCreated: PriceVersionView[] = [];
 
       for (const item of input.entries) {
-        const model = modelsById.get(item.model_id)!;
         const bundles: readonly (readonly ["SUPPLIER" | "CUSTOMER", string, ModelPricingRates])[] =
           [
             ["SUPPLIER", "USD", item.supplier_rates_usd],
@@ -483,13 +480,7 @@ export function registerAdminPricingRoutes(app: Hono<ConsoleEnv>, deps: ConsoleD
               AND currency = ${currency}
           `;
           const nextVersion = ver?.next_version ?? 1;
-          const payload = convertLegacyRatesToPriceVersionPayload(
-            rawRates,
-            currency,
-            model.context_window,
-            model.max_output_tokens,
-            decimalsMap,
-          );
+          const payload = convertLegacyRatesToPriceVersionPayload(rawRates, currency, decimalsMap);
           const id = fastUuidV7();
           const digest = computePriceVersionDigest({
             modelId: item.model_id,

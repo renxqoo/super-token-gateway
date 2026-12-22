@@ -3,6 +3,7 @@ import { ModelError, type Operation } from "@gateway/ai/values";
 import { BillingError } from "@gateway/billing";
 import { GatewayError } from "@gateway/contracts";
 import { fastUuidV7, type InferenceLogAttempt } from "@gateway/db";
+import { DomainError } from "@gateway/kernel";
 import { assertModelAllowed, authenticateRequest, type AuthenticatedApiKey } from "./auth.ts";
 import { createRequestAccounting } from "./inference/accounting.ts";
 import { admitInferenceRequest } from "./inference/admission.ts";
@@ -33,6 +34,13 @@ export type ProxyInferenceInput = {
   readonly streamFromPath?: boolean | undefined;
 };
 
+function isClientCeilingDomainError(error: unknown): error is DomainError {
+  return (
+    error instanceof DomainError &&
+    (error.code === "billing_ceiling" || error.code === "input_reservation_ceiling")
+  );
+}
+
 export function formatErrorResponse(
   operation: Operation,
   error: unknown,
@@ -43,11 +51,19 @@ export function formatErrorResponse(
       ? error.status
       : error instanceof BillingError
         ? error.httpStatus
-        : 500;
+        : isClientCeilingDomainError(error)
+          ? 400
+          : 500;
   const code =
-    error instanceof ModelError || error instanceof BillingError ? error.code : "internal_error";
+    error instanceof ModelError ||
+    error instanceof BillingError ||
+    isClientCeilingDomainError(error)
+      ? error.code
+      : "internal_error";
   const message =
-    error instanceof ModelError || error instanceof BillingError
+    error instanceof ModelError ||
+    error instanceof BillingError ||
+    isClientCeilingDomainError(error)
       ? error.message
       : "Internal gateway error";
   return new Response(
@@ -319,11 +335,15 @@ export async function proxyInferenceRequest(input: ProxyInferenceInput): Promise
       httpStatus: response.status,
       durationMs: performance.now() - startedAtMs,
       errorCode:
-        error instanceof ModelError || error instanceof BillingError
+        error instanceof ModelError ||
+        error instanceof BillingError ||
+        isClientCeilingDomainError(error)
           ? error.code
           : "internal_error",
       errorMessage:
-        error instanceof ModelError || error instanceof BillingError
+        error instanceof ModelError ||
+        error instanceof BillingError ||
+        isClientCeilingDomainError(error)
           ? error.message
           : "Internal gateway error",
     });

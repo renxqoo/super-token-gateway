@@ -338,13 +338,7 @@ export function registerAdminQuickstartRoutes(app: Hono<ConsoleEnv>, deps: Conso
               AND currency = 'USD'
           `;
           const nextVersion = verRow?.next_version ?? 1;
-          const payload = convertLegacyRatesToPriceVersionPayload(
-            rawRates,
-            "USD",
-            model.context_window,
-            model.max_output_tokens,
-            decimalsMap,
-          );
+          const payload = convertLegacyRatesToPriceVersionPayload(rawRates, "USD", decimalsMap);
           const digest = computePriceVersionDigest({
             modelId: model.id,
             operation: "*",

@@ -253,6 +253,10 @@ export function ModelFormDialog({
                 value={maxOutputTokens}
                 onChange={(event) => setMaxOutputTokens(event.target.value)}
               />
+              <p className='text-[11px] text-muted-foreground'>
+                网关会以此值封顶发往上游的
+                max_tokens，请按模型实际输出上限填写。
+              </p>
             </div>
           </div>
           <div className='flex items-center justify-between rounded-md border px-3 py-2'>

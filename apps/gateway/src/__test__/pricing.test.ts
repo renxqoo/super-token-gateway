@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import {
   compileRatingPlan,
   DEFAULT_CURRENCY_DECIMALS,
+  DomainError,
   perMillionRateToAtomRational,
   perUnitRateToAtomRational,
   quoteCompiledSnapshotReservation,
@@ -22,6 +23,7 @@ import {
   resolveSupplierPricingSnapshot,
   type ModelPricingMeta,
 } from "../pricing.ts";
+import { formatErrorResponse } from "../proxy.ts";
 
 const RATED_AT = "2026-06-01T12:00:00.000Z";
 const RATED_AT_MS = Date.parse(RATED_AT);
@@ -573,5 +575,82 @@ describe("Gateway CompiledRatingPlan pricing, FX, and budget clamping", () => {
       );
       expect(fastRes).toBe(exactRes);
     }
+  });
+
+  test("regression: raising model max_output_tokens/context_window above stale price_versions ceilings succeeds instead of throwing billing_ceiling", () => {
+    const staleCard: RateCard = {
+      id: "rc-deepseek-stale",
+      side: "CUSTOMER",
+      currency: "USD",
+      basis: "PROVIDER_USAGE",
+      model: "deepseek-flash",
+      operation: "*",
+      rates: {
+        input_tokens: perMillionRateToAtomRational("0.30", "USD"),
+        output_tokens: perMillionRateToAtomRational("1.20", "USD"),
+        cached_input_tokens: perMillionRateToAtomRational("0.006", "USD"),
+      },
+      ceilings: {
+        input_tokens: "128000",
+        output_tokens: "8192",
+        cached_input_tokens: "128000",
+      },
+    };
+    const hydrated = backfillCardCeilings(staleCard, {
+      contextWindow: 500_000,
+      maxOutputTokens: 65_536,
+    });
+    expect(hydrated.ceilings.output_tokens).toBe("65536");
+    expect(hydrated.ceilings.input_tokens).toBe("500000");
+    expect(hydrated.ceilings.cached_input_tokens).toBe("500000");
+
+    const plan = compileRatingPlan({
+      rateCards: [hydrated],
+      currencyDecimals: DEFAULT_CURRENCY_DECIMALS,
+    });
+    const snap = resolveCustomerPricingSnapshot({
+      plan,
+      modelPublicId: "deepseek-flash",
+      operation: "responses",
+      currency: "USD",
+      ratedAtIso: RATED_AT,
+      organizationId: "org-1",
+    })!;
+
+    const atoms = quoteReservationAtoms(snap, { estimatedInputTokens: 350_000 }, 65_536);
+    expect(atoms).toBe(350_000n * 300n + 65_536n * 1200n);
+
+    const higherExplicit = backfillCardCeilings(
+      {
+        ...staleCard,
+        ceilings: {
+          input_tokens: "1000000",
+          output_tokens: "131072",
+          cached_input_tokens: "1000000",
+        },
+      },
+      { contextWindow: 500_000, maxOutputTokens: 65_536 },
+    );
+    expect(higherExplicit.ceilings.input_tokens).toBe("1000000");
+    expect(higherExplicit.ceilings.output_tokens).toBe("131072");
+  });
+
+  test("regression: formatErrorResponse maps DomainError ceiling violations to 400 instead of 500", async () => {
+    const res = formatErrorResponse(
+      "responses",
+      new DomainError("billing_ceiling", "Output bound exceeds reservation ceiling"),
+      "req-ceiling-1",
+    );
+    expect(res.status).toBe(400);
+    const body = (await res.json()) as { error: { code: string; message: string } };
+    expect(body.error.code).toBe("billing_ceiling");
+    expect(body.error.message).toBe("Output bound exceeds reservation ceiling");
+
+    const inputRes = formatErrorResponse(
+      "chat",
+      new DomainError("input_reservation_ceiling", "Visible input estimate exceeds ceiling"),
+      "req-ceiling-2",
+    );
+    expect(inputRes.status).toBe(400);
   });
 });

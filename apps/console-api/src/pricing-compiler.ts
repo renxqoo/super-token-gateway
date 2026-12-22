@@ -138,6 +138,30 @@ function defaultCeilingForDimension(
   }
 }
 
+const CONTEXT_CEILING_DIMS: ReadonlySet<Dimension> = new Set<Dimension>([
+  "input_tokens",
+  "cached_input_tokens",
+  "cache_write_tokens",
+  "cache_write_5m_tokens",
+  "cache_write_1h_tokens",
+  "cache_write_12h_tokens",
+]);
+
+function parsePositiveCeiling(raw: string | undefined): bigint | null {
+  if (!raw || !/^[1-9][0-9]*$/.test(raw)) return null;
+  return BigInt(raw);
+}
+
+function modelTokenFloorForDimension(
+  dim: Dimension,
+  model?: { contextWindow: number; maxOutputTokens: number },
+): bigint | null {
+  if (!model) return null;
+  if (dim === "output_tokens") return BigInt(Math.max(1, model.maxOutputTokens));
+  if (CONTEXT_CEILING_DIMS.has(dim)) return BigInt(Math.max(1, model.contextWindow));
+  return null;
+}
+
 export function backfillCardCeilings(
   card: RateCard,
   model?: { contextWindow: number; maxOutputTokens: number },
@@ -167,12 +191,25 @@ export function backfillCardCeilings(
   let ceilings = card.ceilings;
   let changed = false;
   for (const dim of needed) {
-    if (ceilings[dim] === undefined) {
+    const existingRaw = ceilings[dim];
+    if (existingRaw === undefined) {
       if (!changed) {
         ceilings = { ...ceilings };
         changed = true;
       }
       ceilings[dim] = defaultCeilingForDimension(dim, model);
+      continue;
+    }
+    const floor = modelTokenFloorForDimension(dim, model);
+    if (floor !== null) {
+      const existing = parsePositiveCeiling(existingRaw);
+      if (existing !== null && existing < floor) {
+        if (!changed) {
+          ceilings = { ...ceilings };
+          changed = true;
+        }
+        ceilings[dim] = floor.toString();
+      }
     }
   }
   return changed ? { ...card, ceilings } : card;
@@ -523,8 +560,6 @@ export function computePriceVersionDigest(input: {
 export function convertLegacyRatesToPriceVersionPayload(
   rates: ModelPricingRates,
   currency: CurrencyCode,
-  contextWindow: number,
-  maxOutputTokens: number,
   decimalsMap?: CurrencyDecimalsMap,
 ): {
   rates: Partial<Record<Dimension, Rational>>;
@@ -534,16 +569,12 @@ export function convertLegacyRatesToPriceVersionPayload(
   const dimRates: Partial<Record<Dimension, Rational>> = {};
   const ceilings: Partial<Record<Dimension, string>> = {};
   const pricingSpec: PricingSpec = {};
-  const ctxCeil = String(Math.max(1, contextWindow));
-  const outCeil = String(Math.max(1, maxOutputTokens));
 
   if (rates.input !== undefined) {
     dimRates.input_tokens = perMillionRateToAtomRational(rates.input, currency, decimalsMap);
-    ceilings.input_tokens = ctxCeil;
   }
   if (rates.output !== undefined) {
     dimRates.output_tokens = perMillionRateToAtomRational(rates.output, currency, decimalsMap);
-    ceilings.output_tokens = outCeil;
   }
   if (rates.cache_read !== undefined) {
     dimRates.cached_input_tokens = perMillionRateToAtomRational(
@@ -551,7 +582,6 @@ export function convertLegacyRatesToPriceVersionPayload(
       currency,
       decimalsMap,
     );
-    ceilings.cached_input_tokens = ctxCeil;
   }
   if (rates.cache_write_5m !== undefined) {
     dimRates.cache_write_5m_tokens = perMillionRateToAtomRational(
@@ -559,7 +589,6 @@ export function convertLegacyRatesToPriceVersionPayload(
       currency,
       decimalsMap,
     );
-    ceilings.cache_write_5m_tokens = ctxCeil;
   }
   if (rates.cache_write_1h !== undefined) {
     dimRates.cache_write_1h_tokens = perMillionRateToAtomRational(
@@ -567,11 +596,9 @@ export function convertLegacyRatesToPriceVersionPayload(
       currency,
       decimalsMap,
     );
-    ceilings.cache_write_1h_tokens = ctxCeil;
   }
   if (rates.image !== undefined) {
     dimRates.images = perUnitRateToAtomRational(rates.image, currency, decimalsMap);
-    ceilings.images = "10";
   }
   if (rates.reasoning !== undefined) {
     pricingSpec.reasoning_rate = perMillionRateToAtomRational(
@@ -579,7 +606,6 @@ export function convertLegacyRatesToPriceVersionPayload(
       currency,
       decimalsMap,
     );
-    ceilings.output_tokens = outCeil;
   }
   return { rates: dimRates, ceilings, pricingSpec };
 }
