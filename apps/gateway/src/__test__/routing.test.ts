@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { compileProviderBinding } from "@gateway/ai";
+import type { Operation } from "@gateway/ai/values";
 import type { ChannelRoutingPolicy } from "@gateway/contracts";
 import {
   compileRatingPlan,
@@ -20,16 +21,18 @@ import {
   type CatalogChannelKey,
   type CatalogModel,
   type CatalogModelRoute,
+  type ChannelRuntimeOverride,
   type GatewaySnapshot,
 } from "../snapshot.ts";
 
-function makeModel(publicId: string): CatalogModel {
+function makeModel(publicId: string, allowedOperations: readonly Operation[] = []): CatalogModel {
   return {
     id: `model-${publicId}`,
     publicId,
     displayName: publicId,
     providerFamily: "openai",
     capabilities: ["chat"],
+    allowedOperations,
     contextWindow: 128_000,
     maxOutputTokens: 16_384,
     enabled: true,
@@ -66,6 +69,8 @@ function makeRoute(input: {
   weight?: number;
   costMultiplierBps?: number;
   routingPolicy?: ChannelRoutingPolicy;
+  runtimeOverride?: ChannelRuntimeOverride | null;
+  operations?: readonly Operation[];
   keys?: CatalogChannelKey[];
 }): CatalogModelRoute {
   const preset = input.preset ?? "openai";
@@ -87,6 +92,7 @@ function makeRoute(input: {
     weight: input.weight ?? 100,
     enabled: true,
     autoDisabledReason: null,
+    runtimeOverride: input.runtimeOverride ?? null,
     keys: input.keys ?? [makeKey(`${input.channelId}-k1`, input.channelId)],
     resolvedProvider,
   };
@@ -104,6 +110,10 @@ function makeRoute(input: {
     upstreamModelId: input.model.publicId,
     priority: input.priority ?? 100,
     weight: input.weight ?? 100,
+    operations: input.operations ?? [],
+    requestPolicy: undefined,
+    retryPolicy: undefined,
+    fallbackSubsidyPolicy: null,
     enabled: true,
     channel,
     binding,
@@ -569,5 +579,91 @@ describe("GatewayRouter strategies and OpenRouter extensions", () => {
     });
     expect(router.getKeyCooldownUntilMs(cooledKey.id)).toBe(0);
     expect(router.getKeyCooldownUntilMs(localKey.id)).toBeGreaterThan(clock);
+  });
+
+  test("enforces route operation allowlists and active channel_runtime_overrides", () => {
+    let clock = 10_000_000;
+    const router = new GatewayRouter({ now: () => clock });
+    const model = makeModel("gpt-4o", ["chat", "embeddings"]);
+
+    const chatOnly = makeRoute({
+      id: "r-chat",
+      model,
+      channelId: "ch-chat",
+      channelName: "chat-only",
+      priority: 100,
+      operations: ["chat"],
+    });
+    const draining = makeRoute({
+      id: "r-drain",
+      model,
+      channelId: "ch-drain",
+      channelName: "draining-ch",
+      priority: 200,
+      runtimeOverride: {
+        forcedStatus: "DRAINING",
+        weightOverride: null,
+        priorityOverride: null,
+        expiresAtMs: clock + 60_000,
+      },
+    });
+    const boosted = makeRoute({
+      id: "r-boost",
+      model,
+      channelId: "ch-boost",
+      channelName: "boosted-ch",
+      priority: 10,
+      runtimeOverride: {
+        forcedStatus: "NORMAL",
+        weightOverride: 100,
+        priorityOverride: 300,
+        expiresAtMs: clock + 60_000,
+      },
+    });
+
+    const chatCands = router.selectCandidatesForModel({
+      model,
+      routes: [chatOnly, draining, boosted],
+      pricingPlan: samplePricingPlan,
+      currencyDecimals: DEFAULT_CURRENCY_DECIMALS,
+      operation: "chat",
+      strategy: "priority",
+      providerPrefs: undefined,
+    });
+    expect(chatCands.map((c) => c.route.channelId)).toEqual(["ch-boost", "ch-chat"]);
+
+    const embCands = router.selectCandidatesForModel({
+      model,
+      routes: [chatOnly, draining, boosted],
+      pricingPlan: samplePricingPlan,
+      currencyDecimals: DEFAULT_CURRENCY_DECIMALS,
+      operation: "embeddings",
+      strategy: "priority",
+      providerPrefs: undefined,
+    });
+    expect(embCands.map((c) => c.route.channelId)).toEqual(["ch-boost"]);
+
+    const disCands = router.selectCandidatesForModel({
+      model,
+      routes: [chatOnly, draining, boosted],
+      pricingPlan: samplePricingPlan,
+      currencyDecimals: DEFAULT_CURRENCY_DECIMALS,
+      operation: "videos",
+      strategy: "priority",
+      providerPrefs: undefined,
+    });
+    expect(disCands).toEqual([]);
+
+    clock += 60_001;
+    const afterExpiry = router.selectCandidatesForModel({
+      model,
+      routes: [chatOnly, draining, boosted],
+      pricingPlan: samplePricingPlan,
+      currencyDecimals: DEFAULT_CURRENCY_DECIMALS,
+      operation: "chat",
+      strategy: "priority",
+      providerPrefs: undefined,
+    });
+    expect(afterExpiry.map((c) => c.route.channelId)).toEqual(["ch-drain", "ch-chat", "ch-boost"]);
   });
 });

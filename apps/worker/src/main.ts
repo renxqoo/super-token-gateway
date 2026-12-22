@@ -21,6 +21,8 @@ const runner = createWorkerRunner({
   rollupIntervalMs: config.rollupIntervalMs,
   billingMaintenanceIntervalMs: config.billingMaintenanceIntervalMs,
   channelHealthIntervalMs: config.channelHealthIntervalMs,
+  asyncTasksIntervalMs: config.asyncTasksIntervalMs,
+  requestLogRetentionDays: config.requestLogRetentionDays,
   pricingSyncIntervalMs: config.pricingSyncIntervalMs,
   pricingSyncSource: config.pricingSyncSource,
   pricingSyncUrl: config.pricingSyncUrl,

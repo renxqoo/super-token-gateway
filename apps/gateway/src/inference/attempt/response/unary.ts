@@ -16,7 +16,10 @@ import {
 } from "@gateway/ai";
 import { isImageOperation, ModelError, object, type Usage } from "@gateway/ai/values";
 import { GatewayError, readBounded, type FastUpstreamResult } from "@gateway/contracts";
+import { fastUuidV7 } from "@gateway/db";
 import { formatAtomsToDecimal } from "@gateway/kernel";
+import { extractUpstreamAsyncTaskId, normalizeInitialAsyncTaskStatus } from "@gateway/providers";
+import { formatPublicAsyncTask, persistVideoAsyncTask } from "../../../async-tasks-store.ts";
 import type { DispatchCandidate } from "../../../routing.ts";
 import type { RequestAccounting } from "../../accounting.ts";
 import type { AttemptResult, GatewayDeps, RequestContext } from "../../types.ts";
@@ -28,6 +31,7 @@ export type HandleUnaryInput = {
   readonly ctx: RequestContext;
   readonly accounting: RequestAccounting;
   readonly candidate: DispatchCandidate;
+  readonly primaryCandidate?: DispatchCandidate | undefined;
   readonly prepared: PreparedUpstreamRequest;
   readonly fastResult: FastUpstreamResult;
   readonly upstreamStatus: number;
@@ -130,6 +134,7 @@ export async function handleUnaryResponse(input: HandleUnaryInput): Promise<Atte
     ctx,
     accounting,
     candidate,
+    primaryCandidate,
     prepared,
     fastResult,
     upstreamStatus,
@@ -214,12 +219,31 @@ export async function handleUnaryResponse(input: HandleUnaryInput): Promise<Atte
     };
     const settled = await accounting.settleSuccess({
       candidate,
+      primaryCandidate,
       usage,
       latencyMs,
       ttftMs: latencyMs,
     });
     deps.router.recordKeySuccess(candidate.channelKey.id);
     deps.router.recordChannelSuccess(candidate.route.channelId, latencyMs);
+    ctx.attempts?.push({
+      channel_id: candidate.route.channelId,
+      channel_key_hint: candidate.channelKey.secretHint,
+      upstream_model: candidate.route.upstreamModelId,
+      status: 200,
+      latency_ms: Math.max(0, Math.trunc(latencyMs)),
+      ttft_ms: Math.max(0, Math.trunc(latencyMs)),
+      retry_kind: null,
+      error_code: null,
+    });
+    ctx.recordRequestLog?.({
+      chargeId: settled.result.chargeId,
+      channelId: candidate.route.channelId,
+      modelPublicId: candidate.model.publicId,
+      httpStatus: 200,
+      durationMs: performance.now() - decoded.startedAtMs,
+      ttftMs: latencyMs,
+    });
     const headers: Record<string, string> = {
       "content-type": upstreamContentType || "application/octet-stream",
       "x-request-id": ctx.requestId,
@@ -401,9 +425,24 @@ export async function handleUnaryResponse(input: HandleUnaryInput): Promise<Atte
     }
   }
 
-  const responseId = typeof clientJson.id === "string" ? clientJson.id : null;
+  const upstreamVideoTaskId =
+    decoded.operation === "videos" && !blockedMessage && !binaryResponse
+      ? extractUpstreamAsyncTaskId(rawJson, prepared.resolvedProvider.config)
+      : null;
+  const videoTaskUuid = upstreamVideoTaskId !== null ? fastUuidV7() : null;
+  const responseId =
+    videoTaskUuid !== null
+      ? `task_${videoTaskUuid}`
+      : typeof clientJson.id === "string"
+        ? clientJson.id
+        : typeof rawJson.id === "string"
+          ? rawJson.id
+          : typeof rawJson.response_id === "string"
+            ? rawJson.response_id
+            : null;
   const settled = await accounting.settleSuccess({
     candidate,
+    primaryCandidate,
     usage,
     latencyMs,
     ttftMs: latencyMs,
@@ -413,6 +452,48 @@ export async function handleUnaryResponse(input: HandleUnaryInput): Promise<Atte
   deps.router.recordKeySuccess(candidate.channelKey.id);
   deps.router.recordChannelSuccess(candidate.route.channelId, latencyMs, outTokens, latencyMs);
   deps.metrics.recordTtft(latencyMs);
+
+  if (videoTaskUuid !== null && upstreamVideoTaskId !== null) {
+    const persisted = await persistVideoAsyncTask(deps.db, {
+      taskUuid: videoTaskUuid,
+      requestId: ctx.requestId,
+      chargeId: settled.result.chargeId,
+      organizationId: apiKey.organizationId,
+      apiKeyId: apiKey.id,
+      channelId: candidate.route.channelId,
+      channelKeyId: candidate.channelKey.id,
+      modelPublicId: candidate.model.publicId,
+      upstreamTaskId: upstreamVideoTaskId,
+      status: normalizeInitialAsyncTaskStatus(rawJson, prepared.resolvedProvider.config),
+      resultJson: rawJson,
+      nowIso: new Date(deps.nowMs()).toISOString(),
+    });
+    clientJson = formatPublicAsyncTask(persisted) as unknown as Record<string, unknown>;
+    responseModified = true;
+  }
+
+  const finalStatus = blockedMessage ? blockedStatus : 200;
+  ctx.attempts?.push({
+    channel_id: candidate.route.channelId,
+    channel_key_hint: candidate.channelKey.secretHint,
+    upstream_model: candidate.route.upstreamModelId,
+    status: finalStatus,
+    latency_ms: Math.max(0, Math.trunc(latencyMs)),
+    ttft_ms: Math.max(0, Math.trunc(latencyMs)),
+    retry_kind: null,
+    error_code: blockedMessage ? blockedCode : null,
+  });
+  ctx.recordRequestLog?.({
+    chargeId: settled.result.chargeId,
+    channelId: candidate.route.channelId,
+    modelPublicId: candidate.model.publicId,
+    httpStatus: finalStatus,
+    durationMs: performance.now() - decoded.startedAtMs,
+    ttftMs: latencyMs,
+    errorCode: blockedMessage ? blockedCode : null,
+    errorMessage: blockedMessage ?? null,
+    responseId,
+  });
 
   const headers: Record<string, string> = {
     "content-type": binaryResponse ? binaryResponse.contentType : "application/json",

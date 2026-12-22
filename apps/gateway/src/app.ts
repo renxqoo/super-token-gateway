@@ -12,13 +12,17 @@ import { createModerationWebhookClient, createPiiGuard } from "@gateway/provider
 import { createTransport, Lifecycle, VertexTokens } from "@gateway/runtime";
 import type { SQL } from "bun";
 import { Hono } from "hono";
-import { authenticateRequest, createApiKeyCache } from "./auth.ts";
+import { registerAsyncTaskRoutes } from "./async-tasks.ts";
+import { createApiKeyCache } from "./auth.ts";
 import type { GatewayConfig } from "./config.ts";
 import type { GatewayDeps } from "./inference/types.ts";
 import { createGatewayMetrics } from "./metrics.ts";
 import { formatErrorResponse, proxyCountTokensRequest, proxyInferenceRequest } from "./proxy.ts";
+import { registerPublicMetadataRoutes } from "./public-metadata.ts";
+import { createRequestLogWriter } from "./request-log-writer.ts";
 import { GatewayRouter } from "./routing.ts";
 import { createSnapshotStore } from "./snapshot.ts";
+import { createSubsidyBudgetTracker } from "./subsidy.ts";
 
 export type CreateGatewayAppOptions = {
   readonly db: SQL;
@@ -32,6 +36,7 @@ export type GatewayInstance = {
   readonly app: Hono;
   readonly deps: GatewayDeps;
   start(): Promise<void>;
+  flushRequestLogs(): Promise<void>;
   close(): Promise<void>;
 };
 
@@ -74,6 +79,12 @@ export function createGatewayApp(options: CreateGatewayAppOptions): GatewayInsta
     },
   });
   const metrics = createGatewayMetrics();
+  const requestLogWriter = createRequestLogWriter({
+    db,
+    mode: config.inferenceLogMode,
+    metrics,
+  });
+  const subsidyTracker = createSubsidyBudgetTracker(nowMs);
   const transport = createTransport(1024);
   const vertexTokens = new VertexTokens();
   const lifecycle = new Lifecycle(config.maxInFlight);
@@ -101,6 +112,8 @@ export function createGatewayApp(options: CreateGatewayAppOptions): GatewayInsta
     lifecycle,
     piiGuard,
     moderationWebhook,
+    requestLogWriter,
+    subsidyTracker,
     config,
     nowMs,
   };
@@ -141,87 +154,8 @@ export function createGatewayApp(options: CreateGatewayAppOptions): GatewayInsta
       }),
   );
 
-  app.get("/v1/models", async (c) => {
-    const requestId = crypto.randomUUID();
-    try {
-      const apiKey = await authenticateRequest({
-        headers: c.req.raw.headers,
-        url: new URL(c.req.url),
-        keyPepper: config.keyPepper,
-        apiKeyCache,
-        quotaGuard,
-        checkRevocationNow: true,
-      });
-      const snapshot = snapshotStore.get();
-      const allowed = apiKey.allowedModels !== null ? new Set(apiKey.allowedModels) : null;
-      const data = [...snapshot.modelsByPublicId.values()]
-        .filter((model) => !allowed || allowed.has(model.publicId))
-        .map((model) => ({
-          id: model.publicId,
-          object: "model",
-          created: Math.floor(snapshot.loadedAtMs / 1000),
-          owned_by: model.providerFamily,
-          display_name: model.displayName,
-          context_window: model.contextWindow,
-          max_output_tokens: model.maxOutputTokens,
-          capabilities: model.capabilities,
-        }));
-      return c.json({ object: "list", data });
-    } catch (error) {
-      return formatErrorResponse("chat", error, requestId);
-    }
-  });
-
-  app.get("/v1/models/:id{.+}", async (c) => {
-    const requestId = crypto.randomUUID();
-    try {
-      const apiKey = await authenticateRequest({
-        headers: c.req.raw.headers,
-        url: new URL(c.req.url),
-        keyPepper: config.keyPepper,
-        apiKeyCache,
-        quotaGuard,
-        checkRevocationNow: true,
-      });
-      let modelId: string;
-      try {
-        modelId = decodeURIComponent(c.req.param("id"));
-      } catch (error) {
-        if (error instanceof URIError) {
-          return formatErrorResponse(
-            "chat",
-            new GatewayError(400, "invalid_request", "Malformed URL-encoded model identifier"),
-            requestId,
-          );
-        }
-        throw error;
-      }
-      const snapshot = snapshotStore.get();
-      const model = snapshot.modelsByPublicId.get(modelId);
-      if (
-        !model ||
-        (apiKey.allowedModels !== null && !apiKey.allowedModels.includes(model.publicId))
-      ) {
-        return formatErrorResponse(
-          "chat",
-          new GatewayError(404, "model_not_found", `Unknown model: ${modelId}`),
-          requestId,
-        );
-      }
-      return c.json({
-        id: model.publicId,
-        object: "model",
-        created: Math.floor(snapshot.loadedAtMs / 1000),
-        owned_by: model.providerFamily,
-        display_name: model.displayName,
-        context_window: model.contextWindow,
-        max_output_tokens: model.maxOutputTokens,
-        capabilities: model.capabilities,
-      });
-    } catch (error) {
-      return formatErrorResponse("chat", error, requestId);
-    }
-  });
+  registerPublicMetadataRoutes(app, deps);
+  registerAsyncTaskRoutes(app, deps);
 
   app.post(`${publicInferencePaths.messages}/count_tokens`, (c) =>
     proxyCountTokensRequest({
@@ -292,6 +226,7 @@ export function createGatewayApp(options: CreateGatewayAppOptions): GatewayInsta
     deps,
     async start() {
       closed = false;
+      requestLogWriter.start();
       await snapshotStore.start();
       const logHeartbeatError = (error: unknown) => {
         console.error(
@@ -310,6 +245,9 @@ export function createGatewayApp(options: CreateGatewayAppOptions): GatewayInsta
       }, 5_000);
       heartbeatTimer.unref();
     },
+    async flushRequestLogs() {
+      await requestLogWriter.flush();
+    },
     async close() {
       if (closed) return;
       closed = true;
@@ -319,6 +257,7 @@ export function createGatewayApp(options: CreateGatewayAppOptions): GatewayInsta
       }
       await lifecycle.drain(5_000, 15_000);
       await settlementBatcher.drain();
+      await requestLogWriter.close();
       await snapshotStore.close();
       moderationWebhook?.close();
       transport.close();

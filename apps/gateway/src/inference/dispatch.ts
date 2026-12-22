@@ -7,12 +7,19 @@ import {
 } from "@gateway/ai";
 import { isConversationalOperation, ModelError } from "@gateway/ai/values";
 import { GatewayError, readBounded, type FastUpstreamResult } from "@gateway/contracts";
+import { quoteReservationAtoms } from "../pricing.ts";
 import { stripRoutingExtensions, type DispatchCandidate } from "../routing.ts";
+import { resolveActiveFallbackSubsidy } from "../subsidy.ts";
 import type { RequestAccounting } from "./accounting.ts";
 import { createKeySigner } from "./ai.ts";
 import { handleStreamResponse } from "./attempt/response/stream.ts";
 import { handleUnaryResponse } from "./attempt/response/unary.ts";
-import type { AttemptRetrySignal, GatewayDeps, RequestContext } from "./types.ts";
+import {
+  candidateRouteKey,
+  type AttemptRetrySignal,
+  type GatewayDeps,
+  type RequestContext,
+} from "./types.ts";
 
 const utf8LenientDecoder = new TextDecoder("utf-8");
 
@@ -115,14 +122,112 @@ async function finishDraining(
   );
 }
 
+function recordAttempt(
+  ctx: RequestContext,
+  candidate: DispatchCandidate,
+  details: {
+    status: number;
+    latencyMs: number;
+    ttftMs?: number | null;
+    retryKind?: string | null;
+    errorCode?: string | null;
+  },
+): void {
+  if (!ctx.attempts) return;
+  ctx.attempts.push({
+    channel_id: candidate.route.channelId,
+    channel_key_hint: candidate.channelKey.secretHint,
+    upstream_model: candidate.route.upstreamModelId,
+    status: details.status,
+    latency_ms: Math.max(0, Math.trunc(details.latencyMs)),
+    ttft_ms:
+      details.ttftMs !== undefined && details.ttftMs !== null
+        ? Math.max(0, Math.trunc(details.ttftMs))
+        : null,
+    retry_kind: details.retryKind ?? null,
+    error_code: details.errorCode ?? null,
+  });
+}
+
+async function assertFallbackAffordable(input: {
+  deps: GatewayDeps;
+  ctx: RequestContext;
+  primaryCandidate: DispatchCandidate;
+  candidate: DispatchCandidate;
+}): Promise<void> {
+  const { deps, ctx, primaryCandidate, candidate } = input;
+  if (candidate.route.id === primaryCandidate.route.id) return;
+  const candKey = candidateRouteKey(candidate.model.id, candidate.route.channelId);
+  const candSnap =
+    ctx.admitted.customerSnapshotsByRouteKey?.get(candKey) ??
+    ctx.admitted.customerSnapshotsByModelId.get(candidate.model.id) ??
+    null;
+  if (!candSnap) return;
+  const candEst = quoteReservationAtoms(
+    candSnap,
+    ctx.decoded.reservationMeasurement,
+    ctx.admitted.effectiveOutputBound,
+  );
+  if (candEst <= ctx.admitted.maxEstAtoms) return;
+
+  const activeSubsidy = resolveActiveFallbackSubsidy(
+    primaryCandidate.route,
+    candidate.route,
+    ctx.apiKey.organizationId,
+  );
+  if (activeSubsidy) {
+    const primaryKey = candidateRouteKey(
+      primaryCandidate.model.id,
+      primaryCandidate.route.channelId,
+    );
+    const primarySnap =
+      ctx.admitted.customerSnapshotsByRouteKey?.get(primaryKey) ??
+      ctx.admitted.customerSnapshotsByModelId.get(primaryCandidate.model.id) ??
+      null;
+    const primaryEst = primarySnap
+      ? quoteReservationAtoms(
+          primarySnap,
+          ctx.decoded.reservationMeasurement,
+          ctx.admitted.effectiveOutputBound,
+        )
+      : ctx.admitted.maxEstAtoms;
+    const estDiff = candEst > primaryEst ? candEst - primaryEst : 0n;
+    if (
+      estDiff > 0n &&
+      deps.subsidyTracker.canAbsorb(
+        activeSubsidy.policy,
+        activeSubsidy.budgetKey,
+        estDiff,
+        deps.nowMs(),
+      )
+    ) {
+      return;
+    }
+  }
+
+  const orgState = await deps.quotaGuard.inspectOrgState(ctx.apiKey.organizationId);
+  if (!orgState) return;
+  const availableForRequest =
+    orgState.availAtoms - orgState.reservedAtoms + ctx.admitted.lease.holdAtoms;
+  if (orgState.frozenDebt || availableForRequest < candEst) {
+    throw new GatewayError(
+      402,
+      "insufficient_balance",
+      "Insufficient organization balance for unsubsidized fallback",
+    );
+  }
+}
+
 export async function dispatchInference(input: {
   deps: GatewayDeps;
   ctx: RequestContext;
   accounting: RequestAccounting;
   candidates: readonly DispatchCandidate[];
+  primaryCandidate?: DispatchCandidate | undefined;
 }): Promise<Response> {
   const { deps, ctx, accounting, candidates } = input;
   const { decoded } = ctx;
+  const primaryCandidate = input.primaryCandidate ?? candidates[0];
   let lastError: AttemptRetrySignal | null = null;
 
   for (let i = 0; i < candidates.length; i++) {
@@ -134,10 +239,31 @@ export async function dispatchInference(input: {
         latencyMs: performance.now() - decoded.startedAtMs,
         errorCode: "client_aborted",
       });
+      ctx.recordRequestLog?.({
+        channelId: candidate.route.channelId,
+        modelPublicId: candidate.model.publicId,
+        httpStatus: 499,
+        durationMs: performance.now() - decoded.startedAtMs,
+        errorCode: "client_aborted",
+        errorMessage: "Client disconnected",
+      });
       return new Response(null, { status: 499 });
     }
     if (ctx.drainSignal.aborted) {
       return finishDraining(ctx, accounting, candidate);
+    }
+
+    if (primaryCandidate && candidate.route.id !== primaryCandidate.route.id) {
+      try {
+        await assertFallbackAffordable({ deps, ctx, primaryCandidate, candidate });
+      } catch (error) {
+        await accounting.releaseOnFailure({
+          candidate,
+          latencyMs: performance.now() - decoded.startedAtMs,
+          errorCode: error instanceof ModelError ? error.code : "insufficient_balance",
+        });
+        throw error;
+      }
     }
 
     const attemptStartedAtMs = performance.now();
@@ -228,6 +354,12 @@ export async function dispatchInference(input: {
             reason: "rate_limit",
             retryAfterMs: matchedRule?.retry_after_ms ?? parseRetryAfterMs(upstreamHeaders),
           };
+          recordAttempt(ctx, candidate, {
+            status: upstreamStatus,
+            latencyMs: performance.now() - attemptStartedAtMs,
+            retryKind: retry.reason,
+            errorCode: retry.code,
+          });
           applyRetryHealthEffects(deps, candidate, retry);
           lastError = retry;
           continue;
@@ -249,6 +381,12 @@ export async function dispatchInference(input: {
             message: "Upstream key authentication or quota error",
             reason: "auth_error",
           };
+          recordAttempt(ctx, candidate, {
+            status: upstreamStatus,
+            latencyMs: performance.now() - attemptStartedAtMs,
+            retryKind: retry.reason,
+            errorCode: retry.code,
+          });
           applyRetryHealthEffects(deps, candidate, retry);
           lastError = retry;
           continue;
@@ -262,15 +400,35 @@ export async function dispatchInference(input: {
             message: `Upstream returned HTTP ${upstreamStatus}`,
             reason: "upstream_5xx",
           };
+          recordAttempt(ctx, candidate, {
+            status: upstreamStatus,
+            latencyMs: performance.now() - attemptStartedAtMs,
+            retryKind: retry.reason,
+            errorCode: retry.code,
+          });
           applyRetryHealthEffects(deps, candidate, retry);
           lastError = retry;
           continue;
         }
 
+        const totalLatency = performance.now() - decoded.startedAtMs;
+        recordAttempt(ctx, candidate, {
+          status: upstreamStatus,
+          latencyMs: performance.now() - attemptStartedAtMs,
+          errorCode: `upstream_client_${upstreamStatus}`,
+        });
         await accounting.releaseOnFailure({
           candidate,
-          latencyMs: performance.now() - decoded.startedAtMs,
+          latencyMs: totalLatency,
           errorCode: `upstream_client_${upstreamStatus}`,
+        });
+        ctx.recordRequestLog?.({
+          channelId: candidate.route.channelId,
+          modelPublicId: candidate.model.publicId,
+          httpStatus: upstreamStatus,
+          durationMs: totalLatency,
+          errorCode: `upstream_client_${upstreamStatus}`,
+          errorMessage: `Upstream returned HTTP ${upstreamStatus}`,
         });
         const responseContentType = upstreamContentType || "application/json";
         return new Response(
@@ -305,6 +463,7 @@ export async function dispatchInference(input: {
           ctx,
           accounting,
           candidate,
+          primaryCandidate,
           prepared,
           fastResult,
           upstreamStatus,
@@ -317,6 +476,12 @@ export async function dispatchInference(input: {
         if (ctx.drainSignal.aborted) {
           return finishDraining(ctx, accounting, candidate);
         }
+        recordAttempt(ctx, candidate, {
+          status: streamRes.status,
+          latencyMs: performance.now() - attemptStartedAtMs,
+          retryKind: streamRes.reason,
+          errorCode: streamRes.code,
+        });
         applyRetryHealthEffects(deps, candidate, streamRes);
         lastError = streamRes;
         continue;
@@ -327,6 +492,7 @@ export async function dispatchInference(input: {
         ctx,
         accounting,
         candidate,
+        primaryCandidate,
         prepared,
         fastResult,
         upstreamStatus,
@@ -342,6 +508,12 @@ export async function dispatchInference(input: {
       if (ctx.drainSignal.aborted) {
         return finishDraining(ctx, accounting, candidate);
       }
+      recordAttempt(ctx, candidate, {
+        status: unaryRes.status,
+        latencyMs: performance.now() - attemptStartedAtMs,
+        retryKind: unaryRes.reason,
+        errorCode: unaryRes.code,
+      });
       applyRetryHealthEffects(deps, candidate, unaryRes);
       lastError = unaryRes;
     } catch (error) {
@@ -372,6 +544,12 @@ export async function dispatchInference(input: {
         message: error instanceof Error ? error.message : "Upstream request failed",
         reason: "network",
       };
+      recordAttempt(ctx, candidate, {
+        status: retry.status,
+        latencyMs: performance.now() - attemptStartedAtMs,
+        retryKind: retry.reason,
+        errorCode: retry.code,
+      });
       applyRetryHealthEffects(deps, candidate, retry);
       lastError = retry;
     } finally {

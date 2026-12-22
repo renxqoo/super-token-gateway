@@ -2,6 +2,7 @@ import type { PiiGuardMode } from "@gateway/providers";
 import { parseEncryptionKeyring, type EncryptionKeyring } from "@gateway/runtime";
 
 export type RequestLogMode = "errors_only" | "all";
+export type InferenceLogMode = "full" | "errors_only" | "off";
 export type RoutingStrategy = "cost" | "latency" | "throughput" | "priority";
 export type ModerationFailurePolicy = "fail_open" | "fail_closed";
 
@@ -18,6 +19,7 @@ export type GatewayConfig = {
   readonly moderationWebhookTimeoutMs: number;
   readonly moderationFailurePolicy: ModerationFailurePolicy;
   readonly requestLogMode: RequestLogMode;
+  readonly inferenceLogMode: InferenceLogMode;
   readonly instanceId: string;
   readonly dbMaxConnections: number;
   readonly adaptiveLowFlushMs: number;
@@ -77,6 +79,15 @@ function parseRequestLogMode(raw: string | undefined): RequestLogMode {
   const normalized = raw.trim().toLowerCase();
   if (normalized === "errors_only" || normalized === "all") return normalized;
   throw new TypeError(`Invalid REQUEST_LOG_MODE: ${raw}`);
+}
+
+function parseInferenceLogMode(raw: string | undefined): InferenceLogMode {
+  if (!raw || raw.trim() === "") return "errors_only";
+  const normalized = raw.trim().toLowerCase();
+  if (normalized === "full" || normalized === "errors_only" || normalized === "off") {
+    return normalized;
+  }
+  throw new TypeError(`Invalid INFERENCE_LOG_MODE: ${raw}`);
 }
 
 function parseModerationFailurePolicy(raw: string | undefined): ModerationFailurePolicy {
@@ -161,6 +172,7 @@ export function loadGatewayConfig(
     ),
     moderationFailurePolicy: parseModerationFailurePolicy(env.MODERATION_FAILURE_POLICY),
     requestLogMode: parseRequestLogMode(env.REQUEST_LOG_MODE),
+    inferenceLogMode: parseInferenceLogMode(env.INFERENCE_LOG_MODE),
     instanceId,
     dbMaxConnections: parseIntInRange(env.DB_MAX_CONNECTIONS, 12, 1, 12, "DB_MAX_CONNECTIONS"),
     adaptiveLowFlushMs,

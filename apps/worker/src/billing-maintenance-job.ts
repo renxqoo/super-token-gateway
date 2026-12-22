@@ -5,6 +5,8 @@ import {
   type QuotaGuard,
 } from "@gateway/billing";
 import {
+  dropExpiredInferenceRequestLogPartitions,
+  ensureInferenceRequestLogPartitions,
   ensureUsageChargesPartitionRunway,
   getPartitionRunwayMonths,
   type PlanResetInterval,
@@ -18,6 +20,8 @@ export type BillingMaintenanceSummary = {
   readonly resetSubscriptions: number;
   readonly ensuredMonths: readonly string[];
   readonly partitionRunwayMonths: number;
+  readonly ensuredRequestLogMonths: readonly string[];
+  readonly droppedRequestLogPartitions: readonly string[];
 };
 
 type ExpiredSubRow = {
@@ -71,12 +75,14 @@ export async function runBillingMaintenance(
   quotaGuard: QuotaGuard | null,
   options?: {
     readonly partitionRunwayMonths?: number | undefined;
+    readonly requestLogRetentionDays?: number | undefined;
     readonly nowMs?: number | undefined;
   },
 ): Promise<BillingMaintenanceSummary> {
   const nowMs = options?.nowMs ?? Date.now();
   const nowIso = new Date(nowMs).toISOString();
   const targetRunway = options?.partitionRunwayMonths ?? 3;
+  const requestLogRetentionDays = options?.requestLogRetentionDays ?? 30;
 
   const grantResult = await expireDueGrants(db, quotaGuard, nowMs);
 
@@ -161,6 +167,11 @@ export async function runBillingMaintenance(
 
   const ensuredMonths = await ensureUsageChargesPartitionRunway(db, targetRunway);
   const partitionRunwayMonths = await getPartitionRunwayMonths(db);
+  const ensuredRequestLogMonths = await ensureInferenceRequestLogPartitions(db, targetRunway);
+  const droppedRequestLogPartitions = await dropExpiredInferenceRequestLogPartitions(
+    db,
+    requestLogRetentionDays,
+  );
 
   return {
     expiredGrantCount: grantResult.expiredGrantCount,
@@ -169,5 +180,7 @@ export async function runBillingMaintenance(
     resetSubscriptions,
     ensuredMonths,
     partitionRunwayMonths,
+    ensuredRequestLogMonths,
+    droppedRequestLogPartitions,
   };
 }

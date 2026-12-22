@@ -5,6 +5,8 @@ export type GatewayMetrics = {
   decrementActiveStreams(): void;
   recordFailover(reason: string): void;
   recordSettlementBatch(succeeded: boolean): void;
+  incrementRequestLogDropped(count?: number): void;
+  getRequestLogDropped(): number;
   renderPrometheus(): string;
 };
 
@@ -58,6 +60,7 @@ export function createGatewayMetrics(): GatewayMetrics {
   let activeStreams = 0;
   let settlementBatches = 0;
   let settlementErrors = 0;
+  let requestLogDropped = 0;
 
   return {
     recordRequest(operation, status, durationMs) {
@@ -81,6 +84,12 @@ export function createGatewayMetrics(): GatewayMetrics {
       settlementBatches += 1;
       if (!succeeded) settlementErrors += 1;
     },
+    incrementRequestLogDropped(count = 1) {
+      if (count > 0) requestLogDropped += count;
+    },
+    getRequestLogDropped() {
+      return requestLogDropped;
+    },
     renderPrometheus() {
       const lines: string[] = [];
       for (const [key, count] of requests) {
@@ -99,6 +108,7 @@ export function createGatewayMetrics(): GatewayMetrics {
       }
       lines.push(`stg_gateway_settlement_batches_total ${settlementBatches}`);
       lines.push(`stg_gateway_settlement_errors_total ${settlementErrors}`);
+      lines.push(`stg_gateway_request_log_dropped_total ${requestLogDropped}`);
       return `${lines.join("\n")}\n`;
     },
   };

@@ -9,8 +9,31 @@ import {
   type CatalogChannelKey,
   type CatalogModel,
   type CatalogModelRoute,
+  type ChannelRuntimeOverride,
   type GatewaySnapshot,
 } from "./snapshot.ts";
+
+export function getActiveRuntimeOverride(
+  channel: CatalogChannel,
+  nowMs: number,
+): ChannelRuntimeOverride | null {
+  const override = channel.runtimeOverride;
+  if (!override) return null;
+  if (override.expiresAtMs !== null && override.expiresAtMs <= nowMs) return null;
+  return override;
+}
+
+export function effectiveChannelWeight(channel: CatalogChannel, nowMs: number): number {
+  const override = getActiveRuntimeOverride(channel, nowMs);
+  if (override && override.weightOverride !== null) return override.weightOverride;
+  return channel.weight;
+}
+
+export function effectiveChannelPriority(channel: CatalogChannel, nowMs: number): number {
+  const override = getActiveRuntimeOverride(channel, nowMs);
+  if (override && override.priorityOverride !== null) return override.priorityOverride;
+  return channel.priority;
+}
 
 export type ProviderRoutingPreferences = {
   readonly order?: readonly string[] | undefined;
@@ -448,13 +471,25 @@ export class GatewayRouter {
     const { model, pricingPlan, currencyDecimals, strategy, providerPrefs } = input;
     const operation = input.operation ?? "chat";
 
+    if (model.allowedOperations.length > 0 && !model.allowedOperations.includes(operation)) {
+      return [];
+    }
+
     let eligible = input.routes.filter((route) => {
+      if (!route.enabled || !route.channel.enabled || route.weight <= 0) {
+        return false;
+      }
+      if (route.operations.length > 0 && !route.operations.includes(operation)) {
+        return false;
+      }
+      const runtimeOverride = getActiveRuntimeOverride(route.channel, nowMs);
       if (
-        !route.enabled ||
-        !route.channel.enabled ||
-        route.weight <= 0 ||
-        route.channel.weight <= 0
+        runtimeOverride &&
+        (runtimeOverride.forcedStatus === "DISABLED" || runtimeOverride.forcedStatus === "DRAINING")
       ) {
+        return false;
+      }
+      if (effectiveChannelWeight(route.channel, nowMs) <= 0) {
         return false;
       }
       const meta = getRouteMetadata(route);
@@ -518,10 +553,20 @@ export class GatewayRouter {
         const tpsB = this.getChannelMetrics(b.channelId).ewmaTps;
         if (tpsA !== tpsB) return tpsB - tpsA;
       }
-      const prioDiff = b.priority - a.priority || b.channel.priority - a.channel.priority;
+      const prioA = getActiveRuntimeOverride(a.channel, nowMs)?.priorityOverride ?? a.priority;
+      const prioB = getActiveRuntimeOverride(b.channel, nowMs)?.priorityOverride ?? b.priority;
+      const prioDiff =
+        prioB - prioA ||
+        effectiveChannelPriority(b.channel, nowMs) - effectiveChannelPriority(a.channel, nowMs);
       if (prioDiff !== 0) return prioDiff;
-      const weightA = a.weight * a.channel.weight * this.getChannelMetrics(a.channelId).successRate;
-      const weightB = b.weight * b.channel.weight * this.getChannelMetrics(b.channelId).successRate;
+      const weightA =
+        a.weight *
+        effectiveChannelWeight(a.channel, nowMs) *
+        this.getChannelMetrics(a.channelId).successRate;
+      const weightB =
+        b.weight *
+        effectiveChannelWeight(b.channel, nowMs) *
+        this.getChannelMetrics(b.channelId).successRate;
       if (weightA !== weightB) return weightB - weightA;
       return a.id.localeCompare(b.id);
     });
@@ -534,6 +579,112 @@ export class GatewayRouter {
       }
     }
     return expanded;
+  }
+
+  selectNominalPrimaryCandidate(input: {
+    model: CatalogModel;
+    routes: readonly CatalogModelRoute[];
+    pricingPlan?: CompiledRatingPlan | undefined;
+    currencyDecimals?: CurrencyDecimalsMap | undefined;
+    operation?: Operation | undefined;
+    strategy: RoutingStrategy;
+    providerPrefs: ProviderRoutingPreferences | undefined;
+    nowMs?: number | undefined;
+  }): DispatchCandidate | null {
+    const nowMs = input.nowMs ?? this.now();
+    const { model, pricingPlan, currencyDecimals, strategy, providerPrefs } = input;
+    const operation = input.operation ?? "chat";
+
+    if (model.allowedOperations.length > 0 && !model.allowedOperations.includes(operation)) {
+      return null;
+    }
+
+    const eligible = input.routes.filter((route) => {
+      if (!route.enabled || !route.channel.enabled || route.weight <= 0) {
+        return false;
+      }
+      if (route.operations.length > 0 && !route.operations.includes(operation)) {
+        return false;
+      }
+      const runtimeOverride = getActiveRuntimeOverride(route.channel, nowMs);
+      if (
+        runtimeOverride &&
+        (runtimeOverride.forcedStatus === "DISABLED" || runtimeOverride.forcedStatus === "DRAINING")
+      ) {
+        return false;
+      }
+      if (effectiveChannelWeight(route.channel, nowMs) <= 0) {
+        return false;
+      }
+      const meta = getRouteMetadata(route);
+      if (providerPrefs?.zdr === true && !meta.zdr) return false;
+      if (
+        providerPrefs?.dataCollection === "deny" &&
+        !(meta.dataCollection === "deny" || (meta.zdr && meta.dataCollection !== "allow"))
+      ) {
+        return false;
+      }
+      if (providerPrefs?.only?.length) {
+        if (!providerPrefs.only.some((token) => matchesProviderToken(route, token))) return false;
+      }
+      if (providerPrefs?.allowFallbacks === false && providerPrefs.order?.length) {
+        if (!providerPrefs.order.some((token) => matchesProviderToken(route, token))) return false;
+      }
+      if (providerPrefs?.ignore?.length) {
+        if (providerPrefs.ignore.some((token) => matchesProviderToken(route, token))) return false;
+      }
+      return route.channel.keys.some((key) => key.enabled && key.weight > 0);
+    });
+
+    if (eligible.length === 0) return null;
+
+    const orderTokens = providerPrefs?.order;
+    const rankOrder = (route: CatalogModelRoute): number => {
+      if (!orderTokens?.length) return 0;
+      const idx = orderTokens.findIndex((token) => matchesProviderToken(route, token));
+      return idx === -1 ? orderTokens.length : idx;
+    };
+
+    const supplierCostRank = (route: CatalogModelRoute): bigint => {
+      if (!pricingPlan) return BigInt(route.channel.costMultiplierBps);
+      const ranked = rankRouteSupplierCostUsdAtoms({
+        plan: pricingPlan,
+        modelPublicId: model.publicId,
+        operation,
+        channelId: route.channelId,
+        costMultiplierBps: route.channel.costMultiplierBps,
+        ratedAtMs: nowMs,
+        currencyDecimals,
+      });
+      return ranked ?? BigInt(route.channel.costMultiplierBps);
+    };
+
+    const sorted = [...eligible].sort((a, b) => {
+      if (orderTokens?.length) {
+        const orderDiff = rankOrder(a) - rankOrder(b);
+        if (orderDiff !== 0) return orderDiff;
+      }
+      if (strategy === "cost") {
+        const costA = supplierCostRank(a);
+        const costB = supplierCostRank(b);
+        if (costA !== costB) return costA < costB ? -1 : 1;
+      }
+      const prioA = getActiveRuntimeOverride(a.channel, nowMs)?.priorityOverride ?? a.priority;
+      const prioB = getActiveRuntimeOverride(b.channel, nowMs)?.priorityOverride ?? b.priority;
+      const prioDiff =
+        prioB - prioA ||
+        effectiveChannelPriority(b.channel, nowMs) - effectiveChannelPriority(a.channel, nowMs);
+      if (prioDiff !== 0) return prioDiff;
+      const weightA = a.weight * effectiveChannelWeight(a.channel, nowMs);
+      const weightB = b.weight * effectiveChannelWeight(b.channel, nowMs);
+      if (weightA !== weightB) return weightB - weightA;
+      return a.id.localeCompare(b.id);
+    });
+
+    const topRoute = sorted[0]!;
+    const topKey = topRoute.channel.keys.find((key) => key.enabled && key.weight > 0);
+    if (!topKey) return null;
+    return { model, route: topRoute, channelKey: topKey };
   }
 
   private getOrCreateMetrics(channelId: string): ChannelMetricState {

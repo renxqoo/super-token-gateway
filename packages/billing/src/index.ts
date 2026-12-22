@@ -1,3 +1,9 @@
+export {
+  parseAsyncTaskUuid,
+  reconcileAsyncTaskRefund,
+  type AsyncTaskRecord,
+  type ReconcileAsyncTaskRefundResult,
+} from "./async-task-refund.ts";
 export { auditBillingConservation } from "./conservation.ts";
 export {
   admitWithHydration,

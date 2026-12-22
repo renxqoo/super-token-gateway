@@ -15,6 +15,8 @@ export type WorkerConfig = {
   readonly rollupIntervalMs: number;
   readonly billingMaintenanceIntervalMs: number;
   readonly channelHealthIntervalMs: number;
+  readonly asyncTasksIntervalMs: number;
+  readonly requestLogRetentionDays: number;
   readonly pricingSyncIntervalMs: number;
   readonly pricingSyncSource: PricingSyncSource | undefined;
   readonly pricingSyncUrl: string | undefined;
@@ -118,6 +120,20 @@ export function loadWorkerConfig(
       1_000,
       300_000,
       "WORKER_CHANNEL_HEALTH_MS",
+    ),
+    asyncTasksIntervalMs: parseIntInRange(
+      env.WORKER_ASYNC_TASKS_MS,
+      10_000,
+      500,
+      300_000,
+      "WORKER_ASYNC_TASKS_MS",
+    ),
+    requestLogRetentionDays: parseIntInRange(
+      env.WORKER_REQUEST_LOG_RETENTION_DAYS,
+      30,
+      1,
+      3650,
+      "WORKER_REQUEST_LOG_RETENTION_DAYS",
     ),
     pricingSyncIntervalMs: parseIntInRange(
       env.WORKER_PRICING_SYNC_MS,

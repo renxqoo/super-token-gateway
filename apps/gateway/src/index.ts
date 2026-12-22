@@ -10,11 +10,18 @@ export {
 export {
   loadGatewayConfig,
   type GatewayConfig,
+  type InferenceLogMode,
   type ModerationFailurePolicy,
   type RequestLogMode,
   type RoutingStrategy,
 } from "./config.ts";
 export { createGatewayMetrics, type GatewayMetrics } from "./metrics.ts";
+export {
+  createRequestLogWriter,
+  type InferenceRequestLogEntry,
+  type RequestLogWriter,
+  type RequestLogWriterOptions,
+} from "./request-log-writer.ts";
 export {
   backfillCardCeilings,
   buildPricingSnapshotSummary,
@@ -51,8 +58,16 @@ export {
   type CatalogChannelKey,
   type CatalogModel,
   type CatalogModelRoute,
+  type ChannelRuntimeOverride,
   type GatewaySnapshot,
+  type ParsedFallbackSubsidyPolicy,
   type PlatformSettings,
   type RouteProfile,
   type SnapshotStore,
 } from "./snapshot.ts";
+export {
+  createSubsidyBudgetTracker,
+  resolveActiveFallbackSubsidy,
+  type ActiveFallbackSubsidy,
+  type SubsidyBudgetTracker,
+} from "./subsidy.ts";

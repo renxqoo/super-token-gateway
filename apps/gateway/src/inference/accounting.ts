@@ -10,11 +10,13 @@ import {
   resolveSupplierPricingSnapshot,
 } from "../pricing.ts";
 import type { DispatchCandidate } from "../routing.ts";
-import type {
-  FailureReleaseInput,
-  GatewayDeps,
-  RequestContext,
-  SettleSuccessInput,
+import { resolveActiveFallbackSubsidy } from "../subsidy.ts";
+import {
+  candidateRouteKey,
+  type FailureReleaseInput,
+  type GatewayDeps,
+  type RequestContext,
+  type SettleSuccessInput,
 } from "./types.ts";
 
 export type RequestAccounting = {
@@ -24,6 +26,7 @@ export type RequestAccounting = {
     result: SettlementItemResult;
     customerCostAtoms: bigint;
     supplierCostUsdAtoms: bigint;
+    subsidyAtoms: bigint;
   }>;
   releaseOnFailure(input: FailureReleaseInput): Promise<void>;
 };
@@ -68,6 +71,10 @@ export function createRequestAccounting(deps: GatewayDeps, ctx: RequestContext):
   let finalized = false;
 
   const getCustomerSnapshot = (candidate: DispatchCandidate): CompiledSnapshot | null => {
+    const routeKey = candidateRouteKey(candidate.model.id, candidate.route.channelId);
+    if (admitted.customerSnapshotsByRouteKey?.has(routeKey)) {
+      return admitted.customerSnapshotsByRouteKey.get(routeKey) ?? null;
+    }
     if (admitted.customerSnapshotsByModelId.has(candidate.model.id)) {
       return admitted.customerSnapshotsByModelId.get(candidate.model.id) ?? null;
     }
@@ -79,6 +86,7 @@ export function createRequestAccounting(deps: GatewayDeps, ctx: RequestContext):
       ratedAtIso: admitted.admittedAtIso,
       organizationId: apiKey.organizationId,
       customerGroupId: apiKey.customerGroupId,
+      channelId: candidate.route.channelId,
       serviceTier: decoded.serviceTier,
       attrs: decoded.pricingAttrs,
     });
@@ -111,6 +119,7 @@ export function createRequestAccounting(deps: GatewayDeps, ctx: RequestContext):
           },
           customerCostAtoms: 0n,
           supplierCostUsdAtoms: 0n,
+          subsidyAtoms: 0n,
         };
       }
       finalized = true;
@@ -121,7 +130,43 @@ export function createRequestAccounting(deps: GatewayDeps, ctx: RequestContext):
         const customerBreakdown = customerSnap
           ? evaluateSnapshotCost(customerSnap, input.usage, decoded.inputCharacters)
           : null;
-        const customerCostAtoms = customerBreakdown ? customerBreakdown.total_atoms : 0n;
+        const actualCustomerCostAtoms = customerBreakdown ? customerBreakdown.total_atoms : 0n;
+
+        let subsidyAtoms = 0n;
+        let customerCostAtoms = actualCustomerCostAtoms;
+        if (
+          input.primaryCandidate &&
+          input.primaryCandidate.route.id !== input.candidate.route.id
+        ) {
+          const activeSubsidy = resolveActiveFallbackSubsidy(
+            input.primaryCandidate.route,
+            input.candidate.route,
+            apiKey.organizationId,
+          );
+          if (activeSubsidy) {
+            const primarySnap = getCustomerSnapshot(input.primaryCandidate);
+            if (primarySnap) {
+              const primaryCostAtoms = evaluateSnapshotCost(
+                primarySnap,
+                input.usage,
+                decoded.inputCharacters,
+              ).total_atoms;
+              const diff =
+                actualCustomerCostAtoms > primaryCostAtoms
+                  ? actualCustomerCostAtoms - primaryCostAtoms
+                  : 0n;
+              if (diff > 0n) {
+                subsidyAtoms = deps.subsidyTracker.tryConsume(
+                  activeSubsidy.policy,
+                  activeSubsidy.budgetKey,
+                  diff,
+                  deps.nowMs(),
+                );
+                customerCostAtoms = actualCustomerCostAtoms - subsidyAtoms;
+              }
+            }
+          }
+        }
 
         const supplierSnap = resolveSupplierPricingSnapshot({
           plan: snapshot.pricingPlan,
@@ -182,7 +227,7 @@ export function createRequestAccounting(deps: GatewayDeps, ctx: RequestContext):
           supplierCurrency: supplierEval.supplierCurrency,
           supplierCostAtoms: supplierEval.supplierCostAtoms,
           supplierCostUsdAtoms: supplierEval.supplierCostUsdAtoms,
-          subsidyAtoms: 0n,
+          subsidyAtoms,
           fxRateSnapshot,
           pricingSnapshot,
           responseId: input.responseId ?? null,
@@ -213,6 +258,7 @@ export function createRequestAccounting(deps: GatewayDeps, ctx: RequestContext):
           result,
           customerCostAtoms,
           supplierCostUsdAtoms: supplierEval.supplierCostUsdAtoms,
+          subsidyAtoms,
         };
       } catch (error) {
         if (!metricRecorded) deps.metrics.recordSettlementBatch(false);

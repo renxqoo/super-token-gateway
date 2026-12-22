@@ -18,7 +18,9 @@ import { loadGatewayConfig } from "../config.ts";
 import type { GatewayDeps } from "../inference/types.ts";
 import { createGatewayMetrics } from "../metrics.ts";
 import { backfillCardCeilings, type ModelPricingMeta } from "../pricing.ts";
+import { createRequestLogWriter } from "../request-log-writer.ts";
 import { GatewayRouter } from "../routing.ts";
+import { createSubsidyBudgetTracker } from "../subsidy.ts";
 import type {
   CatalogChannel,
   CatalogChannelKey,
@@ -58,6 +60,7 @@ export function makeGatewayUnitFixture(opts: {
     displayName: modelPublicId,
     providerFamily: "openai",
     capabilities: opts.operationCap ?? ["chat", "audio"],
+    allowedOperations: [],
     contextWindow: 128_000,
     maxOutputTokens: 4_096,
     enabled: true,
@@ -132,6 +135,7 @@ export function makeGatewayUnitFixture(opts: {
       weight: 100,
       enabled: true,
       autoDisabledReason: null,
+      runtimeOverride: null,
       keys: [key],
       resolvedProvider: resolved,
     };
@@ -149,6 +153,10 @@ export function makeGatewayUnitFixture(opts: {
       upstreamModelId: model.publicId,
       priority,
       weight: 100,
+      operations: [],
+      requestPolicy: undefined,
+      retryPolicy: undefined,
+      fallbackSubsidyPolicy: null,
       enabled: true,
       channel,
       binding,
@@ -204,6 +212,7 @@ export function makeGatewayUnitFixture(opts: {
     keyPrefix: "sk-test-",
     name: "rem-key",
     allowedModels: null,
+    tags: [],
     rpmLimit: null,
     tpmLimit: null,
     maxConcurrency: null,
@@ -280,21 +289,33 @@ export function makeGatewayUnitFixture(opts: {
       })
     : null;
 
+  const metrics = createGatewayMetrics();
+  const db = {} as unknown as SQL;
+  const nowMs = () => Date.now();
+  const requestLogWriter = createRequestLogWriter({
+    db,
+    mode: "off",
+    metrics,
+  });
+  const subsidyTracker = createSubsidyBudgetTracker(nowMs);
+
   const deps: GatewayDeps = {
-    db: {} as unknown as SQL,
+    db,
     quotaGuard,
     settlementBatcher: opts.batcher ?? defaultBatcher,
     snapshotStore,
     apiKeyCache,
     router: new GatewayRouter(),
-    metrics: createGatewayMetrics(),
+    metrics,
     transport,
     vertexTokens: new VertexTokens(),
     lifecycle: new Lifecycle(100),
     piiGuard: createPiiGuard({ mode: config.piiGuardMode }),
     moderationWebhook,
+    requestLogWriter,
+    subsidyTracker,
     config,
-    nowMs: () => Date.now(),
+    nowMs,
   };
 
   return {

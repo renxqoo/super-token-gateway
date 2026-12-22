@@ -8,6 +8,7 @@ import {
 import type { PricingSyncSource } from "@gateway/providers";
 import type { EncryptionKeyring } from "@gateway/runtime";
 import { RedisClient, type SQL } from "bun";
+import { runAsyncTasksJob } from "./async-tasks-job.ts";
 import { runBillingMaintenance } from "./billing-maintenance-job.ts";
 import { runChannelHealthJob, type ConfigInvalidator } from "./channel-health-job.ts";
 import { runOrphanHoldsSweep } from "./orphan-holds-job.ts";
@@ -26,6 +27,8 @@ export type WorkerRunnerOptions = {
   readonly rollupIntervalMs?: number | undefined;
   readonly billingMaintenanceIntervalMs?: number | undefined;
   readonly channelHealthIntervalMs?: number | undefined;
+  readonly asyncTasksIntervalMs?: number | undefined;
+  readonly requestLogRetentionDays?: number | undefined;
   readonly pricingSyncIntervalMs?: number | undefined;
   readonly pricingSyncSource?: PricingSyncSource | undefined;
   readonly pricingSyncUrl?: string | undefined;
@@ -48,6 +51,8 @@ export type WorkerTickResult = {
   readonly keysRecovered: number;
   readonly channelsAutoDisabled: number;
   readonly pricingModelsUpdated: number;
+  readonly asyncTasksPolled: number;
+  readonly asyncTasksRefunded: number;
 };
 
 export type WorkerRunner = {
@@ -87,6 +92,7 @@ export function createWorkerRunner(options: WorkerRunnerOptions): WorkerRunner {
     holds: Promise.resolve(),
     maintenance: Promise.resolve(),
     health: Promise.resolve(),
+    asyncTasks: Promise.resolve(),
     pricing: Promise.resolve(),
   };
 
@@ -97,6 +103,8 @@ export function createWorkerRunner(options: WorkerRunnerOptions): WorkerRunner {
   let softBudgetDisablesTotal = 0;
   let recoveredKeysTotal = 0;
   let pricingSyncUpdatesTotal = 0;
+  let asyncTasksPolledTotal = 0;
+  let asyncTasksRefundedTotal = 0;
   let lastRollupAt: string | null = null;
   let lastSweepAt: string | null = null;
   let lastMaintenanceAt: string | null = null;
@@ -279,6 +287,8 @@ export function createWorkerRunner(options: WorkerRunnerOptions): WorkerRunner {
         keysRecovered: 0,
         channelsAutoDisabled: 0,
         pricingModelsUpdated: 0,
+        asyncTasksPolled: 0,
+        asyncTasksRefunded: 0,
       };
     }
 
@@ -292,6 +302,7 @@ export function createWorkerRunner(options: WorkerRunnerOptions): WorkerRunner {
 
     const maintenance = await runBillingMaintenance(db, quotaGuard, {
       partitionRunwayMonths: targetRunway,
+      requestLogRetentionDays: options.requestLogRetentionDays,
     });
     expiredGrantsTotal += maintenance.expiredGrantCount;
     partitionRunwayMonths = maintenance.partitionRunwayMonths;
@@ -300,6 +311,15 @@ export function createWorkerRunner(options: WorkerRunnerOptions): WorkerRunner {
     const health = await runChannelHealthJob(db, healthJobOptions());
     recoveredKeysTotal += health.keysRecovered;
     softBudgetDisablesTotal += health.channelsAutoDisabled;
+
+    const asyncTasks = await runAsyncTasksJob(db, {
+      quotaGuard,
+      keyring: options.keyring ?? null,
+      allowPrivateUpstream: options.allowPrivateUpstream,
+      privateUpstreamCidrs: options.privateUpstreamCidrs,
+    });
+    asyncTasksPolledTotal += asyncTasks.tasksPolled;
+    asyncTasksRefundedTotal += asyncTasks.tasksRefunded;
 
     let pricingModelsUpdated = 0;
     if (runOpts?.includePricingSync && options.pricingSyncSource) {
@@ -326,6 +346,8 @@ export function createWorkerRunner(options: WorkerRunnerOptions): WorkerRunner {
       keysRecovered: health.keysRecovered,
       channelsAutoDisabled: health.channelsAutoDisabled,
       pricingModelsUpdated,
+      asyncTasksPolled: asyncTasks.tasksPolled,
+      asyncTasksRefunded: asyncTasks.tasksRefunded,
     };
   }
 
@@ -350,6 +372,8 @@ export function createWorkerRunner(options: WorkerRunnerOptions): WorkerRunner {
         `stg_worker_soft_budget_disables_total ${softBudgetDisablesTotal}`,
         `stg_worker_recovered_keys_total ${recoveredKeysTotal}`,
         `stg_worker_pricing_sync_updates_total ${pricingSyncUpdatesTotal}`,
+        `stg_worker_async_tasks_polled_total ${asyncTasksPolledTotal}`,
+        `stg_worker_async_tasks_refunded_total ${asyncTasksRefundedTotal}`,
       ].join("\n") + "\n",
 
     runOnce,
@@ -365,6 +389,7 @@ export function createWorkerRunner(options: WorkerRunnerOptions): WorkerRunner {
             if (stopped) return;
             const maintenance = await runBillingMaintenance(db, quotaGuard, {
               partitionRunwayMonths: targetRunway,
+              requestLogRetentionDays: options.requestLogRetentionDays,
             }).catch(() => null);
             if (maintenance) {
               expiredGrantsTotal += maintenance.expiredGrantCount;
@@ -400,6 +425,7 @@ export function createWorkerRunner(options: WorkerRunnerOptions): WorkerRunner {
       scheduleLane("maintenance", options.billingMaintenanceIntervalMs ?? 60_000, async () => {
         const res = await runBillingMaintenance(db, quotaGuard, {
           partitionRunwayMonths: targetRunway,
+          requestLogRetentionDays: options.requestLogRetentionDays,
         });
         expiredGrantsTotal += res.expiredGrantCount;
         partitionRunwayMonths = res.partitionRunwayMonths;
@@ -410,6 +436,17 @@ export function createWorkerRunner(options: WorkerRunnerOptions): WorkerRunner {
         const res = await runChannelHealthJob(db, healthJobOptions());
         recoveredKeysTotal += res.keysRecovered;
         softBudgetDisablesTotal += res.channelsAutoDisabled;
+      });
+
+      scheduleLane("asyncTasks", options.asyncTasksIntervalMs ?? 10_000, async () => {
+        const res = await runAsyncTasksJob(db, {
+          quotaGuard,
+          keyring: options.keyring ?? null,
+          allowPrivateUpstream: options.allowPrivateUpstream,
+          privateUpstreamCidrs: options.privateUpstreamCidrs,
+        });
+        asyncTasksPolledTotal += res.tasksPolled;
+        asyncTasksRefundedTotal += res.tasksRefunded;
       });
 
       if ((options.pricingSyncIntervalMs ?? 0) > 0 && options.pricingSyncSource) {

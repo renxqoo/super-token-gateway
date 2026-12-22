@@ -2,14 +2,28 @@ import { formatProtocolError } from "@gateway/ai";
 import { ModelError, type Operation } from "@gateway/ai/values";
 import { BillingError } from "@gateway/billing";
 import { GatewayError } from "@gateway/contracts";
-import { assertModelAllowed, authenticateRequest } from "./auth.ts";
+import { fastUuidV7, type InferenceLogAttempt } from "@gateway/db";
+import { assertModelAllowed, authenticateRequest, type AuthenticatedApiKey } from "./auth.ts";
 import { createRequestAccounting } from "./inference/accounting.ts";
 import { admitInferenceRequest } from "./inference/admission.ts";
 import { dispatchCountTokens } from "./inference/count-tokens.ts";
 import { dispatchInference } from "./inference/dispatch.ts";
 import { decodeCountTokensRequest, decodeInferenceRequest } from "./inference/request.ts";
-import type { GatewayDeps, RequestContext } from "./inference/types.ts";
+import type { GatewayDeps, RecordRequestLogInput, RequestContext } from "./inference/types.ts";
 import { parseRoutingExtensions, resolveModelSuffix, type DispatchCandidate } from "./routing.ts";
+import { resolveActiveFallbackSubsidy } from "./subsidy.ts";
+
+function parseRequestTags(headers: Headers, apiKeyTags: readonly string[]): string[] {
+  const combined: string[] = [...apiKeyTags];
+  const raw = headers.get("x-gateway-tags");
+  if (raw) {
+    for (const part of raw.split(",")) {
+      const trimmed = part.trim();
+      if (trimmed) combined.push(trimmed);
+    }
+  }
+  return combined;
+}
 
 export type ProxyInferenceInput = {
   readonly deps: GatewayDeps;
@@ -51,6 +65,7 @@ export function formatErrorResponse(
 export async function proxyInferenceRequest(input: ProxyInferenceInput): Promise<Response> {
   const { deps, request, operation, modelFromPath, streamFromPath } = input;
   const startedAtMs = performance.now();
+  const startedEpochIso = new Date(deps.nowMs()).toISOString();
   const drainController = new AbortController();
   const slot = deps.lifecycle.enterCallback(() => {
     drainController.abort(new Error("gateway_draining"));
@@ -64,8 +79,41 @@ export async function proxyInferenceRequest(input: ProxyInferenceInput): Promise
     });
     deps.lifecycle.track(tracked);
   };
-  let requestId: string = crypto.randomUUID();
+  let requestId: string = fastUuidV7();
   let statusForMetrics = 500;
+  let authedKey: AuthenticatedApiKey | null = null;
+  let resolvedModelPublicId = modelFromPath ?? "unknown";
+  const attempts: InferenceLogAttempt[] = [];
+  const appReferer = request.headers.get("http-referer") ?? request.headers.get("referer");
+  const appTitle = request.headers.get("x-title");
+  let logEmitted = false;
+  const recordRequestLog = (entry: RecordRequestLogInput) => {
+    if (logEmitted) return;
+    logEmitted = true;
+    deps.requestLogWriter.enqueue({
+      request_id: requestId,
+      started_at: startedEpochIso,
+      charge_id: entry.chargeId ?? null,
+      organization_id: authedKey?.organizationId ?? null,
+      api_key_id: authedKey?.id ?? null,
+      operation,
+      model_public_id: entry.modelPublicId ?? resolvedModelPublicId,
+      channel_id: entry.channelId ?? null,
+      http_status: entry.httpStatus,
+      duration_ms: Math.max(0, Math.trunc(entry.durationMs)),
+      ttft_ms:
+        entry.ttftMs !== undefined && entry.ttftMs !== null
+          ? Math.max(0, Math.trunc(entry.ttftMs))
+          : null,
+      error_code: entry.errorCode ?? null,
+      error_message: entry.errorMessage ?? null,
+      response_id: entry.responseId ?? null,
+      app_referer: appReferer,
+      app_title: appTitle,
+      tags: parseRequestTags(request.headers, authedKey?.tags ?? []),
+      attempts,
+    });
+  };
 
   try {
     const url = new URL(request.url);
@@ -76,6 +124,7 @@ export async function proxyInferenceRequest(input: ProxyInferenceInput): Promise
       apiKeyCache: deps.apiKeyCache,
       quotaGuard: deps.quotaGuard,
     });
+    authedKey = apiKey;
     const snapshot = deps.snapshotStore.get();
     const decoded = await decodeInferenceRequest({
       deps,
@@ -87,12 +136,24 @@ export async function proxyInferenceRequest(input: ProxyInferenceInput): Promise
       streamFromPath,
     });
     requestId = decoded.requestId;
+    resolvedModelPublicId = decoded.routing.primaryModel || decoded.rawModel;
 
     const primaryModel = snapshot.modelsByPublicId.get(decoded.routing.primaryModel);
     if (!primaryModel) {
       throw new GatewayError(404, "model_not_found", `Unknown model: ${decoded.rawModel}`);
     }
+    resolvedModelPublicId = primaryModel.publicId;
     assertModelAllowed(apiKey, primaryModel.publicId);
+    if (
+      primaryModel.allowedOperations.length > 0 &&
+      !primaryModel.allowedOperations.includes(operation)
+    ) {
+      throw new GatewayError(
+        400,
+        "operation_not_supported",
+        `Model ${primaryModel.publicId} does not support operation ${operation}`,
+      );
+    }
 
     const candidates: DispatchCandidate[] = [];
     const modelQueue = [decoded.routing.primaryModel, ...decoded.routing.fallbackModels];
@@ -101,6 +162,9 @@ export async function proxyInferenceRequest(input: ProxyInferenceInput): Promise
       const model = snapshot.modelsByPublicId.get(resolved.modelName);
       if (!model) continue;
       if (apiKey.allowedModels !== null && !apiKey.allowedModels.includes(model.publicId)) {
+        continue;
+      }
+      if (model.allowedOperations.length > 0 && !model.allowedOperations.includes(operation)) {
         continue;
       }
       const routes = snapshot.routesByModelId.get(model.id) ?? [];
@@ -157,6 +221,21 @@ export async function proxyInferenceRequest(input: ProxyInferenceInput): Promise
     }
 
     const candidateModels = [...new Map(candidates.map((c) => [c.model.id, c.model])).values()];
+    const nominalPrimary = deps.router.selectNominalPrimaryCandidate({
+      model: primaryModel,
+      routes: snapshot.routesByModelId.get(primaryModel.id) ?? [],
+      pricingPlan: snapshot.pricingPlan,
+      currencyDecimals: snapshot.currencyDecimals,
+      operation,
+      strategy: decoded.routing.strategy,
+      providerPrefs: decoded.routing.providerPrefs,
+    });
+    const primaryCandidateRef =
+      nominalPrimary &&
+      nominalPrimary.route.id !== candidates[0]!.route.id &&
+      !deps.router.hasHealthyKey(nominalPrimary.route.channel)
+        ? nominalPrimary
+        : candidates[0]!;
 
     const admitted = await admitInferenceRequest({
       deps,
@@ -164,10 +243,21 @@ export async function proxyInferenceRequest(input: ProxyInferenceInput): Promise
       snapshot,
       model: primaryModel,
       candidateModels,
+      candidates,
+      primaryCandidate: primaryCandidateRef,
       decoded,
     });
 
-    const admittedCandidates = candidates.filter((c) => admitted.admittedModelIds.has(c.model.id));
+    const admittedCandidates = candidates.filter(
+      (c) =>
+        admitted.admittedModelIds.has(c.model.id) ||
+        (c.route.id !== primaryCandidateRef.route.id &&
+          resolveActiveFallbackSubsidy(
+            primaryCandidateRef.route,
+            c.route,
+            apiKey.organizationId,
+          ) !== null),
+    );
     if (admittedCandidates.length === 0) {
       admitted.stopRenew();
       await deps.quotaGuard
@@ -186,6 +276,8 @@ export async function proxyInferenceRequest(input: ProxyInferenceInput): Promise
       clientSignal: request.signal,
       drainSignal: drainController.signal,
       handoffStreamLifecycle,
+      attempts,
+      recordRequestLog,
     };
     const accounting = createRequestAccounting(deps, ctx);
 
@@ -195,6 +287,7 @@ export async function proxyInferenceRequest(input: ProxyInferenceInput): Promise
         ctx,
         accounting,
         candidates: admittedCandidates,
+        primaryCandidate: primaryCandidateRef,
       });
       statusForMetrics = response.status;
       return response;
@@ -213,6 +306,19 @@ export async function proxyInferenceRequest(input: ProxyInferenceInput): Promise
   } catch (error) {
     const response = formatErrorResponse(operation, error, requestId);
     statusForMetrics = response.status;
+    recordRequestLog({
+      channelId: attempts.at(-1)?.channel_id ?? null,
+      httpStatus: response.status,
+      durationMs: performance.now() - startedAtMs,
+      errorCode:
+        error instanceof ModelError || error instanceof BillingError
+          ? error.code
+          : "internal_error",
+      errorMessage:
+        error instanceof ModelError || error instanceof BillingError
+          ? error.message
+          : "Internal gateway error",
+    });
     return response;
   } finally {
     if (!streamHandoff) {

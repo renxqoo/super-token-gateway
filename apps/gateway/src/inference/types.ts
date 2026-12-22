@@ -1,5 +1,6 @@
 import type { AttrValue, Operation, Usage } from "@gateway/ai/values";
 import type { HoldLease, QuotaGuard, SettlementBatcher } from "@gateway/billing";
+import type { InferenceLogAttempt } from "@gateway/db";
 import type { CompiledSnapshot, SnapshotReservationMeasurement } from "@gateway/kernel";
 import type { ModerationWebhookClient, PiiGuard } from "@gateway/providers";
 import type { createTransport, Lifecycle, VertexTokens } from "@gateway/runtime";
@@ -7,8 +8,14 @@ import type { SQL } from "bun";
 import type { ApiKeyCache, AuthenticatedApiKey } from "../auth.ts";
 import type { GatewayConfig } from "../config.ts";
 import type { GatewayMetrics } from "../metrics.ts";
+import type { RequestLogWriter } from "../request-log-writer.ts";
 import type { DispatchCandidate, GatewayRouter, ParsedRoutingRequest } from "../routing.ts";
 import type { CatalogModel, GatewaySnapshot, SnapshotStore } from "../snapshot.ts";
+import type { SubsidyBudgetTracker } from "../subsidy.ts";
+
+export function candidateRouteKey(modelId: string, channelId: string): string {
+  return `${modelId}:${channelId}`;
+}
 
 export type GatewayTransport = ReturnType<typeof createTransport>;
 
@@ -25,6 +32,8 @@ export type GatewayDeps = {
   readonly lifecycle: Lifecycle;
   readonly piiGuard: PiiGuard;
   readonly moderationWebhook: ModerationWebhookClient | null;
+  readonly requestLogWriter: RequestLogWriter;
+  readonly subsidyTracker: SubsidyBudgetTracker;
   readonly config: GatewayConfig;
   readonly nowMs: () => number;
 };
@@ -55,8 +64,21 @@ export type AdmittedRequest = {
   readonly effectiveOutputBound: number;
   readonly maxEstAtoms: bigint;
   readonly customerSnapshotsByModelId: ReadonlyMap<string, CompiledSnapshot | null>;
+  readonly customerSnapshotsByRouteKey?: ReadonlyMap<string, CompiledSnapshot | null> | undefined;
   readonly admittedModelIds: ReadonlySet<string>;
   readonly stopRenew: () => void;
+};
+
+export type RecordRequestLogInput = {
+  readonly chargeId?: string | null | undefined;
+  readonly channelId?: string | null | undefined;
+  readonly modelPublicId?: string | undefined;
+  readonly httpStatus: number;
+  readonly durationMs: number;
+  readonly ttftMs?: number | null | undefined;
+  readonly errorCode?: string | null | undefined;
+  readonly errorMessage?: string | null | undefined;
+  readonly responseId?: string | null | undefined;
 };
 
 export type RequestContext = {
@@ -69,6 +91,8 @@ export type RequestContext = {
   readonly clientSignal: AbortSignal;
   readonly drainSignal: AbortSignal;
   readonly handoffStreamLifecycle: (done: Promise<void>) => void;
+  readonly attempts?: InferenceLogAttempt[] | undefined;
+  readonly recordRequestLog?: ((input: RecordRequestLogInput) => void) | undefined;
 };
 
 export type AttemptRetrySignal = {
@@ -85,6 +109,7 @@ export type AttemptResult =
 
 export type SettleSuccessInput = {
   readonly candidate: DispatchCandidate;
+  readonly primaryCandidate?: DispatchCandidate | undefined;
   readonly usage: Usage;
   readonly latencyMs: number;
   readonly ttftMs?: number | null | undefined;

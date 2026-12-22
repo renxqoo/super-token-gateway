@@ -1,4 +1,11 @@
 export {
+  reconcileAsyncTaskRefund,
+  runAsyncTasksJob,
+  type AsyncTasksJobOptions,
+  type AsyncTasksJobSummary,
+  type ReconcileAsyncTaskRefundResult,
+} from "./async-tasks-job.ts";
+export {
   runBillingMaintenance,
   type BillingMaintenanceSummary,
 } from "./billing-maintenance-job.ts";

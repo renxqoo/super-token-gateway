@@ -5,6 +5,7 @@ import {
   isReviewedOperation,
   UpstreamStreamError,
   type PreparedUpstreamRequest,
+  type ProviderStream,
 } from "@gateway/ai";
 import { ModelError, type Usage } from "@gateway/ai/values";
 import { GatewayError, type FastUpstreamResult } from "@gateway/contracts";
@@ -18,6 +19,7 @@ export type HandleStreamInput = {
   readonly ctx: RequestContext;
   readonly accounting: RequestAccounting;
   readonly candidate: DispatchCandidate;
+  readonly primaryCandidate?: DispatchCandidate | undefined;
   readonly prepared: PreparedUpstreamRequest;
   readonly fastResult: FastUpstreamResult;
   readonly upstreamStatus: number;
@@ -26,6 +28,66 @@ export type HandleStreamInput = {
 
 export const EMPTY_BYTES = new Uint8Array(0);
 const utf8Encoder = new TextEncoder();
+
+export function resolveStreamUsage(input: {
+  providerStream: ProviderStream;
+  estimatedInputTokens: number;
+  completedCleanly: boolean;
+  deliveredAnyContent: boolean;
+}): Usage {
+  const { providerStream, estimatedInputTokens, completedCleanly, deliveredAnyContent } = input;
+  let evidenceUsage: Usage | undefined;
+  let outputFloor = 0n;
+  try {
+    const evidence = providerStream.billingEvidence();
+    evidenceUsage = evidence.usage;
+    if (evidence.outputTokenFloor) outputFloor = BigInt(evidence.outputTokenFloor);
+    if (
+      completedCleanly &&
+      evidence.finalOutputUsage &&
+      evidenceUsage?.output_tokens !== undefined
+    ) {
+      return {
+        ...evidenceUsage,
+        input_tokens: evidenceUsage.input_tokens ?? String(Math.max(1, estimatedInputTokens)),
+      };
+    }
+  } catch {
+    evidenceUsage = undefined;
+  }
+  const targetStats = providerStream.targetOutput;
+  const plaintextEstimate =
+    targetStats.chunks > 0
+      ? BigInt(estimateTokensFromPlaintext(targetStats.asciiChars, targetStats.nonAsciiChars))
+      : 0n;
+  const observedOut =
+    evidenceUsage?.output_tokens !== undefined ? BigInt(evidenceUsage.output_tokens) : 0n;
+  let finalOut = plaintextEstimate > observedOut ? plaintextEstimate : observedOut;
+  if (outputFloor > finalOut) finalOut = outputFloor;
+  if (deliveredAnyContent && finalOut === 0n) finalOut = 1n;
+  return {
+    ...evidenceUsage,
+    input_tokens: evidenceUsage?.input_tokens ?? String(Math.max(1, estimatedInputTokens)),
+    output_tokens: finalOut.toString(),
+  };
+}
+
+export function extractStreamResponseId(body: Record<string, unknown> | undefined): string | null {
+  if (!body) return null;
+  if (typeof body.id === "string" && body.id.length > 0) return body.id;
+  if (typeof body.responseId === "string" && body.responseId.length > 0) return body.responseId;
+  const nestedMessage = body.message;
+  if (nestedMessage && typeof nestedMessage === "object" && !Array.isArray(nestedMessage)) {
+    const id = (nestedMessage as Record<string, unknown>).id;
+    if (typeof id === "string" && id.length > 0) return id;
+  }
+  const nestedResponse = body.response;
+  if (nestedResponse && typeof nestedResponse === "object" && !Array.isArray(nestedResponse)) {
+    const id = (nestedResponse as Record<string, unknown>).id;
+    if (typeof id === "string" && id.length > 0) return id;
+  }
+  return null;
+}
 
 export function concatChunks(chunks: readonly Uint8Array[]): Uint8Array {
   if (chunks.length === 0) return EMPTY_BYTES;
@@ -243,6 +305,7 @@ export async function handleRelayStream(input: HandleStreamInput): Promise<Attem
     ctx,
     accounting,
     candidate,
+    primaryCandidate,
     prepared,
     fastResult,
     upstreamStatus,
@@ -373,9 +436,36 @@ export async function handleRelayStream(input: HandleStreamInput): Promise<Attem
         : {}),
     };
     const latencyMs = performance.now() - attemptStartedAtMs;
-    await accounting.settleSuccess({ candidate, usage, latencyMs, ttftMs: latencyMs });
+    const settled = await accounting.settleSuccess({
+      candidate,
+      primaryCandidate,
+      usage,
+      latencyMs,
+      ttftMs: latencyMs,
+    });
     deps.router.recordKeySuccess(candidate.channelKey.id);
     deps.router.recordChannelSuccess(candidate.route.channelId, latencyMs);
+    const finalStatus = policyError ? policyError.status : 200;
+    ctx.attempts?.push({
+      channel_id: candidate.route.channelId,
+      channel_key_hint: candidate.channelKey.secretHint,
+      upstream_model: candidate.route.upstreamModelId,
+      status: finalStatus,
+      latency_ms: Math.max(0, Math.trunc(latencyMs)),
+      ttft_ms: Math.max(0, Math.trunc(latencyMs)),
+      retry_kind: null,
+      error_code: policyError ? policyError.code : null,
+    });
+    ctx.recordRequestLog?.({
+      chargeId: settled.result.chargeId,
+      channelId: candidate.route.channelId,
+      modelPublicId: candidate.model.publicId,
+      httpStatus: finalStatus,
+      durationMs: performance.now() - decoded.startedAtMs,
+      ttftMs: latencyMs,
+      errorCode: policyError ? policyError.code : null,
+      errorMessage: policyError ? policyError.message : null,
+    });
     if (policyError) {
       return buildBlockedPolicyResponse(ctx, candidate, policyError);
     }

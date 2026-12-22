@@ -25,6 +25,7 @@ function makeApiKeyRecord(overrides: Partial<AuthenticatedApiKey> = {}): Authent
     keyPrefix: "sk-live-",
     name: "default",
     allowedModels: null,
+    tags: [],
     rpmLimit: null,
     tpmLimit: null,
     maxConcurrency: null,
@@ -56,7 +57,25 @@ describe("Gateway config, auth, and Prometheus metrics", () => {
     expect(cfg.batchMaxSize).toBe(256);
     expect(cfg.settlementLanes).toBe(4);
     expect(cfg.piiGuardMode).toBe("redact");
+    expect(cfg.inferenceLogMode).toBe("errors_only");
     expect(cfg.allowPrivateUpstream).toBe(true);
+
+    const cfgFull = loadGatewayConfig({
+      DATABASE_URL: "postgres://u:p@127.0.0.1:5432/db",
+      ENCRYPTION_KEYS: VALID_KEYRING,
+      KEY_PEPPER: "pepper-1",
+      INFERENCE_LOG_MODE: "full",
+    });
+    expect(cfgFull.inferenceLogMode).toBe("full");
+
+    expect(() =>
+      loadGatewayConfig({
+        DATABASE_URL: "postgres://u:p@127.0.0.1:5432/db",
+        ENCRYPTION_KEYS: VALID_KEYRING,
+        KEY_PEPPER: "pepper-1",
+        INFERENCE_LOG_MODE: "invalid",
+      }),
+    ).toThrow(TypeError);
 
     expect(() =>
       loadGatewayConfig({
@@ -159,6 +178,7 @@ describe("Gateway config, auth, and Prometheus metrics", () => {
     metrics.recordFailover("rate_limit");
     metrics.recordSettlementBatch(true);
     metrics.recordSettlementBatch(false);
+    metrics.incrementRequestLogDropped(3);
 
     const text = metrics.renderPrometheus();
     expect(text).toContain('stg_gateway_requests_total{operation="chat",status="200"} 2');
@@ -168,6 +188,8 @@ describe("Gateway config, auth, and Prometheus metrics", () => {
     expect(text).toContain('stg_gateway_failovers_total{reason="rate_limit"} 1');
     expect(text).toContain("stg_gateway_settlement_batches_total 2");
     expect(text).toContain("stg_gateway_settlement_errors_total 1");
+    expect(text).toContain("stg_gateway_request_log_dropped_total 3");
+    expect(metrics.getRequestLogDropped()).toBe(3);
 
     metrics.decrementActiveStreams();
     metrics.decrementActiveStreams();
@@ -188,6 +210,7 @@ describe("Gateway config, auth, and Prometheus metrics", () => {
           key_prefix: "sk-valid",
           name: "valid",
           allowed_models: null,
+          tags: ["prod"],
           rpm_limit: null,
           tpm_limit: null,
           max_concurrency: null,

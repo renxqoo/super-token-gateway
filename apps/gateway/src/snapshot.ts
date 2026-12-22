@@ -1,7 +1,12 @@
-import { compileProviderBinding, type ProviderBinding } from "@gateway/ai";
+import { compileProviderBinding, type ProviderBinding, type RequestPolicy } from "@gateway/ai";
+import { operations as ALL_OPERATIONS, type Operation } from "@gateway/ai/values";
 import type { QuotaGuard } from "@gateway/billing";
-import type { ChannelRoutingPolicy } from "@gateway/contracts";
-import type { ChannelSoftBudgetWindow } from "@gateway/db";
+import type { ChannelRoutingPolicy, RouteRetryPolicyContract } from "@gateway/contracts";
+import type {
+  ChannelForcedStatus,
+  ChannelSoftBudgetWindow,
+  FallbackSubsidyPolicy,
+} from "@gateway/db";
 import {
   compileRatingPlan,
   DEFAULT_CURRENCY_DECIMALS,
@@ -21,9 +26,23 @@ export type CatalogModel = {
   readonly displayName: string;
   readonly providerFamily: string;
   readonly capabilities: readonly string[];
+  readonly allowedOperations: readonly Operation[];
   readonly contextWindow: number;
   readonly maxOutputTokens: number;
   readonly enabled: boolean;
+};
+
+export type ChannelRuntimeOverride = {
+  readonly forcedStatus: ChannelForcedStatus;
+  readonly weightOverride: number | null;
+  readonly priorityOverride: number | null;
+  readonly expiresAtMs: number | null;
+};
+
+export type ParsedFallbackSubsidyPolicy = {
+  readonly enabled: boolean;
+  readonly maxSubsidyPerRequestAtoms: bigint;
+  readonly maxSubsidyPerHourAtoms: bigint;
 };
 
 export type CatalogChannelKey = {
@@ -52,6 +71,7 @@ export type CatalogChannel = {
   readonly weight: number;
   readonly enabled: boolean;
   readonly autoDisabledReason: string | null;
+  readonly runtimeOverride: ChannelRuntimeOverride | null;
   readonly keys: readonly CatalogChannelKey[];
   readonly resolvedProvider: ResolvedChannelProvider;
 };
@@ -61,6 +81,10 @@ export type CatalogModelRoute = {
   readonly modelId: string;
   readonly channelId: string;
   readonly upstreamModelId: string;
+  readonly operations: readonly Operation[];
+  readonly requestPolicy: RequestPolicy | undefined;
+  readonly retryPolicy: RouteRetryPolicyContract | undefined;
+  readonly fallbackSubsidyPolicy: ParsedFallbackSubsidyPolicy | null;
   readonly priority: number;
   readonly weight: number;
   readonly enabled: boolean;
@@ -141,6 +165,7 @@ type ModelRow = {
   display_name: string;
   provider_family: string;
   capabilities: string[] | null;
+  allowed_operations: string[] | null;
   context_window: number;
   max_output_tokens: number;
   enabled: boolean;
@@ -179,9 +204,21 @@ type RouteRow = {
   model_id: string;
   channel_id: string;
   upstream_model_id: string;
+  operations: string[] | null;
+  request_policy: RequestPolicy | string | null;
+  retry_policy: RouteRetryPolicyContract | string | null;
+  fallback_subsidy_policy: FallbackSubsidyPolicy | Record<string, unknown> | string | null;
   priority: number;
   weight: number;
   enabled: boolean;
+};
+
+type ChannelRuntimeOverrideRow = {
+  channel_id: string;
+  forced_status: ChannelForcedStatus;
+  weight_override: number | null;
+  priority_override: number | null;
+  expires_at: string | null;
 };
 
 type SettingRow = {
@@ -215,15 +252,67 @@ function parseBigIntSetting(raw: unknown, fallback: bigint, min = 0n): bigint {
   return fallback;
 }
 
+const VALID_OPERATIONS = new Set<string>(ALL_OPERATIONS);
+
+function parseOperations(raw: string[] | null | undefined): Operation[] {
+  if (!Array.isArray(raw) || raw.length === 0) return [];
+  const out: Operation[] = [];
+  for (const entry of raw) {
+    if (typeof entry === "string" && VALID_OPERATIONS.has(entry)) {
+      out.push(entry as Operation);
+    }
+  }
+  return out;
+}
+
+function parseNonNegativeAtomsValue(raw: unknown): bigint | null {
+  if (typeof raw === "bigint") return raw >= 0n ? raw : null;
+  if (typeof raw === "number" && Number.isSafeInteger(raw) && raw >= 0) return BigInt(raw);
+  if (typeof raw === "string") {
+    const trimmed = raw.trim();
+    if (/^\d+$/.test(trimmed)) return BigInt(trimmed);
+  }
+  return null;
+}
+
+function parseFallbackSubsidyPolicy(
+  raw: FallbackSubsidyPolicy | Record<string, unknown> | string | null | undefined,
+): ParsedFallbackSubsidyPolicy | null {
+  const parsed = parseJsonField<Record<string, unknown>>(
+    raw as Record<string, unknown> | string | null | undefined,
+    {},
+  );
+  if (!parsed || typeof parsed !== "object" || parsed.enabled !== true) return null;
+  const maxPerReq = parseNonNegativeAtomsValue(parsed.max_subsidy_per_request_atoms);
+  const maxPerHour = parseNonNegativeAtomsValue(parsed.max_subsidy_per_hour_atoms);
+  if (maxPerReq === null || maxPerHour === null || maxPerReq <= 0n || maxPerHour <= 0n) {
+    return null;
+  }
+  return {
+    enabled: true,
+    maxSubsidyPerRequestAtoms: maxPerReq,
+    maxSubsidyPerHourAtoms: maxPerHour,
+  };
+}
+
+function parseOptionalObject<T extends Record<string, unknown>>(
+  raw: T | string | null | undefined,
+): T | undefined {
+  const parsed = parseJsonField<T | Record<string, unknown>>(raw, {});
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return undefined;
+  return Object.keys(parsed).length > 0 ? (parsed as T) : undefined;
+}
+
 export async function loadGatewaySnapshot(
   db: SQL,
   keyring: EncryptionKeyring,
   configEpoch: number,
 ): Promise<GatewaySnapshot> {
-  const [modelRows, channelRows, keyRows, routeRows, pricingTables, settingRows] =
+  const [modelRows, channelRows, keyRows, routeRows, overrideRows, pricingTables, settingRows] =
     await Promise.all([
       db<ModelRow[]>`
-        SELECT id, public_id, display_name, provider_family, capabilities, context_window, max_output_tokens, enabled
+        SELECT id, public_id, display_name, provider_family, capabilities, allowed_operations,
+          context_window, max_output_tokens, enabled
         FROM public.models
         WHERE enabled = true
         ORDER BY public_id ASC
@@ -244,10 +333,17 @@ export async function loadGatewaySnapshot(
         ORDER BY weight DESC, id ASC
       `,
       db<RouteRow[]>`
-        SELECT id, model_id, channel_id, upstream_model_id, priority, weight, enabled
+        SELECT id, model_id, channel_id, upstream_model_id, operations,
+          request_policy, retry_policy, fallback_subsidy_policy, priority, weight, enabled
         FROM public.model_routes
         WHERE enabled = true
         ORDER BY priority DESC, weight DESC, id ASC
+      `,
+      db<ChannelRuntimeOverrideRow[]>`
+        SELECT channel_id, forced_status, weight_override, priority_override,
+          to_char(expires_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS expires_at
+        FROM public.channel_runtime_overrides
+        WHERE expires_at IS NULL OR expires_at > now()
       `,
       queryPricingTables(db),
       db<SettingRow[]>`
@@ -321,6 +417,17 @@ export async function loadGatewaySnapshot(
     else keysByChannel.set(row.channel_id, [entry]);
   }
 
+  const overridesByChannel = new Map<string, ChannelRuntimeOverride>();
+  for (const row of overrideRows) {
+    const expMs = row.expires_at ? Date.parse(row.expires_at) : null;
+    overridesByChannel.set(row.channel_id, {
+      forcedStatus: row.forced_status,
+      weightOverride: row.weight_override,
+      priorityOverride: row.priority_override,
+      expiresAtMs: expMs !== null && Number.isFinite(expMs) ? expMs : null,
+    });
+  }
+
   const channelsById = new Map<string, CatalogChannel>();
   for (const row of channelRows) {
     const routingPolicy = parseJsonField<ChannelRoutingPolicy>(row.routing_policy, {});
@@ -343,6 +450,7 @@ export async function loadGatewaySnapshot(
       weight: row.weight,
       enabled: row.enabled,
       autoDisabledReason: row.auto_disabled_reason,
+      runtimeOverride: overridesByChannel.get(row.id) ?? null,
       keys: keysByChannel.get(row.id) ?? [],
       resolvedProvider,
     });
@@ -357,6 +465,7 @@ export async function loadGatewaySnapshot(
       displayName: row.display_name,
       providerFamily: row.provider_family,
       capabilities: Array.isArray(row.capabilities) ? row.capabilities : [],
+      allowedOperations: parseOperations(row.allowed_operations),
       contextWindow: row.context_window,
       maxOutputTokens: row.max_output_tokens,
       enabled: row.enabled,
@@ -369,18 +478,25 @@ export async function loadGatewaySnapshot(
   for (const row of routeRows) {
     const channel = channelsById.get(row.channel_id);
     if (!channel || !modelsById.has(row.model_id)) continue;
+    const requestPolicy = parseOptionalObject<RequestPolicy>(row.request_policy);
+    const retryPolicy = parseOptionalObject<RouteRetryPolicyContract>(row.retry_policy);
+    const fallbackSubsidyPolicy = parseFallbackSubsidyPolicy(row.fallback_subsidy_policy);
     const binding = compileProviderBinding(channel.resolvedProvider.provider, {
       baseUrl: channel.baseUrl,
       upstreamModel: row.upstream_model_id,
       channelAdapterConfig: undefined,
       routeAdapterOverrides: undefined,
-      requestPolicy: undefined,
+      requestPolicy,
     });
     const route: CatalogModelRoute = {
       id: row.id,
       modelId: row.model_id,
       channelId: row.channel_id,
       upstreamModelId: row.upstream_model_id,
+      operations: parseOperations(row.operations),
+      requestPolicy,
+      retryPolicy,
+      fallbackSubsidyPolicy,
       priority: row.priority,
       weight: row.weight,
       enabled: row.enabled,

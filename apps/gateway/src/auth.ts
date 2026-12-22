@@ -14,6 +14,7 @@ export type AuthenticatedApiKey = {
   readonly keyPrefix: string;
   readonly name: string;
   readonly allowedModels: readonly string[] | null;
+  readonly tags: readonly string[];
   readonly rpmLimit: number | null;
   readonly tpmLimit: bigint | null;
   readonly maxConcurrency: number | null;
@@ -36,6 +37,7 @@ type ApiKeyRow = {
   key_prefix: string;
   name: string;
   allowed_models: string[] | null;
+  tags?: string[] | null;
   rpm_limit: number | null;
   tpm_limit: string | null;
   max_concurrency: number | null;
@@ -115,6 +117,7 @@ export function createApiKeyCache(
           k.key_prefix,
           k.name,
           k.allowed_models,
+          k.tags,
           k.rpm_limit,
           k.tpm_limit::text,
           k.max_concurrency,
@@ -144,6 +147,9 @@ export function createApiKeyCache(
         keyPrefix: row.key_prefix,
         name: row.name,
         allowedModels: Array.isArray(row.allowed_models) ? row.allowed_models : null,
+        tags: Array.isArray(row.tags)
+          ? row.tags.filter((item): item is string => typeof item === "string")
+          : [],
         rpmLimit: row.rpm_limit,
         tpmLimit: row.tpm_limit !== null ? BigInt(row.tpm_limit) : null,
         maxConcurrency: row.max_concurrency,

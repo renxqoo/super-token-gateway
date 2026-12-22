@@ -1,4 +1,14 @@
 export {
+  buildAsyncTaskCancelUrl,
+  buildAsyncTaskStatusUrl,
+  classifyAsyncTaskPollResponse,
+  extractUpstreamAsyncTaskId,
+  normalizeInitialAsyncTaskStatus,
+  type AsyncTaskPollClassification,
+  type PolledAsyncTaskFailureCategory,
+  type PolledAsyncTaskStatus,
+} from "./async-task-poll.ts";
+export {
   PROVIDER_PRESETS,
   getProviderPreset,
   getProviderPresetReadonly,

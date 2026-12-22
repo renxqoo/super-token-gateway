@@ -22,8 +22,15 @@ import {
   quoteReservationAtoms,
   resolveCustomerPricingSnapshot,
 } from "../pricing.ts";
+import type { DispatchCandidate } from "../routing.ts";
 import type { CatalogModel, GatewaySnapshot } from "../snapshot.ts";
-import type { AdmittedRequest, DecodedInferenceRequest, GatewayDeps } from "./types.ts";
+import { resolveActiveFallbackSubsidy } from "../subsidy.ts";
+import {
+  candidateRouteKey,
+  type AdmittedRequest,
+  type DecodedInferenceRequest,
+  type GatewayDeps,
+} from "./types.ts";
 
 function mapRejectReason(
   reason: ReserveRejectReason,
@@ -118,6 +125,8 @@ export async function admitInferenceRequest(input: {
   snapshot: GatewaySnapshot;
   model: CatalogModel;
   candidateModels?: readonly CatalogModel[] | undefined;
+  candidates?: readonly DispatchCandidate[] | undefined;
+  primaryCandidate?: DispatchCandidate | undefined;
   decoded: DecodedInferenceRequest;
 }): Promise<AdmittedRequest> {
   const { deps, apiKey, snapshot, model, decoded } = input;
@@ -152,9 +161,94 @@ export async function admitInferenceRequest(input: {
     );
   }
 
-  const allPricedSnapshots = distinctModels
-    .map((m) => customerSnapshotsByModelId.get(m.id) ?? null)
-    .filter((s): s is CompiledSnapshot => s !== null);
+  const customerSnapshotsByRouteKey = new Map<string, CompiledSnapshot | null>();
+  const distinctRouteCandidates: DispatchCandidate[] = [];
+  const registerRouteSnapshot = (cand: DispatchCandidate) => {
+    const rKey = candidateRouteKey(cand.model.id, cand.route.channelId);
+    if (customerSnapshotsByRouteKey.has(rKey)) return;
+    customerSnapshotsByRouteKey.set(
+      rKey,
+      resolveCustomerPricingSnapshot({
+        plan: snapshot.pricingPlan,
+        modelPublicId: cand.model.publicId,
+        operation: decoded.operation,
+        currency: apiKey.orgSettlementCurrency,
+        ratedAtIso: admittedAtIso,
+        organizationId: apiKey.organizationId,
+        customerGroupId: apiKey.customerGroupId,
+        channelId: cand.route.channelId,
+        serviceTier: decoded.serviceTier,
+        attrs: decoded.pricingAttrs,
+      }),
+    );
+  };
+  if (input.primaryCandidate) {
+    registerRouteSnapshot(input.primaryCandidate);
+  }
+  if (input.candidates && input.candidates.length > 0) {
+    const seenRouteKeys = new Set<string>();
+    for (const cand of input.candidates) {
+      const rKey = candidateRouteKey(cand.model.id, cand.route.channelId);
+      if (seenRouteKeys.has(rKey)) continue;
+      seenRouteKeys.add(rKey);
+      distinctRouteCandidates.push(cand);
+      registerRouteSnapshot(cand);
+    }
+  }
+
+  const primaryCandidate = input.primaryCandidate ?? distinctRouteCandidates[0];
+  const primaryRouteSnap = primaryCandidate
+    ? (customerSnapshotsByRouteKey.get(
+        candidateRouteKey(primaryCandidate.model.id, primaryCandidate.route.channelId),
+      ) ?? null)
+    : (customerSnapshotsByModelId.get(model.id) ?? null);
+
+  const effectiveCandidateSnapshots: CompiledSnapshot[] = [];
+  if (distinctRouteCandidates.length > 0) {
+    const primaryEstAtRequested = primaryRouteSnap
+      ? quoteReservationAtoms(
+          primaryRouteSnap,
+          decoded.reservationMeasurement,
+          decoded.requestedOutputBound,
+        )
+      : 0n;
+    for (let idx = 0; idx < distinctRouteCandidates.length; idx++) {
+      const cand = distinctRouteCandidates[idx]!;
+      const snap =
+        customerSnapshotsByRouteKey.get(candidateRouteKey(cand.model.id, cand.route.channelId)) ??
+        null;
+      if (!snap) continue;
+      if (primaryCandidate && primaryRouteSnap && cand.route.id !== primaryCandidate.route.id) {
+        const sub = resolveActiveFallbackSubsidy(
+          primaryCandidate.route,
+          cand.route,
+          apiKey.organizationId,
+        );
+        if (sub) {
+          const candEst = quoteReservationAtoms(
+            snap,
+            decoded.reservationMeasurement,
+            decoded.requestedOutputBound,
+          );
+          const diff = candEst > primaryEstAtRequested ? candEst - primaryEstAtRequested : 0n;
+          if (
+            diff > 0n &&
+            deps.subsidyTracker.canAbsorb(sub.policy, sub.budgetKey, diff, admittedAtMs)
+          ) {
+            effectiveCandidateSnapshots.push(primaryRouteSnap);
+            continue;
+          }
+        }
+      }
+      effectiveCandidateSnapshots.push(snap);
+    }
+  } else {
+    for (const m of distinctModels) {
+      const snap = customerSnapshotsByModelId.get(m.id) ?? null;
+      if (snap) effectiveCandidateSnapshots.push(snap);
+    }
+  }
+  const allPricedSnapshots = effectiveCandidateSnapshots;
 
   const globalMin = resolveGlobalMinBalanceAtoms(
     snapshot,
@@ -209,7 +303,7 @@ export async function admitInferenceRequest(input: {
     if (
       result.status === "REJECT" &&
       (result.reason === "INSUFFICIENT_BALANCE" || result.reason === "KEY_SPEND_LIMIT_EXCEEDED") &&
-      (canClampOutput || distinctModels.length > 1)
+      (canClampOutput || distinctModels.length > 1 || distinctRouteCandidates.length > 1)
     ) {
       const availableBudgetAtoms = await computeAvailableBudgetAtoms({
         deps,
@@ -234,6 +328,17 @@ export async function admitInferenceRequest(input: {
         if (clampedAll.affordable) {
           retryEstAtoms = clampedAll.maxEstAtoms;
           retryOutputBound = clampedAll.outputBound;
+        }
+      }
+
+      if (retryEstAtoms === null && distinctRouteCandidates.length > 1 && primaryRouteSnap) {
+        const primaryCost = quoteReservationAtoms(
+          primaryRouteSnap,
+          decoded.reservationMeasurement,
+          effectiveOutputBound,
+        );
+        if (primaryCost <= availableBudgetAtoms) {
+          retryEstAtoms = primaryCost;
         }
       }
 
@@ -324,11 +429,17 @@ export async function admitInferenceRequest(input: {
 
   const admittedModelIds = new Set<string>();
   for (const m of admittedModels) {
-    const snap = customerSnapshotsByModelId.get(m.id);
+    const routeSnapForModel =
+      primaryCandidate && primaryCandidate.model.id === m.id
+        ? primaryRouteSnap
+        : customerSnapshotsByModelId.get(m.id);
     if (
-      !snap ||
-      quoteReservationAtoms(snap, decoded.reservationMeasurement, effectiveOutputBound) <=
-        maxEstAtoms
+      !routeSnapForModel ||
+      quoteReservationAtoms(
+        routeSnapForModel,
+        decoded.reservationMeasurement,
+        effectiveOutputBound,
+      ) <= maxEstAtoms
     ) {
       admittedModelIds.add(m.id);
     }
@@ -356,6 +467,7 @@ export async function admitInferenceRequest(input: {
     effectiveOutputBound,
     maxEstAtoms,
     customerSnapshotsByModelId,
+    customerSnapshotsByRouteKey,
     admittedModelIds,
     stopRenew,
   };

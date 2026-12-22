@@ -1,18 +1,11 @@
 import {
   createProviderStream,
   createTerminalBuffer,
-  estimateTokensFromPlaintext,
   formatProtocolSseError,
   UpstreamStreamError,
-  type ProviderStream,
   type SSEEvent,
 } from "@gateway/ai";
-import {
-  isConversationalOperation,
-  ModelError,
-  type Protocol,
-  type Usage,
-} from "@gateway/ai/values";
+import { isConversationalOperation, ModelError, type Protocol } from "@gateway/ai/values";
 import { BillingError } from "@gateway/billing";
 import type { AttemptResult } from "../../types.ts";
 import { createStreamResponsePolicy, PolicyBlockError } from "./stream-policy.ts";
@@ -21,56 +14,15 @@ import {
   buildBlockedPolicyResponse,
   concatChunks,
   EMPTY_BYTES,
+  extractStreamResponseId,
   handlePreFirstByteError,
   handleRelayStream,
   readChunkWithIdleTimeout,
+  resolveStreamUsage,
   type HandleStreamInput,
 } from "./stream-relay.ts";
 
 export type { HandleStreamInput } from "./stream-relay.ts";
-
-function resolveStreamUsage(input: {
-  providerStream: ProviderStream;
-  estimatedInputTokens: number;
-  completedCleanly: boolean;
-  deliveredAnyContent: boolean;
-}): Usage {
-  const { providerStream, estimatedInputTokens, completedCleanly, deliveredAnyContent } = input;
-  let evidenceUsage: Usage | undefined;
-  let outputFloor = 0n;
-  try {
-    const evidence = providerStream.billingEvidence();
-    evidenceUsage = evidence.usage;
-    if (evidence.outputTokenFloor) outputFloor = BigInt(evidence.outputTokenFloor);
-    if (
-      completedCleanly &&
-      evidence.finalOutputUsage &&
-      evidenceUsage?.output_tokens !== undefined
-    ) {
-      return {
-        ...evidenceUsage,
-        input_tokens: evidenceUsage.input_tokens ?? String(Math.max(1, estimatedInputTokens)),
-      };
-    }
-  } catch {
-    evidenceUsage = undefined;
-  }
-  const targetStats = providerStream.targetOutput;
-  const plaintextEstimate =
-    targetStats.chunks > 0
-      ? BigInt(estimateTokensFromPlaintext(targetStats.asciiChars, targetStats.nonAsciiChars))
-      : 0n;
-  const observedOut =
-    evidenceUsage?.output_tokens !== undefined ? BigInt(evidenceUsage.output_tokens) : 0n;
-  let finalOut = plaintextEstimate > observedOut ? plaintextEstimate : observedOut;
-  if (outputFloor > finalOut) finalOut = outputFloor;
-  if (deliveredAnyContent && finalOut === 0n) finalOut = 1n;
-  return {
-    ...evidenceUsage,
-    input_tokens: evidenceUsage?.input_tokens ?? String(Math.max(1, estimatedInputTokens)),
-    output_tokens: finalOut.toString(),
-  };
-}
 
 async function handleConversationStream(input: HandleStreamInput): Promise<AttemptResult> {
   const {
@@ -78,6 +30,7 @@ async function handleConversationStream(input: HandleStreamInput): Promise<Attem
     ctx,
     accounting,
     candidate,
+    primaryCandidate,
     prepared,
     fastResult,
     upstreamStatus,
@@ -93,6 +46,7 @@ async function handleConversationStream(input: HandleStreamInput): Promise<Attem
     (decoded.clientBody.stream_options as Record<string, unknown>).include_usage === true;
 
   const decoder = prepared.streamFraming.createDecoder();
+  let streamResponseId: string | null = null;
   const providerStream = createProviderStream({
     source: sourceProtocol,
     target: targetProtocol,
@@ -104,6 +58,11 @@ async function handleConversationStream(input: HandleStreamInput): Promise<Attem
     responsesToolBindings: prepared.responsesToolBindings,
     thinkingDisplay: prepared.thinkingDisplay,
     includeChatUsage,
+    observeResponse: (body) => {
+      if (streamResponseId === null) {
+        streamResponseId = extractStreamResponseId(body);
+      }
+    },
   });
   const policy = createStreamResponsePolicy({
     protocol: targetProtocol,
@@ -176,16 +135,41 @@ async function handleConversationStream(input: HandleStreamInput): Promise<Attem
       }
 
       const latencyMs = performance.now() - attemptStartedAtMs;
-      await accounting.settleSuccess({
+      const settled = await accounting.settleSuccess({
         candidate,
+        primaryCandidate,
         usage,
         latencyMs,
         ttftMs: latencyMs,
+        responseId: streamResponseId,
       });
       const outTokens = Number(usage.output_tokens ?? 0);
       deps.router.recordKeySuccess(candidate.channelKey.id);
       deps.router.recordChannelSuccess(candidate.route.channelId, latencyMs, outTokens, latencyMs);
       deps.metrics.recordTtft(latencyMs);
+
+      const finalStatus = policyError ? policyError.status : 200;
+      ctx.attempts?.push({
+        channel_id: candidate.route.channelId,
+        channel_key_hint: candidate.channelKey.secretHint,
+        upstream_model: candidate.route.upstreamModelId,
+        status: finalStatus,
+        latency_ms: Math.max(0, Math.trunc(latencyMs)),
+        ttft_ms: Math.max(0, Math.trunc(latencyMs)),
+        retry_kind: null,
+        error_code: policyError ? policyError.code : null,
+      });
+      ctx.recordRequestLog?.({
+        chargeId: settled.result.chargeId,
+        channelId: candidate.route.channelId,
+        modelPublicId: candidate.model.publicId,
+        httpStatus: finalStatus,
+        durationMs: performance.now() - decoded.startedAtMs,
+        ttftMs: latencyMs,
+        errorCode: policyError ? policyError.code : null,
+        errorMessage: policyError ? policyError.message : null,
+        responseId: streamResponseId,
+      });
 
       if (policyError) {
         return buildBlockedPolicyResponse(ctx, candidate, policyError);
@@ -307,11 +291,13 @@ async function handleConversationStream(input: HandleStreamInput): Promise<Attem
 
       const latencyMs = performance.now() - attemptStartedAtMs;
       const effectiveTtft = ttftMs > 0 ? ttftMs : latencyMs;
-      await accounting.settleSuccess({
+      const settled = await accounting.settleSuccess({
         candidate,
+        primaryCandidate,
         usage,
         latencyMs,
         ttftMs: effectiveTtft,
+        responseId: streamResponseId,
       });
       const outTokens = Number(usage.output_tokens ?? 0);
       deps.router.recordKeySuccess(candidate.channelKey.id);
@@ -322,6 +308,29 @@ async function handleConversationStream(input: HandleStreamInput): Promise<Attem
         latencyMs,
       );
       deps.metrics.recordTtft(effectiveTtft);
+
+      const finalStatus = policyError ? policyError.status : 200;
+      ctx.attempts?.push({
+        channel_id: candidate.route.channelId,
+        channel_key_hint: candidate.channelKey.secretHint,
+        upstream_model: candidate.route.upstreamModelId,
+        status: finalStatus,
+        latency_ms: Math.max(0, Math.trunc(latencyMs)),
+        ttft_ms: Math.max(0, Math.trunc(effectiveTtft)),
+        retry_kind: null,
+        error_code: policyError ? policyError.code : null,
+      });
+      ctx.recordRequestLog?.({
+        chargeId: settled.result.chargeId,
+        channelId: candidate.route.channelId,
+        modelPublicId: candidate.model.publicId,
+        httpStatus: finalStatus,
+        durationMs: performance.now() - decoded.startedAtMs,
+        ttftMs: effectiveTtft,
+        errorCode: policyError ? policyError.code : null,
+        errorMessage: policyError ? policyError.message : null,
+        responseId: streamResponseId,
+      });
 
       if (policyError) {
         return buildBlockedPolicyResponse(ctx, candidate, policyError);
@@ -348,13 +357,36 @@ async function handleConversationStream(input: HandleStreamInput): Promise<Attem
         completedCleanly: false,
         deliveredAnyContent: true,
       });
-      await accounting.settleSuccess({
+      const settled = await accounting.settleSuccess({
         candidate,
+        primaryCandidate,
         usage,
         latencyMs,
         ttftMs: ttftMs > 0 ? ttftMs : latencyMs,
+        responseId: streamResponseId,
       });
       deps.router.recordKeySuccess(candidate.channelKey.id);
+      ctx.attempts?.push({
+        channel_id: candidate.route.channelId,
+        channel_key_hint: candidate.channelKey.secretHint,
+        upstream_model: candidate.route.upstreamModelId,
+        status: error.status,
+        latency_ms: Math.max(0, Math.trunc(latencyMs)),
+        ttft_ms: Math.max(0, Math.trunc(ttftMs > 0 ? ttftMs : latencyMs)),
+        retry_kind: null,
+        error_code: error.code,
+      });
+      ctx.recordRequestLog?.({
+        chargeId: settled.result.chargeId,
+        channelId: candidate.route.channelId,
+        modelPublicId: candidate.model.publicId,
+        httpStatus: error.status,
+        durationMs: performance.now() - decoded.startedAtMs,
+        ttftMs: ttftMs > 0 ? ttftMs : latencyMs,
+        errorCode: error.code,
+        errorMessage: error.message,
+        responseId: streamResponseId,
+      });
       return buildBlockedPolicyResponse(ctx, candidate, error);
     }
     return handlePreFirstByteError({
@@ -453,19 +485,50 @@ async function handleConversationStream(input: HandleStreamInput): Promise<Attem
             deliveredAnyContent: true,
           });
           pendingCostAtoms = accounting.estimateCustomerCostAtoms(candidate, usage);
-          await accounting.settleSuccess({
+          const settled = await accounting.settleSuccess({
             candidate,
+            primaryCandidate,
             usage,
             latencyMs,
             ttftMs,
+            responseId: streamResponseId,
           });
           const outTokens = Number(usage.output_tokens ?? 0);
           deps.router.recordChannelSuccess(candidate.route.channelId, ttftMs, outTokens, latencyMs);
+          ctx.attempts?.push({
+            channel_id: candidate.route.channelId,
+            channel_key_hint: candidate.channelKey.secretHint,
+            upstream_model: candidate.route.upstreamModelId,
+            status: 200,
+            latency_ms: Math.max(0, Math.trunc(latencyMs)),
+            ttft_ms: Math.max(0, Math.trunc(ttftMs)),
+            retry_kind: null,
+            error_code: null,
+          });
+          ctx.recordRequestLog?.({
+            chargeId: settled.result.chargeId,
+            channelId: candidate.route.channelId,
+            modelPublicId: candidate.model.publicId,
+            httpStatus: 200,
+            durationMs: performance.now() - decoded.startedAtMs,
+            ttftMs,
+            responseId: streamResponseId,
+          });
         } else {
           await accounting.releaseOnFailure({
             candidate,
             latencyMs,
             errorCode: "stream_no_output",
+          });
+          ctx.recordRequestLog?.({
+            channelId: candidate.route.channelId,
+            modelPublicId: candidate.model.publicId,
+            httpStatus: 502,
+            durationMs: performance.now() - decoded.startedAtMs,
+            ttftMs,
+            errorCode: "stream_no_output",
+            errorMessage: "Stream terminated without output",
+            responseId: streamResponseId,
           });
         }
       } catch (error) {
@@ -489,6 +552,16 @@ async function handleConversationStream(input: HandleStreamInput): Promise<Attem
             })
             .catch(() => undefined);
         }
+        ctx.recordRequestLog?.({
+          channelId: candidate.route.channelId,
+          modelPublicId: candidate.model.publicId,
+          httpStatus: error instanceof BillingError ? error.httpStatus : 503,
+          durationMs: performance.now() - decoded.startedAtMs,
+          ttftMs,
+          errorCode: error instanceof BillingError ? error.code : "stream_settlement_failed",
+          errorMessage: error instanceof Error ? error.message : "Stream settlement failed",
+          responseId: streamResponseId,
+        });
       } finally {
         ctx.clientSignal.removeEventListener("abort", onClientAbort);
         ctx.drainSignal.removeEventListener("abort", onDrainAbort);
