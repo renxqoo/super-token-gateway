@@ -175,6 +175,7 @@ export async function dispatchInference(input: {
         ...(decoded.multipartEntries ? { multipartEntries: decoded.multipartEntries } : {}),
         isStream: decoded.isStream,
         estimateInputTokens: isConversationalOperation(decoded.operation),
+        ...(decoded.operation === "videos" ? { unboundProviderRelease: true } : {}),
         signal: attemptController.signal,
       });
 

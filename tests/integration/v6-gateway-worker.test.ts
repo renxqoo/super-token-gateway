@@ -20,7 +20,7 @@ import {
   createWorkerRunner,
   type WorkerRunner,
 } from "../../apps/worker/src/index.ts";
-import { startIsolatedPgRedis, waitFor } from "./v6-test-infra.ts";
+import { seedModelPriceVersions, startIsolatedPgRedis, waitFor } from "./v6-test-infra.ts";
 
 const ENCRYPTION_KEYS_RAW = "v1:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 const KEY_PEPPER = "v6-integration-pepper";
@@ -152,12 +152,16 @@ async function seedCatalog(): Promise<void> {
     cache_write_5m: "5.00",
     cache_write_1h: "8.00",
   };
-  await db`
-    INSERT INTO public.pricing_catalog (id, model_id, version, effective_from, supplier_rates_usd, customer_rates_usd, source)
-    VALUES
-      (${fastUuidV7()}::uuid, ${gptId}::uuid, 1, now() - INTERVAL '1 hour', ${db.json(gptSupplier)}, ${db.json(gptCustomer)}, 'MANUAL'),
-      (${fastUuidV7()}::uuid, ${claudeId}::uuid, 1, now() - INTERVAL '1 hour', ${db.json(claudeSupplier)}, ${db.json(claudeCustomer)}, 'MANUAL')
-  `;
+  await seedModelPriceVersions(db, {
+    modelId: gptId,
+    supplierRatesUsd: gptSupplier,
+    customerRatesUsd: gptCustomer,
+  });
+  await seedModelPriceVersions(db, {
+    modelId: claudeId,
+    supplierRatesUsd: claudeSupplier,
+    customerRatesUsd: claudeCustomer,
+  });
 }
 
 function buildGwConfig(extra: Record<string, string>) {

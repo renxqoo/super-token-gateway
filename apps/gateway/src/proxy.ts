@@ -104,11 +104,12 @@ export async function proxyInferenceRequest(input: ProxyInferenceInput): Promise
         continue;
       }
       const routes = snapshot.routesByModelId.get(model.id) ?? [];
-      const pricing = snapshot.pricingByModelId.get(model.id);
       const selected = deps.router.selectCandidatesForModel({
         model,
         routes,
-        pricing,
+        pricingPlan: snapshot.pricingPlan,
+        currencyDecimals: snapshot.currencyDecimals,
+        operation,
         strategy: decoded.routing.strategy,
         providerPrefs: decoded.routing.providerPrefs,
       });
@@ -126,11 +127,12 @@ export async function proxyInferenceRequest(input: ProxyInferenceInput): Promise
             continue;
           }
           const routes = snapshot.routesByModelId.get(model.id) ?? [];
-          const pricing = snapshot.pricingByModelId.get(model.id);
           const unfiltered = deps.router.selectCandidatesForModel({
             model,
             routes,
-            pricing,
+            pricingPlan: snapshot.pricingPlan,
+            currencyDecimals: snapshot.currencyDecimals,
+            operation,
             strategy: decoded.routing.strategy,
             providerPrefs: undefined,
           });
@@ -259,11 +261,12 @@ export async function proxyCountTokensRequest(input: {
     }
     assertModelAllowed(apiKey, model.publicId);
     const routes = snapshot.routesByModelId.get(model.id) ?? [];
-    const pricing = snapshot.pricingByModelId.get(model.id);
     const candidates = deps.router.selectCandidatesForModel({
       model,
       routes,
-      pricing,
+      pricingPlan: snapshot.pricingPlan,
+      currencyDecimals: snapshot.currencyDecimals,
+      operation: protocol,
       strategy: routing.strategy,
       providerPrefs: routing.providerPrefs,
     });

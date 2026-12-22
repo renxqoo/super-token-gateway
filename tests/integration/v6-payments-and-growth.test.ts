@@ -324,7 +324,7 @@ describe("v6 E3 & B5: Unified Payment SPI, Concurrency Idempotency, Growth & Con
     const alipayOrd = await svc.createTopupOrder("alipay", {
       organizationId: orgId,
       fiatCurrency: "CNY",
-      fiatAmountCents: 7200,
+      fiatAmountCents: 7250,
     });
     const aRes = await svc.handleWebhook(
       "alipay",
@@ -334,7 +334,7 @@ describe("v6 E3 & B5: Unified Payment SPI, Concurrency Idempotency, Growth & Con
         out_trade_no: alipayOrd.order.id,
         trade_no: "ALI_TRADE_001",
         trade_status: "TRADE_SUCCESS",
-        total_amount: "72.00",
+        total_amount: "72.50",
       }),
       new Headers(),
     );
@@ -344,7 +344,7 @@ describe("v6 E3 & B5: Unified Payment SPI, Concurrency Idempotency, Growth & Con
     const wechatOrd = await svc.createTopupOrder("wechat", {
       organizationId: orgId,
       fiatCurrency: "CNY",
-      fiatAmountCents: 7200,
+      fiatAmountCents: 7250,
     });
     const wc = signWechat({
       appid: "wx1234567890abcdef",
@@ -352,7 +352,7 @@ describe("v6 E3 & B5: Unified Payment SPI, Concurrency Idempotency, Growth & Con
       out_trade_no: wechatOrd.order.id,
       transaction_id: "WX_TX_001",
       trade_state: "SUCCESS",
-      amount: { total: 7200, currency: "CNY" },
+      amount: { total: 7250, currency: "CNY" },
     });
     const wRes = await svc.handleWebhook("wechat", wc.rawBody, wc.headers);
     expect(wRes.applied).toBe(true);
@@ -361,19 +361,19 @@ describe("v6 E3 & B5: Unified Payment SPI, Concurrency Idempotency, Growth & Con
     const epayOrd = await svc.createTopupOrder("epay", {
       organizationId: orgId,
       fiatCurrency: "CNY",
-      fiatAmountCents: 7200,
+      fiatAmountCents: 7250,
     });
-    epayActiveLedger.set(epayOrd.order.id, { status: 0, trade_no: "EPAY_TX_001", money: "72.00" });
+    epayActiveLedger.set(epayOrd.order.id, { status: 0, trade_no: "EPAY_TX_001", money: "72.50" });
     const epayRaw = signEpayForm({
       pid: "1001",
       trade_no: "EPAY_TX_001",
       out_trade_no: epayOrd.order.id,
       trade_status: "TRADE_SUCCESS",
-      money: "72.00",
+      money: "72.50",
     });
     await expect(svc.handleWebhook("epay", epayRaw, new Headers())).rejects.toThrow(PaymentError);
 
-    epayActiveLedger.set(epayOrd.order.id, { status: 1, trade_no: "EPAY_TX_001", money: "72.00" });
+    epayActiveLedger.set(epayOrd.order.id, { status: 1, trade_no: "EPAY_TX_001", money: "72.50" });
     const eRes = await svc.handleWebhook("epay", epayRaw, new Headers());
     expect(eRes.applied).toBe(true);
     expect(eRes.ack.body).toBe("success");

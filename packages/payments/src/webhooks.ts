@@ -2,7 +2,7 @@ import { type QuotaGuard, cancelOrExpireSubscription } from "@gateway/billing";
 import type * as DB from "@gateway/db";
 import type { SQL } from "bun";
 import { sanitizeHttpUrl } from "./adapters/http.ts";
-import { convertReferralRewardAtoms, readCommerceSettings } from "./currency.ts";
+import { convertReferralRewardAtomsWithFx, readCommerceSettings } from "./currency.ts";
 import * as L from "./db-locks.ts";
 import { creditReferralRewardInTx, isEligibleReferralPairInTx } from "./growth.ts";
 import * as O from "./orders.ts";
@@ -65,13 +65,13 @@ async function fulfillTopupInTx(
   if (!refOrgId || !(await isEligibleReferralPairInTx(tx, refOrgId, o.organization_id)))
     return null;
   const [cfg, rw] = [await readCommerceSettings(tx), lk.get(refOrgId)!];
-  const rew = convertReferralRewardAtoms(
-    credit,
-    o.credit_currency,
-    rw.currency,
-    cfg.referralRateBps,
-    cfg.pointsPerUsd,
-  );
+  const rew = await convertReferralRewardAtomsWithFx(tx, {
+    baseAtoms: credit,
+    srcCur: o.credit_currency,
+    dstCur: rw.currency,
+    rateBps: cfg.referralRateBps,
+    pointsPerUsd: cfg.pointsPerUsd,
+  });
   if (rew <= 0n) return null;
   const [exRef]: L.StrRow<"id">[] =
     await tx`SELECT id FROM public.referral_rewards WHERE trigger_id = ${o.id} AND trigger_type IN ('FIRST_TOPUP', 'TOPUP') LIMIT 1`;

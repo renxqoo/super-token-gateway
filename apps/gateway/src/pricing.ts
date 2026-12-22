@@ -1,331 +1,37 @@
-import type { Dimension, Usage } from "@gateway/ai/values";
-import type { ModelPricingRates } from "@gateway/contracts";
+import type { AttrValue, Dimension, Operation, Usage } from "@gateway/ai/values";
+import type { PricingSnapshotSummary } from "@gateway/db";
 import {
-  calculateCompiledCostAtoms,
-  compilePricing,
-  convertUsdPricingToPoints,
+  compileSnapshot,
+  convertAtomsWithFx,
   createOutputBudgetClamper,
-  getCompiledPricing,
-  perMillionRateToAtomRational,
-  perUnitRateToAtomRational,
-  pricingFromPerMillionRates,
-  scaleRatesExact,
-  type CompiledPricing,
-  type Pricing,
+  currencyDecimals as resolveCurrencyDecimals,
+  DomainError,
+  evaluateCompiledSnapshotInternal,
+  findActiveFx,
+  quoteCompiledSnapshotReservation,
+  resolvePricingSnapshot,
+  type CompiledRatingPlan,
+  type CompiledSnapshot,
+  type CostBreakdown,
+  type CurrencyCode,
+  type CurrencyDecimalsMap,
+  type RateCard,
   type Rational,
   type SettlementCurrency,
+  type SnapshotReservationMeasurement,
 } from "@gateway/kernel";
 
-export type CatalogPricingRecord = {
-  readonly id: string;
+export type ModelPricingMeta = {
   readonly modelId: string;
-  readonly version: number;
-  readonly effectiveFrom: string;
-  readonly supplierRatesUsd: ModelPricingRates;
-  readonly customerRatesUsd: ModelPricingRates;
-  readonly customerRatesPoints: ModelPricingRates | null;
-  readonly source: "MANUAL" | "SYNC";
+  readonly rateCardIds: readonly string[];
+  readonly sourceDigests: readonly string[];
 };
 
-export type CompiledRateBundle = {
-  readonly currency: SettlementCurrency;
-  readonly pricing: Pricing;
-  readonly compiled: CompiledPricing;
-  readonly reasoningRate: Rational | null;
-  readonly hasSplitCacheWrites: boolean;
-  readonly unitCostRankAtoms: bigint;
+export type SupplierCostEvaluation = {
+  readonly supplierCurrency: CurrencyCode;
+  readonly supplierCostAtoms: bigint;
+  readonly supplierCostUsdAtoms: bigint;
 };
-
-type CompiledModelPricingCache = {
-  readonly supplierUsd: CompiledRateBundle;
-  readonly customerUsd: CompiledRateBundle;
-  readonly customerPointsByFx: Map<bigint, CompiledRateBundle>;
-  readonly supplierScaledByBps: Map<number, CompiledRateBundle>;
-};
-
-const pricingBundleCache = new WeakMap<CatalogPricingRecord, CompiledModelPricingCache>();
-const priceDigestCache = new WeakMap<CatalogPricingRecord, string>();
-
-function mapRatesToDimensions(rates: ModelPricingRates): Partial<Record<Dimension, string>> {
-  const out: Partial<Record<Dimension, string>> = {};
-  if (rates.input !== undefined) out.input_tokens = rates.input;
-  if (rates.output !== undefined) out.output_tokens = rates.output;
-  const cacheRead = rates.cache_read ?? rates.input;
-  if (cacheRead !== undefined) out.cached_input_tokens = cacheRead;
-  if (rates.cache_write_5m !== undefined || rates.cache_write_1h !== undefined) {
-    const w5m = rates.cache_write_5m ?? rates.input;
-    const w1h = rates.cache_write_1h ?? rates.cache_write_5m ?? rates.input;
-    if (w5m !== undefined) out.cache_write_5m_tokens = w5m;
-    if (w1h !== undefined) out.cache_write_1h_tokens = w1h;
-  } else if (rates.input !== undefined) {
-    out.cache_write_tokens = rates.input;
-  }
-  return out;
-}
-
-function buildRateBundle(
-  currency: SettlementCurrency,
-  rates: ModelPricingRates,
-): CompiledRateBundle {
-  const mapped = mapRatesToDimensions(rates);
-  const pricing = pricingFromPerMillionRates(currency, mapped);
-  if (rates.image !== undefined) {
-    pricing.rates.images = perUnitRateToAtomRational(rates.image, currency);
-  }
-  const compiled = getCompiledPricing(pricing);
-  const reasoningRate =
-    rates.reasoning !== undefined ? perMillionRateToAtomRational(rates.reasoning, currency) : null;
-  const hasSplitCacheWrites =
-    pricing.rates.cache_write_5m_tokens !== undefined ||
-    pricing.rates.cache_write_1h_tokens !== undefined;
-  const unitCostRankAtoms = calculateCompiledCostAtoms(
-    { input_tokens: "1000", output_tokens: "1000" },
-    compiled,
-  );
-  return {
-    currency,
-    pricing,
-    compiled,
-    reasoningRate,
-    hasSplitCacheWrites,
-    unitCostRankAtoms,
-  };
-}
-
-function buildScaledBundle(base: CompiledRateBundle, multiplierBps: number): CompiledRateBundle {
-  if (multiplierBps === 10_000) return base;
-  const scaledRates = scaleRatesExact(base.pricing.rates, BigInt(multiplierBps), 10_000n);
-  if (!scaledRates) {
-    throw new RangeError("Scaled supplier rate exceeds NUMERIC(38,0)");
-  }
-  const pricing: Pricing = { currency: base.currency, rates: scaledRates };
-  const compiled = compilePricing(pricing, { derivedRates: true });
-  let reasoningRate = base.reasoningRate;
-  if (reasoningRate) {
-    const scaledReasoning = scaleRatesExact(
-      { output_tokens: reasoningRate },
-      BigInt(multiplierBps),
-      10_000n,
-    );
-    reasoningRate = scaledReasoning?.output_tokens ?? reasoningRate;
-  }
-  const unitCostRankAtoms = calculateCompiledCostAtoms(
-    { input_tokens: "1000", output_tokens: "1000" },
-    compiled,
-  );
-  return {
-    currency: base.currency,
-    pricing,
-    compiled,
-    reasoningRate,
-    hasSplitCacheWrites: base.hasSplitCacheWrites,
-    unitCostRankAtoms,
-  };
-}
-
-function getOrCreateCache(record: CatalogPricingRecord): CompiledModelPricingCache {
-  let cached = pricingBundleCache.get(record);
-  if (!cached) {
-    cached = {
-      supplierUsd: buildRateBundle("USD", record.supplierRatesUsd),
-      customerUsd: buildRateBundle("USD", record.customerRatesUsd),
-      customerPointsByFx: new Map(),
-      supplierScaledByBps: new Map(),
-    };
-    pricingBundleCache.set(record, cached);
-  }
-  return cached;
-}
-
-export function getPriceDigest(record: CatalogPricingRecord): string {
-  let digest = priceDigestCache.get(record);
-  if (!digest) {
-    digest = new Bun.CryptoHasher("sha256")
-      .update(
-        JSON.stringify({
-          id: record.id,
-          version: record.version,
-          supplier: record.supplierRatesUsd,
-          customerUsd: record.customerRatesUsd,
-          customerPoints: record.customerRatesPoints,
-        }),
-      )
-      .digest("hex");
-    priceDigestCache.set(record, digest);
-  }
-  return digest;
-}
-
-export function getCustomerRateBundle(
-  record: CatalogPricingRecord,
-  currency: SettlementCurrency,
-  pointsPerUsd: bigint,
-): CompiledRateBundle {
-  const cache = getOrCreateCache(record);
-  if (currency === "USD") return cache.customerUsd;
-  let pointsBundle = cache.customerPointsByFx.get(pointsPerUsd);
-  if (!pointsBundle) {
-    if (record.customerRatesPoints) {
-      pointsBundle = buildRateBundle("POINTS", record.customerRatesPoints);
-    } else {
-      const converted = convertUsdPricingToPoints(cache.customerUsd.pricing, pointsPerUsd);
-      const compiled = compilePricing(converted, { derivedRates: true });
-      const reasoningRate = cache.customerUsd.reasoningRate
-        ? (scaleRatesExact({ output_tokens: cache.customerUsd.reasoningRate }, pointsPerUsd, 1_000n)
-            ?.output_tokens ?? null)
-        : null;
-      const unitCostRankAtoms = calculateCompiledCostAtoms(
-        { input_tokens: "1000", output_tokens: "1000" },
-        compiled,
-      );
-      pointsBundle = {
-        currency: "POINTS",
-        pricing: converted,
-        compiled,
-        reasoningRate,
-        hasSplitCacheWrites: cache.customerUsd.hasSplitCacheWrites,
-        unitCostRankAtoms,
-      };
-    }
-    cache.customerPointsByFx.set(pointsPerUsd, pointsBundle);
-  }
-  return pointsBundle;
-}
-
-export function getSupplierRateBundle(
-  record: CatalogPricingRecord,
-  costMultiplierBps: number,
-): CompiledRateBundle {
-  const cache = getOrCreateCache(record);
-  if (costMultiplierBps === 10_000) return cache.supplierUsd;
-  let scaled = cache.supplierScaledByBps.get(costMultiplierBps);
-  if (!scaled) {
-    scaled = buildScaledBundle(cache.supplierUsd, costMultiplierBps);
-    cache.supplierScaledByBps.set(costMultiplierBps, scaled);
-  }
-  return scaled;
-}
-
-function normalizeUsageForBundle(usage: Usage, bundle: CompiledRateBundle): Usage {
-  let normalized = usage;
-  if (
-    bundle.hasSplitCacheWrites &&
-    usage.cache_write_tokens !== undefined &&
-    usage.cache_write_5m_tokens === undefined &&
-    usage.cache_write_1h_tokens === undefined
-  ) {
-    normalized = {
-      ...normalized,
-      cache_write_5m_tokens: usage.cache_write_tokens,
-      cache_write_1h_tokens: "0",
-    };
-  }
-  if (
-    !bundle.hasSplitCacheWrites &&
-    usage.cache_write_tokens === undefined &&
-    (usage.cache_write_5m_tokens !== undefined || usage.cache_write_1h_tokens !== undefined)
-  ) {
-    const total =
-      BigInt(usage.cache_write_5m_tokens ?? "0") + BigInt(usage.cache_write_1h_tokens ?? "0");
-    normalized = {
-      ...normalized,
-      cache_write_tokens: total.toString(),
-    };
-  }
-  return normalized;
-}
-
-function ceilRationalProduct(quantity: bigint, rate: Rational): bigint {
-  if (quantity <= 0n || rate.numerator === "0") return 0n;
-  const num = quantity * BigInt(rate.numerator);
-  const den = BigInt(rate.denominator);
-  return (num + den - 1n) / den;
-}
-
-export function computeBundleCostAtoms(usage: Usage, bundle: CompiledRateBundle): bigint {
-  const normalized = normalizeUsageForBundle(usage, bundle);
-  const reasoningTokens =
-    normalized.reasoning_tokens !== undefined ? BigInt(normalized.reasoning_tokens) : 0n;
-  if (bundle.reasoningRate && reasoningTokens > 0n && normalized.output_tokens !== undefined) {
-    const totalOut = BigInt(normalized.output_tokens);
-    const nonReasoning = totalOut > reasoningTokens ? totalOut - reasoningTokens : 0n;
-    const baseUsage: Usage = {
-      ...normalized,
-      output_tokens: nonReasoning.toString(),
-    };
-    delete baseUsage.reasoning_tokens;
-    const baseCost = calculateCompiledCostAtoms(baseUsage, bundle.compiled);
-    const reasoningCost = ceilRationalProduct(reasoningTokens, bundle.reasoningRate);
-    return baseCost + reasoningCost;
-  }
-  return calculateCompiledCostAtoms(normalized, bundle.compiled);
-}
-
-const WORST_INPUT_DIMENSIONS = [
-  "input_tokens",
-  "cache_write_5m_tokens",
-  "cache_write_1h_tokens",
-  "cache_write_tokens",
-] as const;
-
-export function estimateMaxCostAtoms(
-  bundle: CompiledRateBundle,
-  estimatedInputTokens: number,
-  outputBound: number,
-  estimatedImages = 0,
-): bigint {
-  const inputCount = Math.max(0, Math.ceil(estimatedInputTokens));
-  const outputCount = Math.max(0, Math.ceil(outputBound));
-  const imageCount = Math.max(0, Math.ceil(estimatedImages));
-  const inStr = String(inputCount);
-  const outStr = String(outputCount);
-  let worstDim: (typeof WORST_INPUT_DIMENSIONS)[number] = "input_tokens";
-  if (inputCount > 0) {
-    let bestNum = 0n;
-    let bestDen = 1n;
-    for (const dim of WORST_INPUT_DIMENSIONS) {
-      const rate = bundle.pricing.rates[dim];
-      if (!rate) continue;
-      const num = BigInt(rate.numerator);
-      const den = BigInt(rate.denominator);
-      if (num * bestDen > bestNum * den) {
-        bestNum = num;
-        bestDen = den;
-        worstDim = dim;
-      }
-    }
-  }
-  const baseUsage: Usage = {
-    input_tokens: worstDim === "input_tokens" ? inStr : "0",
-    ...(worstDim !== "input_tokens" && inputCount > 0 ? { [worstDim]: inStr } : {}),
-    output_tokens: outStr,
-    ...(imageCount > 0 ? { images: String(imageCount) } : {}),
-  };
-  const standardCost = computeBundleCostAtoms(baseUsage, bundle);
-  if (!bundle.reasoningRate || outputCount === 0) return standardCost;
-  const allReasoningCost = computeBundleCostAtoms(
-    {
-      ...baseUsage,
-      reasoning_tokens: outStr,
-    },
-    bundle,
-  );
-  return allReasoningCost > standardCost ? allReasoningCost : standardCost;
-}
-
-export function estimateMaxCostAtomsForBundles(
-  bundles: readonly CompiledRateBundle[],
-  estimatedInputTokens: number,
-  outputBound: number,
-  estimatedImages = 0,
-): bigint {
-  let maxAtoms = 0n;
-  for (const bundle of bundles) {
-    const cost = estimateMaxCostAtoms(bundle, estimatedInputTokens, outputBound, estimatedImages);
-    if (cost > maxAtoms) maxAtoms = cost;
-  }
-  return maxAtoms;
-}
 
 export type BudgetClampDecision =
   | {
@@ -347,19 +53,373 @@ export type BudgetClampDecision =
       readonly maxEstAtoms: bigint;
     };
 
-export function clampOutputForBudget(input: {
-  bundle?: CompiledRateBundle | undefined;
-  bundles?: readonly CompiledRateBundle[] | undefined;
-  estimatedInputTokens: number;
-  requestedOutputBound: number;
-  availableBudgetAtoms: bigint;
-  minClampedOutputTokens: number;
-  requiredOutputTokens?: number | undefined;
+const priceDigestCache = new WeakMap<ModelPricingMeta, string>();
+
+export function getPriceDigest(meta: ModelPricingMeta): string {
+  let digest = priceDigestCache.get(meta);
+  if (!digest) {
+    digest = new Bun.CryptoHasher("sha256")
+      .update(
+        JSON.stringify({
+          modelId: meta.modelId,
+          rateCardIds: meta.rateCardIds,
+          sourceDigests: meta.sourceDigests,
+        }),
+      )
+      .digest("hex");
+    priceDigestCache.set(meta, digest);
+  }
+  return digest;
+}
+
+function defaultCeilingForDimension(
+  dim: Dimension,
+  model?: { contextWindow: number; maxOutputTokens: number },
+): string {
+  switch (dim) {
+    case "output_tokens":
+      return String(Math.max(1, model?.maxOutputTokens ?? 16_384));
+    case "images":
+      return "10";
+    case "video_seconds":
+      return "600";
+    case "audio_seconds":
+      return "3600";
+    case "audio_ms":
+    case "video_ms":
+    case "music_ms":
+      return "3600000";
+    case "characters":
+      return "1000000";
+    case "requests":
+      return "1";
+    case "pages":
+      return "1000";
+    case "search_units":
+    case "web_search_calls":
+    case "code_interpreter_sessions":
+    case "file_search_calls":
+      return "100";
+    default:
+      return String(Math.max(1, model?.contextWindow ?? 128_000));
+  }
+}
+
+export function backfillCardCeilings(
+  card: RateCard,
+  model?: { contextWindow: number; maxOutputTokens: number },
+): RateCard {
+  const needed = new Set<Dimension>();
+  for (const dim of Object.keys(card.rates)) needed.add(dim as Dimension);
+  if (card.progressive) {
+    for (const dim of Object.keys(card.progressive)) needed.add(dim as Dimension);
+  }
+  if (card.cliff) {
+    for (const dim of card.cliff.driver) needed.add(dim);
+    for (const tier of card.cliff.tiers) {
+      for (const dim of Object.keys(tier.rates)) needed.add(dim as Dimension);
+      if (tier.reasoning_rate) needed.add("output_tokens");
+    }
+  }
+  if (card.matrix) {
+    for (const entry of card.matrix) {
+      for (const dim of Object.keys(entry.rates)) needed.add(dim as Dimension);
+      if (entry.reasoning_rate) needed.add("output_tokens");
+    }
+  }
+  if (card.reasoning_rate) needed.add("output_tokens");
+  if (card.basis === "REQUEST_COMPLETION") needed.add("requests");
+  if (card.basis === "INPUT_CHARACTERS") needed.add("characters");
+
+  let ceilings = card.ceilings;
+  let changed = false;
+  for (const dim of needed) {
+    if (ceilings[dim] === undefined) {
+      if (!changed) {
+        ceilings = { ...ceilings };
+        changed = true;
+      }
+      ceilings[dim] = defaultCeilingForDimension(dim, model);
+    }
+  }
+  return changed ? { ...card, ceilings } : card;
+}
+
+function cardSpecificity(card: RateCard, model: string, operation: Operation): number {
+  const exactModel = card.model === model;
+  const wildModel = !card.model || card.model === "*";
+  if (!exactModel && !wildModel) return 99;
+  const exactOp = card.operation === operation;
+  const wildOp = !card.operation || card.operation === "*";
+  if (!exactOp && !wildOp) return 99;
+  if (exactModel && exactOp) return 1;
+  if (exactModel && wildOp) return 2;
+  if (wildModel && exactOp) return 3;
+  return 4;
+}
+
+export function resolveNativeSupplierCurrency(
+  plan: CompiledRatingPlan,
+  modelPublicId: string,
+  operation: Operation,
+  channelId?: string,
+): CurrencyCode {
+  if (channelId) {
+    const channelLower = channelId.toLowerCase();
+    const modLists = [
+      plan.modifiersBySideModel.SUPPLIER.get(modelPublicId),
+      plan.wildcardModifiersBySide.SUPPLIER,
+    ];
+    let bestModPriority = Number.POSITIVE_INFINITY;
+    let bestModCurrency: CurrencyCode | null = null;
+    for (const list of modLists) {
+      if (!list) continue;
+      for (const mod of list) {
+        if (mod.raw.kind !== "EXACT_RATE_CARD" || !mod.raw.rate_card) continue;
+        const m = mod.raw.match;
+        if (m.channel_id?.toLowerCase() !== channelLower) continue;
+        if (m.operation !== undefined && m.operation !== "*" && m.operation !== operation) continue;
+        if (mod.raw.priority < bestModPriority) {
+          bestModPriority = mod.raw.priority;
+          bestModCurrency = mod.raw.rate_card.currency;
+        }
+      }
+    }
+    if (bestModCurrency) return bestModCurrency;
+  }
+
+  let bestSpec = 99;
+  let bestCurrency: CurrencyCode | null = null;
+  const inspect = (cards: readonly RateCard[] | undefined) => {
+    if (!cards) return;
+    for (const card of cards) {
+      const spec = cardSpecificity(card, modelPublicId, operation);
+      if (spec === 99) continue;
+      if (spec < bestSpec) {
+        bestSpec = spec;
+        bestCurrency = card.currency;
+      } else if (spec === bestSpec && card.currency === "USD") {
+        bestCurrency = "USD";
+      }
+    }
+  };
+  inspect(plan.cardsBySideModel.SUPPLIER.get(modelPublicId));
+  inspect(plan.wildcardCardsBySide.SUPPLIER);
+  return bestCurrency ?? "USD";
+}
+
+export function resolveCustomerPricingSnapshot(input: {
+  readonly plan: CompiledRatingPlan;
+  readonly modelPublicId: string;
+  readonly operation: Operation;
+  readonly currency: SettlementCurrency;
+  readonly ratedAtIso: string;
+  readonly organizationId: string;
+  readonly customerGroupId?: string | null | undefined;
+  readonly serviceTier?: string | undefined;
+  readonly attrs?: Record<string, AttrValue> | undefined;
+}): CompiledSnapshot | null {
+  try {
+    const snapshot = resolvePricingSnapshot(input.plan, {
+      side: "CUSTOMER",
+      model: input.modelPublicId,
+      operation: input.operation,
+      currency: input.currency,
+      rated_at: input.ratedAtIso,
+      billing_account_id: input.organizationId,
+      ...(input.customerGroupId ? { customer_group_id: input.customerGroupId } : {}),
+      ...(input.serviceTier ? { service_tier: input.serviceTier } : {}),
+      ...(input.attrs ? { attrs: input.attrs } : {}),
+    });
+    return compileSnapshot(snapshot);
+  } catch (error) {
+    if (error instanceof DomainError && error.code === "tariff_unavailable") return null;
+    throw error;
+  }
+}
+
+export function resolveSupplierPricingSnapshot(input: {
+  readonly plan: CompiledRatingPlan;
+  readonly modelPublicId: string;
+  readonly operation: Operation;
+  readonly ratedAtIso: string;
+  readonly channelId?: string | undefined;
+  readonly serviceTier?: string | undefined;
+  readonly attrs?: Record<string, AttrValue> | undefined;
+}): CompiledSnapshot | null {
+  const nativeCurrency = resolveNativeSupplierCurrency(
+    input.plan,
+    input.modelPublicId,
+    input.operation,
+    input.channelId,
+  );
+  try {
+    const snapshot = resolvePricingSnapshot(input.plan, {
+      side: "SUPPLIER",
+      model: input.modelPublicId,
+      operation: input.operation,
+      currency: nativeCurrency,
+      rated_at: input.ratedAtIso,
+      ...(input.channelId ? { channel_id: input.channelId } : {}),
+      ...(input.serviceTier ? { service_tier: input.serviceTier } : {}),
+      ...(input.attrs ? { attrs: input.attrs } : {}),
+    });
+    return compileSnapshot(snapshot);
+  } catch (error) {
+    if (error instanceof DomainError && error.code === "tariff_unavailable") return null;
+    throw error;
+  }
+}
+
+function normalizeUsageForSnapshot(compiled: CompiledSnapshot, usage: Usage): Usage {
+  const { card } = compiled;
+  const hasSplitCacheWrites =
+    card.activeDimensions.includes("cache_write_5m_tokens") ||
+    card.activeDimensions.includes("cache_write_1h_tokens");
+  const hasAggregateCacheWrite = card.activeDimensions.includes("cache_write_tokens");
+  const hasReasoningRate =
+    card.reasoningRate !== null ||
+    (card.cliff?.tiers.some((tier) => tier.reasoningRate !== null) ?? false);
+
+  let normalized = usage;
+  if (
+    hasSplitCacheWrites &&
+    !hasAggregateCacheWrite &&
+    normalized.cache_write_tokens !== undefined &&
+    normalized.cache_write_5m_tokens === undefined &&
+    normalized.cache_write_1h_tokens === undefined
+  ) {
+    normalized = {
+      ...normalized,
+      cache_write_5m_tokens: normalized.cache_write_tokens,
+      cache_write_1h_tokens: "0",
+    };
+  } else if (
+    !hasSplitCacheWrites &&
+    hasAggregateCacheWrite &&
+    normalized.cache_write_tokens === undefined &&
+    (normalized.cache_write_5m_tokens !== undefined ||
+      normalized.cache_write_1h_tokens !== undefined)
+  ) {
+    const total =
+      BigInt(normalized.cache_write_5m_tokens ?? "0") +
+      BigInt(normalized.cache_write_1h_tokens ?? "0");
+    normalized = {
+      ...normalized,
+      cache_write_tokens: total.toString(),
+    };
+  }
+  if (
+    hasReasoningRate &&
+    normalized.output_tokens !== undefined &&
+    normalized.reasoning_tokens === undefined
+  ) {
+    normalized = {
+      ...normalized,
+      reasoning_tokens: "0",
+    };
+  }
+  return normalized;
+}
+
+export function evaluateSnapshotCost(
+  compiled: CompiledSnapshot,
+  usage: Usage,
+  inputCharacters?: string,
+): CostBreakdown {
+  const normalized = normalizeUsageForSnapshot(compiled, usage);
+  return evaluateCompiledSnapshotInternal(compiled, normalized, {
+    inputCharacters,
+    collectBreakdown: false,
+    requireRatedDimensions: false,
+  });
+}
+
+function applyCostMultiplierBps(atoms: bigint, costMultiplierBps: number): bigint {
+  if (atoms <= 0n || costMultiplierBps === 10_000) return atoms;
+  if (costMultiplierBps <= 0) return 0n;
+  return (atoms * BigInt(costMultiplierBps) + 9_999n) / 10_000n;
+}
+
+export function evaluateSupplierCost(input: {
+  readonly plan: CompiledRatingPlan;
+  readonly supplierSnapshot: CompiledSnapshot;
+  readonly usage: Usage;
+  readonly costMultiplierBps: number;
+  readonly ratedAtMs: number;
+  readonly currencyDecimals?: CurrencyDecimalsMap | undefined;
+  readonly inputCharacters?: string | undefined;
+}): SupplierCostEvaluation {
+  const rawAtoms = evaluateSnapshotCost(
+    input.supplierSnapshot,
+    input.usage,
+    input.inputCharacters,
+  ).total_atoms;
+  const supplierCostAtoms = applyCostMultiplierBps(rawAtoms, input.costMultiplierBps);
+  const supplierCurrency = input.supplierSnapshot.snapshot.currency;
+  if (supplierCurrency === "USD") {
+    return {
+      supplierCurrency,
+      supplierCostAtoms,
+      supplierCostUsdAtoms: supplierCostAtoms,
+    };
+  }
+  const fx = findActiveFx(input.plan, supplierCurrency, "USD", input.ratedAtMs);
+  if (!fx) {
+    return {
+      supplierCurrency,
+      supplierCostAtoms,
+      supplierCostUsdAtoms: 0n,
+    };
+  }
+  const supplierCostUsdAtoms = convertAtomsWithFx({
+    atoms: supplierCostAtoms,
+    rateNumerator: fx.rate.numerator,
+    rateDenominator: fx.rate.denominator,
+    baseDecimals: resolveCurrencyDecimals(supplierCurrency, input.currencyDecimals),
+    quoteDecimals: resolveCurrencyDecimals("USD", input.currencyDecimals),
+    rounding: "ceil",
+  });
+  return {
+    supplierCurrency,
+    supplierCostAtoms,
+    supplierCostUsdAtoms,
+  };
+}
+
+export function quoteReservationAtoms(
+  compiled: CompiledSnapshot,
+  measurement: SnapshotReservationMeasurement,
+  outputBound: number,
+): bigint {
+  const normalizedOutputBound = outputBound <= 0 ? "zero" : outputBound;
+  const quote = quoteCompiledSnapshotReservation(compiled, measurement, normalizedOutputBound);
+  return BigInt(quote.amount_atoms);
+}
+
+export function quoteMaxReservationAtoms(
+  snapshots: readonly CompiledSnapshot[],
+  measurement: SnapshotReservationMeasurement,
+  outputBound: number,
+): bigint {
+  let maxAtoms = 0n;
+  for (const snapshot of snapshots) {
+    const cost = quoteReservationAtoms(snapshot, measurement, outputBound);
+    if (cost > maxAtoms) maxAtoms = cost;
+  }
+  return maxAtoms;
+}
+
+export function clampOutputForSnapshots(input: {
+  readonly snapshots: readonly CompiledSnapshot[];
+  readonly measurement: SnapshotReservationMeasurement;
+  readonly requestedOutputBound: number;
+  readonly availableBudgetAtoms: bigint;
+  readonly minClampedOutputTokens: number;
+  readonly requiredOutputTokens?: number | undefined;
 }): BudgetClampDecision {
-  const activeBundles =
-    input.bundles && input.bundles.length > 0 ? input.bundles : input.bundle ? [input.bundle] : [];
   const quoteCost = (bound: number) =>
-    estimateMaxCostAtomsForBundles(activeBundles, input.estimatedInputTokens, bound);
+    quoteMaxReservationAtoms(input.snapshots, input.measurement, bound);
   const fullCost = quoteCost(input.requestedOutputBound);
   if (fullCost <= input.availableBudgetAtoms) {
     return {
@@ -402,4 +462,96 @@ export function clampOutputForBudget(input: {
     outputBound: input.requestedOutputBound,
     maxEstAtoms: fullCost,
   };
+}
+
+export function rankRouteSupplierCostUsdAtoms(input: {
+  readonly plan: CompiledRatingPlan;
+  readonly modelPublicId: string;
+  readonly operation: Operation;
+  readonly channelId: string;
+  readonly costMultiplierBps: number;
+  readonly ratedAtMs: number;
+  readonly currencyDecimals?: CurrencyDecimalsMap | undefined;
+}): bigint | null {
+  const supplierSnapshot = resolveSupplierPricingSnapshot({
+    plan: input.plan,
+    modelPublicId: input.modelPublicId,
+    operation: input.operation,
+    ratedAtIso: new Date(input.ratedAtMs).toISOString(),
+    channelId: input.channelId,
+  });
+  if (!supplierSnapshot) return null;
+  let sampleUsage: Usage = {};
+  let sampleChars: string | undefined;
+  if (supplierSnapshot.snapshot.basis === "REQUEST_COMPLETION") {
+    sampleUsage = { requests: "1" };
+  } else if (supplierSnapshot.snapshot.basis === "INPUT_CHARACTERS") {
+    sampleUsage = { characters: "1000" };
+    sampleChars = "1000";
+  } else {
+    const dims = supplierSnapshot.card.activeDimensions;
+    const hasInput = dims.includes("input_tokens");
+    const hasOutput = dims.includes("output_tokens");
+    if (hasInput || hasOutput) {
+      sampleUsage = {
+        ...(hasInput ? { input_tokens: "1000" } : {}),
+        ...(hasOutput ? { output_tokens: "1000" } : {}),
+      };
+    } else if (dims.includes("images")) {
+      sampleUsage = { images: "1" };
+    } else if (dims.includes("video_seconds")) {
+      sampleUsage = { video_seconds: "1" };
+    } else if (dims.includes("audio_seconds")) {
+      sampleUsage = { audio_seconds: "1" };
+    } else if (dims.length > 0) {
+      sampleUsage = { [dims[0]!]: "1" };
+    }
+  }
+  const evaluated = evaluateSupplierCost({
+    plan: input.plan,
+    supplierSnapshot,
+    usage: sampleUsage,
+    costMultiplierBps: input.costMultiplierBps,
+    ratedAtMs: input.ratedAtMs,
+    currencyDecimals: input.currencyDecimals,
+    inputCharacters: sampleChars,
+  });
+  return evaluated.supplierCostUsdAtoms;
+}
+
+export function buildPricingSnapshotSummary(
+  customerSnapshot: CompiledSnapshot | null,
+  supplierSnapshot: CompiledSnapshot | null,
+  breakdown: CostBreakdown | null,
+): PricingSnapshotSummary | null {
+  if (!customerSnapshot && !supplierSnapshot) return null;
+  const summary: PricingSnapshotSummary = {};
+  if (customerSnapshot) {
+    summary.rc = customerSnapshot.snapshot.rate_card_id;
+    if (customerSnapshot.snapshot.applied_modifiers.length > 0) {
+      summary.mods = customerSnapshot.snapshot.applied_modifiers.map((mod) => mod.id);
+    }
+    if (customerSnapshot.snapshot.fx_version_id) {
+      summary.fx = customerSnapshot.snapshot.fx_version_id;
+    }
+  }
+  if (supplierSnapshot) {
+    summary.sc = supplierSnapshot.snapshot.rate_card_id;
+  }
+  if (breakdown && breakdown.matched_cliff_tier_index !== null) {
+    summary.tier = breakdown.matched_cliff_tier_index;
+  }
+  return summary;
+}
+
+export function formatFxNumericSnapshot(fxRate: Rational | null): string | null {
+  if (!fxRate) return "1";
+  const num = BigInt(fxRate.numerator);
+  const den = BigInt(fxRate.denominator);
+  if (den <= 0n || num < 0n) return null;
+  const scaled = (num * 1_000_000n + den / 2n) / den;
+  const intPart = scaled / 1_000_000n;
+  if (intPart >= 10n ** 14n) return null;
+  const fracRaw = (scaled % 1_000_000n).toString().padStart(6, "0").replace(/0+$/, "");
+  return fracRaw.length > 0 ? `${intPart.toString()}.${fracRaw}` : intPart.toString();
 }

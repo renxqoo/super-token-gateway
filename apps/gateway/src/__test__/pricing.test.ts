@@ -1,129 +1,294 @@
 import { describe, expect, test } from "bun:test";
 import {
-  clampOutputForBudget,
-  computeBundleCostAtoms,
-  estimateMaxCostAtoms,
-  estimateMaxCostAtomsForBundles,
-  getCustomerRateBundle,
+  compileRatingPlan,
+  DEFAULT_CURRENCY_DECIMALS,
+  perMillionRateToAtomRational,
+  perUnitRateToAtomRational,
+  type RateCard,
+} from "@gateway/kernel";
+import {
+  backfillCardCeilings,
+  buildPricingSnapshotSummary,
+  clampOutputForSnapshots,
+  evaluateSnapshotCost,
+  evaluateSupplierCost,
+  formatFxNumericSnapshot,
   getPriceDigest,
-  getSupplierRateBundle,
-  type CatalogPricingRecord,
+  quoteMaxReservationAtoms,
+  quoteReservationAtoms,
+  resolveCustomerPricingSnapshot,
+  resolveSupplierPricingSnapshot,
+  type ModelPricingMeta,
 } from "../pricing.ts";
 
-const claudePricing: CatalogPricingRecord = {
-  id: "price-claude",
-  modelId: "model-claude",
-  version: 2,
-  effectiveFrom: "2026-01-01T00:00:00Z",
-  supplierRatesUsd: {
-    input: "3.00",
-    output: "15.00",
-    cache_read: "0.30",
-    cache_write_5m: "3.75",
-    cache_write_1h: "6.00",
-    reasoning: "20.00",
-  },
-  customerRatesUsd: {
-    input: "4.00",
-    output: "20.00",
-    cache_read: "0.40",
-    cache_write_5m: "5.00",
-    cache_write_1h: "8.00",
-    reasoning: "25.00",
-  },
-  customerRatesPoints: null,
-  source: "MANUAL",
-};
+const RATED_AT = "2026-06-01T12:00:00.000Z";
+const RATED_AT_MS = Date.parse(RATED_AT);
 
-const explicitPointsPricing: CatalogPricingRecord = {
-  id: "price-pts",
-  modelId: "model-pts",
-  version: 1,
-  effectiveFrom: "2026-01-01T00:00:00Z",
-  supplierRatesUsd: { input: "1.00", output: "2.00" },
-  customerRatesUsd: { input: "2.00", output: "4.00" },
-  customerRatesPoints: { input: "1500", output: "3000" },
-  source: "MANUAL",
-};
+function makePlan() {
+  const claudeSupplier: RateCard = backfillCardCeilings({
+    id: "rc-claude-sup",
+    side: "SUPPLIER",
+    currency: "USD",
+    basis: "PROVIDER_USAGE",
+    model: "claude-sonnet",
+    operation: "*",
+    rates: {
+      input_tokens: perMillionRateToAtomRational("3.00", "USD"),
+      output_tokens: perMillionRateToAtomRational("15.00", "USD"),
+      cached_input_tokens: perMillionRateToAtomRational("0.30", "USD"),
+      cache_write_5m_tokens: perMillionRateToAtomRational("3.75", "USD"),
+      cache_write_1h_tokens: perMillionRateToAtomRational("6.00", "USD"),
+    },
+    reasoning_rate: perMillionRateToAtomRational("20.00", "USD"),
+    ceilings: {},
+  });
+  const claudeCustomer: RateCard = backfillCardCeilings({
+    id: "rc-claude-cust",
+    side: "CUSTOMER",
+    currency: "USD",
+    basis: "PROVIDER_USAGE",
+    model: "claude-sonnet",
+    operation: "*",
+    rates: {
+      input_tokens: perMillionRateToAtomRational("4.00", "USD"),
+      output_tokens: perMillionRateToAtomRational("20.00", "USD"),
+      cached_input_tokens: perMillionRateToAtomRational("0.40", "USD"),
+      cache_write_5m_tokens: perMillionRateToAtomRational("5.00", "USD"),
+      cache_write_1h_tokens: perMillionRateToAtomRational("8.00", "USD"),
+    },
+    reasoning_rate: perMillionRateToAtomRational("25.00", "USD"),
+    ceilings: {},
+  });
+  const ptsSupplier: RateCard = backfillCardCeilings({
+    id: "rc-pts-sup",
+    side: "SUPPLIER",
+    currency: "USD",
+    basis: "PROVIDER_USAGE",
+    model: "gpt-mini",
+    operation: "*",
+    rates: {
+      input_tokens: perMillionRateToAtomRational("1.00", "USD"),
+      output_tokens: perMillionRateToAtomRational("2.00", "USD"),
+    },
+    ceilings: {},
+  });
+  const ptsCustomerUsd: RateCard = backfillCardCeilings({
+    id: "rc-pts-cust-usd",
+    side: "CUSTOMER",
+    currency: "USD",
+    basis: "PROVIDER_USAGE",
+    model: "gpt-mini",
+    operation: "*",
+    rates: {
+      input_tokens: perMillionRateToAtomRational("2.00", "USD"),
+      output_tokens: perMillionRateToAtomRational("4.00", "USD"),
+    },
+    ceilings: {},
+  });
+  const ptsCustomerExplicit: RateCard = backfillCardCeilings({
+    id: "rc-pts-cust-pts",
+    side: "CUSTOMER",
+    currency: "POINTS",
+    basis: "PROVIDER_USAGE",
+    model: "gpt-mini",
+    operation: "*",
+    rates: {
+      input_tokens: perMillionRateToAtomRational("1500", "POINTS"),
+      output_tokens: perMillionRateToAtomRational("3000", "POINTS"),
+    },
+    ceilings: {},
+  });
+  const imgSupplier: RateCard = backfillCardCeilings({
+    id: "rc-img-sup",
+    side: "SUPPLIER",
+    currency: "USD",
+    basis: "PROVIDER_USAGE",
+    model: "gpt-image-1",
+    operation: "images",
+    rates: { images: perUnitRateToAtomRational("0.04", "USD") },
+    ceilings: { images: "10" },
+  });
+  const imgCustomer: RateCard = backfillCardCeilings({
+    id: "rc-img-cust",
+    side: "CUSTOMER",
+    currency: "USD",
+    basis: "PROVIDER_USAGE",
+    model: "gpt-image-1",
+    operation: "images",
+    rates: { images: perUnitRateToAtomRational("0.06", "USD") },
+    ceilings: { images: "10" },
+  });
 
-describe("Gateway exact dual-currency pricing and budget clamping", () => {
-  test("computes exact USD (9 decimals) costs including split 5m/1h cache writes and reasoning", () => {
-    const usdBundle = getCustomerRateBundle(claudePricing, "USD", 1_000n);
-    const cost = computeBundleCostAtoms(
+  return compileRatingPlan({
+    rateCards: [
+      claudeSupplier,
+      claudeCustomer,
+      ptsSupplier,
+      ptsCustomerUsd,
+      ptsCustomerExplicit,
+      imgSupplier,
+      imgCustomer,
+    ],
+    fxRates: [
       {
-        input_tokens: "1000",
-        cached_input_tokens: "2000",
-        cache_write_5m_tokens: "1000",
-        cache_write_1h_tokens: "1000",
-        output_tokens: "1500",
-        reasoning_tokens: "500",
+        id: "fx-usd-pts",
+        base_currency: "USD",
+        quote_currency: "POINTS",
+        rate: { numerator: "1000", denominator: "1" },
+        effective_from: "2026-01-01T00:00:00Z",
       },
-      usdBundle,
-    );
+      {
+        id: "fx-cny-usd",
+        base_currency: "CNY",
+        quote_currency: "USD",
+        rate: { numerator: "100", denominator: "725" },
+        effective_from: "2026-01-01T00:00:00Z",
+      },
+    ],
+    currencyDecimals: DEFAULT_CURRENCY_DECIMALS,
+  });
+}
+
+describe("Gateway CompiledRatingPlan pricing, FX, and budget clamping", () => {
+  test("computes exact USD (9 decimals) costs including split 5m/1h cache writes and reasoning", () => {
+    const plan = makePlan();
+    const snap = resolveCustomerPricingSnapshot({
+      plan,
+      modelPublicId: "claude-sonnet",
+      operation: "messages",
+      currency: "USD",
+      ratedAtIso: RATED_AT,
+      organizationId: "org-1",
+    })!;
+    const breakdown = evaluateSnapshotCost(snap, {
+      input_tokens: "1000",
+      cached_input_tokens: "2000",
+      cache_write_5m_tokens: "1000",
+      cache_write_1h_tokens: "1000",
+      output_tokens: "1500",
+      reasoning_tokens: "500",
+    });
     const expected = 4_000_000n + 800_000n + 5_000_000n + 8_000_000n + 20_000_000n + 12_500_000n;
-    expect(cost).toBe(expected);
+    expect(breakdown.total_atoms).toBe(expected);
   });
 
-  test("converts USD pricing to POINTS (6 decimals) via pointsPerUsd or uses explicit customerRatesPoints", () => {
-    const convertedPts = getCustomerRateBundle(claudePricing, "POINTS", 1_000n);
-    const costConverted = computeBundleCostAtoms(
-      { input_tokens: "1000", output_tokens: "1000" },
-      convertedPts,
-    );
-    expect(costConverted).toBe(4_000_000n + 20_000_000n);
+  test("converts USD pricing to POINTS via active FX or prefers native POINTS rate card", () => {
+    const plan = makePlan();
+    const fxPts = resolveCustomerPricingSnapshot({
+      plan,
+      modelPublicId: "claude-sonnet",
+      operation: "chat",
+      currency: "POINTS",
+      ratedAtIso: RATED_AT,
+      organizationId: "org-1",
+    })!;
+    expect(fxPts.snapshot.fx_version_id).toBe("fx-usd-pts");
+    expect(
+      evaluateSnapshotCost(fxPts, { input_tokens: "1000", output_tokens: "1000" }).total_atoms,
+    ).toBe(4_000_000n + 20_000_000n);
 
-    const halfRatePts = getCustomerRateBundle(claudePricing, "POINTS", 500n);
-    const costHalf = computeBundleCostAtoms(
-      { input_tokens: "1000", output_tokens: "1000" },
-      halfRatePts,
-    );
-    expect(costHalf).toBe(2_000_000n + 10_000_000n);
-
-    const explicitPts = getCustomerRateBundle(explicitPointsPricing, "POINTS", 1_000n);
-    const costExplicit = computeBundleCostAtoms(
-      { input_tokens: "1000", output_tokens: "1000" },
-      explicitPts,
-    );
-    expect(costExplicit).toBe(1_500_000n + 3_000_000n);
+    const nativePts = resolveCustomerPricingSnapshot({
+      plan,
+      modelPublicId: "gpt-mini",
+      operation: "chat",
+      currency: "POINTS",
+      ratedAtIso: RATED_AT,
+      organizationId: "org-1",
+    })!;
+    expect(nativePts.snapshot.fx_version_id).toBeNull();
+    expect(
+      evaluateSnapshotCost(nativePts, { input_tokens: "1000", output_tokens: "1000" }).total_atoms,
+    ).toBe(1_500_000n + 3_000_000n);
   });
 
-  test("scales supplier USD cost by channel cost_multiplier_bps and caches WeakMap priceDigest", () => {
-    const base = getSupplierRateBundle(claudePricing, 10_000);
-    const discounted = getSupplierRateBundle(claudePricing, 7_500);
-    const baseCost = computeBundleCostAtoms({ input_tokens: "1000", output_tokens: "1000" }, base);
-    const discCost = computeBundleCostAtoms(
-      { input_tokens: "1000", output_tokens: "1000" },
-      discounted,
+  test("scales supplier cost by cost_multiplier_bps, formats compact pricing_snapshot & numeric FX, and caches WeakMap priceDigest", () => {
+    const plan = makePlan();
+    const sup = resolveSupplierPricingSnapshot({
+      plan,
+      modelPublicId: "claude-sonnet",
+      operation: "chat",
+      ratedAtIso: RATED_AT,
+    })!;
+    const baseEval = evaluateSupplierCost({
+      plan,
+      supplierSnapshot: sup,
+      usage: { input_tokens: "1000", output_tokens: "1000" },
+      costMultiplierBps: 10_000,
+      ratedAtMs: RATED_AT_MS,
+      currencyDecimals: DEFAULT_CURRENCY_DECIMALS,
+    });
+    const discEval = evaluateSupplierCost({
+      plan,
+      supplierSnapshot: sup,
+      usage: { input_tokens: "1000", output_tokens: "1000" },
+      costMultiplierBps: 7_500,
+      ratedAtMs: RATED_AT_MS,
+      currencyDecimals: DEFAULT_CURRENCY_DECIMALS,
+    });
+    expect(baseEval.supplierCostUsdAtoms).toBe(18_000_000n);
+    expect(discEval.supplierCostUsdAtoms).toBe(13_500_000n);
+
+    const cust = resolveCustomerPricingSnapshot({
+      plan,
+      modelPublicId: "claude-sonnet",
+      operation: "chat",
+      currency: "POINTS",
+      ratedAtIso: RATED_AT,
+      organizationId: "org-1",
+    })!;
+    const summary = buildPricingSnapshotSummary(cust, sup, null);
+    expect(summary).toEqual({
+      rc: "rc-claude-cust",
+      sc: "rc-claude-sup",
+      fx: "fx-usd-pts",
+    });
+    expect(formatFxNumericSnapshot({ numerator: "100", denominator: "725" })).toBe("0.137931");
+    expect(formatFxNumericSnapshot({ numerator: "1000", denominator: "1" })).toBe("1000");
+
+    const metaA: ModelPricingMeta = {
+      modelId: "m1",
+      rateCardIds: ["rc-claude-cust"],
+      sourceDigests: ["a".repeat(64)],
+    };
+    const metaB: ModelPricingMeta = {
+      modelId: "m2",
+      rateCardIds: ["rc-pts-cust-usd"],
+      sourceDigests: ["b".repeat(64)],
+    };
+    expect(getPriceDigest(metaA)).toBe(getPriceDigest(metaA));
+    expect(getPriceDigest(metaA)).not.toBe(getPriceDigest(metaB));
+    expect(getPriceDigest(metaA)).toHaveLength(64);
+  });
+
+  test("H6 & C3: worst-case reservation covers 1h cache writes, reasoning, and multi-candidate clamping", () => {
+    const plan = makePlan();
+    const claude = resolveCustomerPricingSnapshot({
+      plan,
+      modelPublicId: "claude-sonnet",
+      operation: "messages",
+      currency: "USD",
+      ratedAtIso: RATED_AT,
+      organizationId: "org-1",
+    })!;
+    const mini = resolveCustomerPricingSnapshot({
+      plan,
+      modelPublicId: "gpt-mini",
+      operation: "messages",
+      currency: "USD",
+      ratedAtIso: RATED_AT,
+      organizationId: "org-1",
+    })!;
+    expect(quoteReservationAtoms(claude, { estimatedInputTokens: 1_000 }, 1_000)).toBe(
+      8_000_000n + 25_000_000n,
     );
-    expect(baseCost).toBe(3_000_000n + 15_000_000n);
-    expect(discCost).toBe((baseCost * 7_500n) / 10_000n);
+    expect(quoteReservationAtoms(mini, { estimatedInputTokens: 1_000 }, 1_000)).toBe(6_000_000n);
+    expect(quoteMaxReservationAtoms([mini, claude], { estimatedInputTokens: 1_000 }, 1_000)).toBe(
+      33_000_000n,
+    );
 
-    const digest1 = getPriceDigest(claudePricing);
-    const digest2 = getPriceDigest(claudePricing);
-    const otherDigest = getPriceDigest(explicitPointsPricing);
-    expect(digest1).toBe(digest2);
-    expect(digest1).not.toBe(otherDigest);
-    expect(digest1.length).toBe(64);
-  });
-
-  test("H6: estimateMaxCostAtoms accounts for worst-case 2x 1h cache write rate and reasoning rate", () => {
-    const usdBundle = getCustomerRateBundle(claudePricing, "USD", 1_000n);
-    const maxEst = estimateMaxCostAtoms(usdBundle, 1_000, 1_000);
-    expect(maxEst).toBe(8_000_000n + 25_000_000n);
-
-    const standardBundle = getCustomerRateBundle(explicitPointsPricing, "USD", 1_000n);
-    expect(estimateMaxCostAtoms(standardBundle, 1_000, 1_000)).toBe(2_000_000n + 4_000_000n);
-  });
-
-  test("C3: multi-bundle estimation and budget clamping covers most expensive candidate model", () => {
-    const cheapBundle = getCustomerRateBundle(explicitPointsPricing, "USD", 1_000n);
-    const expensiveBundle = getCustomerRateBundle(claudePricing, "USD", 1_000n);
-    const maxAcross = estimateMaxCostAtomsForBundles([cheapBundle, expensiveBundle], 1_000, 1_000);
-    expect(maxAcross).toBe(33_000_000n);
-
-    const clamped = clampOutputForBudget({
-      bundles: [cheapBundle, expensiveBundle],
-      estimatedInputTokens: 1_000,
+    const clamped = clampOutputForSnapshots({
+      snapshots: [mini, claude],
+      measurement: { estimatedInputTokens: 1_000 },
       requestedOutputBound: 1_000,
       availableBudgetAtoms: 13_000_000n,
       minClampedOutputTokens: 16,
@@ -134,12 +299,19 @@ describe("Gateway exact dual-currency pricing and budget clamping", () => {
     expect(clamped.maxEstAtoms).toBeLessThanOrEqual(13_000_000n);
   });
 
-  test("clampOutputForBudget clamps max output tokens to fit tight budget and rejects unaffordable requests", () => {
-    const usdBundle = getCustomerRateBundle(explicitPointsPricing, "USD", 1_000n);
-
-    const ample = clampOutputForBudget({
-      bundle: usdBundle,
-      estimatedInputTokens: 1_000,
+  test("clampOutputForSnapshots fits tight budget and rejects unaffordable or below-required requests", () => {
+    const plan = makePlan();
+    const mini = resolveCustomerPricingSnapshot({
+      plan,
+      modelPublicId: "gpt-mini",
+      operation: "chat",
+      currency: "USD",
+      ratedAtIso: RATED_AT,
+      organizationId: "org-1",
+    })!;
+    const ample = clampOutputForSnapshots({
+      snapshots: [mini],
+      measurement: { estimatedInputTokens: 1_000 },
       requestedOutputBound: 1_000,
       availableBudgetAtoms: 100_000_000n,
       minClampedOutputTokens: 64,
@@ -151,9 +323,9 @@ describe("Gateway exact dual-currency pricing and budget clamping", () => {
       maxEstAtoms: 6_000_000n,
     });
 
-    const tight = clampOutputForBudget({
-      bundle: usdBundle,
-      estimatedInputTokens: 1_000,
+    const tight = clampOutputForSnapshots({
+      snapshots: [mini],
+      measurement: { estimatedInputTokens: 1_000 },
       requestedOutputBound: 4_000,
       availableBudgetAtoms: 3_000_000n,
       minClampedOutputTokens: 64,
@@ -163,43 +335,55 @@ describe("Gateway exact dual-currency pricing and budget clamping", () => {
     expect(tight.outputBound).toBe(250);
     expect(tight.maxEstAtoms).toBeLessThanOrEqual(3_000_000n);
 
-    const tooSmall = clampOutputForBudget({
-      bundle: usdBundle,
-      estimatedInputTokens: 1_000,
-      requestedOutputBound: 4_000,
-      availableBudgetAtoms: 2_100_000n,
-      minClampedOutputTokens: 64,
-    });
-    expect(tooSmall.affordable).toBe(false);
+    expect(
+      clampOutputForSnapshots({
+        snapshots: [mini],
+        measurement: { estimatedInputTokens: 1_000 },
+        requestedOutputBound: 4_000,
+        availableBudgetAtoms: 2_100_000n,
+        minClampedOutputTokens: 64,
+      }).affordable,
+    ).toBe(false);
 
-    const belowRequired = clampOutputForBudget({
-      bundle: usdBundle,
-      estimatedInputTokens: 1_000,
-      requestedOutputBound: 4_000,
-      availableBudgetAtoms: 3_000_000n,
-      minClampedOutputTokens: 64,
-      requiredOutputTokens: 500,
-    });
-    expect(belowRequired.affordable).toBe(false);
+    expect(
+      clampOutputForSnapshots({
+        snapshots: [mini],
+        measurement: { estimatedInputTokens: 1_000 },
+        requestedOutputBound: 4_000,
+        availableBudgetAtoms: 3_000_000n,
+        minClampedOutputTokens: 64,
+        requiredOutputTokens: 500,
+      }).affordable,
+    ).toBe(false);
   });
 
-  test("prices per-image media_units accurately in USD and POINTS and accounts for images in reservation estimates", () => {
-    const imagePricing: CatalogPricingRecord = {
-      id: "price-img",
-      modelId: "model-img",
-      version: 1,
-      effectiveFrom: "2026-01-01T00:00:00Z",
-      supplierRatesUsd: { image: "0.04" },
-      customerRatesUsd: { image: "0.06" },
-      customerRatesPoints: null,
-      source: "MANUAL",
-    };
-    const usdBundle = getCustomerRateBundle(imagePricing, "USD", 1_000n);
-    const ptsBundle = getCustomerRateBundle(imagePricing, "POINTS", 1_000n);
-    const supBundle = getSupplierRateBundle(imagePricing, 10_000);
-    expect(computeBundleCostAtoms({ images: "3" }, usdBundle)).toBe(180_000_000n);
-    expect(computeBundleCostAtoms({ images: "3" }, ptsBundle)).toBe(180_000_000n);
-    expect(computeBundleCostAtoms({ images: "3" }, supBundle)).toBe(120_000_000n);
-    expect(estimateMaxCostAtoms(usdBundle, 0, 0, 2)).toBe(120_000_000n);
+  test("prices per-image media_units accurately in USD and POINTS and reserves exact image count", () => {
+    const plan = makePlan();
+    const imgUsd = resolveCustomerPricingSnapshot({
+      plan,
+      modelPublicId: "gpt-image-1",
+      operation: "images",
+      currency: "USD",
+      ratedAtIso: RATED_AT,
+      organizationId: "org-1",
+    })!;
+    const imgPts = resolveCustomerPricingSnapshot({
+      plan,
+      modelPublicId: "gpt-image-1",
+      operation: "images",
+      currency: "POINTS",
+      ratedAtIso: RATED_AT,
+      organizationId: "org-1",
+    })!;
+    const imgSup = resolveSupplierPricingSnapshot({
+      plan,
+      modelPublicId: "gpt-image-1",
+      operation: "images",
+      ratedAtIso: RATED_AT,
+    })!;
+    expect(evaluateSnapshotCost(imgUsd, { images: "3" }).total_atoms).toBe(180_000_000n);
+    expect(evaluateSnapshotCost(imgPts, { images: "3" }).total_atoms).toBe(180_000_000n);
+    expect(evaluateSnapshotCost(imgSup, { images: "3" }).total_atoms).toBe(120_000_000n);
+    expect(quoteReservationAtoms(imgUsd, { images: 2 }, 0)).toBe(120_000_000n);
   });
 });

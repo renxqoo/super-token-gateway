@@ -26,7 +26,7 @@ export async function auditBillingConservation(
         ((SELECT count(*) FROM public.wallet_grants WHERE remaining_atoms < 0 OR remaining_atoms > initial_atoms) + (SELECT count(*) FROM public.subscriptions WHERE remaining_atoms < 0 OR remaining_atoms > allowance_atoms) + (SELECT count(*) FROM public.usage_charges WHERE customer_cost_atoms <> sub_deducted_atoms + grant_deducted_atoms + cash_deducted_atoms OR refunded_atoms < 0 OR refunded_atoms > customer_cost_atoms) + (SELECT count(*) FROM public.payment_orders WHERE refunded_credit_atoms < 0 OR refunded_credit_atoms > credit_atoms OR refunded_fiat_cents < 0 OR refunded_fiat_cents > fiat_amount_cents) + (SELECT count(*) FROM public.referral_rewards WHERE clawed_back_atoms < 0 OR clawed_back_atoms > reward_atoms OR referrer_org_id = referee_org_id))::text AS i5_bounds
     `;
     const i4Cur = await tx<CurR[]>`
-      WITH cur(currency) AS (VALUES ('USD'::text), ('POINTS'::text)),
+      WITH cur(currency) AS (SELECT code AS currency FROM public.currencies),
         lc AS (SELECT customer_currency AS currency, coalesce(sum(customer_cost_atoms), 0)::bigint AS c, coalesce(sum(refunded_atoms), 0)::bigint AS r FROM public.usage_charges GROUP BY customer_currency),
         ac AS (SELECT currency, coalesce(sum(total_customer_cost_atoms), 0)::bigint AS c, coalesce(sum(total_refunded_atoms), 0)::bigint AS r FROM public.usage_charges_archived_months GROUP BY currency),
         tu AS (SELECT currency, coalesce(sum(-(sub_delta_atoms + grant_delta_atoms + cash_delta_atoms)), 0)::bigint AS u FROM public.wallet_transactions WHERE kind = 'USAGE_BATCH' GROUP BY currency),

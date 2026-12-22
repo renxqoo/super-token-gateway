@@ -8,6 +8,8 @@ import type { SQL } from "bun";
 export type AuthenticatedApiKey = {
   readonly id: string;
   readonly organizationId: string;
+  readonly memberUserId: string | null;
+  readonly customerGroupId: string | null;
   readonly keyHash: string;
   readonly keyPrefix: string;
   readonly name: string;
@@ -28,6 +30,8 @@ export type AuthenticatedApiKey = {
 type ApiKeyRow = {
   id: string;
   organization_id: string;
+  member_user_id?: string | null;
+  customer_group_id?: string | null;
   key_hash: string;
   key_prefix: string;
   name: string;
@@ -105,6 +109,8 @@ export function createApiKeyCache(
         SELECT
           k.id,
           k.organization_id,
+          k.member_user_id,
+          o.customer_group_id,
           k.key_hash,
           k.key_prefix,
           k.name,
@@ -132,6 +138,8 @@ export function createApiKeyCache(
       const record: AuthenticatedApiKey = {
         id: row.id,
         organizationId: row.organization_id,
+        memberUserId: row.member_user_id ?? null,
+        customerGroupId: row.customer_group_id ?? null,
         keyHash: row.key_hash,
         keyPrefix: row.key_prefix,
         name: row.name,

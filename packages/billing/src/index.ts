@@ -48,6 +48,8 @@ export {
   type SettlementResult,
   type SpendWindowKey,
   type SweepOrphanHoldsResult,
+  type SwitchOrganizationCurrencyInput,
+  type SwitchOrganizationCurrencyResult,
   type SyncSettleRequest,
   type SyncSettleResult,
 } from "./types.ts";
@@ -60,4 +62,5 @@ export {
   grantCredit,
   refundOrChargebackOrder,
   refundUsageCharge,
+  switchOrganizationCurrency,
 } from "./wallet-mutations.ts";

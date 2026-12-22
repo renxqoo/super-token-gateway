@@ -1,8 +1,13 @@
 import { describe, expect, test } from "bun:test";
 import { compileProviderBinding } from "@gateway/ai";
 import type { ChannelRoutingPolicy } from "@gateway/contracts";
+import {
+  compileRatingPlan,
+  DEFAULT_CURRENCY_DECIMALS,
+  perMillionRateToAtomRational,
+} from "@gateway/kernel";
 import { resolveChannelProvider } from "@gateway/providers";
-import type { CatalogPricingRecord } from "../pricing.ts";
+import { backfillCardCeilings, type ModelPricingMeta } from "../pricing.ts";
 import {
   GatewayRouter,
   parseRoutingExtensions,
@@ -105,15 +110,42 @@ function makeRoute(input: {
   };
 }
 
-const samplePricing: CatalogPricingRecord = {
-  id: "price-1",
+const samplePricingPlan = compileRatingPlan({
+  rateCards: [
+    backfillCardCeilings({
+      id: "price-1-sup",
+      side: "SUPPLIER",
+      currency: "USD",
+      basis: "PROVIDER_USAGE",
+      model: "gpt-4o",
+      operation: "*",
+      rates: {
+        input_tokens: perMillionRateToAtomRational("2.50", "USD"),
+        output_tokens: perMillionRateToAtomRational("10.00", "USD"),
+      },
+      ceilings: {},
+    }),
+    backfillCardCeilings({
+      id: "price-1-cust",
+      side: "CUSTOMER",
+      currency: "USD",
+      basis: "PROVIDER_USAGE",
+      model: "gpt-4o",
+      operation: "*",
+      rates: {
+        input_tokens: perMillionRateToAtomRational("3.00", "USD"),
+        output_tokens: perMillionRateToAtomRational("12.00", "USD"),
+      },
+      ceilings: {},
+    }),
+  ],
+  currencyDecimals: DEFAULT_CURRENCY_DECIMALS,
+});
+
+const samplePricingMeta: ModelPricingMeta = {
   modelId: "model-gpt-4o",
-  version: 1,
-  effectiveFrom: "2026-01-01T00:00:00Z",
-  supplierRatesUsd: { input: "2.50", output: "10.00" },
-  customerRatesUsd: { input: "3.00", output: "12.00" },
-  customerRatesPoints: null,
-  source: "MANUAL",
+  rateCardIds: ["price-1-sup", "price-1-cust"],
+  sourceDigests: ["a".repeat(64), "b".repeat(64)],
 };
 
 describe("GatewayRouter strategies and OpenRouter extensions", () => {
@@ -153,7 +185,9 @@ describe("GatewayRouter strategies and OpenRouter extensions", () => {
     const byCost = router.selectCandidatesForModel({
       model,
       routes,
-      pricing: samplePricing,
+      pricingPlan: samplePricingPlan,
+      currencyDecimals: DEFAULT_CURRENCY_DECIMALS,
+      operation: "chat",
       strategy: "cost",
       providerPrefs: undefined,
     });
@@ -162,7 +196,9 @@ describe("GatewayRouter strategies and OpenRouter extensions", () => {
     const byLatency = router.selectCandidatesForModel({
       model,
       routes,
-      pricing: samplePricing,
+      pricingPlan: samplePricingPlan,
+      currencyDecimals: DEFAULT_CURRENCY_DECIMALS,
+      operation: "chat",
       strategy: "latency",
       providerPrefs: undefined,
     });
@@ -171,7 +207,9 @@ describe("GatewayRouter strategies and OpenRouter extensions", () => {
     const byThroughput = router.selectCandidatesForModel({
       model,
       routes,
-      pricing: samplePricing,
+      pricingPlan: samplePricingPlan,
+      currencyDecimals: DEFAULT_CURRENCY_DECIMALS,
+      operation: "chat",
       strategy: "throughput",
       providerPrefs: undefined,
     });
@@ -180,7 +218,9 @@ describe("GatewayRouter strategies and OpenRouter extensions", () => {
     const byPriority = router.selectCandidatesForModel({
       model,
       routes,
-      pricing: samplePricing,
+      pricingPlan: samplePricingPlan,
+      currencyDecimals: DEFAULT_CURRENCY_DECIMALS,
+      operation: "chat",
       strategy: "priority",
       providerPrefs: undefined,
     });
@@ -274,7 +314,9 @@ describe("GatewayRouter strategies and OpenRouter extensions", () => {
     const zdrOnly = router.selectCandidatesForModel({
       model,
       routes: [zdrEast, stdWest],
-      pricing: samplePricing,
+      pricingPlan: samplePricingPlan,
+      currencyDecimals: DEFAULT_CURRENCY_DECIMALS,
+      operation: "chat",
       strategy: "priority",
       providerPrefs: { zdr: true },
     });
@@ -283,7 +325,9 @@ describe("GatewayRouter strategies and OpenRouter extensions", () => {
     const ordered = router.selectCandidatesForModel({
       model,
       routes: [zdrEast, stdWest],
-      pricing: samplePricing,
+      pricingPlan: samplePricingPlan,
+      currencyDecimals: DEFAULT_CURRENCY_DECIMALS,
+      operation: "chat",
       strategy: "priority",
       providerPrefs: { order: ["zdr-east", "std-west"] },
     });
@@ -292,7 +336,9 @@ describe("GatewayRouter strategies and OpenRouter extensions", () => {
     const strictOrder = router.selectCandidatesForModel({
       model,
       routes: [zdrEast, stdWest],
-      pricing: samplePricing,
+      pricingPlan: samplePricingPlan,
+      currencyDecimals: DEFAULT_CURRENCY_DECIMALS,
+      operation: "chat",
       strategy: "priority",
       providerPrefs: { order: ["zdr-east"], allowFallbacks: false },
     });
@@ -301,7 +347,9 @@ describe("GatewayRouter strategies and OpenRouter extensions", () => {
     const ignored = router.selectCandidatesForModel({
       model,
       routes: [zdrEast, stdWest],
-      pricing: samplePricing,
+      pricingPlan: samplePricingPlan,
+      currencyDecimals: DEFAULT_CURRENCY_DECIMALS,
+      operation: "chat",
       strategy: "priority",
       providerPrefs: { ignore: ["std-west"] },
     });
@@ -316,7 +364,9 @@ describe("GatewayRouter strategies and OpenRouter extensions", () => {
     const denyOnly = router.selectCandidatesForModel({
       model,
       routes: [zdrEast, stdWest],
-      pricing: samplePricing,
+      pricingPlan: samplePricingPlan,
+      currencyDecimals: DEFAULT_CURRENCY_DECIMALS,
+      operation: "chat",
       strategy: "priority",
       providerPrefs: parsedDeny.providerPrefs,
     });
@@ -340,7 +390,9 @@ describe("GatewayRouter strategies and OpenRouter extensions", () => {
     const initial = router.selectCandidatesForModel({
       model,
       routes: [route],
-      pricing: samplePricing,
+      pricingPlan: samplePricingPlan,
+      currencyDecimals: DEFAULT_CURRENCY_DECIMALS,
+      operation: "chat",
       strategy: "priority",
       providerPrefs: undefined,
     });
@@ -354,7 +406,9 @@ describe("GatewayRouter strategies and OpenRouter extensions", () => {
     const after429 = router.selectCandidatesForModel({
       model,
       routes: [route],
-      pricing: samplePricing,
+      pricingPlan: samplePricingPlan,
+      currencyDecimals: DEFAULT_CURRENCY_DECIMALS,
+      operation: "chat",
       strategy: "priority",
       providerPrefs: undefined,
     });
@@ -373,7 +427,9 @@ describe("GatewayRouter strategies and OpenRouter extensions", () => {
     const recovered = router.selectCandidatesForModel({
       model,
       routes: [route],
-      pricing: samplePricing,
+      pricingPlan: samplePricingPlan,
+      currencyDecimals: DEFAULT_CURRENCY_DECIMALS,
+      operation: "chat",
       strategy: "priority",
       providerPrefs: undefined,
     });
@@ -413,7 +469,9 @@ describe("GatewayRouter strategies and OpenRouter extensions", () => {
       const cands = router.selectCandidatesForModel({
         model,
         routes: [route, zeroRoute],
-        pricing: samplePricing,
+        pricingPlan: samplePricingPlan,
+        currencyDecimals: DEFAULT_CURRENCY_DECIMALS,
+        operation: "chat",
         strategy: "priority",
         providerPrefs: undefined,
       });
@@ -436,7 +494,9 @@ describe("GatewayRouter strategies and OpenRouter extensions", () => {
       const first = wRouter.selectCandidatesForModel({
         model,
         routes: [wRoute],
-        pricing: samplePricing,
+        pricingPlan: samplePricingPlan,
+        currencyDecimals: DEFAULT_CURRENCY_DECIMALS,
+        operation: "chat",
         strategy: "priority",
         providerPrefs: undefined,
       })[0]!.channelKey.id;
@@ -461,12 +521,14 @@ describe("GatewayRouter strategies and OpenRouter extensions", () => {
     router.selectCandidatesForModel({
       model,
       routes: [route],
-      pricing: samplePricing,
+      pricingPlan: samplePricingPlan,
+      currencyDecimals: DEFAULT_CURRENCY_DECIMALS,
+      operation: "chat",
       strategy: "priority",
       providerPrefs: { only: ["tier-1"], zdr: true },
     });
     expect(getRouteProfile(route, undefined).priceDigest).toBeNull();
-    expect(getRouteProfile(route, samplePricing).priceDigest).not.toBeNull();
+    expect(getRouteProfile(route, samplePricingMeta).priceDigest).not.toBeNull();
 
     const cooledKey = makeKey("key-pg", "ch-meta", { cooldownUntilMs: clock + 60_000 });
     const localKey = makeKey("key-local", "ch-meta");
@@ -489,7 +551,9 @@ describe("GatewayRouter strategies and OpenRouter extensions", () => {
         [route.channel.id, { ...route.channel, keys: [cooledKey, localKey] }],
       ]),
       routesByModelId: new Map(),
-      pricingByModelId: new Map(),
+      pricingPlan: samplePricingPlan,
+      currencyDecimals: DEFAULT_CURRENCY_DECIMALS,
+      pricingMetaByModelId: new Map(),
     };
     router.syncSnapshotCooldowns(snap1);
     expect(router.getKeyCooldownUntilMs(cooledKey.id)).toBe(clock + 60_000);

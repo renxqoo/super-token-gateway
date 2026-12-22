@@ -25,6 +25,7 @@ export type CreateGatewayAppOptions = {
   readonly config: GatewayConfig;
   readonly quotaGuard?: QuotaGuard | undefined;
   readonly router?: GatewayRouter | undefined;
+  readonly nowMs?: (() => number) | undefined;
 };
 
 export type GatewayInstance = {
@@ -57,7 +58,8 @@ export function createGatewayApp(options: CreateGatewayAppOptions): GatewayInsta
     maxBatchSize: config.batchMaxSize,
   });
 
-  const router = options.router ?? new GatewayRouter();
+  const nowMs = options.nowMs ?? (() => Date.now());
+  const router = options.router ?? new GatewayRouter({ now: nowMs });
   const apiKeyCache = createApiKeyCache(db, config.apiKeyCacheTtlMs);
   const snapshotStore = createSnapshotStore({
     db,
@@ -100,6 +102,7 @@ export function createGatewayApp(options: CreateGatewayAppOptions): GatewayInsta
     piiGuard,
     moderationWebhook,
     config,
+    nowMs,
   };
 
   const app = new Hono();

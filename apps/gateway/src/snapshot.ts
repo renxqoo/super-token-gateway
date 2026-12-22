@@ -1,12 +1,19 @@
 import { compileProviderBinding, type ProviderBinding } from "@gateway/ai";
 import type { QuotaGuard } from "@gateway/billing";
-import type { ChannelRoutingPolicy, ModelPricingRates } from "@gateway/contracts";
+import type { ChannelRoutingPolicy } from "@gateway/contracts";
 import type { ChannelSoftBudgetWindow } from "@gateway/db";
-import type { SettlementCurrency } from "@gateway/kernel";
+import {
+  compileRatingPlan,
+  DEFAULT_CURRENCY_DECIMALS,
+  type CompiledRatingPlan,
+  type CurrencyDecimalsMap,
+  type SettlementCurrency,
+} from "@gateway/kernel";
 import { resolveChannelProvider, type ResolvedChannelProvider } from "@gateway/providers";
 import { decryptWithKeyring, type EncryptionKeyring } from "@gateway/runtime";
 import { RedisClient, type SQL } from "bun";
-import { getPriceDigest, type CatalogPricingRecord } from "./pricing.ts";
+import { compileGatewayPricing, queryPricingTables } from "./pricing-loader.ts";
+import { getPriceDigest, type ModelPricingMeta } from "./pricing.ts";
 
 export type CatalogModel = {
   readonly id: string;
@@ -76,7 +83,9 @@ export type GatewaySnapshot = {
   readonly modelsById: ReadonlyMap<string, CatalogModel>;
   readonly channelsById: ReadonlyMap<string, CatalogChannel>;
   readonly routesByModelId: ReadonlyMap<string, readonly CatalogModelRoute[]>;
-  readonly pricingByModelId: ReadonlyMap<string, CatalogPricingRecord>;
+  readonly pricingPlan: CompiledRatingPlan;
+  readonly currencyDecimals: CurrencyDecimalsMap;
+  readonly pricingMetaByModelId: ReadonlyMap<string, ModelPricingMeta>;
 };
 
 export type RouteProfile = {
@@ -117,12 +126,12 @@ export function getRouteMetadata(route: CatalogModelRoute): RouteBaseProfile {
 
 export function getRouteProfile(
   route: CatalogModelRoute,
-  pricing: CatalogPricingRecord | undefined,
+  pricingMeta: ModelPricingMeta | undefined,
 ): RouteProfile {
   const base = getRouteMetadata(route);
   return {
     ...base,
-    priceDigest: pricing ? getPriceDigest(pricing) : null,
+    priceDigest: pricingMeta ? getPriceDigest(pricingMeta) : null,
   };
 }
 
@@ -175,17 +184,6 @@ type RouteRow = {
   enabled: boolean;
 };
 
-type PricingRow = {
-  id: string;
-  model_id: string;
-  version: number;
-  effective_from: string;
-  supplier_rates_usd: ModelPricingRates | string;
-  customer_rates_usd: ModelPricingRates | string;
-  customer_rates_points: ModelPricingRates | string | null;
-  source: "MANUAL" | "SYNC";
-};
-
 type SettingRow = {
   key: string;
   value: unknown;
@@ -222,61 +220,55 @@ export async function loadGatewaySnapshot(
   keyring: EncryptionKeyring,
   configEpoch: number,
 ): Promise<GatewaySnapshot> {
-  const [modelRows, channelRows, keyRows, routeRows, pricingRows, settingRows] = await Promise.all([
-    db<ModelRow[]>`
-      SELECT id, public_id, display_name, provider_family, capabilities, context_window, max_output_tokens, enabled
-      FROM public.models
-      WHERE enabled = true
-      ORDER BY public_id ASC
-    `,
-    db<ChannelRow[]>`
-      SELECT id, name, provider_preset, base_url, routing_policy, cost_multiplier_bps,
-        soft_budget_usd_atoms::text, soft_budget_window, priority, weight, enabled, auto_disabled_reason
-      FROM public.channels
-      WHERE enabled = true
-      ORDER BY priority DESC, id ASC
-    `,
-    db<ChannelKeyRow[]>`
-      SELECT id, channel_id, label, encrypted_secret, secret_hint, weight, enabled,
-        to_char(cooldown_until AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cooldown_until,
-        consecutive_failures, last_error_code
-      FROM public.channel_keys
-      WHERE enabled = true
-      ORDER BY weight DESC, id ASC
-    `,
-    db<RouteRow[]>`
-      SELECT id, model_id, channel_id, upstream_model_id, priority, weight, enabled
-      FROM public.model_routes
-      WHERE enabled = true
-      ORDER BY priority DESC, weight DESC, id ASC
-    `,
-    db<PricingRow[]>`
-      SELECT DISTINCT ON (model_id)
-        id, model_id, version,
-        to_char(effective_from AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS effective_from,
-        supplier_rates_usd, customer_rates_usd, customer_rates_points, source
-      FROM public.pricing_catalog
-      WHERE effective_from <= now()
-      ORDER BY model_id, effective_from DESC, version DESC
-    `,
-    db<SettingRow[]>`
-      SELECT key, value
-      FROM public.platform_settings
-      WHERE key IN (
-        'default_settlement_currency',
-        'points_per_usd',
-        'global_min_balance_usd_atoms',
-        'global_min_balance_points_atoms'
-      )
-    `,
-  ]);
+  const [modelRows, channelRows, keyRows, routeRows, pricingTables, settingRows] =
+    await Promise.all([
+      db<ModelRow[]>`
+        SELECT id, public_id, display_name, provider_family, capabilities, context_window, max_output_tokens, enabled
+        FROM public.models
+        WHERE enabled = true
+        ORDER BY public_id ASC
+      `,
+      db<ChannelRow[]>`
+        SELECT id, name, provider_preset, base_url, routing_policy, cost_multiplier_bps,
+          soft_budget_usd_atoms::text, soft_budget_window, priority, weight, enabled, auto_disabled_reason
+        FROM public.channels
+        WHERE enabled = true
+        ORDER BY priority DESC, id ASC
+      `,
+      db<ChannelKeyRow[]>`
+        SELECT id, channel_id, label, encrypted_secret, secret_hint, weight, enabled,
+          to_char(cooldown_until AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cooldown_until,
+          consecutive_failures, last_error_code
+        FROM public.channel_keys
+        WHERE enabled = true
+        ORDER BY weight DESC, id ASC
+      `,
+      db<RouteRow[]>`
+        SELECT id, model_id, channel_id, upstream_model_id, priority, weight, enabled
+        FROM public.model_routes
+        WHERE enabled = true
+        ORDER BY priority DESC, weight DESC, id ASC
+      `,
+      queryPricingTables(db),
+      db<SettingRow[]>`
+        SELECT key, value
+        FROM public.platform_settings
+        WHERE key IN (
+          'default_settlement_currency',
+          'points_per_usd',
+          'global_min_balance_usd_atoms',
+          'global_min_balance_points_atoms'
+        )
+      `,
+    ]);
 
   const settingsMap = new Map<string, unknown>(
     settingRows.map((row) => [row.key, parseJsonField(row.value, row.value)]),
   );
   const rawCurrency = settingsMap.get("default_settlement_currency");
   const settings: PlatformSettings = {
-    defaultSettlementCurrency: rawCurrency === "POINTS" ? "POINTS" : "USD",
+    defaultSettlementCurrency:
+      typeof rawCurrency === "string" && rawCurrency.length > 0 ? rawCurrency : "USD",
     pointsPerUsd: parseBigIntSetting(settingsMap.get("points_per_usd"), 1_000n, 1n),
     globalMinBalanceUsdAtoms: parseBigIntSetting(
       settingsMap.get("global_min_balance_usd_atoms"),
@@ -400,22 +392,10 @@ export async function loadGatewaySnapshot(
     else routesByModelId.set(row.model_id, [route]);
   }
 
-  const pricingByModelId = new Map<string, CatalogPricingRecord>();
-  for (const row of pricingRows) {
-    pricingByModelId.set(row.model_id, {
-      id: row.id,
-      modelId: row.model_id,
-      version: row.version,
-      effectiveFrom: row.effective_from,
-      supplierRatesUsd: parseJsonField<ModelPricingRates>(row.supplier_rates_usd, {}),
-      customerRatesUsd: parseJsonField<ModelPricingRates>(row.customer_rates_usd, {}),
-      customerRatesPoints:
-        row.customer_rates_points !== null
-          ? parseJsonField<ModelPricingRates>(row.customer_rates_points, {})
-          : null,
-      source: row.source,
-    });
-  }
+  const { pricingPlan, currencyDecimals, pricingMetaByModelId } = compileGatewayPricing(
+    pricingTables,
+    modelsById,
+  );
 
   return {
     loadedAtMs: Date.now(),
@@ -425,7 +405,9 @@ export async function loadGatewaySnapshot(
     modelsById,
     channelsById,
     routesByModelId,
-    pricingByModelId,
+    pricingPlan,
+    currencyDecimals,
+    pricingMetaByModelId,
   };
 }
 
@@ -462,7 +444,9 @@ export function createSnapshotStore(options: SnapshotStoreOptions): SnapshotStor
     modelsById: new Map(),
     channelsById: new Map(),
     routesByModelId: new Map(),
-    pricingByModelId: new Map(),
+    pricingPlan: compileRatingPlan({ rateCards: [] }),
+    currencyDecimals: { ...DEFAULT_CURRENCY_DECIMALS },
+    pricingMetaByModelId: new Map(),
   };
   let inflightReload: Promise<GatewaySnapshot> | null = null;
   let queuedReload = false;

@@ -351,7 +351,7 @@ describe("Worker config, HTTP endpoints, and soft-budget guard", () => {
     ).toBe("2026-04-30T00:00:00.000Z");
   });
 
-  test("M6: runPricingSyncJob locks target models FOR UPDATE, filters effective_from <= now(), and preserves customer_rates_points", async () => {
+  test("M6: runPricingSyncJob locks target models FOR UPDATE, filters effective_from <= now(), and inserts SUPPLIER + CUSTOMER USD price_versions", async () => {
     const catalogServer = Bun.serve({
       hostname: "127.0.0.1",
       port: 0,
@@ -372,10 +372,7 @@ describe("Worker config, HTTP endpoints, and soft-budget guard", () => {
         const q = strings.join("?").replace(/\s+/g, " ").trim();
         queries.push(q);
         if (q.includes("coalesce(max(version), 0) + 1")) return [{ next_version: 2 }];
-        if (q.includes("SELECT customer_rates_points")) {
-          return [{ customer_rates_points: { input: "2500", output: "10000" } }];
-        }
-        if (q.startsWith("INSERT INTO public.pricing_catalog")) {
+        if (q.startsWith("INSERT INTO public.price_versions")) {
           insertedValues.push(values);
         }
         return [];
@@ -390,7 +387,13 @@ describe("Worker config, HTTP endpoints, and soft-budget guard", () => {
           {
             model_id: "01960000-0000-7000-8000-0000000000m1",
             public_id: "gpt-4o",
-            supplier_rates_usd: { input: "1.00", output: "2.00" },
+            context_window: 128_000,
+            max_output_tokens: 16_384,
+            rates: {
+              input_tokens: { numerator: "1000", denominator: "1" },
+              output_tokens: { numerator: "2000", denominator: "1" },
+            },
+            pricing_spec: {},
           },
         ];
       },
@@ -406,14 +409,25 @@ describe("Worker config, HTTP endpoints, and soft-budget guard", () => {
         allowPrivateUpstream: true,
       });
       expect(res.updatedModels).toBe(1);
-      expect(queries[0]).toContain("AND pc.effective_from <= now()");
+      expect(queries[0]).toContain("AND pv.effective_from <= now()");
       expect(
         queries.some(
           (q) => q.includes("FROM public.models") && q.includes("ORDER BY id ASC FOR UPDATE"),
         ),
       ).toBe(true);
-      expect(insertedValues).toHaveLength(1);
-      expect(insertedValues[0]?.[4]).toEqual({ input: "2500", output: "10000" });
+      expect(insertedValues).toHaveLength(2);
+      expect(insertedValues[0]?.[1]).toBe("SUPPLIER");
+      expect(insertedValues[0]?.[2]).toEqual({
+        input_tokens: { numerator: "2500", denominator: "1" },
+        output_tokens: { numerator: "10000", denominator: "1" },
+      });
+      expect(insertedValues[1]?.[1]).toBe("CUSTOMER");
+      expect(insertedValues[1]?.[2]).toEqual({
+        input_tokens: { numerator: "2500", denominator: "1" },
+        output_tokens: { numerator: "10000", denominator: "1" },
+      });
+      expect(queries.some((q) => q.includes("pricing_modifiers"))).toBe(false);
+      expect(queries.some((q) => q.includes("org_pricing_overrides"))).toBe(false);
     } finally {
       catalogServer.stop(true);
     }

@@ -614,3 +614,51 @@ export async function refundOrChargebackOrder(
   }
   fail("RELOCK_EXHAUSTED", "Exceeded referral relock retries");
 }
+
+export async function switchOrganizationCurrency(
+  db: SQL,
+  qg: B.QuotaGuard | null,
+  i: B.SwitchOrganizationCurrencyInput,
+): Promise<B.SwitchOrganizationCurrencyResult> {
+  const newCurrency = i.newCurrency.trim().toUpperCase();
+  if (!newCurrency) fail("INVALID_ARGUMENT", "newCurrency is required", 400);
+  const res = await db.begin("isolation level read committed", async (tx) => {
+    const w = (await lockWalletsAsc(tx, [i.organizationId])).get(i.organizationId)!;
+    const [cur]: { code: SettlementCurrency; settlement_enabled: boolean }[] =
+      await tx`SELECT code, settlement_enabled FROM public.currencies WHERE code = ${newCurrency}`;
+    if (!cur) fail("UNSUPPORTED_CURRENCY", `Currency not found: ${newCurrency}`, 400);
+    if (!cur.settlement_enabled)
+      fail("CURRENCY_DISABLED", `Currency is not enabled for settlement: ${newCurrency}`, 400);
+    if (w.currency === cur.code) {
+      return {
+        organizationId: i.organizationId,
+        previousCurrency: w.currency,
+        newCurrency: cur.code,
+        changed: false,
+        snapshot: await readOrgBalanceInTx(tx, i.organizationId),
+      };
+    }
+    try {
+      await tx`UPDATE public.organizations SET settlement_currency = ${cur.code} WHERE id = ${i.organizationId}::uuid`;
+    } catch (error) {
+      if (B.extractPgCode(error) === "23514")
+        throw new B.BillingError(
+          "CURRENCY_LOCKED",
+          "Organization settlement currency is locked after financial activity",
+          409,
+          { cause: error },
+        );
+      throw error;
+    }
+    return {
+      organizationId: i.organizationId,
+      previousCurrency: w.currency,
+      newCurrency: cur.code,
+      changed: true,
+      snapshot: await readOrgBalanceInTx(tx, i.organizationId),
+    };
+  });
+  await syncSnaps(qg, [res.snapshot]);
+  if (qg && res.changed) await qg.publishConfigEpoch();
+  return res;
+}

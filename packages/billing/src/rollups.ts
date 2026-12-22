@@ -18,6 +18,7 @@ type Row = B.StrRow<
   | "reasoning_tokens"
   | "customer_cost_atoms"
   | "supplier_cost_usd_atoms"
+  | "subsidy_atoms"
 > & { customer_currency: SettlementCurrency };
 const NUM_COLS = [
   "input_tokens",
@@ -26,6 +27,7 @@ const NUM_COLS = [
   "reasoning_tokens",
   "customer_cost_atoms",
   "supplier_cost_usd_atoms",
+  "subsidy_atoms",
 ] as const;
 type Buck = Record<"day" | "organization_id" | "api_key_id" | "model_id" | "channel_id", string> & {
   customer_currency: SettlementCurrency;
@@ -58,7 +60,7 @@ export async function refreshUsageDailyRollups(
     const rows = await tx<Row[]>`
       SELECT public.xid8_to_int8(commit_xid)::text AS commit_xid_int, id, to_char((created_at AT TIME ZONE 'UTC')::date, 'YYYY-MM-DD') AS day,
         organization_id, coalesce(api_key_id, ${NIL_UUID}::uuid) AS api_key_id, model_id, coalesce(channel_id, ${NIL_UUID}::uuid) AS channel_id,
-        customer_currency, status, input_tokens::text, output_tokens::text, cache_read_tokens::text, reasoning_tokens::text, customer_cost_atoms::text, supplier_cost_usd_atoms::text
+        customer_currency, status, input_tokens::text, output_tokens::text, cache_read_tokens::text, reasoning_tokens::text, customer_cost_atoms::text, supplier_cost_usd_atoms::text, subsidy_atoms::text
       FROM public.usage_charges
       WHERE public.xid8_to_int8(commit_xid) < public.xid8_to_int8(pg_snapshot_xmin(pg_current_snapshot()))
         AND public.xid8_to_int8(commit_xid) >= ${wm.last_commit_xid}::bigint
@@ -77,7 +79,7 @@ export async function refreshUsageDailyRollups(
         model_id: r.model_id,
         channel_id: r.channel_id,
         customer_currency: r.customer_currency,
-        c: [0n, 0n, 0n, 0n, 0n, 0n, 0n, 0n],
+        c: [0n, 0n, 0n, 0n, 0n, 0n, 0n, 0n, 0n],
       };
       b.c[0]! += 1n;
       if (r.status === "ERROR") b.c[1]! += 1n;
@@ -101,7 +103,7 @@ export async function refreshUsageDailyRollups(
       SET request_count = public.usage_daily_rollups.request_count + EXCLUDED.request_count, error_count = public.usage_daily_rollups.error_count + EXCLUDED.error_count,
           input_tokens = public.usage_daily_rollups.input_tokens + EXCLUDED.input_tokens, output_tokens = public.usage_daily_rollups.output_tokens + EXCLUDED.output_tokens,
           cache_read_tokens = public.usage_daily_rollups.cache_read_tokens + EXCLUDED.cache_read_tokens, reasoning_tokens = public.usage_daily_rollups.reasoning_tokens + EXCLUDED.reasoning_tokens,
-          customer_cost_atoms = public.usage_daily_rollups.customer_cost_atoms + EXCLUDED.customer_cost_atoms, supplier_cost_usd_atoms = public.usage_daily_rollups.supplier_cost_usd_atoms + EXCLUDED.supplier_cost_usd_atoms
+          customer_cost_atoms = public.usage_daily_rollups.customer_cost_atoms + EXCLUDED.customer_cost_atoms, supplier_cost_usd_atoms = public.usage_daily_rollups.supplier_cost_usd_atoms + EXCLUDED.supplier_cost_usd_atoms, subsidy_atoms = public.usage_daily_rollups.subsidy_atoms + EXCLUDED.subsidy_atoms
     `;
     const last = rows.at(-1)!;
     const watermark: UsageRollupWatermark = {

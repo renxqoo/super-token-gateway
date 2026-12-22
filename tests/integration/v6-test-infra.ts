@@ -1,5 +1,13 @@
+import type { Dimension } from "@gateway/ai/values";
+import type { ModelPricingRates } from "@gateway/contracts";
 import { createDbPool, fastUuidV7, migrateDatabase } from "@gateway/db";
-import type { SettlementCurrency } from "@gateway/kernel";
+import {
+  perMillionRateToAtomRational,
+  perUnitRateToAtomRational,
+  type PricingSpec,
+  type Rational,
+  type SettlementCurrency,
+} from "@gateway/kernel";
 import type { SQL } from "bun";
 import { once } from "node:events";
 import { appendFile, mkdtemp, rm } from "node:fs/promises";
@@ -33,6 +41,89 @@ export async function seedBillingPlan(
   const planId = fastUuidV7();
   await db`INSERT INTO public.plans (id, code, name, currency, billing_cycle, price_fiat_cents, price_fiat_currency, allowance_atoms, reset_interval) VALUES (${planId}::uuid, ${`plan-${planId.slice(-8)}`}, 'Pro', ${currency}, 'MONTHLY', 2000, 'USD', ${allowanceAtoms.toString()}::bigint, 'MONTHLY')`;
   return planId;
+}
+
+export async function seedModelPriceVersions(
+  db: SQL,
+  opts: {
+    modelId: string;
+    supplierRatesUsd: ModelPricingRates;
+    customerRatesUsd: ModelPricingRates;
+    customerRatesPoints?: ModelPricingRates | null | undefined;
+    contextWindow?: number | undefined;
+    maxOutputTokens?: number | undefined;
+  },
+): Promise<void> {
+  const ctxCeil = String(opts.contextWindow ?? 128_000);
+  const outCeil = String(opts.maxOutputTokens ?? 16_384);
+  const insertOne = async (
+    side: "SUPPLIER" | "CUSTOMER",
+    currency: "USD" | "POINTS",
+    src: ModelPricingRates,
+  ) => {
+    const rates: Partial<Record<Dimension, Rational>> = {};
+    const ceilings: Partial<Record<Dimension, string>> = {};
+    const spec: PricingSpec = {};
+    if (src.input !== undefined) {
+      rates.input_tokens = perMillionRateToAtomRational(src.input, currency);
+      ceilings.input_tokens = ctxCeil;
+    }
+    if (src.output !== undefined) {
+      rates.output_tokens = perMillionRateToAtomRational(src.output, currency);
+      ceilings.output_tokens = outCeil;
+    }
+    if (src.cache_read !== undefined) {
+      rates.cached_input_tokens = perMillionRateToAtomRational(src.cache_read, currency);
+      ceilings.cached_input_tokens = ctxCeil;
+    }
+    if (src.cache_write_5m !== undefined) {
+      rates.cache_write_5m_tokens = perMillionRateToAtomRational(src.cache_write_5m, currency);
+      ceilings.cache_write_5m_tokens = ctxCeil;
+    }
+    if (src.cache_write_1h !== undefined) {
+      rates.cache_write_1h_tokens = perMillionRateToAtomRational(src.cache_write_1h, currency);
+      ceilings.cache_write_1h_tokens = ctxCeil;
+    }
+    if (src.image !== undefined) {
+      rates.images = perUnitRateToAtomRational(src.image, currency);
+      ceilings.images = "10";
+    }
+    if (src.reasoning !== undefined) {
+      spec.reasoning_rate = perMillionRateToAtomRational(src.reasoning, currency);
+      ceilings.output_tokens = outCeil;
+    }
+    const digest = new Bun.CryptoHasher("sha256")
+      .update(
+        `${opts.modelId}:${side}:${currency}:${JSON.stringify(rates)}:${JSON.stringify(spec)}`,
+      )
+      .digest("hex");
+    await db`
+      INSERT INTO public.price_versions (
+        id, model_id, operation, side, currency, basis, rates, ceilings, pricing_spec,
+        version, effective_from, source, source_digest
+      )
+      VALUES (
+        ${fastUuidV7()}::uuid,
+        ${opts.modelId}::uuid,
+        '*',
+        ${side},
+        ${currency},
+        'PROVIDER_USAGE',
+        ${db.json(rates)},
+        ${db.json(ceilings)},
+        ${db.json(spec)},
+        1,
+        now() - INTERVAL '1 hour',
+        'MANUAL',
+        ${digest}
+      )
+    `;
+  };
+  await insertOne("SUPPLIER", "USD", opts.supplierRatesUsd);
+  await insertOne("CUSTOMER", "USD", opts.customerRatesUsd);
+  if (opts.customerRatesPoints) {
+    await insertOne("CUSTOMER", "POINTS", opts.customerRatesPoints);
+  }
 }
 
 const PG_BIN = process.env.PG_TOOLS_DIRECTORY ?? "/opt/homebrew/opt/postgresql@17/bin";

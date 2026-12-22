@@ -11,12 +11,13 @@ import {
   resolveChannelProvider,
 } from "@gateway/providers";
 import { createTransport, Lifecycle, verifier, VertexTokens } from "@gateway/runtime";
+import { compileRatingPlan, DEFAULT_CURRENCY_DECIMALS } from "@gateway/kernel";
 import type { SQL } from "bun";
 import type { ApiKeyCache, AuthenticatedApiKey } from "../auth.ts";
 import { loadGatewayConfig } from "../config.ts";
 import type { GatewayDeps } from "../inference/types.ts";
 import { createGatewayMetrics } from "../metrics.ts";
-import type { CatalogPricingRecord } from "../pricing.ts";
+import { backfillCardCeilings, type ModelPricingMeta } from "../pricing.ts";
 import { GatewayRouter } from "../routing.ts";
 import type {
   CatalogChannel,
@@ -61,15 +62,47 @@ export function makeGatewayUnitFixture(opts: {
     maxOutputTokens: 4_096,
     enabled: true,
   };
-  const pricing: CatalogPricingRecord = {
-    id: "01960000-0000-7000-8000-000000000002",
+  const pricingPlan = compileRatingPlan({
+    rateCards: [
+      backfillCardCeilings(
+        {
+          id: "01960000-0000-7000-8000-000000000002",
+          side: "SUPPLIER",
+          currency: "USD",
+          basis: "PROVIDER_USAGE",
+          model: model.publicId,
+          operation: "*",
+          rates: {
+            input_tokens: { numerator: "1000", denominator: "1" },
+            output_tokens: { numerator: "2000", denominator: "1" },
+          },
+          ceilings: {},
+        },
+        model,
+      ),
+      backfillCardCeilings(
+        {
+          id: "01960000-0000-7000-8000-000000000003",
+          side: "CUSTOMER",
+          currency: "USD",
+          basis: "PROVIDER_USAGE",
+          model: model.publicId,
+          operation: "*",
+          rates: {
+            input_tokens: { numerator: "2000", denominator: "1" },
+            output_tokens: { numerator: "4000", denominator: "1" },
+          },
+          ceilings: {},
+        },
+        model,
+      ),
+    ],
+    currencyDecimals: DEFAULT_CURRENCY_DECIMALS,
+  });
+  const pricingMeta: ModelPricingMeta = {
     modelId: model.id,
-    version: 1,
-    effectiveFrom: "2026-01-01T00:00:00.000Z",
-    supplierRatesUsd: { input: "1.00", output: "2.00" },
-    customerRatesUsd: { input: "2.00", output: "4.00" },
-    customerRatesPoints: null,
-    source: "MANUAL",
+    rateCardIds: ["01960000-0000-7000-8000-000000000002", "01960000-0000-7000-8000-000000000003"],
+    sourceDigests: ["a".repeat(64), "b".repeat(64)],
   };
 
   const makeRoute = (id: string, chId: string, name: string, baseUrl: string, priority: number) => {
@@ -157,12 +190,16 @@ export function makeGatewayUnitFixture(opts: {
     modelsById: new Map([[model.id, model]]),
     channelsById,
     routesByModelId: new Map([[model.id, routes]]),
-    pricingByModelId: new Map([[model.id, pricing]]),
+    pricingPlan,
+    currencyDecimals: DEFAULT_CURRENCY_DECIMALS,
+    pricingMetaByModelId: new Map([[model.id, pricingMeta]]),
   };
 
   const apiKeyRecord: AuthenticatedApiKey = {
     id: "01960000-0000-7000-8000-000000000031",
     organizationId: "01960000-0000-7000-8000-000000000041",
+    memberUserId: null,
+    customerGroupId: null,
     keyHash: TEST_KEY_HASH,
     keyPrefix: "sk-test-",
     name: "rem-key",
@@ -257,6 +294,7 @@ export function makeGatewayUnitFixture(opts: {
     piiGuard: createPiiGuard({ mode: config.piiGuardMode }),
     moderationWebhook,
     config,
+    nowMs: () => Date.now(),
   };
 
   return {

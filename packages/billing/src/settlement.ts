@@ -58,7 +58,13 @@ async function settleChunkInTx(
 ): Promise<B.SettlementResult> {
   return db.begin("isolation level read committed", async (tx) => {
     for (const i of chunk)
-      if (i.customerCostAtoms < 0n || (i.supplierCostUsdAtoms ?? 0n) < 0n || (i.latencyMs ?? 0) < 0)
+      if (
+        i.customerCostAtoms < 0n ||
+        (i.supplierCostUsdAtoms ?? 0n) < 0n ||
+        (i.supplierCostAtoms ?? 0n) < 0n ||
+        (i.subsidyAtoms ?? 0n) < 0n ||
+        (i.latencyMs ?? 0) < 0
+      )
         throw new B.BillingError("INVALID_CHARGE", "Negative charge amount or latency");
     const sortedOrgIds = [...new Set(chunk.map((i) => i.organizationId))].sort(B.cmpAsc);
     const orgIdArr = uuids(tx, sortedOrgIds);
@@ -152,6 +158,10 @@ async function settleChunkInTx(
           });
       }
       const chargeId = it.id ?? fastUuidV7();
+      const supplierCurrency = it.supplierCurrency ?? "USD";
+      const supplierCostUsdAtoms = it.supplierCostUsdAtoms ?? 0n;
+      const supplierCostAtoms =
+        it.supplierCostAtoms ?? (supplierCurrency === "USD" ? supplierCostUsdAtoms : 0n);
       chargeRows.push({
         id: chargeId,
         request_id: it.requestId,
@@ -175,8 +185,14 @@ async function settleChunkInTx(
         sub_deducted_atoms: `${subDed}`,
         grant_deducted_atoms: `${grantDed}`,
         cash_deducted_atoms: `${cashDed}`,
-        supplier_cost_usd_atoms: z(it.supplierCostUsdAtoms),
+        supplier_currency: supplierCurrency,
+        supplier_cost_atoms: `${supplierCostAtoms}`,
+        supplier_cost_usd_atoms: `${supplierCostUsdAtoms}`,
+        subsidy_atoms: z(it.subsidyAtoms),
         fx_rate_snapshot: it.fxRateSnapshot ?? null,
+        pricing_snapshot: it.pricingSnapshot ?? null,
+        member_user_id: it.memberUserId ?? null,
+        response_id: it.responseId ?? null,
         latency_ms: Math.trunc(it.latencyMs ?? 0),
         ttft_ms: it.ttftMs !== null && it.ttftMs !== undefined ? Math.trunc(it.ttftMs) : null,
         error_code: it.errorCode ?? null,

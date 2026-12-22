@@ -5,7 +5,7 @@ import { fastUuidV7 } from "@gateway/db";
 import type { SettlementCurrency } from "@gateway/kernel";
 import type { SQL } from "bun";
 import { assertSafeUrl } from "./adapters/http.ts";
-import { fiatCentsToCreditAtoms, readCommerceSettings } from "./currency.ts";
+import { fiatCentsToCreditAtomsWithFx } from "./currency.ts";
 import * as L from "./db-locks.ts";
 import * as P from "./types.ts";
 import { failPayment as fail } from "./types.ts";
@@ -51,7 +51,7 @@ type ExecOpts = P.PR<"oid" | "eoid", string | undefined> & {
 };
 type UrlP = P.PR<"returnUrl" | "cancelUrl" | "notifyUrl", string>;
 
-export const ORDER_SELECT_ISO = `id, organization_id, kind, plan_id, provider, external_id, fiat_currency, fiat_amount_cents, credit_currency, credit_atoms::text, bonus_atoms::text, refunded_fiat_cents, refunded_credit_atoms::text, status, checkout_url, to_char(paid_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS paid_at, to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS created_at`;
+export const ORDER_SELECT_ISO = `id, organization_id, kind, plan_id, provider, external_id, fiat_currency, fiat_amount_cents, credit_currency, credit_atoms::text, bonus_atoms::text, fx_rate_version_id, fx_rate_snapshot, refunded_fiat_cents, refunded_credit_atoms::text, status, checkout_url, to_char(paid_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS paid_at, to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS created_at`;
 const REF_COLS = `id, payment_order_id, external_refund_id, kind, fiat_cents, credit_atoms::text, bonus_clawback_atoms::text, status`;
 const PROBE_SQL = `SELECT o.id, o.organization_id, array_agg(DISTINCT r.referrer_org_id) FILTER (WHERE r.referrer_org_id IS NOT NULL) AS refs FROM public.payment_orders o LEFT JOIN public.referral_rewards r ON r.trigger_id = o.id::text AND r.trigger_type IN ('FIRST_TOPUP', 'TOPUP')`;
 const [bi, dlt] = [L.toBigInt, L.applyWalletDeltaInTx];
@@ -105,8 +105,12 @@ async function persistCheckout(
   cur: SettlementCurrency,
   credit: bigint,
   bonus: bigint,
+  fx: { fxRateVersionId: string | null; fxRateSnapshot: string | null } = {
+    fxRateVersionId: null,
+    fxRateSnapshot: null,
+  },
 ) {
-  await db`INSERT INTO public.payment_orders (id, organization_id, kind, plan_id, provider, fiat_currency, fiat_amount_cents, credit_currency, credit_atoms, bonus_atoms, status) VALUES (${c.orderId}::uuid, ${c.organizationId}::uuid, ${c.kind}, ${planId}::uuid, ${ad.provider}, ${c.fiatCurrency}, ${c.fiatAmountCents}, ${cur}, ${`${credit}`}::bigint, ${`${bonus}`}::bigint, 'PENDING')`;
+  await db`INSERT INTO public.payment_orders (id, organization_id, kind, plan_id, provider, fiat_currency, fiat_amount_cents, credit_currency, credit_atoms, bonus_atoms, fx_rate_version_id, fx_rate_snapshot, status) VALUES (${c.orderId}::uuid, ${c.organizationId}::uuid, ${c.kind}, ${planId}::uuid, ${ad.provider}, ${c.fiatCurrency}, ${c.fiatAmountCents}, ${cur}, ${`${credit}`}::bigint, ${`${bonus}`}::bigint, ${fx.fxRateVersionId}::uuid, ${fx.fxRateSnapshot}, 'PENDING')`;
   try {
     const out = await ad.createCheckout(c);
     assertSafeUrl(out.checkoutUrl, true);
@@ -135,13 +139,15 @@ export async function createTopupOrder(db: SQL, ad: P.PaymentAdapter, i: CreateT
   const bonus = i.bonusAtoms ?? 0n;
   if (bonus < 0n) fail("INVALID_AMOUNT", "bonusAtoms must be nonnegative");
   const org = await loadActiveOrg(db, i.organizationId, i);
-  const cfg = await readCommerceSettings(db);
-  const credit = fiatCentsToCreditAtoms(
-    i.fiatCurrency,
-    i.fiatAmountCents,
-    org.settlement_currency,
-    cfg,
-  );
+  const {
+    creditAtoms: credit,
+    fxRateVersionId,
+    fxRateSnapshot,
+  } = await fiatCentsToCreditAtomsWithFx(db, {
+    fiatCurrency: i.fiatCurrency,
+    fiatAmountCents: i.fiatAmountCents,
+    creditCurrency: org.settlement_currency,
+  });
   if (credit <= 0n) fail("INVALID_AMOUNT", "Computed credit_atoms must be positive");
   L.assertLuaSafe(credit, "creditAtoms");
   L.assertLuaSafe(bonus, "bonusAtoms");
@@ -151,7 +157,10 @@ export async function createTopupOrder(db: SQL, ad: P.PaymentAdapter, i: CreateT
     kind: "TOPUP",
     description: i.description ?? `Wallet Top-up (${org.settlement_currency})`,
   };
-  return persistCheckout(db, ad, c, null, org.settlement_currency, credit, bonus);
+  return persistCheckout(db, ad, c, null, org.settlement_currency, credit, bonus, {
+    fxRateVersionId,
+    fxRateSnapshot,
+  });
 }
 
 export type CreateSubscriptionOrderParams = UrlP & P.R<"organizationId" | "planId", string>;

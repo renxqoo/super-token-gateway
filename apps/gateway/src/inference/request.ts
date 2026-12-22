@@ -1,14 +1,22 @@
 import {
   estimateRequestTokens,
   explicitThinkingMinOutputTokens,
+  inspectMeteredRequestSignals,
   isMultipartOperation,
   parseClientJson,
+  requestCharacters,
   resolveOutputReservationBounds,
   transformRequestTexts,
 } from "@gateway/ai";
-import { isConversationalOperation, object, type Operation } from "@gateway/ai/values";
+import {
+  isConversationalOperation,
+  isImageOperation,
+  object,
+  type Operation,
+} from "@gateway/ai/values";
 import { GatewayError, readBounded } from "@gateway/contracts";
 import { fastUuidV7 } from "@gateway/db";
+import type { SnapshotReservationMeasurement } from "@gateway/kernel";
 import type { AuthenticatedApiKey } from "../auth.ts";
 import { parseRoutingExtensions } from "../routing.ts";
 import type { GatewaySnapshot } from "../snapshot.ts";
@@ -230,6 +238,16 @@ export async function decodeInferenceRequest(
       ? resolveOutputReservationBounds(clientBody, operation, model.maxOutputTokens)
       : { outputBound: 0 };
   const requiredOutputTokens = explicitThinkingMinOutputTokens(operation, clientBody);
+  const signals = inspectMeteredRequestSignals(clientBody, operation);
+  const rawChars = requestCharacters(operation, clientBody);
+  const inputCharacters = rawChars !== undefined ? String(rawChars) : undefined;
+  const reservationMeasurement = buildReservationMeasurement({
+    operation,
+    clientBody,
+    estimatedInputTokens,
+    inputCharacters,
+    signals,
+  });
 
   return {
     requestId,
@@ -243,8 +261,66 @@ export async function decodeInferenceRequest(
     estimatedInputTokens,
     requestedOutputBound,
     requiredOutputTokens,
+    ...(inputCharacters !== undefined ? { inputCharacters } : {}),
+    ...(signals.serviceTier !== undefined ? { serviceTier: signals.serviceTier } : {}),
+    ...(signals.attrs !== undefined ? { pricingAttrs: signals.attrs } : {}),
+    reservationMeasurement,
     startedAtMs,
   };
+}
+
+function parsePositiveDecimal(raw: unknown): string | undefined {
+  if (typeof raw === "number" && Number.isFinite(raw) && raw > 0) return String(raw);
+  if (typeof raw === "string") {
+    const trimmed = raw.trim();
+    if (/^(?:0|[1-9][0-9]*)(?:\.[0-9]+)?$/.test(trimmed) && Number(trimmed) > 0) return trimmed;
+  }
+  return undefined;
+}
+
+function buildReservationMeasurement(input: {
+  readonly operation: Operation;
+  readonly clientBody: Record<string, unknown>;
+  readonly estimatedInputTokens: number;
+  readonly inputCharacters: string | undefined;
+  readonly signals: ReturnType<typeof inspectMeteredRequestSignals>;
+}): SnapshotReservationMeasurement {
+  const { operation, clientBody, estimatedInputTokens, inputCharacters, signals } = input;
+  const measurement: SnapshotReservationMeasurement = {};
+  if (
+    isConversationalOperation(operation) ||
+    operation === "completions" ||
+    operation === "embeddings" ||
+    operation === "rerank" ||
+    operation === "moderations"
+  ) {
+    measurement.estimatedInputTokens = Math.max(1, estimatedInputTokens);
+  }
+  if (inputCharacters !== undefined) {
+    measurement.inputCharacters = inputCharacters;
+  }
+  if (isImageOperation(operation)) {
+    const rawN = Number(clientBody.n ?? 1);
+    measurement.images = Number.isSafeInteger(rawN) && rawN >= 1 ? rawN : 1;
+  }
+  if (operation === "videos") {
+    const videoSeconds = parsePositiveDecimal(clientBody.seconds ?? clientBody.duration);
+    if (videoSeconds !== undefined) {
+      measurement.durationSeconds = { video_seconds: videoSeconds };
+    }
+  }
+  if (signals.hostedTools.size > 0) {
+    measurement.authorizedHostedTools = signals.hostedTools;
+  }
+  if (signals.hostedToolLimits) {
+    if (Object.keys(signals.hostedToolLimits.perDimension).length > 0) {
+      measurement.maxToolCalls = signals.hostedToolLimits.perDimension;
+    }
+    if (signals.hostedToolLimits.total !== undefined) {
+      measurement.maxTotalToolCalls = signals.hostedToolLimits.total;
+    }
+  }
+  return measurement;
 }
 
 export async function decodeCountTokensRequest(input: {

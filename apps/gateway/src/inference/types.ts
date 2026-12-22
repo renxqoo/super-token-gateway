@@ -1,12 +1,12 @@
-import type { Operation, Usage } from "@gateway/ai/values";
+import type { AttrValue, Operation, Usage } from "@gateway/ai/values";
 import type { HoldLease, QuotaGuard, SettlementBatcher } from "@gateway/billing";
+import type { CompiledSnapshot, SnapshotReservationMeasurement } from "@gateway/kernel";
 import type { ModerationWebhookClient, PiiGuard } from "@gateway/providers";
 import type { createTransport, Lifecycle, VertexTokens } from "@gateway/runtime";
 import type { SQL } from "bun";
 import type { ApiKeyCache, AuthenticatedApiKey } from "../auth.ts";
 import type { GatewayConfig } from "../config.ts";
 import type { GatewayMetrics } from "../metrics.ts";
-import type { CompiledRateBundle } from "../pricing.ts";
 import type { DispatchCandidate, GatewayRouter, ParsedRoutingRequest } from "../routing.ts";
 import type { CatalogModel, GatewaySnapshot, SnapshotStore } from "../snapshot.ts";
 
@@ -26,6 +26,7 @@ export type GatewayDeps = {
   readonly piiGuard: PiiGuard;
   readonly moderationWebhook: ModerationWebhookClient | null;
   readonly config: GatewayConfig;
+  readonly nowMs: () => number;
 };
 
 export type DecodedInferenceRequest = {
@@ -40,14 +41,20 @@ export type DecodedInferenceRequest = {
   readonly estimatedInputTokens: number;
   readonly requestedOutputBound: number;
   readonly requiredOutputTokens: number;
+  readonly inputCharacters?: string | undefined;
+  readonly serviceTier?: string | undefined;
+  readonly pricingAttrs?: Record<string, AttrValue> | undefined;
+  readonly reservationMeasurement: SnapshotReservationMeasurement;
   readonly startedAtMs: number;
 };
 
 export type AdmittedRequest = {
   readonly lease: HoldLease;
+  readonly admittedAtMs: number;
+  readonly admittedAtIso: string;
   readonly effectiveOutputBound: number;
   readonly maxEstAtoms: bigint;
-  readonly customerBundle: CompiledRateBundle | null;
+  readonly customerSnapshotsByModelId: ReadonlyMap<string, CompiledSnapshot | null>;
   readonly admittedModelIds: ReadonlySet<string>;
   readonly stopRenew: () => void;
 };
@@ -81,6 +88,7 @@ export type SettleSuccessInput = {
   readonly usage: Usage;
   readonly latencyMs: number;
   readonly ttftMs?: number | null | undefined;
+  readonly responseId?: string | null | undefined;
 };
 
 export type FailureReleaseInput = {

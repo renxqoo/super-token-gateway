@@ -4,7 +4,7 @@ import type { RedeemCodeView, ReferralRewardView } from "@gateway/contracts";
 import type { ReferralTriggerType } from "@gateway/db";
 import type { SettlementCurrency } from "@gateway/kernel";
 import type { SQL } from "bun";
-import { convertReferralRewardAtoms, readCommerceSettings } from "./currency.ts";
+import { convertReferralRewardAtomsWithFx, readCommerceSettings } from "./currency.ts";
 import * as L from "./db-locks.ts";
 import * as P from "./types.ts";
 import { failPayment as fail } from "./types.ts";
@@ -207,13 +207,13 @@ export async function triggerReferralReward(
         );
       const cfg = await readCommerceSettings(tx);
       const rate = i.rateBpsOverride ?? cfg.referralRateBps;
-      const rew = convertReferralRewardAtoms(
-        i.baseAtoms,
-        i.sourceCurrency ?? ew.currency,
-        rw.currency,
-        rate,
-        cfg.pointsPerUsd,
-      );
+      const rew = await convertReferralRewardAtomsWithFx(tx, {
+        baseAtoms: i.baseAtoms,
+        srcCur: i.sourceCurrency ?? ew.currency,
+        dstCur: rw.currency,
+        rateBps: rate,
+        pointsPerUsd: cfg.pointsPerUsd,
+      });
       if (rew <= 0n) return mk(false, null, null, rw.currency, 0n, []);
       const { rewardId, walletGrantId } = await creditReferralRewardInTx(
         tx,

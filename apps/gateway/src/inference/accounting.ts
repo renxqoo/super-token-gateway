@@ -1,9 +1,13 @@
 import type { Usage } from "@gateway/ai/values";
 import { BillingError, type SettlementItem, type SettlementItemResult } from "@gateway/billing";
+import type { CompiledSnapshot } from "@gateway/kernel";
 import {
-  computeBundleCostAtoms,
-  getCustomerRateBundle,
-  getSupplierRateBundle,
+  buildPricingSnapshotSummary,
+  evaluateSnapshotCost,
+  evaluateSupplierCost,
+  formatFxNumericSnapshot,
+  resolveCustomerPricingSnapshot,
+  resolveSupplierPricingSnapshot,
 } from "../pricing.ts";
 import type { DispatchCandidate } from "../routing.ts";
 import type {
@@ -63,12 +67,27 @@ export function createRequestAccounting(deps: GatewayDeps, ctx: RequestContext):
   const { apiKey, snapshot, decoded, primaryModel, admitted } = ctx;
   let finalized = false;
 
+  const getCustomerSnapshot = (candidate: DispatchCandidate): CompiledSnapshot | null => {
+    if (admitted.customerSnapshotsByModelId.has(candidate.model.id)) {
+      return admitted.customerSnapshotsByModelId.get(candidate.model.id) ?? null;
+    }
+    return resolveCustomerPricingSnapshot({
+      plan: snapshot.pricingPlan,
+      modelPublicId: candidate.model.publicId,
+      operation: decoded.operation,
+      currency: apiKey.orgSettlementCurrency,
+      ratedAtIso: admitted.admittedAtIso,
+      organizationId: apiKey.organizationId,
+      customerGroupId: apiKey.customerGroupId,
+      serviceTier: decoded.serviceTier,
+      attrs: decoded.pricingAttrs,
+    });
+  };
+
   const resolveCustomerCost = (candidate: DispatchCandidate, usage: Usage): bigint => {
-    const pricing = candidate.pricing ?? snapshot.pricingByModelId.get(candidate.model.id);
-    const customerBundle = pricing
-      ? getCustomerRateBundle(pricing, apiKey.orgSettlementCurrency, snapshot.settings.pointsPerUsd)
-      : admitted.customerBundle;
-    return customerBundle ? computeBundleCostAtoms(usage, customerBundle) : 0n;
+    const customerSnap = getCustomerSnapshot(candidate);
+    if (!customerSnap) return 0n;
+    return evaluateSnapshotCost(customerSnap, usage, decoded.inputCharacters).total_atoms;
   };
 
   return {
@@ -98,16 +117,39 @@ export function createRequestAccounting(deps: GatewayDeps, ctx: RequestContext):
       let timedOut = false;
       let metricRecorded = false;
       try {
-        const pricing =
-          input.candidate.pricing ?? snapshot.pricingByModelId.get(input.candidate.model.id);
-        const supplierBundle = pricing
-          ? getSupplierRateBundle(pricing, input.candidate.route.channel.costMultiplierBps)
+        const customerSnap = getCustomerSnapshot(input.candidate);
+        const customerBreakdown = customerSnap
+          ? evaluateSnapshotCost(customerSnap, input.usage, decoded.inputCharacters)
           : null;
+        const customerCostAtoms = customerBreakdown ? customerBreakdown.total_atoms : 0n;
 
-        const customerCostAtoms = resolveCustomerCost(input.candidate, input.usage);
-        const supplierCostUsdAtoms = supplierBundle
-          ? computeBundleCostAtoms(input.usage, supplierBundle)
-          : 0n;
+        const supplierSnap = resolveSupplierPricingSnapshot({
+          plan: snapshot.pricingPlan,
+          modelPublicId: input.candidate.model.publicId,
+          operation: decoded.operation,
+          ratedAtIso: admitted.admittedAtIso,
+          channelId: input.candidate.route.channelId,
+          serviceTier: decoded.serviceTier,
+          attrs: decoded.pricingAttrs,
+        });
+        const supplierEval = supplierSnap
+          ? evaluateSupplierCost({
+              plan: snapshot.pricingPlan,
+              supplierSnapshot: supplierSnap,
+              usage: input.usage,
+              costMultiplierBps: input.candidate.route.channel.costMultiplierBps,
+              ratedAtMs: admitted.admittedAtMs,
+              currencyDecimals: snapshot.currencyDecimals,
+              inputCharacters: decoded.inputCharacters,
+            })
+          : { supplierCurrency: "USD", supplierCostAtoms: 0n, supplierCostUsdAtoms: 0n };
+
+        const pricingSnapshot = buildPricingSnapshotSummary(
+          customerSnap,
+          supplierSnap,
+          customerBreakdown,
+        );
+        const fxRateSnapshot = formatFxNumericSnapshot(customerSnap?.snapshot.fx_rate ?? null);
 
         const cacheWrite5m =
           input.usage.cache_write_5m_tokens !== undefined
@@ -121,6 +163,7 @@ export function createRequestAccounting(deps: GatewayDeps, ctx: RequestContext):
           requestId: decoded.requestId,
           organizationId: apiKey.organizationId,
           apiKeyId: apiKey.id,
+          memberUserId: apiKey.memberUserId,
           spendWindowKey: admitted.lease.spendWindowKey,
           modelId: input.candidate.model.id,
           channelId: input.candidate.route.channelId,
@@ -136,11 +179,13 @@ export function createRequestAccounting(deps: GatewayDeps, ctx: RequestContext):
           mediaUnits: extractMediaUnits(input.usage),
           customerCurrency: apiKey.orgSettlementCurrency,
           customerCostAtoms,
-          supplierCostUsdAtoms,
-          fxRateSnapshot:
-            apiKey.orgSettlementCurrency === "POINTS"
-              ? snapshot.settings.pointsPerUsd.toString()
-              : "1",
+          supplierCurrency: supplierEval.supplierCurrency,
+          supplierCostAtoms: supplierEval.supplierCostAtoms,
+          supplierCostUsdAtoms: supplierEval.supplierCostUsdAtoms,
+          subsidyAtoms: 0n,
+          fxRateSnapshot,
+          pricingSnapshot,
+          responseId: input.responseId ?? null,
           latencyMs: Math.max(0, Math.trunc(input.latencyMs)),
           ttftMs:
             input.ttftMs !== undefined && input.ttftMs !== null
@@ -164,7 +209,11 @@ export function createRequestAccounting(deps: GatewayDeps, ctx: RequestContext):
             503,
           );
         }
-        return { result, customerCostAtoms, supplierCostUsdAtoms };
+        return {
+          result,
+          customerCostAtoms,
+          supplierCostUsdAtoms: supplierEval.supplierCostUsdAtoms,
+        };
       } catch (error) {
         if (!metricRecorded) deps.metrics.recordSettlementBatch(false);
         if (!timedOut) {
@@ -191,10 +240,12 @@ export function createRequestAccounting(deps: GatewayDeps, ctx: RequestContext):
         const shouldLogRow =
           input.recordErrorCharge === true || deps.config.requestLogMode === "all";
         if (shouldLogRow) {
+          const customerSnap = input.candidate ? getCustomerSnapshot(input.candidate) : null;
           const item: SettlementItem = {
             requestId: decoded.requestId,
             organizationId: apiKey.organizationId,
             apiKeyId: apiKey.id,
+            memberUserId: apiKey.memberUserId,
             spendWindowKey: admitted.lease.spendWindowKey,
             modelId: input.candidate?.model.id ?? primaryModel.id,
             channelId: input.candidate?.route.channelId ?? null,
@@ -203,11 +254,12 @@ export function createRequestAccounting(deps: GatewayDeps, ctx: RequestContext):
             status: "ERROR",
             customerCurrency: apiKey.orgSettlementCurrency,
             customerCostAtoms: 0n,
+            supplierCurrency: "USD",
+            supplierCostAtoms: 0n,
             supplierCostUsdAtoms: 0n,
-            fxRateSnapshot:
-              apiKey.orgSettlementCurrency === "POINTS"
-                ? snapshot.settings.pointsPerUsd.toString()
-                : "1",
+            subsidyAtoms: 0n,
+            fxRateSnapshot: formatFxNumericSnapshot(customerSnap?.snapshot.fx_rate ?? null),
+            pricingSnapshot: null,
             latencyMs: Math.max(0, Math.trunc(input.latencyMs)),
             errorCode: input.errorCode,
           };

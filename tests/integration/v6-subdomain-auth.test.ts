@@ -20,7 +20,7 @@ import {
 } from "../../apps/gateway/src/index.ts";
 import { createMockApp } from "../../apps/mock-providers/src/app.ts";
 import { registerSubdomainAuthR2Tests } from "./v6-subdomain-r2-cases.ts";
-import { startIsolatedPgRedis, waitFor } from "./v6-test-infra.ts";
+import { seedModelPriceVersions, startIsolatedPgRedis, waitFor } from "./v6-test-infra.ts";
 
 const ENCRYPTION_KEYS_RAW = "v1:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 const KEY_PEPPER = "v6-subdomain-auth-pepper";
@@ -214,7 +214,11 @@ beforeAll(async () => {
   await db`INSERT INTO public.channel_keys (id, channel_id, label, encrypted_secret, secret_hint) VALUES (${channelKeyId}::uuid, ${channelId}::uuid, 'primary', ${encryptWithKeyring("sk-upstream-mock", keyring, `channel_key:${channelId}:${channelKeyId}`)}, 'sk-u***mock')`;
   await db`INSERT INTO public.models (id, public_id, display_name, provider_family, capabilities) VALUES (${modelId}::uuid, 'gpt-4o-mini', 'GPT-4o Mini', 'openai', ARRAY['text']::text[])`;
   await db`INSERT INTO public.model_routes (model_id, channel_id, upstream_model_id) VALUES (${modelId}::uuid, ${channelId}::uuid, 'gpt-4o-mini')`;
-  await db`INSERT INTO public.pricing_catalog (model_id, version, supplier_rates_usd, customer_rates_usd) VALUES (${modelId}::uuid, 1, '{"input":"0.15","output":"0.6"}'::jsonb, '{"input":"0.2","output":"0.8"}'::jsonb)`;
+  await seedModelPriceVersions(db, {
+    modelId,
+    supplierRatesUsd: { input: "0.15", output: "0.6" },
+    customerRatesUsd: { input: "0.2", output: "0.8" },
+  });
 
   gateway = createGatewayApp({
     db,

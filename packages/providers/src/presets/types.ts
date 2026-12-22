@@ -38,6 +38,7 @@ export const OPENAI_CHAT_ENDPOINTS: DeclarativeProviderConfig["endpoints"] = {
 export const OPENAI_STANDARD_ENDPOINTS: DeclarativeProviderConfig["endpoints"] = {
   ...OPENAI_CHAT_ENDPOINTS,
   responses: { path: "/v1/responses" },
+  videos: { path: "/v1/videos" },
 };
 
 export const MAX_COMPLETION_TO_MAX_TOKENS_TRANSFORMS: BodyTransformRule[] = [

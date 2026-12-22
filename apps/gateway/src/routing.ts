@@ -1,7 +1,8 @@
 import { copyExact, defaultReasoningFields } from "@gateway/ai";
 import { optionalObject, type Operation } from "@gateway/ai/values";
+import type { CompiledRatingPlan, CurrencyDecimalsMap } from "@gateway/kernel";
 import type { RoutingStrategy } from "./config.ts";
-import { getSupplierRateBundle, type CatalogPricingRecord } from "./pricing.ts";
+import { rankRouteSupplierCostUsdAtoms } from "./pricing.ts";
 import {
   getRouteMetadata,
   type CatalogChannel,
@@ -33,7 +34,6 @@ export type DispatchCandidate = {
   readonly model: CatalogModel;
   readonly route: CatalogModelRoute;
   readonly channelKey: CatalogChannelKey;
-  readonly pricing: CatalogPricingRecord | undefined;
 };
 
 type KeyHealthState = {
@@ -437,13 +437,16 @@ export class GatewayRouter {
   selectCandidatesForModel(input: {
     model: CatalogModel;
     routes: readonly CatalogModelRoute[];
-    pricing: CatalogPricingRecord | undefined;
+    pricingPlan?: CompiledRatingPlan | undefined;
+    currencyDecimals?: CurrencyDecimalsMap | undefined;
+    operation?: Operation | undefined;
     strategy: RoutingStrategy;
     providerPrefs: ProviderRoutingPreferences | undefined;
     nowMs?: number | undefined;
   }): DispatchCandidate[] {
     const nowMs = input.nowMs ?? this.now();
-    const { model, pricing, strategy, providerPrefs } = input;
+    const { model, pricingPlan, currencyDecimals, strategy, providerPrefs } = input;
+    const operation = input.operation ?? "chat";
 
     let eligible = input.routes.filter((route) => {
       if (
@@ -484,8 +487,17 @@ export class GatewayRouter {
     };
 
     const supplierCostRank = (route: CatalogModelRoute): bigint => {
-      if (!pricing) return BigInt(route.channel.costMultiplierBps);
-      return getSupplierRateBundle(pricing, route.channel.costMultiplierBps).unitCostRankAtoms;
+      if (!pricingPlan) return BigInt(route.channel.costMultiplierBps);
+      const ranked = rankRouteSupplierCostUsdAtoms({
+        plan: pricingPlan,
+        modelPublicId: model.publicId,
+        operation,
+        channelId: route.channelId,
+        costMultiplierBps: route.channel.costMultiplierBps,
+        ratedAtMs: nowMs,
+        currencyDecimals,
+      });
+      return ranked ?? BigInt(route.channel.costMultiplierBps);
     };
 
     eligible = [...eligible].sort((a, b) => {
@@ -518,7 +530,7 @@ export class GatewayRouter {
     for (const route of eligible) {
       const keys = this.selectHealthyKeys(route.channel, nowMs);
       for (const channelKey of keys) {
-        expanded.push({ model, route, channelKey, pricing });
+        expanded.push({ model, route, channelKey });
       }
     }
     return expanded;

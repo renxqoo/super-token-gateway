@@ -48,19 +48,61 @@ function mapRetryKind(retryKind: string): "rate_limit" | "auth_error" | "upstrea
   return "upstream_5xx";
 }
 
+function parseVideoSeconds(raw: unknown): string | undefined {
+  if (typeof raw === "number" && Number.isFinite(raw) && raw > 0) return String(raw);
+  if (typeof raw === "string") {
+    const trimmed = raw.trim();
+    if (/^(?:0|[1-9][0-9]*)(?:\.[0-9]+)?$/.test(trimmed) && Number(trimmed) > 0) return trimmed;
+  }
+  return undefined;
+}
+
+function videoDurationFields(
+  rawUsage: Usage | undefined,
+  rawJson: Record<string, unknown>,
+  clientBody: Record<string, unknown>,
+  isVideo: boolean,
+): Partial<Usage> {
+  if (!isVideo || rawUsage?.video_seconds !== undefined) return {};
+  const sec = parseVideoSeconds(rawJson.seconds ?? clientBody.seconds ?? clientBody.duration);
+  if (sec === undefined) return {};
+  const ms = Math.round(Number(sec) * 1000);
+  return {
+    video_seconds: sec,
+    ...(Number.isSafeInteger(ms) && ms > 0 ? { video_ms: String(ms) } : {}),
+  };
+}
+
 function buildFallbackUsage(
   rawUsage: Usage | undefined,
   estimatedInputTokens: number,
   rawJson: Record<string, unknown>,
+  clientBody: Record<string, unknown>,
   prepared: PreparedUpstreamRequest,
   imageCount: number | undefined,
+  isVideo: boolean,
 ): Usage {
-  if (rawUsage && (rawUsage.input_tokens !== undefined || rawUsage.output_tokens !== undefined)) {
+  const videoFields = videoDurationFields(rawUsage, rawJson, clientBody, isVideo);
+  if (
+    rawUsage &&
+    (rawUsage.input_tokens !== undefined ||
+      rawUsage.output_tokens !== undefined ||
+      rawUsage.video_seconds !== undefined ||
+      rawUsage.audio_seconds !== undefined ||
+      rawUsage.images !== undefined)
+  ) {
     return {
       ...rawUsage,
+      ...videoFields,
       ...(imageCount !== undefined && rawUsage.images === undefined
         ? { images: String(imageCount) }
         : {}),
+    };
+  }
+  if (videoFields.video_seconds !== undefined) {
+    return {
+      ...rawUsage,
+      ...videoFields,
     };
   }
   const protocol = prepared.upstreamProtocol;
@@ -168,6 +210,7 @@ export async function handleUnaryResponse(input: HandleUnaryInput): Promise<Atte
     const usage: Usage = {
       input_tokens: String(decoded.estimatedInputTokens),
       output_tokens: "0",
+      ...(decoded.inputCharacters !== undefined ? { characters: decoded.inputCharacters } : {}),
     };
     const settled = await accounting.settleSuccess({
       candidate,
@@ -183,6 +226,7 @@ export async function handleUnaryResponse(input: HandleUnaryInput): Promise<Atte
       "x-gateway-channel": candidate.route.channel.name,
       "x-gateway-cost-decimal": formatAtomsToDecimal(settled.customerCostAtoms, {
         currency: apiKey.orgSettlementCurrency,
+        decimalsMap: ctx.snapshot.currencyDecimals,
       }),
       "x-gateway-cost-currency": apiKey.orgSettlementCurrency,
     };
@@ -291,8 +335,10 @@ export async function handleUnaryResponse(input: HandleUnaryInput): Promise<Atte
     rawUsage,
     decoded.estimatedInputTokens,
     rawJson,
+    decoded.clientBody,
     prepared,
     imageCount,
+    decoded.operation === "videos",
   );
 
   let blockedStatus = 400;
@@ -355,11 +401,13 @@ export async function handleUnaryResponse(input: HandleUnaryInput): Promise<Atte
     }
   }
 
+  const responseId = typeof clientJson.id === "string" ? clientJson.id : null;
   const settled = await accounting.settleSuccess({
     candidate,
     usage,
     latencyMs,
     ttftMs: latencyMs,
+    responseId,
   });
   const outTokens = Number(usage.output_tokens ?? 0);
   deps.router.recordKeySuccess(candidate.channelKey.id);
@@ -372,6 +420,7 @@ export async function handleUnaryResponse(input: HandleUnaryInput): Promise<Atte
     "x-gateway-channel": candidate.route.channel.name,
     "x-gateway-cost-decimal": formatAtomsToDecimal(settled.customerCostAtoms, {
       currency: apiKey.orgSettlementCurrency,
+      decimalsMap: ctx.snapshot.currencyDecimals,
     }),
     "x-gateway-cost-currency": apiKey.orgSettlementCurrency,
   };

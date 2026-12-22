@@ -130,6 +130,8 @@ export const paymentOrderSchema = z
     credit_currency: settlementCurrencySchema,
     credit_atoms: atomsSchema,
     bonus_atoms: atomsSchema,
+    fx_rate_version_id: z.uuid().nullable().optional(),
+    fx_rate_snapshot: z.string().min(1).max(128).nullable().optional(),
     refunded_fiat_cents: z.number().int().min(0),
     refunded_credit_atoms: atomsSchema,
     status: paymentOrderStatusSchema,

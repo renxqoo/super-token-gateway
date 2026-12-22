@@ -1,5 +1,9 @@
 export { compileProviderBinding, type ProviderBinding } from "./binding.ts";
-export { explicitThinkingMinOutputTokens, resolveOutputReservationBounds } from "./metering.ts";
+export {
+  explicitThinkingMinOutputTokens,
+  inspectMeteredRequestSignals,
+  resolveOutputReservationBounds,
+} from "./metering.ts";
 export { isMultipartOperation, type PreparedUpstreamRequest } from "./payload.ts";
 export { readProviderTokenCount } from "./provider/token-count.ts";
 export { createProviderStream, type ProviderStream } from "./provider/stream.ts";

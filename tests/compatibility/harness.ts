@@ -16,7 +16,11 @@ import {
   type GatewayInstance,
 } from "../../apps/gateway/src/index.ts";
 import { createMockApp } from "../../apps/mock-providers/src/app.ts";
-import { startIsolatedPgRedis, waitFor } from "../integration/v6-test-infra.ts";
+import {
+  seedModelPriceVersions,
+  startIsolatedPgRedis,
+  waitFor,
+} from "../integration/v6-test-infra.ts";
 
 const ENCRYPTION_KEYS_RAW = "v1:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 const KEY_PEPPER = "v6-compatibility-pepper";
@@ -289,22 +293,14 @@ export async function createCompatibilityHarness(suiteName: string) {
         )
       `;
     }
-    await db`
-      INSERT INTO public.pricing_catalog (
-        id, model_id, version, effective_from,
-        supplier_rates_usd, customer_rates_usd, customer_rates_points, source
-      )
-      VALUES (
-        ${fastUuidV7()}::uuid,
-        ${modelId}::uuid,
-        1,
-        now() - INTERVAL '1 hour',
-        ${db.json(opts.supplierRatesUsd)},
-        ${db.json(opts.customerRatesUsd)},
-        ${opts.customerRatesPoints ? db.json(opts.customerRatesPoints) : null},
-        'MANUAL'
-      )
-    `;
+    await seedModelPriceVersions(db, {
+      modelId,
+      supplierRatesUsd: opts.supplierRatesUsd,
+      customerRatesUsd: opts.customerRatesUsd,
+      customerRatesPoints: opts.customerRatesPoints,
+      contextWindow: opts.contextWindow,
+      maxOutputTokens: opts.maxOutputTokens,
+    });
     return { modelId, publicId: opts.publicId };
   }
 

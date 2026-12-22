@@ -2,11 +2,13 @@ import type {
   ApiKeySpendWindow,
   PaymentProvider,
   PaymentRefundKind,
+  PricingSnapshotSummary,
   UsageChargeStatus,
   UsageRollupWatermark,
   WalletGrantSource,
 } from "@gateway/db";
 import {
+  type CurrencyCode,
   DomainError,
   MAX_LUA_SAFE_ATOMS,
   type SettlementCurrency,
@@ -268,13 +270,17 @@ export interface QuotaGuard {
 export type SettlementItem = R<"requestId" | "organizationId" | "modelId" | "operation", string> &
   PR<"id" | "createdAt", U<string>> &
   PR<"apiKeyId" | "spendWindowKey" | "channelId" | "channelKeyId", NU<string>> &
-  PR<"fxRateSnapshot" | "errorCode", NU<string>> &
+  PR<"fxRateSnapshot" | "errorCode" | "memberUserId" | "responseId", NU<string>> &
   PR<"inputTokens" | "outputTokens" | "cacheReadTokens" | "reasoningTokens", U<bigint>> &
   PR<"cacheWrite5mTokens" | "cacheWrite1hTokens" | "mediaUnits", U<bigint>> & {
     status: UsageChargeStatus;
     customerCurrency: SettlementCurrency;
     customerCostAtoms: bigint;
+    supplierCurrency?: U<CurrencyCode>;
+    supplierCostAtoms?: U<bigint>;
     supplierCostUsdAtoms?: U<bigint>;
+    subsidyAtoms?: U<bigint>;
+    pricingSnapshot?: NU<PricingSnapshotSummary>;
     latencyMs?: U<number>;
     ttftMs?: NU<number>;
   };
@@ -335,6 +341,17 @@ export type RefundOrChargebackOrderInput = R<"paymentOrderId" | "externalRefundI
   fiatCents: number;
   creditAtoms: bigint;
   idempotencyKey?: U<string>;
+};
+export type SwitchOrganizationCurrencyInput = {
+  organizationId: string;
+  newCurrency: SettlementCurrency;
+};
+export type SwitchOrganizationCurrencyResult = {
+  organizationId: string;
+  previousCurrency: SettlementCurrency;
+  newCurrency: SettlementCurrency;
+  changed: boolean;
+  snapshot: HydratedOrgBalance;
 };
 export type RollupRefreshResult = R<"processedRows" | "upsertedBuckets", number> & {
   watermark: UsageRollupWatermark;
