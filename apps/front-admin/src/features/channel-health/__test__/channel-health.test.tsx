@@ -17,67 +17,233 @@ describe('Channel Health, Channel Test/Balance & Model Onboarding', () => {
     useAuthStore.getState().setSession(testSession)
   })
 
-  it('renders /channel-health board, resets circuit, and upserts/deletes runtime override', async () => {
+  it('renders /channel-health SLA card wall, drawer tabs, live probe, and table circuit/override controls', async () => {
     let hasOverride = false
 
-    adminServer.on('GET /channels/health/summary', () => ({
-      body: {
-        window: '24h',
-        items: [
-          {
-            channel_id: channelId,
-            channel_name: 'DeepSeek CN',
-            provider_preset: 'deepseek',
-            enabled: true,
-            status: hasOverride ? 'draining' : 'open',
-            priority: 100,
-            weight: 100,
-            auto_disabled_reason: null,
-            soft_budget_usd_atoms: null,
-            soft_budget_currency: 'CNY',
-            soft_budget_window: null,
-            upstream_balance_snapshot: null,
-            keys: { total: 2, enabled: 2, healthy: 0, cooled: 2 },
-            runtime_override: hasOverride
-              ? {
-                  channel_id: channelId,
-                  forced_status: 'DRAINING',
-                  weight_override: 10,
-                  priority_override: 50,
-                  reason: '上游延迟升高',
-                  expires_at: null,
-                  updated_by_user_id: testSession.user.id,
-                  updated_at: '2026-12-22T08:00:00.000Z',
-                }
-              : null,
-            metrics: {
-              request_count: 120,
-              error_count: 12,
-              error_rate: 0.1,
-              avg_latency_ms: 820,
-              avg_ttft_ms: 310,
-              supplier_cost_usd_atoms: '5000000000',
-            },
-            metrics_24h: {
-              request_count: 120,
-              error_count: 12,
-              error_rate: 0.1,
-              avg_latency_ms: 820,
-              avg_ttft_ms: 310,
-              supplier_cost_usd_atoms: '5000000000',
-            },
-            last_event: null,
-          },
-        ],
+    const makeTimeline = () => [
+      {
+        bucket_start: '2026-12-22T07:56:00.000Z',
+        bucket_end: '2026-12-22T07:58:00.000Z',
+        attempts: 60,
+        complete_deliveries: 54,
+        channel_failures: 6,
+        rate_limited_429: 2,
+        complete_rate: 0.9,
+        status: 'degraded' as const,
       },
-    }))
+      {
+        bucket_start: '2026-12-22T07:58:00.000Z',
+        bucket_end: '2026-12-22T08:00:00.000Z',
+        attempts: 60,
+        complete_deliveries: 54,
+        channel_failures: 6,
+        rate_limited_429: 2,
+        complete_rate: 0.9,
+        status: 'degraded' as const,
+      },
+    ]
+
+    adminServer.on('GET /channels/health/summary', () => {
+      const timeline = makeTimeline()
+      const currentStatus = hasOverride ? 'draining' : 'open'
+      const currentOverride = hasOverride
+        ? {
+            channel_id: channelId,
+            forced_status: 'DRAINING',
+            weight_override: 10,
+            priority_override: 50,
+            reason: '上游延迟升高',
+            expires_at: null,
+            updated_by_user_id: testSession.user.id,
+            updated_at: '2026-12-22T08:00:00.000Z',
+          }
+        : null
+      return {
+        body: {
+          window: '1h',
+          generated_at_ms: 1797926400000,
+          summary_counts: {
+            healthy: 0,
+            degraded: 0,
+            open: hasOverride ? 0 : 1,
+            draining: hasOverride ? 1 : 0,
+            deweighted: 0,
+            disabled: 0,
+            auto_disabled: 0,
+          },
+          overall: {
+            total_routes: 1,
+            sampled_routes: 1,
+            attempts_total: 120,
+            complete_deliveries: 108,
+            channel_failures_total: 12,
+            rate_limited_429: 4,
+            failover_out_total: 3,
+            complete_rate: 0.9,
+            subsidy_loss_by_currency: { CNY: '2500000000' },
+          },
+          routes: [
+            {
+              route_id: '33333333-3333-4333-8333-333333333301',
+              model_id: '44444444-4444-4444-8444-444444444401',
+              model: 'deepseek-flash',
+              upstream_model: 'deepseek-chat',
+              channel_id: channelId,
+              channel_name: 'DeepSeek CN',
+              provider_preset: 'deepseek',
+              priority: 100,
+              weight: 100,
+              enabled: true,
+              status: currentStatus,
+              runtime_override: currentOverride,
+              keys: { total: 2, enabled: 2, healthy: 0, cooled: 2 },
+              upstream_balance_snapshot: {
+                status: 'ok',
+                balances: [{ currency: 'CNY', total: '99.80' }],
+                currency: 'CNY',
+                balance: '99.80',
+                checked_at: '2026-12-22T07:59:00.000Z',
+              },
+              attempts_total: 120,
+              complete_deliveries: 108,
+              channel_failures_total: 12,
+              rate_limited_429: 4,
+              complete_rate: 0.9,
+              p50_ttft_ms: 280,
+              p95_ttft_ms: 610,
+              p99_latency_ms: 1420,
+              cache_hit_rate: 0.35,
+              failover_out_total: 3,
+              subsidy_loss_by_currency: { CNY: '2500000000' },
+              timeline,
+            },
+          ],
+          items: [
+            {
+              channel_id: channelId,
+              channel_name: 'DeepSeek CN',
+              provider_preset: 'deepseek',
+              enabled: true,
+              status: currentStatus,
+              priority: 100,
+              weight: 100,
+              auto_disabled_reason: null,
+              soft_budget_usd_atoms: null,
+              soft_budget_currency: 'CNY',
+              soft_budget_window: null,
+              upstream_balance_snapshot: {
+                status: 'ok',
+                balances: [{ currency: 'CNY', total: '99.80' }],
+                currency: 'CNY',
+                balance: '99.80',
+                checked_at: '2026-12-22T07:59:00.000Z',
+              },
+              keys: { total: 2, enabled: 2, healthy: 0, cooled: 2 },
+              key_details: [
+                {
+                  id: '55555555-5555-4555-8555-555555555501',
+                  label: 'ds-key-primary',
+                  secret_hint: 'sk-cc8e...a41a',
+                  enabled: true,
+                  weight: 100,
+                  cooldown_until: '2026-12-22T08:05:00.000Z',
+                  cooldown_remaining_ms: 180_000,
+                  consecutive_failures: 5,
+                  last_error_code: 'rate_limit_429',
+                },
+              ],
+              runtime_override: currentOverride,
+              metrics: {
+                request_count: 120,
+                error_count: 12,
+                error_rate: 0.1,
+                avg_latency_ms: 820,
+                avg_ttft_ms: 310,
+                supplier_cost_usd_atoms: '5000000000',
+              },
+              metrics_24h: {
+                request_count: 120,
+                error_count: 12,
+                error_rate: 0.1,
+                avg_latency_ms: 820,
+                avg_ttft_ms: 310,
+                supplier_cost_usd_atoms: '5000000000',
+              },
+              attempts_total: 120,
+              complete_deliveries: 108,
+              channel_failures_total: 12,
+              rate_limited_429: 4,
+              complete_rate: 0.9,
+              p50_ttft_ms: 280,
+              p95_ttft_ms: 610,
+              p50_latency_ms: 720,
+              p95_latency_ms: 1180,
+              p99_latency_ms: 1420,
+              cache_hit_rate: 0.35,
+              failover_out_total: 3,
+              subsidy_loss_by_currency: { CNY: '2500000000' },
+              failures: {
+                rate_limited_429: 4,
+                upstream_5xx: 5,
+                timeout: 3,
+                connect_error: 0,
+                auth_error: 0,
+                stream_interrupted: 0,
+                client_error: 1,
+                other_error: 0,
+              },
+              timeline,
+              last_event: null,
+            },
+          ],
+        },
+      }
+    })
     adminServer.on('GET /channels/health/timeseries', () => ({
       body: {
-        channel_id: null,
-        from: '2026-12-21T00:00:00.000Z',
-        to: '2026-12-22T00:00:00.000Z',
-        bucket: 'hour',
-        items: [],
+        channel_id: channelId,
+        from: '2026-12-22T07:00:00.000Z',
+        to: '2026-12-22T08:00:00.000Z',
+        bucket: 'minute',
+        granularity: 'minute',
+        items: [
+          {
+            bucket_start: '2026-12-22T07:56:00.000Z',
+            request_count: 60,
+            error_count: 6,
+            error_rate: 0.1,
+            avg_latency_ms: 790,
+            p95_latency_ms: 1150,
+            avg_ttft_ms: 295,
+            p95_ttft_ms: 600,
+            attempts_total: 60,
+            complete_deliveries: 54,
+            channel_failures_total: 6,
+            rate_limited_429: 2,
+            complete_rate: 0.9,
+            p50_latency_ms: 710,
+            p50_ttft_ms: 280,
+            cache_hit_rate: 0.35,
+          },
+          {
+            bucket_start: '2026-12-22T07:58:00.000Z',
+            request_count: 60,
+            error_count: 6,
+            error_rate: 0.1,
+            avg_latency_ms: 850,
+            p95_latency_ms: 1210,
+            avg_ttft_ms: 325,
+            p95_ttft_ms: 620,
+            attempts_total: 60,
+            complete_deliveries: 54,
+            channel_failures_total: 6,
+            rate_limited_429: 2,
+            complete_rate: 0.9,
+            p50_latency_ms: 730,
+            p50_ttft_ms: 290,
+            cache_hit_rate: 0.35,
+          },
+        ],
       },
     }))
     adminServer.on('GET /channels/health/events', () => ({
@@ -98,6 +264,17 @@ describe('Channel Health, Channel Test/Balance & Model Onboarding', () => {
           },
         ],
         next_cursor: null,
+      },
+    }))
+    adminServer.on(`POST /channels/${channelId}/test`, () => ({
+      body: {
+        ok: true,
+        http_status: 200,
+        latency_ms: 132,
+        error_code: null,
+        error_message: null,
+        models_count: 4,
+        tested_at: '2026-12-22T08:00:10.000Z',
       },
     }))
     adminServer.on(`POST /channels/${channelId}/circuit/reset`, () => ({
@@ -132,9 +309,39 @@ describe('Channel Health, Channel Test/Balance & Model Onboarding', () => {
 
     const { screen } = await renderApp('/channel-health')
 
+    await expect.element(screen.getByText('渠道 SLA 健康看板')).toBeVisible()
+    await expect.element(screen.getByText('deepseek-flash')).toBeVisible()
     await expect.element(screen.getByText('DeepSeek CN').first()).toBeVisible()
-    await expect.element(screen.getByText('熔断中')).toBeVisible()
+    await expect.element(screen.getByText('已熔断')).toBeVisible()
     await expect.element(screen.getByText('触发熔断')).toBeVisible()
+    await expect
+      .element(screen.getByRole('button', { name: 'DeepSeek 1' }))
+      .toBeVisible()
+    await expect
+      .element(screen.getByRole('img', { name: '时间片 SLA 红绿状态条' }))
+      .toBeVisible()
+
+    await userEvent.click(screen.getByText('deepseek-flash'))
+    await expect
+      .element(screen.getByText('渠道健康详情：DeepSeek CN'))
+      .toBeVisible()
+    await expect.element(screen.getByText('上游限流 (429)')).toBeVisible()
+    await expect.element(screen.getByText('上游服务异常 (5xx)')).toBeVisible()
+
+    await userEvent.click(screen.getByRole('button', { name: '检查连通性' }))
+    expect(
+      adminServer.requestsTo(`POST /channels/${channelId}/test`)
+    ).toHaveLength(1)
+
+    await userEvent.click(screen.getByRole('tab', { name: /密钥池明细/ }))
+    await expect.element(screen.getByText('ds-key-primary')).toBeVisible()
+    await expect.element(screen.getByText(/rate_limit_429/)).toBeVisible()
+
+    await userEvent.keyboard('{Escape}')
+
+    await userEvent.click(screen.getByRole('button', { name: '表格' }))
+    await expect.element(screen.getByText('渠道实时健康矩阵')).toBeVisible()
+    await expect.element(screen.getByText('熔断中')).toBeVisible()
 
     await userEvent.click(screen.getByRole('button', { name: '解除熔断' }))
     expect(
@@ -259,9 +466,7 @@ describe('Channel Health, Channel Test/Balance & Model Onboarding', () => {
       .toBeVisible()
 
     await userEvent.click(screen.getByRole('button', { name: '一键测试' }))
-    await expect
-      .element(screen.getByText(/SSRF 安全策略拦截/))
-      .toBeVisible()
+    await expect.element(screen.getByText(/SSRF 安全策略拦截/)).toBeVisible()
 
     await userEvent.click(
       screen.getByRole('button', { name: '刷新余额 DeepSeek Prod' })
@@ -349,9 +554,7 @@ describe('Channel Health, Channel Test/Balance & Model Onboarding', () => {
     await expect.element(screen.getByText('gpt-4o-mini')).toBeVisible()
 
     await userEvent.click(screen.getByRole('button', { name: '预览差异' }))
-    await expect
-      .element(screen.getByText(/将新建模型 1 个/))
-      .toBeVisible()
+    await expect.element(screen.getByText(/将新建模型 1 个/)).toBeVisible()
 
     await userEvent.click(
       screen.getByRole('button', { name: '确认批量上架 (1)' })
@@ -359,8 +562,8 @@ describe('Channel Health, Channel Test/Balance & Model Onboarding', () => {
     await expect
       .element(screen.getByText(/新建模型 1 个 · 跳过已有模型 0 个/))
       .toBeVisible()
-    expect(adminServer.requestsTo('POST /models/onboarding/apply')).toHaveLength(
-      1
-    )
+    expect(
+      adminServer.requestsTo('POST /models/onboarding/apply')
+    ).toHaveLength(1)
   })
 })

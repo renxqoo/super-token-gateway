@@ -79,14 +79,47 @@ export type ChannelHealthEvent = {
 }
 
 export type ChannelHealthWindow = '15m' | '1h' | '6h' | '24h' | '7d'
+export type ChannelHealthGranularity = 'minute' | 'hour' | 'day'
 
 export type ChannelHealthStatus =
-  | 'healthy'
-  | 'degraded'
-  | 'open'
-  | 'draining'
-  | 'disabled'
-  | 'auto_disabled'
+  'healthy' | 'degraded' | 'open' | 'draining' | 'disabled' | 'auto_disabled'
+
+export type ChannelHealthStatusSlotState =
+  'empty' | 'ok' | 'degraded' | 'outage'
+
+export type ChannelHealthStatusSlot = {
+  bucket_start: string
+  bucket_end: string
+  attempts: number
+  complete_deliveries: number
+  channel_failures: number
+  rate_limited_429: number
+  complete_rate: number | null
+  status: ChannelHealthStatusSlotState
+}
+
+export type ChannelFailureBreakdown = {
+  rate_limited_429: number
+  upstream_5xx: number
+  timeout: number
+  connect_error: number
+  auth_error: number
+  stream_interrupted: number
+  client_error: number
+  other_error: number
+}
+
+export type ChannelHealthKeyDetail = {
+  id: string
+  label: string
+  secret_hint: string
+  weight: number
+  enabled: boolean
+  cooldown_until: string | null
+  cooldown_remaining_ms: number
+  consecutive_failures: number
+  last_error_code: string | null
+}
 
 export type ChannelHealthMetrics = {
   request_count: number
@@ -116,10 +149,92 @@ export type ChannelHealthSummaryItem = {
     healthy: number
     cooled: number
   }
+  key_details?: ChannelHealthKeyDetail[]
   runtime_override: ChannelRuntimeOverride | null
   metrics: ChannelHealthMetrics
   metrics_24h: ChannelHealthMetrics
+  attempts_total?: number
+  complete_deliveries?: number
+  channel_failures_total?: number
+  rate_limited_429?: number
+  complete_rate?: number | null
+  p50_ttft_ms?: number | null
+  p95_ttft_ms?: number | null
+  p50_latency_ms?: number | null
+  p95_latency_ms?: number | null
+  p99_latency_ms?: number | null
+  cache_hit_rate?: number | null
+  failover_out_total?: number
+  subsidy_loss_by_currency?: Record<string, string>
+  failures?: ChannelFailureBreakdown
+  timeline?: ChannelHealthStatusSlot[]
   last_event: ChannelHealthEvent | null
+}
+
+export type ChannelRouteHealthSlaItem = {
+  route_id: string
+  model_id: string
+  model: string
+  upstream_model: string
+  channel_id: string
+  channel_name: string
+  provider_preset: string
+  priority: number
+  weight: number
+  enabled: boolean
+  status: ChannelHealthStatus
+  runtime_override: ChannelRuntimeOverride | null
+  keys: {
+    total: number
+    enabled: number
+    healthy: number
+    cooled: number
+  }
+  upstream_balance_snapshot: UpstreamBalanceSnapshot | null
+  attempts_total: number
+  complete_deliveries: number
+  channel_failures_total: number
+  rate_limited_429: number
+  complete_rate: number | null
+  p50_ttft_ms: number | null
+  p95_ttft_ms: number | null
+  p99_latency_ms: number | null
+  cache_hit_rate: number | null
+  failover_out_total: number
+  subsidy_loss_by_currency: Record<string, string>
+  timeline: ChannelHealthStatusSlot[]
+}
+
+export type ChannelHealthSummaryCounts = {
+  healthy: number
+  degraded: number
+  open: number
+  draining: number
+  deweighted: number
+  disabled: number
+  auto_disabled: number
+}
+
+export type ChannelHealthOverall = {
+  total_channels: number
+  total_routes: number
+  sampled_routes: number
+  attempts_total: number
+  complete_deliveries: number
+  channel_failures_total: number
+  rate_limited_429: number
+  complete_rate: number | null
+  failover_out_total: number
+  subsidy_loss_by_currency: Record<string, string>
+}
+
+export type ChannelHealthSummaryResponse = {
+  window: ChannelHealthWindow
+  generated_at_ms?: number
+  summary_counts?: ChannelHealthSummaryCounts
+  overall?: ChannelHealthOverall
+  routes?: ChannelRouteHealthSlaItem[]
+  items: ChannelHealthSummaryItem[]
 }
 
 export type ChannelHealthTimeseriesPoint = {
@@ -127,17 +242,26 @@ export type ChannelHealthTimeseriesPoint = {
   request_count: number
   error_count: number
   error_rate: number
+  attempts_total?: number
+  complete_deliveries?: number
+  channel_failures_total?: number
+  rate_limited_429?: number
+  complete_rate?: number | null
   avg_latency_ms: number | null
+  p50_latency_ms?: number | null
   p95_latency_ms: number | null
   avg_ttft_ms: number | null
+  p50_ttft_ms?: number | null
   p95_ttft_ms: number | null
+  cache_hit_rate?: number | null
 }
 
 export type ChannelHealthTimeseriesResponse = {
   channel_id: string | null
   from: string
   to: string
-  bucket: 'hour' | 'day'
+  bucket: ChannelHealthGranularity
+  granularity?: ChannelHealthGranularity
   items: ChannelHealthTimeseriesPoint[]
 }
 
@@ -164,17 +288,18 @@ export const channelHealthApi = {
     ),
   getSummary: (query?: {
     channel_id?: string
+    model?: string
     window?: ChannelHealthWindow
   }) =>
-    http.get<{
-      window: ChannelHealthWindow
-      items: ChannelHealthSummaryItem[]
-    }>('/channels/health/summary', query),
+    http.get<ChannelHealthSummaryResponse>('/channels/health/summary', query),
   getTimeseries: (query?: {
     channel_id?: string
+    model?: string
+    window?: ChannelHealthWindow
     from?: string
     to?: string
-    bucket?: 'hour' | 'day'
+    bucket?: ChannelHealthGranularity
+    granularity?: ChannelHealthGranularity
   }) =>
     http.get<ChannelHealthTimeseriesResponse>(
       '/channels/health/timeseries',

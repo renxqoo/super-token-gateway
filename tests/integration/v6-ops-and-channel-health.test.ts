@@ -448,20 +448,76 @@ describe("T7.2 Backend Verification (V7-1, V7-2, V7-3, V7-5, V4-6 & Control Plan
     expect(unsupportedBal.upstream_balance_snapshot.status).toBe("unsupported");
     expect(unsupportedBal.upstream_balance_snapshot.balances).toEqual([]);
 
-    const summary = await expectJson<{ items: { channel_id: string; keys: { total: number } }[] }>(
-      await f.adminReq("GET", "/admin/v1/channels/health/summary"),
-      200,
+    const summary = await expectJson<{
+      window: string;
+      generated_at_ms: number;
+      summary_counts: { healthy: number; degraded: number; open: number; draining: number };
+      overall: {
+        total_routes: number;
+        sampled_routes: number;
+        attempts_total: number;
+        complete_rate: number | null;
+      };
+      routes: {
+        model: string;
+        channel_id: string;
+        attempts_total: number;
+        complete_rate: number | null;
+        timeline: { bucket_start: string; attempts: number }[];
+      }[];
+      items: {
+        channel_id: string;
+        keys: { total: number };
+        key_details: { id: string; label: string; secret_hint: string }[];
+        timeline: { bucket_start: string }[];
+        failures: { rate_limited_429: number; upstream_5xx: number };
+      }[];
+    }>(await f.adminReq("GET", "/admin/v1/channels/health/summary?window=1h"), 200);
+    expect(summary.window).toBe("1h");
+    expect(summary.generated_at_ms).toBeGreaterThan(0);
+    expect(summary.overall.total_routes).toBeGreaterThanOrEqual(2);
+    expect(summary.overall.attempts_total).toBeGreaterThan(0);
+    const chAItem = summary.items.find((item) => item.channel_id === f.channelAId);
+    expect(chAItem).toBeDefined();
+    expect(chAItem!.timeline).toHaveLength(30);
+    expect(chAItem!.key_details.length).toBeGreaterThanOrEqual(1);
+    expect(typeof chAItem!.failures.rate_limited_429).toBe("number");
+    const dsRoute = summary.routes.find(
+      (r) => r.model === "deepseek/deepseek-v3" && r.channel_id === f.channelAId,
     );
-    expect(summary.items.some((item) => item.channel_id === f.channelAId)).toBe(true);
+    expect(dsRoute).toBeDefined();
+    expect(dsRoute!.timeline).toHaveLength(30);
+    expect(dsRoute!.attempts_total).toBeGreaterThan(0);
 
-    const tsHealth = await expectJson<{ items: { request_count: number }[] }>(
+    const modelFiltered = await expectJson<{ routes: { model: string }[] }>(
       await f.adminReq(
         "GET",
-        `/admin/v1/channels/health/timeseries?channel_id=${f.channelAId}&bucket=hour`,
+        "/admin/v1/channels/health/summary?window=1h&model=deepseek%2Fdeepseek-v3",
       ),
       200,
     );
+    expect(modelFiltered.routes.length).toBeGreaterThanOrEqual(2);
+    expect(modelFiltered.routes.every((r) => r.model === "deepseek/deepseek-v3")).toBe(true);
+
+    const tsHealth = await expectJson<{
+      bucket: string;
+      granularity: string;
+      items: {
+        request_count: number;
+        attempts_total: number;
+        complete_deliveries: number;
+        complete_rate: number | null;
+      }[];
+    }>(
+      await f.adminReq(
+        "GET",
+        `/admin/v1/channels/health/timeseries?channel_id=${f.channelAId}&window=1h&granularity=minute`,
+      ),
+      200,
+    );
+    expect(tsHealth.granularity).toBe("minute");
     expect(tsHealth.items.length).toBeGreaterThan(0);
+    expect(tsHealth.items[0]!.attempts_total).toBeGreaterThan(0);
 
     await f.db`
       INSERT INTO public.usage_monitor_findings (

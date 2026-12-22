@@ -30,6 +30,8 @@ import {
   writeAuditLog,
 } from "../http.ts";
 import { createSessionMiddleware } from "../security.ts";
+import { queryChannelHealthTimeseries } from "./admin-channel-health-metrics.ts";
+import { queryChannelHealthSummary } from "./admin-channel-health-sla.ts";
 
 const balanceRefreshBodySchema = z
   .object({
@@ -40,17 +42,20 @@ const balanceRefreshBodySchema = z
 const healthSummaryQuerySchema = z
   .object({
     channel_id: z.uuid().optional(),
-    window: z.enum(["15m", "1h", "6h", "24h", "7d"]).default("24h"),
+    model: z.string().min(1).max(150).optional(),
+    window: z.enum(["15m", "1h", "6h", "24h", "7d"]).default("1h"),
   })
   .strict();
 
 const healthTimeseriesQuerySchema = z
   .object({
     channel_id: z.uuid().optional(),
+    model: z.string().min(1).max(150).optional(),
+    window: z.enum(["15m", "1h", "6h", "24h", "7d"]).optional(),
     from: z.iso.datetime({ offset: true }).optional(),
     to: z.iso.datetime({ offset: true }).optional(),
-    bucket: z.enum(["hour", "day"]).optional(),
-    granularity: z.enum(["hour", "day"]).optional(),
+    bucket: z.enum(["minute", "hour", "day"]).optional(),
+    granularity: z.enum(["minute", "hour", "day"]).optional(),
   })
   .strict();
 
@@ -83,66 +88,11 @@ type ChannelKeySecretRow = {
   enabled: boolean;
 };
 
-type SummaryChannelRow = {
-  id: string;
-  name: string;
-  provider_preset: string;
-  enabled: boolean;
-  auto_disabled_reason: string | null;
-  soft_budget_usd_atoms: string | null;
-  soft_budget_currency: string;
-  soft_budget_window: "DAILY" | "MONTHLY" | null;
-  upstream_balance_snapshot: UpstreamBalanceSnapshot | string | null;
-  priority: number;
-  weight: number;
-};
-
-type SummaryKeyAggRow = {
-  channel_id: string;
-  total_keys: string;
-  enabled_keys: string;
-  healthy_keys: string;
-  cooled_keys: string;
-};
-
-type SummaryMetricRow = {
-  channel_id: string;
-  request_count: string;
-  error_count: string;
-  avg_latency_ms: string | null;
-  avg_ttft_ms: string | null;
-  supplier_cost_usd_atoms: string;
-};
-
 type RawHealthEventRow = Omit<ChannelHealthEventView, "detail"> & {
   detail: Record<string, unknown> | string;
   channel_name?: string | null | undefined;
   channel_key_label?: string | null | undefined;
 };
-
-type TimeseriesRow = {
-  bucket: string;
-  request_count: string;
-  error_count: string;
-  avg_latency_ms: string | null;
-  p95_latency_ms: string | null;
-  avg_ttft_ms: string | null;
-  p95_ttft_ms: string | null;
-};
-
-const WINDOW_HOURS: Readonly<Record<"15m" | "1h" | "6h" | "24h" | "7d", number>> = {
-  "15m": 0.25,
-  "1h": 1,
-  "6h": 6,
-  "24h": 24,
-  "7d": 168,
-};
-
-function roundNullable(raw: string | null): number | null {
-  if (raw === null || raw === undefined) return null;
-  const n = Number(raw);
-  return Number.isFinite(n) ? Math.round(n * 100) / 100 : null;
-}
 
 export async function loadChannelAndSecret(
   db: SQL,
@@ -236,213 +186,12 @@ export function registerAdminChannelHealthRoutes(app: Hono<ConsoleEnv>, deps: Co
 
   app.get("/admin/v1/channels/health/summary", requireAdmin, async (c) => {
     const query = parseQuery(c, healthSummaryQuerySchema);
-    const windowHours = WINDOW_HOURS[query.window];
-    const windowStartIso = new Date(Date.now() - windowHours * 3_600_000).toISOString();
-
-    const [channels, keyAggs, overrides, metrics, latestEvents] = await Promise.all([
-      deps.db<SummaryChannelRow[]>`
-        SELECT
-          id,
-          name,
-          provider_preset,
-          enabled,
-          auto_disabled_reason,
-          soft_budget_usd_atoms::text,
-          soft_budget_currency,
-          soft_budget_window,
-          upstream_balance_snapshot,
-          priority,
-          weight
-        FROM public.channels
-        WHERE (${query.channel_id ?? null}::uuid IS NULL OR id = ${query.channel_id ?? null}::uuid)
-        ORDER BY priority DESC, created_at ASC
-      `,
-      deps.db<SummaryKeyAggRow[]>`
-        SELECT
-          channel_id,
-          count(*)::text AS total_keys,
-          count(*) FILTER (WHERE enabled)::text AS enabled_keys,
-          count(*) FILTER (WHERE enabled AND (cooldown_until IS NULL OR cooldown_until <= now()))::text AS healthy_keys,
-          count(*) FILTER (WHERE enabled AND cooldown_until IS NOT NULL AND cooldown_until > now())::text AS cooled_keys
-        FROM public.channel_keys
-        WHERE (${query.channel_id ?? null}::uuid IS NULL OR channel_id = ${query.channel_id ?? null}::uuid)
-        GROUP BY channel_id
-      `,
-      deps.db<ChannelRuntimeOverrideView[]>`
-        SELECT
-          channel_id,
-          forced_status,
-          weight_override,
-          priority_override,
-          reason,
-          to_char(expires_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS expires_at,
-          updated_by_user_id,
-          to_char(updated_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS updated_at
-        FROM public.channel_runtime_overrides
-        WHERE (expires_at IS NULL OR expires_at > now())
-          AND (${query.channel_id ?? null}::uuid IS NULL OR channel_id = ${query.channel_id ?? null}::uuid)
-      `,
-      deps.db<SummaryMetricRow[]>`
-        SELECT
-          channel_id,
-          count(*)::text AS request_count,
-          count(*) FILTER (WHERE status = 'ERROR')::text AS error_count,
-          avg(latency_ms)::text AS avg_latency_ms,
-          avg(ttft_ms) FILTER (WHERE ttft_ms IS NOT NULL)::text AS avg_ttft_ms,
-          coalesce(sum(supplier_cost_usd_atoms), 0)::text AS supplier_cost_usd_atoms
-        FROM public.usage_charges
-        WHERE channel_id IS NOT NULL
-          AND created_at >= ${windowStartIso}::timestamptz
-          AND (${query.channel_id ?? null}::uuid IS NULL OR channel_id = ${query.channel_id ?? null}::uuid)
-        GROUP BY channel_id
-      `,
-      deps.db<RawHealthEventRow[]>`
-        SELECT DISTINCT ON (channel_id)
-          id,
-          channel_id,
-          channel_key_id,
-          event_type,
-          http_status,
-          latency_ms,
-          error_code,
-          detail,
-          to_char(created_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS created_at
-        FROM public.channel_health_events
-        WHERE (${query.channel_id ?? null}::uuid IS NULL OR channel_id = ${query.channel_id ?? null}::uuid)
-        ORDER BY channel_id, created_at DESC, id DESC
-      `,
-    ]);
-
-    const keyMap = new Map(keyAggs.map((row) => [row.channel_id, row]));
-    const overrideMap = new Map(overrides.map((row) => [row.channel_id, row]));
-    const metricMap = new Map(metrics.map((row) => [row.channel_id, row]));
-    const eventMap = new Map(latestEvents.map((row) => [row.channel_id, mapHealthEvent(row)]));
-
-    const items = channels.map((ch) => {
-      const k = keyMap.get(ch.id);
-      const totalKeys = Number(k?.total_keys ?? "0");
-      const enabledKeys = Number(k?.enabled_keys ?? "0");
-      const healthyKeys = Number(k?.healthy_keys ?? "0");
-      const cooledKeys = Number(k?.cooled_keys ?? "0");
-      const override = overrideMap.get(ch.id) ?? null;
-      const m = metricMap.get(ch.id);
-      const reqCount = Number(m?.request_count ?? "0");
-      const errCount = Number(m?.error_count ?? "0");
-      const errorRate = reqCount > 0 ? Math.round((errCount / reqCount) * 10_000) / 10_000 : 0;
-
-      let status: "healthy" | "degraded" | "open" | "draining" | "disabled" | "auto_disabled" =
-        "healthy";
-      if (!ch.enabled) {
-        status = ch.auto_disabled_reason ? "auto_disabled" : "disabled";
-      } else if (override?.forced_status === "DISABLED") {
-        status = "disabled";
-      } else if (override?.forced_status === "DRAINING") {
-        status = "draining";
-      } else if (enabledKeys > 0 && healthyKeys === 0) {
-        status = "open";
-      } else if (cooledKeys > 0) {
-        status = "degraded";
-      }
-
-      const recentMetrics = {
-        request_count: reqCount,
-        error_count: errCount,
-        error_rate: errorRate,
-        avg_latency_ms: roundNullable(m?.avg_latency_ms ?? null),
-        avg_ttft_ms: roundNullable(m?.avg_ttft_ms ?? null),
-        supplier_cost_usd_atoms: m?.supplier_cost_usd_atoms ?? "0",
-      };
-
-      return {
-        channel_id: ch.id,
-        channel_name: ch.name,
-        provider_preset: ch.provider_preset,
-        enabled: ch.enabled,
-        status,
-        priority: ch.priority,
-        weight: ch.weight,
-        auto_disabled_reason: ch.auto_disabled_reason,
-        soft_budget_usd_atoms: ch.soft_budget_usd_atoms,
-        soft_budget_currency: ch.soft_budget_currency,
-        soft_budget_window: ch.soft_budget_window,
-        upstream_balance_snapshot:
-          ch.upstream_balance_snapshot === null || ch.upstream_balance_snapshot === undefined
-            ? null
-            : parseJsonField(ch.upstream_balance_snapshot, null),
-        keys: {
-          total: totalKeys,
-          enabled: enabledKeys,
-          healthy: healthyKeys,
-          cooled: cooledKeys,
-        },
-        runtime_override: override,
-        metrics: recentMetrics,
-        metrics_24h: recentMetrics,
-        last_event: eventMap.get(ch.id) ?? null,
-      };
-    });
-
-    return c.json({ window: query.window, items });
+    return c.json(await queryChannelHealthSummary(deps.db, query));
   });
 
   app.get("/admin/v1/channels/health/timeseries", requireAdmin, async (c) => {
     const query = parseQuery(c, healthTimeseriesQuerySchema);
-    const bucket = query.bucket ?? query.granularity ?? "hour";
-    const nowMs = Date.now();
-    const toIso = query.to ?? new Date(nowMs).toISOString();
-    const defaultSpanMs = bucket === "day" ? 30 * 86_400_000 : 24 * 3_600_000;
-    const fromIso = query.from ?? new Date(Date.parse(toIso) - defaultSpanMs).toISOString();
-    const fromMs = Date.parse(fromIso);
-    const toMs = Date.parse(toIso);
-    if (fromMs > toMs) {
-      throw new GatewayError(400, "invalid_date_range", "from must not exceed to");
-    }
-    if (toMs - fromMs > 93 * 86_400_000) {
-      throw new GatewayError(400, "invalid_date_range", "Date range cannot exceed 93 days");
-    }
-
-    const truncUnit = bucket === "day" ? "day" : "hour";
-    const rows = await deps.db<TimeseriesRow[]>`
-      SELECT
-        to_char(date_trunc(${truncUnit}, created_at AT TIME ZONE 'UTC'), ${TS_ISO_FMT}) AS bucket,
-        count(*)::text AS request_count,
-        count(*) FILTER (WHERE status = 'ERROR')::text AS error_count,
-        avg(latency_ms)::text AS avg_latency_ms,
-        percentile_cont(0.95) WITHIN GROUP (ORDER BY latency_ms)::text AS p95_latency_ms,
-        avg(ttft_ms) FILTER (WHERE ttft_ms IS NOT NULL)::text AS avg_ttft_ms,
-        percentile_cont(0.95) WITHIN GROUP (ORDER BY ttft_ms) FILTER (WHERE ttft_ms IS NOT NULL)::text AS p95_ttft_ms
-      FROM public.usage_charges
-      WHERE channel_id IS NOT NULL
-        AND created_at >= ${fromIso}::timestamptz
-        AND created_at <= ${toIso}::timestamptz
-        AND (${query.channel_id ?? null}::uuid IS NULL OR channel_id = ${query.channel_id ?? null}::uuid)
-      GROUP BY 1
-      ORDER BY 1 ASC
-    `;
-
-    const items = rows.map((row) => {
-      const requestCount = Number(row.request_count);
-      const errorCount = Number(row.error_count);
-      return {
-        bucket: row.bucket,
-        request_count: requestCount,
-        error_count: errorCount,
-        error_rate:
-          requestCount > 0 ? Math.round((errorCount / requestCount) * 10_000) / 10_000 : 0,
-        avg_latency_ms: roundNullable(row.avg_latency_ms),
-        p95_latency_ms: roundNullable(row.p95_latency_ms),
-        avg_ttft_ms: roundNullable(row.avg_ttft_ms),
-        p95_ttft_ms: roundNullable(row.p95_ttft_ms),
-      };
-    });
-
-    return c.json({
-      channel_id: query.channel_id ?? null,
-      from: fromIso,
-      to: toIso,
-      bucket,
-      items,
-    });
+    return c.json(await queryChannelHealthTimeseries(deps.db, query));
   });
 
   app.get("/admin/v1/channels/health/events", requireAdmin, async (c) => {
