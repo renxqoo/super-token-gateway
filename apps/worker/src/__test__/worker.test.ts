@@ -1,7 +1,9 @@
+import { createHmac } from "node:crypto";
 import { describe, expect, test } from "bun:test";
 import { SCHEMA_VERSION } from "@gateway/db";
 import { encryptWithKeyring, parseEncryptionKeyring } from "@gateway/runtime";
 import type { SQL } from "bun";
+import { sendViaSmtp } from "../alerts-and-mail-job.ts";
 import { computeNextResetAt } from "../billing-maintenance-job.ts";
 import { checkChannelSoftBudgets, probeCooledDownKeys } from "../channel-health-job.ts";
 import { loadWorkerConfig } from "../config.ts";
@@ -430,6 +432,103 @@ describe("Worker config, HTTP endpoints, and soft-budget guard", () => {
       expect(queries.some((q) => q.includes("org_pricing_overrides"))).toBe(false);
     } finally {
       catalogServer.stop(true);
+    }
+  });
+
+  test("symptom: worker alert signing secret reuses static default or raw KEY_PEPPER and starts without secrets in production", () => {
+    const keyPepper = "worker-test-pepper-value";
+    const derivedCfg = loadWorkerConfig({
+      DATABASE_URL: "postgres://u:p@127.0.0.1:5432/db",
+      NODE_ENV: "production",
+      KEY_PEPPER: keyPepper,
+    });
+    const expected = createHmac("sha256", keyPepper).update("alert-signing-v1").digest("hex");
+    expect(derivedCfg.alertSigningSecret).toBe(expected);
+    expect(derivedCfg.alertSigningSecret).not.toBe(keyPepper);
+    expect(derivedCfg.alertSigningSecret).not.toBe("stg-alert-signing-secret");
+
+    expect(() =>
+      loadWorkerConfig({
+        DATABASE_URL: "postgres://u:p@127.0.0.1:5432/db",
+        NODE_ENV: "production",
+      }),
+    ).toThrow(/ALERT_SIGNING_SECRET|KEY_PEPPER/);
+  });
+
+  test("symptom: sendViaSmtp hangs on abrupt server disconnect or buffers unbounded SMTP lines", async () => {
+    const abruptServer = Bun.listen({
+      hostname: "127.0.0.1",
+      port: 0,
+      socket: {
+        open(socket) {
+          socket.write("220 mock-smtp ready\r\n");
+        },
+        data(socket) {
+          socket.end();
+        },
+      },
+    });
+    const overflowServer = Bun.listen({
+      hostname: "127.0.0.1",
+      port: 0,
+      socket: {
+        open(socket) {
+          socket.write("A".repeat(70_000));
+        },
+        data() {},
+      },
+    });
+    try {
+      const started = Date.now();
+      await expect(
+        sendViaSmtp(
+          {
+            enabled: true,
+            host: "127.0.0.1",
+            port: abruptServer.port,
+            user: null,
+            pass: null,
+            from: "noreply@example.test",
+            secure: false,
+          },
+          {
+            id: "mail-1",
+            from: "noreply@example.test",
+            to: "ops@example.test",
+            subject: "test",
+            text: "hello",
+            template: "ALERT",
+            payload: {},
+          },
+        ),
+      ).rejects.toThrow(/smtp_connection_(ended|closed)/);
+      expect(Date.now() - started).toBeLessThan(3_000);
+
+      await expect(
+        sendViaSmtp(
+          {
+            enabled: true,
+            host: "127.0.0.1",
+            port: overflowServer.port,
+            user: null,
+            pass: null,
+            from: "noreply@example.test",
+            secure: false,
+          },
+          {
+            id: "mail-1",
+            from: "noreply@example.test",
+            to: "ops@example.test",
+            subject: "test",
+            text: "hello",
+            template: "ALERT",
+            payload: {},
+          },
+        ),
+      ).rejects.toThrow(/smtp_line_buffer_overflow/);
+    } finally {
+      abruptServer.stop(true);
+      overflowServer.stop(true);
     }
   });
 });

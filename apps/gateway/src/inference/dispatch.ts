@@ -9,7 +9,7 @@ import { isConversationalOperation, ModelError } from "@gateway/ai/values";
 import { GatewayError, readBounded, type FastUpstreamResult } from "@gateway/contracts";
 import { quoteReservationAtoms } from "../pricing.ts";
 import { stripRoutingExtensions, type DispatchCandidate } from "../routing.ts";
-import { resolveActiveFallbackSubsidy } from "../subsidy.ts";
+import { resolveActiveFallbackSubsidy, type SubsidyReservationToken } from "../subsidy.ts";
 import type { RequestAccounting } from "./accounting.ts";
 import { createKeySigner } from "./ai.ts";
 import { handleStreamResponse } from "./attempt/response/stream.ts";
@@ -149,32 +149,66 @@ function recordAttempt(
   });
 }
 
-async function assertFallbackAffordable(input: {
+function mapTopUpRejectError(reason: string): GatewayError {
+  switch (reason) {
+    case "FROZEN_DEBT":
+      return new GatewayError(
+        402,
+        "account_frozen_debt",
+        "Organization wallet is frozen due to negative cash balance",
+      );
+    case "KEY_SPEND_LIMIT_EXCEEDED":
+      return new GatewayError(402, "spend_limit_exceeded", "API key spend limit exceeded");
+    case "MEMBER_ALLOCATION_EXCEEDED":
+    case "MEMBER_UNHYDRATED":
+      return new GatewayError(
+        402,
+        "member_allocation_exceeded",
+        "Enterprise member allocation exceeded or inactive",
+      );
+    default:
+      return new GatewayError(
+        402,
+        "insufficient_balance",
+        "Insufficient organization balance for unsubsidized fallback",
+      );
+  }
+}
+
+async function prepareFallbackAttempt(input: {
   deps: GatewayDeps;
   ctx: RequestContext;
   primaryCandidate: DispatchCandidate;
   candidate: DispatchCandidate;
-}): Promise<void> {
-  const { deps, ctx, primaryCandidate, candidate } = input;
-  if (candidate.route.id === primaryCandidate.route.id) return;
+  currentHoldAtoms: bigint;
+}): Promise<{ newHoldAtoms: bigint; subsidyToken: SubsidyReservationToken | null }> {
+  const { deps, ctx, primaryCandidate, candidate, currentHoldAtoms } = input;
+  if (candidate.route.id === primaryCandidate.route.id) {
+    return { newHoldAtoms: currentHoldAtoms, subsidyToken: null };
+  }
   const candKey = candidateRouteKey(candidate.model.id, candidate.route.channelId);
   const candSnap =
     ctx.admitted.customerSnapshotsByRouteKey?.get(candKey) ??
     ctx.admitted.customerSnapshotsByModelId.get(candidate.model.id) ??
     null;
-  if (!candSnap) return;
+  if (!candSnap) return { newHoldAtoms: currentHoldAtoms, subsidyToken: null };
   const candEst = quoteReservationAtoms(
     candSnap,
     ctx.decoded.reservationMeasurement,
     ctx.admitted.effectiveOutputBound,
   );
-  if (candEst <= ctx.admitted.maxEstAtoms) return;
+  if (candEst <= currentHoldAtoms) {
+    return { newHoldAtoms: currentHoldAtoms, subsidyToken: null };
+  }
 
+  const delta = candEst - currentHoldAtoms;
   const activeSubsidy = resolveActiveFallbackSubsidy(
     primaryCandidate.route,
     candidate.route,
     ctx.apiKey.organizationId,
   );
+  let subsidyToken: SubsidyReservationToken | null = null;
+  let subsidyCovered = 0n;
   if (activeSubsidy) {
     const primaryKey = candidateRouteKey(
       primaryCandidate.model.id,
@@ -192,30 +226,44 @@ async function assertFallbackAffordable(input: {
         )
       : ctx.admitted.maxEstAtoms;
     const estDiff = candEst > primaryEst ? candEst - primaryEst : 0n;
-    if (
-      estDiff > 0n &&
-      deps.subsidyTracker.canAbsorb(
-        activeSubsidy.policy,
+    if (estDiff > 0n) {
+      subsidyToken = deps.subsidyTracker.tryReserve(
         activeSubsidy.budgetKey,
         estDiff,
+        activeSubsidy.policy,
         deps.nowMs(),
-      )
-    ) {
-      return;
+      );
+      if (subsidyToken) {
+        subsidyCovered = subsidyToken.amountAtoms;
+      }
     }
   }
 
-  const orgState = await deps.quotaGuard.inspectOrgState(ctx.apiKey.organizationId);
-  if (!orgState) return;
-  const availableForRequest =
-    orgState.availAtoms - orgState.reservedAtoms + ctx.admitted.lease.holdAtoms;
-  if (orgState.frozenDebt || availableForRequest < candEst) {
-    throw new GatewayError(
-      402,
-      "insufficient_balance",
-      "Insufficient organization balance for unsubsidized fallback",
-    );
+  const uncoveredDelta = delta > subsidyCovered ? delta - subsidyCovered : 0n;
+  if (uncoveredDelta <= 0n) {
+    return { newHoldAtoms: currentHoldAtoms, subsidyToken };
   }
+
+  let topUp;
+  try {
+    topUp = await deps.quotaGuard.topUpHold(
+      ctx.apiKey.organizationId,
+      ctx.requestId,
+      uncoveredDelta,
+      {
+        minBalanceAtoms: ctx.admitted.minBalanceAtoms ?? 0n,
+        spendLimitAtoms: ctx.apiKey.spendLimitAtoms,
+      },
+    );
+  } catch (error) {
+    if (subsidyToken) deps.subsidyTracker.release(subsidyToken);
+    throw error;
+  }
+  if (topUp.status !== "OK") {
+    if (subsidyToken) deps.subsidyTracker.release(subsidyToken);
+    throw mapTopUpRejectError(topUp.reason);
+  }
+  return { newHoldAtoms: topUp.newHoldAtoms, subsidyToken };
 }
 
 export async function dispatchInference(input: {
@@ -228,11 +276,13 @@ export async function dispatchInference(input: {
   const { deps, ctx, accounting, candidates } = input;
   const { decoded } = ctx;
   const primaryCandidate = input.primaryCandidate ?? candidates[0];
+  let currentHoldAtoms = ctx.admitted.lease.holdAtoms;
   let lastError: AttemptRetrySignal | null = null;
 
   for (let i = 0; i < candidates.length; i++) {
     if (accounting.isFinalized) break;
     const candidate = candidates[i]!;
+    accounting.releaseSubsidyReservation();
     if (ctx.clientSignal.aborted) {
       await accounting.releaseOnFailure({
         candidate,
@@ -255,7 +305,15 @@ export async function dispatchInference(input: {
 
     if (primaryCandidate && candidate.route.id !== primaryCandidate.route.id) {
       try {
-        await assertFallbackAffordable({ deps, ctx, primaryCandidate, candidate });
+        const preparedFallback = await prepareFallbackAttempt({
+          deps,
+          ctx,
+          primaryCandidate,
+          candidate,
+          currentHoldAtoms,
+        });
+        currentHoldAtoms = preparedFallback.newHoldAtoms;
+        accounting.setSubsidyReservation(preparedFallback.subsidyToken);
       } catch (error) {
         await accounting.releaseOnFailure({
           candidate,
@@ -280,6 +338,7 @@ export async function dispatchInference(input: {
     ctx.clientSignal.addEventListener("abort", onClientAbort, { once: true });
     ctx.drainSignal.addEventListener("abort", onDrainAbort, { once: true });
     if (ctx.drainSignal.aborted) onDrainAbort();
+    let handedOffResponse = false;
 
     try {
       const outboundBody = stripRoutingExtensions(
@@ -469,7 +528,10 @@ export async function dispatchInference(input: {
           upstreamStatus,
           attemptStartedAtMs,
         });
-        if (streamRes.kind === "response") return streamRes.response;
+        if (streamRes.kind === "response") {
+          handedOffResponse = true;
+          return streamRes.response;
+        }
         if (accounting.isFinalized) {
           throw new GatewayError(streamRes.status, streamRes.code, streamRes.message);
         }
@@ -501,7 +563,10 @@ export async function dispatchInference(input: {
         attemptStartedAtMs,
         attemptSignal: attemptController.signal,
       });
-      if (unaryRes.kind === "response") return unaryRes.response;
+      if (unaryRes.kind === "response") {
+        handedOffResponse = true;
+        return unaryRes.response;
+      }
       if (accounting.isFinalized) {
         throw new GatewayError(unaryRes.status, unaryRes.code, unaryRes.message);
       }
@@ -556,6 +621,9 @@ export async function dispatchInference(input: {
       clearTimeout(attemptTimer);
       ctx.clientSignal.removeEventListener("abort", onClientAbort);
       ctx.drainSignal.removeEventListener("abort", onDrainAbort);
+      if (!handedOffResponse) {
+        accounting.releaseSubsidyReservation();
+      }
     }
   }
 

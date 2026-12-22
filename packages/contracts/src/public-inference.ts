@@ -46,6 +46,34 @@ export function publicApiKeyHeaders(operation: Operation, apiKey: string): Recor
     : { authorization: `Bearer ${apiKey}` };
 }
 
-export function customerAsyncTaskResult(status: unknown, result: unknown): unknown {
-  return status === "FAILED" || status === "CANCELLED" ? {} : (result ?? {});
+const STRIPPED_ASYNC_TASK_RESULT_KEYS = new Set([
+  "id",
+  "task_id",
+  "upstream_task_id",
+  "request_id",
+  "model",
+  "upstream_billed",
+  "error",
+  "error_message",
+  "provider",
+  "channel_id",
+]);
+
+function sanitizeAsyncTaskResultValue(value: unknown, depth = 0): unknown {
+  if (depth > 8 || value === null || typeof value !== "object") return value;
+  if (Array.isArray(value)) {
+    return value.map((item) => sanitizeAsyncTaskResultValue(item, depth + 1));
+  }
+  const out: Record<string, unknown> = {};
+  for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
+    if (STRIPPED_ASYNC_TASK_RESULT_KEYS.has(key)) continue;
+    out[key] = sanitizeAsyncTaskResultValue(entry, depth + 1);
+  }
+  return out;
+}
+
+export function customerAsyncTaskResult(status: unknown, result: unknown): Record<string, unknown> {
+  if (status === "FAILED" || status === "CANCELLED") return {};
+  if (!result || typeof result !== "object" || Array.isArray(result)) return {};
+  return sanitizeAsyncTaskResultValue(result) as Record<string, unknown>;
 }

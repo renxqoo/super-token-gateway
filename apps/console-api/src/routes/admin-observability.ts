@@ -1,4 +1,4 @@
-import { parseAsyncTaskUuid, refundUsageCharge } from "@gateway/billing";
+import { BillingError, parseAsyncTaskUuid, resolveManualReviewAsyncTask } from "@gateway/billing";
 import {
   asyncTaskOperationSchema,
   asyncTaskRefundEligibilitySchema,
@@ -19,7 +19,6 @@ import {
   parseQuery,
   requireUuid,
   TS_ISO_FMT,
-  writeAuditLog,
 } from "../http.ts";
 import { createSessionMiddleware } from "../security.ts";
 
@@ -627,61 +626,38 @@ export function registerAdminObservabilityRoutes(app: Hono<ConsoleEnv>, deps: Co
       throw new GatewayError(400, "invalid_task_id", "Invalid async task identifier");
     }
     const input = await parseJsonBody(c, resolveAsyncTaskInputSchema);
-    const isRefund = input.action === "REFUND" || input.action === "APPROVE_REFUND";
+    const action =
+      input.action === "REFUND" || input.action === "APPROVE_REFUND" ? "REFUND" : "DENY";
     const ip = getClientIp(c);
 
-    if (!isRefund) {
-      const denied = await deps.db.begin("isolation level read committed", async (tx) => {
-        const [existing] = await tx<{ id: string; refund_eligibility: string }[]>`
-          SELECT id, refund_eligibility
-          FROM public.async_tasks
-          WHERE id = ${taskUuid}::uuid
-          FOR UPDATE
-        `;
-        if (!existing) {
-          throw new GatewayError(404, "async_task_not_found", "Async task not found");
-        }
-        if (existing.refund_eligibility !== "MANUAL_REVIEW") {
-          throw new GatewayError(
-            409,
-            "async_task_already_resolved",
-            `Async task refund eligibility is already ${existing.refund_eligibility}`,
-          );
-        }
-        const [updated] = await tx<RawAdminAsyncTaskRow[]>`
-          UPDATE public.async_tasks
-          SET refund_eligibility = 'DENIED_POLICY_OR_CLIENT', updated_at = now()
-          WHERE id = ${taskUuid}::uuid AND refund_eligibility = 'MANUAL_REVIEW'
-          RETURNING
-            id, request_id, charge_id, organization_id, NULL::text AS organization_name,
-            api_key_id, channel_id, channel_key_id, model_public_id, operation,
-            upstream_task_id, status, user_cancelled, upstream_billed, failure_category,
-            refund_eligibility, refund_tx_id, result_json,
-            NULL::text AS charge_currency, NULL::text AS charge_cost_atoms, NULL::text AS charge_refunded_atoms,
-            to_char(created_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS created_at,
-            to_char(updated_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS updated_at,
-            to_char(completed_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS completed_at
-        `;
-        if (!updated) {
-          throw new GatewayError(
-            409,
-            "async_task_already_resolved",
-            "Async task was already resolved",
-          );
-        }
-        await writeAuditLog(tx, {
-          actorUserId: auth.user.id,
-          action: "async_task.resolve.deny",
-          targetType: "async_task",
-          targetId: taskUuid,
-          payload: { reason: input.reason },
-          ip,
-        });
-        return mapAdminAsyncTask(updated);
+    let resolved;
+    try {
+      resolved = await resolveManualReviewAsyncTask(deps.db, deps.quotaGuard, {
+        taskId: taskUuid,
+        action,
+        reason: input.reason,
+        actorUserId: auth.user.id,
+        ip,
       });
+    } catch (error) {
+      if (error instanceof BillingError) {
+        throw new GatewayError(error.httpStatus, error.code.toLowerCase(), error.message);
+      }
+      throw error;
+    }
 
+    const mappedTask = {
+      ...resolved.task,
+      organization_name: null,
+      charge_currency: null,
+      charge_cost_atoms: null,
+      charge_refunded_atoms: null,
+      public_id: `task_${resolved.task.id}`,
+    };
+
+    if (resolved.action === "DENY") {
       return c.json({
-        task: denied,
+        task: mappedTask,
         action: "DENY",
         refunded: false,
         refunded_atoms: "0",
@@ -689,103 +665,14 @@ export function registerAdminObservabilityRoutes(app: Hono<ConsoleEnv>, deps: Co
       });
     }
 
-    const [taskProbe] = await deps.db<
-      { id: string; charge_id: string | null; refund_eligibility: string }[]
-    >`
-      SELECT id, charge_id, refund_eligibility
-      FROM public.async_tasks
-      WHERE id = ${taskUuid}::uuid
-    `;
-    if (!taskProbe) {
-      throw new GatewayError(404, "async_task_not_found", "Async task not found");
-    }
-    if (taskProbe.refund_eligibility !== "MANUAL_REVIEW") {
-      throw new GatewayError(
-        409,
-        "async_task_already_resolved",
-        `Async task refund eligibility is already ${taskProbe.refund_eligibility}`,
-      );
-    }
-    if (!taskProbe.charge_id) {
-      throw new GatewayError(409, "async_task_no_charge", "Async task has no associated charge");
-    }
-
-    const [chargeProbe] = await deps.db<
-      { id: string; customer_cost_atoms: string; refunded_atoms: string }[]
-    >`
-      SELECT id, customer_cost_atoms::text, refunded_atoms::text
-      FROM public.usage_charges
-      WHERE id = ${taskProbe.charge_id}::uuid
-      LIMIT 1
-    `;
-    if (!chargeProbe) {
-      throw new GatewayError(404, "charge_not_found", "Associated usage charge not found");
-    }
-    const refundableAtoms =
-      BigInt(chargeProbe.customer_cost_atoms) - BigInt(chargeProbe.refunded_atoms);
-    if (refundableAtoms <= 0n) {
-      throw new GatewayError(409, "charge_already_refunded", "Charge has already been refunded");
-    }
-
-    const refundResult = await refundUsageCharge(deps.db, deps.quotaGuard, {
-      chargeId: chargeProbe.id,
-      amountAtoms: refundableAtoms,
-      idempotencyKey: `async_refund:${taskProbe.id}`,
-      reason: `Manual review refund: ${input.reason}`,
-      actorUserId: auth.user.id,
-      ip,
-    });
-
-    const updatedTask = await deps.db.begin("isolation level read committed", async (tx) => {
-      const [updated] = await tx<RawAdminAsyncTaskRow[]>`
-        UPDATE public.async_tasks
-        SET
-          refund_eligibility = 'AUTO_REFUNDED',
-          refund_tx_id = ${refundResult.transactionId}::uuid,
-          updated_at = now()
-        WHERE id = ${taskUuid}::uuid
-          AND refund_eligibility = 'MANUAL_REVIEW'
-        RETURNING
-          id, request_id, charge_id, organization_id, NULL::text AS organization_name,
-          api_key_id, channel_id, channel_key_id, model_public_id, operation,
-          upstream_task_id, status, user_cancelled, upstream_billed, failure_category,
-          refund_eligibility, refund_tx_id, result_json,
-          NULL::text AS charge_currency, NULL::text AS charge_cost_atoms, NULL::text AS charge_refunded_atoms,
-          to_char(created_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS created_at,
-          to_char(updated_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS updated_at,
-          to_char(completed_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS completed_at
-      `;
-      if (!updated) {
-        throw new GatewayError(
-          409,
-          "async_task_already_resolved",
-          "Async task was already resolved",
-        );
-      }
-      await writeAuditLog(tx, {
-        actorUserId: auth.user.id,
-        action: "async_task.resolve.refund",
-        targetType: "async_task",
-        targetId: taskUuid,
-        payload: {
-          charge_id: chargeProbe.id,
-          amount_atoms: refundableAtoms.toString(),
-          transaction_id: refundResult.transactionId,
-          reason: input.reason,
-        },
-        ip,
-      });
-      return mapAdminAsyncTask(updated);
-    });
-
     return c.json({
-      task: updatedTask,
+      task: mappedTask,
       action: "REFUND",
-      refunded: refundResult.applied,
-      refunded_atoms: refundableAtoms.toString(),
-      transaction_id: refundResult.transactionId,
-      cash_refund_atoms: refundResult.cashRefundAtoms.toString(),
-      grant_refund_atoms: refundResult.grantRefundAtoms.toString(),
+      refunded: resolved.refunded,
+      refunded_atoms: resolved.refundedAtoms.toString(),
+      transaction_id: resolved.transactionId,
+      cash_refund_atoms: resolved.cashRefundAtoms.toString(),
+      grant_refund_atoms: resolved.grantRefundAtoms.toString(),
     });
   });
 }

@@ -33,11 +33,11 @@ import { PageLayout } from '@/components/page/page-layout'
 import { QueryContent } from '@/components/page/query-content'
 import { modelCapabilityLabels } from './model-capabilities'
 import {
-  formatModifierMultiplier,
   getActiveTimeWindowModifiers,
   getSummaryRateItems,
   isDiscountModifier,
 } from './model-pricing'
+import { formatModifierMultiplier } from './model-pricing-format'
 
 function capabilityLabel(value: string) {
   return Object.hasOwn(modelCapabilityLabels, value)

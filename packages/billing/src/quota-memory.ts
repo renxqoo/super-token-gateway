@@ -149,7 +149,12 @@ export function createMemoryQuotaGuard(options?: MemoryQuotaGuardOptions): B.Quo
     B.assertMemberAllocation(s);
     const key = maKey(s.organizationId, s.userId);
     const cur = memberAllocs.get(key);
-    if (cur && s.allocationVersion <= cur.allocationVersion) return false;
+    if (
+      cur &&
+      (s.allocationVersion < cur.allocationVersion ||
+        (s.allocationVersion === cur.allocationVersion && !(s.revoked && !cur.revoked)))
+    )
+      return false;
     memberAllocs.set(key, {
       organizationId: s.organizationId,
       userId: s.userId,
@@ -254,6 +259,56 @@ export function createMemoryQuotaGuard(options?: MemoryQuotaGuardOptions): B.Quo
         configEpoch,
         lease: n.toLease(boundWin || null, nowMs, configEpoch, o.balanceVersion),
       };
+    },
+    async topUpHold(
+      orgId: string,
+      requestId: string,
+      deltaAtoms: bigint,
+      topUpOpts?: B.TopUpHoldOptions,
+    ): Promise<B.TopUpHoldResult> {
+      B.assertNoPipe(orgId, "orgId");
+      B.assertNoPipe(requestId, "requestId");
+      B.assertNonNegAtoms(deltaAtoms, "deltaAtoms");
+      const minBal = topUpOpts?.minBalanceAtoms ?? 0n;
+      B.assertNonNegAtoms(minBal, "minBalanceAtoms");
+      const spendLimit = topUpOpts?.spendLimitAtoms ?? null;
+      if (spendLimit !== null) B.assertNonNegAtoms(spendLimit, "spendLimitAtoms");
+      const o = orgs.get(orgId);
+      if (!o) return { status: "REJECT", reason: "ORG_UNHYDRATED" };
+      const h = holdsByOrg.get(orgId)?.get(requestId);
+      if (!h) return { status: "REJECT", reason: "HOLD_NOT_FOUND" };
+      if (deltaAtoms === 0n) return { status: "OK", newHoldAtoms: h.holdAtoms };
+      const nowMs = Math.trunc(topUpOpts?.nowMs ?? clock());
+      if (o.frozenDebt) return { status: "REJECT", reason: "FROZEN_DEBT" };
+      if (o.nextExpiryMs > 0 && nowMs >= o.nextExpiryMs)
+        return { status: "REJECT", reason: "STALE_EXPIRY" };
+      if (o.availAtoms - o.reservedAtoms - minBal < deltaAtoms)
+        return { status: "REJECT", reason: "INSUFFICIENT_BALANCE" };
+      let ke: KeyEntry | null = null;
+      if (h.apiKeyId && h.windowKey) {
+        ke = activeKey(h.apiKeyId, h.windowKey, nowMs);
+        if (!ke) return { status: "REJECT", reason: "KEY_UNHYDRATED" };
+        if (spendLimit !== null && ke.spentAtoms + ke.reservedAtoms + deltaAtoms > spendLimit)
+          return { status: "REJECT", reason: "KEY_SPEND_LIMIT_EXCEEDED" };
+      } else if (spendLimit !== null && h.apiKeyId) {
+        return { status: "REJECT", reason: "KEY_UNHYDRATED" };
+      }
+      let ma: MemberEntry | null = null;
+      if (h.memberUserId) {
+        ma = memberAllocs.get(maKey(orgId, h.memberUserId)) ?? null;
+        if (!ma) return { status: "REJECT", reason: "MEMBER_UNHYDRATED" };
+        if (
+          ma.revoked ||
+          (ma.expiresAtMs > 0 && nowMs >= ma.expiresAtMs) ||
+          ma.allocatedAtoms - ma.spentAtoms - ma.reservedAtoms < deltaAtoms
+        )
+          return { status: "REJECT", reason: "MEMBER_ALLOCATION_EXCEEDED" };
+      }
+      h.holdAtoms += deltaAtoms;
+      o.reservedAtoms += deltaAtoms;
+      if (ke) ke.reservedAtoms += deltaAtoms;
+      if (ma) ma.reservedAtoms += deltaAtoms;
+      return { status: "OK", newHoldAtoms: h.holdAtoms };
     },
     renewHold: async (orgId, reqId, ttlMs = defTtl) => {
       const h = holdsByOrg.get(orgId)?.get(reqId);

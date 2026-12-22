@@ -267,6 +267,15 @@ export async function queryPricingTables(db: SQL): Promise<LoadedPricingTables> 
   };
 }
 
+function orgOverridePriority(modelId: string | null, operation: string): number {
+  const exactModel = modelId !== null;
+  const exactOp = Boolean(operation && operation !== "*");
+  if (exactModel && exactOp) return -400;
+  if (exactModel) return -300;
+  if (exactOp) return -200;
+  return -100;
+}
+
 export function compileGatewayPricing(
   tables: LoadedPricingTables,
   modelsById: ReadonlyMap<string, PricingModelRef>,
@@ -360,6 +369,7 @@ export function compileGatewayPricing(
   for (const row of tables.overrideRows) {
     const model = row.model_id ? modelsById.get(row.model_id) : undefined;
     if (row.model_id !== null && !model) continue;
+    const priority = orgOverridePriority(row.model_id, row.operation);
     const match: ModifierMatch = {
       side: "CUSTOMER",
       billing_account_id: row.organization_id,
@@ -373,7 +383,7 @@ export function compileGatewayPricing(
         layer: "COMMERCIAL",
         kind: "MULTIPLIER",
         stacking: "BEST_FOR_CUSTOMER",
-        priority: 0,
+        priority,
         enabled: row.enabled,
         match,
         multiplier: {
@@ -391,7 +401,7 @@ export function compileGatewayPricing(
         layer: "COMMERCIAL",
         kind: "EXACT_RATE_CARD",
         stacking: "MULTIPLY",
-        priority: 0,
+        priority,
         enabled: row.enabled,
         match,
         rate_card: rateCard,

@@ -10,7 +10,7 @@ import {
   resolveSupplierPricingSnapshot,
 } from "../pricing.ts";
 import type { DispatchCandidate } from "../routing.ts";
-import { resolveActiveFallbackSubsidy } from "../subsidy.ts";
+import { resolveActiveFallbackSubsidy, type SubsidyReservationToken } from "../subsidy.ts";
 import {
   candidateRouteKey,
   type FailureReleaseInput,
@@ -21,6 +21,8 @@ import {
 
 export type RequestAccounting = {
   readonly isFinalized: boolean;
+  setSubsidyReservation(token: SubsidyReservationToken | null): void;
+  releaseSubsidyReservation(): void;
   estimateCustomerCostAtoms(candidate: DispatchCandidate, usage: Usage): bigint;
   settleSuccess(input: SettleSuccessInput): Promise<{
     result: SettlementItemResult;
@@ -69,6 +71,7 @@ function runWithTimeout<T>(
 export function createRequestAccounting(deps: GatewayDeps, ctx: RequestContext): RequestAccounting {
   const { apiKey, snapshot, decoded, primaryModel, admitted } = ctx;
   let finalized = false;
+  let activeSubsidyToken: SubsidyReservationToken | null = null;
 
   const getCustomerSnapshot = (candidate: DispatchCandidate): CompiledSnapshot | null => {
     const routeKey = candidateRouteKey(candidate.model.id, candidate.route.channelId);
@@ -103,6 +106,20 @@ export function createRequestAccounting(deps: GatewayDeps, ctx: RequestContext):
       return finalized;
     },
 
+    setSubsidyReservation(token: SubsidyReservationToken | null) {
+      if (activeSubsidyToken) {
+        deps.subsidyTracker.release(activeSubsidyToken);
+      }
+      activeSubsidyToken = token;
+    },
+
+    releaseSubsidyReservation() {
+      if (activeSubsidyToken) {
+        deps.subsidyTracker.release(activeSubsidyToken);
+        activeSubsidyToken = null;
+      }
+    },
+
     estimateCustomerCostAtoms: resolveCustomerCost,
 
     async settleSuccess(input: SettleSuccessInput) {
@@ -123,6 +140,9 @@ export function createRequestAccounting(deps: GatewayDeps, ctx: RequestContext):
         };
       }
       finalized = true;
+      const reservedToken = activeSubsidyToken;
+      activeSubsidyToken = null;
+      let subsidySettled = false;
       let timedOut = false;
       let metricRecorded = false;
       try {
@@ -155,7 +175,11 @@ export function createRequestAccounting(deps: GatewayDeps, ctx: RequestContext):
                 actualCustomerCostAtoms > primaryCostAtoms
                   ? actualCustomerCostAtoms - primaryCostAtoms
                   : 0n;
-              if (diff > 0n) {
+              if (reservedToken) {
+                subsidyAtoms = deps.subsidyTracker.settle(reservedToken, diff, deps.nowMs());
+                subsidySettled = true;
+                customerCostAtoms = actualCustomerCostAtoms - subsidyAtoms;
+              } else if (diff > 0n) {
                 subsidyAtoms = deps.subsidyTracker.tryConsume(
                   activeSubsidy.policy,
                   activeSubsidy.budgetKey,
@@ -164,8 +188,17 @@ export function createRequestAccounting(deps: GatewayDeps, ctx: RequestContext):
                 );
                 customerCostAtoms = actualCustomerCostAtoms - subsidyAtoms;
               }
+            } else if (reservedToken) {
+              deps.subsidyTracker.release(reservedToken);
+              subsidySettled = true;
             }
+          } else if (reservedToken) {
+            deps.subsidyTracker.release(reservedToken);
+            subsidySettled = true;
           }
+        } else if (reservedToken) {
+          deps.subsidyTracker.release(reservedToken);
+          subsidySettled = true;
         }
 
         const supplierSnap = resolveSupplierPricingSnapshot({
@@ -275,6 +308,9 @@ export function createRequestAccounting(deps: GatewayDeps, ctx: RequestContext):
           { cause: error },
         );
       } finally {
+        if (reservedToken && !subsidySettled) {
+          deps.subsidyTracker.release(reservedToken);
+        }
         admitted.stopRenew();
       }
     },
@@ -282,6 +318,10 @@ export function createRequestAccounting(deps: GatewayDeps, ctx: RequestContext):
     async releaseOnFailure(input: FailureReleaseInput) {
       if (finalized) return;
       finalized = true;
+      if (activeSubsidyToken) {
+        deps.subsidyTracker.release(activeSubsidyToken);
+        activeSubsidyToken = null;
+      }
       try {
         const shouldLogRow =
           input.recordErrorCharge === true || deps.config.requestLogMode === "all";

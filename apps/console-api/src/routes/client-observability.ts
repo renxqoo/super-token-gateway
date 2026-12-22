@@ -3,6 +3,7 @@ import {
   asyncTaskOperationSchema,
   asyncTaskStatusSchema,
   currencySchema,
+  customerAsyncTaskResult,
   GatewayError,
   type InferenceLogAttemptContract,
   type PricingSpecContract,
@@ -552,10 +553,12 @@ export function registerClientObservabilityRoutes(app: Hono<ConsoleEnv>, deps: C
       failure_category: row.failure_category,
       refund_eligibility: row.refund_eligibility,
       refund_tx_id: row.refund_tx_id,
-      result_json:
+      result_json: customerAsyncTaskResult(
+        row.status,
         row.result_json === null || row.result_json === undefined
           ? null
           : parseJsonField<Record<string, unknown> | null>(row.result_json, null),
+      ),
       created_at: row.created_at,
       updated_at: row.updated_at,
       completed_at: row.completed_at,

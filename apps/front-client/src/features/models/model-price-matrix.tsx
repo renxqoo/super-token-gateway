@@ -22,19 +22,21 @@ import {
 } from '@/components/ui/table'
 import { SectionCard } from '@/components/page/section-card'
 import {
+  buildDisplayFallbackCard,
+  isDiscountModifier,
+  sortRateCards,
+} from './model-pricing'
+import {
   attrKeyLabel,
   basisLabels,
-  buildDisplayFallbackCard,
   dimensionLabel,
   formatAtomRationalRate,
   formatAttrValue,
   formatModifierMultiplier,
   formatQuantizer,
   formatTimeWindow,
-  isDiscountModifier,
   operationLabel,
-  sortRateCards,
-} from './model-pricing'
+} from './model-pricing-format'
 
 type ModelPriceMatrixProps = {
   pricing: MarketplaceModelPricing | null
@@ -399,7 +401,9 @@ function RateCardBlock({
                       key={idx}
                       className='flex items-baseline justify-between gap-2 font-mono'
                     >
-                      <span className='text-muted-foreground'>{rangeLabel}</span>
+                      <span className='text-muted-foreground'>
+                        {rangeLabel}
+                      </span>
                       <span>
                         {formatAtomRationalRate(
                           band.rate,

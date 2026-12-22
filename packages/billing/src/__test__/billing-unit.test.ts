@@ -695,4 +695,88 @@ describe("MemoryQuotaGuard", () => {
     });
     expect(rev.status === "REJECT" && rev.reason).toBe("MEMBER_ALLOCATION_EXCEEDED");
   });
+
+  test("symptom: topUpHold fails closed on unhydrated org, key spend limit, member allocation, or insufficient balance", async () => {
+    const now = 1_700_000_000_000;
+    const memberId = "01960000-0000-7000-8000-000000000088";
+    const keyId = "01960000-0000-7000-8000-000000000089";
+    const qg = createMemoryQuotaGuard({ now: () => now, defaultGwId: "gw-1" });
+
+    expect(await qg.topUpHold(ORG_A, "req-missing", 50n)).toEqual({
+      status: "REJECT",
+      reason: "ORG_UNHYDRATED",
+    });
+
+    await qg.hydrateOrg(makeOrgSnap({ exactAvailAtoms: 500n, balanceVersion: 1n }));
+    expect(await qg.topUpHold(ORG_A, "req-missing", 50n)).toEqual({
+      status: "REJECT",
+      reason: "HOLD_NOT_FOUND",
+    });
+
+    await qg.hydrateKey({
+      apiKeyId: keyId,
+      windowKey: "LIFETIME",
+      currency: "USD",
+      spentAtoms: 0n,
+      spendVersion: 1n,
+    });
+    await qg.hydrateMemberAllocation({
+      organizationId: ORG_A,
+      userId: memberId,
+      currency: "USD",
+      allocatedAtoms: 300n,
+      spentAtoms: 0n,
+      allocationVersion: 1n,
+      expiresAtMs: 0,
+      revoked: false,
+    });
+
+    const reserved = await qg.reserve({
+      organizationId: ORG_A,
+      requestId: "req-fb",
+      maxEstAtoms: 100n,
+      apiKeyId: keyId,
+      spendLimitAtoms: 250n,
+      spendLimitWindow: "LIFETIME",
+      windowKey: "LIFETIME",
+      memberUserId: memberId,
+    });
+    expect(reserved.status).toBe("OK");
+
+    expect(
+      await qg.topUpHold(ORG_A, "req-fb", 350n, { minBalanceAtoms: 100n, spendLimitAtoms: 1000n }),
+    ).toEqual({
+      status: "REJECT",
+      reason: "INSUFFICIENT_BALANCE",
+    });
+
+    expect(
+      await qg.topUpHold(ORG_A, "req-fb", 200n, { minBalanceAtoms: 0n, spendLimitAtoms: 250n }),
+    ).toEqual({
+      status: "REJECT",
+      reason: "KEY_SPEND_LIMIT_EXCEEDED",
+    });
+
+    expect(
+      await qg.topUpHold(ORG_A, "req-fb", 250n, { minBalanceAtoms: 0n, spendLimitAtoms: 500n }),
+    ).toEqual({
+      status: "REJECT",
+      reason: "MEMBER_ALLOCATION_EXCEEDED",
+    });
+
+    expect(
+      await qg.topUpHold(ORG_A, "req-fb", 150n, { minBalanceAtoms: 0n, spendLimitAtoms: 250n }),
+    ).toEqual({
+      status: "OK",
+      newHoldAtoms: 250n,
+    });
+    expect((await qg.inspectOrgState(ORG_A))?.reservedAtoms).toBe(250n);
+    expect((await qg.inspectKeySpend(keyId, "LIFETIME"))?.reservedAtoms).toBe(250n);
+    expect((await qg.inspectMemberAllocation(ORG_A, memberId))?.reservedAtoms).toBe(250n);
+
+    await qg.releaseHold(ORG_A, "req-fb");
+    expect((await qg.inspectOrgState(ORG_A))?.reservedAtoms).toBe(0n);
+    expect((await qg.inspectKeySpend(keyId, "LIFETIME"))?.reservedAtoms).toBe(0n);
+    expect((await qg.inspectMemberAllocation(ORG_A, memberId))?.reservedAtoms).toBe(0n);
+  });
 });

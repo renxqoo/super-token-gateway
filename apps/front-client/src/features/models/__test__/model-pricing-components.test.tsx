@@ -13,10 +13,12 @@ import { ModelPriceMatrix } from '../model-price-matrix'
 import {
   deriveCardFxAtomRatio,
   estimateRateCardCost,
+} from '../model-pricing-estimate'
+import {
   formatAtomRationalRate,
   formatModifierMultiplier,
   formatTimeWindow,
-} from '../model-pricing'
+} from '../model-pricing-format'
 
 const eurCurrency: CurrencyMetadata = {
   code: 'EUR',
@@ -379,7 +381,9 @@ describe('ModelCostEstimate component', () => {
       .toHaveTextContent('¥0.80')
     await expect.element(screen.getByText('省 ¥0.80')).toBeVisible()
 
-    await userEvent.click(screen.getByRole('button', { name: '标准价（高峰）' }))
+    await userEvent.click(
+      screen.getByRole('button', { name: '标准价（高峰）' })
+    )
     await userEvent.clear(screen.getByLabelText('输入 Token'))
     await userEvent.fill(screen.getByLabelText('输入 Token'), '150000')
     await expect

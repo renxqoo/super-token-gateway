@@ -5,6 +5,7 @@ import {
   hydrateKeySpend,
   hydrateMemberAllocation,
   hydrateOrgBalance,
+  readMemberAllocationInTx,
   readOrgBalancesInTx,
 } from "./hydration.ts";
 import * as B from "./types.ts";
@@ -360,6 +361,13 @@ async function settleChunkInTx(
         B.assertMemberAllocation(snap);
         memberAllocationSnapshots.set(maId(snap.organizationId, snap.userId), snap);
       }
+      for (const md of mds) {
+        const mk = maId(md.organizationId, md.userId);
+        if (!memberAllocationSnapshots.has(mk)) {
+          const snap = await readMemberAllocationInTx(tx, md.organizationId, md.userId);
+          memberAllocationSnapshots.set(mk, snap);
+        }
+      }
     }
     const orgSnapshots = new Map(
       (await readOrgBalancesInTx(tx, sortedOrgIds)).map((s) => [s.organizationId, s]),
@@ -450,7 +458,12 @@ async function settleRecursive(
     }
     for (const [k, s] of right.memberAllocationSnapshots) {
       const c = left.memberAllocationSnapshots.get(k);
-      if (!c || s.allocationVersion > c.allocationVersion) left.memberAllocationSnapshots.set(k, s);
+      if (
+        !c ||
+        s.allocationVersion > c.allocationVersion ||
+        (s.allocationVersion === c.allocationVersion && s.revoked && !c.revoked)
+      )
+        left.memberAllocationSnapshots.set(k, s);
     }
     return {
       items: [...left.items, ...right.items],

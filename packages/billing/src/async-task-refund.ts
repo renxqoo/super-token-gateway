@@ -1,12 +1,19 @@
-import type {
-  AsyncTaskFailureCategory,
-  AsyncTaskOperation,
-  AsyncTaskRefundEligibility,
-  AsyncTaskStatus,
+import {
+  fastUuidV7,
+  type AsyncTaskFailureCategory,
+  type AsyncTaskOperation,
+  type AsyncTaskRefundEligibility,
+  type AsyncTaskStatus,
 } from "@gateway/db";
 import type { SQL } from "bun";
-import type { QuotaGuard } from "./types.ts";
-import { refundUsageCharge } from "./wallet-mutations.ts";
+import { readOrgBalanceInTx } from "./hydration.ts";
+import {
+  BillingError,
+  type HydratedMemberAllocation,
+  type HydratedOrgBalance,
+  type QuotaGuard,
+} from "./types.ts";
+import { lockWalletsAsc, refundUsageChargeInTx } from "./wallet-mutations.ts";
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -37,16 +44,28 @@ type RawAsyncTaskRow = Omit<AsyncTaskRecord, "result_json"> & {
   result_json: Record<string, unknown> | string | null;
 };
 
-type ChargeRefundProbe = {
-  id: string;
-  customer_cost_atoms: string;
-  refunded_atoms: string;
-};
-
 export type ReconcileAsyncTaskRefundResult = {
   readonly task: AsyncTaskRecord;
   readonly refunded: boolean;
   readonly refundedAtoms: bigint;
+  readonly transactionId: string | null;
+};
+
+export type ResolveManualReviewAsyncTaskInput = {
+  readonly taskId: string;
+  readonly action: "REFUND" | "DENY";
+  readonly reason: string;
+  readonly actorUserId?: string | null | undefined;
+  readonly ip?: string | null | undefined;
+};
+
+export type ResolveManualReviewAsyncTaskResult = {
+  readonly task: AsyncTaskRecord;
+  readonly action: "REFUND" | "DENY";
+  readonly refunded: boolean;
+  readonly refundedAtoms: bigint;
+  readonly cashRefundAtoms: bigint;
+  readonly grantRefundAtoms: bigint;
   readonly transactionId: string | null;
 };
 
@@ -78,49 +97,60 @@ function normalizeAsyncTaskRow(row: RawAsyncTaskRow): AsyncTaskRecord {
   };
 }
 
+const ASYNC_TASK_COLS = `
+  id, request_id, charge_id, organization_id, api_key_id,
+  channel_id, channel_key_id, model_public_id, operation,
+  upstream_task_id, status, user_cancelled, upstream_billed,
+  failure_category, refund_eligibility, refund_tx_id, result_json,
+  to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS created_at,
+  to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS updated_at,
+  to_char(completed_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS completed_at
+`;
+
 async function selectAsyncTaskById(
   conn: SQL,
   id: string,
   forUpdate = false,
 ): Promise<AsyncTaskRecord | null> {
-  const rows = forUpdate
-    ? await conn<RawAsyncTaskRow[]>`
-        SELECT
-          id, request_id, charge_id, organization_id, api_key_id,
-          channel_id, channel_key_id, model_public_id, operation,
-          upstream_task_id, status, user_cancelled, upstream_billed,
-          failure_category, refund_eligibility, refund_tx_id, result_json,
-          to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS created_at,
-          to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS updated_at,
-          to_char(completed_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS completed_at
-        FROM public.async_tasks
-        WHERE id = ${id}::uuid
-        FOR UPDATE
-      `
-    : await conn<RawAsyncTaskRow[]>`
-        SELECT
-          id, request_id, charge_id, organization_id, api_key_id,
-          channel_id, channel_key_id, model_public_id, operation,
-          upstream_task_id, status, user_cancelled, upstream_billed,
-          failure_category, refund_eligibility, refund_tx_id, result_json,
-          to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS created_at,
-          to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS updated_at,
-          to_char(completed_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS completed_at
-        FROM public.async_tasks
-        WHERE id = ${id}::uuid
-      `;
+  const rows = await conn.unsafe<RawAsyncTaskRow[]>(
+    `SELECT ${ASYNC_TASK_COLS} FROM public.async_tasks WHERE id = $1::uuid${forUpdate ? " FOR UPDATE" : ""}`,
+    [id],
+  );
   const row = rows[0];
   return row ? normalizeAsyncTaskRow(row) : null;
 }
 
-type ClassificationDecision =
-  | { readonly action: "done"; readonly task: AsyncTaskRecord }
-  | {
-      readonly action: "refund";
-      readonly taskId: string;
-      readonly chargeId: string;
-      readonly failureCategory: "UPSTREAM_SYSTEM" | "TIMEOUT";
-    };
+async function updatePendingDecisionInTx(
+  tx: SQL,
+  task: AsyncTaskRecord,
+  eligibility: AsyncTaskRefundEligibility,
+  opts?: {
+    failureCategory?: AsyncTaskFailureCategory | null;
+    upstreamBilled?: boolean;
+    refundTxId?: string | null;
+  },
+): Promise<AsyncTaskRecord> {
+  const rows = await tx.unsafe<RawAsyncTaskRow[]>(
+    `UPDATE public.async_tasks
+     SET
+       refund_eligibility = $1,
+       failure_category = COALESCE($2, failure_category),
+       upstream_billed = CASE WHEN $3::boolean THEN true ELSE upstream_billed END,
+       refund_tx_id = COALESCE($4::uuid, refund_tx_id),
+       updated_at = now()
+     WHERE id = $5::uuid
+       AND refund_eligibility = 'PENDING'
+     RETURNING ${ASYNC_TASK_COLS}`,
+    [
+      eligibility,
+      opts?.failureCategory ?? null,
+      opts?.upstreamBilled === true,
+      opts?.refundTxId ?? null,
+      task.id,
+    ],
+  );
+  return rows[0] ? normalizeAsyncTaskRow(rows[0]) : task;
+}
 
 export async function reconcileAsyncTaskRefund(
   db: SQL,
@@ -130,184 +160,272 @@ export async function reconcileAsyncTaskRefund(
   const taskId = parseAsyncTaskUuid(rawTaskId);
   if (!taskId) return null;
 
-  const decision = await db.begin(
+  const [probe] = await db<{ organization_id: string }[]>`
+    SELECT organization_id
+    FROM public.async_tasks
+    WHERE id = ${taskId}::uuid
+  `;
+  if (!probe) return null;
+
+  type TxOut = {
+    readonly result: ReconcileAsyncTaskRefundResult;
+    readonly orgSnap: HydratedOrgBalance | null;
+    readonly memberSnap: HydratedMemberAllocation | null;
+  };
+
+  const txOut = await db.begin(
     "isolation level read committed",
-    async (tx): Promise<ClassificationDecision | null> => {
+    async (tx): Promise<TxOut | null> => {
+      const w = (await lockWalletsAsc(tx, [probe.organization_id])).get(probe.organization_id)!;
       const task = await selectAsyncTaskById(tx, taskId, true);
       if (!task) return null;
-      if (task.refund_eligibility !== "PENDING") {
-        return { action: "done", task };
-      }
-
-      const updateDecision = async (
-        eligibility: AsyncTaskRefundEligibility,
-        opts?: {
-          failureCategory?: AsyncTaskFailureCategory | null;
-          upstreamBilled?: boolean;
+      const done = (finalTask: AsyncTaskRecord): TxOut => ({
+        result: {
+          task: finalTask,
+          refunded: false,
+          refundedAtoms: 0n,
+          transactionId: finalTask.refund_tx_id,
         },
-      ): Promise<ClassificationDecision> => {
-        const [updated] = await tx<RawAsyncTaskRow[]>`
-        UPDATE public.async_tasks
-        SET
-          refund_eligibility = ${eligibility},
-          failure_category = COALESCE(${opts?.failureCategory ?? null}, failure_category),
-          upstream_billed = CASE WHEN ${opts?.upstreamBilled === true} THEN true ELSE upstream_billed END,
-          updated_at = now()
-        WHERE id = ${task.id}::uuid
-          AND refund_eligibility = 'PENDING'
-        RETURNING
-          id, request_id, charge_id, organization_id, api_key_id,
-          channel_id, channel_key_id, model_public_id, operation,
-          upstream_task_id, status, user_cancelled, upstream_billed,
-          failure_category, refund_eligibility, refund_tx_id, result_json,
-          to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS created_at,
-          to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS updated_at,
-          to_char(completed_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS completed_at
-      `;
-        return { action: "done", task: updated ? normalizeAsyncTaskRow(updated) : task };
-      };
-
+        orgSnap: null,
+        memberSnap: null,
+      });
+      if (task.refund_eligibility !== "PENDING") {
+        return done(task);
+      }
       if (task.status === "SUCCEEDED") {
-        return updateDecision("NOT_APPLICABLE");
+        return done(await updatePendingDecisionInTx(tx, task, "NOT_APPLICABLE"));
       }
       if (task.status === "CANCELLED" || task.user_cancelled) {
-        return updateDecision("DENIED_USER_CANCELLED", { failureCategory: "USER_CANCELLED" });
+        return done(
+          await updatePendingDecisionInTx(tx, task, "DENIED_USER_CANCELLED", {
+            failureCategory: "USER_CANCELLED",
+          }),
+        );
       }
       if (task.status !== "FAILED") {
-        return { action: "done", task };
+        return done(task);
       }
       if (task.upstream_billed || task.failure_category === "UPSTREAM_BILLED") {
-        return updateDecision("DENIED_UPSTREAM_BILLED", {
-          failureCategory: "UPSTREAM_BILLED",
-          upstreamBilled: true,
-        });
+        return done(
+          await updatePendingDecisionInTx(tx, task, "DENIED_UPSTREAM_BILLED", {
+            failureCategory: "UPSTREAM_BILLED",
+            upstreamBilled: true,
+          }),
+        );
       }
       if (task.failure_category === "USER_CANCELLED") {
-        return updateDecision("DENIED_USER_CANCELLED");
+        return done(await updatePendingDecisionInTx(tx, task, "DENIED_USER_CANCELLED"));
       }
       if (task.failure_category === "CONTENT_POLICY" || task.failure_category === "INVALID_INPUT") {
-        return updateDecision("DENIED_POLICY_OR_CLIENT");
+        return done(await updatePendingDecisionInTx(tx, task, "DENIED_POLICY_OR_CLIENT"));
       }
-      if (task.failure_category === "UPSTREAM_SYSTEM" || task.failure_category === "TIMEOUT") {
-        if (!task.charge_id) {
-          return updateDecision("NOT_APPLICABLE");
-        }
-        return {
-          action: "refund",
-          taskId: task.id,
-          chargeId: task.charge_id,
-          failureCategory: task.failure_category,
-        };
+      if (task.failure_category !== "UPSTREAM_SYSTEM" && task.failure_category !== "TIMEOUT") {
+        return done(
+          await updatePendingDecisionInTx(tx, task, "MANUAL_REVIEW", {
+            failureCategory: "UNKNOWN",
+          }),
+        );
       }
-      return updateDecision("MANUAL_REVIEW", { failureCategory: "UNKNOWN" });
+      if (!task.charge_id) {
+        return done(await updatePendingDecisionInTx(tx, task, "NOT_APPLICABLE"));
+      }
+      const [chargeExists] = await tx<{ id: string }[]>`
+      SELECT id
+      FROM public.usage_charges
+      WHERE id = ${task.charge_id}::uuid
+        AND organization_id = ${w.organizationId}::uuid
+      LIMIT 1
+    `;
+      if (!chargeExists) {
+        return done(await updatePendingDecisionInTx(tx, task, "NOT_APPLICABLE"));
+      }
+
+      const refundRes = await refundUsageChargeInTx(tx, w, {
+        chargeId: task.charge_id,
+        idempotencyKey: `async_refund:${task.id}`,
+        reason: `Async task auto-refund (${task.failure_category})`,
+      });
+
+      if (refundRes.alreadyFullyRefunded || !refundRes.transactionId) {
+        const [existingRefTx] = await tx<{ id: string }[]>`
+        SELECT id
+        FROM public.wallet_transactions
+        WHERE organization_id = ${w.organizationId}::uuid
+          AND kind = 'CHARGE_REFUND'
+          AND reference_type = 'usage_charge'
+          AND reference_id = ${task.charge_id}
+        ORDER BY created_at DESC
+        LIMIT 1
+      `;
+        return done(
+          await updatePendingDecisionInTx(tx, task, "NOT_APPLICABLE", {
+            refundTxId: existingRefTx?.id ?? null,
+          }),
+        );
+      }
+
+      const finalTask = await updatePendingDecisionInTx(tx, task, "AUTO_REFUNDED", {
+        refundTxId: refundRes.transactionId,
+      });
+      const orgSnap = await readOrgBalanceInTx(tx, w.organizationId);
+      return {
+        result: {
+          task: finalTask,
+          refunded: refundRes.applied,
+          refundedAtoms: refundRes.applied ? refundRes.refundedAtoms : 0n,
+          transactionId: refundRes.transactionId,
+        },
+        orgSnap,
+        memberSnap: refundRes.memberAllocationSnapshot,
+      };
     },
   );
 
-  if (!decision) return null;
-  if (decision.action === "done") {
-    return {
-      task: decision.task,
-      refunded: false,
-      refundedAtoms: 0n,
-      transactionId: decision.task.refund_tx_id,
-    };
+  if (!txOut) return null;
+  if (quotaGuard) {
+    if (txOut.orgSnap) await quotaGuard.syncBalance(txOut.orgSnap);
+    if (txOut.memberSnap) await quotaGuard.syncMemberAllocation(txOut.memberSnap);
+  }
+  return txOut.result;
+}
+
+export async function resolveManualReviewAsyncTask(
+  db: SQL,
+  quotaGuard: QuotaGuard | null,
+  input: ResolveManualReviewAsyncTaskInput,
+): Promise<ResolveManualReviewAsyncTaskResult> {
+  const taskUuid = parseAsyncTaskUuid(input.taskId);
+  if (!taskUuid) {
+    throw new BillingError("INVALID_TASK_ID", "Invalid async task identifier", 400);
   }
 
-  const [charge] = await db<ChargeRefundProbe[]>`
-    SELECT id, customer_cost_atoms::text, refunded_atoms::text
-    FROM public.usage_charges
-    WHERE id = ${decision.chargeId}::uuid
-    LIMIT 1
+  const [probe] = await db<{ organization_id: string }[]>`
+    SELECT organization_id
+    FROM public.async_tasks
+    WHERE id = ${taskUuid}::uuid
   `;
-  const idempotencyKey = `async_refund:${decision.taskId}`;
-
-  if (!charge) {
-    const [updated] = await db<RawAsyncTaskRow[]>`
-      UPDATE public.async_tasks
-      SET refund_eligibility = 'NOT_APPLICABLE', updated_at = now()
-      WHERE id = ${decision.taskId}::uuid AND refund_eligibility = 'PENDING'
-      RETURNING
-        id, request_id, charge_id, organization_id, api_key_id,
-        channel_id, channel_key_id, model_public_id, operation,
-        upstream_task_id, status, user_cancelled, upstream_billed,
-        failure_category, refund_eligibility, refund_tx_id, result_json,
-        to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS created_at,
-        to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS updated_at,
-        to_char(completed_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS completed_at
-    `;
-    const finalTask = updated
-      ? normalizeAsyncTaskRow(updated)
-      : await selectAsyncTaskById(db, decision.taskId);
-    return finalTask
-      ? {
-          task: finalTask,
-          refunded: false,
-          refundedAtoms: 0n,
-          transactionId: finalTask.refund_tx_id,
-        }
-      : null;
+  if (!probe) {
+    throw new BillingError("ASYNC_TASK_NOT_FOUND", "Async task not found", 404);
   }
 
-  const totalCost = BigInt(charge.customer_cost_atoms);
-  if (totalCost <= 0n) {
-    const [updated] = await db<RawAsyncTaskRow[]>`
-      UPDATE public.async_tasks
-      SET refund_eligibility = 'NOT_APPLICABLE', updated_at = now()
-      WHERE id = ${decision.taskId}::uuid AND refund_eligibility = 'PENDING'
-      RETURNING
-        id, request_id, charge_id, organization_id, api_key_id,
-        channel_id, channel_key_id, model_public_id, operation,
-        upstream_task_id, status, user_cancelled, upstream_billed,
-        failure_category, refund_eligibility, refund_tx_id, result_json,
-        to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS created_at,
-        to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS updated_at,
-        to_char(completed_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS completed_at
-    `;
-    const finalTask = updated
-      ? normalizeAsyncTaskRow(updated)
-      : await selectAsyncTaskById(db, decision.taskId);
-    return finalTask
-      ? {
-          task: finalTask,
+  const txOut = await db.begin("isolation level read committed", async (tx) => {
+    const w = (await lockWalletsAsc(tx, [probe.organization_id])).get(probe.organization_id)!;
+    const task = await selectAsyncTaskById(tx, taskUuid, true);
+    if (!task) {
+      throw new BillingError("ASYNC_TASK_NOT_FOUND", "Async task not found", 404);
+    }
+    if (task.refund_eligibility !== "MANUAL_REVIEW") {
+      throw new BillingError(
+        "ASYNC_TASK_ALREADY_RESOLVED",
+        `Async task refund eligibility is already ${task.refund_eligibility}`,
+        409,
+      );
+    }
+
+    if (input.action === "DENY") {
+      const [updated] = await tx.unsafe<RawAsyncTaskRow[]>(
+        `UPDATE public.async_tasks
+         SET refund_eligibility = 'DENIED_POLICY_OR_CLIENT', updated_at = now()
+         WHERE id = $1::uuid AND refund_eligibility = 'MANUAL_REVIEW'
+         RETURNING ${ASYNC_TASK_COLS}`,
+        [taskUuid],
+      );
+      if (!updated) {
+        throw new BillingError(
+          "ASYNC_TASK_ALREADY_RESOLVED",
+          "Async task was already resolved",
+          409,
+        );
+      }
+      await tx`
+        INSERT INTO public.admin_audit_logs (id, actor_user_id, action, target_type, target_id, payload, ip)
+        VALUES (
+          ${fastUuidV7()}::uuid,
+          ${input.actorUserId ?? null}::uuid,
+          'async_task.resolve.deny',
+          'async_task',
+          ${taskUuid},
+          ${tx.json({ reason: input.reason })},
+          ${input.ip ?? null}
+        )
+      `;
+      return {
+        result: {
+          task: normalizeAsyncTaskRow(updated),
+          action: "DENY" as const,
           refunded: false,
           refundedAtoms: 0n,
-          transactionId: finalTask.refund_tx_id,
-        }
-      : null;
-  }
+          cashRefundAtoms: 0n,
+          grantRefundAtoms: 0n,
+          transactionId: null,
+        },
+        orgSnap: null as HydratedOrgBalance | null,
+        memberSnap: null as HydratedMemberAllocation | null,
+      };
+    }
 
-  const refundResult = await refundUsageCharge(db, quotaGuard, {
-    chargeId: charge.id,
-    amountAtoms: totalCost,
-    idempotencyKey,
-    reason: `Async task auto-refund (${decision.failureCategory})`,
+    if (!task.charge_id) {
+      throw new BillingError("ASYNC_TASK_NO_CHARGE", "Async task has no associated charge", 409);
+    }
+    const refundRes = await refundUsageChargeInTx(tx, w, {
+      chargeId: task.charge_id,
+      idempotencyKey: `async_refund:${task.id}`,
+      reason: `Manual review refund: ${input.reason}`,
+      actorUserId: input.actorUserId,
+      ip: input.ip,
+    });
+    if (refundRes.alreadyFullyRefunded || !refundRes.transactionId) {
+      throw new BillingError("CHARGE_ALREADY_REFUNDED", "Charge has already been refunded", 409);
+    }
+    const [updated] = await tx.unsafe<RawAsyncTaskRow[]>(
+      `UPDATE public.async_tasks
+       SET
+         refund_eligibility = 'AUTO_REFUNDED',
+         refund_tx_id = $1::uuid,
+         updated_at = now()
+       WHERE id = $2::uuid AND refund_eligibility = 'MANUAL_REVIEW'
+       RETURNING ${ASYNC_TASK_COLS}`,
+      [refundRes.transactionId, taskUuid],
+    );
+    if (!updated) {
+      throw new BillingError("ASYNC_TASK_ALREADY_RESOLVED", "Async task was already resolved", 409);
+    }
+    await tx`
+      INSERT INTO public.admin_audit_logs (id, actor_user_id, action, target_type, target_id, payload, ip)
+      VALUES (
+        ${fastUuidV7()}::uuid,
+        ${input.actorUserId ?? null}::uuid,
+        'async_task.resolve.refund',
+        'async_task',
+        ${taskUuid},
+        ${tx.json({
+          charge_id: task.charge_id,
+          amount_atoms: refundRes.refundedAtoms.toString(),
+          transaction_id: refundRes.transactionId,
+          reason: input.reason,
+        })},
+        ${input.ip ?? null}
+      )
+    `;
+    const orgSnap = await readOrgBalanceInTx(tx, w.organizationId);
+    return {
+      result: {
+        task: normalizeAsyncTaskRow(updated),
+        action: "REFUND" as const,
+        refunded: refundRes.applied,
+        refundedAtoms: refundRes.refundedAtoms,
+        cashRefundAtoms: refundRes.cashRefundAtoms,
+        grantRefundAtoms: refundRes.grantRefundAtoms,
+        transactionId: refundRes.transactionId,
+      },
+      orgSnap,
+      memberSnap: refundRes.memberAllocationSnapshot,
+    };
   });
 
-  const [updated] = await db<RawAsyncTaskRow[]>`
-    UPDATE public.async_tasks
-    SET
-      refund_eligibility = 'AUTO_REFUNDED',
-      refund_tx_id = ${refundResult.transactionId}::uuid,
-      updated_at = now()
-    WHERE id = ${decision.taskId}::uuid
-      AND refund_eligibility = 'PENDING'
-    RETURNING
-      id, request_id, charge_id, organization_id, api_key_id,
-      channel_id, channel_key_id, model_public_id, operation,
-      upstream_task_id, status, user_cancelled, upstream_billed,
-      failure_category, refund_eligibility, refund_tx_id, result_json,
-      to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS created_at,
-      to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS updated_at,
-      to_char(completed_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS completed_at
-  `;
-  const finalTask = updated
-    ? normalizeAsyncTaskRow(updated)
-    : await selectAsyncTaskById(db, decision.taskId);
-  if (!finalTask) return null;
-  return {
-    task: finalTask,
-    refunded: refundResult.applied,
-    refundedAtoms: refundResult.applied ? totalCost : 0n,
-    transactionId: refundResult.transactionId,
-  };
+  if (quotaGuard) {
+    if (txOut.orgSnap) await quotaGuard.syncBalance(txOut.orgSnap);
+    if (txOut.memberSnap) await quotaGuard.syncMemberAllocation(txOut.memberSnap);
+  }
+  return txOut.result;
 }

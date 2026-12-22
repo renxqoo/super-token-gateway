@@ -278,8 +278,32 @@ export type QuotaMemberAllocationState = R<
     revoked: boolean;
   };
 
+export type TopUpHoldOptions = {
+  readonly minBalanceAtoms?: U<bigint>;
+  readonly spendLimitAtoms?: NU<bigint>;
+  readonly nowMs?: U<number>;
+};
+export type TopUpHoldRejectReason =
+  | "HOLD_NOT_FOUND"
+  | "ORG_UNHYDRATED"
+  | "FROZEN_DEBT"
+  | "STALE_EXPIRY"
+  | "INSUFFICIENT_BALANCE"
+  | "KEY_UNHYDRATED"
+  | "KEY_SPEND_LIMIT_EXCEEDED"
+  | "MEMBER_UNHYDRATED"
+  | "MEMBER_ALLOCATION_EXCEEDED";
+export type TopUpHoldResult =
+  { status: "OK"; newHoldAtoms: bigint } | { status: "REJECT"; reason: TopUpHoldRejectReason };
+
 export interface QuotaGuard {
   reserve(req: ReserveRequest): Promise<ReserveResult>;
+  topUpHold(
+    orgId: string,
+    requestId: string,
+    deltaAtoms: bigint,
+    opts?: TopUpHoldOptions,
+  ): Promise<TopUpHoldResult>;
   renewHold(orgId: string, requestId: string, ttlMs?: number): Promise<boolean>;
   releaseHold(orgId: string, requestId: string): Promise<boolean>;
   syncSettle(req: SyncSettleRequest): Promise<SyncSettleResult>;

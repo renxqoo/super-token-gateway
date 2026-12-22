@@ -1,3 +1,4 @@
+import { createHmac } from "node:crypto";
 import type {
   AlipayAdapterConfig,
   EpayAdapterConfig,
@@ -258,7 +259,9 @@ export function loadConsoleConfig(
     false,
   );
   const privateUpstreamCidrs = parseCsvList(env.PRIVATE_UPSTREAM_CIDRS);
-  const alertSigningSecret = env.ALERT_SIGNING_SECRET?.trim() || keyPepper;
+  const alertSigningSecret =
+    env.ALERT_SIGNING_SECRET?.trim() ||
+    createHmac("sha256", keyPepper).update("alert-signing-v1").digest("hex");
   const host = env.CONSOLE_HOST?.trim() || env.HOST?.trim() || "0.0.0.0";
   const adminHost = env.CONSOLE_ADMIN_HOST?.trim() || host;
 

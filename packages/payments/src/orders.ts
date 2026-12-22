@@ -86,19 +86,28 @@ export function computeProportionalCreditAtoms(
     : L.minBig((tot * BigInt(fiatCents)) / BigInt(o.fiat_amount_cents), remC);
 }
 
-async function loadActiveOrg(db: SQL, orgId: string, i: UrlP) {
+function validateCheckoutUrls(i: UrlP): void {
   for (const u of [i.returnUrl, i.cancelUrl, i.notifyUrl]) if (u) assertSafeUrl(u);
+}
+
+async function loadLockedActiveOrgInTx(tx: SQL, orgId: string): Promise<OrgR> {
+  const locked = await L.lockWalletsAscInTx(tx, [orgId]).catch((err: unknown) => {
+    if (err instanceof P.PaymentError && err.code === "WALLET_NOT_FOUND") return null;
+    throw err;
+  });
+  if (!locked) fail("ORGANIZATION_NOT_FOUND", "Organization not found", 404);
+  const w = locked.get(orgId)!;
   const [org]: OrgR[] =
-    await db`SELECT o.id, o.settlement_currency, o.disabled, w.currency AS wallet_currency FROM public.organizations o JOIN public.wallets w ON w.organization_id = o.id WHERE o.id = ${orgId}::uuid`;
+    await tx`SELECT o.id, o.settlement_currency, o.disabled, w.currency AS wallet_currency FROM public.organizations o JOIN public.wallets w ON w.organization_id = o.id WHERE o.id = ${orgId}::uuid`;
   if (!org) fail("ORGANIZATION_NOT_FOUND", "Organization not found", 404);
   if (org.disabled) fail("ORGANIZATION_DISABLED", "Organization is disabled", 403);
-  if (org.settlement_currency !== org.wallet_currency)
+  if (org.settlement_currency !== org.wallet_currency || org.settlement_currency !== w.currency)
     fail("CURRENCY_MISMATCH", "Wallet currency mismatch", 409);
   return org;
 }
 
-async function persistCheckout(
-  db: SQL,
+async function insertPendingOrderInTx(
+  tx: SQL,
   ad: P.PaymentAdapter,
   c: P.CreateCheckoutInput,
   planId: string | null,
@@ -110,7 +119,10 @@ async function persistCheckout(
     fxRateSnapshot: null,
   },
 ) {
-  await db`INSERT INTO public.payment_orders (id, organization_id, kind, plan_id, provider, fiat_currency, fiat_amount_cents, credit_currency, credit_atoms, bonus_atoms, fx_rate_version_id, fx_rate_snapshot, status) VALUES (${c.orderId}::uuid, ${c.organizationId}::uuid, ${c.kind}, ${planId}::uuid, ${ad.provider}, ${c.fiatCurrency}, ${c.fiatAmountCents}, ${cur}, ${`${credit}`}::bigint, ${`${bonus}`}::bigint, ${fx.fxRateVersionId}::uuid, ${fx.fxRateSnapshot}, 'PENDING')`;
+  await tx`INSERT INTO public.payment_orders (id, organization_id, kind, plan_id, provider, fiat_currency, fiat_amount_cents, credit_currency, credit_atoms, bonus_atoms, fx_rate_version_id, fx_rate_snapshot, status) VALUES (${c.orderId}::uuid, ${c.organizationId}::uuid, ${c.kind}, ${planId}::uuid, ${ad.provider}, ${c.fiatCurrency}, ${c.fiatAmountCents}, ${cur}, ${`${credit}`}::bigint, ${`${bonus}`}::bigint, ${fx.fxRateVersionId}::uuid, ${fx.fxRateSnapshot}, 'PENDING')`;
+}
+
+async function finalizeCheckout(db: SQL, ad: P.PaymentAdapter, c: P.CreateCheckoutInput) {
   try {
     const out = await ad.createCheckout(c);
     assertSafeUrl(out.checkoutUrl, true);
@@ -138,29 +150,34 @@ export async function createTopupOrder(db: SQL, ad: P.PaymentAdapter, i: CreateT
     fail("INVALID_AMOUNT", "Invalid fiatAmountCents");
   const bonus = i.bonusAtoms ?? 0n;
   if (bonus < 0n) fail("INVALID_AMOUNT", "bonusAtoms must be nonnegative");
-  const org = await loadActiveOrg(db, i.organizationId, i);
-  const {
-    creditAtoms: credit,
-    fxRateVersionId,
-    fxRateSnapshot,
-  } = await fiatCentsToCreditAtomsWithFx(db, {
-    fiatCurrency: i.fiatCurrency,
-    fiatAmountCents: i.fiatAmountCents,
-    creditCurrency: org.settlement_currency,
-  });
-  if (credit <= 0n) fail("INVALID_AMOUNT", "Computed credit_atoms must be positive");
-  L.assertLuaSafe(credit, "creditAtoms");
   L.assertLuaSafe(bonus, "bonusAtoms");
-  const c: P.CreateCheckoutInput = {
-    ...i,
-    orderId: crypto.randomUUID(),
-    kind: "TOPUP",
-    description: i.description ?? `Wallet Top-up (${org.settlement_currency})`,
-  };
-  return persistCheckout(db, ad, c, null, org.settlement_currency, credit, bonus, {
-    fxRateVersionId,
-    fxRateSnapshot,
+  validateCheckoutUrls(i);
+  const c = await db.begin("isolation level read committed", async (tx) => {
+    const org = await loadLockedActiveOrgInTx(tx, i.organizationId);
+    const {
+      creditAtoms: credit,
+      fxRateVersionId,
+      fxRateSnapshot,
+    } = await fiatCentsToCreditAtomsWithFx(tx, {
+      fiatCurrency: i.fiatCurrency,
+      fiatAmountCents: i.fiatAmountCents,
+      creditCurrency: org.settlement_currency,
+    });
+    if (credit <= 0n) fail("INVALID_AMOUNT", "Computed credit_atoms must be positive");
+    L.assertLuaSafe(credit, "creditAtoms");
+    const checkout: P.CreateCheckoutInput = {
+      ...i,
+      orderId: crypto.randomUUID(),
+      kind: "TOPUP",
+      description: i.description ?? `Wallet Top-up (${org.settlement_currency})`,
+    };
+    await insertPendingOrderInTx(tx, ad, checkout, null, org.settlement_currency, credit, bonus, {
+      fxRateVersionId,
+      fxRateSnapshot,
+    });
+    return checkout;
   });
+  return finalizeCheckout(db, ad, c);
 }
 
 export type CreateSubscriptionOrderParams = UrlP & P.R<"organizationId" | "planId", string>;
@@ -170,32 +187,37 @@ export async function createSubscriptionOrder(
   ad: P.PaymentAdapter,
   i: CreateSubscriptionOrderParams,
 ) {
-  const org = await loadActiveOrg(db, i.organizationId, i);
-  const [pl]: PlanRow[] =
-    await db`SELECT id, code, name, currency, billing_cycle, price_fiat_cents, price_fiat_currency, allowance_atoms::text, reset_interval, stripe_price_id, enabled FROM public.plans WHERE id = ${i.planId}::uuid`;
-  if (!pl) fail("PLAN_NOT_FOUND", "Plan not found", 404);
-  if (!pl.enabled) fail("PLAN_DISABLED", "Plan is disabled", 409);
-  if (pl.currency !== org.settlement_currency)
-    fail("CURRENCY_MISMATCH", "Plan currency mismatch", 409);
-  if (pl.price_fiat_cents <= 0) fail("INVALID_AMOUNT", "Subscription price must be positive");
-  L.assertLuaSafe(bi(pl.allowance_atoms, "al"), "allowance_atoms");
-  const plan = {
-    id: pl.id,
-    code: pl.code,
-    name: pl.name,
-    billingCycle: pl.billing_cycle,
-    stripePriceId: pl.stripe_price_id,
-  };
-  const c: P.CreateCheckoutInput = {
-    ...i,
-    orderId: crypto.randomUUID(),
-    kind: "SUBSCRIPTION",
-    fiatCurrency: pl.price_fiat_currency,
-    fiatAmountCents: pl.price_fiat_cents,
-    description: `Subscription: ${pl.name}`,
-    plan,
-  };
-  return persistCheckout(db, ad, c, pl.id, pl.currency, 0n, 0n);
+  validateCheckoutUrls(i);
+  const c = await db.begin("isolation level read committed", async (tx) => {
+    const org = await loadLockedActiveOrgInTx(tx, i.organizationId);
+    const [pl]: PlanRow[] =
+      await tx`SELECT id, code, name, currency, billing_cycle, price_fiat_cents, price_fiat_currency, allowance_atoms::text, reset_interval, stripe_price_id, enabled FROM public.plans WHERE id = ${i.planId}::uuid`;
+    if (!pl) fail("PLAN_NOT_FOUND", "Plan not found", 404);
+    if (!pl.enabled) fail("PLAN_DISABLED", "Plan is disabled", 409);
+    if (pl.currency !== org.settlement_currency)
+      fail("CURRENCY_MISMATCH", "Plan currency mismatch", 409);
+    if (pl.price_fiat_cents <= 0) fail("INVALID_AMOUNT", "Subscription price must be positive");
+    L.assertLuaSafe(bi(pl.allowance_atoms, "al"), "allowance_atoms");
+    const plan = {
+      id: pl.id,
+      code: pl.code,
+      name: pl.name,
+      billingCycle: pl.billing_cycle,
+      stripePriceId: pl.stripe_price_id,
+    };
+    const checkout: P.CreateCheckoutInput = {
+      ...i,
+      orderId: crypto.randomUUID(),
+      kind: "SUBSCRIPTION",
+      fiatCurrency: pl.price_fiat_currency,
+      fiatAmountCents: pl.price_fiat_cents,
+      description: `Subscription: ${pl.name}`,
+      plan,
+    };
+    await insertPendingOrderInTx(tx, ad, checkout, pl.id, pl.currency, 0n, 0n);
+    return checkout;
+  });
+  return finalizeCheckout(db, ad, c);
 }
 
 const voidInv = async (tx: SQL, oid: string, st: DB.PaymentOrderStatus) => {

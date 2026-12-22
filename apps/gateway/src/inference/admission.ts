@@ -506,6 +506,7 @@ export async function admitInferenceRequest(input: {
     admittedAtIso,
     effectiveOutputBound,
     maxEstAtoms,
+    minBalanceAtoms,
     customerSnapshotsByModelId,
     customerSnapshotsByRouteKey,
     admittedModelIds,

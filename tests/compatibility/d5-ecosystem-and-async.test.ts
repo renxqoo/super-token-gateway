@@ -1,5 +1,10 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { grantCredit, refundUsageCharge } from "@gateway/billing";
+import {
+  grantCredit,
+  hydrateMemberAllocation,
+  refundUsageCharge,
+  upsertMemberAllocation,
+} from "@gateway/billing";
 import { fastUuidV7 } from "@gateway/db";
 import { encryptWithKeyring, parseEncryptionKeyring, verifier } from "@gateway/runtime";
 import { createCompatibilityHarness, type SeededOrg } from "./harness.ts";
@@ -279,12 +284,20 @@ describe("D5: OpenRouter Ecosystem Endpoints & Async Video Lifecycle", () => {
       INSERT INTO public.org_members (organization_id, user_id, role)
       VALUES (${orgA.orgId}::uuid, ${memberUserId}::uuid, 'MEMBER')
     `;
+    await upsertMemberAllocation(h.db, h.quotaGuard, {
+      organizationId: orgA.orgId,
+      userId: memberUserId,
+      allocatedAtoms: 2_000_000_000n,
+    });
     await h.db`
-      INSERT INTO public.enterprise_member_allocations (
-        id, organization_id, user_id, currency, allocated_atoms, spent_atoms
-      )
-      VALUES (${fastUuidV7()}::uuid, ${orgA.orgId}::uuid, ${memberUserId}::uuid, 'USD', 2000000000, 350000000)
+      UPDATE public.enterprise_member_allocations
+      SET spent_atoms = 350000000, allocation_version = allocation_version + 1
+      WHERE organization_id = ${orgA.orgId}::uuid
+        AND user_id = ${memberUserId}::uuid
+        AND revoked_at IS NULL
     `;
+    const memberSnap = await hydrateMemberAllocation(h.db, orgA.orgId, memberUserId);
+    await h.quotaGuard.syncMemberAllocation(memberSnap);
     await h.db`
       INSERT INTO public.api_keys (
         id, organization_id, member_user_id, name, key_prefix, key_hash, tags,

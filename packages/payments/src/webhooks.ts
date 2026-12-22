@@ -35,6 +35,9 @@ async function fulfillTopupInTx(
   touched: Set<string>,
   bonusExp?: string | null,
 ) {
+  if (o.credit_currency !== w.currency) {
+    fail("CURRENCY_MISMATCH", "Order credit currency does not match wallet currency", 409);
+  }
   const [credit, bonus] = [bi(o.credit_atoms, "ca"), bi(o.bonus_atoms, "ba")];
   const bg =
     bonus > 0n
@@ -81,7 +84,9 @@ async function fulfillSubInTx(
   const [plan]: O.PlanRow[] =
     await tx`SELECT id, code, name, currency, billing_cycle, price_fiat_cents, price_fiat_currency, allowance_atoms::text, reset_interval, stripe_price_id, enabled FROM public.plans WHERE id = ${o.plan_id}::uuid FOR UPDATE`;
   if (!plan) fail("PLAN_NOT_FOUND", "Plan not found", 404);
-  if (plan.currency !== w.currency) fail("CURRENCY_MISMATCH", "Plan currency mismatch", 409);
+  if (o.credit_currency !== w.currency || plan.currency !== w.currency) {
+    fail("CURRENCY_MISMATCH", "Order credit currency does not match wallet currency", 409);
+  }
   const [al, pEnd] = [
     bi(plan.allowance_atoms, "al"),
     O.addCalendarPeriodIso(paidIso, plan.billing_cycle),

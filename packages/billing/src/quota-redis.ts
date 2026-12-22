@@ -195,6 +195,37 @@ export function createRedisQuotaGuard(
       if (st === "MEMBER_CACHE_MISS") return { status: st, memberUserId: det, nowMs, configEpoch };
       return { status: "REJECT", reason: det as B.ReserveRejectReason, nowMs, configEpoch };
     },
+    async topUpHold(
+      orgId: string,
+      requestId: string,
+      deltaAtoms: bigint,
+      topUpOpts?: B.TopUpHoldOptions,
+    ): Promise<B.TopUpHoldResult> {
+      B.assertNoPipe(orgId, "orgId");
+      B.assertNoPipe(requestId, "requestId");
+      B.assertNonNegAtoms(deltaAtoms, "deltaAtoms");
+      const minBal = topUpOpts?.minBalanceAtoms ?? 0n;
+      B.assertNonNegAtoms(minBal, "minBalanceAtoms");
+      const spendLimit = topUpOpts?.spendLimitAtoms ?? null;
+      if (spendLimit !== null) B.assertNonNegAtoms(spendLimit, "spendLimitAtoms");
+      const reply = await runLua(
+        "TOP_UP_HOLD",
+        [`${p}:quota:org:${orgId}`, `${p}:holds:meta:${orgId}`],
+        [
+          p,
+          orgId,
+          requestId,
+          `${deltaAtoms}`,
+          `${minBal}`,
+          spendLimit !== null ? `${spendLimit}` : "-1",
+        ],
+      );
+      if (!Array.isArray(reply) || reply.length < 2)
+        throw new B.QuotaUnavailableError("Bad TOP_UP_HOLD reply");
+      const [st, det] = [String(reply[0]), String(reply[1] ?? "")];
+      if (st === "OK") return { status: "OK", newHoldAtoms: B.toBigInt(det, "newHoldAtoms") };
+      return { status: "REJECT", reason: det as B.TopUpHoldRejectReason };
+    },
     renewHold: (orgId, reqId, ttlMs = defTtl) =>
       luaFlag(
         "RENEW_HOLD",

@@ -20,10 +20,8 @@ import { modelCapabilityLabels } from './model-capabilities'
 import { ModelCostEstimate } from './model-cost-estimate'
 import { ModelEndpointsCard } from './model-endpoints-card'
 import { ModelPriceMatrix } from './model-price-matrix'
-import {
-  formatModifierMultiplier,
-  getActiveTimeWindowModifiers,
-} from './model-pricing'
+import { getActiveTimeWindowModifiers } from './model-pricing'
+import { formatModifierMultiplier } from './model-pricing-format'
 
 function capabilityLabel(value: string) {
   return Object.hasOwn(modelCapabilityLabels, value)

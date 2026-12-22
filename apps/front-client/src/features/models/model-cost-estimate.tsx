@@ -11,20 +11,24 @@ import { Label } from '@/components/ui/label'
 import { SectionCard } from '@/components/page/section-card'
 import {
   buildDisplayFallbackCard,
+  modifierAppliesToCard,
+  sortRateCards,
+} from './model-pricing'
+import {
   defaultUsageForDimension,
   deriveCardFxAtomRatio,
-  dimensionLabel,
   estimateRateCardCost,
+  getRateCardInputDimensions,
+  type RateUsageInputs,
+} from './model-pricing-estimate'
+import {
+  dimensionLabel,
   formatMatrixMatchLabel,
   formatModifierMultiplier,
   formatQuantizer,
-  getRateCardInputDimensions,
   isDecimalUsageDimension,
-  modifierAppliesToCard,
   operationLabel,
-  sortRateCards,
-  type RateUsageInputs,
-} from './model-pricing'
+} from './model-pricing-format'
 
 type ModelCostEstimateProps = {
   pricing: MarketplaceModelPricing | null
@@ -56,9 +60,7 @@ export function ModelCostEstimate({
     cards.find((card) => card.id === selectedCardId) ?? cards[0] ?? null
 
   const matrix = activeCard?.pricing_spec.matrix ?? []
-  const rawMatrixIdx = activeCard
-    ? (matrixIndexByCard[activeCard.id] ?? 0)
-    : 0
+  const rawMatrixIdx = activeCard ? (matrixIndexByCard[activeCard.id] ?? 0) : 0
   const activeMatrixIndex =
     matrix.length > 0 ? Math.min(rawMatrixIdx, matrix.length - 1) : null
   const activeMatrixEntry =
@@ -292,7 +294,10 @@ export function ModelCostEstimate({
               const qHint = formatQuantizer(q, dim)
               return (
                 <div className='grid gap-1.5' key={dim}>
-                  <Label htmlFor={`est-${dim}`} className='flex items-center justify-between gap-1'>
+                  <Label
+                    htmlFor={`est-${dim}`}
+                    className='flex items-center justify-between gap-1'
+                  >
                     <span>{dimensionLabel(dim)}</span>
                     {qHint && (
                       <span className='font-mono text-[11px] font-normal text-muted-foreground'>
@@ -413,7 +418,8 @@ export function ModelCostEstimate({
             <div className='flex flex-wrap items-baseline justify-between gap-2'>
               <div className='space-y-0.5'>
                 <div className='text-xs text-muted-foreground'>
-                  预估费用（{currencyBadgeLabel(estimate.currency, currencies)}）
+                  预估费用（{currencyBadgeLabel(estimate.currency, currencies)}
+                  ）
                 </div>
                 {estimate.currency !== orgCurrency && (
                   <div className='text-[11px] text-muted-foreground'>

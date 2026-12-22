@@ -29,6 +29,7 @@ type MemberAllocR = B.StrRow<
   | "expires_at_ms"
 > & {
   currency: SettlementCurrency;
+  revoked_at?: string | null | undefined;
 };
 
 function mapOrgRow(r: OrgR): B.HydratedOrgBalance {
@@ -253,7 +254,7 @@ export async function reconcileQuotaCache(db: SQL, qg: B.QuotaGuard) {
       const bRows: BuckR[] =
         await tx`SELECT api_key_id, window_key, currency, spent_atoms::text, spend_version::text FROM public.api_key_spend_buckets WHERE window_key = 'LIFETIME' OR (window_key ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$' AND window_key >= to_char((now() AT TIME ZONE 'UTC')::date - 2, 'YYYY-MM-DD')) OR (window_key ~ '^[0-9]{4}-[0-9]{2}$' AND window_key >= to_char(now() AT TIME ZONE 'UTC' - INTERVAL '48 hours', 'YYYY-MM')) ORDER BY api_key_id ASC, window_key ASC`;
       const mRows: MemberAllocR[] = await tx`
-        SELECT
+        SELECT DISTINCT ON (organization_id, user_id)
           organization_id,
           user_id,
           currency,
@@ -263,10 +264,10 @@ export async function reconcileQuotaCache(db: SQL, qg: B.QuotaGuard) {
           CASE
             WHEN expires_at IS NULL THEN '0'
             ELSE CEIL(EXTRACT(EPOCH FROM expires_at) * 1000)::bigint::text
-          END AS expires_at_ms
+          END AS expires_at_ms,
+          revoked_at::text
         FROM public.enterprise_member_allocations
-        WHERE revoked_at IS NULL
-        ORDER BY organization_id ASC, user_id ASC
+        ORDER BY organization_id ASC, user_id ASC, (revoked_at IS NULL) DESC, allocation_version DESC, created_at DESC
       `;
       return {
         orgs,
@@ -285,7 +286,7 @@ export async function reconcileQuotaCache(db: SQL, qg: B.QuotaGuard) {
           spentAtoms: B.toBigInt(m.spent_atoms, "sp"),
           allocationVersion: B.toBigInt(m.allocation_version, "av"),
           expiresAtMs: B.toNum(m.expires_at_ms, "exp"),
-          revoked: false,
+          revoked: m.revoked_at !== null && m.revoked_at !== undefined,
         })),
       };
     },

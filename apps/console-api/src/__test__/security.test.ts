@@ -1,9 +1,17 @@
+import { createHmac } from "node:crypto";
 import { describe, expect, test } from "bun:test";
-import { publicInferencePath, publicInferencePaths, safeReturnToSchema } from "@gateway/contracts";
+import {
+  GatewayError,
+  publicInferencePath,
+  publicInferencePaths,
+  safeReturnToSchema,
+} from "@gateway/contracts";
 import { verifier } from "@gateway/runtime";
 import { Hono } from "hono";
+import { loadConsoleConfig } from "../config.ts";
 import type { ConsoleEnv } from "../deps.ts";
 import { createOAuthStateStore } from "../oauth.ts";
+import { assertSafeAlertWebhookUrl } from "../routes/client-alerts.ts";
 import {
   isAllowedPlaygroundPath,
   normalizeAllowedPlaygroundPath,
@@ -333,5 +341,44 @@ describe("console-api security primitives", () => {
     expect(await memStore.consume("expired-state")).toBeNull();
     expect((await memStore.consume("fresh-state"))?.codeVerifier).toBe("v2");
     await memStore.close();
+  });
+
+  test("symptom: customer alert webhook URL validator permits HTTP or private IP when allowPrivate is false", () => {
+    for (const bad of [
+      "http://10.99.0.5/hook",
+      "https://10.99.0.5/hook",
+      "http://example.com/hook",
+      "https://localhost/hook",
+    ]) {
+      let caught: unknown = null;
+      try {
+        assertSafeAlertWebhookUrl(bad, false, []);
+      } catch (err) {
+        caught = err;
+      }
+      expect(caught).toBeInstanceOf(GatewayError);
+      expect((caught as GatewayError).status).toBe(400);
+      expect((caught as GatewayError).code).toBe("ssrf_blocked");
+    }
+
+    const okPublic = assertSafeAlertWebhookUrl("https://hooks.example.com/alerts", false, []);
+    expect(okPublic.protocol).toBe("https:");
+    const okLocalDev = assertSafeAlertWebhookUrl("http://127.0.0.1:9999/hook", true, []);
+    expect(okLocalDev.hostname).toBe("127.0.0.1");
+  });
+
+  test("symptom: console-api alert signing secret falls back to raw KEY_PEPPER instead of domain-separated HMAC", () => {
+    const keyPepper = "console-super-secret-pepper";
+    const cfg = loadConsoleConfig({
+      DATABASE_URL: "postgres://u:p@127.0.0.1:5432/db",
+      KEY_PEPPER: keyPepper,
+      ENCRYPTION_KEYS: "v1:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      GATEWAY_BASE_URL: "http://127.0.0.1:8080",
+      CLIENT_ORIGINS: "https://app.example.com",
+      ADMIN_ORIGINS: "https://admin.example.com",
+    });
+    const expected = createHmac("sha256", keyPepper).update("alert-signing-v1").digest("hex");
+    expect(cfg.alertSigningSecret).toBe(expected);
+    expect(cfg.alertSigningSecret).not.toBe(keyPepper);
   });
 });

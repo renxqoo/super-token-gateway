@@ -265,6 +265,15 @@ export async function loadCurrencyDecimalsMap(db: SQL): Promise<CurrencyDecimals
   return map;
 }
 
+function orgOverridePriority(modelId: string | null, operation: string): number {
+  const exactModel = modelId !== null;
+  const exactOp = Boolean(operation && operation !== "*");
+  if (exactModel && exactOp) return -400;
+  if (exactModel) return -300;
+  if (exactOp) return -200;
+  return -100;
+}
+
 export async function loadCompiledConsolePricing(
   db: SQL,
   ratedAtIso?: string,
@@ -427,6 +436,7 @@ export async function loadCompiledConsolePricing(
   for (const row of overrideRows) {
     const model = row.model_id ? modelsById.get(row.model_id) : undefined;
     if (row.model_id !== null && !model) continue;
+    const priority = orgOverridePriority(row.model_id, row.operation);
     const match: ModifierMatch = {
       side: "CUSTOMER",
       billing_account_id: row.organization_id,
@@ -441,7 +451,7 @@ export async function loadCompiledConsolePricing(
         layer: "COMMERCIAL",
         kind: "MULTIPLIER",
         stacking: "BEST_FOR_CUSTOMER",
-        priority: 0,
+        priority,
         enabled: row.enabled,
         match,
         multiplier: {
@@ -459,7 +469,7 @@ export async function loadCompiledConsolePricing(
         layer: "COMMERCIAL",
         kind: "EXACT_RATE_CARD",
         stacking: "MULTIPLY",
-        priority: 0,
+        priority,
         enabled: row.enabled,
         match,
         rate_card: rateCard,

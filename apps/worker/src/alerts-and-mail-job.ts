@@ -87,6 +87,11 @@ type SmtpConfig = {
 };
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const MAX_SMTP_LINE_BUFFER_BYTES = 65_536;
+
+function deriveFallbackAlertSigningSecret(keyPepper: string): string {
+  return createHmac("sha256", keyPepper).update("alert-signing-v1").digest("hex");
+}
 
 export function signAlertPayload(rawBody: string, secret: string): string {
   return `sha256=${createHmac("sha256", secret).update(rawBody).digest("hex")}`;
@@ -191,7 +196,7 @@ function sanitizeHeaderValue(value: string): string {
   return value.replace(/[\r\n]+/g, " ").trim();
 }
 
-async function sendViaSmtp(cfg: SmtpConfig, message: MailMessage): Promise<void> {
+export async function sendViaSmtp(cfg: SmtpConfig, message: MailMessage): Promise<void> {
   const timeoutMs = 10_000;
   await new Promise<void>((resolve, reject) => {
     const socket: Socket | TLSSocket = cfg.secure
@@ -199,19 +204,26 @@ async function sendViaSmtp(cfg: SmtpConfig, message: MailMessage): Promise<void>
       : createConnection({ host: cfg.host, port: cfg.port });
     let buffer = "";
     let settled = false;
+    let waiter: { resolve: () => void; reject: (err: Error) => void } | null = null;
     const finish = (err?: Error) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      const pending = waiter;
+      waiter = null;
+      if (pending) pending.reject(err ?? new Error("smtp_closed"));
       socket.destroy();
       if (err) reject(err);
       else resolve();
     };
     const timer = setTimeout(() => finish(new Error("smtp_timeout")), timeoutMs);
     timer.unref();
-    let waiter: ((line: string) => void) | null = null;
     const nextResponse = (): Promise<string> =>
-      new Promise((res) => {
+      new Promise((res, rej) => {
+        if (settled) {
+          rej(new Error("smtp_closed"));
+          return;
+        }
         const tryDrain = () => {
           const lines = buffer.split("\r\n");
           for (let i = 0; i < lines.length - 1; i++) {
@@ -225,16 +237,26 @@ async function sendViaSmtp(cfg: SmtpConfig, message: MailMessage): Promise<void>
           return false;
         };
         if (!tryDrain()) {
-          waiter = () => {
-            if (tryDrain()) waiter = null;
+          waiter = {
+            resolve: () => {
+              if (tryDrain()) waiter = null;
+            },
+            reject: rej,
           };
         }
       });
 
     socket.on("data", (chunk: Buffer) => {
+      if (settled) return;
       buffer += chunk.toString("utf8");
-      waiter?.(buffer);
+      if (Buffer.byteLength(buffer, "utf8") > MAX_SMTP_LINE_BUFFER_BYTES) {
+        finish(new Error("smtp_line_buffer_overflow"));
+        return;
+      }
+      waiter?.resolve();
     });
+    socket.on("end", () => finish(new Error("smtp_connection_ended")));
+    socket.on("close", () => finish(new Error("smtp_connection_closed")));
     socket.on("error", (err: Error) => finish(err));
 
     const sendCmd = async (cmd: string, expectedPrefix: string) => {
@@ -389,11 +411,13 @@ export async function runAlertsAndMailJob(
   const maxAttempts = Math.max(1, Math.trunc(options?.maxAttempts ?? 5));
   const allowPrivateWebhooks = options?.allowPrivateWebhooks ?? false;
   const privateWebhookCidrs = options?.privateWebhookCidrs ?? [];
+  const envPepper = process.env.KEY_PEPPER?.trim();
   const signingSecret =
     options?.webhookSigningSecret ??
     process.env.ALERT_SIGNING_SECRET?.trim() ??
-    process.env.KEY_PEPPER?.trim() ??
-    "stg-alert-signing-secret";
+    (envPepper
+      ? deriveFallbackAlertSigningSecret(envPepper)
+      : deriveFallbackAlertSigningSecret("stg-local-dev-alert-key"));
   const webhookTimeoutMs = Math.max(500, Math.trunc(options?.webhookTimeoutMs ?? 5_000));
 
   const rules = await db<CandidateRuleRow[]>`
@@ -537,6 +561,9 @@ export async function runAlertsAndMailJob(
     } else {
       try {
         const parsedUrl = new URL(delivery.webhook_url);
+        if (!allowPrivateWebhooks && parsedUrl.protocol !== "https:") {
+          throw new Error("Alert webhook URL requires HTTPS");
+        }
         const bodyObj = parseJsonObject(delivery.payload);
         const rawBody = JSON.stringify(bodyObj);
         const signature = signAlertPayload(rawBody, signingSecret);

@@ -1255,4 +1255,30 @@ BEGIN
 END;
 $$;
 
+CREATE OR REPLACE FUNCTION public.enforce_payment_order_credit_currency() RETURNS trigger
+  LANGUAGE plpgsql
+  SET search_path TO 'pg_catalog', 'pg_temp'
+  AS $$
+DECLARE
+  v_settlement_currency text;
+BEGIN
+  SELECT settlement_currency
+  INTO v_settlement_currency
+  FROM public.organizations
+  WHERE id = NEW.organization_id;
+
+  IF v_settlement_currency IS NOT NULL AND NEW.credit_currency IS DISTINCT FROM v_settlement_currency THEN
+    RAISE EXCEPTION 'payment_orders.credit_currency (%) must match organization settlement_currency (%)',
+      NEW.credit_currency, v_settlement_currency
+      USING ERRCODE = 'check_violation';
+  END IF;
+  RETURN NEW;
+END;
+$$;
+
+CREATE TRIGGER payment_orders_enforce_credit_currency
+  BEFORE INSERT ON public.payment_orders
+  FOR EACH ROW
+  EXECUTE FUNCTION public.enforce_payment_order_credit_currency();
+
 DROP TABLE public.pricing_catalog;

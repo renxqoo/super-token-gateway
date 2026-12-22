@@ -1,10 +1,14 @@
 export {
   parseAsyncTaskUuid,
   reconcileAsyncTaskRefund,
+  resolveManualReviewAsyncTask,
   type AsyncTaskRecord,
   type ReconcileAsyncTaskRefundResult,
+  type ResolveManualReviewAsyncTaskInput,
+  type ResolveManualReviewAsyncTaskResult,
 } from "./async-task-refund.ts";
 export { auditBillingConservation } from "./conservation.ts";
+export { switchOrganizationCurrency } from "./currency-switch.ts";
 export {
   admitWithHydration,
   hydrateKeySpend,
@@ -74,6 +78,9 @@ export {
   type SwitchOrganizationCurrencyResult,
   type SyncSettleRequest,
   type SyncSettleResult,
+  type TopUpHoldOptions,
+  type TopUpHoldRejectReason,
+  type TopUpHoldResult,
 } from "./types.ts";
 export {
   runUsageMonitorEvaluation,
@@ -89,5 +96,4 @@ export {
   grantCredit,
   refundOrChargebackOrder,
   refundUsageCharge,
-  switchOrganizationCurrency,
 } from "./wallet-mutations.ts";

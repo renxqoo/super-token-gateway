@@ -9,7 +9,9 @@ type CurR = B.StrRow<"lc" | "ac" | "tu" | "lr" | "ar" | "tr"> & { currency: Sett
 type KRow = B.StrRow<"api_key_id" | "window_key" | "spent_atoms" | "spend_version">;
 type MRow = B.StrRow<
   "organization_id" | "user_id" | "allocated_atoms" | "spent_atoms" | "allocation_version"
->;
+> & {
+  is_revoked: boolean;
+};
 
 export async function auditBillingConservation(
   db: SQL,
@@ -42,7 +44,17 @@ export async function auditBillingConservation(
       ? await tx`SELECT api_key_id, window_key, spent_atoms::text, spend_version::text FROM public.api_key_spend_buckets ORDER BY api_key_id ASC, window_key ASC`
       : [];
     const members: MRow[] = quotaGuard
-      ? await tx`SELECT organization_id, user_id, allocated_atoms::text, spent_atoms::text, allocation_version::text FROM public.enterprise_member_allocations WHERE revoked_at IS NULL ORDER BY organization_id ASC, user_id ASC`
+      ? await tx`
+          SELECT DISTINCT ON (organization_id, user_id)
+            organization_id,
+            user_id,
+            allocated_atoms::text,
+            spent_atoms::text,
+            allocation_version::text,
+            (revoked_at IS NOT NULL) AS is_revoked
+          FROM public.enterprise_member_allocations
+          ORDER BY organization_id ASC, user_id ASC, (revoked_at IS NULL) DESC, allocation_version DESC, created_at DESC
+        `
       : [];
     return { s: s!, i4Cur, orgs, keys, members };
   });
@@ -121,12 +133,22 @@ export async function auditBillingConservation(
       flag(rKey.reservedAtoms !== 0n, `I6 keyres=${b.api_key_id}:${b.window_key}`);
     }
     for (const m of pg.members) {
+      const rMem = await quotaGuard.inspectMemberAllocation(m.organization_id, m.user_id);
+      if (m.is_revoked) {
+        if (!rMem) continue;
+        i6RedisReservedAtoms += abs(rMem.reservedAtoms);
+        if (!rMem.revoked) {
+          i6MemberAllocationDriftAtoms += 1n;
+          violations.push(`I6 member stale_revoked=${m.organization_id}:${m.user_id}`);
+        }
+        flag(rMem.reservedAtoms !== 0n, `I6 member revoked_res=${m.organization_id}:${m.user_id}`);
+        continue;
+      }
       const [allocated, spent, ver] = [
         B.toBigInt(m.allocated_atoms, "al"),
         B.toBigInt(m.spent_atoms, "sp"),
         B.toBigInt(m.allocation_version, "av"),
       ];
-      const rMem = await quotaGuard.inspectMemberAllocation(m.organization_id, m.user_id);
       if (!rMem) {
         if (spent > 0n || ver > 0n) {
           i6MemberAllocationDriftAtoms += spent > 0n ? spent : 1n;

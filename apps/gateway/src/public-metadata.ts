@@ -66,6 +66,15 @@ function parsePricingSnapshot(
   return typeof raw === "object" && !Array.isArray(raw) ? raw : null;
 }
 
+function sanitizeCustomerPricingSnapshot(
+  raw: PricingSnapshotSummary | string | null,
+): Omit<PricingSnapshotSummary, "sc"> | null {
+  const parsed = parsePricingSnapshot(raw);
+  if (!parsed) return null;
+  const { sc: _supplierRateCardId, ...customerFields } = parsed;
+  return customerFields;
+}
+
 function buildPublicModelView(input: {
   model: CatalogModel;
   snapshot: GatewaySnapshot;
@@ -555,7 +564,7 @@ export function registerPublicMetadataRoutes(app: Hono, deps: GatewayDeps): void
           currency: row.customer_currency,
           latency_ms: row.latency_ms,
           ttft_ms: row.ttft_ms,
-          pricing_snapshot: parsePricingSnapshot(row.pricing_snapshot),
+          pricing_snapshot: sanitizeCustomerPricingSnapshot(row.pricing_snapshot),
           created_at: row.created_at,
         },
       });

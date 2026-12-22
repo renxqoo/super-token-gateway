@@ -476,7 +476,6 @@ export function registerAsyncTaskRoutes(app: Hono, deps: GatewayDeps): void {
       }
 
       if (existing.status === "QUEUED" || existing.status === "PROCESSING") {
-        await sendBestEffortUpstreamCancel(deps, existing, c.req.raw.signal);
         const nowIso = new Date(deps.nowMs()).toISOString();
         const [updated] = await db<RawAsyncTaskRow[]>`
           UPDATE public.async_tasks
@@ -499,9 +498,26 @@ export function registerAsyncTaskRoutes(app: Hono, deps: GatewayDeps): void {
             to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS updated_at,
             to_char(completed_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS completed_at
         `;
-        return c.json(
-          formatPublicAsyncTask(updated ? normalizeAsyncTaskRecord(updated) : existing),
-        );
+        if (updated) {
+          const cancelledTask = normalizeAsyncTaskRecord(updated);
+          await sendBestEffortUpstreamCancel(deps, cancelledTask, c.req.raw.signal);
+          return c.json(formatPublicAsyncTask(cancelledTask));
+        }
+        const [latest] = await db<RawAsyncTaskRow[]>`
+          SELECT
+            id, request_id, charge_id, organization_id, api_key_id,
+            channel_id, channel_key_id, model_public_id, operation,
+            upstream_task_id, status, user_cancelled, upstream_billed,
+            failure_category, refund_eligibility, refund_tx_id, result_json,
+            to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS created_at,
+            to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS updated_at,
+            to_char(completed_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS completed_at
+          FROM public.async_tasks
+          WHERE id = ${existing.id}::uuid
+            AND organization_id = ${apiKey.organizationId}::uuid
+          LIMIT 1
+        `;
+        return c.json(formatPublicAsyncTask(latest ? normalizeAsyncTaskRecord(latest) : existing));
       }
 
       return c.json(formatPublicAsyncTask(existing));

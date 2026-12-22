@@ -63,6 +63,7 @@ export type AdmittedRequest = {
   readonly admittedAtIso: string;
   readonly effectiveOutputBound: number;
   readonly maxEstAtoms: bigint;
+  readonly minBalanceAtoms?: bigint | undefined;
   readonly customerSnapshotsByModelId: ReadonlyMap<string, CompiledSnapshot | null>;
   readonly customerSnapshotsByRouteKey?: ReadonlyMap<string, CompiledSnapshot | null> | undefined;
   readonly admittedModelIds: ReadonlySet<string>;

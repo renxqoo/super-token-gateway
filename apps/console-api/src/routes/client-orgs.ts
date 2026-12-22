@@ -1,14 +1,11 @@
 import { switchOrganizationCurrency } from "@gateway/billing";
 import {
   acceptOrgInvitationInputSchema,
-  createApiKeyInputSchema,
   createOrganizationInputSchema,
   createOrgInvitationInputSchema,
   GatewayError,
   settlementCurrencySchema,
-  updateApiKeyInputSchema,
   updateOrgMemberRoleInputSchema,
-  type ApiKeyView,
   type OrganizationView,
   type OrgInvitationView,
   type OrgMemberView,
@@ -19,13 +16,8 @@ import type { Hono } from "hono";
 import { z } from "zod";
 import { createOrgWithWalletInTx, type ConsoleDeps, type ConsoleEnv } from "../deps.ts";
 import { getClientIp, parseJsonBody, requireUuid, TS_ISO_FMT, writeAuditLog } from "../http.ts";
-import {
-  createSessionMiddleware,
-  generateApiKey,
-  generateOpaqueToken,
-  hashApiKey,
-  hashSessionToken,
-} from "../security.ts";
+import { createSessionMiddleware, generateOpaqueToken, hashSessionToken } from "../security.ts";
+import { registerClientOrgApiKeyRoutes } from "./client-org-api-keys.ts";
 
 export type OrgMembership = {
   readonly organizationId: string;
@@ -66,10 +58,6 @@ type OrgListRow = OrganizationView & {
   member_role: OrgMemberRole;
 };
 
-type ApiKeyRow = ApiKeyView & {
-  key_hash?: string | undefined;
-};
-
 const ORG_COLUMNS = `
   o.id,
   o.name,
@@ -83,54 +71,6 @@ const ORG_COLUMNS = `
   o.disabled,
   to_char(o.created_at AT TIME ZONE 'UTC', '${TS_ISO_FMT}') AS created_at
 `;
-
-const API_KEY_COLUMNS = `
-  id,
-  organization_id,
-  created_by_user_id,
-  member_user_id,
-  name,
-  key_prefix,
-  allowed_models,
-  tags,
-  rpm_limit,
-  tpm_limit::bigint AS tpm_limit,
-  max_concurrency,
-  spend_limit_atoms::text,
-  spend_limit_window,
-  enabled,
-  to_char(expires_at AT TIME ZONE 'UTC', '${TS_ISO_FMT}') AS expires_at,
-  to_char(last_used_at AT TIME ZONE 'UTC', '${TS_ISO_FMT}') AS last_used_at,
-  to_char(created_at AT TIME ZONE 'UTC', '${TS_ISO_FMT}') AS created_at
-`;
-
-function mapApiKeyRow(row: Record<string, unknown>): ApiKeyView {
-  const rawTpm = row.tpm_limit;
-  return {
-    id: String(row.id),
-    organization_id: String(row.organization_id),
-    created_by_user_id: row.created_by_user_id ? String(row.created_by_user_id) : null,
-    member_user_id: row.member_user_id ? String(row.member_user_id) : null,
-    name: String(row.name),
-    key_prefix: String(row.key_prefix),
-    allowed_models: Array.isArray(row.allowed_models)
-      ? row.allowed_models.map((item) => String(item))
-      : null,
-    tags: Array.isArray(row.tags) ? row.tags.map((item) => String(item)) : [],
-    rpm_limit: typeof row.rpm_limit === "number" ? row.rpm_limit : null,
-    tpm_limit: rawTpm !== null && rawTpm !== undefined ? Number(rawTpm) : null,
-    max_concurrency: typeof row.max_concurrency === "number" ? row.max_concurrency : null,
-    spend_limit_atoms:
-      row.spend_limit_atoms !== null && row.spend_limit_atoms !== undefined
-        ? String(row.spend_limit_atoms)
-        : null,
-    spend_limit_window: (row.spend_limit_window as ApiKeyView["spend_limit_window"]) ?? null,
-    enabled: Boolean(row.enabled),
-    expires_at: row.expires_at ? String(row.expires_at) : null,
-    last_used_at: row.last_used_at ? String(row.last_used_at) : null,
-    created_at: String(row.created_at),
-  };
-}
 
 export function registerClientOrgRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDeps): void {
   const requireClient = createSessionMiddleware(deps.db, deps.config, "client");
@@ -348,7 +288,7 @@ export function registerClientOrgRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDeps
     const auth = c.get("auth")!;
     const orgId = requireUuid(c.req.param("orgId"), "orgId");
     const targetUserId = requireUuid(c.req.param("userId"), "userId");
-    await deps.db.begin("isolation level read committed", async (tx) => {
+    const revokedHashes = await deps.db.begin("isolation level read committed", async (tx) => {
       const [orgRow] = await tx<{ kind: OrganizationKind }[]>`
         SELECT kind FROM public.organizations WHERE id = ${orgId}::uuid FOR SHARE
       `;
@@ -392,6 +332,12 @@ export function registerClientOrgRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDeps
           );
         }
       }
+      const memberKeys = await tx<{ key_hash: string }[]>`
+        SELECT key_hash
+        FROM public.api_keys
+        WHERE organization_id = ${orgId}::uuid AND member_user_id = ${targetUserId}::uuid
+        FOR UPDATE
+      `;
       await tx`
         DELETE FROM public.org_members
         WHERE organization_id = ${orgId}::uuid AND user_id = ${targetUserId}::uuid
@@ -405,7 +351,11 @@ export function registerClientOrgRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDeps
         payload: { removed_user_id: targetUserId },
         ip: getClientIp(c),
       });
+      return memberKeys.map((row) => row.key_hash);
     });
+    if (revokedHashes.length > 0) {
+      await deps.invalidator.revokeApiKeyHashes(revokedHashes);
+    }
     return c.json({ removed: true });
   });
 
@@ -533,267 +483,5 @@ export function registerClientOrgRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDeps
     return c.json({ accepted: true, ...accepted });
   });
 
-  app.get("/api/v1/orgs/:orgId/api-keys", requireClient, async (c) => {
-    const auth = c.get("auth")!;
-    const orgId = requireUuid(c.req.param("orgId"), "orgId");
-    await requireOrgMember(deps.db, orgId, auth.user.id);
-    const rows = await deps.db.unsafe<Record<string, unknown>[]>(
-      `SELECT ${API_KEY_COLUMNS}
-       FROM public.api_keys
-       WHERE organization_id = $1::uuid
-       ORDER BY created_at DESC`,
-      [orgId],
-    );
-    return c.json({ items: rows.map(mapApiKeyRow) });
-  });
-
-  app.post("/api/v1/orgs/:orgId/api-keys", requireClient, async (c) => {
-    const auth = c.get("auth")!;
-    const orgId = requireUuid(c.req.param("orgId"), "orgId");
-    const actor = await requireOrgMember(deps.db, orgId, auth.user.id);
-    const input = await parseJsonBody(c, createApiKeyInputSchema);
-    const memberUserId = input.member_user_id ?? null;
-    if (memberUserId !== null) {
-      if (actor.role === "MEMBER" && memberUserId !== auth.user.id) {
-        throw new GatewayError(
-          403,
-          "forbidden",
-          "Members can only bind API keys to their own user account",
-        );
-      }
-      const [member] = await deps.db<{ user_id: string }[]>`
-        SELECT user_id
-        FROM public.org_members
-        WHERE organization_id = ${orgId}::uuid AND user_id = ${memberUserId}::uuid
-      `;
-      if (!member) {
-        throw new GatewayError(
-          400,
-          "member_not_found",
-          "member_user_id must belong to this organization",
-        );
-      }
-    }
-    const { secretKey, keyPrefix } = generateApiKey();
-    const keyHash = hashApiKey(secretKey, deps.config.keyPepper);
-    const ip = getClientIp(c);
-    const createdRow = await deps.db.begin("isolation level read committed", async (tx) => {
-      const [row] = await tx.unsafe<Record<string, unknown>[]>(
-        `INSERT INTO public.api_keys (
-           organization_id, created_by_user_id, member_user_id, name, key_prefix, key_hash,
-           allowed_models, tags, rpm_limit, tpm_limit, max_concurrency,
-           spend_limit_atoms, spend_limit_window, expires_at
-         )
-         VALUES (
-           $1::uuid, $2::uuid, $3::uuid, $4, $5, $6,
-           $7::text[], $8::text[], $9, $10::bigint, $11,
-           $12::bigint, $13, $14::timestamptz
-         )
-         RETURNING ${API_KEY_COLUMNS}`,
-        [
-          orgId,
-          auth.user.id,
-          memberUserId,
-          input.name,
-          keyPrefix,
-          keyHash,
-          input.allowed_models ?? null,
-          input.tags ?? [],
-          input.rpm_limit ?? null,
-          input.tpm_limit !== undefined && input.tpm_limit !== null
-            ? String(input.tpm_limit)
-            : null,
-          input.max_concurrency ?? null,
-          input.spend_limit_atoms ?? null,
-          input.spend_limit_window ?? null,
-          input.expires_at ?? null,
-        ],
-      );
-      await writeAuditLog(tx, {
-        actorUserId: auth.user.id,
-        organizationId: orgId,
-        action: "api_key.create",
-        targetType: "api_key",
-        targetId: String(row!.id),
-        payload: {
-          name: input.name,
-          key_prefix: keyPrefix,
-          member_user_id: memberUserId,
-          tags: input.tags ?? [],
-        },
-        ip,
-      });
-      return row!;
-    });
-    return c.json({ api_key: mapApiKeyRow(createdRow), secret_key: secretKey }, 201);
-  });
-
-  app.patch("/api/v1/orgs/:orgId/api-keys/:keyId", requireClient, async (c) => {
-    const auth = c.get("auth")!;
-    const orgId = requireUuid(c.req.param("orgId"), "orgId");
-    const keyId = requireUuid(c.req.param("keyId"), "keyId");
-    const input = await parseJsonBody(c, updateApiKeyInputSchema);
-
-    const outcome = await deps.db.begin("isolation level read committed", async (tx) => {
-      const actor = await requireOrgMember(tx, orgId, auth.user.id);
-      const [existing] = await tx<
-        {
-          id: string;
-          created_by_user_id: string | null;
-          key_hash: string;
-          enabled: boolean;
-          spend_limit_atoms: string | null;
-          spend_limit_window: ApiKeyView["spend_limit_window"];
-        }[]
-      >`
-        SELECT id, created_by_user_id, key_hash, enabled, spend_limit_atoms::text, spend_limit_window
-        FROM public.api_keys
-        WHERE id = ${keyId}::uuid AND organization_id = ${orgId}::uuid
-        FOR UPDATE
-      `;
-      if (!existing) throw new GatewayError(404, "api_key_not_found", "API key not found");
-      if (actor.role === "MEMBER" && existing.created_by_user_id !== auth.user.id) {
-        throw new GatewayError(403, "forbidden", "Members can only update their own API keys");
-      }
-      if (input.enabled === true && !existing.enabled) {
-        throw new GatewayError(409, "api_key_revoked", "Revoked API keys cannot be re-enabled");
-      }
-
-      const nextSpendAtoms =
-        input.spend_limit_atoms !== undefined
-          ? input.spend_limit_atoms
-          : existing.spend_limit_atoms;
-      const nextSpendWindow =
-        input.spend_limit_window !== undefined
-          ? input.spend_limit_window
-          : existing.spend_limit_window;
-      if (nextSpendAtoms !== null && !nextSpendWindow) {
-        throw new GatewayError(
-          400,
-          "validation_error",
-          "spend_limit_window is required when spend_limit_atoms is set",
-        );
-      }
-
-      const sets: string[] = [];
-      const params: unknown[] = [];
-      const push = (column: string, value: unknown, cast = "") => {
-        params.push(value);
-        sets.push(`${column} = $${params.length}${cast}`);
-      };
-      if (input.name !== undefined) push("name", input.name);
-      if (input.member_user_id !== undefined) {
-        if (input.member_user_id !== null) {
-          if (actor.role === "MEMBER" && input.member_user_id !== auth.user.id) {
-            throw new GatewayError(
-              403,
-              "forbidden",
-              "Members can only bind API keys to their own user account",
-            );
-          }
-          const [member] = await tx<{ user_id: string }[]>`
-            SELECT user_id
-            FROM public.org_members
-            WHERE organization_id = ${orgId}::uuid AND user_id = ${input.member_user_id}::uuid
-          `;
-          if (!member) {
-            throw new GatewayError(
-              400,
-              "member_not_found",
-              "member_user_id must belong to this organization",
-            );
-          }
-        }
-        push("member_user_id", input.member_user_id, "::uuid");
-      }
-      if (input.allowed_models !== undefined)
-        push("allowed_models", input.allowed_models, "::text[]");
-      if (input.tags !== undefined) push("tags", input.tags, "::text[]");
-      if (input.rpm_limit !== undefined) push("rpm_limit", input.rpm_limit);
-      if (input.tpm_limit !== undefined) {
-        push("tpm_limit", input.tpm_limit !== null ? String(input.tpm_limit) : null, "::bigint");
-      }
-      if (input.max_concurrency !== undefined) push("max_concurrency", input.max_concurrency);
-      if (input.spend_limit_atoms !== undefined) {
-        push("spend_limit_atoms", input.spend_limit_atoms, "::bigint");
-      }
-      if (input.spend_limit_window !== undefined)
-        push("spend_limit_window", input.spend_limit_window);
-      if (input.enabled !== undefined) push("enabled", input.enabled);
-      if (input.expires_at !== undefined) push("expires_at", input.expires_at, "::timestamptz");
-
-      if (sets.length === 0) {
-        throw new GatewayError(400, "validation_error", "At least one updatable field is required");
-      }
-      params.push(keyId, orgId);
-      const [updated] = await tx.unsafe<Record<string, unknown>[]>(
-        `UPDATE public.api_keys
-         SET ${sets.join(", ")}
-         WHERE id = $${params.length - 1}::uuid AND organization_id = $${params.length}::uuid
-         RETURNING ${API_KEY_COLUMNS}`,
-        params,
-      );
-      await writeAuditLog(tx, {
-        actorUserId: auth.user.id,
-        organizationId: orgId,
-        action: "api_key.update",
-        targetType: "api_key",
-        targetId: keyId,
-        payload: { updated_fields: Object.keys(input) },
-        ip: getClientIp(c),
-      });
-      return { updated: updated!, keyHash: existing.key_hash };
-    });
-    if (input.enabled === false) {
-      await deps.invalidator.revokeApiKeyHashes([outcome.keyHash]);
-    } else {
-      await deps.invalidator.bumpConfigEpoch();
-    }
-    return c.json({ api_key: mapApiKeyRow(outcome.updated) });
-  });
-
-  app.delete("/api/v1/orgs/:orgId/api-keys/:keyId", requireClient, async (c) => {
-    const auth = c.get("auth")!;
-    const orgId = requireUuid(c.req.param("orgId"), "orgId");
-    const keyId = requireUuid(c.req.param("keyId"), "keyId");
-
-    const outcome = await deps.db.begin("isolation level read committed", async (tx) => {
-      const actor = await requireOrgMember(tx, orgId, auth.user.id);
-      const [existing] = await tx<
-        { id: string; created_by_user_id: string | null; key_hash: string }[]
-      >`
-        SELECT id, created_by_user_id, key_hash
-        FROM public.api_keys
-        WHERE id = ${keyId}::uuid AND organization_id = ${orgId}::uuid
-        FOR UPDATE
-      `;
-      if (!existing) throw new GatewayError(404, "api_key_not_found", "API key not found");
-      if (actor.role === "MEMBER" && existing.created_by_user_id !== auth.user.id) {
-        throw new GatewayError(403, "forbidden", "Members can only revoke their own API keys");
-      }
-
-      const [revoked] = await tx.unsafe<ApiKeyRow[]>(
-        `UPDATE public.api_keys
-         SET enabled = false
-         WHERE id = $1::uuid AND organization_id = $2::uuid
-         RETURNING ${API_KEY_COLUMNS}`,
-        [keyId, orgId],
-      );
-      await writeAuditLog(tx, {
-        actorUserId: auth.user.id,
-        organizationId: orgId,
-        action: "api_key.revoke",
-        targetType: "api_key",
-        targetId: keyId,
-        payload: { api_key_id: keyId },
-        ip: getClientIp(c),
-      });
-      return { revoked: revoked!, keyHash: existing.key_hash };
-    });
-    await deps.invalidator.revokeApiKeyHashes([outcome.keyHash]);
-    return c.json({
-      revoked: true,
-      api_key: mapApiKeyRow(outcome.revoked as unknown as Record<string, unknown>),
-    });
-  });
+  registerClientOrgApiKeyRoutes(app, deps);
 }

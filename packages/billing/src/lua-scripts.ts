@@ -33,7 +33,9 @@ local function upd_key(kk, sp, ver, exp)
 end
 local function upd_member(mk, al, sp, ver, exp, rev)
   if redis.call('EXISTS', mk) == 0 then redis.call('HSET', mk, 'allocated_atoms', al, 'spent_atoms', sp, 'reserved_atoms', '0', 'allocation_version', fmt(ver), 'expires_at_ms', exp, 'revoked', rev); return 1 end
-  if ver > tonumber(redis.call('HGET', mk, 'allocation_version') or '-1') then redis.call('HSET', mk, 'allocated_atoms', al, 'spent_atoms', sp, 'allocation_version', fmt(ver), 'expires_at_ms', exp, 'revoked', rev); return 1 end
+  local cur = redis.call('HMGET', mk, 'allocation_version', 'revoked')
+  local cv, crev = tonumber(cur[1] or '-1'), tonumber(cur[2] or '0')
+  if ver > cv or (ver == cv and tonumber(rev) == 1 and crev == 0) then redis.call('HSET', mk, 'allocated_atoms', al, 'spent_atoms', sp, 'allocation_version', fmt(ver), 'expires_at_ms', exp, 'revoked', rev); return 1 end
   return 0
 end`;
 
@@ -108,6 +110,48 @@ if crk ~= '' then redis.call('INCRBY', crk, 1); redis.call('EXPIRE', crk, 125) e
 if ctk ~= '' then redis.call('INCRBY', ctk, fmt(tok)); redis.call('EXPIRE', ctk, 125) end
 return {'OK', mwk, fmt(now), fmt(ep), fmt(ver)}`;
 
+const TOP_UP_HOLD_SCRIPT = `${LUA_COMMON}
+local ok, hmk = KEYS[1], KEYS[2]
+local p, oid, rid, delta, mbal, ksl = ARGV[1], ARGV[2], ARGV[3], tonumber(ARGV[4]), tonumber(ARGV[5]), tonumber(ARGV[6])
+if redis.call('EXISTS', ok) == 0 then return {'REJECT', 'ORG_UNHYDRATED'} end
+local m = redis.call('HGET', hmk, rid)
+if not m then return {'REJECT', 'HOLD_NOT_FOUND'} end
+local a, k, w, gw, ts, mu = parse_meta(m)
+if not a then return {'REJECT', 'HOLD_NOT_FOUND'} end
+local cur = tonumber(a) or 0
+if delta <= 0 then return {'OK', fmt(cur)} end
+local now = now_ms()
+local f = redis.call('HMGET', ok, 'avail_atoms', 'reserved_atoms', 'frozen_debt', 'next_expiry_ms')
+local av, res, frz, nexp = tonumber(f[1] or '0'), tonumber(f[2] or '0'), tonumber(f[3] or '0'), tonumber(f[4] or '0')
+if frz == 1 then return {'REJECT', 'FROZEN_DEBT'} end
+if nexp > 0 and now >= nexp then return {'REJECT', 'STALE_EXPIRY'} end
+if (av - res - mbal) < delta then return {'REJECT', 'INSUFFICIENT_BALANCE'} end
+local kqk = ''
+if k ~= '' and w ~= '' then
+  kqk = p .. ':quota:key:' .. k .. ':' .. w
+  if redis.call('EXISTS', kqk) == 0 then return {'REJECT', 'KEY_UNHYDRATED'} end
+  if ksl >= 0 then
+    local kf = redis.call('HMGET', kqk, 'spent_atoms', 'reserved_atoms')
+    if tonumber(kf[1] or '0') + tonumber(kf[2] or '0') + delta > ksl then return {'REJECT', 'KEY_SPEND_LIMIT_EXCEEDED'} end
+  end
+elseif ksl >= 0 and k ~= '' then
+  return {'REJECT', 'KEY_UNHYDRATED'}
+end
+local mqk = ''
+if mu ~= '' then
+  mqk = p .. ':quota:member:' .. oid .. ':' .. mu
+  if redis.call('EXISTS', mqk) == 0 then return {'REJECT', 'MEMBER_UNHYDRATED'} end
+  local mf = redis.call('HMGET', mqk, 'allocated_atoms', 'spent_atoms', 'reserved_atoms', 'expires_at_ms', 'revoked')
+  local mal, msp, mres, mexp, mrev = tonumber(mf[1] or '0'), tonumber(mf[2] or '0'), tonumber(mf[3] or '0'), tonumber(mf[4] or '0'), tonumber(mf[5] or '0')
+  if mrev == 1 or (mexp > 0 and now >= mexp) or (mal - msp - mres) < delta then return {'REJECT', 'MEMBER_ALLOCATION_EXCEEDED'} end
+end
+local nh = cur + delta
+redis.call('HSET', hmk, rid, fmt(nh) .. '|' .. k .. '|' .. w .. '|' .. gw .. '|' .. ts .. '|' .. mu)
+redis.call('HINCRBY', ok, 'reserved_atoms', fmt(delta))
+if kqk ~= '' then redis.call('HINCRBY', kqk, 'reserved_atoms', fmt(delta)) end
+if mqk ~= '' then redis.call('HINCRBY', mqk, 'reserved_atoms', fmt(delta)) end
+return {'OK', fmt(nh)}`;
+
 const RENEW_HOLD_SCRIPT = `${LUA_COMMON}
 if redis.call('HEXISTS', KEYS[1], ARGV[1]) == 1 then redis.call('ZADD', KEYS[2], now_ms() + tonumber(ARGV[2]), ARGV[1]); return 1 end
 return 0`;
@@ -167,6 +211,7 @@ return swept`;
 
 export type BillingLuaScriptName =
   | "RESERVE"
+  | "TOP_UP_HOLD"
   | "RENEW_HOLD"
   | "RELEASE_HOLD"
   | "SYNC_SETTLE"
@@ -186,6 +231,7 @@ const mk = (name: BillingLuaScriptName, src: string): BillingLuaScriptDef => {
 };
 export const BILLING_LUA_SCRIPTS: Record<BillingLuaScriptName, BillingLuaScriptDef> = {
   RESERVE: mk("RESERVE", RESERVE_SCRIPT),
+  TOP_UP_HOLD: mk("TOP_UP_HOLD", TOP_UP_HOLD_SCRIPT),
   RENEW_HOLD: mk("RENEW_HOLD", RENEW_HOLD_SCRIPT),
   RELEASE_HOLD: mk("RELEASE_HOLD", RELEASE_HOLD_SCRIPT),
   SYNC_SETTLE: mk("SYNC_SETTLE", SYNC_SETTLE_SCRIPT),

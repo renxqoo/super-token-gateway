@@ -342,7 +342,7 @@ export function createWorkerRunner(options: WorkerRunnerOptions): WorkerRunner {
     const alerts = await runAlertsAndMailJob(db, {
       keyring: options.keyring ?? null,
       allowPrivateWebhooks: options.allowPrivateWebhooks,
-      privateWebhookCidrs: options.privateUpstreamCidrs,
+      privateWebhookCidrs: [],
       webhookSigningSecret: options.alertSigningSecret,
       fetchImpl: options.fetchImpl,
       mailSender: options.mailSender,
@@ -491,7 +491,7 @@ export function createWorkerRunner(options: WorkerRunnerOptions): WorkerRunner {
         const res = await runAlertsAndMailJob(db, {
           keyring: options.keyring ?? null,
           allowPrivateWebhooks: options.allowPrivateWebhooks,
-          privateWebhookCidrs: options.privateUpstreamCidrs,
+          privateWebhookCidrs: [],
           webhookSigningSecret: options.alertSigningSecret,
           fetchImpl: options.fetchImpl,
           mailSender: options.mailSender,
