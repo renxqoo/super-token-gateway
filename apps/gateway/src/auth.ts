@@ -9,6 +9,7 @@ export type AuthenticatedApiKey = {
   readonly id: string;
   readonly organizationId: string;
   readonly memberUserId: string | null;
+  readonly memberSuspended: boolean;
   readonly customerGroupId: string | null;
   readonly keyHash: string;
   readonly keyPrefix: string;
@@ -32,6 +33,7 @@ type ApiKeyRow = {
   id: string;
   organization_id: string;
   member_user_id?: string | null;
+  member_suspended?: boolean | null;
   customer_group_id?: string | null;
   key_hash: string;
   key_prefix: string;
@@ -112,6 +114,7 @@ export function createApiKeyCache(
           k.id,
           k.organization_id,
           k.member_user_id,
+          COALESCE(m.suspended, false) AS member_suspended,
           o.customer_group_id,
           k.key_hash,
           k.key_prefix,
@@ -131,6 +134,9 @@ export function createApiKeyCache(
           o.disabled AS org_disabled
         FROM public.api_keys k
         JOIN public.organizations o ON o.id = k.organization_id
+        LEFT JOIN public.org_members m
+          ON m.organization_id = k.organization_id
+          AND m.user_id = k.member_user_id
         WHERE k.key_hash = ${keyHash}
       `;
       if (!row) {
@@ -142,6 +148,7 @@ export function createApiKeyCache(
         id: row.id,
         organizationId: row.organization_id,
         memberUserId: row.member_user_id ?? null,
+        memberSuspended: row.member_suspended === true,
         customerGroupId: row.customer_group_id ?? null,
         keyHash: row.key_hash,
         keyPrefix: row.key_prefix,
@@ -220,6 +227,9 @@ export async function authenticateRequest(input: {
   }
   if (record.orgDisabled) {
     throw new GatewayError(403, "organization_disabled", "Organization is disabled");
+  }
+  if (record.memberUserId !== null && record.memberSuspended) {
+    throw new GatewayError(403, "member_suspended", "Organization member is suspended");
   }
   return record;
 }

@@ -270,8 +270,14 @@ beforeAll(async () => {
     user: { id: string };
     organization: { id: string };
   }>(regOwner, 201);
-  const orgId = ownerData.organization.id;
   const ownerUserId = ownerData.user.id;
+
+  const teamOrgRes = await sendHttp(clientOrigin, "POST", "/api/v1/orgs", ownerCookie, {
+    name: "Enterprise V5 Team",
+    settlement_currency: "CNY",
+  });
+  const orgId = (await expectJson<{ organization: { id: string } }>(teamOrgRes, 201)).organization
+    .id;
 
   await expectJson(
     await sendHttp(adminOrigin, "POST", `/admin/v1/orgs/${orgId}/wallet/adjust`, adminCookie, {

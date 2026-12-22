@@ -43,7 +43,10 @@ describe('Account Security, Org Allocations, Extended Settings & Overview Analyt
       const input = body as { name?: string }
       return {
         body: {
-          user: { ...testSession.user, name: input.name ?? testSession.user.name },
+          user: {
+            ...testSession.user,
+            name: input.name ?? testSession.user.name,
+          },
           session: testSession.session,
           password_updated: true,
           revoked_other_sessions: 1,
@@ -90,11 +93,12 @@ describe('Account Security, Org Allocations, Extended Settings & Overview Analyt
     ).toHaveLength(1)
   })
 
-  it('manages org member allocations from /orgs', async () => {
+  it('manages org member allocations, member suspension, and customer_group_id from /orgs', async () => {
     const orgId = '91919191-9191-4919-8919-919191919101'
     const memberUserId = '92929292-9292-4929-8929-929292929201'
     const allocId = '93939393-9393-4939-8939-939393939301'
     let allocs: Array<Record<string, unknown>> = []
+    let memberSuspended = false
 
     adminServer.on('GET /orgs', () => ({
       body: {
@@ -105,6 +109,7 @@ describe('Account Security, Org Allocations, Extended Settings & Overview Analyt
             slug: 'enterprise-team',
             kind: 'TEAM',
             settlement_currency: 'USD',
+            customer_group_id: 'vip-gold',
             referral_code: 'ENT',
             referred_by_org_id: null,
             min_balance_atoms: '0',
@@ -114,12 +119,68 @@ describe('Account Security, Org Allocations, Extended Settings & Overview Analyt
             cash_atoms: '500000000000',
             balance_version: '1',
             frozen_debt: false,
+            member_count: 1,
+            active_allocation_count: allocs.length,
+            total_allocated_atoms: allocs.length > 0 ? '25000000000' : '0',
           },
         ],
       },
     }))
+    adminServer.on(`GET /orgs/${orgId}/members`, () => ({
+      body: {
+        items: [
+          {
+            organization_id: orgId,
+            user_id: memberUserId,
+            role: 'MEMBER',
+            suspended: memberSuspended,
+            email: 'dev@enterprise.test',
+            name: 'Dev One',
+            created_at: '2026-12-02T00:00:00.000Z',
+            api_key_count: 1,
+            allocation_id: allocs.length > 0 ? allocId : null,
+            allocated_atoms: allocs.length > 0 ? '25000000000' : null,
+            spent_atoms: allocs.length > 0 ? '0' : null,
+            remaining_atoms: allocs.length > 0 ? '25000000000' : null,
+            allocation_expires_at: null,
+          },
+        ],
+      },
+    }))
+    adminServer.on(
+      `PATCH /orgs/${orgId}/members/${memberUserId}`,
+      ({ body }) => {
+        const payload = body as { suspended?: boolean }
+        if (payload.suspended !== undefined) memberSuspended = payload.suspended
+        return {
+          body: {
+            member: {
+              organization_id: orgId,
+              user_id: memberUserId,
+              role: 'MEMBER',
+              suspended: memberSuspended,
+              created_at: '2026-12-02T00:00:00.000Z',
+            },
+          },
+        }
+      }
+    )
     adminServer.on(`GET /orgs/${orgId}/allocations`, () => ({
-      body: { items: allocs },
+      body: {
+        items: allocs,
+        budget_summary: {
+          currency: 'USD',
+          wallet_available_atoms: '500000000000',
+          cash_atoms: '500000000000',
+          frozen_debt: false,
+          active_allocation_count: allocs.length,
+          total_allocated_atoms: allocs.length > 0 ? '25000000000' : '0',
+          total_allocation_spent_atoms: '0',
+          total_allocation_remaining_atoms:
+            allocs.length > 0 ? '25000000000' : '0',
+          overallocated: false,
+        },
+      },
     }))
     adminServer.on(`POST /orgs/${orgId}/allocations`, () => {
       allocs = [
@@ -149,15 +210,27 @@ describe('Account Security, Org Allocations, Extended Settings & Overview Analyt
     })
 
     const { screen } = await renderApp('/orgs')
+    await expect.element(screen.getByText('组:vip-gold')).toBeVisible()
     await userEvent.click(screen.getByRole('button', { name: '成员配额' }))
-    await userEvent.fill(screen.getByLabelText('成员用户 UUID'), memberUserId)
     await userEvent.fill(screen.getByLabelText('配额上限（USD）'), '25')
-    await userEvent.fill(screen.getByLabelText('分配原因（可选）'), '月度研发配额')
+    await userEvent.fill(
+      screen.getByLabelText('分配原因（可选）'),
+      '月度研发配额'
+    )
     await userEvent.click(screen.getByRole('button', { name: '分配配额' }))
 
-    await expect.element(screen.getByText('dev@enterprise.test')).toBeVisible()
+    await expect
+      .element(screen.getByText('dev@enterprise.test', { exact: true }))
+      .toBeVisible()
     await expect.element(screen.getByText('$25.00').first()).toBeVisible()
 
+    await userEvent.click(screen.getByRole('tab', { name: /成员与权限/ }))
+    await userEvent.click(screen.getByRole('button', { name: '暂停' }))
+    expect(
+      adminServer.requestsTo(`PATCH /orgs/${orgId}/members/${memberUserId}`)
+    ).toHaveLength(1)
+
+    await userEvent.click(screen.getByRole('tab', { name: '成员配额' }))
     await userEvent.click(screen.getByRole('button', { name: '吊销配额' }))
     await userEvent.click(screen.getByRole('button', { name: '确认吊销' }))
     expect(
@@ -196,6 +269,7 @@ describe('Account Security, Org Allocations, Extended Settings & Overview Analyt
         },
       },
     }))
+    adminServer.on('GET /mail-jobs', () => ({ body: { items: [] } }))
     adminServer.on('PATCH /settings', ({ body }) => ({
       body: { settings: body },
     }))

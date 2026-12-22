@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { billingApi, opsApi } from '@/api'
-import { Gift, Pencil, Scale, Users } from 'lucide-react'
+import { Gift, Pencil, Plus, Scale, Users } from 'lucide-react'
 import { toast } from 'sonner'
 import { type AdminOrg } from '@/api/ops'
 import { describeError } from '@/lib/api-error'
@@ -49,6 +49,7 @@ import { CopyableText } from '@/components/display/copyable-text'
 import { StatusBadge } from '@/components/display/status-badge'
 import { PageLayout } from '@/components/page/page-layout'
 import { QueryContent } from '@/components/page/query-content'
+import { CreateOrgDialog } from './create-org-dialog'
 import { OrgAllocationsSheet } from './org-allocations-sheet'
 
 function EditOrgDialog({
@@ -63,6 +64,9 @@ function EditOrgDialog({
   const [name, setName] = useState(org.name)
   const [settlementCurrency, setSettlementCurrency] = useState(
     org.settlement_currency
+  )
+  const [customerGroupId, setCustomerGroupId] = useState(
+    org.customer_group_id ?? ''
   )
   const [minBalance, setMinBalance] = useState(
     atomsToDecimal(org.min_balance_atoms, org.settlement_currency, { registry })
@@ -102,11 +106,13 @@ function EditOrgDialog({
       if (!Number.isInteger(conc) || conc < 1 || conc > 100_000) {
         throw new Error('最大并发须为 1–100,000 整数')
       }
+      const trimmedGroup = customerGroupId.trim()
       return opsApi.updateOrg(org.id, {
         name: name.trim(),
         ...(settlementCurrency !== org.settlement_currency
           ? { settlement_currency: settlementCurrency }
           : {}),
+        customer_group_id: trimmedGroup ? trimmedGroup : null,
         min_balance_atoms: decimalToAtoms(minBalance, settlementCurrency, {
           allowZero: true,
           allowNegative: true,
@@ -130,7 +136,8 @@ function EditOrgDialog({
         <DialogHeader>
           <DialogTitle>编辑组织：{org.name}</DialogTitle>
           <DialogDescription>
-            零流水组织支持切换结算币种；已产生账务流水的组织将锁定结算币种（返回 409 currency_locked）。
+            零流水组织支持切换结算币种；已产生账务流水的组织将锁定结算币种（返回
+            409 currency_locked）。
           </DialogDescription>
         </DialogHeader>
         <form
@@ -178,7 +185,8 @@ function EditOrgDialog({
           <div className='grid gap-4 sm:grid-cols-2'>
             <div className='grid gap-1.5'>
               <Label htmlFor='eo-min'>
-                最低余额阈值（{currencyUnitLabel(settlementCurrency, registry)}）
+                最低余额阈值（{currencyUnitLabel(settlementCurrency, registry)}
+                ）
               </Label>
               <Input
                 id='eo-min'
@@ -197,6 +205,18 @@ function EditOrgDialog({
                 required
               />
             </div>
+          </div>
+          <div className='grid gap-1.5'>
+            <Label htmlFor='eo-group'>
+              专属客户组 ID（customer_group_id，可选）
+            </Label>
+            <Input
+              id='eo-group'
+              value={customerGroupId}
+              onChange={(event) => setCustomerGroupId(event.target.value)}
+              placeholder='例如 vip-enterprise（留空表示不分组）'
+              className='font-mono text-xs'
+            />
           </div>
           <div className='flex items-center justify-between rounded-md border px-3 py-2'>
             <Label htmlFor='eo-disabled'>停用组织</Label>
@@ -407,7 +427,8 @@ function WalletGrantDialog({
           <div className='grid gap-4 sm:grid-cols-2'>
             <div className='grid gap-1.5'>
               <Label htmlFor='wg-amount'>
-                赠金额度（{currencyUnitLabel(org.settlement_currency, registry)}）
+                赠金额度（{currencyUnitLabel(org.settlement_currency, registry)}
+                ）
               </Label>
               <Input
                 id='wg-amount'
@@ -465,6 +486,7 @@ export function OrgsPage() {
   const queryClient = useQueryClient()
   const { registry } = useCurrencies()
   const [search, setSearch] = useState('')
+  const [creating, setCreating] = useState(false)
   const [editing, setEditing] = useState<AdminOrg | null>(null)
   const [adjusting, setAdjusting] = useState<AdminOrg | null>(null)
   const [granting, setGranting] = useState<AdminOrg | null>(null)
@@ -488,7 +510,12 @@ export function OrgsPage() {
   return (
     <PageLayout
       title='组织与钱包管理'
-      description='查看各组织原生多币种现金余额与欠费状态，支持零流水组织切换结算币种、并发限流、现金调账与赠金发放。'
+      description='查看各组织原生多币种现金余额、专属客户组、成员权限与子配额，支持平台主动开通企业、现金调账与赠金发放。'
+      actions={
+        <Button onClick={() => setCreating(true)}>
+          <Plus className='size-4' /> 开通企业组织
+        </Button>
+      }
     >
       <div className='flex flex-wrap items-center gap-3'>
         <Input
@@ -536,14 +563,28 @@ export function OrgsPage() {
                   {filtered.map((org) => (
                     <TableRow key={org.id}>
                       <TableCell>
-                        <div className='flex items-center gap-1.5 font-medium'>
+                        <div className='flex flex-wrap items-center gap-1.5 font-medium'>
                           <span>{org.name}</span>
                           <StatusBadge domain='orgKind' value={org.kind} />
+                          {org.customer_group_id && (
+                            <Badge
+                              variant='outline'
+                              className='font-mono text-[10px]'
+                            >
+                              组:{org.customer_group_id}
+                            </Badge>
+                          )}
                         </div>
                         <div className='text-xs text-muted-foreground'>
                           <span className='font-mono'>{org.slug}</span> ·{' '}
                           <CopyableText value={org.id} />
                         </div>
+                        {org.member_count !== undefined && (
+                          <div className='mt-0.5 text-[11px] text-muted-foreground'>
+                            成员 {org.member_count} 人 · 有效配额{' '}
+                            {org.active_allocation_count ?? 0} 人
+                          </div>
+                        )}
                       </TableCell>
                       <TableCell>
                         <StatusBadge
@@ -639,6 +680,8 @@ export function OrgsPage() {
           )
         }}
       </QueryContent>
+
+      {creating && <CreateOrgDialog onClose={() => setCreating(false)} />}
 
       {editing && (
         <EditOrgDialog

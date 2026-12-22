@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { billingApi } from '@/api'
 import { type SettlementCurrency } from '@gateway/kernel'
-import { CheckCircle2, RotateCcw } from 'lucide-react'
+import { CheckCircle2, History, RotateCcw } from 'lucide-react'
 import { toast } from 'sonner'
 import {
   type ChargeRefundResult,
@@ -59,6 +59,7 @@ import { StatusBadge } from '@/components/display/status-badge'
 import { PageLayout } from '@/components/page/page-layout'
 import { QueryContent } from '@/components/page/query-content'
 import { SectionCard } from '@/components/page/section-card'
+import { OrderRefundsDialog } from './order-refunds-dialog'
 
 const ORDER_STATUSES: readonly PaymentOrderStatus[] = [
   'PENDING',
@@ -272,6 +273,8 @@ export function OrdersPage() {
 
   const [refundOrderTarget, setRefundOrderTarget] =
     useState<PaymentOrder | null>(null)
+  const [refundHistoryOrder, setRefundHistoryOrder] =
+    useState<PaymentOrder | null>(null)
   const [refundDialogNonce, setRefundDialogNonce] = useState(0)
   const [lastOrderRefund, setLastOrderRefund] = useState<{
     order: PaymentOrder
@@ -329,7 +332,9 @@ export function OrdersPage() {
       if (!chargeReason.trim()) throw new Error('请填写退款原因')
       if (!chargeIdempotencyKey.trim()) throw new Error('请填写幂等键')
       return billingApi.refundCharge(chargeId.trim(), {
-        amount_atoms: decimalToAtoms(chargeAmount, chargeCurrency, { registry }),
+        amount_atoms: decimalToAtoms(chargeAmount, chargeCurrency, {
+          registry,
+        }),
         reason: chargeReason.trim(),
         idempotency_key: chargeIdempotencyKey.trim(),
       })
@@ -558,23 +563,39 @@ export function OrdersPage() {
                               )}
                             </TableCell>
                             <TableCell className='text-right'>
-                              {refundable ? (
-                                <Button
-                                  type='button'
-                                  size='sm'
-                                  variant='outline'
-                                  onClick={() => {
-                                    setRefundDialogNonce((prev) => prev + 1)
-                                    setRefundOrderTarget(order)
-                                  }}
-                                >
-                                  <RotateCcw className='size-3.5' /> 退款 / 拒付
-                                </Button>
-                              ) : (
-                                <span className='text-xs text-muted-foreground'>
-                                  —
-                                </span>
-                              )}
+                              <div className='inline-flex flex-wrap justify-end gap-1'>
+                                {(order.refunded_fiat_cents > 0 ||
+                                  order.status === 'REFUNDED' ||
+                                  order.status === 'PARTIALLY_REFUNDED' ||
+                                  order.status === 'CHARGEBACK') && (
+                                  <Button
+                                    type='button'
+                                    size='sm'
+                                    variant='ghost'
+                                    onClick={() => setRefundHistoryOrder(order)}
+                                  >
+                                    <History className='size-3.5' /> 退款流水
+                                  </Button>
+                                )}
+                                {refundable ? (
+                                  <Button
+                                    type='button'
+                                    size='sm'
+                                    variant='outline'
+                                    onClick={() => {
+                                      setRefundDialogNonce((prev) => prev + 1)
+                                      setRefundOrderTarget(order)
+                                    }}
+                                  >
+                                    <RotateCcw className='size-3.5' /> 退款 /
+                                    拒付
+                                  </Button>
+                                ) : order.refunded_fiat_cents === 0 ? (
+                                  <span className='text-xs text-muted-foreground'>
+                                    —
+                                  </span>
+                                ) : null}
+                              </div>
                             </TableCell>
                           </TableRow>
                         )
@@ -736,6 +757,11 @@ export function OrdersPage() {
           onCompleted={(order, result) => setLastOrderRefund({ order, result })}
         />
       )}
+
+      <OrderRefundsDialog
+        order={refundHistoryOrder}
+        onClose={() => setRefundHistoryOrder(null)}
+      />
     </PageLayout>
   )
 }

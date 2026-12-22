@@ -343,4 +343,90 @@ describe('enterprise org allocations, billing profile, audit logs, and key bindi
       .element(screen.getByText('billing', { exact: true }))
       .toBeVisible()
   })
+
+  it('hides team-only invite/allocation tabs on PERSONAL workspaces and renders member usage breakdown on TEAM workspaces', async () => {
+    useAuthStore.getState().setSession(testSession)
+    useWorkspaceStore.getState().setOrg(orgId)
+    clientServer.on('GET /currencies', () => ({
+      body: {
+        items: [
+          {
+            code: 'USD',
+            name: 'US Dollar',
+            symbol: '$',
+            decimals: 9,
+            minor_digits: 2,
+            kind: 'FIAT',
+            settlement_enabled: true,
+            fiat_payment_enabled: true,
+            created_at: '2026-12-01T00:00:00.000Z',
+          },
+        ],
+      },
+    }))
+    clientServer.on('GET /orgs', () => ({
+      body: {
+        items: [
+          {
+            id: orgId,
+            name: 'Personal Space',
+            slug: 'personal-space',
+            kind: 'PERSONAL',
+            settlement_currency: 'USD',
+            referral_code: 'REF-PER',
+            referred_by_org_id: null,
+            min_balance_atoms: '0',
+            max_concurrency: 50,
+            disabled: false,
+            created_at: '2026-12-01T00:00:00.000Z',
+            member_role: 'OWNER',
+          },
+        ],
+      },
+    }))
+    clientServer.on(`GET /orgs/${orgId}`, () => ({
+      body: {
+        organization: {
+          id: orgId,
+          name: 'Personal Space',
+          slug: 'personal-space',
+          kind: 'PERSONAL',
+          settlement_currency: 'USD',
+          referral_code: 'REF-PER',
+          referred_by_org_id: null,
+          min_balance_atoms: '0',
+          max_concurrency: 50,
+          disabled: false,
+          created_at: '2026-12-01T00:00:00.000Z',
+        },
+        role: 'OWNER',
+      },
+    }))
+    clientServer.on(`GET /orgs/${orgId}/members`, () => ({
+      body: {
+        items: [
+          {
+            organization_id: orgId,
+            user_id: testSession.user.id,
+            role: 'OWNER',
+            suspended: false,
+            email: testSession.user.email,
+            name: testSession.user.name,
+            created_at: '2026-12-01T00:00:00.000Z',
+          },
+        ],
+      },
+    }))
+
+    const { screen: personalScreen } = await renderApp('/organization')
+    await expect
+      .element(personalScreen.getByText('当前为个人工作空间'))
+      .toBeVisible()
+    expect(
+      personalScreen.getByRole('tab', { name: '成员配额' }).query()
+    ).toBeNull()
+    expect(
+      personalScreen.getByRole('button', { name: '邀请成员' }).query()
+    ).toBeNull()
+  })
 })

@@ -28,6 +28,7 @@ import {
   writeAuditLog,
 } from "../http.ts";
 import { createSessionMiddleware } from "../security.ts";
+import { queryOrgBudgetSummary } from "./org-member-usage.ts";
 
 const usageMonitorReplaySchema = z
   .object({
@@ -254,29 +255,32 @@ export function registerAdminUsageMonitorRoutes(app: Hono<ConsoleEnv>, deps: Con
     `;
     if (!org) throw new GatewayError(404, "organization_not_found", "Organization not found");
 
-    const rows = await deps.db<AdminAllocRow[]>`
-      SELECT
-        a.id,
-        a.organization_id,
-        a.user_id,
-        u.email AS user_email,
-        u.name AS user_name,
-        a.currency,
-        a.allocated_atoms::text,
-        a.spent_atoms::text,
-        to_char(a.expires_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS expires_at,
-        to_char(a.revoked_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS revoked_at,
-        a.revoked_by_user_id,
-        a.reason,
-        a.allocation_version::text,
-        to_char(a.created_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS created_at
-      FROM public.enterprise_member_allocations a
-      LEFT JOIN public.users u ON u.id = a.user_id
-      WHERE a.organization_id = ${orgId}::uuid
-        AND (${includeRevoked}::boolean OR a.revoked_at IS NULL)
-      ORDER BY a.created_at DESC, a.id DESC
-    `;
-    return c.json({ items: rows.map(mapAdminAllocRow) });
+    const [rows, budgetSummary] = await Promise.all([
+      deps.db<AdminAllocRow[]>`
+        SELECT
+          a.id,
+          a.organization_id,
+          a.user_id,
+          u.email AS user_email,
+          u.name AS user_name,
+          a.currency,
+          a.allocated_atoms::text,
+          a.spent_atoms::text,
+          to_char(a.expires_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS expires_at,
+          to_char(a.revoked_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS revoked_at,
+          a.revoked_by_user_id,
+          a.reason,
+          a.allocation_version::text,
+          to_char(a.created_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS created_at
+        FROM public.enterprise_member_allocations a
+        LEFT JOIN public.users u ON u.id = a.user_id
+        WHERE a.organization_id = ${orgId}::uuid
+          AND (${includeRevoked}::boolean OR a.revoked_at IS NULL)
+        ORDER BY a.created_at DESC, a.id DESC
+      `,
+      queryOrgBudgetSummary(deps.db, orgId),
+    ]);
+    return c.json({ items: rows.map(mapAdminAllocRow), budget_summary: budgetSummary });
   });
 
   app.post("/admin/v1/orgs/:orgId/allocations", requireAdmin, async (c) => {

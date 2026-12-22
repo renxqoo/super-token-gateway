@@ -59,6 +59,7 @@ export type AdminOrg = {
   slug: string
   kind: 'PERSONAL' | 'TEAM'
   settlement_currency: SettlementCurrency
+  customer_group_id?: string | null
   referral_code: string
   referred_by_org_id: string | null
   min_balance_atoms: string
@@ -68,14 +69,158 @@ export type AdminOrg = {
   cash_atoms: string
   balance_version: string
   frozen_debt: boolean
+  member_count?: number
+  active_allocation_count?: number
+  total_allocated_atoms?: string
+}
+
+export type AdminCreateOrgInput = {
+  name: string
+  slug?: string
+  settlement_currency: SettlementCurrency
+  owner_user_id?: string
+  owner_email?: string
+  customer_group_id?: string | null
+  min_balance_atoms?: string
+  max_concurrency?: number
 }
 
 export type UpdateOrgInput = {
   name?: string
   settlement_currency?: SettlementCurrency
+  customer_group_id?: string | null
   min_balance_atoms?: string
   max_concurrency?: number
   disabled?: boolean
+}
+
+export type AdminOrgBudgetSummary = {
+  currency: SettlementCurrency
+  wallet_available_atoms: string
+  cash_atoms: string
+  frozen_debt: boolean
+  active_allocation_count: number
+  total_allocated_atoms: string
+  total_allocation_spent_atoms: string
+  total_allocation_remaining_atoms: string
+  overallocated: boolean
+}
+
+export type AdminOrgMember = {
+  organization_id: string
+  user_id: string
+  role: 'OWNER' | 'ADMIN' | 'MEMBER'
+  suspended: boolean
+  email?: string
+  name?: string
+  created_at: string
+  api_key_count: number
+  allocation_id: string | null
+  allocated_atoms: string | null
+  spent_atoms: string | null
+  remaining_atoms: string | null
+  allocation_expires_at: string | null
+}
+
+export type AdminOrgDetailResponse = {
+  organization: Omit<AdminOrg, 'cash_atoms' | 'balance_version' | 'frozen_debt'>
+  budget_summary: AdminOrgBudgetSummary
+  billing_profile: {
+    organization_id: string
+    legal_name: string
+    tax_id: string | null
+    billing_email: string | null
+    address_line1: string | null
+    city: string | null
+    country: string | null
+    updated_at: string
+  } | null
+  routing_preferences: {
+    organization_id: string
+    default_provider_sort: string
+    allowed_providers: string[]
+    ignored_providers: string[]
+    fallback_models: string[]
+    zdr_only: boolean
+    updated_at: string
+  } | null
+  member_counts: {
+    total: number
+    suspended: number
+  }
+}
+
+export type AdminOrgMemberUsageReport = {
+  from: string
+  to: string
+  currency: SettlementCurrency
+  budget_summary: AdminOrgBudgetSummary
+  totals: {
+    request_count: string
+    error_count: string
+    input_tokens: string
+    output_tokens: string
+    customer_cost_atoms: string
+    refunded_atoms: string
+    net_cost_atoms: string
+  }
+  items: {
+    user_id: string
+    user_email: string
+    user_name: string
+    role: 'OWNER' | 'ADMIN' | 'MEMBER'
+    suspended: boolean
+    api_key_count: number
+    request_count: string
+    error_count: string
+    input_tokens: string
+    output_tokens: string
+    net_cost_atoms: string
+    allocated_atoms: string | null
+    allocation_remaining_atoms: string | null
+  }[]
+}
+
+export type AdminInvoiceRecord = {
+  id: string
+  organization_id: string
+  organization_name: string
+  organization_slug: string
+  payment_order_id: string
+  invoice_number: string
+  currency: string
+  amount_cents: number
+  status: 'ISSUED' | 'VOID'
+  billing_profile: JsonObject
+  external_pdf_url: string | null
+  issued_at: string
+}
+
+export type AdminPaymentRefundRecord = {
+  id: string
+  payment_order_id: string
+  provider: string
+  external_refund_id: string | null
+  kind: 'REFUND' | 'CHARGEBACK'
+  fiat_cents: number
+  credit_atoms: string
+  bonus_clawback_atoms: string
+  status: 'PENDING' | 'SUCCEEDED' | 'FAILED'
+  created_at: string
+}
+
+export type AdminMailJobRecord = {
+  id: string
+  recipient_email: string
+  template: 'ORG_INVITE' | 'ALERT' | 'PASSWORD_RESET'
+  subject: string
+  payload: JsonObject
+  status: 'PENDING' | 'SENT' | 'FAILED'
+  attempts: number
+  next_attempt_at: string
+  last_error: string | null
+  created_at: string
+  sent_at: string | null
 }
 
 export type UpdateUserInput = {
@@ -321,6 +466,35 @@ export const opsApi = {
     http.patch<{ user: AdminUser }>(`/users/${segment(userId)}`, body),
   listOrgs: (query?: { limit?: number }) =>
     http.get<{ items: AdminOrg[] }>('/orgs', query),
+  createOrg: (body: AdminCreateOrgInput) =>
+    http.post<{
+      organization: Omit<
+        AdminOrg,
+        'cash_atoms' | 'balance_version' | 'frozen_debt'
+      >
+    }>('/orgs', body),
+  getOrgDetail: (orgId: string) =>
+    http.get<AdminOrgDetailResponse>(`/orgs/${segment(orgId)}/detail`),
+  listOrgMembers: (orgId: string) =>
+    http.get<{ items: AdminOrgMember[] }>(`/orgs/${segment(orgId)}/members`),
+  updateOrgMember: (
+    orgId: string,
+    userId: string,
+    body: { role?: 'OWNER' | 'ADMIN' | 'MEMBER'; suspended?: boolean }
+  ) =>
+    http.patch<{ member: AdminOrgMember }>(
+      `/orgs/${segment(orgId)}/members/${segment(userId)}`,
+      body
+    ),
+  removeOrgMember: (orgId: string, userId: string) =>
+    http.delete<{ removed: boolean }>(
+      `/orgs/${segment(orgId)}/members/${segment(userId)}`
+    ),
+  getOrgMemberUsage: (orgId: string, query?: { from?: string; to?: string }) =>
+    http.get<AdminOrgMemberUsageReport>(
+      `/orgs/${segment(orgId)}/usage/by-member`,
+      query
+    ),
   updateOrg: (orgId: string, body: UpdateOrgInput) =>
     http.patch<{
       organization: Omit<
@@ -332,9 +506,28 @@ export const opsApi = {
     orgId: string,
     query?: { include_revoked?: 'true' | 'false' }
   ) =>
-    http.get<{ items: AdminMemberAllocation[] }>(
-      `/orgs/${segment(orgId)}/allocations`,
-      query
+    http.get<{
+      items: AdminMemberAllocation[]
+      budget_summary?: AdminOrgBudgetSummary
+    }>(`/orgs/${segment(orgId)}/allocations`, query),
+  listInvoices: (query?: {
+    organization_id?: string
+    status?: 'ISSUED' | 'VOID'
+    limit?: number
+  }) => http.get<{ items: AdminInvoiceRecord[] }>('/invoices', query),
+  listOrderRefunds: (orderId: string) =>
+    http.get<{ items: AdminPaymentRefundRecord[] }>(
+      `/orders/${segment(orderId)}/refunds`
+    ),
+  listMailJobs: (query?: {
+    status?: 'PENDING' | 'SENT' | 'FAILED'
+    template?: 'ORG_INVITE' | 'ALERT' | 'PASSWORD_RESET'
+    limit?: number
+  }) => http.get<{ items: AdminMailJobRecord[] }>('/mail-jobs', query),
+  retryMailJob: (jobId: string) =>
+    http.post<{ mail_job: AdminMailJobRecord }>(
+      `/mail-jobs/${segment(jobId)}/retry`,
+      {}
     ),
   upsertOrgAllocation: (orgId: string, body: UpsertMemberAllocationInput) =>
     http.post<{ allocation: AdminMemberAllocation }>(

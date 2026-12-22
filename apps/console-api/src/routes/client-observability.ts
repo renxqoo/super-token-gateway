@@ -351,7 +351,8 @@ export function registerClientObservabilityRoutes(app: Hono<ConsoleEnv>, deps: C
   app.get("/api/v1/orgs/:orgId/request-logs", requireClient, async (c) => {
     const auth = c.get("auth")!;
     const orgId = requireUuid(c.req.param("orgId"), "orgId");
-    await requireOrgMember(deps.db, orgId, auth.user.id);
+    const actor = await requireOrgMember(deps.db, orgId, auth.user.id);
+    const memberFilter = actor.role === "MEMBER" ? auth.user.id : null;
     const query = parseQuery(c, clientRequestLogsQuerySchema);
     if (query.from && query.to && Date.parse(query.from) > Date.parse(query.to)) {
       throw new GatewayError(400, "invalid_date_range", "from must not exceed to");
@@ -382,6 +383,15 @@ export function registerClientObservabilityRoutes(app: Hono<ConsoleEnv>, deps: C
         attempts
       FROM public.inference_request_logs
       WHERE organization_id = ${orgId}::uuid
+        AND (
+          ${memberFilter}::uuid IS NULL
+          OR api_key_id IN (
+            SELECT id
+            FROM public.api_keys
+            WHERE organization_id = ${orgId}::uuid
+              AND (member_user_id = ${memberFilter}::uuid OR created_by_user_id = ${memberFilter}::uuid)
+          )
+        )
         AND (${query.api_key_id ?? null}::uuid IS NULL OR api_key_id = ${query.api_key_id ?? null}::uuid)
         AND (${modelFilter}::text IS NULL OR model_public_id = ${modelFilter}::text)
         AND (${query.operation ?? null}::text IS NULL OR operation = ${query.operation ?? null}::text)
@@ -418,7 +428,8 @@ export function registerClientObservabilityRoutes(app: Hono<ConsoleEnv>, deps: C
     const auth = c.get("auth")!;
     const orgId = requireUuid(c.req.param("orgId"), "orgId");
     const requestId = requireUuid(c.req.param("requestId"), "requestId");
-    await requireOrgMember(deps.db, orgId, auth.user.id);
+    const actor = await requireOrgMember(deps.db, orgId, auth.user.id);
+    const memberFilter = actor.role === "MEMBER" ? auth.user.id : null;
 
     const [logRow] = await deps.db<RawClientRequestLogRow[]>`
       SELECT
@@ -442,6 +453,15 @@ export function registerClientObservabilityRoutes(app: Hono<ConsoleEnv>, deps: C
       FROM public.inference_request_logs
       WHERE organization_id = ${orgId}::uuid
         AND request_id = ${requestId}::uuid
+        AND (
+          ${memberFilter}::uuid IS NULL
+          OR api_key_id IN (
+            SELECT id
+            FROM public.api_keys
+            WHERE organization_id = ${orgId}::uuid
+              AND (member_user_id = ${memberFilter}::uuid OR created_by_user_id = ${memberFilter}::uuid)
+          )
+        )
       ORDER BY started_at DESC
       LIMIT 1
     `;
@@ -504,7 +524,8 @@ export function registerClientObservabilityRoutes(app: Hono<ConsoleEnv>, deps: C
   app.get("/api/v1/orgs/:orgId/async-tasks", requireClient, async (c) => {
     const auth = c.get("auth")!;
     const orgId = requireUuid(c.req.param("orgId"), "orgId");
-    await requireOrgMember(deps.db, orgId, auth.user.id);
+    const actor = await requireOrgMember(deps.db, orgId, auth.user.id);
+    const memberFilter = actor.role === "MEMBER" ? auth.user.id : null;
     const query = parseQuery(c, clientAsyncTasksQuerySchema);
 
     const rows = await deps.db<RawClientAsyncTaskRow[]>`
@@ -527,6 +548,15 @@ export function registerClientObservabilityRoutes(app: Hono<ConsoleEnv>, deps: C
         to_char(completed_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS completed_at
       FROM public.async_tasks
       WHERE organization_id = ${orgId}::uuid
+        AND (
+          ${memberFilter}::uuid IS NULL
+          OR api_key_id IN (
+            SELECT id
+            FROM public.api_keys
+            WHERE organization_id = ${orgId}::uuid
+              AND (member_user_id = ${memberFilter}::uuid OR created_by_user_id = ${memberFilter}::uuid)
+          )
+        )
         AND (${query.status ?? null}::text IS NULL OR status = ${query.status ?? null}::text)
         AND (${query.operation ?? null}::text IS NULL OR operation = ${query.operation ?? null}::text)
         AND (${query.model_public_id ?? null}::text IS NULL OR model_public_id = ${query.model_public_id ?? null}::text)

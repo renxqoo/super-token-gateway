@@ -108,6 +108,12 @@ function BillingContent({ activeTab }: { activeTab: BillingTab }) {
     },
   ]
 
+  const effectiveTab: BillingTab =
+    !workspace.isOrgAdmin &&
+    (activeTab === 'invoices' || activeTab === 'transactions')
+      ? 'topup'
+      : activeTab
+
   return (
     <PageLayout
       title='账单与商业化'
@@ -204,7 +210,7 @@ function BillingContent({ activeTab }: { activeTab: BillingTab }) {
 
       {orgId && (
         <Tabs
-          value={activeTab}
+          value={effectiveTab}
           onValueChange={(value) => {
             void navigate({
               to: '/billing',
@@ -217,10 +223,14 @@ function BillingContent({ activeTab }: { activeTab: BillingTab }) {
           <TabsList className='flex-wrap'>
             <TabsTrigger value='topup'>余额充值与订单</TabsTrigger>
             <TabsTrigger value='subscriptions'>订阅套餐</TabsTrigger>
-            <TabsTrigger value='invoices'>发票与导出</TabsTrigger>
+            {workspace.isOrgAdmin && (
+              <TabsTrigger value='invoices'>发票与导出</TabsTrigger>
+            )}
             <TabsTrigger value='redeem'>兑换码</TabsTrigger>
             <TabsTrigger value='referrals'>邀请返利</TabsTrigger>
-            <TabsTrigger value='transactions'>资金流水</TabsTrigger>
+            {workspace.isOrgAdmin && (
+              <TabsTrigger value='transactions'>资金流水</TabsTrigger>
+            )}
           </TabsList>
 
           <TabsContent value='topup'>
@@ -233,9 +243,11 @@ function BillingContent({ activeTab }: { activeTab: BillingTab }) {
               canManageBilling={workspace.isOrgAdmin}
             />
           </TabsContent>
-          <TabsContent value='invoices'>
-            <InvoicesPanel orgId={orgId} />
-          </TabsContent>
+          {workspace.isOrgAdmin && (
+            <TabsContent value='invoices'>
+              <InvoicesPanel orgId={orgId} />
+            </TabsContent>
+          )}
           <TabsContent value='redeem'>
             <RedeemPanel
               orgId={orgId}
@@ -245,9 +257,11 @@ function BillingContent({ activeTab }: { activeTab: BillingTab }) {
           <TabsContent value='referrals'>
             <ReferralsPanel orgId={orgId} />
           </TabsContent>
-          <TabsContent value='transactions'>
-            <TransactionsPanel orgId={orgId} />
-          </TabsContent>
+          {workspace.isOrgAdmin && (
+            <TabsContent value='transactions'>
+              <TransactionsPanel orgId={orgId} />
+            </TabsContent>
+          )}
         </Tabs>
       )}
     </PageLayout>

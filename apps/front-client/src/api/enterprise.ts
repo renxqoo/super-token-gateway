@@ -3,6 +3,57 @@ import { type CreatedCursor } from './billing'
 import { http } from './client'
 import { safeQuery, segment } from './shared'
 
+export type OrgBudgetSummary = {
+  currency: SettlementCurrency
+  wallet_available_atoms: string
+  cash_atoms: string
+  frozen_debt: boolean
+  active_allocation_count: number
+  total_allocated_atoms: string
+  total_allocation_spent_atoms: string
+  total_allocation_remaining_atoms: string
+  overallocated: boolean
+}
+
+export type OrgMemberUsageItem = {
+  user_id: string
+  user_email: string
+  user_name: string
+  role: 'OWNER' | 'ADMIN' | 'MEMBER'
+  suspended: boolean
+  joined_at: string
+  api_key_count: number
+  request_count: string
+  error_count: string
+  input_tokens: string
+  output_tokens: string
+  customer_cost_atoms: string
+  refunded_atoms: string
+  net_cost_atoms: string
+  allocation_id: string | null
+  allocated_atoms: string | null
+  allocation_spent_atoms: string | null
+  allocation_remaining_atoms: string | null
+  allocation_expires_at: string | null
+}
+
+export type OrgMemberUsageReport = {
+  from: string
+  to: string
+  currency: SettlementCurrency
+  budget_summary: OrgBudgetSummary
+  totals: {
+    request_count: string
+    error_count: string
+    input_tokens: string
+    output_tokens: string
+    customer_cost_atoms: string
+    refunded_atoms: string
+    net_cost_atoms: string
+  }
+  items: OrgMemberUsageItem[]
+}
+
 export type MemberAllocation = {
   id: string
   organization_id: string
@@ -105,8 +156,13 @@ export const enterpriseApi = {
     orgId: string,
     query?: { include_revoked?: 'true' | 'false' }
   ) =>
-    http.get<{ items: MemberAllocation[] }>(
-      `${orgBase(orgId)}/allocations`,
+    http.get<{
+      items: MemberAllocation[]
+      budget_summary?: OrgBudgetSummary
+    }>(`${orgBase(orgId)}/allocations`, safeQuery(query)),
+  getMemberUsage: (orgId: string, query?: { from?: string; to?: string }) =>
+    http.get<OrgMemberUsageReport>(
+      `${orgBase(orgId)}/usage/by-member`,
       safeQuery(query)
     ),
   createAllocation: (orgId: string, body: CreateMemberAllocationInput) =>

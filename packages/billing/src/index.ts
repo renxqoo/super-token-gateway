@@ -19,6 +19,7 @@ export {
 } from "./hydration.ts";
 export {
   batchUpsertMemberAllocations,
+  revokeActiveMemberAllocationInTx,
   revokeMemberAllocation,
   updateMemberAllocation,
   upsertMemberAllocation,

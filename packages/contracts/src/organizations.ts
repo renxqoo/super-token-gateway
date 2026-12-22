@@ -28,6 +28,7 @@ export const updateOrganizationInputSchema = z
   .object({
     name: z.string().trim().min(1).max(120).optional(),
     settlement_currency: settlementCurrencySchema.optional(),
+    customer_group_id: z.string().trim().min(1).max(64).nullable().optional(),
     min_balance_atoms: signedAtomsSchema.optional(),
     max_concurrency: z.number().int().min(1).max(100_000).optional(),
     disabled: z.boolean().optional(),
@@ -36,6 +37,24 @@ export const updateOrganizationInputSchema = z
 
 export type UpdateOrganizationInput = z.infer<typeof updateOrganizationInputSchema>;
 
+export const adminCreateOrganizationInputSchema = z
+  .object({
+    name: z.string().trim().min(1).max(120),
+    slug: organizationSlugSchema.optional(),
+    settlement_currency: settlementCurrencySchema,
+    owner_user_id: z.uuid().optional(),
+    owner_email: normalizedEmailSchema.optional(),
+    customer_group_id: z.string().trim().min(1).max(64).nullable().optional(),
+    min_balance_atoms: signedAtomsSchema.optional(),
+    max_concurrency: z.number().int().min(1).max(100_000).optional(),
+  })
+  .strict()
+  .refine((v) => v.owner_user_id !== undefined || v.owner_email !== undefined, {
+    message: "Either owner_user_id or owner_email is required",
+  });
+
+export type AdminCreateOrganizationInput = z.infer<typeof adminCreateOrganizationInputSchema>;
+
 export const organizationSchema = z
   .object({
     id: z.uuid(),
@@ -43,6 +62,7 @@ export const organizationSchema = z
     slug: organizationSlugSchema,
     kind: organizationKindSchema,
     settlement_currency: settlementCurrencySchema,
+    customer_group_id: z.string().max(64).nullable().optional(),
     referral_code: z.string().min(1).max(64),
     referred_by_org_id: z.uuid().nullable(),
     min_balance_atoms: signedAtomsSchema,
@@ -59,6 +79,7 @@ export const orgMemberSchema = z
     organization_id: z.uuid(),
     user_id: z.uuid(),
     role: orgMemberRoleSchema,
+    suspended: z.boolean().optional(),
     email: normalizedEmailSchema.optional(),
     name: z.string().max(120).optional(),
     created_at: z.iso.datetime({ offset: true }),
@@ -69,9 +90,16 @@ export type OrgMemberView = z.infer<typeof orgMemberSchema>;
 
 export const updateOrgMemberRoleInputSchema = z
   .object({
-    role: orgMemberRoleSchema,
+    role: orgMemberRoleSchema.optional(),
+    suspended: z.boolean().optional(),
   })
-  .strict();
+  .strict()
+  .refine((v) => v.role !== undefined || v.suspended !== undefined, {
+    message: "At least one of role or suspended must be provided",
+  });
+
+export const updateOrgMemberInputSchema = updateOrgMemberRoleInputSchema;
+export type UpdateOrgMemberInput = z.infer<typeof updateOrgMemberInputSchema>;
 
 export const createOrgInvitationInputSchema = z
   .object({
@@ -81,6 +109,14 @@ export const createOrgInvitationInputSchema = z
   .strict();
 
 export type CreateOrgInvitationInput = z.infer<typeof createOrgInvitationInputSchema>;
+
+export const batchOrgInvitationsInputSchema = z
+  .object({
+    items: z.array(createOrgInvitationInputSchema).min(1).max(50),
+  })
+  .strict();
+
+export type BatchOrgInvitationsInput = z.infer<typeof batchOrgInvitationsInputSchema>;
 
 export const acceptOrgInvitationInputSchema = z
   .object({

@@ -11,6 +11,7 @@ export type Organization = {
   slug: string
   kind: OrgKind
   settlement_currency: SettlementCurrency
+  customer_group_id?: string | null
   referral_code: string
   referred_by_org_id: string | null
   min_balance_atoms: string
@@ -21,12 +22,14 @@ export type Organization = {
 
 export type OrgListItem = Organization & {
   member_role: OrgMemberRole
+  member_suspended?: boolean
 }
 
 export type OrgMember = {
   organization_id: string
   user_id: string
   role: OrgMemberRole
+  suspended?: boolean
   email?: string
   name?: string
   created_at: string
@@ -41,6 +44,11 @@ export type OrgInvitation = {
   expires_at: string
   accepted_at: string | null
   created_at: string
+}
+
+export type BatchOrgInvitationsResponse = {
+  created: { invitation: OrgInvitation; token: string }[]
+  skipped: { email: string; reason: string }[]
 }
 
 export type CreateOrganizationInput = {
@@ -68,7 +76,16 @@ export const orgsApi = {
   updateMemberRole: (
     orgId: string,
     userId: string,
-    body: { role: OrgMemberRole }
+    body: { role?: OrgMemberRole; suspended?: boolean }
+  ) =>
+    http.patch<{ member: OrgMember }>(
+      `/orgs/${segment(orgId)}/members/${segment(userId)}`,
+      body
+    ),
+  updateMember: (
+    orgId: string,
+    userId: string,
+    body: { role?: OrgMemberRole; suspended?: boolean }
   ) =>
     http.patch<{ member: OrgMember }>(
       `/orgs/${segment(orgId)}/members/${segment(userId)}`,
@@ -87,6 +104,23 @@ export const orgsApi = {
     http.post<{ invitation: OrgInvitation; token: string }>(
       `/orgs/${segment(orgId)}/invitations`,
       body
+    ),
+  batchCreateInvitations: (
+    orgId: string,
+    body: { items: { email: string; role: OrgMemberRole }[] }
+  ) =>
+    http.post<BatchOrgInvitationsResponse>(
+      `/orgs/${segment(orgId)}/invitations/batch`,
+      body
+    ),
+  revokeInvitation: (orgId: string, invitationId: string) =>
+    http.delete<{ revoked: boolean; id: string }>(
+      `/orgs/${segment(orgId)}/invitations/${segment(invitationId)}`
+    ),
+  resendInvitation: (orgId: string, invitationId: string) =>
+    http.post<{ invitation: OrgInvitation; token: string }>(
+      `/orgs/${segment(orgId)}/invitations/${segment(invitationId)}/resend`,
+      {}
     ),
   acceptInvitation: (token: string) =>
     http.post<{

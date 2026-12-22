@@ -62,7 +62,10 @@ const portalCurrencies = [
   },
 ]
 
-function seedWorkspace(currency = 'USD') {
+function seedWorkspace(
+  currency = 'USD',
+  kind: 'PERSONAL' | 'TEAM' = 'PERSONAL'
+) {
   useAuthStore.getState().setSession(testSession)
   useWorkspaceStore.getState().setOrg(orgId)
   clientServer.on('GET /currencies', () => ({
@@ -73,10 +76,11 @@ function seedWorkspace(currency = 'USD') {
       items: [
         {
           id: orgId,
-          name: 'Alice Personal',
-          slug: 'personal-alice',
-          kind: 'PERSONAL',
+          name: kind === 'TEAM' ? 'Alice Team' : 'Alice Personal',
+          slug: kind === 'TEAM' ? 'team-alice' : 'personal-alice',
+          kind,
           settlement_currency: currency,
+          customer_group_id: null,
           referral_code: 'REF-ALICE',
           referred_by_org_id: null,
           min_balance_atoms: '0',
@@ -402,17 +406,18 @@ describe('front-client v6 core portal flows', () => {
   })
 
   it('switches zero-tx org settlement currency, surfaces 409 currency_locked, creates dynamic-currency org, and invites a member', async () => {
-    seedWorkspace('USD')
+    seedWorkspace('USD', 'TEAM')
     let activeCurrency = 'USD'
     let lockCurrency = false
     clientServer.on(`GET /orgs/${orgId}`, () => ({
       body: {
         organization: {
           id: orgId,
-          name: 'Alice Personal',
-          slug: 'personal-alice',
-          kind: 'PERSONAL',
+          name: 'Alice Team',
+          slug: 'team-alice',
+          kind: 'TEAM',
           settlement_currency: activeCurrency,
+          customer_group_id: null,
           referral_code: 'REF-ALICE',
           referred_by_org_id: null,
           min_balance_atoms: '0',
@@ -443,10 +448,11 @@ describe('front-client v6 core portal flows', () => {
         body: {
           organization: {
             id: orgId,
-            name: 'Alice Personal',
-            slug: 'personal-alice',
-            kind: 'PERSONAL',
+            name: 'Alice Team',
+            slug: 'team-alice',
+            kind: 'TEAM',
             settlement_currency: activeCurrency,
+            customer_group_id: null,
             referral_code: 'REF-ALICE',
             referred_by_org_id: null,
             min_balance_atoms: '0',
@@ -520,7 +526,9 @@ describe('front-client v6 core portal flows', () => {
     await userEvent.click(
       screen.getByRole('option', { name: 'CNY (¥ 人民币)' })
     )
-    await userEvent.click(switchDialog.getByRole('button', { name: '确认切换' }))
+    await userEvent.click(
+      switchDialog.getByRole('button', { name: '确认切换' })
+    )
     await vi.waitFor(() =>
       expect(clientServer.requestsTo(`PATCH /orgs/${orgId}`)).toHaveLength(1)
     )
@@ -536,7 +544,9 @@ describe('front-client v6 core portal flows', () => {
       lockedDialog.getByRole('combobox', { name: '目标结算币种' })
     )
     await userEvent.click(screen.getByRole('option', { name: 'EUR (€ Euro)' }))
-    await userEvent.click(lockedDialog.getByRole('button', { name: '确认切换' }))
+    await userEvent.click(
+      lockedDialog.getByRole('button', { name: '确认切换' })
+    )
     await expect
       .element(
         lockedDialog.getByText(
@@ -560,15 +570,11 @@ describe('front-client v6 core portal flows', () => {
       .toBeVisible()
 
     const main = screen.getByRole('main')
-    await userEvent.click(main.getByRole('button', { name: '新建组织' }))
+    await userEvent.click(main.getByRole('button', { name: '新建团队组织' }))
     const dialog = screen.getByRole('dialog', { name: '创建新组织' })
     await userEvent.fill(dialog.getByLabelText('组织名称'), 'Team Points')
-    await userEvent.click(
-      dialog.getByRole('combobox', { name: '结算币种' })
-    )
-    await userEvent.click(
-      screen.getByRole('option', { name: 'POINTS (积分)' })
-    )
+    await userEvent.click(dialog.getByRole('combobox', { name: '结算币种' }))
+    await userEvent.click(screen.getByRole('option', { name: 'POINTS (积分)' }))
     await userEvent.click(dialog.getByRole('button', { name: '创建组织' }))
 
     await vi.waitFor(() =>

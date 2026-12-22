@@ -28,10 +28,18 @@ import {
 } from "../http.ts";
 import { createSessionMiddleware } from "../security.ts";
 import { requireOrgMember } from "./client-orgs.ts";
+import { queryOrgBudgetSummary, queryOrgMemberUsage } from "./org-member-usage.ts";
 
 const listAllocationsQuerySchema = z
   .object({
     include_revoked: z.enum(["true", "false"]).optional(),
+  })
+  .strict();
+
+const memberUsageQuerySchema = z
+  .object({
+    from: z.iso.datetime({ offset: true }).optional(),
+    to: z.iso.datetime({ offset: true }).optional(),
   })
   .strict();
 
@@ -130,30 +138,55 @@ export function registerClientEnterpriseRoutes(app: Hono<ConsoleEnv>, deps: Cons
     const includeRevoked = query.include_revoked === "true";
     const filterUserId = membership.role === "MEMBER" ? auth.user.id : null;
 
-    const rows = await deps.db<AllocQueryRow[]>`
-      SELECT
-        a.id,
-        a.organization_id,
-        a.user_id,
-        u.email AS user_email,
-        u.name AS user_name,
-        a.currency,
-        a.allocated_atoms::text,
-        a.spent_atoms::text,
-        to_char(a.expires_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS expires_at,
-        to_char(a.revoked_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS revoked_at,
-        a.revoked_by_user_id,
-        a.reason,
-        a.allocation_version::text,
-        to_char(a.created_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS created_at
-      FROM public.enterprise_member_allocations a
-      LEFT JOIN public.users u ON u.id = a.user_id
-      WHERE a.organization_id = ${orgId}::uuid
-        AND (${includeRevoked}::boolean OR a.revoked_at IS NULL)
-        AND (${filterUserId}::uuid IS NULL OR a.user_id = ${filterUserId}::uuid)
-      ORDER BY a.created_at DESC, a.id DESC
-    `;
-    return c.json({ items: rows.map(mapAllocationRow) });
+    const [rows, budgetSummary] = await Promise.all([
+      deps.db<AllocQueryRow[]>`
+        SELECT
+          a.id,
+          a.organization_id,
+          a.user_id,
+          u.email AS user_email,
+          u.name AS user_name,
+          a.currency,
+          a.allocated_atoms::text,
+          a.spent_atoms::text,
+          to_char(a.expires_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS expires_at,
+          to_char(a.revoked_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS revoked_at,
+          a.revoked_by_user_id,
+          a.reason,
+          a.allocation_version::text,
+          to_char(a.created_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS created_at
+        FROM public.enterprise_member_allocations a
+        LEFT JOIN public.users u ON u.id = a.user_id
+        WHERE a.organization_id = ${orgId}::uuid
+          AND (${includeRevoked}::boolean OR a.revoked_at IS NULL)
+          AND (${filterUserId}::uuid IS NULL OR a.user_id = ${filterUserId}::uuid)
+        ORDER BY a.created_at DESC, a.id DESC
+      `,
+      membership.role !== "MEMBER"
+        ? queryOrgBudgetSummary(deps.db, orgId)
+        : Promise.resolve(undefined),
+    ]);
+    return c.json({
+      items: rows.map(mapAllocationRow),
+      ...(budgetSummary ? { budget_summary: budgetSummary } : {}),
+    });
+  });
+
+  app.get("/api/v1/orgs/:orgId/usage/by-member", requireClient, async (c) => {
+    const auth = c.get("auth")!;
+    const orgId = requireUuid(c.req.param("orgId"), "orgId");
+    const membership = await requireOrgMember(deps.db, orgId, auth.user.id);
+    const query = parseQuery(c, memberUsageQuerySchema);
+    const nowMs = Date.now();
+    const toIso = query.to ?? new Date(nowMs).toISOString();
+    const fromIso = query.from ?? new Date(Date.parse(toIso) - 30 * 86_400_000).toISOString();
+    const report = await queryOrgMemberUsage(deps.db, {
+      organizationId: orgId,
+      fromIso,
+      toIso,
+      filterUserId: membership.role === "MEMBER" ? auth.user.id : null,
+    });
+    return c.json(report);
   });
 
   app.post("/api/v1/orgs/:orgId/allocations", requireClient, async (c) => {

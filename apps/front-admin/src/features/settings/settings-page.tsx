@@ -20,7 +20,6 @@ import {
 } from '@/lib/money'
 import { useCurrencies } from '@/hooks/use-currencies'
 import { Alert, AlertDescription } from '@/components/ui/alert'
-import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
@@ -31,11 +30,12 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select'
-import { Switch } from '@/components/ui/switch'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { PageLayout } from '@/components/page/page-layout'
 import { QueryContent } from '@/components/page/query-content'
 import { SectionCard } from '@/components/page/section-card'
+import { MailJobsPanel } from './mail-jobs-panel'
+import { SmtpSettingsSection } from './smtp-settings-section'
 
 function readAtomsSetting(
   raw: unknown,
@@ -76,9 +76,7 @@ function SettingsForm({ settings }: { settings: PlatformSettingsMap }) {
     () =>
       settlementCurrencies.filter(
         (item) =>
-          item.code !== 'USD' &&
-          item.code !== 'CNY' &&
-          item.code !== 'POINTS'
+          item.code !== 'USD' && item.code !== 'CNY' && item.code !== 'POINTS'
       ),
     [settlementCurrencies]
   )
@@ -230,10 +228,18 @@ function SettingsForm({ settings }: { settings: PlatformSettingsMap }) {
       if (!Number.isFinite(spikeMult) || spikeMult < 1 || spikeMult > 1_000) {
         throw new Error('费用突增倍率必须为 1–1,000 数值')
       }
-      if (!Number.isInteger(rejectBps) || rejectBps < 100 || rejectBps > 10_000) {
+      if (
+        !Number.isInteger(rejectBps) ||
+        rejectBps < 100 ||
+        rejectBps > 10_000
+      ) {
         throw new Error('高拒绝率阈值 bps 必须为 100–10,000 整数')
       }
-      if (!Number.isInteger(rejectMin) || rejectMin < 1 || rejectMin > 1_000_000) {
+      if (
+        !Number.isInteger(rejectMin) ||
+        rejectMin < 1 ||
+        rejectMin > 1_000_000
+      ) {
         throw new Error('高拒绝率最小采样请求数必须为 1–1,000,000 整数')
       }
 
@@ -668,101 +674,25 @@ function SettingsForm({ settings }: { settings: PlatformSettingsMap }) {
         </TabsContent>
 
         <TabsContent value='smtp'>
-          <SectionCard
-            title='SMTP 邮件配置'
-            description='配置客户告警邮件与通知投递所用的 SMTP 服务器凭据；密码采用信封加密存储，留空表示保持原密码不变。'
-            actions={
-              smtpPassConfigured ? (
-                <Badge variant='secondary'>已配置 SMTP 密码</Badge>
-              ) : (
-                <Badge variant='outline'>未配置 SMTP 密码</Badge>
-              )
-            }
-          >
-            <div className='space-y-4'>
-              <div className='grid gap-4 sm:grid-cols-2'>
-                <div className='flex items-center justify-between rounded-md border px-3 py-2'>
-                  <Label htmlFor='st-smtp-enabled'>启用 SMTP 邮件投递</Label>
-                  <Switch
-                    id='st-smtp-enabled'
-                    checked={smtpEnabled}
-                    onCheckedChange={setSmtpEnabled}
-                  />
-                </div>
-                <div className='flex items-center justify-between rounded-md border px-3 py-2'>
-                  <Label htmlFor='st-smtp-secure'>启用 TLS / SSL（smtp_secure）</Label>
-                  <Switch
-                    id='st-smtp-secure'
-                    checked={smtpSecure}
-                    onCheckedChange={setSmtpSecure}
-                  />
-                </div>
-              </div>
-              <div className='grid gap-4 sm:grid-cols-2 lg:grid-cols-3'>
-                <div className='grid gap-1.5'>
-                  <Label htmlFor='st-smtp-host'>SMTP 主机（smtp_host）</Label>
-                  <Input
-                    id='st-smtp-host'
-                    value={smtpHost}
-                    onChange={(event) => setSmtpHost(event.target.value)}
-                    placeholder='smtp.example.com'
-                  />
-                </div>
-                <div className='grid gap-1.5'>
-                  <Label htmlFor='st-smtp-port'>SMTP 端口（smtp_port）</Label>
-                  <Input
-                    id='st-smtp-port'
-                    type='number'
-                    value={smtpPort}
-                    onChange={(event) => setSmtpPort(event.target.value)}
-                    placeholder='587'
-                  />
-                </div>
-                <div className='grid gap-1.5'>
-                  <Label htmlFor='st-smtp-from'>发件人地址（smtp_from）</Label>
-                  <Input
-                    id='st-smtp-from'
-                    value={smtpFrom}
-                    onChange={(event) => setSmtpFrom(event.target.value)}
-                    placeholder='alerts@example.com'
-                  />
-                </div>
-                <div className='grid gap-1.5'>
-                  <Label htmlFor='st-smtp-user'>SMTP 用户名（smtp_user）</Label>
-                  <Input
-                    id='st-smtp-user'
-                    value={smtpUser}
-                    onChange={(event) => setSmtpUser(event.target.value)}
-                  />
-                </div>
-                <div className='grid gap-1.5 sm:col-span-2'>
-                  <Label htmlFor='st-smtp-pass'>
-                    SMTP 密码（smtp_pass，留空保持不变）
-                  </Label>
-                  <Input
-                    id='st-smtp-pass'
-                    type='password'
-                    value={smtpPass}
-                    disabled={clearSmtpPass}
-                    onChange={(event) => setSmtpPass(event.target.value)}
-                    placeholder={
-                      smtpPassConfigured ? '已加密保存，如需替换请输入新密码' : '输入 SMTP 密码'
-                    }
-                  />
-                </div>
-              </div>
-              {smtpPassConfigured && (
-                <div className='flex items-center justify-between rounded-md border px-3 py-2'>
-                  <Label htmlFor='st-smtp-clear'>清除已保存的 SMTP 密码</Label>
-                  <Switch
-                    id='st-smtp-clear'
-                    checked={clearSmtpPass}
-                    onCheckedChange={setClearSmtpPass}
-                  />
-                </div>
-              )}
-            </div>
-          </SectionCard>
+          <SmtpSettingsSection
+            smtpPassConfigured={smtpPassConfigured}
+            smtpEnabled={smtpEnabled}
+            onSmtpEnabledChange={setSmtpEnabled}
+            smtpSecure={smtpSecure}
+            onSmtpSecureChange={setSmtpSecure}
+            smtpHost={smtpHost}
+            onSmtpHostChange={setSmtpHost}
+            smtpPort={smtpPort}
+            onSmtpPortChange={setSmtpPort}
+            smtpFrom={smtpFrom}
+            onSmtpFromChange={setSmtpFrom}
+            smtpUser={smtpUser}
+            onSmtpUserChange={setSmtpUser}
+            smtpPass={smtpPass}
+            onSmtpPassChange={setSmtpPass}
+            clearSmtpPass={clearSmtpPass}
+            onClearSmtpPassChange={setClearSmtpPass}
+          />
         </TabsContent>
       </Tabs>
 
@@ -792,6 +722,7 @@ export function SettingsPage() {
           <SettingsForm key={JSON.stringify(settings)} settings={settings} />
         )}
       </QueryContent>
+      <MailJobsPanel />
     </PageLayout>
   )
 }

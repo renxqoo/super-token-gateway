@@ -265,6 +265,9 @@ export async function createOrgWithWalletInTx(
     readonly kind: OrganizationKind;
     readonly settlementCurrency: SettlementCurrency;
     readonly referredByOrgId?: string | null | undefined;
+    readonly customerGroupId?: string | null | undefined;
+    readonly minBalanceAtoms?: string | undefined;
+    readonly maxConcurrency?: number | undefined;
   },
 ): Promise<{ readonly id: string; readonly slug: string; readonly referralCode: string }> {
   const settlementCurrency = await assertSettlementCurrencyEnabled(tx, input.settlementCurrency);
@@ -273,7 +276,8 @@ export async function createOrgWithWalletInTx(
   const referralCode = generateReferralCode();
   await tx`
     INSERT INTO public.organizations (
-      id, name, slug, kind, settlement_currency, referral_code, referred_by_org_id
+      id, name, slug, kind, settlement_currency, referral_code, referred_by_org_id,
+      customer_group_id, min_balance_atoms, max_concurrency
     )
     VALUES (
       ${id}::uuid,
@@ -282,7 +286,10 @@ export async function createOrgWithWalletInTx(
       ${input.kind},
       ${settlementCurrency},
       ${referralCode},
-      ${input.referredByOrgId ?? null}::uuid
+      ${input.referredByOrgId ?? null}::uuid,
+      ${input.customerGroupId ?? null},
+      ${input.minBalanceAtoms ?? "0"}::bigint,
+      ${input.maxConcurrency ?? 50}
     )
   `;
   await tx`

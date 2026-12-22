@@ -2,7 +2,7 @@ import { useMemo, useState } from 'react'
 import { z } from 'zod'
 import { useQuery } from '@tanstack/react-query'
 import { type ColumnDef } from '@tanstack/react-table'
-import { keysApi, marketplaceApi, orgsApi } from '@/api'
+import { enterpriseApi, keysApi, marketplaceApi, orgsApi } from '@/api'
 import { type SettlementCurrency } from '@gateway/kernel'
 import { KeyRound, Plus } from 'lucide-react'
 import {
@@ -378,6 +378,28 @@ function ApiKeysContent() {
     enabled: Boolean(orgId),
   })
 
+  const needsMemberAllocationCheck =
+    Boolean(orgId) && workspace.org?.kind === 'TEAM' && !workspace.isOrgAdmin
+  const memberAllocQuery = useQuery({
+    queryKey: ['client-self-allocation-check', orgId],
+    queryFn: () =>
+      enterpriseApi.listAllocations(orgId!, { include_revoked: 'false' }),
+    enabled: needsMemberAllocationCheck,
+  })
+  const activeSelfAllocation = useMemo(() => {
+    const items = memberAllocQuery.data?.items ?? []
+    const refMs = memberAllocQuery.dataUpdatedAt
+    return (
+      items.find(
+        (item) =>
+          !item.revoked_at &&
+          (!item.expires_at ||
+            refMs <= 0 ||
+            Date.parse(item.expires_at) > refMs)
+      ) ?? null
+    )
+  }, [memberAllocQuery.data, memberAllocQuery.dataUpdatedAt])
+
   const modelsQuery = useQuery({
     queryKey: ['client-models'],
     queryFn: () => marketplaceApi.listModels(),
@@ -595,6 +617,21 @@ function ApiKeysContent() {
         </Button>
       }
     >
+      {needsMemberAllocationCheck &&
+        memberAllocQuery.isSuccess &&
+        (!activeSelfAllocation ||
+          BigInt(activeSelfAllocation.remaining_atoms) <= 0n) && (
+          <Alert variant='destructive'>
+            <AlertTitle>当前账号尚未获得可用的企业成员子配额</AlertTitle>
+            <AlertDescription className='text-xs'>
+              在团队组织中，普通成员创建的 API Key
+              会自动绑定个人成员配额。当前你的有效剩余配额为
+              0，调用模型时将返回配额不足（402），请联系组织管理员在「组织与团队
+              → 成员配额」中为你分配额度。
+            </AlertDescription>
+          </Alert>
+        )}
+
       <div className='flex flex-wrap items-center justify-between gap-3'>
         <Input
           placeholder='按密钥名称或前缀搜索…'

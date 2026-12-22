@@ -243,6 +243,24 @@ async function upsertOneInTx(
   return mapAllocRow(inserted!);
 }
 
+async function assertTeamOrgInTx(tx: SQL, organizationId: string): Promise<void> {
+  const [org] = await tx<{ kind: string }[]>`
+    SELECT kind
+    FROM public.organizations
+    WHERE id = ${organizationId}::uuid
+  `;
+  if (!org) {
+    throw new B.BillingError("ORGANIZATION_NOT_FOUND", "Organization not found", 404);
+  }
+  if (org.kind === "PERSONAL") {
+    throw new B.BillingError(
+      "PERSONAL_ORG_SINGLE_OWNER",
+      "Personal organizations do not support member quota allocations",
+      400,
+    );
+  }
+}
+
 export async function upsertMemberAllocation(
   db: SQL,
   quotaGuard: B.QuotaGuard | null,
@@ -250,6 +268,7 @@ export async function upsertMemberAllocation(
 ): Promise<{ allocation: MemberAllocationRecord; snapshot: B.HydratedMemberAllocation }> {
   assertPositiveAllocationAtoms(input.allocatedAtoms);
   const result = await db.begin("isolation level read committed", async (tx) => {
+    await assertTeamOrgInTx(tx, input.organizationId);
     const wallet = (await lockWalletsAsc(tx, [input.organizationId])).get(input.organizationId)!;
     return upsertOneInTx(tx, input.organizationId, wallet.currency, input);
   });
@@ -365,6 +384,7 @@ export async function batchUpsertMemberAllocations(
   }
   const sorted = [...input.items].sort((a, b) => B.cmpAsc(a.userId, b.userId));
   const results = await db.begin("isolation level read committed", async (tx) => {
+    await assertTeamOrgInTx(tx, input.organizationId);
     const wallet = (await lockWalletsAsc(tx, [input.organizationId])).get(input.organizationId)!;
     const out: { allocation: MemberAllocationRecord; snapshot: B.HydratedMemberAllocation }[] = [];
     for (const item of sorted) {
@@ -424,4 +444,43 @@ export async function revokeMemberAllocation(
     await quotaGuard.syncMemberAllocation(result.snapshot);
   }
   return result;
+}
+
+export async function revokeActiveMemberAllocationInTx(
+  tx: SQL,
+  input: {
+    readonly organizationId: string;
+    readonly userId: string;
+    readonly actorUserId?: string | null | undefined;
+    readonly reason?: string | null | undefined;
+  },
+): Promise<{
+  readonly revoked: boolean;
+  readonly snapshot: B.HydratedMemberAllocation | null;
+}> {
+  const [existing] = await tx.unsafe<RawAllocRow[]>(
+    `SELECT ${ALLOC_RETURNING}
+     FROM public.enterprise_member_allocations
+     WHERE organization_id = $1::uuid
+       AND user_id = $2::uuid
+       AND revoked_at IS NULL
+     FOR UPDATE`,
+    [input.organizationId, input.userId],
+  );
+  if (!existing) {
+    return { revoked: false, snapshot: null };
+  }
+  const nextVer = B.toBigInt(existing.allocation_version, "allocation_version") + 1n;
+  const [updated] = await tx.unsafe<RawAllocRow[]>(
+    `UPDATE public.enterprise_member_allocations
+     SET
+       revoked_at = now(),
+       revoked_by_user_id = $1::uuid,
+       reason = COALESCE($2::text, reason),
+       allocation_version = $3::bigint
+     WHERE id = $4::uuid
+     RETURNING ${ALLOC_RETURNING}`,
+    [input.actorUserId ?? null, input.reason ?? null, nextVer.toString(), existing.id],
+  );
+  return { revoked: true, snapshot: mapAllocRow(updated!).snapshot };
 }

@@ -9,7 +9,11 @@ import {
   type UpsertMemberAllocationInput,
 } from '@/api/ops'
 import { describeError } from '@/lib/api-error'
-import { formatDateTime, isoToLocalInput, localInputToIso } from '@/lib/datetime'
+import {
+  formatDateTime,
+  isoToLocalInput,
+  localInputToIso,
+} from '@/lib/datetime'
 import {
   atomsToDecimal,
   currencyUnitLabel,
@@ -18,9 +22,10 @@ import {
 } from '@/lib/money'
 import { uuidSchema } from '@/lib/validation'
 import { useCurrencies } from '@/hooks/use-currencies'
-import { Alert, AlertDescription } from '@/components/ui/alert'
+import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import { Checkbox } from '@/components/ui/checkbox'
 import {
   Dialog,
   DialogContent,
@@ -31,6 +36,13 @@ import {
 } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select'
 import {
   Sheet,
   SheetContent,
@@ -47,10 +59,16 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table'
-import { Textarea } from '@/components/ui/textarea'
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { ConfirmDialog } from '@/components/confirm-dialog'
 import { Amount } from '@/components/display/amount'
+import { StatCard } from '@/components/display/stat-card'
 import { QueryContent } from '@/components/page/query-content'
+import { OrgMembersPanel } from './org-members-panel'
+import {
+  OrgOverviewPanel,
+  OrgUsageAndInvoicesPanel,
+} from './org-overview-panel'
 
 function EditAllocationDialog({
   org,
@@ -97,6 +115,9 @@ function EditAllocationDialog({
       toast.success('成员子配额已更新')
       void queryClient.invalidateQueries({
         queryKey: ['admin-org-allocations', org.id],
+      })
+      void queryClient.invalidateQueries({
+        queryKey: ['admin-org-members', org.id],
       })
       onClose()
     },
@@ -177,15 +198,23 @@ export function OrgAllocationsSheet({
   const queryClient = useQueryClient()
   const { registry } = useCurrencies()
   const [includeRevoked, setIncludeRevoked] = useState(false)
-  const [userId, setUserId] = useState('')
+  const [selectedUserId, setSelectedUserId] = useState('')
   const [amount, setAmount] = useState('')
   const [expiresAt, setExpiresAt] = useState('')
   const [reason, setReason] = useState('')
   const [batchOpen, setBatchOpen] = useState(false)
-  const [batchText, setBatchText] = useState('')
+  const [batchSelectedIds, setBatchSelectedIds] = useState<string[]>([])
+  const [batchAmount, setBatchAmount] = useState('')
+  const [batchReason, setBatchReason] = useState('')
   const [editing, setEditing] = useState<AdminMemberAllocation | null>(null)
   const [revoking, setRevoking] = useState<AdminMemberAllocation | null>(null)
   const [error, setError] = useState<string | null>(null)
+
+  const membersQuery = useQuery({
+    queryKey: ['admin-org-members', org?.id],
+    queryFn: () => opsApi.listOrgMembers(org!.id),
+    enabled: Boolean(org),
+  })
 
   const allocationsQuery = useQuery({
     queryKey: ['admin-org-allocations', org?.id, includeRevoked],
@@ -196,11 +225,29 @@ export function OrgAllocationsSheet({
     enabled: Boolean(org),
   })
 
+  const members = membersQuery.data?.items ?? []
+  const effectiveUserId = selectedUserId || members[0]?.user_id || ''
+  const isTeam = org?.kind === 'TEAM'
+
+  const invalidate = () => {
+    if (!org) return
+    void queryClient.invalidateQueries({
+      queryKey: ['admin-org-allocations', org.id],
+    })
+    void queryClient.invalidateQueries({
+      queryKey: ['admin-org-members', org.id],
+    })
+    void queryClient.invalidateQueries({
+      queryKey: ['admin-org-detail', org.id],
+    })
+    void queryClient.invalidateQueries({ queryKey: ['admin-orgs'] })
+  }
+
   const upsertMutation = useMutation({
     mutationFn: () => {
       if (!org) throw new Error('未选择组织')
-      if (!uuidSchema.safeParse(userId.trim()).success) {
-        throw new Error('请填写有效的成员用户 UUID')
+      if (!uuidSchema.safeParse(effectiveUserId).success) {
+        throw new Error('请选择目标组织成员')
       }
       if (
         !isValidCurrencyAmount(amount, org.settlement_currency, { registry })
@@ -210,7 +257,7 @@ export function OrgAllocationsSheet({
       const expiresIso = expiresAt ? localInputToIso(expiresAt) : null
       if (expiresAt && !expiresIso) throw new Error('过期时间格式无效')
       return opsApi.upsertOrgAllocation(org.id, {
-        user_id: userId.trim(),
+        user_id: effectiveUserId,
         allocated_atoms: decimalToAtoms(amount, org.settlement_currency, {
           registry,
         }),
@@ -220,16 +267,11 @@ export function OrgAllocationsSheet({
     },
     onSuccess: () => {
       toast.success('成员子配额已分配')
-      setUserId('')
       setAmount('')
       setExpiresAt('')
       setReason('')
       setError(null)
-      if (org) {
-        void queryClient.invalidateQueries({
-          queryKey: ['admin-org-allocations', org.id],
-        })
-      }
+      invalidate()
     },
     onError: (err) => setError(describeError(err).message),
   })
@@ -237,48 +279,36 @@ export function OrgAllocationsSheet({
   const batchMutation = useMutation({
     mutationFn: () => {
       if (!org) throw new Error('未选择组织')
-      const lines = batchText
-        .split('\n')
-        .map((line) => line.trim())
-        .filter(Boolean)
-      if (lines.length === 0) throw new Error('请至少输入一行批量配额数据')
-      const items: UpsertMemberAllocationInput[] = lines.map((line, idx) => {
-        const [rawUserId = '', rawAmount = '', ...reasonParts] = line
-          .split(',')
-          .map((part) => part.trim())
-        if (!uuidSchema.safeParse(rawUserId).success) {
-          throw new Error(`第 ${idx + 1} 行用户 UUID 格式无效`)
-        }
-        if (
-          !isValidCurrencyAmount(rawAmount, org.settlement_currency, {
-            registry,
-          })
-        ) {
-          throw new Error(
-            `第 ${idx + 1} 行金额格式无效（${org.settlement_currency}）`
-          )
-        }
-        const parsedReason = reasonParts.join(',').trim()
-        return {
-          user_id: rawUserId,
-          allocated_atoms: decimalToAtoms(rawAmount, org.settlement_currency, {
-            registry,
-          }),
-          ...(parsedReason ? { reason: parsedReason } : {}),
-        }
+      if (batchSelectedIds.length === 0) {
+        throw new Error('请至少勾选一名成员')
+      }
+      if (
+        !isValidCurrencyAmount(batchAmount, org.settlement_currency, {
+          registry,
+        })
+      ) {
+        throw new Error(`统一配额金额无效（正数 ${org.settlement_currency}）`)
+      }
+      const atoms = decimalToAtoms(batchAmount, org.settlement_currency, {
+        registry,
       })
+      const items: UpsertMemberAllocationInput[] = batchSelectedIds.map(
+        (uid) => ({
+          user_id: uid,
+          allocated_atoms: atoms,
+          ...(batchReason.trim() ? { reason: batchReason.trim() } : {}),
+        })
+      )
       return opsApi.batchUpsertOrgAllocations(org.id, { items })
     },
     onSuccess: ({ data }) => {
       toast.success(`已批量分配 ${data.items.length} 条成员配额`)
-      setBatchText('')
+      setBatchAmount('')
+      setBatchReason('')
+      setBatchSelectedIds([])
       setBatchOpen(false)
       setError(null)
-      if (org) {
-        void queryClient.invalidateQueries({
-          queryKey: ['admin-org-allocations', org.id],
-        })
-      }
+      invalidate()
     },
     onError: (err) => setError(describeError(err).message),
   })
@@ -289,11 +319,7 @@ export function OrgAllocationsSheet({
     onSuccess: () => {
       toast.success('成员子配额已吊销')
       setRevoking(null)
-      if (org) {
-        void queryClient.invalidateQueries({
-          queryKey: ['admin-org-allocations', org.id],
-        })
-      }
+      invalidate()
     },
     onError: (err) => toast.error(describeError(err).message),
   })
@@ -301,246 +327,426 @@ export function OrgAllocationsSheet({
   return (
     <>
       <Sheet open={Boolean(org)} onOpenChange={(next) => !next && onClose()}>
-        <SheetContent className='w-full overflow-y-auto sm:max-w-3xl'>
+        <SheetContent className='w-full overflow-y-auto sm:max-w-4xl'>
           <SheetHeader>
-            <SheetTitle>成员子配额管理：{org?.name ?? ''}</SheetTitle>
+            <SheetTitle>企业管理：{org?.name ?? ''}</SheetTitle>
             <SheetDescription>
-              结算币种：{org?.settlement_currency ?? 'USD'} ·
-              管理企业组织成员预算子配额、批量分配与紧急吊销。
+              结算币种：{org?.settlement_currency ?? 'USD'}
+              {org?.customer_group_id
+                ? ` · 客户组：${org.customer_group_id}`
+                : ''}
+              {' · '}
+              统一管理成员权限、暂停/恢复、成员子配额、开票资料与用量发票。
             </SheetDescription>
           </SheetHeader>
           {org && (
-            <div className='space-y-5 px-4 pb-6'>
-              {error && (
-                <Alert variant='destructive'>
-                  <AlertDescription>{error}</AlertDescription>
-                </Alert>
-              )}
+            <div className='px-4 pb-6'>
+              <Tabs defaultValue='allocations' className='space-y-4'>
+                <TabsList className='flex-wrap'>
+                  <TabsTrigger value='allocations'>成员配额</TabsTrigger>
+                  <TabsTrigger value='members'>
+                    成员与权限 ({members.length})
+                  </TabsTrigger>
+                  <TabsTrigger value='overview'>企业概览与资料</TabsTrigger>
+                  <TabsTrigger value='usage'>成员用量与发票</TabsTrigger>
+                </TabsList>
 
-              <form
-                onSubmit={(event) => {
-                  event.preventDefault()
-                  setError(null)
-                  upsertMutation.mutate()
-                }}
-                className='space-y-3 rounded-md border p-3'
-              >
-                <div className='flex items-center justify-between'>
-                  <h3 className='text-sm font-medium'>新增 / 覆盖成员配额</h3>
-                  <Button
-                    type='button'
-                    size='sm'
-                    variant='outline'
-                    onClick={() => setBatchOpen((prev) => !prev)}
-                  >
-                    <Layers className='size-3.5' />
-                    {batchOpen ? '收起批量录入' : '批量分配'}
-                  </Button>
-                </div>
-                <div className='grid gap-3 sm:grid-cols-2'>
-                  <div className='grid gap-1.5'>
-                    <Label htmlFor='alloc-user'>成员用户 UUID</Label>
-                    <Input
-                      id='alloc-user'
-                      value={userId}
-                      onChange={(event) => setUserId(event.target.value)}
-                      placeholder='00000000-0000-4000-8000-…'
-                      className='font-mono text-xs'
-                      required
-                    />
-                  </div>
-                  <div className='grid gap-1.5'>
-                    <Label htmlFor='alloc-amt'>
-                      配额上限（
-                      {currencyUnitLabel(org.settlement_currency, registry)}）
-                    </Label>
-                    <Input
-                      id='alloc-amt'
-                      value={amount}
-                      onChange={(event) => setAmount(event.target.value)}
-                      placeholder='例如 50.00'
-                      required
-                    />
-                  </div>
-                  <div className='grid gap-1.5'>
-                    <Label htmlFor='alloc-exp'>到期时间（可选）</Label>
-                    <Input
-                      id='alloc-exp'
-                      type='datetime-local'
-                      value={expiresAt}
-                      onChange={(event) => setExpiresAt(event.target.value)}
-                    />
-                  </div>
-                  <div className='grid gap-1.5'>
-                    <Label htmlFor='alloc-reason'>分配原因（可选）</Label>
-                    <Input
-                      id='alloc-reason'
-                      value={reason}
-                      onChange={(event) => setReason(event.target.value)}
-                      placeholder='研发团队月度预算'
-                    />
-                  </div>
-                </div>
-                <div className='flex justify-end'>
-                  <Button
-                    type='submit'
-                    size='sm'
-                    disabled={upsertMutation.isPending}
-                  >
-                    <Plus className='size-3.5' />
-                    {upsertMutation.isPending ? '分配中…' : '分配配额'}
-                  </Button>
-                </div>
-              </form>
+                <TabsContent value='allocations' className='space-y-5'>
+                  {!isTeam && (
+                    <Alert>
+                      <AlertTitle>个人空间不支持成员子配额</AlertTitle>
+                      <AlertDescription className='text-xs'>
+                        仅团队/企业组织（TEAM）支持按成员分配独立预算子配额。
+                      </AlertDescription>
+                    </Alert>
+                  )}
 
-              {batchOpen && (
-                <div className='space-y-2 rounded-md border bg-muted/30 p-3'>
-                  <Label htmlFor='alloc-batch'>
-                    批量录入（每行格式：user_id,金额,原因）
-                  </Label>
-                  <Textarea
-                    id='alloc-batch'
-                    rows={4}
-                    value={batchText}
-                    onChange={(event) => setBatchText(event.target.value)}
-                    placeholder='11111111-1111-4111-8111-111111111111, 20, 月度额度'
-                    className='font-mono text-xs'
-                  />
-                  <div className='flex justify-end'>
-                    <Button
-                      type='button'
-                      size='sm'
-                      disabled={batchMutation.isPending}
-                      onClick={() => {
+                  {error && (
+                    <Alert variant='destructive'>
+                      <AlertDescription>{error}</AlertDescription>
+                    </Alert>
+                  )}
+
+                  {isTeam && (
+                    <form
+                      onSubmit={(event) => {
+                        event.preventDefault()
                         setError(null)
-                        batchMutation.mutate()
+                        upsertMutation.mutate()
                       }}
+                      className='space-y-3 rounded-md border p-3'
                     >
-                      {batchMutation.isPending ? '提交中…' : '提交批量分配'}
-                    </Button>
+                      <div className='flex items-center justify-between'>
+                        <h3 className='text-sm font-medium'>
+                          新增 / 覆盖成员配额
+                        </h3>
+                        <Button
+                          type='button'
+                          size='sm'
+                          variant='outline'
+                          onClick={() => {
+                            setBatchOpen((prev) => {
+                              const next = !prev
+                              if (next && batchSelectedIds.length === 0) {
+                                setBatchSelectedIds(
+                                  members.map((m) => m.user_id)
+                                )
+                              }
+                              return next
+                            })
+                          }}
+                        >
+                          <Layers className='size-3.5' />
+                          {batchOpen ? '收起批量分配' : '批量分配'}
+                        </Button>
+                      </div>
+                      <div className='grid gap-3 sm:grid-cols-2'>
+                        <div className='grid gap-1.5'>
+                          <Label htmlFor='alloc-user'>选择组织成员</Label>
+                          <Select
+                            value={effectiveUserId}
+                            onValueChange={setSelectedUserId}
+                            disabled={members.length === 0}
+                          >
+                            <SelectTrigger id='alloc-user'>
+                              <SelectValue placeholder='请选择组织成员' />
+                            </SelectTrigger>
+                            <SelectContent>
+                              {members.map((m) => (
+                                <SelectItem key={m.user_id} value={m.user_id}>
+                                  {m.name
+                                    ? `${m.name} (${m.email ?? m.user_id})`
+                                    : (m.email ?? m.user_id)}
+                                  {m.suspended ? ' [已暂停]' : ''}
+                                </SelectItem>
+                              ))}
+                            </SelectContent>
+                          </Select>
+                        </div>
+                        <div className='grid gap-1.5'>
+                          <Label htmlFor='alloc-amt'>
+                            配额上限（
+                            {currencyUnitLabel(
+                              org.settlement_currency,
+                              registry
+                            )}
+                            ）
+                          </Label>
+                          <Input
+                            id='alloc-amt'
+                            value={amount}
+                            onChange={(event) => setAmount(event.target.value)}
+                            placeholder='例如 50.00'
+                            required
+                          />
+                        </div>
+                        <div className='grid gap-1.5'>
+                          <Label htmlFor='alloc-exp'>到期时间（可选）</Label>
+                          <Input
+                            id='alloc-exp'
+                            type='datetime-local'
+                            value={expiresAt}
+                            onChange={(event) =>
+                              setExpiresAt(event.target.value)
+                            }
+                          />
+                        </div>
+                        <div className='grid gap-1.5'>
+                          <Label htmlFor='alloc-reason'>分配原因（可选）</Label>
+                          <Input
+                            id='alloc-reason'
+                            value={reason}
+                            onChange={(event) => setReason(event.target.value)}
+                            placeholder='研发团队月度预算'
+                          />
+                        </div>
+                      </div>
+                      <div className='flex justify-end'>
+                        <Button
+                          type='submit'
+                          size='sm'
+                          disabled={
+                            upsertMutation.isPending || members.length === 0
+                          }
+                        >
+                          <Plus className='size-3.5' />
+                          {upsertMutation.isPending ? '分配中…' : '分配配额'}
+                        </Button>
+                      </div>
+                    </form>
+                  )}
+
+                  {isTeam && batchOpen && (
+                    <div className='space-y-3 rounded-md border bg-muted/30 p-3'>
+                      <div className='grid gap-3 sm:grid-cols-2'>
+                        <div className='grid gap-1.5'>
+                          <Label htmlFor='alloc-batch-amt'>
+                            统一配额（
+                            {currencyUnitLabel(
+                              org.settlement_currency,
+                              registry
+                            )}
+                            ）
+                          </Label>
+                          <Input
+                            id='alloc-batch-amt'
+                            value={batchAmount}
+                            onChange={(e) => setBatchAmount(e.target.value)}
+                            placeholder='例如 20.00'
+                          />
+                        </div>
+                        <div className='grid gap-1.5'>
+                          <Label htmlFor='alloc-batch-reason'>
+                            统一说明（可选）
+                          </Label>
+                          <Input
+                            id='alloc-batch-reason'
+                            value={batchReason}
+                            onChange={(e) => setBatchReason(e.target.value)}
+                            placeholder='月度统一额度'
+                          />
+                        </div>
+                      </div>
+                      <div className='max-h-40 space-y-1.5 overflow-y-auto rounded border bg-background p-2'>
+                        {members.map((m) => {
+                          const checked = batchSelectedIds.includes(m.user_id)
+                          return (
+                            <label
+                              key={m.user_id}
+                              className='flex items-center gap-2 text-xs'
+                            >
+                              <Checkbox
+                                checked={checked}
+                                onCheckedChange={(val) =>
+                                  setBatchSelectedIds((prev) =>
+                                    val === true
+                                      ? [...new Set([...prev, m.user_id])]
+                                      : prev.filter((id) => id !== m.user_id)
+                                  )
+                                }
+                              />
+                              <span className='font-medium'>
+                                {m.name || m.email || m.user_id}
+                              </span>
+                              <span className='font-mono text-muted-foreground'>
+                                {m.email}
+                              </span>
+                            </label>
+                          )
+                        })}
+                      </div>
+                      <div className='flex justify-end'>
+                        <Button
+                          type='button'
+                          size='sm'
+                          disabled={batchMutation.isPending}
+                          onClick={() => {
+                            setError(null)
+                            batchMutation.mutate()
+                          }}
+                        >
+                          {batchMutation.isPending ? '提交中…' : '提交批量分配'}
+                        </Button>
+                      </div>
+                    </div>
+                  )}
+
+                  <div className='flex items-center justify-between'>
+                    <h3 className='text-sm font-medium'>已有成员配额</h3>
+                    <div className='flex items-center gap-2'>
+                      <Label htmlFor='alloc-show-revoked' className='text-xs'>
+                        显示已吊销
+                      </Label>
+                      <Switch
+                        id='alloc-show-revoked'
+                        checked={includeRevoked}
+                        onCheckedChange={setIncludeRevoked}
+                      />
+                    </div>
                   </div>
-                </div>
-              )}
 
-              <div className='flex items-center justify-between'>
-                <h3 className='text-sm font-medium'>已有成员配额</h3>
-                <div className='flex items-center gap-2'>
-                  <Label htmlFor='alloc-show-revoked' className='text-xs'>
-                    显示已吊销
-                  </Label>
-                  <Switch
-                    id='alloc-show-revoked'
-                    checked={includeRevoked}
-                    onCheckedChange={setIncludeRevoked}
-                  />
-                </div>
-              </div>
+                  <QueryContent query={allocationsQuery}>
+                    {({ items, budget_summary }) => (
+                      <div className='space-y-4'>
+                        {budget_summary && (
+                          <div className='grid gap-3 sm:grid-cols-3'>
+                            <StatCard
+                              label='组织可用余额'
+                              value={
+                                <Amount
+                                  atoms={budget_summary.wallet_available_atoms}
+                                  currency={budget_summary.currency}
+                                  registry={registry}
+                                />
+                              }
+                            />
+                            <StatCard
+                              label='成员已分配总额'
+                              value={
+                                <Amount
+                                  atoms={budget_summary.total_allocated_atoms}
+                                  currency={budget_summary.currency}
+                                  registry={registry}
+                                />
+                              }
+                            />
+                            <StatCard
+                              label='成员剩余配额总和'
+                              value={
+                                <Amount
+                                  atoms={
+                                    budget_summary.total_allocation_remaining_atoms
+                                  }
+                                  currency={budget_summary.currency}
+                                  registry={registry}
+                                />
+                              }
+                              hint={
+                                budget_summary.overallocated ? (
+                                  <Badge
+                                    variant='destructive'
+                                    className='text-[10px]'
+                                  >
+                                    超配预警
+                                  </Badge>
+                                ) : (
+                                  '正常'
+                                )
+                              }
+                            />
+                          </div>
+                        )}
 
-              <QueryContent query={allocationsQuery}>
-                {({ items }) =>
-                  items.length === 0 ? (
-                    <div className='rounded-md border border-dashed p-6 text-center text-sm text-muted-foreground'>
-                      该组织暂无成员子配额记录。
-                    </div>
-                  ) : (
-                    <div className='overflow-x-auto rounded-md border'>
-                      <Table>
-                        <TableHeader>
-                          <TableRow>
-                            <TableHead>成员</TableHead>
-                            <TableHead className='text-right'>
-                              配额 / 已用 / 剩余
-                            </TableHead>
-                            <TableHead>到期 / 状态</TableHead>
-                            <TableHead className='text-right'>操作</TableHead>
-                          </TableRow>
-                        </TableHeader>
-                        <TableBody>
-                          {items.map((item) => {
-                            const revoked = Boolean(item.revoked_at)
-                            return (
-                              <TableRow key={item.id}>
-                                <TableCell className='text-xs'>
-                                  <div className='font-medium'>
-                                    {item.user_name ?? item.user_email ?? '成员'}
-                                  </div>
-                                  <div className='font-mono text-muted-foreground'>
-                                    {item.user_email ?? item.user_id}
-                                  </div>
-                                  {item.reason && (
-                                    <div className='text-muted-foreground'>
-                                      {item.reason}
-                                    </div>
-                                  )}
-                                </TableCell>
-                                <TableCell className='text-right text-xs'>
-                                  <div className='font-medium'>
-                                    <Amount
-                                      atoms={item.allocated_atoms}
-                                      currency={item.currency}
-                                      registry={registry}
-                                    />
-                                  </div>
-                                  <div className='text-muted-foreground'>
-                                    已用{' '}
-                                    <Amount
-                                      atoms={item.spent_atoms}
-                                      currency={item.currency}
-                                      registry={registry}
-                                    />{' '}
-                                    · 余{' '}
-                                    <Amount
-                                      atoms={item.remaining_atoms}
-                                      currency={item.currency}
-                                      registry={registry}
-                                    />
-                                  </div>
-                                </TableCell>
-                                <TableCell className='text-xs'>
-                                  {revoked ? (
-                                    <Badge variant='destructive'>已吊销</Badge>
-                                  ) : (
-                                    <Badge variant='secondary'>生效中</Badge>
-                                  )}
-                                  {item.expires_at && (
-                                    <div className='mt-0.5 text-muted-foreground'>
-                                      至 {formatDateTime(item.expires_at)}
-                                    </div>
-                                  )}
-                                </TableCell>
-                                <TableCell className='text-right'>
-                                  {!revoked && (
-                                    <div className='inline-flex items-center gap-1'>
-                                      <Button
-                                        type='button'
-                                        size='icon'
-                                        variant='ghost'
-                                        aria-label='编辑配额'
-                                        onClick={() => setEditing(item)}
-                                      >
-                                        <Pencil className='size-3.5' />
-                                      </Button>
-                                      <Button
-                                        type='button'
-                                        size='icon'
-                                        variant='ghost'
-                                        aria-label='吊销配额'
-                                        onClick={() => setRevoking(item)}
-                                      >
-                                        <Ban className='size-3.5 text-destructive' />
-                                      </Button>
-                                    </div>
-                                  )}
-                                </TableCell>
-                              </TableRow>
-                            )
-                          })}
-                        </TableBody>
-                      </Table>
-                    </div>
-                  )
-                }
-              </QueryContent>
+                        {items.length === 0 ? (
+                          <div className='rounded-md border border-dashed p-6 text-center text-sm text-muted-foreground'>
+                            该组织暂无成员子配额记录。
+                          </div>
+                        ) : (
+                          <div className='overflow-x-auto rounded-md border'>
+                            <Table>
+                              <TableHeader>
+                                <TableRow>
+                                  <TableHead>成员</TableHead>
+                                  <TableHead className='text-right'>
+                                    配额 / 已用 / 剩余
+                                  </TableHead>
+                                  <TableHead>到期 / 状态</TableHead>
+                                  <TableHead className='text-right'>
+                                    操作
+                                  </TableHead>
+                                </TableRow>
+                              </TableHeader>
+                              <TableBody>
+                                {items.map((item) => {
+                                  const revoked = Boolean(item.revoked_at)
+                                  return (
+                                    <TableRow key={item.id}>
+                                      <TableCell className='text-xs'>
+                                        <div className='font-medium'>
+                                          {item.user_name ??
+                                            item.user_email ??
+                                            '成员'}
+                                        </div>
+                                        <div className='font-mono text-muted-foreground'>
+                                          {item.user_email ?? item.user_id}
+                                        </div>
+                                        {item.reason && (
+                                          <div className='text-muted-foreground'>
+                                            {item.reason}
+                                          </div>
+                                        )}
+                                      </TableCell>
+                                      <TableCell className='text-right text-xs'>
+                                        <div className='font-medium'>
+                                          <Amount
+                                            atoms={item.allocated_atoms}
+                                            currency={item.currency}
+                                            registry={registry}
+                                          />
+                                        </div>
+                                        <div className='text-muted-foreground'>
+                                          已用{' '}
+                                          <Amount
+                                            atoms={item.spent_atoms}
+                                            currency={item.currency}
+                                            registry={registry}
+                                          />{' '}
+                                          · 余{' '}
+                                          <Amount
+                                            atoms={item.remaining_atoms}
+                                            currency={item.currency}
+                                            registry={registry}
+                                          />
+                                        </div>
+                                      </TableCell>
+                                      <TableCell className='text-xs'>
+                                        {revoked ? (
+                                          <Badge variant='destructive'>
+                                            已吊销
+                                          </Badge>
+                                        ) : (
+                                          <Badge variant='secondary'>
+                                            生效中
+                                          </Badge>
+                                        )}
+                                        {item.expires_at && (
+                                          <div className='mt-0.5 text-muted-foreground'>
+                                            至 {formatDateTime(item.expires_at)}
+                                          </div>
+                                        )}
+                                      </TableCell>
+                                      <TableCell className='text-right'>
+                                        {!revoked && (
+                                          <div className='inline-flex items-center gap-1'>
+                                            <Button
+                                              type='button'
+                                              size='icon'
+                                              variant='ghost'
+                                              aria-label='编辑配额'
+                                              onClick={() => setEditing(item)}
+                                            >
+                                              <Pencil className='size-3.5' />
+                                            </Button>
+                                            <Button
+                                              type='button'
+                                              size='icon'
+                                              variant='ghost'
+                                              aria-label='吊销配额'
+                                              onClick={() => setRevoking(item)}
+                                            >
+                                              <Ban className='size-3.5 text-destructive' />
+                                            </Button>
+                                          </div>
+                                        )}
+                                      </TableCell>
+                                    </TableRow>
+                                  )
+                                })}
+                              </TableBody>
+                            </Table>
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </QueryContent>
+                </TabsContent>
+
+                <TabsContent value='members'>
+                  <QueryContent query={membersQuery}>
+                    {({ items }) => (
+                      <OrgMembersPanel org={org} members={items} />
+                    )}
+                  </QueryContent>
+                </TabsContent>
+
+                <TabsContent value='overview'>
+                  <OrgOverviewPanel org={org} />
+                </TabsContent>
+
+                <TabsContent value='usage'>
+                  <OrgUsageAndInvoicesPanel org={org} />
+                </TabsContent>
+              </Tabs>
             </div>
           )}
         </SheetContent>

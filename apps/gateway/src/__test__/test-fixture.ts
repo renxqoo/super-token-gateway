@@ -208,6 +208,7 @@ export function makeGatewayUnitFixture(opts: {
     id: "01960000-0000-7000-8000-000000000031",
     organizationId: "01960000-0000-7000-8000-000000000041",
     memberUserId: null,
+    memberSuspended: false,
     customerGroupId: null,
     keyHash: TEST_KEY_HASH,
     keyPrefix: "sk-test-",

@@ -520,7 +520,7 @@ export function registerClientBillingRoutes(app: Hono<ConsoleEnv>, deps: Console
   app.get("/api/v1/orgs/:orgId/transactions", requireClient, async (c) => {
     const auth = c.get("auth")!;
     const orgId = requireUuid(c.req.param("orgId"), "orgId");
-    await requireOrgMember(deps.db, orgId, auth.user.id);
+    await requireOrgMember(deps.db, orgId, auth.user.id, ["OWNER", "ADMIN"]);
     const query = parseQuery(c, walletTransactionsQuerySchema);
 
     const rows = await deps.db<
@@ -570,8 +570,9 @@ export function registerClientBillingRoutes(app: Hono<ConsoleEnv>, deps: Console
   app.get("/api/v1/orgs/:orgId/usage", requireClient, async (c) => {
     const auth = c.get("auth")!;
     const orgId = requireUuid(c.req.param("orgId"), "orgId");
-    await requireOrgMember(deps.db, orgId, auth.user.id);
+    const actor = await requireOrgMember(deps.db, orgId, auth.user.id);
     const query = parseQuery(c, usageChargesQuerySchema);
+    const memberFilter = actor.role === "MEMBER" ? auth.user.id : null;
 
     const nowMs = Date.now();
     const toIso = query.to ?? new Date(nowMs).toISOString();
@@ -614,6 +615,7 @@ export function registerClientBillingRoutes(app: Hono<ConsoleEnv>, deps: Console
         error_code
       FROM public.usage_charges
       WHERE organization_id = ${orgId}::uuid
+        AND (${memberFilter}::uuid IS NULL OR member_user_id = ${memberFilter}::uuid)
         AND created_at >= ${fromIso}::timestamptz
         AND created_at <= ${toIso}::timestamptz
         AND (${query.model_id ?? null}::uuid IS NULL OR model_id = ${query.model_id ?? null}::uuid)
@@ -640,8 +642,9 @@ export function registerClientBillingRoutes(app: Hono<ConsoleEnv>, deps: Console
   app.get("/api/v1/orgs/:orgId/usage/summary", requireClient, async (c) => {
     const auth = c.get("auth")!;
     const orgId = requireUuid(c.req.param("orgId"), "orgId");
-    await requireOrgMember(deps.db, orgId, auth.user.id);
+    const actor = await requireOrgMember(deps.db, orgId, auth.user.id);
     const query = parseQuery(c, usageSummaryQuerySchema);
+    const memberFilter = actor.role === "MEMBER" ? auth.user.id : null;
     const defaults = defaultUtcDateRange(30);
     const from = query.from ?? defaults.from;
     const to = query.to ?? defaults.to;
@@ -667,6 +670,15 @@ export function registerClientBillingRoutes(app: Hono<ConsoleEnv>, deps: Console
         AND day <= ${to}::date
         AND (${query.model_id ?? null}::uuid IS NULL OR model_id = ${query.model_id ?? null}::uuid)
         AND (${query.api_key_id ?? null}::uuid IS NULL OR api_key_id = ${query.api_key_id ?? null}::uuid)
+        AND (
+          ${memberFilter}::uuid IS NULL
+          OR api_key_id IN (
+            SELECT id
+            FROM public.api_keys
+            WHERE organization_id = ${orgId}::uuid
+              AND (member_user_id = ${memberFilter}::uuid OR created_by_user_id = ${memberFilter}::uuid)
+          )
+        )
       GROUP BY day, organization_id, api_key_id, model_id, customer_currency
       ORDER BY day DESC, model_id ASC
     `;
@@ -704,7 +716,7 @@ export function registerClientBillingRoutes(app: Hono<ConsoleEnv>, deps: Console
   app.get("/api/v1/orgs/:orgId/usage/export.csv", requireClient, async (c) => {
     const auth = c.get("auth")!;
     const orgId = requireUuid(c.req.param("orgId"), "orgId");
-    await requireOrgMember(deps.db, orgId, auth.user.id);
+    await requireOrgMember(deps.db, orgId, auth.user.id, ["OWNER", "ADMIN"]);
     const query = parseQuery(c, usageExportQuerySchema);
     const csv = await deps.payments.exportUsageChargesCsv({
       organizationId: orgId,

@@ -16,6 +16,10 @@ const statuses = {
     ADMIN: { label: '管理员', tone: 'warning' },
     MEMBER: { label: '成员', tone: 'neutral' },
   },
+  memberSuspended: {
+    false: { label: '正常', tone: 'success' },
+    true: { label: '已暂停', tone: 'danger' },
+  },
   spendWindow: {
     DAILY: { label: '按天', tone: 'neutral' },
     MONTHLY: { label: '按月', tone: 'neutral' },

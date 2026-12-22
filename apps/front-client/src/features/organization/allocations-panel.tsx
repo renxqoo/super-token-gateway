@@ -28,6 +28,8 @@ import {
   uuidSchema,
 } from '@/lib/validation'
 import { useApiMutation } from '@/hooks/use-api-mutation'
+import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
+import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import {
@@ -43,6 +45,7 @@ import { Label } from '@/components/ui/label'
 import { Switch } from '@/components/ui/switch'
 import { Amount } from '@/components/display/amount'
 import { ErrorAlert } from '@/components/display/error-alert'
+import { StatCard } from '@/components/display/stat-card'
 import { StatusBadge } from '@/components/display/status-badge'
 import {
   ConfirmAction,
@@ -612,17 +615,87 @@ export function AllocationsPanel({
       </div>
 
       <QueryContent query={query}>
-        {({ items }) => (
-          <DataGrid
-            rows={items}
-            columns={columns}
-            getRowId={(item) => item.id}
-            emptyText={
-              canManage
-                ? '暂无成员子配额记录，可点击右上角为成员分配独立预算。'
-                : '当前组织暂未向你分配成员子配额。'
-            }
-          />
+        {({ items, budget_summary }) => (
+          <div className='space-y-4'>
+            {budget_summary && (
+              <>
+                <div className='grid gap-3 sm:grid-cols-3'>
+                  <StatCard
+                    label='组织可用余额'
+                    value={
+                      <Amount
+                        atoms={budget_summary.wallet_available_atoms}
+                        currency={budget_summary.currency}
+                      />
+                    }
+                    hint={
+                      budget_summary.frozen_debt
+                        ? '组织钱包当前欠费冻结'
+                        : '现金 + 赠金 + 订阅剩余'
+                    }
+                  />
+                  <StatCard
+                    label='成员已分配总额'
+                    value={
+                      <Amount
+                        atoms={budget_summary.total_allocated_atoms}
+                        currency={budget_summary.currency}
+                      />
+                    }
+                    hint={`${budget_summary.active_allocation_count} 位有效配额成员`}
+                  />
+                  <StatCard
+                    label='成员配额累计已用 / 剩余'
+                    value={
+                      <Amount
+                        atoms={budget_summary.total_allocation_spent_atoms}
+                        currency={budget_summary.currency}
+                      />
+                    }
+                    hint={
+                      <span className='inline-flex items-center gap-1.5'>
+                        <span>
+                          剩余{' '}
+                          <Amount
+                            atoms={
+                              budget_summary.total_allocation_remaining_atoms
+                            }
+                            currency={budget_summary.currency}
+                          />
+                        </span>
+                        {budget_summary.overallocated && (
+                          <Badge variant='destructive' className='text-[10px]'>
+                            超配预警
+                          </Badge>
+                        )}
+                      </span>
+                    }
+                  />
+                </div>
+                {budget_summary.overallocated && (
+                  <Alert variant='destructive'>
+                    <AlertTitle>
+                      成员子配额总剩余超过组织钱包可用余额
+                    </AlertTitle>
+                    <AlertDescription className='text-xs'>
+                      当前所有有效成员剩余子配额总和大于组织可用余额，建议及时充值或调低成员子配额，避免成员额度未用完即因组织余额不足被拒单。
+                    </AlertDescription>
+                  </Alert>
+                )}
+              </>
+            )}
+
+            <DataGrid
+              rows={items}
+              columns={columns}
+              getRowId={(item) => item.id}
+              emptyText={
+                canManage
+                  ? '暂无成员子配额记录，可点击右上角为成员分配独立预算。'
+                  : '当前组织暂未向你分配成员子配额。'
+              }
+            />
+          </div>
         )}
       </QueryContent>
 

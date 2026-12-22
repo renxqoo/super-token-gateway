@@ -145,7 +145,7 @@ export function registerClientCommerceRoutes(app: Hono<ConsoleEnv>, deps: Consol
   app.get("/api/v1/orgs/:orgId/orders", requireClient, async (c) => {
     const auth = c.get("auth")!;
     const orgId = requireUuid(c.req.param("orgId"), "orgId");
-    await requireOrgMember(deps.db, orgId, auth.user.id);
+    await requireOrgMember(deps.db, orgId, auth.user.id, ["OWNER", "ADMIN"]);
     const query = parseQuery(c, ordersListQuerySchema);
     const rows = await deps.db<PaymentOrderView[]>`
       SELECT
@@ -189,7 +189,7 @@ export function registerClientCommerceRoutes(app: Hono<ConsoleEnv>, deps: Consol
   app.get("/api/v1/orgs/:orgId/invoices", requireClient, async (c) => {
     const auth = c.get("auth")!;
     const orgId = requireUuid(c.req.param("orgId"), "orgId");
-    await requireOrgMember(deps.db, orgId, auth.user.id);
+    await requireOrgMember(deps.db, orgId, auth.user.id, ["OWNER", "ADMIN"]);
     const query = parseQuery(c, invoicesQuerySchema);
     const items = await deps.payments.listInvoices({
       organizationId: orgId,
@@ -206,7 +206,7 @@ export function registerClientCommerceRoutes(app: Hono<ConsoleEnv>, deps: Consol
   app.get("/api/v1/orgs/:orgId/invoices/export.csv", requireClient, async (c) => {
     const auth = c.get("auth")!;
     const orgId = requireUuid(c.req.param("orgId"), "orgId");
-    await requireOrgMember(deps.db, orgId, auth.user.id);
+    await requireOrgMember(deps.db, orgId, auth.user.id, ["OWNER", "ADMIN"]);
     const query = parseQuery(c, invoicesExportQuerySchema);
     const csv = await deps.payments.exportInvoicesCsv({
       organizationId: orgId,

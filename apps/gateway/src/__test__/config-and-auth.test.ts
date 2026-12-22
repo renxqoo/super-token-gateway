@@ -20,6 +20,7 @@ function makeApiKeyRecord(overrides: Partial<AuthenticatedApiKey> = {}): Authent
     id: "key-1",
     organizationId: "org-1",
     memberUserId: null,
+    memberSuspended: false,
     customerGroupId: null,
     keyHash: verifier("sk-live-secret", "pepper-1"),
     keyPrefix: "sk-live-",

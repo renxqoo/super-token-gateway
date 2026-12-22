@@ -148,14 +148,24 @@ export function registerClientOrgApiKeyRoutes(app: Hono<ConsoleEnv>, deps: Conso
   app.get("/api/v1/orgs/:orgId/api-keys", requireClient, async (c) => {
     const auth = c.get("auth")!;
     const orgId = requireUuid(c.req.param("orgId"), "orgId");
-    await requireOrgMember(deps.db, orgId, auth.user.id);
-    const rows = await deps.db.unsafe<Record<string, unknown>[]>(
-      `SELECT ${API_KEY_COLUMNS}
-       FROM public.api_keys
-       WHERE organization_id = $1::uuid
-       ORDER BY created_at DESC`,
-      [orgId],
-    );
+    const actor = await requireOrgMember(deps.db, orgId, auth.user.id);
+    const rows =
+      actor.role === "MEMBER"
+        ? await deps.db.unsafe<Record<string, unknown>[]>(
+            `SELECT ${API_KEY_COLUMNS}
+             FROM public.api_keys
+             WHERE organization_id = $1::uuid
+               AND (member_user_id = $2::uuid OR created_by_user_id = $2::uuid)
+             ORDER BY created_at DESC`,
+            [orgId, auth.user.id],
+          )
+        : await deps.db.unsafe<Record<string, unknown>[]>(
+            `SELECT ${API_KEY_COLUMNS}
+             FROM public.api_keys
+             WHERE organization_id = $1::uuid
+             ORDER BY created_at DESC`,
+            [orgId],
+          );
     return c.json({ items: rows.map(mapApiKeyRow) });
   });
 

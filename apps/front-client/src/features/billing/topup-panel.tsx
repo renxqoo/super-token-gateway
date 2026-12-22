@@ -48,7 +48,10 @@ import { DataGrid } from '@/components/resource-table'
 
 const providers: PaymentProvider[] = ['stripe', 'alipay', 'wechat', 'epay']
 
-function presetAmountsFor(currency: FiatCurrency, minorDigits: number): string[] {
+function presetAmountsFor(
+  currency: FiatCurrency,
+  minorDigits: number
+): string[] {
   if (currency === 'CNY') return ['50', '100', '500', '1000']
   if (minorDigits === 0) return ['1000', '5000', '10000', '50000']
   return ['10', '50', '100', '500']
@@ -99,6 +102,7 @@ export function TopUpPanel({ orgId, canManageBilling }: TopUpPanelProps) {
         ...(pageParam ?? {}),
       }),
     getNextPageParam: (lastPage) => lastPage.next_cursor ?? undefined,
+    enabled: canManageBilling,
   })
 
   const topupMutation = useMutation({
@@ -397,7 +401,10 @@ export function TopUpPanel({ orgId, canManageBilling }: TopUpPanelProps) {
                       className='flex flex-wrap items-center gap-2 rounded-md bg-muted/50 px-2.5 py-1.5 text-xs'
                       data-testid='topup-fx-summary'
                     >
-                      <Badge variant='secondary' className='font-mono text-[11px]'>
+                      <Badge
+                        variant='secondary'
+                        className='font-mono text-[11px]'
+                      >
                         跨币种折算
                       </Badge>
                       {latestCheckout.order.credit_atoms &&

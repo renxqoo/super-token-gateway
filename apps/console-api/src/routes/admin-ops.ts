@@ -116,6 +116,9 @@ type AdminOrgRow = OrganizationView & {
   cash_atoms: string;
   balance_version: string;
   frozen_debt: boolean;
+  member_count: number;
+  active_allocation_count: number;
+  total_allocated_atoms: string;
 };
 
 type AuditLogRow = {
@@ -249,13 +252,19 @@ export function registerAdminOpsRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDeps)
 
   app.get("/admin/v1/orgs", requireAdmin, async (c) => {
     const query = parseQuery(c, listPaginationSchema);
-    const rows = await deps.db<AdminOrgRow[]>`
+    const rows = await deps.db<
+      (Omit<AdminOrgRow, "member_count" | "active_allocation_count"> & {
+        member_count: string;
+        active_allocation_count: string;
+      })[]
+    >`
       SELECT
         o.id,
         o.name,
         o.slug,
         o.kind,
         o.settlement_currency,
+        o.customer_group_id,
         o.referral_code,
         o.referred_by_org_id,
         o.min_balance_atoms::text,
@@ -264,13 +273,22 @@ export function registerAdminOpsRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDeps)
         to_char(o.created_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS created_at,
         w.cash_atoms::text,
         w.balance_version::text,
-        w.frozen_debt
+        w.frozen_debt,
+        coalesce((SELECT count(*)::bigint FROM public.org_members m WHERE m.organization_id = o.id), 0)::text AS member_count,
+        coalesce((SELECT count(*)::bigint FROM public.enterprise_member_allocations a WHERE a.organization_id = o.id AND a.revoked_at IS NULL AND (a.expires_at IS NULL OR a.expires_at > now())), 0)::text AS active_allocation_count,
+        coalesce((SELECT sum(a.allocated_atoms)::bigint FROM public.enterprise_member_allocations a WHERE a.organization_id = o.id AND a.revoked_at IS NULL AND (a.expires_at IS NULL OR a.expires_at > now())), 0)::text AS total_allocated_atoms
       FROM public.organizations o
       JOIN public.wallets w ON w.organization_id = o.id
       ORDER BY o.created_at DESC
       LIMIT ${query.limit}
     `;
-    return c.json({ items: rows });
+    return c.json({
+      items: rows.map((r) => ({
+        ...r,
+        member_count: Number(r.member_count),
+        active_allocation_count: Number(r.active_allocation_count),
+      })),
+    });
   });
 
   app.patch("/admin/v1/orgs/:orgId", requireAdmin, async (c) => {
@@ -285,6 +303,7 @@ export function registerAdminOpsRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDeps)
       sets.push(`${col} = $${params.length}${cast}`);
     };
     if (input.name !== undefined) push("name", input.name);
+    if (input.customer_group_id !== undefined) push("customer_group_id", input.customer_group_id);
     if (input.min_balance_atoms !== undefined) {
       push("min_balance_atoms", input.min_balance_atoms, "::bigint");
     }
@@ -316,7 +335,8 @@ export function registerAdminOpsRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDeps)
            SET ${sets.join(", ")}
            WHERE id = $${params.length}::uuid
            RETURNING
-             id, name, slug, kind, settlement_currency, referral_code, referred_by_org_id,
+             id, name, slug, kind, settlement_currency, customer_group_id,
+             referral_code, referred_by_org_id,
              min_balance_atoms::text, max_concurrency, disabled,
              to_char(created_at AT TIME ZONE 'UTC', '${TS_ISO_FMT}') AS created_at`,
           params,
@@ -325,7 +345,8 @@ export function registerAdminOpsRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDeps)
       } else {
         const [fetched] = await tx.unsafe<OrganizationView[]>(
           `SELECT
-             id, name, slug, kind, settlement_currency, referral_code, referred_by_org_id,
+             id, name, slug, kind, settlement_currency, customer_group_id,
+             referral_code, referred_by_org_id,
              min_balance_atoms::text, max_concurrency, disabled,
              to_char(created_at AT TIME ZONE 'UTC', '${TS_ISO_FMT}') AS created_at
            FROM public.organizations
@@ -337,6 +358,7 @@ export function registerAdminOpsRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDeps)
       if (!row) throw new GatewayError(404, "organization_not_found", "Organization not found");
       await writeAuditLog(tx, {
         actorUserId: auth.user.id,
+        organizationId: orgId,
         action: "organization.update",
         targetType: "organization",
         targetId: orgId,

@@ -5,11 +5,7 @@ import { type ColumnDef } from '@tanstack/react-table'
 import { orgsApi } from '@/api'
 import { ArrowLeftRight, Lock, Pencil, Plus, UserPlus } from 'lucide-react'
 import { toast } from 'sonner'
-import {
-  type OrgInvitation,
-  type OrgMember,
-  type OrgMemberRole,
-} from '@/api/orgs'
+import { type OrgMember, type OrgMemberRole } from '@/api/orgs'
 import { useAuthStore } from '@/stores/auth-store'
 import { describeError } from '@/lib/api-error'
 import { formatDateTime } from '@/lib/datetime'
@@ -38,6 +34,8 @@ import { SectionCard } from '@/components/page/section-card'
 import { DataGrid, RowActions } from '@/components/resource-table'
 import { AllocationsPanel } from './allocations-panel'
 import { BillingProfilePanel } from './billing-profile-panel'
+import { InvitationsPanel } from './invitations-panel'
+import { MemberUsagePanel } from './member-usage-panel'
 import { OrgAuditPanel } from './org-audit-panel'
 
 const renameSchema = z.object({
@@ -56,14 +54,6 @@ const inviteSchema = z.object({
 const acceptInviteSchema = z.object({
   token: z.string().trim().min(16, '请填写有效的邀请令牌').max(256),
 })
-
-function invitationStatusOf(
-  inv: OrgInvitation
-): 'ACCEPTED' | 'EXPIRED' | 'PENDING' {
-  if (inv.accepted_at) return 'ACCEPTED'
-  if (Date.parse(inv.expires_at) <= Date.now()) return 'EXPIRED'
-  return 'PENDING'
-}
 
 export function OrganizationPage() {
   const workspace = useWorkspace()
@@ -107,23 +97,35 @@ function OrganizationContent() {
     queryFn: () => orgsApi.listMembers(orgId!),
     enabled: Boolean(orgId),
   })
-  const invitesQuery = useQuery({
-    queryKey: ['client-org-invites', orgId],
-    queryFn: () => orgsApi.listInvitations(orgId!),
-    enabled: Boolean(orgId && workspace.isOrgAdmin),
-  })
 
-  const roleMutation = useMutation({
+  const orgKind =
+    orgQuery.data?.organization.kind ?? workspace.org?.kind ?? 'TEAM'
+  const isTeamOrg = orgKind === 'TEAM'
+
+  const memberUpdateMutation = useMutation({
     mutationFn: ({
       targetUserId,
       role,
+      suspended,
     }: {
       targetUserId: string
-      role: OrgMemberRole
-    }) => orgsApi.updateMemberRole(orgId!, targetUserId, { role }),
-    onSuccess: () => {
-      toast.success('成员角色已更新')
+      role?: OrgMemberRole
+      suspended?: boolean
+    }) =>
+      orgsApi.updateMember(orgId!, targetUserId, {
+        ...(role !== undefined ? { role } : {}),
+        ...(suspended !== undefined ? { suspended } : {}),
+      }),
+    onSuccess: (_res, vars) => {
+      if (vars.suspended !== undefined && vars.role === undefined) {
+        toast.success(vars.suspended ? '成员已暂停访问' : '成员已恢复访问')
+      } else {
+        toast.success('成员角色已更新')
+      }
       void queryClient.invalidateQueries({ queryKey: ['client-org-members'] })
+      void queryClient.invalidateQueries({
+        queryKey: ['client-org-member-usage'],
+      })
     },
     onError: (err) => toast.error(describeError(err).message),
   })
@@ -147,6 +149,16 @@ function OrganizationContent() {
       ),
     },
     {
+      id: 'status',
+      header: '状态',
+      cell: ({ row }) => (
+        <StatusBadge
+          domain='memberSuspended'
+          value={Boolean(row.original.suspended)}
+        />
+      ),
+    },
+    {
       accessorKey: 'created_at',
       header: '加入时间',
       cell: ({ row }) => formatDateTime(row.original.created_at),
@@ -154,7 +166,9 @@ function OrganizationContent() {
     {
       id: 'actions',
       cell: ({ row: { original } }) => {
+        if (!isTeamOrg) return null
         const isSelf = original.user_id === userId
+        const isSuspended = Boolean(original.suspended)
         const actions: {
           label: string
           destructive?: boolean
@@ -166,13 +180,28 @@ function OrganizationContent() {
               actions.push({
                 label: `设为${statusLabel('orgRole', nextRole)}`,
                 onSelect: () =>
-                  roleMutation.mutate({
+                  memberUpdateMutation.mutate({
                     targetUserId: original.user_id,
                     role: nextRole,
                   }),
               })
             }
           }
+        }
+        const canSuspend =
+          !isSelf &&
+          (workspace.isOrgOwner ||
+            (workspace.isOrgAdmin && original.role !== 'OWNER'))
+        if (canSuspend) {
+          actions.push({
+            label: isSuspended ? '恢复成员访问' : '暂停成员访问',
+            destructive: !isSuspended,
+            onSelect: () =>
+              memberUpdateMutation.mutate({
+                targetUserId: original.user_id,
+                suspended: !isSuspended,
+              }),
+          })
         }
         const canRemove =
           isSelf ||
@@ -191,48 +220,17 @@ function OrganizationContent() {
     },
   ]
 
-  const inviteCols: ColumnDef<OrgInvitation>[] = [
-    { accessorKey: 'email', header: '受邀邮箱' },
-    {
-      accessorKey: 'role',
-      header: '角色',
-      cell: ({ row }) => (
-        <StatusBadge domain='orgRole' value={row.original.role} />
-      ),
-    },
-    {
-      id: 'status',
-      header: '状态',
-      cell: ({ row }) => (
-        <StatusBadge
-          domain='invitationStatus'
-          value={invitationStatusOf(row.original)}
-        />
-      ),
-    },
-    {
-      accessorKey: 'expires_at',
-      header: '过期时间',
-      cell: ({ row }) => formatDateTime(row.original.expires_at),
-    },
-    {
-      accessorKey: 'accepted_at',
-      header: '接受时间',
-      cell: ({ row }) => formatDateTime(row.original.accepted_at),
-    },
-  ]
-
   return (
     <PageLayout
       title='组织与团队'
-      description='管理当前组织信息、团队成员权限与组织邀请，或创建新的独立结算组织。'
+      description='管理当前组织信息、团队成员权限、成员子配额、批量邀请与用量分摊，或创建新的独立结算团队组织。'
       actions={
         <div className='flex flex-wrap gap-2'>
           <Button variant='outline' onClick={() => setAccepting(true)}>
             接受组织邀请
           </Button>
           <Button onClick={() => setCreatingOrg(true)}>
-            <Plus /> 新建组织
+            <Plus /> 新建团队组织
           </Button>
         </div>
       }
@@ -308,6 +306,18 @@ function OrganizationContent() {
                     </span>
                   ),
                 },
+                ...(organization.customer_group_id
+                  ? [
+                      {
+                        label: '专属客户组',
+                        value: (
+                          <Badge variant='outline' className='font-mono'>
+                            {organization.customer_group_id}
+                          </Badge>
+                        ),
+                      },
+                    ]
+                  : []),
                 {
                   label: '我的角色',
                   value: <StatusBadge domain='orgRole' value={role} />,
@@ -335,9 +345,27 @@ function OrganizationContent() {
         </QueryContent>
       </SectionCard>
 
+      {!isTeamOrg && (
+        <Alert>
+          <AlertTitle>当前为个人工作空间</AlertTitle>
+          <AlertDescription className='mt-1 flex flex-wrap items-center justify-between gap-2 text-xs'>
+            <span>
+              个人工作空间仅限单人使用，不支持邀请团队成员或分配成员子配额。如需多人协作、成员预算控制和按成员成本分摊，请创建独立的团队组织。
+            </span>
+            <Button
+              size='sm'
+              variant='outline'
+              onClick={() => setCreatingOrg(true)}
+            >
+              <Plus className='size-3.5' /> 立即新建团队组织
+            </Button>
+          </AlertDescription>
+        </Alert>
+      )}
+
       {inviteToken && (
         <Alert>
-          <AlertTitle>邀请链接已生成（7 天内有效）</AlertTitle>
+          <AlertTitle>邀请链接已生成（7 天内有效，已入队邮件通知）</AlertTitle>
           <AlertDescription className='mt-2 flex flex-wrap items-center justify-between gap-2'>
             <CopyableText
               value={`${window.location.origin}/join?token=${encodeURIComponent(inviteToken)}`}
@@ -358,16 +386,21 @@ function OrganizationContent() {
         <div className='flex flex-wrap items-center justify-between gap-2'>
           <TabsList className='flex-wrap'>
             <TabsTrigger value='members'>团队成员</TabsTrigger>
-            {workspace.isOrgAdmin && (
+            {isTeamOrg && workspace.isOrgAdmin && (
               <TabsTrigger value='invitations'>邀请记录</TabsTrigger>
             )}
-            <TabsTrigger value='allocations'>成员配额</TabsTrigger>
+            {isTeamOrg && (
+              <TabsTrigger value='allocations'>成员配额</TabsTrigger>
+            )}
+            {isTeamOrg && (
+              <TabsTrigger value='member-usage'>成员用量分摊</TabsTrigger>
+            )}
             <TabsTrigger value='billing-profile'>开票资料</TabsTrigger>
             {workspace.isOrgAdmin && (
               <TabsTrigger value='audit-logs'>组织审计日志</TabsTrigger>
             )}
           </TabsList>
-          {workspace.isOrgAdmin && orgId && (
+          {isTeamOrg && workspace.isOrgAdmin && orgId && (
             <Button size='sm' onClick={() => setInviting(true)}>
               <UserPlus /> 邀请成员
             </Button>
@@ -387,23 +420,19 @@ function OrganizationContent() {
           </QueryContent>
         </TabsContent>
 
-        {workspace.isOrgAdmin && (
+        {isTeamOrg && workspace.isOrgAdmin && orgId && (
           <TabsContent value='invitations'>
-            <QueryContent query={invitesQuery}>
-              {({ items }) => (
-                <DataGrid
-                  rows={items}
-                  columns={inviteCols}
-                  getRowId={(item) => item.id}
-                  emptyText='暂无邀请记录。'
-                />
-              )}
-            </QueryContent>
+            <InvitationsPanel
+              orgId={orgId}
+              isOrgOwner={workspace.isOrgOwner}
+              onOpenSingleInvite={() => setInviting(true)}
+              onNewInviteToken={setInviteToken}
+            />
           </TabsContent>
         )}
 
-        <TabsContent value='allocations'>
-          {orgId && (
+        {isTeamOrg && orgId && (
+          <TabsContent value='allocations'>
             <AllocationsPanel
               orgId={orgId}
               currency={workspace.currency}
@@ -411,8 +440,14 @@ function OrganizationContent() {
               members={membersQuery.data?.items ?? []}
               canManage={workspace.isOrgAdmin}
             />
-          )}
-        </TabsContent>
+          </TabsContent>
+        )}
+
+        {isTeamOrg && orgId && (
+          <TabsContent value='member-usage'>
+            <MemberUsagePanel orgId={orgId} />
+          </TabsContent>
+        )}
 
         <TabsContent value='billing-profile'>
           {orgId && (
@@ -505,7 +540,7 @@ function OrganizationContent() {
       {inviting && orgId && (
         <FormDialog
           title='邀请成员加入组织'
-          description='生成邀请令牌并分享给成员，受邀者需使用匹配邮箱登录并接受邀请。'
+          description='生成邀请令牌并自动入队邮件通知，受邀者需使用匹配邮箱登录并接受邀请。'
           schema={inviteSchema}
           defaultValues={{ email: '', role: 'MEMBER' }}
           submitText='生成邀请'
@@ -580,11 +615,16 @@ function OrganizationContent() {
           title={
             removingMember.user_id === userId ? '退出组织' : '移除组织成员'
           }
-          description={`确认将 ${removingMember.name || removingMember.email || removingMember.user_id} 移出当前组织吗？`}
+          description={`确认将 ${removingMember.name || removingMember.email || removingMember.user_id} 移出当前组织吗？该成员绑定的 API Key 与未消耗子配额将被立即吊销。`}
           confirmText='确认移除'
           destructive
           successText='成员已移除'
-          refresh={['client-org-members', 'client-orgs']}
+          refresh={[
+            'client-org-members',
+            'client-orgs',
+            'client-org-allocations',
+            'client-org-member-usage',
+          ]}
           onConfirm={() => orgsApi.removeMember(orgId, removingMember.user_id)}
           onClose={() => setRemovingMember(null)}
         />
