@@ -1,8 +1,8 @@
 # ADR 0020: Super Token Gateway v6 商业级轻量化网关重构决策
 
-- **状态**：已审定（经独立对抗审查修订，进入 Phase 1 实施）
+- **状态**：已审定（v6.1 业务全量对齐修订版：保留轻量化单库底座，恢复 `main` 多币种、全模态峰谷定价、生态端点、运维排障与企业协作能力）
 - **基线分支**：基于 `main@87867fb7` 新建独立分支 `v6`（原 `refactor/ledger-hotpath-v5` 与 `perf/ledger-v5-1-commercial` 完整保留为金融强一致双侧账本归档分支）
-- **关联方案**：[Super Token Gateway v6 架构设计与量化验收方案](../v6-architecture-and-plan.md)
+- **关联方案**：[Super Token Gateway v6 架构设计与验收总纲](../v6-architecture-and-plan.md)（含 [01 数据模型与账本](../v6/01-data-model-and-billing.md)、[02 多币种与全模态峰谷定价](../v6/02-pricing-and-multicurrency.md)、[03 推理数据面与兼容](../v6/03-gateway-routing-and-compatibility.md)、[04 控制面与双前端](../v6/04-control-plane-and-frontends.md)、[05 量化验收与路线](../v6/05-acceptance-and-roadmap.md)、[06 确定性数值验证基准集](../v6/06-deterministic-verification-vectors.md)）
 
 ---
 
@@ -39,10 +39,12 @@
   - PG 提交后按批流水线（pipelined）执行 Redis Lua `SYNC_SETTLE` / `HYDRATE_IF_NEWER`：常规更新仅在 `new_ver > cached.balance_version` 时覆盖余额；针对墙钟过期触发的只读重水化，传入 `as_of_ms = redis_time_ms` 计算 `effective_now = GREATEST(now(), to_timestamp($as_of_ms / 1000.0))` 并允许 `(ver == cached.balance_version AND hydrated_as_of_ms > cached.hydrated_as_of_ms)` 刷新 `avail_atoms` 与 `next_expiry_ms`（绝不重置活跃 `reserved_atoms`），彻底消除 `STALE_EXPIRY` 活锁。
 - **冷月 O(1) 卸载与 MVCC 安全日汇总**：`usage_charges` 按月分区（启动预建当月 + 未来 3 个月）并携带 `commit_xid xid8 DEFAULT pg_current_xact_id()`；归档核验后 O(1) `DETACH + DROP` 并按 `(month_start, currency)` 在 `usage_charges_archived_months` 留存聚合校验值以保持 I4 分币种永久守恒；`usage_daily_rollups` 由 1 秒合批刷新器 / Worker 仅消费 `commit_xid < pg_snapshot_xmin(pg_current_snapshot())` 增量更新，彻底消除并发提交跳行与热路径行锁争用。
 
-### 决策 3：企业/组织级不可变结算币种（`USD` / `POINTS`）与 `packages/kernel` 精度显式化
+### 决策 3：可配置多币种（内置 `CNY` / `USD` / `POINTS`）、版本化汇率与完整标准定价引擎
 
-- 每个 `organization` 创建时由触发器锁定不可变的 `settlement_currency`（`USD` 纳美元 `10^-9` 或 `POINTS` 微积分 `10^-6`）。
-- 重构 `packages/kernel` 移除旧默认 `AMOUNT_DECIMALS = 18`，改为显式币种精度 `CURRENCY_DECIMALS = { USD: 9, POINTS: 6 }`；模型费率继续以精确有理数（per 1M tokens）存储并在结算时向上取整至原子单位，彻底支持 `< $0.001 / 1M tokens` 的极低单价；单组织余额上限设为 `< 2^52` 原子（或在 Lua 中采用 64 位整数安全比较）杜绝 Redis Lua 53 位浮点精度丢失。
+- **架构减重不阉割业务**：废弃 Phase 1–5 对 `USD`/`POINTS` 的硬编码与扁平 3 字段定价表，通过增量迁移 `0002_v6_business_parity.sql` 恢复并升级为可配置 `currencies` 表（内置 `CNY` `9` 位小数、`USD` `9` 位小数、`POINTS` `6` 位小数，后台可增配任意法币或虚拟积分）与 `fx_rate_versions` 精确有理数汇率表。
+- 每个 `organization` 创建时自由选择任意已启用结算币种；**零流水组织**允许切换币种并原子同步钱包，产生首笔资金/订单/用量记录后由数据库触发器永久锁定，防止单组织混币种错账。
+- 100% 接通仓库既有 `packages/kernel/src/pricing/` 引擎（`price_versions` + `pricing_modifiers` + `org_pricing_overrides` + 试算器），在网关内存编译为 `CompiledPricingPlan`，热路径微秒级纯内存计算，完整支持文本/缓存/思考、图片矩阵、视频/音频按秒与分辨率矩阵及步长量化、按次/托管工具、长上下文阶梯价（`cliff`）与峰谷分时（`time_windows`）；单组织余额与配额上限 `< 2^52` 原子以杜绝 Redis Lua 53 位浮点精度损失。
+- 同步在单库架构下完整恢复 `main` 的 OpenRouter 生态查询端点、视频异步任务与自动退款、非阻塞分区请求排障日志、渠道一键测活/健康看板/手工熔断干预/上游余额、模型批量发现上架、客户告警与路由偏好、轻量化企业成员子配额护栏、改密/会话管理与异常用量监控。
 
 ### 决策 4：技术栈升级、模块分层与安全闭环
 
