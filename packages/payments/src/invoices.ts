@@ -69,7 +69,10 @@ export type ListInvoicesParams = PR<
   status?: InvoiceStatus | undefined;
   limit?: number | undefined;
 };
-export type ExportInvoicesCsvParams = Pick<ListInvoicesParams, "organizationId" | "from" | "to"> & {
+export type ExportInvoicesCsvParams = Pick<
+  ListInvoicesParams,
+  "organizationId" | "status" | "from" | "to"
+> & {
   maxRows?: number | undefined;
 };
 export type ExportUsageChargesCsvParams = R<"organizationId" | "from" | "to", string> & {

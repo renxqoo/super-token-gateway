@@ -58,6 +58,7 @@ beforeAll(async () => {
   });
 
   orgA = await h.seedOrg({
+    kind: "TEAM",
     currency: "USD",
     topupAtoms: 10_000_000_000n,
     spendLimitAtoms: 5_000_000_000n,

@@ -14,6 +14,8 @@ export type Organization = {
   customer_group_id?: string | null
   referral_code: string
   referred_by_org_id: string | null
+  referred_by_org_name?: string | null
+  referred_by_org_slug?: string | null
   min_balance_atoms: string
   max_concurrency: number
   disabled: boolean

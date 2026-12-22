@@ -9,6 +9,7 @@ export {
 } from "./async-task-refund.ts";
 export { auditBillingConservation } from "./conservation.ts";
 export { switchOrganizationCurrency } from "./currency-switch.ts";
+export { revokeWalletGrant } from "./grant-revocation.ts";
 export {
   admitWithHydration,
   hydrateKeySpend,
@@ -67,6 +68,8 @@ export {
   type ReserveRejectReason,
   type ReserveRequest,
   type ReserveResult,
+  type RevokeWalletGrantInput,
+  type RevokeWalletGrantResult,
   type RollupRefreshResult,
   type SettlementBatcher,
   type SettlementBatcherOptions,

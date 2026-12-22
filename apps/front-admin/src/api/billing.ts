@@ -17,7 +17,14 @@ export type PaymentRefundKind = 'REFUND' | 'CHARGEBACK'
 export type PaymentRefundStatus = 'PENDING' | 'SUCCEEDED' | 'FAILED'
 export type PlanBillingCycle = 'MONTHLY' | 'YEARLY'
 export type PlanResetInterval = 'DAILY' | 'MONTHLY'
+export type SubscriptionStatus = 'ACTIVE' | 'PAST_DUE' | 'CANCELLED' | 'EXPIRED'
 export type ReferralTriggerType = 'FIRST_TOPUP' | 'TOPUP' | 'USAGE'
+export type WalletGrantSource =
+  | 'SIGNUP_BONUS'
+  | 'TOPUP_BONUS'
+  | 'REDEEM_CODE'
+  | 'REFERRAL_REWARD'
+  | 'ADMIN_GRANT'
 
 export type PaymentOrder = {
   id: string
@@ -191,6 +198,87 @@ export type ReferralReward = {
   created_at: string
 }
 
+export type AdminSubscription = {
+  id: string
+  organization_id: string
+  organization_name: string
+  organization_slug: string
+  plan_id: string
+  plan_code: string
+  plan_name: string
+  currency: SettlementCurrency
+  status: SubscriptionStatus
+  allowance_atoms: string
+  remaining_atoms: string
+  period_start: string
+  period_end: string
+  next_allowance_reset_at: string
+  external_subscription_id: string | null
+  updated_at: string
+}
+
+export type SubscriptionCancelResult = {
+  subscription_id: string
+  organization_id: string
+  status: 'CANCELLED'
+  expired_atoms: string
+  transaction_id: string
+  balance_version: string
+  available_atoms: string
+}
+
+export type AdminWalletGrant = {
+  id: string
+  organization_id: string
+  currency: SettlementCurrency
+  source: WalletGrantSource
+  initial_atoms: string
+  remaining_atoms: string
+  expires_at: string | null
+  expired_at: string | null
+  reference_id: string | null
+  created_at: string
+}
+
+export type RevokeWalletGrantResult = {
+  applied: boolean
+  grant_id: string
+  transaction_id: string
+  audit_log_id: string | null
+  revoked_atoms: string
+  balance_version: string
+  available_atoms: string
+}
+
+export type BillingConservationReport = {
+  ok: boolean
+  checked_at: string
+  include_redis: boolean
+  invariants_checked: number
+  violation_count: number
+  violations: string[]
+  metrics: {
+    i1_cash_drift_atoms: string
+    i2_grant_drift_atoms: string
+    i3_subscription_drift_atoms: string
+    i4_charge_drift_atoms: string
+    i4_refund_drift_atoms: string
+    i4_duplicate_request_ids: number
+    i5_bounds_violations: number
+    i6_redis_drift_atoms: string
+    i6_redis_reserved_atoms: string
+    i6_redis_holds_count: number
+    i6_key_spend_drift_atoms: string
+    i6_member_allocation_drift_atoms: string
+  }
+  invariants: {
+    id: string
+    name: string
+    ok: boolean
+    value: string
+  }[]
+}
+
 export const billingApi = {
   listOrders: (query?: {
     organization_id?: string
@@ -215,11 +303,36 @@ export const billingApi = {
     ),
   grantOrgWallet: (orgId: string, body: WalletGrantInput) =>
     http.post<WalletGrantResult>(`/orgs/${segment(orgId)}/wallet/grant`, body),
+  listOrgWalletGrants: (orgId: string) =>
+    http.get<{ items: AdminWalletGrant[] }>(
+      `/orgs/${segment(orgId)}/wallet/grants`
+    ),
+  revokeOrgWalletGrant: (
+    orgId: string,
+    grantId: string,
+    body: { reason: string; idempotency_key: string }
+  ) =>
+    http.post<RevokeWalletGrantResult>(
+      `/orgs/${segment(orgId)}/wallet/grants/${segment(grantId)}/revoke`,
+      body
+    ),
+  getConservationReport: (query?: { include_redis?: 'true' | 'false' }) =>
+    http.get<BillingConservationReport>('/billing/conservation', query),
   listPlans: () => http.get<{ items: Plan[] }>('/plans'),
   createPlan: (body: CreatePlanInput) =>
     http.post<{ plan: Plan }>('/plans', body),
   updatePlan: (planId: string, body: UpdatePlanInput) =>
     http.patch<{ plan: Plan }>(`/plans/${segment(planId)}`, body),
+  listSubscriptions: (query?: {
+    organization_id?: string
+    status?: SubscriptionStatus
+    limit?: number
+  }) => http.get<{ items: AdminSubscription[] }>('/subscriptions', query),
+  cancelSubscription: (subscriptionId: string, body?: { reason?: string }) =>
+    http.post<SubscriptionCancelResult>(
+      `/subscriptions/${segment(subscriptionId)}/cancel`,
+      body ?? {}
+    ),
   listRedeemCodes: () => http.get<{ items: RedeemCode[] }>('/redeem-codes'),
   listRedeemCodeClaims: (codeId: string) =>
     http.get<{ items: RedeemCodeClaim[] }>(
@@ -227,6 +340,19 @@ export const billingApi = {
     ),
   createRedeemCode: (body: CreateRedeemCodeInput) =>
     http.post<CreateRedeemCodeResult>('/redeem-codes', body),
+  updateRedeemCode: (
+    codeId: string,
+    body: { expires_at?: string | null; max_uses?: number }
+  ) =>
+    http.patch<{ redeem_code: RedeemCode }>(
+      `/redeem-codes/${segment(codeId)}`,
+      body
+    ),
+  expireRedeemCode: (codeId: string) =>
+    http.post<{ redeem_code: RedeemCode }>(
+      `/redeem-codes/${segment(codeId)}/expire`,
+      {}
+    ),
   listReferrals: (query?: { referrer_org_id?: string; limit?: number }) =>
     http.get<{ items: ReferralReward[] }>('/referrals', query),
 }

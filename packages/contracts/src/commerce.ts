@@ -105,6 +105,14 @@ export const subscriptionSchema = z
 
 export type SubscriptionView = z.infer<typeof subscriptionSchema>;
 
+export const cancelSubscriptionInputSchema = z
+  .object({
+    reason: z.string().trim().min(1).max(500).optional(),
+  })
+  .strict();
+
+export type CancelSubscriptionInput = z.infer<typeof cancelSubscriptionInputSchema>;
+
 export const createTopupOrderInputSchema = z
   .object({
     provider: paymentProviderSchema,
@@ -225,6 +233,14 @@ export const invoiceSchema = z
 
 export type InvoiceView = z.infer<typeof invoiceSchema>;
 
+export const voidInvoiceInputSchema = z
+  .object({
+    reason: z.string().trim().min(1).max(500),
+  })
+  .strict();
+
+export type VoidInvoiceInput = z.infer<typeof voidInvoiceInputSchema>;
+
 export const createRedeemCodeInputSchema = z
   .object({
     code: z.string().trim().min(6).max(64).optional(),
@@ -234,6 +250,18 @@ export const createRedeemCodeInputSchema = z
     max_uses: z.number().int().min(1).max(1_000_000).default(1),
   })
   .strict();
+
+export const updateRedeemCodeInputSchema = z
+  .object({
+    expires_at: z.iso.datetime({ offset: true }).nullable().optional(),
+    max_uses: z.number().int().min(1).max(1_000_000).optional(),
+  })
+  .strict()
+  .refine((v) => v.expires_at !== undefined || v.max_uses !== undefined, {
+    message: "At least one of expires_at or max_uses must be provided",
+  });
+
+export type UpdateRedeemCodeInput = z.infer<typeof updateRedeemCodeInputSchema>;
 
 export const claimRedeemCodeInputSchema = z
   .object({

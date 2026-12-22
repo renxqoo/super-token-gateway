@@ -331,6 +331,26 @@ function OrganizationContent() {
                     />
                   ),
                 },
+                ...(organization.referred_by_org_id
+                  ? [
+                      {
+                        label: '推荐来源组织',
+                        value: (
+                          <span className='inline-flex flex-wrap items-center gap-1.5 text-xs'>
+                            <span className='font-medium'>
+                              {organization.referred_by_org_name ??
+                                '已绑定推荐组织'}
+                            </span>
+                            {organization.referred_by_org_slug && (
+                              <Badge variant='outline' className='font-mono'>
+                                {organization.referred_by_org_slug}
+                              </Badge>
+                            )}
+                          </span>
+                        ),
+                      },
+                    ]
+                  : []),
                 {
                   label: '最大并发配额',
                   value: String(organization.max_concurrency),

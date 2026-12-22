@@ -63,12 +63,16 @@ const multipartPaths = new Set<string>([
 const publicClientRoutes = new Set<string>([
   "POST /api/v1/auth/register",
   "POST /api/v1/auth/login",
+  "POST /api/v1/auth/password-reset/request",
+  "POST /api/v1/auth/password-reset/confirm",
+  "POST /api/v1/auth/verify-email/confirm",
   "GET /api/v1/auth/oauth/providers",
   "GET /api/v1/auth/oauth/:provider/start",
   "GET /api/v1/auth/oauth/:provider/callback",
   "GET /api/v1/currencies",
   "GET /api/v1/models",
   "GET /api/v1/models/:publicId{.+}/endpoints",
+  "GET /api/v1/payments/providers",
   "GET /api/v1/plans",
   "GET /api/v1/webhooks/payments/epay",
   "POST /api/v1/webhooks/payments/:provider",
@@ -80,6 +84,7 @@ const publicAdminRoutes = new Set<string>([
 ]);
 const csvPaths = new Set<string>([
   "/admin/v1/charges/export.csv",
+  "/admin/v1/invoices/export.csv",
   "/api/v1/orgs/:orgId/usage/export.csv",
   "/api/v1/orgs/:orgId/invoices/export.csv",
 ]);

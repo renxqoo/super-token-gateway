@@ -1,4 +1,6 @@
+import { cancelOrExpireSubscription } from "@gateway/billing";
 import {
+  cancelSubscriptionInputSchema,
   claimRedeemCodeInputSchema,
   createSubscriptionCheckoutInputSchema,
   createTopupOrderInputSchema,
@@ -10,11 +12,21 @@ import {
   type PlanView,
   type SubscriptionView,
 } from "@gateway/contracts";
+import type { PaymentProvider } from "@gateway/db";
 import type { SettlementCurrency } from "@gateway/kernel";
 import type { Hono } from "hono";
 import { z } from "zod";
 import type { ConsoleDeps, ConsoleEnv } from "../deps.ts";
-import { parseJsonBody, parseQuery, requireUuid, toStatusCode, TS_ISO_FMT } from "../http.ts";
+import {
+  getClientIp,
+  parseJsonBody,
+  parseOptionalJsonBody,
+  parseQuery,
+  requireUuid,
+  toStatusCode,
+  TS_ISO_FMT,
+  writeAuditLog,
+} from "../http.ts";
 import { createSessionMiddleware } from "../security.ts";
 import { requireOrgMember } from "./client-orgs.ts";
 
@@ -57,8 +69,37 @@ const referralsQuerySchema = z
   })
   .strict();
 
+const PAYMENT_PROVIDER_CATALOG: readonly {
+  readonly id: PaymentProvider;
+  readonly name: string;
+  readonly supported_fiat_currencies: readonly string[];
+}[] = [
+  {
+    id: "stripe",
+    name: "Stripe",
+    supported_fiat_currencies: ["USD", "CNY", "EUR", "GBP", "HKD", "JPY", "SGD"],
+  },
+  { id: "alipay", name: "Alipay", supported_fiat_currencies: ["CNY"] },
+  { id: "wechat", name: "WeChat Pay", supported_fiat_currencies: ["CNY"] },
+  { id: "epay", name: "Epay", supported_fiat_currencies: ["CNY", "USD"] },
+];
+
 export function registerClientCommerceRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDeps): void {
   const requireClient = createSessionMiddleware(deps.db, deps.config, "client");
+
+  app.get("/api/v1/payments/providers", (c) => {
+    const enabledSet = new Set<PaymentProvider>(deps.payments.listProviders());
+    const providers = PAYMENT_PROVIDER_CATALOG.map((item) => ({
+      id: item.id,
+      name: item.name,
+      enabled: enabledSet.has(item.id),
+      supported_fiat_currencies: [...item.supported_fiat_currencies],
+    }));
+    return c.json({
+      providers,
+      enabled_providers: providers.filter((item) => item.enabled).map((item) => item.id),
+    });
+  });
 
   app.get("/api/v1/plans", async (c) => {
     const currency = c.req.query("currency")?.trim();
@@ -111,6 +152,58 @@ export function registerClientCommerceRoutes(app: Hono<ConsoleEnv>, deps: Consol
       LIMIT 1
     `;
     return c.json({ subscription: row ?? null });
+  });
+
+  app.post("/api/v1/orgs/:orgId/subscription/cancel", requireClient, async (c) => {
+    const auth = c.get("auth")!;
+    const orgId = requireUuid(c.req.param("orgId"), "orgId");
+    await requireOrgMember(deps.db, orgId, auth.user.id, ["OWNER", "ADMIN"]);
+    const input = await parseOptionalJsonBody(c, cancelSubscriptionInputSchema, {});
+    const [active] = await deps.db<{ id: string }[]>`
+      SELECT id
+      FROM public.subscriptions
+      WHERE organization_id = ${orgId}::uuid
+        AND status IN ('ACTIVE', 'PAST_DUE')
+      ORDER BY updated_at DESC
+      LIMIT 1
+    `;
+    if (!active) {
+      throw new GatewayError(
+        409,
+        "subscription_not_active",
+        "No active subscription found to cancel",
+      );
+    }
+    const result = await cancelOrExpireSubscription(deps.db, deps.quotaGuard, {
+      organizationId: orgId,
+      subscriptionId: active.id,
+      status: "CANCELLED",
+      idempotencyKey: `sub_cancel:${active.id}`,
+    });
+    if (!result.applied && !result.transactionId) {
+      throw new GatewayError(409, "subscription_not_active", "Subscription is already inactive");
+    }
+    await writeAuditLog(deps.db, {
+      actorUserId: auth.user.id,
+      organizationId: orgId,
+      action: "subscription.cancel",
+      targetType: "subscription",
+      targetId: active.id,
+      payload: {
+        expired_atoms: result.expiredAtoms.toString(),
+        reason: input.reason ?? null,
+        transaction_id: result.transactionId,
+      },
+      ip: getClientIp(c),
+    });
+    return c.json({
+      subscription_id: result.subscriptionId,
+      status: "CANCELLED",
+      expired_atoms: result.expiredAtoms.toString(),
+      transaction_id: result.transactionId,
+      balance_version: result.snapshot.balanceVersion.toString(),
+      available_atoms: result.snapshot.exactAvailAtoms.toString(),
+    });
   });
 
   app.post("/api/v1/orgs/:orgId/orders/topup", requireClient, async (c) => {

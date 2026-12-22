@@ -92,12 +92,32 @@ export function TransactionsPanel({ orgId }: { orgId: string }) {
       accessorKey: 'grant_delta_atoms',
       header: '赠金变动',
       cell: ({ row }) => (
-        <Amount
-          atoms={row.original.grant_delta_atoms}
-          currency={row.original.currency}
-          showSign
-          className='font-mono text-xs'
-        />
+        <div className='space-y-1'>
+          <Amount
+            atoms={row.original.grant_delta_atoms}
+            currency={row.original.currency}
+            showSign
+            className='font-mono text-xs'
+          />
+          {row.original.grant_breakdown.length > 0 && (
+            <div className='flex flex-wrap gap-1'>
+              {row.original.grant_breakdown.map((entry) => (
+                <span
+                  key={`${entry.grant_id}:${entry.delta_atoms}`}
+                  className='inline-flex items-center gap-1 rounded bg-muted px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground'
+                  title={`赠金批次 ${entry.grant_id}`}
+                >
+                  <span>#{entry.grant_id.slice(0, 6)}</span>
+                  <Amount
+                    atoms={entry.delta_atoms}
+                    currency={row.original.currency}
+                    showSign
+                  />
+                </span>
+              ))}
+            </div>
+          )}
+        </div>
       ),
     },
     {

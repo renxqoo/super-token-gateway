@@ -153,7 +153,10 @@ export function registerClientOrgRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDeps
     const orgId = requireUuid(c.req.param("orgId"), "orgId");
     const membership = await requireOrgMember(deps.db, orgId, auth.user.id);
     const [row] = await deps.db.unsafe<OrganizationView[]>(
-      `SELECT ${ORG_COLUMNS} FROM public.organizations o WHERE o.id = $1::uuid`,
+      `SELECT ${ORG_COLUMNS}, ref.name AS referred_by_org_name, ref.slug AS referred_by_org_slug
+       FROM public.organizations o
+       LEFT JOIN public.organizations ref ON ref.id = o.referred_by_org_id
+       WHERE o.id = $1::uuid`,
       [orgId],
     );
     if (!row) throw new GatewayError(404, "organization_not_found", "Organization not found");

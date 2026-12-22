@@ -285,3 +285,12 @@ export const adminWalletGrantInputSchema = z
   .strict();
 
 export type AdminWalletGrantInput = z.infer<typeof adminWalletGrantInputSchema>;
+
+export const adminRevokeWalletGrantInputSchema = z
+  .object({
+    reason: z.string().trim().min(1).max(500),
+    idempotency_key: z.string().trim().min(8).max(128),
+  })
+  .strict();
+
+export type AdminRevokeWalletGrantInput = z.infer<typeof adminRevokeWalletGrantInputSchema>;

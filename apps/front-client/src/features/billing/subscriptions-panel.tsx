@@ -1,8 +1,8 @@
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { commerceApi } from '@/api'
 import { type SettlementCurrency } from '@gateway/kernel'
-import { ExternalLink, Sparkles } from 'lucide-react'
+import { Ban, ExternalLink, Sparkles } from 'lucide-react'
 import { toast } from 'sonner'
 import { type PaymentProvider } from '@/api/commerce'
 import { describeError } from '@/lib/api-error'
@@ -35,10 +35,16 @@ import { CopyableText } from '@/components/display/copyable-text'
 import { DetailList } from '@/components/display/detail-list'
 import { ErrorAlert } from '@/components/display/error-alert'
 import { StatusBadge } from '@/components/display/status-badge'
+import { ConfirmAction } from '@/components/form'
 import { QueryContent } from '@/components/page/query-content'
 import { SectionCard } from '@/components/page/section-card'
 
-const providers: PaymentProvider[] = ['stripe', 'alipay', 'wechat', 'epay']
+const fallbackProviders: PaymentProvider[] = [
+  'stripe',
+  'alipay',
+  'wechat',
+  'epay',
+]
 
 type SubscriptionsPanelProps = {
   orgId: string
@@ -54,10 +60,25 @@ export function SubscriptionsPanel({
   const queryClient = useQueryClient()
   const { byCode } = useCurrencies()
   const [provider, setProvider] = useState<PaymentProvider>('stripe')
+  const [confirmCancel, setConfirmCancel] = useState(false)
   const [checkoutTarget, setCheckoutTarget] = useState<{
     url: string
     kind: 'http' | 'wechat'
   } | null>(null)
+
+  const providersQuery = useQuery({
+    queryKey: ['client-payment-providers'],
+    queryFn: () => commerceApi.listPaymentProviders(),
+  })
+  const availableProviders = useMemo(() => {
+    if (!providersQuery.data) return fallbackProviders
+    return providersQuery.data.enabled_providers
+  }, [providersQuery.data])
+  const activeProvider: PaymentProvider | null = useMemo(() => {
+    if (availableProviders.length === 0) return null
+    if (availableProviders.includes(provider)) return provider
+    return availableProviders[0] ?? null
+  }, [availableProviders, provider])
 
   const subQuery = useQuery({
     queryKey: ['client-subscription', orgId],
@@ -70,10 +91,13 @@ export function SubscriptionsPanel({
 
   const checkoutMutation = useMutation({
     mutationFn: (planId: string) => {
+      if (!activeProvider) {
+        throw new Error('平台暂未配置可用的在线支付渠道')
+      }
       const returnUrl = `${window.location.origin}/billing?tab=subscriptions`
       return commerceApi.createSubscriptionOrder(orgId, {
         plan_id: planId,
-        provider,
+        provider: activeProvider,
         return_url: returnUrl,
         cancel_url: returnUrl,
       })
@@ -122,10 +146,24 @@ export function SubscriptionsPanel({
                       </span>
                     </div>
                   </div>
-                  <StatusBadge
-                    domain='subscriptionStatus'
-                    value={subscription.status}
-                  />
+                  <div className='flex items-center gap-2'>
+                    <StatusBadge
+                      domain='subscriptionStatus'
+                      value={subscription.status}
+                    />
+                    {canManageBilling &&
+                      (subscription.status === 'ACTIVE' ||
+                        subscription.status === 'PAST_DUE') && (
+                        <Button
+                          type='button'
+                          size='sm'
+                          variant='destructive'
+                          onClick={() => setConfirmCancel(true)}
+                        >
+                          <Ban className='size-3.5' /> 取消订阅
+                        </Button>
+                      )}
+                  </div>
                 </div>
                 <div className='space-y-1.5'>
                   <div className='flex items-center justify-between text-xs'>
@@ -181,20 +219,20 @@ export function SubscriptionsPanel({
         title={`可用订阅套餐（${currency}）`}
         description='仅展示与当前组织结算币种一致的订阅计划。'
         actions={
-          canManageBilling ? (
+          canManageBilling && availableProviders.length > 0 ? (
             <div className='flex items-center gap-2'>
               <Label htmlFor='sub-provider' className='text-xs'>
                 支付渠道
               </Label>
               <Select
-                value={provider}
+                value={activeProvider ?? ''}
                 onValueChange={(value) => setProvider(value as PaymentProvider)}
               >
                 <SelectTrigger id='sub-provider' className='h-8 w-36 text-xs'>
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
-                  {providers.map((item) => (
+                  {availableProviders.map((item) => (
                     <SelectItem key={item} value={item}>
                       {statusLabel('paymentProvider', item)}
                     </SelectItem>
@@ -205,6 +243,14 @@ export function SubscriptionsPanel({
           ) : undefined
         }
       >
+        {providersQuery.isSuccess && availableProviders.length === 0 && (
+          <Alert className='mb-4'>
+            <AlertTitle>平台暂未配置在线支付渠道</AlertTitle>
+            <AlertDescription>
+              当前无法通过在线收银台开通新订阅，请联系平台管理员配置支付渠道。
+            </AlertDescription>
+          </Alert>
+        )}
         {checkoutMutation.isError && (
           <div className='mb-4'>
             <ErrorAlert error={checkoutMutation.error} write />
@@ -304,6 +350,7 @@ export function SubscriptionsPanel({
                           variant={isCurrent ? 'secondary' : 'default'}
                           disabled={
                             !canManageBilling ||
+                            !activeProvider ||
                             isCurrent ||
                             checkoutMutation.isPending
                           }
@@ -325,6 +372,27 @@ export function SubscriptionsPanel({
           }}
         </QueryContent>
       </SectionCard>
+
+      {confirmCancel && (
+        <ConfirmAction
+          title='取消当前订阅'
+          description='确认立即取消当前组织的生效订阅吗？取消后本周期剩余订阅额度将立即清零（不再续期），已有的现金余额与赠金不受影响。'
+          confirmText='确认取消订阅'
+          destructive
+          successText='订阅已取消，剩余周期额度已回收'
+          refresh={[
+            'client-subscription',
+            'client-wallet',
+            'client-transactions',
+          ]}
+          onConfirm={() =>
+            commerceApi.cancelSubscription(orgId, {
+              reason: 'client_self_cancel',
+            })
+          }
+          onClose={() => setConfirmCancel(false)}
+        />
+      )}
     </div>
   )
 }

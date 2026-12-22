@@ -151,6 +151,7 @@ export async function createCompatibilityHarness(suiteName: string) {
   let orgSeq = 0;
 
   async function seedOrg(opts?: {
+    kind?: "PERSONAL" | "TEAM";
     currency?: SettlementCurrency;
     topupAtoms?: bigint;
     spendLimitAtoms?: bigint;
@@ -158,6 +159,7 @@ export async function createCompatibilityHarness(suiteName: string) {
     allowedModels?: readonly string[];
   }): Promise<SeededOrg> {
     const n = ++orgSeq;
+    const kind = opts?.kind ?? "PERSONAL";
     const currency = opts?.currency ?? "USD";
     const topupAtoms = opts?.topupAtoms ?? 50_000_000_000n;
     const orgId = fastUuidV7();
@@ -166,8 +168,8 @@ export async function createCompatibilityHarness(suiteName: string) {
     const keyHash = verifier(rawKey, KEY_PEPPER);
 
     await db`
-      INSERT INTO public.organizations (id, slug, name, settlement_currency, referral_code)
-      VALUES (${orgId}::uuid, ${`org-${safeName}-${n}`}, ${`Org ${n}`}, ${currency}, ${`ref-${n}-${orgId.slice(-6)}`})
+      INSERT INTO public.organizations (id, slug, name, kind, settlement_currency, referral_code)
+      VALUES (${orgId}::uuid, ${`org-${safeName}-${n}`}, ${`Org ${n}`}, ${kind}, ${currency}, ${`ref-${n}-${orgId.slice(-6)}`})
     `;
     await db`
       INSERT INTO public.wallets (organization_id, currency)

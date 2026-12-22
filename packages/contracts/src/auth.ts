@@ -71,6 +71,14 @@ export const passwordResetConfirmInputSchema = z
 
 export type PasswordResetConfirmInput = z.infer<typeof passwordResetConfirmInputSchema>;
 
+export const emailVerifyConfirmInputSchema = z
+  .object({
+    token: z.string().trim().min(16).max(256),
+  })
+  .strict();
+
+export type EmailVerifyConfirmInput = z.infer<typeof emailVerifyConfirmInputSchema>;
+
 export const oauthStartQuerySchema = z
   .object({
     return_to: safeReturnToSchema.optional(),

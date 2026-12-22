@@ -1,9 +1,6 @@
 import type { Dimension } from "@gateway/ai/values";
 import {
-  asyncTaskOperationSchema,
-  asyncTaskStatusSchema,
   currencySchema,
-  customerAsyncTaskResult,
   GatewayError,
   type InferenceLogAttemptContract,
   type PricingSpecContract,
@@ -19,6 +16,7 @@ import type { ConsoleDeps, ConsoleEnv } from "../deps.ts";
 import { parseJsonField, parseQuery, requireUuid, TS_ISO_FMT } from "../http.ts";
 import type { ActiveFxRow } from "../pricing-compiler.ts";
 import { createSessionMiddleware } from "../security.ts";
+import { registerClientAsyncTaskRoutes } from "./client-async-tasks.ts";
 import { buildMarketplaceDisplayRates, normalizeModelCapabilities } from "./client-billing.ts";
 import { requireOrgMember } from "./client-orgs.ts";
 
@@ -47,20 +45,6 @@ const clientRequestLogsQuerySchema = z
       message: "before_started_at and before_id must be provided together",
     },
   );
-
-const clientAsyncTasksQuerySchema = z
-  .object({
-    status: asyncTaskStatusSchema.optional(),
-    operation: asyncTaskOperationSchema.optional(),
-    model_public_id: z.string().trim().min(1).max(150).optional(),
-    limit: z.coerce.number().int().min(1).max(200).default(50),
-    before_created_at: z.iso.datetime({ offset: true }).optional(),
-    before_id: z.uuid().optional(),
-  })
-  .strict()
-  .refine((q) => (q.before_created_at === undefined) === (q.before_id === undefined), {
-    message: "before_created_at and before_id must be provided together",
-  });
 
 type EndpointRouteRow = {
   route_id: string;
@@ -100,25 +84,6 @@ type RawClientRequestLogRow = {
   app_title: string | null;
   tags: string[] | null;
   attempts: InferenceLogAttemptContract[] | string;
-};
-
-type RawClientAsyncTaskRow = {
-  id: string;
-  request_id: string;
-  charge_id: string | null;
-  organization_id: string;
-  api_key_id: string | null;
-  model_public_id: string;
-  operation: "videos" | "batches";
-  status: "QUEUED" | "PROCESSING" | "SUCCEEDED" | "FAILED" | "CANCELLED";
-  user_cancelled: boolean;
-  failure_category: string | null;
-  refund_eligibility: string;
-  refund_tx_id: string | null;
-  result_json: Record<string, unknown> | string | null;
-  created_at: string;
-  updated_at: string;
-  completed_at: string | null;
 };
 
 function sanitizeClientAttempts(raw: InferenceLogAttemptContract[] | string) {
@@ -521,85 +486,5 @@ export function registerClientObservabilityRoutes(app: Hono<ConsoleEnv>, deps: C
     });
   });
 
-  app.get("/api/v1/orgs/:orgId/async-tasks", requireClient, async (c) => {
-    const auth = c.get("auth")!;
-    const orgId = requireUuid(c.req.param("orgId"), "orgId");
-    const actor = await requireOrgMember(deps.db, orgId, auth.user.id);
-    const memberFilter = actor.role === "MEMBER" ? auth.user.id : null;
-    const query = parseQuery(c, clientAsyncTasksQuerySchema);
-
-    const rows = await deps.db<RawClientAsyncTaskRow[]>`
-      SELECT
-        id,
-        request_id,
-        charge_id,
-        organization_id,
-        api_key_id,
-        model_public_id,
-        operation,
-        status,
-        user_cancelled,
-        failure_category,
-        refund_eligibility,
-        refund_tx_id,
-        result_json,
-        to_char(created_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS created_at,
-        to_char(updated_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS updated_at,
-        to_char(completed_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS completed_at
-      FROM public.async_tasks
-      WHERE organization_id = ${orgId}::uuid
-        AND (
-          ${memberFilter}::uuid IS NULL
-          OR api_key_id IN (
-            SELECT id
-            FROM public.api_keys
-            WHERE organization_id = ${orgId}::uuid
-              AND (member_user_id = ${memberFilter}::uuid OR created_by_user_id = ${memberFilter}::uuid)
-          )
-        )
-        AND (${query.status ?? null}::text IS NULL OR status = ${query.status ?? null}::text)
-        AND (${query.operation ?? null}::text IS NULL OR operation = ${query.operation ?? null}::text)
-        AND (${query.model_public_id ?? null}::text IS NULL OR model_public_id = ${query.model_public_id ?? null}::text)
-        AND (
-          ${query.before_created_at ?? null}::timestamptz IS NULL
-          OR (created_at, id) < (${query.before_created_at ?? null}::timestamptz, ${query.before_id ?? null}::uuid)
-        )
-      ORDER BY created_at DESC, id DESC
-      LIMIT ${query.limit + 1}
-    `;
-
-    const hasMore = rows.length > query.limit;
-    const sliced = rows.slice(0, query.limit);
-    const items = sliced.map((row) => ({
-      id: `task_${row.id}`,
-      request_id: row.request_id,
-      charge_id: row.charge_id,
-      organization_id: row.organization_id,
-      api_key_id: row.api_key_id,
-      model_public_id: row.model_public_id,
-      operation: row.operation,
-      status: row.status,
-      user_cancelled: row.user_cancelled,
-      failure_category: row.failure_category,
-      refund_eligibility: row.refund_eligibility,
-      refund_tx_id: row.refund_tx_id,
-      result_json: customerAsyncTaskResult(
-        row.status,
-        row.result_json === null || row.result_json === undefined
-          ? null
-          : parseJsonField<Record<string, unknown> | null>(row.result_json, null),
-      ),
-      created_at: row.created_at,
-      updated_at: row.updated_at,
-      completed_at: row.completed_at,
-    }));
-    const lastRaw = sliced.at(-1);
-    return c.json({
-      items,
-      next_cursor:
-        hasMore && lastRaw
-          ? { before_created_at: lastRaw.created_at, before_id: lastRaw.id }
-          : null,
-    });
-  });
+  registerClientAsyncTaskRoutes(app, deps);
 }

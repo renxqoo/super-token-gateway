@@ -409,6 +409,19 @@ export type CancelOrExpireSubscriptionInput = R<
 };
 export type AdminAdjustWalletInput = R<"organizationId" | "reason" | "idempotencyKey", string> &
   PR<"actorUserId" | "ip", NU<string>> & { cashDeltaAtoms: bigint };
+export type RevokeWalletGrantInput = R<
+  "organizationId" | "grantId" | "reason" | "idempotencyKey",
+  string
+> &
+  PR<"actorUserId" | "ip", NU<string>>;
+export type RevokeWalletGrantResult = {
+  applied: boolean;
+  grantId: string;
+  transactionId: string;
+  auditLogId: string | null;
+  revokedAtoms: bigint;
+  snapshot: HydratedOrgBalance;
+};
 export type RefundUsageChargeInput = R<"chargeId" | "reason" | "idempotencyKey", string> &
   PR<"actorUserId" | "ip", NU<string>> & { amountAtoms: bigint };
 export type RefundOrChargebackOrderInput = R<"paymentOrderId" | "externalRefundId", string> & {

@@ -65,6 +65,8 @@ export const organizationSchema = z
     customer_group_id: z.string().max(64).nullable().optional(),
     referral_code: z.string().min(1).max(64),
     referred_by_org_id: z.uuid().nullable(),
+    referred_by_org_name: z.string().max(120).nullable().optional(),
+    referred_by_org_slug: z.string().max(64).nullable().optional(),
     min_balance_atoms: signedAtomsSchema,
     max_concurrency: z.number().int().min(1),
     disabled: z.boolean(),

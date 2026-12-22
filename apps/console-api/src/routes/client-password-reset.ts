@@ -1,23 +1,95 @@
 import {
+  emailVerifyConfirmInputSchema,
   GatewayError,
   passwordResetConfirmInputSchema,
   passwordResetRequestInputSchema,
 } from "@gateway/contracts";
 import { fastUuidV7 } from "@gateway/db";
+import type { SQL } from "bun";
 import type { Hono } from "hono";
 import type { ConsoleDeps, ConsoleEnv } from "../deps.ts";
 import { getClientIp, parseJsonBody, parseJsonField, writeAuditLog } from "../http.ts";
-import { generateOpaqueToken, hashPassword, hashSessionToken } from "../security.ts";
+import {
+  createSessionMiddleware,
+  generateOpaqueToken,
+  hashPassword,
+  hashSessionToken,
+} from "../security.ts";
 
 const PASSWORD_RESET_TTL_MS = 30 * 60_000;
+const EMAIL_VERIFY_TTL_MS = 24 * 3_600_000;
 
-type ResetMailRow = {
+type TokenMailRow = {
   id: string;
   recipient_email: string;
   payload: Record<string, unknown> | string;
 };
 
+export async function enqueuePasswordResetInTx(
+  tx: SQL,
+  deps: ConsoleDeps,
+  params: {
+    readonly userId: string;
+    readonly email: string;
+    readonly actorUserId: string;
+    readonly action: "auth.password_reset_request" | "user.admin_password_reset";
+    readonly ip: string | null;
+  },
+): Promise<{ readonly mailJobId: string; readonly expiresAt: string }> {
+  const resetToken = generateOpaqueToken(32);
+  const tokenHash = hashSessionToken(resetToken, deps.config.keyPepper);
+  const nowIso = new Date().toISOString();
+  const expiresAt = new Date(Date.now() + PASSWORD_RESET_TTL_MS).toISOString();
+  const clientOrigin = deps.config.clientOrigins[0] ?? "http://127.0.0.1:5174";
+  const resetUrl = `${clientOrigin}/reset-password?token=${encodeURIComponent(resetToken)}`;
+
+  await tx`
+    UPDATE public.mail_jobs
+    SET payload = (payload - 'reset_token' - 'reset_url') || ${tx.json({ used_at: nowIso, superseded: true })}
+    WHERE template = 'PASSWORD_RESET'
+      AND recipient_email = ${params.email}
+      AND payload->>'used_at' IS NULL
+  `;
+
+  const mailJobId = fastUuidV7();
+  await tx`
+    INSERT INTO public.mail_jobs (
+      id, recipient_email, template, subject, payload, status, attempts, next_attempt_at
+    )
+    VALUES (
+      ${mailJobId}::uuid,
+      ${params.email},
+      'PASSWORD_RESET',
+      'Reset your Super Token Gateway password',
+      ${tx.json({
+        user_id: params.userId,
+        token_hash: tokenHash,
+        reset_token: resetToken,
+        reset_url: resetUrl,
+        expires_at: expiresAt,
+        used_at: null,
+      })},
+      'PENDING',
+      0,
+      now()
+    )
+  `;
+
+  await writeAuditLog(tx, {
+    actorUserId: params.actorUserId,
+    action: params.action,
+    targetType: "user",
+    targetId: params.userId,
+    payload: { mail_job_id: mailJobId, expires_at: expiresAt },
+    ip: params.ip,
+  });
+
+  return { mailJobId, expiresAt };
+}
+
 export function registerClientPasswordResetRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDeps): void {
+  const requireClient = createSessionMiddleware(deps.db, deps.config, "client");
+
   app.post("/api/v1/auth/password-reset/request", async (c) => {
     const input = await parseJsonBody(c, passwordResetRequestInputSchema);
     const ip = getClientIp(c);
@@ -30,52 +102,12 @@ export function registerClientPasswordResetRoutes(app: Hono<ConsoleEnv>, deps: C
       return c.json({ accepted: true }, 202);
     }
 
-    const resetToken = generateOpaqueToken(32);
-    const tokenHash = hashSessionToken(resetToken, deps.config.keyPepper);
-    const nowIso = new Date().toISOString();
-    const expiresAt = new Date(Date.now() + PASSWORD_RESET_TTL_MS).toISOString();
-    const clientOrigin = deps.config.clientOrigins[0] ?? "http://127.0.0.1:5174";
-    const resetUrl = `${clientOrigin}/reset-password?token=${encodeURIComponent(resetToken)}`;
-
     await deps.db.begin("isolation level read committed", async (tx) => {
-      await tx`
-        UPDATE public.mail_jobs
-        SET payload = (payload - 'reset_token' - 'reset_url') || ${tx.json({ used_at: nowIso, superseded: true })}
-        WHERE template = 'PASSWORD_RESET'
-          AND recipient_email = ${user.email}
-          AND payload->>'used_at' IS NULL
-      `;
-
-      const mailId = fastUuidV7();
-      await tx`
-        INSERT INTO public.mail_jobs (
-          id, recipient_email, template, subject, payload, status, attempts, next_attempt_at
-        )
-        VALUES (
-          ${mailId}::uuid,
-          ${user.email},
-          'PASSWORD_RESET',
-          'Reset your Super Token Gateway password',
-          ${tx.json({
-            user_id: user.id,
-            token_hash: tokenHash,
-            reset_token: resetToken,
-            reset_url: resetUrl,
-            expires_at: expiresAt,
-            used_at: null,
-          })},
-          'PENDING',
-          0,
-          now()
-        )
-      `;
-
-      await writeAuditLog(tx, {
+      await enqueuePasswordResetInTx(tx, deps, {
+        userId: user.id,
+        email: user.email,
         actorUserId: user.id,
         action: "auth.password_reset_request",
-        targetType: "user",
-        targetId: user.id,
-        payload: { mail_job_id: mailId, expires_at: expiresAt },
         ip,
       });
     });
@@ -92,7 +124,7 @@ export function registerClientPasswordResetRoutes(app: Hono<ConsoleEnv>, deps: C
     const nowIso = new Date(nowMs).toISOString();
 
     await deps.db.begin("isolation level read committed", async (tx) => {
-      const [mailRow] = await tx<ResetMailRow[]>`
+      const [mailRow] = await tx<TokenMailRow[]>`
         SELECT id, recipient_email, payload
         FROM public.mail_jobs
         WHERE template = 'PASSWORD_RESET'
@@ -169,5 +201,167 @@ export function registerClientPasswordResetRoutes(app: Hono<ConsoleEnv>, deps: C
     });
 
     return c.json({ reset: true });
+  });
+
+  app.post("/api/v1/auth/verify-email/request", requireClient, async (c) => {
+    const auth = c.get("auth")!;
+    const ip = getClientIp(c);
+    const verifyToken = generateOpaqueToken(32);
+    const tokenHash = hashSessionToken(verifyToken, deps.config.keyPepper);
+    const nowIso = new Date().toISOString();
+    const expiresAt = new Date(Date.now() + EMAIL_VERIFY_TTL_MS).toISOString();
+    const clientOrigin = deps.config.clientOrigins[0] ?? "http://127.0.0.1:5174";
+    const verifyUrl = `${clientOrigin}/verify-email?token=${encodeURIComponent(verifyToken)}`;
+
+    const result = await deps.db.begin("isolation level read committed", async (tx) => {
+      const [user] = await tx<{ id: string; email: string; email_verified: boolean }[]>`
+        SELECT id, email, email_verified
+        FROM public.users
+        WHERE id = ${auth.user.id}::uuid
+        FOR UPDATE
+      `;
+      if (!user) {
+        throw new GatewayError(404, "user_not_found", "User not found");
+      }
+      if (user.email_verified) {
+        throw new GatewayError(409, "email_already_verified", "Email is already verified");
+      }
+
+      await tx`
+        UPDATE public.mail_jobs
+        SET payload = (payload - 'verify_token' - 'verify_url') || ${tx.json({ used_at: nowIso, superseded: true })}
+        WHERE template = 'ALERT'
+          AND payload->>'kind' = 'EMAIL_VERIFY'
+          AND recipient_email = ${user.email}
+          AND payload->>'used_at' IS NULL
+      `;
+
+      const mailJobId = fastUuidV7();
+      await tx`
+        INSERT INTO public.mail_jobs (
+          id, recipient_email, template, subject, payload, status, attempts, next_attempt_at
+        )
+        VALUES (
+          ${mailJobId}::uuid,
+          ${user.email},
+          'ALERT',
+          'Verify your Super Token Gateway email',
+          ${tx.json({
+            kind: "EMAIL_VERIFY",
+            user_id: user.id,
+            token_hash: tokenHash,
+            verify_token: verifyToken,
+            verify_url: verifyUrl,
+            expires_at: expiresAt,
+            used_at: null,
+          })},
+          'PENDING',
+          0,
+          now()
+        )
+      `;
+
+      await writeAuditLog(tx, {
+        actorUserId: user.id,
+        action: "auth.email_verify_request",
+        targetType: "user",
+        targetId: user.id,
+        payload: { mail_job_id: mailJobId, expires_at: expiresAt },
+        ip,
+      });
+
+      return { mailJobId, expiresAt };
+    });
+
+    return c.json(
+      {
+        accepted: true,
+        mail_job_id: result.mailJobId,
+        expires_at: result.expiresAt,
+      },
+      202,
+    );
+  });
+
+  app.post("/api/v1/auth/verify-email/confirm", async (c) => {
+    const input = await parseJsonBody(c, emailVerifyConfirmInputSchema);
+    const tokenHash = hashSessionToken(input.token, deps.config.keyPepper);
+    const ip = getClientIp(c);
+    const nowMs = Date.now();
+    const nowIso = new Date(nowMs).toISOString();
+
+    const verifiedUserId = await deps.db.begin("isolation level read committed", async (tx) => {
+      const [mailRow] = await tx<TokenMailRow[]>`
+        SELECT id, recipient_email, payload
+        FROM public.mail_jobs
+        WHERE template = 'ALERT'
+          AND payload->>'kind' = 'EMAIL_VERIFY'
+          AND payload->>'token_hash' = ${tokenHash}
+        ORDER BY created_at DESC
+        LIMIT 1
+        FOR UPDATE
+      `;
+      if (!mailRow) {
+        throw new GatewayError(400, "invalid_verify_token", "Email verification token is invalid");
+      }
+      const payload = parseJsonField<Record<string, unknown>>(mailRow.payload, {});
+      if (payload.used_at !== null && payload.used_at !== undefined) {
+        throw new GatewayError(
+          400,
+          "invalid_verify_token",
+          "Email verification token has already been used",
+        );
+      }
+      const expiresAtMs =
+        typeof payload.expires_at === "string" ? Date.parse(payload.expires_at) : Number.NaN;
+      if (!Number.isFinite(expiresAtMs) || expiresAtMs <= nowMs) {
+        throw new GatewayError(400, "verify_token_expired", "Email verification token has expired");
+      }
+      const userId = typeof payload.user_id === "string" ? payload.user_id : "";
+      if (!userId) {
+        throw new GatewayError(400, "invalid_verify_token", "Email verification token is invalid");
+      }
+
+      const [user] = await tx<{ id: string; disabled: boolean }[]>`
+        SELECT id, disabled
+        FROM public.users
+        WHERE id = ${userId}::uuid
+        FOR UPDATE
+      `;
+      if (!user) {
+        throw new GatewayError(400, "invalid_verify_token", "Email verification token is invalid");
+      }
+      if (user.disabled) {
+        throw new GatewayError(403, "account_disabled", "User account is disabled");
+      }
+
+      await tx`
+        UPDATE public.users
+        SET email_verified = true
+        WHERE id = ${user.id}::uuid
+      `;
+
+      await tx`
+        UPDATE public.mail_jobs
+        SET payload = (payload - 'verify_token' - 'verify_url') || ${tx.json({ used_at: nowIso })}
+        WHERE template = 'ALERT'
+          AND payload->>'kind' = 'EMAIL_VERIFY'
+          AND recipient_email = ${mailRow.recipient_email}
+          AND (id = ${mailRow.id}::uuid OR payload->>'used_at' IS NULL)
+      `;
+
+      await writeAuditLog(tx, {
+        actorUserId: user.id,
+        action: "auth.email_verify_confirm",
+        targetType: "user",
+        targetId: user.id,
+        payload: { mail_job_id: mailRow.id },
+        ip,
+      });
+
+      return user.id;
+    });
+
+    return c.json({ verified: true, user_id: verifiedUserId });
   });
 }

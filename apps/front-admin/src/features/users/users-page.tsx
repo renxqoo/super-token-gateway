@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { opsApi } from '@/api'
-import { Pencil, ShieldAlert } from 'lucide-react'
+import { Eye, Pencil, ShieldAlert } from 'lucide-react'
 import { toast } from 'sonner'
 import { useAuthStore, type AdminUser } from '@/stores/auth-store'
 import { describeError } from '@/lib/api-error'
@@ -38,6 +38,7 @@ import { CopyableText } from '@/components/display/copyable-text'
 import { StatusBadge } from '@/components/display/status-badge'
 import { PageLayout } from '@/components/page/page-layout'
 import { QueryContent } from '@/components/page/query-content'
+import { UserDetailSheet } from './user-detail-sheet'
 
 function EditUserDialog({
   user,
@@ -141,6 +142,7 @@ export function UsersPage() {
   const queryClient = useQueryClient()
   const currentUserId = useAuthStore((state) => state.session?.user.id)
   const [emailQuery, setEmailQuery] = useState('')
+  const [inspecting, setInspecting] = useState<AdminUser | null>(null)
   const [editing, setEditing] = useState<AdminUser | null>(null)
   const [toggling, setToggling] = useState<AdminUser | null>(null)
 
@@ -238,6 +240,14 @@ export function UsersPage() {
                           <div className='inline-flex items-center gap-1'>
                             <Button
                               type='button'
+                              size='sm'
+                              variant='outline'
+                              onClick={() => setInspecting(user)}
+                            >
+                              <Eye className='size-3.5' /> 详情
+                            </Button>
+                            <Button
+                              type='button'
                               size='icon'
                               variant='ghost'
                               aria-label={`编辑用户 ${user.email}`}
@@ -277,6 +287,8 @@ export function UsersPage() {
           onClose={() => setEditing(null)}
         />
       )}
+
+      <UserDetailSheet user={inspecting} onClose={() => setInspecting(null)} />
 
       <ConfirmDialog
         open={Boolean(toggling)}

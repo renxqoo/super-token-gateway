@@ -53,8 +53,9 @@ import {
 } from '@/components/ui/table'
 import { Amount } from '@/components/display/amount'
 import { StatusBadge } from '@/components/display/status-badge'
-import { PageLayout } from '@/components/page/page-layout'
 import { QueryContent } from '@/components/page/query-content'
+import { TabbedPageLayout } from '@/components/page/tabbed-page-layout'
+import { SubscriptionsTab } from './subscriptions-tab'
 
 function PlanDialog({
   open,
@@ -343,131 +344,153 @@ export function PlansPage() {
   })
 
   return (
-    <PageLayout
-      title='订阅套餐管理'
-      description='配置多币种周期订阅套餐、额度重置规则及 Stripe 映射。'
-      actions={
-        <Button
-          onClick={() => {
-            setEditing(null)
-            setDialogOpen(true)
-          }}
-        >
-          <Plus className='size-4' /> 新建套餐
-        </Button>
-      }
-    >
-      <QueryContent query={plansQuery}>
-        {({ items }) =>
-          items.length === 0 ? (
-            <div className='rounded-lg border border-dashed p-8 text-center text-sm text-muted-foreground'>
-              暂无订阅套餐，点击右上角「新建套餐」创建。
-            </div>
-          ) : (
-            <div className='overflow-x-auto rounded-md border'>
-              <Table>
-                <TableHeader>
-                  <TableRow>
-                    <TableHead>名称 / 编码</TableHead>
-                    <TableHead>币种 / 周期</TableHead>
-                    <TableHead>法币售价</TableHead>
-                    <TableHead>周期额度 / 重置</TableHead>
-                    <TableHead>Stripe Price</TableHead>
-                    <TableHead>状态</TableHead>
-                    <TableHead className='text-right'>操作</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {items.map((plan) => (
-                    <TableRow key={plan.id}>
-                      <TableCell>
-                        <div className='font-medium'>{plan.name}</div>
-                        <div className='font-mono text-xs text-muted-foreground'>
-                          {plan.code}
-                        </div>
-                      </TableCell>
-                      <TableCell>
-                        <div className='flex flex-wrap gap-1'>
-                          <StatusBadge
-                            domain='currency'
-                            value={plan.currency}
-                          />
-                          <StatusBadge
-                            domain='planCycle'
-                            value={plan.billing_cycle}
-                          />
-                        </div>
-                      </TableCell>
-                      <TableCell className='font-medium tabular-nums'>
-                        {formatFiatCents(
-                          plan.price_fiat_cents,
-                          plan.price_fiat_currency,
-                          registry
-                        )}
-                      </TableCell>
-                      <TableCell className='space-y-1'>
-                        <div>
-                          <Amount
-                            atoms={plan.allowance_atoms}
-                            currency={plan.currency}
-                            registry={registry}
-                          />
-                        </div>
-                        <StatusBadge
-                          domain='resetInterval'
-                          value={plan.reset_interval}
-                        />
-                      </TableCell>
-                      <TableCell className='font-mono text-xs'>
-                        {plan.stripe_price_id ? (
-                          <Badge
-                            variant='outline'
-                            className='font-mono text-xs'
-                          >
-                            {plan.stripe_price_id}
-                          </Badge>
-                        ) : (
-                          <span className='text-muted-foreground'>—</span>
-                        )}
-                      </TableCell>
-                      <TableCell>
-                        <div className='flex items-center gap-2'>
-                          <Switch
-                            aria-label={`切换套餐 ${plan.name} 启用状态`}
-                            checked={plan.enabled}
-                            disabled={toggleMutation.isPending}
-                            onCheckedChange={(checked) =>
-                              toggleMutation.mutate({
-                                id: plan.id,
-                                enabled: checked,
-                              })
-                            }
-                          />
-                          <StatusBadge domain='enabled' value={plan.enabled} />
-                        </div>
-                      </TableCell>
-                      <TableCell className='text-right'>
-                        <Button
-                          type='button'
-                          size='icon'
-                          variant='ghost'
-                          aria-label={`编辑套餐 ${plan.name}`}
-                          onClick={() => {
-                            setEditing(plan)
-                            setDialogOpen(true)
-                          }}
-                        >
-                          <Pencil className='size-4' />
-                        </Button>
-                      </TableCell>
-                    </TableRow>
-                  ))}
-                </TableBody>
-              </Table>
-            </div>
-          )
-        }
-      </QueryContent>
+    <>
+      <TabbedPageLayout
+        title='订阅套餐与租户订阅'
+        description='配置多币种周期订阅套餐、额度重置规则，并查看或强制取消租户生效中的订阅。'
+        defaultTab='plans'
+        tabs={[
+          {
+            value: 'plans',
+            label: '订阅套餐',
+            content: (
+              <div className='space-y-4'>
+                <div className='flex justify-end'>
+                  <Button
+                    onClick={() => {
+                      setEditing(null)
+                      setDialogOpen(true)
+                    }}
+                  >
+                    <Plus className='size-4' /> 新建套餐
+                  </Button>
+                </div>
+                <QueryContent query={plansQuery}>
+                  {({ items }) =>
+                    items.length === 0 ? (
+                      <div className='rounded-lg border border-dashed p-8 text-center text-sm text-muted-foreground'>
+                        暂无订阅套餐，点击右上角「新建套餐」创建。
+                      </div>
+                    ) : (
+                      <div className='overflow-x-auto rounded-md border'>
+                        <Table>
+                          <TableHeader>
+                            <TableRow>
+                              <TableHead>名称 / 编码</TableHead>
+                              <TableHead>币种 / 周期</TableHead>
+                              <TableHead>法币售价</TableHead>
+                              <TableHead>周期额度 / 重置</TableHead>
+                              <TableHead>Stripe Price</TableHead>
+                              <TableHead>状态</TableHead>
+                              <TableHead className='text-right'>操作</TableHead>
+                            </TableRow>
+                          </TableHeader>
+                          <TableBody>
+                            {items.map((plan) => (
+                              <TableRow key={plan.id}>
+                                <TableCell>
+                                  <div className='font-medium'>{plan.name}</div>
+                                  <div className='font-mono text-xs text-muted-foreground'>
+                                    {plan.code}
+                                  </div>
+                                </TableCell>
+                                <TableCell>
+                                  <div className='flex flex-wrap gap-1'>
+                                    <StatusBadge
+                                      domain='currency'
+                                      value={plan.currency}
+                                    />
+                                    <StatusBadge
+                                      domain='planCycle'
+                                      value={plan.billing_cycle}
+                                    />
+                                  </div>
+                                </TableCell>
+                                <TableCell className='font-medium tabular-nums'>
+                                  {formatFiatCents(
+                                    plan.price_fiat_cents,
+                                    plan.price_fiat_currency,
+                                    registry
+                                  )}
+                                </TableCell>
+                                <TableCell className='space-y-1'>
+                                  <div>
+                                    <Amount
+                                      atoms={plan.allowance_atoms}
+                                      currency={plan.currency}
+                                      registry={registry}
+                                    />
+                                  </div>
+                                  <StatusBadge
+                                    domain='resetInterval'
+                                    value={plan.reset_interval}
+                                  />
+                                </TableCell>
+                                <TableCell className='font-mono text-xs'>
+                                  {plan.stripe_price_id ? (
+                                    <Badge
+                                      variant='outline'
+                                      className='font-mono text-xs'
+                                    >
+                                      {plan.stripe_price_id}
+                                    </Badge>
+                                  ) : (
+                                    <span className='text-muted-foreground'>
+                                      —
+                                    </span>
+                                  )}
+                                </TableCell>
+                                <TableCell>
+                                  <div className='flex items-center gap-2'>
+                                    <Switch
+                                      aria-label={`切换套餐 ${plan.name} 启用状态`}
+                                      checked={plan.enabled}
+                                      disabled={toggleMutation.isPending}
+                                      onCheckedChange={(checked) =>
+                                        toggleMutation.mutate({
+                                          id: plan.id,
+                                          enabled: checked,
+                                        })
+                                      }
+                                    />
+                                    <StatusBadge
+                                      domain='enabled'
+                                      value={plan.enabled}
+                                    />
+                                  </div>
+                                </TableCell>
+                                <TableCell className='text-right'>
+                                  <Button
+                                    type='button'
+                                    size='icon'
+                                    variant='ghost'
+                                    aria-label={`编辑套餐 ${plan.name}`}
+                                    onClick={() => {
+                                      setEditing(plan)
+                                      setDialogOpen(true)
+                                    }}
+                                  >
+                                    <Pencil className='size-4' />
+                                  </Button>
+                                </TableCell>
+                              </TableRow>
+                            ))}
+                          </TableBody>
+                        </Table>
+                      </div>
+                    )
+                  }
+                </QueryContent>
+              </div>
+            ),
+          },
+          {
+            value: 'subscriptions',
+            label: '租户订阅',
+            content: <SubscriptionsTab />,
+          },
+        ]}
+      />
 
       {dialogOpen && (
         <PlanDialog
@@ -477,6 +500,6 @@ export function PlansPage() {
           plan={editing}
         />
       )}
-    </PageLayout>
+    </>
   )
 }

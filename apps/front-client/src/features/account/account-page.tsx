@@ -38,6 +38,7 @@ import { PageLayout } from '@/components/page/page-layout'
 import { QueryContent } from '@/components/page/query-content'
 import { SectionCard } from '@/components/page/section-card'
 import { DataGrid } from '@/components/resource-table'
+import { EmailVerificationCard } from './email-verification-card'
 
 const profileSecuritySchema = z
   .object({
@@ -384,6 +385,10 @@ export function AccountPage() {
                 />
               </SectionCard>
             </div>
+
+            {!user.email_verified && (
+              <EmailVerificationCard email={user.email} />
+            )}
 
             <SectionCard
               title='修改个人资料与密码'

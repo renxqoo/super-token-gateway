@@ -119,14 +119,42 @@ export type ReferralSummaryResponse = {
   rewards: ReferralReward[]
 }
 
+export type PaymentProviderCapability = {
+  id: PaymentProvider
+  name: string
+  enabled: boolean
+  supported_fiat_currencies: string[]
+}
+
+export type PaymentProvidersResponse = {
+  providers: PaymentProviderCapability[]
+  enabled_providers: PaymentProvider[]
+}
+
+export type CancelSubscriptionResult = {
+  subscription_id: string
+  status: 'CANCELLED'
+  expired_atoms: string
+  transaction_id: string
+  balance_version: string
+  available_atoms: string
+}
+
 const orgBase = (orgId: string) => `/orgs/${segment(orgId)}`
 
 export const commerceApi = {
+  listPaymentProviders: () =>
+    http.get<PaymentProvidersResponse>('/payments/providers'),
   listPlans: (query?: { currency?: SettlementCurrency }) =>
     http.get<{ items: PlanRecord[] }>('/plans', query),
   getSubscription: (orgId: string) =>
     http.get<{ subscription: SubscriptionRecord | null }>(
       `${orgBase(orgId)}/subscription`
+    ),
+  cancelSubscription: (orgId: string, body?: { reason?: string }) =>
+    http.post<CancelSubscriptionResult>(
+      `${orgBase(orgId)}/subscription/cancel`,
+      body ?? {}
     ),
   createTopupOrder: (
     orgId: string,

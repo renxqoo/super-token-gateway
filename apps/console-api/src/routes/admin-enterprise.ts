@@ -108,6 +108,8 @@ function sanitizeMailPayload(raw: Record<string, unknown>): Record<string, unkno
       k === "invite_token" ||
       k === "reset_token" ||
       k === "reset_url" ||
+      k === "verify_token" ||
+      k === "verify_url" ||
       k === "token_hash" ||
       k === "token"
     ) {
@@ -196,20 +198,23 @@ export function registerAdminEnterpriseRoutes(app: Hono<ConsoleEnv>, deps: Conso
     const orgId = requireUuid(c.req.param("orgId"), "orgId");
     const [orgRow] = await deps.db<OrganizationView[]>`
       SELECT
-        id,
-        name,
-        slug,
-        kind,
-        settlement_currency,
-        customer_group_id,
-        referral_code,
-        referred_by_org_id,
-        min_balance_atoms::text,
-        max_concurrency,
-        disabled,
-        to_char(created_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS created_at
-      FROM public.organizations
-      WHERE id = ${orgId}::uuid
+        o.id,
+        o.name,
+        o.slug,
+        o.kind,
+        o.settlement_currency,
+        o.customer_group_id,
+        o.referral_code,
+        o.referred_by_org_id,
+        ref.name AS referred_by_org_name,
+        ref.slug AS referred_by_org_slug,
+        o.min_balance_atoms::text,
+        o.max_concurrency,
+        o.disabled,
+        to_char(o.created_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS created_at
+      FROM public.organizations o
+      LEFT JOIN public.organizations ref ON ref.id = o.referred_by_org_id
+      WHERE o.id = ${orgId}::uuid
     `;
     if (!orgRow) throw new GatewayError(404, "organization_not_found", "Organization not found");
 

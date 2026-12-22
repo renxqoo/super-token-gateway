@@ -23,6 +23,7 @@ import { DetailList } from '@/components/display/detail-list'
 import { DetailSheet } from '@/components/display/detail-sheet'
 import { JsonView } from '@/components/display/json-view'
 import { StatusBadge } from '@/components/display/status-badge'
+import { ConfirmAction } from '@/components/form'
 import { DataGrid } from '@/components/resource-table'
 
 export function AsyncTasksPanel({ orgId }: { orgId: string }) {
@@ -34,6 +35,9 @@ export function AsyncTasksPanel({ orgId }: { orgId: string }) {
   >('ALL')
   const [modelFilter, setModelFilter] = useState('ALL')
   const [selectedTask, setSelectedTask] = useState<ClientAsyncTask | null>(null)
+  const [cancellingTask, setCancellingTask] = useState<ClientAsyncTask | null>(
+    null
+  )
 
   const modelsQuery = useQuery({
     queryKey: ['client-models'],
@@ -130,15 +134,32 @@ export function AsyncTasksPanel({ orgId }: { orgId: string }) {
     },
     {
       id: 'detail',
-      cell: ({ row }) => (
-        <Button
-          size='sm'
-          variant='ghost'
-          onClick={() => setSelectedTask(row.original)}
-        >
-          详情
-        </Button>
-      ),
+      header: '操作',
+      cell: ({ row }) => {
+        const cancellable =
+          row.original.status === 'QUEUED' ||
+          row.original.status === 'PROCESSING'
+        return (
+          <div className='flex items-center gap-1'>
+            <Button
+              size='sm'
+              variant='ghost'
+              onClick={() => setSelectedTask(row.original)}
+            >
+              详情
+            </Button>
+            {cancellable && (
+              <Button
+                size='sm'
+                variant='destructive'
+                onClick={() => setCancellingTask(row.original)}
+              >
+                取消任务
+              </Button>
+            )}
+          </div>
+        )
+      },
     },
   ]
 
@@ -301,6 +322,21 @@ export function AsyncTasksPanel({ orgId }: { orgId: string }) {
             </div>
           )}
         </DetailSheet>
+      )}
+
+      {cancellingTask && (
+        <ConfirmAction
+          title='取消异步任务'
+          description={`确认主动取消异步任务 ${cancellingTask.id} 吗？取消后任务状态将立即标记为 CANCELLED（用户主动取消），根据计费规则不触发自动退款。`}
+          confirmText='确认取消任务'
+          destructive
+          successText='异步任务已取消'
+          refresh={['client-async-tasks']}
+          onConfirm={() =>
+            observabilityApi.cancelAsyncTask(orgId, cancellingTask.id)
+          }
+          onClose={() => setCancellingTask(null)}
+        />
       )}
     </div>
   )

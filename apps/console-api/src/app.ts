@@ -22,6 +22,7 @@ import { registerAdminEnterpriseOpsRoutes } from "./routes/admin-enterprise-ops.
 import { registerAdminEnterpriseRoutes } from "./routes/admin-enterprise.ts";
 import { registerAdminObservabilityRoutes } from "./routes/admin-observability.ts";
 import { registerAdminOnboardingRoutes } from "./routes/admin-onboarding.ts";
+import { registerAdminOpsActionsRoutes } from "./routes/admin-ops-actions.ts";
 import { registerAdminOpsRoutes } from "./routes/admin-ops.ts";
 import { registerAdminPricingRuleRoutes } from "./routes/admin-pricing-rules.ts";
 import { registerAdminPricingRoutes } from "./routes/admin-pricing.ts";
@@ -143,6 +144,7 @@ export function createConsoleApps(options: CreateConsoleAppsOptions): ConsoleApp
   registerAdminUsageMonitorRoutes(adminApp, deps);
   registerAdminEnterpriseRoutes(adminApp, deps);
   registerAdminEnterpriseOpsRoutes(adminApp, deps);
+  registerAdminOpsActionsRoutes(adminApp, deps);
   registerAdminOpsRoutes(adminApp, deps);
   registerAdminPlaygroundRoutes(adminApp, deps);
   adminApp.notFound((c) =>

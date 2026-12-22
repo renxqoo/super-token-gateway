@@ -36,6 +36,12 @@ import {
   SelectValue,
 } from '@/components/ui/select'
 import { Switch } from '@/components/ui/switch'
+import { RoutePolicyFields } from './route-policy-fields'
+import {
+  buildRoutePolicyPayloads,
+  initRoutePolicyState,
+  type RoutePolicyFormState,
+} from './route-policy-helpers'
 
 function OperationCheckboxes({
   selected,
@@ -317,6 +323,9 @@ export function RouteFormDialog({
   )
   const [priority, setPriority] = useState(String(route?.priority ?? 100))
   const [weight, setWeight] = useState(String(route?.weight ?? 100))
+  const [policyState, setPolicyState] = useState<RoutePolicyFormState>(() =>
+    initRoutePolicyState(route?.request_policy, route?.retry_policy)
+  )
   const [enabled, setEnabled] = useState(route?.enabled ?? true)
   const [error, setError] = useState<string | null>(null)
 
@@ -361,10 +370,17 @@ export function RouteFormDialog({
           ),
         }
       }
+      const { requestPolicy, retryPolicy } = buildRoutePolicyPayloads(
+        policyState,
+        route?.request_policy,
+        route?.retry_policy
+      )
       if (route) {
         return catalogApi.updateRoute(route.id, {
           upstream_model_id: upstreamModelId.trim(),
           operations: routeOperations,
+          request_policy: requestPolicy,
+          retry_policy: retryPolicy,
           fallback_subsidy_policy: fallbackSubsidyPolicy,
           priority: prio,
           weight: wt,
@@ -377,6 +393,8 @@ export function RouteFormDialog({
         channel_id: channelId,
         upstream_model_id: upstreamModelId.trim(),
         operations: routeOperations,
+        request_policy: requestPolicy,
+        retry_policy: retryPolicy,
         fallback_subsidy_policy: fallbackSubsidyPolicy,
         priority: prio,
         weight: wt,
@@ -501,6 +519,7 @@ export function RouteFormDialog({
               />
             </div>
           </div>
+          <RoutePolicyFields value={policyState} onChange={setPolicyState} />
           <div className='space-y-3 rounded-md border p-3'>
             <div className='flex items-center justify-between'>
               <div>

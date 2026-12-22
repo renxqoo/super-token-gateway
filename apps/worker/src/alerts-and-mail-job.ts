@@ -160,6 +160,17 @@ function formatMailBody(template: MailJobTemplate, payload: Record<string, unkno
       ...(expiresAt ? [`Expires at (UTC): ${expiresAt}`] : []),
     ].join("\n\n");
   }
+  if (template === "ALERT" && payload.kind === "EMAIL_VERIFY") {
+    const verifyUrl = typeof payload.verify_url === "string" ? payload.verify_url : "";
+    const verifyToken = typeof payload.verify_token === "string" ? payload.verify_token : "";
+    const expiresAt = typeof payload.expires_at === "string" ? payload.expires_at : "";
+    return [
+      "Please verify your email address for Super Token Gateway.",
+      ...(verifyUrl ? [`Verification link: ${verifyUrl}`] : []),
+      ...(verifyToken ? [`Verification token: ${verifyToken}`] : []),
+      ...(expiresAt ? [`Expires at (UTC): ${expiresAt}`] : []),
+    ].join("\n\n");
+  }
   return `${template}\n${JSON.stringify(payload, null, 2)}`;
 }
 
@@ -713,7 +724,7 @@ export async function runAlertsAndMailJob(
             attempts = ${nextAttempts},
             last_error = NULL,
             sent_at = ${nowIso}::timestamptz,
-            payload = payload - 'reset_token' - 'reset_url' - 'invite_token'
+            payload = payload - 'reset_token' - 'reset_url' - 'invite_token' - 'verify_token' - 'verify_url'
           WHERE id = ${job.id}::uuid
         `;
         if (linkedDeliveryId) {

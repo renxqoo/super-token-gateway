@@ -175,4 +175,9 @@ export const observabilityApi = {
       items: ClientAsyncTask[]
       next_cursor: CreatedCursor | null
     }>(`${orgBase(orgId)}/async-tasks`, safeQuery(query)),
+  cancelAsyncTask: (orgId: string, taskId: string) =>
+    http.post<{ task: ClientAsyncTask }>(
+      `${orgBase(orgId)}/async-tasks/${segment(taskId)}/cancel`,
+      {}
+    ),
 }

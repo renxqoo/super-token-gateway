@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { billingApi } from '@/api'
 import { type SettlementCurrency } from '@gateway/kernel'
-import { Gift, Plus, Users } from 'lucide-react'
+import { Ban, Gift, Plus, Users } from 'lucide-react'
 import { toast } from 'sonner'
 import { type CreateRedeemCodeResult, type RedeemCode } from '@/api/billing'
 import { describeError } from '@/lib/api-error'
@@ -43,6 +43,7 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table'
+import { ConfirmDialog } from '@/components/confirm-dialog'
 import { Amount } from '@/components/display/amount'
 import { CopyableText } from '@/components/display/copyable-text'
 import { StatusBadge } from '@/components/display/status-badge'
@@ -196,12 +197,14 @@ function CreateRedeemCodeDialog({
 }
 
 export function GrowthPage() {
+  const queryClient = useQueryClient()
   const { registry } = useCurrencies()
   const [dialogOpen, setDialogOpen] = useState(false)
   const [createdCode, setCreatedCode] = useState<CreateRedeemCodeResult | null>(
     null
   )
   const [claimsTarget, setClaimsTarget] = useState<RedeemCode | null>(null)
+  const [expiringCode, setExpiringCode] = useState<RedeemCode | null>(null)
   const [referrerFilter, setReferrerFilter] = useState('')
 
   const trimmedReferrer = referrerFilter.trim()
@@ -211,6 +214,16 @@ export function GrowthPage() {
   const codesQuery = useQuery({
     queryKey: ['admin-redeem-codes'],
     queryFn: () => billingApi.listRedeemCodes(),
+  })
+
+  const expireMutation = useMutation({
+    mutationFn: (code: RedeemCode) => billingApi.expireRedeemCode(code.id),
+    onSuccess: () => {
+      toast.success('兑换码已立即失效，后续领取将被拒绝')
+      setExpiringCode(null)
+      void queryClient.invalidateQueries({ queryKey: ['admin-redeem-codes'] })
+    },
+    onError: (err) => toast.error(describeError(err).message),
   })
 
   const referralsQuery = useQuery({
@@ -316,14 +329,30 @@ export function GrowthPage() {
                                   {formatDateTime(item.created_at)}
                                 </TableCell>
                                 <TableCell className='text-right'>
-                                  <Button
-                                    type='button'
-                                    size='sm'
-                                    variant='outline'
-                                    onClick={() => setClaimsTarget(item)}
-                                  >
-                                    <Users className='size-3.5' /> 领取明细
-                                  </Button>
+                                  <div className='inline-flex items-center gap-1'>
+                                    <Button
+                                      type='button'
+                                      size='sm'
+                                      variant='outline'
+                                      onClick={() => setClaimsTarget(item)}
+                                    >
+                                      <Users className='size-3.5' /> 领取明细
+                                    </Button>
+                                    {!(
+                                      item.expires_at &&
+                                      Date.parse(item.expires_at) <=
+                                        codesQuery.dataUpdatedAt
+                                    ) && (
+                                      <Button
+                                        type='button'
+                                        size='sm'
+                                        variant='destructive'
+                                        onClick={() => setExpiringCode(item)}
+                                      >
+                                        <Ban className='size-3.5' /> 立即失效
+                                      </Button>
+                                    )}
+                                  </div>
                                 </TableCell>
                               </TableRow>
                             ))}
@@ -431,6 +460,24 @@ export function GrowthPage() {
       <RedeemCodeClaimsDialog
         redeemCode={claimsTarget}
         onClose={() => setClaimsTarget(null)}
+      />
+
+      <ConfirmDialog
+        open={Boolean(expiringCode)}
+        onOpenChange={(open) => !open && setExpiringCode(null)}
+        title='立即失效兑换码'
+        desc={
+          expiringCode
+            ? `确认立即将前缀为「${expiringCode.code_prefix}***」的兑换码设为已过期吗？已发放赠金不受影响，但任何组织将无法再领取此兑换码。`
+            : ''
+        }
+        cancelBtnText='取消'
+        confirmText='确认失效'
+        destructive
+        isLoading={expireMutation.isPending}
+        handleConfirm={() =>
+          expiringCode && expireMutation.mutate(expiringCode)
+        }
       />
     </>
   )

@@ -113,6 +113,18 @@ export function createHttp({ baseURL, onUnauthorized, adapter }: HttpOptions) {
       })
       return response.data
     },
+    async getText(
+      url: string,
+      params?: Record<string, unknown>,
+      config?: AxiosRequestConfig
+    ) {
+      const response = await client.get<string>(url, {
+        ...config,
+        params: compactParams(params),
+        responseType: 'text',
+      })
+      return response.data
+    },
     async post<T>(url: string, body?: unknown, config?: AxiosRequestConfig) {
       return toWriteResult(await client.post<T>(url, body, config))
     },

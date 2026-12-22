@@ -114,6 +114,16 @@ export const authApi = {
     http.post<{ accepted: boolean }>('/auth/password-reset/request', { email }),
   confirmPasswordReset: (body: { token: string; new_password: string }) =>
     http.post<{ reset: boolean }>('/auth/password-reset/confirm', body),
+  requestEmailVerification: () =>
+    http.post<{ accepted: boolean; mail_job_id: string; expires_at: string }>(
+      '/auth/verify-email/request',
+      {}
+    ),
+  confirmEmailVerification: (token: string) =>
+    http.post<{ verified: boolean; user_id: string }>(
+      '/auth/verify-email/confirm',
+      { token }
+    ),
   ensureSession: async (): Promise<ClientSession | null> => {
     const state = useAuthStore.getState()
     if (state.session) return state.session

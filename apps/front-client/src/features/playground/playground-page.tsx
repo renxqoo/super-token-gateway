@@ -34,6 +34,10 @@ import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
 import { PageLayout } from '@/components/page/page-layout'
 import { SectionCard } from '@/components/page/section-card'
+import {
+  PlaygroundPresetsBar,
+  type SavedPlaygroundPreset,
+} from './playground-presets-bar'
 
 type RoutingSuffix = '' | ':floor' | ':nitro' | ':thinking'
 
@@ -149,11 +153,12 @@ export function PlaygroundPage({
   initialModel?: string
   initialOperation?: PlaygroundOperation
 }) {
-  const { orgId } = useWorkspace()
+  const { orgId, isOrgAdmin } = useWorkspace()
   return (
     <OrgPlayground
       key={orgId ?? 'none'}
       orgId={orgId}
+      canManagePresets={isOrgAdmin}
       initialModel={initialModel}
       initialOperation={initialOperation}
     />
@@ -162,10 +167,12 @@ export function PlaygroundPage({
 
 function OrgPlayground({
   orgId,
+  canManagePresets,
   initialModel,
   initialOperation,
 }: {
   orgId: string | null
+  canManagePresets: boolean
   initialModel?: string
   initialOperation?: PlaygroundOperation
 }) {
@@ -387,6 +394,30 @@ function OrgPlayground({
       <div className='grid grid-cols-1 items-start gap-6 lg:grid-cols-[380px_minmax(0,1fr)]'>
         <SectionCard title='参数配置' className='min-w-0'>
           <div className='grid min-w-0 gap-3'>
+            <PlaygroundPresetsBar
+              orgId={orgId}
+              canManage={canManagePresets}
+              currentState={{
+                protocol,
+                model: modelA,
+                suffix,
+                maxTokens,
+                temperature,
+                stream,
+                systemPrompt,
+                userPrompt,
+              }}
+              onLoadPreset={(preset: SavedPlaygroundPreset) => {
+                setProtocol(preset.protocol)
+                if (preset.model) setModelA(preset.model)
+                setSuffix(preset.suffix)
+                setMaxTokens(preset.maxTokens)
+                setTemperature(preset.temperature)
+                setStream(preset.stream)
+                setSystemPrompt(preset.systemPrompt)
+                if (preset.userPrompt) setUserPrompt(preset.userPrompt)
+              }}
+            />
             <div className='grid min-w-0 gap-1.5'>
               <Label htmlFor='cpg-key'>组织 API Key（必填）</Label>
               <Input

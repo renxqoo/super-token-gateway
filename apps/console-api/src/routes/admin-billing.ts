@@ -1,5 +1,11 @@
-import { adminAdjustWallet, grantCredit, refundUsageCharge } from "@gateway/billing";
 import {
+  adminAdjustWallet,
+  cancelOrExpireSubscription,
+  grantCredit,
+  refundUsageCharge,
+} from "@gateway/billing";
+import {
+  cancelSubscriptionInputSchema,
   createPlanInputSchema,
   createRedeemCodeInputSchema,
   GatewayError,
@@ -8,11 +14,14 @@ import {
   paymentProviderSchema,
   paymentRefundKindSchema,
   positiveAtomsSchema,
+  subscriptionStatusSchema,
   updatePlanInputSchema,
+  updateRedeemCodeInputSchema,
   type PaymentOrderView,
   type PlanView,
   type RedeemCodeView,
   type ReferralRewardView,
+  type SubscriptionView,
 } from "@gateway/contracts";
 import type { PaymentProvider } from "@gateway/db";
 import type { Hono } from "hono";
@@ -21,6 +30,7 @@ import type { ConsoleDeps, ConsoleEnv } from "../deps.ts";
 import {
   getClientIp,
   parseJsonBody,
+  parseOptionalJsonBody,
   parseQuery,
   requireUuid,
   TS_ISO_FMT,
@@ -86,6 +96,21 @@ const adminReferralsQuerySchema = z
     limit: z.coerce.number().int().min(1).max(200).default(50),
   })
   .strict();
+
+const adminSubscriptionsQuerySchema = z
+  .object({
+    organization_id: z.uuid().optional(),
+    status: subscriptionStatusSchema.optional(),
+    limit: z.coerce.number().int().min(1).max(200).default(50),
+  })
+  .strict();
+
+type AdminSubscriptionRow = SubscriptionView & {
+  organization_name: string;
+  organization_slug: string;
+  plan_code: string;
+  plan_name: string;
+};
 
 export function registerAdminBillingRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDeps): void {
   const requireAdmin = createSessionMiddleware(deps.db, deps.config, "admin");
@@ -439,6 +464,191 @@ export function registerAdminBillingRoutes(app: Hono<ConsoleEnv>, deps: ConsoleD
       ip: getClientIp(c),
     });
     return c.json({ code: created.code, redeem_code: created.record }, 201);
+  });
+
+  app.patch("/admin/v1/redeem-codes/:codeId", requireAdmin, async (c) => {
+    const auth = c.get("auth")!;
+    const codeId = requireUuid(c.req.param("codeId"), "codeId");
+    const input = await parseJsonBody(c, updateRedeemCodeInputSchema);
+    const ip = getClientIp(c);
+
+    const redeemCode = await deps.db.begin("isolation level read committed", async (tx) => {
+      const [existing] = await tx<{ id: string; used_count: number; max_uses: number }[]>`
+        SELECT id, used_count, max_uses
+        FROM public.redeem_codes
+        WHERE id = ${codeId}::uuid
+        FOR UPDATE
+      `;
+      if (!existing) {
+        throw new GatewayError(404, "redeem_code_not_found", "Redeem code not found");
+      }
+      if (input.max_uses !== undefined && input.max_uses < existing.used_count) {
+        throw new GatewayError(
+          400,
+          "max_uses_below_used_count",
+          "max_uses cannot be lower than current used_count",
+        );
+      }
+
+      const sets: string[] = [];
+      const params: unknown[] = [];
+      if (input.max_uses !== undefined) {
+        params.push(input.max_uses);
+        sets.push(`max_uses = $${params.length}`);
+      }
+      if (input.expires_at !== undefined) {
+        params.push(input.expires_at);
+        sets.push(`expires_at = $${params.length}::timestamptz`);
+      }
+      params.push(codeId);
+      const [updated] = await tx.unsafe<RedeemCodeView[]>(
+        `UPDATE public.redeem_codes
+         SET ${sets.join(", ")}
+         WHERE id = $${params.length}::uuid
+         RETURNING
+           id, code_prefix, currency, grant_atoms::text,
+           to_char(expires_at AT TIME ZONE 'UTC', '${TS_ISO_FMT}') AS expires_at,
+           max_uses, used_count,
+           to_char(created_at AT TIME ZONE 'UTC', '${TS_ISO_FMT}') AS created_at`,
+        params,
+      );
+      await writeAuditLog(tx, {
+        actorUserId: auth.user.id,
+        action: "redeem_code.update",
+        targetType: "redeem_code",
+        targetId: codeId,
+        payload: { updated_fields: Object.keys(input) },
+        ip,
+      });
+      return updated!;
+    });
+
+    return c.json({ redeem_code: redeemCode });
+  });
+
+  app.post("/admin/v1/redeem-codes/:codeId/expire", requireAdmin, async (c) => {
+    const auth = c.get("auth")!;
+    const codeId = requireUuid(c.req.param("codeId"), "codeId");
+    const ip = getClientIp(c);
+
+    const redeemCode = await deps.db.begin("isolation level read committed", async (tx) => {
+      const [existing] = await tx<{ id: string; already_expired: boolean }[]>`
+        SELECT id, (expires_at IS NOT NULL AND expires_at <= now()) AS already_expired
+        FROM public.redeem_codes
+        WHERE id = ${codeId}::uuid
+        FOR UPDATE
+      `;
+      if (!existing) {
+        throw new GatewayError(404, "redeem_code_not_found", "Redeem code not found");
+      }
+      if (existing.already_expired) {
+        throw new GatewayError(
+          409,
+          "redeem_code_already_expired",
+          "Redeem code is already expired",
+        );
+      }
+      const [updated] = await tx<RedeemCodeView[]>`
+        UPDATE public.redeem_codes
+        SET expires_at = now()
+        WHERE id = ${codeId}::uuid
+        RETURNING
+          id, code_prefix, currency, grant_atoms::text,
+          to_char(expires_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS expires_at,
+          max_uses, used_count,
+          to_char(created_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS created_at
+      `;
+      await writeAuditLog(tx, {
+        actorUserId: auth.user.id,
+        action: "redeem_code.expire",
+        targetType: "redeem_code",
+        targetId: codeId,
+        payload: { code_prefix: updated!.code_prefix },
+        ip,
+      });
+      return updated!;
+    });
+
+    return c.json({ redeem_code: redeemCode });
+  });
+
+  app.get("/admin/v1/subscriptions", requireAdmin, async (c) => {
+    const query = parseQuery(c, adminSubscriptionsQuerySchema);
+    const items = await deps.db<AdminSubscriptionRow[]>`
+      SELECT
+        s.id,
+        s.organization_id,
+        o.name AS organization_name,
+        o.slug AS organization_slug,
+        s.plan_id,
+        p.code AS plan_code,
+        p.name AS plan_name,
+        s.currency,
+        s.status,
+        s.allowance_atoms::text,
+        s.remaining_atoms::text,
+        to_char(s.period_start AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS period_start,
+        to_char(s.period_end AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS period_end,
+        to_char(s.next_allowance_reset_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS next_allowance_reset_at,
+        s.external_subscription_id,
+        to_char(s.updated_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS updated_at
+      FROM public.subscriptions s
+      JOIN public.organizations o ON o.id = s.organization_id
+      JOIN public.plans p ON p.id = s.plan_id
+      WHERE (${query.organization_id ?? null}::uuid IS NULL OR s.organization_id = ${query.organization_id ?? null}::uuid)
+        AND (${query.status ?? null}::text IS NULL OR s.status = ${query.status ?? null}::text)
+      ORDER BY (s.status = 'ACTIVE') DESC, s.updated_at DESC, s.id DESC
+      LIMIT ${query.limit}
+    `;
+    return c.json({ items });
+  });
+
+  app.post("/admin/v1/subscriptions/:subscriptionId/cancel", requireAdmin, async (c) => {
+    const auth = c.get("auth")!;
+    const subscriptionId = requireUuid(c.req.param("subscriptionId"), "subscriptionId");
+    const input = await parseOptionalJsonBody(c, cancelSubscriptionInputSchema, {});
+    const [existing] = await deps.db<{ id: string; organization_id: string; status: string }[]>`
+      SELECT id, organization_id, status
+      FROM public.subscriptions
+      WHERE id = ${subscriptionId}::uuid
+    `;
+    if (!existing) {
+      throw new GatewayError(404, "subscription_not_found", "Subscription not found");
+    }
+    if (existing.status === "CANCELLED" || existing.status === "EXPIRED") {
+      throw new GatewayError(409, "subscription_not_active", "Subscription is already inactive");
+    }
+    const result = await cancelOrExpireSubscription(deps.db, deps.quotaGuard, {
+      organizationId: existing.organization_id,
+      subscriptionId: existing.id,
+      status: "CANCELLED",
+      idempotencyKey: `admin_sub_cancel:${existing.id}`,
+    });
+    if (!result.applied && !result.transactionId) {
+      throw new GatewayError(409, "subscription_not_active", "Subscription is already inactive");
+    }
+    await writeAuditLog(deps.db, {
+      actorUserId: auth.user.id,
+      organizationId: existing.organization_id,
+      action: "subscription.admin_cancel",
+      targetType: "subscription",
+      targetId: existing.id,
+      payload: {
+        expired_atoms: result.expiredAtoms.toString(),
+        reason: input.reason ?? null,
+        transaction_id: result.transactionId,
+      },
+      ip: getClientIp(c),
+    });
+    return c.json({
+      subscription_id: result.subscriptionId,
+      organization_id: existing.organization_id,
+      status: "CANCELLED",
+      expired_atoms: result.expiredAtoms.toString(),
+      transaction_id: result.transactionId,
+      balance_version: result.snapshot.balanceVersion.toString(),
+      available_atoms: result.snapshot.exactAvailAtoms.toString(),
+    });
   });
 
   app.get("/admin/v1/referrals", requireAdmin, async (c) => {

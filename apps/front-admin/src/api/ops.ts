@@ -62,6 +62,8 @@ export type AdminOrg = {
   customer_group_id?: string | null
   referral_code: string
   referred_by_org_id: string | null
+  referred_by_org_name?: string | null
+  referred_by_org_slug?: string | null
   min_balance_atoms: string
   max_concurrency: number
   disabled: boolean
@@ -289,6 +291,43 @@ export type UpdateUserInput = {
   name?: string
   role?: 'USER' | 'SUPER_ADMIN'
   disabled?: boolean
+}
+
+export type AdminUserDetailResponse = {
+  user: AdminUser
+  has_password: boolean
+  memberships: {
+    organization_id: string
+    organization_name: string
+    organization_slug: string
+    organization_kind: 'PERSONAL' | 'TEAM'
+    settlement_currency: SettlementCurrency
+    role: 'OWNER' | 'ADMIN' | 'MEMBER'
+    suspended: boolean
+    joined_at: string
+  }[]
+  oauth_accounts: {
+    id: string
+    provider: 'github' | 'google'
+    email: string
+    created_at: string
+  }[]
+  active_sessions_count: number
+  active_sessions: {
+    id: string
+    audience: 'client' | 'admin'
+    ip: string | null
+    user_agent: string | null
+    expires_at: string
+    created_at: string
+  }[]
+}
+
+export type AdminUserPasswordResetResult = {
+  mail_job_id: string
+  user_id: string
+  email: string
+  expires_at: string
 }
 
 export type PlatformSettingsMap = {
@@ -524,6 +563,13 @@ export const opsApi = {
   }) => http.get<AnalyticsTimeseriesResponse>('/analytics/timeseries', query),
   listUsers: (query?: { email?: string; limit?: number }) =>
     http.get<{ items: AdminUser[] }>('/users', query),
+  getUserDetail: (userId: string) =>
+    http.get<AdminUserDetailResponse>(`/users/${segment(userId)}/detail`),
+  triggerUserPasswordReset: (userId: string) =>
+    http.post<AdminUserPasswordResetResult>(
+      `/users/${segment(userId)}/password-reset`,
+      {}
+    ),
   updateUser: (userId: string, body: UpdateUserInput) =>
     http.patch<{ user: AdminUser }>(`/users/${segment(userId)}`, body),
   listOrgs: (query?: { limit?: number }) =>
@@ -577,6 +623,17 @@ export const opsApi = {
     status?: 'ISSUED' | 'VOID'
     limit?: number
   }) => http.get<{ items: AdminInvoiceRecord[] }>('/invoices', query),
+  voidInvoice: (invoiceId: string, body: { reason: string }) =>
+    http.post<{ invoice: AdminInvoiceRecord }>(
+      `/invoices/${segment(invoiceId)}/void`,
+      body
+    ),
+  exportInvoicesCsv: (query?: {
+    organization_id?: string
+    status?: 'ISSUED' | 'VOID'
+    from?: string
+    to?: string
+  }) => http.getText('/invoices/export.csv', query),
   listOrderRefunds: (orderId: string) =>
     http.get<{ items: AdminPaymentRefundRecord[] }>(
       `/orders/${segment(orderId)}/refunds`

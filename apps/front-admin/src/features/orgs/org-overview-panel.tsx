@@ -18,6 +18,7 @@ import { DetailList } from '@/components/display/detail-list'
 import { StatCard } from '@/components/display/stat-card'
 import { QueryContent } from '@/components/page/query-content'
 import { OrgInvitationsAlertsSection } from './org-invitations-alerts-section'
+import { OrgWalletGrantsSection } from './org-wallet-grants-section'
 
 export function OrgOverviewPanel({ org }: { org: AdminOrg }) {
   const { registry } = useCurrencies()
@@ -92,6 +93,25 @@ export function OrgOverviewPanel({ org }: { org: AdminOrg }) {
                   ),
                 },
                 { label: '结算币种', value: organization.settlement_currency },
+                ...(organization.referred_by_org_id
+                  ? [
+                      {
+                        label: '推荐来源组织',
+                        value: (
+                          <span className='inline-flex flex-wrap items-center gap-1.5 text-xs'>
+                            <span className='font-medium'>
+                              {organization.referred_by_org_name ?? '未知组织'}
+                            </span>
+                            {organization.referred_by_org_slug && (
+                              <Badge variant='outline' className='font-mono'>
+                                {organization.referred_by_org_slug}
+                              </Badge>
+                            )}
+                          </span>
+                        ),
+                      },
+                    ]
+                  : []),
                 {
                   label: '最大并发',
                   value: String(organization.max_concurrency),
@@ -176,6 +196,7 @@ export function OrgOverviewPanel({ org }: { org: AdminOrg }) {
             )}
           </div>
 
+          <OrgWalletGrantsSection org={org} />
           <OrgInvitationsAlertsSection org={org} />
         </div>
       )}

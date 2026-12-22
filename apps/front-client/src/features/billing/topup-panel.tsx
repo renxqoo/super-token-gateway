@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react'
 import {
   useInfiniteQuery,
   useMutation,
+  useQuery,
   useQueryClient,
 } from '@tanstack/react-query'
 import { type ColumnDef } from '@tanstack/react-table'
@@ -46,7 +47,12 @@ import { StatusBadge } from '@/components/display/status-badge'
 import { SectionCard } from '@/components/page/section-card'
 import { DataGrid } from '@/components/resource-table'
 
-const providers: PaymentProvider[] = ['stripe', 'alipay', 'wechat', 'epay']
+const fallbackProviders: PaymentProvider[] = [
+  'stripe',
+  'alipay',
+  'wechat',
+  'epay',
+]
 
 function presetAmountsFor(
   currency: FiatCurrency,
@@ -78,6 +84,22 @@ export function TopUpPanel({ orgId, canManageBilling }: TopUpPanelProps) {
     kind: 'http' | 'wechat'
   } | null>(null)
 
+  const providersQuery = useQuery({
+    queryKey: ['client-payment-providers'],
+    queryFn: () => commerceApi.listPaymentProviders(),
+  })
+
+  const availableProviders = useMemo(() => {
+    if (!providersQuery.data) return fallbackProviders
+    return providersQuery.data.enabled_providers
+  }, [providersQuery.data])
+
+  const activeProvider: PaymentProvider | null = useMemo(() => {
+    if (availableProviders.length === 0) return null
+    if (availableProviders.includes(provider)) return provider
+    return availableProviders[0] ?? null
+  }, [availableProviders, provider])
+
   const fiatCurrency = useMemo(() => {
     if (
       fiatPaymentCurrencies.some((item) => item.code === selectedFiatCurrency)
@@ -107,6 +129,9 @@ export function TopUpPanel({ orgId, canManageBilling }: TopUpPanelProps) {
 
   const topupMutation = useMutation({
     mutationFn: () => {
+      if (!activeProvider) {
+        throw new Error('平台暂未配置可用的在线支付渠道')
+      }
       if (parsedCents === null) {
         const digitsHint =
           activeFiatMeta.minor_digits === 0
@@ -116,7 +141,7 @@ export function TopUpPanel({ orgId, canManageBilling }: TopUpPanelProps) {
       }
       const returnUrl = `${window.location.origin}/billing?tab=topup`
       return commerceApi.createTopupOrder(orgId, {
-        provider,
+        provider: activeProvider,
         fiat_currency: fiatCurrency,
         fiat_amount_cents: parsedCents,
         return_url: returnUrl,
@@ -290,13 +315,21 @@ export function TopUpPanel({ orgId, canManageBilling }: TopUpPanelProps) {
               你当前是组织普通成员，可查看历史支付订单，如需充值请联系组织管理员。
             </AlertDescription>
           </Alert>
+        ) : providersQuery.isSuccess && availableProviders.length === 0 ? (
+          <Alert data-testid='no-payment-providers-alert'>
+            <AlertTitle>平台暂未配置在线支付通道</AlertTitle>
+            <AlertDescription>
+              当前环境未启用
+              Stripe、支付宝、微信支付或易支付渠道。请通过「兑换码」充值或联系平台管理员为您人工入账。
+            </AlertDescription>
+          </Alert>
         ) : (
           <div className='space-y-4'>
             <div className='grid gap-4 md:grid-cols-3'>
               <div className='grid gap-1.5'>
                 <Label htmlFor='topup-provider'>支付渠道</Label>
                 <Select
-                  value={provider}
+                  value={activeProvider ?? ''}
                   onValueChange={(value) =>
                     setProvider(value as PaymentProvider)
                   }
@@ -305,7 +338,7 @@ export function TopUpPanel({ orgId, canManageBilling }: TopUpPanelProps) {
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
-                    {providers.map((item) => (
+                    {availableProviders.map((item) => (
                       <SelectItem key={item} value={item}>
                         {statusLabel('paymentProvider', item)}
                       </SelectItem>
@@ -368,7 +401,11 @@ export function TopUpPanel({ orgId, canManageBilling }: TopUpPanelProps) {
                 ))}
               </div>
               <Button
-                disabled={parsedCents === null || topupMutation.isPending}
+                disabled={
+                  !activeProvider ||
+                  parsedCents === null ||
+                  topupMutation.isPending
+                }
                 onClick={() => topupMutation.mutate()}
               >
                 <Wallet />
