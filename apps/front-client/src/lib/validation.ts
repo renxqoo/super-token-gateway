@@ -6,6 +6,7 @@ import {
   currencyDecimalsFor,
   isValidCurrencyAmount,
   type AmountRule,
+  type CurrencyCatalog,
 } from './money'
 
 export function requiredText(label: string, max: number) {
@@ -24,19 +25,26 @@ export function optionalText(label: string, max: number) {
     .transform((value) => value || undefined)
 }
 
+export const currencyCodeSchema = z
+  .string()
+  .trim()
+  .toUpperCase()
+  .regex(/^[A-Z]{3,8}$/, '请选择有效的结算币种')
+
 export function currencyAmount(
   label: string,
   currency: SettlementCurrency,
-  rule: AmountRule = {}
+  rule: AmountRule = {},
+  catalog?: CurrencyCatalog
 ) {
-  const decimals = currencyDecimalsFor(currency)
+  const decimals = currencyDecimalsFor(currency, catalog)
   const sign = rule.allowNegative ? '可以为负数' : '不能为负数'
   const zero = rule.allowZero ? '' : '，且不能为 0'
   return z
     .string()
     .trim()
     .min(1, `请填写${label}`)
-    .refine((value) => isValidCurrencyAmount(value, currency, rule), {
+    .refine((value) => isValidCurrencyAmount(value, currency, rule, catalog), {
       error: `${label}格式不正确：最多 ${decimals} 位小数，${sign}${zero}`,
     })
 }

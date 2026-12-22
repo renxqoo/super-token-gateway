@@ -2,7 +2,7 @@ import { type SettlementCurrency } from '@gateway/kernel'
 import { http } from './client'
 import { segment, type KeysetCursor } from './shared'
 
-export type FiatCurrency = 'USD' | 'CNY'
+export type FiatCurrency = string
 export type PaymentProvider = 'stripe' | 'alipay' | 'wechat' | 'epay'
 export type PaymentOrderKind = 'TOPUP' | 'SUBSCRIPTION'
 export type PaymentOrderStatus =

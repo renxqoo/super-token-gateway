@@ -82,6 +82,109 @@ describe('Overview, Commercial Operations, Wallet Adjust/Grant & Audit Logs', ()
     await expect.element(screen.getByText('冷却中 1')).toBeVisible()
   })
 
+  it('renders dynamic CNY reporting summary and handles 409 currency_locked on org currency switch', async () => {
+    const orgId = '99999999-9999-4999-8999-999999999901'
+    adminServer.on('GET /quickstart/status', () => ({
+      body: {
+        initialized: true,
+        has_super_admin: true,
+        has_channel: true,
+        has_model: true,
+      },
+    }))
+    adminServer.on('GET /dashboard/overview', () => ({
+      body: {
+        from: '2026-11-21',
+        to: '2026-12-21',
+        reporting_base_currency: 'CNY',
+        revenue_by_currency: {
+          CNY: {
+            request_count: '500',
+            error_count: '2',
+            customer_revenue_atoms: '725000000000',
+            refunded_atoms: '0',
+            net_revenue_atoms: '725000000000',
+            supplier_cost_usd_atoms: '50000000000',
+            subsidy_atoms: '0',
+          },
+        },
+        reporting_summary: {
+          currency: 'CNY',
+          net_customer_revenue_atoms: '725000000000',
+          supplier_cost_atoms: '362500000000',
+          gross_margin_atoms: '362500000000',
+          subsidy_atoms: '0',
+          unconverted_currencies: [],
+        },
+        usd_summary: {
+          points_per_usd: '1000',
+          net_customer_revenue_usd_atoms: '100000000000',
+          supplier_cost_usd_atoms: '50000000000',
+          gross_margin_usd_atoms: '50000000000',
+        },
+        organizations: { total: 1, active: 1, disabled: 0, frozen_debt: 0 },
+        channel_health: {
+          channels_total: 1,
+          channels_enabled: 1,
+          channels_auto_disabled: 0,
+          keys_total: 1,
+          keys_healthy: 1,
+          keys_cooling_down: 0,
+          keys_disabled: 0,
+        },
+      },
+    }))
+    adminServer.on('GET /orgs', () => ({
+      body: {
+        items: [
+          {
+            id: orgId,
+            name: 'Locked CN Org',
+            slug: 'locked-cn',
+            kind: 'TEAM',
+            settlement_currency: 'CNY',
+            referral_code: 'LCKCN',
+            referred_by_org_id: null,
+            min_balance_atoms: '0',
+            max_concurrency: 20,
+            disabled: false,
+            created_at: '2026-12-01T00:00:00.000Z',
+            cash_atoms: '88000000000',
+            balance_version: '2',
+            frozen_debt: false,
+          },
+        ],
+      },
+    }))
+    adminServer.on(`PATCH /orgs/${orgId}`, () =>
+      errorReply(
+        409,
+        'currency_locked',
+        'Organization already has transactions and cannot switch currency'
+      )
+    )
+
+    const { screen: ovScreen } = await renderApp('/')
+    await expect.element(ovScreen.getByText('¥725.00').first()).toBeVisible()
+    await expect.element(ovScreen.getByText('+¥362.50')).toBeVisible()
+
+    const { screen: orgScreen } = await renderApp('/orgs')
+    await expect.element(orgScreen.getByText('¥88.00')).toBeVisible()
+    await userEvent.click(
+      orgScreen.getByRole('button', { name: '编辑组织 Locked CN Org' })
+    )
+    await userEvent.click(
+      orgScreen.getByRole('combobox', { name: '结算币种' })
+    )
+    await userEvent.click(orgScreen.getByRole('option', { name: /USD/ }))
+    await userEvent.click(orgScreen.getByRole('button', { name: '保存' }))
+    await expect
+      .element(
+        orgScreen.getByText('该组织已产生账务流水，结算币种已锁定，不可切换')
+      )
+      .toBeVisible()
+  })
+
   it('triggers order refund and single-charge refund from /orders', async () => {
     const orderId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
     const chargeId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'

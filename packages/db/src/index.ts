@@ -72,7 +72,6 @@ export {
   plans,
   platformSettings,
   priceVersions,
-  pricingCatalog,
   pricingModifiers,
   redeemCodeClaims,
   redeemCodes,

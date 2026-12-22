@@ -5,6 +5,7 @@ import { billingApi } from '@/api'
 import { type WalletGrant } from '@/api/billing'
 import { formatDateTime } from '@/lib/datetime'
 import { currencyBadgeLabel } from '@/lib/money'
+import { useCurrencies } from '@/hooks/use-currencies'
 import { useWorkspace } from '@/hooks/use-workspace'
 import { Badge } from '@/components/ui/badge'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
@@ -44,6 +45,7 @@ export function BillingPage({
 
 function BillingContent({ activeTab }: { activeTab: BillingTab }) {
   const workspace = useWorkspace()
+  const { byCode } = useCurrencies()
   const navigate = useNavigate()
   const orgId = workspace.orgId
 
@@ -115,7 +117,7 @@ function BillingContent({ activeTab }: { activeTab: BillingTab }) {
             管理组织钱包余额、在线充值、订阅套餐、发票导出、兑换码领取、邀请返利与资金流水。
           </span>
           <Badge variant='outline' className='font-mono text-xs'>
-            {currencyBadgeLabel(workspace.currency)}
+            {currencyBadgeLabel(workspace.currency, byCode)}
           </Badge>
         </span>
       }

@@ -66,6 +66,7 @@ const publicClientRoutes = new Set<string>([
   "GET /api/v1/auth/oauth/providers",
   "GET /api/v1/auth/oauth/:provider/start",
   "GET /api/v1/auth/oauth/:provider/callback",
+  "GET /api/v1/currencies",
   "GET /api/v1/models",
   "GET /api/v1/plans",
   "GET /api/v1/webhooks/payments/epay",

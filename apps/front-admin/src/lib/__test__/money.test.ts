@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it } from 'vitest'
 import {
   atomsToDecimal,
   currencyDecimalsFor,
@@ -10,25 +10,35 @@ import {
   formatPerMillionRate,
   isValidCurrencyAmount,
   parseFiatToCents,
+  resetCurrencyRegistry,
+  syncCurrencyRegistry,
 } from '../money'
 
-describe('dual-currency money formatting (USD 9-dec & POINTS 6-dec)', () => {
-  it('uses exact kernel decimals for USD and POINTS', () => {
+describe('dynamic multi-currency money formatting', () => {
+  afterEach(() => {
+    resetCurrencyRegistry()
+  })
+
+  it('uses exact kernel decimals for USD, CNY, and POINTS', () => {
     expect(currencyDecimalsFor('USD')).toBe(9)
+    expect(currencyDecimalsFor('CNY')).toBe(9)
     expect(currencyDecimalsFor('POINTS')).toBe(6)
     expect(decimalToAtoms('1.25', 'USD')).toBe('1250000000')
     expect(decimalToAtoms('0.000000001', 'USD')).toBe('1')
+    expect(decimalToAtoms('8.5', 'CNY')).toBe('8500000000')
     expect(decimalToAtoms('1500.5', 'POINTS')).toBe('1500500000')
     expect(decimalToAtoms('0.000001', 'POINTS')).toBe('1')
   })
 
-  it('formats USD and POINTS atoms accurately with signs and grouping', () => {
+  it('formats USD, CNY, POINTS, and custom dynamic currencies with native symbols and precision', () => {
     expect(formatCurrencyAtoms('1234500000000', 'USD')).toBe('$1,234.50')
     expect(formatCurrencyAtoms('1', 'USD')).toBe('$0.000000001')
     expect(formatCurrencyAtoms('-2500000000', 'USD')).toBe('-$2.50')
     expect(formatCurrencyAtoms('2500000000', 'USD', { showSign: true })).toBe(
       '+$2.50'
     )
+    expect(formatCurrencyAtoms('72500000000', 'CNY')).toBe('¥72.50')
+    expect(formatCurrencyAtoms('-5000000000', 'CNY')).toBe('-¥5.00')
     expect(formatCurrencyAtoms('1500500000', 'POINTS')).toBe('1,500.50 pts')
     expect(formatCurrencyAtoms('1', 'POINTS')).toBe('0.000001 pts')
     expect(formatCurrencyAtoms('-500000', 'POINTS')).toBe('-0.50 pts')
@@ -36,6 +46,45 @@ describe('dual-currency money formatting (USD 9-dec & POINTS 6-dec)', () => {
     expect(formatCurrencyAtoms('not-an-int', 'POINTS')).toBe('—')
     expect(atomsToDecimal('1250000000', 'USD')).toBe('1.25')
     expect(atomsToDecimal('1500500000', 'POINTS')).toBe('1500.5')
+
+    syncCurrencyRegistry([
+      {
+        code: 'EUR',
+        name: 'Euro',
+        symbol: '€',
+        decimals: 6,
+        minor_digits: 2,
+        kind: 'FIAT',
+        settlement_enabled: true,
+        fiat_payment_enabled: true,
+      },
+      {
+        code: 'JPY',
+        name: 'Japanese Yen',
+        symbol: '¥',
+        decimals: 4,
+        minor_digits: 0,
+        kind: 'FIAT',
+        settlement_enabled: true,
+        fiat_payment_enabled: true,
+      },
+      {
+        code: 'CREDITS',
+        name: 'AI Credits',
+        symbol: 'cr',
+        decimals: 4,
+        minor_digits: 2,
+        kind: 'VIRTUAL',
+        settlement_enabled: true,
+        fiat_payment_enabled: false,
+      },
+    ])
+
+    expect(currencyDecimalsFor('EUR')).toBe(6)
+    expect(formatCurrencyAtoms('12500000', 'EUR')).toBe('€12.50')
+    expect(decimalToAtoms('12.5', 'EUR')).toBe('12500000')
+    expect(formatFiatCents(1500, 'JPY')).toBe('¥1,500')
+    expect(formatCurrencyAtoms('250000', 'CREDITS')).toBe('25.00 cr')
   })
 
   it('validates decimal precision limits per currency', () => {
@@ -57,6 +106,7 @@ describe('dual-currency money formatting (USD 9-dec & POINTS 6-dec)', () => {
     expect(parseFiatToCents('0')).toBeNull()
     expect(parseFiatToCents('1.234')).toBeNull()
     expect(formatPerMillionRate('0.15', 'USD')).toBe('$0.15 / 1M')
+    expect(formatPerMillionRate('2', 'CNY')).toBe('¥2.00 / 1M')
     expect(formatPerMillionRate('1/3', 'USD')).toBe('$0.3333 / 1M')
     expect(formatPerMillionRate('250', 'POINTS')).toBe('250.00 pts / 1M')
     expect(formatBpsMultiplier(10_000)).toBe('1.00x')

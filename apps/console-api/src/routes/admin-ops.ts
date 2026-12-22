@@ -1,5 +1,7 @@
+import { switchOrganizationCurrency } from "@gateway/billing";
 import {
   atomsSchema,
+  currencySchema,
   GatewayError,
   settlementCurrencySchema,
   updateOrganizationInputSchema,
@@ -7,20 +9,25 @@ import {
   type AuthUserView,
   type OrganizationView,
 } from "@gateway/contracts";
-import type { SettlementCurrency } from "@gateway/kernel";
+import {
+  DEFAULT_CURRENCY_DECIMALS,
+  type CurrencyDecimalsMap,
+  type SettlementCurrency,
+} from "@gateway/kernel";
 import type { Hono } from "hono";
 import { z } from "zod";
-import type { ConsoleDeps, ConsoleEnv } from "../deps.ts";
+import { assertSettlementCurrencyEnabled, type ConsoleDeps, type ConsoleEnv } from "../deps.ts";
 import {
   getClientIp,
   parseJsonBody,
   parseJsonField,
+  parsePlatformSettingValue,
   parseQuery,
-  readRawJsonObject,
   requireUuid,
   TS_ISO_FMT,
   writeAuditLog,
 } from "../http.ts";
+import { convertSignedAtomsByActiveFx, type ActiveFxRow } from "../pricing-compiler.ts";
 import { createSessionMiddleware } from "../security.ts";
 
 const updateAdminUserSchema = z
@@ -52,12 +59,16 @@ const dashboardQuerySchema = z
 const updatePlatformSettingsSchema = z
   .object({
     default_settlement_currency: settlementCurrencySchema.optional(),
+    reporting_base_currency: currencySchema.optional(),
     points_per_usd: z.number().int().min(1).max(1_000_000_000).optional(),
     cny_per_usd_bps: z.number().int().min(1_000).max(1_000_000).optional(),
     signup_bonus_usd_atoms: atomsSchema.optional(),
+    signup_bonus_cny_atoms: atomsSchema.optional(),
     signup_bonus_points_atoms: atomsSchema.optional(),
+    signup_bonus_by_currency: z.record(currencySchema, atomsSchema).optional(),
     referral_rate_bps: z.number().int().min(0).max(10_000).optional(),
     global_min_balance_usd_atoms: atomsSchema.optional(),
+    global_min_balance_cny_atoms: atomsSchema.optional(),
     global_min_balance_points_atoms: atomsSchema.optional(),
   })
   .strict();
@@ -83,6 +94,7 @@ type CurrencyRollupAggRow = {
   customer_cost_atoms: string;
   refunded_atoms: string;
   supplier_cost_usd_atoms: string;
+  subsidy_atoms: string;
 };
 
 type AdminOrgRow = OrganizationView & {
@@ -248,15 +260,7 @@ export function registerAdminOpsRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDeps)
   app.patch("/admin/v1/orgs/:orgId", requireAdmin, async (c) => {
     const auth = c.get("auth")!;
     const orgId = requireUuid(c.req.param("orgId"), "orgId");
-    const raw = await readRawJsonObject(c);
-    if ("settlement_currency" in raw) {
-      throw new GatewayError(
-        400,
-        "immutable_field",
-        "settlement_currency is locked and cannot be modified",
-      );
-    }
-    const input = updateOrganizationInputSchema.parse(raw);
+    const input = await parseJsonBody(c, updateOrganizationInputSchema);
 
     const sets: string[] = [];
     const params: unknown[] = [];
@@ -270,30 +274,62 @@ export function registerAdminOpsRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDeps)
     }
     if (input.max_concurrency !== undefined) push("max_concurrency", input.max_concurrency);
     if (input.disabled !== undefined) push("disabled", input.disabled);
-    if (sets.length === 0) {
+    if (sets.length === 0 && input.settlement_currency === undefined) {
       throw new GatewayError(400, "validation_error", "At least one field must be provided");
+    }
+
+    const [orgExists] = await deps.db<{ id: string }[]>`
+      SELECT id FROM public.organizations WHERE id = ${orgId}::uuid
+    `;
+    if (!orgExists) throw new GatewayError(404, "organization_not_found", "Organization not found");
+
+    if (input.settlement_currency !== undefined) {
+      await switchOrganizationCurrency(deps.db, deps.quotaGuard, {
+        organizationId: orgId,
+        newCurrency: input.settlement_currency,
+      });
     }
 
     const ip = getClientIp(c);
     const organization = await deps.db.begin("isolation level read committed", async (tx) => {
-      params.push(orgId);
-      const [row] = await tx.unsafe<OrganizationView[]>(
-        `UPDATE public.organizations
-         SET ${sets.join(", ")}
-         WHERE id = $${params.length}::uuid
-         RETURNING
-           id, name, slug, kind, settlement_currency, referral_code, referred_by_org_id,
-           min_balance_atoms::text, max_concurrency, disabled,
-           to_char(created_at AT TIME ZONE 'UTC', '${TS_ISO_FMT}') AS created_at`,
-        params,
-      );
+      let row: OrganizationView | undefined;
+      if (sets.length > 0) {
+        params.push(orgId);
+        const [updated] = await tx.unsafe<OrganizationView[]>(
+          `UPDATE public.organizations
+           SET ${sets.join(", ")}
+           WHERE id = $${params.length}::uuid
+           RETURNING
+             id, name, slug, kind, settlement_currency, referral_code, referred_by_org_id,
+             min_balance_atoms::text, max_concurrency, disabled,
+             to_char(created_at AT TIME ZONE 'UTC', '${TS_ISO_FMT}') AS created_at`,
+          params,
+        );
+        row = updated;
+      } else {
+        const [fetched] = await tx.unsafe<OrganizationView[]>(
+          `SELECT
+             id, name, slug, kind, settlement_currency, referral_code, referred_by_org_id,
+             min_balance_atoms::text, max_concurrency, disabled,
+             to_char(created_at AT TIME ZONE 'UTC', '${TS_ISO_FMT}') AS created_at
+           FROM public.organizations
+           WHERE id = $1::uuid`,
+          [orgId],
+        );
+        row = fetched;
+      }
       if (!row) throw new GatewayError(404, "organization_not_found", "Organization not found");
       await writeAuditLog(tx, {
         actorUserId: auth.user.id,
         action: "organization.update",
         targetType: "organization",
         targetId: orgId,
-        payload: { updated_fields: Object.keys(input) },
+        payload: {
+          updated_fields: Object.keys(input),
+          ...(input.settlement_currency !== undefined
+            ? { settlement_currency: input.settlement_currency }
+            : {}),
+        },
         ip,
       });
       return row;
@@ -309,7 +345,15 @@ export function registerAdminOpsRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDeps)
     const from = query.from ?? defaults.from;
     const to = query.to ?? defaults.to;
 
-    const [rollupRows, [orgStats], [channelStats], [keyStats], [ptsSetting]] = await Promise.all([
+    const [
+      rollupRows,
+      currencyRows,
+      activeFxRows,
+      [orgStats],
+      [channelStats],
+      [keyStats],
+      settingRows,
+    ] = await Promise.all([
       deps.db<CurrencyRollupAggRow[]>`
         SELECT
           customer_currency,
@@ -317,10 +361,26 @@ export function registerAdminOpsRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDeps)
           coalesce(sum(error_count), 0)::text AS error_count,
           coalesce(sum(customer_cost_atoms), 0)::text AS customer_cost_atoms,
           coalesce(sum(refunded_atoms), 0)::text AS refunded_atoms,
-          coalesce(sum(supplier_cost_usd_atoms), 0)::text AS supplier_cost_usd_atoms
+          coalesce(sum(supplier_cost_usd_atoms), 0)::text AS supplier_cost_usd_atoms,
+          coalesce(sum(subsidy_atoms), 0)::text AS subsidy_atoms
         FROM public.usage_daily_rollups
         WHERE day >= ${from}::date AND day <= ${to}::date
         GROUP BY customer_currency
+      `,
+      deps.db<{ code: string; decimals: number }[]>`
+        SELECT code, decimals FROM public.currencies ORDER BY code ASC
+      `,
+      deps.db<ActiveFxRow[]>`
+        SELECT
+          id, base_currency, quote_currency,
+          rate_numerator::text, rate_denominator::text,
+          to_char(effective_from AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS effective_from,
+          to_char(effective_to AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS effective_to
+        FROM public.fx_rate_versions
+        WHERE cancelled_at IS NULL
+          AND effective_from <= now()
+          AND (effective_to IS NULL OR effective_to > now())
+        ORDER BY effective_from DESC, id ASC
       `,
       deps.db<
         {
@@ -362,14 +422,31 @@ export function registerAdminOpsRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDeps)
           count(*) FILTER (WHERE NOT enabled)::text AS disabled_keys
         FROM public.channel_keys
       `,
-      deps.db<{ value: unknown }[]>`
-        SELECT value FROM public.platform_settings WHERE key = 'points_per_usd'
+      deps.db<{ key: string; value: unknown }[]>`
+        SELECT key, value
+        FROM public.platform_settings
+        WHERE key IN ('points_per_usd', 'reporting_base_currency')
       `,
     ]);
 
-    const pointsPerUsd = parsePositiveBigInt(parseJsonField(ptsSetting?.value, 1000), 1000n);
+    const settingsMap = new Map(
+      settingRows.map((row) => [row.key, parsePlatformSettingValue(row.value)]),
+    );
+    const pointsPerUsd = parsePositiveBigInt(settingsMap.get("points_per_usd"), 1000n);
+    const currencyDecimalsMutable: Record<string, number> = { ...DEFAULT_CURRENCY_DECIMALS };
+    for (const row of currencyRows) {
+      currencyDecimalsMutable[row.code] = Number(row.decimals);
+    }
+    const currencyDecimals: CurrencyDecimalsMap = currencyDecimalsMutable;
+
+    const rawBase = settingsMap.get("reporting_base_currency");
+    const reportingBaseCurrency =
+      typeof rawBase === "string" && Object.hasOwn(currencyDecimals, rawBase.trim().toUpperCase())
+        ? rawBase.trim().toUpperCase()
+        : "USD";
+
     const byCurrency: Record<
-      SettlementCurrency,
+      string,
       {
         request_count: string;
         error_count: string;
@@ -377,60 +454,123 @@ export function registerAdminOpsRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDeps)
         refunded_atoms: string;
         net_revenue_atoms: string;
         supplier_cost_usd_atoms: string;
+        subsidy_atoms: string;
       }
-    > = {
-      USD: {
+    > = {};
+    for (const cur of currencyRows) {
+      byCurrency[cur.code] = {
         request_count: "0",
         error_count: "0",
         customer_revenue_atoms: "0",
         refunded_atoms: "0",
         net_revenue_atoms: "0",
         supplier_cost_usd_atoms: "0",
-      },
-      POINTS: {
-        request_count: "0",
-        error_count: "0",
-        customer_revenue_atoms: "0",
-        refunded_atoms: "0",
-        net_revenue_atoms: "0",
-        supplier_cost_usd_atoms: "0",
-      },
-    };
+        subsidy_atoms: "0",
+      };
+    }
 
     let totalSupplierUsd = 0n;
-    let usdNetRevenue = 0n;
-    let pointsNetRevenue = 0n;
+    let totalRevenueUsdAtoms = 0n;
+    let totalSubsidyUsdAtoms = 0n;
+    let reportingNetRevenueAtoms = 0n;
+    let reportingSubsidyAtoms = 0n;
+    const unconvertedCurrencies: string[] = [];
+
     for (const row of rollupRows) {
       const gross = BigInt(row.customer_cost_atoms);
       const refunded = BigInt(row.refunded_atoms);
       const net = gross - refunded;
-      const supplier = BigInt(row.supplier_cost_usd_atoms);
-      totalSupplierUsd += supplier;
-      if (row.customer_currency === "USD") usdNetRevenue += net;
-      else pointsNetRevenue += net;
+      const supplierUsd = BigInt(row.supplier_cost_usd_atoms);
+      const subsidy = BigInt(row.subsidy_atoms);
+      totalSupplierUsd += supplierUsd;
+
       byCurrency[row.customer_currency] = {
         request_count: row.request_count,
         error_count: row.error_count,
         customer_revenue_atoms: gross.toString(),
         refunded_atoms: refunded.toString(),
         net_revenue_atoms: net.toString(),
-        supplier_cost_usd_atoms: supplier.toString(),
+        supplier_cost_usd_atoms: supplierUsd.toString(),
+        subsidy_atoms: subsidy.toString(),
       };
+
+      const netInUsd = convertSignedAtomsByActiveFx({
+        atoms: net,
+        fromCurrency: row.customer_currency,
+        toCurrency: "USD",
+        activeFxRows,
+        currencyDecimals,
+        pointsPerUsdFallback: pointsPerUsd,
+      });
+      if (netInUsd !== null) totalRevenueUsdAtoms += netInUsd;
+
+      const subsidyInUsd = convertSignedAtomsByActiveFx({
+        atoms: subsidy,
+        fromCurrency: row.customer_currency,
+        toCurrency: "USD",
+        activeFxRows,
+        currencyDecimals,
+        pointsPerUsdFallback: pointsPerUsd,
+      });
+      if (subsidyInUsd !== null) totalSubsidyUsdAtoms += subsidyInUsd;
+
+      const netInReporting = convertSignedAtomsByActiveFx({
+        atoms: net,
+        fromCurrency: row.customer_currency,
+        toCurrency: reportingBaseCurrency,
+        activeFxRows,
+        currencyDecimals,
+        pointsPerUsdFallback: pointsPerUsd,
+      });
+      if (netInReporting !== null) {
+        reportingNetRevenueAtoms += netInReporting;
+      } else if (net !== 0n) {
+        unconvertedCurrencies.push(row.customer_currency);
+      }
+
+      const subsidyInReporting = convertSignedAtomsByActiveFx({
+        atoms: subsidy,
+        fromCurrency: row.customer_currency,
+        toCurrency: reportingBaseCurrency,
+        activeFxRows,
+        currencyDecimals,
+        pointsPerUsdFallback: pointsPerUsd,
+      });
+      if (subsidyInReporting !== null) {
+        reportingSubsidyAtoms += subsidyInReporting;
+      }
     }
 
-    const pointsRevenueUsdAtoms = (pointsNetRevenue * 1000n) / pointsPerUsd;
-    const totalRevenueUsdAtoms = usdNetRevenue + pointsRevenueUsdAtoms;
+    const reportingSupplierCostAtoms =
+      convertSignedAtomsByActiveFx({
+        atoms: totalSupplierUsd,
+        fromCurrency: "USD",
+        toCurrency: reportingBaseCurrency,
+        activeFxRows,
+        currencyDecimals,
+        pointsPerUsdFallback: pointsPerUsd,
+      }) ?? 0n;
     const grossMarginUsdAtoms = totalRevenueUsdAtoms - totalSupplierUsd;
 
     return c.json({
       from,
       to,
+      reporting_base_currency: reportingBaseCurrency,
       revenue_by_currency: byCurrency,
+      reporting_summary: {
+        currency: reportingBaseCurrency,
+        net_customer_revenue_atoms: reportingNetRevenueAtoms.toString(),
+        supplier_cost_atoms: reportingSupplierCostAtoms.toString(),
+        gross_margin_atoms: (reportingNetRevenueAtoms - reportingSupplierCostAtoms).toString(),
+        subsidy_atoms: reportingSubsidyAtoms.toString(),
+        unconverted_currencies: unconvertedCurrencies,
+      },
       usd_summary: {
         points_per_usd: pointsPerUsd.toString(),
         net_customer_revenue_usd_atoms: totalRevenueUsdAtoms.toString(),
         supplier_cost_usd_atoms: totalSupplierUsd.toString(),
         gross_margin_usd_atoms: grossMarginUsdAtoms.toString(),
+        subsidy_usd_atoms: totalSubsidyUsdAtoms.toString(),
       },
       organizations: {
         total: Number(orgStats?.total_orgs ?? "0"),
@@ -461,7 +601,7 @@ export function registerAdminOpsRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDeps)
     `;
     const settings: Record<string, unknown> = {};
     for (const row of rows) {
-      settings[row.key] = parseJsonField(row.value, row.value);
+      settings[row.key] = parsePlatformSettingValue(row.value);
     }
     return c.json({ settings });
   });
@@ -475,6 +615,21 @@ export function registerAdminOpsRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDeps)
     }
     const ip = getClientIp(c);
     await deps.db.begin("isolation level read committed", async (tx) => {
+      if (input.default_settlement_currency !== undefined) {
+        await assertSettlementCurrencyEnabled(tx, input.default_settlement_currency);
+      }
+      if (input.reporting_base_currency !== undefined) {
+        const [cur] = await tx<{ code: string }[]>`
+          SELECT code FROM public.currencies WHERE code = ${input.reporting_base_currency}
+        `;
+        if (!cur) {
+          throw new GatewayError(
+            404,
+            "currency_not_found",
+            `Reporting base currency not found: ${input.reporting_base_currency}`,
+          );
+        }
+      }
       for (const [key, value] of entries) {
         await tx`
           INSERT INTO public.platform_settings (key, value, updated_at)
@@ -497,7 +652,7 @@ export function registerAdminOpsRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDeps)
     `;
     const settings: Record<string, unknown> = {};
     for (const row of rows) {
-      settings[row.key] = parseJsonField(row.value, row.value);
+      settings[row.key] = parsePlatformSettingValue(row.value);
     }
     return c.json({ settings });
   });

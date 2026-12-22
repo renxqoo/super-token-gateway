@@ -20,7 +20,6 @@ import {
   modelRoutes,
   models,
   platformSettings,
-  pricingCatalog,
 } from "./catalog.ts";
 import { schemaMigrations } from "./columns.ts";
 import {
@@ -73,7 +72,6 @@ export const userTables = {
   channelHealthEvents,
   models,
   modelRoutes,
-  pricingCatalog,
   wallets,
   walletGrants,
   walletTransactions,
@@ -133,7 +131,6 @@ export {
   channelHealthEvents,
   models,
   modelRoutes,
-  pricingCatalog,
   wallets,
   walletGrants,
   walletTransactions,

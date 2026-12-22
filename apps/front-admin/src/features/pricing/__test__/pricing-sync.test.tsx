@@ -18,6 +18,9 @@ describe('Community Pricing Catalog Sync UI', () => {
   it('previews diff rows from community catalog and applies selected entries atomically', async () => {
     const modelId = '77777777-7777-4777-8777-777777777777'
 
+    adminServer.on('GET /models', () => ({ body: { items: [] } }))
+    adminServer.on('GET /pricing/versions', () => ({ body: { items: [] } }))
+
     adminServer.on('POST /pricing/sync/preview', () => ({
       body: {
         source: 'litellm',
@@ -63,20 +66,60 @@ describe('Community Pricing Catalog Sync UI', () => {
           entries: payload.entries.map((entry) => ({
             id: '88888888-8888-4888-8888-888888888888',
             model_id: entry.model_id,
+            operation: '*',
+            side: 'CUSTOMER',
+            currency: 'USD',
+            basis: 'PROVIDER_USAGE',
+            rates: {},
+            ceilings: {},
+            pricing_spec: {},
             version: 2,
             effective_from: '2026-12-21T10:01:00.000Z',
-            supplier_rates_usd: entry.supplier_rates_usd,
-            customer_rates_usd: entry.customer_rates_usd,
-            customer_rates_points: null,
             source: 'SYNC',
+            source_digest: 'a'.repeat(64),
             created_at: '2026-12-21T10:01:00.000Z',
           })),
+          price_versions: [
+            {
+              id: '88888888-8888-4888-8888-888888888888',
+              model_id: payload.entries[0]!.model_id,
+              operation: '*',
+              side: 'SUPPLIER',
+              currency: 'USD',
+              basis: 'PROVIDER_USAGE',
+              rates: {},
+              ceilings: {},
+              pricing_spec: {},
+              version: 2,
+              effective_from: '2026-12-21T10:01:00.000Z',
+              source: 'SYNC',
+              source_digest: 'a'.repeat(64),
+              created_at: '2026-12-21T10:01:00.000Z',
+            },
+            {
+              id: '88888888-8888-4888-8888-888888888889',
+              model_id: payload.entries[0]!.model_id,
+              operation: '*',
+              side: 'CUSTOMER',
+              currency: 'USD',
+              basis: 'PROVIDER_USAGE',
+              rates: {},
+              ceilings: {},
+              pricing_spec: {},
+              version: 2,
+              effective_from: '2026-12-21T10:01:00.000Z',
+              source: 'SYNC',
+              source_digest: 'b'.repeat(64),
+              created_at: '2026-12-21T10:01:00.000Z',
+            },
+          ],
         },
       }
     })
 
     const { screen } = await renderApp('/pricing')
 
+    await userEvent.click(screen.getByRole('tab', { name: '社区价格同步' }))
     await userEvent.click(screen.getByRole('combobox', { name: '价格数据源' }))
     await userEvent.click(screen.getByRole('option', { name: /LiteLLM/ }))
     await userEvent.click(screen.getByRole('button', { name: '预览差异' }))

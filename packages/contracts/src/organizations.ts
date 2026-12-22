@@ -27,6 +27,7 @@ export type CreateOrganizationInput = z.infer<typeof createOrganizationInputSche
 export const updateOrganizationInputSchema = z
   .object({
     name: z.string().trim().min(1).max(120).optional(),
+    settlement_currency: settlementCurrencySchema.optional(),
     min_balance_atoms: signedAtomsSchema.optional(),
     max_concurrency: z.number().int().min(1).max(100_000).optional(),
     disabled: z.boolean().optional(),

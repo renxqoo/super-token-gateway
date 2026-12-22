@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { billingApi, opsApi } from '@/api'
 import { Gift, Pencil, Scale } from 'lucide-react'
@@ -10,9 +10,11 @@ import {
   atomsToDecimal,
   currencyUnitLabel,
   decimalToAtoms,
+  formatCurrencyOptionLabel,
   isValidCurrencyAmount,
 } from '@/lib/money'
 import { createIdempotencyKey } from '@/lib/validation'
+import { useCurrencies } from '@/hooks/use-currencies'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -26,6 +28,13 @@ import {
 } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select'
 import { Switch } from '@/components/ui/switch'
 import {
   Table,
@@ -49,9 +58,13 @@ function EditOrgDialog({
   onClose: () => void
 }) {
   const queryClient = useQueryClient()
+  const { settlementCurrencies, currencies, registry } = useCurrencies()
   const [name, setName] = useState(org.name)
+  const [settlementCurrency, setSettlementCurrency] = useState(
+    org.settlement_currency
+  )
   const [minBalance, setMinBalance] = useState(
-    atomsToDecimal(org.min_balance_atoms, org.settlement_currency)
+    atomsToDecimal(org.min_balance_atoms, org.settlement_currency, { registry })
   )
   const [maxConcurrency, setMaxConcurrency] = useState(
     String(org.max_concurrency)
@@ -59,16 +72,30 @@ function EditOrgDialog({
   const [disabled, setDisabled] = useState(org.disabled)
   const [error, setError] = useState<string | null>(null)
 
+  const currencyOptions = useMemo(() => {
+    const hasCurrent = settlementCurrencies.some(
+      (item) => item.code === org.settlement_currency
+    )
+    if (hasCurrent) return settlementCurrencies
+    const currentMeta = currencies.find(
+      (item) => item.code === org.settlement_currency
+    )
+    return currentMeta
+      ? [currentMeta, ...settlementCurrencies]
+      : settlementCurrencies
+  }, [settlementCurrencies, currencies, org.settlement_currency])
+
   const mutation = useMutation({
     mutationFn: () => {
       if (!name.trim()) throw new Error('请填写组织名称')
       if (
-        !isValidCurrencyAmount(minBalance, org.settlement_currency, {
+        !isValidCurrencyAmount(minBalance, settlementCurrency, {
           allowZero: true,
           allowNegative: true,
+          registry,
         })
       ) {
-        throw new Error(`最低余额阈值格式无效（${org.settlement_currency}）`)
+        throw new Error(`最低余额阈值格式无效（${settlementCurrency}）`)
       }
       const conc = Number(maxConcurrency)
       if (!Number.isInteger(conc) || conc < 1 || conc > 100_000) {
@@ -76,9 +103,13 @@ function EditOrgDialog({
       }
       return opsApi.updateOrg(org.id, {
         name: name.trim(),
-        min_balance_atoms: decimalToAtoms(minBalance, org.settlement_currency, {
+        ...(settlementCurrency !== org.settlement_currency
+          ? { settlement_currency: settlementCurrency }
+          : {}),
+        min_balance_atoms: decimalToAtoms(minBalance, settlementCurrency, {
           allowZero: true,
           allowNegative: true,
+          registry,
         }),
         max_concurrency: conc,
         disabled,
@@ -98,7 +129,7 @@ function EditOrgDialog({
         <DialogHeader>
           <DialogTitle>编辑组织：{org.name}</DialogTitle>
           <DialogDescription>
-            结算币种为 {org.settlement_currency}（建账后永久锁定，不可修改）。
+            零流水组织支持切换结算币种；已产生账务流水的组织将锁定结算币种（返回 409 currency_locked）。
           </DialogDescription>
         </DialogHeader>
         <form
@@ -114,19 +145,39 @@ function EditOrgDialog({
               <AlertDescription>{error}</AlertDescription>
             </Alert>
           )}
-          <div className='grid gap-1.5'>
-            <Label htmlFor='eo-name'>组织名称</Label>
-            <Input
-              id='eo-name'
-              value={name}
-              onChange={(event) => setName(event.target.value)}
-              required
-            />
+          <div className='grid gap-4 sm:grid-cols-2'>
+            <div className='grid gap-1.5'>
+              <Label htmlFor='eo-name'>组织名称</Label>
+              <Input
+                id='eo-name'
+                value={name}
+                onChange={(event) => setName(event.target.value)}
+                required
+              />
+            </div>
+            <div className='grid gap-1.5'>
+              <Label htmlFor='eo-currency'>结算币种</Label>
+              <Select
+                value={settlementCurrency}
+                onValueChange={setSettlementCurrency}
+              >
+                <SelectTrigger id='eo-currency'>
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {currencyOptions.map((item) => (
+                    <SelectItem key={item.code} value={item.code}>
+                      {formatCurrencyOptionLabel(item)}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
           </div>
           <div className='grid gap-4 sm:grid-cols-2'>
             <div className='grid gap-1.5'>
               <Label htmlFor='eo-min'>
-                最低余额阈值（{currencyUnitLabel(org.settlement_currency)}）
+                最低余额阈值（{currencyUnitLabel(settlementCurrency, registry)}）
               </Label>
               <Input
                 id='eo-min'
@@ -176,6 +227,7 @@ function WalletAdjustDialog({
   onClose: () => void
 }) {
   const queryClient = useQueryClient()
+  const { registry } = useCurrencies()
   const [delta, setDelta] = useState('')
   const [reason, setReason] = useState('')
   const [idempotencyKey, setIdempotencyKey] = useState(() =>
@@ -188,6 +240,7 @@ function WalletAdjustDialog({
       if (
         !isValidCurrencyAmount(delta, org.settlement_currency, {
           allowNegative: true,
+          registry,
         })
       ) {
         throw new Error(
@@ -199,6 +252,7 @@ function WalletAdjustDialog({
       return billingApi.adjustOrgWallet(org.id, {
         cash_delta_atoms: decimalToAtoms(delta, org.settlement_currency, {
           allowNegative: true,
+          registry,
         }),
         reason: reason.trim(),
         idempotency_key: idempotencyKey.trim(),
@@ -237,7 +291,7 @@ function WalletAdjustDialog({
           )}
           <div className='grid gap-1.5'>
             <Label htmlFor='wa-delta'>
-              现金变动额（{currencyUnitLabel(org.settlement_currency)}
+              现金变动额（{currencyUnitLabel(org.settlement_currency, registry)}
               ，支持负值）
             </Label>
             <Input
@@ -290,6 +344,7 @@ function WalletGrantDialog({
   onClose: () => void
 }) {
   const queryClient = useQueryClient()
+  const { registry } = useCurrencies()
   const [amount, setAmount] = useState('')
   const [expiresAt, setExpiresAt] = useState('')
   const [reason, setReason] = useState('')
@@ -300,14 +355,18 @@ function WalletGrantDialog({
 
   const mutation = useMutation({
     mutationFn: () => {
-      if (!isValidCurrencyAmount(amount, org.settlement_currency)) {
+      if (
+        !isValidCurrencyAmount(amount, org.settlement_currency, { registry })
+      ) {
         throw new Error(`赠金额度格式无效（正数 ${org.settlement_currency}）`)
       }
       if (!reason.trim()) throw new Error('请填写发放原因')
       if (!idempotencyKey.trim()) throw new Error('请填写幂等键')
       const expiresIso = expiresAt ? localInputToIso(expiresAt) : null
       return billingApi.grantOrgWallet(org.id, {
-        amount_atoms: decimalToAtoms(amount, org.settlement_currency),
+        amount_atoms: decimalToAtoms(amount, org.settlement_currency, {
+          registry,
+        }),
         expires_at: expiresIso ?? null,
         reason: reason.trim(),
         idempotency_key: idempotencyKey.trim(),
@@ -347,7 +406,7 @@ function WalletGrantDialog({
           <div className='grid gap-4 sm:grid-cols-2'>
             <div className='grid gap-1.5'>
               <Label htmlFor='wg-amount'>
-                赠金额度（{currencyUnitLabel(org.settlement_currency)}）
+                赠金额度（{currencyUnitLabel(org.settlement_currency, registry)}）
               </Label>
               <Input
                 id='wg-amount'
@@ -403,6 +462,7 @@ function WalletGrantDialog({
 
 export function OrgsPage() {
   const queryClient = useQueryClient()
+  const { registry } = useCurrencies()
   const [search, setSearch] = useState('')
   const [editing, setEditing] = useState<AdminOrg | null>(null)
   const [adjusting, setAdjusting] = useState<AdminOrg | null>(null)
@@ -426,7 +486,7 @@ export function OrgsPage() {
   return (
     <PageLayout
       title='组织与钱包管理'
-      description='查看各组织不可变结算币种、现金余额、欠费冻结状态，执行并发限流调整、现金调账与赠金发放。'
+      description='查看各组织原生多币种现金余额与欠费状态，支持零流水组织切换结算币种、并发限流、现金调账与赠金发放。'
     >
       <div className='flex flex-wrap items-center gap-3'>
         <Input
@@ -463,7 +523,7 @@ export function OrgsPage() {
                 <TableHeader>
                   <TableRow>
                     <TableHead>组织 / Slug</TableHead>
-                    <TableHead>结算币种（锁定）</TableHead>
+                    <TableHead>结算币种</TableHead>
                     <TableHead>现金余额 / 状态</TableHead>
                     <TableHead>最低阈值 / 并发</TableHead>
                     <TableHead>启停</TableHead>
@@ -494,6 +554,7 @@ export function OrgsPage() {
                           <Amount
                             atoms={org.cash_atoms}
                             currency={org.settlement_currency}
+                            registry={registry}
                           />
                         </div>
                         {org.frozen_debt && (
@@ -508,6 +569,7 @@ export function OrgsPage() {
                           <Amount
                             atoms={org.min_balance_atoms}
                             currency={org.settlement_currency}
+                            registry={registry}
                           />
                         </div>
                         <div className='text-muted-foreground'>

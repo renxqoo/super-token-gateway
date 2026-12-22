@@ -11,7 +11,12 @@ import {
   Terminal,
 } from 'lucide-react'
 import { type UsageChartPoint, type UsageDailyRollup } from '@/api/billing'
-import { atomsToDecimal, currencyBadgeLabel } from '@/lib/money'
+import {
+  atomsToDecimal,
+  currencyBadgeLabel,
+  type CurrencyCatalog,
+} from '@/lib/money'
+import { useCurrencies } from '@/hooks/use-currencies'
 import { useWorkspace } from '@/hooks/use-workspace'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -28,7 +33,8 @@ function isoDaysAgo(days: number) {
 
 function buildDailyChartPoints(
   items: UsageDailyRollup[],
-  currency: SettlementCurrency
+  currency: SettlementCurrency,
+  currencies?: CurrencyCatalog
 ): UsageChartPoint[] {
   const byDay = new Map<
     string,
@@ -65,7 +71,7 @@ function buildDailyChartPoints(
       bucket: day,
       request_count: agg.requests,
       customer_atoms: agg.cost.toString(),
-      customer_decimal: atomsToDecimal(agg.cost, currency),
+      customer_decimal: atomsToDecimal(agg.cost, currency, currencies),
       input_tokens: agg.input.toString(),
       output_tokens: agg.output.toString(),
       cached_input_tokens: agg.cacheRead.toString(),
@@ -95,6 +101,7 @@ function buildTopModels(items: UsageDailyRollup[]) {
 
 export function OverviewPage() {
   const workspace = useWorkspace()
+  const { byCode } = useCurrencies()
   const orgId = workspace.orgId
   const from30d = useMemo(() => isoDaysAgo(30), [])
   const toToday = useMemo(() => isoDaysAgo(0), [])
@@ -136,7 +143,7 @@ export function OverviewPage() {
           <span className='inline-flex flex-wrap items-center gap-2'>
             <span>当前组织：{workspace.org.name}</span>
             <Badge variant='outline' className='font-mono text-xs'>
-              {currencyBadgeLabel(workspace.org.settlement_currency)}
+              {currencyBadgeLabel(workspace.org.settlement_currency, byCode)}
             </Badge>
           </span>
         ) : (
@@ -259,7 +266,8 @@ export function OverviewPage() {
         {(summary) => {
           const chartPoints = buildDailyChartPoints(
             summary.items,
-            workspace.currency
+            workspace.currency,
+            byCode
           )
           const topModels = buildTopModels(summary.items)
           const totalTokens =
@@ -334,6 +342,7 @@ export function OverviewPage() {
                   <UsageChart
                     items={chartPoints}
                     currency={workspace.currency}
+                    currencies={byCode}
                     granularity='day'
                   />
                 </SectionCard>

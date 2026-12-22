@@ -14,7 +14,7 @@
       "files": [
         {
           "path": "./migrations/0002_v6_business_parity.sql",
-          "checksum": "7954bd5f2f439e915a9efa7ee5b41bba645df870166141c61e9aff84f8a880c5"
+          "checksum": "6fc191f6d8e2d4020bd149cef51b86c93a409e79119f22953208a23ecef878d5"
         }
       ]
     }

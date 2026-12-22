@@ -32,6 +32,8 @@ export const updateCurrencyInputSchema = z
   .object({
     name: z.string().trim().min(1).max(64).optional(),
     symbol: z.string().trim().min(1).max(12).optional(),
+    decimals: z.number().int().min(0).max(9).optional(),
+    minor_digits: z.number().int().min(0).max(4).optional(),
     settlement_enabled: z.boolean().optional(),
     fiat_payment_enabled: z.boolean().optional(),
   })
@@ -99,11 +101,21 @@ export const createFxRateVersionInputSchema = z
 
 export type CreateFxRateVersionInput = z.infer<typeof createFxRateVersionInputSchema>;
 
+const queryBooleanSchema = z.preprocess((value) => {
+  if (typeof value === "boolean") return value;
+  if (typeof value === "string") {
+    const lower = value.trim().toLowerCase();
+    if (lower === "true" || lower === "1") return true;
+    if (lower === "false" || lower === "0") return false;
+  }
+  return value;
+}, z.boolean());
+
 export const fxRateVersionsQuerySchema = z
   .object({
     base_currency: currencySchema.optional(),
     quote_currency: currencySchema.optional(),
-    include_cancelled: z.coerce.boolean().default(false),
+    include_cancelled: queryBooleanSchema.default(false),
     limit: z.coerce.number().int().min(1).max(200).default(100),
   })
   .strict();

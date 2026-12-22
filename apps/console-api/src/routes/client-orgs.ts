@@ -1,9 +1,11 @@
+import { switchOrganizationCurrency } from "@gateway/billing";
 import {
   acceptOrgInvitationInputSchema,
   createApiKeyInputSchema,
   createOrganizationInputSchema,
   createOrgInvitationInputSchema,
   GatewayError,
+  settlementCurrencySchema,
   updateApiKeyInputSchema,
   updateOrgMemberRoleInputSchema,
   type ApiKeyView,
@@ -16,7 +18,7 @@ import type { SQL } from "bun";
 import type { Hono } from "hono";
 import { z } from "zod";
 import { createOrgWithWalletInTx, type ConsoleDeps, type ConsoleEnv } from "../deps.ts";
-import { parseJsonBody, readRawJsonObject, requireUuid, TS_ISO_FMT } from "../http.ts";
+import { parseJsonBody, requireUuid, TS_ISO_FMT } from "../http.ts";
 import {
   createSessionMiddleware,
   generateApiKey,
@@ -52,9 +54,13 @@ export async function requireOrgMember(
 
 const clientUpdateOrgSchema = z
   .object({
-    name: z.string().trim().min(1).max(120),
+    name: z.string().trim().min(1).max(120).optional(),
+    settlement_currency: settlementCurrencySchema.optional(),
   })
-  .strict();
+  .strict()
+  .refine((v) => v.name !== undefined || v.settlement_currency !== undefined, {
+    message: "At least one field must be provided",
+  });
 
 type OrgListRow = OrganizationView & {
   member_role: OrgMemberRole;
@@ -207,20 +213,35 @@ export function registerClientOrgRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDeps
     const auth = c.get("auth")!;
     const orgId = requireUuid(c.req.param("orgId"), "orgId");
     await requireOrgMember(deps.db, orgId, auth.user.id, ["OWNER", "ADMIN"]);
-    const raw = await readRawJsonObject(c);
-    if ("settlement_currency" in raw) {
-      throw new GatewayError(
-        400,
-        "immutable_field",
-        "settlement_currency is locked and cannot be modified",
-      );
+    const input = await parseJsonBody(c, clientUpdateOrgSchema);
+
+    let currencyChanged = false;
+    if (input.settlement_currency !== undefined) {
+      const switched = await switchOrganizationCurrency(deps.db, deps.quotaGuard, {
+        organizationId: orgId,
+        newCurrency: input.settlement_currency,
+      });
+      currencyChanged = switched.changed;
     }
-    const input = clientUpdateOrgSchema.parse(raw);
-    const [row] = await deps.db.unsafe<OrganizationView[]>(
-      `UPDATE public.organizations o SET name = $1 WHERE o.id = $2::uuid RETURNING ${ORG_COLUMNS}`,
-      [input.name, orgId],
-    );
+
+    let row: OrganizationView | undefined;
+    if (input.name !== undefined) {
+      const [updated] = await deps.db.unsafe<OrganizationView[]>(
+        `UPDATE public.organizations o SET name = $1 WHERE o.id = $2::uuid RETURNING ${ORG_COLUMNS}`,
+        [input.name, orgId],
+      );
+      row = updated;
+    } else {
+      const [fetched] = await deps.db.unsafe<OrganizationView[]>(
+        `SELECT ${ORG_COLUMNS} FROM public.organizations o WHERE o.id = $1::uuid`,
+        [orgId],
+      );
+      row = fetched;
+    }
     if (!row) throw new GatewayError(404, "organization_not_found", "Organization not found");
+    if (currencyChanged) {
+      await deps.invalidator.bumpConfigEpoch();
+    }
     return c.json({ organization: row });
   });
 

@@ -18,13 +18,17 @@ import {
 } from '@/lib/datetime'
 import {
   atomsToDecimal,
+  currencyBadgeLabel,
   currencyDecimalsFor,
   currencyUnitLabel,
   decimalToAtoms,
   isValidCurrencyAmount,
+  resolveCurrencyMetadata,
+  type CurrencyCatalog,
 } from '@/lib/money'
 import { statusLabel } from '@/lib/status'
 import { optionalDateTime, requiredText } from '@/lib/validation'
+import { useCurrencies } from '@/hooks/use-currencies'
 import { useWorkspace } from '@/hooks/use-workspace'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
@@ -67,8 +71,11 @@ const optionalPosInt = (max: number) =>
       { error: `请输入 1–${max.toLocaleString()} 的正整数或留空` }
     )
 
-function createKeySchema(currency: SettlementCurrency) {
-  const decimals = currencyDecimalsFor(currency)
+function createKeySchema(
+  currency: SettlementCurrency,
+  currencies?: CurrencyCatalog
+) {
+  const decimals = currencyDecimalsFor(currency, currencies)
   return z.object({
     name: requiredText('密钥名称', 120),
     allowed_models: z.array(z.string().trim().min(1).max(150)).max(200),
@@ -81,7 +88,12 @@ function createKeySchema(currency: SettlementCurrency) {
       .refine(
         (value) =>
           value === '' ||
-          isValidCurrencyAmount(value, currency, { allowZero: true }),
+          isValidCurrencyAmount(
+            value,
+            currency,
+            { allowZero: true },
+            currencies
+          ),
         { error: `消费上限必须是非负数字（最多 ${decimals} 位小数）` }
       ),
     spend_limit_window: z.enum(['DAILY', 'MONTHLY', 'LIFETIME']),
@@ -92,6 +104,7 @@ function createKeySchema(currency: SettlementCurrency) {
 function KeyDialog({
   orgId,
   currency,
+  currencies,
   modelOptions,
   existing,
   onCreated,
@@ -99,12 +112,17 @@ function KeyDialog({
 }: {
   orgId: string
   currency: SettlementCurrency
+  currencies?: CurrencyCatalog
   modelOptions: { value: string; label: string }[]
   existing?: ApiKeyRecord
   onCreated?: (created: CreateApiKeyResponse) => void
   onClose: () => void
 }) {
-  const schema = useMemo(() => createKeySchema(currency), [currency])
+  const schema = useMemo(
+    () => createKeySchema(currency, currencies),
+    [currency, currencies]
+  )
+  const currencyMeta = resolveCurrencyMetadata(currency, currencies)
   const expiryInput = isoToLocalInput(existing?.expires_at ?? undefined)
 
   return (
@@ -126,7 +144,7 @@ function KeyDialog({
           ? String(existing.max_concurrency)
           : '',
         spend_limit_decimal: existing?.spend_limit_atoms
-          ? atomsToDecimal(existing.spend_limit_atoms, currency)
+          ? atomsToDecimal(existing.spend_limit_atoms, currency, currencies)
           : '',
         spend_limit_window:
           (existing?.spend_limit_window as SpendLimitWindow | null) ??
@@ -138,9 +156,12 @@ function KeyDialog({
       refresh={['client-api-keys']}
       onSubmit={(values) => {
         const spendAtoms = values.spend_limit_decimal
-          ? decimalToAtoms(values.spend_limit_decimal, currency, {
-              allowZero: true,
-            })
+          ? decimalToAtoms(
+              values.spend_limit_decimal,
+              currency,
+              { allowZero: true },
+              currencies
+            )
           : null
         const spendWindow =
           spendAtoms !== null ? values.spend_limit_window : null
@@ -199,8 +220,8 @@ function KeyDialog({
           <TextField
             control={control}
             name='spend_limit_decimal'
-            label={`消费上限（${currencyUnitLabel(currency)}，留空不限）`}
-            placeholder={currency === 'USD' ? '50.00' : '1000'}
+            label={`消费上限（${currencyUnitLabel(currency, currencies)}，留空不限）`}
+            placeholder={currencyMeta.kind === 'VIRTUAL' ? '1000' : '50.00'}
           />
           <SelectField
             control={control}
@@ -295,6 +316,7 @@ export function ApiKeysPage() {
 
 function ApiKeysContent() {
   const workspace = useWorkspace()
+  const { byCode } = useCurrencies()
   const orgId = workspace.orgId
   const userId = useAuthStore((state) => state.session?.user.id)
   const [search, setSearch] = useState('')
@@ -454,7 +476,17 @@ function ApiKeysContent() {
   return (
     <PageLayout
       title='API Keys'
-      description='为当前组织签发、配置限流与消费限额、或吊销推理 API Key。密钥吊销后立即生效且不可恢复。'
+      description={
+        <span className='inline-flex flex-wrap items-center gap-2'>
+          <span>
+            为当前组织签发、配置限流与消费限额、或吊销推理 API
+            Key。密钥吊销后立即生效且不可恢复。
+          </span>
+          <Badge variant='outline' className='font-mono text-xs'>
+            {currencyBadgeLabel(workspace.currency, byCode)}
+          </Badge>
+        </span>
+      }
       actions={
         <Button disabled={!orgId} onClick={() => setCreating(true)}>
           <Plus /> 创建 API Key
@@ -495,6 +527,7 @@ function ApiKeysContent() {
         <KeyDialog
           orgId={orgId}
           currency={workspace.currency}
+          currencies={byCode}
           modelOptions={modelOptions}
           onCreated={(created) => setRevealed(created)}
           onClose={() => setCreating(false)}
@@ -504,6 +537,7 @@ function ApiKeysContent() {
         <KeyDialog
           orgId={orgId}
           currency={workspace.currency}
+          currencies={byCode}
           modelOptions={modelOptions}
           existing={editing}
           onClose={() => setEditing(null)}

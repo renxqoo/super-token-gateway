@@ -4,6 +4,7 @@ import { renderApp } from '@/test-utils/render-app'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { userEvent } from 'vitest/browser'
 import { useAuthStore } from '@/stores/auth-store'
+import { useCurrencyStore } from '@/stores/currency-store'
 import { useWorkspaceStore } from '@/stores/workspace-store'
 
 vi.mock('@/api/client', async () => {
@@ -23,6 +24,56 @@ function seedBillingWorkspace(options?: {
   useAuthStore.getState().setSession(testSession)
   useWorkspaceStore.getState().setOrg(orgId)
 
+  clientServer.on('GET /currencies', () => ({
+    body: {
+      items: [
+        {
+          code: 'CNY',
+          name: 'Chinese Yuan',
+          symbol: '¥',
+          decimals: 9,
+          minor_digits: 2,
+          kind: 'FIAT',
+          settlement_enabled: true,
+          fiat_payment_enabled: true,
+          created_at: '2026-12-01T00:00:00.000Z',
+        },
+        {
+          code: 'EUR',
+          name: 'Euro',
+          symbol: '€',
+          decimals: 9,
+          minor_digits: 2,
+          kind: 'FIAT',
+          settlement_enabled: true,
+          fiat_payment_enabled: true,
+          created_at: '2026-12-01T00:00:00.000Z',
+        },
+        {
+          code: 'POINTS',
+          name: 'Service Points',
+          symbol: 'pts',
+          decimals: 6,
+          minor_digits: 0,
+          kind: 'VIRTUAL',
+          settlement_enabled: true,
+          fiat_payment_enabled: false,
+          created_at: '2026-12-01T00:00:00.000Z',
+        },
+        {
+          code: 'USD',
+          name: 'US Dollar',
+          symbol: '$',
+          decimals: 9,
+          minor_digits: 2,
+          kind: 'FIAT',
+          settlement_enabled: true,
+          fiat_payment_enabled: true,
+          created_at: '2026-12-01T00:00:00.000Z',
+        },
+      ],
+    },
+  }))
   clientServer.on('GET /orgs', () => ({
     body: {
       items: [
@@ -81,6 +132,7 @@ beforeEach(() => {
   clientServer.reset()
   useAuthStore.getState().clear()
   useWorkspaceStore.getState().reset()
+  useCurrencyStore.getState().reset()
 })
 
 describe('v6 billing and commercialization flows', () => {
@@ -102,6 +154,8 @@ describe('v6 billing and commercialization flows', () => {
           credit_currency: 'USD',
           credit_atoms: '14000000000',
           bonus_atoms: '0',
+          fx_rate_version_id: '79000000-0000-4000-8000-000000000001',
+          fx_rate_snapshot: '100/720',
           refunded_fiat_cents: 0,
           refunded_credit_atoms: '0',
           status: 'PENDING',
@@ -125,8 +179,11 @@ describe('v6 billing and commercialization flows', () => {
       await userEvent.click(screen.getByRole('combobox', { name: '支付渠道' }))
       await userEvent.click(screen.getByRole('option', { name: '支付宝' }))
       await userEvent.click(screen.getByRole('combobox', { name: '支付法币' }))
+      await expect
+        .element(screen.getByRole('option', { name: 'EUR (€ Euro)' }))
+        .toBeVisible()
       await userEvent.click(
-        screen.getByRole('option', { name: 'CNY（人民币）' })
+        screen.getByRole('option', { name: 'CNY (¥ 人民币)' })
       )
       await userEvent.clear(screen.getByLabelText('充值金额（CNY）'))
       await userEvent.fill(screen.getByLabelText('充值金额（CNY）'), '100')
@@ -137,6 +194,12 @@ describe('v6 billing and commercialization flows', () => {
       await expect
         .element(screen.getByTestId('topup-checkout-alert'))
         .toBeVisible()
+      await expect
+        .element(screen.getByTestId('topup-fx-summary'))
+        .toHaveTextContent(/1 CNY ≈ 0\.1389 USD \(5\/36\)/)
+      await expect
+        .element(screen.getByTestId('topup-fx-summary'))
+        .toHaveTextContent(/\$14\.00/)
       await expect
         .element(screen.getByRole('link', { name: /前往支付收银台/ }))
         .toHaveAttribute('href', 'https://pay.example.test/checkout/ali-001')

@@ -226,33 +226,6 @@ export const modelRouteSchema = z
 
 export type ModelRouteView = z.infer<typeof modelRouteSchema>;
 
-export const createPricingCatalogEntryInputSchema = z
-  .object({
-    model_id: z.uuid(),
-    effective_from: z.iso.datetime({ offset: true }).optional(),
-    supplier_rates_usd: modelPricingRatesSchema,
-    customer_rates_usd: modelPricingRatesSchema,
-    customer_rates_points: modelPricingRatesSchema.nullable().optional(),
-    source: pricingSourceSchema.default("MANUAL"),
-  })
-  .strict();
-
-export const pricingCatalogEntrySchema = z
-  .object({
-    id: z.uuid(),
-    model_id: z.uuid(),
-    version: z.number().int().min(1),
-    effective_from: z.iso.datetime({ offset: true }),
-    supplier_rates_usd: modelPricingRatesSchema,
-    customer_rates_usd: modelPricingRatesSchema,
-    customer_rates_points: modelPricingRatesSchema.nullable(),
-    source: pricingSourceSchema,
-    created_at: z.iso.datetime({ offset: true }),
-  })
-  .strict();
-
-export type PricingCatalogEntryView = z.infer<typeof pricingCatalogEntrySchema>;
-
 export const pricingSyncDiffStatusSchema = z.enum(["added", "updated", "unchanged", "skipped"]);
 
 export const pricingSyncPreviewInputSchema = z

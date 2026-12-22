@@ -4,6 +4,7 @@ import { renderApp } from '@/test-utils/render-app'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { userEvent } from 'vitest/browser'
 import { useAuthStore } from '@/stores/auth-store'
+import { useCurrencyStore } from '@/stores/currency-store'
 import { useWorkspaceStore } from '@/stores/workspace-store'
 
 vi.mock('@/api/client', async () => {
@@ -71,10 +72,58 @@ function mockBasicWorkspace() {
   clientServer.on('GET /models', () => ({ body: { items: [] } }))
 }
 
+const testCurrencies = [
+  {
+    code: 'CNY',
+    name: 'Chinese Yuan',
+    symbol: '¥',
+    decimals: 9,
+    minor_digits: 2,
+    kind: 'FIAT',
+    settlement_enabled: true,
+    fiat_payment_enabled: true,
+    created_at: '2026-12-01T00:00:00.000Z',
+  },
+  {
+    code: 'EUR',
+    name: 'Euro',
+    symbol: '€',
+    decimals: 9,
+    minor_digits: 2,
+    kind: 'FIAT',
+    settlement_enabled: true,
+    fiat_payment_enabled: true,
+    created_at: '2026-12-01T00:00:00.000Z',
+  },
+  {
+    code: 'POINTS',
+    name: 'Service Points',
+    symbol: 'pts',
+    decimals: 6,
+    minor_digits: 0,
+    kind: 'VIRTUAL',
+    settlement_enabled: true,
+    fiat_payment_enabled: false,
+    created_at: '2026-12-01T00:00:00.000Z',
+  },
+  {
+    code: 'USD',
+    name: 'US Dollar',
+    symbol: '$',
+    decimals: 9,
+    minor_digits: 2,
+    kind: 'FIAT',
+    settlement_enabled: true,
+    fiat_payment_enabled: true,
+    created_at: '2026-12-01T00:00:00.000Z',
+  },
+]
+
 beforeEach(() => {
   clientServer.reset()
   useAuthStore.getState().clear()
   useWorkspaceStore.getState().reset()
+  useCurrencyStore.getState().reset()
 })
 
 describe('auth views, OAuth 2.0 buttons, and cookie sessions', () => {
@@ -153,7 +202,10 @@ describe('auth views, OAuth 2.0 buttons, and cookie sessions', () => {
     })
   })
 
-  it('registers with POINTS settlement_currency and referral_code from query params', async () => {
+  it('registers with dynamic currencies from GET /currencies including POINTS and custom EUR', async () => {
+    clientServer.on('GET /currencies', () => ({
+      body: { items: testCurrencies },
+    }))
     clientServer.on('GET /auth/oauth/providers', () => ({
       body: { github: true, google: true },
     }))
@@ -167,7 +219,7 @@ describe('auth views, OAuth 2.0 buttons, and cookie sessions', () => {
           name: "Dev Alice's Workspace",
           slug: 'dev-alice',
           kind: 'PERSONAL',
-          settlement_currency: (body as { settlement_currency: 'POINTS' })
+          settlement_currency: (body as { settlement_currency: string })
             .settlement_currency,
           referral_code: 'REF-NEW',
           referred_by_org_id: null,
@@ -199,11 +251,20 @@ describe('auth views, OAuth 2.0 buttons, and cookie sessions', () => {
     )
     await userEvent.click(
       screen.getByRole('combobox', {
-        name: '个人工作空间结算币种（创建后锁定）',
+        name: '个人工作空间结算币种',
       })
     )
+    await expect
+      .element(screen.getByRole('option', { name: 'CNY (¥ 人民币)' }))
+      .toBeVisible()
+    await expect
+      .element(screen.getByRole('option', { name: 'USD ($ 美元)' }))
+      .toBeVisible()
+    await expect
+      .element(screen.getByRole('option', { name: 'POINTS (积分)' }))
+      .toBeVisible()
     await userEvent.click(
-      screen.getByRole('option', { name: 'POINTS（积分 · 6 位小数）' })
+      screen.getByRole('option', { name: 'EUR (€ Euro)' })
     )
     await userEvent.click(screen.getByRole('button', { name: '注册并登录' }))
 
@@ -214,7 +275,7 @@ describe('auth views, OAuth 2.0 buttons, and cookie sessions', () => {
       email: 'new@example.test',
       name: 'New Dev',
       password: 'StrongPass123!',
-      settlement_currency: 'POINTS',
+      settlement_currency: 'EUR',
       referral_code: 'PARTNER88',
     })
   })

@@ -3,8 +3,10 @@ import { useQuery } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
 import { opsApi, quickstartApi } from '@/api'
 import {
+  AlertTriangle,
   Building2,
   Cable,
+  Coins,
   Percent,
   ReceiptText,
   Rocket,
@@ -12,7 +14,11 @@ import {
   ScrollText,
   TrendingUp,
 } from 'lucide-react'
-import { formatCurrencyAtoms } from '@/lib/money'
+import {
+  currencyDecimalsFor,
+  formatCurrencyAtoms,
+} from '@/lib/money'
+import { useCurrencies } from '@/hooks/use-currencies'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -40,6 +46,7 @@ function computeMarginPercent(
 }
 
 export function OverviewPage() {
+  const { registry } = useCurrencies()
   const [from, setFrom] = useState(() => isoDateDaysAgo(30))
   const [to, setTo] = useState(() => isoDateDaysAgo(0))
 
@@ -62,7 +69,7 @@ export function OverviewPage() {
   return (
     <PageLayout
       title='经营概览与渠道健康'
-      description='双币种客户营收、上游 USD 成本、毛利核算及多密钥池健康总览。'
+      description='多币种客户营收、统一基准币种折算毛利核算及多密钥池健康总览。'
       actions={
         <div className='flex flex-wrap items-end gap-2'>
           <div className='flex items-center gap-1.5'>
@@ -120,46 +127,86 @@ export function OverviewPage() {
 
       <QueryContent query={overviewQuery}>
         {(data) => {
-          const usd = data.revenue_by_currency.USD
-          const pts = data.revenue_by_currency.POINTS
-          const totalRequests =
-            BigInt(usd.request_count) + BigInt(pts.request_count)
-          const totalErrors = BigInt(usd.error_count) + BigInt(pts.error_count)
-          const marginPct = computeMarginPercent(
-            data.usd_summary.net_customer_revenue_usd_atoms,
+          const currencyEntries = Object.entries(data.revenue_by_currency)
+          let totalRequests = 0n
+          let totalErrors = 0n
+          for (const [, summary] of currencyEntries) {
+            totalRequests += BigInt(summary.request_count)
+            totalErrors += BigInt(summary.error_count)
+          }
+
+          const reportingCurrency =
+            data.reporting_summary?.currency ??
+            data.reporting_base_currency ??
+            'USD'
+          const reportingNetRevenue =
+            data.reporting_summary?.net_customer_revenue_atoms ??
+            data.usd_summary.net_customer_revenue_usd_atoms
+          const reportingSupplierCost =
+            data.reporting_summary?.supplier_cost_atoms ??
+            data.usd_summary.supplier_cost_usd_atoms
+          const reportingGrossMargin =
+            data.reporting_summary?.gross_margin_atoms ??
             data.usd_summary.gross_margin_usd_atoms
+          const reportingSubsidy =
+            data.reporting_summary?.subsidy_atoms ??
+            data.usd_summary.subsidy_usd_atoms ??
+            '0'
+          const unconverted =
+            data.reporting_summary?.unconverted_currencies ?? []
+
+          const marginPct = computeMarginPercent(
+            reportingNetRevenue,
+            reportingGrossMargin
           )
 
           return (
             <div className='space-y-6'>
+              {unconverted.length > 0 && (
+                <Alert variant='destructive'>
+                  <AlertTriangle className='size-4' />
+                  <AlertTitle>部分币种缺少至 {reportingCurrency} 的有效汇率</AlertTitle>
+                  <AlertDescription className='text-xs'>
+                    未折算币种：{unconverted.join('、')}。请前往「币种与汇率」发布对应汇率版本。
+                  </AlertDescription>
+                </Alert>
+              )}
+
               <div className='grid gap-4 sm:grid-cols-2 xl:grid-cols-4'>
                 <StatCard
-                  label='折算净营收（USD）'
+                  label={`折算净营收（${reportingCurrency}）`}
                   value={
                     <Amount
-                      atoms={data.usd_summary.net_customer_revenue_usd_atoms}
-                      currency='USD'
+                      atoms={reportingNetRevenue}
+                      currency={reportingCurrency}
+                      registry={registry}
                     />
                   }
                   hint={`积分换算锚定：${data.usd_summary.points_per_usd} pts / $1`}
                 />
                 <StatCard
-                  label='上游供应商成本（USD）'
+                  label={`上游供应商成本（${reportingCurrency}）`}
                   value={
                     <Amount
-                      atoms={data.usd_summary.supplier_cost_usd_atoms}
-                      currency='USD'
+                      atoms={reportingSupplierCost}
+                      currency={reportingCurrency}
+                      registry={registry}
                     />
                   }
-                  hint={`统计区间 ${data.from} 至 ${data.to}`}
+                  hint={
+                    reportingCurrency !== 'USD'
+                      ? `原生 USD 成本：${formatCurrencyAtoms(data.usd_summary.supplier_cost_usd_atoms, 'USD', { registry })}`
+                      : `统计区间 ${data.from} 至 ${data.to}`
+                  }
                 />
                 <StatCard
-                  label='综合毛利（USD）'
+                  label={`综合毛利（${reportingCurrency}）`}
                   value={
                     <div className='flex items-center gap-2'>
                       <Amount
-                        atoms={data.usd_summary.gross_margin_usd_atoms}
-                        currency='USD'
+                        atoms={reportingGrossMargin}
+                        currency={reportingCurrency}
+                        registry={registry}
                         showSign
                       />
                       {marginPct && (
@@ -173,7 +220,11 @@ export function OverviewPage() {
                       )}
                     </div>
                   }
-                  hint='折算净营收 − 上游成本'
+                  hint={
+                    BigInt(reportingSubsidy) > 0n
+                      ? `含平台补贴 ${formatCurrencyAtoms(reportingSubsidy, reportingCurrency, { registry })}`
+                      : '折算净营收 − 上游成本'
+                  }
                 />
                 <StatCard
                   label='总请求 / 异常请求'
@@ -187,60 +238,55 @@ export function OverviewPage() {
               </div>
 
               <div className='grid gap-4 lg:grid-cols-2'>
-                <SectionCard
-                  title='USD 结算营收（9 位精度）'
-                  description={`请求 ${Number(usd.request_count).toLocaleString()} 次 · 异常 ${Number(usd.error_count).toLocaleString()} 次`}
-                >
-                  <div className='grid gap-3 sm:grid-cols-3'>
-                    <div className='rounded-md border p-3'>
-                      <p className='text-xs text-muted-foreground'>毛营收</p>
-                      <p className='mt-1 text-base font-semibold'>
-                        {formatCurrencyAtoms(usd.customer_revenue_atoms, 'USD')}
-                      </p>
-                    </div>
-                    <div className='rounded-md border p-3'>
-                      <p className='text-xs text-muted-foreground'>已退费用</p>
-                      <p className='mt-1 text-base font-semibold'>
-                        {formatCurrencyAtoms(usd.refunded_atoms, 'USD')}
-                      </p>
-                    </div>
-                    <div className='rounded-md border p-3'>
-                      <p className='text-xs text-muted-foreground'>净营收</p>
-                      <p className='mt-1 text-base font-semibold'>
-                        {formatCurrencyAtoms(usd.net_revenue_atoms, 'USD')}
-                      </p>
-                    </div>
-                  </div>
-                </SectionCard>
-
-                <SectionCard
-                  title='POINTS 积分营收（6 位精度）'
-                  description={`请求 ${Number(pts.request_count).toLocaleString()} 次 · 异常 ${Number(pts.error_count).toLocaleString()} 次`}
-                >
-                  <div className='grid gap-3 sm:grid-cols-3'>
-                    <div className='rounded-md border p-3'>
-                      <p className='text-xs text-muted-foreground'>毛消耗</p>
-                      <p className='mt-1 text-base font-semibold'>
-                        {formatCurrencyAtoms(
-                          pts.customer_revenue_atoms,
-                          'POINTS'
-                        )}
-                      </p>
-                    </div>
-                    <div className='rounded-md border p-3'>
-                      <p className='text-xs text-muted-foreground'>已退积分</p>
-                      <p className='mt-1 text-base font-semibold'>
-                        {formatCurrencyAtoms(pts.refunded_atoms, 'POINTS')}
-                      </p>
-                    </div>
-                    <div className='rounded-md border p-3'>
-                      <p className='text-xs text-muted-foreground'>净消耗</p>
-                      <p className='mt-1 text-base font-semibold'>
-                        {formatCurrencyAtoms(pts.net_revenue_atoms, 'POINTS')}
-                      </p>
-                    </div>
-                  </div>
-                </SectionCard>
+                {currencyEntries.map(([code, summary]) => {
+                  const meta = registry[code]
+                  const decimals = currencyDecimalsFor(code, registry)
+                  const isVirtual = meta?.kind === 'VIRTUAL' || code === 'POINTS'
+                  return (
+                    <SectionCard
+                      key={code}
+                      title={`${code} ${meta?.name ? `· ${meta.name}` : '结算营收'}（${decimals} 位精度）`}
+                      description={`请求 ${Number(summary.request_count).toLocaleString()} 次 · 异常 ${Number(summary.error_count).toLocaleString()} 次`}
+                    >
+                      <div className='grid gap-3 sm:grid-cols-3'>
+                        <div className='rounded-md border p-3'>
+                          <p className='text-xs text-muted-foreground'>
+                            {isVirtual ? '毛消耗' : '毛营收'}
+                          </p>
+                          <p className='mt-1 text-base font-semibold'>
+                            {formatCurrencyAtoms(
+                              summary.customer_revenue_atoms,
+                              code,
+                              { registry }
+                            )}
+                          </p>
+                        </div>
+                        <div className='rounded-md border p-3'>
+                          <p className='text-xs text-muted-foreground'>
+                            {isVirtual ? '已退积分' : '已退费用'}
+                          </p>
+                          <p className='mt-1 text-base font-semibold'>
+                            {formatCurrencyAtoms(summary.refunded_atoms, code, {
+                              registry,
+                            })}
+                          </p>
+                        </div>
+                        <div className='rounded-md border p-3'>
+                          <p className='text-xs text-muted-foreground'>
+                            {isVirtual ? '净消耗' : '净营收'}
+                          </p>
+                          <p className='mt-1 text-base font-semibold'>
+                            {formatCurrencyAtoms(
+                              summary.net_revenue_atoms,
+                              code,
+                              { registry }
+                            )}
+                          </p>
+                        </div>
+                      </div>
+                    </SectionCard>
+                  )
+                })}
               </div>
 
               <div className='grid gap-4 sm:grid-cols-3'>
@@ -321,9 +367,24 @@ export function OverviewPage() {
                     <Link to='/pricing'>
                       <Percent className='size-4 text-primary' />
                       <div className='text-left'>
-                        <p className='text-sm font-medium'>社区价格目录同步</p>
+                        <p className='text-sm font-medium'>定价中心</p>
                         <p className='text-xs text-muted-foreground'>
-                          OpenRouter / LiteLLM 差异预览与原子应用
+                          全模态价卡、峰谷规则、试算器与社区同步
+                        </p>
+                      </div>
+                    </Link>
+                  </Button>
+                  <Button
+                    variant='outline'
+                    className='h-auto justify-start gap-3 py-3'
+                    asChild
+                  >
+                    <Link to='/currencies'>
+                      <Coins className='size-4 text-primary' />
+                      <div className='text-left'>
+                        <p className='text-sm font-medium'>币种与汇率管理</p>
+                        <p className='text-xs text-muted-foreground'>
+                          动态配置多币种符号、精度与有理数汇率版本
                         </p>
                       </div>
                     </Link>
@@ -370,7 +431,7 @@ export function OverviewPage() {
                       <div className='text-left'>
                         <p className='text-sm font-medium'>组织与钱包调账</p>
                         <p className='text-xs text-muted-foreground'>
-                          管理组织限流、现金调账与赠金发放
+                          管理组织币种、限流、现金调账与赠金发放
                         </p>
                       </div>
                     </Link>

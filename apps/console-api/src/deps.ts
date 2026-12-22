@@ -5,10 +5,10 @@ import {
   grantCredit,
   type QuotaGuard,
 } from "@gateway/billing";
-import type { AuthSessionResponse, AuthUserView } from "@gateway/contracts";
+import { GatewayError, type AuthSessionResponse, type AuthUserView } from "@gateway/contracts";
 type AuthSessionInfo = AuthSessionResponse["session"];
 import { createDbPool, fastUuidV7, type OrganizationKind } from "@gateway/db";
-import type { SettlementCurrency } from "@gateway/kernel";
+import { isCurrencyCode, type SettlementCurrency } from "@gateway/kernel";
 import {
   createAlipayAdapter,
   createEpayAdapter,
@@ -20,7 +20,7 @@ import {
 } from "@gateway/payments";
 import type { SQL } from "bun";
 import type { ConsoleConfig } from "./config.ts";
-import { parseJsonField } from "./http.ts";
+import { parsePlatformSettingValue } from "./http.ts";
 import { createOAuthStateStore, type OAuthFetchFn, type OAuthStateStore } from "./oauth.ts";
 import { createGatewayInvalidator, type GatewayInvalidator } from "./security.ts";
 
@@ -161,25 +161,82 @@ export function generateOrganizationSlug(name: string): string {
   return base.length >= 2 ? `${base}-${suffix}` : `org-${suffix}`;
 }
 
+export async function assertSettlementCurrencyEnabled(
+  sql: SQL,
+  currency: SettlementCurrency,
+): Promise<SettlementCurrency> {
+  const normalized = currency.trim().toUpperCase();
+  if (!isCurrencyCode(normalized)) {
+    throw new GatewayError(400, "unsupported_currency", `Invalid currency code: ${currency}`);
+  }
+  const [row] = await sql<{ code: string; settlement_enabled: boolean }[]>`
+    SELECT code, settlement_enabled
+    FROM public.currencies
+    WHERE code = ${normalized}
+  `;
+  if (!row) {
+    throw new GatewayError(400, "unsupported_currency", `Currency not found: ${normalized}`);
+  }
+  if (!row.settlement_enabled) {
+    throw new GatewayError(
+      400,
+      "currency_disabled",
+      `Currency is not enabled for settlement: ${normalized}`,
+    );
+  }
+  return row.code;
+}
+
 export async function readDefaultSettlementCurrency(sql: SQL): Promise<SettlementCurrency> {
   const [row] = await sql<{ value: unknown }[]>`
     SELECT value FROM public.platform_settings WHERE key = 'default_settlement_currency'
   `;
-  const val = parseJsonField<unknown>(row?.value, "USD");
-  return val === "POINTS" ? "POINTS" : "USD";
+  const raw = parsePlatformSettingValue(row?.value);
+  const candidate = typeof raw === "string" ? raw.trim().toUpperCase() : "USD";
+  if (isCurrencyCode(candidate)) {
+    const [cur] = await sql<{ code: string }[]>`
+      SELECT code
+      FROM public.currencies
+      WHERE code = ${candidate} AND settlement_enabled = true
+    `;
+    if (cur) return cur.code;
+  }
+  const [fallback] = await sql<{ code: string }[]>`
+    SELECT code
+    FROM public.currencies
+    WHERE settlement_enabled = true
+    ORDER BY (code = 'USD') DESC, code ASC
+    LIMIT 1
+  `;
+  return fallback?.code ?? "USD";
+}
+
+function parsePositiveAtomsSetting(val: unknown): bigint {
+  if (typeof val === "number" && Number.isInteger(val) && val > 0) return BigInt(val);
+  if (typeof val === "string" && /^[1-9][0-9]*$/.test(val.trim())) return BigInt(val.trim());
+  return 0n;
 }
 
 export async function readSignupBonusAtoms(
   sql: SQL,
   currency: SettlementCurrency,
 ): Promise<bigint> {
-  const key = currency === "POINTS" ? "signup_bonus_points_atoms" : "signup_bonus_usd_atoms";
-  const [row] = await sql<{ value: unknown }[]>`
-    SELECT value FROM public.platform_settings WHERE key = ${key}
+  const normalized = currency.trim().toUpperCase();
+  const specificKey = `signup_bonus_${normalized.toLowerCase()}_atoms`;
+  const rows = await sql<{ key: string; value: unknown }[]>`
+    SELECT key, value
+    FROM public.platform_settings
+    WHERE key IN (${specificKey}, 'signup_bonus_by_currency')
   `;
-  const val = parseJsonField<unknown>(row?.value, 0);
-  if (typeof val === "number" && Number.isInteger(val) && val > 0) return BigInt(val);
-  if (typeof val === "string" && /^[1-9][0-9]*$/.test(val.trim())) return BigInt(val.trim());
+  const byKey = new Map(rows.map((r) => [r.key, parsePlatformSettingValue(r.value)]));
+  const direct = parsePositiveAtomsSetting(byKey.get(specificKey));
+  if (direct > 0n) return direct;
+  const mapVal = byKey.get("signup_bonus_by_currency");
+  if (mapVal && typeof mapVal === "object" && !Array.isArray(mapVal)) {
+    const entry = (mapVal as Record<string, unknown>)[normalized];
+    const mapped = parsePositiveAtomsSetting(entry);
+    if (mapped > 0n) return mapped;
+  }
   return 0n;
 }
 
@@ -207,6 +264,7 @@ export async function createOrgWithWalletInTx(
     readonly referredByOrgId?: string | null | undefined;
   },
 ): Promise<{ readonly id: string; readonly slug: string; readonly referralCode: string }> {
+  const settlementCurrency = await assertSettlementCurrencyEnabled(tx, input.settlementCurrency);
   const id = fastUuidV7();
   const slug = input.slug ?? generateOrganizationSlug(input.name);
   const referralCode = generateReferralCode();
@@ -219,7 +277,7 @@ export async function createOrgWithWalletInTx(
       ${input.name},
       ${slug},
       ${input.kind},
-      ${input.settlementCurrency},
+      ${settlementCurrency},
       ${referralCode},
       ${input.referredByOrgId ?? null}::uuid
     )
@@ -230,7 +288,7 @@ export async function createOrgWithWalletInTx(
   `;
   await tx`
     INSERT INTO public.wallets (organization_id, currency)
-    VALUES (${id}::uuid, ${input.settlementCurrency})
+    VALUES (${id}::uuid, ${settlementCurrency})
   `;
   return { id, slug, referralCode };
 }

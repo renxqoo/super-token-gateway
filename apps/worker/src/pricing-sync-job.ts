@@ -291,7 +291,7 @@ export async function runPricingSyncJob(
     }
   });
 
-  await options.invalidateConfig?.("pricing_catalog_synced");
+  await options.invalidateConfig?.("price_versions_synced");
 
   return {
     source: options.source,

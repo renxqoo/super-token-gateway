@@ -11,17 +11,30 @@ export type CurrencyRollupSummary = {
   refunded_atoms: string
   net_revenue_atoms: string
   supplier_cost_usd_atoms: string
+  subsidy_atoms?: string
+}
+
+export type ReportingSummary = {
+  currency: string
+  net_customer_revenue_atoms: string
+  supplier_cost_atoms: string
+  gross_margin_atoms: string
+  subsidy_atoms: string
+  unconverted_currencies: string[]
 }
 
 export type DashboardOverview = {
   from: string
   to: string
-  revenue_by_currency: Record<SettlementCurrency, CurrencyRollupSummary>
+  reporting_base_currency?: string
+  revenue_by_currency: Record<string, CurrencyRollupSummary>
+  reporting_summary?: ReportingSummary
   usd_summary: {
     points_per_usd: string
     net_customer_revenue_usd_atoms: string
     supplier_cost_usd_atoms: string
     gross_margin_usd_atoms: string
+    subsidy_usd_atoms?: string
   }
   organizations: {
     total: number
@@ -59,6 +72,7 @@ export type AdminOrg = {
 
 export type UpdateOrgInput = {
   name?: string
+  settlement_currency?: SettlementCurrency
   min_balance_atoms?: string
   max_concurrency?: number
   disabled?: boolean
@@ -72,24 +86,32 @@ export type UpdateUserInput = {
 
 export type PlatformSettingsMap = {
   default_settlement_currency?: SettlementCurrency
+  reporting_base_currency?: string
   points_per_usd?: number
   cny_per_usd_bps?: number
   signup_bonus_usd_atoms?: string
+  signup_bonus_cny_atoms?: string
   signup_bonus_points_atoms?: string
+  signup_bonus_by_currency?: Record<string, string>
   referral_rate_bps?: number
   global_min_balance_usd_atoms?: string
+  global_min_balance_cny_atoms?: string
   global_min_balance_points_atoms?: string
   [key: string]: unknown
 }
 
 export type UpdatePlatformSettingsInput = {
   default_settlement_currency?: SettlementCurrency
+  reporting_base_currency?: string
   points_per_usd?: number
   cny_per_usd_bps?: number
   signup_bonus_usd_atoms?: string
+  signup_bonus_cny_atoms?: string
   signup_bonus_points_atoms?: string
+  signup_bonus_by_currency?: Record<string, string>
   referral_rate_bps?: number
   global_min_balance_usd_atoms?: string
+  global_min_balance_cny_atoms?: string
   global_min_balance_points_atoms?: string
 }
 

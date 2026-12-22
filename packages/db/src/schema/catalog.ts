@@ -17,7 +17,6 @@ import {
   type ChannelRoutingPolicy,
   type ChannelSoftBudgetWindow,
   type FallbackSubsidyPolicy,
-  type PricingSource,
   type UpstreamBalanceSnapshot,
   pgJsonb,
   pgTimestamptz,
@@ -289,46 +288,5 @@ export const modelRoutes = pgTable(
       "model_routes_fallback_subsidy_policy_check",
       sql`jsonb_typeof(${t.fallbackSubsidyPolicy}) = 'object'`,
     ),
-  ],
-);
-
-export const pricingCatalog = pgTable(
-  "pricing_catalog",
-  {
-    id: uuid("id")
-      .primaryKey()
-      .default(sql`gen_random_uuid()`),
-    modelId: uuid("model_id")
-      .notNull()
-      .references(() => models.id, { onDelete: "cascade" }),
-    version: integer("version").notNull(),
-    effectiveFrom: pgTimestamptz("effective_from")
-      .notNull()
-      .default(sql`now()`),
-    supplierRatesUsd: pgJsonb<Record<string, string>>("supplier_rates_usd").notNull(),
-    customerRatesUsd: pgJsonb<Record<string, string>>("customer_rates_usd").notNull(),
-    customerRatesPoints: pgJsonb<Record<string, string>>("customer_rates_points"),
-    source: text("source").$type<PricingSource>().notNull().default("MANUAL"),
-    createdAt: pgTimestamptz("created_at")
-      .notNull()
-      .default(sql`now()`),
-  },
-  (t) => [
-    unique("pricing_catalog_model_version_uidx").on(t.modelId, t.version),
-    index("pricing_catalog_model_effective_idx").on(t.modelId, t.effectiveFrom),
-    check("pricing_catalog_version_check", sql`${t.version} >= 1`),
-    check(
-      "pricing_catalog_supplier_rates_check",
-      sql`jsonb_typeof(${t.supplierRatesUsd}) = 'object'`,
-    ),
-    check(
-      "pricing_catalog_customer_rates_usd_check",
-      sql`jsonb_typeof(${t.customerRatesUsd}) = 'object'`,
-    ),
-    check(
-      "pricing_catalog_customer_rates_points_check",
-      sql`${t.customerRatesPoints} IS NULL OR jsonb_typeof(${t.customerRatesPoints}) = 'object'`,
-    ),
-    check("pricing_catalog_source_check", sql`${t.source} IN ('MANUAL', 'SYNC')`),
   ],
 );

@@ -15,8 +15,14 @@ import {
 import { describeError } from '@/lib/api-error'
 import { formatDateTime } from '@/lib/datetime'
 import { triggerCsvDownload } from '@/lib/download'
-import { atomsToDecimal } from '@/lib/money'
+import {
+  atomsToDecimal,
+  currencyBadgeLabel,
+  type CurrencyCatalog,
+} from '@/lib/money'
+import { useCurrencies } from '@/hooks/use-currencies'
 import { useWorkspace } from '@/hooks/use-workspace'
+import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import {
   Select,
@@ -48,7 +54,8 @@ const fmt = (n: number | string | bigint) => BigInt(n).toLocaleString('zh-CN')
 
 function buildChartPoints(
   items: UsageDailyRollup[],
-  currency: SettlementCurrency
+  currency: SettlementCurrency,
+  currencies?: CurrencyCatalog
 ): UsageChartPoint[] {
   const byDay = new Map<
     string,
@@ -84,7 +91,7 @@ function buildChartPoints(
       bucket: day,
       request_count: agg.requests,
       customer_atoms: agg.cost.toString(),
-      customer_decimal: atomsToDecimal(agg.cost, currency),
+      customer_decimal: atomsToDecimal(agg.cost, currency, currencies),
       input_tokens: agg.input.toString(),
       output_tokens: agg.output.toString(),
       cached_input_tokens: agg.cacheRead.toString(),
@@ -137,6 +144,7 @@ export function UsagePage() {
 
 function UsageContent() {
   const workspace = useWorkspace()
+  const { byCode } = useCurrencies()
   const orgId = workspace.orgId
   const [rangeDays, setRangeDays] = useState<number>(30)
   const [anchorMs] = useState(() => Date.now())
@@ -395,7 +403,17 @@ function UsageContent() {
   return (
     <PageLayout
       title='用量与调用明细'
-      description='查看按日汇总的消费与 Token 趋势、逐笔推理计费日志（Keyset 分页）并导出 CSV 账单。'
+      description={
+        <span className='inline-flex flex-wrap items-center gap-2'>
+          <span>
+            查看按日汇总的消费与 Token 趋势、逐笔推理计费日志（Keyset
+            分页）并导出 CSV 账单。
+          </span>
+          <Badge variant='outline' className='font-mono text-xs'>
+            {currencyBadgeLabel(workspace.currency, byCode)}
+          </Badge>
+        </span>
+      }
       actions={
         <div className='flex flex-wrap gap-2'>
           {ranges.map((item) => (
@@ -512,8 +530,13 @@ function UsageContent() {
 
             <SectionCard title='每日消费与调用趋势'>
               <UsageChart
-                items={buildChartPoints(summary.items, workspace.currency)}
+                items={buildChartPoints(
+                  summary.items,
+                  workspace.currency,
+                  byCode
+                )}
                 currency={workspace.currency}
+                currencies={byCode}
                 granularity='day'
               />
             </SectionCard>

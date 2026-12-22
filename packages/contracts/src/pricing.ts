@@ -261,6 +261,7 @@ export const createPriceVersionInputSchema = z
     effective_from: z.iso.datetime({ offset: true }).optional(),
     source: z.enum(["MANUAL", "SYNC"]).default("MANUAL"),
     confirm_negative_margin: z.boolean().optional(),
+    allow_negative_margin: z.boolean().optional(),
   })
   .strict()
   .superRefine((input, ctx) => {
@@ -294,13 +295,43 @@ export const createPriceVersionInputSchema = z
 
 export type CreatePriceVersionInput = z.infer<typeof createPriceVersionInputSchema>;
 
+const pricingQueryBooleanSchema = z.preprocess((value) => {
+  if (typeof value === "boolean") return value;
+  if (typeof value === "string") {
+    const lower = value.trim().toLowerCase();
+    if (lower === "true" || lower === "1") return true;
+    if (lower === "false" || lower === "0") return false;
+  }
+  return value;
+}, z.boolean());
+
 export const priceVersionsQuerySchema = z
   .object({
     model_id: z.uuid().optional(),
     operation: pricingOperationSchema.optional(),
     side: pricingSideSchema.optional(),
     currency: currencySchema.optional(),
+    latest_only: pricingQueryBooleanSchema.default(false),
+    include_override_cards: pricingQueryBooleanSchema.optional(),
     limit: z.coerce.number().int().min(1).max(500).default(100),
+  })
+  .strict();
+
+export const pricingModifiersQuerySchema = z
+  .object({
+    layer: modifierLayerSchema.optional(),
+    kind: modifierKindSchema.optional(),
+    enabled: pricingQueryBooleanSchema.optional(),
+    limit: z.coerce.number().int().min(1).max(500).default(200),
+  })
+  .strict();
+
+export const orgPricingOverridesQuerySchema = z
+  .object({
+    organization_id: z.uuid().optional(),
+    model_id: z.uuid().optional(),
+    enabled: pricingQueryBooleanSchema.optional(),
+    limit: z.coerce.number().int().min(1).max(500).default(200),
   })
   .strict();
 

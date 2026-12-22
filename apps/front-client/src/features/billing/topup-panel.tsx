@@ -17,10 +17,18 @@ import {
 } from '@/api/commerce'
 import { describeError } from '@/lib/api-error'
 import { formatDateTime } from '@/lib/datetime'
-import { formatFiatCents, parseFiatToCents } from '@/lib/money'
+import {
+  currencySelectLabel,
+  formatFiatCents,
+  formatFxRateSnapshot,
+  parseFiatToCents,
+  resolveCurrencyMetadata,
+} from '@/lib/money'
 import { isWechatPayUri, safeExternalHttpUrl } from '@/lib/safe-url'
 import { statusLabel } from '@/lib/status'
+import { useCurrencies } from '@/hooks/use-currencies'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
+import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
@@ -39,9 +47,11 @@ import { SectionCard } from '@/components/page/section-card'
 import { DataGrid } from '@/components/resource-table'
 
 const providers: PaymentProvider[] = ['stripe', 'alipay', 'wechat', 'epay']
-const presetAmounts: Record<FiatCurrency, string[]> = {
-  USD: ['10', '50', '100', '500'],
-  CNY: ['50', '100', '500', '1000'],
+
+function presetAmountsFor(currency: FiatCurrency, minorDigits: number): string[] {
+  if (currency === 'CNY') return ['50', '100', '500', '1000']
+  if (minorDigits === 0) return ['1000', '5000', '10000', '50000']
+  return ['10', '50', '100', '500']
 }
 
 type TopUpPanelProps = {
@@ -51,19 +61,32 @@ type TopUpPanelProps = {
 
 export function TopUpPanel({ orgId, canManageBilling }: TopUpPanelProps) {
   const queryClient = useQueryClient()
+  const { fiatPaymentCurrencies, byCode } = useCurrencies()
   const [provider, setProvider] = useState<PaymentProvider>('stripe')
-  const [fiatCurrency, setFiatCurrency] = useState<FiatCurrency>('USD')
+  const [selectedFiatCurrency, setSelectedFiatCurrency] =
+    useState<FiatCurrency>('USD')
   const [amountInput, setAmountInput] = useState('50')
   const [statusFilter, setStatusFilter] = useState<'ALL' | PaymentOrderStatus>(
     'ALL'
   )
   const [latestCheckout, setLatestCheckout] = useState<{
-    orderId: string
+    order: PaymentOrder
     checkoutUrl: string
     kind: 'http' | 'wechat'
   } | null>(null)
 
-  const parsedCents = parseFiatToCents(amountInput)
+  const fiatCurrency = useMemo(() => {
+    if (
+      fiatPaymentCurrencies.some((item) => item.code === selectedFiatCurrency)
+    ) {
+      return selectedFiatCurrency
+    }
+    return fiatPaymentCurrencies[0]?.code ?? 'USD'
+  }, [fiatPaymentCurrencies, selectedFiatCurrency])
+
+  const activeFiatMeta = resolveCurrencyMetadata(fiatCurrency, byCode)
+  const presets = presetAmountsFor(fiatCurrency, activeFiatMeta.minor_digits)
+  const parsedCents = parseFiatToCents(amountInput, activeFiatMeta.minor_digits)
   const activeStatus = statusFilter !== 'ALL' ? statusFilter : undefined
 
   const ordersQuery = useInfiniteQuery({
@@ -81,7 +104,11 @@ export function TopUpPanel({ orgId, canManageBilling }: TopUpPanelProps) {
   const topupMutation = useMutation({
     mutationFn: () => {
       if (parsedCents === null) {
-        throw new Error('请输入有效的充值金额（最多 2 位小数）')
+        const digitsHint =
+          activeFiatMeta.minor_digits === 0
+            ? '整数金额'
+            : `最多 ${activeFiatMeta.minor_digits} 位小数`
+        throw new Error(`请输入有效的充值金额（${digitsHint}）`)
       }
       const returnUrl = `${window.location.origin}/billing?tab=topup`
       return commerceApi.createTopupOrder(orgId, {
@@ -98,7 +125,7 @@ export function TopUpPanel({ orgId, canManageBilling }: TopUpPanelProps) {
       const safeUrl = safeExternalHttpUrl(data.checkout_url)
       if (safeUrl) {
         setLatestCheckout({
-          orderId: data.order.id,
+          order: data.order,
           checkoutUrl: safeUrl,
           kind: 'http',
         })
@@ -108,7 +135,7 @@ export function TopUpPanel({ orgId, canManageBilling }: TopUpPanelProps) {
       }
       if (isWechatPayUri(data.checkout_url)) {
         setLatestCheckout({
-          orderId: data.order.id,
+          order: data.order,
           checkoutUrl: data.checkout_url.trim(),
           kind: 'wechat',
         })
@@ -153,7 +180,8 @@ export function TopUpPanel({ orgId, canManageBilling }: TopUpPanelProps) {
         <span className='font-mono'>
           {formatFiatCents(
             row.original.fiat_amount_cents,
-            row.original.fiat_currency
+            row.original.fiat_currency,
+            byCode
           )}
         </span>
       ),
@@ -161,26 +189,38 @@ export function TopUpPanel({ orgId, canManageBilling }: TopUpPanelProps) {
     {
       id: 'credit_atoms',
       header: '预计入账',
-      cell: ({ row }) => (
-        <div className='text-xs'>
-          <Amount
-            atoms={row.original.credit_atoms}
-            currency={row.original.credit_currency}
-            className='font-mono'
-          />
-          {BigInt(row.original.bonus_atoms) > 0n && (
-            <div className='text-emerald-600 dark:text-emerald-400'>
-              +{' '}
-              <Amount
-                atoms={row.original.bonus_atoms}
-                currency={row.original.credit_currency}
-                className='font-mono'
-              />{' '}
-              赠金
-            </div>
-          )}
-        </div>
-      ),
+      cell: ({ row }) => {
+        const fxLabel = formatFxRateSnapshot(
+          row.original.fx_rate_snapshot,
+          row.original.fiat_currency,
+          row.original.credit_currency
+        )
+        return (
+          <div className='space-y-0.5 text-xs'>
+            <Amount
+              atoms={row.original.credit_atoms}
+              currency={row.original.credit_currency}
+              className='font-mono'
+            />
+            {BigInt(row.original.bonus_atoms) > 0n && (
+              <div className='text-emerald-600 dark:text-emerald-400'>
+                +{' '}
+                <Amount
+                  atoms={row.original.bonus_atoms}
+                  currency={row.original.credit_currency}
+                  className='font-mono'
+                />{' '}
+                赠金
+              </div>
+            )}
+            {fxLabel && (
+              <div className='font-mono text-[11px] text-muted-foreground'>
+                汇率 {fxLabel}
+              </div>
+            )}
+          </div>
+        )
+      },
     },
     {
       accessorKey: 'status',
@@ -225,11 +265,19 @@ export function TopUpPanel({ orgId, canManageBilling }: TopUpPanelProps) {
     },
   ]
 
+  const latestFxLabel = latestCheckout?.order
+    ? formatFxRateSnapshot(
+        latestCheckout.order.fx_rate_snapshot,
+        latestCheckout.order.fiat_currency,
+        latestCheckout.order.credit_currency
+      )
+    : null
+
   return (
     <div className='space-y-6'>
       <SectionCard
         title='余额充值'
-        description='选择支付渠道与法币金额创建充值订单，支付成功后自动入账现金余额并在欠款冻结时自动解冻。'
+        description='选择支付渠道与法币金额创建充值订单，支持跨币种实时汇率冻结折算，支付成功后自动入账现金余额并在欠款冻结时自动解冻。'
       >
         {!canManageBilling ? (
           <Alert>
@@ -266,17 +314,24 @@ export function TopUpPanel({ orgId, canManageBilling }: TopUpPanelProps) {
                 <Select
                   value={fiatCurrency}
                   onValueChange={(value) => {
-                    const next = value as FiatCurrency
-                    setFiatCurrency(next)
-                    setAmountInput(presetAmounts[next][1] ?? '50')
+                    const nextMeta = resolveCurrencyMetadata(value, byCode)
+                    setSelectedFiatCurrency(value)
+                    const nextPresets = presetAmountsFor(
+                      value,
+                      nextMeta.minor_digits
+                    )
+                    setAmountInput(nextPresets[1] ?? nextPresets[0] ?? '50')
                   }}
                 >
                   <SelectTrigger id='topup-fiat'>
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
-                    <SelectItem value='USD'>USD（美元）</SelectItem>
-                    <SelectItem value='CNY'>CNY（人民币）</SelectItem>
+                    {fiatPaymentCurrencies.map((item) => (
+                      <SelectItem key={item.code} value={item.code}>
+                        {currencySelectLabel(item)}
+                      </SelectItem>
+                    ))}
                   </SelectContent>
                 </Select>
               </div>
@@ -286,14 +341,16 @@ export function TopUpPanel({ orgId, canManageBilling }: TopUpPanelProps) {
                   id='topup-amount'
                   value={amountInput}
                   onChange={(event) => setAmountInput(event.target.value)}
-                  placeholder='50.00'
+                  placeholder={
+                    activeFiatMeta.minor_digits === 0 ? '5000' : '50.00'
+                  }
                 />
               </div>
             </div>
 
             <div className='flex flex-wrap items-center justify-between gap-3'>
               <div className='flex flex-wrap gap-2'>
-                {presetAmounts[fiatCurrency].map((preset) => (
+                {presets.map((preset) => (
                   <Button
                     key={preset}
                     type='button'
@@ -301,7 +358,8 @@ export function TopUpPanel({ orgId, canManageBilling }: TopUpPanelProps) {
                     variant={amountInput === preset ? 'secondary' : 'outline'}
                     onClick={() => setAmountInput(preset)}
                   >
-                    {fiatCurrency === 'CNY' ? `¥${preset}` : `$${preset}`}
+                    {activeFiatMeta.symbol}
+                    {preset}
                   </Button>
                 ))}
               </div>
@@ -313,7 +371,7 @@ export function TopUpPanel({ orgId, canManageBilling }: TopUpPanelProps) {
                 {topupMutation.isPending
                   ? '正在创建支付单…'
                   : parsedCents !== null
-                    ? `立即充值 ${formatFiatCents(parsedCents, fiatCurrency)}`
+                    ? `立即充值 ${formatFiatCents(parsedCents, fiatCurrency, byCode)}`
                     : '请输入有效金额'}
               </Button>
             </div>
@@ -329,26 +387,59 @@ export function TopUpPanel({ orgId, canManageBilling }: TopUpPanelProps) {
                     ? '微信扫码支付链接已就绪'
                     : '支付收银台已就绪'}
                 </AlertTitle>
-                <AlertDescription className='mt-2 flex flex-wrap items-center justify-between gap-2'>
-                  <CopyableText
-                    value={latestCheckout.checkoutUrl}
-                    className='max-w-full font-mono text-xs break-all'
-                  />
-                  {latestCheckout.kind === 'http' ? (
-                    <Button size='sm' asChild>
-                      <a
-                        href={latestCheckout.checkoutUrl}
-                        target='_blank'
-                        rel='noopener noreferrer'
-                      >
-                        前往支付收银台 <ExternalLink className='size-3.5' />
-                      </a>
-                    </Button>
-                  ) : (
-                    <span className='text-xs text-muted-foreground'>
-                      请复制上方微信支付二维码链接，在微信客户端中完成支付
-                    </span>
+                <AlertDescription className='mt-2 space-y-2'>
+                  {(latestFxLabel ||
+                    (latestCheckout.order.fiat_currency &&
+                      latestCheckout.order.credit_currency &&
+                      latestCheckout.order.fiat_currency !==
+                        latestCheckout.order.credit_currency)) && (
+                    <div
+                      className='flex flex-wrap items-center gap-2 rounded-md bg-muted/50 px-2.5 py-1.5 text-xs'
+                      data-testid='topup-fx-summary'
+                    >
+                      <Badge variant='secondary' className='font-mono text-[11px]'>
+                        跨币种折算
+                      </Badge>
+                      {latestCheckout.order.credit_atoms &&
+                        latestCheckout.order.credit_currency && (
+                          <span>
+                            预计入账{' '}
+                            <strong className='font-mono'>
+                              <Amount
+                                atoms={latestCheckout.order.credit_atoms}
+                                currency={latestCheckout.order.credit_currency}
+                              />
+                            </strong>
+                          </span>
+                        )}
+                      {latestFxLabel && (
+                        <span className='font-mono text-muted-foreground'>
+                          锁定汇率：{latestFxLabel}
+                        </span>
+                      )}
+                    </div>
                   )}
+                  <div className='flex flex-wrap items-center justify-between gap-2'>
+                    <CopyableText
+                      value={latestCheckout.checkoutUrl}
+                      className='max-w-full font-mono text-xs break-all'
+                    />
+                    {latestCheckout.kind === 'http' ? (
+                      <Button size='sm' asChild>
+                        <a
+                          href={latestCheckout.checkoutUrl}
+                          target='_blank'
+                          rel='noopener noreferrer'
+                        >
+                          前往支付收银台 <ExternalLink className='size-3.5' />
+                        </a>
+                      </Button>
+                    ) : (
+                      <span className='text-xs text-muted-foreground'>
+                        请复制上方微信支付二维码链接，在微信客户端中完成支付
+                      </span>
+                    )}
+                  </div>
                 </AlertDescription>
               </Alert>
             )}

@@ -16,6 +16,7 @@ import { useWorkspaceStore } from '@/stores/workspace-store'
 import { currencyBadgeLabel } from '@/lib/money'
 import { statusLabel } from '@/lib/status'
 import { cn } from '@/lib/utils'
+import { useCurrencies } from '@/hooks/use-currencies'
 import { useWorkspace } from '@/hooks/use-workspace'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -174,6 +175,7 @@ export function ClientShell() {
   const clearSession = useAuthStore((state) => state.clear)
   const resetWorkspace = useWorkspaceStore((state) => state.reset)
   const workspace = useWorkspace()
+  const { byCode } = useCurrencies()
   const isWidePage = pathname === '/playground'
 
   const walletQuery = useQuery({
@@ -283,7 +285,7 @@ export function ClientShell() {
                 variant='outline'
                 className='hidden font-mono sm:inline-flex'
               >
-                {currencyBadgeLabel(workspace.org.settlement_currency)}
+                {currencyBadgeLabel(workspace.org.settlement_currency, byCode)}
               </Badge>
             )}
             {workspace.org && (

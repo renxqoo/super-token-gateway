@@ -440,14 +440,43 @@ export async function seedBenchCatalogAndTenants(input: {
     INSERT INTO public.model_routes (id, model_id, channel_id, upstream_model_id, priority, weight)
     VALUES (${fastUuidV7()}::uuid, ${modelId}::uuid, ${channelId}::uuid, 'gpt-4o', 100, 100)
   `;
+  const supplierRates = {
+    input_tokens: { numerator: "2500", denominator: "1" },
+    output_tokens: { numerator: "10000", denominator: "1" },
+    cached_input_tokens: { numerator: "1250", denominator: "1" },
+  };
+  const customerRates = {
+    input_tokens: { numerator: "3000", denominator: "1" },
+    output_tokens: { numerator: "12000", denominator: "1" },
+    cached_input_tokens: { numerator: "1500", denominator: "1" },
+  };
+  const ceilings = {
+    input_tokens: "128000",
+    output_tokens: "16384",
+    cached_input_tokens: "128000",
+  };
+  const supDigest = new Bun.CryptoHasher("sha256")
+    .update(`bench:${modelId}:SUPPLIER:USD:${JSON.stringify(supplierRates)}`)
+    .digest("hex");
+  const custDigest = new Bun.CryptoHasher("sha256")
+    .update(`bench:${modelId}:CUSTOMER:USD:${JSON.stringify(customerRates)}`)
+    .digest("hex");
   await db`
-    INSERT INTO public.pricing_catalog (id, model_id, version, effective_from, supplier_rates_usd, customer_rates_usd, source)
-    VALUES (
-      ${fastUuidV7()}::uuid, ${modelId}::uuid, 1, now() - INTERVAL '1 hour',
-      ${db.json({ input: "2.50", output: "10.00", cache_read: "1.25" })},
-      ${db.json({ input: "3.00", output: "12.00", cache_read: "1.50" })},
-      'MANUAL'
+    INSERT INTO public.price_versions (
+      id, model_id, operation, side, currency, basis, rates, ceilings, pricing_spec,
+      version, effective_from, source, source_digest
     )
+    VALUES
+      (
+        ${fastUuidV7()}::uuid, ${modelId}::uuid, '*', 'SUPPLIER', 'USD', 'PROVIDER_USAGE',
+        ${db.json(supplierRates)}, ${db.json(ceilings)}, '{}'::jsonb,
+        1, now() - INTERVAL '1 hour', 'MANUAL', ${supDigest}
+      ),
+      (
+        ${fastUuidV7()}::uuid, ${modelId}::uuid, '*', 'CUSTOMER', 'USD', 'PROVIDER_USAGE',
+        ${db.json(customerRates)}, ${db.json(ceilings)}, '{}'::jsonb,
+        1, now() - INTERVAL '1 hour', 'MANUAL', ${custDigest}
+      )
   `;
 
   const topupAtoms = input.topupAtoms ?? 100_000_000_000_000n;

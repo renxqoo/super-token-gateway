@@ -1254,3 +1254,5 @@ BEGIN
   );
 END;
 $$;
+
+DROP TABLE public.pricing_catalog;

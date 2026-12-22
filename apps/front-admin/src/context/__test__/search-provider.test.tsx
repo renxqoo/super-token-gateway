@@ -121,7 +121,7 @@ describe('SearchProvider and CommandMenu', () => {
     await openCommandPalette(screen)
 
     await userEvent.click(
-      screen.getByRole('option', { name: '定价与社区同步', exact: true })
+      screen.getByRole('option', { name: '定价中心', exact: true })
     )
 
     expect(mocks.navigate).toHaveBeenCalledWith({ to: '/pricing' })
@@ -136,12 +136,12 @@ describe('SearchProvider and CommandMenu', () => {
     await openCommandPalette(screen)
     await userEvent.fill(
       screen.getByPlaceholder(COMMAND_MENU_PLACEHOLDER),
-      '定价与社区同步'
+      '币种与汇率'
     )
 
     await expect
       .element(
-        screen.getByRole('option', { name: '定价与社区同步', exact: true })
+        screen.getByRole('option', { name: '币种与汇率', exact: true })
       )
       .toBeInTheDocument()
   })

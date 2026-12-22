@@ -1,9 +1,9 @@
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import { z } from 'zod'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { type ColumnDef } from '@tanstack/react-table'
 import { orgsApi } from '@/api'
-import { Lock, Pencil, Plus, UserPlus } from 'lucide-react'
+import { ArrowLeftRight, Lock, Pencil, Plus, UserPlus } from 'lucide-react'
 import { toast } from 'sonner'
 import {
   type OrgInvitation,
@@ -13,9 +13,14 @@ import {
 import { useAuthStore } from '@/stores/auth-store'
 import { describeError } from '@/lib/api-error'
 import { formatDateTime } from '@/lib/datetime'
-import { currencyBadgeLabel } from '@/lib/money'
+import { currencyBadgeLabel, currencySelectLabel } from '@/lib/money'
 import { statusLabel } from '@/lib/status'
-import { emailSchema, requiredText } from '@/lib/validation'
+import {
+  currencyCodeSchema,
+  emailSchema,
+  requiredText,
+} from '@/lib/validation'
+import { useCurrencies } from '@/hooks/use-currencies'
 import { useWorkspace } from '@/hooks/use-workspace'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
@@ -38,6 +43,10 @@ import { DataGrid, RowActions } from '@/components/resource-table'
 
 const renameSchema = z.object({
   name: requiredText('组织名称', 120),
+})
+
+const switchCurrencySchema = z.object({
+  settlement_currency: currencyCodeSchema,
 })
 
 const inviteSchema = z.object({
@@ -64,16 +73,30 @@ export function OrganizationPage() {
 
 function OrganizationContent() {
   const workspace = useWorkspace()
+  const { settlementCurrencies, byCode } = useCurrencies()
   const orgId = workspace.orgId
   const userId = useAuthStore((state) => state.session?.user.id)
   const queryClient = useQueryClient()
 
   const [creatingOrg, setCreatingOrg] = useState(false)
   const [renaming, setRenaming] = useState(false)
+  const [switchingCurrency, setSwitchingCurrency] = useState(false)
+  const [currencyLockedMessage, setCurrencyLockedMessage] = useState<
+    string | null
+  >(null)
   const [inviting, setInviting] = useState(false)
   const [accepting, setAccepting] = useState(false)
   const [inviteToken, setInviteToken] = useState<string | null>(null)
   const [removingMember, setRemovingMember] = useState<OrgMember | null>(null)
+
+  const currencyOptions = useMemo(
+    () =>
+      settlementCurrencies.map((item) => ({
+        value: item.code,
+        label: currencySelectLabel(item),
+      })),
+    [settlementCurrencies]
+  )
 
   const orgQuery = useQuery({
     queryKey: ['client-org', orgId],
@@ -219,16 +242,36 @@ function OrganizationContent() {
         title='当前组织详情'
         actions={
           workspace.isOrgAdmin && orgQuery.data ? (
-            <Button
-              size='sm'
-              variant='outline'
-              onClick={() => setRenaming(true)}
-            >
-              <Pencil /> 重命名组织
-            </Button>
+            <div className='flex flex-wrap gap-2'>
+              <Button
+                size='sm'
+                variant='outline'
+                onClick={() => setSwitchingCurrency(true)}
+              >
+                <ArrowLeftRight /> 切换结算币种
+              </Button>
+              <Button
+                size='sm'
+                variant='outline'
+                onClick={() => setRenaming(true)}
+              >
+                <Pencil /> 重命名组织
+              </Button>
+            </div>
           ) : undefined
         }
       >
+        {currencyLockedMessage && (
+          <Alert
+            variant='destructive'
+            className='mb-4'
+            data-testid='currency-locked-alert'
+          >
+            <Lock className='size-4' />
+            <AlertTitle>结算币种已锁定</AlertTitle>
+            <AlertDescription>{currencyLockedMessage}</AlertDescription>
+          </Alert>
+        )}
         <QueryContent query={orgQuery}>
           {({ organization, role }) => (
             <DetailList
@@ -245,14 +288,23 @@ function OrganizationContent() {
                   ),
                 },
                 {
-                  label: '结算币种（已锁定）',
+                  label: '结算币种',
                   value: (
-                    <span className='inline-flex items-center gap-1.5'>
+                    <span className='inline-flex flex-wrap items-center gap-1.5'>
                       <Badge variant='secondary' className='font-mono'>
-                        {currencyBadgeLabel(organization.settlement_currency)}
+                        {currencyBadgeLabel(
+                          organization.settlement_currency,
+                          byCode
+                        )}
                       </Badge>
                       <span className='inline-flex items-center gap-1 text-xs text-muted-foreground'>
-                        <Lock className='size-3' /> 创建后不可修改
+                        {currencyLockedMessage ? (
+                          <>
+                            <Lock className='size-3' /> 已有账务活动，已锁定
+                          </>
+                        ) : (
+                          '零账务流水前可切换'
+                        )}
                       </span>
                     </span>
                   ),
@@ -357,7 +409,7 @@ function OrganizationContent() {
       {renaming && orgId && orgQuery.data && (
         <FormDialog
           title='重命名组织'
-          description={`修改组织名称。结算币种（${orgQuery.data.organization.settlement_currency}）已锁定且不可更改。`}
+          description='修改当前组织的显示名称。'
           schema={renameSchema}
           defaultValues={{ name: orgQuery.data.organization.name }}
           submitText='保存名称'
@@ -369,6 +421,54 @@ function OrganizationContent() {
           {({ control }) => (
             <div className='full'>
               <TextField control={control} name='name' label='组织名称' />
+            </div>
+          )}
+        </FormDialog>
+      )}
+
+      {switchingCurrency && orgId && orgQuery.data && (
+        <FormDialog
+          title='切换结算币种'
+          description='仅在当前组织尚未产生充值、消费、赠金或订阅流水（零流水）时支持切换结算币种；产生首笔账务活动后将永久锁定。'
+          schema={switchCurrencySchema}
+          defaultValues={{
+            settlement_currency: orgQuery.data.organization.settlement_currency,
+          }}
+          submitText='确认切换'
+          successText='结算币种已更新'
+          refresh={[
+            'client-org',
+            'client-orgs',
+            'client-wallet',
+            'client-models',
+            'client-plans',
+          ]}
+          onSubmit={async ({ settlement_currency }) => {
+            try {
+              const result = await orgsApi.updateOrg(orgId, {
+                settlement_currency,
+              })
+              setCurrencyLockedMessage(null)
+              return result
+            } catch (err) {
+              const info = describeError(err)
+              if (info.code === 'currency_locked' || info.status === 409) {
+                setCurrencyLockedMessage(info.message)
+              }
+              throw err
+            }
+          }}
+          onClose={() => setSwitchingCurrency(false)}
+        >
+          {({ control }) => (
+            <div className='full'>
+              <SelectField
+                control={control}
+                name='settlement_currency'
+                label='目标结算币种'
+                description='切换后钱包与账单将立即按新币种结算。'
+                options={currencyOptions}
+              />
             </div>
           )}
         </FormDialog>

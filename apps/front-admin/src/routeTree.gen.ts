@@ -16,6 +16,7 @@ import { Route as AuthenticatedIndexRouteImport } from './routes/_authenticated/
 import { Route as AuthenticatedAccountRouteImport } from './routes/_authenticated/account'
 import { Route as AuthenticatedAuditLogsRouteImport } from './routes/_authenticated/audit-logs'
 import { Route as AuthenticatedChannelsRouteImport } from './routes/_authenticated/channels'
+import { Route as AuthenticatedCurrenciesRouteImport } from './routes/_authenticated/currencies'
 import { Route as AuthenticatedGrowthRouteImport } from './routes/_authenticated/growth'
 import { Route as AuthenticatedModelsRouteImport } from './routes/_authenticated/models'
 import { Route as AuthenticatedOrdersRouteImport } from './routes/_authenticated/orders'
@@ -58,6 +59,11 @@ const AuthenticatedAuditLogsRoute = AuthenticatedAuditLogsRouteImport.update({
 const AuthenticatedChannelsRoute = AuthenticatedChannelsRouteImport.update({
   id: '/channels',
   path: '/channels',
+  getParentRoute: () => AuthenticatedRouteRoute,
+} as any)
+const AuthenticatedCurrenciesRoute = AuthenticatedCurrenciesRouteImport.update({
+  id: '/currencies',
+  path: '/currencies',
   getParentRoute: () => AuthenticatedRouteRoute,
 } as any)
 const AuthenticatedGrowthRoute = AuthenticatedGrowthRouteImport.update({
@@ -113,6 +119,7 @@ export interface FileRoutesByFullPath {
   '/account': typeof AuthenticatedAccountRoute
   '/audit-logs': typeof AuthenticatedAuditLogsRoute
   '/channels': typeof AuthenticatedChannelsRoute
+  '/currencies': typeof AuthenticatedCurrenciesRoute
   '/growth': typeof AuthenticatedGrowthRoute
   '/models': typeof AuthenticatedModelsRoute
   '/orders': typeof AuthenticatedOrdersRoute
@@ -129,6 +136,7 @@ export interface FileRoutesByTo {
   '/account': typeof AuthenticatedAccountRoute
   '/audit-logs': typeof AuthenticatedAuditLogsRoute
   '/channels': typeof AuthenticatedChannelsRoute
+  '/currencies': typeof AuthenticatedCurrenciesRoute
   '/growth': typeof AuthenticatedGrowthRoute
   '/models': typeof AuthenticatedModelsRoute
   '/orders': typeof AuthenticatedOrdersRoute
@@ -148,6 +156,7 @@ export interface FileRoutesById {
   '/_authenticated/account': typeof AuthenticatedAccountRoute
   '/_authenticated/audit-logs': typeof AuthenticatedAuditLogsRoute
   '/_authenticated/channels': typeof AuthenticatedChannelsRoute
+  '/_authenticated/currencies': typeof AuthenticatedCurrenciesRoute
   '/_authenticated/growth': typeof AuthenticatedGrowthRoute
   '/_authenticated/models': typeof AuthenticatedModelsRoute
   '/_authenticated/orders': typeof AuthenticatedOrdersRoute
@@ -168,6 +177,7 @@ export interface FileRouteTypes {
     | '/account'
     | '/audit-logs'
     | '/channels'
+    | '/currencies'
     | '/growth'
     | '/models'
     | '/orders'
@@ -184,6 +194,7 @@ export interface FileRouteTypes {
     | '/account'
     | '/audit-logs'
     | '/channels'
+    | '/currencies'
     | '/growth'
     | '/models'
     | '/orders'
@@ -202,6 +213,7 @@ export interface FileRouteTypes {
     | '/_authenticated/account'
     | '/_authenticated/audit-logs'
     | '/_authenticated/channels'
+    | '/_authenticated/currencies'
     | '/_authenticated/growth'
     | '/_authenticated/models'
     | '/_authenticated/orders'
@@ -269,6 +281,13 @@ declare module '@tanstack/react-router' {
       path: '/channels'
       fullPath: '/channels'
       preLoaderRoute: typeof AuthenticatedChannelsRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
+    }
+    '/_authenticated/currencies': {
+      id: '/_authenticated/currencies'
+      path: '/currencies'
+      fullPath: '/currencies'
+      preLoaderRoute: typeof AuthenticatedCurrenciesRouteImport
       parentRoute: typeof AuthenticatedRouteRoute
     }
     '/_authenticated/growth': {
@@ -341,6 +360,7 @@ interface AuthenticatedRouteRouteChildren {
   AuthenticatedAccountRoute: typeof AuthenticatedAccountRoute
   AuthenticatedAuditLogsRoute: typeof AuthenticatedAuditLogsRoute
   AuthenticatedChannelsRoute: typeof AuthenticatedChannelsRoute
+  AuthenticatedCurrenciesRoute: typeof AuthenticatedCurrenciesRoute
   AuthenticatedGrowthRoute: typeof AuthenticatedGrowthRoute
   AuthenticatedModelsRoute: typeof AuthenticatedModelsRoute
   AuthenticatedOrdersRoute: typeof AuthenticatedOrdersRoute
@@ -357,6 +377,7 @@ const AuthenticatedRouteRouteChildren: AuthenticatedRouteRouteChildren = {
   AuthenticatedAccountRoute: AuthenticatedAccountRoute,
   AuthenticatedAuditLogsRoute: AuthenticatedAuditLogsRoute,
   AuthenticatedChannelsRoute: AuthenticatedChannelsRoute,
+  AuthenticatedCurrenciesRoute: AuthenticatedCurrenciesRoute,
   AuthenticatedGrowthRoute: AuthenticatedGrowthRoute,
   AuthenticatedModelsRoute: AuthenticatedModelsRoute,
   AuthenticatedOrdersRoute: AuthenticatedOrdersRoute,

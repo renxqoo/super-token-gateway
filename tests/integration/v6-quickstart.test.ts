@@ -407,17 +407,24 @@ describe("Dimension A2, E1, E3: 60s Quickstart, Pricing Sync, Payment Webhooks, 
     devCookie = extractCookie(regRes, "stg_client_session");
     devOrgId = ((await regRes.json()) as { organization: { id: string } }).organization.id;
 
-    const badCurrencyPatch = await fetch(`${clientOrigin}/api/v1/orgs/${devOrgId}`, {
-      method: "PATCH",
-      headers: {
-        cookie: devCookie,
-        origin: clientOrigin,
-        "sec-fetch-site": "same-origin",
-        "content-type": "application/json",
-      },
-      body: JSON.stringify({ settlement_currency: "POINTS" }),
-    });
-    expect(badCurrencyPatch.status).toBe(400);
+    const patchDevOrg = (body: unknown) =>
+      fetch(`${clientOrigin}/api/v1/orgs/${devOrgId}`, {
+        method: "PATCH",
+        headers: {
+          cookie: devCookie,
+          origin: clientOrigin,
+          "sec-fetch-site": "same-origin",
+          "content-type": "application/json",
+        },
+        body: JSON.stringify(body),
+      });
+    const switchToCnyRes = await patchDevOrg({ settlement_currency: "CNY" });
+    expect(switchToCnyRes.status).toBe(200);
+    expect(
+      ((await switchToCnyRes.json()) as { organization: { settlement_currency: string } })
+        .organization.settlement_currency,
+    ).toBe("CNY");
+    expect((await patchDevOrg({ settlement_currency: "USD" })).status).toBe(200);
 
     const stripeOrderRes = await fetch(`${clientOrigin}/api/v1/orgs/${devOrgId}/orders/topup`, {
       method: "POST",
@@ -461,6 +468,12 @@ describe("Dimension A2, E1, E3: 60s Quickstart, Pricing Sync, Payment Webhooks, 
     });
     expect(stripeWhRes.status).toBe(200);
 
+    const lockedCurrencyPatch = await patchDevOrg({ settlement_currency: "POINTS" });
+    expect(lockedCurrencyPatch.status).toBe(409);
+    expect(((await lockedCurrencyPatch.json()) as { error: { code: string } }).error.code).toBe(
+      "currency_locked",
+    );
+
     const alipayOrderRes = await fetch(`${clientOrigin}/api/v1/orgs/${devOrgId}/orders/topup`, {
       method: "POST",
       headers: {
@@ -472,7 +485,7 @@ describe("Dimension A2, E1, E3: 60s Quickstart, Pricing Sync, Payment Webhooks, 
       body: JSON.stringify({
         provider: "alipay",
         fiat_currency: "CNY",
-        fiat_amount_cents: 720,
+        fiat_amount_cents: 725,
       }),
     });
     expect(alipayOrderRes.status).toBe(201);
@@ -483,7 +496,7 @@ describe("Dimension A2, E1, E3: 60s Quickstart, Pricing Sync, Payment Webhooks, 
       seller_id: "2088000000000001",
       out_trade_no: alipayOrder.id,
       trade_no: "2026122122001400001",
-      total_amount: "7.20",
+      total_amount: "7.25",
       trade_status: "TRADE_SUCCESS",
     });
     const alipayWhRes = await fetch(`${clientOrigin}/api/v1/webhooks/payments/alipay`, {

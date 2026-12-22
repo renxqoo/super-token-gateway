@@ -111,6 +111,7 @@ export const marginEvaluationViewSchema = z
     customer_atoms: atomsSchema,
     supplier_atoms: atomsSchema,
     normalized_supplier_atoms: atomsSchema.nullable(),
+    supplier_usd_atoms: atomsSchema.nullable().optional(),
     gross_margin_atoms: signedAtomsSchema.nullable(),
     margin_bps: signedAtomsSchema.nullable(),
     is_negative_margin: z.boolean().nullable(),

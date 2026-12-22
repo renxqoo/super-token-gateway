@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from 'react'
+import { useMemo, useState, type ReactNode } from 'react'
 import { z } from 'zod'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { Link, useNavigate, useRouter } from '@tanstack/react-router'
@@ -7,8 +7,15 @@ import { toClientSession } from '@/api/auth'
 import { useAuthStore } from '@/stores/auth-store'
 import { useWorkspaceStore } from '@/stores/workspace-store'
 import { describeError } from '@/lib/api-error'
+import { currencySelectLabel } from '@/lib/money'
 import { safeRedirect } from '@/lib/safe-redirect'
-import { emailSchema, newPasswordSchema, requiredText } from '@/lib/validation'
+import {
+  currencyCodeSchema,
+  emailSchema,
+  newPasswordSchema,
+  requiredText,
+} from '@/lib/validation'
+import { useCurrencies } from '@/hooks/use-currencies'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import {
@@ -141,7 +148,7 @@ const registerSchema = z
     name: requiredText('名称', 120),
     password: newPasswordSchema,
     confirmation: z.string(),
-    settlement_currency: z.enum(['USD', 'POINTS']),
+    settlement_currency: currencyCodeSchema,
     referral_code: z.string().trim().max(64),
   })
   .refine((val) => val.password === val.confirmation, {
@@ -159,12 +166,27 @@ export function RegisterPage({
   const router = useRouter()
   const setSession = useAuthStore((state) => state.setSession)
   const setOrg = useWorkspaceStore((state) => state.setOrg)
+  const { settlementCurrencies } = useCurrencies()
   const target = safeRedirect(redirect)
+
+  const currencyOptions = useMemo(
+    () =>
+      settlementCurrencies.map((item) => ({
+        value: item.code,
+        label: currencySelectLabel(item),
+      })),
+    [settlementCurrencies]
+  )
+
+  const defaultCurrency =
+    settlementCurrencies.find((item) => item.code === 'USD')?.code ??
+    settlementCurrencies[0]?.code ??
+    'USD'
 
   return (
     <AuthShell
       title='注册开发者账号'
-      description='注册后系统会自动为你创建个人组织和钱包。组织结算币种创建后将永久锁定。'
+      description='注册后系统会自动为你创建个人组织和钱包。在产生首笔账务活动前，可随时在组织设置中切换结算币种。'
     >
       <OAuthButtons returnTo={target} referralCode={referralCode} />
       <ApiForm
@@ -174,7 +196,7 @@ export function RegisterPage({
           name: '',
           password: '',
           confirmation: '',
-          settlement_currency: 'USD',
+          settlement_currency: defaultCurrency,
           referral_code: referralCode ?? '',
         }}
         submitText='注册并登录'
@@ -221,11 +243,9 @@ export function RegisterPage({
               <SelectField
                 control={control}
                 name='settlement_currency'
-                label='个人工作空间结算币种（创建后锁定）'
-                options={[
-                  { value: 'USD', label: 'USD（美元 · 9 位小数）' },
-                  { value: 'POINTS', label: 'POINTS（积分 · 6 位小数）' },
-                ]}
+                label='个人工作空间结算币种'
+                description='首笔账务活动产生前可随时在组织设置中修改'
+                options={currencyOptions}
               />
             </div>
             <div className='full'>

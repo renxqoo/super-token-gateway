@@ -1,43 +1,17 @@
 import {
   createModelInputSchema,
   createModelRouteInputSchema,
-  createPricingCatalogEntryInputSchema,
   GatewayError,
-  pricingSyncApplyInputSchema,
-  pricingSyncPreviewInputSchema,
   updateModelInputSchema,
   updateModelRouteInputSchema,
-  type ModelPricingRates,
   type ModelRouteView,
   type ModelView,
-  type PricingCatalogEntryView,
 } from "@gateway/contracts";
 import { fastUuidV7 } from "@gateway/db";
-import {
-  computePricingSyncDiff,
-  fetchCommunityPricingCatalog,
-  type CurrentPricingCatalogModel,
-} from "@gateway/providers";
 import type { Hono } from "hono";
 import type { ConsoleDeps, ConsoleEnv } from "../deps.ts";
-import {
-  getClientIp,
-  parseJsonBody,
-  parseJsonField,
-  requireUuid,
-  TS_ISO_FMT,
-  writeAuditLog,
-} from "../http.ts";
+import { getClientIp, parseJsonBody, requireUuid, TS_ISO_FMT, writeAuditLog } from "../http.ts";
 import { createSessionMiddleware } from "../security.ts";
-
-type RawPricingRow = Omit<
-  PricingCatalogEntryView,
-  "supplier_rates_usd" | "customer_rates_usd" | "customer_rates_points"
-> & {
-  supplier_rates_usd: ModelPricingRates | string;
-  customer_rates_usd: ModelPricingRates | string;
-  customer_rates_points: ModelPricingRates | string | null;
-};
 
 const MODEL_COLUMNS = `
   id,
@@ -50,16 +24,6 @@ const MODEL_COLUMNS = `
   enabled,
   to_char(created_at AT TIME ZONE 'UTC', '${TS_ISO_FMT}') AS created_at
 `;
-
-function mapPricing(row: RawPricingRow): PricingCatalogEntryView {
-  return {
-    ...row,
-    supplier_rates_usd: parseJsonField(row.supplier_rates_usd, {}),
-    customer_rates_usd: parseJsonField(row.customer_rates_usd, {}),
-    customer_rates_points:
-      row.customer_rates_points !== null ? parseJsonField(row.customer_rates_points, {}) : null,
-  };
-}
 
 export function registerAdminCatalogRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDeps): void {
   const requireAdmin = createSessionMiddleware(deps.db, deps.config, "admin");
@@ -292,196 +256,5 @@ export function registerAdminCatalogRoutes(app: Hono<ConsoleEnv>, deps: ConsoleD
     });
     await deps.invalidator.bumpConfigEpoch();
     return c.json({ deleted: true });
-  });
-
-  app.get("/admin/v1/pricing", requireAdmin, async (c) => {
-    const modelId = c.req.query("model_id")
-      ? requireUuid(c.req.query("model_id")!, "model_id")
-      : null;
-    const rows = await deps.db<RawPricingRow[]>`
-      SELECT
-        id,
-        model_id,
-        version,
-        to_char(effective_from AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS effective_from,
-        supplier_rates_usd,
-        customer_rates_usd,
-        customer_rates_points,
-        source,
-        to_char(created_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS created_at
-      FROM public.pricing_catalog
-      WHERE (${modelId}::uuid IS NULL OR model_id = ${modelId}::uuid)
-      ORDER BY model_id ASC, version DESC
-    `;
-    return c.json({ items: rows.map(mapPricing) });
-  });
-
-  app.post("/admin/v1/pricing", requireAdmin, async (c) => {
-    const auth = c.get("auth")!;
-    const input = await parseJsonBody(c, createPricingCatalogEntryInputSchema);
-    const ip = getClientIp(c);
-    const entry = await deps.db.begin("isolation level read committed", async (tx) => {
-      const [modelRow] = await tx<{ id: string }[]>`
-        SELECT id FROM public.models WHERE id = ${input.model_id}::uuid FOR UPDATE
-      `;
-      if (!modelRow) throw new GatewayError(404, "model_not_found", "Model not found");
-      const [ver] = await tx<{ next_version: number }[]>`
-        SELECT coalesce(max(version), 0) + 1 AS next_version
-        FROM public.pricing_catalog
-        WHERE model_id = ${input.model_id}::uuid
-      `;
-      const id = fastUuidV7();
-      const [row] = await tx<RawPricingRow[]>`
-        INSERT INTO public.pricing_catalog (
-          id, model_id, version, effective_from,
-          supplier_rates_usd, customer_rates_usd, customer_rates_points, source
-        )
-        VALUES (
-          ${id}::uuid,
-          ${input.model_id}::uuid,
-          ${ver!.next_version},
-          coalesce(${input.effective_from ?? null}::timestamptz, now()),
-          ${tx.json(input.supplier_rates_usd)},
-          ${tx.json(input.customer_rates_usd)},
-          ${input.customer_rates_points !== undefined && input.customer_rates_points !== null ? tx.json(input.customer_rates_points) : null},
-          ${input.source}
-        )
-        RETURNING
-          id,
-          model_id,
-          version,
-          to_char(effective_from AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS effective_from,
-          supplier_rates_usd,
-          customer_rates_usd,
-          customer_rates_points,
-          source,
-          to_char(created_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS created_at
-      `;
-      await writeAuditLog(tx, {
-        actorUserId: auth.user.id,
-        action: "pricing.create",
-        targetType: "pricing_catalog",
-        targetId: id,
-        payload: { model_id: input.model_id, version: ver!.next_version, source: input.source },
-        ip,
-      });
-      return mapPricing(row!);
-    });
-    await deps.invalidator.bumpConfigEpoch();
-    return c.json({ pricing: entry }, 201);
-  });
-
-  app.post("/admin/v1/pricing/sync/preview", requireAdmin, async (c) => {
-    const input = await parseJsonBody(c, pricingSyncPreviewInputSchema);
-    const parsed = await fetchCommunityPricingCatalog(input.source, {
-      catalogUrl: input.catalog_url,
-      allowPrivate: deps.config.allowPrivateUpstream,
-      privateCidrs: deps.config.privateUpstreamCidrs,
-    });
-    const currentRows = await deps.db<
-      {
-        model_id: string;
-        public_id: string;
-        supplier_rates_usd: ModelPricingRates | string | null;
-      }[]
-    >`
-      SELECT
-        m.id AS model_id,
-        m.public_id,
-        p.supplier_rates_usd
-      FROM public.models m
-      LEFT JOIN LATERAL (
-        SELECT supplier_rates_usd
-        FROM public.pricing_catalog
-        WHERE model_id = m.id
-        ORDER BY version DESC
-        LIMIT 1
-      ) p ON true
-    `;
-    const currentCatalog: CurrentPricingCatalogModel[] = currentRows.map((row) => ({
-      model_id: row.model_id,
-      public_id: row.public_id,
-      supplier_rates_usd:
-        row.supplier_rates_usd !== null ? parseJsonField(row.supplier_rates_usd, {}) : null,
-    }));
-    const preview = computePricingSyncDiff(parsed, currentCatalog, {
-      markupBps: input.markup_bps,
-      modelIds: input.model_ids,
-    });
-    return c.json(preview);
-  });
-
-  app.post("/admin/v1/pricing/sync/apply", requireAdmin, async (c) => {
-    const auth = c.get("auth")!;
-    const input = await parseJsonBody(c, pricingSyncApplyInputSchema);
-    const ip = getClientIp(c);
-    const entries = await deps.db.begin("isolation level read committed", async (tx) => {
-      const modelIds = [...new Set(input.entries.map((entry) => entry.model_id))].sort();
-      const lockedModels = await tx<{ id: string }[]>`
-        SELECT id
-        FROM public.models
-        WHERE id = ANY(${tx.array(modelIds, "UUID")})
-        ORDER BY id ASC
-        FOR UPDATE
-      `;
-      const existingSet = new Set(lockedModels.map((m) => m.id));
-      for (const id of modelIds) {
-        if (!existingSet.has(id)) {
-          throw new GatewayError(404, "model_not_found", `Model not found: ${id}`);
-        }
-      }
-      const created: PricingCatalogEntryView[] = [];
-      for (const item of input.entries) {
-        const [ver] = await tx<{ next_version: number }[]>`
-          SELECT coalesce(max(version), 0) + 1 AS next_version
-          FROM public.pricing_catalog
-          WHERE model_id = ${item.model_id}::uuid
-        `;
-        const id = fastUuidV7();
-        const [row] = await tx<RawPricingRow[]>`
-          INSERT INTO public.pricing_catalog (
-            id, model_id, version, effective_from,
-            supplier_rates_usd, customer_rates_usd, customer_rates_points, source
-          )
-          VALUES (
-            ${id}::uuid,
-            ${item.model_id}::uuid,
-            ${ver!.next_version},
-            coalesce(${input.effective_from ?? null}::timestamptz, now()),
-            ${tx.json(item.supplier_rates_usd)},
-            ${tx.json(item.customer_rates_usd)},
-            ${item.customer_rates_points !== undefined && item.customer_rates_points !== null ? tx.json(item.customer_rates_points) : null},
-            'SYNC'
-          )
-          RETURNING
-            id,
-            model_id,
-            version,
-            to_char(effective_from AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS effective_from,
-            supplier_rates_usd,
-            customer_rates_usd,
-            customer_rates_points,
-            source,
-            to_char(created_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS created_at
-        `;
-        created.push(mapPricing(row!));
-      }
-      await writeAuditLog(tx, {
-        actorUserId: auth.user.id,
-        action: "pricing.sync_apply",
-        targetType: "pricing_catalog",
-        targetId: input.source,
-        payload: {
-          source: input.source,
-          markup_bps: input.markup_bps,
-          applied_count: created.length,
-          model_ids: modelIds,
-        },
-        ip,
-      });
-      return created;
-    });
-    await deps.invalidator.bumpConfigEpoch();
-    return c.json({ applied_count: entries.length, entries });
   });
 }

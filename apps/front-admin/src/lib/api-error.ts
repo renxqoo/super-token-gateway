@@ -1,10 +1,11 @@
 import { AxiosError } from 'axios'
 
-type ApiErrorInfo = {
+export type ApiErrorInfo = {
   status: number | null
   code: string | null
   message: string
   outcomeUnknown: boolean
+  details?: Record<string, unknown>
 }
 
 const codeMessages: Record<string, string> = {
@@ -15,6 +16,21 @@ const codeMessages: Record<string, string> = {
   session_expired: '会话已过期，请重新登录',
   cannot_modify_self: '不能停用或降级当前登录的管理员账号',
   immutable_field: '结算币种已锁定，不可修改',
+  currency_locked: '该组织已产生账务流水，结算币种已锁定，不可切换',
+  currency_exists: '币种代码已存在',
+  currency_not_found: '币种不存在',
+  currency_in_use: '该币种已被业务数据或平台设置引用，无法删除或修改精度',
+  invalid_currency_code: '无效的币种代码（需 3–8 位大写字母）',
+  fx_rate_conflict: '相同币种对与生效时间下已存在未作废的汇率版本',
+  fx_rate_not_found: '汇率版本不存在',
+  fx_rate_already_cancelled: '该汇率版本已作废',
+  negative_margin_detected: '客户售价低于当前生效上游成本，将产生负毛利',
+  price_version_not_found: '引用的价目版本不存在',
+  pricing_modifier_not_found: '调价规则不存在或已删除',
+  pricing_override_conflict: '该组织在同一模型与操作下已存在启用中的价格覆盖',
+  pricing_override_not_found: '组织价格覆盖不存在或已删除',
+  tariff_unavailable: '当前条件下未匹配到可用的价卡或汇率',
+  ambiguous_pricing: '当前条件下命中了多条冲突的定价规则',
   invalid_provider_preset: '无效的供应商预设标识',
   missing_base_url: '当前供应商预设必须填写 Base URL',
   channel_not_found: '渠道不存在或已删除',
@@ -40,10 +56,19 @@ function readErrorBody(data: unknown) {
     return null
   const { error } = data
   if (typeof error !== 'object' || error === null) return null
-  const { code, message } = error as { code?: unknown; message?: unknown }
+  const { code, message, details } = error as {
+    code?: unknown
+    message?: unknown
+    details?: unknown
+  }
+  const parsedDetails =
+    typeof details === 'object' && details !== null && !Array.isArray(details)
+      ? (details as Record<string, unknown>)
+      : undefined
   return {
     code: typeof code === 'string' && code ? code : null,
     message: typeof message === 'string' && message ? message : null,
+    details: parsedDetails,
   }
 }
 
@@ -68,5 +93,6 @@ export function describeError(error: unknown): ApiErrorInfo {
     message: (code && codeMessages[code]) || body?.message || fallback,
     outcomeUnknown:
       status === null || (status >= 500 && code !== 'mail_unavailable'),
+    ...(body?.details !== undefined ? { details: body.details } : {}),
   }
 }

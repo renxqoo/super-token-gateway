@@ -8,8 +8,13 @@ import {
   type SettlementCurrency,
 } from '@gateway/kernel'
 import { type UsageChartPoint } from '@/api/billing'
+import { useCurrencyStore } from '@/stores/currency-store'
 import { formatDateTime } from '@/lib/datetime'
-import { atomsToDecimal, formatCurrencyAtoms } from '@/lib/money'
+import {
+  atomsToDecimal,
+  formatCurrencyAtoms,
+  type CurrencyCatalog,
+} from '@/lib/money'
 import { cn } from '@/lib/utils'
 
 type ChartMetric = 'spend' | 'requests' | 'tokens'
@@ -23,22 +28,25 @@ const labels: Record<ChartMetric, string> = {
 function pointMetric(
   point: UsageChartPoint,
   metric: ChartMetric,
-  currency: SettlementCurrency
+  currency: SettlementCurrency,
+  catalog?: CurrencyCatalog
 ) {
   if (metric === 'requests') return point.request_count
   if (metric === 'tokens') return Number(totalUsageTokens(point))
-  const value = Number(atomsToDecimal(point.customer_atoms, currency))
+  const value = Number(atomsToDecimal(point.customer_atoms, currency, catalog))
   return Number.isFinite(value) ? value : 0
 }
 
 function formatValue(
   point: UsageChartPoint,
   metric: ChartMetric,
-  currency: SettlementCurrency
+  currency: SettlementCurrency,
+  catalog?: CurrencyCatalog
 ) {
   if (metric === 'spend') {
     return formatCurrencyAtoms(point.customer_atoms, currency, {
       minDecimals: 0,
+      catalog,
     })
   }
   if (metric === 'tokens') {
@@ -50,7 +58,8 @@ function formatValue(
 function combineUsage(
   left: UsageChartPoint,
   right: UsageChartPoint,
-  currency: SettlementCurrency
+  currency: SettlementCurrency,
+  catalog?: CurrencyCatalog
 ): UsageChartPoint {
   const customer_atoms = (
     BigInt(left.customer_atoms) + BigInt(right.customer_atoms)
@@ -59,7 +68,7 @@ function combineUsage(
     ...left,
     ...sumUsageTokenCounts(left, right),
     customer_atoms,
-    customer_decimal: atomsToDecimal(customer_atoms, currency),
+    customer_decimal: atomsToDecimal(customer_atoms, currency, catalog),
     request_count: left.request_count + right.request_count,
   }
 }
@@ -171,7 +180,8 @@ function emptyPoint(bucket: string): UsageChartPoint {
 function buildContinuousSeries(
   items: UsageChartPoint[],
   granularity: 'day' | 'hour',
-  currency: SettlementCurrency
+  currency: SettlementCurrency,
+  catalog?: CurrencyCatalog
 ): { points: UsageChartPoint[]; singleLocalDay: boolean } {
   const { buckets, singleLocalDay } =
     granularity === 'hour'
@@ -183,7 +193,7 @@ function buildContinuousSeries(
     if (!first) return emptyPoint(bucket)
     return entries
       .slice(1)
-      .reduce((acc, next) => combineUsage(acc, next, currency), {
+      .reduce((acc, next) => combineUsage(acc, next, currency, catalog), {
         ...first,
         bucket,
       })
@@ -205,18 +215,22 @@ export function UsageChart({
   items,
   currency,
   granularity,
+  currencies,
 }: {
   items: UsageChartPoint[]
   currency: SettlementCurrency
   granularity: 'day' | 'hour'
+  currencies?: CurrencyCatalog
 }) {
+  const storeByCode = useCurrencyStore((state) => state.byCode)
+  const catalog = currencies ?? storeByCode
   const [metric, setMetric] = useState<ChartMetric>('spend')
   const [hoveredIndex, setHoveredIndex] = useState<number | null>(null)
   const gradientId = useId().replace(/:/g, '')
 
   const { points, singleLocalDay } = useMemo(
-    () => buildContinuousSeries(items, granularity, currency),
-    [items, granularity, currency]
+    () => buildContinuousSeries(items, granularity, currency, catalog),
+    [items, granularity, currency, catalog]
   )
 
   if (items.length === 0) {
@@ -227,16 +241,19 @@ export function UsageChart({
     )
   }
 
-  const values = points.map((point) => pointMetric(point, metric, currency))
+  const values = points.map((point) =>
+    pointMetric(point, metric, currency, catalog)
+  )
   const rawMax = Math.max(...values, 0)
   const yMax = niceAxisMax(rawMax, metric)
   const total = formatValue(
     items.reduce(
-      (acc, next) => combineUsage(acc, next, currency),
+      (acc, next) => combineUsage(acc, next, currency, catalog),
       emptyPoint('')
     ),
     metric,
-    currency
+    currency,
+    catalog
   )
 
   const svgWidth = 1080
@@ -321,7 +338,7 @@ export function UsageChart({
                 : hovered.point.bucket}
             </div>
             <div className='mt-0.5 font-mono text-sm font-semibold text-chart-1'>
-              {formatValue(hovered.point, metric, currency)}
+              {formatValue(hovered.point, metric, currency, catalog)}
             </div>
             <div className='mt-1 text-[11px] text-muted-foreground'>
               请求 {hovered.point.request_count} · 输入{' '}

@@ -13,12 +13,15 @@ import {
 import { describeError } from '@/lib/api-error'
 import {
   atomsToDecimal,
+  currencyUnitLabel,
   decimalToAtoms,
+  formatCurrencyOptionLabel,
   formatFiatCents,
   isValidCurrencyAmount,
   parseFiatAllowZeroToCents,
 } from '@/lib/money'
 import { planCodeSchema } from '@/lib/validation'
+import { useCurrencies } from '@/hooks/use-currencies'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -64,6 +67,8 @@ function PlanDialog({
 }) {
   const isEdit = Boolean(plan)
   const queryClient = useQueryClient()
+  const { settlementCurrencies, fiatPaymentCurrencies, registry } =
+    useCurrencies()
   const [code, setCode] = useState(plan?.code ?? '')
   const [name, setName] = useState(plan?.name ?? '')
   const [currency, setCurrency] = useState<SettlementCurrency>(
@@ -75,11 +80,16 @@ function PlanDialog({
   const [fiatCurrency, setFiatCurrency] = useState<FiatCurrency>(
     plan?.price_fiat_currency ?? 'USD'
   )
-  const [priceFiat, setPriceFiat] = useState(
-    plan ? (plan.price_fiat_cents / 100).toFixed(2) : '20.00'
-  )
+  const fiatMinorDigits = registry[fiatCurrency]?.minor_digits ?? 2
+  const [priceFiat, setPriceFiat] = useState(() => {
+    if (!plan) return '20.00'
+    const minor = registry[plan.price_fiat_currency]?.minor_digits ?? 2
+    return (plan.price_fiat_cents / 10 ** minor).toFixed(minor)
+  })
   const [allowance, setAllowance] = useState(
-    plan ? atomsToDecimal(plan.allowance_atoms, plan.currency) : '25'
+    plan
+      ? atomsToDecimal(plan.allowance_atoms, plan.currency, { registry })
+      : '25'
   )
   const [resetInterval, setResetInterval] = useState<PlanResetInterval>(
     plan?.reset_interval ?? 'MONTHLY'
@@ -93,12 +103,12 @@ function PlanDialog({
   const mutation = useMutation({
     mutationFn: () => {
       if (!name.trim()) throw new Error('请填写套餐名称')
-      const priceCents = parseFiatAllowZeroToCents(priceFiat)
+      const priceCents = parseFiatAllowZeroToCents(priceFiat, fiatMinorDigits)
       if (priceCents === null) throw new Error('法币售价格式无效')
-      if (!isValidCurrencyAmount(allowance, currency)) {
+      if (!isValidCurrencyAmount(allowance, currency, { registry })) {
         throw new Error(`周期额度格式无效（${currency} 正数）`)
       }
-      const allowanceAtoms = decimalToAtoms(allowance, currency)
+      const allowanceAtoms = decimalToAtoms(allowance, currency, { registry })
       if (plan) {
         return billingApi.updatePlan(plan.id, {
           name: name.trim(),
@@ -139,7 +149,7 @@ function PlanDialog({
         <DialogHeader>
           <DialogTitle>{isEdit ? '编辑订阅套餐' : '新建订阅套餐'}</DialogTitle>
           <DialogDescription>
-            支持 USD / POINTS 结算币种、月付/年付周期与按日/按月额度重置。
+            支持多币种动态结算、月付/年付周期与按日/按月额度重置。
           </DialogDescription>
         </DialogHeader>
         <form
@@ -192,8 +202,11 @@ function PlanDialog({
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
-                  <SelectItem value='USD'>USD</SelectItem>
-                  <SelectItem value='POINTS'>POINTS</SelectItem>
+                  {settlementCurrencies.map((item) => (
+                    <SelectItem key={item.code} value={item.code}>
+                      {formatCurrencyOptionLabel(item)}
+                    </SelectItem>
+                  ))}
                 </SelectContent>
               </Select>
             </div>
@@ -247,8 +260,11 @@ function PlanDialog({
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
-                  <SelectItem value='USD'>USD ($)</SelectItem>
-                  <SelectItem value='CNY'>CNY (¥)</SelectItem>
+                  {fiatPaymentCurrencies.map((item) => (
+                    <SelectItem key={item.code} value={item.code}>
+                      {formatCurrencyOptionLabel(item)}
+                    </SelectItem>
+                  ))}
                 </SelectContent>
               </Select>
             </div>
@@ -263,7 +279,7 @@ function PlanDialog({
             </div>
             <div className='grid gap-1.5'>
               <Label htmlFor='pl-allowance'>
-                周期额度（{currency === 'USD' ? 'USD' : 'pts'}）
+                周期额度（{currencyUnitLabel(currency, registry)}）
               </Label>
               <Input
                 id='pl-allowance'
@@ -307,6 +323,7 @@ function PlanDialog({
 
 export function PlansPage() {
   const queryClient = useQueryClient()
+  const { registry } = useCurrencies()
   const [dialogOpen, setDialogOpen] = useState(false)
   const [editing, setEditing] = useState<Plan | null>(null)
 
@@ -328,7 +345,7 @@ export function PlansPage() {
   return (
     <PageLayout
       title='订阅套餐管理'
-      description='配置面向 USD 与 POINTS 组织的周期订阅套餐、额度重置规则及 Stripe 映射。'
+      description='配置多币种周期订阅套餐、额度重置规则及 Stripe 映射。'
       actions={
         <Button
           onClick={() => {
@@ -384,7 +401,8 @@ export function PlansPage() {
                       <TableCell className='font-medium tabular-nums'>
                         {formatFiatCents(
                           plan.price_fiat_cents,
-                          plan.price_fiat_currency
+                          plan.price_fiat_currency,
+                          registry
                         )}
                       </TableCell>
                       <TableCell className='space-y-1'>
@@ -392,6 +410,7 @@ export function PlansPage() {
                           <Amount
                             atoms={plan.allowance_atoms}
                             currency={plan.currency}
+                            registry={registry}
                           />
                         </div>
                         <StatusBadge

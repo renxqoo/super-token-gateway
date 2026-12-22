@@ -61,80 +61,6 @@ export type UpdateModelRouteInput = {
   enabled?: boolean
 }
 
-export type PricingSource = 'MANUAL' | 'SYNC'
-export type PricingSyncProvider = 'openrouter' | 'litellm'
-export type PricingSyncDiffStatus =
-  'added' | 'updated' | 'unchanged' | 'skipped'
-
-export type PricingCatalogEntry = {
-  id: string
-  model_id: string
-  version: number
-  effective_from: string
-  supplier_rates_usd: ModelPricingRates
-  customer_rates_usd: ModelPricingRates
-  customer_rates_points: ModelPricingRates | null
-  source: PricingSource
-  created_at: string
-}
-
-export type CreatePricingEntryInput = {
-  model_id: string
-  effective_from?: string
-  supplier_rates_usd: ModelPricingRates
-  customer_rates_usd: ModelPricingRates
-  customer_rates_points?: ModelPricingRates | null
-  source?: PricingSource
-}
-
-export type PricingSyncPreviewInput = {
-  source: PricingSyncProvider
-  catalog_url?: string
-  markup_bps: number
-  model_ids?: string[]
-}
-
-export type PricingSyncDiffItem = {
-  public_id: string
-  model_id: string | null
-  status: PricingSyncDiffStatus
-  reason?: string
-  current_supplier_rates_usd: ModelPricingRates | null
-  proposed_supplier_rates_usd: ModelPricingRates | null
-  proposed_customer_rates_usd: ModelPricingRates | null
-  context_window?: number
-  max_output_tokens?: number
-}
-
-export type PricingSyncPreviewResponse = {
-  source: PricingSyncProvider
-  fetched_at: string
-  summary: {
-    added: number
-    updated: number
-    unchanged: number
-    skipped: number
-  }
-  items: PricingSyncDiffItem[]
-}
-
-export type PricingSyncApplyInput = {
-  source: PricingSyncProvider
-  effective_from?: string
-  markup_bps: number
-  entries: {
-    model_id: string
-    supplier_rates_usd: ModelPricingRates
-    customer_rates_usd: ModelPricingRates
-    customer_rates_points?: ModelPricingRates | null
-  }[]
-}
-
-export type PricingSyncApplyResponse = {
-  applied_count: number
-  entries: PricingCatalogEntry[]
-}
-
 export const catalogApi = {
   listModels: () => http.get<{ items: AdminModel[] }>('/models'),
   createModel: (body: CreateModelInput) =>
@@ -151,12 +77,4 @@ export const catalogApi = {
     http.patch<{ route: ModelRoute }>(`/routes/${segment(routeId)}`, body),
   deleteRoute: (routeId: string) =>
     http.delete<{ deleted: boolean }>(`/routes/${segment(routeId)}`),
-  listPricing: (query?: { model_id?: string }) =>
-    http.get<{ items: PricingCatalogEntry[] }>('/pricing', query),
-  createPricing: (body: CreatePricingEntryInput) =>
-    http.post<{ pricing: PricingCatalogEntry }>('/pricing', body),
-  previewPricingSync: (body: PricingSyncPreviewInput) =>
-    http.post<PricingSyncPreviewResponse>('/pricing/sync/preview', body),
-  applyPricingSync: (body: PricingSyncApplyInput) =>
-    http.post<PricingSyncApplyResponse>('/pricing/sync/apply', body),
 }

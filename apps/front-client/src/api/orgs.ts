@@ -58,7 +58,10 @@ export const orgsApi = {
     http.get<{ organization: Organization; role: OrgMemberRole }>(
       `/orgs/${segment(orgId)}`
     ),
-  updateOrg: (orgId: string, body: { name: string }) =>
+  updateOrg: (
+    orgId: string,
+    body: { name?: string; settlement_currency?: SettlementCurrency }
+  ) =>
     http.patch<{ organization: Organization }>(`/orgs/${segment(orgId)}`, body),
   listMembers: (orgId: string) =>
     http.get<{ items: OrgMember[] }>(`/orgs/${segment(orgId)}/members`),

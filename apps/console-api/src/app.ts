@@ -11,7 +11,13 @@ import { registerAdminAuthRoutes } from "./routes/admin-auth.ts";
 import { registerAdminBillingRoutes } from "./routes/admin-billing.ts";
 import { registerAdminCatalogRoutes } from "./routes/admin-catalog.ts";
 import { registerAdminChannelRoutes } from "./routes/admin-channels.ts";
+import {
+  registerAdminCurrencyRoutes,
+  registerClientCurrencyRoutes,
+} from "./routes/admin-currencies.ts";
 import { registerAdminOpsRoutes } from "./routes/admin-ops.ts";
+import { registerAdminPricingRuleRoutes } from "./routes/admin-pricing-rules.ts";
+import { registerAdminPricingRoutes } from "./routes/admin-pricing.ts";
 import { registerAdminQuickstartRoutes } from "./routes/admin-quickstart.ts";
 import { registerClientAuthRoutes } from "./routes/client-auth.ts";
 import { registerClientBillingRoutes } from "./routes/client-billing.ts";
@@ -77,6 +83,7 @@ export function createConsoleApps(options: CreateConsoleAppsOptions): ConsoleApp
   );
   registerHealthEndpoints(clientApp, deps, "client");
   registerClientAuthRoutes(clientApp, deps);
+  registerClientCurrencyRoutes(clientApp, deps);
   registerClientOrgRoutes(clientApp, deps);
   registerClientBillingRoutes(clientApp, deps);
   registerClientCommerceRoutes(clientApp, deps);
@@ -108,8 +115,11 @@ export function createConsoleApps(options: CreateConsoleAppsOptions): ConsoleApp
   );
   registerAdminAuthRoutes(adminApp, deps);
   registerAdminQuickstartRoutes(adminApp, deps);
+  registerAdminCurrencyRoutes(adminApp, deps);
   registerAdminChannelRoutes(adminApp, deps);
   registerAdminCatalogRoutes(adminApp, deps);
+  registerAdminPricingRoutes(adminApp, deps);
+  registerAdminPricingRuleRoutes(adminApp, deps);
   registerAdminBillingRoutes(adminApp, deps);
   registerAdminOpsRoutes(adminApp, deps);
   registerAdminPlaygroundRoutes(adminApp, deps);

@@ -11,11 +11,14 @@ import {
 } from '@/api/quickstart'
 import { useAuthStore } from '@/stores/auth-store'
 import { describeError } from '@/lib/api-error'
+import { formatCurrencyOptionLabel } from '@/lib/money'
 import {
   BUILTIN_PROVIDER_PRESETS,
   PROVIDER_CATEGORY_LABELS,
   type ProviderPresetSummary,
 } from '@/lib/provider-presets'
+import { resolveGatewayCurlOrigin } from '@/lib/quickstart'
+import { useCurrencies } from '@/hooks/use-currencies'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -36,10 +39,7 @@ import { CopyableText } from '@/components/display/copyable-text'
 import { AuthLayout } from './auth-layout'
 
 function buildChatCurlSnippet(apiKey: string, modelId: string): string {
-  const origin =
-    typeof window !== 'undefined'
-      ? window.location.origin
-      : 'http://127.0.0.1:8080'
+  const origin = resolveGatewayCurlOrigin()
   return [
     `curl ${origin}/v1/chat/completions \\`,
     `  -H "Authorization: Bearer ${apiKey}" \\`,
@@ -52,6 +52,7 @@ export function QuickstartPage() {
   const navigate = useNavigate()
   const queryClient = useQueryClient()
   const session = useAuthStore((state) => state.session)
+  const { settlementCurrencies } = useCurrencies({ enabled: Boolean(session) })
 
   const statusQuery = useQuery({
     queryKey: ['quickstart-status'],
@@ -285,8 +286,7 @@ export function QuickstartPage() {
               <Badge variant='secondary'>{presets.length} 个内置预设</Badge>
             </div>
             <p className='text-sm text-muted-foreground'>
-              单屏完成管理员账号、上游供应商渠道、首个模型定价与测试 API Key
-              的一键部署。
+              单屏完成管理员账号、默认结算币种、上游供应商渠道、首个模型定价与测试 API Key 的一键部署。
             </p>
           </div>
           {session ? (
@@ -349,18 +349,17 @@ export function QuickstartPage() {
                   <Label htmlFor='qs-currency'>平台默认结算币种</Label>
                   <Select
                     value={defaultCurrency}
-                    onValueChange={(value) =>
-                      setDefaultCurrency(value as SettlementCurrency)
-                    }
+                    onValueChange={(value) => setDefaultCurrency(value)}
                   >
                     <SelectTrigger id='qs-currency'>
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent>
-                      <SelectItem value='USD'>USD（9 位精度美元）</SelectItem>
-                      <SelectItem value='POINTS'>
-                        POINTS（6 位精度积分）
-                      </SelectItem>
+                      {settlementCurrencies.map((item) => (
+                        <SelectItem key={item.code} value={item.code}>
+                          {formatCurrencyOptionLabel(item)}
+                        </SelectItem>
+                      ))}
                     </SelectContent>
                   </Select>
                 </div>

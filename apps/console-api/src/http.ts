@@ -48,8 +48,17 @@ export function toStatusCode(status: number): ContentfulStatusCode {
   return 500;
 }
 
-export function errorJson(c: Context, status: number, code: string, message: string): Response {
-  return c.json({ error: { code, message } }, toStatusCode(status));
+export function errorJson(
+  c: Context,
+  status: number,
+  code: string,
+  message: string,
+  details?: Record<string, unknown>,
+): Response {
+  return c.json(
+    { error: { code, message, ...(details !== undefined ? { details } : {}) } },
+    toStatusCode(status),
+  );
 }
 
 export function handleConsoleError(c: Context, error: unknown): Response {
@@ -155,6 +164,24 @@ export function parseJsonField<T>(raw: T | string | null | undefined, fallback: 
       return JSON.parse(raw) as T;
     } catch {
       return fallback;
+    }
+  }
+  return raw;
+}
+
+export function parsePlatformSettingValue(raw: unknown): unknown {
+  if (raw === null || raw === undefined) return null;
+  if (typeof raw !== "string") return raw;
+  const trimmed = raw.trim();
+  if (
+    (trimmed.startsWith("{") && trimmed.endsWith("}")) ||
+    (trimmed.startsWith("[") && trimmed.endsWith("]")) ||
+    (trimmed.startsWith('"') && trimmed.endsWith('"'))
+  ) {
+    try {
+      return JSON.parse(trimmed) as unknown;
+    } catch {
+      return raw;
     }
   }
   return raw;

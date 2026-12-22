@@ -42,7 +42,6 @@ const EXPECTED_USER_TABLES = [
   "plans",
   "platform_settings",
   "price_versions",
-  "pricing_catalog",
   "pricing_modifiers",
   "redeem_code_claims",
   "redeem_codes",
@@ -158,10 +157,10 @@ describe("migration manifest and checksum verification", () => {
   });
 });
 
-describe("45-table Drizzle schema parity and explicit exports", () => {
-  test("exports exact 45 user tables matching 0001 + 0002 SQL tables and columns", async () => {
+describe("44-table Drizzle schema parity and explicit exports", () => {
+  test("exports exact 44 user tables matching 0001 + 0002 SQL tables and columns", async () => {
     const drizzleTables = Object.values(userTables);
-    expect(drizzleTables).toHaveLength(45);
+    expect(drizzleTables).toHaveLength(44);
 
     const drizzleNames: string[] = drizzleTables.map((table) => getTableName(table)).sort();
     expect(drizzleNames).toEqual(EXPECTED_USER_TABLES);
@@ -173,10 +172,16 @@ describe("45-table Drizzle schema parity and explicit exports", () => {
       new URL("../migrations/0002_v6_business_parity.sql", import.meta.url),
     ).text();
     const combinedSql = `${baselineSql}\n${paritySql}`;
+    const droppedTables = new Set(
+      [...combinedSql.matchAll(/DROP TABLE (?:IF EXISTS )?public\.(\w+)\s*;/g)].map(
+        (match) => match[1]!,
+      ),
+    );
     const sqlTables = [
       ...combinedSql.matchAll(/CREATE TABLE (?:IF NOT EXISTS )?public\.(\w+)\s*\(/g),
     ]
       .map((match) => match[1]!)
+      .filter((name) => !droppedTables.has(name))
       .sort();
     expect(sqlTables).toEqual([...EXPECTED_USER_TABLES, "schema_migrations"].sort());
 

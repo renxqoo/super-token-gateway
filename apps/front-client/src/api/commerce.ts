@@ -1,10 +1,10 @@
-import { type SettlementCurrency } from '@gateway/kernel'
+import { type CurrencyCode, type SettlementCurrency } from '@gateway/kernel'
 import { type CreatedCursor } from './billing'
 import { http } from './client'
 import { segment, type JsonObject } from './shared'
 
 export type PaymentProvider = 'stripe' | 'alipay' | 'wechat' | 'epay'
-export type FiatCurrency = 'USD' | 'CNY'
+export type FiatCurrency = CurrencyCode
 export type PlanBillingCycle = 'MONTHLY' | 'YEARLY'
 export type PlanResetInterval = 'DAILY' | 'MONTHLY'
 export type SubscriptionStatus = 'ACTIVE' | 'PAST_DUE' | 'CANCELLED' | 'EXPIRED'
@@ -64,6 +64,8 @@ export type PaymentOrder = {
   credit_currency: SettlementCurrency
   credit_atoms: string
   bonus_atoms: string
+  fx_rate_version_id?: string | null
+  fx_rate_snapshot?: string | null
   refunded_fiat_cents: number
   refunded_credit_atoms: string
   status: PaymentOrderStatus

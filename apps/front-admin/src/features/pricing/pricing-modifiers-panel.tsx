@@ -1,0 +1,321 @@
+import { useState } from 'react'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { type ModifierKind, type ModifierLayer } from '@gateway/kernel'
+import { catalogApi, channelsApi, opsApi, pricingApi } from '@/api'
+import { Pencil, Plus, Trash2 } from 'lucide-react'
+import { toast } from 'sonner'
+import {
+  type PricingModifierMatch,
+  type PricingModifierView,
+} from '@/api/pricing'
+import { describeError } from '@/lib/api-error'
+import {
+  formatRationalDisplay,
+  formatTimeWindowsSummary,
+} from '@/lib/pricing'
+import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select'
+import { Switch } from '@/components/ui/switch'
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from '@/components/ui/table'
+import { ConfirmDialog } from '@/components/confirm-dialog'
+import { StatusBadge } from '@/components/display/status-badge'
+import { QueryContent } from '@/components/page/query-content'
+import { PricingModifierDialog } from './pricing-modifier-dialog'
+
+function formatMatchBadges(match: PricingModifierMatch): string[] {
+  const badges: string[] = []
+  if (match.side) badges.push(`侧别:${match.side}`)
+  if (match.currency) badges.push(`币种:${match.currency}`)
+  if (match.model) badges.push(`模型:${match.model}`)
+  if (match.operation) badges.push(`操作:${match.operation}`)
+  if (match.execution_mode) badges.push(`模式:${match.execution_mode}`)
+  if (match.organization_id || match.billing_account_id) badges.push('定向组织')
+  if (match.channel_id) badges.push('定向渠道')
+  if (match.customer_group_id) badges.push(`客户组:${match.customer_group_id}`)
+  return badges.length > 0 ? badges : ['全局匹配']
+}
+
+export function PricingModifiersPanel() {
+  const queryClient = useQueryClient()
+  const [layerFilter, setLayerFilter] = useState<'all' | ModifierLayer>('all')
+  const [kindFilter, setKindFilter] = useState<'all' | ModifierKind>('all')
+  const [dialogOpen, setDialogOpen] = useState(false)
+  const [editing, setEditing] = useState<PricingModifierView | null>(null)
+  const [deleting, setDeleting] = useState<PricingModifierView | null>(null)
+
+  const modifiersQuery = useQuery({
+    queryKey: ['admin-pricing-modifiers', layerFilter, kindFilter],
+    queryFn: () =>
+      pricingApi.listModifiers({
+        ...(layerFilter !== 'all' ? { layer: layerFilter } : {}),
+        ...(kindFilter !== 'all' ? { kind: kindFilter } : {}),
+      }),
+  })
+
+  const modelsQuery = useQuery({
+    queryKey: ['admin-models'],
+    queryFn: () => catalogApi.listModels(),
+  })
+  const orgsQuery = useQuery({
+    queryKey: ['admin-orgs'],
+    queryFn: () => opsApi.listOrgs({ limit: 100 }),
+  })
+  const channelsQuery = useQuery({
+    queryKey: ['admin-channels'],
+    queryFn: () => channelsApi.list(),
+  })
+  const versionsQuery = useQuery({
+    queryKey: ['admin-pricing-versions-all-for-select'],
+    queryFn: () =>
+      pricingApi.listPriceVersions({
+        latest_only: false,
+        include_override_cards: true,
+        limit: 200,
+      }),
+  })
+
+  const toggleMutation = useMutation({
+    mutationFn: ({ id, enabled }: { id: string; enabled: boolean }) =>
+      pricingApi.updateModifier(id, { enabled }),
+    onSuccess: () => {
+      toast.success('调价规则状态已更新')
+      void queryClient.invalidateQueries({ queryKey: ['admin-pricing-modifiers'] })
+    },
+    onError: (err) => toast.error(describeError(err).message),
+  })
+
+  const deleteMutation = useMutation({
+    mutationFn: (id: string) => pricingApi.deleteModifier(id),
+    onSuccess: () => {
+      toast.success('调价规则已删除')
+      void queryClient.invalidateQueries({ queryKey: ['admin-pricing-modifiers'] })
+      setDeleting(null)
+    },
+    onError: (err) => {
+      toast.error(describeError(err).message)
+      setDeleting(null)
+    },
+  })
+
+  return (
+    <div className='space-y-4'>
+      <div className='flex flex-wrap items-center justify-between gap-3'>
+        <div className='flex flex-wrap items-center gap-2'>
+          <Select
+            value={layerFilter}
+            onValueChange={(value) =>
+              setLayerFilter(value as 'all' | ModifierLayer)
+            }
+          >
+            <SelectTrigger className='w-40' aria-label='按层级筛选调价规则'>
+              <SelectValue placeholder='全部层级' />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value='all'>全部层级</SelectItem>
+              <SelectItem value='PRODUCT'>产品层 (PRODUCT)</SelectItem>
+              <SelectItem value='COMMERCIAL'>商业层 (COMMERCIAL)</SelectItem>
+            </SelectContent>
+          </Select>
+
+          <Select
+            value={kindFilter}
+            onValueChange={(value) =>
+              setKindFilter(value as 'all' | ModifierKind)
+            }
+          >
+            <SelectTrigger className='w-44' aria-label='按类型筛选调价规则'>
+              <SelectValue placeholder='全部类型' />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value='all'>全部类型</SelectItem>
+              <SelectItem value='MULTIPLIER'>倍率调价 (MULTIPLIER)</SelectItem>
+              <SelectItem value='EXACT_RATE_CARD'>
+                切换价卡 (EXACT_RATE_CARD)
+              </SelectItem>
+            </SelectContent>
+          </Select>
+        </div>
+
+        <Button
+          onClick={() => {
+            setEditing(null)
+            setDialogOpen(true)
+          }}
+        >
+          <Plus className='size-4' /> 新建调价规则
+        </Button>
+      </div>
+
+      <QueryContent query={modifiersQuery}>
+        {({ items }) =>
+          items.length === 0 ? (
+            <div className='rounded-lg border border-dashed p-8 text-center text-sm text-muted-foreground'>
+              暂无峰谷或调价规则，点击「新建调价规则」可一键应用 DeepSeek 闲时五折、夜间八折或 Batch 折扣模板。
+            </div>
+          ) : (
+            <div className='overflow-x-auto rounded-md border'>
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>名称 / 优先级</TableHead>
+                    <TableHead>层级 / 叠加</TableHead>
+                    <TableHead>调价效果</TableHead>
+                    <TableHead>峰谷时间窗</TableHead>
+                    <TableHead>匹配范围</TableHead>
+                    <TableHead>启用</TableHead>
+                    <TableHead className='text-right'>操作</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {items.map((item) => {
+                    const multText =
+                      item.kind === 'MULTIPLIER' &&
+                      item.multiplier_numerator &&
+                      item.multiplier_denominator
+                        ? (() => {
+                            const fmt = formatRationalDisplay(
+                              item.multiplier_numerator,
+                              item.multiplier_denominator
+                            )
+                            return `${fmt.decimal}x (${fmt.fraction})`
+                          })()
+                        : `价卡 ${item.rate_card_price_version_id?.slice(0, 8) ?? '—'}`
+                    return (
+                      <TableRow key={item.id}>
+                        <TableCell>
+                          <div className='font-medium'>{item.name}</div>
+                          <Badge
+                            variant='outline'
+                            className='mt-1 font-mono text-[10px]'
+                          >
+                            P{item.priority}
+                          </Badge>
+                        </TableCell>
+                        <TableCell>
+                          <div className='flex flex-wrap gap-1'>
+                            <StatusBadge
+                              domain='modifierLayer'
+                              value={item.layer}
+                            />
+                            <Badge variant='outline' className='font-mono text-[10px]'>
+                              {item.stacking}
+                            </Badge>
+                          </div>
+                        </TableCell>
+                        <TableCell>
+                          <div className='space-y-1'>
+                            <StatusBadge
+                              domain='modifierKind'
+                              value={item.kind}
+                            />
+                            <div className='font-mono text-xs font-semibold'>
+                              {multText}
+                            </div>
+                          </div>
+                        </TableCell>
+                        <TableCell className='max-w-xs text-xs text-muted-foreground'>
+                          {formatTimeWindowsSummary(item.time_windows)}
+                        </TableCell>
+                        <TableCell>
+                          <div className='flex flex-wrap gap-1'>
+                            {formatMatchBadges(item.match).map((label) => (
+                              <Badge
+                                key={label}
+                                variant='secondary'
+                                className='text-[10px]'
+                              >
+                                {label}
+                              </Badge>
+                            ))}
+                          </div>
+                        </TableCell>
+                        <TableCell>
+                          <Switch
+                            aria-label={`切换调价规则 ${item.name} 状态`}
+                            checked={item.enabled}
+                            disabled={toggleMutation.isPending}
+                            onCheckedChange={(checked) =>
+                              toggleMutation.mutate({
+                                id: item.id,
+                                enabled: checked,
+                              })
+                            }
+                          />
+                        </TableCell>
+                        <TableCell className='text-right'>
+                          <div className='inline-flex items-center gap-1'>
+                            <Button
+                              type='button'
+                              size='icon'
+                              variant='ghost'
+                              aria-label={`编辑调价规则 ${item.name}`}
+                              onClick={() => {
+                                setEditing(item)
+                                setDialogOpen(true)
+                              }}
+                            >
+                              <Pencil className='size-4' />
+                            </Button>
+                            <Button
+                              type='button'
+                              size='icon'
+                              variant='ghost'
+                              aria-label={`删除调价规则 ${item.name}`}
+                              onClick={() => setDeleting(item)}
+                            >
+                              <Trash2 className='size-4 text-destructive' />
+                            </Button>
+                          </div>
+                        </TableCell>
+                      </TableRow>
+                    )
+                  })}
+                </TableBody>
+              </Table>
+            </div>
+          )
+        }
+      </QueryContent>
+
+      {dialogOpen && (
+        <PricingModifierDialog
+          key={editing?.id ?? 'new'}
+          open={dialogOpen}
+          onClose={() => setDialogOpen(false)}
+          modifier={editing}
+          models={modelsQuery.data?.items ?? []}
+          orgs={orgsQuery.data?.items ?? []}
+          channels={channelsQuery.data?.items ?? []}
+          priceVersions={versionsQuery.data?.items ?? []}
+        />
+      )}
+
+      <ConfirmDialog
+        open={Boolean(deleting)}
+        onOpenChange={(next) => !next && setDeleting(null)}
+        title={`删除调价规则：${deleting?.name ?? ''}`}
+        desc='删除后新请求将立即停止匹配该规则，历史账单不受影响。'
+        confirmText='确认删除'
+        destructive
+        isLoading={deleteMutation.isPending}
+        handleConfirm={() => {
+          if (deleting) deleteMutation.mutate(deleting.id)
+        }}
+      />
+    </div>
+  )
+}

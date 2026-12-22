@@ -8,11 +8,14 @@ import { type CreateRedeemCodeResult } from '@/api/billing'
 import { describeError } from '@/lib/api-error'
 import { formatDateTime, localInputToIso } from '@/lib/datetime'
 import {
+  currencyUnitLabel,
   decimalToAtoms,
   formatCurrencyAtoms,
+  formatCurrencyOptionLabel,
   isValidCurrencyAmount,
 } from '@/lib/money'
 import { uuidSchema } from '@/lib/validation'
+import { useCurrencies } from '@/hooks/use-currencies'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import {
@@ -56,6 +59,7 @@ function CreateRedeemCodeDialog({
   onCreated: (created: CreateRedeemCodeResult) => void
 }) {
   const queryClient = useQueryClient()
+  const { settlementCurrencies, registry } = useCurrencies()
   const [customCode, setCustomCode] = useState('')
   const [currency, setCurrency] = useState<SettlementCurrency>('USD')
   const [amount, setAmount] = useState('10')
@@ -65,7 +69,7 @@ function CreateRedeemCodeDialog({
 
   const mutation = useMutation({
     mutationFn: () => {
-      if (!isValidCurrencyAmount(amount, currency)) {
+      if (!isValidCurrencyAmount(amount, currency, { registry })) {
         throw new Error(`赠金额度格式无效（${currency} 正数）`)
       }
       const uses = Number(maxUses)
@@ -79,7 +83,7 @@ function CreateRedeemCodeDialog({
       return billingApi.createRedeemCode({
         ...(customCode.trim() ? { code: customCode.trim() } : {}),
         currency,
-        grant_atoms: decimalToAtoms(amount, currency),
+        grant_atoms: decimalToAtoms(amount, currency, { registry }),
         max_uses: uses,
         expires_at: expiresIso ?? null,
       })
@@ -137,14 +141,17 @@ function CreateRedeemCodeDialog({
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
-                  <SelectItem value='USD'>USD</SelectItem>
-                  <SelectItem value='POINTS'>POINTS</SelectItem>
+                  {settlementCurrencies.map((item) => (
+                    <SelectItem key={item.code} value={item.code}>
+                      {formatCurrencyOptionLabel(item)}
+                    </SelectItem>
+                  ))}
                 </SelectContent>
               </Select>
             </div>
             <div className='grid gap-1.5'>
               <Label htmlFor='rc-amount'>
-                面值（{currency === 'USD' ? 'USD' : 'pts'}）
+                面值（{currencyUnitLabel(currency, registry)}）
               </Label>
               <Input
                 id='rc-amount'
@@ -188,6 +195,7 @@ function CreateRedeemCodeDialog({
 }
 
 export function GrowthPage() {
+  const { registry } = useCurrencies()
   const [dialogOpen, setDialogOpen] = useState(false)
   const [createdCode, setCreatedCode] = useState<CreateRedeemCodeResult | null>(
     null
@@ -247,7 +255,8 @@ export function GrowthPage() {
                         面值：
                         {formatCurrencyAtoms(
                           createdCode.redeem_code.grant_atoms,
-                          createdCode.redeem_code.currency
+                          createdCode.redeem_code.currency,
+                          { registry }
                         )}{' '}
                         · 上限 {createdCode.redeem_code.max_uses} 次
                       </span>

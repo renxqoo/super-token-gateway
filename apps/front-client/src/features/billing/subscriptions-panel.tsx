@@ -10,6 +10,7 @@ import { formatDateTime } from '@/lib/datetime'
 import { atomsShare, formatFiatCents } from '@/lib/money'
 import { isWechatPayUri, safeExternalHttpUrl } from '@/lib/safe-url'
 import { statusLabel } from '@/lib/status'
+import { useCurrencies } from '@/hooks/use-currencies'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -51,6 +52,7 @@ export function SubscriptionsPanel({
   canManageBilling,
 }: SubscriptionsPanelProps) {
   const queryClient = useQueryClient()
+  const { byCode } = useCurrencies()
   const [provider, setProvider] = useState<PaymentProvider>('stripe')
   const [checkoutTarget, setCheckoutTarget] = useState<{
     url: string
@@ -177,7 +179,7 @@ export function SubscriptionsPanel({
 
       <SectionCard
         title={`可用订阅套餐（${currency}）`}
-        description='仅展示与当前组织锁定结算币种一致的订阅计划。'
+        description='仅展示与当前组织结算币种一致的订阅计划。'
         actions={
           canManageBilling ? (
             <div className='flex items-center gap-2'>
@@ -275,7 +277,8 @@ export function SubscriptionsPanel({
                         <div className='text-2xl font-bold'>
                           {formatFiatCents(
                             plan.price_fiat_cents,
-                            plan.price_fiat_currency
+                            plan.price_fiat_currency,
+                            byCode
                           )}
                           <span className='ms-1 text-xs font-normal text-muted-foreground'>
                             / {plan.billing_cycle === 'YEARLY' ? '年' : '月'}

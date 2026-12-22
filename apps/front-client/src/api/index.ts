@@ -1,6 +1,7 @@
 export { authApi } from './auth'
 export { billingApi } from './billing'
 export { commerceApi } from './commerce'
+export { currenciesApi } from './currencies'
 export { keysApi } from './keys'
 export { marketplaceApi } from './marketplace'
 export { orgsApi } from './orgs'

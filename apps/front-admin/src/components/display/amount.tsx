@@ -1,8 +1,12 @@
+import { useSyncExternalStore } from 'react'
 import { type SettlementCurrency } from '@gateway/kernel'
 import {
   formatCurrencyAtoms,
+  getCurrencyRegistrySnapshot,
   isNegativeAtoms,
   resolveSettlementCurrency,
+  subscribeCurrencyRegistry,
+  type CurrencyRegistry,
 } from '@/lib/money'
 import { cn } from '@/lib/utils'
 
@@ -11,6 +15,7 @@ type AmountProps = {
   currency?: SettlementCurrency | string | null
   showSign?: boolean
   minDecimals?: number
+  registry?: CurrencyRegistry
   className?: string
 }
 
@@ -19,10 +24,16 @@ export function Amount({
   currency,
   showSign,
   minDecimals,
+  registry,
   className,
 }: AmountProps) {
+  const syncedRegistry = useSyncExternalStore(
+    subscribeCurrencyRegistry,
+    getCurrencyRegistrySnapshot
+  )
   const resolved = resolveSettlementCurrency(currency)
   const text = formatCurrencyAtoms(atoms, resolved, {
+    registry: registry ?? syncedRegistry,
     ...(showSign !== undefined ? { showSign } : {}),
     ...(minDecimals !== undefined ? { minDecimals } : {}),
   })

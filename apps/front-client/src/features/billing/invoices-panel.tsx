@@ -10,6 +10,7 @@ import { formatDateTime } from '@/lib/datetime'
 import { triggerCsvDownload } from '@/lib/download'
 import { formatFiatCents } from '@/lib/money'
 import { safeExternalHttpUrl } from '@/lib/safe-url'
+import { useCurrencies } from '@/hooks/use-currencies'
 import { Button } from '@/components/ui/button'
 import {
   Select,
@@ -25,6 +26,7 @@ import { SectionCard } from '@/components/page/section-card'
 import { DataGrid } from '@/components/resource-table'
 
 export function InvoicesPanel({ orgId }: { orgId: string }) {
+  const { byCode } = useCurrencies()
   const [statusFilter, setStatusFilter] = useState<'ALL' | InvoiceStatus>('ALL')
   const [exporting, setExporting] = useState(false)
 
@@ -74,7 +76,11 @@ export function InvoicesPanel({ orgId }: { orgId: string }) {
       header: '金额',
       cell: ({ row }) => (
         <span className='font-mono'>
-          {formatFiatCents(row.original.amount_cents, row.original.currency)}
+          {formatFiatCents(
+            row.original.amount_cents,
+            row.original.currency,
+            byCode
+          )}
         </span>
       ),
     },

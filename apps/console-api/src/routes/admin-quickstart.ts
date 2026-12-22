@@ -16,12 +16,18 @@ import { encryptWithKeyring } from "@gateway/runtime";
 import type { Hono } from "hono";
 import { z } from "zod";
 import {
+  assertSettlementCurrencyEnabled,
   createOrgWithWalletInTx,
   readDefaultSettlementCurrency,
   type ConsoleDeps,
   type ConsoleEnv,
 } from "../deps.ts";
 import { getClientIp, parseJsonBody, parseJsonField, TS_ISO_FMT, writeAuditLog } from "../http.ts";
+import {
+  computePriceVersionDigest,
+  convertLegacyRatesToPriceVersionPayload,
+  loadCurrencyDecimalsMap,
+} from "../pricing-compiler.ts";
 import {
   appendSetCookie,
   createSessionRecord,
@@ -115,6 +121,11 @@ export function registerAdminQuickstartRoutes(app: Hono<ConsoleEnv>, deps: Conso
       let organizationId: string;
       let newAdminCookie: string | null = null;
 
+      const validatedDefaultCurrency = input.default_settlement_currency
+        ? await assertSettlementCurrencyEnabled(tx, input.default_settlement_currency)
+        : undefined;
+      const decimalsMap = await loadCurrencyDecimalsMap(tx);
+
       if (!hasSuperAdmin) {
         if (!input.admin_email || !passwordHash) {
           throw new GatewayError(
@@ -138,19 +149,18 @@ export function registerAdminQuickstartRoutes(app: Hono<ConsoleEnv>, deps: Conso
             to_char(created_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS created_at
         `;
         actorUser = createdUser!;
-        if (input.default_settlement_currency) {
+        if (validatedDefaultCurrency) {
           await tx`
             INSERT INTO public.platform_settings (key, value, updated_at)
             VALUES (
               'default_settlement_currency',
-              ${tx.json(input.default_settlement_currency)},
+              ${tx.json(validatedDefaultCurrency)},
               now()
             )
             ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()
           `;
         }
-        const currency =
-          input.default_settlement_currency ?? (await readDefaultSettlementCurrency(tx));
+        const currency = validatedDefaultCurrency ?? (await readDefaultSettlementCurrency(tx));
         const org = await createOrgWithWalletInTx(tx, {
           ownerUserId: actorUser.id,
           name: `${adminName}'s Workspace`,
@@ -172,12 +182,12 @@ export function registerAdminQuickstartRoutes(app: Hono<ConsoleEnv>, deps: Conso
           throw new GatewayError(sessionCheck.status, sessionCheck.code, sessionCheck.message);
         }
         actorUser = sessionCheck.auth.user;
-        if (input.default_settlement_currency) {
+        if (validatedDefaultCurrency) {
           await tx`
             INSERT INTO public.platform_settings (key, value, updated_at)
             VALUES (
               'default_settlement_currency',
-              ${tx.json(input.default_settlement_currency)},
+              ${tx.json(validatedDefaultCurrency)},
               now()
             )
             ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()
@@ -194,8 +204,7 @@ export function registerAdminQuickstartRoutes(app: Hono<ConsoleEnv>, deps: Conso
         if (personalOrg) {
           organizationId = personalOrg.id;
         } else {
-          const currency =
-            input.default_settlement_currency ?? (await readDefaultSettlementCurrency(tx));
+          const currency = validatedDefaultCurrency ?? (await readDefaultSettlementCurrency(tx));
           const created = await createOrgWithWalletInTx(tx, {
             ownerUserId: actorUser.id,
             name: `${actorUser.name || "Admin"}'s Workspace`,
@@ -314,24 +323,62 @@ export function registerAdminQuickstartRoutes(app: Hono<ConsoleEnv>, deps: Conso
 
         const supplierRates = seed.supplier_rates_usd ?? { input: "0", output: "0" };
         const customerRates = seed.customer_rates_usd ?? supplierRates;
-        const [verRow] = await tx<{ next_version: number }[]>`
-          SELECT coalesce(max(version), 0) + 1 AS next_version
-          FROM public.pricing_catalog
-          WHERE model_id = ${model.id}::uuid
-        `;
-        await tx`
-          INSERT INTO public.pricing_catalog (
-            model_id, version, effective_from, supplier_rates_usd, customer_rates_usd, source
-          )
-          VALUES (
-            ${model.id}::uuid,
-            ${verRow!.next_version},
-            now(),
-            ${tx.json(supplierRates)},
-            ${tx.json(customerRates)},
-            'MANUAL'
-          )
-        `;
+        const effectiveFromIso = new Date().toISOString();
+        const sideBundles: readonly (readonly ["SUPPLIER" | "CUSTOMER", typeof supplierRates])[] = [
+          ["SUPPLIER", supplierRates],
+          ["CUSTOMER", customerRates],
+        ];
+        for (const [side, rawRates] of sideBundles) {
+          const [verRow] = await tx<{ next_version: number }[]>`
+            SELECT coalesce(max(version), 0) + 1 AS next_version
+            FROM public.price_versions
+            WHERE model_id = ${model.id}::uuid
+              AND operation = '*'
+              AND side = ${side}
+              AND currency = 'USD'
+          `;
+          const nextVersion = verRow?.next_version ?? 1;
+          const payload = convertLegacyRatesToPriceVersionPayload(
+            rawRates,
+            "USD",
+            model.context_window,
+            model.max_output_tokens,
+            decimalsMap,
+          );
+          const digest = computePriceVersionDigest({
+            modelId: model.id,
+            operation: "*",
+            side,
+            currency: "USD",
+            basis: "PROVIDER_USAGE",
+            rates: payload.rates,
+            ceilings: payload.ceilings,
+            pricingSpec: payload.pricingSpec,
+            version: nextVersion,
+            effectiveFrom: effectiveFromIso,
+          });
+          await tx`
+            INSERT INTO public.price_versions (
+              id, model_id, operation, side, currency, basis,
+              rates, ceilings, pricing_spec, version, effective_from, source, source_digest
+            )
+            VALUES (
+              ${fastUuidV7()}::uuid,
+              ${model.id}::uuid,
+              '*',
+              ${side},
+              'USD',
+              'PROVIDER_USAGE',
+              ${tx.json(payload.rates)},
+              ${tx.json(payload.ceilings)},
+              ${tx.json(payload.pricingSpec)},
+              ${nextVersion},
+              ${effectiveFromIso}::timestamptz,
+              'MANUAL',
+              ${digest}
+            )
+          `;
+        }
       }
 
       let demoApiKey: { id: string; key_prefix: string; secret_key: string } | null = null;

@@ -1,16 +1,16 @@
 import { useMemo, useState } from 'react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { catalogApi } from '@/api'
+import { pricingApi } from '@/api'
 import { CheckCircle2, RefreshCw, Upload } from 'lucide-react'
 import { toast } from 'sonner'
+import { type ModelPricingRates } from '@/api/catalog'
 import {
-  type ModelPricingRates,
   type PricingSyncApplyResponse,
   type PricingSyncDiffItem,
   type PricingSyncDiffStatus,
   type PricingSyncPreviewResponse,
   type PricingSyncProvider,
-} from '@/api/catalog'
+} from '@/api/pricing'
 import { describeError } from '@/lib/api-error'
 import { formatDateTime } from '@/lib/datetime'
 import { formatBpsPercent, formatPerMillionRate } from '@/lib/money'
@@ -82,7 +82,7 @@ export function PricingSyncPanel() {
         .split(',')
         .map((item) => item.trim())
         .filter(Boolean)
-      return catalogApi.previewPricingSync({
+      return pricingApi.previewPricingSync({
         source,
         ...(catalogUrl.trim() ? { catalog_url: catalogUrl.trim() } : {}),
         markup_bps: bps,
@@ -122,7 +122,7 @@ export function PricingSyncPanel() {
       if (entries.length === 0) {
         throw new Error('请至少勾选一条已注册模型的变更项')
       }
-      return catalogApi.applyPricingSync({
+      return pricingApi.applyPricingSync({
         source: preview.source,
         markup_bps: Number.isInteger(bps) ? bps : 0,
         entries,
@@ -131,8 +131,11 @@ export function PricingSyncPanel() {
     onSuccess: ({ data }) => {
       setApplyResult(data)
       setError(null)
-      toast.success(`已原子写入 ${data.applied_count} 条新定价版本`)
-      void queryClient.invalidateQueries({ queryKey: ['admin-pricing'] })
+      const totalVersions = data.price_versions?.length ?? data.applied_count
+      toast.success(
+        `已原子更新 ${data.applied_count} 个模型（写入 ${totalVersions} 条价目版本）`
+      )
+      void queryClient.invalidateQueries({ queryKey: ['admin-pricing-versions'] })
     },
     onError: (err) => setError(describeError(err).message),
   })
@@ -254,8 +257,12 @@ export function PricingSyncPanel() {
           <CheckCircle2 className='size-4 text-emerald-600' />
           <AlertTitle>社区定价已原子应用</AlertTitle>
           <AlertDescription>
-            成功创建 {applyResult.applied_count}{' '}
-            条新定价目录版本，网关配置纪元已自动刷新。
+            成功更新 {applyResult.applied_count} 个模型
+            {applyResult.price_versions &&
+            applyResult.price_versions.length > 0
+              ? `（共写入 ${applyResult.price_versions.length} 条价目版本）`
+              : ''}
+            ，网关配置纪元已自动刷新。
           </AlertDescription>
         </Alert>
       )}

@@ -21,7 +21,34 @@ const statuses = {
   },
   currency: {
     USD: { label: 'USD', tone: 'info' },
+    CNY: { label: 'CNY', tone: 'success' },
     POINTS: { label: 'POINTS', tone: 'warning' },
+  },
+  currencyKind: {
+    FIAT: { label: '法币', tone: 'info' },
+    VIRTUAL: { label: '虚拟积分', tone: 'warning' },
+  },
+  fxStatus: {
+    ACTIVE: { label: '生效中', tone: 'success' },
+    SCHEDULED: { label: '待生效', tone: 'info' },
+    EXPIRED: { label: '已过期', tone: 'neutral' },
+    CANCELLED: { label: '已作废', tone: 'danger' },
+  },
+  pricingSide: {
+    CUSTOMER: { label: '客户售价', tone: 'info' },
+    SUPPLIER: { label: '供应商成本', tone: 'warning' },
+  },
+  modifierLayer: {
+    PRODUCT: { label: '产品层', tone: 'info' },
+    COMMERCIAL: { label: '商业层', tone: 'success' },
+  },
+  modifierKind: {
+    MULTIPLIER: { label: '倍率调价', tone: 'info' },
+    EXACT_RATE_CARD: { label: '切换价卡', tone: 'warning' },
+  },
+  overrideKind: {
+    MULTIPLIER: { label: '折扣倍率', tone: 'info' },
+    EXACT_PRICE: { label: '专属价卡', tone: 'warning' },
   },
   keyHealth: {
     HEALTHY: { label: '健康', tone: 'success' },

@@ -1,0 +1,189 @@
+import { adminServer, errorReply, testSession } from '@/test-utils/admin-server'
+import { renderApp } from '@/test-utils/render-app'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { userEvent } from 'vitest/browser'
+import { type FxRateVersionView } from '@/api/currencies'
+import { useAuthStore } from '@/stores/auth-store'
+import { resetCurrencyRegistry } from '@/lib/money'
+
+vi.mock('@/api/client', async () => {
+  const { http } = await import('@/test-utils/admin-server')
+  return { http }
+})
+
+const BASE_CURRENCIES = [
+  {
+    code: 'CNY',
+    name: 'Chinese Yuan',
+    symbol: '¥',
+    decimals: 9,
+    minor_digits: 2,
+    kind: 'FIAT',
+    settlement_enabled: true,
+    fiat_payment_enabled: true,
+    created_at: '2026-12-01T00:00:00.000Z',
+  },
+  {
+    code: 'USD',
+    name: 'US Dollar',
+    symbol: '$',
+    decimals: 9,
+    minor_digits: 2,
+    kind: 'FIAT',
+    settlement_enabled: true,
+    fiat_payment_enabled: true,
+    created_at: '2026-12-01T00:00:00.000Z',
+  },
+  {
+    code: 'POINTS',
+    name: 'Service Points',
+    symbol: 'pts',
+    decimals: 6,
+    minor_digits: 2,
+    kind: 'VIRTUAL',
+    settlement_enabled: true,
+    fiat_payment_enabled: false,
+    created_at: '2026-12-01T00:00:00.000Z',
+  },
+]
+
+describe('Currencies & FX Management UI', () => {
+  beforeEach(() => {
+    adminServer.reset()
+    resetCurrencyRegistry()
+    useAuthStore.getState().setSession(testSession)
+  })
+
+  it('creates a currency and surfaces 409 currency_in_use feedback on delete', async () => {
+    const items = [...BASE_CURRENCIES]
+    adminServer.on('GET /currencies', () => ({ body: { items } }))
+    adminServer.on('POST /currencies', ({ body }) => {
+      const payload = body as {
+        code: string
+        name: string
+        symbol: string
+        decimals: number
+        minor_digits: number
+        kind: 'FIAT' | 'VIRTUAL'
+        settlement_enabled: boolean
+        fiat_payment_enabled: boolean
+      }
+      const created = {
+        ...payload,
+        created_at: '2026-12-22T00:00:00.000Z',
+      }
+      items.push(created)
+      return { status: 201, body: { currency: created } }
+    })
+    adminServer.on('DELETE /currencies/CNY', () =>
+      errorReply(
+        409,
+        'currency_in_use',
+        'Currency CNY is referenced and cannot be deleted'
+      )
+    )
+
+    const { screen } = await renderApp('/currencies')
+
+    await expect.element(screen.getByText('Chinese Yuan')).toBeVisible()
+    await userEvent.click(screen.getByRole('button', { name: '新增币种' }))
+    await userEvent.fill(screen.getByLabelText('币种代码（code）'), 'eur')
+    await userEvent.fill(screen.getByLabelText('币种名称'), 'Euro')
+    await userEvent.fill(screen.getByLabelText('货币符号'), '€')
+    await userEvent.click(screen.getByRole('button', { name: '保存币种' }))
+
+    await expect.element(screen.getByText('Euro')).toBeVisible()
+    const postReqs = adminServer.requestsTo('POST /currencies')
+    expect(postReqs).toHaveLength(1)
+    expect(postReqs[0]?.body).toMatchObject({
+      code: 'EUR',
+      name: 'Euro',
+      symbol: '€',
+      decimals: 9,
+      minor_digits: 2,
+      kind: 'FIAT',
+    })
+
+    await userEvent.click(screen.getByRole('button', { name: '删除币种 CNY' }))
+    await userEvent.click(screen.getByRole('button', { name: '确认删除' }))
+    await expect
+      .element(
+        screen.getByText('该币种已被业务数据或平台设置引用，无法删除或修改精度')
+      )
+      .toBeVisible()
+  })
+
+  it('creates an FX rate version from decimal input and cancels an active FX rate', async () => {
+    const fxId = '11111111-1111-4111-8111-111111111111'
+    const fxItems: FxRateVersionView[] = [
+      {
+        id: fxId,
+        base_currency: 'USD',
+        quote_currency: 'CNY',
+        rate_numerator: '720',
+        rate_denominator: '100',
+        effective_from: '2026-12-01T00:00:00.000Z',
+        effective_to: null,
+        cancelled_at: null,
+        source_digest: 'a'.repeat(64),
+        created_at: '2026-12-01T00:00:00.000Z',
+      },
+    ]
+
+    adminServer.on('GET /currencies', () => ({ body: { items: BASE_CURRENCIES } }))
+    adminServer.on('GET /fx-rates', () => ({ body: { items: fxItems } }))
+    adminServer.on('POST /fx-rates', ({ body }) => {
+      const payload = body as {
+        base_currency: string
+        quote_currency: string
+        rate_numerator: string
+        rate_denominator: string
+      }
+      const created = {
+        id: '22222222-2222-4222-8222-222222222222',
+        ...payload,
+        effective_from: '2026-12-22T00:00:00.000Z',
+        effective_to: null,
+        cancelled_at: null,
+        source_digest: 'b'.repeat(64),
+        created_at: '2026-12-22T00:00:00.000Z',
+      }
+      fxItems.unshift(created)
+      return { status: 201, body: { fx_rate: created } }
+    })
+    adminServer.on(`POST /fx-rates/${fxId}/cancel`, () => {
+      const target = fxItems.find((item) => item.id === fxId)
+      if (target) target.cancelled_at = '2026-12-22T01:00:00.000Z'
+      return { body: { fx_rate: target } }
+    })
+
+    const { screen } = await renderApp('/currencies?tab=fx-rates')
+
+    await expect.element(screen.getByText('1 USD = 7.2 CNY')).toBeVisible()
+    await userEvent.click(screen.getByRole('button', { name: '新建汇率版本' }))
+    await expect
+      .element(screen.getByText(/29 \/ 4/))
+      .toBeVisible()
+    await userEvent.click(screen.getByRole('button', { name: '发布汇率版本' }))
+
+    const createReqs = adminServer.requestsTo('POST /fx-rates')
+    expect(createReqs).toHaveLength(1)
+    expect(createReqs[0]?.body).toMatchObject({
+      base_currency: 'USD',
+      quote_currency: 'CNY',
+      rate_numerator: '29',
+      rate_denominator: '4',
+    })
+
+    await userEvent.click(screen.getByRole('button', { name: '作废' }).last())
+    await userEvent.fill(
+      screen.getByLabelText('作废原因（可选）'),
+      '切换新季度牌价'
+    )
+    await userEvent.click(screen.getByRole('button', { name: '确认作废' }))
+
+    const cancelReqs = adminServer.requestsTo(`POST /fx-rates/${fxId}/cancel`)
+    expect(cancelReqs).toHaveLength(1)
+    expect(cancelReqs[0]?.body).toEqual({ reason: '切换新季度牌价' })
+  })
+})

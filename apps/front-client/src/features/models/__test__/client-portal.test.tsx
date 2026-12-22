@@ -4,6 +4,7 @@ import { renderApp } from '@/test-utils/render-app'
 import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { page, userEvent } from 'vitest/browser'
 import { useAuthStore } from '@/stores/auth-store'
+import { useCurrencyStore } from '@/stores/currency-store'
 import { useWorkspaceStore } from '@/stores/workspace-store'
 
 vi.mock('@/api/client', async () => {
@@ -14,9 +15,59 @@ vi.mock('@/api/client', async () => {
 const orgId = '20000000-0000-4000-8000-000000000001'
 const modelId = '30000000-0000-4000-8000-000000000001'
 
-function seedWorkspace(currency: 'USD' | 'POINTS' = 'USD') {
+const portalCurrencies = [
+  {
+    code: 'CNY',
+    name: 'Chinese Yuan',
+    symbol: '¥',
+    decimals: 9,
+    minor_digits: 2,
+    kind: 'FIAT',
+    settlement_enabled: true,
+    fiat_payment_enabled: true,
+    created_at: '2026-12-01T00:00:00.000Z',
+  },
+  {
+    code: 'EUR',
+    name: 'Euro',
+    symbol: '€',
+    decimals: 9,
+    minor_digits: 2,
+    kind: 'FIAT',
+    settlement_enabled: true,
+    fiat_payment_enabled: true,
+    created_at: '2026-12-01T00:00:00.000Z',
+  },
+  {
+    code: 'POINTS',
+    name: 'Service Points',
+    symbol: 'pts',
+    decimals: 6,
+    minor_digits: 0,
+    kind: 'VIRTUAL',
+    settlement_enabled: true,
+    fiat_payment_enabled: false,
+    created_at: '2026-12-01T00:00:00.000Z',
+  },
+  {
+    code: 'USD',
+    name: 'US Dollar',
+    symbol: '$',
+    decimals: 9,
+    minor_digits: 2,
+    kind: 'FIAT',
+    settlement_enabled: true,
+    fiat_payment_enabled: true,
+    created_at: '2026-12-01T00:00:00.000Z',
+  },
+]
+
+function seedWorkspace(currency = 'USD') {
   useAuthStore.getState().setSession(testSession)
   useWorkspaceStore.getState().setOrg(orgId)
+  clientServer.on('GET /currencies', () => ({
+    body: { items: portalCurrencies },
+  }))
   clientServer.on('GET /orgs', () => ({
     body: {
       items: [
@@ -69,13 +120,16 @@ beforeEach(() => {
   clientServer.reset()
   useAuthStore.getState().clear()
   useWorkspaceStore.getState().reset()
+  useCurrencyStore.getState().reset()
 })
 
 describe('front-client v6 core portal flows', () => {
-  it('renders models marketplace with org currency pricing and detail estimator', async () => {
+  it('renders models marketplace with dynamic org currency, active off-peak badge, price matrix, and estimator', async () => {
     seedWorkspace('POINTS')
     clientServer.on('GET /models', () => ({
       body: {
+        display_currency: 'POINTS',
+        currencies: portalCurrencies,
         items: [
           {
             id: modelId,
@@ -89,9 +143,53 @@ describe('front-client v6 core portal flows', () => {
             created_at: '2026-12-01T00:00:00.000Z',
             available_routes: 2,
             pricing: {
-              version: 3,
-              customer_rates_usd: { input: '3', output: '15' },
-              customer_rates_points: { input: '3000', output: '15000' },
+              display_currency: 'POINTS',
+              customer_rates: {
+                currency: 'POINTS',
+                source_currency: 'POINTS',
+                fx_applied: false,
+                operation: 'chat',
+                basis: 'PROVIDER_USAGE',
+                input: '3000',
+                output: '15000',
+              },
+              rate_cards: [
+                {
+                  id: 'rc-points-chat',
+                  operation: 'chat',
+                  currency: 'POINTS',
+                  basis: 'PROVIDER_USAGE',
+                  rates: {
+                    input_tokens: { numerator: '3000', denominator: '1' },
+                    output_tokens: { numerator: '15000', denominator: '1' },
+                  },
+                  ceilings: { input_tokens: '200000', output_tokens: '8192' },
+                  pricing_spec: {},
+                  version: 3,
+                  effective_from: '2026-12-01T00:00:00.000Z',
+                },
+              ],
+              time_window_modifiers: [
+                {
+                  id: 'mod-offpeak',
+                  name: '夜间五折',
+                  layer: 'PRODUCT',
+                  kind: 'MULTIPLIER',
+                  stacking: 'MULTIPLY',
+                  priority: 10,
+                  time_windows: [
+                    {
+                      timezone: 'Asia/Shanghai',
+                      start_minute: 30,
+                      end_minute: 510,
+                    },
+                  ],
+                  match: { side: 'CUSTOMER', model: 'claude-sonnet-4' },
+                  multiplier_numerator: '1',
+                  multiplier_denominator: '2',
+                  active_now: true,
+                },
+              ],
             },
           },
         ],
@@ -102,10 +200,30 @@ describe('front-client v6 core portal flows', () => {
     await expect.element(screen.getByText('Claude Sonnet 4')).toBeVisible()
     await expect.element(screen.getByText('3,000.00 pts / 1M')).toBeVisible()
     await expect.element(screen.getByText('15,000.00 pts / 1M')).toBeVisible()
+    await expect
+      .element(screen.getByTestId('active-modifier-badge-claude-sonnet-4'))
+      .toHaveTextContent(/闲时优惠 0\.5x（5 折）/)
+    expect(clientServer.requestsTo('GET /models')[0]?.params).toEqual({
+      currency: 'POINTS',
+    })
 
     await userEvent.click(screen.getByRole('link', { name: /详情与 SDK/ }))
-    await expect.element(screen.getByText('费用估算器')).toBeVisible()
-    await expect.element(screen.getByText('600 pts')).toBeVisible()
+    await expect
+      .element(screen.getByText('多模态价格矩阵', { exact: true }))
+      .toBeVisible()
+    await expect
+      .element(screen.getByText('费用估算器', { exact: true }))
+      .toBeVisible()
+    await expect
+      .element(screen.getByTestId('cost-estimate-total'))
+      .toHaveTextContent('600.00 pts')
+
+    await userEvent.click(
+      screen.getByRole('button', { name: /夜间五折 · 0\.5x/ })
+    )
+    await expect
+      .element(screen.getByTestId('cost-estimate-total'))
+      .toHaveTextContent('300.00 pts')
   })
 
   it('creates an API key with spend limit and shows one-time secret dialog', async () => {
@@ -283,8 +401,10 @@ describe('front-client v6 core portal flows', () => {
     }
   })
 
-  it('creates an organization with locked POINTS currency and invites a member', async () => {
+  it('switches zero-tx org settlement currency, surfaces 409 currency_locked, creates dynamic-currency org, and invites a member', async () => {
     seedWorkspace('USD')
+    let activeCurrency = 'USD'
+    let lockCurrency = false
     clientServer.on(`GET /orgs/${orgId}`, () => ({
       body: {
         organization: {
@@ -292,7 +412,7 @@ describe('front-client v6 core portal flows', () => {
           name: 'Alice Personal',
           slug: 'personal-alice',
           kind: 'PERSONAL',
-          settlement_currency: 'USD',
+          settlement_currency: activeCurrency,
           referral_code: 'REF-ALICE',
           referred_by_org_id: null,
           min_balance_atoms: '0',
@@ -303,6 +423,40 @@ describe('front-client v6 core portal flows', () => {
         role: 'OWNER',
       },
     }))
+    clientServer.on(`PATCH /orgs/${orgId}`, ({ body }) => {
+      if (lockCurrency) {
+        return {
+          status: 409,
+          body: {
+            error: {
+              code: 'currency_locked',
+              message:
+                'Organization settlement currency is locked after financial activity',
+            },
+          },
+        }
+      }
+      const next = (body as { settlement_currency?: string })
+        .settlement_currency
+      if (next) activeCurrency = next
+      return {
+        body: {
+          organization: {
+            id: orgId,
+            name: 'Alice Personal',
+            slug: 'personal-alice',
+            kind: 'PERSONAL',
+            settlement_currency: activeCurrency,
+            referral_code: 'REF-ALICE',
+            referred_by_org_id: null,
+            min_balance_atoms: '0',
+            max_concurrency: 20,
+            disabled: false,
+            created_at: '2026-12-01T00:00:00.000Z',
+          },
+        },
+      }
+    })
     clientServer.on(`GET /orgs/${orgId}/members`, () => ({
       body: {
         items: [
@@ -356,7 +510,44 @@ describe('front-client v6 core portal flows', () => {
     }))
 
     const { screen } = await renderApp('/organization')
-    await expect.element(screen.getByText('创建后不可修改')).toBeVisible()
+    await expect.element(screen.getByText('零账务流水前可切换')).toBeVisible()
+
+    await userEvent.click(screen.getByRole('button', { name: '切换结算币种' }))
+    const switchDialog = screen.getByRole('dialog', { name: '切换结算币种' })
+    await userEvent.click(
+      switchDialog.getByRole('combobox', { name: '目标结算币种' })
+    )
+    await userEvent.click(
+      screen.getByRole('option', { name: 'CNY (¥ 人民币)' })
+    )
+    await userEvent.click(switchDialog.getByRole('button', { name: '确认切换' }))
+    await vi.waitFor(() =>
+      expect(clientServer.requestsTo(`PATCH /orgs/${orgId}`)).toHaveLength(1)
+    )
+    expect(clientServer.requestsTo(`PATCH /orgs/${orgId}`)[0]?.body).toEqual({
+      settlement_currency: 'CNY',
+    })
+    await expect.element(screen.getByText('CNY (¥)')).toBeVisible()
+
+    lockCurrency = true
+    await userEvent.click(screen.getByRole('button', { name: '切换结算币种' }))
+    const lockedDialog = screen.getByRole('dialog', { name: '切换结算币种' })
+    await userEvent.click(
+      lockedDialog.getByRole('combobox', { name: '目标结算币种' })
+    )
+    await userEvent.click(screen.getByRole('option', { name: 'EUR (€ Euro)' }))
+    await userEvent.click(lockedDialog.getByRole('button', { name: '确认切换' }))
+    await expect
+      .element(
+        lockedDialog.getByText(
+          '该组织已产生账务流水、订单或订阅记录，结算币种已锁定无法修改'
+        )
+      )
+      .toBeVisible()
+    await userEvent.click(lockedDialog.getByRole('button', { name: '取消' }))
+    await expect
+      .element(screen.getByTestId('currency-locked-alert'))
+      .toBeVisible()
 
     await userEvent.click(screen.getByRole('button', { name: '邀请成员' }))
     await userEvent.fill(
@@ -373,10 +564,10 @@ describe('front-client v6 core portal flows', () => {
     const dialog = screen.getByRole('dialog', { name: '创建新组织' })
     await userEvent.fill(dialog.getByLabelText('组织名称'), 'Team Points')
     await userEvent.click(
-      dialog.getByRole('combobox', { name: '结算币种（创建后锁定）' })
+      dialog.getByRole('combobox', { name: '结算币种' })
     )
     await userEvent.click(
-      screen.getByRole('option', { name: 'POINTS（积分 · 6 位小数）' })
+      screen.getByRole('option', { name: 'POINTS (积分)' })
     )
     await userEvent.click(dialog.getByRole('button', { name: '创建组织' }))
 

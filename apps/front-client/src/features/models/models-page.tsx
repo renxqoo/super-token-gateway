@@ -3,8 +3,13 @@ import { useQuery } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
 import { marketplaceApi } from '@/api'
 import { modelCapabilities, type ModelCapability } from '@gateway/ai/values'
-import { ArrowRight, Search, Terminal } from 'lucide-react'
-import { currencyBadgeLabel, parseRatePerMillionNumber } from '@/lib/money'
+import { ArrowRight, Search, Sparkles, Terminal } from 'lucide-react'
+import {
+  currencyBadgeLabel,
+  toCurrencyMap,
+  type CurrencyMetadata,
+} from '@/lib/money'
+import { useCurrencies } from '@/hooks/use-currencies'
 import { useWorkspace } from '@/hooks/use-workspace'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -27,7 +32,12 @@ import {
 import { PageLayout } from '@/components/page/page-layout'
 import { QueryContent } from '@/components/page/query-content'
 import { modelCapabilityLabels } from './model-capabilities'
-import { formatModelRate, resolveModelRates } from './model-pricing'
+import {
+  formatModifierMultiplier,
+  getActiveTimeWindowModifiers,
+  getSummaryRateItems,
+  isDiscountModifier,
+} from './model-pricing'
 
 function capabilityLabel(value: string) {
   return Object.hasOwn(modelCapabilityLabels, value)
@@ -37,6 +47,7 @@ function capabilityLabel(value: string) {
 
 export function ModelsPage() {
   const workspace = useWorkspace()
+  const { byCode } = useCurrencies()
   const [search, setSearch] = useState('')
   const [capability, setCapability] = useState('ALL')
   const [sortBy, setSortBy] = useState<'name' | 'price_asc' | 'context_desc'>(
@@ -44,9 +55,18 @@ export function ModelsPage() {
   )
 
   const query = useQuery({
-    queryKey: ['client-models'],
-    queryFn: () => marketplaceApi.listModels(),
+    queryKey: ['client-models', workspace.currency],
+    queryFn: () => marketplaceApi.listModels({ currency: workspace.currency }),
+    enabled: !workspace.loading,
   })
+
+  const currencies = useMemo(() => {
+    const merged: Record<string, CurrencyMetadata> = { ...byCode }
+    for (const item of query.data?.currencies ?? []) {
+      merged[item.code.toUpperCase()] = item
+    }
+    return toCurrencyMap(merged)
+  }, [byCode, query.data])
 
   const capabilities = useMemo(() => {
     const items = query.data?.items ?? []
@@ -72,12 +92,16 @@ export function ModelsPage() {
     })
     return [...list].sort((a, b) => {
       if (sortBy === 'price_asc') {
-        const ra = resolveModelRates(a, workspace.currency).rates
-        const rb = resolveModelRates(b, workspace.currency).rates
-        const pa =
-          parseRatePerMillionNumber(ra?.input) ?? Number.POSITIVE_INFINITY
-        const pb =
-          parseRatePerMillionNumber(rb?.input) ?? Number.POSITIVE_INFINITY
+        const pa = getSummaryRateItems(
+          a,
+          workspace.currency,
+          currencies
+        ).primarySortPrice
+        const pb = getSummaryRateItems(
+          b,
+          workspace.currency,
+          currencies
+        ).primarySortPrice
         return pa - pb
       }
       if (sortBy === 'context_desc') {
@@ -85,7 +109,7 @@ export function ModelsPage() {
       }
       return a.public_id.localeCompare(b.public_id)
     })
-  }, [query.data, search, capability, sortBy, workspace.currency])
+  }, [query.data, search, capability, sortBy, workspace.currency, currencies])
 
   return (
     <PageLayout
@@ -93,11 +117,11 @@ export function ModelsPage() {
       description={
         <span className='inline-flex flex-wrap items-center gap-2'>
           <span>
-            浏览所有在线模型、上下文窗口、能力标签与当前组织币种定价，一键进入
+            浏览所有在线模型、多模态定价、实时峰谷折扣与上下文规格，一键进入
             Playground 试用。
           </span>
           <Badge variant='outline' className='font-mono text-xs'>
-            {currencyBadgeLabel(workspace.currency)}
+            {currencyBadgeLabel(workspace.currency, currencies)}
           </Badge>
         </span>
       }
@@ -136,7 +160,7 @@ export function ModelsPage() {
           </SelectTrigger>
           <SelectContent>
             <SelectItem value='name'>按模型 ID 排序</SelectItem>
-            <SelectItem value='price_asc'>按输入价格从低到高</SelectItem>
+            <SelectItem value='price_asc'>按参考单价从低到高</SelectItem>
             <SelectItem value='context_desc'>按上下文窗口从大到小</SelectItem>
           </SelectContent>
         </Select>
@@ -151,8 +175,17 @@ export function ModelsPage() {
           ) : (
             <div className='grid gap-4 md:grid-cols-2 xl:grid-cols-3'>
               {filtered.map((model) => {
-                const { rates, effectiveCurrency, fallbackToUsd } =
-                  resolveModelRates(model, workspace.currency)
+                const summary = getSummaryRateItems(
+                  model,
+                  workspace.currency,
+                  currencies
+                )
+                const activeModifiers = getActiveTimeWindowModifiers(model)
+                const primaryActiveModifier =
+                  activeModifiers.find((mod) => isDiscountModifier(mod)) ??
+                  activeModifiers[0] ??
+                  null
+
                 return (
                   <Card key={model.id} className='flex flex-col'>
                     <CardHeader className='space-y-1.5'>
@@ -173,31 +206,43 @@ export function ModelsPage() {
                         <Badge variant='secondary' className='text-[10px]'>
                           {model.available_routes} 条可用路由
                         </Badge>
-                        {fallbackToUsd && (
+                        {primaryActiveModifier && (
+                          <Badge
+                            data-testid={`active-modifier-badge-${model.public_id}`}
+                            className='gap-1 bg-emerald-600 text-[10px] text-white hover:bg-emerald-600'
+                          >
+                            <Sparkles className='size-3' />
+                            {isDiscountModifier(primaryActiveModifier)
+                              ? '闲时优惠'
+                              : '时段调价'}{' '}
+                            {formatModifierMultiplier(primaryActiveModifier)}
+                          </Badge>
+                        )}
+                        {summary.fxApplied && (
                           <Badge variant='outline' className='text-[10px]'>
-                            USD 基准价折算
+                            {summary.displayCurrency} 汇率折算
                           </Badge>
                         )}
                       </div>
                     </CardHeader>
                     <CardContent className='flex-1 space-y-3 text-sm'>
                       <div className='grid grid-cols-2 gap-2 rounded-md bg-muted/40 p-2.5 text-xs wrap-anywhere'>
-                        <div>
-                          <div className='text-muted-foreground'>输入价格</div>
-                          <div className='font-mono font-medium'>
-                            {formatModelRate(rates, 'input', effectiveCurrency)}
+                        {summary.items.length > 0 ? (
+                          summary.items.slice(0, 4).map((item) => (
+                            <div key={item.key}>
+                              <div className='text-muted-foreground'>
+                                {item.label}
+                              </div>
+                              <div className='font-mono font-medium'>
+                                {item.value}
+                              </div>
+                            </div>
+                          ))
+                        ) : (
+                          <div className='col-span-2 text-muted-foreground'>
+                            暂未发布公开单价
                           </div>
-                        </div>
-                        <div>
-                          <div className='text-muted-foreground'>输出价格</div>
-                          <div className='font-mono font-medium'>
-                            {formatModelRate(
-                              rates,
-                              'output',
-                              effectiveCurrency
-                            )}
-                          </div>
-                        </div>
+                        )}
                         <div>
                           <div className='text-muted-foreground'>
                             上下文窗口

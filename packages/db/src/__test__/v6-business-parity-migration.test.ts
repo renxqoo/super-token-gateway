@@ -235,10 +235,10 @@ describe("0002_v6_business_parity migration, currency locking, and inference log
       output_tokens: { numerator: "1000", denominator: "1" },
     });
 
-    const [catalogRemaining] = await db<{ c: string }[]>`
-      SELECT count(*)::text AS c FROM public.pricing_catalog
+    const [catalogDropped] = await db<{ reg: string | null }[]>`
+      SELECT to_regclass('public.pricing_catalog')::text AS reg
     `;
-    expect(catalogRemaining?.c).toBe("1");
+    expect(catalogDropped?.reg).toBeNull();
 
     const pgTables = await db<{ relname: string }[]>`
       SELECT c.relname
@@ -249,7 +249,7 @@ describe("0002_v6_business_parity migration, currency locking, and inference log
         AND NOT c.relispartition
       ORDER BY c.relname
     `;
-    expect(pgTables.filter((t) => t.relname !== "schema_migrations")).toHaveLength(45);
+    expect(pgTables.filter((t) => t.relname !== "schema_migrations")).toHaveLength(44);
 
     for (const table of Object.values(userTables)) {
       const tableName = getTableName(table);

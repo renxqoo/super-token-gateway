@@ -1,6 +1,7 @@
 import {
   Building2,
   Cable,
+  Coins,
   CreditCard,
   Gift,
   LayoutDashboard,
@@ -25,11 +26,17 @@ export const navGroups: NavGroup[] = [
     ],
   },
   {
-    title: '供给与目录',
+    title: '供给与模型',
     items: [
       { title: '渠道与密钥池', url: '/channels', icon: Cable },
       { title: '模型与路由', url: '/models', icon: Route },
-      { title: '定价与社区同步', url: '/pricing', icon: Percent },
+    ],
+  },
+  {
+    title: '定价与币种',
+    items: [
+      { title: '定价中心', url: '/pricing', icon: Percent },
+      { title: '币种与汇率', url: '/currencies', icon: Coins },
     ],
   },
   {

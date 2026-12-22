@@ -18,11 +18,13 @@ import { formatDateTime } from '@/lib/datetime'
 import {
   decimalToAtoms,
   formatCurrencyAtoms,
+  formatCurrencyOptionLabel,
   formatFiatCents,
   isValidCurrencyAmount,
   parseFiatToCents,
 } from '@/lib/money'
 import { createIdempotencyKey, uuidSchema } from '@/lib/validation'
+import { useCurrencies } from '@/hooks/use-currencies'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -98,11 +100,16 @@ function OrderRefundDialog({
   onCompleted: (order: PaymentOrder, result: OrderRefundResult) => void
 }) {
   const queryClient = useQueryClient()
+  const { registry } = useCurrencies()
   const remainingCents = order
     ? Math.max(0, order.fiat_amount_cents - order.refunded_fiat_cents)
     : 0
+  const minorDigits = order
+    ? (registry[order.fiat_currency]?.minor_digits ?? 2)
+    : 2
+  const divisor = 10 ** minorDigits
   const [fiatAmount, setFiatAmount] = useState(
-    (remainingCents / 100).toFixed(2)
+    (remainingCents / divisor).toFixed(minorDigits)
   )
   const [kind, setKind] = useState<PaymentRefundKind>('REFUND')
   const [reason, setReason] = useState('')
@@ -115,10 +122,10 @@ function OrderRefundDialog({
   const mutation = useMutation({
     mutationFn: () => {
       if (!order) throw new Error('未选择订单')
-      const cents = parseFiatToCents(fiatAmount)
+      const cents = parseFiatToCents(fiatAmount, minorDigits)
       if (cents === null || cents > remainingCents) {
         throw new Error(
-          `退款金额须在 0.01 至 ${(remainingCents / 100).toFixed(2)} ${order.fiat_currency} 之间`
+          `退款金额须在 0.01 至 ${(remainingCents / divisor).toFixed(minorDigits)} ${order.fiat_currency} 之间`
         )
       }
       if (!reason.trim()) throw new Error('请填写退款原因')
@@ -157,7 +164,7 @@ function OrderRefundDialog({
           <DialogTitle>订单退款 / 拒付处理</DialogTitle>
           <DialogDescription>
             {order
-              ? `订单 ${order.id} · 当前剩余可退 ${formatFiatCents(remainingCents, order.fiat_currency)}`
+              ? `订单 ${order.id} · 当前剩余可退 ${formatFiatCents(remainingCents, order.fiat_currency, registry)}`
               : ''}
           </DialogDescription>
         </DialogHeader>
@@ -250,6 +257,7 @@ function OrderRefundDialog({
 }
 
 export function OrdersPage() {
+  const { settlementCurrencies, registry } = useCurrencies()
   const [statusFilter, setStatusFilter] = useState<'all' | PaymentOrderStatus>(
     'all'
   )
@@ -315,13 +323,13 @@ export function OrdersPage() {
       if (!uuidSchema.safeParse(chargeId.trim()).success) {
         throw new Error('请填写有效的调用账单 ID（UUID）')
       }
-      if (!isValidCurrencyAmount(chargeAmount, chargeCurrency)) {
+      if (!isValidCurrencyAmount(chargeAmount, chargeCurrency, { registry })) {
         throw new Error(`退款金额格式无效（${chargeCurrency}）`)
       }
       if (!chargeReason.trim()) throw new Error('请填写退款原因')
       if (!chargeIdempotencyKey.trim()) throw new Error('请填写幂等键')
       return billingApi.refundCharge(chargeId.trim(), {
-        amount_atoms: decimalToAtoms(chargeAmount, chargeCurrency),
+        amount_atoms: decimalToAtoms(chargeAmount, chargeCurrency, { registry }),
         reason: chargeReason.trim(),
         idempotency_key: chargeIdempotencyKey.trim(),
       })
@@ -369,12 +377,14 @@ export function OrdersPage() {
               扣回主余额：
               {formatCurrencyAtoms(
                 lastOrderRefund.result.credit_atoms,
-                lastOrderRefund.order.credit_currency
+                lastOrderRefund.order.credit_currency,
+                { registry }
               )}{' '}
               · 赠金追回：
               {formatCurrencyAtoms(
                 lastOrderRefund.result.bonus_clawback_atoms,
-                lastOrderRefund.order.credit_currency
+                lastOrderRefund.order.credit_currency,
+                { registry }
               )}{' '}
               · 返佣追回：
               {formatReferralClawbackAtoms(
@@ -501,7 +511,8 @@ export function OrdersPage() {
                               <div className='font-medium'>
                                 {formatFiatCents(
                                   order.fiat_amount_cents,
-                                  order.fiat_currency
+                                  order.fiat_currency,
+                                  registry
                                 )}
                               </div>
                               {order.refunded_fiat_cents > 0 && (
@@ -509,7 +520,8 @@ export function OrdersPage() {
                                   已退{' '}
                                   {formatFiatCents(
                                     order.refunded_fiat_cents,
-                                    order.fiat_currency
+                                    order.fiat_currency,
+                                    registry
                                   )}
                                 </div>
                               )}
@@ -518,13 +530,15 @@ export function OrdersPage() {
                               <Amount
                                 atoms={order.credit_atoms}
                                 currency={order.credit_currency}
+                                registry={registry}
                               />
                               {BigInt(order.bonus_atoms) > 0n && (
                                 <div className='text-xs text-muted-foreground'>
                                   赠金 +
                                   {formatCurrencyAtoms(
                                     order.bonus_atoms,
-                                    order.credit_currency
+                                    order.credit_currency,
+                                    { registry }
                                   )}
                                 </div>
                               )}
@@ -628,12 +642,14 @@ export function OrdersPage() {
                 流水 ID：{chargeResult.result.transaction_id} · 退回现金：
                 {formatCurrencyAtoms(
                   chargeResult.result.cash_refund_atoms,
-                  chargeResult.currency
+                  chargeResult.currency,
+                  { registry }
                 )}{' '}
                 · 退回赠金：
                 {formatCurrencyAtoms(
                   chargeResult.result.grant_refund_atoms,
-                  chargeResult.currency
+                  chargeResult.currency,
+                  { registry }
                 )}{' '}
                 · 余额版本：{chargeResult.result.balance_version}
               </AlertDescription>
@@ -663,8 +679,11 @@ export function OrdersPage() {
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
-                  <SelectItem value='USD'>USD（9 位小数）</SelectItem>
-                  <SelectItem value='POINTS'>POINTS（6 位小数）</SelectItem>
+                  {settlementCurrencies.map((item) => (
+                    <SelectItem key={item.code} value={item.code}>
+                      {formatCurrencyOptionLabel(item)}
+                    </SelectItem>
+                  ))}
                 </SelectContent>
               </Select>
             </div>

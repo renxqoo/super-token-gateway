@@ -1,13 +1,20 @@
+import { useMemo } from 'react'
 import { z } from 'zod'
 import { orgsApi } from '@/api'
 import { type Organization } from '@/api/orgs'
-import { organizationSlugSchema, requiredText } from '@/lib/validation'
+import { currencySelectLabel } from '@/lib/money'
+import {
+  currencyCodeSchema,
+  organizationSlugSchema,
+  requiredText,
+} from '@/lib/validation'
+import { useCurrencies } from '@/hooks/use-currencies'
 import { FormDialog, SelectField, TextField } from '@/components/form'
 
 const createOrgSchema = z.object({
   name: requiredText('组织名称', 120),
   slug: organizationSlugSchema,
-  settlement_currency: z.enum(['USD', 'POINTS']),
+  settlement_currency: currencyCodeSchema,
   referral_code: z.string().trim().max(64),
 })
 
@@ -17,15 +24,31 @@ type CreateOrgDialogProps = {
 }
 
 export function CreateOrgDialog({ onCreated, onClose }: CreateOrgDialogProps) {
+  const { settlementCurrencies } = useCurrencies()
+
+  const currencyOptions = useMemo(
+    () =>
+      settlementCurrencies.map((item) => ({
+        value: item.code,
+        label: currencySelectLabel(item),
+      })),
+    [settlementCurrencies]
+  )
+
+  const defaultCurrency =
+    settlementCurrencies.find((item) => item.code === 'USD')?.code ??
+    settlementCurrencies[0]?.code ??
+    'USD'
+
   return (
     <FormDialog
       title='创建新组织'
-      description='为团队或独立项目创建新的工作空间。结算币种在组织创建后将永久锁定，不可修改。'
+      description='为团队或独立项目创建新的工作空间。结算币种在产生首笔充值、消费、赠金或订阅流水前可随时修改。'
       schema={createOrgSchema}
       defaultValues={{
         name: '',
         slug: '',
-        settlement_currency: 'USD',
+        settlement_currency: defaultCurrency,
         referral_code: '',
       }}
       submitText='创建组织'
@@ -61,12 +84,9 @@ export function CreateOrgDialog({ onCreated, onClose }: CreateOrgDialogProps) {
           <SelectField
             control={control}
             name='settlement_currency'
-            label='结算币种（创建后锁定）'
-            description='USD 按 9 位小数美元计费；POINTS 按 6 位小数积分计费，创建后无法更改。'
-            options={[
-              { value: 'USD', label: 'USD（美元 · 9 位小数）' },
-              { value: 'POINTS', label: 'POINTS（积分 · 6 位小数）' },
-            ]}
+            label='结算币种'
+            description='支持平台启用的所有结算币种；产生首笔账务活动后将自动锁定。'
+            options={currencyOptions}
           />
           <div className='full'>
             <TextField
