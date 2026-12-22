@@ -1,0 +1,161 @@
+import { type SettlementCurrency } from '@gateway/kernel'
+import { type CreatedCursor } from './billing'
+import { http } from './client'
+import { safeQuery, segment } from './shared'
+
+export type MemberAllocation = {
+  id: string
+  organization_id: string
+  user_id: string
+  user_email?: string | null
+  user_name?: string | null
+  currency: SettlementCurrency
+  allocated_atoms: string
+  spent_atoms: string
+  remaining_atoms: string
+  expires_at: string | null
+  revoked_at: string | null
+  revoked_by_user_id: string | null
+  reason: string | null
+  allocation_version: string
+  created_at: string
+}
+
+export type CreateMemberAllocationInput = {
+  user_id: string
+  allocated_atoms: string
+  expires_at?: string | null
+  reason?: string | null
+}
+
+export type UpdateMemberAllocationInput = {
+  allocated_atoms?: string
+  expires_at?: string | null
+  reason?: string | null
+}
+
+export type OrgProviderSort = 'default' | 'price' | 'latency' | 'throughput'
+
+export type OrgRoutingPreferences = {
+  organization_id: string
+  default_provider_sort: OrgProviderSort
+  allowed_providers: string[]
+  ignored_providers: string[]
+  fallback_models: string[]
+  zdr_only: boolean
+  playground_presets: Record<string, unknown>
+  updated_at: string
+}
+
+export type UpsertOrgRoutingPreferencesInput = {
+  default_provider_sort: OrgProviderSort
+  allowed_providers: string[]
+  ignored_providers: string[]
+  fallback_models: string[]
+  zdr_only: boolean
+  playground_presets?: Record<string, unknown>
+}
+
+export type OrgBillingProfile = {
+  organization_id: string
+  legal_name: string
+  tax_id: string | null
+  billing_email: string | null
+  address_line1: string | null
+  city: string | null
+  country: string | null
+  updated_at: string
+}
+
+export type UpsertOrgBillingProfileInput = {
+  legal_name: string
+  tax_id?: string | null
+  billing_email?: string | null
+  address_line1?: string | null
+  city?: string | null
+  country?: string | null
+}
+
+export type OrgAuditLog = {
+  id: string
+  actor_user_id: string | null
+  actor_email: string | null
+  actor_name: string | null
+  organization_id: string | null
+  action: string
+  target_type: string
+  target_id: string
+  payload: Record<string, unknown>
+  ip: string | null
+  created_at: string
+}
+
+export type OrgAuditLogsQuery = {
+  limit?: number
+  action?: string
+  target_type?: string
+  before_created_at?: string
+  before_id?: string
+}
+
+const orgBase = (orgId: string) => `/orgs/${segment(orgId)}`
+
+export const enterpriseApi = {
+  listAllocations: (
+    orgId: string,
+    query?: { include_revoked?: 'true' | 'false' }
+  ) =>
+    http.get<{ items: MemberAllocation[] }>(
+      `${orgBase(orgId)}/allocations`,
+      safeQuery(query)
+    ),
+  createAllocation: (orgId: string, body: CreateMemberAllocationInput) =>
+    http.post<{ allocation: MemberAllocation }>(
+      `${orgBase(orgId)}/allocations`,
+      body
+    ),
+  batchAllocations: (
+    orgId: string,
+    body: { items: CreateMemberAllocationInput[] }
+  ) =>
+    http.post<{ items: MemberAllocation[] }>(
+      `${orgBase(orgId)}/allocations/batch`,
+      body
+    ),
+  updateAllocation: (
+    orgId: string,
+    allocationId: string,
+    body: UpdateMemberAllocationInput
+  ) =>
+    http.patch<{ allocation: MemberAllocation }>(
+      `${orgBase(orgId)}/allocations/${segment(allocationId)}`,
+      body
+    ),
+  revokeAllocation: (orgId: string, allocationId: string) =>
+    http.delete<{ revoked: boolean; allocation: MemberAllocation }>(
+      `${orgBase(orgId)}/allocations/${segment(allocationId)}`
+    ),
+  getPreferences: (orgId: string) =>
+    http.get<{ preferences: OrgRoutingPreferences }>(
+      `${orgBase(orgId)}/preferences`
+    ),
+  updatePreferences: (orgId: string, body: UpsertOrgRoutingPreferencesInput) =>
+    http.put<{ preferences: OrgRoutingPreferences }>(
+      `${orgBase(orgId)}/preferences`,
+      body
+    ),
+  getBillingProfile: (orgId: string) =>
+    http.get<{ billing_profile: OrgBillingProfile | null }>(
+      `${orgBase(orgId)}/billing-profile`
+    ),
+  updateBillingProfile: (orgId: string, body: UpsertOrgBillingProfileInput) =>
+    http.put<{ billing_profile: OrgBillingProfile }>(
+      `${orgBase(orgId)}/billing-profile`,
+      body
+    ),
+  listAuditLogs: (orgId: string, query?: OrgAuditLogsQuery) =>
+    http.get<{ items: OrgAuditLog[]; next_cursor: CreatedCursor | null }>(
+      `${orgBase(orgId)}/audit-logs`,
+      safeQuery(query)
+    ),
+}

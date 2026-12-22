@@ -16,11 +16,14 @@ import { Route as authRegisterRouteImport } from './routes/(auth)/register'
 import { Route as authSignInRouteImport } from './routes/(auth)/sign-in'
 import { Route as AuthenticatedIndexRouteImport } from './routes/_authenticated/index'
 import { Route as AuthenticatedAccountRouteImport } from './routes/_authenticated/account'
+import { Route as AuthenticatedAlertsRouteImport } from './routes/_authenticated/alerts'
 import { Route as AuthenticatedBillingRouteImport } from './routes/_authenticated/billing'
 import { Route as AuthenticatedDocsRouteImport } from './routes/_authenticated/docs'
 import { Route as AuthenticatedKeysRouteImport } from './routes/_authenticated/keys'
+import { Route as AuthenticatedLogsRouteImport } from './routes/_authenticated/logs'
 import { Route as AuthenticatedOrganizationRouteImport } from './routes/_authenticated/organization'
 import { Route as AuthenticatedPlaygroundRouteImport } from './routes/_authenticated/playground'
+import { Route as AuthenticatedPreferencesRouteImport } from './routes/_authenticated/preferences'
 import { Route as AuthenticatedUsageRouteImport } from './routes/_authenticated/usage'
 import { Route as AuthenticatedModelsIndexRouteImport } from './routes/_authenticated/models/index'
 import { Route as AuthenticatedModelsModelNameRouteImport } from './routes/_authenticated/models/$modelName'
@@ -59,6 +62,11 @@ const AuthenticatedAccountRoute = AuthenticatedAccountRouteImport.update({
   path: '/account',
   getParentRoute: () => AuthenticatedRouteRoute,
 } as any)
+const AuthenticatedAlertsRoute = AuthenticatedAlertsRouteImport.update({
+  id: '/alerts',
+  path: '/alerts',
+  getParentRoute: () => AuthenticatedRouteRoute,
+} as any)
 const AuthenticatedBillingRoute = AuthenticatedBillingRouteImport.update({
   id: '/billing',
   path: '/billing',
@@ -74,6 +82,11 @@ const AuthenticatedKeysRoute = AuthenticatedKeysRouteImport.update({
   path: '/keys',
   getParentRoute: () => AuthenticatedRouteRoute,
 } as any)
+const AuthenticatedLogsRoute = AuthenticatedLogsRouteImport.update({
+  id: '/logs',
+  path: '/logs',
+  getParentRoute: () => AuthenticatedRouteRoute,
+} as any)
 const AuthenticatedOrganizationRoute =
   AuthenticatedOrganizationRouteImport.update({
     id: '/organization',
@@ -85,6 +98,12 @@ const AuthenticatedPlaygroundRoute = AuthenticatedPlaygroundRouteImport.update({
   path: '/playground',
   getParentRoute: () => AuthenticatedRouteRoute,
 } as any)
+const AuthenticatedPreferencesRoute =
+  AuthenticatedPreferencesRouteImport.update({
+    id: '/preferences',
+    path: '/preferences',
+    getParentRoute: () => AuthenticatedRouteRoute,
+  } as any)
 const AuthenticatedUsageRoute = AuthenticatedUsageRouteImport.update({
   id: '/usage',
   path: '/usage',
@@ -110,11 +129,14 @@ export interface FileRoutesByFullPath {
   '/register': typeof authRegisterRoute
   '/sign-in': typeof authSignInRoute
   '/account': typeof AuthenticatedAccountRoute
+  '/alerts': typeof AuthenticatedAlertsRoute
   '/billing': typeof AuthenticatedBillingRoute
   '/docs': typeof AuthenticatedDocsRoute
   '/keys': typeof AuthenticatedKeysRoute
+  '/logs': typeof AuthenticatedLogsRoute
   '/organization': typeof AuthenticatedOrganizationRoute
   '/playground': typeof AuthenticatedPlaygroundRoute
+  '/preferences': typeof AuthenticatedPreferencesRoute
   '/usage': typeof AuthenticatedUsageRoute
   '/models/$modelName': typeof AuthenticatedModelsModelNameRoute
   '/models/': typeof AuthenticatedModelsIndexRoute
@@ -125,11 +147,14 @@ export interface FileRoutesByTo {
   '/register': typeof authRegisterRoute
   '/sign-in': typeof authSignInRoute
   '/account': typeof AuthenticatedAccountRoute
+  '/alerts': typeof AuthenticatedAlertsRoute
   '/billing': typeof AuthenticatedBillingRoute
   '/docs': typeof AuthenticatedDocsRoute
   '/keys': typeof AuthenticatedKeysRoute
+  '/logs': typeof AuthenticatedLogsRoute
   '/organization': typeof AuthenticatedOrganizationRoute
   '/playground': typeof AuthenticatedPlaygroundRoute
+  '/preferences': typeof AuthenticatedPreferencesRoute
   '/usage': typeof AuthenticatedUsageRoute
   '/': typeof AuthenticatedIndexRoute
   '/models/$modelName': typeof AuthenticatedModelsModelNameRoute
@@ -143,11 +168,14 @@ export interface FileRoutesById {
   '/(auth)/register': typeof authRegisterRoute
   '/(auth)/sign-in': typeof authSignInRoute
   '/_authenticated/account': typeof AuthenticatedAccountRoute
+  '/_authenticated/alerts': typeof AuthenticatedAlertsRoute
   '/_authenticated/billing': typeof AuthenticatedBillingRoute
   '/_authenticated/docs': typeof AuthenticatedDocsRoute
   '/_authenticated/keys': typeof AuthenticatedKeysRoute
+  '/_authenticated/logs': typeof AuthenticatedLogsRoute
   '/_authenticated/organization': typeof AuthenticatedOrganizationRoute
   '/_authenticated/playground': typeof AuthenticatedPlaygroundRoute
+  '/_authenticated/preferences': typeof AuthenticatedPreferencesRoute
   '/_authenticated/usage': typeof AuthenticatedUsageRoute
   '/_authenticated/': typeof AuthenticatedIndexRoute
   '/_authenticated/models/$modelName': typeof AuthenticatedModelsModelNameRoute
@@ -162,11 +190,14 @@ export interface FileRouteTypes {
     | '/register'
     | '/sign-in'
     | '/account'
+    | '/alerts'
     | '/billing'
     | '/docs'
     | '/keys'
+    | '/logs'
     | '/organization'
     | '/playground'
+    | '/preferences'
     | '/usage'
     | '/models/$modelName'
     | '/models/'
@@ -177,11 +208,14 @@ export interface FileRouteTypes {
     | '/register'
     | '/sign-in'
     | '/account'
+    | '/alerts'
     | '/billing'
     | '/docs'
     | '/keys'
+    | '/logs'
     | '/organization'
     | '/playground'
+    | '/preferences'
     | '/usage'
     | '/'
     | '/models/$modelName'
@@ -194,11 +228,14 @@ export interface FileRouteTypes {
     | '/(auth)/register'
     | '/(auth)/sign-in'
     | '/_authenticated/account'
+    | '/_authenticated/alerts'
     | '/_authenticated/billing'
     | '/_authenticated/docs'
     | '/_authenticated/keys'
+    | '/_authenticated/logs'
     | '/_authenticated/organization'
     | '/_authenticated/playground'
+    | '/_authenticated/preferences'
     | '/_authenticated/usage'
     | '/_authenticated/'
     | '/_authenticated/models/$modelName'
@@ -264,6 +301,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthenticatedAccountRouteImport
       parentRoute: typeof AuthenticatedRouteRoute
     }
+    '/_authenticated/alerts': {
+      id: '/_authenticated/alerts'
+      path: '/alerts'
+      fullPath: '/alerts'
+      preLoaderRoute: typeof AuthenticatedAlertsRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
+    }
     '/_authenticated/billing': {
       id: '/_authenticated/billing'
       path: '/billing'
@@ -285,6 +329,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthenticatedKeysRouteImport
       parentRoute: typeof AuthenticatedRouteRoute
     }
+    '/_authenticated/logs': {
+      id: '/_authenticated/logs'
+      path: '/logs'
+      fullPath: '/logs'
+      preLoaderRoute: typeof AuthenticatedLogsRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
+    }
     '/_authenticated/organization': {
       id: '/_authenticated/organization'
       path: '/organization'
@@ -297,6 +348,13 @@ declare module '@tanstack/react-router' {
       path: '/playground'
       fullPath: '/playground'
       preLoaderRoute: typeof AuthenticatedPlaygroundRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
+    }
+    '/_authenticated/preferences': {
+      id: '/_authenticated/preferences'
+      path: '/preferences'
+      fullPath: '/preferences'
+      preLoaderRoute: typeof AuthenticatedPreferencesRouteImport
       parentRoute: typeof AuthenticatedRouteRoute
     }
     '/_authenticated/usage': {
@@ -325,11 +383,14 @@ declare module '@tanstack/react-router' {
 
 interface AuthenticatedRouteRouteChildren {
   AuthenticatedAccountRoute: typeof AuthenticatedAccountRoute
+  AuthenticatedAlertsRoute: typeof AuthenticatedAlertsRoute
   AuthenticatedBillingRoute: typeof AuthenticatedBillingRoute
   AuthenticatedDocsRoute: typeof AuthenticatedDocsRoute
   AuthenticatedKeysRoute: typeof AuthenticatedKeysRoute
+  AuthenticatedLogsRoute: typeof AuthenticatedLogsRoute
   AuthenticatedOrganizationRoute: typeof AuthenticatedOrganizationRoute
   AuthenticatedPlaygroundRoute: typeof AuthenticatedPlaygroundRoute
+  AuthenticatedPreferencesRoute: typeof AuthenticatedPreferencesRoute
   AuthenticatedUsageRoute: typeof AuthenticatedUsageRoute
   AuthenticatedIndexRoute: typeof AuthenticatedIndexRoute
   AuthenticatedModelsModelNameRoute: typeof AuthenticatedModelsModelNameRoute
@@ -338,11 +399,14 @@ interface AuthenticatedRouteRouteChildren {
 
 const AuthenticatedRouteRouteChildren: AuthenticatedRouteRouteChildren = {
   AuthenticatedAccountRoute: AuthenticatedAccountRoute,
+  AuthenticatedAlertsRoute: AuthenticatedAlertsRoute,
   AuthenticatedBillingRoute: AuthenticatedBillingRoute,
   AuthenticatedDocsRoute: AuthenticatedDocsRoute,
   AuthenticatedKeysRoute: AuthenticatedKeysRoute,
+  AuthenticatedLogsRoute: AuthenticatedLogsRoute,
   AuthenticatedOrganizationRoute: AuthenticatedOrganizationRoute,
   AuthenticatedPlaygroundRoute: AuthenticatedPlaygroundRoute,
+  AuthenticatedPreferencesRoute: AuthenticatedPreferencesRoute,
   AuthenticatedUsageRoute: AuthenticatedUsageRoute,
   AuthenticatedIndexRoute: AuthenticatedIndexRoute,
   AuthenticatedModelsModelNameRoute: AuthenticatedModelsModelNameRoute,

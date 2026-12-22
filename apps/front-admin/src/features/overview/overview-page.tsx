@@ -7,11 +7,14 @@ import {
   Building2,
   Cable,
   Coins,
+  FileSearch,
+  HeartPulse,
   Percent,
   ReceiptText,
   Rocket,
   Route,
   ScrollText,
+  ShieldAlert,
   TrendingUp,
 } from 'lucide-react'
 import {
@@ -29,6 +32,8 @@ import { StatCard } from '@/components/display/stat-card'
 import { PageLayout } from '@/components/page/page-layout'
 import { QueryContent } from '@/components/page/query-content'
 import { SectionCard } from '@/components/page/section-card'
+import { OverviewActionItems } from './overview-action-items'
+import { OverviewAnalyticsPanel } from './overview-analytics-panel'
 
 function isoDateDaysAgo(days: number): string {
   return new Date(Date.now() - days * 86_400_000).toISOString().slice(0, 10)
@@ -124,6 +129,8 @@ export function OverviewPage() {
           </AlertDescription>
         </Alert>
       )}
+
+      <OverviewActionItems />
 
       <QueryContent query={overviewQuery}>
         {(data) => {
@@ -339,6 +346,8 @@ export function OverviewPage() {
                 />
               </div>
 
+              <OverviewAnalyticsPanel from={from} to={to} />
+
               <SectionCard
                 title='高频运维入口'
                 description='快速直达核心配置与资金处理模块'
@@ -354,7 +363,52 @@ export function OverviewPage() {
                       <div className='text-left'>
                         <p className='text-sm font-medium'>渠道与多密钥池</p>
                         <p className='text-xs text-muted-foreground'>
-                          管理 28 个预设、预算限额与密钥冷却重置
+                          管理预设、一键测试、上游余额与密钥冷却重置
+                        </p>
+                      </div>
+                    </Link>
+                  </Button>
+                  <Button
+                    variant='outline'
+                    className='h-auto justify-start gap-3 py-3'
+                    asChild
+                  >
+                    <Link to='/channel-health'>
+                      <HeartPulse className='size-4 text-primary' />
+                      <div className='text-left'>
+                        <p className='text-sm font-medium'>渠道健康看板</p>
+                        <p className='text-xs text-muted-foreground'>
+                          查看故障事件流、延迟趋势、解除熔断与摘流覆盖
+                        </p>
+                      </div>
+                    </Link>
+                  </Button>
+                  <Button
+                    variant='outline'
+                    className='h-auto justify-start gap-3 py-3'
+                    asChild
+                  >
+                    <Link to='/request-logs'>
+                      <FileSearch className='size-4 text-primary' />
+                      <div className='text-left'>
+                        <p className='text-sm font-medium'>请求日志与账单</p>
+                        <p className='text-xs text-muted-foreground'>
+                          排查故障转移链、导出账单 CSV 与触发单笔退款
+                        </p>
+                      </div>
+                    </Link>
+                  </Button>
+                  <Button
+                    variant='outline'
+                    className='h-auto justify-start gap-3 py-3'
+                    asChild
+                  >
+                    <Link to='/usage-monitor'>
+                      <ShieldAlert className='size-4 text-primary' />
+                      <div className='text-left'>
+                        <p className='text-sm font-medium'>异常用量监控</p>
+                        <p className='text-xs text-muted-foreground'>
+                          处理费用突增、高频报错与高拒绝率巡检告警
                         </p>
                       </div>
                     </Link>

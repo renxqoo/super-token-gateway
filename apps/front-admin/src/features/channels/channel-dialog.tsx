@@ -14,9 +14,11 @@ import {
   atomsToDecimal,
   decimalToAtoms,
   formatBpsMultiplier,
+  formatCurrencyOptionLabel,
   isValidCurrencyAmount,
 } from '@/lib/money'
 import { PROVIDER_CATEGORY_LABELS } from '@/lib/provider-presets'
+import { useCurrencies } from '@/hooks/use-currencies'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import {
@@ -55,6 +57,7 @@ export function ChannelDialog({
 }: ChannelDialogProps) {
   const isEdit = Boolean(channel)
   const queryClient = useQueryClient()
+  const { currencies, registry } = useCurrencies()
 
   const groupedPresets = useMemo(() => {
     const map = new Map<string, ProviderPresetItem[]>()
@@ -81,9 +84,16 @@ export function ChannelDialog({
   const [costMultiplierBps, setCostMultiplierBps] = useState(
     String(channel?.cost_multiplier_bps ?? 10_000)
   )
-  const [softBudgetUsd, setSoftBudgetUsd] = useState(
+  const [softBudgetCurrency, setSoftBudgetCurrency] = useState(
+    channel?.soft_budget_currency ?? 'USD'
+  )
+  const [softBudgetAmount, setSoftBudgetAmount] = useState(
     channel?.soft_budget_usd_atoms
-      ? atomsToDecimal(channel.soft_budget_usd_atoms, 'USD')
+      ? atomsToDecimal(
+          channel.soft_budget_usd_atoms,
+          channel.soft_budget_currency ?? 'USD',
+          { registry }
+        )
       : ''
   )
   const [softBudgetWindow, setSoftBudgetWindow] =
@@ -112,11 +122,17 @@ export function ChannelDialog({
       }
       let softBudgetAtoms: string | null = null
       let budgetWindow: ChannelSoftBudgetWindow | null = null
-      if (softBudgetUsd.trim()) {
-        if (!isValidCurrencyAmount(softBudgetUsd, 'USD')) {
-          throw new Error('软预算限额格式无效（正数 USD，最多 9 位小数）')
+      if (softBudgetAmount.trim()) {
+        if (
+          !isValidCurrencyAmount(softBudgetAmount, softBudgetCurrency, {
+            registry,
+          })
+        ) {
+          throw new Error(`软预算限额格式无效（正数 ${softBudgetCurrency}）`)
         }
-        softBudgetAtoms = decimalToAtoms(softBudgetUsd, 'USD')
+        softBudgetAtoms = decimalToAtoms(softBudgetAmount, softBudgetCurrency, {
+          registry,
+        })
         budgetWindow = softBudgetWindow
       }
       const routingPolicy = {
@@ -136,6 +152,7 @@ export function ChannelDialog({
           routing_policy: routingPolicy,
           cost_multiplier_bps: bps,
           soft_budget_usd_atoms: softBudgetAtoms,
+          soft_budget_currency: softBudgetCurrency,
           soft_budget_window: budgetWindow,
           priority: prio,
           weight: wt,
@@ -152,6 +169,7 @@ export function ChannelDialog({
         routing_policy: routingPolicy,
         cost_multiplier_bps: bps,
         soft_budget_usd_atoms: softBudgetAtoms,
+        soft_budget_currency: softBudgetCurrency,
         soft_budget_window: budgetWindow,
         priority: prio,
         weight: wt,
@@ -310,13 +328,33 @@ export function ChannelDialog({
             </div>
           </div>
 
-          <div className='grid gap-4 sm:grid-cols-2'>
+          <div className='grid gap-4 sm:grid-cols-3'>
             <div className='grid gap-1.5'>
-              <Label htmlFor='ch-budget'>软预算限额（USD，可选）</Label>
+              <Label htmlFor='ch-budget-currency'>软预算币种</Label>
+              <Select
+                value={softBudgetCurrency}
+                onValueChange={setSoftBudgetCurrency}
+              >
+                <SelectTrigger id='ch-budget-currency'>
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {currencies.map((item) => (
+                    <SelectItem key={item.code} value={item.code}>
+                      {formatCurrencyOptionLabel(item)}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+            <div className='grid gap-1.5'>
+              <Label htmlFor='ch-budget'>
+                软预算限额（{softBudgetCurrency}，可选）
+              </Label>
               <Input
                 id='ch-budget'
-                value={softBudgetUsd}
-                onChange={(event) => setSoftBudgetUsd(event.target.value)}
+                value={softBudgetAmount}
+                onChange={(event) => setSoftBudgetAmount(event.target.value)}
                 placeholder='例如 500.00（留空不限）'
               />
             </div>

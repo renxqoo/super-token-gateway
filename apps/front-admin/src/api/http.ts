@@ -128,7 +128,8 @@ export function createHttp({ baseURL, onUnauthorized, adapter }: HttpOptions) {
   }
 }
 
-function compactParams(params: Record<string, unknown> = {}) {
+function compactParams(params?: Record<string, unknown>) {
+  if (!params || typeof params !== 'object') return {}
   return Object.fromEntries(
     Object.entries(params).filter(
       ([, value]) => value !== undefined && value !== null && value !== ''

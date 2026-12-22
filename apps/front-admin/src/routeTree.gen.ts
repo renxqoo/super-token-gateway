@@ -14,7 +14,10 @@ import { Route as authQuickstartRouteImport } from './routes/(auth)/quickstart'
 import { Route as authSignInRouteImport } from './routes/(auth)/sign-in'
 import { Route as AuthenticatedIndexRouteImport } from './routes/_authenticated/index'
 import { Route as AuthenticatedAccountRouteImport } from './routes/_authenticated/account'
+import { Route as AuthenticatedApiKeysRouteImport } from './routes/_authenticated/api-keys'
+import { Route as AuthenticatedAsyncTasksRouteImport } from './routes/_authenticated/async-tasks'
 import { Route as AuthenticatedAuditLogsRouteImport } from './routes/_authenticated/audit-logs'
+import { Route as AuthenticatedChannelHealthRouteImport } from './routes/_authenticated/channel-health'
 import { Route as AuthenticatedChannelsRouteImport } from './routes/_authenticated/channels'
 import { Route as AuthenticatedCurrenciesRouteImport } from './routes/_authenticated/currencies'
 import { Route as AuthenticatedGrowthRouteImport } from './routes/_authenticated/growth'
@@ -24,7 +27,9 @@ import { Route as AuthenticatedOrgsRouteImport } from './routes/_authenticated/o
 import { Route as AuthenticatedPlansRouteImport } from './routes/_authenticated/plans'
 import { Route as AuthenticatedPlaygroundRouteImport } from './routes/_authenticated/playground'
 import { Route as AuthenticatedPricingRouteImport } from './routes/_authenticated/pricing'
+import { Route as AuthenticatedRequestLogsRouteImport } from './routes/_authenticated/request-logs'
 import { Route as AuthenticatedSettingsRouteImport } from './routes/_authenticated/settings'
+import { Route as AuthenticatedUsageMonitorRouteImport } from './routes/_authenticated/usage-monitor'
 import { Route as AuthenticatedUsersRouteImport } from './routes/_authenticated/users'
 
 const AuthenticatedRouteRoute = AuthenticatedRouteRouteImport.update({
@@ -51,11 +56,27 @@ const AuthenticatedAccountRoute = AuthenticatedAccountRouteImport.update({
   path: '/account',
   getParentRoute: () => AuthenticatedRouteRoute,
 } as any)
+const AuthenticatedApiKeysRoute = AuthenticatedApiKeysRouteImport.update({
+  id: '/api-keys',
+  path: '/api-keys',
+  getParentRoute: () => AuthenticatedRouteRoute,
+} as any)
+const AuthenticatedAsyncTasksRoute = AuthenticatedAsyncTasksRouteImport.update({
+  id: '/async-tasks',
+  path: '/async-tasks',
+  getParentRoute: () => AuthenticatedRouteRoute,
+} as any)
 const AuthenticatedAuditLogsRoute = AuthenticatedAuditLogsRouteImport.update({
   id: '/audit-logs',
   path: '/audit-logs',
   getParentRoute: () => AuthenticatedRouteRoute,
 } as any)
+const AuthenticatedChannelHealthRoute =
+  AuthenticatedChannelHealthRouteImport.update({
+    id: '/channel-health',
+    path: '/channel-health',
+    getParentRoute: () => AuthenticatedRouteRoute,
+  } as any)
 const AuthenticatedChannelsRoute = AuthenticatedChannelsRouteImport.update({
   id: '/channels',
   path: '/channels',
@@ -101,11 +122,23 @@ const AuthenticatedPricingRoute = AuthenticatedPricingRouteImport.update({
   path: '/pricing',
   getParentRoute: () => AuthenticatedRouteRoute,
 } as any)
+const AuthenticatedRequestLogsRoute =
+  AuthenticatedRequestLogsRouteImport.update({
+    id: '/request-logs',
+    path: '/request-logs',
+    getParentRoute: () => AuthenticatedRouteRoute,
+  } as any)
 const AuthenticatedSettingsRoute = AuthenticatedSettingsRouteImport.update({
   id: '/settings',
   path: '/settings',
   getParentRoute: () => AuthenticatedRouteRoute,
 } as any)
+const AuthenticatedUsageMonitorRoute =
+  AuthenticatedUsageMonitorRouteImport.update({
+    id: '/usage-monitor',
+    path: '/usage-monitor',
+    getParentRoute: () => AuthenticatedRouteRoute,
+  } as any)
 const AuthenticatedUsersRoute = AuthenticatedUsersRouteImport.update({
   id: '/users',
   path: '/users',
@@ -117,7 +150,10 @@ export interface FileRoutesByFullPath {
   '/quickstart': typeof authQuickstartRoute
   '/sign-in': typeof authSignInRoute
   '/account': typeof AuthenticatedAccountRoute
+  '/api-keys': typeof AuthenticatedApiKeysRoute
+  '/async-tasks': typeof AuthenticatedAsyncTasksRoute
   '/audit-logs': typeof AuthenticatedAuditLogsRoute
+  '/channel-health': typeof AuthenticatedChannelHealthRoute
   '/channels': typeof AuthenticatedChannelsRoute
   '/currencies': typeof AuthenticatedCurrenciesRoute
   '/growth': typeof AuthenticatedGrowthRoute
@@ -127,14 +163,19 @@ export interface FileRoutesByFullPath {
   '/plans': typeof AuthenticatedPlansRoute
   '/playground': typeof AuthenticatedPlaygroundRoute
   '/pricing': typeof AuthenticatedPricingRoute
+  '/request-logs': typeof AuthenticatedRequestLogsRoute
   '/settings': typeof AuthenticatedSettingsRoute
+  '/usage-monitor': typeof AuthenticatedUsageMonitorRoute
   '/users': typeof AuthenticatedUsersRoute
 }
 export interface FileRoutesByTo {
   '/quickstart': typeof authQuickstartRoute
   '/sign-in': typeof authSignInRoute
   '/account': typeof AuthenticatedAccountRoute
+  '/api-keys': typeof AuthenticatedApiKeysRoute
+  '/async-tasks': typeof AuthenticatedAsyncTasksRoute
   '/audit-logs': typeof AuthenticatedAuditLogsRoute
+  '/channel-health': typeof AuthenticatedChannelHealthRoute
   '/channels': typeof AuthenticatedChannelsRoute
   '/currencies': typeof AuthenticatedCurrenciesRoute
   '/growth': typeof AuthenticatedGrowthRoute
@@ -144,7 +185,9 @@ export interface FileRoutesByTo {
   '/plans': typeof AuthenticatedPlansRoute
   '/playground': typeof AuthenticatedPlaygroundRoute
   '/pricing': typeof AuthenticatedPricingRoute
+  '/request-logs': typeof AuthenticatedRequestLogsRoute
   '/settings': typeof AuthenticatedSettingsRoute
+  '/usage-monitor': typeof AuthenticatedUsageMonitorRoute
   '/users': typeof AuthenticatedUsersRoute
   '/': typeof AuthenticatedIndexRoute
 }
@@ -154,7 +197,10 @@ export interface FileRoutesById {
   '/(auth)/quickstart': typeof authQuickstartRoute
   '/(auth)/sign-in': typeof authSignInRoute
   '/_authenticated/account': typeof AuthenticatedAccountRoute
+  '/_authenticated/api-keys': typeof AuthenticatedApiKeysRoute
+  '/_authenticated/async-tasks': typeof AuthenticatedAsyncTasksRoute
   '/_authenticated/audit-logs': typeof AuthenticatedAuditLogsRoute
+  '/_authenticated/channel-health': typeof AuthenticatedChannelHealthRoute
   '/_authenticated/channels': typeof AuthenticatedChannelsRoute
   '/_authenticated/currencies': typeof AuthenticatedCurrenciesRoute
   '/_authenticated/growth': typeof AuthenticatedGrowthRoute
@@ -164,7 +210,9 @@ export interface FileRoutesById {
   '/_authenticated/plans': typeof AuthenticatedPlansRoute
   '/_authenticated/playground': typeof AuthenticatedPlaygroundRoute
   '/_authenticated/pricing': typeof AuthenticatedPricingRoute
+  '/_authenticated/request-logs': typeof AuthenticatedRequestLogsRoute
   '/_authenticated/settings': typeof AuthenticatedSettingsRoute
+  '/_authenticated/usage-monitor': typeof AuthenticatedUsageMonitorRoute
   '/_authenticated/users': typeof AuthenticatedUsersRoute
   '/_authenticated/': typeof AuthenticatedIndexRoute
 }
@@ -175,7 +223,10 @@ export interface FileRouteTypes {
     | '/quickstart'
     | '/sign-in'
     | '/account'
+    | '/api-keys'
+    | '/async-tasks'
     | '/audit-logs'
+    | '/channel-health'
     | '/channels'
     | '/currencies'
     | '/growth'
@@ -185,14 +236,19 @@ export interface FileRouteTypes {
     | '/plans'
     | '/playground'
     | '/pricing'
+    | '/request-logs'
     | '/settings'
+    | '/usage-monitor'
     | '/users'
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/quickstart'
     | '/sign-in'
     | '/account'
+    | '/api-keys'
+    | '/async-tasks'
     | '/audit-logs'
+    | '/channel-health'
     | '/channels'
     | '/currencies'
     | '/growth'
@@ -202,7 +258,9 @@ export interface FileRouteTypes {
     | '/plans'
     | '/playground'
     | '/pricing'
+    | '/request-logs'
     | '/settings'
+    | '/usage-monitor'
     | '/users'
     | '/'
   id:
@@ -211,7 +269,10 @@ export interface FileRouteTypes {
     | '/(auth)/quickstart'
     | '/(auth)/sign-in'
     | '/_authenticated/account'
+    | '/_authenticated/api-keys'
+    | '/_authenticated/async-tasks'
     | '/_authenticated/audit-logs'
+    | '/_authenticated/channel-health'
     | '/_authenticated/channels'
     | '/_authenticated/currencies'
     | '/_authenticated/growth'
@@ -221,7 +282,9 @@ export interface FileRouteTypes {
     | '/_authenticated/plans'
     | '/_authenticated/playground'
     | '/_authenticated/pricing'
+    | '/_authenticated/request-logs'
     | '/_authenticated/settings'
+    | '/_authenticated/usage-monitor'
     | '/_authenticated/users'
     | '/_authenticated/'
   fileRoutesById: FileRoutesById
@@ -269,11 +332,32 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthenticatedAccountRouteImport
       parentRoute: typeof AuthenticatedRouteRoute
     }
+    '/_authenticated/api-keys': {
+      id: '/_authenticated/api-keys'
+      path: '/api-keys'
+      fullPath: '/api-keys'
+      preLoaderRoute: typeof AuthenticatedApiKeysRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
+    }
+    '/_authenticated/async-tasks': {
+      id: '/_authenticated/async-tasks'
+      path: '/async-tasks'
+      fullPath: '/async-tasks'
+      preLoaderRoute: typeof AuthenticatedAsyncTasksRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
+    }
     '/_authenticated/audit-logs': {
       id: '/_authenticated/audit-logs'
       path: '/audit-logs'
       fullPath: '/audit-logs'
       preLoaderRoute: typeof AuthenticatedAuditLogsRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
+    }
+    '/_authenticated/channel-health': {
+      id: '/_authenticated/channel-health'
+      path: '/channel-health'
+      fullPath: '/channel-health'
+      preLoaderRoute: typeof AuthenticatedChannelHealthRouteImport
       parentRoute: typeof AuthenticatedRouteRoute
     }
     '/_authenticated/channels': {
@@ -339,11 +423,25 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthenticatedPricingRouteImport
       parentRoute: typeof AuthenticatedRouteRoute
     }
+    '/_authenticated/request-logs': {
+      id: '/_authenticated/request-logs'
+      path: '/request-logs'
+      fullPath: '/request-logs'
+      preLoaderRoute: typeof AuthenticatedRequestLogsRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
+    }
     '/_authenticated/settings': {
       id: '/_authenticated/settings'
       path: '/settings'
       fullPath: '/settings'
       preLoaderRoute: typeof AuthenticatedSettingsRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
+    }
+    '/_authenticated/usage-monitor': {
+      id: '/_authenticated/usage-monitor'
+      path: '/usage-monitor'
+      fullPath: '/usage-monitor'
+      preLoaderRoute: typeof AuthenticatedUsageMonitorRouteImport
       parentRoute: typeof AuthenticatedRouteRoute
     }
     '/_authenticated/users': {
@@ -358,7 +456,10 @@ declare module '@tanstack/react-router' {
 
 interface AuthenticatedRouteRouteChildren {
   AuthenticatedAccountRoute: typeof AuthenticatedAccountRoute
+  AuthenticatedApiKeysRoute: typeof AuthenticatedApiKeysRoute
+  AuthenticatedAsyncTasksRoute: typeof AuthenticatedAsyncTasksRoute
   AuthenticatedAuditLogsRoute: typeof AuthenticatedAuditLogsRoute
+  AuthenticatedChannelHealthRoute: typeof AuthenticatedChannelHealthRoute
   AuthenticatedChannelsRoute: typeof AuthenticatedChannelsRoute
   AuthenticatedCurrenciesRoute: typeof AuthenticatedCurrenciesRoute
   AuthenticatedGrowthRoute: typeof AuthenticatedGrowthRoute
@@ -368,14 +469,19 @@ interface AuthenticatedRouteRouteChildren {
   AuthenticatedPlansRoute: typeof AuthenticatedPlansRoute
   AuthenticatedPlaygroundRoute: typeof AuthenticatedPlaygroundRoute
   AuthenticatedPricingRoute: typeof AuthenticatedPricingRoute
+  AuthenticatedRequestLogsRoute: typeof AuthenticatedRequestLogsRoute
   AuthenticatedSettingsRoute: typeof AuthenticatedSettingsRoute
+  AuthenticatedUsageMonitorRoute: typeof AuthenticatedUsageMonitorRoute
   AuthenticatedUsersRoute: typeof AuthenticatedUsersRoute
   AuthenticatedIndexRoute: typeof AuthenticatedIndexRoute
 }
 
 const AuthenticatedRouteRouteChildren: AuthenticatedRouteRouteChildren = {
   AuthenticatedAccountRoute: AuthenticatedAccountRoute,
+  AuthenticatedApiKeysRoute: AuthenticatedApiKeysRoute,
+  AuthenticatedAsyncTasksRoute: AuthenticatedAsyncTasksRoute,
   AuthenticatedAuditLogsRoute: AuthenticatedAuditLogsRoute,
+  AuthenticatedChannelHealthRoute: AuthenticatedChannelHealthRoute,
   AuthenticatedChannelsRoute: AuthenticatedChannelsRoute,
   AuthenticatedCurrenciesRoute: AuthenticatedCurrenciesRoute,
   AuthenticatedGrowthRoute: AuthenticatedGrowthRoute,
@@ -385,7 +491,9 @@ const AuthenticatedRouteRouteChildren: AuthenticatedRouteRouteChildren = {
   AuthenticatedPlansRoute: AuthenticatedPlansRoute,
   AuthenticatedPlaygroundRoute: AuthenticatedPlaygroundRoute,
   AuthenticatedPricingRoute: AuthenticatedPricingRoute,
+  AuthenticatedRequestLogsRoute: AuthenticatedRequestLogsRoute,
   AuthenticatedSettingsRoute: AuthenticatedSettingsRoute,
+  AuthenticatedUsageMonitorRoute: AuthenticatedUsageMonitorRoute,
   AuthenticatedUsersRoute: AuthenticatedUsersRoute,
   AuthenticatedIndexRoute: AuthenticatedIndexRoute,
 }

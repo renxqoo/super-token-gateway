@@ -15,11 +15,7 @@ import { describeError } from '@/lib/api-error'
 import { formatDateTime } from '@/lib/datetime'
 import { currencyBadgeLabel, currencySelectLabel } from '@/lib/money'
 import { statusLabel } from '@/lib/status'
-import {
-  currencyCodeSchema,
-  emailSchema,
-  requiredText,
-} from '@/lib/validation'
+import { currencyCodeSchema, emailSchema, requiredText } from '@/lib/validation'
 import { useCurrencies } from '@/hooks/use-currencies'
 import { useWorkspace } from '@/hooks/use-workspace'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
@@ -40,6 +36,9 @@ import { PageLayout } from '@/components/page/page-layout'
 import { QueryContent } from '@/components/page/query-content'
 import { SectionCard } from '@/components/page/section-card'
 import { DataGrid, RowActions } from '@/components/resource-table'
+import { AllocationsPanel } from './allocations-panel'
+import { BillingProfilePanel } from './billing-profile-panel'
+import { OrgAuditPanel } from './org-audit-panel'
 
 const renameSchema = z.object({
   name: requiredText('组织名称', 120),
@@ -357,10 +356,15 @@ function OrganizationContent() {
 
       <Tabs defaultValue='members' className='gap-4'>
         <div className='flex flex-wrap items-center justify-between gap-2'>
-          <TabsList>
+          <TabsList className='flex-wrap'>
             <TabsTrigger value='members'>团队成员</TabsTrigger>
             {workspace.isOrgAdmin && (
               <TabsTrigger value='invitations'>邀请记录</TabsTrigger>
+            )}
+            <TabsTrigger value='allocations'>成员配额</TabsTrigger>
+            <TabsTrigger value='billing-profile'>开票资料</TabsTrigger>
+            {workspace.isOrgAdmin && (
+              <TabsTrigger value='audit-logs'>组织审计日志</TabsTrigger>
             )}
           </TabsList>
           {workspace.isOrgAdmin && orgId && (
@@ -395,6 +399,30 @@ function OrganizationContent() {
                 />
               )}
             </QueryContent>
+          </TabsContent>
+        )}
+
+        <TabsContent value='allocations'>
+          {orgId && (
+            <AllocationsPanel
+              orgId={orgId}
+              currency={workspace.currency}
+              currencies={byCode}
+              members={membersQuery.data?.items ?? []}
+              canManage={workspace.isOrgAdmin}
+            />
+          )}
+        </TabsContent>
+
+        <TabsContent value='billing-profile'>
+          {orgId && (
+            <BillingProfilePanel orgId={orgId} canEdit={workspace.isOrgAdmin} />
+          )}
+        </TabsContent>
+
+        {workspace.isOrgAdmin && (
+          <TabsContent value='audit-logs'>
+            {orgId && <OrgAuditPanel orgId={orgId} />}
           </TabsContent>
         )}
       </Tabs>

@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { billingApi, opsApi } from '@/api'
-import { Gift, Pencil, Scale } from 'lucide-react'
+import { Gift, Pencil, Scale, Users } from 'lucide-react'
 import { toast } from 'sonner'
 import { type AdminOrg } from '@/api/ops'
 import { describeError } from '@/lib/api-error'
@@ -49,6 +49,7 @@ import { CopyableText } from '@/components/display/copyable-text'
 import { StatusBadge } from '@/components/display/status-badge'
 import { PageLayout } from '@/components/page/page-layout'
 import { QueryContent } from '@/components/page/query-content'
+import { OrgAllocationsSheet } from './org-allocations-sheet'
 
 function EditOrgDialog({
   org,
@@ -467,6 +468,7 @@ export function OrgsPage() {
   const [editing, setEditing] = useState<AdminOrg | null>(null)
   const [adjusting, setAdjusting] = useState<AdminOrg | null>(null)
   const [granting, setGranting] = useState<AdminOrg | null>(null)
+  const [allocationsOrg, setAllocationsOrg] = useState<AdminOrg | null>(null)
 
   const orgsQuery = useQuery({
     queryKey: ['admin-orgs'],
@@ -612,6 +614,14 @@ export function OrgsPage() {
                           </Button>
                           <Button
                             type='button'
+                            size='sm'
+                            variant='outline'
+                            onClick={() => setAllocationsOrg(org)}
+                          >
+                            <Users className='size-3.5' /> 成员配额
+                          </Button>
+                          <Button
+                            type='button'
                             size='icon'
                             variant='ghost'
                             aria-label={`编辑组织 ${org.name}`}
@@ -653,6 +663,11 @@ export function OrgsPage() {
           onClose={() => setGranting(null)}
         />
       )}
+
+      <OrgAllocationsSheet
+        org={allocationsOrg}
+        onClose={() => setAllocationsOrg(null)}
+      />
     </PageLayout>
   )
 }

@@ -49,6 +49,19 @@ const codeMessages: Record<string, string> = {
   gateway_unreachable: '无法连接到上游推理网关',
   csrf_forbidden: '请求来源校验未通过，请刷新页面后重试',
   mail_unavailable: '邮件服务暂不可用',
+  ssrf_blocked: '上游地址被 SSRF 安全策略拦截（禁止访问内网或环回地址）',
+  no_channel_key: '该渠道尚未配置可用密钥',
+  request_log_not_found: '未找到对应的请求日志',
+  async_task_not_found: '未找到对应的异步任务',
+  async_task_already_resolved: '该异步任务已完成人工复核，不可重复处理',
+  async_task_no_charge: '该异步任务无关联扣费记录',
+  charge_already_refunded: '该账单费用已全额退还',
+  charge_not_found: '未找到关联的扣费记录',
+  api_key_not_found: 'API Key 不存在',
+  finding_not_found: '异常用量发现记录不存在',
+  session_not_found: '会话不存在或已失效',
+  allocation_not_found: '成员子配额不存在',
+  invalid_date_range: '时间范围无效或超过最大查询跨度',
 }
 
 function readErrorBody(data: unknown) {

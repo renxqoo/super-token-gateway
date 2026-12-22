@@ -99,6 +99,65 @@ const statuses = {
     github: { label: 'GitHub', tone: 'neutral' },
     google: { label: 'Google', tone: 'info' },
   },
+  asyncTaskStatus: {
+    QUEUED: { label: '排队中', tone: 'neutral' },
+    PROCESSING: { label: '处理中', tone: 'info' },
+    SUCCEEDED: { label: '已完成', tone: 'success' },
+    FAILED: { label: '失败', tone: 'danger' },
+    CANCELLED: { label: '已取消', tone: 'neutral' },
+  },
+  asyncTaskFailureCategory: {
+    UPSTREAM_SYSTEM: { label: '上游故障', tone: 'danger' },
+    TIMEOUT: { label: '执行超时', tone: 'warning' },
+    USER_CANCELLED: { label: '用户取消', tone: 'neutral' },
+    CONTENT_POLICY: { label: '内容合规拦截', tone: 'warning' },
+    INVALID_INPUT: { label: '参数无效', tone: 'warning' },
+    UPSTREAM_BILLED: { label: '上游已计费', tone: 'danger' },
+    UNKNOWN: { label: '未知原因', tone: 'neutral' },
+  },
+  asyncTaskRefundEligibility: {
+    PENDING: { label: '待判定', tone: 'neutral' },
+    AUTO_REFUNDED: { label: '已自动退款', tone: 'success' },
+    DENIED_USER_CANCELLED: { label: '不可退（用户取消）', tone: 'neutral' },
+    DENIED_POLICY_OR_CLIENT: { label: '不可退（合规/参数）', tone: 'warning' },
+    DENIED_UPSTREAM_BILLED: { label: '不可退（上游已计费）', tone: 'danger' },
+    DENIED_ABUSE_LIMIT: { label: '不可退（触发风控）', tone: 'danger' },
+    MANUAL_REVIEW: { label: '人工复核中', tone: 'warning' },
+    NOT_APPLICABLE: { label: '无需退款', tone: 'neutral' },
+  },
+  alertRuleKind: {
+    LOW_BALANCE: { label: '低余额告警', tone: 'warning' },
+    DAILY_SPEND: { label: '日消费告警', tone: 'info' },
+    ERROR_RATE: { label: '错误率告警', tone: 'danger' },
+  },
+  alertRuleEnabled: {
+    true: { label: '已启用', tone: 'success' },
+    false: { label: '已停用', tone: 'neutral' },
+  },
+  alertDeliveryChannel: {
+    WEBHOOK: { label: 'Webhook', tone: 'info' },
+    EMAIL: { label: '邮件', tone: 'neutral' },
+  },
+  alertDeliveryStatus: {
+    PENDING: { label: '待投递', tone: 'warning' },
+    DELIVERED: { label: '已送达', tone: 'success' },
+    FAILED: { label: '投递失败', tone: 'danger' },
+  },
+  allocationStatus: {
+    ACTIVE: { label: '生效中', tone: 'success' },
+    EXPIRED: { label: '已到期', tone: 'warning' },
+    REVOKED: { label: '已吊销', tone: 'danger' },
+  },
+  providerSort: {
+    default: { label: '默认排序', tone: 'neutral' },
+    price: { label: '最低价格优先', tone: 'success' },
+    latency: { label: '最低延迟优先', tone: 'info' },
+    throughput: { label: '最高吞吐优先', tone: 'info' },
+  },
+  dataCollection: {
+    deny: { label: '不留存/不训练', tone: 'success' },
+    allow: { label: '遵循上游默认策略', tone: 'neutral' },
+  },
 } satisfies Record<string, Record<string, StatusMeta>>
 
 export const orgRoleValues = ['OWNER', 'ADMIN', 'MEMBER'] as const

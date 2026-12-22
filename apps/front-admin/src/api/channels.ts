@@ -1,4 +1,5 @@
 import { type ProviderPresetSummary } from '@/lib/provider-presets'
+import { type UpstreamBalanceSnapshot } from './channel-health'
 import { http } from './client'
 import { segment, type JsonObject } from './shared'
 
@@ -25,7 +26,9 @@ export type Channel = {
   routing_policy: ChannelRoutingPolicy
   cost_multiplier_bps: number
   soft_budget_usd_atoms: string | null
+  soft_budget_currency?: string
   soft_budget_window: ChannelSoftBudgetWindow | null
+  upstream_balance_snapshot?: UpstreamBalanceSnapshot | null
   priority: number
   weight: number
   enabled: boolean
@@ -40,6 +43,7 @@ export type CreateChannelInput = {
   routing_policy?: ChannelRoutingPolicy
   cost_multiplier_bps?: number
   soft_budget_usd_atoms?: string | null
+  soft_budget_currency?: string
   soft_budget_window?: ChannelSoftBudgetWindow | null
   priority?: number
   weight?: number

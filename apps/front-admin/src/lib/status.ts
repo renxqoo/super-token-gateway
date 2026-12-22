@@ -96,6 +96,64 @@ const statuses = {
     TOPUP: { label: '充值返佣', tone: 'info' },
     USAGE: { label: '消费返佣', tone: 'neutral' },
   },
+  channelHealthStatus: {
+    healthy: { label: '健康', tone: 'success' },
+    degraded: { label: '部分冷却', tone: 'warning' },
+    open: { label: '熔断中', tone: 'danger' },
+    draining: { label: '摘流中', tone: 'warning' },
+    disabled: { label: '已停用', tone: 'neutral' },
+    auto_disabled: { label: '自动停用', tone: 'danger' },
+  },
+  channelForcedStatus: {
+    NORMAL: { label: '强制正常', tone: 'info' },
+    DRAINING: { label: '临时摘流', tone: 'warning' },
+    DISABLED: { label: '临时停用', tone: 'danger' },
+  },
+  channelHealthEvent: {
+    PROBE_OK: { label: '探活成功', tone: 'success' },
+    PROBE_FAIL: { label: '探活失败', tone: 'danger' },
+    CIRCUIT_OPEN: { label: '触发熔断', tone: 'danger' },
+    CIRCUIT_RESET: { label: '解除熔断', tone: 'info' },
+    SOFT_BUDGET_DISABLED: { label: '软预算停用', tone: 'warning' },
+    RUNTIME_OVERRIDE: { label: '运行时覆盖', tone: 'info' },
+  },
+  usageChargeStatus: {
+    SETTLED: { label: '已结算', tone: 'success' },
+    ERROR: { label: '异常', tone: 'danger' },
+  },
+  asyncTaskStatus: {
+    QUEUED: { label: '排队中', tone: 'neutral' },
+    PROCESSING: { label: '处理中', tone: 'info' },
+    SUCCEEDED: { label: '已完成', tone: 'success' },
+    FAILED: { label: '已失败', tone: 'danger' },
+    CANCELLED: { label: '已取消', tone: 'warning' },
+  },
+  refundEligibility: {
+    PENDING: { label: '待判定', tone: 'neutral' },
+    AUTO_REFUNDED: { label: '已自动退款', tone: 'success' },
+    DENIED_USER_CANCELLED: { label: '拒退（用户取消）', tone: 'neutral' },
+    DENIED_POLICY_OR_CLIENT: { label: '拒退（策略/驳回）', tone: 'neutral' },
+    DENIED_UPSTREAM_BILLED: { label: '拒退（上游已计费）', tone: 'warning' },
+    DENIED_ABUSE_LIMIT: { label: '拒退（超限）', tone: 'danger' },
+    MANUAL_REVIEW: { label: '待人工复核', tone: 'warning' },
+    NOT_APPLICABLE: { label: '不适用', tone: 'neutral' },
+  },
+  usageMonitorSeverity: {
+    INFO: { label: '提示', tone: 'info' },
+    WARN: { label: '警告', tone: 'warning' },
+    CRITICAL: { label: '严重', tone: 'danger' },
+  },
+  usageMonitorStatus: {
+    OPEN: { label: '待处理', tone: 'danger' },
+    ACKNOWLEDGED: { label: '已确认', tone: 'warning' },
+    RESOLVED: { label: '已解决', tone: 'success' },
+  },
+  usageMonitorRule: {
+    SPEND_SPIKE: { label: '费用突增', tone: 'warning' },
+    ERROR_BURST: { label: '高频报错', tone: 'danger' },
+    HIGH_REJECT_RATE: { label: '高拒绝率', tone: 'warning' },
+    KEY_ABUSE: { label: '密钥滥用', tone: 'danger' },
+  },
 } satisfies Record<string, Record<string, StatusMeta>>
 
 export type StatusDomain = keyof typeof statuses

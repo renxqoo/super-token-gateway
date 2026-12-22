@@ -2,12 +2,15 @@ import { type ComponentType } from 'react'
 import { type LinkProps } from '@tanstack/react-router'
 import {
   Activity,
+  Bell,
   BookOpen,
   Building2,
   CreditCard,
+  FileSearch,
   KeyRound,
   LayoutDashboard,
   ShieldCheck,
+  SlidersHorizontal,
   Sparkles,
   Terminal,
 } from 'lucide-react'
@@ -34,11 +37,19 @@ export const clientNavGroups: NavGroup[] = [
     ],
   },
   {
-    title: '密钥与商业化',
+    title: '密钥与观测',
     items: [
       { title: 'API Keys', url: '/keys', icon: KeyRound },
-      { title: '账单与充值', url: '/billing', icon: CreditCard },
       { title: '用量与明细', url: '/usage', icon: Activity },
+      { title: '请求日志与任务', url: '/logs', icon: FileSearch },
+      { title: '账单与充值', url: '/billing', icon: CreditCard },
+    ],
+  },
+  {
+    title: '路由与风控',
+    items: [
+      { title: '路由偏好', url: '/preferences', icon: SlidersHorizontal },
+      { title: '告警中心', url: '/alerts', icon: Bell },
     ],
   },
   {

@@ -39,6 +39,18 @@ const codeMessages: Record<string, string> = {
   oauth_provider_unconfigured: '该第三方登录方式暂未配置',
   oauth_unverified_email: '第三方账号缺少已验证的邮箱',
   invalid_date_range: '查询时间范围无效',
+  ssrf_blocked:
+    'Webhook 地址被安全策略拦截（仅允许公开 HTTPS 地址，禁止内网或环回地址）',
+  webhook_url_missing: '当前告警规则未配置 Webhook URL，无法发送测试通知',
+  alert_rule_not_found: '未找到该告警规则',
+  request_log_not_found: '未找到该请求日志记录',
+  session_not_found: '未找到该登录会话或已过期',
+  member_not_found: '指定成员不属于当前组织',
+  allocation_not_found: '未找到该成员配额记录',
+  allocation_exceeds_budget: '分配额度超出限制',
+  allocation_below_spent: '新配额不能低于成员已使用金额',
+  allocation_revoked: '该成员配额已吊销，无法修改',
+  personal_org_single_owner: '个人工作空间仅支持单一所有者',
 }
 
 function readErrorBody(data: unknown) {

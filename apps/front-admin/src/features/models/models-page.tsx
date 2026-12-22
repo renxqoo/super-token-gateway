@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { catalogApi, channelsApi } from '@/api'
-import { Pencil, Plus, Trash2 } from 'lucide-react'
+import { Pencil, Plus, Sparkles, Trash2 } from 'lucide-react'
 import { toast } from 'sonner'
 import { type AdminModel, type ModelRoute } from '@/api/catalog'
 import { describeError } from '@/lib/api-error'
@@ -30,6 +30,7 @@ import { TagList } from '@/components/display/tag-list'
 import { QueryContent } from '@/components/page/query-content'
 import { TabbedPageLayout } from '@/components/page/tabbed-page-layout'
 import { ModelFormDialog, RouteFormDialog } from './model-dialogs'
+import { ModelOnboardingSheet } from './model-onboarding-sheet'
 
 export function ModelsPage() {
   const queryClient = useQueryClient()
@@ -40,6 +41,7 @@ export function ModelsPage() {
   const [modelDialogOpen, setModelDialogOpen] = useState(false)
   const [editingModel, setEditingModel] = useState<AdminModel | null>(null)
   const [deletingModel, setDeletingModel] = useState<AdminModel | null>(null)
+  const [onboardingOpen, setOnboardingOpen] = useState(false)
 
   const [routeDialogOpen, setRouteDialogOpen] = useState(false)
   const [editingRoute, setEditingRoute] = useState<ModelRoute | null>(null)
@@ -131,14 +133,24 @@ export function ModelsPage() {
                     placeholder='按模型 ID 或家族搜索…'
                     className='max-w-sm'
                   />
-                  <Button
-                    onClick={() => {
-                      setEditingModel(null)
-                      setModelDialogOpen(true)
-                    }}
-                  >
-                    <Plus className='size-4' /> 新建模型
-                  </Button>
+                  <div className='flex flex-wrap items-center gap-2'>
+                    <Button
+                      type='button'
+                      variant='outline'
+                      disabled={channels.length === 0}
+                      onClick={() => setOnboardingOpen(true)}
+                    >
+                      <Sparkles className='size-4' /> 一键发现批量上架
+                    </Button>
+                    <Button
+                      onClick={() => {
+                        setEditingModel(null)
+                        setModelDialogOpen(true)
+                      }}
+                    >
+                      <Plus className='size-4' /> 新建模型
+                    </Button>
+                  </div>
                 </div>
                 <QueryContent query={modelsQuery}>
                   {({ items }) => {
@@ -188,7 +200,16 @@ export function ModelsPage() {
                                   </Badge>
                                 </TableCell>
                                 <TableCell>
-                                  <TagList values={item.capabilities} />
+                                  <div className='space-y-1'>
+                                    <TagList values={item.capabilities} />
+                                    {item.allowed_operations &&
+                                      item.allowed_operations.length > 0 && (
+                                        <div className='text-[11px] text-muted-foreground'>
+                                          操作白名单：
+                                          {item.allowed_operations.join(', ')}
+                                        </div>
+                                      )}
+                                  </div>
                                 </TableCell>
                                 <TableCell className='font-mono text-xs tabular-nums'>
                                   {item.context_window.toLocaleString()} /{' '}
@@ -333,7 +354,27 @@ export function ModelsPage() {
                                     )}
                                   </TableCell>
                                   <TableCell className='font-mono text-xs'>
-                                    {route.upstream_model_id}
+                                    <div>{route.upstream_model_id}</div>
+                                    <div className='mt-1 flex flex-wrap gap-1'>
+                                      {route.operations &&
+                                        route.operations.length > 0 && (
+                                          <Badge
+                                            variant='secondary'
+                                            className='text-[10px]'
+                                          >
+                                            操作：{route.operations.join(', ')}
+                                          </Badge>
+                                        )}
+                                      {route.fallback_subsidy_policy
+                                        ?.enabled && (
+                                        <Badge
+                                          variant='outline'
+                                          className='border-emerald-600/30 bg-emerald-500/10 text-[10px] text-emerald-800 dark:text-emerald-300'
+                                        >
+                                          回退补贴
+                                        </Badge>
+                                      )}
+                                    </div>
                                   </TableCell>
                                   <TableCell className='font-mono text-xs tabular-nums'>
                                     P{route.priority} / W{route.weight}
@@ -390,6 +431,14 @@ export function ModelsPage() {
           },
         ]}
       />
+
+      {onboardingOpen && (
+        <ModelOnboardingSheet
+          open={onboardingOpen}
+          onClose={() => setOnboardingOpen(false)}
+          channels={channels}
+        />
+      )}
 
       {modelDialogOpen && (
         <ModelFormDialog

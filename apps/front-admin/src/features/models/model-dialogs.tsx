@@ -1,11 +1,23 @@
 import { useState } from 'react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { catalogApi } from '@/api'
+import { type Operation } from '@gateway/ai/values'
 import { toast } from 'sonner'
-import { type AdminModel, type ModelRoute } from '@/api/catalog'
+import {
+  type AdminModel,
+  type FallbackSubsidyPolicy,
+  type ModelRoute,
+} from '@/api/catalog'
 import { describeError } from '@/lib/api-error'
+import {
+  atomsToDecimal,
+  decimalToAtoms,
+  isValidCurrencyAmount,
+} from '@/lib/money'
+import { SIMULATOR_OPERATIONS } from '@/lib/pricing'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
+import { Checkbox } from '@/components/ui/checkbox'
 import {
   Dialog,
   DialogContent,
@@ -25,6 +37,38 @@ import {
 } from '@/components/ui/select'
 import { Switch } from '@/components/ui/switch'
 
+function OperationCheckboxes({
+  selected,
+  onToggle,
+  idPrefix,
+}: {
+  selected: readonly Operation[]
+  onToggle: (op: Operation, checked: boolean) => void
+  idPrefix: string
+}) {
+  return (
+    <div className='grid max-h-36 grid-cols-2 gap-1.5 overflow-y-auto rounded-md border p-2.5 sm:grid-cols-3'>
+      {SIMULATOR_OPERATIONS.map((op) => {
+        const checked = selected.includes(op.value)
+        return (
+          <label
+            key={op.value}
+            htmlFor={`${idPrefix}-${op.value}`}
+            className='flex cursor-pointer items-center gap-1.5 text-xs'
+          >
+            <Checkbox
+              id={`${idPrefix}-${op.value}`}
+              checked={checked}
+              onCheckedChange={(next) => onToggle(op.value, Boolean(next))}
+            />
+            <span className='truncate'>{op.value}</span>
+          </label>
+        )
+      })}
+    </div>
+  )
+}
+
 export function ModelFormDialog({
   open,
   onClose,
@@ -43,6 +87,9 @@ export function ModelFormDialog({
   )
   const [capabilitiesText, setCapabilitiesText] = useState(
     (model?.capabilities ?? ['text']).join(', ')
+  )
+  const [allowedOperations, setAllowedOperations] = useState<Operation[]>(
+    (model?.allowed_operations ?? []) as Operation[]
   )
   const [contextWindow, setContextWindow] = useState(
     String(model?.context_window ?? 128_000)
@@ -75,6 +122,7 @@ export function ModelFormDialog({
           display_name: displayName.trim(),
           provider_family: providerFamily.trim(),
           capabilities,
+          allowed_operations: allowedOperations,
           context_window: ctxWin,
           max_output_tokens: maxOut,
           enabled,
@@ -85,6 +133,7 @@ export function ModelFormDialog({
         display_name: displayName.trim(),
         provider_family: providerFamily.trim(),
         capabilities,
+        allowed_operations: allowedOperations,
         context_window: ctxWin,
         max_output_tokens: maxOut,
         enabled,
@@ -98,13 +147,23 @@ export function ModelFormDialog({
     onError: (err) => setError(describeError(err).message),
   })
 
+  function toggleAllowedOp(op: Operation, checked: boolean) {
+    setAllowedOperations((prev) =>
+      checked
+        ? prev.includes(op)
+          ? prev
+          : [...prev, op]
+        : prev.filter((item) => item !== op)
+    )
+  }
+
   return (
     <Dialog open={open} onOpenChange={(next) => !next && onClose()}>
-      <DialogContent className='sm:max-w-lg'>
+      <DialogContent className='max-h-[90vh] overflow-y-auto sm:max-w-lg'>
         <DialogHeader>
           <DialogTitle>{isEdit ? '编辑模型' : '新建模型'}</DialogTitle>
           <DialogDescription>
-            配置对外暴露的模型标识、能力标签与上下文规格。
+            配置对外暴露的模型标识、能力标签、允许操作与上下文规格。
           </DialogDescription>
         </DialogHeader>
         <form
@@ -160,6 +219,14 @@ export function ModelFormDialog({
               value={capabilitiesText}
               onChange={(event) => setCapabilitiesText(event.target.value)}
               placeholder='text, vision, tools, reasoning'
+            />
+          </div>
+          <div className='grid gap-1.5'>
+            <Label>允许操作白名单（allowed_operations，留空表示不限）</Label>
+            <OperationCheckboxes
+              selected={allowedOperations}
+              onToggle={toggleAllowedOp}
+              idPrefix='md-op'
             />
           </div>
           <div className='grid gap-4 sm:grid-cols-2'>
@@ -226,6 +293,28 @@ export function RouteFormDialog({
   const [upstreamModelId, setUpstreamModelId] = useState(
     route?.upstream_model_id ?? ''
   )
+  const [routeOperations, setRouteOperations] = useState<Operation[]>(
+    (route?.operations ?? []) as Operation[]
+  )
+  const [subsidyEnabled, setSubsidyEnabled] = useState(
+    Boolean(route?.fallback_subsidy_policy?.enabled)
+  )
+  const [maxSubsidyPerReqUsd, setMaxSubsidyPerReqUsd] = useState(
+    route?.fallback_subsidy_policy?.max_subsidy_per_request_atoms
+      ? atomsToDecimal(
+          route.fallback_subsidy_policy.max_subsidy_per_request_atoms,
+          'USD'
+        )
+      : '0.50'
+  )
+  const [maxSubsidyPerHourUsd, setMaxSubsidyPerHourUsd] = useState(
+    route?.fallback_subsidy_policy?.max_subsidy_per_hour_atoms
+      ? atomsToDecimal(
+          route.fallback_subsidy_policy.max_subsidy_per_hour_atoms,
+          'USD'
+        )
+      : '10.00'
+  )
   const [priority, setPriority] = useState(String(route?.priority ?? 100))
   const [weight, setWeight] = useState(String(route?.weight ?? 100))
   const [enabled, setEnabled] = useState(route?.enabled ?? true)
@@ -242,9 +331,41 @@ export function RouteFormDialog({
       if (!Number.isInteger(wt) || wt < 0) {
         throw new Error('权重须为非负整数')
       }
+      let fallbackSubsidyPolicy: FallbackSubsidyPolicy = { enabled: false }
+      if (subsidyEnabled) {
+        if (
+          !isValidCurrencyAmount(maxSubsidyPerReqUsd, 'USD', {
+            allowZero: true,
+          })
+        ) {
+          throw new Error('单次最大补贴额（USD）格式无效')
+        }
+        if (
+          !isValidCurrencyAmount(maxSubsidyPerHourUsd, 'USD', {
+            allowZero: true,
+          })
+        ) {
+          throw new Error('每小时最大补贴额（USD）格式无效')
+        }
+        fallbackSubsidyPolicy = {
+          enabled: true,
+          max_subsidy_per_request_atoms: decimalToAtoms(
+            maxSubsidyPerReqUsd,
+            'USD',
+            { allowZero: true }
+          ),
+          max_subsidy_per_hour_atoms: decimalToAtoms(
+            maxSubsidyPerHourUsd,
+            'USD',
+            { allowZero: true }
+          ),
+        }
+      }
       if (route) {
         return catalogApi.updateRoute(route.id, {
           upstream_model_id: upstreamModelId.trim(),
+          operations: routeOperations,
+          fallback_subsidy_policy: fallbackSubsidyPolicy,
           priority: prio,
           weight: wt,
           enabled,
@@ -255,6 +376,8 @@ export function RouteFormDialog({
         model_id: modelId,
         channel_id: channelId,
         upstream_model_id: upstreamModelId.trim(),
+        operations: routeOperations,
+        fallback_subsidy_policy: fallbackSubsidyPolicy,
         priority: prio,
         weight: wt,
         enabled,
@@ -268,13 +391,23 @@ export function RouteFormDialog({
     onError: (err) => setError(describeError(err).message),
   })
 
+  function toggleRouteOp(op: Operation, checked: boolean) {
+    setRouteOperations((prev) =>
+      checked
+        ? prev.includes(op)
+          ? prev
+          : [...prev, op]
+        : prev.filter((item) => item !== op)
+    )
+  }
+
   return (
     <Dialog open={open} onOpenChange={(next) => !next && onClose()}>
-      <DialogContent className='sm:max-w-lg'>
+      <DialogContent className='max-h-[90vh] overflow-y-auto sm:max-w-lg'>
         <DialogHeader>
           <DialogTitle>{isEdit ? '编辑模型路由' : '新建模型路由'}</DialogTitle>
           <DialogDescription>
-            将对外公开模型绑定到上游渠道及其上游模型名称。
+            将对外公开模型绑定到上游渠道及其上游模型名称，支持按操作分流与回退补贴策略。
           </DialogDescription>
         </DialogHeader>
         <form
@@ -340,6 +473,14 @@ export function RouteFormDialog({
               required
             />
           </div>
+          <div className='grid gap-1.5'>
+            <Label>路由适用操作（operations，留空表示全部操作）</Label>
+            <OperationCheckboxes
+              selected={routeOperations}
+              onToggle={toggleRouteOp}
+              idPrefix='rt-op'
+            />
+          </div>
           <div className='grid gap-4 sm:grid-cols-2'>
             <div className='grid gap-1.5'>
               <Label htmlFor='rt-priority'>优先级</Label>
@@ -359,6 +500,45 @@ export function RouteFormDialog({
                 onChange={(event) => setWeight(event.target.value)}
               />
             </div>
+          </div>
+          <div className='space-y-3 rounded-md border p-3'>
+            <div className='flex items-center justify-between'>
+              <div>
+                <Label htmlFor='rt-subsidy'>回退价差补贴</Label>
+                <p className='text-xs text-muted-foreground'>
+                  故障转移至高价上游时由平台承担价差（fallback_subsidy_policy）
+                </p>
+              </div>
+              <Switch
+                id='rt-subsidy'
+                checked={subsidyEnabled}
+                onCheckedChange={setSubsidyEnabled}
+              />
+            </div>
+            {subsidyEnabled && (
+              <div className='grid gap-3 sm:grid-cols-2'>
+                <div className='grid gap-1.5'>
+                  <Label htmlFor='rt-sub-req'>单次最大补贴（USD）</Label>
+                  <Input
+                    id='rt-sub-req'
+                    value={maxSubsidyPerReqUsd}
+                    onChange={(event) =>
+                      setMaxSubsidyPerReqUsd(event.target.value)
+                    }
+                  />
+                </div>
+                <div className='grid gap-1.5'>
+                  <Label htmlFor='rt-sub-hour'>每小时最大补贴（USD）</Label>
+                  <Input
+                    id='rt-sub-hour'
+                    value={maxSubsidyPerHourUsd}
+                    onChange={(event) =>
+                      setMaxSubsidyPerHourUsd(event.target.value)
+                    }
+                  />
+                </div>
+              </div>
+            )}
           </div>
           <div className='flex items-center justify-between rounded-md border px-3 py-2'>
             <Label htmlFor='rt-enabled'>启用路由</Label>

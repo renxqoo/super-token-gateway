@@ -9,6 +9,7 @@ import {
 import { safeRedirect } from '@/lib/safe-redirect'
 import { clientApiOrigin, http } from './client'
 import { type Organization } from './orgs'
+import { segment } from './shared'
 
 export type OAuthProviders = {
   github: boolean
@@ -30,6 +31,30 @@ export type AuthMeResponse = {
   user: ClientUser
   session: ClientSessionInfo
   oauth_accounts: OAuthAccountSummary[]
+}
+
+export type AuthSessionRecord = {
+  id: string
+  audience: 'client' | 'admin'
+  ip: string | null
+  user_agent: string | null
+  current: boolean
+  expires_at: string
+  created_at: string
+}
+
+export type UpdateProfileInput = {
+  name?: string
+  current_password?: string
+  new_password?: string
+  revoke_other_sessions?: boolean
+}
+
+export type UpdateProfileResponse = {
+  user: ClientUser
+  session: ClientSessionInfo
+  password_updated: boolean
+  revoked_other_sessions: number
 }
 
 export function toClientSession(
@@ -72,6 +97,14 @@ export const authApi = {
   }) => http.post<AuthRegisterResponse>('/auth/register', body),
   logout: () => http.post<{ ok: boolean }>('/auth/logout'),
   me: () => http.get<AuthMeResponse>('/auth/me'),
+  updateMe: (body: UpdateProfileInput) =>
+    http.patch<UpdateProfileResponse>('/auth/me', body),
+  listSessions: () =>
+    http.get<{ items: AuthSessionRecord[] }>('/auth/sessions'),
+  revokeSession: (sessionId: string) =>
+    http.delete<{ revoked: boolean; session_id: string }>(
+      `/auth/sessions/${segment(sessionId)}`
+    ),
   ensureSession: async (): Promise<ClientSession | null> => {
     const state = useAuthStore.getState()
     if (state.session) return state.session

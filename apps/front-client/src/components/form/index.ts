@@ -12,3 +12,4 @@ export {
 } from './fields'
 export { FormDialog } from './form-dialog'
 export { ReasonDialog } from './reason-dialog'
+export { TagInputField } from './tag-input-field'

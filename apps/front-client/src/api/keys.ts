@@ -7,9 +7,11 @@ export type ApiKeyRecord = {
   id: string
   organization_id: string
   created_by_user_id: string | null
+  member_user_id?: string | null
   name: string
   key_prefix: string
   allowed_models: string[] | null
+  tags?: string[]
   rpm_limit: number | null
   tpm_limit: number | null
   max_concurrency: number | null
@@ -23,7 +25,9 @@ export type ApiKeyRecord = {
 
 export type CreateApiKeyInput = {
   name: string
+  member_user_id?: string | null
   allowed_models?: string[] | null
+  tags?: string[]
   rpm_limit?: number | null
   tpm_limit?: number | null
   max_concurrency?: number | null
@@ -34,7 +38,9 @@ export type CreateApiKeyInput = {
 
 export type UpdateApiKeyInput = {
   name?: string
+  member_user_id?: string | null
   allowed_models?: string[] | null
+  tags?: string[]
   rpm_limit?: number | null
   tpm_limit?: number | null
   max_concurrency?: number | null

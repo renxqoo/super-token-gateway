@@ -1,5 +1,6 @@
+import { type Operation } from '@gateway/ai/values'
 import { http } from './client'
-import { segment } from './shared'
+import { segment, type JsonObject } from './shared'
 
 export type ModelPricingRates = {
   input?: string
@@ -11,12 +12,19 @@ export type ModelPricingRates = {
   image?: string
 }
 
+export type FallbackSubsidyPolicy = {
+  enabled: boolean
+  max_subsidy_per_request_atoms?: string
+  max_subsidy_per_hour_atoms?: string
+}
+
 export type AdminModel = {
   id: string
   public_id: string
   display_name: string
   provider_family: string
   capabilities: string[]
+  allowed_operations?: string[]
   context_window: number
   max_output_tokens: number
   enabled: boolean
@@ -28,6 +36,7 @@ export type CreateModelInput = {
   display_name: string
   provider_family: string
   capabilities?: string[]
+  allowed_operations?: Operation[]
   context_window?: number
   max_output_tokens?: number
   enabled?: boolean
@@ -40,6 +49,10 @@ export type ModelRoute = {
   model_id: string
   channel_id: string
   upstream_model_id: string
+  operations?: string[]
+  request_policy?: JsonObject
+  retry_policy?: JsonObject
+  fallback_subsidy_policy?: Partial<FallbackSubsidyPolicy>
   priority: number
   weight: number
   enabled: boolean
@@ -49,6 +62,10 @@ export type CreateModelRouteInput = {
   model_id: string
   channel_id: string
   upstream_model_id: string
+  operations?: Operation[]
+  request_policy?: JsonObject
+  retry_policy?: JsonObject
+  fallback_subsidy_policy?: FallbackSubsidyPolicy
   priority?: number
   weight?: number
   enabled?: boolean
@@ -56,6 +73,10 @@ export type CreateModelRouteInput = {
 
 export type UpdateModelRouteInput = {
   upstream_model_id?: string
+  operations?: Operation[]
+  request_policy?: JsonObject
+  retry_policy?: JsonObject
+  fallback_subsidy_policy?: FallbackSubsidyPolicy
   priority?: number
   weight?: number
   enabled?: boolean

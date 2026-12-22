@@ -18,6 +18,7 @@ import { QueryContent } from '@/components/page/query-content'
 import { SectionCard } from '@/components/page/section-card'
 import { modelCapabilityLabels } from './model-capabilities'
 import { ModelCostEstimate } from './model-cost-estimate'
+import { ModelEndpointsCard } from './model-endpoints-card'
 import { ModelPriceMatrix } from './model-price-matrix'
 import {
   formatModifierMultiplier,
@@ -136,8 +137,7 @@ export function ModelDetailPage({ modelName }: { modelName: string }) {
                                     className='gap-1 bg-emerald-600 text-white hover:bg-emerald-600'
                                   >
                                     <Sparkles className='size-3' />
-                                    {mod.name} ·{' '}
-                                    {formatModifierMultiplier(mod)}
+                                    {mod.name} · {formatModifierMultiplier(mod)}
                                   </Badge>
                                 ))}
                               </div>
@@ -174,6 +174,12 @@ export function ModelDetailPage({ modelName }: { modelName: string }) {
                   currencies={currencies}
                 />
               </div>
+
+              <ModelEndpointsCard
+                modelPublicId={model.public_id}
+                currency={workspace.currency}
+                enabled={!workspace.loading}
+              />
 
               <SectionCard title='SDK 快速接入代码'>
                 <SdkExamples tabs={sdkTabs} />
