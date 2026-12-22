@@ -34,6 +34,22 @@
 - 业务计算、筛选、金额解析和状态转换保持独立、可测试；页面组件负责装配，基础组件保持通用。
 - 不为局部问题新增框架、重复实现或平行架构；涉及公共导出、目录结构和组件边界的调整，必须同步更新引用、架构检查、测试和相关文档。
 
+## `packages/ai` 边界规范
+
+`@gateway/ai` 是最底层、零内部依赖（禁止依赖任何 `@gateway/*`）的纯协议与声明式适配引擎，约束由 [architecture.test.ts](tests/unit/architecture.test.ts) 强制检查：
+
+- **必须写在 `packages/ai`**：
+  - `src/values/`：协议、操作、维度、能力枚举与 `ModelError`。
+  - `src/protocol/`：Chat / Responses / Messages / Gemini 双向编解码、SSE/流式重组、工具桥接、思维链映射、`strict`/`compat` 兼容策略、用量数量抽取、协议级文本遍历替换钩子与 Playground 客户端（`@gateway/ai/playground`）。所有协议事件名与协议体字段只允许出现在此处，严禁散落到 `apps/*`。
+  - `src/provider/`、`binding.ts`、`plan.ts`、`metering.ts`：通用 `DeclarativeProviderConfig` 执行引擎、URL/变换/错误规则、出站请求计划（`prepareUpstreamRequest`）与输入/输出计量信号（只算“量”，不算“钱”）。
+- **禁止写在 `packages/ai`（及正确位置）**：
+  - 具体厂商名、模型名、上游域名（如 `deepseek`/`minimax`/`gpt-*`/`claude-*`/`api.openai.com`）→ `packages/providers/src/presets/`。
+  - 价格、汇率、金额（atoms）、钱包与账本 → `packages/kernel`、`packages/billing`。
+  - 真实凭据签名、网络发包与 SSRF 防护 → `apps/gateway/src/inference/ai.ts`、`packages/runtime`。
+  - PII 脱敏规则、审核 Webhook、探活/余额/价格同步/异步轮询 → `packages/providers`。
+  - 路由默认策略、选路、熔断、鉴权、DB/Redis 与业务 DTO → `apps/gateway`、`apps/console-api`、`packages/db`、`packages/contracts`。
+- **导出与引用约束**：仅暴露 `.`、`./values`、`./playground` 三个入口，禁止 `export *`，每个导出必须有生产消费者；仅 `apps/gateway` 与 `packages/providers` 可引完整 `@gateway/ai`，`console-api`/双前端限 `@gateway/ai/{values,playground}`，`worker`/其他包限 `@gateway/ai/values`。
+
 ## 事实来源
 
 - 当前代码、测试、`package.json` 和工具配置用于核实当前行为；现有测试可能存在缺口或错误，不能自动作为目标行为的依据。
