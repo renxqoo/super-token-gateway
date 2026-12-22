@@ -89,8 +89,107 @@ export type FormulaRecipe = {
   readonly label: string
   readonly description: string
   readonly expr: string
+  readonly recommendedOperation?: PricingOperation
   readonly asyncCalibrate?: boolean
   readonly customExtractors?: readonly Omit<CustomExtractorRow, 'id'>[]
+}
+
+export const GUARDRAIL_CHECK_LABELS: Readonly<Record<string, string>> = {
+  compile: '语法编译',
+  non_negative: '非负校验',
+  reserve_soundness: '预扣覆盖',
+  reserve_coverage: '预扣覆盖',
+  output_monotonicity: '输出单调性',
+  margin_positive: '正毛利校验',
+  margin: '毛利校验',
+}
+
+export function guardrailCheckLabel(id: string): string {
+  return GUARDRAIL_CHECK_LABELS[id] ?? id
+}
+
+export function perTokenToPerMillionString(raw: string | null): string | null {
+  if (!raw) return null
+  const num = Number(raw)
+  if (!Number.isFinite(num)) return null
+  const perM = num * 1_000_000
+  if (perM === 0) return '0'
+  return perM.toFixed(6).replace(/0+$/, '').replace(/\.$/, '')
+}
+
+export function detectFormulaOperationMismatch(
+  expr: string,
+  operation: PricingOperation
+): { expected: PricingOperation; label: string; reason: string } | null {
+  const mod = operationModality(operation)
+  if (/\bvideo_(?:seconds|ms)\b/.test(expr) && mod !== 'video') {
+    return {
+      expected: 'videos',
+      label: '视频生成 (videos)',
+      reason:
+        '公式引用了视频时长变量，但当前适用操作为非视频类型，试算样本将无法覆盖视频参数。',
+    }
+  }
+  if (
+    (/\bmegapixels\b/.test(expr) || /\bimages\b/.test(expr)) &&
+    mod !== 'image'
+  ) {
+    return {
+      expected: 'images',
+      label: '图片生成 (images)',
+      reason:
+        '公式引用了图片/像素变量，但当前适用操作为非图片类型，试算样本将无法覆盖尺寸与画质参数。',
+    }
+  }
+  if (/\b(?:audio_seconds|audio_ms|music_ms)\b/.test(expr) && mod !== 'audio') {
+    return {
+      expected: 'speech',
+      label: '语音合成 (speech)',
+      reason:
+        '公式引用了音频时长变量，建议将适用操作切换为音频类型以匹配试算样本。',
+    }
+  }
+  return null
+}
+
+export function hasSimpleFormRates(input: {
+  operation: PricingOperation
+  textFields: SimpleTextFieldsLike
+  extraRates: readonly ExtraRateRow[]
+  cliffEnabled: boolean
+  imageBaseRate: string
+  imageInputTokenRate: string
+  imageOutputTokenRate: string
+  imageMatrix: readonly ImageMatrixRow[]
+  mediaBaseRate: string
+  mediaMatrix: readonly MediaMatrixRow[]
+}): boolean {
+  const mod = operationModality(input.operation)
+  if (mod === 'text') {
+    const tf = input.textFields
+    return Boolean(
+      tf.textInput.trim() ||
+      tf.textOutput.trim() ||
+      tf.textCacheRead.trim() ||
+      tf.textCacheWrite5m.trim() ||
+      tf.textCacheWrite1h.trim() ||
+      tf.textReasoning.trim() ||
+      tf.searchUnitRate.trim() ||
+      input.cliffEnabled ||
+      input.extraRates.some((r) => r.rate.trim())
+    )
+  }
+  if (mod === 'image') {
+    return Boolean(
+      input.imageBaseRate.trim() ||
+      input.imageInputTokenRate.trim() ||
+      input.imageOutputTokenRate.trim() ||
+      input.imageMatrix.some((r) => r.rate.trim())
+    )
+  }
+  return Boolean(
+    input.mediaBaseRate.trim() || input.mediaMatrix.some((r) => r.rate.trim())
+  )
 }
 
 export const FORMULA_RECIPES: readonly FormulaRecipe[] = [
@@ -98,30 +197,35 @@ export const FORMULA_RECIPES: readonly FormulaRecipe[] = [
     id: 'text_cache',
     label: '文本 + 缓存',
     description: '标准 Token 线性计费含缓存读取折扣',
+    recommendedOperation: '*',
     expr: 'input_cost = input_tokens / 1e6 * 2.0;\noutput_cost = output_tokens / 1e6 * 8.0;\ncache_cost = cached_input_tokens / 1e6 * 0.5;\ninput_cost + output_cost + cache_cost',
   },
   {
     id: 'long_context',
     label: '长上下文跳档',
     description: '超 128K 输入 Token 全量切入高档单价',
+    recommendedOperation: '*',
     expr: 'in_rate = tier(input_tokens, 0: 1.5, 128000: 3.0);\nout_rate = tier(input_tokens, 0: 6.0, 128000: 12.0);\ninput_tokens / 1e6 * in_rate + output_tokens / 1e6 * out_rate',
   },
   {
     id: 'base_overage',
     label: '起步价 + 超额',
     description: '固定调用费叠加超额 Token 用量',
+    recommendedOperation: '*',
     expr: 'base_fee = 0.002;\noverage = max(0, input_tokens - 1000) / 1e6 * 2.0 + output_tokens / 1e6 * 8.0;\nbase_fee + overage',
   },
   {
     id: 'image_mp',
     label: '像素面积计费',
     description: '按向上取整百万像素与画质计算单图费用',
+    recommendedOperation: 'images',
     expr: 'mp = ceil(max(1, megapixels));\nunit = if(attrs.quality == "hd", 0.08, 0.04);\nmp * max(1, images) * unit',
   },
   {
     id: 'video_spec',
     label: '视频规格复合',
     description: '按秒数、分辨率与是否带音频复合计价，支持完成后按实校准',
+    recommendedOperation: 'videos',
     expr: 'bill_sec = max(5, ceil(video_seconds));\nbase = if(attrs.resolution == "1080p", 0.15, 0.08);\naudio_mul = if(attrs.has_audio == true, 1.5, 1.0);\nbill_sec * base * audio_mul',
     asyncCalibrate: true,
   },
@@ -129,6 +233,7 @@ export const FORMULA_RECIPES: readonly FormulaRecipe[] = [
     id: 'custom_compute',
     label: '自定义响应指标',
     description: '提取上游响应字段并设定安全预扣上限',
+    recommendedOperation: '*',
     expr: 'compute_fee = custom.compute_seconds * 0.05;\ntoken_fee = input_tokens / 1e6 * 1.0 + output_tokens / 1e6 * 4.0;\ncompute_fee + token_fee',
     customExtractors: [
       {

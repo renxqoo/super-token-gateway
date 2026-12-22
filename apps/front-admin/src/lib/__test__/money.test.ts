@@ -106,6 +106,8 @@ describe('dynamic multi-currency money formatting', () => {
     expect(parseFiatToCents('0')).toBeNull()
     expect(parseFiatToCents('1.234')).toBeNull()
     expect(formatPerMillionRate('0.15', 'USD')).toBe('$0.15 / 1M')
+    expect(formatPerMillionRate('0.3', 'USD')).toBe('$0.30 / 1M')
+    expect(formatPerMillionRate('0.006', 'USD')).toBe('$0.006 / 1M')
     expect(formatPerMillionRate('2', 'CNY')).toBe('¥2.00 / 1M')
     expect(formatPerMillionRate('1/3', 'USD')).toBe('$0.3333 / 1M')
     expect(formatPerMillionRate('250', 'POINTS')).toBe('250.00 pts / 1M')

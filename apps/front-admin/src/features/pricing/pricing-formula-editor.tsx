@@ -1,8 +1,17 @@
 import { useState } from 'react'
 import { type PricingSide } from '@gateway/kernel'
-import { ChevronDown, Plus, Sparkles, Trash2 } from 'lucide-react'
+import {
+  AlertTriangle,
+  ChevronDown,
+  Plus,
+  Sparkles,
+  Trash2,
+} from 'lucide-react'
+import { toast } from 'sonner'
 import { type PricingOperation } from '@/api/pricing'
 import { type CurrencyRegistry } from '@/lib/money'
+import { operationLabel, operationModality } from '@/lib/pricing'
+import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import {
   Collapsible,
@@ -22,6 +31,7 @@ import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
 import {
   buildFormulaSpecFromForm,
+  detectFormulaOperationMismatch,
   FORMULA_RECIPES,
   FORMULA_VARIABLE_GROUPS,
   nextFormulaRowId,
@@ -39,6 +49,7 @@ type Props = {
   registry: CurrencyRegistry
   state: FormulaFormState
   onChange: (patch: Partial<FormulaFormState>) => void
+  onOperationChange: (operation: PricingOperation) => void
 }
 
 export function PricingFormulaEditor({
@@ -50,6 +61,7 @@ export function PricingFormulaEditor({
   registry,
   state,
   onChange,
+  onOperationChange,
 }: Props) {
   const [varsOpen, setVarsOpen] = useState(false)
   const [extrasOpen, setExtrasOpen] = useState(() =>
@@ -93,8 +105,10 @@ export function PricingFormulaEditor({
     state.customExtractors,
   ])
 
+  const opMismatch = detectFormulaOperationMismatch(state.expr, operation)
+
   return (
-    <div className='space-y-4'>
+    <div className='min-w-0 space-y-4'>
       <div className='space-y-3 rounded-md border p-3'>
         <div className='space-y-1.5'>
           <div className='flex items-center gap-1.5 text-xs font-semibold'>
@@ -110,7 +124,7 @@ export function PricingFormulaEditor({
                 variant='outline'
                 className='h-7 px-2.5 text-xs'
                 title={recipe.description}
-                onClick={() =>
+                onClick={() => {
                   onChange({
                     expr: recipe.expr,
                     asyncCalibrate: Boolean(recipe.asyncCalibrate),
@@ -125,13 +139,43 @@ export function PricingFormulaEditor({
                         }
                       : {}),
                   })
-                }
+                  if (recipe.recommendedOperation) {
+                    const recMod = operationModality(
+                      recipe.recommendedOperation
+                    )
+                    const curMod = operationModality(operation)
+                    if (recMod !== curMod) {
+                      onOperationChange(recipe.recommendedOperation)
+                      toast.info(
+                        `已自动将适用操作切换为「${operationLabel(recipe.recommendedOperation)}」以匹配模板`
+                      )
+                    }
+                  }
+                }}
               >
                 {recipe.label}
               </Button>
             ))}
           </div>
         </div>
+
+        {opMismatch && (
+          <Alert className='border-amber-500/40 bg-amber-500/10'>
+            <AlertTriangle className='size-4 text-amber-600' />
+            <AlertDescription className='flex flex-wrap items-center justify-between gap-2 text-xs'>
+              <span>{opMismatch.reason}</span>
+              <Button
+                type='button'
+                size='sm'
+                variant='outline'
+                className='h-7 shrink-0 px-2.5 text-xs'
+                onClick={() => onOperationChange(opMismatch.expected)}
+              >
+                切换为 {opMismatch.label}
+              </Button>
+            </AlertDescription>
+          </Alert>
+        )}
 
         <div className='grid gap-1.5'>
           <Label htmlFor='pv-formula-expr'>

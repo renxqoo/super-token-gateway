@@ -24,13 +24,13 @@ export function PricingPage() {
         },
         {
           value: 'overrides',
-          label: '客户覆盖与试算器',
-          content: (
-            <div className='space-y-6'>
-              <PricingSimulatorPanel />
-              <PricingOverridesPanel />
-            </div>
-          ),
+          label: '客户专属覆盖',
+          content: <PricingOverridesPanel />,
+        },
+        {
+          value: 'simulator',
+          label: '实时价格试算',
+          content: <PricingSimulatorPanel />,
         },
         {
           value: 'sync',

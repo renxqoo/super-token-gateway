@@ -2,7 +2,7 @@ import { useMemo, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { catalogApi, pricingApi } from '@/api'
 import { type PricingSide } from '@gateway/kernel'
-import { Copy, Plus } from 'lucide-react'
+import { Copy, Eye, Plus } from 'lucide-react'
 import { type PriceVersionView, type PricingOperation } from '@/api/pricing'
 import { formatDateTime } from '@/lib/datetime'
 import { formatCurrencyAtoms } from '@/lib/money'
@@ -33,7 +33,32 @@ import {
 } from '@/components/ui/table'
 import { StatusBadge } from '@/components/display/status-badge'
 import { QueryContent } from '@/components/page/query-content'
+import { PricingFormulaDetailDialog } from './pricing-formula-detail-dialog'
 import { PricingVersionDialog } from './pricing-version-dialog'
+
+function estimateSameCurrencyMarginPct(
+  customer: PriceVersionView,
+  supplier: PriceVersionView | undefined
+): number | null {
+  if (!supplier || customer.currency !== supplier.currency) return null
+  const cIn = customer.rates.input_tokens
+  const sIn = supplier.rates.input_tokens
+  const cOut = customer.rates.output_tokens
+  const sOut = supplier.rates.output_tokens
+  if (!cIn || !sIn || !cOut || !sOut) return null
+  const toVal = (r: { numerator: string; denominator: string }) =>
+    Number(r.numerator) / Number(r.denominator)
+  const custSample = toVal(cIn) * 4 + toVal(cOut)
+  const supSample = toVal(sIn) * 4 + toVal(sOut)
+  if (
+    !Number.isFinite(custSample) ||
+    !Number.isFinite(supSample) ||
+    custSample <= 0
+  ) {
+    return null
+  }
+  return ((custSample - supSample) / custSample) * 100
+}
 
 export function PricingVersionsPanel() {
   const { currencies, registry } = useCurrencies()
@@ -49,6 +74,8 @@ export function PricingVersionsPanel() {
   const [cloningVersion, setCloningVersion] = useState<PriceVersionView | null>(
     null
   )
+  const [inspectingVersion, setInspectingVersion] =
+    useState<PriceVersionView | null>(null)
 
   const modelsQuery = useQuery({
     queryKey: ['admin-models'],
@@ -84,6 +111,19 @@ export function PricingVersionsPanel() {
     () => new Map(models.map((item) => [item.id, item])),
     [models]
   )
+  const versions = useMemo(
+    () => versionsQuery.data?.items ?? [],
+    [versionsQuery.data?.items]
+  )
+  const supplierByKey = useMemo(() => {
+    const map = new Map<string, PriceVersionView>()
+    for (const item of versions) {
+      if (item.side !== 'SUPPLIER') continue
+      const key = `${item.model_id ?? '*'}|${item.operation}|${item.currency}`
+      if (!map.has(key)) map.set(key, item)
+    }
+    return map
+  }, [versions])
 
   return (
     <div className='space-y-4'>
@@ -212,6 +252,18 @@ export function PricingVersionsPanel() {
                     const hasBounds =
                       entry.pricing_spec.min_charge_atoms !== undefined ||
                       entry.pricing_spec.max_charge_atoms !== undefined
+                    const marginPct =
+                      entry.side === 'CUSTOMER'
+                        ? estimateSameCurrencyMarginPct(
+                            entry,
+                            supplierByKey.get(
+                              `${entry.model_id ?? '*'}|${entry.operation}|${entry.currency}`
+                            ) ??
+                              supplierByKey.get(
+                                `${entry.model_id ?? '*'}|*|${entry.currency}`
+                              )
+                          )
+                        : null
                     return (
                       <TableRow key={entry.id}>
                         <TableCell>
@@ -248,6 +300,20 @@ export function PricingVersionsPanel() {
                             {entry.pricing_spec.formula?.async_calibrate && (
                               <Badge variant='outline' className='text-[10px]'>
                                 异步校准
+                              </Badge>
+                            )}
+                            {marginPct !== null && (
+                              <Badge
+                                variant={
+                                  marginPct < 0 ? 'destructive' : 'outline'
+                                }
+                                className='font-mono text-[10px]'
+                                title='按 4:1 输入输出比例估算的同币种参考毛利率'
+                              >
+                                参考毛利{' '}
+                                {marginPct > 0
+                                  ? `+${marginPct.toFixed(1)}%`
+                                  : `${marginPct.toFixed(1)}%`}
                               </Badge>
                             )}
                           </div>
@@ -315,17 +381,29 @@ export function PricingVersionsPanel() {
                           </div>
                         </TableCell>
                         <TableCell className='text-right'>
-                          <Button
-                            type='button'
-                            size='sm'
-                            variant='outline'
-                            onClick={() => {
-                              setCloningVersion(entry)
-                              setDialogOpen(true)
-                            }}
-                          >
-                            <Copy className='size-3.5' /> 复制新建
-                          </Button>
+                          <div className='flex justify-end gap-1.5'>
+                            {entry.pricing_spec.formula && (
+                              <Button
+                                type='button'
+                                size='sm'
+                                variant='ghost'
+                                onClick={() => setInspectingVersion(entry)}
+                              >
+                                <Eye className='size-3.5' /> 查看公式
+                              </Button>
+                            )}
+                            <Button
+                              type='button'
+                              size='sm'
+                              variant='outline'
+                              onClick={() => {
+                                setCloningVersion(entry)
+                                setDialogOpen(true)
+                              }}
+                            >
+                              <Copy className='size-3.5' /> 复制新建
+                            </Button>
+                          </div>
                         </TableCell>
                       </TableRow>
                     )
@@ -344,8 +422,25 @@ export function PricingVersionsPanel() {
           onClose={() => setDialogOpen(false)}
           models={models}
           initialVersion={cloningVersion}
+          existingVersions={versions}
         />
       )}
+
+      <PricingFormulaDetailDialog
+        version={inspectingVersion}
+        modelPublicId={
+          inspectingVersion?.model_id
+            ? (modelMap.get(inspectingVersion.model_id)?.public_id ??
+              inspectingVersion.model_id)
+            : '全局通配 (*)'
+        }
+        registry={registry}
+        onClose={() => setInspectingVersion(null)}
+        onClone={(ver) => {
+          setCloningVersion(ver)
+          setDialogOpen(true)
+        }}
+      />
     </div>
   )
 }

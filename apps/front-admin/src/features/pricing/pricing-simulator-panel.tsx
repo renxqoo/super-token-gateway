@@ -1,30 +1,28 @@
 import { useMemo, useState } from 'react'
 import { useMutation, useQuery } from '@tanstack/react-query'
+import { catalogApi, channelsApi, opsApi, pricingApi } from '@/api'
 import { type AttrValue, type Operation, type Usage } from '@gateway/ai/values'
 import { type ExecutionMode } from '@gateway/kernel'
-import { catalogApi, channelsApi, opsApi, pricingApi } from '@/api'
-import { AlertTriangle, Calculator, Clock, Play } from 'lucide-react'
+import { ChevronDown, Clock, Play } from 'lucide-react'
 import {
   type SimulatePricingInput,
   type SimulatePricingResponse,
 } from '@/api/pricing'
 import { describeError } from '@/lib/api-error'
-import { formatDateTime } from '@/lib/datetime'
-import {
-  formatCurrencyAtoms,
-  formatCurrencyOptionLabel,
-} from '@/lib/money'
+import { formatCurrencyOptionLabel } from '@/lib/money'
 import {
   buildBeijingPresetIso,
-  dimensionLabel,
-  formatRationalDisplay,
   operationModality,
   SIMULATOR_OPERATIONS,
 } from '@/lib/pricing'
 import { useCurrencies } from '@/hooks/use-currencies'
-import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
-import { Badge } from '@/components/ui/badge'
+import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
+import {
+  Collapsible,
+  CollapsibleContent,
+  CollapsibleTrigger,
+} from '@/components/ui/collapsible'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import {
@@ -34,25 +32,23 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select'
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from '@/components/ui/table'
-import { StatCard } from '@/components/display/stat-card'
-import { StatusBadge } from '@/components/display/status-badge'
 import { SectionCard } from '@/components/page/section-card'
+import { PricingSimulatorResultCard } from './pricing-simulator-result-card'
 
 const NONE_VALUE = '__none__'
 
-function ceilAtomsFromRational(numStr: string, denStr: string): string {
-  const num = BigInt(numStr)
-  const den = BigInt(denStr)
-  if (num <= 0n || den <= 0n) return '0'
-  return ((num + den - 1n) / den).toString()
+function parseKeyValueMetrics(raw: string): Record<string, string> | undefined {
+  const out: Record<string, string> = {}
+  for (const segment of raw.split(/[\n,;]+/)) {
+    const trimmed = segment.trim()
+    if (!trimmed) continue
+    const eq = trimmed.indexOf('=')
+    if (eq <= 0) continue
+    const k = trimmed.slice(0, eq).trim()
+    const v = trimmed.slice(eq + 1).trim()
+    if (k && v) out[k] = v
+  }
+  return Object.keys(out).length > 0 ? out : undefined
 }
 
 export function PricingSimulatorPanel() {
@@ -107,6 +103,9 @@ export function PricingSimulatorPanel() {
   const [attrHasAudio, setAttrHasAudio] = useState<'any' | 'true' | 'false'>(
     'true'
   )
+  const [formulaExtrasOpen, setFormulaExtrasOpen] = useState(false)
+  const [reqMetricsText, setReqMetricsText] = useState('')
+  const [customMetricsText, setCustomMetricsText] = useState('')
 
   const [result, setResult] = useState<SimulatePricingResponse | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -120,8 +119,7 @@ export function PricingSimulatorPanel() {
       const usage: Usage = {}
       const attrs: Record<string, AttrValue> = {}
       let durationSeconds:
-        | { audio_seconds?: string; video_seconds?: string }
-        | undefined
+        { audio_seconds?: string; video_seconds?: string } | undefined
 
       if (modality === 'text') {
         if (inputTokens.trim()) usage.input_tokens = inputTokens.trim()
@@ -152,6 +150,8 @@ export function PricingSimulatorPanel() {
         }
       }
 
+      const requestMetrics = parseKeyValueMetrics(reqMetricsText)
+      const customMetrics = parseKeyValueMetrics(customMetricsText)
       const payload: SimulatePricingInput = {
         model: effectiveModel,
         operation,
@@ -166,6 +166,8 @@ export function PricingSimulatorPanel() {
           ? { input_characters: characters.trim() }
           : {}),
         ...(durationSeconds ? { duration_seconds: durationSeconds } : {}),
+        ...(requestMetrics ? { request_metrics: requestMetrics } : {}),
+        ...(customMetrics ? { custom_metrics: customMetrics } : {}),
       }
       return pricingApi.simulatePricing(payload)
     },
@@ -195,10 +197,7 @@ export function PricingSimulatorPanel() {
         <div className='grid gap-3 sm:grid-cols-2 lg:grid-cols-4'>
           <div className='grid gap-1.5'>
             <Label htmlFor='sim-model'>试算模型</Label>
-            <Select
-              value={effectiveModel}
-              onValueChange={setModelPublicId}
-            >
+            <Select value={effectiveModel} onValueChange={setModelPublicId}>
               <SelectTrigger id='sim-model'>
                 <SelectValue placeholder='选择模型' />
               </SelectTrigger>
@@ -491,6 +490,54 @@ export function PricingSimulatorPanel() {
           )}
         </div>
 
+        <Collapsible
+          open={formulaExtrasOpen}
+          onOpenChange={setFormulaExtrasOpen}
+        >
+          <CollapsibleTrigger asChild>
+            <Button
+              type='button'
+              size='sm'
+              variant='ghost'
+              className='h-7 px-2 text-xs text-muted-foreground'
+            >
+              <span>
+                公式扩展参数（可选：request_metrics 如
+                megapixels/steps、custom.*）
+              </span>
+              <ChevronDown
+                className={`ml-1 size-3.5 transition-transform ${formulaExtrasOpen ? 'rotate-180' : ''}`}
+              />
+            </Button>
+          </CollapsibleTrigger>
+          <CollapsibleContent className='mt-2 grid gap-3 rounded-md border bg-muted/20 p-3 sm:grid-cols-2'>
+            <div className='grid gap-1'>
+              <Label htmlFor='sim-req-metrics' className='text-xs'>
+                请求指标（key=value 逗号分隔）
+              </Label>
+              <Input
+                id='sim-req-metrics'
+                className='font-mono text-xs'
+                value={reqMetricsText}
+                onChange={(e) => setReqMetricsText(e.target.value)}
+                placeholder='例如 megapixels=2, steps=25'
+              />
+            </div>
+            <div className='grid gap-1'>
+              <Label htmlFor='sim-custom-metrics' className='text-xs'>
+                自定义提取指标（custom.*，key=value 逗号分隔）
+              </Label>
+              <Input
+                id='sim-custom-metrics'
+                className='font-mono text-xs'
+                value={customMetricsText}
+                onChange={(e) => setCustomMetricsText(e.target.value)}
+                placeholder='例如 compute_seconds=4, priority_weight=2'
+              />
+            </div>
+          </CollapsibleContent>
+        </Collapsible>
+
         <div className='flex justify-end'>
           <Button type='submit' disabled={mutation.isPending}>
             <Play className='size-4' />
@@ -506,200 +553,7 @@ export function PricingSimulatorPanel() {
       )}
 
       {result && (
-        <div className='space-y-4 border-t pt-4'>
-          <div className='flex flex-wrap items-center justify-between gap-2'>
-            <div className='flex items-center gap-2 text-sm font-semibold'>
-              <Calculator className='size-4 text-primary' />
-              <span>试算结果</span>
-              <span className='font-mono text-xs font-normal text-muted-foreground'>
-                计费时间：{formatDateTime(result.rated_at, true)}
-              </span>
-            </div>
-            {result.margin?.is_negative_margin && (
-              <Badge variant='destructive' className='gap-1'>
-                <AlertTriangle className='size-3.5' /> 负毛利警告
-              </Badge>
-            )}
-          </div>
-
-          <div className='grid gap-3 sm:grid-cols-2 lg:grid-cols-4'>
-            <StatCard
-              label={`客户应收（${result.customer.currency}）`}
-              value={formatCurrencyAtoms(
-                result.customer.total_atoms,
-                result.customer.currency,
-                { registry }
-              )}
-              hint={
-                result.customer.reservation_atoms
-                  ? `预扣估算：${formatCurrencyAtoms(result.customer.reservation_atoms, result.customer.currency, { registry })}`
-                  : `基础价卡币种：${result.customer.base_currency}`
-              }
-            />
-            <StatCard
-              label={`上游成本（${result.supplier?.currency ?? '未配置'}）`}
-              value={
-                result.supplier
-                  ? formatCurrencyAtoms(
-                      result.supplier.total_atoms,
-                      result.supplier.currency,
-                      { registry }
-                    )
-                  : '未匹配上游价卡'
-              }
-              hint={
-                result.margin?.supplier_usd_atoms &&
-                result.supplier?.currency !== 'USD'
-                  ? `折合 USD：${formatCurrencyAtoms(result.margin.supplier_usd_atoms, 'USD', { registry })}`
-                  : result.supplier
-                    ? `基础价卡币种：${result.supplier.base_currency}`
-                    : undefined
-              }
-            />
-            <StatCard
-              label='预计毛利 / 毛利率'
-              value={
-                result.margin?.gross_margin_atoms ? (
-                  <span
-                    className={
-                      result.margin.is_negative_margin
-                        ? 'text-destructive'
-                        : undefined
-                    }
-                  >
-                    {formatCurrencyAtoms(
-                      result.margin.gross_margin_atoms,
-                      result.margin.customer_currency,
-                      { showSign: true, registry }
-                    )}
-                  </span>
-                ) : (
-                  '不可比较'
-                )
-              }
-              hint={
-                result.margin?.margin_bps
-                  ? `毛利率 ${(Number(result.margin.margin_bps) / 100).toFixed(2)}%`
-                  : (result.margin?.reason ?? '缺少可比汇率或上游价卡')
-              }
-            />
-            <StatCard
-              label='综合调价倍率'
-              value={(() => {
-                const m = formatRationalDisplay(
-                  result.customer.combined_multiplier.numerator,
-                  result.customer.combined_multiplier.denominator
-                )
-                return `${m.decimal}x`
-              })()}
-              hint={
-                result.customer.fx_rate
-                  ? `FX 汇率：${formatRationalDisplay(result.customer.fx_rate.numerator, result.customer.fx_rate.denominator).decimal}`
-                  : '同币种直算（无 FX 折算）'
-              }
-            />
-          </div>
-
-          {result.margin?.is_negative_margin && (
-            <Alert variant='destructive'>
-              <AlertTriangle className='size-4' />
-              <AlertTitle>负毛利告警</AlertTitle>
-              <AlertDescription className='text-xs'>
-                当前条件下客户应收低于上游成本，每笔调用将产生亏损；请检查峰谷折扣、客户覆盖或基础价卡。
-              </AlertDescription>
-            </Alert>
-          )}
-
-          <div className='space-y-2'>
-            <p className='text-xs font-semibold'>
-              命中调价规则（Applied Modifiers）
-            </p>
-            {result.customer.applied_modifiers.length === 0 ? (
-              <p className='text-xs text-muted-foreground'>
-                客户侧未命中峰谷或定向调价规则，按标准价卡 1.0x 计费。
-              </p>
-            ) : (
-              <div className='flex flex-wrap gap-2'>
-                {result.customer.applied_modifiers.map((mod) => (
-                  <div
-                    key={mod.id}
-                    className='flex items-center gap-1.5 rounded-md border bg-muted/30 px-2.5 py-1.5 text-xs'
-                  >
-                    <StatusBadge domain='modifierLayer' value={mod.layer} />
-                    <span className='font-medium'>{mod.name ?? mod.id}</span>
-                    {mod.multiplier && (
-                      <Badge variant='secondary' className='font-mono text-[11px]'>
-                        {
-                          formatRationalDisplay(
-                            mod.multiplier.numerator,
-                            mod.multiplier.denominator
-                          ).decimal
-                        }
-                        x
-                      </Badge>
-                    )}
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
-
-          <div className='space-y-2'>
-            <p className='text-xs font-semibold'>
-              逐维度费用明细（客户侧 · {result.customer.currency}）
-            </p>
-            {result.customer.components.length === 0 ? (
-              <p className='text-xs text-muted-foreground'>无计费明细项。</p>
-            ) : (
-              <div className='overflow-x-auto rounded-md border'>
-                <Table>
-                  <TableHeader>
-                    <TableRow>
-                      <TableHead>计费维度</TableHead>
-                      <TableHead>计价曲线</TableHead>
-                      <TableHead>原始用量</TableHead>
-                      <TableHead>量化后用量</TableHead>
-                      <TableHead className='text-right'>费用贡献</TableHead>
-                    </TableRow>
-                  </TableHeader>
-                  <TableBody>
-                    {result.customer.components.map((comp, idx) => (
-                      <TableRow key={`${comp.dimension}-${idx}`}>
-                        <TableCell className='text-xs font-medium'>
-                          {dimensionLabel(comp.dimension)}
-                          <span className='ml-1.5 font-mono text-[11px] text-muted-foreground'>
-                            ({comp.dimension})
-                          </span>
-                        </TableCell>
-                        <TableCell>
-                          <Badge variant='outline' className='font-mono text-[10px]'>
-                            {comp.curve}
-                          </Badge>
-                        </TableCell>
-                        <TableCell className='font-mono text-xs tabular-nums'>
-                          {comp.raw_quantity}
-                        </TableCell>
-                        <TableCell className='font-mono text-xs tabular-nums'>
-                          {comp.quantized_quantity}
-                        </TableCell>
-                        <TableCell className='text-right font-mono text-xs tabular-nums'>
-                          {formatCurrencyAtoms(
-                            ceilAtomsFromRational(
-                              comp.numerator,
-                              comp.denominator
-                            ),
-                            result.customer.currency,
-                            { registry }
-                          )}
-                        </TableCell>
-                      </TableRow>
-                    ))}
-                  </TableBody>
-                </Table>
-              </div>
-            )}
-          </div>
-        </div>
+        <PricingSimulatorResultCard result={result} registry={registry} />
       )}
     </SectionCard>
   )

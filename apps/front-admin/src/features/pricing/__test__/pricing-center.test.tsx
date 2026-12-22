@@ -170,7 +170,9 @@ describe('Multimodal Pricing Center, Negative Margin Confirmation, Modifiers & S
       .toBeDisabled()
 
     await userEvent.click(
-      screen.getByLabelText('我已知晓该定价低于上游成本（负毛利），仍需强制发布')
+      screen.getByLabelText(
+        '我已知晓该定价低于上游成本（负毛利），仍需强制发布'
+      )
     )
     await userEvent.click(
       screen.getByRole('button', { name: '确认负毛利并强制发布' })
@@ -182,7 +184,7 @@ describe('Multimodal Pricing Center, Negative Margin Confirmation, Modifiers & S
     expect(reqs[0]?.body).not.toHaveProperty('allow_negative_margin')
     expect(reqs[1]?.body).toMatchObject({
       model_id: MODEL_ID,
-      operation: 'chat',
+      operation: '*',
       side: 'CUSTOMER',
       currency: 'CNY',
       allow_negative_margin: true,
@@ -325,7 +327,7 @@ describe('Multimodal Pricing Center, Negative Margin Confirmation, Modifiers & S
       },
     }))
 
-    const { screen } = await renderApp('/pricing?tab=overrides')
+    const { screen } = await renderApp('/pricing?tab=simulator')
 
     await userEvent.click(
       screen.getByRole('button', { name: 'DeepSeek 闲时 02:00' })
@@ -335,7 +337,9 @@ describe('Multimodal Pricing Center, Negative Margin Confirmation, Modifiers & S
     await expect.element(screen.getByText('负毛利警告')).toBeVisible()
     await expect.element(screen.getByText('DeepSeek 闲时五折')).toBeVisible()
     await expect.element(screen.getByText('¥0.20')).toBeVisible()
-    await expect.element(screen.getByText('$0.04', { exact: true })).toBeVisible()
+    await expect
+      .element(screen.getByText('$0.04', { exact: true }))
+      .toBeVisible()
     await expect.element(screen.getByText('-¥0.09')).toBeVisible()
     await expect.element(screen.getByText('0.5x').first()).toBeVisible()
     await expect

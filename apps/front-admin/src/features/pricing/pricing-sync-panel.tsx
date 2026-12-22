@@ -13,7 +13,7 @@ import {
 } from '@/api/pricing'
 import { describeError } from '@/lib/api-error'
 import { formatDateTime } from '@/lib/datetime'
-import { formatBpsPercent, formatPerMillionRate } from '@/lib/money'
+import { formatPerMillionRate } from '@/lib/money'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -59,7 +59,7 @@ export function PricingSyncPanel() {
   const queryClient = useQueryClient()
   const [source, setSource] = useState<PricingSyncProvider>('openrouter')
   const [catalogUrl, setCatalogUrl] = useState('')
-  const [markupBps, setMarkupBps] = useState('2000')
+  const [markupPercent, setMarkupPercent] = useState('20')
   const [modelIdsText, setModelIdsText] = useState('')
   const [statusFilter, setStatusFilter] = useState<
     'all' | PricingSyncDiffStatus
@@ -72,11 +72,16 @@ export function PricingSyncPanel() {
     useState<PricingSyncApplyResponse | null>(null)
   const [error, setError] = useState<string | null>(null)
 
+  const computedBps = useMemo(() => {
+    const pct = Number(markupPercent)
+    if (!Number.isFinite(pct) || pct < 0 || pct > 10_000) return null
+    return Math.round(pct * 100)
+  }, [markupPercent])
+
   const previewMutation = useMutation({
     mutationFn: () => {
-      const bps = Number(markupBps)
-      if (!Number.isInteger(bps) || bps < 0 || bps > 1_000_000) {
-        throw new Error('加价倍率（bps）必须为 0–1,000,000 整数')
+      if (computedBps === null || computedBps > 1_000_000) {
+        throw new Error('客户加价百分比必须为 0–10000 之间的有效数字')
       }
       const modelIds = modelIdsText
         .split(',')
@@ -85,7 +90,7 @@ export function PricingSyncPanel() {
       return pricingApi.previewPricingSync({
         source,
         ...(catalogUrl.trim() ? { catalog_url: catalogUrl.trim() } : {}),
-        markup_bps: bps,
+        markup_bps: computedBps,
         ...(modelIds.length > 0 ? { model_ids: modelIds } : {}),
       })
     },
@@ -111,7 +116,6 @@ export function PricingSyncPanel() {
   const applyMutation = useMutation({
     mutationFn: () => {
       if (!preview) throw new Error('请先预览差异')
-      const bps = Number(markupBps)
       const entries = preview.items
         .filter((item) => isApplicable(item) && selectedIds.has(item.model_id!))
         .map((item) => ({
@@ -124,7 +128,7 @@ export function PricingSyncPanel() {
       }
       return pricingApi.applyPricingSync({
         source: preview.source,
-        markup_bps: Number.isInteger(bps) ? bps : 0,
+        markup_bps: computedBps ?? 0,
         entries,
       })
     },
@@ -135,7 +139,9 @@ export function PricingSyncPanel() {
       toast.success(
         `已原子更新 ${data.applied_count} 个模型（写入 ${totalVersions} 条价目版本）`
       )
-      void queryClient.invalidateQueries({ queryKey: ['admin-pricing-versions'] })
+      void queryClient.invalidateQueries({
+        queryKey: ['admin-pricing-versions'],
+      })
     },
     onError: (err) => setError(describeError(err).message),
   })
@@ -186,18 +192,17 @@ export function PricingSyncPanel() {
           </div>
           <div className='grid gap-1.5'>
             <Label htmlFor='ps-markup'>
-              客户加价（bps，当前{' '}
-              {Number.isFinite(Number(markupBps))
-                ? `+${formatBpsPercent(Number(markupBps))}`
-                : '—'}
-              ）
+              客户加价百分比（%
+              {computedBps !== null ? ` · = ${computedBps} bps` : ''}）
             </Label>
             <Input
               id='ps-markup'
               type='number'
-              value={markupBps}
-              onChange={(event) => setMarkupBps(event.target.value)}
-              placeholder='2000'
+              step='0.5'
+              min='0'
+              value={markupPercent}
+              onChange={(event) => setMarkupPercent(event.target.value)}
+              placeholder='20'
             />
           </div>
           <div className='grid gap-1.5'>
@@ -258,8 +263,7 @@ export function PricingSyncPanel() {
           <AlertTitle>社区定价已原子应用</AlertTitle>
           <AlertDescription>
             成功更新 {applyResult.applied_count} 个模型
-            {applyResult.price_versions &&
-            applyResult.price_versions.length > 0
+            {applyResult.price_versions && applyResult.price_versions.length > 0
               ? `（共写入 ${applyResult.price_versions.length} 条价目版本）`
               : ''}
             ，网关配置纪元已自动刷新。

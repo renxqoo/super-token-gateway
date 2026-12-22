@@ -203,6 +203,10 @@ export function formatCurrencyOptionLabel(meta: CurrencyMeta): string {
   return `${meta.code} (${meta.symbol}) · ${meta.name}`
 }
 
+export function formatCurrencyShortLabel(meta: CurrencyMeta): string {
+  return `${meta.code} (${meta.symbol})`
+}
+
 export function groupThousands(decimal: string): string {
   const negative = decimal.startsWith('-')
   const [integer, fraction] = (negative ? decimal.slice(1) : decimal).split('.')
@@ -281,8 +285,7 @@ export function decimalToAtoms(
   currency: SettlementCurrency,
   rule: AmountRule = {}
 ): string {
-  const decimals =
-    rule.decimals ?? currencyDecimalsFor(currency, rule.registry)
+  const decimals = rule.decimals ?? currencyDecimalsFor(currency, rule.registry)
   return parseDecimalToAtoms(value.trim(), {
     decimals,
     ...(rule.allowZero !== undefined ? { allowZero: rule.allowZero } : {}),
@@ -389,9 +392,18 @@ function formatRateMagnitude(value: number): string {
     )
   }
   if (value >= 0.01) {
-    return value.toFixed(4).replace(/0+$/, '').replace(/\.$/, '')
+    return value
+      .toFixed(4)
+      .replace(/0+$/, '')
+      .replace(/\.$/, '')
+      .replace(/\.(\d)$/, '.$10')
   }
-  return value.toPrecision(3)
+  const fixed = value.toFixed(6).replace(/0+$/, '').replace(/\.$/, '')
+  if (fixed !== '0') return fixed
+  return value
+    .toPrecision(3)
+    .replace(/(\.\d*?[1-9])0+$/, '$1')
+    .replace(/\.0+$/, '')
 }
 
 export function formatRateWithCurrency(

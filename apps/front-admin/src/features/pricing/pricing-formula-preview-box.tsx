@@ -10,7 +10,11 @@ import {
 } from 'lucide-react'
 import { type FormulaPreviewResult, type PricingOperation } from '@/api/pricing'
 import { describeError } from '@/lib/api-error'
-import { formatCurrencyAtoms, type CurrencyRegistry } from '@/lib/money'
+import {
+  formatCurrencyAtoms,
+  formatPerMillionRate,
+  type CurrencyRegistry,
+} from '@/lib/money'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -22,6 +26,10 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table'
+import {
+  guardrailCheckLabel,
+  perTokenToPerMillionString,
+} from './pricing-formula-helpers'
 import { WILDCARD_MODEL } from './pricing-version-payload'
 
 type Props = {
@@ -77,10 +85,20 @@ export function PricingFormulaPreviewBox({
     },
   })
 
+  const hasWarningCheck = Boolean(
+    activeResult?.valid && activeResult.checks.some((chk) => !chk.ok)
+  )
+  const promptPerM = activeResult
+    ? perTokenToPerMillionString(activeResult.display_rates.prompt)
+    : null
+  const completionPerM = activeResult
+    ? perTokenToPerMillionString(activeResult.display_rates.completion)
+    : null
+
   return (
-    <div className='space-y-3 rounded-md border bg-muted/20 p-3'>
+    <div className='min-w-0 space-y-3 rounded-md border bg-muted/20 p-3'>
       <div className='flex flex-wrap items-center justify-between gap-2'>
-        <div>
+        <div className='min-w-0 flex-1'>
           <p className='text-xs font-semibold'>
             公式试算与保存前护栏沙箱（Preview Sandbox）
           </p>
@@ -92,6 +110,7 @@ export function PricingFormulaPreviewBox({
           type='button'
           size='sm'
           variant='secondary'
+          className='shrink-0'
           disabled={mutation.isPending}
           onClick={() => mutation.mutate()}
         >
@@ -107,18 +126,34 @@ export function PricingFormulaPreviewBox({
       )}
 
       {activeResult && (
-        <div className='space-y-3'>
+        <div className='min-w-0 space-y-3'>
           <div className='flex flex-wrap items-center gap-1.5'>
             <Badge
-              variant={activeResult.valid ? 'default' : 'destructive'}
-              className='gap-1 text-[11px]'
+              variant={
+                !activeResult.valid
+                  ? 'destructive'
+                  : hasWarningCheck
+                    ? 'secondary'
+                    : 'default'
+              }
+              className={
+                hasWarningCheck
+                  ? 'gap-1 border-amber-500/40 bg-amber-500/15 text-[11px] text-amber-700 dark:text-amber-300'
+                  : 'gap-1 text-[11px]'
+              }
             >
-              {activeResult.valid ? (
-                <CheckCircle2 className='size-3' />
-              ) : (
+              {!activeResult.valid ? (
                 <XCircle className='size-3' />
+              ) : hasWarningCheck ? (
+                <AlertTriangle className='size-3' />
+              ) : (
+                <CheckCircle2 className='size-3' />
               )}
-              {activeResult.valid ? '护栏校验通过' : '护栏校验未通过'}
+              {!activeResult.valid
+                ? '护栏校验未通过'
+                : hasWarningCheck
+                  ? '护栏通过（存在负毛利告警）'
+                  : '护栏校验通过'}
             </Badge>
             {activeResult.checks.map((chk) => (
               <Badge
@@ -132,15 +167,23 @@ export function PricingFormulaPreviewBox({
                 ) : (
                   <AlertTriangle className='size-3' />
                 )}
-                {chk.id}
+                {guardrailCheckLabel(chk.id)}
               </Badge>
             ))}
-            {(activeResult.display_rates.prompt ||
-              activeResult.display_rates.completion) && (
-              <Badge variant='secondary' className='font-mono text-[11px]'>
-                /v1/models 展示价：输入{' '}
-                {activeResult.display_rates.prompt ?? '—'} / 输出{' '}
-                {activeResult.display_rates.completion ?? '—'}
+            {(promptPerM || completionPerM) && (
+              <Badge
+                variant='secondary'
+                className='font-mono text-[11px]'
+                title={`原始单 Token 口径：输入 ${activeResult.display_rates.prompt ?? '—'} / 输出 ${activeResult.display_rates.completion ?? '—'}`}
+              >
+                目录展示价：输入{' '}
+                {promptPerM
+                  ? formatPerMillionRate(promptPerM, currency, registry)
+                  : '—'}{' '}
+                · 输出{' '}
+                {completionPerM
+                  ? formatPerMillionRate(completionPerM, currency, registry)
+                  : '—'}
               </Badge>
             )}
           </div>
@@ -156,7 +199,7 @@ export function PricingFormulaPreviewBox({
           )}
 
           {activeResult.samples.length > 0 && (
-            <div className='overflow-x-auto rounded-md border bg-background'>
+            <div className='w-full overflow-x-auto rounded-md border bg-background'>
               <Table>
                 <TableHeader>
                   <TableRow>
@@ -171,7 +214,7 @@ export function PricingFormulaPreviewBox({
                       基准成本
                     </TableHead>
                     <TableHead className='text-right text-xs'>毛利</TableHead>
-                    <TableHead className='text-xs'>分项拆分</TableHead>
+                    <TableHead className='text-xs'>中间变量（参考）</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
@@ -181,20 +224,20 @@ export function PricingFormulaPreviewBox({
                       BigInt(sample.gross_margin_atoms) < 0n
                     return (
                       <TableRow key={`${sample.label}-${idx}`}>
-                        <TableCell className='text-xs font-medium'>
+                        <TableCell className='text-xs font-medium whitespace-nowrap'>
                           {sample.label}
                         </TableCell>
-                        <TableCell className='text-right font-mono text-xs tabular-nums'>
+                        <TableCell className='text-right font-mono text-xs whitespace-nowrap tabular-nums'>
                           {formatCurrencyAtoms(sample.actual_atoms, currency, {
                             registry,
                           })}
                         </TableCell>
-                        <TableCell className='text-right font-mono text-xs tabular-nums'>
+                        <TableCell className='text-right font-mono text-xs whitespace-nowrap tabular-nums'>
                           {formatCurrencyAtoms(sample.reserve_atoms, currency, {
                             registry,
                           })}
                         </TableCell>
-                        <TableCell className='text-right font-mono text-xs tabular-nums'>
+                        <TableCell className='text-right font-mono text-xs whitespace-nowrap tabular-nums'>
                           {sample.supplier_atoms !== null
                             ? formatCurrencyAtoms(
                                 sample.supplier_atoms,
@@ -204,7 +247,7 @@ export function PricingFormulaPreviewBox({
                             : '—'}
                         </TableCell>
                         <TableCell
-                          className={`text-right font-mono text-xs tabular-nums ${neg ? 'font-semibold text-destructive' : ''}`}
+                          className={`text-right font-mono text-xs whitespace-nowrap tabular-nums ${neg ? 'font-semibold text-destructive' : ''}`}
                         >
                           {sample.gross_margin_atoms !== null
                             ? formatCurrencyAtoms(
@@ -214,11 +257,11 @@ export function PricingFormulaPreviewBox({
                               )
                             : '—'}
                         </TableCell>
-                        <TableCell className='font-mono text-[11px] text-muted-foreground'>
+                        <TableCell className='max-w-[220px] font-mono text-[11px] break-words whitespace-normal text-muted-foreground'>
                           {sample.terms.length > 0
                             ? sample.terms
                                 .map((t) => `${t.name}=${t.amount_major}`)
-                                .join(' + ')
+                                .join(' · ')
                             : '—'}
                         </TableCell>
                       </TableRow>

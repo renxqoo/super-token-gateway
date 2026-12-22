@@ -157,7 +157,7 @@ describe('V11-12 Admin 3-Mode Pricing (Simple + Extra Items -> Convert to Formul
     expect(previewReqs).toHaveLength(1)
     expect(previewReqs[0]?.body).toMatchObject({
       model_id: MODEL_ID,
-      operation: 'chat',
+      operation: '*',
       side: 'CUSTOMER',
       currency: 'CNY',
       formula: {
@@ -283,6 +283,8 @@ describe('V11-12 Admin 3-Mode Pricing (Simple + Extra Items -> Convert to Formul
     )
     await expect.element(screen.getByText('护栏校验通过')).toBeVisible()
     await expect.element(screen.getByText('compute_fee=0.25')).toBeVisible()
+    await expect.element(screen.getByText('非负校验')).toBeVisible()
+    await expect.element(screen.getByText('预扣覆盖')).toBeVisible()
 
     await userEvent.click(screen.getByRole('button', { name: '发布价目版本' }))
 
@@ -305,5 +307,95 @@ describe('V11-12 Admin 3-Mode Pricing (Simple + Extra Items -> Convert to Formul
         },
       },
     })
+  })
+
+  it('auto-switches operation to videos when selecting video recipe and shows pure modifier 1x under FX in simulator', async () => {
+    adminServer.on('POST /pricing/formula/preview', () => ({
+      body: {
+        valid: true,
+        errors: [],
+        uses_supplier_cost: false,
+        referenced_dimensions: ['video_seconds'],
+        referenced_request_metrics: [],
+        referenced_attrs: ['resolution', 'has_audio'],
+        referenced_custom: [],
+        checks: [
+          { id: 'compile', ok: true, message: 'ok' },
+          { id: 'non_negative', ok: true, message: 'ok' },
+          { id: 'margin_positive', ok: false, message: 'negative margin' },
+        ],
+        samples: [
+          {
+            label: '5s 720p',
+            actual_atoms: '400000000',
+            reserve_atoms: '400000000',
+            supplier_atoms: '500000000',
+            gross_margin_atoms: '-100000000',
+            margin_bps: '-2500',
+            terms: [
+              { name: 'bill_sec', amount_major: '5' },
+              { name: 'base', amount_major: '0.08' },
+            ],
+          },
+        ],
+        display_rates: { prompt: null, completion: null },
+      },
+    }))
+
+    const { screen } = await renderApp('/pricing')
+    await userEvent.click(screen.getByRole('button', { name: '新建价目版本' }))
+    await userEvent.click(screen.getByRole('tab', { name: '公式模式' }))
+    await userEvent.click(screen.getByRole('button', { name: '视频规格复合' }))
+    await userEvent.click(
+      screen.getByRole('button', { name: '试算与护栏检查' })
+    )
+
+    await expect
+      .element(screen.getByText('护栏通过（存在负毛利告警）'))
+      .toBeVisible()
+    await expect
+      .element(screen.getByText('bill_sec=5 · base=0.08'))
+      .toBeVisible()
+
+    const previewReqs = adminServer.requestsTo('POST /pricing/formula/preview')
+    expect(previewReqs).toHaveLength(1)
+    expect(previewReqs[0]?.body).toMatchObject({ operation: 'videos' })
+  })
+
+  it('displays 1x modifier multiplier (excluding 7.25 FX rate) in standalone simulator tab', async () => {
+    adminServer.on('GET /orgs', () => ({ body: { items: [] } }))
+    adminServer.on('GET /channels', () => ({ body: { items: [] } }))
+    adminServer.on('POST /pricing/simulate', () => ({
+      body: {
+        rated_at: '2026-12-22T16:00:00Z',
+        customer: {
+          currency: 'CNY',
+          base_currency: 'USD',
+          rate_card_id: '88888888-8888-4888-8888-888888888888',
+          matched_matrix_index: null,
+          matched_cliff_tier_index: null,
+          fx_version_id: 'fx-1',
+          fx_rate: { numerator: '725', denominator: '100' },
+          atom_fx_rate: { numerator: '725', denominator: '100' },
+          combined_multiplier: { numerator: '725', denominator: '100' },
+          applied_modifiers: [],
+          components: [],
+          raw_atoms: '435000000',
+          clamped_by: null,
+          total_atoms: '435000000',
+          reservation_atoms: '435000000',
+        },
+        supplier: null,
+        margin: null,
+      },
+    }))
+
+    const { screen } = await renderApp('/pricing?tab=simulator')
+    await userEvent.click(screen.getByRole('button', { name: '开始试算' }))
+
+    await expect.element(screen.getByText('1x')).toBeVisible()
+    await expect
+      .element(screen.getByText('FX 汇率：7.25（USD → CNY）'))
+      .toBeVisible()
   })
 })

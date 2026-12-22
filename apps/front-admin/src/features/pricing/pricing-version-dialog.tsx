@@ -8,11 +8,10 @@ import { toast } from 'sonner'
 import { type AdminModel } from '@/api/catalog'
 import { type PriceVersionView, type PricingOperation } from '@/api/pricing'
 import { describeError } from '@/lib/api-error'
-import { currencySymbolFor, formatCurrencyOptionLabel } from '@/lib/money'
+import { currencySymbolFor } from '@/lib/money'
 import {
   atomRationalToDisplayRate,
   isPerMillionDimension,
-  OPERATION_OPTIONS,
   operationModality,
   parseNegativeMarginDetails,
   type NegativeMarginDetails,
@@ -30,13 +29,6 @@ import {
 } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select'
 import { PricingCostPlusFields } from './pricing-cost-plus-fields'
 import { PricingFormulaEditor } from './pricing-formula-editor'
 import {
@@ -45,6 +37,7 @@ import {
   createInitialFormulaState,
   detectInitialEditorMode,
   EXTRA_SIMPLE_DIMENSIONS,
+  hasSimpleFormRates,
   type CostPlusFormState,
   type ExtraRateRow,
   type FormulaFormState,
@@ -68,6 +61,7 @@ import {
   nextPriceRowId,
   WILDCARD_MODEL,
 } from './pricing-version-payload'
+import { PricingVersionScopeHeader } from './pricing-version-scope-header'
 import {
   PricingVersionTextFields,
   type CliffRow,
@@ -78,21 +72,26 @@ export function PricingVersionDialog({
   onClose,
   models,
   initialVersion,
+  existingVersions,
 }: {
   open: boolean
   onClose: () => void
   models: readonly AdminModel[]
   initialVersion?: PriceVersionView | null
+  existingVersions?: readonly PriceVersionView[]
 }) {
   const queryClient = useQueryClient()
   const { currencies, registry } = useCurrencies()
 
   const initCurrency = initialVersion?.currency ?? 'CNY'
-  const initOp: PricingOperation = initialVersion?.operation ?? 'chat'
+  const initOp: PricingOperation = initialVersion?.operation ?? '*'
   const initSide: PricingSide = initialVersion?.side ?? 'CUSTOMER'
 
   const [editorMode, setEditorMode] = useState<PricingEditorMode>(() =>
     detectInitialEditorMode(initialVersion)
+  )
+  const [formulaTouched, setFormulaTouched] = useState(() =>
+    Boolean(initialVersion?.pricing_spec.formula)
   )
   const [formulaState, setFormulaState] = useState<FormulaFormState>(() =>
     createInitialFormulaState(initialVersion)
@@ -223,6 +222,15 @@ export function PricingVersionDialog({
         : currencies,
     [currencies, side]
   )
+  const activeCurrencyMeta = useMemo(
+    () => currencies.find((item) => item.code === currency),
+    [currencies, currency]
+  )
+  const modelActiveVersions = useMemo(() => {
+    if (!existingVersions || existingVersions.length === 0) return []
+    const targetId = modelId === WILDCARD_MODEL ? null : modelId
+    return existingVersions.filter((item) => item.model_id === targetId)
+  }, [existingVersions, modelId])
 
   function clearMarginWarning() {
     if (negativeMargin) {
@@ -284,8 +292,8 @@ export function PricingVersionDialog({
 
   return (
     <Dialog open={open} onOpenChange={(next) => !next && onClose()}>
-      <DialogContent className='max-h-[92vh] overflow-y-auto sm:max-w-3xl'>
-        <DialogHeader>
+      <DialogContent className='flex max-h-[90vh] flex-col gap-0 overflow-hidden p-0 sm:max-w-4xl'>
+        <DialogHeader className='shrink-0 border-b px-6 py-4'>
           <DialogTitle>
             {initialVersion ? '基于现有版本新建价卡' : '新建标准价目版本'}
           </DialogTitle>
@@ -301,406 +309,410 @@ export function PricingVersionDialog({
             setError(null)
             mutation.mutate(Boolean(negativeMargin && confirmNegativeMargin))
           }}
-          className='space-y-4'
+          className='flex min-h-0 flex-1 flex-col overflow-hidden'
         >
-          {negativeMargin && (
-            <PricingNegativeMarginAlert
-              details={negativeMargin}
-              confirmed={confirmNegativeMargin}
+          <div className='min-w-0 flex-1 space-y-4 overflow-y-auto px-6 py-4'>
+            {negativeMargin && (
+              <PricingNegativeMarginAlert
+                details={negativeMargin}
+                confirmed={confirmNegativeMargin}
+                registry={registry}
+                onConfirmedChange={setConfirmNegativeMargin}
+              />
+            )}
+
+            {error && !negativeMargin && (
+              <Alert variant='destructive'>
+                <AlertDescription>{error}</AlertDescription>
+              </Alert>
+            )}
+
+            <PricingVersionScopeHeader
+              models={models}
+              modelId={modelId}
+              operation={operation}
+              side={side}
+              currency={currency}
+              availableCurrencies={availableCurrencies}
+              activeCurrencyMeta={activeCurrencyMeta}
+              modelActiveVersions={modelActiveVersions}
               registry={registry}
-              onConfirmedChange={setConfirmNegativeMargin}
-            />
-          )}
-
-          {error && !negativeMargin && (
-            <Alert variant='destructive'>
-              <AlertDescription>{error}</AlertDescription>
-            </Alert>
-          )}
-
-          <div className='grid gap-3 sm:grid-cols-2 lg:grid-cols-4'>
-            <div className='grid gap-1.5'>
-              <Label htmlFor='pv-model'>目标模型</Label>
-              <Select
-                value={modelId}
-                onValueChange={(value) => {
-                  setModelId(value)
-                  clearMarginWarning()
-                }}
-              >
-                <SelectTrigger id='pv-model'>
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value={WILDCARD_MODEL}>全部模型 (*)</SelectItem>
-                  {models.map((item) => (
-                    <SelectItem key={item.id} value={item.id}>
-                      {item.public_id}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-            <div className='grid gap-1.5'>
-              <Label htmlFor='pv-operation'>适用操作</Label>
-              <Select
-                value={operation}
-                onValueChange={(value) => {
-                  const nextOp = value as PricingOperation
-                  setOperation(nextOp)
-                  setMediaDim(defaultMediaDimensionForOperation(nextOp))
-                  clearMarginWarning()
-                }}
-              >
-                <SelectTrigger id='pv-operation'>
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {OPERATION_OPTIONS.map((item) => (
-                    <SelectItem key={item.value} value={item.value}>
-                      {item.label}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-            <div className='grid gap-1.5'>
-              <Label htmlFor='pv-side'>定价侧别</Label>
-              <Select
-                value={side}
-                onValueChange={(value) => {
-                  const nextSide = value as PricingSide
-                  setSide(nextSide)
-                  if (nextSide === 'SUPPLIER' && currency === 'POINTS') {
+              onModelChange={(value) => {
+                setModelId(value)
+                clearMarginWarning()
+              }}
+              onOperationChange={(nextOp) => {
+                setOperation(nextOp)
+                setMediaDim(defaultMediaDimensionForOperation(nextOp))
+                clearMarginWarning()
+              }}
+              onSideChange={(nextSide) => {
+                setSide(nextSide)
+                if (nextSide === 'SUPPLIER') {
+                  if (editorMode === 'cost_plus') {
+                    setEditorMode('simple')
+                  }
+                  if (currency === 'POINTS') {
                     const fallback =
                       currencies.find((c) => c.code === 'USD')?.code ??
                       currencies.find((c) => c.code !== 'POINTS')?.code ??
                       'USD'
                     setCurrency(fallback)
                   }
-                  clearMarginWarning()
-                }}
-              >
-                <SelectTrigger id='pv-side'>
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value='CUSTOMER'>客户售价 (CUSTOMER)</SelectItem>
-                  <SelectItem value='SUPPLIER'>
-                    供应商成本 (SUPPLIER)
-                  </SelectItem>
-                </SelectContent>
-              </Select>
-            </div>
-            <div className='grid gap-1.5'>
-              <Label htmlFor='pv-currency'>计价币种</Label>
-              <Select
-                value={currency}
-                onValueChange={(value) => {
-                  setCurrency(value)
-                  clearMarginWarning()
-                }}
-              >
-                <SelectTrigger id='pv-currency'>
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {availableCurrencies.map((item) => (
-                    <SelectItem key={item.code} value={item.code}>
-                      {formatCurrencyOptionLabel(item)}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-          </div>
+                }
+                clearMarginWarning()
+              }}
+              onCurrencyChange={(value) => {
+                setCurrency(value)
+                clearMarginWarning()
+              }}
+            />
 
-          <div className='flex flex-wrap items-center justify-between gap-2 rounded-md border bg-muted/30 p-2'>
-            <div
-              className='flex flex-wrap gap-1'
-              role='tablist'
-              aria-label='定价录入模式'
-            >
-              {(
-                [
-                  { id: 'simple', label: '简单模式' },
-                  { id: 'cost_plus', label: '成本加成' },
-                  { id: 'formula', label: '公式模式' },
-                ] as const
-              ).map((tab) => (
+            <div className='flex flex-wrap items-center justify-between gap-2 rounded-md border bg-muted/30 p-2'>
+              <div
+                className='flex flex-wrap gap-1'
+                role='tablist'
+                aria-label='定价录入模式'
+              >
+                {(
+                  [
+                    { id: 'simple', label: '简单模式' },
+                    { id: 'cost_plus', label: '成本加成' },
+                    { id: 'formula', label: '公式模式' },
+                  ] as const
+                ).map((tab) => {
+                  const disabled = tab.id === 'cost_plus' && side === 'SUPPLIER'
+                  return (
+                    <Button
+                      key={tab.id}
+                      type='button'
+                      role='tab'
+                      aria-selected={editorMode === tab.id}
+                      disabled={disabled}
+                      title={
+                        disabled
+                          ? '成本加成依赖上游基准成本，仅适用于客户售价侧'
+                          : undefined
+                      }
+                      size='sm'
+                      variant={editorMode === tab.id ? 'default' : 'ghost'}
+                      className='h-8 px-3 text-xs'
+                      onClick={() => {
+                        if (
+                          tab.id === 'formula' &&
+                          editorMode === 'simple' &&
+                          !formulaTouched &&
+                          hasSimpleFormRates({
+                            operation,
+                            textFields,
+                            extraRates,
+                            cliffEnabled,
+                            imageBaseRate,
+                            imageInputTokenRate,
+                            imageOutputTokenRate,
+                            imageMatrix,
+                            mediaBaseRate,
+                            mediaMatrix,
+                          })
+                        ) {
+                          setFormulaState(
+                            convertSimpleValuesToFormula({
+                              operation,
+                              textFields,
+                              extraRates,
+                              cliffEnabled,
+                              cliffRows,
+                              imageBillingMode,
+                              imageBaseRate,
+                              imageInputTokenRate,
+                              imageOutputTokenRate,
+                              imageMatrix,
+                              mediaDim,
+                              mediaBaseRate,
+                              quantizerMinUnits,
+                              quantizerStep,
+                              mediaMatrix,
+                            })
+                          )
+                        }
+                        setEditorMode(tab.id)
+                        clearMarginWarning()
+                        setError(null)
+                      }}
+                    >
+                      {tab.label}
+                    </Button>
+                  )
+                })}
+              </div>
+              {editorMode === 'simple' && (
                 <Button
-                  key={tab.id}
                   type='button'
-                  role='tab'
-                  aria-selected={editorMode === tab.id}
                   size='sm'
-                  variant={editorMode === tab.id ? 'default' : 'ghost'}
-                  className='h-8 px-3 text-xs'
+                  variant='outline'
+                  className='h-8 gap-1.5 text-xs'
                   onClick={() => {
-                    setEditorMode(tab.id)
+                    setFormulaState(
+                      convertSimpleValuesToFormula({
+                        operation,
+                        textFields,
+                        extraRates,
+                        cliffEnabled,
+                        cliffRows,
+                        imageBillingMode,
+                        imageBaseRate,
+                        imageInputTokenRate,
+                        imageOutputTokenRate,
+                        imageMatrix,
+                        mediaDim,
+                        mediaBaseRate,
+                        quantizerMinUnits,
+                        quantizerStep,
+                        mediaMatrix,
+                      })
+                    )
+                    setFormulaTouched(true)
+                    setEditorMode('formula')
                     clearMarginWarning()
                     setError(null)
                   }}
                 >
-                  {tab.label}
+                  <Code2 className='size-3.5' /> 转为公式
                 </Button>
-              ))}
+              )}
             </div>
-            {editorMode === 'simple' && (
-              <Button
-                type='button'
-                size='sm'
-                variant='outline'
-                className='h-8 gap-1.5 text-xs'
-                onClick={() => {
-                  setFormulaState(
-                    convertSimpleValuesToFormula({
-                      operation,
-                      textFields,
-                      extraRates,
-                      cliffEnabled,
-                      cliffRows,
-                      imageBillingMode,
-                      imageBaseRate,
-                      imageInputTokenRate,
-                      imageOutputTokenRate,
-                      imageMatrix,
-                      mediaDim,
-                      mediaBaseRate,
-                      quantizerMinUnits,
-                      quantizerStep,
-                      mediaMatrix,
-                    })
-                  )
-                  setEditorMode('formula')
-                  clearMarginWarning()
-                  setError(null)
-                }}
-              >
-                <Code2 className='size-3.5' /> 转为公式
-              </Button>
-            )}
-          </div>
 
-          {editorMode === 'simple' && modality === 'text' && (
-            <PricingVersionTextFields
-              operation={operation}
-              currency={currency}
-              symbol={symbol}
-              {...textFields}
-              advancedOpen={advancedOpen}
-              cliffEnabled={cliffEnabled}
-              cliffRows={cliffRows}
-              extraRates={extraRates}
-              onChangeField={(field, value) => {
-                setTextFields((prev) => ({ ...prev, [field]: value }))
-                clearMarginWarning()
-              }}
-              onAdvancedOpenChange={setAdvancedOpen}
-              onCliffEnabledChange={(checked) => {
-                setCliffEnabled(checked)
-                clearMarginWarning()
-              }}
-              onUpdateCliffRow={(id, patch) => {
-                setCliffRows((prev) =>
-                  prev.map((item) =>
-                    item.id === id ? { ...item, ...patch } : item
-                  )
-                )
-                clearMarginWarning()
-              }}
-              onAddCliffRow={() =>
-                setCliffRows((prev) => [
-                  ...prev,
-                  {
-                    id: nextPriceRowId('cliff'),
-                    minDriver: '200000',
-                    input: '',
-                    output: '',
-                    cacheRead: '',
-                    reasoning: '',
-                  },
-                ])
-              }
-              onRemoveCliffRow={(id) =>
-                setCliffRows((prev) => prev.filter((item) => item.id !== id))
-              }
-              onAddExtraRate={() => {
-                setExtraRates((prev) => {
-                  const used = new Set(prev.map((r) => r.dimension))
-                  const nextDim =
-                    EXTRA_SIMPLE_DIMENSIONS.find((d) => !used.has(d.value))
-                      ?.value ?? 'requests'
-                  return [
-                    ...prev,
-                    {
-                      id: nextPriceRowId('extra'),
-                      dimension: nextDim,
-                      rate: '',
-                    },
-                  ]
-                })
-                clearMarginWarning()
-              }}
-              onUpdateExtraRate={(id, patch) => {
-                setExtraRates((prev) =>
-                  prev.map((item) =>
-                    item.id === id ? { ...item, ...patch } : item
-                  )
-                )
-                clearMarginWarning()
-              }}
-              onRemoveExtraRate={(id) => {
-                setExtraRates((prev) => prev.filter((item) => item.id !== id))
-                clearMarginWarning()
-              }}
-            />
-          )}
-
-          {editorMode === 'simple' && modality === 'image' && (
-            <PricingVersionImageFields
-              symbol={symbol}
-              imageBillingMode={imageBillingMode}
-              imageBaseRate={imageBaseRate}
-              imageInputTokenRate={imageInputTokenRate}
-              imageOutputTokenRate={imageOutputTokenRate}
-              imageMatrix={imageMatrix}
-              onBillingModeChange={setImageBillingMode}
-              onBaseRateChange={(val) => {
-                setImageBaseRate(val)
-                clearMarginWarning()
-              }}
-              onInputTokenRateChange={(val) => {
-                setImageInputTokenRate(val)
-                clearMarginWarning()
-              }}
-              onOutputTokenRateChange={(val) => {
-                setImageOutputTokenRate(val)
-                clearMarginWarning()
-              }}
-              onAddRow={() =>
-                setImageMatrix((prev) => [
-                  ...prev,
-                  {
-                    id: nextPriceRowId('img'),
-                    size: '1024x1024',
-                    imageSizeTier: '',
-                    quality: 'high',
-                    background: '',
-                    rate: '',
-                  },
-                ])
-              }
-              onUpdateRow={(id, patch) =>
-                setImageMatrix((prev) =>
-                  prev.map((item) =>
-                    item.id === id ? { ...item, ...patch } : item
-                  )
-                )
-              }
-              onRemoveRow={(id) =>
-                setImageMatrix((prev) => prev.filter((item) => item.id !== id))
-              }
-            />
-          )}
-
-          {editorMode === 'simple' &&
-            (modality === 'video' || modality === 'audio') && (
-              <PricingVersionMediaFields
+            {editorMode === 'simple' && modality === 'text' && (
+              <PricingVersionTextFields
                 operation={operation}
+                currency={currency}
                 symbol={symbol}
-                mediaDim={mediaDim}
-                mediaBaseRate={mediaBaseRate}
-                quantizerMinUnits={quantizerMinUnits}
-                quantizerStep={quantizerStep}
-                mediaMatrix={mediaMatrix}
-                onMediaDimChange={setMediaDim}
-                onMediaBaseRateChange={(val) => {
-                  setMediaBaseRate(val)
+                {...textFields}
+                advancedOpen={advancedOpen}
+                cliffEnabled={cliffEnabled}
+                cliffRows={cliffRows}
+                extraRates={extraRates}
+                onChangeField={(field, value) => {
+                  setTextFields((prev) => ({ ...prev, [field]: value }))
                   clearMarginWarning()
                 }}
-                onQuantizerMinChange={setQuantizerMinUnits}
-                onQuantizerStepChange={setQuantizerStep}
-                onAddRow={() =>
-                  setMediaMatrix((prev) => [
+                onAdvancedOpenChange={setAdvancedOpen}
+                onCliffEnabledChange={(checked) => {
+                  setCliffEnabled(checked)
+                  clearMarginWarning()
+                }}
+                onUpdateCliffRow={(id, patch) => {
+                  setCliffRows((prev) =>
+                    prev.map((item) =>
+                      item.id === id ? { ...item, ...patch } : item
+                    )
+                  )
+                  clearMarginWarning()
+                }}
+                onAddCliffRow={() =>
+                  setCliffRows((prev) => [
                     ...prev,
                     {
-                      id: nextPriceRowId('med'),
-                      resolution: modality === 'video' ? '1080p' : '',
-                      hasAudio: modality === 'video' ? 'true' : 'any',
-                      aspectRatio: '',
-                      voice: '',
+                      id: nextPriceRowId('cliff'),
+                      minDriver: '200000',
+                      input: '',
+                      output: '',
+                      cacheRead: '',
+                      reasoning: '',
+                    },
+                  ])
+                }
+                onRemoveCliffRow={(id) =>
+                  setCliffRows((prev) => prev.filter((item) => item.id !== id))
+                }
+                onAddExtraRate={() => {
+                  setExtraRates((prev) => {
+                    const used = new Set(prev.map((r) => r.dimension))
+                    const nextDim =
+                      EXTRA_SIMPLE_DIMENSIONS.find((d) => !used.has(d.value))
+                        ?.value ?? 'requests'
+                    return [
+                      ...prev,
+                      {
+                        id: nextPriceRowId('extra'),
+                        dimension: nextDim,
+                        rate: '',
+                      },
+                    ]
+                  })
+                  clearMarginWarning()
+                }}
+                onUpdateExtraRate={(id, patch) => {
+                  setExtraRates((prev) =>
+                    prev.map((item) =>
+                      item.id === id ? { ...item, ...patch } : item
+                    )
+                  )
+                  clearMarginWarning()
+                }}
+                onRemoveExtraRate={(id) => {
+                  setExtraRates((prev) => prev.filter((item) => item.id !== id))
+                  clearMarginWarning()
+                }}
+              />
+            )}
+
+            {editorMode === 'simple' && modality === 'image' && (
+              <PricingVersionImageFields
+                symbol={symbol}
+                imageBillingMode={imageBillingMode}
+                imageBaseRate={imageBaseRate}
+                imageInputTokenRate={imageInputTokenRate}
+                imageOutputTokenRate={imageOutputTokenRate}
+                imageMatrix={imageMatrix}
+                onBillingModeChange={setImageBillingMode}
+                onBaseRateChange={(val) => {
+                  setImageBaseRate(val)
+                  clearMarginWarning()
+                }}
+                onInputTokenRateChange={(val) => {
+                  setImageInputTokenRate(val)
+                  clearMarginWarning()
+                }}
+                onOutputTokenRateChange={(val) => {
+                  setImageOutputTokenRate(val)
+                  clearMarginWarning()
+                }}
+                onAddRow={() =>
+                  setImageMatrix((prev) => [
+                    ...prev,
+                    {
+                      id: nextPriceRowId('img'),
+                      size: '1024x1024',
+                      imageSizeTier: '',
+                      quality: 'high',
+                      background: '',
                       rate: '',
                     },
                   ])
                 }
                 onUpdateRow={(id, patch) =>
-                  setMediaMatrix((prev) =>
+                  setImageMatrix((prev) =>
                     prev.map((item) =>
                       item.id === id ? { ...item, ...patch } : item
                     )
                   )
                 }
                 onRemoveRow={(id) =>
-                  setMediaMatrix((prev) =>
+                  setImageMatrix((prev) =>
                     prev.filter((item) => item.id !== id)
                   )
                 }
               />
             )}
 
-          {editorMode === 'cost_plus' && (
-            <PricingCostPlusFields
-              modelId={modelId}
-              operation={operation}
-              side={side}
-              currency={currency}
-              symbol={symbol}
-              registry={registry}
-              state={costPlusState}
-              onChange={(patch) => {
-                setCostPlusState((prev) => ({ ...prev, ...patch }))
-                clearMarginWarning()
-              }}
-              onSwitchToFormula={(expr) => {
-                setFormulaState((prev) => ({
-                  ...prev,
-                  expr,
-                  asyncCalibrate: costPlusState.asyncCalibrate,
-                }))
-                setEditorMode('formula')
-                clearMarginWarning()
-              }}
-            />
-          )}
+            {editorMode === 'simple' &&
+              (modality === 'video' || modality === 'audio') && (
+                <PricingVersionMediaFields
+                  operation={operation}
+                  symbol={symbol}
+                  mediaDim={mediaDim}
+                  mediaBaseRate={mediaBaseRate}
+                  quantizerMinUnits={quantizerMinUnits}
+                  quantizerStep={quantizerStep}
+                  mediaMatrix={mediaMatrix}
+                  onMediaDimChange={setMediaDim}
+                  onMediaBaseRateChange={(val) => {
+                    setMediaBaseRate(val)
+                    clearMarginWarning()
+                  }}
+                  onQuantizerMinChange={setQuantizerMinUnits}
+                  onQuantizerStepChange={setQuantizerStep}
+                  onAddRow={() =>
+                    setMediaMatrix((prev) => [
+                      ...prev,
+                      {
+                        id: nextPriceRowId('med'),
+                        resolution: modality === 'video' ? '1080p' : '',
+                        hasAudio: modality === 'video' ? 'true' : 'any',
+                        aspectRatio: '',
+                        voice: '',
+                        rate: '',
+                      },
+                    ])
+                  }
+                  onUpdateRow={(id, patch) =>
+                    setMediaMatrix((prev) =>
+                      prev.map((item) =>
+                        item.id === id ? { ...item, ...patch } : item
+                      )
+                    )
+                  }
+                  onRemoveRow={(id) =>
+                    setMediaMatrix((prev) =>
+                      prev.filter((item) => item.id !== id)
+                    )
+                  }
+                />
+              )}
 
-          {editorMode === 'formula' && (
-            <PricingFormulaEditor
-              modelId={modelId}
-              operation={operation}
-              side={side}
-              currency={currency}
-              symbol={symbol}
-              registry={registry}
-              state={formulaState}
-              onChange={(patch) => {
-                setFormulaState((prev) => ({ ...prev, ...patch }))
-                clearMarginWarning()
-              }}
-            />
-          )}
+            {editorMode === 'cost_plus' && (
+              <PricingCostPlusFields
+                modelId={modelId}
+                operation={operation}
+                side={side}
+                currency={currency}
+                symbol={symbol}
+                registry={registry}
+                state={costPlusState}
+                onChange={(patch) => {
+                  setCostPlusState((prev) => ({ ...prev, ...patch }))
+                  clearMarginWarning()
+                }}
+                onSwitchToFormula={(expr) => {
+                  setFormulaState((prev) => ({
+                    ...prev,
+                    expr,
+                    asyncCalibrate: costPlusState.asyncCalibrate,
+                  }))
+                  setFormulaTouched(true)
+                  setEditorMode('formula')
+                  clearMarginWarning()
+                }}
+              />
+            )}
 
-          <div className='grid gap-1.5 sm:w-1/2'>
-            <Label htmlFor='pv-eff-from'>生效时间（可选，留空立即生效）</Label>
-            <Input
-              id='pv-eff-from'
-              type='datetime-local'
-              value={effectiveFrom}
-              onChange={(e) => setEffectiveFrom(e.target.value)}
-            />
+            {editorMode === 'formula' && (
+              <PricingFormulaEditor
+                modelId={modelId}
+                operation={operation}
+                side={side}
+                currency={currency}
+                symbol={symbol}
+                registry={registry}
+                state={formulaState}
+                onChange={(patch) => {
+                  setFormulaTouched(true)
+                  setFormulaState((prev) => ({ ...prev, ...patch }))
+                  clearMarginWarning()
+                }}
+                onOperationChange={(nextOp) => {
+                  setOperation(nextOp)
+                  setMediaDim(defaultMediaDimensionForOperation(nextOp))
+                  clearMarginWarning()
+                }}
+              />
+            )}
+
+            <div className='grid gap-1.5 sm:w-1/2'>
+              <Label htmlFor='pv-eff-from'>
+                生效时间（可选，留空立即生效）
+              </Label>
+              <Input
+                id='pv-eff-from'
+                type='datetime-local'
+                value={effectiveFrom}
+                onChange={(e) => setEffectiveFrom(e.target.value)}
+              />
+            </div>
           </div>
 
-          <DialogFooter>
+          <DialogFooter className='shrink-0 border-t bg-background px-6 py-3'>
             <Button type='button' variant='outline' onClick={onClose}>
               取消
             </Button>
