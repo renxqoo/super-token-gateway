@@ -107,10 +107,7 @@ export const walletTransactions = pgTable(
       .references(() => organizations.id, { onDelete: "restrict" }),
     idempotencyKey: text("idempotency_key").notNull().unique(),
     kind: text("kind").$type<WalletTransactionKind>().notNull(),
-    currency: text("currency")
-      .$type<SettlementCurrency>()
-      .notNull()
-      .references(() => currencies.code, { onDelete: "restrict" }),
+    currency: text("currency").$type<SettlementCurrency>().notNull(),
     subDeltaAtoms: bigint("sub_delta_atoms", { mode: "bigint" }).notNull().default(0n),
     grantDeltaAtoms: bigint("grant_delta_atoms", { mode: "bigint" }).notNull().default(0n),
     cashDeltaAtoms: bigint("cash_delta_atoms", { mode: "bigint" }).notNull().default(0n),
@@ -139,6 +136,7 @@ export const walletTransactions = pgTable(
       "wallet_transactions_grant_breakdown_check",
       sql`jsonb_typeof(${t.grantBreakdown}) = 'array'`,
     ),
+    check("wallet_transactions_currency_check", sql`${t.currency} ~ '^[A-Z][A-Z0-9_]{1,15}$'`),
     check("wallet_transactions_balance_version_check", sql`${t.balanceVersion} >= 0`),
   ],
 );
@@ -150,10 +148,7 @@ export const apiKeySpendBuckets = pgTable(
       .notNull()
       .references(() => apiKeys.id, { onDelete: "cascade" }),
     windowKey: text("window_key").notNull(),
-    currency: text("currency")
-      .$type<SettlementCurrency>()
-      .notNull()
-      .references(() => currencies.code, { onDelete: "restrict" }),
+    currency: text("currency").$type<SettlementCurrency>().notNull(),
     spentAtoms: bigint("spent_atoms", { mode: "bigint" }).notNull().default(0n),
     spendVersion: bigint("spend_version", { mode: "bigint" }).notNull().default(0n),
     updatedAt: pgTimestamptz("updated_at")
@@ -162,6 +157,7 @@ export const apiKeySpendBuckets = pgTable(
   },
   (t) => [
     primaryKey({ columns: [t.apiKeyId, t.windowKey] }),
+    check("api_key_spend_buckets_currency_check", sql`${t.currency} ~ '^[A-Z][A-Z0-9_]{1,15}$'`),
     check("api_key_spend_buckets_spent_atoms_check", sql`${t.spentAtoms} >= 0`),
     check("api_key_spend_buckets_spend_version_check", sql`${t.spendVersion} >= 0`),
   ],
@@ -192,20 +188,13 @@ export const usageCharges = pgTable(
     cacheWrite1hTokens: bigint("cache_write_1h_tokens", { mode: "bigint" }).notNull().default(0n),
     reasoningTokens: bigint("reasoning_tokens", { mode: "bigint" }).notNull().default(0n),
     mediaUnits: bigint("media_units", { mode: "bigint" }).notNull().default(0n),
-    customerCurrency: text("customer_currency")
-      .$type<SettlementCurrency>()
-      .notNull()
-      .references(() => currencies.code, { onDelete: "restrict" }),
+    customerCurrency: text("customer_currency").$type<SettlementCurrency>().notNull(),
     customerCostAtoms: bigint("customer_cost_atoms", { mode: "bigint" }).notNull().default(0n),
     subDeductedAtoms: bigint("sub_deducted_atoms", { mode: "bigint" }).notNull().default(0n),
     grantDeductedAtoms: bigint("grant_deducted_atoms", { mode: "bigint" }).notNull().default(0n),
     cashDeductedAtoms: bigint("cash_deducted_atoms", { mode: "bigint" }).notNull().default(0n),
     refundedAtoms: bigint("refunded_atoms", { mode: "bigint" }).notNull().default(0n),
-    supplierCurrency: text("supplier_currency")
-      .$type<CurrencyCode>()
-      .notNull()
-      .default("USD")
-      .references(() => currencies.code, { onDelete: "restrict" }),
+    supplierCurrency: text("supplier_currency").$type<CurrencyCode>().notNull().default("USD"),
     supplierCostAtoms: bigint("supplier_cost_atoms", { mode: "bigint" }).notNull().default(0n),
     supplierCostUsdAtoms: bigint("supplier_cost_usd_atoms", { mode: "bigint" })
       .notNull()
@@ -221,10 +210,12 @@ export const usageCharges = pgTable(
   },
   (t) => [
     index("usage_charges_org_created_idx").on(t.organizationId, t.createdAt),
-    index("usage_charges_response_id_idx")
-      .on(t.responseId)
-      .where(sql`${t.responseId} IS NOT NULL`),
     check("usage_charges_status_check", sql`${t.status} IN ('SETTLED', 'ERROR')`),
+    check("usage_charges_currency_check", sql`${t.customerCurrency} ~ '^[A-Z][A-Z0-9_]{1,15}$'`),
+    check(
+      "usage_charges_supplier_currency_check",
+      sql`${t.supplierCurrency} ~ '^[A-Z][A-Z0-9_]{1,15}$'`,
+    ),
     check(
       "usage_charges_cost_decomposition_check",
       sql`${t.customerCostAtoms} = ${t.subDeductedAtoms} + ${t.grantDeductedAtoms} + ${t.cashDeductedAtoms}`,

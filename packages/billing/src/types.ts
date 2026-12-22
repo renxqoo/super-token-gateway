@@ -102,20 +102,32 @@ export function computeSpendWindowKey(window: ApiKeySpendWindow, nowMs: number):
   throw new TypeError(`Unsupported spend window: ${String(window)}`);
 }
 
+const windowExpireCache = new Map<string, number>();
+
 export function windowExpireAtEpochSec(window: ApiKeySpendWindow, windowKey: string): number {
   if (window === "LIFETIME") {
     if (windowKey !== "LIFETIME") throw new RangeError(`Expected LIFETIME, got ${windowKey}`);
     return 0;
   }
+  const cacheKey = `${window}:${windowKey}`;
+  const cached = windowExpireCache.get(cacheKey);
+  if (cached !== undefined) return cached;
   const re = window === "DAILY" ? DAILY_RE : window === "MONTHLY" ? MONTHLY_RE : null;
   const m = re?.exec(windowKey);
   if (!m) throw new RangeError(`Invalid ${String(window)} windowKey: ${windowKey}`);
   const [y, mo, d] = [Number(m[1]), Number(m[2]), Number(m[3] ?? 1)];
-  if (window === "MONTHLY") return Math.floor(Date.UTC(y, mo, 1) / 1000) + GRACE_48H_SEC;
-  const dt = new Date(Date.UTC(y, mo - 1, d));
-  if (dt.getUTCFullYear() !== y || dt.getUTCMonth() + 1 !== mo || dt.getUTCDate() !== d)
-    throw new RangeError(`Invalid date: ${windowKey}`);
-  return Math.floor(Date.UTC(y, mo - 1, d + 1) / 1000) + GRACE_48H_SEC;
+  let sec: number;
+  if (window === "MONTHLY") {
+    sec = Math.floor(Date.UTC(y, mo, 1) / 1000) + GRACE_48H_SEC;
+  } else {
+    const dt = new Date(Date.UTC(y, mo - 1, d));
+    if (dt.getUTCFullYear() !== y || dt.getUTCMonth() + 1 !== mo || dt.getUTCDate() !== d)
+      throw new RangeError(`Invalid date: ${windowKey}`);
+    sec = Math.floor(Date.UTC(y, mo - 1, d + 1) / 1000) + GRACE_48H_SEC;
+  }
+  if (windowExpireCache.size >= 32) windowExpireCache.clear();
+  windowExpireCache.set(cacheKey, sec);
+  return sec;
 }
 
 export const inferWindowFromKey = (k: string): ApiKeySpendWindow | undefined =>

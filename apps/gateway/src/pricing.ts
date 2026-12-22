@@ -22,6 +22,16 @@ import {
   type SettlementCurrency,
   type SnapshotReservationMeasurement,
 } from "@gateway/kernel";
+import {
+  computeTimeCacheKey,
+  getPlanResolutionCache,
+  getSnapshotUsageFlags,
+  putBounded,
+  serializeAttrsCacheKey,
+  serializeDecimalsCacheKey,
+  tryEvaluateFastLinearAtoms,
+  tryQuoteFastLinearReservationAtoms,
+} from "./pricing-cache.ts";
 
 export type ModelPricingMeta = {
   readonly modelId: string;
@@ -216,12 +226,37 @@ export function resolveCustomerPricingSnapshot(input: {
   readonly operation: Operation;
   readonly currency: SettlementCurrency;
   readonly ratedAtIso: string;
+  readonly ratedAtMs?: number | undefined;
   readonly organizationId: string;
   readonly customerGroupId?: string | null | undefined;
   readonly channelId?: string | undefined;
   readonly serviceTier?: string | undefined;
   readonly attrs?: Record<string, AttrValue> | undefined;
 }): CompiledSnapshot | null {
+  const cache = getPlanResolutionCache(input.plan);
+  const timeKey = computeTimeCacheKey(cache, input.ratedAtIso, input.ratedAtMs);
+  let cacheKey: string | null = null;
+  if (timeKey !== null) {
+    const orgKey =
+      cache.targetedOrgIds.size > 0
+        ? cache.targetedOrgIds.has(input.organizationId.toLowerCase())
+          ? input.organizationId.toLowerCase()
+          : ""
+        : "";
+    const groupKey =
+      input.customerGroupId && cache.targetedGroupIds.has(input.customerGroupId)
+        ? input.customerGroupId
+        : "";
+    const chLower =
+      input.channelId && cache.targetedChannelIds.size > 0 ? input.channelId.toLowerCase() : "";
+    const channelKey = chLower && cache.targetedChannelIds.has(chLower) ? chLower : "";
+    const tierKey = cache.hasServiceTierModifiers ? (input.serviceTier ?? "standard") : "";
+    const attrsKey = cache.hasAttrsOrMatrix ? serializeAttrsCacheKey(input.attrs) : "";
+    cacheKey = `${input.modelPublicId}\x1f${input.operation}\x1f${input.currency}\x1f${orgKey}\x1f${groupKey}\x1f${channelKey}\x1f${tierKey}\x1f${attrsKey}\x1f${timeKey}`;
+    if (cache.customer.has(cacheKey)) {
+      return cache.customer.get(cacheKey) ?? null;
+    }
+  }
   try {
     const snapshot = resolvePricingSnapshot(input.plan, {
       side: "CUSTOMER",
@@ -235,9 +270,14 @@ export function resolveCustomerPricingSnapshot(input: {
       ...(input.serviceTier ? { service_tier: input.serviceTier } : {}),
       ...(input.attrs ? { attrs: input.attrs } : {}),
     });
-    return compileSnapshot(snapshot);
+    const compiled = compileSnapshot(snapshot);
+    if (cacheKey !== null) putBounded(cache.customer, cacheKey, compiled);
+    return compiled;
   } catch (error) {
-    if (error instanceof DomainError && error.code === "tariff_unavailable") return null;
+    if (error instanceof DomainError && error.code === "tariff_unavailable") {
+      if (cacheKey !== null) putBounded(cache.customer, cacheKey, null);
+      return null;
+    }
     throw error;
   }
 }
@@ -247,10 +287,25 @@ export function resolveSupplierPricingSnapshot(input: {
   readonly modelPublicId: string;
   readonly operation: Operation;
   readonly ratedAtIso: string;
+  readonly ratedAtMs?: number | undefined;
   readonly channelId?: string | undefined;
   readonly serviceTier?: string | undefined;
   readonly attrs?: Record<string, AttrValue> | undefined;
 }): CompiledSnapshot | null {
+  const cache = getPlanResolutionCache(input.plan);
+  const timeKey = computeTimeCacheKey(cache, input.ratedAtIso, input.ratedAtMs);
+  let cacheKey: string | null = null;
+  if (timeKey !== null) {
+    const chLower =
+      input.channelId && cache.targetedChannelIds.size > 0 ? input.channelId.toLowerCase() : "";
+    const channelKey = chLower && cache.targetedChannelIds.has(chLower) ? chLower : "";
+    const tierKey = cache.hasServiceTierModifiers ? (input.serviceTier ?? "standard") : "";
+    const attrsKey = cache.hasAttrsOrMatrix ? serializeAttrsCacheKey(input.attrs) : "";
+    cacheKey = `${input.modelPublicId}\x1f${input.operation}\x1f${channelKey}\x1f${tierKey}\x1f${attrsKey}\x1f${timeKey}`;
+    if (cache.supplier.has(cacheKey)) {
+      return cache.supplier.get(cacheKey) ?? null;
+    }
+  }
   const nativeCurrency = resolveNativeSupplierCurrency(
     input.plan,
     input.modelPublicId,
@@ -268,22 +323,21 @@ export function resolveSupplierPricingSnapshot(input: {
       ...(input.serviceTier ? { service_tier: input.serviceTier } : {}),
       ...(input.attrs ? { attrs: input.attrs } : {}),
     });
-    return compileSnapshot(snapshot);
+    const compiled = compileSnapshot(snapshot);
+    if (cacheKey !== null) putBounded(cache.supplier, cacheKey, compiled);
+    return compiled;
   } catch (error) {
-    if (error instanceof DomainError && error.code === "tariff_unavailable") return null;
+    if (error instanceof DomainError && error.code === "tariff_unavailable") {
+      if (cacheKey !== null) putBounded(cache.supplier, cacheKey, null);
+      return null;
+    }
     throw error;
   }
 }
 
 function normalizeUsageForSnapshot(compiled: CompiledSnapshot, usage: Usage): Usage {
-  const { card } = compiled;
-  const hasSplitCacheWrites =
-    card.activeDimensions.includes("cache_write_5m_tokens") ||
-    card.activeDimensions.includes("cache_write_1h_tokens");
-  const hasAggregateCacheWrite = card.activeDimensions.includes("cache_write_tokens");
-  const hasReasoningRate =
-    card.reasoningRate !== null ||
-    (card.cliff?.tiers.some((tier) => tier.reasoningRate !== null) ?? false);
+  const { hasSplitCacheWrites, hasAggregateCacheWrite, hasReasoningRate } =
+    getSnapshotUsageFlags(compiled);
 
   let normalized = usage;
   if (
@@ -339,6 +393,16 @@ export function evaluateSnapshotCost(
   });
 }
 
+export function evaluateSnapshotAtoms(
+  compiled: CompiledSnapshot,
+  usage: Usage,
+  inputCharacters?: string,
+): bigint {
+  const fast = tryEvaluateFastLinearAtoms(compiled, usage);
+  if (fast !== null) return fast;
+  return evaluateSnapshotCost(compiled, usage, inputCharacters).total_atoms;
+}
+
 function applyCostMultiplierBps(atoms: bigint, costMultiplierBps: number): bigint {
   if (atoms <= 0n || costMultiplierBps === 10_000) return atoms;
   if (costMultiplierBps <= 0) return 0n;
@@ -354,11 +418,11 @@ export function evaluateSupplierCost(input: {
   readonly currencyDecimals?: CurrencyDecimalsMap | undefined;
   readonly inputCharacters?: string | undefined;
 }): SupplierCostEvaluation {
-  const rawAtoms = evaluateSnapshotCost(
+  const rawAtoms = evaluateSnapshotAtoms(
     input.supplierSnapshot,
     input.usage,
     input.inputCharacters,
-  ).total_atoms;
+  );
   const supplierCostAtoms = applyCostMultiplierBps(rawAtoms, input.costMultiplierBps);
   const supplierCurrency = input.supplierSnapshot.snapshot.currency;
   if (supplierCurrency === "USD") {
@@ -396,6 +460,8 @@ export function quoteReservationAtoms(
   measurement: SnapshotReservationMeasurement,
   outputBound: number,
 ): bigint {
+  const fast = tryQuoteFastLinearReservationAtoms(compiled, measurement, outputBound);
+  if (fast !== null) return fast;
   const normalizedOutputBound = outputBound <= 0 ? "zero" : outputBound;
   const quote = quoteCompiledSnapshotReservation(compiled, measurement, normalizedOutputBound);
   return BigInt(quote.amount_atoms);
@@ -477,6 +543,20 @@ export function rankRouteSupplierCostUsdAtoms(input: {
   readonly ratedAtMs: number;
   readonly currencyDecimals?: CurrencyDecimalsMap | undefined;
 }): bigint | null {
+  const cache = getPlanResolutionCache(input.plan);
+  const timeKey = computeTimeCacheKey(cache, "", input.ratedAtMs);
+  let cacheKey: string | null = null;
+  if (timeKey !== null) {
+    const chLower = cache.targetedChannelIds.size > 0 ? input.channelId.toLowerCase() : "";
+    const channelKey = chLower && cache.targetedChannelIds.has(chLower) ? chLower : "";
+    const decKey = cache.hasNonUsdSupplierCards
+      ? serializeDecimalsCacheKey(input.currencyDecimals)
+      : "";
+    cacheKey = `${input.modelPublicId}\x1f${input.operation}\x1f${channelKey}\x1f${input.costMultiplierBps}\x1f${decKey}\x1f${timeKey}`;
+    if (cache.routeRank.has(cacheKey)) {
+      return cache.routeRank.get(cacheKey) ?? null;
+    }
+  }
   const supplierSnapshot = resolveSupplierPricingSnapshot({
     plan: input.plan,
     modelPublicId: input.modelPublicId,
@@ -484,7 +564,10 @@ export function rankRouteSupplierCostUsdAtoms(input: {
     ratedAtIso: new Date(input.ratedAtMs).toISOString(),
     channelId: input.channelId,
   });
-  if (!supplierSnapshot) return null;
+  if (!supplierSnapshot) {
+    if (cacheKey !== null) putBounded(cache.routeRank, cacheKey, null);
+    return null;
+  }
   let sampleUsage: Usage = {};
   let sampleChars: string | undefined;
   if (supplierSnapshot.snapshot.basis === "REQUEST_COMPLETION") {
@@ -520,6 +603,7 @@ export function rankRouteSupplierCostUsdAtoms(input: {
     currencyDecimals: input.currencyDecimals,
     inputCharacters: sampleChars,
   });
+  if (cacheKey !== null) putBounded(cache.routeRank, cacheKey, evaluated.supplierCostUsdAtoms);
   return evaluated.supplierCostUsdAtoms;
 }
 
@@ -549,7 +633,7 @@ export function buildPricingSnapshotSummary(
 }
 
 export function formatFxNumericSnapshot(fxRate: Rational | null): string | null {
-  if (!fxRate) return "1";
+  if (!fxRate) return null;
   const num = BigInt(fxRate.numerator);
   const den = BigInt(fxRate.denominator);
   if (den <= 0n || num < 0n) return null;

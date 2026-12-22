@@ -131,7 +131,7 @@ export function createRedisQuotaGuard(
           `${B.resolveWindowExpireSec(ks.windowKey, req.keySpendWindow)}`,
         ]
       : ["", "", "0", "-1", "0"];
-    const mArgs = ma ? [ma.userId, ...memberArgs(ma)] : ["", "0", "0", "-1", "0", "0"];
+    const mArgs = ma ? [ma.userId, ...memberArgs(ma)] : [];
     return runLua("SYNC_SETTLE", orgK(req.organizationId), [
       p,
       req.organizationId,

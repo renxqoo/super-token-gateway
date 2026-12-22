@@ -3,6 +3,7 @@ import { BillingError, type SettlementItem, type SettlementItemResult } from "@g
 import type { CompiledSnapshot } from "@gateway/kernel";
 import {
   buildPricingSnapshotSummary,
+  evaluateSnapshotAtoms,
   evaluateSnapshotCost,
   evaluateSupplierCost,
   formatFxNumericSnapshot,
@@ -87,6 +88,7 @@ export function createRequestAccounting(deps: GatewayDeps, ctx: RequestContext):
       operation: decoded.operation,
       currency: apiKey.orgSettlementCurrency,
       ratedAtIso: admitted.admittedAtIso,
+      ratedAtMs: admitted.admittedAtMs,
       organizationId: apiKey.organizationId,
       customerGroupId: apiKey.customerGroupId,
       channelId: candidate.route.channelId,
@@ -98,7 +100,7 @@ export function createRequestAccounting(deps: GatewayDeps, ctx: RequestContext):
   const resolveCustomerCost = (candidate: DispatchCandidate, usage: Usage): bigint => {
     const customerSnap = getCustomerSnapshot(candidate);
     if (!customerSnap) return 0n;
-    return evaluateSnapshotCost(customerSnap, usage, decoded.inputCharacters).total_atoms;
+    return evaluateSnapshotAtoms(customerSnap, usage, decoded.inputCharacters);
   };
 
   return {
@@ -147,10 +149,24 @@ export function createRequestAccounting(deps: GatewayDeps, ctx: RequestContext):
       let metricRecorded = false;
       try {
         const customerSnap = getCustomerSnapshot(input.candidate);
-        const customerBreakdown = customerSnap
-          ? evaluateSnapshotCost(customerSnap, input.usage, decoded.inputCharacters)
-          : null;
-        const actualCustomerCostAtoms = customerBreakdown ? customerBreakdown.total_atoms : 0n;
+        let customerBreakdown = null;
+        let actualCustomerCostAtoms = 0n;
+        if (customerSnap) {
+          if (customerSnap.card.cliff !== null) {
+            customerBreakdown = evaluateSnapshotCost(
+              customerSnap,
+              input.usage,
+              decoded.inputCharacters,
+            );
+            actualCustomerCostAtoms = customerBreakdown.total_atoms;
+          } else {
+            actualCustomerCostAtoms = evaluateSnapshotAtoms(
+              customerSnap,
+              input.usage,
+              decoded.inputCharacters,
+            );
+          }
+        }
 
         let subsidyAtoms = 0n;
         let customerCostAtoms = actualCustomerCostAtoms;
@@ -166,11 +182,11 @@ export function createRequestAccounting(deps: GatewayDeps, ctx: RequestContext):
           if (activeSubsidy) {
             const primarySnap = getCustomerSnapshot(input.primaryCandidate);
             if (primarySnap) {
-              const primaryCostAtoms = evaluateSnapshotCost(
+              const primaryCostAtoms = evaluateSnapshotAtoms(
                 primarySnap,
                 input.usage,
                 decoded.inputCharacters,
-              ).total_atoms;
+              );
               const diff =
                 actualCustomerCostAtoms > primaryCostAtoms
                   ? actualCustomerCostAtoms - primaryCostAtoms
@@ -206,6 +222,7 @@ export function createRequestAccounting(deps: GatewayDeps, ctx: RequestContext):
           modelPublicId: input.candidate.model.publicId,
           operation: decoded.operation,
           ratedAtIso: admitted.admittedAtIso,
+          ratedAtMs: admitted.admittedAtMs,
           channelId: input.candidate.route.channelId,
           serviceTier: decoded.serviceTier,
           attrs: decoded.pricingAttrs,

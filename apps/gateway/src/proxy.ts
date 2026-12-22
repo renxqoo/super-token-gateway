@@ -65,7 +65,7 @@ export function formatErrorResponse(
 export async function proxyInferenceRequest(input: ProxyInferenceInput): Promise<Response> {
   const { deps, request, operation, modelFromPath, streamFromPath } = input;
   const startedAtMs = performance.now();
-  const startedEpochIso = new Date(deps.nowMs()).toISOString();
+  const startedEpochMs = deps.nowMs();
   const drainController = new AbortController();
   const slot = deps.lifecycle.enterCallback(() => {
     drainController.abort(new Error("gateway_draining"));
@@ -84,15 +84,15 @@ export async function proxyInferenceRequest(input: ProxyInferenceInput): Promise
   let authedKey: AuthenticatedApiKey | null = null;
   let resolvedModelPublicId = modelFromPath ?? "unknown";
   const attempts: InferenceLogAttempt[] = [];
-  const appReferer = request.headers.get("http-referer") ?? request.headers.get("referer");
-  const appTitle = request.headers.get("x-title");
   let logEmitted = false;
   const recordRequestLog = (entry: RecordRequestLogInput) => {
     if (logEmitted) return;
+    const logMode = deps.requestLogWriter.mode;
+    if (logMode === "off" || (logMode === "errors_only" && entry.httpStatus < 400)) return;
     logEmitted = true;
     deps.requestLogWriter.enqueue({
       request_id: requestId,
-      started_at: startedEpochIso,
+      started_at: new Date(startedEpochMs).toISOString(),
       charge_id: entry.chargeId ?? null,
       organization_id: authedKey?.organizationId ?? null,
       api_key_id: authedKey?.id ?? null,
@@ -108,8 +108,8 @@ export async function proxyInferenceRequest(input: ProxyInferenceInput): Promise
       error_code: entry.errorCode ?? null,
       error_message: entry.errorMessage ?? null,
       response_id: entry.responseId ?? null,
-      app_referer: appReferer,
-      app_title: appTitle,
+      app_referer: request.headers.get("http-referer") ?? request.headers.get("referer"),
+      app_title: request.headers.get("x-title"),
       tags: parseRequestTags(request.headers, authedKey?.tags ?? []),
       attempts,
     });
@@ -132,6 +132,7 @@ export async function proxyInferenceRequest(input: ProxyInferenceInput): Promise
       operation,
       apiKey,
       snapshot,
+      requestId,
       modelFromPath,
       streamFromPath,
     });
@@ -220,16 +221,23 @@ export async function proxyInferenceRequest(input: ProxyInferenceInput): Promise
       );
     }
 
-    const candidateModels = [...new Map(candidates.map((c) => [c.model.id, c.model])).values()];
-    const nominalPrimary = deps.router.selectNominalPrimaryCandidate({
-      model: primaryModel,
-      routes: snapshot.routesByModelId.get(primaryModel.id) ?? [],
-      pricingPlan: snapshot.pricingPlan,
-      currencyDecimals: snapshot.currencyDecimals,
-      operation,
-      strategy: decoded.routing.strategy,
-      providerPrefs: decoded.routing.providerPrefs,
-    });
+    const candidateModels =
+      candidates.length === 1
+        ? [candidates[0]!.model]
+        : [...new Map(candidates.map((c) => [c.model.id, c.model])).values()];
+    const primaryRoutes = snapshot.routesByModelId.get(primaryModel.id) ?? [];
+    const nominalPrimary =
+      primaryRoutes.length <= 1
+        ? candidates[0]!
+        : deps.router.selectNominalPrimaryCandidate({
+            model: primaryModel,
+            routes: primaryRoutes,
+            pricingPlan: snapshot.pricingPlan,
+            currencyDecimals: snapshot.currencyDecimals,
+            operation,
+            strategy: decoded.routing.strategy,
+            providerPrefs: decoded.routing.providerPrefs,
+          });
     const primaryCandidateRef =
       nominalPrimary &&
       nominalPrimary.route.id !== candidates[0]!.route.id &&

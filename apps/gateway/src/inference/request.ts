@@ -30,6 +30,7 @@ export type DecodeRequestInput = {
   readonly operation: Operation;
   readonly apiKey: AuthenticatedApiKey;
   readonly snapshot: GatewaySnapshot;
+  readonly requestId?: string | undefined;
   readonly modelFromPath?: string | undefined;
   readonly streamFromPath?: boolean | undefined;
 };
@@ -172,7 +173,7 @@ export async function decodeInferenceRequest(
   input: DecodeRequestInput,
 ): Promise<DecodedInferenceRequest> {
   const startedAtMs = performance.now();
-  const requestId = fastUuidV7();
+  const requestId = input.requestId ?? fastUuidV7();
   const { deps, request, operation, apiKey, snapshot, modelFromPath, streamFromPath } = input;
   const { clientBody: rawBody, multipartEntries } = await parseRequestPayload(
     request,

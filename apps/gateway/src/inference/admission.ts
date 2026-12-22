@@ -23,6 +23,7 @@ import {
   quoteReservationAtoms,
   resolveCustomerPricingSnapshot,
 } from "../pricing.ts";
+import { getPlanResolutionCache } from "../pricing-cache.ts";
 import type { DispatchCandidate } from "../routing.ts";
 import type { CatalogModel, GatewaySnapshot } from "../snapshot.ts";
 import { resolveActiveFallbackSubsidy } from "../subsidy.ts";
@@ -32,6 +33,83 @@ import {
   type DecodedInferenceRequest,
   type GatewayDeps,
 } from "./types.ts";
+
+type ActiveHoldEntry = {
+  readonly orgId: string;
+  readonly requestId: string;
+  readonly ttlMs: number;
+  readonly intervalMs: number;
+  nextRenewAtMs: number;
+};
+
+type SharedHoldRenewer = {
+  readonly entries: Map<string, ActiveHoldEntry>;
+  timer: ReturnType<typeof setInterval> | null;
+  tickMs: number;
+};
+
+const holdRenewers = new WeakMap<GatewayDeps["quotaGuard"], SharedHoldRenewer>();
+
+function registerSharedHoldRenewal(
+  quotaGuard: GatewayDeps["quotaGuard"],
+  orgId: string,
+  requestId: string,
+  ttlMs: number,
+  intervalMs: number,
+): () => void {
+  let renewer = holdRenewers.get(quotaGuard);
+  if (!renewer) {
+    renewer = { entries: new Map(), timer: null, tickMs: 0 };
+    holdRenewers.set(quotaGuard, renewer);
+  }
+  const safeInterval = Math.max(10, Math.trunc(intervalMs));
+  const desiredTick = Math.min(1000, Math.max(10, Math.floor(safeInterval / 2)));
+  const now = Date.now();
+  renewer.entries.set(requestId, {
+    orgId,
+    requestId,
+    ttlMs,
+    intervalMs: safeInterval,
+    nextRenewAtMs: now + safeInterval,
+  });
+  if (!renewer.timer || desiredTick < renewer.tickMs) {
+    if (renewer.timer) clearInterval(renewer.timer);
+    renewer.tickMs = desiredTick;
+    const currentRenewer = renewer;
+    const timer = setInterval(() => {
+      if (currentRenewer.entries.size === 0) {
+        clearInterval(timer);
+        if (currentRenewer.timer === timer) {
+          currentRenewer.timer = null;
+          currentRenewer.tickMs = 0;
+        }
+        return;
+      }
+      const tickNow = Date.now();
+      for (const entry of currentRenewer.entries.values()) {
+        if (tickNow >= entry.nextRenewAtMs) {
+          entry.nextRenewAtMs = tickNow + entry.intervalMs;
+          void quotaGuard
+            .renewHold(entry.orgId, entry.requestId, entry.ttlMs)
+            .catch(() => undefined);
+        }
+      }
+    }, desiredTick);
+    timer.unref();
+    renewer.timer = timer;
+  }
+  let stopped = false;
+  return () => {
+    if (stopped) return;
+    stopped = true;
+    renewer.entries.delete(requestId);
+    if (renewer.entries.size === 0 && renewer.timer) {
+      clearInterval(renewer.timer);
+      renewer.timer = null;
+      renewer.tickMs = 0;
+    }
+  };
+}
 
 function mapRejectReason(
   reason: ReserveRejectReason,
@@ -188,6 +266,7 @@ export async function admitInferenceRequest(input: {
         operation: decoded.operation,
         currency: apiKey.orgSettlementCurrency,
         ratedAtIso: admittedAtIso,
+        ratedAtMs: admittedAtMs,
         organizationId: apiKey.organizationId,
         customerGroupId: apiKey.customerGroupId,
         serviceTier: decoded.serviceTier,
@@ -198,9 +277,15 @@ export async function admitInferenceRequest(input: {
 
   const customerSnapshotsByRouteKey = new Map<string, CompiledSnapshot | null>();
   const distinctRouteCandidates: DispatchCandidate[] = [];
+  const planHasTargetedChannels =
+    getPlanResolutionCache(snapshot.pricingPlan).targetedChannelIds.size > 0;
   const registerRouteSnapshot = (cand: DispatchCandidate) => {
     const rKey = candidateRouteKey(cand.model.id, cand.route.channelId);
     if (customerSnapshotsByRouteKey.has(rKey)) return;
+    if (!planHasTargetedChannels && customerSnapshotsByModelId.has(cand.model.id)) {
+      customerSnapshotsByRouteKey.set(rKey, customerSnapshotsByModelId.get(cand.model.id) ?? null);
+      return;
+    }
     customerSnapshotsByRouteKey.set(
       rKey,
       resolveCustomerPricingSnapshot({
@@ -209,6 +294,7 @@ export async function admitInferenceRequest(input: {
         operation: decoded.operation,
         currency: apiKey.orgSettlementCurrency,
         ratedAtIso: admittedAtIso,
+        ratedAtMs: admittedAtMs,
         organizationId: apiKey.organizationId,
         customerGroupId: apiKey.customerGroupId,
         channelId: cand.route.channelId,
@@ -239,7 +325,13 @@ export async function admitInferenceRequest(input: {
     : (customerSnapshotsByModelId.get(model.id) ?? null);
 
   const effectiveCandidateSnapshots: CompiledSnapshot[] = [];
-  if (distinctRouteCandidates.length > 0) {
+  if (distinctRouteCandidates.length === 1) {
+    const only = distinctRouteCandidates[0]!;
+    const onlySnap =
+      customerSnapshotsByRouteKey.get(candidateRouteKey(only.model.id, only.route.channelId)) ??
+      null;
+    if (onlySnap) effectiveCandidateSnapshots.push(onlySnap);
+  } else if (distinctRouteCandidates.length > 1) {
     const primaryEstAtRequested = primaryRouteSnap
       ? quoteReservationAtoms(
           primaryRouteSnap,
@@ -468,37 +560,34 @@ export async function admitInferenceRequest(input: {
   }
 
   const admittedModelIds = new Set<string>();
-  for (const m of admittedModels) {
-    const routeSnapForModel =
-      primaryCandidate && primaryCandidate.model.id === m.id
-        ? primaryRouteSnap
-        : customerSnapshotsByModelId.get(m.id);
-    if (
-      !routeSnapForModel ||
-      quoteReservationAtoms(
-        routeSnapForModel,
-        decoded.reservationMeasurement,
-        effectiveOutputBound,
-      ) <= maxEstAtoms
-    ) {
-      admittedModelIds.add(m.id);
+  if (admittedModels.length === 1 && distinctModels.length === 1) {
+    admittedModelIds.add(admittedModels[0]!.id);
+  } else {
+    for (const m of admittedModels) {
+      const routeSnapForModel =
+        primaryCandidate && primaryCandidate.model.id === m.id
+          ? primaryRouteSnap
+          : customerSnapshotsByModelId.get(m.id);
+      if (
+        !routeSnapForModel ||
+        quoteReservationAtoms(
+          routeSnapForModel,
+          decoded.reservationMeasurement,
+          effectiveOutputBound,
+        ) <= maxEstAtoms
+      ) {
+        admittedModelIds.add(m.id);
+      }
     }
   }
 
-  let renewStopped = false;
-  const renewTimer = setInterval(() => {
-    if (renewStopped) return;
-    void deps.quotaGuard
-      .renewHold(apiKey.organizationId, decoded.requestId, deps.config.holdTtlMs)
-      .catch(() => undefined);
-  }, deps.config.holdRenewIntervalMs);
-  renewTimer.unref();
-
-  const stopRenew = () => {
-    if (renewStopped) return;
-    renewStopped = true;
-    clearInterval(renewTimer);
-  };
+  const stopRenew = registerSharedHoldRenewal(
+    deps.quotaGuard,
+    apiKey.organizationId,
+    decoded.requestId,
+    deps.config.holdTtlMs,
+    deps.config.holdRenewIntervalMs,
+  );
 
   return {
     lease: result.lease,

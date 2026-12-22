@@ -226,24 +226,26 @@ export async function handleUnaryResponse(input: HandleUnaryInput): Promise<Atte
     });
     deps.router.recordKeySuccess(candidate.channelKey.id);
     deps.router.recordChannelSuccess(candidate.route.channelId, latencyMs);
-    ctx.attempts?.push({
-      channel_id: candidate.route.channelId,
-      channel_key_hint: candidate.channelKey.secretHint,
-      upstream_model: candidate.route.upstreamModelId,
-      status: 200,
-      latency_ms: Math.max(0, Math.trunc(latencyMs)),
-      ttft_ms: Math.max(0, Math.trunc(latencyMs)),
-      retry_kind: null,
-      error_code: null,
-    });
-    ctx.recordRequestLog?.({
-      chargeId: settled.result.chargeId,
-      channelId: candidate.route.channelId,
-      modelPublicId: candidate.model.publicId,
-      httpStatus: 200,
-      durationMs: performance.now() - decoded.startedAtMs,
-      ttftMs: latencyMs,
-    });
+    if (deps.requestLogWriter.mode === "full") {
+      ctx.attempts?.push({
+        channel_id: candidate.route.channelId,
+        channel_key_hint: candidate.channelKey.secretHint,
+        upstream_model: candidate.route.upstreamModelId,
+        status: 200,
+        latency_ms: Math.max(0, Math.trunc(latencyMs)),
+        ttft_ms: Math.max(0, Math.trunc(latencyMs)),
+        retry_kind: null,
+        error_code: null,
+      });
+      ctx.recordRequestLog?.({
+        chargeId: settled.result.chargeId,
+        channelId: candidate.route.channelId,
+        modelPublicId: candidate.model.publicId,
+        httpStatus: 200,
+        durationMs: performance.now() - decoded.startedAtMs,
+        ttftMs: latencyMs,
+      });
+    }
     const headers: Record<string, string> = {
       "content-type": upstreamContentType || "application/octet-stream",
       "x-request-id": ctx.requestId,
@@ -473,27 +475,32 @@ export async function handleUnaryResponse(input: HandleUnaryInput): Promise<Atte
   }
 
   const finalStatus = blockedMessage ? blockedStatus : 200;
-  ctx.attempts?.push({
-    channel_id: candidate.route.channelId,
-    channel_key_hint: candidate.channelKey.secretHint,
-    upstream_model: candidate.route.upstreamModelId,
-    status: finalStatus,
-    latency_ms: Math.max(0, Math.trunc(latencyMs)),
-    ttft_ms: Math.max(0, Math.trunc(latencyMs)),
-    retry_kind: null,
-    error_code: blockedMessage ? blockedCode : null,
-  });
-  ctx.recordRequestLog?.({
-    chargeId: settled.result.chargeId,
-    channelId: candidate.route.channelId,
-    modelPublicId: candidate.model.publicId,
-    httpStatus: finalStatus,
-    durationMs: performance.now() - decoded.startedAtMs,
-    ttftMs: latencyMs,
-    errorCode: blockedMessage ? blockedCode : null,
-    errorMessage: blockedMessage ?? null,
-    responseId,
-  });
+  if (
+    deps.requestLogWriter.mode === "full" ||
+    (deps.requestLogWriter.mode === "errors_only" && finalStatus >= 400)
+  ) {
+    ctx.attempts?.push({
+      channel_id: candidate.route.channelId,
+      channel_key_hint: candidate.channelKey.secretHint,
+      upstream_model: candidate.route.upstreamModelId,
+      status: finalStatus,
+      latency_ms: Math.max(0, Math.trunc(latencyMs)),
+      ttft_ms: Math.max(0, Math.trunc(latencyMs)),
+      retry_kind: null,
+      error_code: blockedMessage ? blockedCode : null,
+    });
+    ctx.recordRequestLog?.({
+      chargeId: settled.result.chargeId,
+      channelId: candidate.route.channelId,
+      modelPublicId: candidate.model.publicId,
+      httpStatus: finalStatus,
+      durationMs: performance.now() - decoded.startedAtMs,
+      ttftMs: latencyMs,
+      errorCode: blockedMessage ? blockedCode : null,
+      errorMessage: blockedMessage ?? null,
+      responseId,
+    });
+  }
 
   const headers: Record<string, string> = {
     "content-type": binaryResponse ? binaryResponse.contentType : "application/json",

@@ -850,20 +850,21 @@ ALTER TABLE public.wallet_grants
 
 ALTER TABLE public.wallet_transactions
   DROP CONSTRAINT wallet_transactions_currency_check,
-  ADD CONSTRAINT wallet_transactions_currency_fkey
-    FOREIGN KEY (currency) REFERENCES public.currencies(code) ON DELETE RESTRICT;
+  ADD CONSTRAINT wallet_transactions_currency_check
+    CHECK (currency ~ '^[A-Z][A-Z0-9_]{1,15}$');
 
 ALTER TABLE public.api_key_spend_buckets
   DROP CONSTRAINT api_key_spend_buckets_currency_check,
-  ADD CONSTRAINT api_key_spend_buckets_currency_fkey
-    FOREIGN KEY (currency) REFERENCES public.currencies(code) ON DELETE RESTRICT;
+  ADD CONSTRAINT api_key_spend_buckets_currency_check
+    CHECK (currency ~ '^[A-Z][A-Z0-9_]{1,15}$');
 
 ALTER TABLE public.usage_charges
   DROP CONSTRAINT usage_charges_currency_check,
-  ADD CONSTRAINT usage_charges_customer_currency_fkey
-    FOREIGN KEY (customer_currency) REFERENCES public.currencies(code) ON DELETE RESTRICT,
-  ADD COLUMN supplier_currency TEXT NOT NULL DEFAULT 'USD'
-    REFERENCES public.currencies(code) ON DELETE RESTRICT,
+  ADD CONSTRAINT usage_charges_currency_check
+    CHECK (customer_currency ~ '^[A-Z][A-Z0-9_]{1,15}$'),
+  ADD COLUMN supplier_currency TEXT NOT NULL DEFAULT 'USD',
+  ADD CONSTRAINT usage_charges_supplier_currency_check
+    CHECK (supplier_currency ~ '^[A-Z][A-Z0-9_]{1,15}$'),
   ADD COLUMN supplier_cost_atoms BIGINT NOT NULL DEFAULT 0,
   ADD COLUMN subsidy_atoms BIGINT NOT NULL DEFAULT 0,
   ADD COLUMN pricing_snapshot JSONB,
@@ -874,10 +875,6 @@ ALTER TABLE public.usage_charges
   ADD CONSTRAINT usage_charges_pricing_snapshot_check CHECK (
     pricing_snapshot IS NULL OR jsonb_typeof(pricing_snapshot) = 'object'
   );
-
-CREATE INDEX usage_charges_response_id_idx
-  ON public.usage_charges (response_id)
-  WHERE response_id IS NOT NULL;
 
 ALTER TABLE public.usage_charges_archived_months
   DROP CONSTRAINT usage_charges_archived_months_currency_check,

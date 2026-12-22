@@ -265,6 +265,23 @@ export function registerPublicMetadataRoutes(app: Hono, deps: GatewayDeps): void
     }
   });
 
+  const inflightKeyMetrics = new Map<string, Promise<KeyMetricsRow | undefined>>();
+  const inflightCredits = new Map<string, Promise<CreditsRow | undefined>>();
+
+  function coalesceInFlight<T>(
+    inflight: Map<string, Promise<T>>,
+    key: string,
+    loader: () => Promise<T>,
+  ): Promise<T> {
+    const existing = inflight.get(key);
+    if (existing) return existing;
+    const promise = loader().finally(() => {
+      if (inflight.get(key) === promise) inflight.delete(key);
+    });
+    inflight.set(key, promise);
+    return promise;
+  }
+
   const handleKeyInfo = async (c: Context) => {
     const requestId = crypto.randomUUID();
     try {
@@ -278,36 +295,40 @@ export function registerPublicMetadataRoutes(app: Hono, deps: GatewayDeps): void
       });
       const currentMs = nowMs();
       const windowKey = computeSpendWindowKey(apiKey.spendLimitWindow ?? "LIFETIME", currentMs);
-      const [row] = await db<KeyMetricsRow[]>`
-        SELECT
-          (
-            SELECT b.spent_atoms::text
-            FROM public.api_key_spend_buckets b
-            WHERE b.api_key_id = ${apiKey.id}::uuid
-              AND b.window_key = ${windowKey}
-            LIMIT 1
-          ) AS spent_atoms,
-          (
-            SELECT a.allocated_atoms::text
-            FROM public.enterprise_member_allocations a
-            WHERE ${apiKey.memberUserId}::uuid IS NOT NULL
-              AND a.organization_id = ${apiKey.organizationId}::uuid
-              AND a.user_id = ${apiKey.memberUserId}::uuid
-              AND a.revoked_at IS NULL
-              AND (a.expires_at IS NULL OR a.expires_at > now())
-            LIMIT 1
-          ) AS member_allocated_atoms,
-          (
-            SELECT a.spent_atoms::text
-            FROM public.enterprise_member_allocations a
-            WHERE ${apiKey.memberUserId}::uuid IS NOT NULL
-              AND a.organization_id = ${apiKey.organizationId}::uuid
-              AND a.user_id = ${apiKey.memberUserId}::uuid
-              AND a.revoked_at IS NULL
-              AND (a.expires_at IS NULL OR a.expires_at > now())
-            LIMIT 1
-          ) AS member_spent_atoms
-      `;
+      const keyMetricsCacheKey = `${apiKey.id}:${windowKey}:${apiKey.memberUserId ?? ""}`;
+      const row = await coalesceInFlight(inflightKeyMetrics, keyMetricsCacheKey, async () => {
+        const [loaded] = await db<KeyMetricsRow[]>`
+          SELECT
+            (
+              SELECT b.spent_atoms::text
+              FROM public.api_key_spend_buckets b
+              WHERE b.api_key_id = ${apiKey.id}::uuid
+                AND b.window_key = ${windowKey}
+              LIMIT 1
+            ) AS spent_atoms,
+            (
+              SELECT a.allocated_atoms::text
+              FROM public.enterprise_member_allocations a
+              WHERE ${apiKey.memberUserId}::uuid IS NOT NULL
+                AND a.organization_id = ${apiKey.organizationId}::uuid
+                AND a.user_id = ${apiKey.memberUserId}::uuid
+                AND a.revoked_at IS NULL
+                AND (a.expires_at IS NULL OR a.expires_at > now())
+              LIMIT 1
+            ) AS member_allocated_atoms,
+            (
+              SELECT a.spent_atoms::text
+              FROM public.enterprise_member_allocations a
+              WHERE ${apiKey.memberUserId}::uuid IS NOT NULL
+                AND a.organization_id = ${apiKey.organizationId}::uuid
+                AND a.user_id = ${apiKey.memberUserId}::uuid
+                AND a.revoked_at IS NULL
+                AND (a.expires_at IS NULL OR a.expires_at > now())
+              LIMIT 1
+            ) AS member_spent_atoms
+        `;
+        return loaded;
+      });
       const spentAtoms =
         row?.spent_atoms !== null && row?.spent_atoms !== undefined ? BigInt(row.spent_atoms) : 0n;
       let reservedAtoms = 0n;
@@ -384,49 +405,52 @@ export function registerPublicMetadataRoutes(app: Hono, deps: GatewayDeps): void
         quotaGuard,
         checkRevocationNow: true,
       });
-      const [row] = await db<CreditsRow[]>`
-        SELECT
-          w.organization_id,
-          w.currency,
-          w.cash_atoms::text,
-          w.frozen_debt,
-          coalesce(g.grant_remaining_atoms, 0)::text AS grant_remaining_atoms,
-          coalesce(s.subscription_remaining_atoms, 0)::text AS subscription_remaining_atoms,
-          coalesce(t.total_credits_atoms, 0)::text AS total_credits_atoms,
-          coalesce(t.total_usage_atoms, 0)::text AS total_usage_atoms
-        FROM public.wallets w
-        LEFT JOIN LATERAL (
-          SELECT coalesce(sum(wg.remaining_atoms), 0)::bigint AS grant_remaining_atoms
-          FROM public.wallet_grants wg
-          WHERE wg.organization_id = w.organization_id
-            AND wg.remaining_atoms > 0
-            AND (wg.expires_at IS NULL OR wg.expires_at > now())
-        ) g ON true
-        LEFT JOIN LATERAL (
-          SELECT coalesce(sum(sub.remaining_atoms), 0)::bigint AS subscription_remaining_atoms
-          FROM public.subscriptions sub
-          WHERE sub.organization_id = w.organization_id
-            AND sub.status = 'ACTIVE'
-            AND sub.remaining_atoms > 0
-            AND sub.period_end > now()
-        ) s ON true
-        LEFT JOIN LATERAL (
+      const row = await coalesceInFlight(inflightCredits, apiKey.organizationId, async () => {
+        const [loaded] = await db<CreditsRow[]>`
           SELECT
-            coalesce(
-              sum(wt.sub_delta_atoms + wt.grant_delta_atoms + wt.cash_delta_atoms)
-                FILTER (WHERE wt.kind NOT IN ('USAGE_BATCH', 'CHARGE_REFUND')),
-              0
-            )::bigint AS total_credits_atoms,
-            coalesce(
-              sum(-(wt.sub_delta_atoms + wt.grant_delta_atoms + wt.cash_delta_atoms))
-                FILTER (WHERE wt.kind IN ('USAGE_BATCH', 'CHARGE_REFUND')),
-              0
-            )::bigint AS total_usage_atoms
-          FROM public.wallet_transactions wt
-          WHERE wt.organization_id = w.organization_id
-        ) t ON true
-        WHERE w.organization_id = ${apiKey.organizationId}::uuid
-      `;
+            w.organization_id,
+            w.currency,
+            w.cash_atoms::text,
+            w.frozen_debt,
+            coalesce(g.grant_remaining_atoms, 0)::text AS grant_remaining_atoms,
+            coalesce(s.subscription_remaining_atoms, 0)::text AS subscription_remaining_atoms,
+            coalesce(t.total_credits_atoms, 0)::text AS total_credits_atoms,
+            coalesce(t.total_usage_atoms, 0)::text AS total_usage_atoms
+          FROM public.wallets w
+          LEFT JOIN LATERAL (
+            SELECT coalesce(sum(wg.remaining_atoms), 0)::bigint AS grant_remaining_atoms
+            FROM public.wallet_grants wg
+            WHERE wg.organization_id = w.organization_id
+              AND wg.remaining_atoms > 0
+              AND (wg.expires_at IS NULL OR wg.expires_at > now())
+          ) g ON true
+          LEFT JOIN LATERAL (
+            SELECT coalesce(sum(sub.remaining_atoms), 0)::bigint AS subscription_remaining_atoms
+            FROM public.subscriptions sub
+            WHERE sub.organization_id = w.organization_id
+              AND sub.status = 'ACTIVE'
+              AND sub.remaining_atoms > 0
+              AND sub.period_end > now()
+          ) s ON true
+          LEFT JOIN LATERAL (
+            SELECT
+              coalesce(
+                sum(wt.sub_delta_atoms + wt.grant_delta_atoms + wt.cash_delta_atoms)
+                  FILTER (WHERE wt.kind NOT IN ('USAGE_BATCH', 'CHARGE_REFUND')),
+                0
+              )::bigint AS total_credits_atoms,
+              coalesce(
+                sum(-(wt.sub_delta_atoms + wt.grant_delta_atoms + wt.cash_delta_atoms))
+                  FILTER (WHERE wt.kind IN ('USAGE_BATCH', 'CHARGE_REFUND')),
+                0
+              )::bigint AS total_usage_atoms
+            FROM public.wallet_transactions wt
+            WHERE wt.organization_id = w.organization_id
+          ) t ON true
+          WHERE w.organization_id = ${apiKey.organizationId}::uuid
+        `;
+        return loaded;
+      });
       if (!row) {
         throw new GatewayError(404, "wallet_not_found", "Organization wallet not found");
       }

@@ -4,12 +4,14 @@ import {
   DEFAULT_CURRENCY_DECIMALS,
   perMillionRateToAtomRational,
   perUnitRateToAtomRational,
+  quoteCompiledSnapshotReservation,
   type RateCard,
 } from "@gateway/kernel";
 import {
   backfillCardCeilings,
   buildPricingSnapshotSummary,
   clampOutputForSnapshots,
+  evaluateSnapshotAtoms,
   evaluateSnapshotCost,
   evaluateSupplierCost,
   formatFxNumericSnapshot,
@@ -385,5 +387,191 @@ describe("Gateway CompiledRatingPlan pricing, FX, and budget clamping", () => {
     expect(evaluateSnapshotCost(imgPts, { images: "3" }).total_atoms).toBe(180_000_000n);
     expect(evaluateSnapshotCost(imgSup, { images: "3" }).total_atoms).toBe(120_000_000n);
     expect(quoteReservationAtoms(imgUsd, { images: 2 }, 0)).toBe(120_000_000n);
+  });
+
+  test("PlanResolutionCache reuses compiled snapshots while respecting time windows, effective transitions, and org targets", () => {
+    const timedPlan = compileRatingPlan({
+      rateCards: [
+        {
+          id: "rc-timed-cust",
+          side: "CUSTOMER",
+          model: "deepseek-flash",
+          operation: "chat",
+          currency: "USD",
+          basis: "PROVIDER_USAGE",
+          rates: {
+            input_tokens: { numerator: "2000", denominator: "1" },
+            output_tokens: { numerator: "8000", denominator: "1" },
+          },
+          ceilings: { input_tokens: "128000", output_tokens: "16384" },
+        },
+      ],
+      modifiers: [
+        {
+          id: "mod-offpeak",
+          layer: "PRODUCT",
+          kind: "MULTIPLIER",
+          stacking: "MULTIPLY",
+          priority: 10,
+          enabled: true,
+          match: { side: "CUSTOMER", model: "deepseek-flash" },
+          multiplier: { numerator: "1", denominator: "2" },
+          time_windows: [{ timezone: "Asia/Shanghai", start_minute: 30, end_minute: 510 }],
+        },
+        {
+          id: "mod-vip",
+          layer: "COMMERCIAL",
+          kind: "MULTIPLIER",
+          stacking: "MULTIPLY",
+          priority: 20,
+          enabled: true,
+          match: { side: "CUSTOMER", model: "deepseek-flash", billing_account_id: "org-vip" },
+          multiplier: { numerator: "9", denominator: "10" },
+          effective_from: "2026-06-15T01:00:00Z",
+        },
+      ],
+    });
+
+    const beforeWindow = resolveCustomerPricingSnapshot({
+      plan: timedPlan,
+      modelPublicId: "deepseek-flash",
+      operation: "chat",
+      currency: "USD",
+      ratedAtIso: "2026-06-15T00:29:59+08:00",
+      organizationId: "org-regular-a",
+    })!;
+    const sameMinuteDifferentOrg = resolveCustomerPricingSnapshot({
+      plan: timedPlan,
+      modelPublicId: "deepseek-flash",
+      operation: "chat",
+      currency: "USD",
+      ratedAtIso: "2026-06-15T00:29:10+08:00",
+      organizationId: "org-regular-b",
+    })!;
+    const insideWindow = resolveCustomerPricingSnapshot({
+      plan: timedPlan,
+      modelPublicId: "deepseek-flash",
+      operation: "chat",
+      currency: "USD",
+      ratedAtIso: "2026-06-15T00:30:00+08:00",
+      organizationId: "org-regular-a",
+    })!;
+    const vipBefore = resolveCustomerPricingSnapshot({
+      plan: timedPlan,
+      modelPublicId: "deepseek-flash",
+      operation: "chat",
+      currency: "USD",
+      ratedAtIso: "2026-06-15T00:59:59.999Z",
+      organizationId: "org-vip",
+    })!;
+    const vipAtBoundary = resolveCustomerPricingSnapshot({
+      plan: timedPlan,
+      modelPublicId: "deepseek-flash",
+      operation: "chat",
+      currency: "USD",
+      ratedAtIso: "2026-06-15T01:00:00.000Z",
+      organizationId: "org-vip",
+    })!;
+
+    expect(sameMinuteDifferentOrg).toBe(beforeWindow);
+    expect(
+      evaluateSnapshotCost(beforeWindow, { input_tokens: "1000", output_tokens: "0" }).total_atoms,
+    ).toBe(2_000_000n);
+    expect(
+      evaluateSnapshotCost(insideWindow, { input_tokens: "1000", output_tokens: "0" }).total_atoms,
+    ).toBe(1_000_000n);
+    expect(
+      evaluateSnapshotCost(vipBefore, { input_tokens: "1000", output_tokens: "0" }).total_atoms,
+    ).toBe(2_000_000n);
+    expect(
+      evaluateSnapshotCost(vipAtBoundary, { input_tokens: "1000", output_tokens: "0" }).total_atoms,
+    ).toBe(1_800_000n);
+    expect(formatFxNumericSnapshot(null)).toBeNull();
+  });
+
+  test("FastLinearPlan matches full rational evaluator & reserver bit-for-bit across fractional FX, modifiers, and charge bounds", () => {
+    const plan = compileRatingPlan({
+      rateCards: [
+        {
+          id: "rc-frac-cust",
+          side: "CUSTOMER",
+          model: "frac-model",
+          operation: "chat",
+          currency: "CNY",
+          basis: "PROVIDER_USAGE",
+          rates: {
+            input_tokens: { numerator: "2000", denominator: "3" },
+            output_tokens: { numerator: "8000", denominator: "7" },
+            cached_input_tokens: { numerator: "500", denominator: "3" },
+          },
+          ceilings: {
+            input_tokens: "128000",
+            output_tokens: "16384",
+            cached_input_tokens: "128000",
+          },
+          min_charge_atoms: "10000",
+          max_charge_atoms: "500000000",
+        },
+      ],
+      modifiers: [
+        {
+          id: "mod-frac-disc",
+          layer: "PRODUCT",
+          kind: "MULTIPLIER",
+          stacking: "MULTIPLY",
+          priority: 10,
+          enabled: true,
+          match: { side: "CUSTOMER", model: "frac-model" },
+          multiplier: { numerator: "17", denominator: "20" },
+        },
+      ],
+      fxRates: [
+        {
+          id: "fx-cny-usd",
+          base_currency: "CNY",
+          quote_currency: "USD",
+          rate: { numerator: "100", denominator: "725" },
+        },
+      ],
+    });
+
+    const snap = resolveCustomerPricingSnapshot({
+      plan,
+      modelPublicId: "frac-model",
+      operation: "chat",
+      currency: "USD",
+      ratedAtIso: RATED_AT,
+      organizationId: "org-1",
+    })!;
+
+    const cases = [
+      { input_tokens: "0", output_tokens: "0" },
+      { input_tokens: "1", output_tokens: "1" },
+      { input_tokens: "20", output_tokens: "50" },
+      { input_tokens: "137", output_tokens: "991", cached_input_tokens: "4321" },
+      { input_tokens: "128000", output_tokens: "16384", cached_input_tokens: "0" },
+    ];
+    for (const usage of cases) {
+      expect(evaluateSnapshotAtoms(snap, usage)).toBe(
+        evaluateSnapshotCost(snap, usage).total_atoms,
+      );
+    }
+
+    for (const [estIn, outBound] of [
+      [1, 0],
+      [20, 128],
+      [1024, 4096],
+      [128000, 16384],
+    ] as const) {
+      const fastRes = quoteReservationAtoms(snap, { estimatedInputTokens: estIn }, outBound);
+      const exactRes = BigInt(
+        quoteCompiledSnapshotReservation(
+          snap,
+          { estimatedInputTokens: estIn },
+          outBound === 0 ? "zero" : outBound,
+        ).amount_atoms,
+      );
+      expect(fastRes).toBe(exactRes);
+    }
   });
 });

@@ -379,7 +379,7 @@ describe("v6 PostgreSQL 17 baseline schema, triggers, and partition lifecycle", 
     `;
     const btreeCount = indexRows.filter((row) => row.amname === "btree").length;
     const brinIndexes = indexRows.filter((row) => row.amname === "brin");
-    expect(btreeCount).toBe(4);
+    expect(btreeCount).toBe(3);
     expect(brinIndexes).toHaveLength(1);
     expect(brinIndexes[0]?.reloptions).toEqual(
       expect.arrayContaining(["pages_per_range=16", "autosummarize=on"]),

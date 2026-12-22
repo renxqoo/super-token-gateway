@@ -604,41 +604,43 @@ export class GatewayRouter {
       return ranked ?? BigInt(route.channel.costMultiplierBps);
     };
 
-    eligible = [...eligible].sort((a, b) => {
-      if (orderTokens?.length) {
-        const orderDiff = rankOrder(a) - rankOrder(b);
-        if (orderDiff !== 0) return orderDiff;
-      }
-      if (strategy === "cost") {
-        const costA = supplierCostRank(a);
-        const costB = supplierCostRank(b);
-        if (costA !== costB) return costA < costB ? -1 : 1;
-      } else if (strategy === "latency") {
-        const latA = this.getChannelMetrics(a.channelId).ewmaTtftMs;
-        const latB = this.getChannelMetrics(b.channelId).ewmaTtftMs;
-        if (latA !== latB) return latA - latB;
-      } else if (strategy === "throughput") {
-        const tpsA = this.getChannelMetrics(a.channelId).ewmaTps;
-        const tpsB = this.getChannelMetrics(b.channelId).ewmaTps;
-        if (tpsA !== tpsB) return tpsB - tpsA;
-      }
-      const prioA = getActiveRuntimeOverride(a.channel, nowMs)?.priorityOverride ?? a.priority;
-      const prioB = getActiveRuntimeOverride(b.channel, nowMs)?.priorityOverride ?? b.priority;
-      const prioDiff =
-        prioB - prioA ||
-        effectiveChannelPriority(b.channel, nowMs) - effectiveChannelPriority(a.channel, nowMs);
-      if (prioDiff !== 0) return prioDiff;
-      const weightA =
-        a.weight *
-        effectiveChannelWeight(a.channel, nowMs) *
-        this.getChannelMetrics(a.channelId).successRate;
-      const weightB =
-        b.weight *
-        effectiveChannelWeight(b.channel, nowMs) *
-        this.getChannelMetrics(b.channelId).successRate;
-      if (weightA !== weightB) return weightB - weightA;
-      return a.id.localeCompare(b.id);
-    });
+    if (eligible.length > 1) {
+      eligible = [...eligible].sort((a, b) => {
+        if (orderTokens?.length) {
+          const orderDiff = rankOrder(a) - rankOrder(b);
+          if (orderDiff !== 0) return orderDiff;
+        }
+        if (strategy === "cost") {
+          const costA = supplierCostRank(a);
+          const costB = supplierCostRank(b);
+          if (costA !== costB) return costA < costB ? -1 : 1;
+        } else if (strategy === "latency") {
+          const latA = this.getChannelMetrics(a.channelId).ewmaTtftMs;
+          const latB = this.getChannelMetrics(b.channelId).ewmaTtftMs;
+          if (latA !== latB) return latA - latB;
+        } else if (strategy === "throughput") {
+          const tpsA = this.getChannelMetrics(a.channelId).ewmaTps;
+          const tpsB = this.getChannelMetrics(b.channelId).ewmaTps;
+          if (tpsA !== tpsB) return tpsB - tpsA;
+        }
+        const prioA = getActiveRuntimeOverride(a.channel, nowMs)?.priorityOverride ?? a.priority;
+        const prioB = getActiveRuntimeOverride(b.channel, nowMs)?.priorityOverride ?? b.priority;
+        const prioDiff =
+          prioB - prioA ||
+          effectiveChannelPriority(b.channel, nowMs) - effectiveChannelPriority(a.channel, nowMs);
+        if (prioDiff !== 0) return prioDiff;
+        const weightA =
+          a.weight *
+          effectiveChannelWeight(a.channel, nowMs) *
+          this.getChannelMetrics(a.channelId).successRate;
+        const weightB =
+          b.weight *
+          effectiveChannelWeight(b.channel, nowMs) *
+          this.getChannelMetrics(b.channelId).successRate;
+        if (weightA !== weightB) return weightB - weightA;
+        return a.id.localeCompare(b.id);
+      });
+    }
 
     const expanded: DispatchCandidate[] = [];
     for (const route of eligible) {
