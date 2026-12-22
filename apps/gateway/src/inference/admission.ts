@@ -1,3 +1,4 @@
+import { extractCustomMetrics } from "@gateway/ai";
 import { isConversationalOperation } from "@gateway/ai/values";
 import {
   admitWithHydration,
@@ -376,6 +377,16 @@ export async function admitInferenceRequest(input: {
     }
   }
   const allPricedSnapshots = effectiveCandidateSnapshots;
+  const requestCustomMetrics: Record<string, string> = {};
+  for (const snap of allPricedSnapshots) {
+    const exts = snap.card.formula?.customExtractors;
+    if (!exts || exts.length === 0) continue;
+    Object.assign(requestCustomMetrics, extractCustomMetrics(decoded.clientBody, exts, "request"));
+  }
+  const hasRequestCustomMetrics = Object.keys(requestCustomMetrics).length > 0;
+  if (hasRequestCustomMetrics) {
+    decoded.reservationMeasurement.customMetrics = requestCustomMetrics;
+  }
 
   const globalMin = resolveGlobalMinBalanceAtoms(
     snapshot,
@@ -598,6 +609,7 @@ export async function admitInferenceRequest(input: {
     minBalanceAtoms,
     customerSnapshotsByModelId,
     customerSnapshotsByRouteKey,
+    ...(hasRequestCustomMetrics ? { requestCustomMetrics } : {}),
     admittedModelIds,
     stopRenew,
   };

@@ -139,6 +139,7 @@ function hydrateRateCard(
     ...(spec.reasoning_rate !== undefined ? { reasoning_rate: spec.reasoning_rate } : {}),
     ...(spec.min_charge_atoms !== undefined ? { min_charge_atoms: spec.min_charge_atoms } : {}),
     ...(spec.max_charge_atoms !== undefined ? { max_charge_atoms: spec.max_charge_atoms } : {}),
+    ...(spec.formula !== undefined ? { formula: spec.formula } : {}),
   };
   return backfillCardCeilings(card, model);
 }

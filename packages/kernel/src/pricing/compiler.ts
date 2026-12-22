@@ -7,6 +7,7 @@ import {
 import { parseDecimalToRational, parseRational } from "./rational.ts";
 import { compileTimeWindow, parseIsoTimestampMs, type CompiledTimeWindow } from "./time.ts";
 import { validateFxRateVersion, validatePriceModifier, validateRateCard } from "./validate.ts";
+import { compileFormulaSpec, type CompiledFormulaSpec } from "./formula-ast.ts";
 import type {
   ExactRational,
   FxRateVersion,
@@ -48,6 +49,7 @@ export type CompiledRateCard = {
   minChargeAtoms: bigint | null;
   maxChargeAtoms: bigint | null;
   activeDimensions: readonly Dimension[];
+  formula: CompiledFormulaSpec | null;
 };
 
 export type CompiledModifier = {
@@ -81,6 +83,7 @@ export type CompiledRatingPlan = {
   modifiersBySideModel: Record<PricingSide, Map<string, CompiledModifier[]>>;
   wildcardModifiersBySide: Record<PricingSide, CompiledModifier[]>;
   fxByQuote: Map<string, CompiledFxRate[]>;
+  currencyDecimals?: CurrencyDecimalsMap | undefined;
 };
 
 function compileRatesMap(
@@ -144,6 +147,12 @@ export function compileRateCard(card: RateCard): CompiledRateCard {
   if (reasoningRate !== null || (cliff?.tiers.some((t) => t.reasoningRate !== null) ?? false)) {
     dimSet.add("output_tokens");
   }
+  const formula = card.formula ? compileFormulaSpec(card.formula, card.side) : null;
+  if (formula) {
+    for (const d of formula.expr.referencedDimensions) {
+      if ((dimensions as readonly string[]).includes(d)) dimSet.add(d as Dimension);
+    }
+  }
   return {
     raw: card,
     rates,
@@ -154,6 +163,7 @@ export function compileRateCard(card: RateCard): CompiledRateCard {
     minChargeAtoms: card.min_charge_atoms !== undefined ? BigInt(card.min_charge_atoms) : null,
     maxChargeAtoms: card.max_charge_atoms !== undefined ? BigInt(card.max_charge_atoms) : null,
     activeDimensions: [...dimSet],
+    formula,
   };
 }
 
@@ -254,5 +264,6 @@ export function compileRatingPlan(input: CompileRatingPlanInput): CompiledRating
     modifiersBySideModel,
     wildcardModifiersBySide,
     fxByQuote,
+    currencyDecimals: input.currencyDecimals,
   };
 }

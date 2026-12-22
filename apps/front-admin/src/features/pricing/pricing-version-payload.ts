@@ -27,6 +27,15 @@ import {
   operationModality,
 } from '@/lib/pricing'
 import {
+  buildFormulaSpecFromCostPlus,
+  buildFormulaSpecFromForm,
+  EXTRA_SIMPLE_DIMENSIONS,
+  type CostPlusFormState,
+  type ExtraRateRow,
+  type FormulaFormState,
+  type PricingEditorMode,
+} from './pricing-formula-helpers'
+import {
   type ImageMatrixRow,
   type MediaMatrixRow,
 } from './pricing-version-media-fields'
@@ -47,12 +56,14 @@ export type TextFieldState = {
 }
 
 export type PriceVersionFormValues = {
+  editorMode: PricingEditorMode
   modelId: string
   operation: PricingOperation
   side: PricingSide
   currency: string
   effectiveFrom: string
   textFields: TextFieldState
+  extraRates?: readonly ExtraRateRow[]
   cliffEnabled: boolean
   cliffRows: readonly CliffRow[]
   imageBillingMode: 'per_image' | 'image_tokens'
@@ -65,6 +76,8 @@ export type PriceVersionFormValues = {
   quantizerMinUnits: string
   quantizerStep: string
   mediaMatrix: readonly MediaMatrixRow[]
+  formulaState: FormulaFormState
+  costPlusState: CostPlusFormState
 }
 
 export function nextPriceRowId(prefix: string): string {
@@ -142,6 +155,40 @@ export function createInitialTextFields(
         )
       : '',
   }
+}
+
+export function createInitialExtraRates(
+  initialVersion: PriceVersionView | null | undefined,
+  initCurrency: string,
+  registry: CurrencyRegistry
+): ExtraRateRow[] {
+  if (
+    !initialVersion ||
+    operationModality(initialVersion.operation) !== 'text'
+  ) {
+    return []
+  }
+  const extraDimSet = new Set(EXTRA_SIMPLE_DIMENSIONS.map((d) => d.value))
+  const rows: ExtraRateRow[] = []
+  for (const [dim, rate] of Object.entries(initialVersion.rates)) {
+    if (!rate) continue
+    const typedDim = dim as Dimension
+    if (typedDim === 'search_units' && initialVersion.operation === 'rerank') {
+      continue
+    }
+    if (!extraDimSet.has(typedDim)) continue
+    rows.push({
+      id: nextPriceRowId('extra'),
+      dimension: typedDim,
+      rate: atomRationalToDisplayRate(
+        rate,
+        initCurrency,
+        isPerMillionDimension(typedDim),
+        registry
+      ),
+    })
+  }
+  return rows
 }
 
 export function createInitialCliffRows(
@@ -284,6 +331,7 @@ export function buildPriceVersionPayload(
   allowNegativeMargin: boolean
 ): CreatePriceVersionInput {
   const {
+    editorMode,
     modelId,
     operation,
     side,
@@ -302,7 +350,54 @@ export function buildPriceVersionPayload(
     quantizerMinUnits,
     quantizerStep,
     mediaMatrix,
+    formulaState,
+    costPlusState,
   } = values
+
+  const effectiveIso = effectiveFrom
+    ? localInputToIso(effectiveFrom)
+    : undefined
+  if (effectiveFrom && !effectiveIso) {
+    throw new Error('生效时间格式无效')
+  }
+
+  if (editorMode === 'cost_plus') {
+    if (side === 'SUPPLIER') {
+      throw new Error('成本加成模式仅支持客户售价 (CUSTOMER) 侧')
+    }
+    const formula = buildFormulaSpecFromCostPlus(costPlusState)
+    return {
+      model_id: modelId === WILDCARD_MODEL ? null : modelId,
+      operation,
+      side,
+      currency,
+      basis: 'PROVIDER_USAGE',
+      rates: {},
+      ceilings: {},
+      pricing_spec: { formula },
+      ...(effectiveIso ? { effective_from: effectiveIso } : {}),
+      source: 'MANUAL',
+      ...(allowNegativeMargin ? { allow_negative_margin: true } : {}),
+    }
+  }
+
+  if (editorMode === 'formula') {
+    const formula = buildFormulaSpecFromForm(formulaState)
+    return {
+      model_id: modelId === WILDCARD_MODEL ? null : modelId,
+      operation,
+      side,
+      currency,
+      basis: 'PROVIDER_USAGE',
+      rates: {},
+      ceilings: {},
+      pricing_spec: { formula },
+      ...(effectiveIso ? { effective_from: effectiveIso } : {}),
+      source: 'MANUAL',
+      ...(allowNegativeMargin ? { allow_negative_margin: true } : {}),
+    }
+  }
+
   const modality = operationModality(operation)
   const rates: Partial<Record<Dimension, Rational>> = {}
   const pricingSpec: PricingSpec = {}
@@ -354,6 +449,15 @@ export function buildPriceVersionPayload(
         textFields.searchUnitRate,
         currency,
         false,
+        registry
+      )
+    }
+    for (const row of values.extraRates ?? []) {
+      if (!row.rate.trim()) continue
+      rates[row.dimension] = displayRateToAtomRational(
+        row.rate,
+        currency,
+        isPerMillionDimension(row.dimension),
         registry
       )
     }
@@ -566,13 +670,6 @@ export function buildPriceVersionPayload(
     !pricingSpec.reasoning_rate
   ) {
     throw new Error('请至少填写一项基础单价、阶梯档位或属性矩阵费率')
-  }
-
-  const effectiveIso = effectiveFrom
-    ? localInputToIso(effectiveFrom)
-    : undefined
-  if (effectiveFrom && !effectiveIso) {
-    throw new Error('生效时间格式无效')
   }
 
   return {

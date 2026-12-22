@@ -256,6 +256,7 @@ function getFastLinearPlan(compiled: CompiledSnapshot): FastLinearPlan | null {
   const { snapshot, card } = compiled;
   if (
     snapshot.basis !== "PROVIDER_USAGE" ||
+    card.formula !== null ||
     card.cliff !== null ||
     card.reasoningRate !== null ||
     card.raw.media_pricing === "partitioned" ||

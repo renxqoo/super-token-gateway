@@ -2,6 +2,7 @@ import type { Dimension, Operation } from "@gateway/ai/values";
 import {
   createPriceVersionInputSchema,
   GatewayError,
+  previewFormulaInputSchema,
   priceVersionsQuerySchema,
   pricingSyncApplyInputSchema,
   pricingSyncPreviewInputSchema,
@@ -14,6 +15,7 @@ import { fastUuidV7 } from "@gateway/db";
 import {
   currencyDecimals as resolveCurrencyDecimals,
   validateRateCard,
+  type FormulaSpec,
   type PricingSpec,
   type RateCard,
   type Rational,
@@ -41,6 +43,7 @@ import {
   extractLegacyRatesFromPriceVersion,
   loadCurrencyDecimalsMap,
 } from "../pricing-compiler.ts";
+import { previewFormulaPricing } from "../pricing-formula-preview.ts";
 import { evaluateCandidateCustomerMargin, simulatePricing } from "../pricing-simulator.ts";
 import { createSessionMiddleware } from "../security.ts";
 
@@ -109,6 +112,7 @@ function buildKernelRateCard(input: {
     ...(spec.reasoning_rate !== undefined ? { reasoning_rate: spec.reasoning_rate } : {}),
     ...(spec.min_charge_atoms !== undefined ? { min_charge_atoms: spec.min_charge_atoms } : {}),
     ...(spec.max_charge_atoms !== undefined ? { max_charge_atoms: spec.max_charge_atoms } : {}),
+    ...(spec.formula !== undefined ? { formula: spec.formula as FormulaSpec } : {}),
   };
 }
 
@@ -233,6 +237,28 @@ export function registerAdminPricingRoutes(app: Hono<ConsoleEnv>, deps: ConsoleD
           "validation_error",
           error instanceof Error ? error.message : "Invalid rate card",
         );
+      }
+
+      if (input.pricing_spec.formula) {
+        const preview = await previewFormulaPricing(
+          tx,
+          {
+            model_id: input.model_id ?? null,
+            operation: input.operation,
+            side: input.side,
+            currency: input.currency,
+            formula: input.pricing_spec.formula,
+            ceilings: input.ceilings,
+          },
+          effectiveFrom,
+        );
+        if (!preview.valid) {
+          throw new GatewayError(
+            400,
+            "validation_error",
+            preview.errors.join("; ") || "Formula failed guardrail validation",
+          );
+        }
       }
 
       if (input.side === "CUSTOMER" && modelRow && !allowNegativeMargin) {
@@ -369,6 +395,12 @@ export function registerAdminPricingRoutes(app: Hono<ConsoleEnv>, deps: ConsoleD
   app.post("/admin/v1/pricing/simulate", requireAdmin, async (c) => {
     const input = await parseJsonBody(c, simulatePricingSchema);
     const result = await simulatePricing(deps.db, input);
+    return c.json(result);
+  });
+
+  app.post("/admin/v1/pricing/formula/preview", requireAdmin, async (c) => {
+    const input = await parseJsonBody(c, previewFormulaInputSchema);
+    const result = await previewFormulaPricing(deps.db, input);
     return c.json(result);
   });
 

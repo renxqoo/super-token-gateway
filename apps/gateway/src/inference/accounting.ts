@@ -97,10 +97,18 @@ export function createRequestAccounting(deps: GatewayDeps, ctx: RequestContext):
     });
   };
 
+  const buildEvalExtras = (customMetrics?: Readonly<Record<string, string>>) => ({
+    requestMetrics: decoded.requestMetrics,
+    customMetrics: customMetrics ?? admitted.requestCustomMetrics,
+    attrs: decoded.pricingAttrs,
+    estimatedInputTokens: decoded.estimatedInputTokens,
+    outputBound: admitted.effectiveOutputBound,
+  });
+
   const resolveCustomerCost = (candidate: DispatchCandidate, usage: Usage): bigint => {
     const customerSnap = getCustomerSnapshot(candidate);
     if (!customerSnap) return 0n;
-    return evaluateSnapshotAtoms(customerSnap, usage, decoded.inputCharacters);
+    return evaluateSnapshotAtoms(customerSnap, usage, decoded.inputCharacters, buildEvalExtras());
   };
 
   return {
@@ -149,6 +157,7 @@ export function createRequestAccounting(deps: GatewayDeps, ctx: RequestContext):
       let metricRecorded = false;
       try {
         const customerSnap = getCustomerSnapshot(input.candidate);
+        const evalExtras = buildEvalExtras(input.customMetrics);
         let customerBreakdown = null;
         let actualCustomerCostAtoms = 0n;
         if (customerSnap) {
@@ -157,6 +166,7 @@ export function createRequestAccounting(deps: GatewayDeps, ctx: RequestContext):
               customerSnap,
               input.usage,
               decoded.inputCharacters,
+              evalExtras,
             );
             actualCustomerCostAtoms = customerBreakdown.total_atoms;
           } else {
@@ -164,6 +174,7 @@ export function createRequestAccounting(deps: GatewayDeps, ctx: RequestContext):
               customerSnap,
               input.usage,
               decoded.inputCharacters,
+              evalExtras,
             );
           }
         }
@@ -186,6 +197,7 @@ export function createRequestAccounting(deps: GatewayDeps, ctx: RequestContext):
                 primarySnap,
                 input.usage,
                 decoded.inputCharacters,
+                evalExtras,
               );
               const diff =
                 actualCustomerCostAtoms > primaryCostAtoms
@@ -236,6 +248,7 @@ export function createRequestAccounting(deps: GatewayDeps, ctx: RequestContext):
               ratedAtMs: admitted.admittedAtMs,
               currencyDecimals: snapshot.currencyDecimals,
               inputCharacters: decoded.inputCharacters,
+              evalExtras,
             })
           : { supplierCurrency: "USD", supplierCostAtoms: 0n, supplierCostUsdAtoms: 0n };
 

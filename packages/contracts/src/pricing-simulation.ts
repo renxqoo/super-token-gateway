@@ -54,6 +54,8 @@ export const simulatePricingSchema = z
       })
       .strict()
       .optional(),
+    request_metrics: z.record(z.string().min(1).max(32), quantityStringSchema).optional(),
+    custom_metrics: z.record(z.string().min(1).max(32), quantityStringSchema).optional(),
     margin_policy: marginPolicySchema.optional(),
   })
   .strict();
@@ -74,8 +76,12 @@ export const appliedModifierViewSchema = z
 
 export const simulatedCostComponentSchema = z
   .object({
-    dimension: z.union([z.enum(dimensions), z.literal("reasoning_tokens")]),
-    curve: z.enum(["FLAT", "CLIFF", "PROGRESSIVE", "REASONING"]),
+    dimension: z.union([
+      z.enum(dimensions),
+      z.literal("reasoning_tokens"),
+      z.string().min(1).max(64),
+    ]),
+    curve: z.enum(["FLAT", "CLIFF", "PROGRESSIVE", "REASONING", "FORMULA"]),
     raw_quantity: z.string(),
     quantized_quantity: z.string(),
     numerator: z.string(),

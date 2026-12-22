@@ -6,6 +6,10 @@ import {
 } from '@gateway/ai/values'
 import {
   type ExecutionMode,
+  type FormulaCustomExtractor,
+  type FormulaDisplaySummary,
+  type FormulaPreviewResult,
+  type FormulaSpec,
   type ModifierKind,
   type ModifierLayer,
   type PricingSide,
@@ -20,17 +24,12 @@ import { segment } from './shared'
 
 export type PricingSource = 'MANUAL' | 'SYNC'
 export type PricingBasis =
-  | 'PROVIDER_USAGE'
-  | 'INPUT_CHARACTERS'
-  | 'REQUEST_COMPLETION'
+  'PROVIDER_USAGE' | 'INPUT_CHARACTERS' | 'REQUEST_COMPLETION'
 export type PricingOperation = Operation | '*'
 export type OrgPricingOverrideKind = 'EXACT_PRICE' | 'MULTIPLIER'
 export type PricingSyncProvider = 'openrouter' | 'litellm'
 export type PricingSyncDiffStatus =
-  | 'added'
-  | 'updated'
-  | 'unchanged'
-  | 'skipped'
+  'added' | 'updated' | 'unchanged' | 'skipped'
 
 export type PriceVersionView = {
   id: string
@@ -209,11 +208,44 @@ export type SimulatePricingInput = {
     audio_seconds?: string
     video_seconds?: string
   }
+  request_metrics?: Record<string, string>
+  custom_metrics?: Record<string, string>
   margin_policy?: {
     allow_negative_margin?: boolean
     min_margin_bps?: number
     max_loss_atoms?: string
   }
+}
+
+export type PreviewFormulaProbeInput = {
+  label: string
+  usage?: Partial<Record<Dimension | 'reasoning_tokens', string>>
+  estimated_input_tokens?: number
+  output_bound?: number
+  input_characters?: string
+  images?: number
+  video_seconds?: string
+  audio_seconds?: string
+  attrs?: Record<string, AttrValue>
+  request_metrics?: Record<string, string>
+  custom_metrics?: Record<string, string>
+}
+
+export type PreviewFormulaInput = {
+  model_id?: string | null
+  operation?: PricingOperation
+  side: PricingSide
+  currency: string
+  formula: FormulaSpec
+  ceilings?: Partial<Record<Dimension, string>>
+  probes?: PreviewFormulaProbeInput[]
+}
+
+export type {
+  FormulaCustomExtractor,
+  FormulaDisplaySummary,
+  FormulaPreviewResult,
+  FormulaSpec,
 }
 
 export type AppliedModifierView = {
@@ -227,8 +259,8 @@ export type AppliedModifierView = {
 }
 
 export type SimulatedCostComponent = {
-  dimension: Dimension | 'reasoning_tokens'
-  curve: 'FLAT' | 'CLIFF' | 'PROGRESSIVE' | 'REASONING'
+  dimension: Dimension | 'reasoning_tokens' | (string & {})
+  curve: 'FLAT' | 'CLIFF' | 'PROGRESSIVE' | 'REASONING' | 'FORMULA'
   raw_quantity: string
   quantized_quantity: string
   numerator: string
@@ -357,6 +389,8 @@ export const pricingApi = {
     ),
   simulatePricing: (body: SimulatePricingInput) =>
     http.post<SimulatePricingResponse>('/pricing/simulate', body),
+  previewFormula: (body: PreviewFormulaInput) =>
+    http.post<FormulaPreviewResult>('/pricing/formula/preview', body),
   previewPricingSync: (body: PricingSyncPreviewInput) =>
     http.post<PricingSyncPreviewResponse>('/pricing/sync/preview', body),
   applyPricingSync: (body: PricingSyncApplyInput) =>

@@ -58,6 +58,70 @@ export type MatrixEntry = {
   max_charge_atoms?: string;
 };
 
+export type FormulaCustomExtractor = {
+  readonly name: string;
+  readonly source: "request" | "response";
+  readonly path: string;
+  readonly default_value?: string | undefined;
+  readonly ceiling?: string | undefined;
+};
+
+export type FormulaDisplaySummary = {
+  readonly prompt?: string | undefined;
+  readonly completion?: string | undefined;
+  readonly unit_label?: string | undefined;
+};
+
+export type FormulaSpec = {
+  readonly version: 1;
+  readonly mode: "expression" | "cost_plus";
+  readonly expr: string;
+  readonly reserve_expr?: string | undefined;
+  readonly custom_extractors?: readonly FormulaCustomExtractor[] | undefined;
+  readonly display_summary?: FormulaDisplaySummary | undefined;
+  readonly async_calibrate?: boolean | undefined;
+};
+
+export type FormulaRuntimeContext = {
+  readonly model: string;
+  readonly operation: Operation;
+  readonly service_tier?: string | undefined;
+  readonly execution_mode?: ExecutionMode | undefined;
+  readonly attrs?: Record<string, AttrValue> | undefined;
+};
+
+export type FormulaGuardrailCheck = {
+  readonly id: string;
+  readonly ok: boolean;
+  readonly message: string;
+};
+
+export type FormulaPreviewSample = {
+  readonly label: string;
+  readonly actual_atoms: string;
+  readonly reserve_atoms: string;
+  readonly supplier_atoms: string | null;
+  readonly gross_margin_atoms: string | null;
+  readonly margin_bps: string | null;
+  readonly terms: readonly { readonly name: string; readonly amount_major: string }[];
+};
+
+export type FormulaPreviewResult = {
+  readonly valid: boolean;
+  readonly errors: readonly string[];
+  readonly uses_supplier_cost: boolean;
+  readonly referenced_dimensions: readonly string[];
+  readonly referenced_request_metrics: readonly string[];
+  readonly referenced_attrs: readonly string[];
+  readonly referenced_custom: readonly string[];
+  readonly checks: readonly FormulaGuardrailCheck[];
+  readonly samples: readonly FormulaPreviewSample[];
+  readonly display_rates: {
+    readonly prompt: string | null;
+    readonly completion: string | null;
+  };
+};
+
 export type PricingSpec = {
   media_pricing?: "partitioned" | "surcharge" | undefined;
   quantizers?: Partial<Record<Dimension, Quantizer>> | undefined;
@@ -67,6 +131,7 @@ export type PricingSpec = {
   reasoning_rate?: Rational | undefined;
   min_charge_atoms?: string | undefined;
   max_charge_atoms?: string | undefined;
+  formula?: FormulaSpec | undefined;
 };
 
 export type RateCard = {
@@ -86,6 +151,7 @@ export type RateCard = {
   reasoning_rate?: Rational;
   min_charge_atoms?: string;
   max_charge_atoms?: string;
+  formula?: FormulaSpec;
 };
 
 export type TimeWindow = {
@@ -169,6 +235,7 @@ export type PricingSnapshot = {
   side: PricingSide;
   currency: string;
   base_currency: string;
+  base_currency_decimals?: number | undefined;
   rate_card_id: string;
   basis: PricingBasis;
   effective_card: RateCard;
@@ -178,11 +245,13 @@ export type PricingSnapshot = {
   fx_rate: Rational | null;
   atom_fx_rate?: Rational | null;
   combined_multiplier: Rational;
+  baseline_supplier_snapshot?: PricingSnapshot | undefined;
+  formula_context?: FormulaRuntimeContext | undefined;
 };
 
 export type CostComponentBreakdown = {
-  dimension: Dimension | "reasoning_tokens";
-  curve: "FLAT" | "CLIFF" | "PROGRESSIVE" | "REASONING";
+  dimension: Dimension | "reasoning_tokens" | string;
+  curve: "FLAT" | "CLIFF" | "PROGRESSIVE" | "REASONING" | "FORMULA";
   raw_quantity: string;
   quantized_quantity: string;
   numerator: string;
@@ -215,6 +284,9 @@ export type SnapshotReservationMeasurement = {
   authorizedHostedTools?: ReadonlySet<HostedToolDimension> | null | undefined;
   durationMs?: Partial<Record<"audio_ms" | "music_ms" | "video_ms", number>> | undefined;
   durationSeconds?: Partial<Record<"audio_seconds" | "video_seconds", string>> | undefined;
+  requestMetrics?: Readonly<Record<string, string>> | undefined;
+  customMetrics?: Readonly<Record<string, string>> | undefined;
+  attrs?: Readonly<Record<string, AttrValue>> | undefined;
 };
 
 export type SnapshotReservationQuote = ReservationQuote & {

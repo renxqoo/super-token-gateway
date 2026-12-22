@@ -185,6 +185,11 @@ export function backfillCardCeilings(
     }
   }
   if (card.reasoning_rate) needed.add("output_tokens");
+  if (card.formula) {
+    needed.add("input_tokens");
+    needed.add("output_tokens");
+    needed.add("cached_input_tokens");
+  }
   if (card.basis === "REQUEST_COMPLETION") needed.add("requests");
   if (card.basis === "INPUT_CHARACTERS") needed.add("characters");
 
@@ -241,6 +246,7 @@ export function hydrateRateCardFromRow(
     ...(spec.reasoning_rate !== undefined ? { reasoning_rate: spec.reasoning_rate } : {}),
     ...(spec.min_charge_atoms !== undefined ? { min_charge_atoms: spec.min_charge_atoms } : {}),
     ...(spec.max_charge_atoms !== undefined ? { max_charge_atoms: spec.max_charge_atoms } : {}),
+    ...(spec.formula !== undefined ? { formula: spec.formula } : {}),
   };
   return backfillCardCeilings(card, model);
 }

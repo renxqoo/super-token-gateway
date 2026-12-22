@@ -1,12 +1,15 @@
 import { DomainError } from "../errors.ts";
+import { currencyDecimals } from "../money.ts";
 import { partitionLongCacheWrites, completeCacheWriteUsage, validateUsage } from "../validation.ts";
-import { dimensions, type Dimension, type Usage } from "@gateway/ai/values";
+import { dimensions, type AttrValue, type Dimension, type Usage } from "@gateway/ai/values";
 import {
   compileRateCard,
   type CompiledCliffTier,
   type CompiledProgressiveBand,
   type CompiledRateCard,
 } from "./compiler.ts";
+import { evaluateCompiledFormula, scaleMajorRationalToAtoms } from "./formula-eval.ts";
+import { scaleAtomsToMajorRational } from "./formula-guardrails.ts";
 import {
   addRational,
   ceilRational,
@@ -34,6 +37,8 @@ export type CompiledSnapshot = {
   combinedMultiplier: ExactRational;
   effectiveMinChargeAtoms: bigint | null;
   effectiveMaxChargeAtoms: bigint | null;
+  baseCurrencyDecimals: number;
+  baselineSupplier: CompiledSnapshot | null;
 };
 
 const snapshotCompileCache = new WeakMap<PricingSnapshot, CompiledSnapshot>();
@@ -62,12 +67,19 @@ export function compileSnapshot(snapshot: PricingSnapshot): CompiledSnapshot {
           )
         : card.maxChargeAtoms
       : null;
+  const baseCurrencyDecimals =
+    snapshot.base_currency_decimals ?? currencyDecimals(snapshot.base_currency);
+  const baselineSupplier = snapshot.baseline_supplier_snapshot
+    ? compileSnapshot(snapshot.baseline_supplier_snapshot)
+    : null;
   const compiled: CompiledSnapshot = {
     snapshot,
     card,
     combinedMultiplier,
     effectiveMinChargeAtoms,
     effectiveMaxChargeAtoms,
+    baseCurrencyDecimals,
+    baselineSupplier,
   };
   snapshotCompileCache.set(snapshot, compiled);
   return compiled;
@@ -215,7 +227,9 @@ function snapshotTokenGapMask(card: CompiledRateCard, usage: Usage): number | un
 }
 
 export function hasRequiredSnapshotTokenUsage(snapshot: PricingSnapshot, usage: Usage): boolean {
-  return snapshotTokenGapMask(compileSnapshot(snapshot).card, usage) === 0;
+  const compiled = compileSnapshot(snapshot);
+  if (compiled.card.formula !== null) return true;
+  return snapshotTokenGapMask(compiled.card, usage) === 0;
 }
 
 export function missingSnapshotUsageDimensions(
@@ -223,6 +237,7 @@ export function missingSnapshotUsageDimensions(
   usage: Usage,
 ): Dimension[] {
   const { card } = compileSnapshot(snapshot);
+  if (card.formula !== null) return [];
   const mask = snapshotTokenGapMask(card, usage);
   if (mask === undefined && card.cliff) {
     const cliff = card.cliff;
@@ -352,18 +367,123 @@ function hasCliffDimensionEvidence(
   return dim === "cached_input_tokens" && !requireCacheEvidence;
 }
 
+export type EvaluateSnapshotOptions = {
+  inputCharacters?: string | undefined;
+  forcedCliffTierIndex?: number | null | undefined;
+  collectBreakdown?: boolean;
+  skipRequiredTokenCheck?: boolean;
+  requireRatedDimensions?: boolean;
+  requestMetrics?: Readonly<Record<string, string>> | undefined;
+  customMetrics?: Readonly<Record<string, string>> | undefined;
+  attrs?: Readonly<Record<string, AttrValue>> | undefined;
+  estimatedInputTokens?: number | undefined;
+  outputBound?: number | undefined;
+};
+
 export function evaluateCompiledSnapshotInternal(
   compiled: CompiledSnapshot,
   rawUsage: Usage,
-  options?: {
-    inputCharacters?: string | undefined;
-    forcedCliffTierIndex?: number | null | undefined;
-    collectBreakdown?: boolean;
-    skipRequiredTokenCheck?: boolean;
-    requireRatedDimensions?: boolean;
-  },
+  options?: EvaluateSnapshotOptions,
 ): CostBreakdown {
   const { snapshot, card } = compiled;
+  if (card.formula !== null) {
+    validateUsage(rawUsage);
+    let supplierCostMajor: ExactRational | undefined;
+    if (card.formula.usesSupplierCost) {
+      if (!compiled.baselineSupplier) {
+        throw new DomainError(
+          "tariff_unavailable",
+          "Baseline supplier pricing snapshot is required for supplier_cost formula",
+        );
+      }
+      const supBreakdown = evaluateCompiledSnapshotInternal(compiled.baselineSupplier, rawUsage, {
+        ...options,
+        collectBreakdown: false,
+      });
+      const supPre: ExactRational = {
+        numerator: BigInt(supBreakdown.pre_modifier_numerator),
+        denominator: BigInt(supBreakdown.pre_modifier_denominator),
+      };
+      const supExactAtoms =
+        supBreakdown.clamped_by !== null
+          ? { numerator: supBreakdown.total_atoms, denominator: 1n }
+          : multiplyRational(supPre, compiled.baselineSupplier.combinedMultiplier);
+      supplierCostMajor = scaleAtomsToMajorRational(
+        supExactAtoms,
+        snapshot.base_currency,
+        compiled.baseCurrencyDecimals,
+      );
+    }
+    const collect = options?.collectBreakdown === true;
+    const evalRes = evaluateCompiledFormula(
+      card.formula.expr,
+      {
+        usage: rawUsage,
+        inputCharacters: options?.inputCharacters,
+        requestMetrics: options?.requestMetrics,
+        customMetrics: options?.customMetrics,
+        attrs: options?.attrs ?? snapshot.formula_context?.attrs,
+        runtimeContext: snapshot.formula_context,
+        supplierCostMajor,
+        estimatedInputTokens: options?.estimatedInputTokens,
+        outputBound: options?.outputBound,
+      },
+      collect,
+    );
+    const totalRational = scaleMajorRationalToAtoms(
+      evalRes.totalMajor,
+      snapshot.base_currency,
+      compiled.baseCurrencyDecimals,
+    );
+    const finalRational = multiplyRational(totalRational, compiled.combinedMultiplier);
+    const rawAtoms = ceilRational(finalRational);
+    let totalAtoms = rawAtoms;
+    let clampedBy: "MIN_CHARGE" | "MAX_CHARGE" | null = null;
+    if (
+      compiled.effectiveMinChargeAtoms !== null &&
+      totalAtoms < compiled.effectiveMinChargeAtoms
+    ) {
+      totalAtoms = compiled.effectiveMinChargeAtoms;
+      clampedBy = "MIN_CHARGE";
+    }
+    if (
+      compiled.effectiveMaxChargeAtoms !== null &&
+      totalAtoms > compiled.effectiveMaxChargeAtoms
+    ) {
+      totalAtoms = compiled.effectiveMaxChargeAtoms;
+      clampedBy = "MAX_CHARGE";
+    }
+    const components: CostComponentBreakdown[] = collect
+      ? evalRes.terms.map((t) => {
+          const termAtoms = scaleMajorRationalToAtoms(
+            t.value.numerator < 0n ? ZERO_RATIONAL : t.value,
+            snapshot.base_currency,
+            compiled.baseCurrencyDecimals,
+          );
+          return {
+            dimension: t.name,
+            curve: "FORMULA" as const,
+            raw_quantity: "1",
+            quantized_quantity: "1",
+            numerator: termAtoms.numerator.toString(),
+            denominator: termAtoms.denominator.toString(),
+          };
+        })
+      : [];
+    return {
+      currency: snapshot.currency,
+      rate_card_id: snapshot.rate_card_id,
+      matched_cliff_tier_index: null,
+      components,
+      pre_modifier_numerator: totalRational.numerator.toString(),
+      pre_modifier_denominator: totalRational.denominator.toString(),
+      combined_multiplier: snapshot.combined_multiplier,
+      raw_atoms: rawAtoms,
+      clamped_by: clampedBy,
+      total_atoms: totalAtoms,
+    };
+  }
+
   let effectiveUsage: Usage;
   if (snapshot.basis === "REQUEST_COMPLETION") {
     effectiveUsage = { requests: "1" };
@@ -580,6 +700,7 @@ export function hasCompleteSnapshotUsage(snapshot: PricingSnapshot, usage: Usage
     return false;
   }
   const { card } = compiled;
+  if (card.formula !== null) return true;
   if (!hasCliffDriverEvidence(usage, card, true)) return false;
   const cliffIndex = selectCliffTierIndex(card, usage);
   const cliffTier = cliffIndex !== null && card.cliff ? card.cliff.tiers[cliffIndex]! : null;

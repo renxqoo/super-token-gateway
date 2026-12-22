@@ -8,7 +8,6 @@ import {
   DomainError,
   evaluateCompiledSnapshotInternal,
   findActiveFx,
-  multiplyRational,
   quoteCompiledSnapshotReservation,
   resolvePricingSnapshot,
   type CompiledRatingPlan,
@@ -16,7 +15,7 @@ import {
   type CostBreakdown,
   type CurrencyCode,
   type CurrencyDecimalsMap,
-  type ExactRational,
+  type EvaluateSnapshotOptions,
   type RateCard,
   type Rational,
   type SettlementCurrency,
@@ -164,6 +163,11 @@ export function backfillCardCeilings(
     }
   }
   if (card.reasoning_rate) needed.add("output_tokens");
+  if (card.formula) {
+    needed.add("input_tokens");
+    needed.add("output_tokens");
+    needed.add("cached_input_tokens");
+  }
   if (card.basis === "REQUEST_COMPLETION") needed.add("requests");
   if (card.basis === "INPUT_CHARACTERS") needed.add("characters");
 
@@ -417,13 +421,20 @@ function normalizeUsageForSnapshot(compiled: CompiledSnapshot, usage: Usage): Us
   return normalized;
 }
 
+export type SnapshotEvalExtras = Omit<
+  EvaluateSnapshotOptions,
+  "inputCharacters" | "collectBreakdown" | "requireRatedDimensions"
+>;
+
 export function evaluateSnapshotCost(
   compiled: CompiledSnapshot,
   usage: Usage,
   inputCharacters?: string,
+  extras?: SnapshotEvalExtras,
 ): CostBreakdown {
   const normalized = normalizeUsageForSnapshot(compiled, usage);
   return evaluateCompiledSnapshotInternal(compiled, normalized, {
+    ...extras,
     inputCharacters,
     collectBreakdown: false,
     requireRatedDimensions: false,
@@ -434,10 +445,11 @@ export function evaluateSnapshotAtoms(
   compiled: CompiledSnapshot,
   usage: Usage,
   inputCharacters?: string,
+  extras?: SnapshotEvalExtras,
 ): bigint {
   const fast = tryEvaluateFastLinearAtoms(compiled, usage);
   if (fast !== null) return fast;
-  return evaluateSnapshotCost(compiled, usage, inputCharacters).total_atoms;
+  return evaluateSnapshotCost(compiled, usage, inputCharacters, extras).total_atoms;
 }
 
 function applyCostMultiplierBps(atoms: bigint, costMultiplierBps: number): bigint {
@@ -454,11 +466,13 @@ export function evaluateSupplierCost(input: {
   readonly ratedAtMs: number;
   readonly currencyDecimals?: CurrencyDecimalsMap | undefined;
   readonly inputCharacters?: string | undefined;
+  readonly evalExtras?: SnapshotEvalExtras | undefined;
 }): SupplierCostEvaluation {
   const rawAtoms = evaluateSnapshotAtoms(
     input.supplierSnapshot,
     input.usage,
     input.inputCharacters,
+    input.evalExtras,
   );
   const supplierCostAtoms = applyCostMultiplierBps(rawAtoms, input.costMultiplierBps);
   const supplierCurrency = input.supplierSnapshot.snapshot.currency;
@@ -679,76 +693,4 @@ export function formatFxNumericSnapshot(fxRate: Rational | null): string | null 
   if (intPart >= 10n ** 14n) return null;
   const fracRaw = (scaled % 1_000_000n).toString().padStart(6, "0").replace(/0+$/, "");
   return fracRaw.length > 0 ? `${intPart.toString()}.${fracRaw}` : intPart.toString();
-}
-
-export type PublicPricingSummary = {
-  readonly currency: SettlementCurrency;
-  readonly prompt: string | null;
-  readonly completion: string | null;
-  readonly cached_input: string | null;
-  readonly cache_write: string | null;
-  readonly request: string | null;
-  readonly image: string | null;
-  readonly active_modifier_count: number;
-};
-
-function formatAtomRationalToUnitDecimal(rate: ExactRational, decimals: number): string {
-  if (rate.numerator === 0n) return "0";
-  const precision = Math.max(decimals + 6, 15);
-  const scaleOut = 10n ** BigInt(precision);
-  const currencyScale = 10n ** BigInt(decimals);
-  const scaled = (rate.numerator * scaleOut) / (rate.denominator * currencyScale);
-  const intPart = scaled / scaleOut;
-  const frac = (scaled % scaleOut).toString().padStart(precision, "0").replace(/0+$/, "");
-  return frac.length > 0 ? `${intPart.toString()}.${frac}` : intPart.toString();
-}
-
-export function buildPublicPricingSummary(input: {
-  readonly plan: CompiledRatingPlan;
-  readonly currencyDecimals: CurrencyDecimalsMap;
-  readonly modelPublicId: string;
-  readonly operations: readonly Operation[];
-  readonly currency: SettlementCurrency;
-  readonly ratedAtIso: string;
-  readonly organizationId: string;
-  readonly customerGroupId?: string | null | undefined;
-  readonly channelId?: string | undefined;
-}): PublicPricingSummary | null {
-  const probeOps: Operation[] =
-    input.operations.length > 0
-      ? [...input.operations]
-      : ["chat", "responses", "messages", "images", "videos", "speech", "embeddings"];
-  let compiled: CompiledSnapshot | null = null;
-  for (const op of probeOps) {
-    compiled = resolveCustomerPricingSnapshot({
-      plan: input.plan,
-      modelPublicId: input.modelPublicId,
-      operation: op,
-      currency: input.currency,
-      ratedAtIso: input.ratedAtIso,
-      organizationId: input.organizationId,
-      customerGroupId: input.customerGroupId,
-      channelId: input.channelId,
-    });
-    if (compiled) break;
-  }
-  if (!compiled) return null;
-  const decimals = resolveCurrencyDecimals(compiled.snapshot.currency, input.currencyDecimals);
-  const ratesSource = compiled.card.cliff?.tiers[0]?.rates ?? compiled.card.rates;
-  const formatDim = (dim: Dimension): string | null => {
-    const raw = ratesSource[dim] ?? compiled.card.rates[dim];
-    if (!raw) return null;
-    const eff = multiplyRational(raw, compiled.combinedMultiplier);
-    return formatAtomRationalToUnitDecimal(eff, decimals);
-  };
-  return {
-    currency: compiled.snapshot.currency,
-    prompt: formatDim("input_tokens"),
-    completion: formatDim("output_tokens"),
-    cached_input: formatDim("cached_input_tokens"),
-    cache_write: formatDim("cache_write_tokens") ?? formatDim("cache_write_5m_tokens"),
-    request: formatDim("requests"),
-    image: formatDim("images"),
-    active_modifier_count: compiled.snapshot.applied_modifiers.length,
-  };
 }

@@ -1,5 +1,6 @@
 import { DomainError } from "../errors.ts";
-import { SERVICE_POINTS } from "../money.ts";
+import { currencyDecimals, SERVICE_POINTS } from "../money.ts";
+import { compileFormulaSpec } from "./formula-ast.ts";
 import { compareRational, formatRational, multiplyRational, UNIT_RATIONAL } from "./rational.ts";
 import { matchesCompiledTimeWindow, matchesEffectiveRange, parseIsoTimestampMs } from "./time.ts";
 import type { CompiledFxRate, CompiledModifier, CompiledRatingPlan } from "./compiler.ts";
@@ -194,6 +195,7 @@ function applyMatrix(
       Object.keys(card.rates).length > 0 ||
       card.reasoning_rate !== undefined ||
       card.cliff !== undefined ||
+      card.formula !== undefined ||
       (card.progressive !== undefined && Object.keys(card.progressive).length > 0);
     if (!hasBaseRates) {
       throw new DomainError(
@@ -523,12 +525,39 @@ function resolveFromBaseCard(
     combined = multiplyRational(combined, activeFx.atomRate);
   }
 
+  let baselineSupplierSnapshot: PricingSnapshot | undefined;
+  let formulaContext: PricingSnapshot["formula_context"];
+  if (effectiveCard.formula) {
+    formulaContext = {
+      model: context.model,
+      operation: context.operation,
+      ...(context.service_tier !== undefined ? { service_tier: context.service_tier } : {}),
+      ...(context.execution_mode !== undefined ? { execution_mode: context.execution_mode } : {}),
+      ...(context.attrs !== undefined ? { attrs: context.attrs } : {}),
+    };
+    const compiledFormula = compileFormulaSpec(effectiveCard.formula, effectiveCard.side);
+    if (compiledFormula.usesSupplierCost && context.side === "CUSTOMER") {
+      baselineSupplierSnapshot = resolvePricingSnapshot(plan, {
+        side: "SUPPLIER",
+        model: context.model,
+        operation: context.operation,
+        currency: effectiveCard.currency,
+        rated_at: context.rated_at,
+        ...(context.execution_mode !== undefined ? { execution_mode: context.execution_mode } : {}),
+        ...(context.service_tier !== undefined ? { service_tier: context.service_tier } : {}),
+        ...(context.region !== undefined ? { region: context.region } : {}),
+        ...(context.attrs !== undefined ? { attrs: context.attrs } : {}),
+      });
+    }
+  }
+
   return {
     version: 1,
     rated_at: context.rated_at,
     side: context.side,
     currency: context.currency,
     base_currency: effectiveCard.currency,
+    base_currency_decimals: currencyDecimals(effectiveCard.currency, plan.currencyDecimals),
     rate_card_id: effectiveCard.id,
     basis: effectiveCard.basis,
     effective_card: effectiveCard,
@@ -538,6 +567,10 @@ function resolveFromBaseCard(
     fx_rate: activeFx ? activeFx.raw.rate : null,
     atom_fx_rate: activeFx ? formatRational(activeFx.atomRate) : null,
     combined_multiplier: formatRational(combined),
+    ...(baselineSupplierSnapshot !== undefined
+      ? { baseline_supplier_snapshot: baselineSupplierSnapshot }
+      : {}),
+    ...(formulaContext !== undefined ? { formula_context: formulaContext } : {}),
   };
 }
 

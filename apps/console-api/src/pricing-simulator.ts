@@ -165,6 +165,9 @@ function buildSimulatedSideResult(input: {
   readonly compiled: CompiledSnapshot;
   readonly usage: Usage;
   readonly inputCharacters?: string | undefined;
+  readonly requestMetrics?: Readonly<Record<string, string>> | undefined;
+  readonly customMetrics?: Readonly<Record<string, string>> | undefined;
+  readonly attrs?: SimulatePricingInput["attrs"] | undefined;
   readonly modifierNamesById: ReadonlyMap<string, string>;
   readonly costMultiplierBps?: number | undefined;
   readonly reservationMeasurement?: SnapshotReservationMeasurement | undefined;
@@ -173,6 +176,11 @@ function buildSimulatedSideResult(input: {
   const normalizedUsage = normalizeUsageForSnapshot(input.compiled, input.usage);
   const breakdown = evaluateCompiledSnapshotInternal(input.compiled, normalizedUsage, {
     inputCharacters: input.inputCharacters,
+    requestMetrics: input.requestMetrics,
+    customMetrics: input.customMetrics,
+    attrs: input.attrs,
+    estimatedInputTokens: input.reservationMeasurement?.estimatedInputTokens,
+    outputBound: input.reservationOutputBound === "zero" ? 0 : input.reservationOutputBound,
     collectBreakdown: true,
     requireRatedDimensions: false,
   });
@@ -315,6 +323,9 @@ export async function simulatePricing(
       input.search_units ??
       (input.usage.search_units !== undefined ? Number(input.usage.search_units) : undefined),
     durationSeconds,
+    ...(input.request_metrics ? { requestMetrics: input.request_metrics } : {}),
+    ...(input.custom_metrics ? { customMetrics: input.custom_metrics } : {}),
+    ...(input.attrs ? { attrs: input.attrs } : {}),
   };
   const rawOutBound =
     input.output_bound ??
@@ -327,6 +338,9 @@ export async function simulatePricing(
       compiled: customerCompiled,
       usage: input.usage,
       inputCharacters: input.input_characters,
+      requestMetrics: input.request_metrics,
+      customMetrics: input.custom_metrics,
+      attrs: input.attrs,
       modifierNamesById: compiled.modifierNamesById,
       reservationMeasurement,
       reservationOutputBound,

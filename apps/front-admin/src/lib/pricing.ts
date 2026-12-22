@@ -9,10 +9,7 @@ import {
   type Rational,
   type TimeWindow,
 } from '@gateway/kernel'
-import {
-  type PricingOperation,
-  type PriceVersionView,
-} from '@/api/pricing'
+import { type PricingOperation, type PriceVersionView } from '@/api/pricing'
 import {
   buildDecimalsMap,
   currencyDecimalsFor,
@@ -39,7 +36,11 @@ export const OPERATION_OPTIONS: readonly OperationOption[] = [
   { value: 'image_edits', label: '图片编辑 (image_edits)', modality: 'image' },
   { value: 'videos', label: '视频生成 (videos)', modality: 'video' },
   { value: 'speech', label: '语音合成 (speech)', modality: 'audio' },
-  { value: 'transcription', label: '语音转写 (transcription)', modality: 'audio' },
+  {
+    value: 'transcription',
+    label: '语音转写 (transcription)',
+    modality: 'audio',
+  },
   { value: 'translation', label: '语音翻译 (translation)', modality: 'audio' },
   { value: 'music', label: '音乐生成 (music)', modality: 'audio' },
   { value: 'moderations', label: '内容审核 (moderations)', modality: 'text' },
@@ -97,6 +98,12 @@ const DIMENSION_LABELS: Record<string, string> = {
   web_search_calls: '联网搜索',
   code_interpreter_sessions: '代码解释器',
   file_search_calls: '文件搜索',
+  formula: '公式计算',
+  input_cost: '输入费用',
+  output_cost: '输出费用',
+  cache_cost: '缓存费用',
+  base_fee: '起步费',
+  supplier_cost: '上游基准成本',
 }
 
 const PER_MILLION_DIMENSIONS = new Set<string>([
@@ -232,6 +239,40 @@ export function summarizePriceVersion(
   registry?: CurrencyRegistry
 ): string[] {
   const lines: string[] = []
+  const formula = version.pricing_spec.formula
+  if (formula) {
+    const firstLine = formula.expr.trim().replace(/\s+/g, ' ')
+    const snippet =
+      firstLine.length > 72 ? `${firstLine.slice(0, 72)}…` : firstLine
+    lines.push(
+      `${formula.mode === 'cost_plus' ? '成本加成' : '公式'}: ${snippet}`
+    )
+    if (formula.display_summary) {
+      const parts: string[] = []
+      if (formula.display_summary.prompt) {
+        parts.push(
+          `输入 ${formatRateWithCurrency(formula.display_summary.prompt, version.currency, '1M', registry)}`
+        )
+      }
+      if (formula.display_summary.completion) {
+        parts.push(
+          `输出 ${formatRateWithCurrency(formula.display_summary.completion, version.currency, '1M', registry)}`
+        )
+      }
+      if (parts.length > 0) {
+        lines.push(`展示价: ${parts.join(' / ')}`)
+      }
+    }
+    if (formula.custom_extractors && formula.custom_extractors.length > 0) {
+      lines.push(
+        `自定义指标 ${formula.custom_extractors.length} 项 (${formula.custom_extractors.map((ext) => ext.name).join(', ')})`
+      )
+    }
+    if (formula.reserve_expr) {
+      lines.push('已配置显式预扣表达式')
+    }
+    return lines
+  }
   for (const [dim, rate] of Object.entries(version.rates)) {
     if (!rate) continue
     lines.push(
@@ -262,7 +303,10 @@ export function summarizePriceVersion(
       `属性矩阵 ${version.pricing_spec.matrix.length} 项（如 ${firstAttrs}${sample ? ` → ${sample}` : ''}）`
     )
   }
-  if (version.pricing_spec.cliff && version.pricing_spec.cliff.tiers.length > 0) {
+  if (
+    version.pricing_spec.cliff &&
+    version.pricing_spec.cliff.tiers.length > 0
+  ) {
     lines.push(
       `阶梯计价 ${version.pricing_spec.cliff.tiers.length} 档（按 ${version.pricing_spec.cliff.driver.map(dimensionLabel).join('+')}）`
     )
@@ -322,7 +366,9 @@ export function splitTimeWindow(input: {
     throw new Error('开始时间与结束时间不能相同')
   }
   const normalizedDays =
-    input.daysOfWeek && input.daysOfWeek.length > 0 && input.daysOfWeek.length < 7
+    input.daysOfWeek &&
+    input.daysOfWeek.length > 0 &&
+    input.daysOfWeek.length < 7
       ? [...new Set(input.daysOfWeek)].sort((a, b) => a - b)
       : undefined
 
@@ -372,9 +418,15 @@ export function splitTimeWindow(input: {
 
 export function formatTimeWindowLabel(window: TimeWindow): string {
   const daysText =
-    window.days_of_week && window.days_of_week.length > 0 && window.days_of_week.length < 7
+    window.days_of_week &&
+    window.days_of_week.length > 0 &&
+    window.days_of_week.length < 7
       ? window.days_of_week
-          .map((d) => WEEKDAY_OPTIONS.find((item) => item.value === d)?.label ?? String(d))
+          .map(
+            (d) =>
+              WEEKDAY_OPTIONS.find((item) => item.value === d)?.label ??
+              String(d)
+          )
           .join('/')
       : '每日'
   return `${window.timezone} · ${daysText} ${formatMinuteOfDay(window.start_minute)}–${formatMinuteOfDay(window.end_minute)}`

@@ -1,5 +1,7 @@
+import { type Dimension } from '@gateway/ai/values'
 import { ChevronDown, Plus, Trash2 } from 'lucide-react'
 import { type PricingOperation } from '@/api/pricing'
+import { dimensionUnitLabel } from '@/lib/pricing'
 import { Button } from '@/components/ui/button'
 import {
   Collapsible,
@@ -8,7 +10,18 @@ import {
 } from '@/components/ui/collapsible'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select'
 import { Switch } from '@/components/ui/switch'
+import {
+  EXTRA_SIMPLE_DIMENSIONS,
+  type ExtraRateRow,
+} from './pricing-formula-helpers'
 
 export type CliffRow = {
   id: string
@@ -35,6 +48,7 @@ type Props = {
   advancedOpen: boolean
   cliffEnabled: boolean
   cliffRows: readonly CliffRow[]
+  extraRates: readonly ExtraRateRow[]
   onChangeField: (
     field:
       | 'textInput'
@@ -50,12 +64,15 @@ type Props = {
   ) => void
   onAdvancedOpenChange: (open: boolean) => void
   onCliffEnabledChange: (enabled: boolean) => void
-  onUpdateCliffRow: (
-    id: string,
-    patch: Partial<Omit<CliffRow, 'id'>>
-  ) => void
+  onUpdateCliffRow: (id: string, patch: Partial<Omit<CliffRow, 'id'>>) => void
   onAddCliffRow: () => void
   onRemoveCliffRow: (id: string) => void
+  onAddExtraRate: () => void
+  onUpdateExtraRate: (
+    id: string,
+    patch: Partial<Omit<ExtraRateRow, 'id'>>
+  ) => void
+  onRemoveExtraRate: (id: string) => void
 }
 
 export function PricingVersionTextFields({
@@ -74,19 +91,34 @@ export function PricingVersionTextFields({
   advancedOpen,
   cliffEnabled,
   cliffRows,
+  extraRates,
   onChangeField,
   onAdvancedOpenChange,
   onCliffEnabledChange,
   onUpdateCliffRow,
   onAddCliffRow,
   onRemoveCliffRow,
+  onAddExtraRate,
+  onUpdateExtraRate,
+  onRemoveExtraRate,
 }: Props) {
   return (
     <div className='space-y-4'>
       <div className='space-y-3 rounded-md border p-3'>
-        <p className='text-xs font-semibold'>
-          文本 / 通用核心费率（{currency} {symbol} / 1M tokens）
-        </p>
+        <div className='flex flex-wrap items-center justify-between gap-2'>
+          <p className='text-xs font-semibold'>
+            文本 / 通用核心费率（{currency} {symbol} / 1M tokens）
+          </p>
+          <Button
+            type='button'
+            size='sm'
+            variant='outline'
+            className='h-7 px-2 text-xs'
+            onClick={onAddExtraRate}
+          >
+            <Plus className='size-3.5' /> 添加计费项
+          </Button>
+        </div>
         <div className='grid gap-3 sm:grid-cols-3'>
           <div className='grid gap-1'>
             <Label htmlFor='pv-in'>输入单价（{symbol} / 1M）</Label>
@@ -131,6 +163,69 @@ export function PricingVersionTextFields({
             />
           </div>
         )}
+        {extraRates.length > 0 && (
+          <div className='space-y-2 border-t pt-2.5'>
+            <p className='text-xs font-medium text-muted-foreground'>
+              按需扩展计费项
+            </p>
+            {extraRates.map((row) => (
+              <div
+                key={row.id}
+                className='grid items-end gap-2 sm:grid-cols-12'
+              >
+                <div className='grid gap-1 sm:col-span-6'>
+                  <Label className='text-xs'>计费维度</Label>
+                  <Select
+                    value={row.dimension}
+                    onValueChange={(value) =>
+                      onUpdateExtraRate(row.id, {
+                        dimension: value as Dimension,
+                      })
+                    }
+                  >
+                    <SelectTrigger
+                      className='text-xs'
+                      aria-label='扩展计费维度'
+                    >
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {EXTRA_SIMPLE_DIMENSIONS.map((opt) => (
+                        <SelectItem key={opt.value} value={opt.value}>
+                          {opt.label}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+                <div className='grid gap-1 sm:col-span-5'>
+                  <Label className='text-xs'>
+                    单价（{symbol} / {dimensionUnitLabel(row.dimension)}）
+                  </Label>
+                  <Input
+                    aria-label='扩展计费单价'
+                    value={row.rate}
+                    onChange={(e) =>
+                      onUpdateExtraRate(row.id, { rate: e.target.value })
+                    }
+                    placeholder='例如 0.01'
+                  />
+                </div>
+                <div className='flex justify-end sm:col-span-1'>
+                  <Button
+                    type='button'
+                    size='icon'
+                    variant='ghost'
+                    aria-label='删除计费项'
+                    onClick={() => onRemoveExtraRate(row.id)}
+                  >
+                    <Trash2 className='size-4 text-destructive' />
+                  </Button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
       </div>
 
       <Collapsible open={advancedOpen} onOpenChange={onAdvancedOpenChange}>
@@ -141,7 +236,9 @@ export function PricingVersionTextFields({
             size='sm'
             className='w-full justify-between'
           >
-            <span>高级配置（缓存写入、思考 Token、长上下文阶梯、保底/封顶）</span>
+            <span>
+              高级配置（缓存写入、思考 Token、长上下文阶梯、保底/封顶）
+            </span>
             <ChevronDown
               className={`size-4 transition-transform ${advancedOpen ? 'rotate-180' : ''}`}
             />

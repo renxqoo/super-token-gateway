@@ -5,7 +5,7 @@ import { formatAtomsToDecimal, type SettlementCurrency } from "@gateway/kernel";
 import type { Context, Hono } from "hono";
 import { authenticateRequest } from "./auth.ts";
 import type { GatewayDeps } from "./inference/types.ts";
-import { buildPublicPricingSummary } from "./pricing.ts";
+import { buildPublicPricingSummary } from "./public-pricing-summary.ts";
 import { formatErrorResponse } from "./proxy.ts";
 import { effectiveChannelWeight, getActiveRuntimeOverride } from "./routing.ts";
 import { getRouteMetadata, type CatalogModel, type GatewaySnapshot } from "./snapshot.ts";

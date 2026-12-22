@@ -3,6 +3,7 @@ import {
   isValidIanaTimeZone,
   validateRateCard,
   type CliffRule,
+  type FormulaSpec,
   type MatrixEntry,
   type Quantizer,
   type RateCard,
@@ -184,6 +185,58 @@ export const matrixEntrySchema = z
     }
   });
 
+export const formulaCustomExtractorSchema = z
+  .object({
+    name: z.string().regex(/^[a-z][a-z0-9_]{0,31}$/, "Extractor name must be lowercase snake_case"),
+    source: z.enum(["request", "response"]),
+    path: z
+      .string()
+      .min(1)
+      .max(256)
+      .refine((p) => {
+        const segs = p.split(".");
+        return (
+          segs.length >= 1 &&
+          segs.length <= 6 &&
+          segs.every((s) => /^[A-Za-z_][A-Za-z0-9_-]{0,63}$/.test(s) && !forbiddenAttrKeys.has(s))
+        );
+      }, "Invalid or unsafe extractor dot path"),
+    default_value: quantityStringSchema.optional(),
+    ceiling: quantityStringSchema.optional(),
+  })
+  .strict()
+  .superRefine((ext, ctx) => {
+    if (ext.source === "response" && ext.ceiling === undefined) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["ceiling"],
+        message: "Response custom extractor requires a numeric ceiling",
+      });
+    }
+  });
+
+export const formulaDisplaySummarySchema = z
+  .object({
+    prompt: quantityStringSchema.optional(),
+    completion: quantityStringSchema.optional(),
+    unit_label: z.string().trim().min(1).max(64).optional(),
+  })
+  .strict();
+
+export const formulaSpecSchema = z
+  .object({
+    version: z.literal(1).default(1),
+    mode: z.enum(["expression", "cost_plus"]),
+    expr: z.string().trim().min(1).max(4_096),
+    reserve_expr: z.string().trim().min(1).max(4_096).optional(),
+    custom_extractors: z.array(formulaCustomExtractorSchema).max(16).optional(),
+    display_summary: formulaDisplaySummarySchema.optional(),
+    async_calibrate: z.boolean().optional(),
+  })
+  .strict();
+
+export type FormulaSpecContract = z.infer<typeof formulaSpecSchema>;
+
 export const pricingSpecSchema = z
   .object({
     media_pricing: z.enum(["partitioned", "surcharge"]).optional(),
@@ -194,6 +247,7 @@ export const pricingSpecSchema = z
     reasoning_rate: pricingRationalSchema.optional(),
     min_charge_atoms: atomsSchema.optional(),
     max_charge_atoms: atomsSchema.optional(),
+    formula: formulaSpecSchema.optional(),
   })
   .strict()
   .superRefine((spec, ctx) => {
@@ -282,6 +336,7 @@ export const createPriceVersionInputSchema = z
       ...(spec.reasoning_rate !== undefined ? { reasoning_rate: spec.reasoning_rate } : {}),
       ...(spec.min_charge_atoms !== undefined ? { min_charge_atoms: spec.min_charge_atoms } : {}),
       ...(spec.max_charge_atoms !== undefined ? { max_charge_atoms: spec.max_charge_atoms } : {}),
+      ...(spec.formula !== undefined ? { formula: spec.formula as FormulaSpec } : {}),
     };
     try {
       validateRateCard(card);
@@ -604,3 +659,35 @@ export const orgPricingOverrideViewSchema = z
   .strict();
 
 export type OrgPricingOverrideView = z.infer<typeof orgPricingOverrideViewSchema>;
+
+export const previewFormulaProbeSchema = z
+  .object({
+    label: z.string().trim().min(1).max(80),
+    usage: z
+      .partialRecord(z.enum([...dimensions, "reasoning_tokens"]), quantityStringSchema)
+      .default({}),
+    estimated_input_tokens: z.number().int().min(1).max(100_000_000).optional(),
+    output_bound: z.number().int().min(0).max(10_000_000).optional(),
+    input_characters: atomsSchema.optional(),
+    images: z.number().int().min(0).max(1_000).optional(),
+    video_seconds: quantityStringSchema.optional(),
+    audio_seconds: quantityStringSchema.optional(),
+    attrs: pricingAttributesSchema.optional(),
+    request_metrics: z.record(z.string().min(1).max(32), quantityStringSchema).optional(),
+    custom_metrics: z.record(z.string().min(1).max(32), quantityStringSchema).optional(),
+  })
+  .strict();
+
+export const previewFormulaInputSchema = z
+  .object({
+    model_id: z.uuid().nullable().optional(),
+    operation: pricingOperationSchema.default("*"),
+    side: pricingSideSchema,
+    currency: currencySchema,
+    formula: formulaSpecSchema,
+    ceilings: dimensionCeilingsSchema.default({}),
+    probes: z.array(previewFormulaProbeSchema).max(12).optional(),
+  })
+  .strict();
+
+export type PreviewFormulaInput = z.infer<typeof previewFormulaInputSchema>;

@@ -1,5 +1,6 @@
 import { dimensions, operations, type Dimension } from "@gateway/ai/values";
 import { SERVICE_POINTS } from "../money.ts";
+import { compileFormulaSpec } from "./formula-ast.ts";
 import {
   isDecimalString,
   isNonNegIntString,
@@ -240,6 +241,20 @@ export function validateRateCard(card: RateCard, options?: { requireCeilings?: b
   if (card.cliff) validateCliff(card.cliff);
   if (card.progressive) validateProgressive(card.progressive);
   if (card.matrix) validateMatrix(card.matrix);
+  if (card.formula) {
+    const hasStructured =
+      Object.keys(card.rates).length > 0 ||
+      card.reasoning_rate !== undefined ||
+      card.cliff !== undefined ||
+      (card.progressive !== undefined && Object.keys(card.progressive).length > 0) ||
+      (card.matrix !== undefined && card.matrix.length > 0);
+    if (hasStructured) {
+      throw new TypeError(
+        "Formula rate cards cannot also specify structured rates/cliff/progressive/matrix",
+      );
+    }
+    compileFormulaSpec(card.formula, card.side);
+  }
   validateChargeBounds(card.min_charge_atoms, card.max_charge_atoms);
 
   for (const [dim, val] of Object.entries(card.ceilings)) {

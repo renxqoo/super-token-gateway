@@ -1,6 +1,7 @@
 import {
   estimateRequestTokens,
   explicitThinkingMinOutputTokens,
+  extractRequestPricingMetrics,
   inspectMeteredRequestSignals,
   isMultipartOperation,
   parseClientJson,
@@ -241,6 +242,7 @@ export async function decodeInferenceRequest(
       : { outputBound: 0 };
   const requiredOutputTokens = explicitThinkingMinOutputTokens(operation, clientBody);
   const signals = inspectMeteredRequestSignals(clientBody, operation);
+  const requestMetrics = extractRequestPricingMetrics(operation, clientBody);
   const rawChars = requestCharacters(operation, clientBody);
   const inputCharacters = rawChars !== undefined ? String(rawChars) : undefined;
   const reservationMeasurement = buildReservationMeasurement({
@@ -249,6 +251,7 @@ export async function decodeInferenceRequest(
     estimatedInputTokens,
     inputCharacters,
     signals,
+    requestMetrics,
   });
 
   return {
@@ -266,6 +269,7 @@ export async function decodeInferenceRequest(
     ...(inputCharacters !== undefined ? { inputCharacters } : {}),
     ...(signals.serviceTier !== undefined ? { serviceTier: signals.serviceTier } : {}),
     ...(signals.attrs !== undefined ? { pricingAttrs: signals.attrs } : {}),
+    requestMetrics,
     reservationMeasurement,
     startedAtMs,
   };
@@ -286,9 +290,14 @@ function buildReservationMeasurement(input: {
   readonly estimatedInputTokens: number;
   readonly inputCharacters: string | undefined;
   readonly signals: ReturnType<typeof inspectMeteredRequestSignals>;
+  readonly requestMetrics: Record<string, string>;
 }): SnapshotReservationMeasurement {
-  const { operation, clientBody, estimatedInputTokens, inputCharacters, signals } = input;
-  const measurement: SnapshotReservationMeasurement = {};
+  const { operation, clientBody, estimatedInputTokens, inputCharacters, signals, requestMetrics } =
+    input;
+  const measurement: SnapshotReservationMeasurement = {
+    requestMetrics,
+    ...(signals.attrs !== undefined ? { attrs: signals.attrs } : {}),
+  };
   if (
     isConversationalOperation(operation) ||
     operation === "completions" ||

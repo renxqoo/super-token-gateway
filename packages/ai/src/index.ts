@@ -4,6 +4,7 @@ export {
   inspectMeteredRequestSignals,
   resolveOutputReservationBounds,
 } from "./metering.ts";
+export { extractCustomMetrics, extractRequestPricingMetrics } from "./pricing-metrics.ts";
 export { isMultipartOperation, type PreparedUpstreamRequest } from "./payload.ts";
 export { readProviderTokenCount } from "./provider/token-count.ts";
 export { createProviderStream, type ProviderStream } from "./provider/stream.ts";

@@ -1,12 +1,14 @@
-import { parseProviderJson } from "@gateway/ai";
-import { object } from "@gateway/ai/values";
+import { extractCustomMetrics, extractRequestPricingMetrics, parseProviderJson } from "@gateway/ai";
+import { object, type AttrValue, type Usage } from "@gateway/ai/values";
 import {
+  calibrateAsyncTaskCharge,
   parseAsyncTaskUuid,
   reconcileAsyncTaskRefund,
   type AsyncTaskRecord,
 } from "@gateway/billing";
 import { GatewayError, publicInferencePaths, readBounded } from "@gateway/contracts";
 import type { AsyncTaskStatus } from "@gateway/db";
+import type { SettlementCurrency } from "@gateway/kernel";
 import {
   buildAsyncTaskCancelUrl,
   buildAsyncTaskStatusUrl,
@@ -19,6 +21,12 @@ import { formatPublicAsyncTask, normalizeAsyncTaskRecord } from "./async-tasks-s
 import { authenticateRequest } from "./auth.ts";
 import { createKeySigner } from "./inference/ai.ts";
 import type { GatewayDeps } from "./inference/types.ts";
+import {
+  evaluateSnapshotAtoms,
+  evaluateSupplierCost,
+  resolveCustomerPricingSnapshot,
+  resolveSupplierPricingSnapshot,
+} from "./pricing.ts";
 import { formatErrorResponse } from "./proxy.ts";
 
 const VALID_STATUSES = new Set<AsyncTaskStatus>([
@@ -107,6 +115,115 @@ async function resolveTaskUpstreamContext(
   }
 }
 
+async function maybeCalibrateSucceededAsyncTask(
+  deps: GatewayDeps,
+  task: AsyncTaskRecord,
+  rawBody: Record<string, unknown>,
+  nowIso: string,
+): Promise<void> {
+  if (!task.charge_id) return;
+  const [orgRow] = await deps.db<
+    { settlement_currency: SettlementCurrency; customer_group_id: string | null }[]
+  >`
+    SELECT settlement_currency, customer_group_id
+    FROM public.organizations
+    WHERE id = ${task.organization_id}::uuid
+    LIMIT 1
+  `;
+  if (!orgRow) return;
+  const snapshot = deps.snapshotStore.get();
+  const attrs: Record<string, AttrValue> = {};
+  for (const key of ["resolution", "size", "quality", "mode", "aspect_ratio", "has_audio"]) {
+    const val = rawBody[key];
+    if (typeof val === "string" || typeof val === "number" || typeof val === "boolean") {
+      attrs[key] = val;
+    }
+  }
+  const customerSnap = resolveCustomerPricingSnapshot({
+    plan: snapshot.pricingPlan,
+    modelPublicId: task.model_public_id,
+    operation: task.operation,
+    currency: orgRow.settlement_currency,
+    ratedAtIso: nowIso,
+    ratedAtMs: deps.nowMs(),
+    organizationId: task.organization_id,
+    customerGroupId: orgRow.customer_group_id,
+    ...(task.channel_id ? { channelId: task.channel_id } : {}),
+    ...(Object.keys(attrs).length > 0 ? { attrs } : {}),
+  });
+  if (!customerSnap?.card.formula?.raw.async_calibrate) return;
+
+  const usage: Usage = { requests: "1" };
+  const rawUsage =
+    rawBody.usage && typeof rawBody.usage === "object" && !Array.isArray(rawBody.usage)
+      ? (rawBody.usage as Record<string, unknown>)
+      : null;
+  const rawSec = rawBody.seconds ?? rawBody.duration ?? rawUsage?.video_seconds;
+  if (typeof rawSec === "number" && Number.isFinite(rawSec) && rawSec >= 0) {
+    usage.video_seconds = String(rawSec);
+  } else if (typeof rawSec === "string" && /^(0|[1-9][0-9]*)(?:\.[0-9]+)?$/.test(rawSec.trim())) {
+    usage.video_seconds = rawSec.trim();
+  }
+  if (rawUsage) {
+    for (const dim of [
+      "input_tokens",
+      "output_tokens",
+      "cached_input_tokens",
+      "reasoning_tokens",
+      "images",
+      "audio_seconds",
+      "characters",
+    ] as const) {
+      const val = rawUsage[dim];
+      if (typeof val === "number" && Number.isFinite(val) && val >= 0) {
+        usage[dim] = String(val);
+      } else if (typeof val === "string" && /^(0|[1-9][0-9]*)(?:\.[0-9]+)?$/.test(val.trim())) {
+        usage[dim] = val.trim();
+      }
+    }
+  }
+  const requestMetrics = extractRequestPricingMetrics(task.operation, rawBody);
+  const customMetrics = {
+    ...extractCustomMetrics(rawBody, customerSnap.card.formula.customExtractors, "request"),
+    ...extractCustomMetrics(rawBody, customerSnap.card.formula.customExtractors, "response"),
+  };
+  const evalExtras = { requestMetrics, customMetrics, attrs };
+  const actualCustomerCostAtoms = evaluateSnapshotAtoms(customerSnap, usage, undefined, evalExtras);
+
+  let actualSupplierCostAtoms: bigint | undefined;
+  let actualSupplierCostUsdAtoms: bigint | undefined;
+  const supplierSnap = resolveSupplierPricingSnapshot({
+    plan: snapshot.pricingPlan,
+    modelPublicId: task.model_public_id,
+    operation: task.operation,
+    ratedAtIso: nowIso,
+    ratedAtMs: deps.nowMs(),
+    ...(task.channel_id ? { channelId: task.channel_id } : {}),
+    ...(Object.keys(attrs).length > 0 ? { attrs } : {}),
+  });
+  if (supplierSnap) {
+    const ch = task.channel_id ? snapshot.channelsById.get(task.channel_id) : undefined;
+    const supEval = evaluateSupplierCost({
+      plan: snapshot.pricingPlan,
+      supplierSnapshot: supplierSnap,
+      usage,
+      costMultiplierBps: ch?.costMultiplierBps ?? 10_000,
+      ratedAtMs: deps.nowMs(),
+      currencyDecimals: snapshot.currencyDecimals,
+      evalExtras,
+    });
+    actualSupplierCostAtoms = supEval.supplierCostAtoms;
+    actualSupplierCostUsdAtoms = supEval.supplierCostUsdAtoms;
+  }
+
+  await calibrateAsyncTaskCharge(deps.db, deps.quotaGuard, {
+    taskId: task.id,
+    actualCustomerCostAtoms,
+    actualSupplierCostAtoms,
+    actualSupplierCostUsdAtoms,
+  });
+}
+
 async function pollTaskFromUpstream(
   deps: GatewayDeps,
   task: AsyncTaskRecord,
@@ -189,7 +306,35 @@ async function pollTaskFromUpstream(
         to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS updated_at,
         to_char(completed_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS completed_at
     `;
-    return updated ? normalizeAsyncTaskRecord(updated) : task;
+    const succeededTask = updated ? normalizeAsyncTaskRecord(updated) : task;
+    if (updated) {
+      await maybeCalibrateSucceededAsyncTask(deps, succeededTask, rawBody, nowIso).catch(
+        (error) => {
+          console.error(
+            JSON.stringify({
+              service: "gateway",
+              event: "async_task_calibration_failed",
+              task_id: succeededTask.id,
+              error: error instanceof Error ? error.message : String(error),
+            }),
+          );
+        },
+      );
+    }
+    const [refreshed] = await deps.db<RawAsyncTaskRow[]>`
+      SELECT
+        id, request_id, charge_id, organization_id, api_key_id,
+        channel_id, channel_key_id, model_public_id, operation,
+        upstream_task_id, status, user_cancelled, upstream_billed,
+        failure_category, refund_eligibility, refund_tx_id, result_json,
+        to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS created_at,
+        to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS updated_at,
+        to_char(completed_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS completed_at
+      FROM public.async_tasks
+      WHERE id = ${succeededTask.id}::uuid
+      LIMIT 1
+    `;
+    return refreshed ? normalizeAsyncTaskRecord(refreshed) : succeededTask;
   }
 
   if (classification.status === "CANCELLED") {
@@ -428,6 +573,43 @@ export function registerAsyncTaskRoutes(app: Hono, deps: GatewayDeps): void {
       if (task.status === "FAILED" && task.refund_eligibility === "PENDING") {
         const reconciled = await reconcileAsyncTaskRefund(deps.db, deps.quotaGuard, task.id);
         return c.json(formatPublicAsyncTask(reconciled ? reconciled.task : task));
+      }
+      if (
+        task.status === "SUCCEEDED" &&
+        task.charge_id &&
+        task.result_json &&
+        typeof task.result_json === "object" &&
+        !("billing_calibration" in task.result_json)
+      ) {
+        const nowIso = new Date(deps.nowMs()).toISOString();
+        await maybeCalibrateSucceededAsyncTask(deps, task, task.result_json, nowIso).catch(
+          (error) => {
+            console.error(
+              JSON.stringify({
+                service: "gateway",
+                event: "async_task_calibration_failed",
+                task_id: task.id,
+                error: error instanceof Error ? error.message : String(error),
+              }),
+            );
+          },
+        );
+        const [refreshed] = await db<RawAsyncTaskRow[]>`
+          SELECT
+            id, request_id, charge_id, organization_id, api_key_id,
+            channel_id, channel_key_id, model_public_id, operation,
+            upstream_task_id, status, user_cancelled, upstream_billed,
+            failure_category, refund_eligibility, refund_tx_id, result_json,
+            to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS created_at,
+            to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS updated_at,
+            to_char(completed_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS completed_at
+          FROM public.async_tasks
+          WHERE id = ${task.id}::uuid
+          LIMIT 1
+        `;
+        return c.json(
+          formatPublicAsyncTask(refreshed ? normalizeAsyncTaskRecord(refreshed) : task),
+        );
       }
       return c.json(formatPublicAsyncTask(task));
     } catch (error) {

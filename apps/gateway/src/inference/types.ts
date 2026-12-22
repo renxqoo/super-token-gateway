@@ -53,6 +53,7 @@ export type DecodedInferenceRequest = {
   readonly inputCharacters?: string | undefined;
   readonly serviceTier?: string | undefined;
   readonly pricingAttrs?: Record<string, AttrValue> | undefined;
+  readonly requestMetrics?: Record<string, string> | undefined;
   readonly reservationMeasurement: SnapshotReservationMeasurement;
   readonly startedAtMs: number;
 };
@@ -66,6 +67,7 @@ export type AdmittedRequest = {
   readonly minBalanceAtoms?: bigint | undefined;
   readonly customerSnapshotsByModelId: ReadonlyMap<string, CompiledSnapshot | null>;
   readonly customerSnapshotsByRouteKey?: ReadonlyMap<string, CompiledSnapshot | null> | undefined;
+  readonly requestCustomMetrics?: Record<string, string> | undefined;
   readonly admittedModelIds: ReadonlySet<string>;
   readonly stopRenew: () => void;
 };
@@ -112,6 +114,7 @@ export type SettleSuccessInput = {
   readonly candidate: DispatchCandidate;
   readonly primaryCandidate?: DispatchCandidate | undefined;
   readonly usage: Usage;
+  readonly customMetrics?: Readonly<Record<string, string>> | undefined;
   readonly latencyMs: number;
   readonly ttftMs?: number | null | undefined;
   readonly responseId?: string | null | undefined;

@@ -1,12 +1,9 @@
 import { useMemo, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { type PricingSide } from '@gateway/kernel'
 import { catalogApi, pricingApi } from '@/api'
+import { type PricingSide } from '@gateway/kernel'
 import { Copy, Plus } from 'lucide-react'
-import {
-  type PriceVersionView,
-  type PricingOperation,
-} from '@/api/pricing'
+import { type PriceVersionView, type PricingOperation } from '@/api/pricing'
 import { formatDateTime } from '@/lib/datetime'
 import { formatCurrencyAtoms } from '@/lib/money'
 import {
@@ -49,8 +46,9 @@ export function PricingVersionsPanel() {
   const [latestOnly, setLatestOnly] = useState(true)
   const [includeOverrideCards, setIncludeOverrideCards] = useState(false)
   const [dialogOpen, setDialogOpen] = useState(false)
-  const [cloningVersion, setCloningVersion] =
-    useState<PriceVersionView | null>(null)
+  const [cloningVersion, setCloningVersion] = useState<PriceVersionView | null>(
+    null
+  )
 
   const modelsQuery = useQuery({
     queryKey: ['admin-models'],
@@ -237,6 +235,21 @@ export function PricingVersionsPanel() {
                                 {entry.basis}
                               </Badge>
                             )}
+                            {entry.pricing_spec.formula && (
+                              <Badge
+                                variant='secondary'
+                                className='text-[10px]'
+                              >
+                                {entry.pricing_spec.formula.mode === 'cost_plus'
+                                  ? '成本加成'
+                                  : '公式'}
+                              </Badge>
+                            )}
+                            {entry.pricing_spec.formula?.async_calibrate && (
+                              <Badge variant='outline' className='text-[10px]'>
+                                异步校准
+                              </Badge>
+                            )}
                           </div>
                         </TableCell>
                         <TableCell>
@@ -262,8 +275,8 @@ export function PricingVersionsPanel() {
                           </div>
                           <div className='mt-1 flex flex-wrap gap-1'>
                             {entry.pricing_spec.quantizers &&
-                              Object.keys(entry.pricing_spec.quantizers).length >
-                                0 && (
+                              Object.keys(entry.pricing_spec.quantizers)
+                                .length > 0 && (
                                 <Badge
                                   variant='secondary'
                                   className='text-[10px]'

@@ -2,6 +2,7 @@ import {
   countImageArtifacts,
   createProviderUnaryBody,
   estimateTokensFromPlaintext,
+  extractCustomMetrics,
   extractResponseText,
   formatProtocolError,
   inspectProviderUnaryResponse,
@@ -442,10 +443,28 @@ export async function handleUnaryResponse(input: HandleUnaryInput): Promise<Atte
           : typeof rawJson.response_id === "string"
             ? rawJson.response_id
             : null;
+  const routeKey = `${candidate.model.id}:${candidate.route.channelId}`;
+  const activeCustomerSnap =
+    ctx.admitted.customerSnapshotsByRouteKey?.get(routeKey) ??
+    ctx.admitted.customerSnapshotsByModelId.get(candidate.model.id) ??
+    null;
+  const responseExtractors = activeCustomerSnap?.card.formula?.customExtractors;
+  const responseCustomMetrics =
+    responseExtractors && responseExtractors.length > 0
+      ? extractCustomMetrics(rawJson, responseExtractors, "response")
+      : undefined;
+  const mergedCustomMetrics =
+    ctx.admitted.requestCustomMetrics || responseCustomMetrics
+      ? {
+          ...ctx.admitted.requestCustomMetrics,
+          ...responseCustomMetrics,
+        }
+      : undefined;
   const settled = await accounting.settleSuccess({
     candidate,
     primaryCandidate,
     usage,
+    ...(mergedCustomMetrics ? { customMetrics: mergedCustomMetrics } : {}),
     latencyMs,
     ttftMs: latencyMs,
     responseId,

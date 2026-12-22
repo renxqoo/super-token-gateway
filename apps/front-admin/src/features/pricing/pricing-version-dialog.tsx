@@ -1,21 +1,14 @@
 import { useMemo, useState } from 'react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
+import { pricingApi } from '@/api'
 import { type Dimension } from '@gateway/ai/values'
 import { type PricingSide } from '@gateway/kernel'
-import { pricingApi } from '@/api'
-import { AlertTriangle } from 'lucide-react'
+import { Code2 } from 'lucide-react'
 import { toast } from 'sonner'
 import { type AdminModel } from '@/api/catalog'
-import {
-  type PriceVersionView,
-  type PricingOperation,
-} from '@/api/pricing'
+import { type PriceVersionView, type PricingOperation } from '@/api/pricing'
 import { describeError } from '@/lib/api-error'
-import {
-  currencySymbolFor,
-  formatCurrencyAtoms,
-  formatCurrencyOptionLabel,
-} from '@/lib/money'
+import { currencySymbolFor, formatCurrencyOptionLabel } from '@/lib/money'
 import {
   atomRationalToDisplayRate,
   isPerMillionDimension,
@@ -25,9 +18,8 @@ import {
   type NegativeMarginDetails,
 } from '@/lib/pricing'
 import { useCurrencies } from '@/hooks/use-currencies'
-import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
+import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
-import { Checkbox } from '@/components/ui/checkbox'
 import {
   Dialog,
   DialogContent,
@@ -45,6 +37,20 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select'
+import { PricingCostPlusFields } from './pricing-cost-plus-fields'
+import { PricingFormulaEditor } from './pricing-formula-editor'
+import {
+  convertSimpleValuesToFormula,
+  createInitialCostPlusState,
+  createInitialFormulaState,
+  detectInitialEditorMode,
+  EXTRA_SIMPLE_DIMENSIONS,
+  type CostPlusFormState,
+  type ExtraRateRow,
+  type FormulaFormState,
+  type PricingEditorMode,
+} from './pricing-formula-helpers'
+import { PricingNegativeMarginAlert } from './pricing-negative-margin-alert'
 import {
   PricingVersionImageFields,
   PricingVersionMediaFields,
@@ -54,6 +60,7 @@ import {
 import {
   buildPriceVersionPayload,
   createInitialCliffRows,
+  createInitialExtraRates,
   createInitialImageMatrix,
   createInitialMediaMatrix,
   createInitialTextFields,
@@ -84,6 +91,15 @@ export function PricingVersionDialog({
   const initOp: PricingOperation = initialVersion?.operation ?? 'chat'
   const initSide: PricingSide = initialVersion?.side ?? 'CUSTOMER'
 
+  const [editorMode, setEditorMode] = useState<PricingEditorMode>(() =>
+    detectInitialEditorMode(initialVersion)
+  )
+  const [formulaState, setFormulaState] = useState<FormulaFormState>(() =>
+    createInitialFormulaState(initialVersion)
+  )
+  const [costPlusState, setCostPlusState] = useState<CostPlusFormState>(() =>
+    createInitialCostPlusState(initialVersion)
+  )
   const [modelId, setModelId] = useState<string>(
     initialVersion
       ? (initialVersion.model_id ?? WILDCARD_MODEL)
@@ -100,14 +116,17 @@ export function PricingVersionDialog({
   const [textFields, setTextFields] = useState(() =>
     createInitialTextFields(initialVersion, initCurrency, registry)
   )
+  const [extraRates, setExtraRates] = useState<ExtraRateRow[]>(() =>
+    createInitialExtraRates(initialVersion, initCurrency, registry)
+  )
   const [advancedOpen, setAdvancedOpen] = useState(() =>
     Boolean(
       initialVersion?.rates.cache_write_5m_tokens ||
-        initialVersion?.rates.cache_write_1h_tokens ||
-        initialVersion?.pricing_spec.reasoning_rate ||
-        initialVersion?.pricing_spec.cliff ||
-        initialVersion?.pricing_spec.min_charge_atoms ||
-        initialVersion?.pricing_spec.max_charge_atoms
+      initialVersion?.rates.cache_write_1h_tokens ||
+      initialVersion?.pricing_spec.reasoning_rate ||
+      initialVersion?.pricing_spec.cliff ||
+      initialVersion?.pricing_spec.min_charge_atoms ||
+      initialVersion?.pricing_spec.max_charge_atoms
     )
   )
   const [cliffEnabled, setCliffEnabled] = useState(() =>
@@ -217,12 +236,14 @@ export function PricingVersionDialog({
       pricingApi.createPriceVersion(
         buildPriceVersionPayload(
           {
+            editorMode,
             modelId,
             operation,
             side,
             currency,
             effectiveFrom,
             textFields,
+            extraRates,
             cliffEnabled,
             cliffRows,
             imageBillingMode,
@@ -235,6 +256,8 @@ export function PricingVersionDialog({
             quantizerMinUnits,
             quantizerStep,
             mediaMatrix,
+            formulaState,
+            costPlusState,
           },
           registry,
           allowNegativeMargin
@@ -242,7 +265,9 @@ export function PricingVersionDialog({
       ),
     onSuccess: () => {
       toast.success('新价目版本已发布并刷新网关配置纪元')
-      void queryClient.invalidateQueries({ queryKey: ['admin-pricing-versions'] })
+      void queryClient.invalidateQueries({
+        queryKey: ['admin-pricing-versions'],
+      })
       onClose()
     },
     onError: (err) => {
@@ -265,7 +290,8 @@ export function PricingVersionDialog({
             {initialVersion ? '基于现有版本新建价卡' : '新建标准价目版本'}
           </DialogTitle>
           <DialogDescription>
-            按模型与操作模态自适应录入单价、属性矩阵、阶梯价与量化规则，支持小数或分数（如 1/3）。
+            支持简单定价、成本加成与精确有理数公式三种模式，支持小数或分数（如
+            1/3）及保存前护栏沙箱试算。
           </DialogDescription>
         </DialogHeader>
 
@@ -278,80 +304,12 @@ export function PricingVersionDialog({
           className='space-y-4'
         >
           {negativeMargin && (
-            <Alert variant='destructive'>
-              <AlertTriangle className='size-4' />
-              <AlertTitle>
-                检测到负毛利定价（422 negative_margin_detected）
-              </AlertTitle>
-              <AlertDescription className='mt-2 space-y-2 text-xs'>
-                <div className='grid gap-1 sm:grid-cols-3'>
-                  <div>
-                    客户试算费用：
-                    <span className='font-mono font-semibold'>
-                      {formatCurrencyAtoms(
-                        negativeMargin.customer_atoms,
-                        negativeMargin.customer_currency,
-                        { registry }
-                      )}
-                    </span>
-                  </div>
-                  <div>
-                    上游成本：
-                    <span className='font-mono font-semibold'>
-                      {formatCurrencyAtoms(
-                        negativeMargin.supplier_atoms,
-                        negativeMargin.supplier_currency,
-                        { registry }
-                      )}
-                    </span>
-                    {negativeMargin.normalized_supplier_atoms &&
-                      negativeMargin.supplier_currency !==
-                        negativeMargin.customer_currency && (
-                        <span>
-                          {' '}
-                          (≈{' '}
-                          {formatCurrencyAtoms(
-                            negativeMargin.normalized_supplier_atoms,
-                            negativeMargin.customer_currency,
-                            { registry }
-                          )}
-                          )
-                        </span>
-                      )}
-                  </div>
-                  <div>
-                    预计毛利：
-                    <span className='font-mono font-semibold'>
-                      {negativeMargin.gross_margin_atoms
-                        ? formatCurrencyAtoms(
-                            negativeMargin.gross_margin_atoms,
-                            negativeMargin.customer_currency,
-                            { showSign: true, registry }
-                          )
-                        : '—'}
-                      {negativeMargin.margin_bps
-                        ? ` (${(Number(negativeMargin.margin_bps) / 100).toFixed(2)}%)`
-                        : ''}
-                    </span>
-                  </div>
-                </div>
-                <div className='flex items-center gap-2 pt-1'>
-                  <Checkbox
-                    id='pv-confirm-neg-margin'
-                    checked={confirmNegativeMargin}
-                    onCheckedChange={(checked) =>
-                      setConfirmNegativeMargin(checked === true)
-                    }
-                  />
-                  <Label
-                    htmlFor='pv-confirm-neg-margin'
-                    className='cursor-pointer text-xs font-medium'
-                  >
-                    我已知晓该定价低于上游成本（负毛利），仍需强制发布
-                  </Label>
-                </div>
-              </AlertDescription>
-            </Alert>
+            <PricingNegativeMarginAlert
+              details={negativeMargin}
+              confirmed={confirmNegativeMargin}
+              registry={registry}
+              onConfirmedChange={setConfirmNegativeMargin}
+            />
           )}
 
           {error && !negativeMargin && (
@@ -428,7 +386,9 @@ export function PricingVersionDialog({
                 </SelectTrigger>
                 <SelectContent>
                   <SelectItem value='CUSTOMER'>客户售价 (CUSTOMER)</SelectItem>
-                  <SelectItem value='SUPPLIER'>供应商成本 (SUPPLIER)</SelectItem>
+                  <SelectItem value='SUPPLIER'>
+                    供应商成本 (SUPPLIER)
+                  </SelectItem>
                 </SelectContent>
               </Select>
             </div>
@@ -455,7 +415,74 @@ export function PricingVersionDialog({
             </div>
           </div>
 
-          {modality === 'text' && (
+          <div className='flex flex-wrap items-center justify-between gap-2 rounded-md border bg-muted/30 p-2'>
+            <div
+              className='flex flex-wrap gap-1'
+              role='tablist'
+              aria-label='定价录入模式'
+            >
+              {(
+                [
+                  { id: 'simple', label: '简单模式' },
+                  { id: 'cost_plus', label: '成本加成' },
+                  { id: 'formula', label: '公式模式' },
+                ] as const
+              ).map((tab) => (
+                <Button
+                  key={tab.id}
+                  type='button'
+                  role='tab'
+                  aria-selected={editorMode === tab.id}
+                  size='sm'
+                  variant={editorMode === tab.id ? 'default' : 'ghost'}
+                  className='h-8 px-3 text-xs'
+                  onClick={() => {
+                    setEditorMode(tab.id)
+                    clearMarginWarning()
+                    setError(null)
+                  }}
+                >
+                  {tab.label}
+                </Button>
+              ))}
+            </div>
+            {editorMode === 'simple' && (
+              <Button
+                type='button'
+                size='sm'
+                variant='outline'
+                className='h-8 gap-1.5 text-xs'
+                onClick={() => {
+                  setFormulaState(
+                    convertSimpleValuesToFormula({
+                      operation,
+                      textFields,
+                      extraRates,
+                      cliffEnabled,
+                      cliffRows,
+                      imageBillingMode,
+                      imageBaseRate,
+                      imageInputTokenRate,
+                      imageOutputTokenRate,
+                      imageMatrix,
+                      mediaDim,
+                      mediaBaseRate,
+                      quantizerMinUnits,
+                      quantizerStep,
+                      mediaMatrix,
+                    })
+                  )
+                  setEditorMode('formula')
+                  clearMarginWarning()
+                  setError(null)
+                }}
+              >
+                <Code2 className='size-3.5' /> 转为公式
+              </Button>
+            )}
+          </div>
+
+          {editorMode === 'simple' && modality === 'text' && (
             <PricingVersionTextFields
               operation={operation}
               currency={currency}
@@ -464,6 +491,7 @@ export function PricingVersionDialog({
               advancedOpen={advancedOpen}
               cliffEnabled={cliffEnabled}
               cliffRows={cliffRows}
+              extraRates={extraRates}
               onChangeField={(field, value) => {
                 setTextFields((prev) => ({ ...prev, [field]: value }))
                 clearMarginWarning()
@@ -497,10 +525,39 @@ export function PricingVersionDialog({
               onRemoveCliffRow={(id) =>
                 setCliffRows((prev) => prev.filter((item) => item.id !== id))
               }
+              onAddExtraRate={() => {
+                setExtraRates((prev) => {
+                  const used = new Set(prev.map((r) => r.dimension))
+                  const nextDim =
+                    EXTRA_SIMPLE_DIMENSIONS.find((d) => !used.has(d.value))
+                      ?.value ?? 'requests'
+                  return [
+                    ...prev,
+                    {
+                      id: nextPriceRowId('extra'),
+                      dimension: nextDim,
+                      rate: '',
+                    },
+                  ]
+                })
+                clearMarginWarning()
+              }}
+              onUpdateExtraRate={(id, patch) => {
+                setExtraRates((prev) =>
+                  prev.map((item) =>
+                    item.id === id ? { ...item, ...patch } : item
+                  )
+                )
+                clearMarginWarning()
+              }}
+              onRemoveExtraRate={(id) => {
+                setExtraRates((prev) => prev.filter((item) => item.id !== id))
+                clearMarginWarning()
+              }}
             />
           )}
 
-          {modality === 'image' && (
+          {editorMode === 'simple' && modality === 'image' && (
             <PricingVersionImageFields
               symbol={symbol}
               imageBillingMode={imageBillingMode}
@@ -547,45 +604,89 @@ export function PricingVersionDialog({
             />
           )}
 
-          {(modality === 'video' || modality === 'audio') && (
-            <PricingVersionMediaFields
+          {editorMode === 'simple' &&
+            (modality === 'video' || modality === 'audio') && (
+              <PricingVersionMediaFields
+                operation={operation}
+                symbol={symbol}
+                mediaDim={mediaDim}
+                mediaBaseRate={mediaBaseRate}
+                quantizerMinUnits={quantizerMinUnits}
+                quantizerStep={quantizerStep}
+                mediaMatrix={mediaMatrix}
+                onMediaDimChange={setMediaDim}
+                onMediaBaseRateChange={(val) => {
+                  setMediaBaseRate(val)
+                  clearMarginWarning()
+                }}
+                onQuantizerMinChange={setQuantizerMinUnits}
+                onQuantizerStepChange={setQuantizerStep}
+                onAddRow={() =>
+                  setMediaMatrix((prev) => [
+                    ...prev,
+                    {
+                      id: nextPriceRowId('med'),
+                      resolution: modality === 'video' ? '1080p' : '',
+                      hasAudio: modality === 'video' ? 'true' : 'any',
+                      aspectRatio: '',
+                      voice: '',
+                      rate: '',
+                    },
+                  ])
+                }
+                onUpdateRow={(id, patch) =>
+                  setMediaMatrix((prev) =>
+                    prev.map((item) =>
+                      item.id === id ? { ...item, ...patch } : item
+                    )
+                  )
+                }
+                onRemoveRow={(id) =>
+                  setMediaMatrix((prev) =>
+                    prev.filter((item) => item.id !== id)
+                  )
+                }
+              />
+            )}
+
+          {editorMode === 'cost_plus' && (
+            <PricingCostPlusFields
+              modelId={modelId}
               operation={operation}
+              side={side}
+              currency={currency}
               symbol={symbol}
-              mediaDim={mediaDim}
-              mediaBaseRate={mediaBaseRate}
-              quantizerMinUnits={quantizerMinUnits}
-              quantizerStep={quantizerStep}
-              mediaMatrix={mediaMatrix}
-              onMediaDimChange={setMediaDim}
-              onMediaBaseRateChange={(val) => {
-                setMediaBaseRate(val)
+              registry={registry}
+              state={costPlusState}
+              onChange={(patch) => {
+                setCostPlusState((prev) => ({ ...prev, ...patch }))
                 clearMarginWarning()
               }}
-              onQuantizerMinChange={setQuantizerMinUnits}
-              onQuantizerStepChange={setQuantizerStep}
-              onAddRow={() =>
-                setMediaMatrix((prev) => [
+              onSwitchToFormula={(expr) => {
+                setFormulaState((prev) => ({
                   ...prev,
-                  {
-                    id: nextPriceRowId('med'),
-                    resolution: modality === 'video' ? '1080p' : '',
-                    hasAudio: modality === 'video' ? 'true' : 'any',
-                    aspectRatio: '',
-                    voice: '',
-                    rate: '',
-                  },
-                ])
-              }
-              onUpdateRow={(id, patch) =>
-                setMediaMatrix((prev) =>
-                  prev.map((item) =>
-                    item.id === id ? { ...item, ...patch } : item
-                  )
-                )
-              }
-              onRemoveRow={(id) =>
-                setMediaMatrix((prev) => prev.filter((item) => item.id !== id))
-              }
+                  expr,
+                  asyncCalibrate: costPlusState.asyncCalibrate,
+                }))
+                setEditorMode('formula')
+                clearMarginWarning()
+              }}
+            />
+          )}
+
+          {editorMode === 'formula' && (
+            <PricingFormulaEditor
+              modelId={modelId}
+              operation={operation}
+              side={side}
+              currency={currency}
+              symbol={symbol}
+              registry={registry}
+              state={formulaState}
+              onChange={(patch) => {
+                setFormulaState((prev) => ({ ...prev, ...patch }))
+                clearMarginWarning()
+              }}
             />
           )}
 
