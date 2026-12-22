@@ -137,6 +137,29 @@ function formatAlertSubject(kind: AlertRuleKind, orgId: string): string {
 }
 
 function formatMailBody(template: MailJobTemplate, payload: Record<string, unknown>): string {
+  if (template === "PASSWORD_RESET") {
+    const resetUrl = typeof payload.reset_url === "string" ? payload.reset_url : "";
+    const resetToken = typeof payload.reset_token === "string" ? payload.reset_token : "";
+    const expiresAt = typeof payload.expires_at === "string" ? payload.expires_at : "";
+    return [
+      "You requested a password reset for your Super Token Gateway account.",
+      ...(resetUrl ? [`Reset link: ${resetUrl}`] : []),
+      ...(resetToken ? [`Reset token: ${resetToken}`] : []),
+      ...(expiresAt ? [`Expires at (UTC): ${expiresAt}`] : []),
+      "If you did not request this, you can safely ignore this email.",
+    ].join("\n\n");
+  }
+  if (template === "ORG_INVITE") {
+    const orgName = typeof payload.organization_name === "string" ? payload.organization_name : "";
+    const role = typeof payload.role === "string" ? payload.role : "MEMBER";
+    const inviteToken = typeof payload.invite_token === "string" ? payload.invite_token : "";
+    const expiresAt = typeof payload.expires_at === "string" ? payload.expires_at : "";
+    return [
+      `You have been invited to join ${orgName || "an organization"} on Super Token Gateway as ${role}.`,
+      ...(inviteToken ? [`Invitation token: ${inviteToken}`] : []),
+      ...(expiresAt ? [`Expires at (UTC): ${expiresAt}`] : []),
+    ].join("\n\n");
+  }
   return `${template}\n${JSON.stringify(payload, null, 2)}`;
 }
 
@@ -685,7 +708,12 @@ export async function runAlertsAndMailJob(
       if (sent) {
         await db`
           UPDATE public.mail_jobs
-          SET status = 'SENT', attempts = ${nextAttempts}, last_error = NULL, sent_at = ${nowIso}::timestamptz
+          SET
+            status = 'SENT',
+            attempts = ${nextAttempts},
+            last_error = NULL,
+            sent_at = ${nowIso}::timestamptz,
+            payload = payload - 'reset_token' - 'reset_url' - 'invite_token'
           WHERE id = ${job.id}::uuid
         `;
         if (linkedDeliveryId) {

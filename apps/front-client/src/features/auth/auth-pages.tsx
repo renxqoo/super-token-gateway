@@ -134,6 +134,9 @@ export function SignInPage({
         >
           注册新账号
         </Link>
+        <Link to='/reset-password' className='underline underline-offset-4'>
+          忘记密码？
+        </Link>
         <Link to='/join' className='underline underline-offset-4'>
           接受组织邀请
         </Link>

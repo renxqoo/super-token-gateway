@@ -30,6 +30,7 @@ export type AuthRegisterResponse = {
 export type AuthMeResponse = {
   user: ClientUser
   session: ClientSessionInfo
+  has_password?: boolean
   oauth_accounts: OAuthAccountSummary[]
 }
 
@@ -105,6 +106,14 @@ export const authApi = {
     http.delete<{ revoked: boolean; session_id: string }>(
       `/auth/sessions/${segment(sessionId)}`
     ),
+  unlinkOAuthAccount: (accountId: string) =>
+    http.delete<{ unlinked: boolean; id: string }>(
+      `/auth/oauth/${segment(accountId)}`
+    ),
+  requestPasswordReset: (email: string) =>
+    http.post<{ accepted: boolean }>('/auth/password-reset/request', { email }),
+  confirmPasswordReset: (body: { token: string; new_password: string }) =>
+    http.post<{ reset: boolean }>('/auth/password-reset/confirm', body),
   ensureSession: async (): Promise<ClientSession | null> => {
     const state = useAuthStore.getState()
     if (state.session) return state.session

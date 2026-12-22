@@ -263,9 +263,7 @@ describe('auth views, OAuth 2.0 buttons, and cookie sessions', () => {
     await expect
       .element(screen.getByRole('option', { name: 'POINTS (积分)' }))
       .toBeVisible()
-    await userEvent.click(
-      screen.getByRole('option', { name: 'EUR (€ Euro)' })
-    )
+    await userEvent.click(screen.getByRole('option', { name: 'EUR (€ Euro)' }))
     await userEvent.click(screen.getByRole('button', { name: '注册并登录' }))
 
     await vi.waitFor(() =>
@@ -303,5 +301,46 @@ describe('auth views, OAuth 2.0 buttons, and cookie sessions', () => {
     await expect.element(screen.getByText('开发者概览')).toBeVisible()
     const meReq = clientServer.requestsTo('GET /auth/me')[0]
     expect(meReq?.withCredentials).toBe(true)
+  })
+
+  it('requests and confirms password reset from /reset-password', async () => {
+    clientServer.on('POST /auth/password-reset/request', () => ({
+      status: 202,
+      body: { accepted: true },
+    }))
+    clientServer.on('POST /auth/password-reset/confirm', () => ({
+      body: { reset: true },
+    }))
+    clientServer.on('GET /auth/oauth/providers', () => ({
+      body: { github: false, google: false },
+    }))
+
+    const { screen } = await renderApp('/reset-password')
+    await userEvent.fill(screen.getByLabelText('注册邮箱'), 'dev@example.test')
+    await userEvent.click(screen.getByRole('button', { name: '发送重置邮件' }))
+    await expect.element(screen.getByText('重置请求已受理')).toBeVisible()
+
+    await userEvent.click(
+      screen.getByRole('button', { name: '已有重置令牌？直接重设' })
+    )
+    await userEvent.fill(
+      screen.getByLabelText('重置令牌'),
+      'reset-token-1234567890abcdef'
+    )
+    await userEvent.fill(
+      screen.getByLabelText('新密码', { exact: true }),
+      'NewStrongPass123!'
+    )
+    await userEvent.fill(
+      screen.getByLabelText('确认新密码', { exact: true }),
+      'NewStrongPass123!'
+    )
+    await userEvent.click(screen.getByRole('button', { name: '确认重置密码' }))
+
+    await vi.waitFor(() =>
+      expect(
+        clientServer.requestsTo('POST /auth/password-reset/confirm')
+      ).toHaveLength(1)
+    )
   })
 })

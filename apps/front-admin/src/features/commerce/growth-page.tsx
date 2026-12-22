@@ -2,9 +2,9 @@ import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { billingApi } from '@/api'
 import { type SettlementCurrency } from '@gateway/kernel'
-import { Gift, Plus } from 'lucide-react'
+import { Gift, Plus, Users } from 'lucide-react'
 import { toast } from 'sonner'
-import { type CreateRedeemCodeResult } from '@/api/billing'
+import { type CreateRedeemCodeResult, type RedeemCode } from '@/api/billing'
 import { describeError } from '@/lib/api-error'
 import { formatDateTime, localInputToIso } from '@/lib/datetime'
 import {
@@ -48,6 +48,7 @@ import { CopyableText } from '@/components/display/copyable-text'
 import { StatusBadge } from '@/components/display/status-badge'
 import { QueryContent } from '@/components/page/query-content'
 import { TabbedPageLayout } from '@/components/page/tabbed-page-layout'
+import { RedeemCodeClaimsDialog } from './redeem-code-claims-dialog'
 
 function CreateRedeemCodeDialog({
   open,
@@ -200,6 +201,7 @@ export function GrowthPage() {
   const [createdCode, setCreatedCode] = useState<CreateRedeemCodeResult | null>(
     null
   )
+  const [claimsTarget, setClaimsTarget] = useState<RedeemCode | null>(null)
   const [referrerFilter, setReferrerFilter] = useState('')
 
   const trimmedReferrer = referrerFilter.trim()
@@ -281,6 +283,7 @@ export function GrowthPage() {
                               <TableHead>使用进度</TableHead>
                               <TableHead>过期时间</TableHead>
                               <TableHead>创建时间</TableHead>
+                              <TableHead className='text-right'>操作</TableHead>
                             </TableRow>
                           </TableHeader>
                           <TableBody>
@@ -311,6 +314,16 @@ export function GrowthPage() {
                                 </TableCell>
                                 <TableCell className='text-xs text-muted-foreground'>
                                   {formatDateTime(item.created_at)}
+                                </TableCell>
+                                <TableCell className='text-right'>
+                                  <Button
+                                    type='button'
+                                    size='sm'
+                                    variant='outline'
+                                    onClick={() => setClaimsTarget(item)}
+                                  >
+                                    <Users className='size-3.5' /> 领取明细
+                                  </Button>
                                 </TableCell>
                               </TableRow>
                             ))}
@@ -414,6 +427,11 @@ export function GrowthPage() {
           onCreated={setCreatedCode}
         />
       )}
+
+      <RedeemCodeClaimsDialog
+        redeemCode={claimsTarget}
+        onClose={() => setClaimsTarget(null)}
+      />
     </>
   )
 }

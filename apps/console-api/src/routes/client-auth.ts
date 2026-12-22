@@ -15,9 +15,10 @@ import {
   type ConsoleDeps,
   type ConsoleEnv,
 } from "../deps.ts";
-import { getClientIp, parseJsonBody, TS_ISO_FMT } from "../http.ts";
+import { getClientIp, parseJsonBody, requireUuid, TS_ISO_FMT, writeAuditLog } from "../http.ts";
 import { registerOAuthRoutes } from "../oauth.ts";
 import { registerAccountSecurityRoutes } from "./auth-account.ts";
+import { registerClientPasswordResetRoutes } from "./client-password-reset.ts";
 import {
   appendSetCookie,
   clearHostOnlyCookie,
@@ -209,22 +210,81 @@ export function registerClientAuthRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDep
 
   app.get("/api/v1/auth/me", requireClient, async (c) => {
     const auth = c.get("auth")!;
-    const oauthAccounts = await deps.db<OAuthAccountRow[]>`
-      SELECT
-        id,
-        provider,
-        email,
-        to_char(created_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS created_at
-      FROM public.oauth_accounts
-      WHERE user_id = ${auth.user.id}::uuid
-      ORDER BY created_at ASC
-    `;
+    const [[userPwd], oauthAccounts] = await Promise.all([
+      deps.db<{ has_password: boolean }[]>`
+        SELECT (password_hash IS NOT NULL) AS has_password
+        FROM public.users
+        WHERE id = ${auth.user.id}::uuid
+      `,
+      deps.db<OAuthAccountRow[]>`
+        SELECT
+          id,
+          provider,
+          email,
+          to_char(created_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS created_at
+        FROM public.oauth_accounts
+        WHERE user_id = ${auth.user.id}::uuid
+        ORDER BY created_at ASC
+      `,
+    ]);
     return c.json({
       user: auth.user,
       session: auth.session,
+      has_password: Boolean(userPwd?.has_password),
       oauth_accounts: oauthAccounts,
     });
   });
+
+  app.delete("/api/v1/auth/oauth/:accountId", requireClient, async (c) => {
+    const auth = c.get("auth")!;
+    const accountId = requireUuid(c.req.param("accountId"), "accountId");
+    const ip = getClientIp(c);
+
+    await deps.db.begin("isolation level read committed", async (tx) => {
+      const [userRow] = await tx<{ id: string; password_hash: string | null }[]>`
+        SELECT id, password_hash
+        FROM public.users
+        WHERE id = ${auth.user.id}::uuid
+        FOR UPDATE
+      `;
+      if (!userRow) {
+        throw new GatewayError(404, "user_not_found", "User not found");
+      }
+      const accounts = await tx<{ id: string; provider: OAuthProvider; email: string }[]>`
+        SELECT id, provider, email
+        FROM public.oauth_accounts
+        WHERE user_id = ${auth.user.id}::uuid
+        FOR UPDATE
+      `;
+      const target = accounts.find((item) => item.id === accountId);
+      if (!target) {
+        throw new GatewayError(404, "oauth_account_not_found", "OAuth account link not found");
+      }
+      if (userRow.password_hash === null && accounts.length <= 1) {
+        throw new GatewayError(
+          409,
+          "cannot_unlink_last_login_method",
+          "Set a password or link another OAuth provider before unlinking your last sign-in method",
+        );
+      }
+      await tx`
+        DELETE FROM public.oauth_accounts
+        WHERE id = ${accountId}::uuid AND user_id = ${auth.user.id}::uuid
+      `;
+      await writeAuditLog(tx, {
+        actorUserId: auth.user.id,
+        action: "oauth_account.unlink",
+        targetType: "oauth_account",
+        targetId: accountId,
+        payload: { provider: target.provider, email: target.email },
+        ip,
+      });
+    });
+
+    return c.json({ unlinked: true, id: accountId });
+  });
+
+  registerClientPasswordResetRoutes(app, deps);
 
   registerAccountSecurityRoutes(app, deps, {
     prefix: "/api/v1",

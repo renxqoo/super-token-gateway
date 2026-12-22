@@ -223,6 +223,68 @@ export type AdminMailJobRecord = {
   sent_at: string | null
 }
 
+export type ArchivedUsageMonth = {
+  month_start: string
+  month_end: string
+  currency: string
+  charge_rows: string
+  total_customer_cost_atoms: string
+  total_sub_deducted_atoms: string
+  total_grant_deducted_atoms: string
+  total_cash_deducted_atoms: string
+  total_refunded_atoms: string
+  total_supplier_cost_usd_atoms: string
+  manifest_sha256: string
+  dropped_at: string
+}
+
+export type AdminOrgInvitation = {
+  id: string
+  organization_id: string
+  invited_by_user_id: string
+  inviter_email: string | null
+  inviter_name: string | null
+  email: string
+  role: 'OWNER' | 'ADMIN' | 'MEMBER'
+  expires_at: string
+  accepted_at: string | null
+  created_at: string
+}
+
+export type AdminAlertRule = {
+  id: string
+  organization_id: string
+  kind: 'LOW_BALANCE' | 'DAILY_SPEND' | 'MONTHLY_SPEND'
+  threshold_atoms: string
+  webhook_url: string | null
+  notify_email: string | null
+  cooldown_seconds: number
+  enabled: boolean
+  last_triggered_at: string | null
+  created_at: string
+  updated_at: string
+}
+
+export type AdminAlertDelivery = {
+  id: string
+  rule_id: string
+  organization_id: string
+  channel: 'WEBHOOK' | 'EMAIL'
+  status: 'PENDING' | 'DELIVERED' | 'FAILED'
+  payload: JsonObject
+  attempts: number
+  next_attempt_at: string
+  last_http_status: number | null
+  last_error: string | null
+  created_at: string
+  delivered_at: string | null
+}
+
+export type AdminOrgAlertsResponse = {
+  rules: AdminAlertRule[]
+  deliveries: AdminAlertDelivery[]
+}
+
 export type UpdateUserInput = {
   name?: string
   role?: 'USER' | 'SUPER_ADMIN'
@@ -529,6 +591,18 @@ export const opsApi = {
       `/mail-jobs/${segment(jobId)}/retry`,
       {}
     ),
+  listArchivedUsageCharges: () =>
+    http.get<{ items: ArchivedUsageMonth[] }>('/archives/usage-charges'),
+  listOrgInvitations: (orgId: string) =>
+    http.get<{ items: AdminOrgInvitation[] }>(
+      `/orgs/${segment(orgId)}/invitations`
+    ),
+  revokeOrgInvitation: (orgId: string, invitationId: string) =>
+    http.delete<{ revoked: boolean; id: string }>(
+      `/orgs/${segment(orgId)}/invitations/${segment(invitationId)}`
+    ),
+  getOrgAlerts: (orgId: string) =>
+    http.get<AdminOrgAlertsResponse>(`/orgs/${segment(orgId)}/alerts`),
   upsertOrgAllocation: (orgId: string, body: UpsertMemberAllocationInput) =>
     http.post<{ allocation: AdminMemberAllocation }>(
       `/orgs/${segment(orgId)}/allocations`,

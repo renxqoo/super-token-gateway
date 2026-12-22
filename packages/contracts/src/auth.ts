@@ -54,6 +54,23 @@ export const emailLoginInputSchema = z
 
 export type EmailLoginInput = z.infer<typeof emailLoginInputSchema>;
 
+export const passwordResetRequestInputSchema = z
+  .object({
+    email: normalizedEmailSchema,
+  })
+  .strict();
+
+export type PasswordResetRequestInput = z.infer<typeof passwordResetRequestInputSchema>;
+
+export const passwordResetConfirmInputSchema = z
+  .object({
+    token: z.string().trim().min(16).max(256),
+    new_password: z.string().min(8).max(128),
+  })
+  .strict();
+
+export type PasswordResetConfirmInput = z.infer<typeof passwordResetConfirmInputSchema>;
+
 export const oauthStartQuerySchema = z
   .object({
     return_to: safeReturnToSchema.optional(),
@@ -109,6 +126,7 @@ export const authSessionResponseSchema = z
   .object({
     user: authUserSchema,
     session: authSessionInfoSchema,
+    has_password: z.boolean().optional(),
     oauth_accounts: z.array(oauthAccountSummarySchema).optional(),
   })
   .strict();

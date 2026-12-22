@@ -1,3 +1,4 @@
+import { computeSpendWindowKey } from "@gateway/billing";
 import {
   createApiKeyInputSchema,
   GatewayError,
@@ -71,6 +72,16 @@ function mapApiKeyRow(row: Record<string, unknown>): ApiKeyView {
         ? String(row.spend_limit_atoms)
         : null,
     spend_limit_window: (row.spend_limit_window as ApiKeyView["spend_limit_window"]) ?? null,
+    ...(row.current_spend_atoms !== undefined
+      ? { current_spend_atoms: String(row.current_spend_atoms ?? "0") }
+      : {}),
+    ...(row.current_spend_window_key !== undefined
+      ? {
+          current_spend_window_key: row.current_spend_window_key
+            ? String(row.current_spend_window_key)
+            : null,
+        }
+      : {}),
     enabled: Boolean(row.enabled),
     expires_at: row.expires_at ? String(row.expires_at) : null,
     last_used_at: row.last_used_at ? String(row.last_used_at) : null,
@@ -149,22 +160,89 @@ export function registerClientOrgApiKeyRoutes(app: Hono<ConsoleEnv>, deps: Conso
     const auth = c.get("auth")!;
     const orgId = requireUuid(c.req.param("orgId"), "orgId");
     const actor = await requireOrgMember(deps.db, orgId, auth.user.id);
+    const nowMs = Date.now();
+    const dailyKey = computeSpendWindowKey("DAILY", nowMs);
+    const monthlyKey = computeSpendWindowKey("MONTHLY", nowMs);
     const rows =
       actor.role === "MEMBER"
         ? await deps.db.unsafe<Record<string, unknown>[]>(
-            `SELECT ${API_KEY_COLUMNS}
-             FROM public.api_keys
-             WHERE organization_id = $1::uuid
-               AND (member_user_id = $2::uuid OR created_by_user_id = $2::uuid)
-             ORDER BY created_at DESC`,
-            [orgId, auth.user.id],
+            `SELECT
+               k.id,
+               k.organization_id,
+               k.created_by_user_id,
+               k.member_user_id,
+               k.name,
+               k.key_prefix,
+               k.allowed_models,
+               k.tags,
+               k.rpm_limit,
+               k.tpm_limit::bigint AS tpm_limit,
+               k.max_concurrency,
+               k.spend_limit_atoms::text,
+               k.spend_limit_window,
+               coalesce(b.spent_atoms, 0)::text AS current_spend_atoms,
+               CASE k.spend_limit_window
+                 WHEN 'DAILY' THEN $3
+                 WHEN 'MONTHLY' THEN $4
+                 WHEN 'LIFETIME' THEN 'LIFETIME'
+                 ELSE NULL
+               END AS current_spend_window_key,
+               k.enabled,
+               to_char(k.expires_at AT TIME ZONE 'UTC', '${TS_ISO_FMT}') AS expires_at,
+               to_char(k.last_used_at AT TIME ZONE 'UTC', '${TS_ISO_FMT}') AS last_used_at,
+               to_char(k.created_at AT TIME ZONE 'UTC', '${TS_ISO_FMT}') AS created_at
+             FROM public.api_keys k
+             LEFT JOIN public.api_key_spend_buckets b
+               ON b.api_key_id = k.id
+               AND b.window_key = CASE k.spend_limit_window
+                 WHEN 'DAILY' THEN $3
+                 WHEN 'MONTHLY' THEN $4
+                 WHEN 'LIFETIME' THEN 'LIFETIME'
+                 ELSE NULL
+               END
+             WHERE k.organization_id = $1::uuid
+               AND (k.member_user_id = $2::uuid OR k.created_by_user_id = $2::uuid)
+             ORDER BY k.created_at DESC`,
+            [orgId, auth.user.id, dailyKey, monthlyKey],
           )
         : await deps.db.unsafe<Record<string, unknown>[]>(
-            `SELECT ${API_KEY_COLUMNS}
-             FROM public.api_keys
-             WHERE organization_id = $1::uuid
-             ORDER BY created_at DESC`,
-            [orgId],
+            `SELECT
+               k.id,
+               k.organization_id,
+               k.created_by_user_id,
+               k.member_user_id,
+               k.name,
+               k.key_prefix,
+               k.allowed_models,
+               k.tags,
+               k.rpm_limit,
+               k.tpm_limit::bigint AS tpm_limit,
+               k.max_concurrency,
+               k.spend_limit_atoms::text,
+               k.spend_limit_window,
+               coalesce(b.spent_atoms, 0)::text AS current_spend_atoms,
+               CASE k.spend_limit_window
+                 WHEN 'DAILY' THEN $2
+                 WHEN 'MONTHLY' THEN $3
+                 WHEN 'LIFETIME' THEN 'LIFETIME'
+                 ELSE NULL
+               END AS current_spend_window_key,
+               k.enabled,
+               to_char(k.expires_at AT TIME ZONE 'UTC', '${TS_ISO_FMT}') AS expires_at,
+               to_char(k.last_used_at AT TIME ZONE 'UTC', '${TS_ISO_FMT}') AS last_used_at,
+               to_char(k.created_at AT TIME ZONE 'UTC', '${TS_ISO_FMT}') AS created_at
+             FROM public.api_keys k
+             LEFT JOIN public.api_key_spend_buckets b
+               ON b.api_key_id = k.id
+               AND b.window_key = CASE k.spend_limit_window
+                 WHEN 'DAILY' THEN $2
+                 WHEN 'MONTHLY' THEN $3
+                 WHEN 'LIFETIME' THEN 'LIFETIME'
+                 ELSE NULL
+               END
+             WHERE k.organization_id = $1::uuid
+             ORDER BY k.created_at DESC`,
+            [orgId, dailyKey, monthlyKey],
           );
     return c.json({ items: rows.map(mapApiKeyRow) });
   });

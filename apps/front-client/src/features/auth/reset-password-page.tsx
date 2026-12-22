@@ -1,0 +1,160 @@
+import { useState } from 'react'
+import { z } from 'zod'
+import { Link, useRouter } from '@tanstack/react-router'
+import { authApi } from '@/api'
+import { emailSchema, newPasswordSchema } from '@/lib/validation'
+import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
+import { Button } from '@/components/ui/button'
+import {
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+} from '@/components/ui/card'
+import { ApiForm, PasswordField, TextField } from '@/components/form'
+
+const requestResetSchema = z.object({
+  email: emailSchema,
+})
+
+const confirmResetSchema = z
+  .object({
+    token: z.string().trim().min(16, '请填写完整的重置令牌').max(256),
+    new_password: newPasswordSchema,
+    confirmation: z.string(),
+  })
+  .refine((val) => val.new_password === val.confirmation, {
+    path: ['confirmation'],
+    error: '两次填写的密码不一致',
+  })
+
+export function ResetPasswordPage({ initialToken }: { initialToken?: string }) {
+  const router = useRouter()
+  const [mode, setMode] = useState<'request' | 'confirm'>(
+    initialToken ? 'confirm' : 'request'
+  )
+  const [requestSent, setRequestSent] = useState(false)
+
+  return (
+    <div className='flex min-h-svh items-center justify-center bg-muted/30 p-4'>
+      <div className='w-full max-w-md space-y-4'>
+        <div className='flex items-center justify-center gap-2.5'>
+          <div className='flex size-9 items-center justify-center rounded-lg bg-primary text-sm font-bold text-primary-foreground'>
+            ST
+          </div>
+          <div>
+            <div className='font-semibold'>Super Token Gateway</div>
+            <div className='text-xs text-muted-foreground'>开发者控制台</div>
+          </div>
+        </div>
+        <Card>
+          <CardHeader>
+            <CardTitle>
+              {mode === 'request' ? '找回登录密码' : '设置新的登录密码'}
+            </CardTitle>
+            <CardDescription>
+              {mode === 'request'
+                ? '输入注册邮箱后，系统会将重置密码链接入队邮件投递（30 分钟内有效）。'
+                : '输入邮件中的重置令牌并设置新密码，提交后所有历史登录会话将立即失效。'}
+            </CardDescription>
+          </CardHeader>
+          <CardContent className='space-y-4'>
+            {requestSent && mode === 'request' && (
+              <Alert>
+                <AlertTitle>重置请求已受理</AlertTitle>
+                <AlertDescription className='text-xs'>
+                  若该邮箱已注册且处于正常状态，重置邮件已进入发送队列。请查收邮箱链接，或点击下方按钮直接凭令牌重置。
+                </AlertDescription>
+              </Alert>
+            )}
+
+            {mode === 'request' ? (
+              <ApiForm
+                schema={requestResetSchema}
+                defaultValues={{ email: '' }}
+                submitText='发送重置邮件'
+                successText='重置请求已受理'
+                onSubmit={({ email }) => authApi.requestPasswordReset(email)}
+                onDone={() => setRequestSent(true)}
+              >
+                {({ control }) => (
+                  <div className='full'>
+                    <TextField
+                      control={control}
+                      name='email'
+                      label='注册邮箱'
+                      type='email'
+                      autoComplete='email'
+                    />
+                  </div>
+                )}
+              </ApiForm>
+            ) : (
+              <ApiForm
+                schema={confirmResetSchema}
+                defaultValues={{
+                  token: initialToken ?? '',
+                  new_password: '',
+                  confirmation: '',
+                }}
+                submitText='确认重置密码'
+                successText='密码已重置，请使用新密码登录'
+                onSubmit={({ token, new_password }) =>
+                  authApi.confirmPasswordReset({ token, new_password })
+                }
+                onDone={() => {
+                  void router.navigate({ to: '/sign-in' })
+                }}
+              >
+                {({ control }) => (
+                  <>
+                    <div className='full'>
+                      <TextField
+                        control={control}
+                        name='token'
+                        label='重置令牌'
+                        placeholder='粘贴邮件中的重置令牌'
+                      />
+                    </div>
+                    <PasswordField
+                      control={control}
+                      name='new_password'
+                      label='新密码'
+                      autoComplete='new-password'
+                    />
+                    <PasswordField
+                      control={control}
+                      name='confirmation'
+                      label='确认新密码'
+                      autoComplete='new-password'
+                    />
+                  </>
+                )}
+              </ApiForm>
+            )}
+
+            <div className='flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground'>
+              <Button
+                type='button'
+                variant='link'
+                size='sm'
+                className='h-auto p-0 text-xs'
+                onClick={() =>
+                  setMode(mode === 'request' ? 'confirm' : 'request')
+                }
+              >
+                {mode === 'request'
+                  ? '已有重置令牌？直接重设'
+                  : '重新申请重置邮件'}
+              </Button>
+              <Link to='/sign-in' className='underline underline-offset-4'>
+                返回登录
+              </Link>
+            </div>
+          </CardContent>
+        </Card>
+      </div>
+    </div>
+  )
+}

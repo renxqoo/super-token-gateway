@@ -17,6 +17,8 @@ export type ApiKeyRecord = {
   max_concurrency: number | null
   spend_limit_atoms: string | null
   spend_limit_window: SpendLimitWindow | null
+  current_spend_atoms?: string
+  current_spend_window_key?: string | null
   enabled: boolean
   expires_at: string | null
   last_used_at: string | null

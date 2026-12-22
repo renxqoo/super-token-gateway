@@ -541,21 +541,55 @@ function ApiKeysContent() {
     },
     {
       id: 'spend_limit',
-      header: '消费上限',
-      cell: ({ row }) =>
-        row.original.spend_limit_atoms ? (
-          <span className='text-xs'>
-            <Amount
-              atoms={row.original.spend_limit_atoms}
-              currency={workspace.currency}
-              className='font-mono'
-            />
-            {row.original.spend_limit_window &&
-              ` / ${statusLabel('spendWindow', row.original.spend_limit_window)}`}
-          </span>
-        ) : (
-          <span className='text-xs text-muted-foreground'>不限</span>
-        ),
+      header: '周期消费 / 上限',
+      cell: ({ row }) => {
+        if (!row.original.spend_limit_atoms) {
+          return <span className='text-xs text-muted-foreground'>不限</span>
+        }
+        const limitBig = BigInt(row.original.spend_limit_atoms)
+        const spentBig = BigInt(row.original.current_spend_atoms ?? '0')
+        const pct =
+          limitBig > 0n
+            ? Math.min(100, Number((spentBig * 10000n) / limitBig) / 100)
+            : 0
+        const barClass =
+          pct >= 100
+            ? 'bg-destructive'
+            : pct >= 80
+              ? 'bg-amber-500'
+              : 'bg-emerald-500'
+        return (
+          <div className='space-y-1 text-xs'>
+            <div className='font-mono tabular-nums'>
+              <Amount
+                atoms={row.original.current_spend_atoms ?? '0'}
+                currency={workspace.currency}
+              />{' '}
+              /{' '}
+              <Amount
+                atoms={row.original.spend_limit_atoms}
+                currency={workspace.currency}
+              />
+              {row.original.spend_limit_window && (
+                <span className='text-muted-foreground'>
+                  {' '}
+                  ({statusLabel('spendWindow', row.original.spend_limit_window)}
+                  {row.original.current_spend_window_key
+                    ? ` · ${row.original.current_spend_window_key}`
+                    : ''}
+                  )
+                </span>
+              )}
+            </div>
+            <div className='h-1.5 w-32 overflow-hidden rounded-full bg-muted'>
+              <div
+                className={`h-full rounded-full ${barClass}`}
+                style={{ width: `${pct}%` }}
+              />
+            </div>
+          </div>
+        )
+      },
     },
     {
       accessorKey: 'enabled',

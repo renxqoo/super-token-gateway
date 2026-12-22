@@ -192,4 +192,48 @@ describe('account security and updated docs', () => {
       .element(screen.getByRole('tab', { name: '/v1/videos 异步轮询' }))
       .toBeVisible()
   })
+
+  it('disables unlinking the sole OAuth login when user has no password and unlinks when password exists', async () => {
+    seedWorkspace()
+    const oauthId = '99999999-9999-4999-8999-999999999901'
+    let hasPassword = false
+    let accounts = [
+      {
+        id: oauthId,
+        provider: 'github',
+        email: 'alice@example.test',
+        created_at: '2026-12-01T00:00:00.000Z',
+      },
+    ]
+    clientServer.on('GET /auth/me', () => ({
+      body: {
+        user: testSession.user,
+        session: testSession.session,
+        has_password: hasPassword,
+        oauth_accounts: accounts,
+      },
+    }))
+    clientServer.on('GET /auth/sessions', () => ({ body: { items: [] } }))
+    clientServer.on(`DELETE /auth/oauth/${oauthId}`, () => {
+      accounts = []
+      return { body: { unlinked: true, id: oauthId } }
+    })
+
+    const { screen: lockedScreen } = await renderApp('/account')
+    await expect
+      .element(lockedScreen.getByRole('button', { name: '解绑' }))
+      .toBeDisabled()
+    await lockedScreen.unmount()
+
+    hasPassword = true
+    const { screen } = await renderApp('/account')
+    await userEvent.click(screen.getByRole('button', { name: '解绑' }))
+    const dialog = screen.getByRole('alertdialog')
+    await userEvent.click(dialog.getByRole('button', { name: '确认解绑' }))
+    await vi.waitFor(() =>
+      expect(
+        clientServer.requestsTo(`DELETE /auth/oauth/${oauthId}`)
+      ).toHaveLength(1)
+    )
+  })
 })

@@ -1,3 +1,4 @@
+import { computeSpendWindowKey } from "@gateway/billing";
 import {
   apiKeySpendWindowSchema,
   atomsSchema,
@@ -57,6 +58,8 @@ type RawAdminApiKeyRow = {
   max_concurrency: number | null;
   spend_limit_atoms: string | null;
   spend_limit_window: ApiKeyView["spend_limit_window"];
+  current_spend_atoms?: string | null;
+  current_spend_window_key?: string | null;
   enabled: boolean;
   expires_at: string | null;
   last_used_at: string | null;
@@ -80,6 +83,12 @@ function mapAdminApiKey(row: RawAdminApiKeyRow) {
     max_concurrency: row.max_concurrency,
     spend_limit_atoms: row.spend_limit_atoms,
     spend_limit_window: row.spend_limit_window,
+    ...(row.current_spend_atoms !== undefined
+      ? { current_spend_atoms: row.current_spend_atoms ?? "0" }
+      : {}),
+    ...(row.current_spend_window_key !== undefined
+      ? { current_spend_window_key: row.current_spend_window_key ?? null }
+      : {}),
     enabled: row.enabled,
     expires_at: row.expires_at,
     last_used_at: row.last_used_at,
@@ -95,6 +104,10 @@ export function registerAdminApiKeyRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDe
     const searchPattern = query.q ? `%${query.q.toLowerCase()}%` : null;
     const enabledFilter =
       query.enabled === "true" ? true : query.enabled === "false" ? false : null;
+
+    const nowMs = Date.now();
+    const dailyKey = computeSpendWindowKey("DAILY", nowMs);
+    const monthlyKey = computeSpendWindowKey("MONTHLY", nowMs);
 
     const rows = await deps.db<RawAdminApiKeyRow[]>`
       SELECT
@@ -113,12 +126,27 @@ export function registerAdminApiKeyRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDe
         k.max_concurrency,
         k.spend_limit_atoms::text,
         k.spend_limit_window,
+        coalesce(b.spent_atoms, 0)::text AS current_spend_atoms,
+        CASE k.spend_limit_window
+          WHEN 'DAILY' THEN ${dailyKey}::text
+          WHEN 'MONTHLY' THEN ${monthlyKey}::text
+          WHEN 'LIFETIME' THEN 'LIFETIME'::text
+          ELSE NULL
+        END AS current_spend_window_key,
         k.enabled,
         to_char(k.expires_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS expires_at,
         to_char(k.last_used_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS last_used_at,
         to_char(k.created_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS created_at
       FROM public.api_keys k
       LEFT JOIN public.organizations o ON o.id = k.organization_id
+      LEFT JOIN public.api_key_spend_buckets b
+        ON b.api_key_id = k.id
+        AND b.window_key = CASE k.spend_limit_window
+          WHEN 'DAILY' THEN ${dailyKey}::text
+          WHEN 'MONTHLY' THEN ${monthlyKey}::text
+          WHEN 'LIFETIME' THEN 'LIFETIME'::text
+          ELSE NULL
+        END
       WHERE (${query.organization_id ?? null}::uuid IS NULL OR k.organization_id = ${query.organization_id ?? null}::uuid)
         AND (${enabledFilter}::boolean IS NULL OR k.enabled = ${enabledFilter}::boolean)
         AND (

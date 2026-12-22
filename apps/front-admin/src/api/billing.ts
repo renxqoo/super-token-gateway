@@ -166,6 +166,18 @@ export type CreateRedeemCodeResult = {
   redeem_code: RedeemCode
 }
 
+export type RedeemCodeClaim = {
+  code_id: string
+  organization_id: string
+  organization_name: string
+  organization_slug: string
+  wallet_grant_id: string
+  currency: SettlementCurrency
+  grant_atoms: string
+  remaining_atoms: string
+  claimed_at: string
+}
+
 export type ReferralReward = {
   id: string
   referrer_org_id: string
@@ -209,6 +221,10 @@ export const billingApi = {
   updatePlan: (planId: string, body: UpdatePlanInput) =>
     http.patch<{ plan: Plan }>(`/plans/${segment(planId)}`, body),
   listRedeemCodes: () => http.get<{ items: RedeemCode[] }>('/redeem-codes'),
+  listRedeemCodeClaims: (codeId: string) =>
+    http.get<{ items: RedeemCodeClaim[] }>(
+      `/redeem-codes/${segment(codeId)}/claims`
+    ),
   createRedeemCode: (body: CreateRedeemCodeInput) =>
     http.post<CreateRedeemCodeResult>('/redeem-codes', body),
   listReferrals: (query?: { referrer_org_id?: string; limit?: number }) =>

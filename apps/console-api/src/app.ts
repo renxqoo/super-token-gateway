@@ -18,6 +18,7 @@ import {
   registerAdminCurrencyRoutes,
   registerClientCurrencyRoutes,
 } from "./routes/admin-currencies.ts";
+import { registerAdminEnterpriseOpsRoutes } from "./routes/admin-enterprise-ops.ts";
 import { registerAdminEnterpriseRoutes } from "./routes/admin-enterprise.ts";
 import { registerAdminObservabilityRoutes } from "./routes/admin-observability.ts";
 import { registerAdminOnboardingRoutes } from "./routes/admin-onboarding.ts";
@@ -141,6 +142,7 @@ export function createConsoleApps(options: CreateConsoleAppsOptions): ConsoleApp
   registerAdminAnalyticsRoutes(adminApp, deps);
   registerAdminUsageMonitorRoutes(adminApp, deps);
   registerAdminEnterpriseRoutes(adminApp, deps);
+  registerAdminEnterpriseOpsRoutes(adminApp, deps);
   registerAdminOpsRoutes(adminApp, deps);
   registerAdminPlaygroundRoutes(adminApp, deps);
   adminApp.notFound((c) =>

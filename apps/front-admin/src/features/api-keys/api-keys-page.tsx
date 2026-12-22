@@ -171,17 +171,56 @@ export function ApiKeysPage() {
                             {key.tpm_limit ?? '∞'} · 并发{' '}
                             {key.max_concurrency ?? '∞'}
                           </div>
-                          {key.spend_limit_atoms && (
-                            <div className='text-muted-foreground'>
-                              限额{' '}
-                              {formatCurrencyAtoms(
-                                key.spend_limit_atoms,
-                                orgCurrency,
-                                { registry }
-                              )}{' '}
-                              / {key.spend_limit_window ?? '—'}
-                            </div>
-                          )}
+                          {key.spend_limit_atoms &&
+                            (() => {
+                              const limitBig = BigInt(key.spend_limit_atoms)
+                              const spentBig = BigInt(
+                                key.current_spend_atoms ?? '0'
+                              )
+                              const pct =
+                                limitBig > 0n
+                                  ? Math.min(
+                                      100,
+                                      Number((spentBig * 10000n) / limitBig) /
+                                        100
+                                    )
+                                  : 0
+                              const barClass =
+                                pct >= 100
+                                  ? 'bg-destructive'
+                                  : pct >= 80
+                                    ? 'bg-amber-500'
+                                    : 'bg-emerald-500'
+                              return (
+                                <div className='mt-1 space-y-1'>
+                                  <div className='text-muted-foreground'>
+                                    已用{' '}
+                                    {formatCurrencyAtoms(
+                                      key.current_spend_atoms ?? '0',
+                                      orgCurrency,
+                                      { registry }
+                                    )}{' '}
+                                    /{' '}
+                                    {formatCurrencyAtoms(
+                                      key.spend_limit_atoms,
+                                      orgCurrency,
+                                      { registry }
+                                    )}{' '}
+                                    (
+                                    {key.current_spend_window_key ??
+                                      key.spend_limit_window ??
+                                      '—'}
+                                    )
+                                  </div>
+                                  <div className='h-1.5 w-36 overflow-hidden rounded-full bg-muted'>
+                                    <div
+                                      className={`h-full rounded-full ${barClass}`}
+                                      style={{ width: `${pct}%` }}
+                                    />
+                                  </div>
+                                </div>
+                              )
+                            })()}
                         </TableCell>
                         <TableCell className='text-xs text-muted-foreground'>
                           <div>使用：{formatDateTime(key.last_used_at)}</div>

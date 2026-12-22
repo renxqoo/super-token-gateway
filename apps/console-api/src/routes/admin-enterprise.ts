@@ -104,7 +104,13 @@ type RawMailJobRow = {
 function sanitizeMailPayload(raw: Record<string, unknown>): Record<string, unknown> {
   const out: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(raw)) {
-    if (k === "invite_token" || k === "reset_token" || k === "token") {
+    if (
+      k === "invite_token" ||
+      k === "reset_token" ||
+      k === "reset_url" ||
+      k === "token_hash" ||
+      k === "token"
+    ) {
       out[k] = "[redacted]";
     } else {
       out[k] = v;

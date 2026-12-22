@@ -135,13 +135,17 @@ describe('Global Request Logs, Charges CSV/Refund & Async Tasks Manual Review', 
     await expect.element(screen.getByText('openai/gpt-4o')).toBeVisible()
     await userEvent.click(screen.getByRole('button', { name: '诊断详情' }))
     await expect.element(screen.getByText('gpt-4o-backup')).toBeVisible()
-    await expect.element(screen.getByText(/"matched_modifier": "off_peak"/)).toBeVisible()
+    await expect
+      .element(screen.getByText(/"matched_modifier": "off_peak"/))
+      .toBeVisible()
 
     await userEvent.click(screen.getByRole('button', { name: '单笔退款' }))
     await userEvent.fill(screen.getByLabelText('退款原因'), '故障切换异常补偿')
     await userEvent.click(screen.getByRole('button', { name: '确认退款' }))
 
-    const refundReqs = adminServer.requestsTo(`POST /charges/${chargeId}/refund`)
+    const refundReqs = adminServer.requestsTo(
+      `POST /charges/${chargeId}/refund`
+    )
     expect(refundReqs).toHaveLength(1)
     expect(refundReqs[0]?.body).toMatchObject({
       amount_atoms: '2500000000',
@@ -232,5 +236,78 @@ describe('Global Request Logs, Charges CSV/Refund & Async Tasks Manual Review', 
       reason: '确认上游未计费且生成失败',
     })
     await expect.element(screen.getByText('已自动退款')).toBeVisible()
+  })
+
+  it('renders archived usage charge months on /request-logs and redeem code claims on /growth', async () => {
+    const codeId = 'cccccccc-cccc-4ccc-8ccc-cccccccccc01'
+    adminServer.on('GET /request-logs', () => ({
+      body: { items: [], next_cursor: null },
+    }))
+    adminServer.on('GET /archives/usage-charges', () => ({
+      body: {
+        items: [
+          {
+            month_start: '2025-01-01',
+            month_end: '2025-02-01T00:00:00.000Z',
+            currency: 'USD',
+            charge_rows: '1200',
+            total_customer_cost_atoms: '9500000000',
+            total_sub_deducted_atoms: '0',
+            total_grant_deducted_atoms: '500000000',
+            total_cash_deducted_atoms: '9000000000',
+            total_refunded_atoms: '0',
+            total_supplier_cost_usd_atoms: '4200000000',
+            manifest_sha256: 'a'.repeat(64),
+            dropped_at: '2025-02-03T00:00:00.000Z',
+          },
+        ],
+      },
+    }))
+    adminServer.on('GET /redeem-codes', () => ({
+      body: {
+        items: [
+          {
+            id: codeId,
+            code_prefix: 'LAUNCH',
+            currency: 'USD',
+            grant_atoms: '5000000000',
+            expires_at: null,
+            max_uses: 10,
+            used_count: 1,
+            created_at: '2026-12-01T00:00:00.000Z',
+          },
+        ],
+      },
+    }))
+    adminServer.on('GET /referrals', () => ({ body: { items: [] } }))
+    adminServer.on(`GET /redeem-codes/${codeId}/claims`, () => ({
+      body: {
+        items: [
+          {
+            code_id: codeId,
+            organization_id: orgId,
+            organization_name: 'Acme Studio',
+            organization_slug: 'acme-studio',
+            wallet_grant_id: 'dddddddd-dddd-4ddd-8ddd-dddddddddd01',
+            currency: 'USD',
+            grant_atoms: '5000000000',
+            remaining_atoms: '3000000000',
+            claimed_at: '2026-12-10T08:00:00.000Z',
+          },
+        ],
+      },
+    }))
+
+    const { screen } = await renderApp('/request-logs')
+    await userEvent.click(screen.getByRole('tab', { name: '冷月归档' }))
+    await expect.element(screen.getByText('2025-01')).toBeVisible()
+    await expect.element(screen.getByText('1,200')).toBeVisible()
+
+    const { screen: growthScreen } = await renderApp('/growth')
+    await userEvent.click(
+      growthScreen.getByRole('button', { name: '领取明细' })
+    )
+    await expect.element(growthScreen.getByText('Acme Studio')).toBeVisible()
+    await expect.element(growthScreen.getByText('$3.00')).toBeVisible()
   })
 })

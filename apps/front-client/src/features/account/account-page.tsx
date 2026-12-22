@@ -192,6 +192,8 @@ export function AccountPage() {
   const resetWorkspace = useWorkspaceStore((state) => state.reset)
   const [revokingSession, setRevokingSession] =
     useState<AuthSessionRecord | null>(null)
+  const [unlinkingOAuth, setUnlinkingOAuth] =
+    useState<OAuthAccountSummary | null>(null)
 
   const meQuery = useQuery({
     queryKey: ['client-me'],
@@ -217,6 +219,10 @@ export function AccountPage() {
     void navigate({ to: '/sign-in' })
   }
 
+  const hasPassword = meQuery.data?.has_password ?? true
+  const oauthCount = meQuery.data?.oauth_accounts.length ?? 0
+  const canUnlinkOAuth = hasPassword || oauthCount > 1
+
   const oauthColumns: ColumnDef<OAuthAccountSummary>[] = [
     {
       accessorKey: 'provider',
@@ -230,6 +236,25 @@ export function AccountPage() {
       accessorKey: 'created_at',
       header: '绑定时间',
       cell: ({ row }) => formatDateTime(row.original.created_at),
+    },
+    {
+      id: 'actions',
+      header: '操作',
+      cell: ({ row: { original } }) => (
+        <Button
+          size='sm'
+          variant='outline'
+          disabled={!canUnlinkOAuth}
+          title={
+            canUnlinkOAuth
+              ? undefined
+              : '请先设置登录密码或绑定其他 OAuth 账号后再解绑唯一登录方式'
+          }
+          onClick={() => setUnlinkingOAuth(original)}
+        >
+          解绑
+        </Button>
+      ),
     },
   ]
 
@@ -387,7 +412,14 @@ export function AccountPage() {
               </QueryContent>
             </SectionCard>
 
-            <SectionCard title='已绑定的 OAuth 账号'>
+            <SectionCard
+              title='已绑定的 OAuth 账号'
+              description={
+                !canUnlinkOAuth && oauth_accounts.length === 1
+                  ? '当前未设置密码且仅绑定一个第三方登录方式，请先在上方设置登录密码后再解绑。'
+                  : '管理当前账号关联的第三方 OAuth 登录方式。'
+              }
+            >
               <DataGrid
                 rows={oauth_accounts}
                 columns={oauthColumns}
@@ -423,6 +455,18 @@ export function AccountPage() {
             return result
           }}
           onClose={() => setRevokingSession(null)}
+        />
+      )}
+      {unlinkingOAuth && (
+        <ConfirmAction
+          title='解绑第三方 OAuth 账号'
+          description={`确认解绑 ${unlinkingOAuth.provider}（${unlinkingOAuth.email}）吗？解绑后将无法再通过该第三方账号直接登录。`}
+          confirmText='确认解绑'
+          destructive
+          successText='OAuth 账号已解绑'
+          refresh={['client-me']}
+          onConfirm={() => authApi.unlinkOAuthAccount(unlinkingOAuth.id)}
+          onClose={() => setUnlinkingOAuth(null)}
         />
       )}
     </PageLayout>

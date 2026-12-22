@@ -17,6 +17,7 @@ import { Amount } from '@/components/display/amount'
 import { DetailList } from '@/components/display/detail-list'
 import { StatCard } from '@/components/display/stat-card'
 import { QueryContent } from '@/components/page/query-content'
+import { OrgInvitationsAlertsSection } from './org-invitations-alerts-section'
 
 export function OrgOverviewPanel({ org }: { org: AdminOrg }) {
   const { registry } = useCurrencies()
@@ -174,6 +175,8 @@ export function OrgOverviewPanel({ org }: { org: AdminOrg }) {
               </p>
             )}
           </div>
+
+          <OrgInvitationsAlertsSection org={org} />
         </div>
       )}
     </QueryContent>

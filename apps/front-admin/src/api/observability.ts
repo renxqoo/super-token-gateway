@@ -92,11 +92,7 @@ export type AdminRequestLogDetailResponse = {
 
 export type AsyncTaskOperation = 'videos' | 'batches'
 export type AsyncTaskStatus =
-  | 'QUEUED'
-  | 'PROCESSING'
-  | 'SUCCEEDED'
-  | 'FAILED'
-  | 'CANCELLED'
+  'QUEUED' | 'PROCESSING' | 'SUCCEEDED' | 'FAILED' | 'CANCELLED'
 export type AsyncTaskRefundEligibility =
   | 'PENDING'
   | 'AUTO_REFUNDED'
@@ -150,7 +146,7 @@ export type ResolveAsyncTaskResult = {
   grant_refund_atoms?: string
 }
 
-export type ApiKeySpendWindow = 'DAILY' | 'MONTHLY' | 'TOTAL'
+export type ApiKeySpendWindow = 'DAILY' | 'MONTHLY' | 'LIFETIME' | 'TOTAL'
 
 export type AdminApiKey = {
   id: string
@@ -168,6 +164,8 @@ export type AdminApiKey = {
   max_concurrency: number | null
   spend_limit_atoms: string | null
   spend_limit_window: ApiKeySpendWindow | null
+  current_spend_atoms?: string
+  current_spend_window_key?: string | null
   enabled: boolean
   expires_at: string | null
   last_used_at: string | null
@@ -188,10 +186,7 @@ export type AdminUpdateApiKeyInput = {
 }
 
 export type UsageMonitorRuleCode =
-  | 'SPEND_SPIKE'
-  | 'ERROR_BURST'
-  | 'HIGH_REJECT_RATE'
-  | 'KEY_ABUSE'
+  'SPEND_SPIKE' | 'ERROR_BURST' | 'HIGH_REJECT_RATE' | 'KEY_ABUSE'
 export type UsageMonitorSeverity = 'INFO' | 'WARN' | 'CRITICAL'
 export type UsageMonitorStatus = 'OPEN' | 'ACKNOWLEDGED' | 'RESOLVED'
 

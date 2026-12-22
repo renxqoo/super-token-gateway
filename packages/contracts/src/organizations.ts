@@ -222,6 +222,8 @@ export const apiKeySchema = z
     max_concurrency: z.number().int().min(1).nullable(),
     spend_limit_atoms: atomsSchema.nullable(),
     spend_limit_window: apiKeySpendWindowSchema.nullable(),
+    current_spend_atoms: atomsSchema.optional(),
+    current_spend_window_key: z.string().nullable().optional(),
     enabled: z.boolean(),
     expires_at: z.iso.datetime({ offset: true }).nullable(),
     last_used_at: z.iso.datetime({ offset: true }).nullable(),
