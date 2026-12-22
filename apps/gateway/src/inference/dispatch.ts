@@ -595,6 +595,11 @@ export async function dispatchInference(input: {
         return finishDraining(ctx, accounting, candidate);
       }
       if (error instanceof ModelError && error.status >= 400 && error.status < 500) {
+        recordAttempt(ctx, candidate, {
+          status: error.status,
+          latencyMs: performance.now() - attemptStartedAtMs,
+          errorCode: error.code,
+        });
         await accounting.releaseOnFailure({
           candidate,
           latencyMs: performance.now() - decoded.startedAtMs,

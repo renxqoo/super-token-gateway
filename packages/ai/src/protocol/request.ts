@@ -65,7 +65,10 @@ export function decodeRequest(
       `Cross-protocol conversion cannot preserve ${field}`,
     );
   };
-  const bridge = source === "responses" ? bridgeResponsesTools(sourceBody, unsupported) : undefined;
+  const bridge =
+    source === "responses"
+      ? bridgeResponsesTools(sourceBody, unsupported, mode, recordDrop)
+      : undefined;
   const body = bridge?.body ?? sourceBody;
   const list = (value: unknown): unknown[] => {
     if (!Array.isArray(value)) return unsupported("non-array content");
@@ -250,7 +253,14 @@ export function decodeRequest(
   }
   if (body.output_config)
     onlyKeys(object(body.output_config), ["format", "effort"], "output_config");
-  if (body.text) onlyKeys(object(body.text), ["format"], "text");
+  if (body.text) {
+    const textObj = object(body.text);
+    onlyKeys(textObj, ["format", ...(mode === "compat" ? ["verbosity"] : [])], "text");
+    if (textObj.verbosity !== undefined && textObj.verbosity !== null) {
+      if (typeof textObj.verbosity !== "string") unsupported("text.verbosity");
+      recordDrop("text.verbosity");
+    }
+  }
   if (body.stream_options)
     onlyKeys(object(body.stream_options), ["include_usage"], "stream_options");
   if (body.n !== undefined && body.n !== null && body.n !== 1) unsupported("n > 1");
@@ -290,7 +300,20 @@ export function decodeRequest(
         unsupported("reasoning.summary");
       }
     }
-    onlyKeys(reasoning, ["effort", "summary"], "reasoning");
+    if (reasoning.generate_summary !== undefined && reasoning.generate_summary !== null) {
+      if (mode === "compat") {
+        if (typeof reasoning.generate_summary !== "string")
+          unsupported("reasoning.generate_summary");
+        recordDrop("reasoning.generate_summary");
+      } else {
+        unsupported("reasoning.generate_summary");
+      }
+    }
+    onlyKeys(
+      reasoning,
+      ["effort", "summary", ...(mode === "compat" ? ["generate_summary"] : [])],
+      "reasoning",
+    );
     if (reasoning.effort !== undefined && reasoning.effort !== null) {
       if (typeof reasoning.effort !== "string" || reasoning.effort.trim().length === 0) {
         unsupported("reasoning.effort");

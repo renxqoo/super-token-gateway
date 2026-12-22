@@ -533,7 +533,11 @@ export async function loadGatewaySnapshot(
   for (const row of routeRows) {
     const channel = channelsById.get(row.channel_id);
     if (!channel || !modelsById.has(row.model_id)) continue;
-    const requestPolicy = parseOptionalObject<RequestPolicy>(row.request_policy);
+    const rawRequestPolicy = parseOptionalObject<RequestPolicy>(row.request_policy);
+    const requestPolicy: RequestPolicy = {
+      ...rawRequestPolicy,
+      conversion_mode: rawRequestPolicy?.conversion_mode ?? "compat",
+    };
     const retryPolicy = parseOptionalObject<RouteRetryPolicyContract>(row.retry_policy);
     const fallbackSubsidyPolicy = parseFallbackSubsidyPolicy(row.fallback_subsidy_policy);
     const binding = compileProviderBinding(channel.resolvedProvider.provider, {

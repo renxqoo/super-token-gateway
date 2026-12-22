@@ -1,5 +1,6 @@
 import { ModelError, object, optionalObject } from "../values/errors.ts";
 import { copyExact, parseProviderJson, stringifyExact, trackExactChild } from "./json.ts";
+import type { ConversionMode } from "./request-policy.ts";
 
 type ResponsesToolIdentity =
   | { type: "function_call" | "custom_tool_call"; name: string; namespace?: string }
@@ -95,6 +96,8 @@ function planAliases(body: Record<string, unknown>, input: unknown[]) {
 export function bridgeResponsesTools(
   body: Record<string, unknown>,
   unsupported: (field: string) => never,
+  mode: ConversionMode = "strict",
+  recordDrop?: (field: string) => void,
 ): { body: Record<string, unknown>; bindings?: ResponsesToolBindings } {
   const tools = Array.isArray(body.tools) ? body.tools : [];
   const input = Array.isArray(body.input) ? body.input : [];
@@ -197,8 +200,14 @@ export function bridgeResponsesTools(
       unsupported("tool.defer_loading");
     if (custom && tool.format !== undefined) {
       const format = optionalObject(tool.format);
-      if (format.type !== "text") unsupported("tool.format");
-      only(format, ["type"], "tool.format");
+      if (format.type === "text") {
+        only(format, ["type"], "tool.format");
+      } else if (mode === "compat" && format.type === "grammar") {
+        only(format, ["type", "syntax", "definition"], "tool.format");
+        recordDrop?.("tool.format");
+      } else {
+        unsupported("tool.format");
+      }
     }
     const member = name(tool.name, "tool.name");
     const alias = namespace ? resolveAlias(namespace, member) : member;

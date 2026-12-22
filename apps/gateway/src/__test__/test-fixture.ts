@@ -46,6 +46,7 @@ export function makeGatewayUnitFixture(opts: {
   secondUpstreamBaseUrl?: string;
   operationCap?: string[];
   modelPublicId?: string;
+  conversionMode?: "strict" | "compat";
   errorRules?: readonly {
     path: string;
     equals: string;
@@ -139,12 +140,13 @@ export function makeGatewayUnitFixture(opts: {
       keys: [key],
       resolvedProvider: resolved,
     };
+    const requestPolicy = { conversion_mode: opts.conversionMode ?? ("compat" as const) };
     const binding = compileProviderBinding(resolved.provider, {
       baseUrl: channel.baseUrl,
       upstreamModel: model.publicId,
       channelAdapterConfig: undefined,
       routeAdapterOverrides: opts.errorRules ? { error_rules: [...opts.errorRules] } : undefined,
-      requestPolicy: undefined,
+      requestPolicy,
     });
     const route: CatalogModelRoute = {
       id,
@@ -154,7 +156,7 @@ export function makeGatewayUnitFixture(opts: {
       priority,
       weight: 100,
       operations: [],
-      requestPolicy: undefined,
+      requestPolicy,
       retryPolicy: undefined,
       fallbackSubsidyPolicy: null,
       enabled: true,

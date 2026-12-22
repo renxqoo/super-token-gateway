@@ -579,4 +579,90 @@ describe("Gateway content policies and malformed path regressions (H1, L3)", () 
       await gw.close();
     }
   });
+
+  test("symptom: Codex /v1/responses with include & text.verbosity succeeds on DeepSeek chat route under default compat mode and rejects 422 under explicit strict mode", async () => {
+    const receivedBodies: Record<string, unknown>[] = [];
+    const upstream = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      async fetch(req) {
+        const body = (await req.json()) as Record<string, unknown>;
+        receivedBodies.push(body);
+        return Response.json({
+          id: "chatcmpl-ds-1",
+          object: "chat.completion",
+          created: 1700000000,
+          model: "deepseek-flash",
+          choices: [
+            {
+              index: 0,
+              message: { role: "assistant", content: "patched" },
+              finish_reason: "stop",
+            },
+          ],
+          usage: { prompt_tokens: 20, completion_tokens: 5, total_tokens: 25 },
+        });
+      },
+    });
+    const fxCompat = makeGatewayUnitFixture({
+      upstreamBaseUrl: `http://127.0.0.1:${upstream.port}`,
+      preset: "deepseek",
+      modelPublicId: "deepseek-flash",
+      operationCap: ["chat", "responses"],
+    });
+    const fxStrict = makeGatewayUnitFixture({
+      upstreamBaseUrl: `http://127.0.0.1:${upstream.port}`,
+      preset: "deepseek",
+      modelPublicId: "deepseek-flash",
+      operationCap: ["chat", "responses"],
+      conversionMode: "strict",
+    });
+    try {
+      const codexPayload = {
+        model: "deepseek-flash",
+        instructions: "You are Codex.",
+        input: [{ type: "message", role: "user", content: [{ type: "input_text", text: "hi" }] }],
+        include: ["reasoning.encrypted_content"],
+        text: { verbosity: "medium" },
+        reasoning: { effort: "medium", summary: "auto" },
+        store: false,
+        stream: false,
+      };
+      const okRes = await proxyInferenceRequest({
+        deps: fxCompat.deps,
+        operation: "responses",
+        request: new Request("http://gw.local/v1/responses", {
+          method: "POST",
+          headers: {
+            authorization: `Bearer ${TEST_RAW_KEY}`,
+            "content-type": "application/json",
+          },
+          body: JSON.stringify(codexPayload),
+        }),
+      });
+      expect(okRes.status).toBe(200);
+      expect(receivedBodies).toHaveLength(1);
+      expect(receivedBodies[0]?.include).toBeUndefined();
+      expect(receivedBodies[0]?.reasoning_effort).toBe("medium");
+
+      const strictRes = await proxyInferenceRequest({
+        deps: fxStrict.deps,
+        operation: "responses",
+        request: new Request("http://gw.local/v1/responses", {
+          method: "POST",
+          headers: {
+            authorization: `Bearer ${TEST_RAW_KEY}`,
+            "content-type": "application/json",
+          },
+          body: JSON.stringify(codexPayload),
+        }),
+      });
+      expect(strictRes.status).toBe(422);
+      expect(await strictRes.text()).toContain("conversion_loss");
+    } finally {
+      fxCompat.close();
+      fxStrict.close();
+      upstream.stop(true);
+    }
+  });
 });
