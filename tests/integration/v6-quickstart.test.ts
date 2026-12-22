@@ -20,6 +20,7 @@ import {
   type GatewayInstance,
 } from "../../apps/gateway/src/index.ts";
 import { createMockApp } from "../../apps/mock-providers/src/app.ts";
+import { assertChannelJsonbCrud } from "./v6-subdomain-r2-cases.ts";
 import { startIsolatedPgRedis, waitFor } from "./v6-test-infra.ts";
 
 const ENCRYPTION_KEYS_RAW = "v1:fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
@@ -753,6 +754,7 @@ describe("Dimension A2, E1, E3: 60s Quickstart, Pricing Sync, Payment Webhooks, 
     expect(overview.organizations.active).toBeGreaterThanOrEqual(2);
     expect(overview.channel_health.channels_enabled).toBe(1);
     expect(overview.channel_health.keys_healthy).toBe(1);
+    await assertChannelJsonbCrud(adminOrigin, adminCookie);
 
     const auditRes = await fetch(`${adminOrigin}/admin/v1/audit-logs?limit=50`, {
       headers: { cookie: adminCookie },

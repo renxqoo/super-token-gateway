@@ -225,3 +225,49 @@ export function registerSubdomainAuthR2Tests(getCtx: () => SubdomainR2Context): 
     );
   });
 }
+
+export async function assertChannelJsonbCrud(
+  adminOrigin: string,
+  adminCookie: string,
+): Promise<void> {
+  const created = await fetch(`${adminOrigin}/admin/v1/channels`, {
+    method: "POST",
+    headers: { "content-type": "application/json", origin: adminOrigin, cookie: adminCookie },
+    body: JSON.stringify({
+      name: "jsonb-policy-check",
+      provider_preset: "anthropic",
+      base_url: "https://api.anthropic.com",
+      routing_policy: { zdr: true, region: "us" },
+      priority: 90,
+      weight: 100,
+      enabled: true,
+    }),
+  });
+  expect(created.status).toBe(201);
+  const channel = (
+    (await created.json()) as {
+      channel: { id: string; routing_policy: { zdr?: boolean; region?: string } };
+    }
+  ).channel;
+  expect(channel.routing_policy).toEqual({ zdr: true, region: "us" });
+
+  const patched = await fetch(`${adminOrigin}/admin/v1/channels/${channel.id}`, {
+    method: "PATCH",
+    headers: { "content-type": "application/json", origin: adminOrigin, cookie: adminCookie },
+    body: JSON.stringify({ routing_policy: { zdr: false, region: "cn" }, priority: 80 }),
+  });
+  expect(patched.status).toBe(200);
+  expect(
+    (
+      (await patched.json()) as {
+        channel: { routing_policy: { zdr?: boolean; region?: string } };
+      }
+    ).channel.routing_policy,
+  ).toEqual({ zdr: false, region: "cn" });
+
+  const removed = await fetch(`${adminOrigin}/admin/v1/channels/${channel.id}`, {
+    method: "DELETE",
+    headers: { origin: adminOrigin, cookie: adminCookie },
+  });
+  expect(removed.status).toBe(200);
+}

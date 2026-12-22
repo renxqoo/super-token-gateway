@@ -143,7 +143,7 @@ export async function runPricingSyncJob(
           now(),
           ${tx.json(item.proposed_supplier_rates_usd!)},
           ${tx.json(item.proposed_customer_rates_usd!)},
-          ${existingPoints !== null ? JSON.stringify(existingPoints) : null}::jsonb,
+          ${existingPoints !== null ? tx.json(existingPoints) : null},
           'SYNC'
         )
       `;

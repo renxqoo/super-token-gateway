@@ -413,7 +413,7 @@ describe("Worker config, HTTP endpoints, and soft-budget guard", () => {
         ),
       ).toBe(true);
       expect(insertedValues).toHaveLength(1);
-      expect(insertedValues[0]?.[4]).toBe(JSON.stringify({ input: "2500", output: "10000" }));
+      expect(insertedValues[0]?.[4]).toEqual({ input: "2500", output: "10000" });
     } finally {
       catalogServer.stop(true);
     }

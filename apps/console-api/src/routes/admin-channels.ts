@@ -105,7 +105,7 @@ export function registerAdminChannelRoutes(app: Hono<ConsoleEnv>, deps: ConsoleD
           input.name,
           input.provider_preset,
           input.base_url,
-          JSON.stringify(input.routing_policy ?? {}),
+          input.routing_policy ?? {},
           input.cost_multiplier_bps,
           input.soft_budget_usd_atoms ?? null,
           input.soft_budget_window ?? null,
@@ -150,7 +150,7 @@ export function registerAdminChannelRoutes(app: Hono<ConsoleEnv>, deps: ConsoleD
     if (input.provider_preset !== undefined) push("provider_preset", input.provider_preset);
     if (input.base_url !== undefined) push("base_url", input.base_url);
     if (input.routing_policy !== undefined) {
-      push("routing_policy", JSON.stringify(input.routing_policy), "::jsonb");
+      push("routing_policy", input.routing_policy, "::jsonb");
     }
     if (input.cost_multiplier_bps !== undefined) {
       push("cost_multiplier_bps", input.cost_multiplier_bps);
