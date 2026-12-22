@@ -14,6 +14,7 @@ import {
   type CurrencyDecimalsMap,
   type SettlementCurrency,
 } from "@gateway/kernel";
+import { encryptWithKeyring } from "@gateway/runtime";
 import type { Hono } from "hono";
 import { z } from "zod";
 import { assertSettlementCurrencyEnabled, type ConsoleDeps, type ConsoleEnv } from "../deps.ts";
@@ -70,6 +71,19 @@ const updatePlatformSettingsSchema = z
     global_min_balance_usd_atoms: atomsSchema.optional(),
     global_min_balance_cny_atoms: atomsSchema.optional(),
     global_min_balance_points_atoms: atomsSchema.optional(),
+    default_min_balance_atoms: atomsSchema.optional(),
+    reservation_output_cap_tokens: z.number().int().min(64).max(1_000_000).optional(),
+    smtp_enabled: z.boolean().optional(),
+    smtp_host: z.string().trim().max(255).nullable().optional(),
+    smtp_port: z.number().int().min(1).max(65_535).nullable().optional(),
+    smtp_user: z.string().trim().max(255).nullable().optional(),
+    smtp_pass: z.string().max(512).nullable().optional(),
+    smtp_from: z.string().trim().max(254).nullable().optional(),
+    smtp_secure: z.boolean().optional(),
+    usage_monitor_error_burst_threshold: z.number().int().min(1).max(1_000_000).optional(),
+    usage_monitor_spend_spike_multiplier: z.number().min(1).max(1_000).optional(),
+    usage_monitor_high_reject_rate_bps: z.number().int().min(100).max(10_000).optional(),
+    usage_monitor_high_reject_min_requests: z.number().int().min(1).max(1_000_000).optional(),
   })
   .strict();
 
@@ -79,6 +93,7 @@ const auditLogsQuerySchema = z
     action: z.string().trim().max(128).optional(),
     target_type: z.string().trim().max(64).optional(),
     actor_user_id: z.uuid().optional(),
+    organization_id: z.uuid().optional(),
     before_created_at: z.iso.datetime({ offset: true }).optional(),
     before_id: z.uuid().optional(),
   })
@@ -106,6 +121,7 @@ type AdminOrgRow = OrganizationView & {
 type AuditLogRow = {
   id: string;
   actor_user_id: string | null;
+  organization_id: string | null;
   action: string;
   target_type: string;
   target_id: string;
@@ -590,6 +606,19 @@ export function registerAdminOpsRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDeps)
     });
   });
 
+  const formatSettingsRows = (rows: readonly { key: string; value: unknown }[]) => {
+    const settings: Record<string, unknown> = {};
+    for (const row of rows) {
+      const val = parsePlatformSettingValue(row.value);
+      if (row.key === "smtp_pass") {
+        settings.smtp_pass_configured = typeof val === "string" && val.length > 0;
+        continue;
+      }
+      settings[row.key] = val;
+    }
+    return settings;
+  };
+
   app.get("/admin/v1/settings", requireAdmin, async (c) => {
     const rows = await deps.db<{ key: string; value: unknown; updated_at: string }[]>`
       SELECT
@@ -599,11 +628,7 @@ export function registerAdminOpsRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDeps)
       FROM public.platform_settings
       ORDER BY key ASC
     `;
-    const settings: Record<string, unknown> = {};
-    for (const row of rows) {
-      settings[row.key] = parsePlatformSettingValue(row.value);
-    }
-    return c.json({ settings });
+    return c.json({ settings: formatSettingsRows(rows) });
   });
 
   app.patch("/admin/v1/settings", requireAdmin, async (c) => {
@@ -630,19 +655,29 @@ export function registerAdminOpsRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDeps)
           );
         }
       }
-      for (const [key, value] of entries) {
+      const auditPayload: Record<string, unknown> = {};
+      for (const [key, rawValue] of entries) {
+        const storedValue =
+          key === "smtp_pass" && typeof rawValue === "string" && rawValue.length > 0
+            ? encryptWithKeyring(
+                rawValue,
+                deps.config.encryptionKeyring,
+                "platform_setting:smtp_pass",
+              )
+            : rawValue;
         await tx`
           INSERT INTO public.platform_settings (key, value, updated_at)
-          VALUES (${key}, ${tx.json(value)}, now())
+          VALUES (${key}, ${tx.json(storedValue)}, now())
           ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()
         `;
+        auditPayload[key] = key === "smtp_pass" ? (rawValue ? "[REDACTED]" : null) : rawValue;
       }
       await writeAuditLog(tx, {
         actorUserId: auth.user.id,
         action: "settings.update",
         targetType: "platform_settings",
         targetId: "global",
-        payload: Object.fromEntries(entries),
+        payload: auditPayload,
         ip,
       });
     });
@@ -650,11 +685,7 @@ export function registerAdminOpsRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDeps)
     const rows = await deps.db<{ key: string; value: unknown }[]>`
       SELECT key, value FROM public.platform_settings ORDER BY key ASC
     `;
-    const settings: Record<string, unknown> = {};
-    for (const row of rows) {
-      settings[row.key] = parsePlatformSettingValue(row.value);
-    }
-    return c.json({ settings });
+    return c.json({ settings: formatSettingsRows(rows) });
   });
 
   app.get("/admin/v1/audit-logs", requireAdmin, async (c) => {
@@ -663,6 +694,7 @@ export function registerAdminOpsRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDeps)
       SELECT
         id,
         actor_user_id,
+        organization_id,
         action,
         target_type,
         target_id,
@@ -673,6 +705,7 @@ export function registerAdminOpsRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDeps)
       WHERE (${query.action ?? null}::text IS NULL OR action = ${query.action ?? null}::text)
         AND (${query.target_type ?? null}::text IS NULL OR target_type = ${query.target_type ?? null}::text)
         AND (${query.actor_user_id ?? null}::uuid IS NULL OR actor_user_id = ${query.actor_user_id ?? null}::uuid)
+        AND (${query.organization_id ?? null}::uuid IS NULL OR organization_id = ${query.organization_id ?? null}::uuid)
         AND (
           ${query.before_created_at ?? null}::timestamptz IS NULL
           OR (created_at, id) < (${query.before_created_at ?? null}::timestamptz, ${query.before_id ?? null}::uuid)

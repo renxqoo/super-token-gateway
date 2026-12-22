@@ -18,7 +18,7 @@ import type { SQL } from "bun";
 import type { Hono } from "hono";
 import { z } from "zod";
 import { createOrgWithWalletInTx, type ConsoleDeps, type ConsoleEnv } from "../deps.ts";
-import { parseJsonBody, requireUuid, TS_ISO_FMT } from "../http.ts";
+import { getClientIp, parseJsonBody, requireUuid, TS_ISO_FMT, writeAuditLog } from "../http.ts";
 import {
   createSessionMiddleware,
   generateApiKey,
@@ -88,9 +88,11 @@ const API_KEY_COLUMNS = `
   id,
   organization_id,
   created_by_user_id,
+  member_user_id,
   name,
   key_prefix,
   allowed_models,
+  tags,
   rpm_limit,
   tpm_limit::bigint AS tpm_limit,
   max_concurrency,
@@ -108,11 +110,13 @@ function mapApiKeyRow(row: Record<string, unknown>): ApiKeyView {
     id: String(row.id),
     organization_id: String(row.organization_id),
     created_by_user_id: row.created_by_user_id ? String(row.created_by_user_id) : null,
+    member_user_id: row.member_user_id ? String(row.member_user_id) : null,
     name: String(row.name),
     key_prefix: String(row.key_prefix),
     allowed_models: Array.isArray(row.allowed_models)
       ? row.allowed_models.map((item) => String(item))
       : null,
+    tags: Array.isArray(row.tags) ? row.tags.map((item) => String(item)) : [],
     rpm_limit: typeof row.rpm_limit === "number" ? row.rpm_limit : null,
     tpm_limit: rawTpm !== null && rawTpm !== undefined ? Number(rawTpm) : null,
     max_concurrency: typeof row.max_concurrency === "number" ? row.max_concurrency : null,
@@ -239,6 +243,15 @@ export function registerClientOrgRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDeps
       row = fetched;
     }
     if (!row) throw new GatewayError(404, "organization_not_found", "Organization not found");
+    await writeAuditLog(deps.db, {
+      actorUserId: auth.user.id,
+      organizationId: orgId,
+      action: "organization.update",
+      targetType: "organization",
+      targetId: orgId,
+      payload: { updated_fields: Object.keys(input) },
+      ip: getClientIp(c),
+    });
     if (currencyChanged) {
       await deps.invalidator.bumpConfigEpoch();
     }
@@ -317,6 +330,15 @@ export function registerClientOrgRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDeps
           role,
           to_char(created_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS created_at
       `;
+      await writeAuditLog(tx, {
+        actorUserId: auth.user.id,
+        organizationId: orgId,
+        action: "org_member.role_update",
+        targetType: "org_member",
+        targetId: targetUserId,
+        payload: { role: input.role },
+        ip: getClientIp(c),
+      });
       return row!;
     });
     return c.json({ member: updated });
@@ -374,6 +396,15 @@ export function registerClientOrgRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDeps
         DELETE FROM public.org_members
         WHERE organization_id = ${orgId}::uuid AND user_id = ${targetUserId}::uuid
       `;
+      await writeAuditLog(tx, {
+        actorUserId: auth.user.id,
+        organizationId: orgId,
+        action: "org_member.remove",
+        targetType: "org_member",
+        targetId: targetUserId,
+        payload: { removed_user_id: targetUserId },
+        ip: getClientIp(c),
+      });
     });
     return c.json({ removed: true });
   });
@@ -519,38 +550,82 @@ export function registerClientOrgRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDeps
   app.post("/api/v1/orgs/:orgId/api-keys", requireClient, async (c) => {
     const auth = c.get("auth")!;
     const orgId = requireUuid(c.req.param("orgId"), "orgId");
-    await requireOrgMember(deps.db, orgId, auth.user.id);
+    const actor = await requireOrgMember(deps.db, orgId, auth.user.id);
     const input = await parseJsonBody(c, createApiKeyInputSchema);
+    const memberUserId = input.member_user_id ?? null;
+    if (memberUserId !== null) {
+      if (actor.role === "MEMBER" && memberUserId !== auth.user.id) {
+        throw new GatewayError(
+          403,
+          "forbidden",
+          "Members can only bind API keys to their own user account",
+        );
+      }
+      const [member] = await deps.db<{ user_id: string }[]>`
+        SELECT user_id
+        FROM public.org_members
+        WHERE organization_id = ${orgId}::uuid AND user_id = ${memberUserId}::uuid
+      `;
+      if (!member) {
+        throw new GatewayError(
+          400,
+          "member_not_found",
+          "member_user_id must belong to this organization",
+        );
+      }
+    }
     const { secretKey, keyPrefix } = generateApiKey();
     const keyHash = hashApiKey(secretKey, deps.config.keyPepper);
-    const [row] = await deps.db.unsafe<Record<string, unknown>[]>(
-      `INSERT INTO public.api_keys (
-         organization_id, created_by_user_id, name, key_prefix, key_hash,
-         allowed_models, rpm_limit, tpm_limit, max_concurrency,
-         spend_limit_atoms, spend_limit_window, expires_at
-       )
-       VALUES (
-         $1::uuid, $2::uuid, $3, $4, $5,
-         $6::text[], $7, $8::bigint, $9,
-         $10::bigint, $11, $12::timestamptz
-       )
-       RETURNING ${API_KEY_COLUMNS}`,
-      [
-        orgId,
-        auth.user.id,
-        input.name,
-        keyPrefix,
-        keyHash,
-        input.allowed_models ?? null,
-        input.rpm_limit ?? null,
-        input.tpm_limit !== undefined && input.tpm_limit !== null ? String(input.tpm_limit) : null,
-        input.max_concurrency ?? null,
-        input.spend_limit_atoms ?? null,
-        input.spend_limit_window ?? null,
-        input.expires_at ?? null,
-      ],
-    );
-    return c.json({ api_key: mapApiKeyRow(row!), secret_key: secretKey }, 201);
+    const ip = getClientIp(c);
+    const createdRow = await deps.db.begin("isolation level read committed", async (tx) => {
+      const [row] = await tx.unsafe<Record<string, unknown>[]>(
+        `INSERT INTO public.api_keys (
+           organization_id, created_by_user_id, member_user_id, name, key_prefix, key_hash,
+           allowed_models, tags, rpm_limit, tpm_limit, max_concurrency,
+           spend_limit_atoms, spend_limit_window, expires_at
+         )
+         VALUES (
+           $1::uuid, $2::uuid, $3::uuid, $4, $5, $6,
+           $7::text[], $8::text[], $9, $10::bigint, $11,
+           $12::bigint, $13, $14::timestamptz
+         )
+         RETURNING ${API_KEY_COLUMNS}`,
+        [
+          orgId,
+          auth.user.id,
+          memberUserId,
+          input.name,
+          keyPrefix,
+          keyHash,
+          input.allowed_models ?? null,
+          input.tags ?? [],
+          input.rpm_limit ?? null,
+          input.tpm_limit !== undefined && input.tpm_limit !== null
+            ? String(input.tpm_limit)
+            : null,
+          input.max_concurrency ?? null,
+          input.spend_limit_atoms ?? null,
+          input.spend_limit_window ?? null,
+          input.expires_at ?? null,
+        ],
+      );
+      await writeAuditLog(tx, {
+        actorUserId: auth.user.id,
+        organizationId: orgId,
+        action: "api_key.create",
+        targetType: "api_key",
+        targetId: String(row!.id),
+        payload: {
+          name: input.name,
+          key_prefix: keyPrefix,
+          member_user_id: memberUserId,
+          tags: input.tags ?? [],
+        },
+        ip,
+      });
+      return row!;
+    });
+    return c.json({ api_key: mapApiKeyRow(createdRow), secret_key: secretKey }, 201);
   });
 
   app.patch("/api/v1/orgs/:orgId/api-keys/:keyId", requireClient, async (c) => {
@@ -607,8 +682,33 @@ export function registerClientOrgRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDeps
         sets.push(`${column} = $${params.length}${cast}`);
       };
       if (input.name !== undefined) push("name", input.name);
+      if (input.member_user_id !== undefined) {
+        if (input.member_user_id !== null) {
+          if (actor.role === "MEMBER" && input.member_user_id !== auth.user.id) {
+            throw new GatewayError(
+              403,
+              "forbidden",
+              "Members can only bind API keys to their own user account",
+            );
+          }
+          const [member] = await tx<{ user_id: string }[]>`
+            SELECT user_id
+            FROM public.org_members
+            WHERE organization_id = ${orgId}::uuid AND user_id = ${input.member_user_id}::uuid
+          `;
+          if (!member) {
+            throw new GatewayError(
+              400,
+              "member_not_found",
+              "member_user_id must belong to this organization",
+            );
+          }
+        }
+        push("member_user_id", input.member_user_id, "::uuid");
+      }
       if (input.allowed_models !== undefined)
         push("allowed_models", input.allowed_models, "::text[]");
+      if (input.tags !== undefined) push("tags", input.tags, "::text[]");
       if (input.rpm_limit !== undefined) push("rpm_limit", input.rpm_limit);
       if (input.tpm_limit !== undefined) {
         push("tpm_limit", input.tpm_limit !== null ? String(input.tpm_limit) : null, "::bigint");
@@ -633,6 +733,15 @@ export function registerClientOrgRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDeps
          RETURNING ${API_KEY_COLUMNS}`,
         params,
       );
+      await writeAuditLog(tx, {
+        actorUserId: auth.user.id,
+        organizationId: orgId,
+        action: "api_key.update",
+        targetType: "api_key",
+        targetId: keyId,
+        payload: { updated_fields: Object.keys(input) },
+        ip: getClientIp(c),
+      });
       return { updated: updated!, keyHash: existing.key_hash };
     });
     if (input.enabled === false) {
@@ -670,6 +779,15 @@ export function registerClientOrgRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDeps
          RETURNING ${API_KEY_COLUMNS}`,
         [keyId, orgId],
       );
+      await writeAuditLog(tx, {
+        actorUserId: auth.user.id,
+        organizationId: orgId,
+        action: "api_key.revoke",
+        targetType: "api_key",
+        targetId: keyId,
+        payload: { api_key_id: keyId },
+        ip: getClientIp(c),
+      });
       return { revoked: revoked!, keyHash: existing.key_hash };
     });
     await deps.invalidator.revokeApiKeyHashes([outcome.keyHash]);

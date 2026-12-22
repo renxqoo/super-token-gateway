@@ -3,6 +3,7 @@ import type { UserRole } from "@gateway/db";
 import type { Hono } from "hono";
 import type { ConsoleDeps, ConsoleEnv } from "../deps.ts";
 import { getClientIp, parseJsonBody, TS_ISO_FMT } from "../http.ts";
+import { registerAccountSecurityRoutes } from "./auth-account.ts";
 import {
   appendSetCookie,
   clearHostOnlyCookie,
@@ -98,5 +99,11 @@ export function registerAdminAuthRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDeps
   app.get("/admin/v1/auth/me", requireAdmin, (c) => {
     const auth = c.get("auth")!;
     return c.json({ user: auth.user, session: auth.session });
+  });
+
+  registerAccountSecurityRoutes(app, deps, {
+    prefix: "/admin/v1",
+    audience: "admin",
+    requireAuth: requireAdmin,
   });
 }

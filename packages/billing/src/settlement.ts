@@ -1,7 +1,12 @@
 import { fastUuidV7, type WalletTransactionGrantBreakdownItem } from "@gateway/db";
 import type { SettlementCurrency } from "@gateway/kernel";
 import type { SQL } from "bun";
-import { hydrateKeySpend, hydrateOrgBalance, readOrgBalancesInTx } from "./hydration.ts";
+import {
+  hydrateKeySpend,
+  hydrateMemberAllocation,
+  hydrateOrgBalance,
+  readOrgBalancesInTx,
+} from "./hydration.ts";
 import * as B from "./types.ts";
 import { type LockedWallet, lockWalletsAsc } from "./wallet-mutations.ts";
 
@@ -18,6 +23,16 @@ type BuckR = B.StrRow<"id" | "organization_id" | "remaining_atoms">;
 type KeyR = B.StrRow<"api_key_id" | "window_key" | "spent_atoms" | "spend_version"> & {
   currency: SettlementCurrency;
 };
+type MemberR = B.StrRow<
+  | "organization_id"
+  | "user_id"
+  | "allocated_atoms"
+  | "spent_atoms"
+  | "allocation_version"
+  | "expires_at_ms"
+> & {
+  currency: SettlementCurrency;
+};
 type Buck = { id: string; rem: bigint; init: bigint };
 type OrgCtx = {
   w: LockedWallet;
@@ -30,6 +45,7 @@ type OrgCtx = {
 };
 
 const ksId = (k: string, w: string) => `${k}:${w}`;
+const maId = (orgId: string, userId: string) => `${orgId}:${userId}`;
 const z = (v?: bigint) => (v ?? 0n).toString();
 const uuids = (tx: SQL, xs: string[]) => tx.array(xs, "UUID");
 const bigs = (tx: SQL, xs: bigint[]) => tx.array(xs.map(String), "BIGINT");
@@ -112,6 +128,10 @@ async function settleChunkInTx(
       string,
       { apiKeyId: string; windowKey: string; currency: SettlementCurrency; delta: bigint }
     >();
+    const memberDeltas = new Map<
+      string,
+      { organizationId: string; userId: string; delta: bigint }
+    >();
 
     for (let i = 0; i < chunk.length; i++) {
       const it = chunk[i]!;
@@ -154,6 +174,17 @@ async function settleChunkInTx(
             apiKeyId: it.apiKeyId,
             windowKey: it.spendWindowKey,
             currency: it.customerCurrency,
+            delta: it.customerCostAtoms,
+          });
+      }
+      if (it.memberUserId && it.customerCostAtoms > 0n) {
+        const mk = maId(it.organizationId, it.memberUserId);
+        const cur = memberDeltas.get(mk);
+        if (cur) cur.delta += it.customerCostAtoms;
+        else
+          memberDeltas.set(mk, {
+            organizationId: it.organizationId,
+            userId: it.memberUserId,
             delta: it.customerCostAtoms,
           });
       }
@@ -286,10 +317,54 @@ async function settleChunkInTx(
         keySpendSnapshots.set(ksId(snap.apiKeyId, snap.windowKey), snap);
       }
     }
+    const memberAllocationSnapshots = new Map<string, B.HydratedMemberAllocation>();
+    if (memberDeltas.size) {
+      const mds = [...memberDeltas.values()].sort(
+        (a, b) => B.cmpAsc(a.organizationId, b.organizationId) || B.cmpAsc(a.userId, b.userId),
+      );
+      const mOrgIds = mds.map((d) => d.organizationId);
+      const mUserIds = mds.map((d) => d.userId);
+      const mDels = mds.map((d) => d.delta);
+      const mRows: MemberR[] = await tx`
+        UPDATE public.enterprise_member_allocations AS a
+        SET
+          spent_atoms = a.spent_atoms + v.del,
+          allocation_version = a.allocation_version + 1
+        FROM UNNEST(${uuids(tx, mOrgIds)}, ${uuids(tx, mUserIds)}, ${bigs(tx, mDels)}) AS v(org_id, user_id, del)
+        WHERE a.organization_id = v.org_id
+          AND a.user_id = v.user_id
+          AND a.revoked_at IS NULL
+        RETURNING
+          a.organization_id,
+          a.user_id,
+          a.currency,
+          a.allocated_atoms::text,
+          a.spent_atoms::text,
+          a.allocation_version::text,
+          CASE
+            WHEN a.expires_at IS NULL THEN '0'
+            ELSE CEIL(EXTRACT(EPOCH FROM a.expires_at) * 1000)::bigint::text
+          END AS expires_at_ms
+      `;
+      for (const m of mRows) {
+        const snap: B.HydratedMemberAllocation = {
+          organizationId: m.organization_id,
+          userId: m.user_id,
+          currency: m.currency,
+          allocatedAtoms: B.toBigInt(m.allocated_atoms, "al"),
+          spentAtoms: B.toBigInt(m.spent_atoms, "sp"),
+          allocationVersion: B.toBigInt(m.allocation_version, "av"),
+          expiresAtMs: B.toNum(m.expires_at_ms, "exp"),
+          revoked: false,
+        };
+        B.assertMemberAllocation(snap);
+        memberAllocationSnapshots.set(maId(snap.organizationId, snap.userId), snap);
+      }
+    }
     const orgSnapshots = new Map(
       (await readOrgBalancesInTx(tx, sortedOrgIds)).map((s) => [s.organizationId, s]),
     );
-    return { items: itemResults, orgSnapshots, keySpendSnapshots };
+    return { items: itemResults, orgSnapshots, keySpendSnapshots, memberAllocationSnapshots };
   });
 }
 
@@ -298,9 +373,10 @@ async function resolveSingleError(
   item: B.SettlementItem,
   error: unknown,
 ): Promise<B.SettlementResult> {
-  const [orgSnapshots, keySpendSnapshots] = [
+  const [orgSnapshots, keySpendSnapshots, memberAllocationSnapshots] = [
     new Map<string, B.HydratedOrgBalance>(),
     new Map<string, B.HydratedKeySpend>(),
+    new Map<string, B.HydratedMemberAllocation>(),
   ];
   const [pgCode, pgCon] = [B.extractPgCode(error), B.extractPgProp(error, "constraint")];
   const orgSnap = await hydrateOrgBalance(db, item.organizationId).catch(() => null);
@@ -317,7 +393,18 @@ async function resolveSingleError(
           ? await hydrateKeySpend(db, item.apiKeyId, item.spendWindowKey).catch(() => null)
           : null;
       if (ks) keySpendSnapshots.set(ksId(ks.apiKeyId, ks.windowKey), ks);
-      return { items: [exRes(item, ex)], orgSnapshots, keySpendSnapshots };
+      const ma = item.memberUserId
+        ? await hydrateMemberAllocation(db, item.organizationId, item.memberUserId).catch(
+            () => null,
+          )
+        : null;
+      if (ma) memberAllocationSnapshots.set(maId(ma.organizationId, ma.userId), ma);
+      return {
+        items: [exRes(item, ex)],
+        orgSnapshots,
+        keySpendSnapshots,
+        memberAllocationSnapshots,
+      };
     }
   }
   return {
@@ -336,6 +423,7 @@ async function resolveSingleError(
     ],
     orgSnapshots,
     keySpendSnapshots,
+    memberAllocationSnapshots,
   };
 }
 
@@ -360,10 +448,15 @@ async function settleRecursive(
       const c = left.keySpendSnapshots.get(k);
       if (!c || s.spendVersion > c.spendVersion) left.keySpendSnapshots.set(k, s);
     }
+    for (const [k, s] of right.memberAllocationSnapshots) {
+      const c = left.memberAllocationSnapshots.get(k);
+      if (!c || s.allocationVersion > c.allocationVersion) left.memberAllocationSnapshots.set(k, s);
+    }
     return {
       items: [...left.items, ...right.items],
       orgSnapshots: left.orgSnapshots,
       keySpendSnapshots: left.keySpendSnapshots,
+      memberAllocationSnapshots: left.memberAllocationSnapshots,
     };
   }
 }
@@ -372,7 +465,13 @@ export async function settleChargeBatch(
   db: SQL,
   items: readonly B.SettlementItem[],
 ): Promise<B.SettlementResult> {
-  if (!items.length) return { items: [], orgSnapshots: new Map(), keySpendSnapshots: new Map() };
+  if (!items.length)
+    return {
+      items: [],
+      orgSnapshots: new Map(),
+      keySpendSnapshots: new Map(),
+      memberAllocationSnapshots: new Map(),
+    };
   const seen = new Set<string>();
   const unique = items.filter((i) => !seen.has(i.requestId) && (seen.add(i.requestId), true));
   const res = await settleRecursive(db, unique);
@@ -459,11 +558,16 @@ export function createSettlementBatcher(
               else {
                 const k =
                   it.apiKeyId && it.spendWindowKey ? ksId(it.apiKeyId, it.spendWindowKey) : "";
+                const m = it.memberUserId
+                  ? (res.memberAllocationSnapshots.get(maId(it.organizationId, it.memberUserId)) ??
+                    null)
+                  : null;
                 syncs.push({
                   organizationId: it.organizationId,
                   requestId: it.requestId,
                   orgBalance,
                   keySpend: k ? (res.keySpendSnapshots.get(k) ?? null) : null,
+                  ...(m ? { memberAllocation: m } : {}),
                 });
               }
             }

@@ -1,4 +1,12 @@
 export {
+  runAlertsAndMailJob,
+  signAlertPayload,
+  type AlertsAndMailJobOptions,
+  type AlertsAndMailJobSummary,
+  type MailMessage,
+  type MailSender,
+} from "./alerts-and-mail-job.ts";
+export {
   reconcileAsyncTaskRefund,
   runAsyncTasksJob,
   type AsyncTasksJobOptions,
@@ -28,6 +36,11 @@ export {
   type PricingSyncJobSummary,
 } from "./pricing-sync-job.ts";
 export { runRollupsRefresh, type RollupsJobSummary } from "./rollups-job.ts";
+export {
+  runUsageMonitorJob,
+  type UsageMonitorJobOptions,
+  type UsageMonitorJobSummary,
+} from "./usage-monitor-job.ts";
 export {
   createWorkerHttpHandler,
   createWorkerRunner,

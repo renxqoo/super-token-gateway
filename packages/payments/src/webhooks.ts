@@ -1,10 +1,10 @@
 import { type QuotaGuard, cancelOrExpireSubscription } from "@gateway/billing";
 import type * as DB from "@gateway/db";
 import type { SQL } from "bun";
-import { sanitizeHttpUrl } from "./adapters/http.ts";
 import { convertReferralRewardAtomsWithFx, readCommerceSettings } from "./currency.ts";
 import * as L from "./db-locks.ts";
 import { creditReferralRewardInTx, isEligibleReferralPairInTx } from "./growth.ts";
+import { issueInvoiceInTx } from "./invoices.ts";
 import * as O from "./orders.ts";
 import * as P from "./types.ts";
 import { failPayment as fail } from "./types.ts";
@@ -18,26 +18,6 @@ type SubJoin = L.StrRow<"id" | "organization_id" | "plan_id" | "plan_allowance_a
   reset_interval: DB.PlanResetInterval;
 };
 const [bi, dlt] = [L.toBigInt, L.applyWalletDeltaInTx];
-
-async function issueInvoiceInTx(
-  tx: SQL,
-  o: O.OrderRow,
-  ym: string,
-  profile: Record<string, unknown>,
-  pdfUrl?: string,
-) {
-  const hex = o.id.replace(/-/g, "").toUpperCase();
-  let invNo = `INV-${ym}-${hex.slice(0, 8)}`;
-  const [col]: L.StrRow<"payment_order_id">[] =
-    await tx`SELECT payment_order_id FROM public.invoices WHERE invoice_number = ${invNo}`;
-  if (col && col.payment_order_id !== o.id) invNo = `INV-${ym}-${hex.slice(-12)}`;
-  const [ins]: L.StrRow<"id">[] =
-    await tx`INSERT INTO public.invoices (organization_id, payment_order_id, invoice_number, currency, amount_cents, status, billing_profile, external_pdf_url) VALUES (${o.organization_id}::uuid, ${o.id}::uuid, ${invNo}, ${o.fiat_currency}, ${o.fiat_amount_cents}, 'ISSUED', ${tx.json(profile)}, ${sanitizeHttpUrl(pdfUrl) ?? null}) ON CONFLICT (payment_order_id) DO NOTHING RETURNING id`;
-  if (ins) return ins.id;
-  const [ex]: L.StrRow<"id">[] =
-    await tx`SELECT id FROM public.invoices WHERE payment_order_id = ${o.id}::uuid`;
-  return ex!.id;
-}
 
 const expRem = (tx: SQL, w: L.LockedWallet, subId: string, prior: bigint, idem: string) => {
   const o: L.DeltaOpt = { subId, ref: ["subscription", subId], skipWallet: true };

@@ -6,6 +6,7 @@ import type {
   ChannelForcedStatus,
   ChannelSoftBudgetWindow,
   FallbackSubsidyPolicy,
+  OrgProviderSort,
 } from "@gateway/db";
 import {
   compileRatingPlan,
@@ -100,6 +101,15 @@ export type PlatformSettings = {
   readonly globalMinBalancePointsAtoms: bigint;
 };
 
+export type OrgRoutingPreference = {
+  readonly organizationId: string;
+  readonly defaultProviderSort: OrgProviderSort;
+  readonly allowedProviders: readonly string[];
+  readonly ignoredProviders: readonly string[];
+  readonly fallbackModels: readonly string[];
+  readonly zdrOnly: boolean;
+};
+
 export type GatewaySnapshot = {
   readonly loadedAtMs: number;
   readonly configEpoch: number;
@@ -108,6 +118,7 @@ export type GatewaySnapshot = {
   readonly modelsById: ReadonlyMap<string, CatalogModel>;
   readonly channelsById: ReadonlyMap<string, CatalogChannel>;
   readonly routesByModelId: ReadonlyMap<string, readonly CatalogModelRoute[]>;
+  readonly routingPrefsByOrgId: ReadonlyMap<string, OrgRoutingPreference>;
   readonly pricingPlan: CompiledRatingPlan;
   readonly currencyDecimals: CurrencyDecimalsMap;
   readonly pricingMetaByModelId: ReadonlyMap<string, ModelPricingMeta>;
@@ -232,6 +243,15 @@ type SettingRow = {
   value: unknown;
 };
 
+type OrgRoutingPrefRow = {
+  organization_id: string;
+  default_provider_sort: OrgProviderSort;
+  allowed_providers: string[] | null;
+  ignored_providers: string[] | null;
+  fallback_models: string[] | null;
+  zdr_only: boolean;
+};
+
 function parseJsonField<T>(raw: T | string | null | undefined, fallback: T): T {
   if (raw === null || raw === undefined) return fallback;
   if (typeof raw === "string") {
@@ -321,6 +341,7 @@ export async function loadGatewaySnapshot(
     routeRows,
     overrideRows,
     circuitResetRows,
+    orgPrefRows,
     pricingTables,
     settingRows,
   ] = await Promise.all([
@@ -366,6 +387,11 @@ export async function loadGatewaySnapshot(
       WHERE event_type = 'CIRCUIT_RESET'
         AND created_at >= now() - interval '1 hour'
       GROUP BY channel_id
+    `,
+    db<OrgRoutingPrefRow[]>`
+      SELECT organization_id, default_provider_sort, allowed_providers, ignored_providers,
+        fallback_models, zdr_only
+      FROM public.org_routing_preferences
     `,
     queryPricingTables(db),
     db<SettingRow[]>`
@@ -537,6 +563,30 @@ export async function loadGatewaySnapshot(
     else routesByModelId.set(row.model_id, [route]);
   }
 
+  const routingPrefsByOrgId = new Map<string, OrgRoutingPreference>();
+  for (const row of orgPrefRows) {
+    routingPrefsByOrgId.set(row.organization_id, {
+      organizationId: row.organization_id,
+      defaultProviderSort: row.default_provider_sort,
+      allowedProviders: Array.isArray(row.allowed_providers)
+        ? row.allowed_providers.filter(
+            (v): v is string => typeof v === "string" && v.trim().length > 0,
+          )
+        : [],
+      ignoredProviders: Array.isArray(row.ignored_providers)
+        ? row.ignored_providers.filter(
+            (v): v is string => typeof v === "string" && v.trim().length > 0,
+          )
+        : [],
+      fallbackModels: Array.isArray(row.fallback_models)
+        ? row.fallback_models.filter(
+            (v): v is string => typeof v === "string" && v.trim().length > 0,
+          )
+        : [],
+      zdrOnly: row.zdr_only === true,
+    });
+  }
+
   const { pricingPlan, currencyDecimals, pricingMetaByModelId } = compileGatewayPricing(
     pricingTables,
     modelsById,
@@ -550,6 +600,7 @@ export async function loadGatewaySnapshot(
     modelsById,
     channelsById,
     routesByModelId,
+    routingPrefsByOrgId,
     pricingPlan,
     currencyDecimals,
     pricingMetaByModelId,
@@ -589,6 +640,7 @@ export function createSnapshotStore(options: SnapshotStoreOptions): SnapshotStor
     modelsById: new Map(),
     channelsById: new Map(),
     routesByModelId: new Map(),
+    routingPrefsByOrgId: new Map(),
     pricingPlan: compileRatingPlan({ rateCards: [] }),
     currencyDecimals: { ...DEFAULT_CURRENCY_DECIMALS },
     pricingMetaByModelId: new Map(),

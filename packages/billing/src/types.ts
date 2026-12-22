@@ -66,6 +66,12 @@ export const assertKeySpend = (s: HydratedKeySpend) => {
   assertNoPipe(s.windowKey, "windowKey");
   assertNonNegAtoms(s.spentAtoms, "spentAtoms");
 };
+export const assertMemberAllocation = (m: HydratedMemberAllocation) => {
+  assertNoPipe(m.organizationId, "organizationId");
+  assertNoPipe(m.userId, "userId");
+  assertNonNegAtoms(m.allocatedAtoms, "allocatedAtoms");
+  assertNonNegAtoms(m.spentAtoms, "spentAtoms");
+};
 export const toBigInt = (raw: unknown, f: string): bigint => {
   if (typeof raw === "bigint") return raw;
   if (typeof raw === "number" && Number.isInteger(raw)) return BigInt(raw);
@@ -133,12 +139,13 @@ export function normalizeReserveRequest(
   defGw: string,
   nowMs: number,
 ) {
-  const [apiKeyId, gwId, minBal] = [
+  const [apiKeyId, gwId, minBal, memberUserId] = [
     req.apiKeyId ?? "",
     req.gwId ?? defGw,
     req.minBalanceAtoms ?? 0n,
+    req.memberUserId ?? "",
   ];
-  for (const s of [req.organizationId, req.requestId, apiKeyId, gwId])
+  for (const s of [req.organizationId, req.requestId, apiKeyId, gwId, memberUserId])
     assertNoPipe(s, "reserve arg");
   assertNonNegAtoms(req.maxEstAtoms, "maxEstAtoms");
   assertNonNegAtoms(minBal, "minBalanceAtoms");
@@ -158,6 +165,7 @@ export function normalizeReserveRequest(
     orgId: req.organizationId,
     requestId: req.requestId,
     apiKeyId,
+    memberUserId,
     gwId,
     maxEst: req.maxEstAtoms,
     minBal,
@@ -181,6 +189,7 @@ export function normalizeReserveRequest(
       organizationId: req.organizationId,
       requestId: req.requestId,
       apiKeyId: apiKeyId || null,
+      memberUserId: memberUserId || null,
       holdAtoms: req.maxEstAtoms,
       spendWindowKey,
       gwId,
@@ -201,6 +210,15 @@ export type HydratedOrgBalance = R<"cashAtoms" | "grantAtoms" | "subscriptionAto
   };
 export type HydratedKeySpend = R<"spentAtoms" | "spendVersion", bigint> &
   R<"apiKeyId" | "windowKey", string> & { currency: SettlementCurrency };
+export type HydratedMemberAllocation = R<
+  "allocatedAtoms" | "spentAtoms" | "allocationVersion",
+  bigint
+> &
+  R<"organizationId" | "userId", string> & {
+    currency: SettlementCurrency;
+    expiresAtMs: number;
+    revoked: boolean;
+  };
 export type ReserveRejectReason =
   | "KEY_REVOKED"
   | "FROZEN_DEBT"
@@ -210,9 +228,10 @@ export type ReserveRejectReason =
   | "RATE_LIMIT_RPM"
   | "RATE_LIMIT_TPM"
   | "INSUFFICIENT_BALANCE"
-  | "KEY_SPEND_LIMIT_EXCEEDED";
+  | "KEY_SPEND_LIMIT_EXCEEDED"
+  | "MEMBER_ALLOCATION_EXCEEDED";
 export type ReserveRequest = R<"organizationId" | "requestId", string> &
-  PR<"apiKeyId" | "keyHash", NU<string>> &
+  PR<"apiKeyId" | "keyHash" | "memberUserId", NU<string>> &
   PR<"gwId" | "windowKey", U<string>> &
   PR<"ttlMs" | "nowMs", U<number>> &
   PR<"orgMaxConcurrency" | "keyMaxConcurrency" | "rpmLimit", NU<number>> &
@@ -224,18 +243,24 @@ export type ReserveRequest = R<"organizationId" | "requestId", string> &
 export type HoldLease = R<"holdAtoms" | "balanceVersion", bigint> &
   R<"reservedAtMs" | "expiresAtMs" | "configEpoch", number> &
   R<"organizationId" | "requestId" | "gwId", string> &
-  R<"apiKeyId" | "spendWindowKey", string | null>;
+  R<"apiKeyId" | "spendWindowKey", string | null> & {
+    memberUserId?: string | null | undefined;
+  };
 export type ReserveResult =
   | { status: "OK"; lease: HoldLease; nowMs: number; configEpoch: number }
   | { status: "REJECT"; reason: ReserveRejectReason; nowMs: number; configEpoch: number }
   | { status: "CACHE_MISS" | "STALE_EXPIRY"; nowMs: number; configEpoch: number }
-  | { status: "KEY_CACHE_MISS"; windowKey: SpendWindowKey; nowMs: number; configEpoch: number };
+  | { status: "KEY_CACHE_MISS"; windowKey: SpendWindowKey; nowMs: number; configEpoch: number }
+  | { status: "MEMBER_CACHE_MISS"; memberUserId: string; nowMs: number; configEpoch: number };
 export type SyncSettleRequest = R<"organizationId" | "requestId", string> & {
   orgBalance: HydratedOrgBalance;
   keySpend?: NU<HydratedKeySpend>;
   keySpendWindow?: NU<ApiKeySpendWindow>;
+  memberAllocation?: NU<HydratedMemberAllocation>;
 };
-export type SyncSettleResult = R<"released" | "orgUpdated" | "keyUpdated", boolean>;
+export type SyncSettleResult = R<"released" | "orgUpdated" | "keyUpdated", boolean> & {
+  memberUpdated?: boolean | undefined;
+};
 export type SweepOrphanHoldsResult = R<"orgsScanned" | "holdsSwept", number>;
 export type QuotaOrgState = R<"availAtoms" | "reservedAtoms" | "balanceVersion", bigint> &
   R<"hydratedAsOfMs" | "nextExpiryMs" | "inflight" | "holdsCount", number> & {
@@ -244,6 +269,14 @@ export type QuotaOrgState = R<"availAtoms" | "reservedAtoms" | "balanceVersion",
   };
 export type QuotaKeySpendState = R<"spentAtoms" | "reservedAtoms" | "spendVersion", bigint> &
   R<"apiKeyId" | "windowKey", string>;
+export type QuotaMemberAllocationState = R<
+  "allocatedAtoms" | "spentAtoms" | "reservedAtoms" | "allocationVersion",
+  bigint
+> &
+  R<"organizationId" | "userId", string> & {
+    expiresAtMs: number;
+    revoked: boolean;
+  };
 
 export interface QuotaGuard {
   reserve(req: ReserveRequest): Promise<ReserveResult>;
@@ -254,6 +287,8 @@ export interface QuotaGuard {
   syncBalance(snapshot: HydratedOrgBalance): Promise<boolean>;
   hydrateOrg(snapshot: HydratedOrgBalance): Promise<boolean>;
   hydrateKey(snapshot: HydratedKeySpend, window?: ApiKeySpendWindow): Promise<boolean>;
+  hydrateMemberAllocation(snapshot: HydratedMemberAllocation): Promise<boolean>;
+  syncMemberAllocation(snapshot: HydratedMemberAllocation): Promise<boolean>;
   heartbeat(gwId: string, ttlSec?: number): Promise<void>;
   sweepOrphanHolds(opts?: { readonly deadGraceMs?: U<number> }): Promise<SweepOrphanHoldsResult>;
   publishConfigEpoch(): Promise<number>;
@@ -262,6 +297,10 @@ export interface QuotaGuard {
   isKeyRevoked(keyHash: string): Promise<boolean>;
   inspectOrgState(orgId: string): Promise<QuotaOrgState | null>;
   inspectKeySpend(apiKeyId: string, windowKey: string): Promise<QuotaKeySpendState | null>;
+  inspectMemberAllocation(
+    orgId: string,
+    userId: string,
+  ): Promise<QuotaMemberAllocationState | null>;
   listActiveHoldOrgs(): Promise<string[]>;
   ping(): Promise<boolean>;
   close(): Promise<void>;
@@ -297,6 +336,7 @@ export type SettlementResult = {
   items: SettlementItemResult[];
   orgSnapshots: Map<string, HydratedOrgBalance>;
   keySpendSnapshots: Map<string, HydratedKeySpend>;
+  memberAllocationSnapshots: Map<string, HydratedMemberAllocation>;
 };
 export type SettlementBatcherOptions = PR<
   "lanes" | "lowLoadFlushMs" | "highLoadFlushMs" | "highLoadThreshold" | "maxBatchSize",
@@ -359,7 +399,13 @@ export type RollupRefreshResult = R<"processedRows" | "upsertedBuckets", number>
 };
 export type ConservationReport = R<"i1CashDriftAtoms" | "i2GrantDriftAtoms", bigint> &
   R<"i3SubscriptionDriftAtoms" | "i4ChargeDriftAtoms" | "i4RefundDriftAtoms", bigint> &
-  R<"i6RedisDriftAtoms" | "i6RedisReservedAtoms" | "i6KeySpendDriftAtoms", bigint> &
+  R<
+    | "i6RedisDriftAtoms"
+    | "i6RedisReservedAtoms"
+    | "i6KeySpendDriftAtoms"
+    | "i6MemberAllocationDriftAtoms",
+    bigint
+  > &
   R<"i4DuplicateRequestIds" | "i5BoundsViolations" | "i6RedisHoldsCount", number> & {
     ok: boolean;
     violations: string[];

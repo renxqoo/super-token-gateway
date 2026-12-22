@@ -11,6 +11,7 @@ import {
   type CatalogModelRoute,
   type ChannelRuntimeOverride,
   type GatewaySnapshot,
+  type OrgRoutingPreference,
 } from "./snapshot.ts";
 
 export function getActiveRuntimeOverride(
@@ -38,6 +39,7 @@ export function effectiveChannelPriority(channel: CatalogChannel, nowMs: number)
 export type ProviderRoutingPreferences = {
   readonly order?: readonly string[] | undefined;
   readonly only?: readonly string[] | undefined;
+  readonly accountOnly?: readonly string[] | undefined;
   readonly ignore?: readonly string[] | undefined;
   readonly sort?: RoutingStrategy | undefined;
   readonly zdr?: boolean | undefined;
@@ -51,6 +53,7 @@ export type ParsedRoutingRequest = {
   readonly strategy: RoutingStrategy;
   readonly enableThinking: boolean;
   readonly providerPrefs: ProviderRoutingPreferences | undefined;
+  readonly hasRequestProviderPrefs?: boolean | undefined;
 };
 
 export type DispatchCandidate = {
@@ -153,11 +156,39 @@ export function resolveModelSuffix(
   return { modelName: rawModel };
 }
 
+function mapAccountSort(
+  raw: OrgRoutingPreference["defaultProviderSort"],
+): RoutingStrategy | undefined {
+  if (raw === "price") return "cost";
+  if (raw === "latency") return "latency";
+  if (raw === "throughput") return "throughput";
+  return undefined;
+}
+
+function mergeUniqueIgnore(
+  reqIgnore: readonly string[] | undefined,
+  orgIgnore: readonly string[] | undefined,
+): string[] | undefined {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const list of [reqIgnore, orgIgnore]) {
+    if (!list) continue;
+    for (const item of list) {
+      const key = item.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push(item);
+    }
+  }
+  return out.length > 0 ? out : undefined;
+}
+
 export function parseRoutingExtensions(
   rawModel: string,
   clientBody: Record<string, unknown>,
   modelsByPublicId: ReadonlyMap<string, CatalogModel>,
   defaultStrategy: RoutingStrategy = "priority",
+  orgPrefs?: OrgRoutingPreference | undefined,
 ): ParsedRoutingRequest {
   const suffix = resolveModelSuffix(rawModel, modelsByPublicId);
   const rawProvider =
@@ -168,10 +199,10 @@ export function parseRoutingExtensions(
       : undefined;
 
   const order = rawProvider ? stringList(rawProvider.order) : undefined;
-  const only = rawProvider ? stringList(rawProvider.only) : undefined;
-  const ignore = rawProvider ? stringList(rawProvider.ignore) : undefined;
-  const sort = rawProvider ? normalizeSort(rawProvider.sort) : undefined;
-  const zdr = rawProvider && typeof rawProvider.zdr === "boolean" ? rawProvider.zdr : undefined;
+  const reqOnly = rawProvider ? stringList(rawProvider.only) : undefined;
+  const reqIgnore = rawProvider ? stringList(rawProvider.ignore) : undefined;
+  const reqSort = rawProvider ? normalizeSort(rawProvider.sort) : undefined;
+  const reqZdr = rawProvider && typeof rawProvider.zdr === "boolean" ? rawProvider.zdr : undefined;
   const rawDataCollection =
     rawProvider && typeof rawProvider.data_collection === "string"
       ? rawProvider.data_collection.trim().toLowerCase()
@@ -183,32 +214,54 @@ export function parseRoutingExtensions(
       ? rawProvider.allow_fallbacks
       : undefined;
 
+  const hasRequestProviderPrefs = Boolean(
+    order ||
+    reqOnly ||
+    reqIgnore ||
+    reqSort ||
+    reqZdr !== undefined ||
+    dataCollection !== undefined ||
+    allowFallbacks !== undefined,
+  );
+
+  const accountSort = orgPrefs ? mapAccountSort(orgPrefs.defaultProviderSort) : undefined;
+  const mergedIgnore = mergeUniqueIgnore(reqIgnore, orgPrefs?.ignoredProviders);
+  const orgAllowed =
+    orgPrefs && orgPrefs.allowedProviders.length > 0 ? orgPrefs.allowedProviders : undefined;
+  const effectiveOnly = reqOnly ?? orgAllowed;
+  const accountOnly = reqOnly && orgAllowed ? orgAllowed : undefined;
+  const effectiveZdr = orgPrefs?.zdrOnly === true ? true : reqZdr;
+
   const hasPrefs = Boolean(
     order ||
-    only ||
-    ignore ||
-    sort ||
-    zdr !== undefined ||
+    effectiveOnly ||
+    accountOnly ||
+    mergedIgnore ||
+    reqSort ||
+    effectiveZdr !== undefined ||
     dataCollection !== undefined ||
     allowFallbacks !== undefined,
   );
   const providerPrefs: ProviderRoutingPreferences | undefined = hasPrefs
     ? {
         ...(order ? { order } : {}),
-        ...(only ? { only } : {}),
-        ...(ignore ? { ignore } : {}),
-        ...(sort ? { sort } : {}),
-        ...(zdr !== undefined ? { zdr } : {}),
+        ...(effectiveOnly ? { only: effectiveOnly } : {}),
+        ...(accountOnly ? { accountOnly } : {}),
+        ...(mergedIgnore ? { ignore: mergedIgnore } : {}),
+        ...(reqSort ? { sort: reqSort } : {}),
+        ...(effectiveZdr !== undefined ? { zdr: effectiveZdr } : {}),
         ...(dataCollection !== undefined ? { dataCollection } : {}),
         ...(allowFallbacks !== undefined ? { allowFallbacks } : {}),
       }
     : undefined;
 
   const rawModels = stringList(clientBody.models);
+  const fallbackSource =
+    rawModels ?? (orgPrefs?.fallbackModels.length ? orgPrefs.fallbackModels : undefined);
   const fallbackModels: string[] = [];
-  if (rawModels && allowFallbacks !== false) {
+  if (fallbackSource && allowFallbacks !== false) {
     const seen = new Set<string>([rawModel, suffix.modelName]);
-    for (const entry of rawModels) {
+    for (const entry of fallbackSource) {
       const resolved = resolveModelSuffix(entry, modelsByPublicId).modelName;
       if (seen.has(entry) || seen.has(resolved)) continue;
       seen.add(entry);
@@ -221,9 +274,10 @@ export function parseRoutingExtensions(
   return {
     primaryModel: suffix.modelName,
     fallbackModels,
-    strategy: sort ?? suffix.suffixStrategy ?? defaultStrategy,
+    strategy: reqSort ?? suffix.suffixStrategy ?? accountSort ?? defaultStrategy,
     enableThinking: suffix.enableThinking === true,
     providerPrefs,
+    hasRequestProviderPrefs,
   };
 }
 
@@ -513,6 +567,11 @@ export class GatewayRouter {
       if (providerPrefs?.only?.length) {
         if (!providerPrefs.only.some((token) => matchesProviderToken(route, token))) return false;
       }
+      if (providerPrefs?.accountOnly?.length) {
+        if (!providerPrefs.accountOnly.some((token) => matchesProviderToken(route, token))) {
+          return false;
+        }
+      }
       if (providerPrefs?.allowFallbacks === false && providerPrefs.order?.length) {
         if (!providerPrefs.order.some((token) => matchesProviderToken(route, token))) return false;
       }
@@ -636,6 +695,11 @@ export class GatewayRouter {
       }
       if (providerPrefs?.only?.length) {
         if (!providerPrefs.only.some((token) => matchesProviderToken(route, token))) return false;
+      }
+      if (providerPrefs?.accountOnly?.length) {
+        if (!providerPrefs.accountOnly.some((token) => matchesProviderToken(route, token))) {
+          return false;
+        }
       }
       if (providerPrefs?.allowFallbacks === false && providerPrefs.order?.length) {
         if (!providerPrefs.order.some((token) => matchesProviderToken(route, token))) return false;

@@ -7,6 +7,9 @@ const abs = (v: bigint) => (v < 0n ? -v : v);
 type SumR = B.StrRow<"i1" | "i2" | "i3" | "i4_dup" | "i5_bounds">;
 type CurR = B.StrRow<"lc" | "ac" | "tu" | "lr" | "ar" | "tr"> & { currency: SettlementCurrency };
 type KRow = B.StrRow<"api_key_id" | "window_key" | "spent_atoms" | "spend_version">;
+type MRow = B.StrRow<
+  "organization_id" | "user_id" | "allocated_atoms" | "spent_atoms" | "allocation_version"
+>;
 
 export async function auditBillingConservation(
   db: SQL,
@@ -23,7 +26,7 @@ export async function auditBillingConservation(
         coalesce((SELECT sum(abs(coalesce(g.s, 0) - coalesce(t.s, 0)))::bigint FROM (SELECT organization_id, coalesce(sum(remaining_atoms), 0)::bigint AS s FROM public.wallet_grants GROUP BY organization_id) g FULL OUTER JOIN (SELECT organization_id, coalesce(sum(grant_delta_atoms), 0)::bigint AS s FROM public.wallet_transactions GROUP BY organization_id) t ON t.organization_id = g.organization_id), 0)::text AS i2,
         (coalesce((SELECT sum(abs(coalesce(sub.remaining_atoms, 0) - coalesce(t.s, 0)))::bigint FROM public.subscriptions sub FULL OUTER JOIN (SELECT subscription_id, coalesce(sum(sub_delta_atoms), 0)::bigint AS s FROM public.wallet_transactions WHERE subscription_id IS NOT NULL GROUP BY subscription_id) t ON t.subscription_id = sub.id), 0) + coalesce((SELECT sum(abs(sub_delta_atoms))::bigint FROM public.wallet_transactions WHERE subscription_id IS NULL AND sub_delta_atoms <> 0), 0))::text AS i3,
         coalesce((SELECT count(*)::bigint FROM (SELECT request_id FROM public.usage_charges GROUP BY request_id HAVING count(*) > 1) d), 0)::text AS i4_dup,
-        ((SELECT count(*) FROM public.wallet_grants WHERE remaining_atoms < 0 OR remaining_atoms > initial_atoms) + (SELECT count(*) FROM public.subscriptions WHERE remaining_atoms < 0 OR remaining_atoms > allowance_atoms) + (SELECT count(*) FROM public.usage_charges WHERE customer_cost_atoms <> sub_deducted_atoms + grant_deducted_atoms + cash_deducted_atoms OR refunded_atoms < 0 OR refunded_atoms > customer_cost_atoms) + (SELECT count(*) FROM public.payment_orders WHERE refunded_credit_atoms < 0 OR refunded_credit_atoms > credit_atoms OR refunded_fiat_cents < 0 OR refunded_fiat_cents > fiat_amount_cents) + (SELECT count(*) FROM public.referral_rewards WHERE clawed_back_atoms < 0 OR clawed_back_atoms > reward_atoms OR referrer_org_id = referee_org_id))::text AS i5_bounds
+        ((SELECT count(*) FROM public.wallet_grants WHERE remaining_atoms < 0 OR remaining_atoms > initial_atoms) + (SELECT count(*) FROM public.subscriptions WHERE remaining_atoms < 0 OR remaining_atoms > allowance_atoms) + (SELECT count(*) FROM public.usage_charges WHERE customer_cost_atoms <> sub_deducted_atoms + grant_deducted_atoms + cash_deducted_atoms OR refunded_atoms < 0 OR refunded_atoms > customer_cost_atoms) + (SELECT count(*) FROM public.payment_orders WHERE refunded_credit_atoms < 0 OR refunded_credit_atoms > credit_atoms OR refunded_fiat_cents < 0 OR refunded_fiat_cents > fiat_amount_cents) + (SELECT count(*) FROM public.referral_rewards WHERE clawed_back_atoms < 0 OR clawed_back_atoms > reward_atoms OR referrer_org_id = referee_org_id) + (SELECT count(*) FROM public.enterprise_member_allocations WHERE allocated_atoms <= 0 OR spent_atoms < 0))::text AS i5_bounds
     `;
     const i4Cur = await tx<CurR[]>`
       WITH cur(currency) AS (SELECT code AS currency FROM public.currencies),
@@ -38,7 +41,10 @@ export async function auditBillingConservation(
     const keys: KRow[] = quotaGuard
       ? await tx`SELECT api_key_id, window_key, spent_atoms::text, spend_version::text FROM public.api_key_spend_buckets ORDER BY api_key_id ASC, window_key ASC`
       : [];
-    return { s: s!, i4Cur, orgs, keys };
+    const members: MRow[] = quotaGuard
+      ? await tx`SELECT organization_id, user_id, allocated_atoms::text, spent_atoms::text, allocation_version::text FROM public.enterprise_member_allocations WHERE revoked_at IS NULL ORDER BY organization_id ASC, user_id ASC`
+      : [];
+    return { s: s!, i4Cur, orgs, keys, members };
   });
 
   const [i1CashDriftAtoms, i2GrantDriftAtoms, i3SubscriptionDriftAtoms] = [
@@ -59,7 +65,8 @@ export async function auditBillingConservation(
     i6RedisDriftAtoms,
     i6RedisReservedAtoms,
     i6KeySpendDriftAtoms,
-  ] = [0n, 0n, 0n, 0n, 0n];
+    i6MemberAllocationDriftAtoms,
+  ] = [0n, 0n, 0n, 0n, 0n, 0n];
   let i6RedisHoldsCount = 0;
   for (const r of pg.i4Cur) {
     const chgDiff = abs(B.toBigInt(r.lc, "lc") + B.toBigInt(r.ac, "ac") - B.toBigInt(r.tu, "tu"));
@@ -113,6 +120,29 @@ export async function auditBillingConservation(
       flag(rKey.spendVersion !== ver, `I6 keyver=${b.api_key_id}:${b.window_key}`);
       flag(rKey.reservedAtoms !== 0n, `I6 keyres=${b.api_key_id}:${b.window_key}`);
     }
+    for (const m of pg.members) {
+      const [allocated, spent, ver] = [
+        B.toBigInt(m.allocated_atoms, "al"),
+        B.toBigInt(m.spent_atoms, "sp"),
+        B.toBigInt(m.allocation_version, "av"),
+      ];
+      const rMem = await quotaGuard.inspectMemberAllocation(m.organization_id, m.user_id);
+      if (!rMem) {
+        if (spent > 0n || ver > 0n) {
+          i6MemberAllocationDriftAtoms += spent > 0n ? spent : 1n;
+          violations.push(`I6 missing member=${m.organization_id}:${m.user_id}`);
+        }
+        continue;
+      }
+      const d = abs(rMem.spentAtoms - spent);
+      i6MemberAllocationDriftAtoms += d;
+      i6RedisReservedAtoms += abs(rMem.reservedAtoms);
+      flag(d > 0n, `I6 member spent=${m.organization_id}:${m.user_id}`);
+      flag(rMem.allocatedAtoms !== allocated, `I6 member alloc=${m.organization_id}:${m.user_id}`);
+      flag(rMem.allocationVersion !== ver, `I6 member ver=${m.organization_id}:${m.user_id}`);
+      flag(rMem.reservedAtoms !== 0n, `I6 member res=${m.organization_id}:${m.user_id}`);
+      flag(rMem.revoked, `I6 member revoked=${m.organization_id}:${m.user_id}`);
+    }
   }
   return {
     ok: violations.length === 0,
@@ -127,6 +157,7 @@ export async function auditBillingConservation(
     i6RedisReservedAtoms,
     i6RedisHoldsCount,
     i6KeySpendDriftAtoms,
+    i6MemberAllocationDriftAtoms,
     violations,
   };
 }

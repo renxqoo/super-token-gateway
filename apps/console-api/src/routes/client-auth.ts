@@ -17,6 +17,7 @@ import {
 } from "../deps.ts";
 import { getClientIp, parseJsonBody, TS_ISO_FMT } from "../http.ts";
 import { registerOAuthRoutes } from "../oauth.ts";
+import { registerAccountSecurityRoutes } from "./auth-account.ts";
 import {
   appendSetCookie,
   clearHostOnlyCookie,
@@ -223,6 +224,12 @@ export function registerClientAuthRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDep
       session: auth.session,
       oauth_accounts: oauthAccounts,
     });
+  });
+
+  registerAccountSecurityRoutes(app, deps, {
+    prefix: "/api/v1",
+    audience: "client",
+    requireAuth: requireClient,
   });
 
   registerOAuthRoutes(app, deps);

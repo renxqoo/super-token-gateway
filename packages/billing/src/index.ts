@@ -8,9 +8,23 @@ export { auditBillingConservation } from "./conservation.ts";
 export {
   admitWithHydration,
   hydrateKeySpend,
+  hydrateMemberAllocation,
   hydrateOrgBalance,
+  readMemberAllocationInTx,
   reconcileQuotaCache,
 } from "./hydration.ts";
+export {
+  batchUpsertMemberAllocations,
+  revokeMemberAllocation,
+  updateMemberAllocation,
+  upsertMemberAllocation,
+  type BatchMemberAllocationItemInput,
+  type BatchUpsertMemberAllocationsInput,
+  type MemberAllocationRecord,
+  type RevokeMemberAllocationInput,
+  type UpdateMemberAllocationInput,
+  type UpsertMemberAllocationInput,
+} from "./member-allocations.ts";
 export {
   BILLING_LUA_SCRIPTS,
   type BillingLuaScriptDef,
@@ -37,9 +51,11 @@ export {
   type GrantCreditInput,
   type HoldLease,
   type HydratedKeySpend,
+  type HydratedMemberAllocation,
   type HydratedOrgBalance,
   type QuotaGuard,
   type QuotaKeySpendState,
+  type QuotaMemberAllocationState,
   type QuotaOrgState,
   type RefundOrChargebackOrderInput,
   type RefundUsageChargeInput,
@@ -59,6 +75,11 @@ export {
   type SyncSettleRequest,
   type SyncSettleResult,
 } from "./types.ts";
+export {
+  runUsageMonitorEvaluation,
+  type UsageMonitorJobOptions,
+  type UsageMonitorJobSummary,
+} from "./usage-monitor.ts";
 export {
   activateOrResetSubscription,
   adminAdjustWallet,

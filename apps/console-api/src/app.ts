@@ -24,9 +24,12 @@ import { registerAdminOpsRoutes } from "./routes/admin-ops.ts";
 import { registerAdminPricingRuleRoutes } from "./routes/admin-pricing-rules.ts";
 import { registerAdminPricingRoutes } from "./routes/admin-pricing.ts";
 import { registerAdminQuickstartRoutes } from "./routes/admin-quickstart.ts";
+import { registerAdminUsageMonitorRoutes } from "./routes/admin-usage-monitor.ts";
+import { registerClientAlertRoutes } from "./routes/client-alerts.ts";
 import { registerClientAuthRoutes } from "./routes/client-auth.ts";
 import { registerClientBillingRoutes } from "./routes/client-billing.ts";
 import { registerClientCommerceRoutes } from "./routes/client-commerce.ts";
+import { registerClientEnterpriseRoutes } from "./routes/client-enterprise.ts";
 import { registerClientObservabilityRoutes } from "./routes/client-observability.ts";
 import { registerClientOrgRoutes } from "./routes/client-orgs.ts";
 import {
@@ -91,6 +94,8 @@ export function createConsoleApps(options: CreateConsoleAppsOptions): ConsoleApp
   registerClientAuthRoutes(clientApp, deps);
   registerClientCurrencyRoutes(clientApp, deps);
   registerClientOrgRoutes(clientApp, deps);
+  registerClientEnterpriseRoutes(clientApp, deps);
+  registerClientAlertRoutes(clientApp, deps);
   registerClientBillingRoutes(clientApp, deps);
   registerClientObservabilityRoutes(clientApp, deps);
   registerClientCommerceRoutes(clientApp, deps);
@@ -133,6 +138,7 @@ export function createConsoleApps(options: CreateConsoleAppsOptions): ConsoleApp
   registerAdminObservabilityRoutes(adminApp, deps);
   registerAdminApiKeyRoutes(adminApp, deps);
   registerAdminAnalyticsRoutes(adminApp, deps);
+  registerAdminUsageMonitorRoutes(adminApp, deps);
   registerAdminOpsRoutes(adminApp, deps);
   registerAdminPlaygroundRoutes(adminApp, deps);
   adminApp.notFound((c) =>

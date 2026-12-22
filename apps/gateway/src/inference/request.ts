@@ -193,6 +193,7 @@ export async function decodeInferenceRequest(
     rawBody,
     snapshot.modelsByPublicId,
     deps.config.defaultRoutingStrategy,
+    snapshot.routingPrefsByOrgId.get(apiKey.organizationId),
   );
   const model = snapshot.modelsByPublicId.get(routing.primaryModel);
   if (!model) {

@@ -108,10 +108,14 @@ const allowedModelsSchema = z
   .max(200)
   .refine((models) => new Set(models).size === models.length, "allowed_models must be distinct");
 
+const apiKeyTagsSchema = z.array(z.string().trim().min(1).max(64)).max(32);
+
 export const createApiKeyInputSchema = z
   .object({
     name: z.string().trim().min(1).max(120),
+    member_user_id: z.uuid().nullable().optional(),
     allowed_models: allowedModelsSchema.nullable().optional(),
+    tags: apiKeyTagsSchema.optional(),
     rpm_limit: z.number().int().min(1).max(1_000_000).nullable().optional(),
     tpm_limit: z.number().int().min(1).max(9_007_199_254_740_991).nullable().optional(),
     max_concurrency: z.number().int().min(1).max(100_000).nullable().optional(),
@@ -139,7 +143,9 @@ export type CreateApiKeyInput = z.infer<typeof createApiKeyInputSchema>;
 export const updateApiKeyInputSchema = z
   .object({
     name: z.string().trim().min(1).max(120).optional(),
+    member_user_id: z.uuid().nullable().optional(),
     allowed_models: allowedModelsSchema.nullable().optional(),
+    tags: apiKeyTagsSchema.optional(),
     rpm_limit: z.number().int().min(1).max(1_000_000).nullable().optional(),
     tpm_limit: z.number().int().min(1).max(9_007_199_254_740_991).nullable().optional(),
     max_concurrency: z.number().int().min(1).max(100_000).nullable().optional(),
@@ -170,9 +176,11 @@ export const apiKeySchema = z
     id: z.uuid(),
     organization_id: z.uuid(),
     created_by_user_id: z.uuid().nullable(),
+    member_user_id: z.uuid().nullable(),
     name: z.string().min(1).max(120),
     key_prefix: z.string().min(1).max(32),
     allowed_models: z.array(z.string()).nullable(),
+    tags: z.array(z.string().max(64)),
     rpm_limit: z.number().int().min(1).nullable(),
     tpm_limit: z.number().int().min(1).nullable(),
     max_concurrency: z.number().int().min(1).nullable(),

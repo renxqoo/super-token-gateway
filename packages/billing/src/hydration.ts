@@ -20,6 +20,16 @@ type KeyR = {
 type BuckR = B.StrRow<"api_key_id" | "window_key" | "spent_atoms" | "spend_version"> & {
   currency: SettlementCurrency;
 };
+type MemberAllocR = B.StrRow<
+  | "organization_id"
+  | "user_id"
+  | "allocated_atoms"
+  | "spent_atoms"
+  | "allocation_version"
+  | "expires_at_ms"
+> & {
+  currency: SettlementCurrency;
+};
 
 function mapOrgRow(r: OrgR): B.HydratedOrgBalance {
   const [cashAtoms, grantAtoms, subscriptionAtoms] = [
@@ -100,14 +110,82 @@ export async function hydrateKeySpend(
   };
 }
 
+export async function readMemberAllocationInTx(
+  tx: SQL,
+  orgId: string,
+  userId: string,
+): Promise<B.HydratedMemberAllocation> {
+  const [active]: MemberAllocR[] = await tx`
+    SELECT
+      organization_id,
+      user_id,
+      currency,
+      allocated_atoms::text,
+      spent_atoms::text,
+      allocation_version::text,
+      CASE
+        WHEN expires_at IS NULL THEN '0'
+        ELSE CEIL(EXTRACT(EPOCH FROM expires_at) * 1000)::bigint::text
+      END AS expires_at_ms
+    FROM public.enterprise_member_allocations
+    WHERE organization_id = ${orgId}::uuid
+      AND user_id = ${userId}::uuid
+      AND revoked_at IS NULL
+    LIMIT 1
+  `;
+  if (active) {
+    const snap: B.HydratedMemberAllocation = {
+      organizationId: active.organization_id,
+      userId: active.user_id,
+      currency: active.currency,
+      allocatedAtoms: B.toBigInt(active.allocated_atoms, "al"),
+      spentAtoms: B.toBigInt(active.spent_atoms, "sp"),
+      allocationVersion: B.toBigInt(active.allocation_version, "av"),
+      expiresAtMs: B.toNum(active.expires_at_ms, "exp"),
+      revoked: false,
+    };
+    B.assertMemberAllocation(snap);
+    return snap;
+  }
+  const [fallback]: { currency: SettlementCurrency; max_ver: string }[] = await tx`
+    SELECT
+      o.settlement_currency AS currency,
+      coalesce(
+        (
+          SELECT max(a.allocation_version)
+          FROM public.enterprise_member_allocations a
+          WHERE a.organization_id = o.id AND a.user_id = ${userId}::uuid
+        ),
+        0
+      )::text AS max_ver
+    FROM public.organizations o
+    WHERE o.id = ${orgId}::uuid
+  `;
+  return {
+    organizationId: orgId,
+    userId,
+    currency: fallback?.currency ?? "USD",
+    allocatedAtoms: 0n,
+    spentAtoms: 0n,
+    allocationVersion: fallback ? B.toBigInt(fallback.max_ver, "av") : 0n,
+    expiresAtMs: 0,
+    revoked: true,
+  };
+}
+
+export const hydrateMemberAllocation = (db: SQL, orgId: string, userId: string) =>
+  db.begin("isolation level repeatable read read only", (tx) =>
+    readMemberAllocationInTx(tx, orgId, userId),
+  );
+
 export async function admitWithHydration(
   db: SQL,
   qg: B.QuotaGuard,
   req: B.ReserveRequest,
 ): Promise<B.ReserveResult> {
-  for (let attempt = 0; attempt <= 3; attempt++) {
+  for (let attempt = 0; attempt <= 4; attempt++) {
     const res = await qg.reserve(req);
-    if (res.status === "OK" || res.status === "REJECT" || attempt === 3) return res;
+    if (res.status === "OK" || res.status === "REJECT" || attempt === 4) return res;
     if (res.status === "KEY_CACHE_MISS") {
       if (!req.apiKeyId) throw new B.BillingError("INVALID_ARGUMENT", "apiKeyId required");
       await qg.hydrateKey(
@@ -116,7 +194,15 @@ export async function admitWithHydration(
       );
       continue;
     }
-    const orgP = hydrateOrgBalance(db, req.organizationId, res.nowMs).then((s) => qg.hydrateOrg(s));
+    if (res.status === "MEMBER_CACHE_MISS") {
+      await qg.hydrateMemberAllocation(
+        await hydrateMemberAllocation(db, req.organizationId, res.memberUserId),
+      );
+      continue;
+    }
+    const tasks: Promise<unknown>[] = [
+      hydrateOrgBalance(db, req.organizationId, res.nowMs).then((s) => qg.hydrateOrg(s)),
+    ];
     if (
       res.status === "CACHE_MISS" &&
       req.apiKeyId &&
@@ -125,11 +211,16 @@ export async function admitWithHydration(
     ) {
       const win = req.spendLimitWindow ?? "LIFETIME";
       const wk = req.windowKey ?? B.computeSpendWindowKey(win, res.nowMs);
-      await Promise.all([
-        orgP,
-        hydrateKeySpend(db, req.apiKeyId, wk).then((s) => qg.hydrateKey(s, win)),
-      ]);
-    } else await orgP;
+      tasks.push(hydrateKeySpend(db, req.apiKeyId, wk).then((s) => qg.hydrateKey(s, win)));
+    }
+    if (res.status === "CACHE_MISS" && req.memberUserId) {
+      tasks.push(
+        hydrateMemberAllocation(db, req.organizationId, req.memberUserId).then((s) =>
+          qg.hydrateMemberAllocation(s),
+        ),
+      );
+    }
+    await Promise.all(tasks);
   }
   throw new B.BillingError("QUOTA_HYDRATION_FAILED", "Exceeded hydration retries", 503);
 }
@@ -155,23 +246,53 @@ async function runChunked<T>(items: readonly T[], fn: (item: T) => Promise<unkno
 }
 
 export async function reconcileQuotaCache(db: SQL, qg: B.QuotaGuard) {
-  const { orgs, keys } = await db.begin("isolation level repeatable read read only", async (tx) => {
-    const orgs = await readOrgBalancesInTx(tx);
-    const bRows: BuckR[] =
-      await tx`SELECT api_key_id, window_key, currency, spent_atoms::text, spend_version::text FROM public.api_key_spend_buckets WHERE window_key = 'LIFETIME' OR (window_key ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$' AND window_key >= to_char((now() AT TIME ZONE 'UTC')::date - 2, 'YYYY-MM-DD')) OR (window_key ~ '^[0-9]{4}-[0-9]{2}$' AND window_key >= to_char(now() AT TIME ZONE 'UTC' - INTERVAL '48 hours', 'YYYY-MM')) ORDER BY api_key_id ASC, window_key ASC`;
-    return {
-      orgs,
-      keys: bRows.map((b) => ({
-        apiKeyId: b.api_key_id,
-        windowKey: b.window_key,
-        currency: b.currency,
-        spentAtoms: B.toBigInt(b.spent_atoms, "s"),
-        spendVersion: B.toBigInt(b.spend_version, "v"),
-      })),
-    };
-  });
+  const { orgs, keys, members } = await db.begin(
+    "isolation level repeatable read read only",
+    async (tx) => {
+      const orgs = await readOrgBalancesInTx(tx);
+      const bRows: BuckR[] =
+        await tx`SELECT api_key_id, window_key, currency, spent_atoms::text, spend_version::text FROM public.api_key_spend_buckets WHERE window_key = 'LIFETIME' OR (window_key ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$' AND window_key >= to_char((now() AT TIME ZONE 'UTC')::date - 2, 'YYYY-MM-DD')) OR (window_key ~ '^[0-9]{4}-[0-9]{2}$' AND window_key >= to_char(now() AT TIME ZONE 'UTC' - INTERVAL '48 hours', 'YYYY-MM')) ORDER BY api_key_id ASC, window_key ASC`;
+      const mRows: MemberAllocR[] = await tx`
+        SELECT
+          organization_id,
+          user_id,
+          currency,
+          allocated_atoms::text,
+          spent_atoms::text,
+          allocation_version::text,
+          CASE
+            WHEN expires_at IS NULL THEN '0'
+            ELSE CEIL(EXTRACT(EPOCH FROM expires_at) * 1000)::bigint::text
+          END AS expires_at_ms
+        FROM public.enterprise_member_allocations
+        WHERE revoked_at IS NULL
+        ORDER BY organization_id ASC, user_id ASC
+      `;
+      return {
+        orgs,
+        keys: bRows.map((b) => ({
+          apiKeyId: b.api_key_id,
+          windowKey: b.window_key,
+          currency: b.currency,
+          spentAtoms: B.toBigInt(b.spent_atoms, "s"),
+          spendVersion: B.toBigInt(b.spend_version, "v"),
+        })),
+        members: mRows.map((m) => ({
+          organizationId: m.organization_id,
+          userId: m.user_id,
+          currency: m.currency,
+          allocatedAtoms: B.toBigInt(m.allocated_atoms, "al"),
+          spentAtoms: B.toBigInt(m.spent_atoms, "sp"),
+          allocationVersion: B.toBigInt(m.allocation_version, "av"),
+          expiresAtMs: B.toNum(m.expires_at_ms, "exp"),
+          revoked: false,
+        })),
+      };
+    },
+  );
   return {
     orgsSynced: await runChunked(orgs, (s) => qg.syncBalance(s)),
     keyBucketsSynced: await runChunked(keys, (b) => qg.hydrateKey(b)),
+    memberAllocationsSynced: await runChunked(members, (m) => qg.syncMemberAllocation(m)),
   };
 }

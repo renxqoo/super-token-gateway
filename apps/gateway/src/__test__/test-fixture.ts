@@ -198,6 +198,7 @@ export function makeGatewayUnitFixture(opts: {
     modelsById: new Map([[model.id, model]]),
     channelsById,
     routesByModelId: new Map([[model.id, routes]]),
+    routingPrefsByOrgId: new Map(),
     pricingPlan,
     currencyDecimals: DEFAULT_CURRENCY_DECIMALS,
     pricingMetaByModelId: new Map([[model.id, pricingMeta]]),

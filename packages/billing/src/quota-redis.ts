@@ -106,12 +106,22 @@ export function createRedisQuotaGuard(
     `${Math.trunc(b.nextExpiryMs)}`,
   ];
 
+  const memberArgs = (m: B.HydratedMemberAllocation) => [
+    `${m.allocatedAtoms}`,
+    `${m.spentAtoms}`,
+    `${m.allocationVersion}`,
+    `${Math.trunc(m.expiresAtMs)}`,
+    m.revoked ? "1" : "0",
+  ];
+
   function syncSettleCall(req: B.SyncSettleRequest): Promise<unknown> {
     B.assertNoPipe(req.organizationId, "organizationId");
     B.assertNoPipe(req.requestId, "requestId");
     B.assertLuaSafeAtoms(req.orgBalance.exactAvailAtoms, "exactAvailAtoms");
     const ks = req.keySpend ?? null;
     if (ks) B.assertKeySpend(ks);
+    const ma = req.memberAllocation ?? null;
+    if (ma) B.assertMemberAllocation(ma);
     const ka = ks
       ? [
           ks.apiKeyId,
@@ -121,21 +131,25 @@ export function createRedisQuotaGuard(
           `${B.resolveWindowExpireSec(ks.windowKey, req.keySpendWindow)}`,
         ]
       : ["", "", "0", "-1", "0"];
+    const mArgs = ma ? [ma.userId, ...memberArgs(ma)] : ["", "0", "0", "-1", "0", "0"];
     return runLua("SYNC_SETTLE", orgK(req.organizationId), [
       p,
       req.organizationId,
       req.requestId,
       ...orgArgs(req.orgBalance),
       ...ka,
+      ...mArgs,
     ]);
   }
-  const parseSync = (raw: unknown): B.SyncSettleResult => {
+  const parseSync = (raw: unknown, hasMember: boolean): B.SyncSettleResult => {
     const a = Array.isArray(raw) ? raw : [];
-    return {
+    const base: B.SyncSettleResult = {
       released: B.toNum(a[0] ?? 0, "r") === 1,
       orgUpdated: B.toNum(a[1] ?? 0, "o") === 1,
       keyUpdated: B.toNum(a[2] ?? 0, "k") === 1,
     };
+    if (hasMember) base.memberUpdated = B.toNum(a[3] ?? 0, "m") === 1;
+    return base;
   };
 
   const syncBalance = (s: B.HydratedOrgBalance) => {
@@ -165,6 +179,7 @@ export function createRedisQuotaGuard(
         n.explicitWindowKey ? n.windowKey : "",
         n.explicitWindowKey ? n.winExpSec : 0,
         n.spendWindow ?? "",
+        n.memberUserId,
       ].map(String);
       const reply = await runLua("RESERVE", keys, args);
       if (!Array.isArray(reply) || reply.length < 4)
@@ -177,6 +192,7 @@ export function createRedisQuotaGuard(
       }
       if (st === "CACHE_MISS" || st === "STALE_EXPIRY") return { status: st, nowMs, configEpoch };
       if (st === "KEY_CACHE_MISS") return { status: st, windowKey: det, nowMs, configEpoch };
+      if (st === "MEMBER_CACHE_MISS") return { status: st, memberUserId: det, nowMs, configEpoch };
       return { status: "REJECT", reason: det as B.ReserveRejectReason, nowMs, configEpoch };
     },
     renewHold: (orgId, reqId, ttlMs = defTtl) =>
@@ -186,14 +202,14 @@ export function createRedisQuotaGuard(
         [reqId, `${Math.trunc(ttlMs)}`],
       ),
     releaseHold: (orgId, reqId) => luaFlag("RELEASE_HOLD", orgK(orgId), [p, orgId, reqId]),
-    syncSettle: async (req) => parseSync(await syncSettleCall(req)),
+    syncSettle: async (req) => parseSync(await syncSettleCall(req), Boolean(req.memberAllocation)),
     async syncSettleBatch(reqs) {
       if (!reqs.length) return [];
       const settled = await Promise.allSettled(
         reqs.map((r) =>
           Promise.resolve()
             .then(() => syncSettleCall(r))
-            .then(parseSync),
+            .then((raw) => parseSync(raw, Boolean(r.memberAllocation))),
         ),
       );
       const failed = settled.find((r): r is PromiseRejectedResult => r.status === "rejected");
@@ -208,6 +224,22 @@ export function createRedisQuotaGuard(
         "HYDRATE_KEY_IF_NEWER",
         [`${p}:quota:key:${s.apiKeyId}:${s.windowKey}`],
         [`${s.spentAtoms}`, `${s.spendVersion}`, `${B.resolveWindowExpireSec(s.windowKey, win)}`],
+      );
+    },
+    hydrateMemberAllocation: (s: B.HydratedMemberAllocation) => {
+      B.assertMemberAllocation(s);
+      return luaFlag(
+        "HYDRATE_MEMBER_IF_NEWER",
+        [`${p}:quota:member:${s.organizationId}:${s.userId}`],
+        memberArgs(s),
+      );
+    },
+    syncMemberAllocation: (s: B.HydratedMemberAllocation) => {
+      B.assertMemberAllocation(s);
+      return luaFlag(
+        "SYNC_MEMBER_ALLOCATION",
+        [`${p}:quota:member:${s.organizationId}:${s.userId}`],
+        memberArgs(s),
       );
     },
     heartbeat: async (gwId, ttlSec = B.DEFAULT_GATEWAY_HEARTBEAT_TTL_SEC) => {
@@ -279,6 +311,22 @@ export function createRedisQuotaGuard(
         spentAtoms: bi("spent_atoms"),
         reservedAtoms: bi("reserved_atoms"),
         spendVersion: bi("spend_version"),
+      };
+    },
+    async inspectMemberAllocation(orgId, userId) {
+      const f = asMap(await send("HGETALL", [`${p}:quota:member:${orgId}:${userId}`]));
+      if (!Object.keys(f).length) return null;
+      const bi = (k: string) => B.toBigInt(f[k] ?? "0", k);
+      const nm = (k: string) => B.toNum(f[k] ?? "0", k);
+      return {
+        organizationId: orgId,
+        userId,
+        allocatedAtoms: bi("allocated_atoms"),
+        spentAtoms: bi("spent_atoms"),
+        reservedAtoms: bi("reserved_atoms"),
+        allocationVersion: bi("allocation_version"),
+        expiresAtMs: nm("expires_at_ms"),
+        revoked: f.revoked === "1",
       };
     },
     listActiveHoldOrgs: async () => {

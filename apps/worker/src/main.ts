@@ -22,6 +22,8 @@ const runner = createWorkerRunner({
   billingMaintenanceIntervalMs: config.billingMaintenanceIntervalMs,
   channelHealthIntervalMs: config.channelHealthIntervalMs,
   asyncTasksIntervalMs: config.asyncTasksIntervalMs,
+  alertsIntervalMs: config.alertsIntervalMs,
+  usageMonitorIntervalMs: config.usageMonitorIntervalMs,
   requestLogRetentionDays: config.requestLogRetentionDays,
   pricingSyncIntervalMs: config.pricingSyncIntervalMs,
   pricingSyncSource: config.pricingSyncSource,
@@ -29,6 +31,8 @@ const runner = createWorkerRunner({
   pricingSyncMarkupBps: config.pricingSyncMarkupBps,
   partitionRunwayTargetMonths: config.partitionRunwayTargetMonths,
   alertWebhookUrl: config.alertWebhookUrl,
+  alertSigningSecret: config.alertSigningSecret,
+  allowPrivateWebhooks: config.allowPrivateWebhooks,
   allowPrivateUpstream: config.allowPrivateUpstream,
   privateUpstreamCidrs: config.privateUpstreamCidrs,
 });

@@ -313,13 +313,23 @@ export function registerPublicMetadataRoutes(app: Hono, deps: GatewayDeps): void
               return (rem > 0n ? rem : 0n).toString();
             })()
           : null;
+      let memberReservedAtoms = 0n;
+      if (apiKey.memberUserId) {
+        const memState = await quotaGuard
+          .inspectMemberAllocation(apiKey.organizationId, apiKey.memberUserId)
+          .catch(() => null);
+        if (memState) memberReservedAtoms = memState.reservedAtoms;
+      }
       const memberRemainingAtoms =
         row?.member_allocated_atoms !== null &&
         row?.member_allocated_atoms !== undefined &&
         row?.member_spent_atoms !== null &&
         row?.member_spent_atoms !== undefined
           ? (() => {
-              const rem = BigInt(row.member_allocated_atoms) - BigInt(row.member_spent_atoms);
+              const rem =
+                BigInt(row.member_allocated_atoms) -
+                BigInt(row.member_spent_atoms) -
+                memberReservedAtoms;
               return (rem > 0n ? rem : 0n).toString();
             })()
           : null;

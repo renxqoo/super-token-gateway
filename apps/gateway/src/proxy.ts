@@ -181,7 +181,7 @@ export async function proxyInferenceRequest(input: ProxyInferenceInput): Promise
     }
 
     if (candidates.length === 0) {
-      if (decoded.routing.providerPrefs !== undefined) {
+      if (decoded.routing.hasRequestProviderPrefs === true) {
         let hasHealthyIgnoringPrefs = false;
         for (const rawCandidateModel of modelQueue) {
           const resolved = resolveModelSuffix(rawCandidateModel, snapshot.modelsByPublicId);
@@ -360,6 +360,7 @@ export async function proxyCountTokensRequest(input: {
       decoded.clientBody,
       snapshot.modelsByPublicId,
       deps.config.defaultRoutingStrategy,
+      snapshot.routingPrefsByOrgId.get(apiKey.organizationId),
     );
     const model = snapshot.modelsByPublicId.get(routing.primaryModel);
     if (!model) {

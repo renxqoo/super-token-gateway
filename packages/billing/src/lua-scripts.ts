@@ -1,15 +1,23 @@
 const LUA_COMMON = `local function fmt(n) return n == 0 and '0' or string.format('%.0f', n) end
 local function now_ms() local t = redis.call('TIME'); return tonumber(t[1]) * 1000 + math.floor(tonumber(t[2]) / 1000) end
 local function decr_h(k, f, d) if redis.call('EXISTS', k) == 0 then return end; local v = tonumber(redis.call('HGET', k, f) or '0') - d; redis.call('HSET', k, f, fmt(v < 0 and 0 or v)) end
-local function rel_meta(p, ok, m)
-  local a, k, w = string.match(m, '^([^|]*)|([^|]*)|([^|]*)|[^|]*|[^|]*$'); if not a then return '', '' end
+local function parse_meta(m)
+  local a, k, w, gw, ts, mu = string.match(m, '^([^|]*)|([^|]*)|([^|]*)|([^|]*)|([^|]*)|([^|]*)$')
+  if a then return a, k, w, gw, ts, mu end
+  a, k, w, gw, ts = string.match(m, '^([^|]*)|([^|]*)|([^|]*)|([^|]*)|([^|]*)$')
+  if a then return a, k, w, gw, ts, '' end
+  return nil
+end
+local function rel_meta(p, ok, oid, m)
+  local a, k, w, _, _, mu = parse_meta(m); if not a then return '', '', '' end
   local n = tonumber(a) or 0; decr_h(ok, 'reserved_atoms', n); decr_h(ok, 'inflight', 1)
   if k ~= '' then
     local ck = p .. ':conc:key:' .. k; local c = tonumber(redis.call('GET', ck) or '0') - 1
     if c <= 0 then redis.call('DEL', ck) else redis.call('SET', ck, fmt(c)) end
     if w ~= '' then decr_h(p .. ':quota:key:' .. k .. ':' .. w, 'reserved_atoms', n) end
   end
-  return k, w
+  if mu ~= '' then decr_h(p .. ':quota:member:' .. oid .. ':' .. mu, 'reserved_atoms', n) end
+  return k, w, mu
 end
 local function upd_org(ok, av, ver, asof, frz, nexp)
   if redis.call('EXISTS', ok) == 0 then redis.call('HSET', ok, 'avail_atoms', av, 'reserved_atoms', '0', 'balance_version', fmt(ver), 'hydrated_as_of_ms', fmt(asof), 'frozen_debt', frz, 'next_expiry_ms', nexp, 'inflight', '0'); return 1 end
@@ -21,6 +29,11 @@ end
 local function upd_key(kk, sp, ver, exp)
   if redis.call('EXISTS', kk) == 0 then redis.call('HSET', kk, 'spent_atoms', sp, 'reserved_atoms', '0', 'spend_version', fmt(ver)); if exp > 0 then redis.call('EXPIREAT', kk, exp) end; return 1 end
   if ver > tonumber(redis.call('HGET', kk, 'spend_version') or '-1') then redis.call('HSET', kk, 'spent_atoms', sp, 'spend_version', fmt(ver)); if exp > 0 then redis.call('EXPIREAT', kk, exp) end; return 1 end
+  return 0
+end
+local function upd_member(mk, al, sp, ver, exp, rev)
+  if redis.call('EXISTS', mk) == 0 then redis.call('HSET', mk, 'allocated_atoms', al, 'spent_atoms', sp, 'reserved_atoms', '0', 'allocation_version', fmt(ver), 'expires_at_ms', exp, 'revoked', rev); return 1 end
+  if ver > tonumber(redis.call('HGET', mk, 'allocation_version') or '-1') then redis.call('HSET', mk, 'allocated_atoms', al, 'spent_atoms', sp, 'allocation_version', fmt(ver), 'expires_at_ms', exp, 'revoked', rev); return 1 end
   return 0
 end`;
 
@@ -39,11 +52,11 @@ local function ymd_days(y, m, d)
 end
 local ok, hmk, hek, aok, ek, rk = KEYS[1], KEYS[2], KEYS[3], KEYS[4], KEYS[5], KEYS[6]
 local p, oid, rid, kid, gw = ARGV[1], ARGV[2], ARGV[3], ARGV[4], ARGV[5]
-local mest, mbal, ttl, omc, kmc, rpm, tpm, tok, ksl, wk, wexp, wm = tonumber(ARGV[6]), tonumber(ARGV[7]), tonumber(ARGV[8]), tonumber(ARGV[9]), tonumber(ARGV[10]), tonumber(ARGV[11]), tonumber(ARGV[12]), tonumber(ARGV[13]), tonumber(ARGV[14]), ARGV[15], tonumber(ARGV[16]), ARGV[17] or ''
+local mest, mbal, ttl, omc, kmc, rpm, tpm, tok, ksl, wk, wexp, wm, mu = tonumber(ARGV[6]), tonumber(ARGV[7]), tonumber(ARGV[8]), tonumber(ARGV[9]), tonumber(ARGV[10]), tonumber(ARGV[11]), tonumber(ARGV[12]), tonumber(ARGV[13]), tonumber(ARGV[14]), ARGV[15], tonumber(ARGV[16]), ARGV[17] or '', ARGV[18] or ''
 local now, ep = now_ms(), tonumber(redis.call('GET', ek) or '0')
 if rk ~= '' and redis.call('EXISTS', rk) == 1 then return {'REJECT', 'KEY_REVOKED', fmt(now), fmt(ep), '0'} end
 local ex = redis.call('ZRANGEBYSCORE', hek, '-inf', now, 'LIMIT', 0, 64)
-for i = 1, #ex do local m = redis.call('HGET', hmk, ex[i]); redis.call('ZREM', hek, ex[i]); if m and redis.call('HDEL', hmk, ex[i]) == 1 then rel_meta(p, ok, m) end end
+for i = 1, #ex do local m = redis.call('HGET', hmk, ex[i]); redis.call('ZREM', hek, ex[i]); if m and redis.call('HDEL', hmk, ex[i]) == 1 then rel_meta(p, ok, oid, m) end end
 if #ex > 0 and redis.call('HLEN', hmk) == 0 then redis.call('SREM', aok, oid) end
 if redis.call('EXISTS', ok) == 0 then return {'CACHE_MISS', '', fmt(now), fmt(ep), '0'} end
 local f = redis.call('HMGET', ok, 'avail_atoms', 'reserved_atoms', 'balance_version', 'frozen_debt', 'next_expiry_ms', 'inflight')
@@ -77,11 +90,20 @@ if ksl >= 0 and kid ~= '' then
   if tonumber(kf[1] or '0') + tonumber(kf[2] or '0') + mest > ksl then return {'REJECT', 'KEY_SPEND_LIMIT_EXCEEDED', fmt(now), fmt(ep), fmt(ver)} end
   mwk = wk
 end
-redis.call('HSET', hmk, rid, fmt(mest) .. '|' .. kid .. '|' .. mwk .. '|' .. gw .. '|' .. fmt(now))
+local mqk = ''
+if mu ~= '' then
+  mqk = p .. ':quota:member:' .. oid .. ':' .. mu
+  if redis.call('EXISTS', mqk) == 0 then return {'MEMBER_CACHE_MISS', mu, fmt(now), fmt(ep), fmt(ver)} end
+  local mf = redis.call('HMGET', mqk, 'allocated_atoms', 'spent_atoms', 'reserved_atoms', 'expires_at_ms', 'revoked')
+  local mal, msp, mres, mexp, mrev = tonumber(mf[1] or '0'), tonumber(mf[2] or '0'), tonumber(mf[3] or '0'), tonumber(mf[4] or '0'), tonumber(mf[5] or '0')
+  if mrev == 1 or (mexp > 0 and now >= mexp) or (mal - msp - mres) < mest then return {'REJECT', 'MEMBER_ALLOCATION_EXCEEDED', fmt(now), fmt(ep), fmt(ver)} end
+end
+redis.call('HSET', hmk, rid, fmt(mest) .. '|' .. kid .. '|' .. mwk .. '|' .. gw .. '|' .. fmt(now) .. '|' .. mu)
 redis.call('ZADD', hek, now + ttl, rid); redis.call('SADD', aok, oid)
 redis.call('HINCRBY', ok, 'reserved_atoms', fmt(mest)); redis.call('HINCRBY', ok, 'inflight', 1)
 if kid ~= '' then redis.call('INCR', kck) end
 if kqk ~= '' then redis.call('HINCRBY', kqk, 'reserved_atoms', fmt(mest)); if wexp > 0 then redis.call('EXPIREAT', kqk, wexp) end end
+if mqk ~= '' then redis.call('HINCRBY', mqk, 'reserved_atoms', fmt(mest)) end
 if crk ~= '' then redis.call('INCRBY', crk, 1); redis.call('EXPIRE', crk, 125) end
 if ctk ~= '' then redis.call('INCRBY', ctk, fmt(tok)); redis.call('EXPIRE', ctk, 125) end
 return {'OK', mwk, fmt(now), fmt(ep), fmt(ver)}`;
@@ -93,23 +115,25 @@ return 0`;
 const RELEASE_HOLD_SCRIPT = `${LUA_COMMON}
 local ok, hmk, hek, aok = KEYS[1], KEYS[2], KEYS[3], KEYS[4]
 local m, rel = redis.call('HGET', hmk, ARGV[3]), 0; redis.call('ZREM', hek, ARGV[3])
-if m and redis.call('HDEL', hmk, ARGV[3]) == 1 then rel_meta(ARGV[1], ok, m); rel = 1 end
+if m and redis.call('HDEL', hmk, ARGV[3]) == 1 then rel_meta(ARGV[1], ok, ARGV[2], m); rel = 1 end
 if redis.call('HLEN', hmk) == 0 then redis.call('SREM', aok, ARGV[2]) end
 return rel`;
 
 const SYNC_SETTLE_SCRIPT = `${LUA_COMMON}
 local ok, hmk, hek, aok = KEYS[1], KEYS[2], KEYS[3], KEYS[4]
 local p, oid, rid = ARGV[1], ARGV[2], ARGV[3]
-local rel, mkid, mwk = 0, '', ''
+local rel, mkid, mwk, mmu = 0, '', '', ''
 if rid ~= '' then
   local m = redis.call('HGET', hmk, rid); redis.call('ZREM', hek, rid)
-  if m and redis.call('HDEL', hmk, rid) == 1 then mkid, mwk = rel_meta(p, ok, m); rel = 1 end
+  if m and redis.call('HDEL', hmk, rid) == 1 then mkid, mwk, mmu = rel_meta(p, ok, oid, m); rel = 1 end
   if redis.call('HLEN', hmk) == 0 then redis.call('SREM', aok, oid) end
 end
 local ou = upd_org(ok, ARGV[4], tonumber(ARGV[5]), tonumber(ARGV[6]), ARGV[7], ARGV[8])
 local ku, uk, uw, kver = 0, (ARGV[9] ~= '' and ARGV[9] or mkid), (ARGV[10] ~= '' and ARGV[10] or mwk), tonumber(ARGV[12])
 if uk ~= '' and uw ~= '' and kver >= 0 then ku = upd_key(p .. ':quota:key:' .. uk .. ':' .. uw, ARGV[11], kver, tonumber(ARGV[13])) end
-return {rel, ou, ku}`;
+local mu_upd, umu, mver = 0, ((ARGV[14] and ARGV[14] ~= '') and ARGV[14] or mmu), tonumber(ARGV[17] or '-1')
+if umu ~= '' and mver >= 0 then mu_upd = upd_member(p .. ':quota:member:' .. oid .. ':' .. umu, ARGV[15], ARGV[16], mver, ARGV[18], ARGV[19]) end
+return {rel, ou, ku, mu_upd}`;
 
 const HYDRATE_IF_NEWER_SCRIPT = `${LUA_COMMON}
 return upd_org(KEYS[1], ARGV[1], tonumber(ARGV[2]), tonumber(ARGV[3]), ARGV[4], ARGV[5])`;
@@ -117,19 +141,25 @@ return upd_org(KEYS[1], ARGV[1], tonumber(ARGV[2]), tonumber(ARGV[3]), ARGV[4], 
 const HYDRATE_KEY_IF_NEWER_SCRIPT = `${LUA_COMMON}
 return upd_key(KEYS[1], ARGV[1], tonumber(ARGV[2]), tonumber(ARGV[3]))`;
 
+const HYDRATE_MEMBER_IF_NEWER_SCRIPT = `${LUA_COMMON}
+return upd_member(KEYS[1], ARGV[1], ARGV[2], tonumber(ARGV[3]), ARGV[4], ARGV[5])`;
+
+const SYNC_MEMBER_ALLOCATION_SCRIPT = `${LUA_COMMON}
+return upd_member(KEYS[1], ARGV[1], ARGV[2], tonumber(ARGV[3]), ARGV[4], ARGV[5])`;
+
 const SWEEP_EXPIRED_SCRIPT = `${LUA_COMMON}
 local ok, hmk, hek, aok = KEYS[1], KEYS[2], KEYS[3], KEYS[4]
 local p, oid, grace, now, swept = ARGV[1], ARGV[2], tonumber(ARGV[3] or '15000'), now_ms(), 0
 local ex = redis.call('ZRANGEBYSCORE', hek, '-inf', now)
-for i = 1, #ex do local m = redis.call('HGET', hmk, ex[i]); redis.call('ZREM', hek, ex[i]); if m and redis.call('HDEL', hmk, ex[i]) == 1 then rel_meta(p, ok, m); swept = swept + 1 end end
+for i = 1, #ex do local m = redis.call('HGET', hmk, ex[i]); redis.call('ZREM', hek, ex[i]); if m and redis.call('HDEL', hmk, ex[i]) == 1 then rel_meta(p, ok, oid, m); swept = swept + 1 end end
 local alive, entries = {}, redis.call('HGETALL', hmk)
 for i = 1, #entries, 2 do
   local rid, m = entries[i], entries[i + 1]
-  local _, _, _, gw, ts = string.match(m, '^([^|]*)|([^|]*)|([^|]*)|([^|]*)|([^|]*)$')
+  local _, _, _, gw, ts = parse_meta(m)
   local cr = tonumber(ts) or 0
   if gw and gw ~= '' and (now - cr) >= grace then
     if alive[gw] == nil then alive[gw] = redis.call('EXISTS', p .. ':gw:alive:' .. gw) == 1 end
-    if not alive[gw] then redis.call('ZREM', hek, rid); if redis.call('HDEL', hmk, rid) == 1 then rel_meta(p, ok, m); swept = swept + 1 end end
+    if not alive[gw] then redis.call('ZREM', hek, rid); if redis.call('HDEL', hmk, rid) == 1 then rel_meta(p, ok, oid, m); swept = swept + 1 end end
   end
 end
 if redis.call('HLEN', hmk) == 0 then redis.call('SREM', aok, oid); redis.call('DEL', hek) end
@@ -142,6 +172,8 @@ export type BillingLuaScriptName =
   | "SYNC_SETTLE"
   | "HYDRATE_IF_NEWER"
   | "HYDRATE_KEY_IF_NEWER"
+  | "HYDRATE_MEMBER_IF_NEWER"
+  | "SYNC_MEMBER_ALLOCATION"
   | "SWEEP_EXPIRED";
 export type BillingLuaScriptDef = {
   readonly name: BillingLuaScriptName;
@@ -159,5 +191,7 @@ export const BILLING_LUA_SCRIPTS: Record<BillingLuaScriptName, BillingLuaScriptD
   SYNC_SETTLE: mk("SYNC_SETTLE", SYNC_SETTLE_SCRIPT),
   HYDRATE_IF_NEWER: mk("HYDRATE_IF_NEWER", HYDRATE_IF_NEWER_SCRIPT),
   HYDRATE_KEY_IF_NEWER: mk("HYDRATE_KEY_IF_NEWER", HYDRATE_KEY_IF_NEWER_SCRIPT),
+  HYDRATE_MEMBER_IF_NEWER: mk("HYDRATE_MEMBER_IF_NEWER", HYDRATE_MEMBER_IF_NEWER_SCRIPT),
+  SYNC_MEMBER_ALLOCATION: mk("SYNC_MEMBER_ALLOCATION", SYNC_MEMBER_ALLOCATION_SCRIPT),
   SWEEP_EXPIRED: mk("SWEEP_EXPIRED", SWEEP_EXPIRED_SCRIPT),
 };

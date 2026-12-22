@@ -16,6 +16,8 @@ export type WorkerConfig = {
   readonly billingMaintenanceIntervalMs: number;
   readonly channelHealthIntervalMs: number;
   readonly asyncTasksIntervalMs: number;
+  readonly alertsIntervalMs: number;
+  readonly usageMonitorIntervalMs: number;
   readonly requestLogRetentionDays: number;
   readonly pricingSyncIntervalMs: number;
   readonly pricingSyncSource: PricingSyncSource | undefined;
@@ -23,6 +25,8 @@ export type WorkerConfig = {
   readonly pricingSyncMarkupBps: number;
   readonly partitionRunwayTargetMonths: number;
   readonly alertWebhookUrl: string | undefined;
+  readonly alertSigningSecret: string;
+  readonly allowPrivateWebhooks: boolean;
   readonly allowPrivateUpstream: boolean;
   readonly privateUpstreamCidrs: readonly string[];
 };
@@ -128,6 +132,20 @@ export function loadWorkerConfig(
       300_000,
       "WORKER_ASYNC_TASKS_MS",
     ),
+    alertsIntervalMs: parseIntInRange(
+      env.WORKER_ALERTS_MS,
+      30_000,
+      500,
+      300_000,
+      "WORKER_ALERTS_MS",
+    ),
+    usageMonitorIntervalMs: parseIntInRange(
+      env.WORKER_USAGE_MONITOR_MS,
+      60_000,
+      500,
+      3_600_000,
+      "WORKER_USAGE_MONITOR_MS",
+    ),
     requestLogRetentionDays: parseIntInRange(
       env.WORKER_REQUEST_LOG_RETENTION_DAYS,
       30,
@@ -159,6 +177,9 @@ export function loadWorkerConfig(
       "WORKER_PARTITION_RUNWAY_MONTHS",
     ),
     alertWebhookUrl: env.ALERT_WEBHOOK_URL?.trim() || undefined,
+    alertSigningSecret:
+      env.ALERT_SIGNING_SECRET?.trim() || env.KEY_PEPPER?.trim() || "stg-alert-signing-secret",
+    allowPrivateWebhooks: parseBool(env.ALLOW_PRIVATE_WEBHOOKS, false),
     allowPrivateUpstream: parseBool(env.ALLOW_PRIVATE_UPSTREAM, false),
     privateUpstreamCidrs: parseCidrs(env.PRIVATE_UPSTREAM_CIDRS),
   };

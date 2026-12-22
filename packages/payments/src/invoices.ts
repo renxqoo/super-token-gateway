@@ -1,7 +1,8 @@
 import type { InvoiceView } from "@gateway/contracts";
 import type { InvoiceStatus } from "@gateway/db";
 import type { SQL } from "bun";
-import { UUID_RE } from "./db-locks.ts";
+import { sanitizeHttpUrl } from "./adapters/http.ts";
+import { type StrRow, UUID_RE } from "./db-locks.ts";
 import { type PR, type R, failPayment as fail } from "./types.ts";
 
 const CSV_QUOTE_RE = /[,"\r\n]/;
@@ -116,9 +117,66 @@ export async function getInvoice(
 
 export const listInvoices = (db: SQL, p: ListInvoicesParams = {}) => queryInvoices(db, p, 200);
 
+type OrgBillingProfileRow = {
+  legal_name: string;
+  tax_id: string | null;
+  billing_email: string | null;
+  address_line1: string | null;
+  city: string | null;
+  country: string | null;
+};
+
+export async function loadOrgBillingProfileSnapshotInTx(
+  tx: SQL,
+  organizationId: string,
+): Promise<Record<string, unknown>> {
+  const [row] = await tx<OrgBillingProfileRow[]>`
+    SELECT legal_name, tax_id, billing_email, address_line1, city, country
+    FROM public.org_billing_profiles
+    WHERE organization_id = ${organizationId}::uuid
+  `;
+  if (!row) return {};
+  return {
+    ...(row.legal_name ? { legal_name: row.legal_name } : {}),
+    ...(row.tax_id ? { tax_id: row.tax_id } : {}),
+    ...(row.billing_email ? { billing_email: row.billing_email, email: row.billing_email } : {}),
+    ...(row.address_line1 ? { address_line1: row.address_line1 } : {}),
+    ...(row.city ? { city: row.city } : {}),
+    ...(row.country ? { country: row.country } : {}),
+  };
+}
+
+export async function issueInvoiceInTx(
+  tx: SQL,
+  o: {
+    readonly id: string;
+    readonly organization_id: string;
+    readonly fiat_currency: string;
+    readonly fiat_amount_cents: number;
+  },
+  ym: string,
+  explicitProfile?: Record<string, unknown> | undefined,
+  pdfUrl?: string | undefined,
+): Promise<string> {
+  const stored = await loadOrgBillingProfileSnapshotInTx(tx, o.organization_id);
+  const profile: Record<string, unknown> = explicitProfile
+    ? { ...stored, ...explicitProfile }
+    : { ...stored };
+  const hex = o.id.replace(/-/g, "").toUpperCase();
+  let invNo = `INV-${ym}-${hex.slice(0, 8)}`;
+  const [col]: StrRow<"payment_order_id">[] =
+    await tx`SELECT payment_order_id FROM public.invoices WHERE invoice_number = ${invNo}`;
+  if (col && col.payment_order_id !== o.id) invNo = `INV-${ym}-${hex.slice(-12)}`;
+  const [ins]: StrRow<"id">[] =
+    await tx`INSERT INTO public.invoices (organization_id, payment_order_id, invoice_number, currency, amount_cents, status, billing_profile, external_pdf_url) VALUES (${o.organization_id}::uuid, ${o.id}::uuid, ${invNo}, ${o.fiat_currency}, ${o.fiat_amount_cents}, 'ISSUED', ${tx.json(profile)}, ${sanitizeHttpUrl(pdfUrl) ?? null}) ON CONFLICT (payment_order_id) DO NOTHING RETURNING id`;
+  if (ins) return ins.id;
+  const [ex]: StrRow<"id">[] =
+    await tx`SELECT id FROM public.invoices WHERE payment_order_id = ${o.id}::uuid`;
+  return ex!.id;
+}
+
 export async function exportInvoicesCsv(db: SQL, p: ExportInvoicesCsvParams = {}): Promise<string> {
   const list = await queryInvoices(db, { ...p, limit: p.maxRows ?? 5_000 }, 10_000);
-  const ks = ["legal_name", "tax_id", "email", "country"] as const;
   const rows = list.map((v) => [
     v.invoice_number,
     v.payment_order_id,
@@ -127,7 +185,10 @@ export async function exportInvoicesCsv(db: SQL, p: ExportInvoicesCsvParams = {}
     v.amount_cents,
     fmtCents(v.amount_cents),
     v.issued_at,
-    ...ks.map((k) => pStr(v.billing_profile, k)),
+    pStr(v.billing_profile, "legal_name"),
+    pStr(v.billing_profile, "tax_id"),
+    pStr(v.billing_profile, "email") || pStr(v.billing_profile, "billing_email"),
+    pStr(v.billing_profile, "country"),
     v.external_pdf_url ?? "",
   ]);
   return formatCsvDocument(INV_HEADERS, rows);

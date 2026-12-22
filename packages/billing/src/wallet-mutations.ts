@@ -39,7 +39,18 @@ type ChargeR = B.StrRow<
 > & {
   api_key_id: string | null;
   channel_id: string | null;
+  member_user_id: string | null;
   customer_currency: SettlementCurrency;
+};
+type MemberAllocSyncR = B.StrRow<
+  | "organization_id"
+  | "user_id"
+  | "allocated_atoms"
+  | "spent_atoms"
+  | "allocation_version"
+  | "expires_at_ms"
+> & {
+  currency: SettlementCurrency;
 };
 type OrderR = B.StrRow<
   "id" | "organization_id" | "credit_atoms" | "bonus_atoms" | "refunded_credit_atoms"
@@ -423,7 +434,8 @@ export async function refundUsageCharge(
     await db`SELECT id, organization_id, to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS created_at FROM public.usage_charges WHERE id = ${i.chargeId}::uuid`;
   if (!probe) fail("CHARGE_NOT_FOUND", "Usage charge not found", 404);
   const key = { organizationId: probe.organization_id, idempotencyKey: i.idempotencyKey };
-  return runOrgMut(db, qg, key, async (tx, w, ex) => {
+  let memberAllocationSnapshot: B.HydratedMemberAllocation | null = null;
+  const result = await runOrgMut(db, qg, key, async (tx, w, ex) => {
     if (ex)
       return {
         transactionId: ex.id,
@@ -432,7 +444,7 @@ export async function refundUsageCharge(
         refundGrantId: firstGrant(ex),
       };
     const [c]: ChargeR[] =
-      await tx`SELECT id, organization_id, api_key_id, model_id, channel_id, customer_currency, customer_cost_atoms::text, cash_deducted_atoms::text, refunded_atoms::text, to_char((created_at AT TIME ZONE 'UTC')::date, 'YYYY-MM-DD') AS day FROM public.usage_charges WHERE id = ${probe.id}::uuid AND created_at = ${probe.created_at}::timestamptz FOR UPDATE`;
+      await tx`SELECT id, organization_id, api_key_id, model_id, channel_id, member_user_id, customer_currency, customer_cost_atoms::text, cash_deducted_atoms::text, refunded_atoms::text, to_char((created_at AT TIME ZONE 'UTC')::date, 'YYYY-MM-DD') AS day FROM public.usage_charges WHERE id = ${probe.id}::uuid AND created_at = ${probe.created_at}::timestamptz FOR UPDATE`;
     if (!c) fail("CHARGE_NOT_FOUND", "Usage charge not found", 404);
     const cost = B.toBigInt(c.customer_cost_atoms, "cost");
     const cashDed = B.toBigInt(c.cash_deducted_atoms, "cash");
@@ -445,6 +457,40 @@ export async function refundUsageCharge(
         ? await createGrant(tx, w, "ADMIN_GRANT", grantRefundAtoms, null, c.id)
         : null;
     await tx`UPDATE public.usage_charges SET refunded_atoms = refunded_atoms + ${`${i.amountAtoms}`}::bigint WHERE id = ${c.id}::uuid AND created_at = ${probe.created_at}::timestamptz`;
+    if (c.member_user_id) {
+      const [mRow]: MemberAllocSyncR[] = await tx`
+        UPDATE public.enterprise_member_allocations
+        SET
+          spent_atoms = GREATEST(0, spent_atoms - ${`${i.amountAtoms}`}::bigint),
+          allocation_version = allocation_version + 1
+        WHERE organization_id = ${c.organization_id}::uuid
+          AND user_id = ${c.member_user_id}::uuid
+          AND revoked_at IS NULL
+        RETURNING
+          organization_id,
+          user_id,
+          currency,
+          allocated_atoms::text,
+          spent_atoms::text,
+          allocation_version::text,
+          CASE
+            WHEN expires_at IS NULL THEN '0'
+            ELSE CEIL(EXTRACT(EPOCH FROM expires_at) * 1000)::bigint::text
+          END AS expires_at_ms
+      `;
+      if (mRow) {
+        memberAllocationSnapshot = {
+          organizationId: mRow.organization_id,
+          userId: mRow.user_id,
+          currency: mRow.currency,
+          allocatedAtoms: B.toBigInt(mRow.allocated_atoms, "al"),
+          spentAtoms: B.toBigInt(mRow.spent_atoms, "sp"),
+          allocationVersion: B.toBigInt(mRow.allocation_version, "av"),
+          expiresAtMs: B.toNum(mRow.expires_at_ms, "exp"),
+          revoked: false,
+        };
+      }
+    }
     const gb = refundGrantId ? gb1(refundGrantId, grantRefundAtoms) : [];
     const transactionId = await applyDelta(
       tx,
@@ -469,6 +515,10 @@ export async function refundUsageCharge(
     });
     return { transactionId, cashRefundAtoms, grantRefundAtoms, refundGrantId };
   });
+  if (qg && memberAllocationSnapshot) {
+    await qg.syncMemberAllocation(memberAllocationSnapshot);
+  }
+  return result;
 }
 
 export async function refundOrChargebackOrder(

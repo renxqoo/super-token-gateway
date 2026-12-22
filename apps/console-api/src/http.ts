@@ -209,6 +209,7 @@ export async function writeAuditLog(
   sql: SQL,
   entry: {
     actorUserId: string | null;
+    organizationId?: string | null | undefined;
     action: string;
     targetType: string;
     targetId: string;
@@ -218,10 +219,13 @@ export async function writeAuditLog(
 ): Promise<string> {
   const id = fastUuidV7();
   await sql`
-    INSERT INTO public.admin_audit_logs (id, actor_user_id, action, target_type, target_id, payload, ip)
+    INSERT INTO public.admin_audit_logs (
+      id, actor_user_id, organization_id, action, target_type, target_id, payload, ip
+    )
     VALUES (
       ${id}::uuid,
       ${entry.actorUserId}::uuid,
+      ${entry.organizationId ?? null}::uuid,
       ${entry.action},
       ${entry.targetType},
       ${entry.targetId},

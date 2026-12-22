@@ -78,7 +78,7 @@ describe("spend window key helpers", () => {
 });
 
 describe("BILLING_LUA_SCRIPTS integrity", () => {
-  test("all 7 Lua scripts have valid sha1 digests and zero Lua comments", () => {
+  test("all 9 Lua scripts have valid sha1 digests and zero Lua comments", () => {
     const names = [
       "RESERVE",
       "RENEW_HOLD",
@@ -86,6 +86,8 @@ describe("BILLING_LUA_SCRIPTS integrity", () => {
       "SYNC_SETTLE",
       "HYDRATE_IF_NEWER",
       "HYDRATE_KEY_IF_NEWER",
+      "HYDRATE_MEMBER_IF_NEWER",
+      "SYNC_MEMBER_ALLOCATION",
       "SWEEP_EXPIRED",
     ] as const;
     for (const name of names) {
@@ -576,5 +578,121 @@ describe("MemoryQuotaGuard", () => {
     await batcher.drain();
     expect(itemRes.status).toBe("COMMITTED");
     expect(itemRes.cashDeductedAtoms).toBe(100n);
+  });
+
+  test("enforces member sub-quota cache miss, budget cap, release, expiry, revocation, and monotonic syncSettle", async () => {
+    let now = 1_700_000_000_000;
+    const memberId = "01960000-0000-7000-8000-000000000077";
+    const qg = createMemoryQuotaGuard({ now: () => now, defaultGwId: "gw-1" });
+    await qg.hydrateOrg(makeOrgSnap({ exactAvailAtoms: 10_000n, balanceVersion: 1n }));
+
+    const miss = await qg.reserve({
+      organizationId: ORG_A,
+      requestId: "m-1",
+      maxEstAtoms: 60n,
+      memberUserId: memberId,
+    });
+    expect(miss).toEqual({
+      status: "MEMBER_CACHE_MISS",
+      memberUserId: memberId,
+      nowMs: now,
+      configEpoch: 0,
+    });
+
+    expect(
+      await qg.hydrateMemberAllocation({
+        organizationId: ORG_A,
+        userId: memberId,
+        currency: "USD",
+        allocatedAtoms: 100n,
+        spentAtoms: 0n,
+        allocationVersion: 1n,
+        expiresAtMs: now + 5_000,
+        revoked: false,
+      }),
+    ).toBe(true);
+
+    const ok = await qg.reserve({
+      organizationId: ORG_A,
+      requestId: "m-1",
+      maxEstAtoms: 60n,
+      memberUserId: memberId,
+    });
+    expect(ok.status).toBe("OK");
+    expect((await qg.inspectMemberAllocation(ORG_A, memberId))?.reservedAtoms).toBe(60n);
+
+    const over = await qg.reserve({
+      organizationId: ORG_A,
+      requestId: "m-2",
+      maxEstAtoms: 50n,
+      memberUserId: memberId,
+    });
+    expect(over.status === "REJECT" && over.reason).toBe("MEMBER_ALLOCATION_EXCEEDED");
+
+    const settled = await qg.syncSettle({
+      organizationId: ORG_A,
+      requestId: "m-1",
+      orgBalance: makeOrgSnap({
+        exactAvailAtoms: 9_940n,
+        cashAtoms: 9_940n,
+        balanceVersion: 2n,
+        hydratedAsOfMs: now,
+      }),
+      memberAllocation: {
+        organizationId: ORG_A,
+        userId: memberId,
+        currency: "USD",
+        allocatedAtoms: 100n,
+        spentAtoms: 60n,
+        allocationVersion: 2n,
+        expiresAtMs: now + 5_000,
+        revoked: false,
+      },
+    });
+    expect(settled).toEqual({
+      released: true,
+      orgUpdated: true,
+      keyUpdated: false,
+      memberUpdated: true,
+    });
+    expect(await qg.inspectMemberAllocation(ORG_A, memberId)).toEqual({
+      organizationId: ORG_A,
+      userId: memberId,
+      allocatedAtoms: 100n,
+      spentAtoms: 60n,
+      reservedAtoms: 0n,
+      allocationVersion: 2n,
+      expiresAtMs: now + 5_000,
+      revoked: false,
+    });
+
+    now += 6_000;
+    const expired = await qg.reserve({
+      organizationId: ORG_A,
+      requestId: "m-exp",
+      maxEstAtoms: 10n,
+      memberUserId: memberId,
+    });
+    expect(expired.status === "REJECT" && expired.reason).toBe("MEMBER_ALLOCATION_EXCEEDED");
+
+    expect(
+      await qg.syncMemberAllocation({
+        organizationId: ORG_A,
+        userId: memberId,
+        currency: "USD",
+        allocatedAtoms: 100n,
+        spentAtoms: 60n,
+        allocationVersion: 3n,
+        expiresAtMs: 0,
+        revoked: true,
+      }),
+    ).toBe(true);
+    const rev = await qg.reserve({
+      organizationId: ORG_A,
+      requestId: "m-rev",
+      maxEstAtoms: 10n,
+      memberUserId: memberId,
+    });
+    expect(rev.status === "REJECT" && rev.reason).toBe("MEMBER_ALLOCATION_EXCEEDED");
   });
 });

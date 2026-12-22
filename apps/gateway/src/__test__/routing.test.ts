@@ -561,6 +561,7 @@ describe("GatewayRouter strategies and OpenRouter extensions", () => {
         [route.channel.id, { ...route.channel, keys: [cooledKey, localKey] }],
       ]),
       routesByModelId: new Map(),
+      routingPrefsByOrgId: new Map(),
       pricingPlan: samplePricingPlan,
       currencyDecimals: DEFAULT_CURRENCY_DECIMALS,
       pricingMetaByModelId: new Map(),
@@ -665,5 +666,98 @@ describe("GatewayRouter strategies and OpenRouter extensions", () => {
       providerPrefs: undefined,
     });
     expect(afterExpiry.map((c) => c.route.channelId)).toEqual(["ch-drain", "ch-chat", "ch-boost"]);
+  });
+
+  test("parseRoutingExtensions merges 4-layer org_routing_preferences with request-level overrides", () => {
+    const modelsByPublicId = new Map<string, CatalogModel>([
+      ["gpt-4o", makeModel("gpt-4o")],
+      ["gpt-4o-mini", makeModel("gpt-4o-mini")],
+    ]);
+    const orgPrefs = {
+      organizationId: "org-1",
+      defaultProviderSort: "price" as const,
+      allowedProviders: ["ch-a", "ch-b"],
+      ignoredProviders: ["ch-x"],
+      fallbackModels: ["gpt-4o-mini"],
+      zdrOnly: true,
+    };
+
+    const inherited = parseRoutingExtensions(
+      "gpt-4o",
+      { model: "gpt-4o" },
+      modelsByPublicId,
+      "priority",
+      orgPrefs,
+    );
+    expect(inherited.strategy).toBe("cost");
+    expect(inherited.hasRequestProviderPrefs).toBe(false);
+    expect(inherited.fallbackModels).toEqual(["gpt-4o-mini"]);
+    expect(inherited.providerPrefs).toEqual({
+      only: ["ch-a", "ch-b"],
+      ignore: ["ch-x"],
+      zdr: true,
+    });
+
+    const overridden = parseRoutingExtensions(
+      "gpt-4o",
+      {
+        model: "gpt-4o",
+        provider: {
+          order: ["ch-b", "ch-a"],
+          sort: "latency",
+          only: ["ch-b", "ch-c"],
+          ignore: ["ch-y"],
+        },
+      },
+      modelsByPublicId,
+      "priority",
+      orgPrefs,
+    );
+    expect(overridden.strategy).toBe("latency");
+    expect(overridden.hasRequestProviderPrefs).toBe(true);
+    expect(overridden.providerPrefs).toEqual({
+      order: ["ch-b", "ch-a"],
+      only: ["ch-b", "ch-c"],
+      accountOnly: ["ch-a", "ch-b"],
+      ignore: ["ch-y", "ch-x"],
+      sort: "latency",
+      zdr: true,
+    });
+
+    const router = new GatewayRouter();
+    const model = makeModel("gpt-4o");
+    const routes = [
+      makeRoute({
+        id: "ra",
+        model,
+        channelId: "ca",
+        channelName: "ch-a",
+        routingPolicy: { zdr: true },
+      }),
+      makeRoute({
+        id: "rb",
+        model,
+        channelId: "cb",
+        channelName: "ch-b",
+        routingPolicy: { zdr: true },
+      }),
+      makeRoute({
+        id: "rc",
+        model,
+        channelId: "cc",
+        channelName: "ch-c",
+        routingPolicy: { zdr: true },
+      }),
+    ];
+    const selected = router.selectCandidatesForModel({
+      model,
+      routes,
+      pricingPlan: samplePricingPlan,
+      currencyDecimals: DEFAULT_CURRENCY_DECIMALS,
+      operation: "chat",
+      strategy: overridden.strategy,
+      providerPrefs: overridden.providerPrefs,
+    });
+    expect(selected.map((c) => c.route.channel.name)).toEqual(["ch-b"]);
   });
 });

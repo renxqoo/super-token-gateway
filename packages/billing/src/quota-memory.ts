@@ -11,11 +11,13 @@ type HoldEntry = {
   holdAtoms: bigint;
   apiKeyId: string;
   windowKey: string;
+  memberUserId: string;
   gwId: string;
   createdAtMs: number;
   expiresAtMs: number;
 };
 type KeyEntry = B.QuotaKeySpendState & { expireAtMs: number };
+type MemberEntry = B.QuotaMemberAllocationState;
 
 const sub0 = (a: bigint, b: bigint) => (a > b ? a - b : 0n);
 const bumpNum = (m: Map<string, number>, k: string, d: number) => {
@@ -31,6 +33,7 @@ export function createMemoryQuotaGuard(options?: MemoryQuotaGuardOptions): B.Quo
   const orgs = new Map<string, OrgEntry>();
   const holdsByOrg = new Map<string, Map<string, HoldEntry>>();
   const keySpend = new Map<string, KeyEntry>();
+  const memberAllocs = new Map<string, MemberEntry>();
   const keyConc = new Map<string, number>();
   const gwAlive = new Map<string, number>();
   const revoked = new Map<string, number>();
@@ -56,6 +59,7 @@ export function createMemoryQuotaGuard(options?: MemoryQuotaGuardOptions): B.Quo
   };
 
   const ksKey = (k: string, w: string) => `${k}\0${w}`;
+  const maKey = (o: string, u: string) => `${o}\0${u}`;
   const activeKey = (k: string, w: string, nowMs: number) => {
     const e = keySpend.get(ksKey(k, w));
     if (!e || (e.expireAtMs > 0 && nowMs >= e.expireAtMs)) {
@@ -71,10 +75,15 @@ export function createMemoryQuotaGuard(options?: MemoryQuotaGuardOptions): B.Quo
       o.inflight = Math.max(0, o.inflight - 1);
       o.holdsCount = Math.max(0, o.holdsCount - 1);
     }
-    if (!h.apiKeyId) return;
-    bumpNum(keyConc, h.apiKeyId, -1);
-    const ks = h.windowKey ? keySpend.get(ksKey(h.apiKeyId, h.windowKey)) : undefined;
-    if (ks) ks.reservedAtoms = sub0(ks.reservedAtoms, h.holdAtoms);
+    if (h.apiKeyId) {
+      bumpNum(keyConc, h.apiKeyId, -1);
+      const ks = h.windowKey ? keySpend.get(ksKey(h.apiKeyId, h.windowKey)) : undefined;
+      if (ks) ks.reservedAtoms = sub0(ks.reservedAtoms, h.holdAtoms);
+    }
+    if (h.memberUserId) {
+      const ma = memberAllocs.get(maKey(orgId, h.memberUserId));
+      if (ma) ma.reservedAtoms = sub0(ma.reservedAtoms, h.holdAtoms);
+    }
   };
   const dropHold = (orgId: string, reqId: string) => {
     const m = holdsByOrg.get(orgId);
@@ -136,6 +145,23 @@ export function createMemoryQuotaGuard(options?: MemoryQuotaGuardOptions): B.Quo
     });
     return true;
   };
+  const applyMember = (s: B.HydratedMemberAllocation) => {
+    B.assertMemberAllocation(s);
+    const key = maKey(s.organizationId, s.userId);
+    const cur = memberAllocs.get(key);
+    if (cur && s.allocationVersion <= cur.allocationVersion) return false;
+    memberAllocs.set(key, {
+      organizationId: s.organizationId,
+      userId: s.userId,
+      allocatedAtoms: s.allocatedAtoms,
+      spentAtoms: s.spentAtoms,
+      reservedAtoms: cur?.reservedAtoms ?? 0n,
+      allocationVersion: s.allocationVersion,
+      expiresAtMs: Math.trunc(s.expiresAtMs),
+      revoked: s.revoked,
+    });
+    return true;
+  };
   const isRevokedAt = (h: string, nowMs: number) => {
     const exp = revoked.get(h);
     if (exp === undefined) return false;
@@ -186,6 +212,18 @@ export function createMemoryQuotaGuard(options?: MemoryQuotaGuardOptions): B.Quo
         if (ke.spentAtoms + ke.reservedAtoms + n.maxEst > n.spendLimit)
           return rej("KEY_SPEND_LIMIT_EXCEEDED");
       }
+      let ma: MemberEntry | null = null;
+      if (n.memberUserId) {
+        ma = memberAllocs.get(maKey(n.orgId, n.memberUserId)) ?? null;
+        if (!ma)
+          return { status: "MEMBER_CACHE_MISS", memberUserId: n.memberUserId, nowMs, configEpoch };
+        if (
+          ma.revoked ||
+          (ma.expiresAtMs > 0 && nowMs >= ma.expiresAtMs) ||
+          ma.allocatedAtoms - ma.spentAtoms - ma.reservedAtoms < n.maxEst
+        )
+          return rej("MEMBER_ALLOCATION_EXCEEDED");
+      }
       const holds = orgHolds ?? new Map<string, HoldEntry>();
       if (!orgHolds) holdsByOrg.set(n.orgId, holds);
       const boundWin = n.spendLimit !== null ? n.windowKey : "";
@@ -193,6 +231,7 @@ export function createMemoryQuotaGuard(options?: MemoryQuotaGuardOptions): B.Quo
         holdAtoms: n.maxEst,
         apiKeyId: n.apiKeyId,
         windowKey: boundWin,
+        memberUserId: n.memberUserId,
         gwId: n.gwId,
         createdAtMs: nowMs,
         expiresAtMs: nowMs + n.ttlMs,
@@ -205,6 +244,7 @@ export function createMemoryQuotaGuard(options?: MemoryQuotaGuardOptions): B.Quo
         ke.reservedAtoms += n.maxEst;
         if (n.winExpSec > 0) ke.expireAtMs = n.winExpSec * 1000;
       }
+      if (ma) ma.reservedAtoms += n.maxEst;
       if (n.apiKeyId && n.rpmLimit > 0) bumpNum(rpm, ck, 1);
       if (n.apiKeyId && n.tpmLimit > 0n && n.estTokens > 0n)
         tpm.set(ck, (tpm.get(ck) ?? 0n) + n.estTokens);
@@ -235,7 +275,11 @@ export function createMemoryQuotaGuard(options?: MemoryQuotaGuardOptions): B.Quo
               Math.trunc(clock()),
             )
           : false;
-      return { released: h !== null, orgUpdated, keyUpdated };
+      const result: B.SyncSettleResult = { released: h !== null, orgUpdated, keyUpdated };
+      if (req.memberAllocation) {
+        result.memberUpdated = applyMember(req.memberAllocation);
+      }
+      return result;
     },
     async syncSettleBatch(reqs) {
       if (!reqs.length) return [];
@@ -249,6 +293,8 @@ export function createMemoryQuotaGuard(options?: MemoryQuotaGuardOptions): B.Quo
     syncBalance,
     hydrateOrg: syncBalance,
     hydrateKey: async (s, w) => applyKey(s, w, Math.trunc(clock())),
+    hydrateMemberAllocation: async (s) => applyMember(s),
+    syncMemberAllocation: async (s) => applyMember(s),
     heartbeat: async (gwId, ttlSec = B.DEFAULT_GATEWAY_HEARTBEAT_TTL_SEC) => {
       B.assertNoPipe(gwId, "gwId");
       gwAlive.set(gwId, Math.trunc(clock()) + Math.max(1, Math.trunc(ttlSec)) * 1000);
@@ -291,6 +337,10 @@ export function createMemoryQuotaGuard(options?: MemoryQuotaGuardOptions): B.Quo
       if (!e) return null;
       const { expireAtMs: _, ...rest } = e;
       return rest;
+    },
+    inspectMemberAllocation: async (orgId, userId) => {
+      const m = memberAllocs.get(maKey(orgId, userId));
+      return m ? { ...m } : null;
     },
     listActiveHoldOrgs: async () => [...holdsByOrg.keys()].sort(),
     ping: async () => true,

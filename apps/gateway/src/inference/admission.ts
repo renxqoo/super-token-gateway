@@ -3,6 +3,7 @@ import {
   admitWithHydration,
   computeSpendWindowKey,
   hydrateKeySpend,
+  hydrateMemberAllocation,
   hydrateOrgBalance,
   QuotaUnavailableError,
   type ReserveRejectReason,
@@ -51,6 +52,12 @@ function mapRejectReason(
       return new GatewayError(402, "insufficient_balance", "Insufficient organization balance");
     case "KEY_SPEND_LIMIT_EXCEEDED":
       return new GatewayError(402, "spend_limit_exceeded", "API key spend limit exceeded");
+    case "MEMBER_ALLOCATION_EXCEEDED":
+      return new GatewayError(
+        402,
+        "member_allocation_exceeded",
+        "Enterprise member allocation exceeded or inactive",
+      );
     case "ORG_CONCURRENCY_LIMIT":
       return new GatewayError(429, "rate_limit_exceeded", "Organization concurrency limit reached");
     case "KEY_CONCURRENCY_LIMIT":
@@ -95,6 +102,34 @@ async function computeAvailableBudgetAtoms(input: {
       : apiKey.spendLimitAtoms;
     if (keyHeadroom <= 0n) return 0n;
     if (keyHeadroom < budget) budget = keyHeadroom;
+  }
+  if (apiKey.memberUserId) {
+    let memState = await deps.quotaGuard.inspectMemberAllocation(
+      apiKey.organizationId,
+      apiKey.memberUserId,
+    );
+    if (!memState) {
+      const snap = await hydrateMemberAllocation(
+        deps.db,
+        apiKey.organizationId,
+        apiKey.memberUserId,
+      );
+      await deps.quotaGuard.hydrateMemberAllocation(snap);
+      memState = await deps.quotaGuard.inspectMemberAllocation(
+        apiKey.organizationId,
+        apiKey.memberUserId,
+      );
+    }
+    if (
+      !memState ||
+      memState.revoked ||
+      (memState.expiresAtMs > 0 && nowMs >= memState.expiresAtMs)
+    ) {
+      return 0n;
+    }
+    const memberHeadroom = memState.allocatedAtoms - memState.spentAtoms - memState.reservedAtoms;
+    if (memberHeadroom <= 0n) return 0n;
+    if (memberHeadroom < budget) budget = memberHeadroom;
   }
   return budget;
 }
@@ -282,6 +317,7 @@ export async function admitInferenceRequest(input: {
     estTokens: BigInt(decoded.estimatedInputTokens + outBound),
     spendLimitAtoms: apiKey.spendLimitAtoms,
     spendLimitWindow: apiKey.spendLimitWindow,
+    memberUserId: apiKey.memberUserId,
   });
 
   const canClampOutput =
@@ -302,7 +338,9 @@ export async function admitInferenceRequest(input: {
 
     if (
       result.status === "REJECT" &&
-      (result.reason === "INSUFFICIENT_BALANCE" || result.reason === "KEY_SPEND_LIMIT_EXCEEDED") &&
+      (result.reason === "INSUFFICIENT_BALANCE" ||
+        result.reason === "KEY_SPEND_LIMIT_EXCEEDED" ||
+        result.reason === "MEMBER_ALLOCATION_EXCEEDED") &&
       (canClampOutput || distinctModels.length > 1 || distinctRouteCandidates.length > 1)
     ) {
       const availableBudgetAtoms = await computeAvailableBudgetAtoms({
@@ -316,77 +354,79 @@ export async function admitInferenceRequest(input: {
       let retryOutputBound = effectiveOutputBound;
       let retryModels = distinctModels;
 
-      if (canClampOutput) {
-        const clampedAll = clampOutputForSnapshots({
-          snapshots: allPricedSnapshots,
-          measurement: decoded.reservationMeasurement,
-          requestedOutputBound: effectiveOutputBound,
-          availableBudgetAtoms,
-          minClampedOutputTokens: deps.config.minClampedOutputTokens,
-          requiredOutputTokens: decoded.requiredOutputTokens,
-        });
-        if (clampedAll.affordable) {
-          retryEstAtoms = clampedAll.maxEstAtoms;
-          retryOutputBound = clampedAll.outputBound;
+      if (availableBudgetAtoms > 0n) {
+        if (canClampOutput) {
+          const clampedAll = clampOutputForSnapshots({
+            snapshots: allPricedSnapshots,
+            measurement: decoded.reservationMeasurement,
+            requestedOutputBound: effectiveOutputBound,
+            availableBudgetAtoms,
+            minClampedOutputTokens: deps.config.minClampedOutputTokens,
+            requiredOutputTokens: decoded.requiredOutputTokens,
+          });
+          if (clampedAll.affordable) {
+            retryEstAtoms = clampedAll.maxEstAtoms;
+            retryOutputBound = clampedAll.outputBound;
+          }
         }
-      }
 
-      if (retryEstAtoms === null && distinctRouteCandidates.length > 1 && primaryRouteSnap) {
-        const primaryCost = quoteReservationAtoms(
-          primaryRouteSnap,
-          decoded.reservationMeasurement,
-          effectiveOutputBound,
-        );
-        if (primaryCost <= availableBudgetAtoms) {
-          retryEstAtoms = primaryCost;
-        }
-      }
-
-      if (retryEstAtoms === null && distinctModels.length > 1) {
-        const minOut = canClampOutput
-          ? Math.max(deps.config.minClampedOutputTokens, decoded.requiredOutputTokens)
-          : effectiveOutputBound;
-        const affordableModels = distinctModels.filter((m) => {
-          const snap = customerSnapshotsByModelId.get(m.id);
-          if (!snap) return true;
-          return (
-            quoteReservationAtoms(
-              snap,
-              decoded.reservationMeasurement,
-              Math.min(effectiveOutputBound, minOut),
-            ) <= availableBudgetAtoms
+        if (retryEstAtoms === null && distinctRouteCandidates.length > 1 && primaryRouteSnap) {
+          const primaryCost = quoteReservationAtoms(
+            primaryRouteSnap,
+            decoded.reservationMeasurement,
+            effectiveOutputBound,
           );
-        });
-        if (affordableModels.length > 0) {
-          const affordableSnapshots = affordableModels
-            .map((m) => customerSnapshotsByModelId.get(m.id) ?? null)
-            .filter((s): s is CompiledSnapshot => s !== null);
-          if (affordableSnapshots.length === 0) {
-            retryModels = affordableModels;
-            retryEstAtoms = 0n;
-          } else if (canClampOutput) {
-            const clampedSubset = clampOutputForSnapshots({
-              snapshots: affordableSnapshots,
-              measurement: decoded.reservationMeasurement,
-              requestedOutputBound: effectiveOutputBound,
-              availableBudgetAtoms,
-              minClampedOutputTokens: deps.config.minClampedOutputTokens,
-              requiredOutputTokens: decoded.requiredOutputTokens,
-            });
-            if (clampedSubset.affordable) {
-              retryModels = affordableModels;
-              retryEstAtoms = clampedSubset.maxEstAtoms;
-              retryOutputBound = clampedSubset.outputBound;
-            }
-          } else {
-            const subsetCost = quoteMaxReservationAtoms(
-              affordableSnapshots,
-              decoded.reservationMeasurement,
-              effectiveOutputBound,
+          if (primaryCost <= availableBudgetAtoms) {
+            retryEstAtoms = primaryCost;
+          }
+        }
+
+        if (retryEstAtoms === null && distinctModels.length > 1) {
+          const minOut = canClampOutput
+            ? Math.max(deps.config.minClampedOutputTokens, decoded.requiredOutputTokens)
+            : effectiveOutputBound;
+          const affordableModels = distinctModels.filter((m) => {
+            const snap = customerSnapshotsByModelId.get(m.id);
+            if (!snap) return true;
+            return (
+              quoteReservationAtoms(
+                snap,
+                decoded.reservationMeasurement,
+                Math.min(effectiveOutputBound, minOut),
+              ) <= availableBudgetAtoms
             );
-            if (subsetCost <= availableBudgetAtoms) {
+          });
+          if (affordableModels.length > 0) {
+            const affordableSnapshots = affordableModels
+              .map((m) => customerSnapshotsByModelId.get(m.id) ?? null)
+              .filter((s): s is CompiledSnapshot => s !== null);
+            if (affordableSnapshots.length === 0) {
               retryModels = affordableModels;
-              retryEstAtoms = subsetCost;
+              retryEstAtoms = 0n;
+            } else if (canClampOutput) {
+              const clampedSubset = clampOutputForSnapshots({
+                snapshots: affordableSnapshots,
+                measurement: decoded.reservationMeasurement,
+                requestedOutputBound: effectiveOutputBound,
+                availableBudgetAtoms,
+                minClampedOutputTokens: deps.config.minClampedOutputTokens,
+                requiredOutputTokens: decoded.requiredOutputTokens,
+              });
+              if (clampedSubset.affordable) {
+                retryModels = affordableModels;
+                retryEstAtoms = clampedSubset.maxEstAtoms;
+                retryOutputBound = clampedSubset.outputBound;
+              }
+            } else {
+              const subsetCost = quoteMaxReservationAtoms(
+                affordableSnapshots,
+                decoded.reservationMeasurement,
+                effectiveOutputBound,
+              );
+              if (subsetCost <= availableBudgetAtoms) {
+                retryModels = affordableModels;
+                retryEstAtoms = subsetCost;
+              }
             }
           }
         }

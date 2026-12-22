@@ -55,7 +55,9 @@ export type ConsoleConfig = {
   readonly sessionTtlSec: number;
   readonly oauthStateTtlSec: number;
   readonly allowPrivateUpstream: boolean;
+  readonly allowPrivateAlertWebhooks: boolean;
   readonly privateUpstreamCidrs: readonly string[];
+  readonly alertSigningSecret: string;
   readonly oauth: ConsoleOAuthConfig;
   readonly payments: ConsolePaymentsConfig;
 };
@@ -251,7 +253,12 @@ export function loadConsoleConfig(
   const adminPort = parseIntInRange(env.CONSOLE_ADMIN_PORT, 8093, 0, 65535, "CONSOLE_ADMIN_PORT");
   const insecureLocalDev = parseBool(env.INSECURE_LOCAL_DEV, false);
   const allowPrivateUpstream = parseBool(env.ALLOW_PRIVATE_UPSTREAM, false);
+  const allowPrivateAlertWebhooks = parseBool(
+    env.ALLOW_PRIVATE_ALERT_WEBHOOKS ?? env.ALLOW_PRIVATE_WEBHOOKS,
+    false,
+  );
   const privateUpstreamCidrs = parseCsvList(env.PRIVATE_UPSTREAM_CIDRS);
+  const alertSigningSecret = env.ALERT_SIGNING_SECRET?.trim() || keyPepper;
   const host = env.CONSOLE_HOST?.trim() || env.HOST?.trim() || "0.0.0.0";
   const adminHost = env.CONSOLE_ADMIN_HOST?.trim() || host;
 
@@ -296,7 +303,9 @@ export function loadConsoleConfig(
       "OAUTH_STATE_TTL_SEC",
     ),
     allowPrivateUpstream,
+    allowPrivateAlertWebhooks,
     privateUpstreamCidrs,
+    alertSigningSecret,
     oauth: loadOAuthConfig(env),
     payments: loadPaymentsConfig(env, allowPrivateUpstream, privateUpstreamCidrs),
   };

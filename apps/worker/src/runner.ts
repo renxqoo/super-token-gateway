@@ -8,12 +8,14 @@ import {
 import type { PricingSyncSource } from "@gateway/providers";
 import type { EncryptionKeyring } from "@gateway/runtime";
 import { RedisClient, type SQL } from "bun";
+import { runAlertsAndMailJob, type MailSender } from "./alerts-and-mail-job.ts";
 import { runAsyncTasksJob } from "./async-tasks-job.ts";
 import { runBillingMaintenance } from "./billing-maintenance-job.ts";
 import { runChannelHealthJob, type ConfigInvalidator } from "./channel-health-job.ts";
 import { runOrphanHoldsSweep } from "./orphan-holds-job.ts";
 import { runPricingSyncJob } from "./pricing-sync-job.ts";
 import { runRollupsRefresh } from "./rollups-job.ts";
+import { runUsageMonitorJob } from "./usage-monitor-job.ts";
 
 export type WorkerRunnerOptions = {
   readonly db: SQL;
@@ -28,6 +30,8 @@ export type WorkerRunnerOptions = {
   readonly billingMaintenanceIntervalMs?: number | undefined;
   readonly channelHealthIntervalMs?: number | undefined;
   readonly asyncTasksIntervalMs?: number | undefined;
+  readonly alertsIntervalMs?: number | undefined;
+  readonly usageMonitorIntervalMs?: number | undefined;
   readonly requestLogRetentionDays?: number | undefined;
   readonly pricingSyncIntervalMs?: number | undefined;
   readonly pricingSyncSource?: PricingSyncSource | undefined;
@@ -35,6 +39,9 @@ export type WorkerRunnerOptions = {
   readonly pricingSyncMarkupBps?: number | undefined;
   readonly partitionRunwayTargetMonths?: number | undefined;
   readonly alertWebhookUrl?: string | undefined;
+  readonly alertSigningSecret?: string | undefined;
+  readonly allowPrivateWebhooks?: boolean | undefined;
+  readonly mailSender?: MailSender | undefined;
   readonly allowPrivateUpstream?: boolean | undefined;
   readonly privateUpstreamCidrs?: readonly string[] | undefined;
   readonly fetchImpl?: typeof fetch | undefined;
@@ -53,6 +60,9 @@ export type WorkerTickResult = {
   readonly pricingModelsUpdated: number;
   readonly asyncTasksPolled: number;
   readonly asyncTasksRefunded: number;
+  readonly alertsDelivered: number;
+  readonly mailJobsSent: number;
+  readonly usageMonitorFindings: number;
 };
 
 export type WorkerRunner = {
@@ -93,6 +103,8 @@ export function createWorkerRunner(options: WorkerRunnerOptions): WorkerRunner {
     maintenance: Promise.resolve(),
     health: Promise.resolve(),
     asyncTasks: Promise.resolve(),
+    alerts: Promise.resolve(),
+    usageMonitor: Promise.resolve(),
     pricing: Promise.resolve(),
   };
 
@@ -105,6 +117,9 @@ export function createWorkerRunner(options: WorkerRunnerOptions): WorkerRunner {
   let pricingSyncUpdatesTotal = 0;
   let asyncTasksPolledTotal = 0;
   let asyncTasksRefundedTotal = 0;
+  let alertsDeliveredTotal = 0;
+  let mailJobsSentTotal = 0;
+  let usageMonitorFindingsTotal = 0;
   let lastRollupAt: string | null = null;
   let lastSweepAt: string | null = null;
   let lastMaintenanceAt: string | null = null;
@@ -289,6 +304,9 @@ export function createWorkerRunner(options: WorkerRunnerOptions): WorkerRunner {
         pricingModelsUpdated: 0,
         asyncTasksPolled: 0,
         asyncTasksRefunded: 0,
+        alertsDelivered: 0,
+        mailJobsSent: 0,
+        usageMonitorFindings: 0,
       };
     }
 
@@ -321,6 +339,20 @@ export function createWorkerRunner(options: WorkerRunnerOptions): WorkerRunner {
     asyncTasksPolledTotal += asyncTasks.tasksPolled;
     asyncTasksRefundedTotal += asyncTasks.tasksRefunded;
 
+    const alerts = await runAlertsAndMailJob(db, {
+      keyring: options.keyring ?? null,
+      allowPrivateWebhooks: options.allowPrivateWebhooks,
+      privateWebhookCidrs: options.privateUpstreamCidrs,
+      webhookSigningSecret: options.alertSigningSecret,
+      fetchImpl: options.fetchImpl,
+      mailSender: options.mailSender,
+    });
+    alertsDeliveredTotal += alerts.webhooksDelivered;
+    mailJobsSentTotal += alerts.mailJobsSent;
+
+    const monitor = await runUsageMonitorJob(db);
+    usageMonitorFindingsTotal += monitor.findingsCreated;
+
     let pricingModelsUpdated = 0;
     if (runOpts?.includePricingSync && options.pricingSyncSource) {
       const sync = await runPricingSyncJob(db, {
@@ -348,6 +380,9 @@ export function createWorkerRunner(options: WorkerRunnerOptions): WorkerRunner {
       pricingModelsUpdated,
       asyncTasksPolled: asyncTasks.tasksPolled,
       asyncTasksRefunded: asyncTasks.tasksRefunded,
+      alertsDelivered: alerts.webhooksDelivered,
+      mailJobsSent: alerts.mailJobsSent,
+      usageMonitorFindings: monitor.findingsCreated,
     };
   }
 
@@ -374,6 +409,9 @@ export function createWorkerRunner(options: WorkerRunnerOptions): WorkerRunner {
         `stg_worker_pricing_sync_updates_total ${pricingSyncUpdatesTotal}`,
         `stg_worker_async_tasks_polled_total ${asyncTasksPolledTotal}`,
         `stg_worker_async_tasks_refunded_total ${asyncTasksRefundedTotal}`,
+        `stg_worker_alerts_delivered_total ${alertsDeliveredTotal}`,
+        `stg_worker_mail_jobs_sent_total ${mailJobsSentTotal}`,
+        `stg_worker_usage_monitor_findings_total ${usageMonitorFindingsTotal}`,
       ].join("\n") + "\n",
 
     runOnce,
@@ -447,6 +485,24 @@ export function createWorkerRunner(options: WorkerRunnerOptions): WorkerRunner {
         });
         asyncTasksPolledTotal += res.tasksPolled;
         asyncTasksRefundedTotal += res.tasksRefunded;
+      });
+
+      scheduleLane("alerts", options.alertsIntervalMs ?? 30_000, async () => {
+        const res = await runAlertsAndMailJob(db, {
+          keyring: options.keyring ?? null,
+          allowPrivateWebhooks: options.allowPrivateWebhooks,
+          privateWebhookCidrs: options.privateUpstreamCidrs,
+          webhookSigningSecret: options.alertSigningSecret,
+          fetchImpl: options.fetchImpl,
+          mailSender: options.mailSender,
+        });
+        alertsDeliveredTotal += res.webhooksDelivered;
+        mailJobsSentTotal += res.mailJobsSent;
+      });
+
+      scheduleLane("usageMonitor", options.usageMonitorIntervalMs ?? 60_000, async () => {
+        const res = await runUsageMonitorJob(db);
+        usageMonitorFindingsTotal += res.findingsCreated;
       });
 
       if ((options.pricingSyncIntervalMs ?? 0) > 0 && options.pricingSyncSource) {
