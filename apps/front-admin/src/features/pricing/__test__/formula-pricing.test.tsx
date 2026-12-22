@@ -360,6 +360,39 @@ describe('V11-12 Admin 3-Mode Pricing (Simple + Extra Items -> Convert to Formul
     const previewReqs = adminServer.requestsTo('POST /pricing/formula/preview')
     expect(previewReqs).toHaveLength(1)
     expect(previewReqs[0]?.body).toMatchObject({ operation: 'videos' })
+
+    await userEvent.click(screen.getByRole('button', { name: '像素面积计费' }))
+    await expect
+      .element(screen.getByLabelText(/定价公式表达式/))
+      .toHaveValue(
+        'mp = ceil(max(1, req.megapixels));\nunit = if(attrs.quality == "hd", 0.08, 0.04);\nmp * max(1, images) * unit'
+      )
+
+    await userEvent.click(screen.getByRole('button', { name: '长上下文跳档' }))
+    await expect
+      .element(screen.getByLabelText(/定价公式表达式/))
+      .toHaveValue(
+        'ctx_in = input_tokens + cached_input_tokens;\nin_rate = if(ctx_in > 128K, 3.0, 1.5);\nout_rate = if(ctx_in > 128K, 12.0, 6.0);\ninput_tokens / 1e6 * in_rate + output_tokens / 1e6 * out_rate'
+      )
+
+    await userEvent.click(screen.getByRole('button', { name: 'AI 写公式助手' }))
+    await expect.element(screen.getByText('AI 写公式提示词助手')).toBeVisible()
+    await userEvent.fill(
+      screen.getByLabelText(/粘贴官方定价表/),
+      '每 1M 输入 3 元，缓存命中 0.5 元'
+    )
+    await expect
+      .poll(() => {
+        const el = screen.getByLabelText(/将复制的完整 Prompt/).element()
+        return el instanceof HTMLTextAreaElement ? el.value : ''
+      })
+      .toContain('每 1M 输入 3 元，缓存命中 0.5 元')
+    await expect
+      .poll(() => {
+        const el = screen.getByLabelText(/将复制的完整 Prompt/).element()
+        return el instanceof HTMLTextAreaElement ? el.value : ''
+      })
+      .toContain('req.megapixels')
   })
 
   it('displays 1x modifier multiplier (excluding 7.25 FX rate) in standalone simulator tab', async () => {

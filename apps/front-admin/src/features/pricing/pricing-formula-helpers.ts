@@ -203,9 +203,9 @@ export const FORMULA_RECIPES: readonly FormulaRecipe[] = [
   {
     id: 'long_context',
     label: '长上下文跳档',
-    description: '超 128K 输入 Token 全量切入高档单价',
+    description: '总输入（含缓存）超 128K 自动切入高档单价',
     recommendedOperation: '*',
-    expr: 'in_rate = tier(input_tokens, 0: 1.5, 128000: 3.0);\nout_rate = tier(input_tokens, 0: 6.0, 128000: 12.0);\ninput_tokens / 1e6 * in_rate + output_tokens / 1e6 * out_rate',
+    expr: 'ctx_in = input_tokens + cached_input_tokens;\nin_rate = if(ctx_in > 128K, 3.0, 1.5);\nout_rate = if(ctx_in > 128K, 12.0, 6.0);\ninput_tokens / 1e6 * in_rate + output_tokens / 1e6 * out_rate',
   },
   {
     id: 'base_overage',
@@ -219,7 +219,7 @@ export const FORMULA_RECIPES: readonly FormulaRecipe[] = [
     label: '像素面积计费',
     description: '按向上取整百万像素与画质计算单图费用',
     recommendedOperation: 'images',
-    expr: 'mp = ceil(max(1, megapixels));\nunit = if(attrs.quality == "hd", 0.08, 0.04);\nmp * max(1, images) * unit',
+    expr: 'mp = ceil(max(1, req.megapixels));\nunit = if(attrs.quality == "hd", 0.08, 0.04);\nmp * max(1, images) * unit',
   },
   {
     id: 'video_spec',
@@ -263,43 +263,47 @@ export const FORMULA_VARIABLE_GROUPS: readonly {
     ],
   },
   {
-    title: '多模态与请求指标',
+    title: '多模态与请求指标（req.* 须带前缀）',
     items: [
       { token: 'images', hint: '图片张数' },
-      { token: 'megapixels', hint: '百万像素' },
       { token: 'video_seconds', hint: '视频秒数' },
       { token: 'audio_seconds', hint: '音频秒数' },
       { token: 'characters', hint: '字符数' },
       { token: 'requests', hint: '请求数' },
       { token: 'search_units', hint: '检索单元' },
-      { token: 'documents', hint: '文档数' },
-      { token: 'steps', hint: '采样步数' },
-      { token: 'fps', hint: '帧率' },
+      { token: 'req.megapixels', hint: '百万像素（请求指标）' },
+      { token: 'req.steps', hint: '采样步数（请求指标）' },
+      { token: 'req.documents', hint: '文档数（请求指标）' },
+      { token: 'req.fps', hint: '帧率（请求指标）' },
+      { token: 'req.width', hint: '宽度像素' },
+      { token: 'req.height', hint: '高度像素' },
     ],
   },
   {
-    title: '成本与属性',
+    title: '成本、属性与上下文',
     items: [
-      { token: 'supplier_cost', hint: '上游基准成本' },
+      { token: 'supplier_cost', hint: '上游基准成本（仅客户侧）' },
       { token: 'attrs.quality', hint: '画质属性' },
       { token: 'attrs.resolution', hint: '分辨率' },
       { token: 'attrs.size', hint: '图片尺寸' },
-      { token: 'attrs.has_audio', hint: '是否带音频' },
+      { token: 'attrs.has_audio', hint: '是否带音频（布尔）' },
+      { token: 'ctx.service_tier', hint: '服务等级' },
+      { token: 'ctx.execution_mode', hint: '执行模式 (SYNC/BATCH)' },
     ],
   },
   {
-    title: '内置函数',
+    title: '内置函数（共 8 个）',
     items: [
       { token: 'if(attrs.quality == "hd", 0.08, 0.04)', hint: '条件分支' },
-      { token: 'tier(input_tokens, 0: 1.5, 128000: 3.0)', hint: '阶梯跳档' },
       {
-        token: 'progressive(input_tokens, 10000: 2.0, _: 1.0)',
-        hint: '超额累进',
+        token: 'in(attrs.resolution, "1080p", "4k")',
+        hint: '枚举匹配（返回布尔）',
       },
       { token: 'max(0, x)', hint: '最大值' },
       { token: 'min(a, b)', hint: '最小值' },
       { token: 'ceil(x)', hint: '向上取整' },
-      { token: 'ceil_step(video_seconds, 5)', hint: '步长进位' },
+      { token: 'floor(x)', hint: '向下取整' },
+      { token: 'ceil_step(video_seconds, 5)', hint: '按正常量步长进位' },
       { token: 'clamp(x, 0.001, 10)', hint: '区间限幅' },
     ],
   },
@@ -494,6 +498,27 @@ function buildAttrCondition(parts: readonly string[]): string {
   return parts.length > 0 ? parts.join(' && ') : 'true'
 }
 
+function buildCliffIfExpr(
+  rows: readonly CliffRow[],
+  pickRate: (row: CliffRow) => string
+): string | null {
+  const entries = rows
+    .map((row, idx) => ({
+      threshold: idx === 0 ? 0 : Number(row.minDriver.trim() || '0'),
+      thresholdStr: idx === 0 ? '0' : row.minDriver.trim() || '0',
+      rate: pickRate(row).trim(),
+    }))
+    .filter((item) => item.rate.length > 0 && Number.isFinite(item.threshold))
+    .sort((a, b) => a.threshold - b.threshold)
+  if (entries.length === 0) return null
+  let expr = entries[0]!.rate
+  for (let i = 1; i < entries.length; i++) {
+    const cur = entries[i]!
+    expr = `if(input_tokens >= ${cur.thresholdStr}, ${cur.rate}, ${expr})`
+  }
+  return expr
+}
+
 export function convertSimpleValuesToFormula(input: {
   operation: PricingOperation
   textFields: SimpleTextFieldsLike
@@ -519,40 +544,22 @@ export function convertSimpleValuesToFormula(input: {
   if (modality === 'text') {
     const tf = input.textFields
     if (input.cliffEnabled && input.cliffRows.length >= 2) {
-      const inTiers = input.cliffRows
-        .filter((r) => r.input.trim())
-        .map(
-          (r, i) =>
-            `${i === 0 ? '0' : r.minDriver.trim() || '0'}: ${r.input.trim()}`
-        )
-      const outTiers = input.cliffRows
-        .filter((r) => r.output.trim())
-        .map(
-          (r, i) =>
-            `${i === 0 ? '0' : r.minDriver.trim() || '0'}: ${r.output.trim()}`
-        )
-      const cacheTiers = input.cliffRows
-        .filter((r) => r.cacheRead.trim())
-        .map(
-          (r, i) =>
-            `${i === 0 ? '0' : r.minDriver.trim() || '0'}: ${r.cacheRead.trim()}`
-        )
-      if (inTiers.length > 0) {
-        terms.push(
-          `input_tokens / 1e6 * tier(input_tokens, ${inTiers.join(', ')})`
-        )
+      const inRateExpr = buildCliffIfExpr(input.cliffRows, (r) => r.input)
+      const outRateExpr = buildCliffIfExpr(input.cliffRows, (r) => r.output)
+      const cacheRateExpr = buildCliffIfExpr(
+        input.cliffRows,
+        (r) => r.cacheRead
+      )
+      if (inRateExpr) {
+        terms.push(`input_tokens / 1e6 * ${inRateExpr}`)
         displayPrompt = input.cliffRows[0]?.input.trim() ?? ''
       }
-      if (outTiers.length > 0) {
-        terms.push(
-          `output_tokens / 1e6 * tier(input_tokens, ${outTiers.join(', ')})`
-        )
+      if (outRateExpr) {
+        terms.push(`output_tokens / 1e6 * ${outRateExpr}`)
         displayCompletion = input.cliffRows[0]?.output.trim() ?? ''
       }
-      if (cacheTiers.length > 0) {
-        terms.push(
-          `cached_input_tokens / 1e6 * tier(input_tokens, ${cacheTiers.join(', ')})`
-        )
+      if (cacheRateExpr) {
+        terms.push(`cached_input_tokens / 1e6 * ${cacheRateExpr}`)
       }
     } else {
       if (tf.textInput.trim()) {

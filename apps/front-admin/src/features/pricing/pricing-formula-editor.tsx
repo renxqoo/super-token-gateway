@@ -29,6 +29,7 @@ import {
 } from '@/components/ui/select'
 import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
+import { PricingFormulaAiHelper } from './pricing-formula-ai-helper'
 import {
   buildFormulaSpecFromForm,
   detectFormulaOperationMismatch,
@@ -39,6 +40,7 @@ import {
   type FormulaFormState,
 } from './pricing-formula-helpers'
 import { PricingFormulaPreviewBox } from './pricing-formula-preview-box'
+import { FORMULA_SYNTAX_RULES } from './pricing-formula-prompt'
 
 type Props = {
   modelId: string
@@ -111,9 +113,18 @@ export function PricingFormulaEditor({
     <div className='min-w-0 space-y-4'>
       <div className='space-y-3 rounded-md border p-3'>
         <div className='space-y-1.5'>
-          <div className='flex items-center gap-1.5 text-xs font-semibold'>
-            <Sparkles className='size-3.5 text-primary' />
-            <span>常用定价公式模板（一键填充）</span>
+          <div className='flex flex-wrap items-center justify-between gap-2'>
+            <div className='flex items-center gap-1.5 text-xs font-semibold'>
+              <Sparkles className='size-3.5 text-primary' />
+              <span>常用定价公式模板（一键填充）</span>
+            </div>
+            <PricingFormulaAiHelper
+              operation={operation}
+              side={side}
+              currency={currency}
+              symbol={symbol}
+              currentExpr={state.expr}
+            />
           </div>
           <div className='flex flex-wrap gap-1.5'>
             {FORMULA_RECIPES.map((recipe) => (
@@ -206,13 +217,23 @@ export function PricingFormulaEditor({
               variant='ghost'
               className='h-7 px-2 text-xs text-muted-foreground'
             >
-              <span>可用变量与内置函数速查（点击插入）</span>
+              <span>语法规范、可用变量与内置函数速查（点击插入）</span>
               <ChevronDown
                 className={`ml-1 size-3.5 transition-transform ${varsOpen ? 'rotate-180' : ''}`}
               />
             </Button>
           </CollapsibleTrigger>
-          <CollapsibleContent className='mt-2 space-y-2 rounded bg-muted/30 p-2.5'>
+          <CollapsibleContent className='mt-2 space-y-2.5 rounded bg-muted/30 p-2.5'>
+            <div className='space-y-1 rounded border bg-background/80 p-2'>
+              <p className='text-[11px] font-semibold text-foreground'>
+                语法规范速查
+              </p>
+              <ul className='list-disc space-y-0.5 pl-4 text-[11px] text-muted-foreground'>
+                {FORMULA_SYNTAX_RULES.map((rule, idx) => (
+                  <li key={idx}>{rule}</li>
+                ))}
+              </ul>
+            </div>
             {FORMULA_VARIABLE_GROUPS.map((group) => (
               <div key={group.title} className='space-y-1'>
                 <p className='text-[11px] font-medium text-muted-foreground'>
