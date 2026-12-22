@@ -10,7 +10,14 @@ import {
 import { fastUuidV7 } from "@gateway/db";
 import type { Hono } from "hono";
 import type { ConsoleDeps, ConsoleEnv } from "../deps.ts";
-import { getClientIp, parseJsonBody, requireUuid, TS_ISO_FMT, writeAuditLog } from "../http.ts";
+import {
+  getClientIp,
+  parseJsonBody,
+  parseJsonField,
+  requireUuid,
+  TS_ISO_FMT,
+  writeAuditLog,
+} from "../http.ts";
 import { createSessionMiddleware } from "../security.ts";
 
 const MODEL_COLUMNS = `
@@ -19,11 +26,48 @@ const MODEL_COLUMNS = `
   display_name,
   provider_family,
   capabilities,
+  allowed_operations,
   context_window,
   max_output_tokens,
   enabled,
   to_char(created_at AT TIME ZONE 'UTC', '${TS_ISO_FMT}') AS created_at
 `;
+
+const ROUTE_COLUMNS = `
+  id,
+  model_id,
+  channel_id,
+  upstream_model_id,
+  operations,
+  request_policy,
+  retry_policy,
+  fallback_subsidy_policy,
+  priority,
+  weight,
+  enabled
+`;
+
+type RawRouteRow = Omit<
+  ModelRouteView,
+  "request_policy" | "retry_policy" | "fallback_subsidy_policy"
+> & {
+  request_policy: Record<string, unknown> | string;
+  retry_policy: Record<string, unknown> | string;
+  fallback_subsidy_policy: Record<string, unknown> | string;
+};
+
+function mapRoute(row: RawRouteRow): ModelRouteView {
+  return {
+    ...row,
+    operations: Array.isArray(row.operations) ? row.operations : [],
+    request_policy: parseJsonField<Record<string, unknown>>(row.request_policy, {}),
+    retry_policy: parseJsonField<Record<string, unknown>>(row.retry_policy, {}),
+    fallback_subsidy_policy: parseJsonField<Record<string, unknown>>(
+      row.fallback_subsidy_policy,
+      {},
+    ),
+  };
+}
 
 export function registerAdminCatalogRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDeps): void {
   const requireAdmin = createSessionMiddleware(deps.db, deps.config, "admin");
@@ -43,10 +87,10 @@ export function registerAdminCatalogRoutes(app: Hono<ConsoleEnv>, deps: ConsoleD
     const model = await deps.db.begin("isolation level read committed", async (tx) => {
       const [row] = await tx.unsafe<ModelView[]>(
         `INSERT INTO public.models (
-           id, public_id, display_name, provider_family, capabilities,
+           id, public_id, display_name, provider_family, capabilities, allowed_operations,
            context_window, max_output_tokens, enabled
          )
-         VALUES ($1::uuid, $2, $3, $4, $5::text[], $6, $7, $8)
+         VALUES ($1::uuid, $2, $3, $4, $5::text[], $6::text[], $7, $8, $9)
          RETURNING ${MODEL_COLUMNS}`,
         [
           id,
@@ -54,6 +98,7 @@ export function registerAdminCatalogRoutes(app: Hono<ConsoleEnv>, deps: ConsoleD
           input.display_name,
           input.provider_family,
           input.capabilities,
+          input.allowed_operations,
           input.context_window,
           input.max_output_tokens,
           input.enabled,
@@ -87,6 +132,9 @@ export function registerAdminCatalogRoutes(app: Hono<ConsoleEnv>, deps: ConsoleD
     if (input.display_name !== undefined) push("display_name", input.display_name);
     if (input.provider_family !== undefined) push("provider_family", input.provider_family);
     if (input.capabilities !== undefined) push("capabilities", input.capabilities, "::text[]");
+    if (input.allowed_operations !== undefined) {
+      push("allowed_operations", input.allowed_operations, "::text[]");
+    }
     if (input.context_window !== undefined) push("context_window", input.context_window);
     if (input.max_output_tokens !== undefined) push("max_output_tokens", input.max_output_tokens);
     if (input.enabled !== undefined) push("enabled", input.enabled);
@@ -145,14 +193,15 @@ export function registerAdminCatalogRoutes(app: Hono<ConsoleEnv>, deps: ConsoleD
     const channelId = c.req.query("channel_id")
       ? requireUuid(c.req.query("channel_id")!, "channel_id")
       : null;
-    const rows = await deps.db<ModelRouteView[]>`
-      SELECT id, model_id, channel_id, upstream_model_id, priority, weight, enabled
-      FROM public.model_routes
-      WHERE (${modelId}::uuid IS NULL OR model_id = ${modelId}::uuid)
-        AND (${channelId}::uuid IS NULL OR channel_id = ${channelId}::uuid)
-      ORDER BY priority DESC, weight DESC, id ASC
-    `;
-    return c.json({ items: rows });
+    const rows = await deps.db.unsafe<RawRouteRow[]>(
+      `SELECT ${ROUTE_COLUMNS}
+       FROM public.model_routes
+       WHERE ($1::uuid IS NULL OR model_id = $1::uuid)
+         AND ($2::uuid IS NULL OR channel_id = $2::uuid)
+       ORDER BY priority DESC, weight DESC, id ASC`,
+      [modelId, channelId],
+    );
+    return c.json({ items: rows.map(mapRoute) });
   });
 
   app.post("/admin/v1/routes", requireAdmin, async (c) => {
@@ -161,21 +210,32 @@ export function registerAdminCatalogRoutes(app: Hono<ConsoleEnv>, deps: ConsoleD
     const id = fastUuidV7();
     const ip = getClientIp(c);
     const route = await deps.db.begin("isolation level read committed", async (tx) => {
-      const [row] = await tx<ModelRouteView[]>`
-        INSERT INTO public.model_routes (
-          id, model_id, channel_id, upstream_model_id, priority, weight, enabled
-        )
-        VALUES (
-          ${id}::uuid,
-          ${input.model_id}::uuid,
-          ${input.channel_id}::uuid,
-          ${input.upstream_model_id},
-          ${input.priority},
-          ${input.weight},
-          ${input.enabled}
-        )
-        RETURNING id, model_id, channel_id, upstream_model_id, priority, weight, enabled
-      `;
+      const [row] = await tx.unsafe<RawRouteRow[]>(
+        `INSERT INTO public.model_routes (
+           id, model_id, channel_id, upstream_model_id, operations,
+           request_policy, retry_policy, fallback_subsidy_policy,
+           priority, weight, enabled
+         )
+         VALUES (
+           $1::uuid, $2::uuid, $3::uuid, $4, $5::text[],
+           $6::jsonb, $7::jsonb, $8::jsonb,
+           $9, $10, $11
+         )
+         RETURNING ${ROUTE_COLUMNS}`,
+        [
+          id,
+          input.model_id,
+          input.channel_id,
+          input.upstream_model_id,
+          input.operations,
+          input.request_policy ?? {},
+          input.retry_policy ?? {},
+          input.fallback_subsidy_policy ?? {},
+          input.priority,
+          input.weight,
+          input.enabled,
+        ],
+      );
       await writeAuditLog(tx, {
         actorUserId: auth.user.id,
         action: "route.create",
@@ -188,7 +248,7 @@ export function registerAdminCatalogRoutes(app: Hono<ConsoleEnv>, deps: ConsoleD
         },
         ip,
       });
-      return row!;
+      return mapRoute(row!);
     });
     await deps.invalidator.bumpConfigEpoch();
     return c.json({ route }, 201);
@@ -200,11 +260,21 @@ export function registerAdminCatalogRoutes(app: Hono<ConsoleEnv>, deps: ConsoleD
     const input = await parseJsonBody(c, updateModelRouteInputSchema);
     const sets: string[] = [];
     const params: unknown[] = [];
-    const push = (col: string, val: unknown) => {
+    const push = (col: string, val: unknown, cast = "") => {
       params.push(val);
-      sets.push(`${col} = $${params.length}`);
+      sets.push(`${col} = $${params.length}${cast}`);
     };
     if (input.upstream_model_id !== undefined) push("upstream_model_id", input.upstream_model_id);
+    if (input.operations !== undefined) push("operations", input.operations, "::text[]");
+    if (input.request_policy !== undefined) {
+      push("request_policy", input.request_policy, "::jsonb");
+    }
+    if (input.retry_policy !== undefined) {
+      push("retry_policy", input.retry_policy, "::jsonb");
+    }
+    if (input.fallback_subsidy_policy !== undefined) {
+      push("fallback_subsidy_policy", input.fallback_subsidy_policy, "::jsonb");
+    }
     if (input.priority !== undefined) push("priority", input.priority);
     if (input.weight !== undefined) push("weight", input.weight);
     if (input.enabled !== undefined) push("enabled", input.enabled);
@@ -214,11 +284,11 @@ export function registerAdminCatalogRoutes(app: Hono<ConsoleEnv>, deps: ConsoleD
     const ip = getClientIp(c);
     const route = await deps.db.begin("isolation level read committed", async (tx) => {
       params.push(routeId);
-      const [row] = await tx.unsafe<ModelRouteView[]>(
+      const [row] = await tx.unsafe<RawRouteRow[]>(
         `UPDATE public.model_routes
          SET ${sets.join(", ")}
          WHERE id = $${params.length}::uuid
-         RETURNING id, model_id, channel_id, upstream_model_id, priority, weight, enabled`,
+         RETURNING ${ROUTE_COLUMNS}`,
         params,
       );
       if (!row) throw new GatewayError(404, "route_not_found", "Model route not found");
@@ -230,7 +300,7 @@ export function registerAdminCatalogRoutes(app: Hono<ConsoleEnv>, deps: ConsoleD
         payload: { updated_fields: Object.keys(input) },
         ip,
       });
-      return row;
+      return mapRoute(row);
     });
     await deps.invalidator.bumpConfigEpoch();
     return c.json({ route });

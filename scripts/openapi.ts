@@ -68,6 +68,7 @@ const publicClientRoutes = new Set<string>([
   "GET /api/v1/auth/oauth/:provider/callback",
   "GET /api/v1/currencies",
   "GET /api/v1/models",
+  "GET /api/v1/models/:publicId{.+}/endpoints",
   "GET /api/v1/plans",
   "GET /api/v1/webhooks/payments/epay",
   "POST /api/v1/webhooks/payments/:provider",
@@ -78,6 +79,7 @@ const publicAdminRoutes = new Set<string>([
   "POST /admin/v1/quickstart/bootstrap",
 ]);
 const csvPaths = new Set<string>([
+  "/admin/v1/charges/export.csv",
   "/api/v1/orgs/:orgId/usage/export.csv",
   "/api/v1/orgs/:orgId/invoices/export.csv",
 ]);
@@ -99,7 +101,7 @@ function extractPathParams(rawPath: string): Record<string, unknown>[] {
       in: "path",
       required: true,
       schema:
-        name.endsWith("Id") && name !== "taskId"
+        name.endsWith("Id") && name !== "taskId" && name !== "publicId"
           ? { type: "string", format: "uuid" }
           : { type: "string" },
     });

@@ -22,8 +22,9 @@ import {
 } from "../http.ts";
 import { createSessionMiddleware, maskSecret } from "../security.ts";
 
-type RawChannelRow = Omit<ChannelView, "routing_policy"> & {
+type RawChannelRow = Omit<ChannelView, "routing_policy" | "upstream_balance_snapshot"> & {
   routing_policy: ChannelView["routing_policy"] | string;
+  upstream_balance_snapshot: ChannelView["upstream_balance_snapshot"] | string | null;
 };
 
 const CHANNEL_COLUMNS = `
@@ -34,7 +35,9 @@ const CHANNEL_COLUMNS = `
   routing_policy,
   cost_multiplier_bps,
   soft_budget_usd_atoms::text,
+  soft_budget_currency,
   soft_budget_window,
+  upstream_balance_snapshot,
   priority,
   weight,
   enabled,
@@ -59,6 +62,10 @@ function mapChannel(row: RawChannelRow): ChannelView {
   return {
     ...row,
     routing_policy: parseJsonField(row.routing_policy, {}),
+    upstream_balance_snapshot:
+      row.upstream_balance_snapshot === null || row.upstream_balance_snapshot === undefined
+        ? null
+        : parseJsonField(row.upstream_balance_snapshot, null),
   };
 }
 
@@ -93,11 +100,11 @@ export function registerAdminChannelRoutes(app: Hono<ConsoleEnv>, deps: ConsoleD
       const [row] = await tx.unsafe<RawChannelRow[]>(
         `INSERT INTO public.channels (
            id, name, provider_preset, base_url, routing_policy, cost_multiplier_bps,
-           soft_budget_usd_atoms, soft_budget_window, priority, weight, enabled
+           soft_budget_usd_atoms, soft_budget_currency, soft_budget_window, priority, weight, enabled
          )
          VALUES (
            $1::uuid, $2, $3, $4, $5::jsonb, $6,
-           $7::bigint, $8, $9, $10, $11
+           $7::bigint, $8, $9, $10, $11, $12
          )
          RETURNING ${CHANNEL_COLUMNS}`,
         [
@@ -108,6 +115,7 @@ export function registerAdminChannelRoutes(app: Hono<ConsoleEnv>, deps: ConsoleD
           input.routing_policy ?? {},
           input.cost_multiplier_bps,
           input.soft_budget_usd_atoms ?? null,
+          input.soft_budget_currency,
           input.soft_budget_window ?? null,
           input.priority,
           input.weight,
@@ -157,6 +165,9 @@ export function registerAdminChannelRoutes(app: Hono<ConsoleEnv>, deps: ConsoleD
     }
     if (input.soft_budget_usd_atoms !== undefined) {
       push("soft_budget_usd_atoms", input.soft_budget_usd_atoms, "::bigint");
+    }
+    if (input.soft_budget_currency !== undefined) {
+      push("soft_budget_currency", input.soft_budget_currency);
     }
     if (input.soft_budget_window !== undefined) {
       push("soft_budget_window", input.soft_budget_window);

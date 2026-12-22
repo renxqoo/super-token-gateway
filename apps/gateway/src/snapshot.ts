@@ -71,6 +71,7 @@ export type CatalogChannel = {
   readonly weight: number;
   readonly enabled: boolean;
   readonly autoDisabledReason: string | null;
+  readonly lastCircuitResetAtMs?: number | undefined;
   readonly runtimeOverride: ChannelRuntimeOverride | null;
   readonly keys: readonly CatalogChannelKey[];
   readonly resolvedProvider: ResolvedChannelProvider;
@@ -221,6 +222,11 @@ type ChannelRuntimeOverrideRow = {
   expires_at: string | null;
 };
 
+type CircuitResetRow = {
+  channel_id: string;
+  last_reset_at: string;
+};
+
 type SettingRow = {
   key: string;
   value: unknown;
@@ -308,55 +314,71 @@ export async function loadGatewaySnapshot(
   keyring: EncryptionKeyring,
   configEpoch: number,
 ): Promise<GatewaySnapshot> {
-  const [modelRows, channelRows, keyRows, routeRows, overrideRows, pricingTables, settingRows] =
-    await Promise.all([
-      db<ModelRow[]>`
-        SELECT id, public_id, display_name, provider_family, capabilities, allowed_operations,
-          context_window, max_output_tokens, enabled
-        FROM public.models
-        WHERE enabled = true
-        ORDER BY public_id ASC
-      `,
-      db<ChannelRow[]>`
-        SELECT id, name, provider_preset, base_url, routing_policy, cost_multiplier_bps,
-          soft_budget_usd_atoms::text, soft_budget_window, priority, weight, enabled, auto_disabled_reason
-        FROM public.channels
-        WHERE enabled = true
-        ORDER BY priority DESC, id ASC
-      `,
-      db<ChannelKeyRow[]>`
-        SELECT id, channel_id, label, encrypted_secret, secret_hint, weight, enabled,
-          to_char(cooldown_until AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cooldown_until,
-          consecutive_failures, last_error_code
-        FROM public.channel_keys
-        WHERE enabled = true
-        ORDER BY weight DESC, id ASC
-      `,
-      db<RouteRow[]>`
-        SELECT id, model_id, channel_id, upstream_model_id, operations,
-          request_policy, retry_policy, fallback_subsidy_policy, priority, weight, enabled
-        FROM public.model_routes
-        WHERE enabled = true
-        ORDER BY priority DESC, weight DESC, id ASC
-      `,
-      db<ChannelRuntimeOverrideRow[]>`
-        SELECT channel_id, forced_status, weight_override, priority_override,
-          to_char(expires_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS expires_at
-        FROM public.channel_runtime_overrides
-        WHERE expires_at IS NULL OR expires_at > now()
-      `,
-      queryPricingTables(db),
-      db<SettingRow[]>`
-        SELECT key, value
-        FROM public.platform_settings
-        WHERE key IN (
-          'default_settlement_currency',
-          'points_per_usd',
-          'global_min_balance_usd_atoms',
-          'global_min_balance_points_atoms'
-        )
-      `,
-    ]);
+  const [
+    modelRows,
+    channelRows,
+    keyRows,
+    routeRows,
+    overrideRows,
+    circuitResetRows,
+    pricingTables,
+    settingRows,
+  ] = await Promise.all([
+    db<ModelRow[]>`
+      SELECT id, public_id, display_name, provider_family, capabilities, allowed_operations,
+        context_window, max_output_tokens, enabled
+      FROM public.models
+      WHERE enabled = true
+      ORDER BY public_id ASC
+    `,
+    db<ChannelRow[]>`
+      SELECT id, name, provider_preset, base_url, routing_policy, cost_multiplier_bps,
+        soft_budget_usd_atoms::text, soft_budget_window, priority, weight, enabled, auto_disabled_reason
+      FROM public.channels
+      WHERE enabled = true
+      ORDER BY priority DESC, id ASC
+    `,
+    db<ChannelKeyRow[]>`
+      SELECT id, channel_id, label, encrypted_secret, secret_hint, weight, enabled,
+        to_char(cooldown_until AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cooldown_until,
+        consecutive_failures, last_error_code
+      FROM public.channel_keys
+      WHERE enabled = true
+      ORDER BY weight DESC, id ASC
+    `,
+    db<RouteRow[]>`
+      SELECT id, model_id, channel_id, upstream_model_id, operations,
+        request_policy, retry_policy, fallback_subsidy_policy, priority, weight, enabled
+      FROM public.model_routes
+      WHERE enabled = true
+      ORDER BY priority DESC, weight DESC, id ASC
+    `,
+    db<ChannelRuntimeOverrideRow[]>`
+      SELECT channel_id, forced_status, weight_override, priority_override,
+        to_char(expires_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS expires_at
+      FROM public.channel_runtime_overrides
+      WHERE expires_at IS NULL OR expires_at > now()
+    `,
+    db<CircuitResetRow[]>`
+      SELECT channel_id,
+        to_char(max(created_at) AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS last_reset_at
+      FROM public.channel_health_events
+      WHERE event_type = 'CIRCUIT_RESET'
+        AND created_at >= now() - interval '1 hour'
+      GROUP BY channel_id
+    `,
+    queryPricingTables(db),
+    db<SettingRow[]>`
+      SELECT key, value
+      FROM public.platform_settings
+      WHERE key IN (
+        'default_settlement_currency',
+        'points_per_usd',
+        'global_min_balance_usd_atoms',
+        'global_min_balance_points_atoms'
+      )
+    `,
+  ]);
 
   const settingsMap = new Map<string, unknown>(
     settingRows.map((row) => [row.key, parseJsonField(row.value, row.value)]),
@@ -428,6 +450,12 @@ export async function loadGatewaySnapshot(
     });
   }
 
+  const resetAtByChannel = new Map<string, number>();
+  for (const row of circuitResetRows) {
+    const parsed = Date.parse(row.last_reset_at);
+    if (Number.isFinite(parsed)) resetAtByChannel.set(row.channel_id, parsed);
+  }
+
   const channelsById = new Map<string, CatalogChannel>();
   for (const row of channelRows) {
     const routingPolicy = parseJsonField<ChannelRoutingPolicy>(row.routing_policy, {});
@@ -450,6 +478,7 @@ export async function loadGatewaySnapshot(
       weight: row.weight,
       enabled: row.enabled,
       autoDisabledReason: row.auto_disabled_reason,
+      lastCircuitResetAtMs: resetAtByChannel.get(row.id) ?? 0,
       runtimeOverride: overridesByChannel.get(row.id) ?? null,
       keys: keysByChannel.get(row.id) ?? [],
       resolvedProvider,

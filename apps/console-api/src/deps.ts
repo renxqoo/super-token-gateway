@@ -82,6 +82,7 @@ export type ConsoleDeps = {
   readonly oauthStateStore: OAuthStateStore;
   readonly oauthFetch?: OAuthFetchFn | undefined;
   readonly playgroundFetch?: typeof fetch | undefined;
+  readonly upstreamFetch?: typeof fetch | undefined;
   readonly metrics: ConsoleMetrics;
 };
 
@@ -93,6 +94,7 @@ export type CreateConsoleDepsOptions = {
     Readonly<Partial<Record<"stripe" | "alipay" | "wechat" | "epay", PaymentAdapter>>> | undefined;
   readonly oauthFetch?: OAuthFetchFn | undefined;
   readonly playgroundFetch?: typeof fetch | undefined;
+  readonly upstreamFetch?: typeof fetch | undefined;
 };
 
 export function createConsoleDeps(options: CreateConsoleDepsOptions): ConsoleDeps {
@@ -137,6 +139,7 @@ export function createConsoleDeps(options: CreateConsoleDepsOptions): ConsoleDep
     oauthStateStore,
     oauthFetch: options.oauthFetch,
     playgroundFetch: options.playgroundFetch,
+    upstreamFetch: options.upstreamFetch,
     metrics,
   };
 }

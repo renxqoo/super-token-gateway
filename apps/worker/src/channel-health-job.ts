@@ -1,12 +1,23 @@
 import type { QuotaGuard } from "@gateway/billing";
-import { fastUuidV7, type ChannelRoutingPolicy, type ChannelSoftBudgetWindow } from "@gateway/db";
-import { resolveChannelProvider } from "@gateway/providers";
 import {
-  createTransport,
-  decryptWithKeyring,
-  safeFetch,
-  type EncryptionKeyring,
-} from "@gateway/runtime";
+  fastUuidV7,
+  type ChannelForcedStatus,
+  type ChannelHealthEventKind,
+  type ChannelRoutingPolicy,
+  type ChannelSoftBudgetWindow,
+} from "@gateway/db";
+import {
+  currencyDecimals as resolveCurrencyDecimals,
+  DEFAULT_CURRENCY_DECIMALS,
+  scaleRationalByDecimalsDiff,
+  type CurrencyDecimalsMap,
+} from "@gateway/kernel";
+import {
+  buildChannelProbeSpec,
+  fetchProviderBalance,
+  testChannelConnection,
+} from "@gateway/providers";
+import { decryptWithKeyring, safeFetch, type EncryptionKeyring } from "@gateway/runtime";
 import type { SQL } from "bun";
 
 export type ConfigInvalidator = (reason: string) => Promise<void>;
@@ -19,6 +30,8 @@ export type ChannelHealthJobOptions = {
   readonly allowPrivateUpstream?: boolean | undefined;
   readonly privateUpstreamCidrs?: readonly string[] | undefined;
   readonly probeTimeoutMs?: number | undefined;
+  readonly balanceRefreshIntervalMs?: number | undefined;
+  readonly healthEventRetentionDays?: number | undefined;
   readonly fetchImpl?: typeof fetch | undefined;
 };
 
@@ -28,6 +41,9 @@ export type ChannelHealthJobSummary = {
   readonly channelsBudgetChecked: number;
   readonly channelsAutoDisabled: number;
   readonly disabledChannelIds: readonly string[];
+  readonly expiredOverridesCleaned: number;
+  readonly prunedHealthEvents: number;
+  readonly balancesRefreshed: number;
 };
 
 type CooledKeyRow = {
@@ -44,6 +60,7 @@ type SoftBudgetChannelRow = {
   id: string;
   name: string;
   soft_budget_usd_atoms: string;
+  soft_budget_currency?: string | null | undefined;
   soft_budget_window: ChannelSoftBudgetWindow;
 };
 
@@ -51,64 +68,84 @@ type SpendSumRow = {
   spent_usd_atoms: string;
 };
 
-function parsePolicy(raw: ChannelRoutingPolicy | string | null): ChannelRoutingPolicy {
+type CurrencySpendGroupRow = {
+  supplier_currency: string;
+  supplier_cost_atoms: string;
+  supplier_cost_usd_atoms: string;
+};
+
+type ActiveFxRow = {
+  base_currency: string;
+  quote_currency: string;
+  rate_numerator: string;
+  rate_denominator: string;
+};
+
+type ExpiredOverrideRow = {
+  channel_id: string;
+  forced_status: ChannelForcedStatus;
+  reason: string | null;
+};
+
+type BalanceRefreshCandidateRow = {
+  channel_id: string;
+  provider_preset: string;
+  base_url: string;
+  routing_policy: ChannelRoutingPolicy | string | null;
+  key_id: string;
+  encrypted_secret: string;
+};
+
+const DEFAULT_BALANCE_REFRESH_INTERVAL_MS = 5 * 60_000;
+const DEFAULT_HEALTH_EVENT_RETENTION_DAYS = 30;
+
+function asJsonParam(db: SQL, value: Record<string, unknown>): unknown {
+  return typeof db.json === "function" ? db.json(value) : value;
+}
+
+function parsePolicy(raw: ChannelRoutingPolicy | string | null): Record<string, unknown> {
   if (!raw) return {};
   if (typeof raw === "string") {
     try {
-      return JSON.parse(raw) as ChannelRoutingPolicy;
+      const parsed: unknown = JSON.parse(raw);
+      return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+        ? (parsed as Record<string, unknown>)
+        : {};
     } catch {
       return {};
     }
   }
-  return raw;
+  return raw as Record<string, unknown>;
 }
 
-function buildProbeTarget(
-  presetKey: string,
-  baseUrl: string,
-  routingPolicy: ChannelRoutingPolicy,
-  secret: string,
-): { url: URL; headers: Record<string, string> } | null {
-  const resolved = resolveChannelProvider(presetKey, {
-    base_url: baseUrl,
-    routing_policy: routingPolicy,
-  });
-  if (!resolved) return null;
-  const config = resolved.provider.config;
-  const probePath = config.model_list_probe?.path ?? "/v1/models";
-  const base = new URL(resolved.baseUrl);
-  const url = config.model_list_probe?.origin_relative
-    ? new URL(probePath, base.origin)
-    : new URL(`${base.pathname.replace(/\/+$/, "")}/${probePath.replace(/^\/+/, "")}`, base.origin);
-  const headers: Record<string, string> = {
-    accept: "application/json",
-    ...config.extra_headers,
-  };
-  const auth = config.model_list_probe?.auth ?? config.auth;
-  switch (auth.scheme) {
-    case "none":
-      return { url, headers };
-    case "bearer":
-      if (secret) headers.authorization = `Bearer ${secret}`;
-      return { url, headers };
-    case "header":
-      if (secret) headers[auth.header_name] = `${auth.prefix ?? ""}${secret}`;
-      return { url, headers };
-    case "query":
-      if (secret) url.searchParams.set(auth.param_name, secret);
-      return { url, headers };
-    case "azure_key":
-      if (secret && !secret.startsWith("{")) {
-        headers["api-key"] = secret;
-        if (auth.default_api_version) {
-          url.searchParams.set("api-version", auth.default_api_version);
-        }
-        return { url, headers };
-      }
-      return null;
-    default:
-      return null;
-  }
+async function insertChannelHealthEvent(
+  db: SQL,
+  entry: {
+    readonly channelId: string;
+    readonly channelKeyId?: string | null | undefined;
+    readonly eventType: ChannelHealthEventKind;
+    readonly httpStatus?: number | null | undefined;
+    readonly latencyMs?: number | null | undefined;
+    readonly errorCode?: string | null | undefined;
+    readonly detail?: Record<string, unknown> | undefined;
+  },
+): Promise<void> {
+  const id = fastUuidV7();
+  await db`
+    INSERT INTO public.channel_health_events (
+      id, channel_id, channel_key_id, event_type, http_status, latency_ms, error_code, detail
+    )
+    VALUES (
+      ${id}::uuid,
+      ${entry.channelId}::uuid,
+      ${entry.channelKeyId ?? null}::uuid,
+      ${entry.eventType},
+      ${entry.httpStatus ?? null},
+      ${entry.latencyMs ?? null},
+      ${entry.errorCode ?? null},
+      ${asJsonParam(db, entry.detail ?? {})}
+    )
+  `.catch(() => undefined);
 }
 
 export async function probeCooledDownKeys(
@@ -135,103 +172,231 @@ export async function probeCooledDownKeys(
   `;
   if (rows.length === 0) return { keysProbed: 0, keysRecovered: 0 };
 
-  const transport = createTransport(16);
   const timeoutMs = options.probeTimeoutMs ?? 5_000;
   const nowMs = Date.now();
   let keysProbed = 0;
   let keysRecovered = 0;
 
-  try {
-    for (const row of rows) {
-      const cooldownMs = Date.parse(row.cooldown_until);
-      const expired = Number.isFinite(cooldownMs) && cooldownMs <= nowMs;
-      let recovered = false;
-      let decryptFailed = false;
+  for (const row of rows) {
+    const cooldownMs = Date.parse(row.cooldown_until);
+    const expired = Number.isFinite(cooldownMs) && cooldownMs <= nowMs;
+    let recovered = false;
+    let decryptFailed = false;
 
-      if (options.keyring) {
-        let secret: string | null = null;
-        try {
-          secret = decryptWithKeyring(
-            row.encrypted_secret,
-            options.keyring,
-            `channel_key:${row.channel_id}:${row.key_id}`,
-          );
-        } catch (error) {
-          decryptFailed = true;
-          console.error(
-            JSON.stringify({
-              service: "worker",
-              event: "channel_key_decrypt_failed",
-              channel_id: row.channel_id,
-              key_id: row.key_id,
-              error: error instanceof Error ? error.message : String(error),
-            }),
-          );
-        }
-        if (!decryptFailed) {
-          const target =
-            secret !== null
-              ? buildProbeTarget(
-                  row.provider_preset,
-                  row.base_url,
-                  parsePolicy(row.routing_policy),
-                  secret,
-                )
-              : null;
-          if (target) {
-            keysProbed += 1;
-            const controller = new AbortController();
-            const timer = setTimeout(() => controller.abort(new Error("probe_timeout")), timeoutMs);
-            timer.unref();
-            try {
-              const result = await transport.fetchFast(
-                target.url,
-                {
-                  method: "GET",
-                  headers: target.headers,
-                  signal: controller.signal,
-                  dispatchDeadline: performance.now() + timeoutMs,
-                },
-                options.allowPrivateUpstream ?? false,
-                options.privateUpstreamCidrs ?? [],
-              );
-              const status = result.fast ? result.status : result.response.status;
-              if (!result.fast) {
-                void result.response.body?.cancel().catch(() => undefined);
-              }
-              recovered = status >= 200 && status < 300;
-            } catch {
-              recovered = false;
-            } finally {
-              clearTimeout(timer);
-            }
-          } else {
-            recovered = expired;
+    if (options.keyring) {
+      let secret: string | null = null;
+      try {
+        secret = decryptWithKeyring(
+          row.encrypted_secret,
+          options.keyring,
+          `channel_key:${row.channel_id}:${row.key_id}`,
+        );
+      } catch (error) {
+        decryptFailed = true;
+        console.error(
+          JSON.stringify({
+            service: "worker",
+            event: "channel_key_decrypt_failed",
+            channel_id: row.channel_id,
+            key_id: row.key_id,
+            error: error instanceof Error ? error.message : String(error),
+          }),
+        );
+      }
+      if (!decryptFailed) {
+        const policy = parsePolicy(row.routing_policy);
+        const target =
+          secret !== null
+            ? buildChannelProbeSpec({
+                providerPreset: row.provider_preset,
+                baseUrl: row.base_url,
+                routingPolicy: policy,
+                secret,
+              })
+            : null;
+        if (target && secret !== null) {
+          keysProbed += 1;
+          try {
+            const probeResult = await testChannelConnection({
+              providerPreset: row.provider_preset,
+              baseUrl: row.base_url,
+              routingPolicy: policy,
+              secret,
+              allowPrivateUpstream: options.allowPrivateUpstream ?? false,
+              privateUpstreamCidrs: options.privateUpstreamCidrs ?? [],
+              timeoutMs,
+              fetchImpl: options.fetchImpl,
+            });
+            recovered = probeResult.ok;
+            await insertChannelHealthEvent(db, {
+              channelId: row.channel_id,
+              channelKeyId: row.key_id,
+              eventType: probeResult.ok ? "PROBE_OK" : "PROBE_FAIL",
+              httpStatus: probeResult.http_status,
+              latencyMs: probeResult.latency_ms,
+              errorCode: probeResult.error_code,
+              detail: {
+                source: "worker_probe",
+                recovered: probeResult.ok,
+                error_message: probeResult.error_message,
+              },
+            });
+          } catch (error) {
+            recovered = false;
+            await insertChannelHealthEvent(db, {
+              channelId: row.channel_id,
+              channelKeyId: row.key_id,
+              eventType: "PROBE_FAIL",
+              errorCode: "probe_blocked",
+              detail: {
+                source: "worker_probe",
+                recovered: false,
+                error_message: error instanceof Error ? error.message : String(error),
+              },
+            });
           }
+        } else {
+          recovered = expired;
         }
-      } else {
-        recovered = expired;
       }
-
-      if (recovered && !decryptFailed) {
-        const updated = await db<{ id: string }[]>`
-          UPDATE public.channel_keys
-          SET cooldown_until = NULL, consecutive_failures = 0, last_error_code = NULL
-          WHERE id = ${row.key_id}::uuid
-            AND cooldown_until = ${row.cooldown_until}::timestamptz
-          RETURNING id
-        `;
-        if (updated.length > 0) keysRecovered += 1;
-      }
+    } else {
+      recovered = expired;
     }
-  } finally {
-    transport.close();
+
+    if (recovered && !decryptFailed) {
+      const updated = await db<{ id: string }[]>`
+        UPDATE public.channel_keys
+        SET cooldown_until = NULL, consecutive_failures = 0, last_error_code = NULL
+        WHERE id = ${row.key_id}::uuid
+          AND cooldown_until = ${row.cooldown_until}::timestamptz
+        RETURNING id
+      `;
+      if (updated.length > 0) keysRecovered += 1;
+    }
   }
 
   if (keysRecovered > 0) {
     await options.invalidateConfig?.("channel_keys_recovered");
   }
   return { keysProbed, keysRecovered };
+}
+
+export async function cleanupExpiredRuntimeOverrides(
+  db: SQL,
+  options: ChannelHealthJobOptions,
+): Promise<number> {
+  const deleted = await db<ExpiredOverrideRow[]>`
+    DELETE FROM public.channel_runtime_overrides
+    WHERE expires_at IS NOT NULL AND expires_at <= now()
+    RETURNING channel_id, forced_status, reason
+  `;
+  if (deleted.length === 0) return 0;
+
+  for (const row of deleted) {
+    await insertChannelHealthEvent(db, {
+      channelId: row.channel_id,
+      eventType: "RUNTIME_OVERRIDE",
+      detail: {
+        expired: true,
+        previous_forced_status: row.forced_status,
+        reason: row.reason,
+      },
+    });
+  }
+  await options.invalidateConfig?.("channel_runtime_overrides_expired");
+  return deleted.length;
+}
+
+export async function pruneOldChannelHealthEvents(
+  db: SQL,
+  retentionDays = DEFAULT_HEALTH_EVENT_RETENTION_DAYS,
+): Promise<number> {
+  const safeDays = Math.max(1, Math.min(365, Math.trunc(retentionDays)));
+  const deleted = await db<{ id: string }[]>`
+    DELETE FROM public.channel_health_events
+    WHERE created_at < now() - make_interval(days => ${safeDays})
+    RETURNING id
+  `;
+  return deleted.length;
+}
+
+export async function refreshChannelBalances(
+  db: SQL,
+  options: ChannelHealthJobOptions,
+): Promise<number> {
+  if (!options.keyring) return 0;
+  const intervalMs = options.balanceRefreshIntervalMs ?? DEFAULT_BALANCE_REFRESH_INTERVAL_MS;
+  const intervalSec = Math.max(1, Math.trunc(intervalMs / 1000));
+  const candidates = await db<BalanceRefreshCandidateRow[]>`
+    SELECT
+      c.id AS channel_id,
+      c.provider_preset,
+      c.base_url,
+      c.routing_policy,
+      k.id AS key_id,
+      k.encrypted_secret
+    FROM public.channels c
+    JOIN LATERAL (
+      SELECT id, encrypted_secret
+      FROM public.channel_keys
+      WHERE channel_id = c.id AND enabled = true
+      ORDER BY weight DESC, created_at ASC
+      LIMIT 1
+    ) k ON true
+    WHERE c.enabled = true
+      AND (
+        c.upstream_balance_snapshot IS NULL
+        OR (c.upstream_balance_snapshot ->> 'checked_at') IS NULL
+        OR (
+          coalesce(c.upstream_balance_snapshot ->> 'status', '') <> 'unsupported'
+          AND (c.upstream_balance_snapshot ->> 'checked_at')::timestamptz
+              <= now() - make_interval(secs => ${intervalSec})
+        )
+        OR (
+          (c.upstream_balance_snapshot ->> 'status') = 'unsupported'
+          AND (c.upstream_balance_snapshot ->> 'checked_at')::timestamptz
+              <= now() - interval '24 hours'
+        )
+      )
+    ORDER BY c.id ASC
+    LIMIT 32
+  `;
+  if (candidates.length === 0) return 0;
+
+  let refreshed = 0;
+  for (const row of candidates) {
+    let secret: string;
+    try {
+      secret = decryptWithKeyring(
+        row.encrypted_secret,
+        options.keyring,
+        `channel_key:${row.channel_id}:${row.key_id}`,
+      );
+    } catch {
+      continue;
+    }
+    try {
+      const snapshot = await fetchProviderBalance({
+        providerPreset: row.provider_preset,
+        baseUrl: row.base_url,
+        routingPolicy: parsePolicy(row.routing_policy),
+        secret,
+        allowPrivateUpstream: options.allowPrivateUpstream ?? false,
+        privateUpstreamCidrs: options.privateUpstreamCidrs ?? [],
+        timeoutMs: options.probeTimeoutMs ?? 5_000,
+        fetchImpl: options.fetchImpl,
+      });
+      await db`
+        UPDATE public.channels
+        SET upstream_balance_snapshot = ${asJsonParam(db, snapshot as unknown as Record<string, unknown>)}
+        WHERE id = ${row.channel_id}::uuid
+      `;
+      refreshed += 1;
+    } catch {
+      continue;
+    }
+  }
+  return refreshed;
 }
 
 async function sendSoftBudgetAlert(
@@ -266,6 +431,43 @@ async function sendSoftBudgetAlert(
     .catch(() => undefined);
 }
 
+function ceilDivPositive(numerator: bigint, denominator: bigint): bigint {
+  if (numerator <= 0n) return 0n;
+  return (numerator + denominator - 1n) / denominator;
+}
+
+function convertUsdAtomsToCurrency(
+  usdAtoms: bigint,
+  targetCurrency: string,
+  fxRows: readonly ActiveFxRow[],
+  decimalsMap: CurrencyDecimalsMap,
+): bigint {
+  if (usdAtoms <= 0n || targetCurrency === "USD") return usdAtoms;
+  const direct = fxRows.find(
+    (fx) => fx.base_currency === "USD" && fx.quote_currency === targetCurrency,
+  );
+  if (direct) {
+    const scaled = scaleRationalByDecimalsDiff(
+      { numerator: BigInt(direct.rate_numerator), denominator: BigInt(direct.rate_denominator) },
+      resolveCurrencyDecimals("USD", decimalsMap),
+      resolveCurrencyDecimals(targetCurrency, decimalsMap),
+    );
+    return ceilDivPositive(usdAtoms * scaled.numerator, scaled.denominator);
+  }
+  const inverse = fxRows.find(
+    (fx) => fx.base_currency === targetCurrency && fx.quote_currency === "USD",
+  );
+  if (inverse) {
+    const scaled = scaleRationalByDecimalsDiff(
+      { numerator: BigInt(inverse.rate_denominator), denominator: BigInt(inverse.rate_numerator) },
+      resolveCurrencyDecimals("USD", decimalsMap),
+      resolveCurrencyDecimals(targetCurrency, decimalsMap),
+    );
+    return ceilDivPositive(usdAtoms * scaled.numerator, scaled.denominator);
+  }
+  return usdAtoms;
+}
+
 export async function checkChannelSoftBudgets(
   db: SQL,
   options: ChannelHealthJobOptions,
@@ -275,7 +477,7 @@ export async function checkChannelSoftBudgets(
   disabledChannelIds: string[];
 }> {
   const channels = await db<SoftBudgetChannelRow[]>`
-    SELECT id, name, soft_budget_usd_atoms::text, soft_budget_window
+    SELECT id, name, soft_budget_usd_atoms::text, soft_budget_currency, soft_budget_window
     FROM public.channels
     WHERE enabled = true
       AND soft_budget_usd_atoms IS NOT NULL
@@ -286,6 +488,29 @@ export async function checkChannelSoftBudgets(
     return { channelsBudgetChecked: 0, channelsAutoDisabled: 0, disabledChannelIds: [] };
   }
 
+  const needsFx = channels.some((ch) => (ch.soft_budget_currency ?? "USD") !== "USD");
+  let fxRows: ActiveFxRow[] = [];
+  let decimalsMap: CurrencyDecimalsMap = { ...DEFAULT_CURRENCY_DECIMALS };
+  if (needsFx) {
+    const [fx, curs] = await Promise.all([
+      db<ActiveFxRow[]>`
+        SELECT base_currency, quote_currency, rate_numerator::text, rate_denominator::text
+        FROM public.fx_rate_versions
+        WHERE cancelled_at IS NULL
+          AND effective_from <= now()
+          AND (effective_to IS NULL OR effective_to > now())
+        ORDER BY effective_from DESC, id ASC
+      `,
+      db<{ code: string; decimals: number }[]>`
+        SELECT code, decimals FROM public.currencies
+      `,
+    ]);
+    fxRows = fx;
+    const mutable: Record<string, number> = { ...DEFAULT_CURRENCY_DECIMALS };
+    for (const c of curs) mutable[c.code] = Number(c.decimals);
+    decimalsMap = mutable;
+  }
+
   const now = new Date();
   const todayUtc = now.toISOString().slice(0, 10);
   const monthStartUtc = `${todayUtc.slice(0, 7)}-01`;
@@ -293,18 +518,64 @@ export async function checkChannelSoftBudgets(
 
   for (const channel of channels) {
     const budget = BigInt(channel.soft_budget_usd_atoms);
+    const budgetCurrency = channel.soft_budget_currency ?? "USD";
     const startDay = channel.soft_budget_window === "DAILY" ? todayUtc : monthStartUtc;
-    const [sumRow] = await db<SpendSumRow[]>`
-      SELECT coalesce(sum(supplier_cost_usd_atoms), 0)::text AS spent_usd_atoms
-      FROM public.usage_daily_rollups
-      WHERE channel_id = ${channel.id}::uuid
-        AND day >= ${startDay}::date
-        AND day <= ${todayUtc}::date
-    `;
-    const spent = BigInt(sumRow?.spent_usd_atoms ?? "0");
+
+    let spent = 0n;
+    if (budgetCurrency === "USD") {
+      const [sumRow] = await db<SpendSumRow[]>`
+        SELECT coalesce(sum(supplier_cost_usd_atoms), 0)::text AS spent_usd_atoms
+        FROM public.usage_daily_rollups
+        WHERE channel_id = ${channel.id}::uuid
+          AND day >= ${startDay}::date
+          AND day <= ${todayUtc}::date
+      `;
+      spent = BigInt(sumRow?.spent_usd_atoms ?? "0");
+    } else {
+      const grouped = await db<CurrencySpendGroupRow[]>`
+        SELECT
+          supplier_currency,
+          coalesce(sum(supplier_cost_atoms), 0)::text AS supplier_cost_atoms,
+          coalesce(sum(supplier_cost_usd_atoms), 0)::text AS supplier_cost_usd_atoms
+        FROM public.usage_charges
+        WHERE channel_id = ${channel.id}::uuid
+          AND created_at >= (${startDay}::date::timestamp AT TIME ZONE 'UTC')
+          AND created_at < ((${todayUtc}::date + 1)::timestamp AT TIME ZONE 'UTC')
+        GROUP BY supplier_currency
+      `;
+      if (grouped.length > 0) {
+        for (const g of grouped) {
+          if (g.supplier_currency === budgetCurrency) {
+            spent += BigInt(g.supplier_cost_atoms);
+          } else {
+            spent += convertUsdAtomsToCurrency(
+              BigInt(g.supplier_cost_usd_atoms),
+              budgetCurrency,
+              fxRows,
+              decimalsMap,
+            );
+          }
+        }
+      } else {
+        const [sumRow] = await db<SpendSumRow[]>`
+          SELECT coalesce(sum(supplier_cost_usd_atoms), 0)::text AS spent_usd_atoms
+          FROM public.usage_daily_rollups
+          WHERE channel_id = ${channel.id}::uuid
+            AND day >= ${startDay}::date
+            AND day <= ${todayUtc}::date
+        `;
+        spent = convertUsdAtomsToCurrency(
+          BigInt(sumRow?.spent_usd_atoms ?? "0"),
+          budgetCurrency,
+          fxRows,
+          decimalsMap,
+        );
+      }
+    }
+
     if (spent < budget) continue;
 
-    const reason = `soft_budget_exceeded:${channel.soft_budget_window}:${spent.toString()}/${budget.toString()}`;
+    const reason = `soft_budget_exceeded:${channel.soft_budget_window}:${budgetCurrency}:${spent.toString()}/${budget.toString()}`;
     const updated = await db<{ id: string }[]>`
       UPDATE public.channels
       SET enabled = false, auto_disabled_reason = ${reason}
@@ -314,6 +585,17 @@ export async function checkChannelSoftBudgets(
     if (updated.length === 0) continue;
 
     disabledChannelIds.push(channel.id);
+    await insertChannelHealthEvent(db, {
+      channelId: channel.id,
+      eventType: "SOFT_BUDGET_DISABLED",
+      detail: {
+        channel_name: channel.name,
+        window: channel.soft_budget_window,
+        currency: budgetCurrency,
+        spent_atoms: spent.toString(),
+        soft_budget_atoms: budget.toString(),
+      },
+    });
     const auditId = fastUuidV7();
     await db`
       INSERT INTO public.admin_audit_logs (id, actor_user_id, action, target_type, target_id, payload)
@@ -323,9 +605,10 @@ export async function checkChannelSoftBudgets(
         'channel.soft_budget_disabled',
         'channel',
         ${channel.id},
-        ${db.json({
+        ${asJsonParam(db, {
           channel_name: channel.name,
           window: channel.soft_budget_window,
+          currency: budgetCurrency,
           spent_usd_atoms: spent.toString(),
           soft_budget_usd_atoms: budget.toString(),
         })}
@@ -340,6 +623,7 @@ export async function checkChannelSoftBudgets(
           channel_id: channel.id,
           channel_name: channel.name,
           window: channel.soft_budget_window,
+          currency: budgetCurrency,
           spent_usd_atoms: spent.toString(),
           soft_budget_usd_atoms: budget.toString(),
           occurred_at: now.toISOString(),
@@ -368,15 +652,22 @@ export async function runChannelHealthJob(
   db: SQL,
   options: ChannelHealthJobOptions,
 ): Promise<ChannelHealthJobSummary> {
-  const [probe, budget] = await Promise.all([
-    probeCooledDownKeys(db, options),
-    checkChannelSoftBudgets(db, options),
-  ]);
+  const [probe, budget, expiredOverridesCleaned, prunedHealthEvents, balancesRefreshed] =
+    await Promise.all([
+      probeCooledDownKeys(db, options),
+      checkChannelSoftBudgets(db, options),
+      cleanupExpiredRuntimeOverrides(db, options),
+      pruneOldChannelHealthEvents(db, options.healthEventRetentionDays),
+      refreshChannelBalances(db, options),
+    ]);
   return {
     keysProbed: probe.keysProbed,
     keysRecovered: probe.keysRecovered,
     channelsBudgetChecked: budget.channelsBudgetChecked,
     channelsAutoDisabled: budget.channelsAutoDisabled,
     disabledChannelIds: budget.disabledChannelIds,
+    expiredOverridesCleaned,
+    prunedHealthEvents,
+    balancesRefreshed,
   };
 }

@@ -11,7 +11,10 @@ export {
 } from "./billing-maintenance-job.ts";
 export {
   checkChannelSoftBudgets,
+  cleanupExpiredRuntimeOverrides,
   probeCooledDownKeys,
+  pruneOldChannelHealthEvents,
+  refreshChannelBalances,
   runChannelHealthJob,
   type ChannelHealthJobOptions,
   type ChannelHealthJobSummary,

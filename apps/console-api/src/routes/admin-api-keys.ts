@@ -1,0 +1,292 @@
+import {
+  apiKeySpendWindowSchema,
+  atomsSchema,
+  GatewayError,
+  type ApiKeyView,
+} from "@gateway/contracts";
+import type { Hono } from "hono";
+import { z } from "zod";
+import type { ConsoleDeps, ConsoleEnv } from "../deps.ts";
+import {
+  getClientIp,
+  parseJsonBody,
+  parseQuery,
+  requireUuid,
+  TS_ISO_FMT,
+  writeAuditLog,
+} from "../http.ts";
+import { createSessionMiddleware } from "../security.ts";
+
+const adminApiKeysQuerySchema = z
+  .object({
+    organization_id: z.uuid().optional(),
+    q: z.string().trim().max(120).optional(),
+    enabled: z.enum(["true", "false"]).optional(),
+    limit: z.coerce.number().int().min(1).max(200).default(50),
+  })
+  .strict();
+
+const adminUpdateApiKeySchema = z
+  .object({
+    name: z.string().trim().min(1).max(120).optional(),
+    enabled: z.boolean().optional(),
+    allowed_models: z.array(z.string().trim().min(1).max(150)).max(200).nullable().optional(),
+    rpm_limit: z.number().int().min(1).max(1_000_000).nullable().optional(),
+    tpm_limit: z.number().int().min(1).max(9_007_199_254_740_991).nullable().optional(),
+    max_concurrency: z.number().int().min(1).max(100_000).nullable().optional(),
+    spend_limit_atoms: atomsSchema.nullable().optional(),
+    spend_limit_window: apiKeySpendWindowSchema.nullable().optional(),
+    expires_at: z.iso.datetime({ offset: true }).nullable().optional(),
+    tags: z.array(z.string().trim().min(1).max(64)).max(32).optional(),
+  })
+  .strict();
+
+type RawAdminApiKeyRow = {
+  id: string;
+  organization_id: string;
+  organization_name: string | null;
+  organization_slug: string | null;
+  created_by_user_id: string | null;
+  member_user_id: string | null;
+  name: string;
+  key_prefix: string;
+  allowed_models: string[] | null;
+  tags: string[] | null;
+  rpm_limit: number | null;
+  tpm_limit: string | number | null;
+  max_concurrency: number | null;
+  spend_limit_atoms: string | null;
+  spend_limit_window: ApiKeyView["spend_limit_window"];
+  enabled: boolean;
+  expires_at: string | null;
+  last_used_at: string | null;
+  created_at: string;
+};
+
+function mapAdminApiKey(row: RawAdminApiKeyRow) {
+  return {
+    id: row.id,
+    organization_id: row.organization_id,
+    organization_name: row.organization_name,
+    organization_slug: row.organization_slug,
+    created_by_user_id: row.created_by_user_id,
+    member_user_id: row.member_user_id,
+    name: row.name,
+    key_prefix: row.key_prefix,
+    allowed_models: Array.isArray(row.allowed_models) ? row.allowed_models : null,
+    tags: Array.isArray(row.tags) ? row.tags : [],
+    rpm_limit: row.rpm_limit,
+    tpm_limit: row.tpm_limit !== null && row.tpm_limit !== undefined ? Number(row.tpm_limit) : null,
+    max_concurrency: row.max_concurrency,
+    spend_limit_atoms: row.spend_limit_atoms,
+    spend_limit_window: row.spend_limit_window,
+    enabled: row.enabled,
+    expires_at: row.expires_at,
+    last_used_at: row.last_used_at,
+    created_at: row.created_at,
+  };
+}
+
+export function registerAdminApiKeyRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDeps): void {
+  const requireAdmin = createSessionMiddleware(deps.db, deps.config, "admin");
+
+  app.get("/admin/v1/api-keys", requireAdmin, async (c) => {
+    const query = parseQuery(c, adminApiKeysQuerySchema);
+    const searchPattern = query.q ? `%${query.q.toLowerCase()}%` : null;
+    const enabledFilter =
+      query.enabled === "true" ? true : query.enabled === "false" ? false : null;
+
+    const rows = await deps.db<RawAdminApiKeyRow[]>`
+      SELECT
+        k.id,
+        k.organization_id,
+        o.name AS organization_name,
+        o.slug AS organization_slug,
+        k.created_by_user_id,
+        k.member_user_id,
+        k.name,
+        k.key_prefix,
+        k.allowed_models,
+        k.tags,
+        k.rpm_limit,
+        k.tpm_limit::text AS tpm_limit,
+        k.max_concurrency,
+        k.spend_limit_atoms::text,
+        k.spend_limit_window,
+        k.enabled,
+        to_char(k.expires_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS expires_at,
+        to_char(k.last_used_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS last_used_at,
+        to_char(k.created_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS created_at
+      FROM public.api_keys k
+      LEFT JOIN public.organizations o ON o.id = k.organization_id
+      WHERE (${query.organization_id ?? null}::uuid IS NULL OR k.organization_id = ${query.organization_id ?? null}::uuid)
+        AND (${enabledFilter}::boolean IS NULL OR k.enabled = ${enabledFilter}::boolean)
+        AND (
+          ${searchPattern}::text IS NULL
+          OR lower(k.name) LIKE ${searchPattern}::text
+          OR lower(k.key_prefix) LIKE ${searchPattern}::text
+          OR lower(coalesce(o.name, '')) LIKE ${searchPattern}::text
+          OR lower(coalesce(o.slug, '')) LIKE ${searchPattern}::text
+        )
+      ORDER BY k.created_at DESC
+      LIMIT ${query.limit}
+    `;
+    return c.json({ items: rows.map(mapAdminApiKey) });
+  });
+
+  app.patch("/admin/v1/api-keys/:keyId", requireAdmin, async (c) => {
+    const auth = c.get("auth")!;
+    const keyId = requireUuid(c.req.param("keyId"), "keyId");
+    const input = await parseJsonBody(c, adminUpdateApiKeySchema);
+    const ip = getClientIp(c);
+
+    const outcome = await deps.db.begin("isolation level read committed", async (tx) => {
+      const [existing] = await tx<
+        {
+          id: string;
+          organization_id: string;
+          key_hash: string;
+          spend_limit_atoms: string | null;
+          spend_limit_window: ApiKeyView["spend_limit_window"];
+        }[]
+      >`
+        SELECT id, organization_id, key_hash, spend_limit_atoms::text, spend_limit_window
+        FROM public.api_keys
+        WHERE id = ${keyId}::uuid
+        FOR UPDATE
+      `;
+      if (!existing) throw new GatewayError(404, "api_key_not_found", "API key not found");
+
+      const nextSpendAtoms =
+        input.spend_limit_atoms !== undefined
+          ? input.spend_limit_atoms
+          : existing.spend_limit_atoms;
+      const nextSpendWindow =
+        input.spend_limit_window !== undefined
+          ? input.spend_limit_window
+          : existing.spend_limit_window;
+      if (nextSpendAtoms !== null && !nextSpendWindow) {
+        throw new GatewayError(
+          400,
+          "validation_error",
+          "spend_limit_window is required when spend_limit_atoms is set",
+        );
+      }
+
+      const sets: string[] = [];
+      const params: unknown[] = [];
+      const push = (col: string, val: unknown, cast = "") => {
+        params.push(val);
+        sets.push(`${col} = $${params.length}${cast}`);
+      };
+      if (input.name !== undefined) push("name", input.name);
+      if (input.enabled !== undefined) push("enabled", input.enabled);
+      if (input.allowed_models !== undefined)
+        push("allowed_models", input.allowed_models, "::text[]");
+      if (input.rpm_limit !== undefined) push("rpm_limit", input.rpm_limit);
+      if (input.tpm_limit !== undefined) {
+        push("tpm_limit", input.tpm_limit !== null ? String(input.tpm_limit) : null, "::bigint");
+      }
+      if (input.max_concurrency !== undefined) push("max_concurrency", input.max_concurrency);
+      if (input.spend_limit_atoms !== undefined) {
+        push("spend_limit_atoms", input.spend_limit_atoms, "::bigint");
+      }
+      if (input.spend_limit_window !== undefined) {
+        push("spend_limit_window", input.spend_limit_window);
+      }
+      if (input.expires_at !== undefined) push("expires_at", input.expires_at, "::timestamptz");
+      if (input.tags !== undefined) push("tags", input.tags, "::text[]");
+
+      if (sets.length === 0) {
+        throw new GatewayError(400, "validation_error", "At least one field must be provided");
+      }
+
+      params.push(keyId);
+      const [updated] = await tx.unsafe<RawAdminApiKeyRow[]>(
+        `UPDATE public.api_keys k
+         SET ${sets.join(", ")}
+         WHERE k.id = $${params.length}::uuid
+         RETURNING
+           k.id, k.organization_id, NULL::text AS organization_name, NULL::text AS organization_slug,
+           k.created_by_user_id, k.member_user_id, k.name, k.key_prefix, k.allowed_models, k.tags,
+           k.rpm_limit, k.tpm_limit::text AS tpm_limit, k.max_concurrency,
+           k.spend_limit_atoms::text, k.spend_limit_window, k.enabled,
+           to_char(k.expires_at AT TIME ZONE 'UTC', '${TS_ISO_FMT}') AS expires_at,
+           to_char(k.last_used_at AT TIME ZONE 'UTC', '${TS_ISO_FMT}') AS last_used_at,
+           to_char(k.created_at AT TIME ZONE 'UTC', '${TS_ISO_FMT}') AS created_at`,
+        params,
+      );
+
+      await writeAuditLog(tx, {
+        actorUserId: auth.user.id,
+        action: "api_key.update",
+        targetType: "api_key",
+        targetId: keyId,
+        payload: {
+          organization_id: existing.organization_id,
+          updated_fields: Object.keys(input),
+        },
+        ip,
+      });
+
+      return { apiKey: mapAdminApiKey(updated!), keyHash: existing.key_hash };
+    });
+
+    if (input.enabled === false) {
+      await deps.invalidator.revokeApiKeyHashes([outcome.keyHash]);
+    } else {
+      await deps.invalidator.bumpConfigEpoch();
+    }
+
+    return c.json({ api_key: outcome.apiKey });
+  });
+
+  app.delete("/admin/v1/api-keys/:keyId", requireAdmin, async (c) => {
+    const auth = c.get("auth")!;
+    const keyId = requireUuid(c.req.param("keyId"), "keyId");
+    const ip = getClientIp(c);
+
+    const outcome = await deps.db.begin("isolation level read committed", async (tx) => {
+      const [existing] = await tx<
+        { id: string; organization_id: string; key_hash: string; key_prefix: string }[]
+      >`
+        SELECT id, organization_id, key_hash, key_prefix
+        FROM public.api_keys
+        WHERE id = ${keyId}::uuid
+        FOR UPDATE
+      `;
+      if (!existing) throw new GatewayError(404, "api_key_not_found", "API key not found");
+
+      const [revoked] = await tx<RawAdminApiKeyRow[]>`
+        UPDATE public.api_keys k
+        SET enabled = false
+        WHERE k.id = ${keyId}::uuid
+        RETURNING
+          k.id, k.organization_id, NULL::text AS organization_name, NULL::text AS organization_slug,
+          k.created_by_user_id, k.member_user_id, k.name, k.key_prefix, k.allowed_models, k.tags,
+          k.rpm_limit, k.tpm_limit::text AS tpm_limit, k.max_concurrency,
+          k.spend_limit_atoms::text, k.spend_limit_window, k.enabled,
+          to_char(k.expires_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS expires_at,
+          to_char(k.last_used_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS last_used_at,
+          to_char(k.created_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS created_at
+      `;
+
+      await writeAuditLog(tx, {
+        actorUserId: auth.user.id,
+        action: "api_key.revoke",
+        targetType: "api_key",
+        targetId: keyId,
+        payload: {
+          organization_id: existing.organization_id,
+          key_prefix: existing.key_prefix,
+        },
+        ip,
+      });
+
+      return { apiKey: mapAdminApiKey(revoked!), keyHash: existing.key_hash };
+    });
+
+    await deps.invalidator.revokeApiKeyHashes([outcome.keyHash]);
+    return c.json({ revoked: true, api_key: outcome.apiKey });
+  });
+}

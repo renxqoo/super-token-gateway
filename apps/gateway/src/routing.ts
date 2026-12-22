@@ -278,6 +278,7 @@ export class GatewayRouter {
   private readonly keyHealth = new Map<string, KeyHealthState>();
   private readonly channelMetrics = new Map<string, ChannelMetricState>();
   private readonly keyCursors = new Map<string, number>();
+  private readonly appliedResetMs = new Map<string, number>();
   private readonly now: () => number;
 
   constructor(options?: { now?: (() => number) | undefined }) {
@@ -290,6 +291,12 @@ export class GatewayRouter {
     const activeChannelIds = new Set<string>();
     for (const channel of snapshot.channelsById.values()) {
       activeChannelIds.add(channel.id);
+      const resetMs = channel.lastCircuitResetAtMs ?? 0;
+      const prevResetMs = this.appliedResetMs.get(channel.id) ?? 0;
+      const forceResetChannel = resetMs > 0 && resetMs > prevResetMs;
+      if (forceResetChannel) {
+        this.appliedResetMs.set(channel.id, resetMs);
+      }
       for (const key of channel.keys) {
         activeKeyIds.add(key.id);
         const existing = this.keyHealth.get(key.id);
@@ -306,7 +313,7 @@ export class GatewayRouter {
               source: "snapshot",
             });
           }
-        } else if (existing?.source === "snapshot") {
+        } else if (forceResetChannel || existing?.source === "snapshot") {
           this.keyHealth.delete(key.id);
         }
       }
@@ -319,6 +326,9 @@ export class GatewayRouter {
     }
     for (const channelId of this.keyCursors.keys()) {
       if (!activeChannelIds.has(channelId)) this.keyCursors.delete(channelId);
+    }
+    for (const channelId of this.appliedResetMs.keys()) {
+      if (!activeChannelIds.has(channelId)) this.appliedResetMs.delete(channelId);
     }
   }
 

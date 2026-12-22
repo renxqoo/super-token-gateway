@@ -95,8 +95,16 @@ export type ChannelRoutingPolicy = {
   extra_headers?: Record<string, string>;
 };
 
+export type UpstreamBalanceItem = {
+  currency: string;
+  total: string;
+  granted?: string;
+  topped_up?: string;
+};
+
 export type UpstreamBalanceSnapshot = {
   status: "ok" | "unsupported" | "error";
+  balances?: readonly UpstreamBalanceItem[];
   currency: CurrencyCode | null;
   balance: string | null;
   checked_at: string;

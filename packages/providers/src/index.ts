@@ -9,6 +9,20 @@ export {
   type PolledAsyncTaskStatus,
 } from "./async-task-poll.ts";
 export {
+  fetchProviderBalance,
+  type UpstreamBalanceItem,
+  type UpstreamBalanceSnapshot,
+} from "./balance-probe.ts";
+export {
+  buildChannelProbeSpec,
+  discoverChannelModels,
+  testChannelConnection,
+  type ChannelConnectionTestResult,
+  type ChannelProbeInput,
+  type DiscoveredChannelModel,
+  type ProbeRequestSpec,
+} from "./channel-probe.ts";
+export {
   PROVIDER_PRESETS,
   getProviderPreset,
   getProviderPresetReadonly,

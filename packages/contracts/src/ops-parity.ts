@@ -77,7 +77,7 @@ export const asyncTasksQuerySchema = z
 
 export const resolveAsyncTaskInputSchema = z
   .object({
-    action: z.enum(["APPROVE_REFUND", "DENY_REFUND"]),
+    action: z.enum(["REFUND", "DENY", "APPROVE_REFUND", "DENY_REFUND"]),
     reason: z.string().trim().min(1).max(500),
   })
   .strict();
@@ -204,6 +204,7 @@ export type ChannelHealthEventView = z.infer<typeof channelHealthEventViewSchema
 export const channelTestInputSchema = z
   .object({
     channel_key_id: z.uuid().optional(),
+    secret: z.string().min(1).max(4096).optional(),
     upstream_model: z.string().trim().min(1).max(200).optional(),
     mode: z.enum(["models", "chat_minimal"]).default("models"),
   })
@@ -216,15 +217,28 @@ export const channelTestResultSchema = z
     latency_ms: z.number().int().min(0),
     error_code: z.string().max(128).nullable(),
     error_message: z.string().max(1000).nullable(),
+    models_count: z.number().int().min(0).nullable().optional(),
     tested_at: z.iso.datetime({ offset: true }),
   })
   .strict();
 
 export type ChannelTestResult = z.infer<typeof channelTestResultSchema>;
 
+export const upstreamBalanceItemSchema = z
+  .object({
+    currency: currencySchema,
+    total: z.string().max(64),
+    granted: z.string().max(64).optional(),
+    topped_up: z.string().max(64).optional(),
+  })
+  .strict();
+
+export type UpstreamBalanceItemContract = z.infer<typeof upstreamBalanceItemSchema>;
+
 export const upstreamBalanceSnapshotSchema = z
   .object({
     status: z.enum(["ok", "unsupported", "error"]),
+    balances: z.array(upstreamBalanceItemSchema).default([]),
     currency: currencySchema.nullable(),
     balance: z.string().max(64).nullable(),
     checked_at: z.iso.datetime({ offset: true }),

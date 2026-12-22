@@ -40,7 +40,7 @@ import { requireOrgMember } from "./client-orgs.ts";
 const OPERATION_SET = new Set<string>(allOperations);
 const CAPABILITY_SET = new Set<string>(modelCapabilities);
 
-function normalizeModelCapabilities(raw: readonly string[] | null): string[] {
+export function normalizeModelCapabilities(raw: readonly string[] | null): string[] {
   if (!raw || raw.length === 0) return capabilitiesForOperations(["chat"]);
   const directCaps = raw.filter((item) => CAPABILITY_SET.has(item));
   const ops = raw.filter((item): item is Operation => OPERATION_SET.has(item));
@@ -145,7 +145,7 @@ function findMarketplaceAtomFx(
   );
 }
 
-function buildMarketplaceDisplayRates(
+export function buildMarketplaceDisplayRates(
   cards: readonly {
     operation: string;
     currency: string;

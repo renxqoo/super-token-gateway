@@ -1,7 +1,10 @@
+import { operations } from "@gateway/ai/values";
 import { z } from "zod";
-import { atomsSchema, settlementCurrencySchema } from "./billing.ts";
+import { atomsSchema, currencySchema, settlementCurrencySchema } from "./billing.ts";
+import { fallbackSubsidyPolicySchema, upstreamBalanceSnapshotSchema } from "./ops-parity.ts";
 import { providerNameSchema } from "./provider-schemas.ts";
-import { channelRoutingPolicySchema } from "./routing-health.ts";
+import { requestPolicySchema } from "./public.ts";
+import { channelRoutingPolicySchema, routeRetryPolicySchema } from "./routing-health.ts";
 import { boundedHttpUrlSchema } from "./url.ts";
 
 export const channelSoftBudgetWindowSchema = z.enum(["DAILY", "MONTHLY"]);
@@ -38,6 +41,7 @@ export const createChannelInputSchema = z
     routing_policy: channelRoutingPolicySchema.optional(),
     cost_multiplier_bps: z.number().int().min(1).max(1_000_000).default(10_000),
     soft_budget_usd_atoms: atomsSchema.nullable().optional(),
+    soft_budget_currency: currencySchema.default("USD"),
     soft_budget_window: channelSoftBudgetWindowSchema.nullable().optional(),
     priority: z.number().int().min(0).max(100_000).default(100),
     weight: z.number().int().min(0).max(100_000).default(100),
@@ -68,6 +72,7 @@ export const updateChannelInputSchema = z
     routing_policy: channelRoutingPolicySchema.optional(),
     cost_multiplier_bps: z.number().int().min(1).max(1_000_000).optional(),
     soft_budget_usd_atoms: atomsSchema.nullable().optional(),
+    soft_budget_currency: currencySchema.optional(),
     soft_budget_window: channelSoftBudgetWindowSchema.nullable().optional(),
     priority: z.number().int().min(0).max(100_000).optional(),
     weight: z.number().int().min(0).max(100_000).optional(),
@@ -100,7 +105,9 @@ export const channelSchema = z
     routing_policy: channelRoutingPolicySchema,
     cost_multiplier_bps: z.number().int().min(1),
     soft_budget_usd_atoms: atomsSchema.nullable(),
+    soft_budget_currency: currencySchema.optional(),
     soft_budget_window: channelSoftBudgetWindowSchema.nullable(),
+    upstream_balance_snapshot: upstreamBalanceSnapshotSchema.nullable().optional(),
     priority: z.number().int(),
     weight: z.number().int().min(0),
     enabled: z.boolean(),
@@ -155,6 +162,7 @@ export const createModelInputSchema = z
     display_name: z.string().trim().min(1).max(150),
     provider_family: z.string().trim().min(1).max(64),
     capabilities: z.array(z.string().trim().min(1).max(64)).max(32).default([]),
+    allowed_operations: z.array(z.enum(operations)).max(32).default([]),
     context_window: z.number().int().min(1).max(100_000_000).default(128_000),
     max_output_tokens: z.number().int().min(1).max(10_000_000).default(8_192),
     enabled: z.boolean().default(true),
@@ -168,6 +176,7 @@ export const updateModelInputSchema = z
     display_name: z.string().trim().min(1).max(150).optional(),
     provider_family: z.string().trim().min(1).max(64).optional(),
     capabilities: z.array(z.string().trim().min(1).max(64)).max(32).optional(),
+    allowed_operations: z.array(z.enum(operations)).max(32).optional(),
     context_window: z.number().int().min(1).max(100_000_000).optional(),
     max_output_tokens: z.number().int().min(1).max(10_000_000).optional(),
     enabled: z.boolean().optional(),
@@ -181,6 +190,7 @@ export const modelSchema = z
     display_name: z.string().min(1).max(150),
     provider_family: z.string().min(1).max(64),
     capabilities: z.array(z.string()),
+    allowed_operations: z.array(z.string()).optional(),
     context_window: z.number().int().min(1),
     max_output_tokens: z.number().int().min(1),
     enabled: z.boolean(),
@@ -195,6 +205,10 @@ export const createModelRouteInputSchema = z
     model_id: z.uuid(),
     channel_id: z.uuid(),
     upstream_model_id: z.string().trim().min(1).max(200),
+    operations: z.array(z.enum(operations)).max(32).default([]),
+    request_policy: requestPolicySchema.optional(),
+    retry_policy: routeRetryPolicySchema.optional(),
+    fallback_subsidy_policy: fallbackSubsidyPolicySchema.optional(),
     priority: z.number().int().min(0).max(100_000).default(100),
     weight: z.number().int().min(0).max(100_000).default(100),
     enabled: z.boolean().default(true),
@@ -206,6 +220,10 @@ export type CreateModelRouteInput = z.infer<typeof createModelRouteInputSchema>;
 export const updateModelRouteInputSchema = z
   .object({
     upstream_model_id: z.string().trim().min(1).max(200).optional(),
+    operations: z.array(z.enum(operations)).max(32).optional(),
+    request_policy: requestPolicySchema.optional(),
+    retry_policy: routeRetryPolicySchema.optional(),
+    fallback_subsidy_policy: fallbackSubsidyPolicySchema.optional(),
     priority: z.number().int().min(0).max(100_000).optional(),
     weight: z.number().int().min(0).max(100_000).optional(),
     enabled: z.boolean().optional(),
@@ -218,6 +236,10 @@ export const modelRouteSchema = z
     model_id: z.uuid(),
     channel_id: z.uuid(),
     upstream_model_id: z.string().min(1).max(200),
+    operations: z.array(z.string()).optional(),
+    request_policy: z.record(z.string(), z.unknown()).optional(),
+    retry_policy: z.record(z.string(), z.unknown()).optional(),
+    fallback_subsidy_policy: z.record(z.string(), z.unknown()).optional(),
     priority: z.number().int(),
     weight: z.number().int().min(0),
     enabled: z.boolean(),

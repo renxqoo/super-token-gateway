@@ -131,6 +131,24 @@ export async function parseJsonBody<T>(c: Context, schema: z.ZodType<T>): Promis
   return schema.parse(raw);
 }
 
+export async function parseOptionalJsonBody<T>(
+  c: Context,
+  schema: z.ZodType<T>,
+  emptyFallback: unknown = {},
+): Promise<T> {
+  const text = await c.req.text();
+  if (!text.trim()) {
+    return schema.parse(emptyFallback);
+  }
+  let raw: unknown;
+  try {
+    raw = JSON.parse(text);
+  } catch {
+    throw new GatewayError(400, "invalid_json", "Request body must be valid JSON");
+  }
+  return schema.parse(raw);
+}
+
 export function parseQuery<T>(c: Context, schema: z.ZodType<T>): T {
   const url = new URL(c.req.url);
   const query: Record<string, string> = {};
