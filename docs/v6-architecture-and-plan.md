@@ -30,7 +30,7 @@
 
 ### 2.1 六大核心产品目标
 
-1. **上游供给、稳定性与精细运维**：50+ 纯 TS 内置 Provider 预设、多 Key 号池独立冷却、多维实时智能路由（`cost` / `latency` / `throughput` / `priority` + 账号偏好 + 请求级覆盖）、首字前无损切换、故障切换价差补贴、一键渠道测活、健康监控看板、手动熔断干预、上游余额探针与模型一键发现上架。
+1. **上游供给、稳定性与精细运维**：28 个纯 TS 内置 Provider 预设（含 `openai_compatible` 通用预设）、多 Key 号池独立冷却、多维实时智能路由（`cost` / `latency` / `throughput` / `priority` + 账号偏好 + 请求级覆盖）、首字前无损切换、故障切换价差补贴、一键渠道测活、健康监控看板、手动熔断干预、上游余额探针与模型一键发现上架。
 2. **多币种与全模态商业定价能力**：彻底去除币种硬编码，支持可配置任意法币/积分结算币种（内置 `CNY`、`USD`、`POINTS`）与版本化汇率；全面接通 `packages/kernel/src/pricing/` 支持文本/缓存/思考、图片（按张与尺寸/画质矩阵）、视频/音频/音乐（按秒与分辨率/音频矩阵及步长量化）、按次/托管工具、长上下文阶梯价（`cliff`）、峰谷分时折扣（`time_windows`）、客户专属覆盖与定价试算器。
 3. **主流客户端与 Agent 零报错兼容**：深度打磨 `packages/ai`，覆盖 **Claude Code**、**Cursor**、**Codex**、**Cline/Roo** 及 **OpenAI / Anthropic / Gemini 官方 SDK**，补齐 `/v1/key`、`/v1/credits`、`/v1/generation`、`/v1/models/:id/endpoints` 与视频异步任务查询/取消/自动退款闭环。
 4. **3 分钟开箱与 3 分钟变现**：开源用户 1 条 `docker compose up -d` 拉起三子域名拓扑并通过 60 秒向导发出首条请求；SaaS 用户支持 **GitHub / Google OAuth 2.0** 登录，3 分钟内完成支付充值并开始调用。
@@ -137,7 +137,7 @@ flowchart LR
 - **`packages/db`** → `kernel`, `contracts`：单一 PG 17 Drizzle Schema、基线迁移 `0001_v6_baseline.sql` + 业务对齐迁移 `0002_v6_business_parity.sql`、按月分区跑道与 O(1) 归档卸载、连接池与语句超时隔离。
 - **`packages/billing`** → `kernel`, `contracts`, `db`：单侧强一致客户账本、Redis Lua ZSET+HASH `QuotaGuard`（含组织余额、Key 限额与企业成员子配额实时校验）、自适应同步微批结算、单调 `balance_version` 校准、退款/拒付/异步任务退款回冲、`auditBillingConservation`。
 - **`packages/payments`** → `kernel`, `contracts`, `db`, `billing`, `runtime`：统一 Payment SPI（Stripe、支付宝 RSA2、微信支付 v3、易支付主动查单）+ 多币种汇率入账、发票与跨币种返佣编排。
-- **`packages/providers`** → `contracts`, `ai`, `ai/values`, `runtime`：50+ 纯 TS 声明式 Provider 预设、纯 TS PII 脱敏与可选 Moderation Webhook、社区价格目录同步（OpenRouter/LiteLLM）、上游模型列表发现器、上游账户余额查询器。
+- **`packages/providers`** → `contracts`, `ai`, `ai/values`, `runtime`：28 个纯 TS 声明式 Provider 预设（含 `openai_compatible` 通用预设）、纯 TS PII 脱敏与可选 Moderation Webhook、社区价格目录同步（OpenRouter/LiteLLM）、上游模型列表发现器、上游账户余额查询器。
 
 服务端三应用连接与职责隔离：
 
@@ -157,7 +157,7 @@ flowchart LR
 | **B** | 资金扣款一致性与防薅羊毛                     | I1–I6 偏差 `=== 0` atoms、低余额/限额 Key/成员配额 `0` 刷穿、`SIGKILL` 零泄漏                                     | Phase 5 已通过，Phase 6/8 扩展多币种与成员配额复验 |
 | **C** | 全耐久性能、吞吐与低存储 I/O                 | C1 P50 `<= 3.50 ms` / P99 `<= 8.00 ms`、C2 `>= 15k RPS` / WAL `<= 900 B/req`、C3 `>= 22k RPS`、C5 60s 浸泡 `0` 错 | Phase 5 已通过，Phase 8 必须零回退通过             |
 | **D** | 主流客户端与 Agent 零报错兼容                | Claude Code / Codex / Cursor / Gemini / 多模态 + 生态查询端点与视频异步任务 `100% PASS`                           | Phase 3 已通过基础，Phase 7 补齐生态与异步任务     |
-| **E** | 上游供给、商业闭环、OAuth 与双前端           | 50+ 预设、4 支付渠道、OAuth 防劫持 `100%`、双前端 0 错 0 警                                                       | Phase 4 已通过基础，Phase 8 复验                   |
+| **E** | 上游供给、商业闭环、OAuth 与双前端           | 28 个内置预设（含 `openai_compatible`）、4 支付渠道、OAuth 防劫持 `100%`、双前端 0 错 0 警                        | Phase 4 已通过基础，Phase 8 复验                   |
 | **F** | 代码规模、模块化与对抗审查                   | 全仓非测试代码 `<= 165,000` 行（较 `main` 仍减重 `>= 32%`）、0 注释、单文件 `<= 800` 行、`VERDICT: CLEAN`         | Phase 5 已通过（R1–R3），Phase 8 执行 R4           |
 | **G** | **多币种、全模态峰谷定价与 `main` 业务对齐** | G1–G8 覆盖 `CNY`/自定义币种、26 维全模态、峰谷时区边界、生态端点、渠道运维、门户告警/偏好/子配额 `100% PASS`      | **Phase 6–8 新增核心验收**                         |
 

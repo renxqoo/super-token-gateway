@@ -59,6 +59,7 @@ export type ConsoleConfig = {
   readonly allowPrivateAlertWebhooks: boolean;
   readonly privateUpstreamCidrs: readonly string[];
   readonly alertSigningSecret: string;
+  readonly adminBootstrapToken?: string | undefined;
   readonly oauth: ConsoleOAuthConfig;
   readonly payments: ConsolePaymentsConfig;
 };
@@ -309,6 +310,7 @@ export function loadConsoleConfig(
     allowPrivateAlertWebhooks,
     privateUpstreamCidrs,
     alertSigningSecret,
+    adminBootstrapToken: env.ADMIN_BOOTSTRAP_TOKEN?.trim() || undefined,
     oauth: loadOAuthConfig(env),
     payments: loadPaymentsConfig(env, allowPrivateUpstream, privateUpstreamCidrs),
   };

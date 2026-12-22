@@ -51,8 +51,8 @@ export function MailJobsPanel() {
 
   return (
     <SectionCard
-      title='邮件投递队列（mail_jobs）'
-      description='查看组织邀请（ORG_INVITE）与告警通知（ALERT）的邮件投递状态，支持一键重试失败任务。'
+      title='邮件投递队列'
+      description='查看组织邀请、告警通知与密码重置的邮件投递状态，支持一键重试失败任务。'
       actions={
         <Select
           value={statusFilter}

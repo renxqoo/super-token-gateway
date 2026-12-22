@@ -541,8 +541,13 @@ export const usageMonitorFindingsQuerySchema = z
     rule_code: usageMonitorRuleCodeSchema.optional(),
     severity: usageMonitorSeveritySchema.optional(),
     limit: z.coerce.number().int().min(1).max(200).default(50),
+    before_created_at: z.iso.datetime({ offset: true }).optional(),
+    before_id: z.uuid().optional(),
   })
-  .strict();
+  .strict()
+  .refine((q) => (q.before_created_at === undefined) === (q.before_id === undefined), {
+    message: "before_created_at and before_id must be provided together",
+  });
 
 export const updateUsageMonitorFindingInputSchema = z
   .object({

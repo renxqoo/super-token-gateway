@@ -126,7 +126,6 @@ export type EpayAdapterConfig = R<"apiBaseUrl" | "merchantId" | "merchantKey", s
 export type CommerceSettings = {
   pointsPerUsd: bigint;
   referralRateBps: number;
-  cnyPerUsdBps: bigint;
 };
 export type WebhookProcessResult = PR<"orderId" | "refundId" | "subscriptionId", U<string>> &
   PR<"invoiceId" | "referralRewardId", NU<string>> & {

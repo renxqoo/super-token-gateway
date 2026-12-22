@@ -112,7 +112,16 @@ function toKernelModifierMatch(raw: PricingModifierMatchContract): ModifierMatch
   return match;
 }
 
-async function loadReferencedRateCard(sql: SQL, priceVersionId: string): Promise<RateCard> {
+type ReferencedRateCard = {
+  readonly card: RateCard;
+  readonly modelId: string | null;
+  readonly operation: string;
+};
+
+async function loadReferencedRateCard(
+  sql: SQL,
+  priceVersionId: string,
+): Promise<ReferencedRateCard> {
   const [pvRow] = await sql<PriceVersionDbRow[]>`
     SELECT id, model_id, operation, side, currency, basis, rates, ceilings, pricing_spec, version, source_digest
     FROM public.price_versions
@@ -143,7 +152,35 @@ async function loadReferencedRateCard(sql: SQL, priceVersionId: string): Promise
   if (!card) {
     throw new GatewayError(404, "model_not_found", "Referenced price version model not found");
   }
-  return card;
+  return { card, modelId: pvRow.model_id, operation: pvRow.operation };
+}
+
+function assertOverrideRateCardCompatible(
+  ref: ReferencedRateCard,
+  targetModelId: string | null,
+  targetOperation: string,
+): void {
+  if (ref.card.side !== "CUSTOMER") {
+    throw new GatewayError(
+      400,
+      "validation_error",
+      "EXACT_PRICE override must reference a CUSTOMER price version",
+    );
+  }
+  if (ref.modelId !== null && ref.modelId !== targetModelId) {
+    throw new GatewayError(
+      400,
+      "validation_error",
+      "EXACT_PRICE override price_version_id must belong to the target model or be a wildcard card",
+    );
+  }
+  if (ref.operation !== "*" && ref.operation !== targetOperation) {
+    throw new GatewayError(
+      400,
+      "validation_error",
+      "EXACT_PRICE override price_version_id operation must match the override operation or be '*'",
+    );
+  }
 }
 
 async function assertCurrencyExists(sql: SQL, code: string): Promise<void> {
@@ -183,7 +220,7 @@ export function registerAdminPricingRuleRoutes(app: Hono<ConsoleEnv>, deps: Cons
       if (input.match.currency) await assertCurrencyExists(tx, input.match.currency);
       const rateCard =
         input.kind === "EXACT_RATE_CARD"
-          ? await loadReferencedRateCard(tx, input.rate_card_price_version_id!)
+          ? (await loadReferencedRateCard(tx, input.rate_card_price_version_id!)).card
           : undefined;
       const candidate: PriceModifier = {
         id,
@@ -325,7 +362,7 @@ export function registerAdminPricingRuleRoutes(app: Hono<ConsoleEnv>, deps: Cons
 
       const rateCard =
         existing.kind === "EXACT_RATE_CARD" && nextRateCardId
-          ? await loadReferencedRateCard(tx, nextRateCardId)
+          ? (await loadReferencedRateCard(tx, nextRateCardId)).card
           : undefined;
       const candidate: PriceModifier = {
         id: existing.id,
@@ -471,14 +508,8 @@ export function registerAdminPricingRuleRoutes(app: Hono<ConsoleEnv>, deps: Cons
           }
         }
         if (input.override_kind === "EXACT_PRICE") {
-          const card = await loadReferencedRateCard(tx, input.price_version_id!);
-          if (card.side !== "CUSTOMER") {
-            throw new GatewayError(
-              400,
-              "validation_error",
-              "EXACT_PRICE override must reference a CUSTOMER price version",
-            );
-          }
+          const ref = await loadReferencedRateCard(tx, input.price_version_id!);
+          assertOverrideRateCardCompatible(ref, input.model_id ?? null, input.operation);
         }
 
         const [row] = await tx.unsafe<OrgPricingOverrideView[]>(
@@ -577,14 +608,8 @@ export function registerAdminPricingRuleRoutes(app: Hono<ConsoleEnv>, deps: Cons
               "EXACT_PRICE override requires price_version_id and cannot set multiplier fields",
             );
           }
-          const card = await loadReferencedRateCard(tx, nextPriceVersionId);
-          if (card.side !== "CUSTOMER") {
-            throw new GatewayError(
-              400,
-              "validation_error",
-              "EXACT_PRICE override must reference a CUSTOMER price version",
-            );
-          }
+          const ref = await loadReferencedRateCard(tx, nextPriceVersionId);
+          assertOverrideRateCardCompatible(ref, existing.model_id, existing.operation);
         } else if (!nextMultNum || !nextMultDen || nextPriceVersionId !== null) {
           throw new GatewayError(
             400,

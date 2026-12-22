@@ -213,6 +213,7 @@ export const apiKeySchema = z
   .object({
     id: z.uuid(),
     organization_id: z.uuid(),
+    organization_currency: settlementCurrencySchema.nullable().optional(),
     created_by_user_id: z.uuid().nullable(),
     member_user_id: z.uuid().nullable(),
     name: z.string().min(1).max(120),
@@ -227,6 +228,7 @@ export const apiKeySchema = z
     current_spend_atoms: atomsSchema.optional(),
     current_spend_window_key: z.string().nullable().optional(),
     enabled: z.boolean(),
+    revoked_at: z.iso.datetime({ offset: true }).nullable().optional(),
     expires_at: z.iso.datetime({ offset: true }).nullable(),
     last_used_at: z.iso.datetime({ offset: true }).nullable(),
     created_at: z.iso.datetime({ offset: true }),

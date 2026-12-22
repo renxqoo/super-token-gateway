@@ -382,7 +382,7 @@ test("property: across 5,000 randomized multi-curve/matrix/quantizer/TTL/modifie
               stacking: "EXCLUSIVE" as const,
               priority: 1,
               enabled: true,
-              match: { side: "CUSTOMER" as const, model: `m-${i}` },
+              match: { side: "CUSTOMER" as const, model: `m-${i}`, operation: "chat" as const },
               rate_card: {
                 ...card,
                 id: `exact-card-${i}`,

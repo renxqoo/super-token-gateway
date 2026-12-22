@@ -205,6 +205,8 @@ export async function authenticateRequest(input: {
   apiKeyCache: ApiKeyCache;
   quotaGuard: QuotaGuard;
   checkRevocationNow?: boolean | undefined;
+  onApiKeyAuthenticated?: ((apiKeyId: string, nowMs: number) => void) | undefined;
+  nowMs?: (() => number) | undefined;
 }): Promise<AuthenticatedApiKey> {
   const rawKey = extractRawApiKey(input.headers, input.url);
   if (!rawKey) {
@@ -222,7 +224,8 @@ export async function authenticateRequest(input: {
   if (!record || !record.enabled) {
     throw new GatewayError(401, "invalid_api_key", "Invalid or disabled API key");
   }
-  if (record.expiresAtMs !== null && record.expiresAtMs <= Date.now()) {
+  const currentMs = input.nowMs ? input.nowMs() : Date.now();
+  if (record.expiresAtMs !== null && record.expiresAtMs <= currentMs) {
     throw new GatewayError(401, "api_key_expired", "API key has expired");
   }
   if (record.orgDisabled) {
@@ -231,6 +234,7 @@ export async function authenticateRequest(input: {
   if (record.memberUserId !== null && record.memberSuspended) {
     throw new GatewayError(403, "member_suspended", "Organization member is suspended");
   }
+  input.onApiKeyAuthenticated?.(record.id, currentMs);
   return record;
 }
 

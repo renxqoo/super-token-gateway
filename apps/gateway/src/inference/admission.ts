@@ -219,6 +219,9 @@ function resolveGlobalMinBalanceAtoms(
   ratedAtMs: number,
 ): bigint {
   if (currency === "POINTS") return snapshot.settings.globalMinBalancePointsAtoms;
+  if (currency === "CNY" && snapshot.settings.globalMinBalanceCnyAtoms !== null) {
+    return snapshot.settings.globalMinBalanceCnyAtoms;
+  }
   const baseUsd = snapshot.settings.globalMinBalanceUsdAtoms;
   if (currency === "USD" || baseUsd <= 0n) return baseUsd;
   const fx = findActiveFx(snapshot.pricingPlan, "USD", currency, ratedAtMs);

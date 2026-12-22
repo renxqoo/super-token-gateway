@@ -1,5 +1,6 @@
 import { createHmac } from "node:crypto";
 import { describe, expect, test } from "bun:test";
+import { createMemoryQuotaGuard } from "@gateway/billing";
 import {
   GatewayError,
   publicInferencePath,
@@ -10,6 +11,7 @@ import { verifier } from "@gateway/runtime";
 import { Hono } from "hono";
 import { loadConsoleConfig } from "../config.ts";
 import type { ConsoleEnv } from "../deps.ts";
+import { handleConsoleError, RateLimitExceededError } from "../http.ts";
 import { createOAuthStateStore } from "../oauth.ts";
 import { assertSafeAlertWebhookUrl } from "../routes/client-alerts.ts";
 import {
@@ -18,7 +20,9 @@ import {
 } from "../routes/client-playground.ts";
 import {
   clearHostOnlyCookie,
+  createAuthRateLimiter,
   createCsrfMiddleware,
+  createGatewayInvalidator,
   evaluateCsrfRequest,
   formatHostOnlyCookie,
   generateApiKey,
@@ -380,5 +384,140 @@ describe("console-api security primitives", () => {
     const expected = createHmac("sha256", keyPepper).update("alert-signing-v1").digest("hex");
     expect(cfg.alertSigningSecret).toBe(expected);
     expect(cfg.alertSigningSecret).not.toBe(keyPepper);
+    expect(cfg.adminBootstrapToken).toBeUndefined();
+
+    const cfgWithToken = loadConsoleConfig({
+      DATABASE_URL: "postgres://u:p@127.0.0.1:5432/db",
+      KEY_PEPPER: keyPepper,
+      ENCRYPTION_KEYS: "v1:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+      ADMIN_BOOTSTRAP_TOKEN: "  boot-secret-token  ",
+    });
+    expect(cfgWithToken.adminBootstrapToken).toBe("boot-secret-token");
+  });
+
+  test("createAuthRateLimiter locks out after 5 consecutive failures, resets on success, enforces IP ceiling, and reports retryAfterSec", async () => {
+    let nowMs = 1_700_000_000_000;
+    const limiter = createAuthRateLimiter({
+      ipMaxAttempts: 20,
+      ipWindowSec: 900,
+      maxConsecutiveFailures: 5,
+      lockoutWindowSec: 900,
+      now: () => nowMs,
+    });
+
+    const target = { scope: "admin" as const, ip: "203.0.113.10", email: "Admin@Example.com" };
+
+    for (let i = 1; i <= 4; i++) {
+      const check = await limiter.checkAndConsumeAttempt(target);
+      expect(check).toEqual({ allowed: true });
+      const fail = await limiter.recordFailure(target);
+      expect(fail.failures).toBe(i);
+      expect(fail.locked).toBe(false);
+    }
+
+    await limiter.recordSuccess({ ...target, email: "admin@example.com" });
+
+    for (let i = 1; i <= 5; i++) {
+      const check = await limiter.checkAndConsumeAttempt(target);
+      expect(check).toEqual({ allowed: true });
+      const fail = await limiter.recordFailure(target);
+      expect(fail.failures).toBe(i);
+      expect(fail.locked).toBe(i === 5);
+    }
+
+    nowMs += 12_500;
+    const blocked = await limiter.checkAndConsumeAttempt(target);
+    expect(blocked.allowed).toBe(false);
+    if (!blocked.allowed) {
+      expect(blocked.reason).toBe("account_lockout");
+      expect(blocked.retryAfterSec).toBe(888);
+    }
+
+    const otherEmail = await limiter.checkAndConsumeAttempt({
+      ...target,
+      email: "other@example.com",
+    });
+    expect(otherEmail).toEqual({ allowed: true });
+
+    const otherScope = await limiter.checkAndConsumeAttempt({
+      ...target,
+      scope: "client",
+    });
+    expect(otherScope).toEqual({ allowed: true });
+
+    nowMs += 900_000;
+    const afterExpiry = await limiter.checkAndConsumeAttempt(target);
+    expect(afterExpiry).toEqual({ allowed: true });
+    await limiter.close();
+
+    let ipNowMs = 1_700_000_000_000;
+    const ipLimiter = createAuthRateLimiter({
+      ipMaxAttempts: 3,
+      ipWindowSec: 120,
+      maxConsecutiveFailures: 5,
+      lockoutWindowSec: 900,
+      now: () => ipNowMs,
+    });
+    for (let i = 0; i < 3; i++) {
+      expect(
+        await ipLimiter.checkAndConsumeAttempt({
+          scope: "client",
+          ip: "198.51.100.7",
+          email: `u${i}@example.com`,
+        }),
+      ).toEqual({ allowed: true });
+    }
+    ipNowMs += 20_000;
+    const ipBlocked = await ipLimiter.checkAndConsumeAttempt({
+      scope: "client",
+      ip: "198.51.100.7",
+      email: "u3@example.com",
+    });
+    expect(ipBlocked).toEqual({
+      allowed: false,
+      reason: "ip_rate_limit",
+      retryAfterSec: 100,
+    });
+    await ipLimiter.close();
+  });
+
+  test("handleConsoleError maps RateLimitExceededError to HTTP 429 with Retry-After header", async () => {
+    const app = new Hono<ConsoleEnv>();
+    app.onError((error, c) => handleConsoleError(c, error));
+    app.post("/admin/v1/auth/login", () => {
+      throw new RateLimitExceededError("Too many login attempts", 45);
+    });
+    const res = await app.request("/admin/v1/auth/login", { method: "POST" });
+    expect(res.status).toBe(429);
+    expect(res.headers.get("retry-after")).toBe("45");
+    expect(await res.json()).toEqual({
+      error: {
+        code: "rate_limit_exceeded",
+        message: "Too many login attempts",
+        details: { retry_after_sec: 45 },
+      },
+    });
+  });
+
+  test("clearApiKeyTombstones removes only targeted tombstones and bumps config epoch", async () => {
+    const quotaGuard = createMemoryQuotaGuard();
+    const invalidator = createGatewayInvalidator({
+      quotaGuard,
+      redisUrl: undefined,
+      redisKeyPrefix: "test",
+    });
+
+    const epoch1 = await invalidator.revokeApiKeyHashes(["hash-a", "hash-b", "hash-a"]);
+    expect(epoch1).toBe(1);
+    expect(await quotaGuard.isKeyRevoked("hash-a")).toBe(true);
+    expect(await quotaGuard.isKeyRevoked("hash-b")).toBe(true);
+
+    const epoch2 = await invalidator.clearApiKeyTombstones(["hash-a", ""]);
+    expect(epoch2).toBe(2);
+    expect(await quotaGuard.isKeyRevoked("hash-a")).toBe(false);
+    expect(await quotaGuard.isKeyRevoked("hash-b")).toBe(true);
+
+    await invalidator.close();
+    await quotaGuard.close();
   });
 });

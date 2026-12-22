@@ -17,6 +17,15 @@
           "checksum": "358c04dfcddd73fd119f14531b4e2c1bc744b78615257c903a337d5bef684e47"
         }
       ]
+    },
+    {
+      "version": 2026122301,
+      "files": [
+        {
+          "path": "./migrations/0003_v6_api_key_revocation.sql",
+          "checksum": "99de166e3044d1c2db8a5c7682773bca1a5eba3239a8a6f5ecd5dad9b3c34aa1"
+        }
+      ]
     }
   ]
 }

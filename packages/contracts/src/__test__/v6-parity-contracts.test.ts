@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import {
+  apiKeySchema,
   asyncTaskViewSchema,
   channelTestResultSchema,
   createAlertRuleInputSchema,
@@ -16,10 +17,12 @@ import {
   simulatePricingResponseSchema,
   simulatePricingSchema,
   timeWindowSchema,
+  updateCurrencyInputSchema,
   updateProfilePasswordInputSchema,
   upsertChannelRuntimeOverrideInputSchema,
   upsertOrgBillingProfileInputSchema,
   upsertOrgRoutingPreferencesInputSchema,
+  usageMonitorFindingsQuerySchema,
 } from "../index.ts";
 
 const ORG_ID = "01955555-5555-7555-8555-000000000001";
@@ -77,6 +80,68 @@ describe("currencies & FX contracts", () => {
         kind: "FIAT",
       }).success,
     ).toBe(false);
+  });
+
+  test("symptom: currencies enforce minor_digits <= decimals on create and update", () => {
+    const createTooBig = createCurrencyInputSchema.safeParse({
+      code: "JPY",
+      name: "Japanese Yen",
+      symbol: "¥",
+      decimals: 2,
+      minor_digits: 3,
+      kind: "FIAT",
+    });
+    expect(createTooBig.success).toBe(false);
+    if (!createTooBig.success) {
+      expect(createTooBig.error.issues[0]?.path).toEqual(["minor_digits"]);
+    }
+
+    expect(
+      createCurrencyInputSchema.safeParse({
+        code: "KRW",
+        name: "Won",
+        symbol: "₩",
+        decimals: 1,
+        kind: "FIAT",
+      }).success,
+    ).toBe(false);
+
+    expect(
+      createCurrencyInputSchema.safeParse({
+        code: "JPY",
+        name: "Japanese Yen",
+        symbol: "¥",
+        decimals: 0,
+        minor_digits: 0,
+        kind: "FIAT",
+      }).success,
+    ).toBe(true);
+
+    expect(
+      createCurrencyInputSchema.safeParse({
+        code: "GBP",
+        name: "British Pound",
+        symbol: "£",
+        decimals: 2,
+        minor_digits: 2,
+        kind: "FIAT",
+      }).success,
+    ).toBe(true);
+
+    const updateTooBig = updateCurrencyInputSchema.safeParse({
+      decimals: 1,
+      minor_digits: 2,
+    });
+    expect(updateTooBig.success).toBe(false);
+    if (!updateTooBig.success) {
+      expect(updateTooBig.error.issues[0]?.path).toEqual(["minor_digits"]);
+    }
+
+    expect(updateCurrencyInputSchema.safeParse({ decimals: 2, minor_digits: 2 }).success).toBe(
+      true,
+    );
+    expect(updateCurrencyInputSchema.safeParse({ decimals: 1 }).success).toBe(true);
+    expect(updateCurrencyInputSchema.safeParse({ minor_digits: 3 }).success).toBe(true);
   });
 
   test("FX rate version rejects same pair, POINTS base, zero/negative numerator/denominator, and inverted windows", () => {
@@ -518,5 +583,72 @@ describe("ops-parity contracts", () => {
         created_at: NOW,
       }).success,
     ).toBe(true);
+  });
+
+  test("usageMonitorFindingsQuerySchema requires paired keyset cursor fields and apiKeySchema accepts revoked_at and organization_currency", () => {
+    expect(usageMonitorFindingsQuerySchema.safeParse({ limit: 25 }).success).toBe(true);
+    expect(
+      usageMonitorFindingsQuerySchema.safeParse({
+        before_created_at: NOW,
+        before_id: ORG_ID,
+      }).success,
+    ).toBe(true);
+    expect(
+      usageMonitorFindingsQuerySchema.safeParse({
+        before_created_at: NOW,
+      }).success,
+    ).toBe(false);
+    expect(
+      usageMonitorFindingsQuerySchema.safeParse({
+        before_id: ORG_ID,
+      }).success,
+    ).toBe(false);
+
+    expect(
+      apiKeySchema.safeParse({
+        id: ORG_ID,
+        organization_id: ORG_ID,
+        organization_currency: "CNY",
+        created_by_user_id: USER_ID,
+        member_user_id: null,
+        name: "prod-key",
+        key_prefix: "stg_live",
+        allowed_models: null,
+        tags: [],
+        rpm_limit: null,
+        tpm_limit: null,
+        max_concurrency: null,
+        spend_limit_atoms: null,
+        spend_limit_window: null,
+        enabled: false,
+        revoked_at: NOW,
+        expires_at: null,
+        last_used_at: null,
+        created_at: NOW,
+      }).success,
+    ).toBe(true);
+    expect(
+      apiKeySchema.safeParse({
+        id: ORG_ID,
+        organization_id: ORG_ID,
+        organization_currency: "bad",
+        created_by_user_id: null,
+        member_user_id: null,
+        name: "prod-key",
+        key_prefix: "stg_live",
+        allowed_models: null,
+        tags: [],
+        rpm_limit: null,
+        tpm_limit: null,
+        max_concurrency: null,
+        spend_limit_atoms: null,
+        spend_limit_window: null,
+        enabled: true,
+        revoked_at: null,
+        expires_at: null,
+        last_used_at: null,
+        created_at: NOW,
+      }).success,
+    ).toBe(false);
   });
 });

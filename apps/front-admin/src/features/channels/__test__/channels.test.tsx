@@ -152,4 +152,164 @@ describe('Channels & Multi-Key Pool management', () => {
     expect(patchReqs).toHaveLength(1)
     expect(patchReqs[0]?.body).toEqual({ clear_cooldown: true })
   })
+
+  it('symptom: switching ChannelKeysSheet clears unsaved secret/label, rotates keys via PATCH, and confirms before DELETE', async () => {
+    const channelAId = '11111111-1111-4111-8111-1111111111aa'
+    const channelBId = '11111111-1111-4111-8111-1111111111bb'
+    const keyBId = '22222222-2222-4222-8222-2222222222bb'
+
+    let keysB: ChannelKey[] = [
+      {
+        id: keyBId,
+        channel_id: channelBId,
+        label: 'prod-b-1',
+        secret_hint: 'sk-b...old1',
+        weight: 100,
+        enabled: true,
+        cooldown_until: null,
+        consecutive_failures: 0,
+        last_error_code: null,
+        created_at: '2026-12-20T00:00:00.000Z',
+      },
+    ]
+
+    adminServer.on('GET /providers/presets', () => ({
+      body: {
+        items: [
+          {
+            key: 'openai',
+            display_name: 'OpenAI',
+            category: 'global_frontier',
+            default_base_url: 'https://api.openai.com',
+            description: 'OpenAI API',
+          },
+        ],
+        total: 1,
+      },
+    }))
+    adminServer.on('GET /channels', () => ({
+      body: {
+        items: [
+          {
+            id: channelAId,
+            name: 'Channel Alpha',
+            provider_preset: 'openai',
+            base_url: 'https://alpha.example.com',
+            routing_policy: {},
+            cost_multiplier_bps: 10000,
+            soft_budget_usd_atoms: null,
+            soft_budget_window: null,
+            priority: 100,
+            weight: 100,
+            enabled: true,
+            auto_disabled_reason: null,
+            created_at: '2026-12-20T00:00:00.000Z',
+          },
+          {
+            id: channelBId,
+            name: 'Channel Beta',
+            provider_preset: 'openai',
+            base_url: 'https://beta.example.com',
+            routing_policy: {},
+            cost_multiplier_bps: 10000,
+            soft_budget_usd_atoms: null,
+            soft_budget_window: null,
+            priority: 100,
+            weight: 100,
+            enabled: true,
+            auto_disabled_reason: null,
+            created_at: '2026-12-20T00:00:00.000Z',
+          },
+        ],
+      },
+    }))
+    adminServer.on(`GET /channels/${channelAId}/keys`, () => ({
+      body: { items: [] },
+    }))
+    adminServer.on(`GET /channels/${channelBId}/keys`, () => ({
+      body: { items: [...keysB] },
+    }))
+    adminServer.on(
+      `PATCH /channels/${channelBId}/keys/${keyBId}`,
+      ({ body }) => {
+        const patch = body as {
+          label?: string
+          weight?: number
+          secret?: string
+        }
+        keysB = keysB.map((k) =>
+          k.id === keyBId
+            ? {
+                ...k,
+                label: patch.label ?? k.label,
+                weight: patch.weight ?? k.weight,
+                secret_hint: patch.secret ? 'sk-b...new9' : k.secret_hint,
+              }
+            : k
+        )
+        return { body: { channel_key: keysB[0] } }
+      }
+    )
+    adminServer.on(`DELETE /channels/${channelBId}/keys/${keyBId}`, () => {
+      keysB = []
+      return { body: { deleted: true } }
+    })
+
+    const { screen } = await renderApp('/channels')
+    await expect.element(screen.getByText('Channel Alpha')).toBeVisible()
+
+    const poolButtons = screen.getByRole('button', { name: '密钥池' })
+    await userEvent.click(poolButtons.nth(0))
+    await expect
+      .element(screen.getByText('密钥池：Channel Alpha'))
+      .toBeVisible()
+
+    await userEvent.fill(screen.getByLabelText('标签'), 'alpha-secret-label')
+    await userEvent.fill(
+      screen.getByLabelText('上游密钥（Secret）'),
+      'sk-alpha-sensitive-secret'
+    )
+    await userEvent.keyboard('{Escape}')
+
+    await userEvent.click(poolButtons.nth(1))
+    await expect.element(screen.getByText('密钥池：Channel Beta')).toBeVisible()
+    await expect.element(screen.getByLabelText('标签')).toHaveValue('')
+    await expect
+      .element(screen.getByLabelText('上游密钥（Secret）'))
+      .toHaveValue('')
+
+    await userEvent.click(screen.getByRole('button', { name: '编辑 / 轮换' }))
+    await userEvent.clear(screen.getByLabelText('密钥标签'))
+    await userEvent.fill(screen.getByLabelText('密钥标签'), 'prod-b-rotated')
+    await userEvent.clear(screen.getByLabelText('密钥权重'))
+    await userEvent.fill(screen.getByLabelText('密钥权重'), '250')
+    await userEvent.fill(
+      screen.getByLabelText('新上游密钥（留空表示不轮换密钥）'),
+      'sk-beta-rotated-9999'
+    )
+    await userEvent.click(screen.getByRole('button', { name: '保存变更' }))
+
+    const rotateReqs = adminServer.requestsTo(
+      `PATCH /channels/${channelBId}/keys/${keyBId}`
+    )
+    expect(rotateReqs).toHaveLength(1)
+    expect(rotateReqs[0]?.body).toEqual({
+      label: 'prod-b-rotated',
+      weight: 250,
+      secret: 'sk-beta-rotated-9999',
+    })
+    await expect.element(screen.getByText('sk-b...new9')).toBeVisible()
+
+    await userEvent.click(
+      screen.getByRole('button', { name: '删除密钥 prod-b-rotated' })
+    )
+    expect(
+      adminServer.requestsTo(`DELETE /channels/${channelBId}/keys/${keyBId}`)
+    ).toHaveLength(0)
+    await expect.element(screen.getByText('删除渠道密钥')).toBeVisible()
+    await userEvent.click(screen.getByRole('button', { name: '确认删除' }))
+    expect(
+      adminServer.requestsTo(`DELETE /channels/${channelBId}/keys/${keyBId}`)
+    ).toHaveLength(1)
+  })
 })

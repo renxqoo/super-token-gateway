@@ -43,7 +43,9 @@ type ChannelTestOutcome =
   | { kind: 'result'; data: ChannelTestResult }
   | { kind: 'error'; message: string; code: string | null }
 
-function renderBalanceCell(snapshot: UpstreamBalanceSnapshot | null | undefined) {
+function renderBalanceCell(
+  snapshot: UpstreamBalanceSnapshot | null | undefined
+) {
   if (!snapshot) {
     return <span className='text-xs text-muted-foreground'>未查询</span>
   }
@@ -484,10 +486,13 @@ export function ChannelsPage() {
         />
       )}
 
-      <ChannelKeysSheet
-        channel={keysChannel}
-        onClose={() => setKeysChannel(null)}
-      />
+      {keysChannel ? (
+        <ChannelKeysSheet
+          key={keysChannel.id}
+          channel={keysChannel}
+          onClose={() => setKeysChannel(null)}
+        />
+      ) : null}
 
       <ConfirmDialog
         open={Boolean(deleting)}

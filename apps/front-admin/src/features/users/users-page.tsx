@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { opsApi } from '@/api'
 import { Eye, Pencil, ShieldAlert } from 'lucide-react'
 import { toast } from 'sonner'
+import { type KeysetCursor } from '@/api/shared'
 import { useAuthStore, type AdminUser } from '@/stores/auth-store'
 import { describeError } from '@/lib/api-error'
 import { formatDateTime } from '@/lib/datetime'
@@ -52,6 +53,7 @@ function EditUserDialog({
   const queryClient = useQueryClient()
   const [name, setName] = useState(user.name)
   const [role, setRole] = useState<'USER' | 'SUPER_ADMIN'>(user.role)
+  const [confirmPromote, setConfirmPromote] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
   const mutation = useMutation({
@@ -64,77 +66,106 @@ function EditUserDialog({
     },
     onSuccess: () => {
       toast.success('用户信息已更新')
+      setConfirmPromote(false)
       void queryClient.invalidateQueries({ queryKey: ['admin-users'] })
       onClose()
     },
-    onError: (err) => setError(describeError(err).message),
+    onError: (err) => {
+      setConfirmPromote(false)
+      setError(describeError(err).message)
+    },
   })
 
+  const isPromotingToSuperAdmin =
+    !isSelf && user.role !== 'SUPER_ADMIN' && role === 'SUPER_ADMIN'
+
   return (
-    <Dialog open onOpenChange={(next) => !next && onClose()}>
-      <DialogContent className='sm:max-w-md'>
-        <DialogHeader>
-          <DialogTitle>编辑用户</DialogTitle>
-          <DialogDescription>{user.email}</DialogDescription>
-        </DialogHeader>
-        <form
-          onSubmit={(event) => {
-            event.preventDefault()
-            setError(null)
-            mutation.mutate()
-          }}
-          className='space-y-4'
-        >
-          {error && (
-            <Alert variant='destructive'>
-              <AlertDescription>{error}</AlertDescription>
-            </Alert>
-          )}
-          <div className='grid gap-1.5'>
-            <Label htmlFor='eu-name'>名称</Label>
-            <Input
-              id='eu-name'
-              value={name}
-              onChange={(event) => setName(event.target.value)}
-              required
-            />
-          </div>
-          <div className='grid gap-1.5'>
-            <Label htmlFor='eu-role'>角色</Label>
-            <Select
-              value={role}
-              disabled={isSelf}
-              onValueChange={(value) =>
-                setRole(value as 'USER' | 'SUPER_ADMIN')
+    <>
+      <Dialog open onOpenChange={(next) => !next && onClose()}>
+        <DialogContent className='sm:max-w-md'>
+          <DialogHeader>
+            <DialogTitle>编辑用户</DialogTitle>
+            <DialogDescription>{user.email}</DialogDescription>
+          </DialogHeader>
+          <form
+            onSubmit={(event) => {
+              event.preventDefault()
+              setError(null)
+              if (!name.trim()) {
+                setError('请填写姓名')
+                return
               }
-            >
-              <SelectTrigger id='eu-role'>
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value='USER'>普通用户（USER）</SelectItem>
-                <SelectItem value='SUPER_ADMIN'>
-                  超级管理员（SUPER_ADMIN）
-                </SelectItem>
-              </SelectContent>
-            </Select>
-            {isSelf && (
-              <p className='text-xs text-muted-foreground'>
-                不可降级当前登录的超级管理员账号。
-              </p>
+              if (isPromotingToSuperAdmin) {
+                setConfirmPromote(true)
+                return
+              }
+              mutation.mutate()
+            }}
+            className='space-y-4'
+          >
+            {error && (
+              <Alert variant='destructive'>
+                <AlertDescription>{error}</AlertDescription>
+              </Alert>
             )}
-          </div>
-          <DialogFooter>
-            <Button type='button' variant='outline' onClick={onClose}>
-              取消
-            </Button>
-            <Button type='submit' disabled={mutation.isPending}>
-              {mutation.isPending ? '保存中…' : '保存'}
-            </Button>
-          </DialogFooter>
-        </form>
-      </DialogContent>
-    </Dialog>
+            <div className='grid gap-1.5'>
+              <Label htmlFor='eu-name'>名称</Label>
+              <Input
+                id='eu-name'
+                value={name}
+                onChange={(event) => setName(event.target.value)}
+                required
+              />
+            </div>
+            <div className='grid gap-1.5'>
+              <Label htmlFor='eu-role'>角色</Label>
+              <Select
+                value={role}
+                disabled={isSelf}
+                onValueChange={(value) =>
+                  setRole(value as 'USER' | 'SUPER_ADMIN')
+                }
+              >
+                <SelectTrigger id='eu-role'>
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value='USER'>普通用户（USER）</SelectItem>
+                  <SelectItem value='SUPER_ADMIN'>
+                    超级管理员（SUPER_ADMIN）
+                  </SelectItem>
+                </SelectContent>
+              </Select>
+              {isSelf && (
+                <p className='text-xs text-muted-foreground'>
+                  不可降级当前登录的超级管理员账号。
+                </p>
+              )}
+            </div>
+            <DialogFooter>
+              <Button type='button' variant='outline' onClick={onClose}>
+                取消
+              </Button>
+              <Button type='submit' disabled={mutation.isPending}>
+                {mutation.isPending ? '保存中…' : '保存'}
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
+
+      <ConfirmDialog
+        open={confirmPromote}
+        onOpenChange={setConfirmPromote}
+        title='确认授予超级管理员权限'
+        desc={`确认授予「${user.email}」超级管理员权限？该角色拥有平台全部资金、密钥与配置权限。`}
+        cancelBtnText='取消'
+        confirmText='确认授予权限'
+        destructive
+        isLoading={mutation.isPending}
+        handleConfirm={() => mutation.mutate()}
+      />
+    </>
   )
 }
 
@@ -142,16 +173,27 @@ export function UsersPage() {
   const queryClient = useQueryClient()
   const currentUserId = useAuthStore((state) => state.session?.user.id)
   const [emailQuery, setEmailQuery] = useState('')
+  const [cursorStack, setCursorStack] = useState<(KeysetCursor | null)[]>([
+    null,
+  ])
   const [inspecting, setInspecting] = useState<AdminUser | null>(null)
   const [editing, setEditing] = useState<AdminUser | null>(null)
   const [toggling, setToggling] = useState<AdminUser | null>(null)
 
+  const currentCursor = cursorStack[cursorStack.length - 1] ?? null
+
   const usersQuery = useQuery({
-    queryKey: ['admin-users', emailQuery.trim()],
+    queryKey: ['admin-users', emailQuery.trim(), currentCursor],
     queryFn: () =>
       opsApi.listUsers({
         limit: 100,
         ...(emailQuery.trim() ? { email: emailQuery.trim() } : {}),
+        ...(currentCursor
+          ? {
+              before_created_at: currentCursor.before_created_at,
+              before_id: currentCursor.before_id,
+            }
+          : {}),
       }),
   })
 
@@ -178,105 +220,144 @@ export function UsersPage() {
       <div className='flex flex-wrap items-center gap-3'>
         <Input
           value={emailQuery}
-          onChange={(event) => setEmailQuery(event.target.value)}
+          onChange={(event) => {
+            setEmailQuery(event.target.value)
+            setCursorStack([null])
+          }}
           placeholder='按邮箱关键词搜索…'
           className='max-w-sm'
         />
       </div>
 
       <QueryContent query={usersQuery}>
-        {({ items }) =>
-          items.length === 0 ? (
-            <div className='rounded-lg border border-dashed p-8 text-center text-sm text-muted-foreground'>
-              暂无匹配用户。
+        {({ items, next_cursor, total }) => (
+          <div className='space-y-3'>
+            {items.length === 0 ? (
+              <div className='rounded-lg border border-dashed p-8 text-center text-sm text-muted-foreground'>
+                暂无匹配用户。
+              </div>
+            ) : (
+              <div className='overflow-x-auto rounded-md border'>
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead>用户 / 邮箱</TableHead>
+                      <TableHead>用户 ID</TableHead>
+                      <TableHead>角色</TableHead>
+                      <TableHead>状态</TableHead>
+                      <TableHead>注册时间</TableHead>
+                      <TableHead className='text-right'>操作</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {items.map((user) => {
+                      const isSelf = user.id === currentUserId
+                      return (
+                        <TableRow key={user.id}>
+                          <TableCell>
+                            <div className='font-medium'>
+                              {user.name || '—'}
+                              {isSelf && (
+                                <span className='ms-1.5 text-xs text-muted-foreground'>
+                                  （当前账号）
+                                </span>
+                              )}
+                            </div>
+                            <div className='text-xs text-muted-foreground'>
+                              {user.email}
+                            </div>
+                          </TableCell>
+                          <TableCell>
+                            <CopyableText value={user.id} />
+                          </TableCell>
+                          <TableCell>
+                            <StatusBadge domain='userRole' value={user.role} />
+                          </TableCell>
+                          <TableCell>
+                            <StatusBadge
+                              domain='disabled'
+                              value={user.disabled}
+                            />
+                          </TableCell>
+                          <TableCell className='text-xs text-muted-foreground'>
+                            {formatDateTime(user.created_at)}
+                          </TableCell>
+                          <TableCell className='text-right'>
+                            <div className='inline-flex items-center gap-1'>
+                              <Button
+                                type='button'
+                                size='sm'
+                                variant='outline'
+                                onClick={() => setInspecting(user)}
+                              >
+                                <Eye className='size-3.5' /> 详情
+                              </Button>
+                              <Button
+                                type='button'
+                                size='icon'
+                                variant='ghost'
+                                aria-label={`编辑用户 ${user.email}`}
+                                onClick={() => setEditing(user)}
+                              >
+                                <Pencil className='size-4' />
+                              </Button>
+                              <Button
+                                type='button'
+                                size='sm'
+                                variant={
+                                  user.disabled ? 'outline' : 'destructive'
+                                }
+                                disabled={isSelf}
+                                onClick={() => setToggling(user)}
+                              >
+                                <ShieldAlert className='size-3.5' />
+                                {user.disabled ? '启用' : '停用'}
+                              </Button>
+                            </div>
+                          </TableCell>
+                        </TableRow>
+                      )
+                    })}
+                  </TableBody>
+                </Table>
+              </div>
+            )}
+
+            <div className='flex items-center justify-between'>
+              <Button
+                type='button'
+                size='sm'
+                variant='outline'
+                disabled={cursorStack.length <= 1}
+                onClick={() =>
+                  setCursorStack((prev) =>
+                    prev.length > 1 ? prev.slice(0, -1) : prev
+                  )
+                }
+              >
+                上一页
+              </Button>
+              {total !== undefined && (
+                <span className='text-xs text-muted-foreground tabular-nums'>
+                  共 {total} 条
+                </span>
+              )}
+              <Button
+                type='button'
+                size='sm'
+                variant='outline'
+                disabled={!next_cursor}
+                onClick={() => {
+                  if (next_cursor) {
+                    setCursorStack((prev) => [...prev, next_cursor])
+                  }
+                }}
+              >
+                下一页
+              </Button>
             </div>
-          ) : (
-            <div className='overflow-x-auto rounded-md border'>
-              <Table>
-                <TableHeader>
-                  <TableRow>
-                    <TableHead>用户 / 邮箱</TableHead>
-                    <TableHead>用户 ID</TableHead>
-                    <TableHead>角色</TableHead>
-                    <TableHead>状态</TableHead>
-                    <TableHead>注册时间</TableHead>
-                    <TableHead className='text-right'>操作</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {items.map((user) => {
-                    const isSelf = user.id === currentUserId
-                    return (
-                      <TableRow key={user.id}>
-                        <TableCell>
-                          <div className='font-medium'>
-                            {user.name || '—'}
-                            {isSelf && (
-                              <span className='ms-1.5 text-xs text-muted-foreground'>
-                                （当前账号）
-                              </span>
-                            )}
-                          </div>
-                          <div className='text-xs text-muted-foreground'>
-                            {user.email}
-                          </div>
-                        </TableCell>
-                        <TableCell>
-                          <CopyableText value={user.id} />
-                        </TableCell>
-                        <TableCell>
-                          <StatusBadge domain='userRole' value={user.role} />
-                        </TableCell>
-                        <TableCell>
-                          <StatusBadge
-                            domain='disabled'
-                            value={user.disabled}
-                          />
-                        </TableCell>
-                        <TableCell className='text-xs text-muted-foreground'>
-                          {formatDateTime(user.created_at)}
-                        </TableCell>
-                        <TableCell className='text-right'>
-                          <div className='inline-flex items-center gap-1'>
-                            <Button
-                              type='button'
-                              size='sm'
-                              variant='outline'
-                              onClick={() => setInspecting(user)}
-                            >
-                              <Eye className='size-3.5' /> 详情
-                            </Button>
-                            <Button
-                              type='button'
-                              size='icon'
-                              variant='ghost'
-                              aria-label={`编辑用户 ${user.email}`}
-                              onClick={() => setEditing(user)}
-                            >
-                              <Pencil className='size-4' />
-                            </Button>
-                            <Button
-                              type='button'
-                              size='sm'
-                              variant={
-                                user.disabled ? 'outline' : 'destructive'
-                              }
-                              disabled={isSelf}
-                              onClick={() => setToggling(user)}
-                            >
-                              <ShieldAlert className='size-3.5' />
-                              {user.disabled ? '启用' : '停用'}
-                            </Button>
-                          </div>
-                        </TableCell>
-                      </TableRow>
-                    )
-                  })}
-                </TableBody>
-              </Table>
-            </div>
-          )
-        }
+          </div>
+        )}
       </QueryContent>
 
       {editing && (

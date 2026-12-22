@@ -5,6 +5,7 @@ import { type SettlementCurrency } from '@gateway/kernel'
 import { Save } from 'lucide-react'
 import { toast } from 'sonner'
 import {
+  type EffectiveFxSummary,
   type PlatformSettingsMap,
   type UpdatePlatformSettingsInput,
 } from '@/api/ops'
@@ -34,6 +35,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { PageLayout } from '@/components/page/page-layout'
 import { QueryContent } from '@/components/page/query-content'
 import { SectionCard } from '@/components/page/section-card'
+import { EffectiveFxInfoStrip } from './effective-fx-info-strip'
 import { MailJobsPanel } from './mail-jobs-panel'
 import { SmtpSettingsSection } from './smtp-settings-section'
 
@@ -68,7 +70,13 @@ function readBonusMap(
   return result
 }
 
-function SettingsForm({ settings }: { settings: PlatformSettingsMap }) {
+function SettingsForm({
+  settings,
+  effectiveFx,
+}: {
+  settings: PlatformSettingsMap
+  effectiveFx?: EffectiveFxSummary
+}) {
   const queryClient = useQueryClient()
   const { currencies, settlementCurrencies, registry } = useCurrencies()
 
@@ -95,12 +103,17 @@ function SettingsForm({ settings }: { settings: PlatformSettingsMap }) {
         : 'USD'
     )
   )
-  const [pointsPerUsd, setPointsPerUsd] = useState(
-    String(settings.points_per_usd ?? 1000)
-  )
-  const [cnyPerUsdBps, setCnyPerUsdBps] = useState(
-    String(settings.cny_per_usd_bps ?? 72_500)
-  )
+  const initialPointsPerUsd = String(settings.points_per_usd ?? 1000)
+  const [pointsPerUsd, setPointsPerUsd] = useState(initialPointsPerUsd)
+  const resolvedEffectiveFx: EffectiveFxSummary = effectiveFx ?? {
+    usd_to_points: {
+      rate_numerator: initialPointsPerUsd,
+      rate_denominator: '1',
+      source: 'fallback',
+      effective_from: null,
+    },
+    usd_to_cny: null,
+  }
   const [signupBonusUsd, setSignupBonusUsd] = useState(() =>
     readAtomsSetting(settings.signup_bonus_usd_atoms, 'USD', registry, '0')
   )
@@ -201,8 +214,8 @@ function SettingsForm({ settings }: { settings: PlatformSettingsMap }) {
 
   const mutation = useMutation({
     mutationFn: () => {
+      const pointsChanged = pointsPerUsd.trim() !== initialPointsPerUsd
       const pts = Number(pointsPerUsd)
-      const cnyBps = Number(cnyPerUsdBps)
       const refBps = Number(referralRateBps)
       const resCap = Number(reservationOutputCap)
       const errBurst = Number(errorBurstThreshold)
@@ -210,14 +223,14 @@ function SettingsForm({ settings }: { settings: PlatformSettingsMap }) {
       const rejectBps = Number(highRejectRateBps)
       const rejectMin = Number(highRejectMinRequests)
 
-      if (!Number.isInteger(pts) || pts < 1 || pts > 1_000_000_000) {
-        throw new Error('points_per_usd 必须为 1–1,000,000,000 整数')
-      }
-      if (!Number.isInteger(cnyBps) || cnyBps < 1_000 || cnyBps > 1_000_000) {
-        throw new Error('cny_per_usd_bps 必须为 1,000–1,000,000 整数')
+      if (
+        pointsChanged &&
+        (!Number.isInteger(pts) || pts < 1 || pts > 1_000_000_000)
+      ) {
+        throw new Error('每 1 USD 对应积分数必须为 1–1,000,000,000 整数')
       }
       if (!Number.isInteger(refBps) || refBps < 0 || refBps > 10_000) {
-        throw new Error('referral_rate_bps 必须为 0–10,000 整数')
+        throw new Error('推广返佣比例必须为 0–10,000 基点整数')
       }
       if (!Number.isInteger(resCap) || resCap < 64 || resCap > 1_000_000) {
         throw new Error('预扣输出 Token 上限必须为 64–1,000,000 整数')
@@ -233,7 +246,7 @@ function SettingsForm({ settings }: { settings: PlatformSettingsMap }) {
         rejectBps < 100 ||
         rejectBps > 10_000
       ) {
-        throw new Error('高拒绝率阈值 bps 必须为 100–10,000 整数')
+        throw new Error('高拒绝率阈值必须为 100–10,000 基点整数')
       }
       if (
         !Number.isInteger(rejectMin) ||
@@ -336,8 +349,7 @@ function SettingsForm({ settings }: { settings: PlatformSettingsMap }) {
       const payload: UpdatePlatformSettingsInput = {
         default_settlement_currency: defaultCurrency,
         reporting_base_currency: reportingBaseCurrency,
-        points_per_usd: pts,
-        cny_per_usd_bps: cnyBps,
+        ...(pointsChanged ? { points_per_usd: pts } : {}),
         signup_bonus_usd_atoms: bonusByCurrency.USD,
         signup_bonus_cny_atoms: bonusByCurrency.CNY,
         signup_bonus_points_atoms: bonusByCurrency.POINTS,
@@ -388,6 +400,7 @@ function SettingsForm({ settings }: { settings: PlatformSettingsMap }) {
       setClearSmtpPass(false)
       setError(null)
       void queryClient.invalidateQueries({ queryKey: ['admin-settings'] })
+      void queryClient.invalidateQueries({ queryKey: ['admin-fx-rates'] })
     },
     onError: (err) => setError(describeError(err).message),
   })
@@ -418,9 +431,9 @@ function SettingsForm({ settings }: { settings: PlatformSettingsMap }) {
         <TabsContent value='general' className='space-y-6'>
           <SectionCard
             title='多币种与报表基准'
-            description='配置新用户默认结算币种、经营概览统一报表基准币种及兜底换算锚定（精确版本化汇率请在「币种与汇率」管理）。'
+            description='配置新用户默认结算币种、经营概览统一报表基准币种与积分换算比例；全部法币与积分汇率统一由「币种与汇率」版本表生效。'
           >
-            <div className='grid gap-4 sm:grid-cols-2 lg:grid-cols-4'>
+            <div className='grid gap-4 sm:grid-cols-3'>
               <div className='grid gap-1.5'>
                 <Label htmlFor='st-cur'>默认结算币种</Label>
                 <Select
@@ -458,9 +471,7 @@ function SettingsForm({ settings }: { settings: PlatformSettingsMap }) {
                 </Select>
               </div>
               <div className='grid gap-1.5'>
-                <Label htmlFor='st-pts'>
-                  每 1 USD 对应积分数（points_per_usd）
-                </Label>
+                <Label htmlFor='st-pts'>每 1 USD 对应积分数</Label>
                 <Input
                   id='st-pts'
                   type='number'
@@ -468,22 +479,8 @@ function SettingsForm({ settings }: { settings: PlatformSettingsMap }) {
                   onChange={(event) => setPointsPerUsd(event.target.value)}
                 />
               </div>
-              <div className='grid gap-1.5'>
-                <Label htmlFor='st-cny'>
-                  CNY/USD 兜底汇率 bps（当前{' '}
-                  {Number.isFinite(Number(cnyPerUsdBps))
-                    ? (Number(cnyPerUsdBps) / 10_000).toFixed(4)
-                    : '—'}
-                  ）
-                </Label>
-                <Input
-                  id='st-cny'
-                  type='number'
-                  value={cnyPerUsdBps}
-                  onChange={(event) => setCnyPerUsdBps(event.target.value)}
-                />
-              </div>
             </div>
+            <EffectiveFxInfoStrip effectiveFx={resolvedEffectiveFx} />
           </SectionCard>
 
           <SectionCard
@@ -534,7 +531,7 @@ function SettingsForm({ settings }: { settings: PlatformSettingsMap }) {
               ))}
               <div className='grid gap-1.5'>
                 <Label htmlFor='st-ref-bps'>
-                  推广返佣比例 bps（当前{' '}
+                  推广返佣比例（基点，当前{' '}
                   {Number.isFinite(Number(referralRateBps))
                     ? formatBpsPercent(Number(referralRateBps))
                     : '—'}
@@ -592,9 +589,7 @@ function SettingsForm({ settings }: { settings: PlatformSettingsMap }) {
                 />
               </div>
               <div className='grid gap-1.5'>
-                <Label htmlFor='st-res-cap'>
-                  预扣输出 Token 上限（reservation_output_cap_tokens）
-                </Label>
+                <Label htmlFor='st-res-cap'>预扣输出 Token 上限</Label>
                 <Input
                   id='st-res-cap'
                   type='number'
@@ -615,9 +610,7 @@ function SettingsForm({ settings }: { settings: PlatformSettingsMap }) {
           >
             <div className='grid gap-4 sm:grid-cols-2'>
               <div className='grid gap-1.5'>
-                <Label htmlFor='st-um-err'>
-                  高频报错阈值（usage_monitor_error_burst_threshold）
-                </Label>
+                <Label htmlFor='st-um-err'>高频报错阈值</Label>
                 <Input
                   id='st-um-err'
                   type='number'
@@ -628,9 +621,7 @@ function SettingsForm({ settings }: { settings: PlatformSettingsMap }) {
                 />
               </div>
               <div className='grid gap-1.5'>
-                <Label htmlFor='st-um-spike'>
-                  费用突增倍率（usage_monitor_spend_spike_multiplier）
-                </Label>
+                <Label htmlFor='st-um-spike'>费用突增倍率</Label>
                 <Input
                   id='st-um-spike'
                   type='number'
@@ -643,7 +634,7 @@ function SettingsForm({ settings }: { settings: PlatformSettingsMap }) {
               </div>
               <div className='grid gap-1.5'>
                 <Label htmlFor='st-um-reject-bps'>
-                  高拒绝率阈值 bps（当前{' '}
+                  高拒绝率阈值（基点，当前{' '}
                   {Number.isFinite(Number(highRejectRateBps))
                     ? formatBpsPercent(Number(highRejectRateBps))
                     : '—'}
@@ -657,9 +648,7 @@ function SettingsForm({ settings }: { settings: PlatformSettingsMap }) {
                 />
               </div>
               <div className='grid gap-1.5'>
-                <Label htmlFor='st-um-reject-min'>
-                  高拒绝率最小采样请求数（usage_monitor_high_reject_min_requests）
-                </Label>
+                <Label htmlFor='st-um-reject-min'>高拒绝率最小采样请求数</Label>
                 <Input
                   id='st-um-reject-min'
                   type='number'
@@ -718,8 +707,12 @@ export function SettingsPage() {
       description='统一管理多币种与报表基准、注册赠金、风控预扣策略、异常用量监控阈值与 SMTP 邮件投递配置。'
     >
       <QueryContent query={settingsQuery}>
-        {({ settings }) => (
-          <SettingsForm key={JSON.stringify(settings)} settings={settings} />
+        {({ settings, effective_fx }) => (
+          <SettingsForm
+            key={JSON.stringify({ settings, effective_fx })}
+            settings={settings}
+            effectiveFx={effective_fx}
+          />
         )}
       </QueryContent>
       <MailJobsPanel />

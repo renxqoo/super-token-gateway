@@ -346,6 +346,11 @@ describe('Channel Health, Channel Test/Balance & Model Onboarding', () => {
     await userEvent.click(screen.getByRole('button', { name: '解除熔断' }))
     expect(
       adminServer.requestsTo(`POST /channels/${channelId}/circuit/reset`)
+    ).toHaveLength(0)
+    await expect.element(screen.getByText('确认解除渠道熔断')).toBeVisible()
+    await userEvent.click(screen.getByRole('button', { name: '确认解除熔断' }))
+    expect(
+      adminServer.requestsTo(`POST /channels/${channelId}/circuit/reset`)
     ).toHaveLength(1)
 
     await userEvent.click(screen.getByRole('button', { name: '运行时覆盖' }))

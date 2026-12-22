@@ -14,6 +14,7 @@ import {
   parseQuery,
   requireUuid,
   TS_ISO_FMT,
+  TS_ISO_US_FMT,
   writeAuditLog,
 } from "../http.ts";
 import { createSessionMiddleware } from "../security.ts";
@@ -24,8 +25,13 @@ const adminApiKeysQuerySchema = z
     q: z.string().trim().max(120).optional(),
     enabled: z.enum(["true", "false"]).optional(),
     limit: z.coerce.number().int().min(1).max(200).default(50),
+    before_created_at: z.iso.datetime({ offset: true }).optional(),
+    before_id: z.uuid().optional(),
   })
-  .strict();
+  .strict()
+  .refine((q) => (q.before_created_at === undefined) === (q.before_id === undefined), {
+    message: "before_created_at and before_id must be provided together",
+  });
 
 const adminUpdateApiKeySchema = z
   .object({
@@ -47,6 +53,7 @@ type RawAdminApiKeyRow = {
   organization_id: string;
   organization_name: string | null;
   organization_slug: string | null;
+  organization_currency: string | null;
   created_by_user_id: string | null;
   member_user_id: string | null;
   name: string;
@@ -61,9 +68,11 @@ type RawAdminApiKeyRow = {
   current_spend_atoms?: string | null;
   current_spend_window_key?: string | null;
   enabled: boolean;
+  revoked_at: string | null;
   expires_at: string | null;
   last_used_at: string | null;
   created_at: string;
+  cursor_created_at?: string;
 };
 
 function mapAdminApiKey(row: RawAdminApiKeyRow) {
@@ -72,6 +81,7 @@ function mapAdminApiKey(row: RawAdminApiKeyRow) {
     organization_id: row.organization_id,
     organization_name: row.organization_name,
     organization_slug: row.organization_slug,
+    organization_currency: row.organization_currency,
     created_by_user_id: row.created_by_user_id,
     member_user_id: row.member_user_id,
     name: row.name,
@@ -90,6 +100,7 @@ function mapAdminApiKey(row: RawAdminApiKeyRow) {
       ? { current_spend_window_key: row.current_spend_window_key ?? null }
       : {}),
     enabled: row.enabled,
+    revoked_at: row.revoked_at,
     expires_at: row.expires_at,
     last_used_at: row.last_used_at,
     created_at: row.created_at,
@@ -109,57 +120,90 @@ export function registerAdminApiKeyRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDe
     const dailyKey = computeSpendWindowKey("DAILY", nowMs);
     const monthlyKey = computeSpendWindowKey("MONTHLY", nowMs);
 
-    const rows = await deps.db<RawAdminApiKeyRow[]>`
-      SELECT
-        k.id,
-        k.organization_id,
-        o.name AS organization_name,
-        o.slug AS organization_slug,
-        k.created_by_user_id,
-        k.member_user_id,
-        k.name,
-        k.key_prefix,
-        k.allowed_models,
-        k.tags,
-        k.rpm_limit,
-        k.tpm_limit::text AS tpm_limit,
-        k.max_concurrency,
-        k.spend_limit_atoms::text,
-        k.spend_limit_window,
-        coalesce(b.spent_atoms, 0)::text AS current_spend_atoms,
-        CASE k.spend_limit_window
-          WHEN 'DAILY' THEN ${dailyKey}::text
-          WHEN 'MONTHLY' THEN ${monthlyKey}::text
-          WHEN 'LIFETIME' THEN 'LIFETIME'::text
-          ELSE NULL
-        END AS current_spend_window_key,
-        k.enabled,
-        to_char(k.expires_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS expires_at,
-        to_char(k.last_used_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS last_used_at,
-        to_char(k.created_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS created_at
-      FROM public.api_keys k
-      LEFT JOIN public.organizations o ON o.id = k.organization_id
-      LEFT JOIN public.api_key_spend_buckets b
-        ON b.api_key_id = k.id
-        AND b.window_key = CASE k.spend_limit_window
-          WHEN 'DAILY' THEN ${dailyKey}::text
-          WHEN 'MONTHLY' THEN ${monthlyKey}::text
-          WHEN 'LIFETIME' THEN 'LIFETIME'::text
-          ELSE NULL
-        END
-      WHERE (${query.organization_id ?? null}::uuid IS NULL OR k.organization_id = ${query.organization_id ?? null}::uuid)
-        AND (${enabledFilter}::boolean IS NULL OR k.enabled = ${enabledFilter}::boolean)
-        AND (
-          ${searchPattern}::text IS NULL
-          OR lower(k.name) LIKE ${searchPattern}::text
-          OR lower(k.key_prefix) LIKE ${searchPattern}::text
-          OR lower(coalesce(o.name, '')) LIKE ${searchPattern}::text
-          OR lower(coalesce(o.slug, '')) LIKE ${searchPattern}::text
-        )
-      ORDER BY k.created_at DESC
-      LIMIT ${query.limit}
-    `;
-    return c.json({ items: rows.map(mapAdminApiKey) });
+    const [rows, [countRow]] = await Promise.all([
+      deps.db<RawAdminApiKeyRow[]>`
+        SELECT
+          k.id,
+          k.organization_id,
+          o.name AS organization_name,
+          o.slug AS organization_slug,
+          o.settlement_currency AS organization_currency,
+          k.created_by_user_id,
+          k.member_user_id,
+          k.name,
+          k.key_prefix,
+          k.allowed_models,
+          k.tags,
+          k.rpm_limit,
+          k.tpm_limit::text AS tpm_limit,
+          k.max_concurrency,
+          k.spend_limit_atoms::text,
+          k.spend_limit_window,
+          coalesce(b.spent_atoms, 0)::text AS current_spend_atoms,
+          CASE k.spend_limit_window
+            WHEN 'DAILY' THEN ${dailyKey}::text
+            WHEN 'MONTHLY' THEN ${monthlyKey}::text
+            WHEN 'LIFETIME' THEN 'LIFETIME'::text
+            ELSE NULL
+          END AS current_spend_window_key,
+          k.enabled,
+          to_char(k.revoked_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS revoked_at,
+          to_char(k.expires_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS expires_at,
+          to_char(k.last_used_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS last_used_at,
+          to_char(k.created_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS created_at,
+          to_char(k.created_at AT TIME ZONE 'UTC', ${TS_ISO_US_FMT}) AS cursor_created_at
+        FROM public.api_keys k
+        LEFT JOIN public.organizations o ON o.id = k.organization_id
+        LEFT JOIN public.api_key_spend_buckets b
+          ON b.api_key_id = k.id
+          AND b.window_key = CASE k.spend_limit_window
+            WHEN 'DAILY' THEN ${dailyKey}::text
+            WHEN 'MONTHLY' THEN ${monthlyKey}::text
+            WHEN 'LIFETIME' THEN 'LIFETIME'::text
+            ELSE NULL
+          END
+        WHERE (${query.organization_id ?? null}::uuid IS NULL OR k.organization_id = ${query.organization_id ?? null}::uuid)
+          AND (${enabledFilter}::boolean IS NULL OR k.enabled = ${enabledFilter}::boolean)
+          AND (
+            ${searchPattern}::text IS NULL
+            OR lower(k.name) LIKE ${searchPattern}::text
+            OR lower(k.key_prefix) LIKE ${searchPattern}::text
+            OR lower(coalesce(o.name, '')) LIKE ${searchPattern}::text
+            OR lower(coalesce(o.slug, '')) LIKE ${searchPattern}::text
+          )
+          AND (
+            ${query.before_created_at ?? null}::timestamptz IS NULL
+            OR (k.created_at, k.id) < (${query.before_created_at ?? null}::timestamptz, ${query.before_id ?? null}::uuid)
+          )
+        ORDER BY k.created_at DESC, k.id DESC
+        LIMIT ${query.limit + 1}
+      `,
+      deps.db<{ total: string }[]>`
+        SELECT count(*)::text AS total
+        FROM public.api_keys k
+        LEFT JOIN public.organizations o ON o.id = k.organization_id
+        WHERE (${query.organization_id ?? null}::uuid IS NULL OR k.organization_id = ${query.organization_id ?? null}::uuid)
+          AND (${enabledFilter}::boolean IS NULL OR k.enabled = ${enabledFilter}::boolean)
+          AND (
+            ${searchPattern}::text IS NULL
+            OR lower(k.name) LIKE ${searchPattern}::text
+            OR lower(k.key_prefix) LIKE ${searchPattern}::text
+            OR lower(coalesce(o.name, '')) LIKE ${searchPattern}::text
+            OR lower(coalesce(o.slug, '')) LIKE ${searchPattern}::text
+          )
+      `,
+    ]);
+    const hasMore = rows.length > query.limit;
+    const sliced = rows.slice(0, query.limit);
+    const last = sliced.at(-1);
+    return c.json({
+      items: sliced.map(mapAdminApiKey),
+      next_cursor:
+        hasMore && last
+          ? { before_created_at: last.cursor_created_at ?? last.created_at, before_id: last.id }
+          : null,
+      total: Number(countRow?.total ?? "0"),
+    });
   });
 
   app.patch("/admin/v1/api-keys/:keyId", requireAdmin, async (c) => {
@@ -174,16 +218,26 @@ export function registerAdminApiKeyRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDe
           id: string;
           organization_id: string;
           key_hash: string;
+          revoked_at: string | null;
           spend_limit_atoms: string | null;
           spend_limit_window: ApiKeyView["spend_limit_window"];
         }[]
       >`
-        SELECT id, organization_id, key_hash, spend_limit_atoms::text, spend_limit_window
+        SELECT
+          id,
+          organization_id,
+          key_hash,
+          to_char(revoked_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS revoked_at,
+          spend_limit_atoms::text,
+          spend_limit_window
         FROM public.api_keys
         WHERE id = ${keyId}::uuid
         FOR UPDATE
       `;
       if (!existing) throw new GatewayError(404, "api_key_not_found", "API key not found");
+      if (input.enabled === true && existing.revoked_at !== null) {
+        throw new GatewayError(409, "api_key_revoked", "Revoked API keys cannot be re-enabled");
+      }
 
       const nextSpendAtoms =
         input.spend_limit_atoms !== undefined
@@ -235,10 +289,24 @@ export function registerAdminApiKeyRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDe
          SET ${sets.join(", ")}
          WHERE k.id = $${params.length}::uuid
          RETURNING
-           k.id, k.organization_id, NULL::text AS organization_name, NULL::text AS organization_slug,
-           k.created_by_user_id, k.member_user_id, k.name, k.key_prefix, k.allowed_models, k.tags,
-           k.rpm_limit, k.tpm_limit::text AS tpm_limit, k.max_concurrency,
-           k.spend_limit_atoms::text, k.spend_limit_window, k.enabled,
+           k.id,
+           k.organization_id,
+           NULL::text AS organization_name,
+           NULL::text AS organization_slug,
+           (SELECT o.settlement_currency FROM public.organizations o WHERE o.id = k.organization_id) AS organization_currency,
+           k.created_by_user_id,
+           k.member_user_id,
+           k.name,
+           k.key_prefix,
+           k.allowed_models,
+           k.tags,
+           k.rpm_limit,
+           k.tpm_limit::text AS tpm_limit,
+           k.max_concurrency,
+           k.spend_limit_atoms::text,
+           k.spend_limit_window,
+           k.enabled,
+           to_char(k.revoked_at AT TIME ZONE 'UTC', '${TS_ISO_FMT}') AS revoked_at,
            to_char(k.expires_at AT TIME ZONE 'UTC', '${TS_ISO_FMT}') AS expires_at,
            to_char(k.last_used_at AT TIME ZONE 'UTC', '${TS_ISO_FMT}') AS last_used_at,
            to_char(k.created_at AT TIME ZONE 'UTC', '${TS_ISO_FMT}') AS created_at`,
@@ -262,6 +330,8 @@ export function registerAdminApiKeyRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDe
 
     if (input.enabled === false) {
       await deps.invalidator.revokeApiKeyHashes([outcome.keyHash]);
+    } else if (input.enabled === true) {
+      await deps.invalidator.clearApiKeyTombstones([outcome.keyHash]);
     } else {
       await deps.invalidator.bumpConfigEpoch();
     }
@@ -287,13 +357,27 @@ export function registerAdminApiKeyRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDe
 
       const [revoked] = await tx<RawAdminApiKeyRow[]>`
         UPDATE public.api_keys k
-        SET enabled = false
+        SET enabled = false, revoked_at = COALESCE(revoked_at, now())
         WHERE k.id = ${keyId}::uuid
         RETURNING
-          k.id, k.organization_id, NULL::text AS organization_name, NULL::text AS organization_slug,
-          k.created_by_user_id, k.member_user_id, k.name, k.key_prefix, k.allowed_models, k.tags,
-          k.rpm_limit, k.tpm_limit::text AS tpm_limit, k.max_concurrency,
-          k.spend_limit_atoms::text, k.spend_limit_window, k.enabled,
+          k.id,
+          k.organization_id,
+          NULL::text AS organization_name,
+          NULL::text AS organization_slug,
+          (SELECT o.settlement_currency FROM public.organizations o WHERE o.id = k.organization_id) AS organization_currency,
+          k.created_by_user_id,
+          k.member_user_id,
+          k.name,
+          k.key_prefix,
+          k.allowed_models,
+          k.tags,
+          k.rpm_limit,
+          k.tpm_limit::text AS tpm_limit,
+          k.max_concurrency,
+          k.spend_limit_atoms::text,
+          k.spend_limit_window,
+          k.enabled,
+          to_char(k.revoked_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS revoked_at,
           to_char(k.expires_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS expires_at,
           to_char(k.last_used_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS last_used_at,
           to_char(k.created_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS created_at

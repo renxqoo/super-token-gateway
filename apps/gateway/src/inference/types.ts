@@ -5,6 +5,7 @@ import type { CompiledSnapshot, SnapshotReservationMeasurement } from "@gateway/
 import type { ModerationWebhookClient, PiiGuard } from "@gateway/providers";
 import type { createTransport, Lifecycle, VertexTokens } from "@gateway/runtime";
 import type { SQL } from "bun";
+import type { ApiKeyUsageTracker } from "../api-key-usage-tracker.ts";
 import type { ApiKeyCache, AuthenticatedApiKey } from "../auth.ts";
 import type { GatewayConfig } from "../config.ts";
 import type { GatewayMetrics } from "../metrics.ts";
@@ -25,6 +26,7 @@ export type GatewayDeps = {
   readonly settlementBatcher: SettlementBatcher;
   readonly snapshotStore: SnapshotStore;
   readonly apiKeyCache: ApiKeyCache;
+  readonly apiKeyUsageTracker: ApiKeyUsageTracker;
   readonly router: GatewayRouter;
   readonly metrics: GatewayMetrics;
   readonly transport: GatewayTransport;

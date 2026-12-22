@@ -442,6 +442,22 @@ export function validatePriceModifier(
     if (modifier.match.side !== undefined && modifier.match.side !== modifier.rate_card.side) {
       throw new TypeError("EXACT_RATE_CARD modifier match.side must match rate_card.side");
     }
+    if (
+      modifier.rate_card.model !== undefined &&
+      modifier.rate_card.model !== "*" &&
+      modifier.match.model !== modifier.rate_card.model
+    ) {
+      throw new TypeError("EXACT_RATE_CARD modifier match.model must match rate_card.model");
+    }
+    if (
+      modifier.rate_card.operation !== undefined &&
+      modifier.rate_card.operation !== "*" &&
+      modifier.match.operation !== modifier.rate_card.operation
+    ) {
+      throw new TypeError(
+        "EXACT_RATE_CARD modifier match.operation must match rate_card.operation",
+      );
+    }
     validateRateCard(modifier.rate_card, options);
   }
 }

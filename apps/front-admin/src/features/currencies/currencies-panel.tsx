@@ -3,10 +3,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { currenciesApi } from '@/api'
 import { Pencil, Plus, Trash2 } from 'lucide-react'
 import { toast } from 'sonner'
-import {
-  type CurrencyKind,
-  type CurrencyView,
-} from '@/api/currencies'
+import { type CurrencyKind, type CurrencyView } from '@/api/currencies'
 import { describeError } from '@/lib/api-error'
 import { formatDateTime } from '@/lib/datetime'
 import { syncCurrencyRegistry } from '@/lib/money'
@@ -60,9 +57,7 @@ function CurrencyDialog({
   const [name, setName] = useState(currency?.name ?? '')
   const [symbol, setSymbol] = useState(currency?.symbol ?? '')
   const [kind, setKind] = useState<CurrencyKind>(currency?.kind ?? 'FIAT')
-  const [decimals, setDecimals] = useState(
-    String(currency?.decimals ?? 9)
-  )
+  const [decimals, setDecimals] = useState(String(currency?.decimals ?? 9))
   const [minorDigits, setMinorDigits] = useState(
     String(currency?.minor_digits ?? 2)
   )
@@ -86,15 +81,19 @@ function CurrencyDialog({
         throw new Error('原子精度（decimals）必须为 0–9 整数')
       }
       if (!Number.isInteger(minor) || minor < 0 || minor > 4) {
-        throw new Error('法币最小显示位（minor_digits）必须为 0–4 整数')
+        throw new Error('最小显示位数（minor_digits）必须为 0–4 整数')
       }
-      const effectiveFiatPayment = kind === 'VIRTUAL' ? false : fiatPaymentEnabled
+      if (minor > dec) {
+        throw new Error('最小显示位数不可大于原子精度')
+      }
+      const effectiveFiatPayment =
+        kind === 'VIRTUAL' ? false : fiatPaymentEnabled
       if (currency) {
         return currenciesApi.updateCurrency(currency.code, {
           name: trimmedName,
           symbol: trimmedSymbol,
           ...(dec !== currency.decimals ? { decimals: dec } : {}),
-          minor_digits: minor,
+          ...(minor !== currency.minor_digits ? { minor_digits: minor } : {}),
           settlement_enabled: settlementEnabled,
           fiat_payment_enabled: effectiveFiatPayment,
         })
@@ -130,7 +129,7 @@ function CurrencyDialog({
             {isEdit ? `编辑币种：${currency?.code}` : '新增币种'}
           </DialogTitle>
           <DialogDescription>
-            管理币种符号、原子精度、结算开关与法币支付可用性。已被引用的币种不可修改原子精度。
+            管理币种符号、原子精度、最小显示位数、结算开关与法币支付可用性。已被钱包、订单、发票或定价引用的币种不可修改原子精度（decimals）与最小显示位数（minor_digits）。
           </DialogDescription>
         </DialogHeader>
         <form
@@ -153,9 +152,7 @@ function CurrencyDialog({
                 id='cur-code'
                 value={code}
                 disabled={isEdit}
-                onChange={(event) =>
-                  setCode(event.target.value.toUpperCase())
-                }
+                onChange={(event) => setCode(event.target.value.toUpperCase())}
                 placeholder='EUR / JPY / HKD'
                 className='font-mono uppercase'
                 required

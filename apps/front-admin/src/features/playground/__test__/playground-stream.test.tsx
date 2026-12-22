@@ -217,3 +217,32 @@ it('maintains strict contract parity with POST /admin/v1/playground/completions 
     useAuthStore.getState().clear()
   }
 })
+
+it('symptom: generated cURL snippet points to resolved Gateway origin rather than Vite dev port', async () => {
+  adminServer.reset()
+  useAuthStore.getState().setSession(testSession)
+  adminServer.on('GET /models', () => ({ body: { items: [] } }))
+  vi.stubEnv('VITE_GATEWAY_ORIGIN', 'http://127.0.0.1:8080')
+  const writeText = vi.fn().mockResolvedValue(undefined)
+  const originalClipboard = navigator.clipboard
+  Object.defineProperty(navigator, 'clipboard', {
+    configurable: true,
+    value: { writeText },
+  })
+  try {
+    const { screen } = await renderApp('/playground')
+    await userEvent.fill(screen.getByLabelText(/模型名称/), 'openai/gpt-4o')
+    await userEvent.click(screen.getByRole('button', { name: '复制 cURL' }))
+    expect(writeText).toHaveBeenCalledTimes(1)
+    const snippet = String(writeText.mock.calls[0]?.[0] ?? '')
+    expect(snippet).toContain('http://127.0.0.1:8080/v1/chat/completions')
+    expect(snippet).not.toContain(window.location.origin)
+  } finally {
+    vi.unstubAllEnvs()
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: originalClipboard,
+    })
+    useAuthStore.getState().clear()
+  }
+})

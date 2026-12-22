@@ -1,6 +1,11 @@
 import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { drainUsageDailyRollups, settleChargeBatch } from "@gateway/billing";
+import {
+  auditBillingConservation,
+  drainUsageDailyRollups,
+  settleChargeBatch,
+  type QuotaGuard,
+} from "@gateway/billing";
 import { fastUuidV7 } from "@gateway/db";
 import type { SQL } from "bun";
 
@@ -270,4 +275,21 @@ export async function assertChannelJsonbCrud(
     headers: { origin: adminOrigin, cookie: adminCookie },
   });
   expect(removed.status).toBe(200);
+}
+
+export async function assertQuickstartConservation(db: SQL, quotaGuard: QuotaGuard): Promise<void> {
+  const conservation = await auditBillingConservation(db, quotaGuard);
+  expect(conservation.violations).toEqual([]);
+  expect(conservation.ok).toBe(true);
+  expect(conservation.i1CashDriftAtoms).toBe(0n);
+  expect(conservation.i2GrantDriftAtoms).toBe(0n);
+  expect(conservation.i3SubscriptionDriftAtoms).toBe(0n);
+  expect(conservation.i4ChargeDriftAtoms).toBe(0n);
+  expect(conservation.i4RefundDriftAtoms).toBe(0n);
+  expect(conservation.i4DuplicateRequestIds).toBe(0);
+  expect(conservation.i5BoundsViolations).toBe(0);
+  expect(conservation.i6RedisDriftAtoms).toBe(0n);
+  expect(conservation.i6RedisReservedAtoms).toBe(0n);
+  expect(conservation.i6RedisHoldsCount).toBe(0);
+  expect(conservation.i6KeySpendDriftAtoms).toBe(0n);
 }

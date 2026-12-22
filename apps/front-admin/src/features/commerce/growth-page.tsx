@@ -227,13 +227,12 @@ export function GrowthPage() {
   })
 
   const referralsQuery = useQuery({
-    queryKey: ['admin-referrals', referrerValid ? trimmedReferrer : ''],
+    queryKey: ['admin-referrals', trimmedReferrer],
+    enabled: referrerValid,
     queryFn: () =>
       billingApi.listReferrals({
         limit: 100,
-        ...(referrerValid && trimmedReferrer
-          ? { referrer_org_id: trimmedReferrer }
-          : {}),
+        ...(trimmedReferrer ? { referrer_org_id: trimmedReferrer } : {}),
       }),
   })
 
@@ -384,65 +383,73 @@ export function GrowthPage() {
                   )}
                 </div>
 
-                <QueryContent query={referralsQuery}>
-                  {({ items }) =>
-                    items.length === 0 ? (
-                      <div className='rounded-lg border border-dashed p-8 text-center text-sm text-muted-foreground'>
-                        暂无返佣发放记录。
-                      </div>
-                    ) : (
-                      <div className='overflow-x-auto rounded-md border'>
-                        <Table>
-                          <TableHeader>
-                            <TableRow>
-                              <TableHead>推荐组织</TableHead>
-                              <TableHead>受邀组织</TableHead>
-                              <TableHead>触发类型</TableHead>
-                              <TableHead>奖励金额</TableHead>
-                              <TableHead>已追回</TableHead>
-                              <TableHead>时间</TableHead>
-                            </TableRow>
-                          </TableHeader>
-                          <TableBody>
-                            {items.map((reward) => (
-                              <TableRow key={reward.id}>
-                                <TableCell>
-                                  <CopyableText
-                                    value={reward.referrer_org_id}
-                                  />
-                                </TableCell>
-                                <TableCell>
-                                  <CopyableText value={reward.referee_org_id} />
-                                </TableCell>
-                                <TableCell>
-                                  <StatusBadge
-                                    domain='referralTrigger'
-                                    value={reward.trigger_type}
-                                  />
-                                </TableCell>
-                                <TableCell>
-                                  <Amount
-                                    atoms={reward.reward_atoms}
-                                    currency={reward.currency}
-                                  />
-                                </TableCell>
-                                <TableCell>
-                                  <Amount
-                                    atoms={reward.clawed_back_atoms}
-                                    currency={reward.currency}
-                                  />
-                                </TableCell>
-                                <TableCell className='text-xs text-muted-foreground'>
-                                  {formatDateTime(reward.created_at)}
-                                </TableCell>
+                {!referrerValid ? (
+                  <div className='rounded-lg border border-dashed p-8 text-center text-sm text-destructive'>
+                    请修正无效的组织 UUID 筛选条件后再查询返佣记录。
+                  </div>
+                ) : (
+                  <QueryContent query={referralsQuery}>
+                    {({ items }) =>
+                      items.length === 0 ? (
+                        <div className='rounded-lg border border-dashed p-8 text-center text-sm text-muted-foreground'>
+                          暂无返佣发放记录。
+                        </div>
+                      ) : (
+                        <div className='overflow-x-auto rounded-md border'>
+                          <Table>
+                            <TableHeader>
+                              <TableRow>
+                                <TableHead>推荐组织</TableHead>
+                                <TableHead>受邀组织</TableHead>
+                                <TableHead>触发类型</TableHead>
+                                <TableHead>奖励金额</TableHead>
+                                <TableHead>已追回</TableHead>
+                                <TableHead>时间</TableHead>
                               </TableRow>
-                            ))}
-                          </TableBody>
-                        </Table>
-                      </div>
-                    )
-                  }
-                </QueryContent>
+                            </TableHeader>
+                            <TableBody>
+                              {items.map((reward) => (
+                                <TableRow key={reward.id}>
+                                  <TableCell>
+                                    <CopyableText
+                                      value={reward.referrer_org_id}
+                                    />
+                                  </TableCell>
+                                  <TableCell>
+                                    <CopyableText
+                                      value={reward.referee_org_id}
+                                    />
+                                  </TableCell>
+                                  <TableCell>
+                                    <StatusBadge
+                                      domain='referralTrigger'
+                                      value={reward.trigger_type}
+                                    />
+                                  </TableCell>
+                                  <TableCell>
+                                    <Amount
+                                      atoms={reward.reward_atoms}
+                                      currency={reward.currency}
+                                    />
+                                  </TableCell>
+                                  <TableCell>
+                                    <Amount
+                                      atoms={reward.clawed_back_atoms}
+                                      currency={reward.currency}
+                                    />
+                                  </TableCell>
+                                  <TableCell className='text-xs text-muted-foreground'>
+                                    {formatDateTime(reward.created_at)}
+                                  </TableCell>
+                                </TableRow>
+                              ))}
+                            </TableBody>
+                          </Table>
+                        </div>
+                      )
+                    }
+                  </QueryContent>
+                )}
               </div>
             ),
           },

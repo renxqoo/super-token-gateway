@@ -139,6 +139,10 @@ export async function proxyInferenceRequest(input: ProxyInferenceInput): Promise
       keyPepper: deps.config.keyPepper,
       apiKeyCache: deps.apiKeyCache,
       quotaGuard: deps.quotaGuard,
+      onApiKeyAuthenticated: (apiKeyId, tsMs) => {
+        deps.apiKeyUsageTracker.touch(apiKeyId, tsMs);
+      },
+      nowMs: deps.nowMs,
     });
     authedKey = apiKey;
     const snapshot = deps.snapshotStore.get();
@@ -375,6 +379,10 @@ export async function proxyCountTokensRequest(input: {
       apiKeyCache: deps.apiKeyCache,
       quotaGuard: deps.quotaGuard,
       checkRevocationNow: true,
+      onApiKeyAuthenticated: (apiKeyId, tsMs) => {
+        deps.apiKeyUsageTracker.touch(apiKeyId, tsMs);
+      },
+      nowMs: deps.nowMs,
     });
     const decoded = await decodeCountTokensRequest({
       request,

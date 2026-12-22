@@ -291,4 +291,96 @@ describe('Admin V10 operational completeness UI flows', () => {
       adminServer.requestsTo(`POST /users/${userId}/password-reset`).length
     ).toBeGreaterThanOrEqual(1)
   })
+
+  it('requires confirmation before promoting a user to SUPER_ADMIN and supports cursor pagination on /users', async () => {
+    const nextCursor = {
+      before_created_at: '2026-12-01T00:00:00.000000Z',
+      before_id: userId,
+    }
+    adminServer.on('GET /users', ({ params }) => {
+      if (params.before_id === userId) {
+        return {
+          body: {
+            items: [
+              {
+                id: '80000000-0000-4000-8000-000000000032',
+                email: 'page-two@example.com',
+                email_verified: true,
+                name: 'Second Page Dev',
+                avatar_url: null,
+                role: 'USER',
+                disabled: false,
+                created_at: '2026-11-30T00:00:00.000Z',
+              },
+            ],
+            next_cursor: null,
+            total: 2,
+          },
+        }
+      }
+      return {
+        body: {
+          items: [
+            {
+              id: userId,
+              email: 'ops-target@example.com',
+              email_verified: true,
+              name: 'Target Dev',
+              avatar_url: null,
+              role: 'USER',
+              disabled: false,
+              created_at: '2026-12-01T00:00:00.000Z',
+            },
+          ],
+          next_cursor: nextCursor,
+          total: 2,
+        },
+      }
+    })
+    adminServer.on(`PATCH /users/${userId}`, () => ({
+      body: {
+        user: {
+          id: userId,
+          email: 'ops-target@example.com',
+          email_verified: true,
+          name: 'Target Dev',
+          avatar_url: null,
+          role: 'SUPER_ADMIN',
+          disabled: false,
+          created_at: '2026-12-01T00:00:00.000Z',
+        },
+      },
+    }))
+
+    const { screen } = await renderApp('/users')
+    await expect.element(screen.getByText('共 2 条')).toBeVisible()
+
+    await userEvent.click(
+      screen.getByRole('button', { name: '编辑用户 ops-target@example.com' })
+    )
+    await userEvent.click(screen.getByRole('combobox', { name: '角色' }))
+    await userEvent.click(
+      screen.getByRole('option', { name: /超级管理员（SUPER_ADMIN）/ })
+    )
+    await userEvent.click(screen.getByRole('button', { name: '保存' }))
+
+    expect(adminServer.requestsTo(`PATCH /users/${userId}`)).toHaveLength(0)
+    await expect
+      .element(screen.getByText('确认授予超级管理员权限'))
+      .toBeVisible()
+    await userEvent.click(screen.getByRole('button', { name: '确认授予权限' }))
+    expect(adminServer.requestsTo(`PATCH /users/${userId}`)).toHaveLength(1)
+    expect(adminServer.requestsTo(`PATCH /users/${userId}`)[0]?.body).toEqual({
+      name: 'Target Dev',
+      role: 'SUPER_ADMIN',
+    })
+
+    await userEvent.click(screen.getByRole('button', { name: '下一页' }))
+    await expect.element(screen.getByText('page-two@example.com')).toBeVisible()
+    const userListReqs = adminServer.requestsTo('GET /users')
+    expect(userListReqs.at(-1)?.params).toMatchObject({
+      before_created_at: nextCursor.before_created_at,
+      before_id: nextCursor.before_id,
+    })
+  })
 })

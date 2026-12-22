@@ -69,11 +69,12 @@ export function InvoicesTab() {
   const orgValid = !trimmedOrg || uuidSchema.safeParse(trimmedOrg).success
 
   const invoicesQuery = useQuery({
-    queryKey: ['admin-invoices', orgValid ? trimmedOrg : '', statusFilter],
+    queryKey: ['admin-invoices', trimmedOrg, statusFilter],
+    enabled: orgValid,
     queryFn: () =>
       opsApi.listInvoices({
         limit: 100,
-        ...(orgValid && trimmedOrg ? { organization_id: trimmedOrg } : {}),
+        ...(trimmedOrg ? { organization_id: trimmedOrg } : {}),
         ...(statusFilter !== 'all' ? { status: statusFilter } : {}),
       }),
   })
@@ -155,94 +156,100 @@ export function InvoicesTab() {
         )}
       </div>
 
-      <QueryContent query={invoicesQuery}>
-        {({ items }) =>
-          items.length === 0 ? (
-            <div className='rounded-md border border-dashed p-8 text-center text-sm text-muted-foreground'>
-              暂无匹配的发票记录。
-            </div>
-          ) : (
-            <div className='overflow-x-auto rounded-md border'>
-              <Table>
-                <TableHeader>
-                  <TableRow>
-                    <TableHead>发票号 / 订单</TableHead>
-                    <TableHead>组织</TableHead>
-                    <TableHead>金额</TableHead>
-                    <TableHead>状态</TableHead>
-                    <TableHead>开具时间</TableHead>
-                    <TableHead className='text-right'>操作</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {items.map((invoice) => (
-                    <TableRow key={invoice.id}>
-                      <TableCell className='space-y-1'>
-                        <div className='font-mono text-xs font-medium'>
-                          {invoice.invoice_number}
-                        </div>
-                        <div className='text-xs text-muted-foreground'>
-                          订单：
-                          <CopyableText value={invoice.payment_order_id} />
-                        </div>
-                      </TableCell>
-                      <TableCell className='space-y-0.5 text-xs'>
-                        <div className='font-medium'>
-                          {invoice.organization_name}
-                        </div>
-                        <div className='font-mono text-muted-foreground'>
-                          {invoice.organization_slug}
-                        </div>
-                      </TableCell>
-                      <TableCell className='font-mono text-sm tabular-nums'>
-                        {formatFiatCents(
-                          invoice.amount_cents,
-                          invoice.currency,
-                          registry
-                        )}
-                      </TableCell>
-                      <TableCell>
-                        <Badge
-                          variant={
-                            invoice.status === 'ISSUED'
-                              ? 'secondary'
-                              : 'outline'
-                          }
-                        >
-                          {invoice.status === 'ISSUED' ? '已开具' : '已作废'}
-                        </Badge>
-                      </TableCell>
-                      <TableCell className='text-xs text-muted-foreground'>
-                        {formatDateTime(invoice.issued_at)}
-                      </TableCell>
-                      <TableCell className='text-right'>
-                        {invoice.status === 'ISSUED' ? (
-                          <Button
-                            type='button'
-                            size='sm'
-                            variant='outline'
-                            onClick={() => {
-                              setVoidTarget(invoice)
-                              setVoidReason('')
-                              setVoidError(null)
-                            }}
-                          >
-                            <Ban className='size-3.5' /> 作废发票
-                          </Button>
-                        ) : (
-                          <span className='text-xs text-muted-foreground'>
-                            —
-                          </span>
-                        )}
-                      </TableCell>
+      {!orgValid ? (
+        <div className='rounded-md border border-dashed p-8 text-center text-sm text-destructive'>
+          请修正无效的组织 UUID 筛选条件后再查询发票记录。
+        </div>
+      ) : (
+        <QueryContent query={invoicesQuery}>
+          {({ items }) =>
+            items.length === 0 ? (
+              <div className='rounded-md border border-dashed p-8 text-center text-sm text-muted-foreground'>
+                暂无匹配的发票记录。
+              </div>
+            ) : (
+              <div className='overflow-x-auto rounded-md border'>
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead>发票号 / 订单</TableHead>
+                      <TableHead>组织</TableHead>
+                      <TableHead>金额</TableHead>
+                      <TableHead>状态</TableHead>
+                      <TableHead>开具时间</TableHead>
+                      <TableHead className='text-right'>操作</TableHead>
                     </TableRow>
-                  ))}
-                </TableBody>
-              </Table>
-            </div>
-          )
-        }
-      </QueryContent>
+                  </TableHeader>
+                  <TableBody>
+                    {items.map((invoice) => (
+                      <TableRow key={invoice.id}>
+                        <TableCell className='space-y-1'>
+                          <div className='font-mono text-xs font-medium'>
+                            {invoice.invoice_number}
+                          </div>
+                          <div className='text-xs text-muted-foreground'>
+                            订单：
+                            <CopyableText value={invoice.payment_order_id} />
+                          </div>
+                        </TableCell>
+                        <TableCell className='space-y-0.5 text-xs'>
+                          <div className='font-medium'>
+                            {invoice.organization_name}
+                          </div>
+                          <div className='font-mono text-muted-foreground'>
+                            {invoice.organization_slug}
+                          </div>
+                        </TableCell>
+                        <TableCell className='font-mono text-sm tabular-nums'>
+                          {formatFiatCents(
+                            invoice.amount_cents,
+                            invoice.currency,
+                            registry
+                          )}
+                        </TableCell>
+                        <TableCell>
+                          <Badge
+                            variant={
+                              invoice.status === 'ISSUED'
+                                ? 'secondary'
+                                : 'outline'
+                            }
+                          >
+                            {invoice.status === 'ISSUED' ? '已开具' : '已作废'}
+                          </Badge>
+                        </TableCell>
+                        <TableCell className='text-xs text-muted-foreground'>
+                          {formatDateTime(invoice.issued_at)}
+                        </TableCell>
+                        <TableCell className='text-right'>
+                          {invoice.status === 'ISSUED' ? (
+                            <Button
+                              type='button'
+                              size='sm'
+                              variant='outline'
+                              onClick={() => {
+                                setVoidTarget(invoice)
+                                setVoidReason('')
+                                setVoidError(null)
+                              }}
+                            >
+                              <Ban className='size-3.5' /> 作废发票
+                            </Button>
+                          ) : (
+                            <span className='text-xs text-muted-foreground'>
+                              —
+                            </span>
+                          )}
+                        </TableCell>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+              </div>
+            )
+          }
+        </QueryContent>
+      )}
 
       <Dialog
         open={Boolean(voidTarget)}

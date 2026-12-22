@@ -308,6 +308,9 @@ export function createRedisQuotaGuard(
           : [`${p}:key:revoked:${h}`, "1"],
       );
     },
+    clearKeyTombstone: async (h) => {
+      await send("DEL", [`${p}:key:revoked:${h}`]);
+    },
     isKeyRevoked: async (h) => B.toNum(await send("EXISTS", [`${p}:key:revoked:${h}`]), "rv") === 1,
     async inspectOrgState(orgId) {
       const [h, cnt] = await Promise.all([

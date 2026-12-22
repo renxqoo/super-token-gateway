@@ -382,6 +382,9 @@ export function createMemoryQuotaGuard(options?: MemoryQuotaGuardOptions): B.Quo
     revokeKeyTombstone: async (h, ttlSec) => {
       revoked.set(h, ttlSec !== undefined && ttlSec > 0 ? Math.trunc(clock()) + ttlSec * 1000 : 0);
     },
+    clearKeyTombstone: async (h) => {
+      revoked.delete(h);
+    },
     isKeyRevoked: async (h) => isRevokedAt(h, Math.trunc(clock())),
     inspectOrgState: async (orgId) => {
       const o = orgs.get(orgId);

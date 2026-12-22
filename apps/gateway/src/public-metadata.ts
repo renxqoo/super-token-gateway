@@ -108,7 +108,11 @@ function buildPublicModelView(input: {
 }
 
 export function registerPublicMetadataRoutes(app: Hono, deps: GatewayDeps): void {
-  const { db, config, apiKeyCache, quotaGuard, snapshotStore, router, nowMs } = deps;
+  const { db, config, apiKeyCache, apiKeyUsageTracker, quotaGuard, snapshotStore, router, nowMs } =
+    deps;
+  const onApiKeyAuthenticated = (apiKeyId: string, tsMs: number) => {
+    apiKeyUsageTracker.touch(apiKeyId, tsMs);
+  };
 
   app.get("/v1/models", async (c) => {
     const requestId = crypto.randomUUID();
@@ -120,6 +124,8 @@ export function registerPublicMetadataRoutes(app: Hono, deps: GatewayDeps): void
         apiKeyCache,
         quotaGuard,
         checkRevocationNow: true,
+        onApiKeyAuthenticated,
+        nowMs,
       });
       const snapshot = snapshotStore.get();
       const ratedAtIso = new Date(nowMs()).toISOString();
@@ -152,6 +158,8 @@ export function registerPublicMetadataRoutes(app: Hono, deps: GatewayDeps): void
         apiKeyCache,
         quotaGuard,
         checkRevocationNow: true,
+        onApiKeyAuthenticated,
+        nowMs,
       });
       const pathname = new URL(c.req.url).pathname;
       const rawTail = pathname.startsWith("/v1/models/")
@@ -292,6 +300,8 @@ export function registerPublicMetadataRoutes(app: Hono, deps: GatewayDeps): void
         apiKeyCache,
         quotaGuard,
         checkRevocationNow: true,
+        onApiKeyAuthenticated,
+        nowMs,
       });
       const currentMs = nowMs();
       const windowKey = computeSpendWindowKey(apiKey.spendLimitWindow ?? "LIFETIME", currentMs);
@@ -404,6 +414,8 @@ export function registerPublicMetadataRoutes(app: Hono, deps: GatewayDeps): void
         apiKeyCache,
         quotaGuard,
         checkRevocationNow: true,
+        onApiKeyAuthenticated,
+        nowMs,
       });
       const row = await coalesceInFlight(inflightCredits, apiKey.organizationId, async () => {
         const [loaded] = await db<CreditsRow[]>`
@@ -492,6 +504,8 @@ export function registerPublicMetadataRoutes(app: Hono, deps: GatewayDeps): void
         apiKeyCache,
         quotaGuard,
         checkRevocationNow: true,
+        onApiKeyAuthenticated,
+        nowMs,
       });
       const lookupId = rawId?.trim() ?? "";
       if (!lookupId || lookupId.length > 256) {

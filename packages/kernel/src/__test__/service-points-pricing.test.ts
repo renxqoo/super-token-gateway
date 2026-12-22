@@ -124,7 +124,7 @@ describe("modifier billing unit scope", () => {
       kind: "EXACT_RATE_CARD",
       stacking: "EXCLUSIVE",
       priority: 1,
-      match: { side: "CUSTOMER", model: "chat" },
+      match: { side: "CUSTOMER", model: "chat", operation: "chat" },
       rate_card: pointsCard,
     });
     delete exact.multiplier;

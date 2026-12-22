@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
+import { pricingApi } from '@/api'
 import {
   type ExecutionMode,
   type ModifierKind,
@@ -8,7 +9,6 @@ import {
   type StackingPolicy,
   type TimeWindow,
 } from '@gateway/kernel'
-import { pricingApi } from '@/api'
 import { Sparkles } from 'lucide-react'
 import { toast } from 'sonner'
 import { type AdminModel } from '@/api/catalog'
@@ -54,6 +54,51 @@ import {
   ModifierTimeWindowSection,
 } from './pricing-modifier-match-fields'
 
+type ModifierMatchFieldsState = {
+  matchSide: string
+  matchCurrency: string
+  matchModel: string
+  matchOperation: string
+  matchExecMode: string
+  matchOrgId: string
+  matchChannelId: string
+  matchCustomerGroup: string
+}
+
+function isModifierRateCardCompatible(
+  pv: PriceVersionView,
+  match: Pick<
+    ModifierMatchFieldsState,
+    'matchSide' | 'matchModel' | 'matchOperation'
+  >,
+  modelPublicIdById: ReadonlyMap<string, string>
+): boolean {
+  if (match.matchSide !== MODIFIER_ANY_VALUE && pv.side !== match.matchSide) {
+    return false
+  }
+  if (pv.model_id !== null) {
+    if (match.matchModel === MODIFIER_ANY_VALUE || match.matchModel === '*') {
+      return false
+    }
+    const cardModelPublicId = modelPublicIdById.get(pv.model_id)
+    if (cardModelPublicId !== match.matchModel) {
+      return false
+    }
+  }
+  if (pv.operation !== '*') {
+    if (
+      match.matchOperation === MODIFIER_ANY_VALUE ||
+      match.matchOperation === '*'
+    ) {
+      return false
+    }
+    if (pv.operation !== match.matchOperation) {
+      return false
+    }
+  }
+  return true
+}
+
 export function PricingModifierDialog({
   open,
   onClose,
@@ -79,9 +124,7 @@ export function PricingModifierDialog({
   const [layer, setLayer] = useState<ModifierLayer>(
     modifier?.layer ?? 'PRODUCT'
   )
-  const [kind, setKind] = useState<ModifierKind>(
-    modifier?.kind ?? 'MULTIPLIER'
-  )
+  const [kind, setKind] = useState<ModifierKind>(modifier?.kind ?? 'MULTIPLIER')
   const [stacking, setStacking] = useState<StackingPolicy>(
     modifier?.stacking ?? 'MULTIPLY'
   )
@@ -110,7 +153,7 @@ export function PricingModifierDialog({
   const [selectedDays, setSelectedDays] = useState<number[]>([])
   const [windowError, setWindowError] = useState<string | null>(null)
 
-  const [matchFields, setMatchFields] = useState({
+  const [matchFields, setMatchFields] = useState<ModifierMatchFieldsState>({
     matchSide: modifier?.match.side ?? MODIFIER_ANY_VALUE,
     matchCurrency: modifier?.match.currency ?? MODIFIER_ANY_VALUE,
     matchModel: modifier?.match.model ?? MODIFIER_ANY_VALUE,
@@ -156,10 +199,50 @@ export function PricingModifierDialog({
     }
   }, [tz, startTime, endTime, selectedDays])
 
-  const filteredRateCards = useMemo(() => {
-    if (matchFields.matchSide === MODIFIER_ANY_VALUE) return priceVersions
-    return priceVersions.filter((pv) => pv.side === matchFields.matchSide)
-  }, [priceVersions, matchFields.matchSide])
+  const modelPublicIdById = useMemo(
+    () => new Map(models.map((item) => [item.id, item.public_id])),
+    [models]
+  )
+
+  const filteredRateCards = useMemo(
+    () =>
+      priceVersions.filter((pv) =>
+        isModifierRateCardCompatible(pv, matchFields, modelPublicIdById)
+      ),
+    [priceVersions, matchFields, modelPublicIdById]
+  )
+
+  const selectedRateCardId = useMemo(
+    () =>
+      filteredRateCards.some((pv) => pv.id === rateCardId) ? rateCardId : '',
+    [filteredRateCards, rateCardId]
+  )
+
+  function handleMatchFieldChange(
+    field: keyof ModifierMatchFieldsState,
+    value: string
+  ) {
+    const nextFields: ModifierMatchFieldsState = {
+      ...matchFields,
+      [field]: value,
+    }
+    setMatchFields(nextFields)
+    if (
+      rateCardId &&
+      (field === 'matchSide' ||
+        field === 'matchModel' ||
+        field === 'matchOperation')
+    ) {
+      const stillCompatible = priceVersions.some(
+        (pv) =>
+          pv.id === rateCardId &&
+          isModifierRateCardCompatible(pv, nextFields, modelPublicIdById)
+      )
+      if (!stillCompatible) {
+        setRateCardId('')
+      }
+    }
+  }
 
   function applyPreset(preset: 'deepseek' | 'night' | 'batch') {
     setError(null)
@@ -274,13 +357,13 @@ export function PricingModifierDialog({
         multNum = parsed.numerator
         multDen = parsed.denominator
       } else {
-        if (!rateCardId) throw new Error('请选择切换的目标价卡版本')
+        if (!selectedRateCardId) throw new Error('请选择切换的目标价卡版本')
         if (stacking === 'BEST_FOR_CUSTOMER') {
           throw new Error(
             '切换价卡（EXACT_RATE_CARD）不支持 BEST_FOR_CUSTOMER 叠加策略'
           )
         }
-        cardId = rateCardId
+        cardId = selectedRateCardId
       }
 
       if (modifier) {
@@ -321,8 +404,15 @@ export function PricingModifierDialog({
           : { rate_card_price_version_id: cardId }),
       })
     },
-    onSuccess: () => {
-      toast.success(isEdit ? '调价规则已更新' : '调价规则已创建并生效')
+    onSuccess: (result) => {
+      const savedEnabled = result.data.modifier?.enabled ?? enabled
+      toast.success(
+        isEdit
+          ? '调价规则已更新'
+          : savedEnabled
+            ? '调价规则已创建并生效'
+            : '调价规则已创建（未启用）'
+      )
       void queryClient.invalidateQueries({
         queryKey: ['admin-pricing-modifiers'],
       })
@@ -339,7 +429,8 @@ export function PricingModifierDialog({
             {isEdit ? `编辑调价规则：${modifier?.name}` : '新建峰谷与调价规则'}
           </DialogTitle>
           <DialogDescription>
-            支持峰谷时段自动跨午夜拆分、Batch 折扣、渠道/组织定向调价与指定低谷价卡切换。
+            支持峰谷时段自动跨午夜拆分、Batch
+            折扣、渠道/组织定向调价与指定低谷价卡切换。
           </DialogDescription>
         </DialogHeader>
 
@@ -412,7 +503,9 @@ export function PricingModifierDialog({
                 </SelectTrigger>
                 <SelectContent>
                   <SelectItem value='PRODUCT'>产品层 (PRODUCT)</SelectItem>
-                  <SelectItem value='COMMERCIAL'>商业层 (COMMERCIAL)</SelectItem>
+                  <SelectItem value='COMMERCIAL'>
+                    商业层 (COMMERCIAL)
+                  </SelectItem>
                 </SelectContent>
               </Select>
             </div>
@@ -449,7 +542,9 @@ export function PricingModifierDialog({
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
-                  <SelectItem value='MULTIPLIER'>折扣倍率 (MULTIPLIER)</SelectItem>
+                  <SelectItem value='MULTIPLIER'>
+                    折扣倍率 (MULTIPLIER)
+                  </SelectItem>
                   <SelectItem value='EXACT_RATE_CARD'>
                     切换指定价卡 (EXACT_RATE_CARD)
                   </SelectItem>
@@ -473,7 +568,9 @@ export function PricingModifierDialog({
                   >
                     客户最优惠 (BEST_FOR_CUSTOMER)
                   </SelectItem>
-                  <SelectItem value='EXCLUSIVE'>独占生效 (EXCLUSIVE)</SelectItem>
+                  <SelectItem value='EXCLUSIVE'>
+                    独占生效 (EXCLUSIVE)
+                  </SelectItem>
                 </SelectContent>
               </Select>
             </div>
@@ -524,7 +621,7 @@ export function PricingModifierDialog({
               <Label htmlFor='pm-rate-card'>
                 目标价卡版本（rate_card_price_version_id）
               </Label>
-              <Select value={rateCardId} onValueChange={setRateCardId}>
+              <Select value={selectedRateCardId} onValueChange={setRateCardId}>
                 <SelectTrigger id='pm-rate-card'>
                   <SelectValue placeholder='选择要切换的目标价卡' />
                 </SelectTrigger>
@@ -540,6 +637,11 @@ export function PricingModifierDialog({
                   })}
                 </SelectContent>
               </Select>
+              {filteredRateCards.length === 0 && (
+                <p className='text-xs text-muted-foreground'>
+                  当前匹配范围暂无兼容价卡；指定模型或操作价卡需在下方匹配范围中选择对应模型与操作。
+                </p>
+              )}
             </div>
           )}
 
@@ -573,9 +675,7 @@ export function PricingModifierDialog({
             orgs={orgs}
             channels={channels}
             {...matchFields}
-            onChange={(field, value) =>
-              setMatchFields((prev) => ({ ...prev, [field]: value }))
-            }
+            onChange={handleMatchFieldChange}
           />
 
           <div className='grid gap-3 sm:grid-cols-2'>

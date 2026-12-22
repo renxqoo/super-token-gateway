@@ -15,6 +15,12 @@ const codeMessages: Record<string, string> = {
   unauthorized: '登录状态已失效，请重新登录',
   session_expired: '会话已过期，请重新登录',
   cannot_modify_self: '不能停用或降级当前登录的管理员账号',
+  last_super_admin:
+    '系统至少需要保留一名启用中的超级管理员，无法停用或降级最后一个超级管理员',
+  invalid_bootstrap_token:
+    '初始化令牌无效或缺失，请核对服务端 ADMIN_BOOTSTRAP_TOKEN 配置',
+  api_key_revoked: '该 API Key 已被永久吊销，不可重新启用',
+  rate_limit_exceeded: '请求过于频繁，请稍后重试',
   immutable_field: '结算币种已锁定，不可修改',
   currency_locked: '该组织已产生账务流水，结算币种已锁定，不可切换',
   currency_exists: '币种代码已存在',
@@ -64,6 +70,132 @@ const codeMessages: Record<string, string> = {
   invalid_date_range: '时间范围无效或超过最大查询跨度',
 }
 
+const GENERIC_VALIDATION_MESSAGES = new Set([
+  'validation failed',
+  'validation_error',
+  'invalid input',
+  'invalid request',
+  'bad request',
+])
+
+function formatIssueList(items: unknown[]): string[] {
+  const parts: string[] = []
+  for (const item of items) {
+    if (typeof item === 'string' && item.trim()) {
+      parts.push(item.trim())
+      continue
+    }
+    if (typeof item !== 'object' || item === null) continue
+    const rec = item as {
+      path?: unknown
+      field?: unknown
+      message?: unknown
+    }
+    const pathText = Array.isArray(rec.path)
+      ? rec.path
+          .filter((seg) => typeof seg === 'string' || typeof seg === 'number')
+          .join('.')
+      : typeof rec.path === 'string'
+        ? rec.path.trim()
+        : typeof rec.field === 'string'
+          ? rec.field.trim()
+          : ''
+    const msgText = typeof rec.message === 'string' ? rec.message.trim() : ''
+    if (pathText && msgText) {
+      parts.push(`${pathText}: ${msgText}`)
+    } else if (msgText) {
+      parts.push(msgText)
+    } else if (pathText) {
+      parts.push(pathText)
+    }
+  }
+  return parts
+}
+
+function formatValidationDetails(
+  rawDetails: unknown,
+  bodyMessage: string | null
+): string | null {
+  const parts: string[] = []
+  if (Array.isArray(rawDetails)) {
+    parts.push(...formatIssueList(rawDetails))
+  } else if (typeof rawDetails === 'object' && rawDetails !== null) {
+    const rec = rawDetails as Record<string, unknown>
+    if (Array.isArray(rec.issues)) {
+      parts.push(...formatIssueList(rec.issues))
+    } else if (Array.isArray(rec.errors)) {
+      parts.push(...formatIssueList(rec.errors))
+    } else if (
+      typeof rec.fieldErrors === 'object' &&
+      rec.fieldErrors !== null &&
+      !Array.isArray(rec.fieldErrors)
+    ) {
+      for (const [field, value] of Object.entries(
+        rec.fieldErrors as Record<string, unknown>
+      )) {
+        if (Array.isArray(value)) {
+          const text = value
+            .filter((item): item is string => typeof item === 'string')
+            .map((item) => item.trim())
+            .filter(Boolean)
+            .join(', ')
+          if (text) parts.push(`${field}: ${text}`)
+        } else if (typeof value === 'string' && value.trim()) {
+          parts.push(`${field}: ${value.trim()}`)
+        }
+      }
+    } else {
+      for (const [field, value] of Object.entries(rec)) {
+        if (typeof value === 'string' && value.trim()) {
+          parts.push(`${field}: ${value.trim()}`)
+        } else if (Array.isArray(value)) {
+          const nested = formatIssueList(value).join(', ')
+          if (nested) parts.push(`${field}: ${nested}`)
+        } else if (typeof value === 'number' || typeof value === 'boolean') {
+          parts.push(`${field}: ${String(value)}`)
+        }
+      }
+    }
+  }
+  if (parts.length > 0) {
+    return parts.slice(0, 5).join('；')
+  }
+  const trimmedMessage = bodyMessage?.trim() ?? ''
+  if (
+    trimmedMessage &&
+    !GENERIC_VALIDATION_MESSAGES.has(trimmedMessage.toLowerCase())
+  ) {
+    return trimmedMessage
+  }
+  return null
+}
+
+function readRetryAfterSec(
+  details: Record<string, unknown> | undefined,
+  headers: unknown
+): number | null {
+  const fromDetails = details?.retry_after_sec
+  if (
+    typeof fromDetails === 'number' &&
+    Number.isFinite(fromDetails) &&
+    fromDetails > 0
+  ) {
+    return Math.ceil(fromDetails)
+  }
+  if (typeof fromDetails === 'string' && fromDetails.trim()) {
+    const parsed = Number(fromDetails.trim())
+    if (Number.isFinite(parsed) && parsed > 0) return Math.ceil(parsed)
+  }
+  if (typeof headers === 'object' && headers !== null) {
+    const raw = (headers as Record<string, unknown>)['retry-after']
+    if (typeof raw === 'string' && raw.trim()) {
+      const parsed = Number(raw.trim())
+      if (Number.isFinite(parsed) && parsed > 0) return Math.ceil(parsed)
+    }
+  }
+  return null
+}
+
 function readErrorBody(data: unknown) {
   if (typeof data !== 'object' || data === null || !('error' in data))
     return null
@@ -74,13 +206,18 @@ function readErrorBody(data: unknown) {
     message?: unknown
     details?: unknown
   }
+  const rawDetails =
+    typeof details === 'object' && details !== null ? details : undefined
   const parsedDetails =
-    typeof details === 'object' && details !== null && !Array.isArray(details)
-      ? (details as Record<string, unknown>)
+    rawDetails !== undefined
+      ? Array.isArray(rawDetails)
+        ? { issues: rawDetails }
+        : (rawDetails as Record<string, unknown>)
       : undefined
   return {
     code: typeof code === 'string' && code ? code : null,
     message: typeof message === 'string' && message ? message : null,
+    rawDetails,
     details: parsedDetails,
   }
 }
@@ -100,10 +237,28 @@ export function describeError(error: unknown): ApiErrorInfo {
   const code = body?.code ?? null
   const fallback =
     status === null ? '无法连接到服务器' : `请求失败（HTTP ${status}）`
+  let message = (code && codeMessages[code]) || body?.message || fallback
+  if (code === 'validation_error') {
+    const detailText = formatValidationDetails(
+      body?.rawDetails,
+      body?.message ?? null
+    )
+    if (detailText) {
+      message = `${codeMessages.validation_error}：${detailText}`
+    }
+  } else if (code === 'rate_limit_exceeded') {
+    const retryAfterSec = readRetryAfterSec(
+      body?.details,
+      error.response?.headers
+    )
+    if (retryAfterSec !== null) {
+      message = `请求过于频繁，请 ${retryAfterSec} 秒后重试`
+    }
+  }
   return {
     status,
     code,
-    message: (code && codeMessages[code]) || body?.message || fallback,
+    message,
     outcomeUnknown:
       status === null || (status >= 500 && code !== 'mail_unavailable'),
     ...(body?.details !== undefined ? { details: body.details } : {}),

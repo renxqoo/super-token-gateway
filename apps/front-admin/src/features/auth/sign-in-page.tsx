@@ -10,6 +10,7 @@ import { emailSchema } from '@/lib/validation'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { ApiForm, PasswordField, TextField } from '@/components/form'
+import { resolveDocumentTitle } from '@/components/layout/route-title'
 import { AuthLayout } from './auth-layout'
 
 const signInSchema = z.object({
@@ -24,6 +25,10 @@ type SignInPageProps = {
 export function SignInPage({ redirectTo }: SignInPageProps) {
   const navigate = useNavigate()
   const setSession = useAuthStore((state) => state.setSession)
+
+  useEffect(() => {
+    document.title = resolveDocumentTitle('/sign-in')
+  }, [])
 
   const statusQuery = useQuery({
     queryKey: ['quickstart-status'],
@@ -43,6 +48,8 @@ export function SignInPage({ redirectTo }: SignInPageProps) {
 
   const needsSetup =
     statusQuery.data !== undefined && !statusQuery.data.initialized
+  const showQuickstartLink =
+    statusQuery.data !== undefined && !statusQuery.data.has_super_admin
 
   return (
     <AuthLayout>
@@ -60,11 +67,15 @@ export function SignInPage({ redirectTo }: SignInPageProps) {
             <AlertTitle>平台尚未完成初始化配置</AlertTitle>
             <AlertDescription className='flex flex-wrap items-center justify-between gap-2'>
               <span>
-                可通过 60 秒快速向导一键配置渠道、模型和首个测试 API Key。
+                {showQuickstartLink
+                  ? '可通过 60 秒快速向导一键配置渠道、模型和首个测试 API Key。'
+                  : '请先登录超级管理员账号，随后将自动引导至 60 秒快速向导完成渠道与模型配置。'}
               </span>
-              <Button size='sm' variant='outline' asChild>
-                <Link to='/quickstart'>进入快速向导</Link>
-              </Button>
+              {showQuickstartLink && (
+                <Button size='sm' variant='outline' asChild>
+                  <Link to='/quickstart'>进入快速向导</Link>
+                </Button>
+              )}
             </AlertDescription>
           </Alert>
         )}
@@ -105,14 +116,16 @@ export function SignInPage({ redirectTo }: SignInPageProps) {
           )}
         </ApiForm>
 
-        <div className='text-center text-xs text-muted-foreground'>
-          <Link
-            to='/quickstart'
-            className='underline underline-offset-4 hover:text-foreground'
-          >
-            前往 60 秒快速初始化向导
-          </Link>
-        </div>
+        {showQuickstartLink && (
+          <div className='text-center text-xs text-muted-foreground'>
+            <Link
+              to='/quickstart'
+              className='underline underline-offset-4 hover:text-foreground'
+            >
+              首次部署？前往快速向导
+            </Link>
+          </div>
+        )}
       </div>
     </AuthLayout>
   )

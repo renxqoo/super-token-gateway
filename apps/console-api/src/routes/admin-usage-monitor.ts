@@ -25,6 +25,7 @@ import {
   parseQuery,
   requireUuid,
   TS_ISO_FMT,
+  TS_ISO_US_FMT,
   writeAuditLog,
 } from "../http.ts";
 import { createSessionMiddleware } from "../security.ts";
@@ -52,6 +53,7 @@ type RawFindingRow = Omit<UsageMonitorFindingView, "metrics"> & {
   organization_slug?: string | null | undefined;
   api_key_name?: string | null | undefined;
   api_key_prefix?: string | null | undefined;
+  cursor_created_at?: string | undefined;
 };
 
 type AdminAllocRow = {
@@ -119,35 +121,60 @@ export function registerAdminUsageMonitorRoutes(app: Hono<ConsoleEnv>, deps: Con
 
   app.get("/admin/v1/usage-monitor/findings", requireAdmin, async (c) => {
     const query = parseQuery(c, usageMonitorFindingsQuerySchema);
-    const rows = await deps.db<RawFindingRow[]>`
-      SELECT
-        f.id,
-        f.organization_id,
-        o.name AS organization_name,
-        o.slug AS organization_slug,
-        f.api_key_id,
-        k.name AS api_key_name,
-        k.key_prefix AS api_key_prefix,
-        f.rule_code,
-        f.severity,
-        f.status,
-        to_char(f.window_start AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS window_start,
-        to_char(f.window_end AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS window_end,
-        f.metrics,
-        f.resolved_by_user_id,
-        to_char(f.resolved_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS resolved_at,
-        to_char(f.created_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS created_at
-      FROM public.usage_monitor_findings f
-      LEFT JOIN public.organizations o ON o.id = f.organization_id
-      LEFT JOIN public.api_keys k ON k.id = f.api_key_id
-      WHERE (${query.organization_id ?? null}::uuid IS NULL OR f.organization_id = ${query.organization_id ?? null}::uuid)
-        AND (${query.status ?? null}::text IS NULL OR f.status = ${query.status ?? null}::text)
-        AND (${query.rule_code ?? null}::text IS NULL OR f.rule_code = ${query.rule_code ?? null}::text)
-        AND (${query.severity ?? null}::text IS NULL OR f.severity = ${query.severity ?? null}::text)
-      ORDER BY f.created_at DESC, f.id DESC
-      LIMIT ${query.limit}
-    `;
-    return c.json({ items: rows.map(mapFindingRow) });
+    const [rows, [countRow]] = await Promise.all([
+      deps.db<RawFindingRow[]>`
+        SELECT
+          f.id,
+          f.organization_id,
+          o.name AS organization_name,
+          o.slug AS organization_slug,
+          f.api_key_id,
+          k.name AS api_key_name,
+          k.key_prefix AS api_key_prefix,
+          f.rule_code,
+          f.severity,
+          f.status,
+          to_char(f.window_start AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS window_start,
+          to_char(f.window_end AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS window_end,
+          f.metrics,
+          f.resolved_by_user_id,
+          to_char(f.resolved_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS resolved_at,
+          to_char(f.created_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS created_at,
+          to_char(f.created_at AT TIME ZONE 'UTC', ${TS_ISO_US_FMT}) AS cursor_created_at
+        FROM public.usage_monitor_findings f
+        LEFT JOIN public.organizations o ON o.id = f.organization_id
+        LEFT JOIN public.api_keys k ON k.id = f.api_key_id
+        WHERE (${query.organization_id ?? null}::uuid IS NULL OR f.organization_id = ${query.organization_id ?? null}::uuid)
+          AND (${query.status ?? null}::text IS NULL OR f.status = ${query.status ?? null}::text)
+          AND (${query.rule_code ?? null}::text IS NULL OR f.rule_code = ${query.rule_code ?? null}::text)
+          AND (${query.severity ?? null}::text IS NULL OR f.severity = ${query.severity ?? null}::text)
+          AND (
+            ${query.before_created_at ?? null}::timestamptz IS NULL
+            OR (f.created_at, f.id) < (${query.before_created_at ?? null}::timestamptz, ${query.before_id ?? null}::uuid)
+          )
+        ORDER BY f.created_at DESC, f.id DESC
+        LIMIT ${query.limit + 1}
+      `,
+      deps.db<{ total: string }[]>`
+        SELECT count(*)::text AS total
+        FROM public.usage_monitor_findings f
+        WHERE (${query.organization_id ?? null}::uuid IS NULL OR f.organization_id = ${query.organization_id ?? null}::uuid)
+          AND (${query.status ?? null}::text IS NULL OR f.status = ${query.status ?? null}::text)
+          AND (${query.rule_code ?? null}::text IS NULL OR f.rule_code = ${query.rule_code ?? null}::text)
+          AND (${query.severity ?? null}::text IS NULL OR f.severity = ${query.severity ?? null}::text)
+      `,
+    ]);
+    const hasMore = rows.length > query.limit;
+    const sliced = rows.slice(0, query.limit);
+    const last = sliced.at(-1);
+    return c.json({
+      items: sliced.map(mapFindingRow),
+      next_cursor:
+        hasMore && last
+          ? { before_created_at: last.cursor_created_at ?? last.created_at, before_id: last.id }
+          : null,
+      total: Number(countRow?.total ?? "0"),
+    });
   });
 
   app.patch("/admin/v1/usage-monitor/findings/:findingId", requireAdmin, async (c) => {

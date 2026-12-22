@@ -42,9 +42,10 @@ export function AuditLogsPage() {
       'admin-audit-logs',
       actionFilter.trim(),
       targetTypeFilter.trim(),
-      actorValid ? trimmedActor : '',
+      trimmedActor,
       currentCursor,
     ],
+    enabled: actorValid,
     queryFn: () =>
       opsApi.listAuditLogs({
         limit: 50,
@@ -52,7 +53,7 @@ export function AuditLogsPage() {
         ...(targetTypeFilter.trim()
           ? { target_type: targetTypeFilter.trim() }
           : {}),
-        ...(actorValid && trimmedActor ? { actor_user_id: trimmedActor } : {}),
+        ...(trimmedActor ? { actor_user_id: trimmedActor } : {}),
         ...(currentCursor
           ? {
               before_created_at: currentCursor.before_created_at,
@@ -106,100 +107,106 @@ export function AuditLogsPage() {
         )}
       </div>
 
-      <QueryContent query={logsQuery}>
-        {({ items, next_cursor }) => (
-          <div className='space-y-3'>
-            {items.length === 0 ? (
-              <div className='rounded-lg border border-dashed p-8 text-center text-sm text-muted-foreground'>
-                暂无匹配的审计日志记录。
-              </div>
-            ) : (
-              <div className='overflow-x-auto rounded-md border'>
-                <Table>
-                  <TableHeader>
-                    <TableRow>
-                      <TableHead>时间</TableHead>
-                      <TableHead>操作动作</TableHead>
-                      <TableHead>目标资源</TableHead>
-                      <TableHead>操作人 ID</TableHead>
-                      <TableHead>来源 IP</TableHead>
-                      <TableHead className='text-right'>详情</TableHead>
-                    </TableRow>
-                  </TableHeader>
-                  <TableBody>
-                    {items.map((entry) => (
-                      <TableRow key={entry.id}>
-                        <TableCell className='text-xs whitespace-nowrap text-muted-foreground'>
-                          {formatDateTime(entry.created_at)}
-                        </TableCell>
-                        <TableCell>
-                          <Badge
-                            variant='secondary'
-                            className='font-mono text-xs'
-                          >
-                            {entry.action}
-                          </Badge>
-                        </TableCell>
-                        <TableCell className='space-y-0.5'>
-                          <div className='text-xs font-medium'>
-                            {entry.target_type}
-                          </div>
-                          <CopyableText value={entry.target_id} />
-                        </TableCell>
-                        <TableCell>
-                          <CopyableText value={entry.actor_user_id} />
-                        </TableCell>
-                        <TableCell className='font-mono text-xs text-muted-foreground'>
-                          {entry.ip ?? '—'}
-                        </TableCell>
-                        <TableCell className='text-right'>
-                          <Button
-                            type='button'
-                            size='sm'
-                            variant='outline'
-                            onClick={() => setInspecting(entry)}
-                          >
-                            <Eye className='size-3.5' /> 查看负载
-                          </Button>
-                        </TableCell>
+      {!actorValid ? (
+        <div className='rounded-lg border border-dashed p-8 text-center text-sm text-destructive'>
+          请修正无效的操作人 UUID 筛选条件后再查询审计日志。
+        </div>
+      ) : (
+        <QueryContent query={logsQuery}>
+          {({ items, next_cursor }) => (
+            <div className='space-y-3'>
+              {items.length === 0 ? (
+                <div className='rounded-lg border border-dashed p-8 text-center text-sm text-muted-foreground'>
+                  暂无匹配的审计日志记录。
+                </div>
+              ) : (
+                <div className='overflow-x-auto rounded-md border'>
+                  <Table>
+                    <TableHeader>
+                      <TableRow>
+                        <TableHead>时间</TableHead>
+                        <TableHead>操作动作</TableHead>
+                        <TableHead>目标资源</TableHead>
+                        <TableHead>操作人 ID</TableHead>
+                        <TableHead>来源 IP</TableHead>
+                        <TableHead className='text-right'>详情</TableHead>
                       </TableRow>
-                    ))}
-                  </TableBody>
-                </Table>
-              </div>
-            )}
+                    </TableHeader>
+                    <TableBody>
+                      {items.map((entry) => (
+                        <TableRow key={entry.id}>
+                          <TableCell className='text-xs whitespace-nowrap text-muted-foreground'>
+                            {formatDateTime(entry.created_at)}
+                          </TableCell>
+                          <TableCell>
+                            <Badge
+                              variant='secondary'
+                              className='font-mono text-xs'
+                            >
+                              {entry.action}
+                            </Badge>
+                          </TableCell>
+                          <TableCell className='space-y-0.5'>
+                            <div className='text-xs font-medium'>
+                              {entry.target_type}
+                            </div>
+                            <CopyableText value={entry.target_id} />
+                          </TableCell>
+                          <TableCell>
+                            <CopyableText value={entry.actor_user_id} />
+                          </TableCell>
+                          <TableCell className='font-mono text-xs text-muted-foreground'>
+                            {entry.ip ?? '—'}
+                          </TableCell>
+                          <TableCell className='text-right'>
+                            <Button
+                              type='button'
+                              size='sm'
+                              variant='outline'
+                              onClick={() => setInspecting(entry)}
+                            >
+                              <Eye className='size-3.5' /> 查看负载
+                            </Button>
+                          </TableCell>
+                        </TableRow>
+                      ))}
+                    </TableBody>
+                  </Table>
+                </div>
+              )}
 
-            <div className='flex items-center justify-between'>
-              <Button
-                type='button'
-                size='sm'
-                variant='outline'
-                disabled={cursorStack.length <= 1}
-                onClick={() =>
-                  setCursorStack((prev) =>
-                    prev.length > 1 ? prev.slice(0, -1) : prev
-                  )
-                }
-              >
-                上一页
-              </Button>
-              <Button
-                type='button'
-                size='sm'
-                variant='outline'
-                disabled={!next_cursor}
-                onClick={() => {
-                  if (next_cursor) {
-                    setCursorStack((prev) => [...prev, next_cursor])
+              <div className='flex items-center justify-between'>
+                <Button
+                  type='button'
+                  size='sm'
+                  variant='outline'
+                  disabled={cursorStack.length <= 1}
+                  onClick={() =>
+                    setCursorStack((prev) =>
+                      prev.length > 1 ? prev.slice(0, -1) : prev
+                    )
                   }
-                }}
-              >
-                下一页
-              </Button>
+                >
+                  上一页
+                </Button>
+                <Button
+                  type='button'
+                  size='sm'
+                  variant='outline'
+                  disabled={!next_cursor}
+                  onClick={() => {
+                    if (next_cursor) {
+                      setCursorStack((prev) => [...prev, next_cursor])
+                    }
+                  }}
+                >
+                  下一页
+                </Button>
+              </div>
             </div>
-          </div>
-        )}
-      </QueryContent>
+          )}
+        </QueryContent>
+      )}
 
       <DetailSheet
         open={Boolean(inspecting)}

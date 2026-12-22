@@ -245,7 +245,6 @@ describe('Account Security, Org Allocations, Extended Settings & Overview Analyt
           default_settlement_currency: 'USD',
           reporting_base_currency: 'USD',
           points_per_usd: 1000,
-          cny_per_usd_bps: 72_500,
           signup_bonus_usd_atoms: '0',
           signup_bonus_cny_atoms: '0',
           signup_bonus_points_atoms: '0',
@@ -267,36 +266,77 @@ describe('Account Security, Org Allocations, Extended Settings & Overview Analyt
           usage_monitor_high_reject_rate_bps: 3000,
           usage_monitor_high_reject_min_requests: 20,
         },
+        effective_fx: {
+          usd_to_points: {
+            rate_numerator: '1000',
+            rate_denominator: '1',
+            source: 'fx_rate_versions',
+            effective_from: '2026-12-01T00:00:00.000Z',
+          },
+          usd_to_cny: {
+            rate_numerator: '725',
+            rate_denominator: '100',
+            source: 'fx_rate_versions',
+            effective_from: '2026-12-01T00:00:00.000Z',
+          },
+        },
       },
     }))
     adminServer.on('GET /mail-jobs', () => ({ body: { items: [] } }))
     adminServer.on('PATCH /settings', ({ body }) => ({
-      body: { settings: body },
+      body: {
+        settings: body,
+        effective_fx: {
+          usd_to_points: {
+            rate_numerator: String(
+              (body as { points_per_usd?: number }).points_per_usd ?? 1000
+            ),
+            rate_denominator: '1',
+            source: 'fx_rate_versions',
+            effective_from: '2026-12-22T00:00:00.000Z',
+          },
+          usd_to_cny: {
+            rate_numerator: '725',
+            rate_denominator: '100',
+            source: 'fx_rate_versions',
+            effective_from: '2026-12-01T00:00:00.000Z',
+          },
+        },
+      },
     }))
 
     const { screen } = await renderApp('/settings')
+    await expect
+      .element(screen.getByText('当前生效核心汇率（以「币种与汇率」为准）'))
+      .toBeVisible()
+    await expect.element(screen.getByText('1 USD = 1000 POINTS')).toBeVisible()
+    await expect.element(screen.getByText('1 USD = 7.25 CNY')).toBeVisible()
+    await expect.element(screen.getByText('汇率版本表').first()).toBeVisible()
+    expect(screen.getByText(/cny_per_usd_bps/).query()).toBeNull()
+    expect(screen.getByText(/points_per_usd/).query()).toBeNull()
+
+    await userEvent.fill(screen.getByLabelText('每 1 USD 对应积分数'), '2000')
     await userEvent.click(screen.getByRole('tab', { name: 'SMTP 邮件配置' }))
     await expect.element(screen.getByText('已配置 SMTP 密码')).toBeVisible()
+    expect(screen.getByText(/smtp_host/).query()).toBeNull()
     await userEvent.click(
       screen.getByRole('switch', { name: '启用 SMTP 邮件投递' })
     )
-    await userEvent.fill(
-      screen.getByLabelText('SMTP 主机（smtp_host）'),
-      'smtp.new.test'
-    )
+    await userEvent.fill(screen.getByLabelText('SMTP 主机'), 'smtp.new.test')
     await userEvent.click(screen.getByRole('button', { name: '保存平台设置' }))
 
     const patchReqs = adminServer.requestsTo('PATCH /settings')
     expect(patchReqs).toHaveLength(1)
-    expect(patchReqs[0]?.body).toMatchObject({
+    const patchPayload = patchReqs[0]?.body as Record<string, unknown>
+    expect(patchPayload).toMatchObject({
+      points_per_usd: 2000,
       smtp_enabled: true,
       smtp_host: 'smtp.new.test',
       reservation_output_cap_tokens: 16_384,
       usage_monitor_error_burst_threshold: 50,
     })
-    expect(
-      Object.hasOwn(patchReqs[0]?.body as Record<string, unknown>, 'smtp_pass')
-    ).toBe(false)
+    expect(Object.hasOwn(patchPayload, 'cny_per_usd_bps')).toBe(false)
+    expect(Object.hasOwn(patchPayload, 'smtp_pass')).toBe(false)
 
     adminServer.on('GET /quickstart/status', () => ({
       body: {

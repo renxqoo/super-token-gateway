@@ -330,11 +330,22 @@ export type AdminUserPasswordResetResult = {
   expires_at: string
 }
 
+export type EffectiveFxRateInfo = {
+  rate_numerator: string
+  rate_denominator: string
+  source: 'fx_rate_versions' | 'fallback' | 'none'
+  effective_from: string | null
+}
+
+export type EffectiveFxSummary = {
+  usd_to_points: EffectiveFxRateInfo
+  usd_to_cny: EffectiveFxRateInfo | null
+}
+
 export type PlatformSettingsMap = {
   default_settlement_currency?: SettlementCurrency
   reporting_base_currency?: string
   points_per_usd?: number
-  cny_per_usd_bps?: number
   signup_bonus_usd_atoms?: string
   signup_bonus_cny_atoms?: string
   signup_bonus_points_atoms?: string
@@ -363,7 +374,6 @@ export type UpdatePlatformSettingsInput = {
   default_settlement_currency?: SettlementCurrency
   reporting_base_currency?: string
   points_per_usd?: number
-  cny_per_usd_bps?: number
   signup_bonus_usd_atoms?: string
   signup_bonus_cny_atoms?: string
   signup_bonus_points_atoms?: string
@@ -561,8 +571,17 @@ export const opsApi = {
     to?: string
     group_by?: AnalyticsGroupBy
   }) => http.get<AnalyticsTimeseriesResponse>('/analytics/timeseries', query),
-  listUsers: (query?: { email?: string; limit?: number }) =>
-    http.get<{ items: AdminUser[] }>('/users', query),
+  listUsers: (query?: {
+    email?: string
+    limit?: number
+    before_created_at?: string
+    before_id?: string
+  }) =>
+    http.get<{
+      items: AdminUser[]
+      next_cursor?: KeysetCursor | null
+      total?: number
+    }>('/users', query),
   getUserDetail: (userId: string) =>
     http.get<AdminUserDetailResponse>(`/users/${segment(userId)}/detail`),
   triggerUserPasswordReset: (userId: string) =>
@@ -572,8 +591,17 @@ export const opsApi = {
     ),
   updateUser: (userId: string, body: UpdateUserInput) =>
     http.patch<{ user: AdminUser }>(`/users/${segment(userId)}`, body),
-  listOrgs: (query?: { limit?: number }) =>
-    http.get<{ items: AdminOrg[] }>('/orgs', query),
+  listOrgs: (query?: {
+    q?: string
+    limit?: number
+    before_created_at?: string
+    before_id?: string
+  }) =>
+    http.get<{
+      items: AdminOrg[]
+      next_cursor?: KeysetCursor | null
+      total?: number
+    }>('/orgs', query),
   createOrg: (body: AdminCreateOrgInput) =>
     http.post<{
       organization: Omit<
@@ -686,9 +714,16 @@ export const opsApi = {
     http.delete<{ revoked: boolean; allocation: AdminMemberAllocation }>(
       `/orgs/${segment(orgId)}/allocations/${segment(allocationId)}`
     ),
-  getSettings: () => http.get<{ settings: PlatformSettingsMap }>('/settings'),
+  getSettings: () =>
+    http.get<{
+      settings: PlatformSettingsMap
+      effective_fx?: EffectiveFxSummary
+    }>('/settings'),
   updateSettings: (body: UpdatePlatformSettingsInput) =>
-    http.patch<{ settings: PlatformSettingsMap }>('/settings', body),
+    http.patch<{
+      settings: PlatformSettingsMap
+      effective_fx?: EffectiveFxSummary
+    }>('/settings', body),
   listAuditLogs: (query?: {
     limit?: number
     action?: string

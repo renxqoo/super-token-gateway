@@ -11,6 +11,8 @@ import { http } from './client'
 export type QuickstartStatus = {
   initialized: boolean
   has_super_admin: boolean
+  has_active_super_admin?: boolean
+  requires_bootstrap_token?: boolean
   has_channel: boolean
   has_model: boolean
 }
@@ -54,6 +56,12 @@ export type QuickstartBootstrapResult = {
 
 export const quickstartApi = {
   getStatus: () => http.get<QuickstartStatus>('/quickstart/status'),
-  bootstrap: (body: QuickstartBootstrapInput) =>
-    http.post<QuickstartBootstrapResult>('/quickstart/bootstrap', body),
+  bootstrap: (body: QuickstartBootstrapInput, bootstrapToken?: string) =>
+    http.post<QuickstartBootstrapResult>(
+      '/quickstart/bootstrap',
+      body,
+      bootstrapToken?.trim()
+        ? { headers: { 'x-admin-bootstrap-token': bootstrapToken.trim() } }
+        : undefined
+    ),
 }

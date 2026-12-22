@@ -54,6 +54,19 @@ import { SectionCard } from '@/components/page/section-card'
 
 const WILDCARD_MODEL = '__wildcard__'
 
+function isOverrideVersionCompatible(
+  pv: PriceVersionView,
+  targetModelId: string,
+  targetOperation: PricingOperation
+): boolean {
+  const modelCompatible =
+    targetModelId === WILDCARD_MODEL
+      ? pv.model_id === null
+      : pv.model_id === null || pv.model_id === targetModelId
+  if (!modelCompatible) return false
+  return pv.operation === '*' || pv.operation === targetOperation
+}
+
 function OverrideDialog({
   open,
   onClose,
@@ -99,12 +112,37 @@ function OverrideDialog({
   const [enabled, setEnabled] = useState(override?.enabled ?? true)
   const [error, setError] = useState<string | null>(null)
 
-  const filteredVersions = useMemo(() => {
-    if (modelId === WILDCARD_MODEL) return customerVersions
-    return customerVersions.filter(
-      (pv) => pv.model_id === modelId || pv.model_id === null
-    )
-  }, [customerVersions, modelId])
+  const filteredVersions = useMemo(
+    () =>
+      customerVersions.filter((pv) =>
+        isOverrideVersionCompatible(pv, modelId, operation)
+      ),
+    [customerVersions, modelId, operation]
+  )
+
+  const selectedPriceVersionId = useMemo(
+    () =>
+      filteredVersions.some((pv) => pv.id === priceVersionId)
+        ? priceVersionId
+        : '',
+    [filteredVersions, priceVersionId]
+  )
+
+  function clearStalePriceVersion(
+    nextModelId: string,
+    nextOperation: PricingOperation
+  ) {
+    if (
+      priceVersionId &&
+      !customerVersions.some(
+        (pv) =>
+          pv.id === priceVersionId &&
+          isOverrideVersionCompatible(pv, nextModelId, nextOperation)
+      )
+    ) {
+      setPriceVersionId('')
+    }
+  }
 
   const mutation = useMutation({
     mutationFn: () => {
@@ -128,10 +166,10 @@ function OverrideDialog({
           enabled,
         })
       }
-      if (!priceVersionId) throw new Error('请选择专属客户价卡版本')
+      if (!selectedPriceVersionId) throw new Error('请选择专属客户价卡版本')
       if (override) {
         return pricingApi.updateOverride(override.id, {
-          price_version_id: priceVersionId,
+          price_version_id: selectedPriceVersionId,
           enabled,
         })
       }
@@ -143,13 +181,15 @@ function OverrideDialog({
         model_id: modelId,
         operation,
         override_kind: 'EXACT_PRICE',
-        price_version_id: priceVersionId,
+        price_version_id: selectedPriceVersionId,
         enabled,
       })
     },
     onSuccess: () => {
       toast.success(isEdit ? '客户价格覆盖已更新' : '客户价格覆盖已创建')
-      void queryClient.invalidateQueries({ queryKey: ['admin-pricing-overrides'] })
+      void queryClient.invalidateQueries({
+        queryKey: ['admin-pricing-overrides'],
+      })
       onClose()
     },
     onError: (err) => setError(describeError(err).message),
@@ -204,7 +244,9 @@ function OverrideDialog({
                   const next = value as OrgPricingOverrideKind
                   setOverrideKind(next)
                   if (next === 'EXACT_PRICE' && modelId === WILDCARD_MODEL) {
-                    setModelId(models[0]?.id ?? WILDCARD_MODEL)
+                    const nextModelId = models[0]?.id ?? WILDCARD_MODEL
+                    setModelId(nextModelId)
+                    clearStalePriceVersion(nextModelId, operation)
                   }
                 }}
               >
@@ -212,8 +254,12 @@ function OverrideDialog({
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
-                  <SelectItem value='MULTIPLIER'>折扣倍率 (MULTIPLIER)</SelectItem>
-                  <SelectItem value='EXACT_PRICE'>专属价卡 (EXACT_PRICE)</SelectItem>
+                  <SelectItem value='MULTIPLIER'>
+                    折扣倍率 (MULTIPLIER)
+                  </SelectItem>
+                  <SelectItem value='EXACT_PRICE'>
+                    专属价卡 (EXACT_PRICE)
+                  </SelectItem>
                 </SelectContent>
               </Select>
             </div>
@@ -222,7 +268,11 @@ function OverrideDialog({
               <Select
                 value={operation}
                 disabled={isEdit}
-                onValueChange={(v) => setOperation(v as PricingOperation)}
+                onValueChange={(v) => {
+                  const nextOp = v as PricingOperation
+                  setOperation(nextOp)
+                  clearStalePriceVersion(modelId, nextOp)
+                }}
               >
                 <SelectTrigger id='ov-op'>
                   <SelectValue />
@@ -242,7 +292,10 @@ function OverrideDialog({
             <Select
               value={modelId}
               disabled={isEdit}
-              onValueChange={setModelId}
+              onValueChange={(nextModelId) => {
+                setModelId(nextModelId)
+                clearStalePriceVersion(nextModelId, operation)
+              }}
             >
               <SelectTrigger id='ov-model'>
                 <SelectValue />
@@ -276,7 +329,10 @@ function OverrideDialog({
           ) : (
             <div className='grid gap-1.5'>
               <Label htmlFor='ov-pv'>专属客户价卡（CUSTOMER 侧）</Label>
-              <Select value={priceVersionId} onValueChange={setPriceVersionId}>
+              <Select
+                value={selectedPriceVersionId}
+                onValueChange={setPriceVersionId}
+              >
                 <SelectTrigger id='ov-pv'>
                   <SelectValue placeholder='选择客户侧价卡版本' />
                 </SelectTrigger>
@@ -285,8 +341,8 @@ function OverrideDialog({
                     const model = models.find((m) => m.id === pv.model_id)
                     return (
                       <SelectItem key={pv.id} value={pv.id}>
-                        {model?.public_id ?? '*'} · {pv.operation} · {pv.currency}{' '}
-                        · v{pv.version}
+                        {model?.public_id ?? '*'} · {pv.operation} ·{' '}
+                        {pv.currency} · v{pv.version}
                       </SelectItem>
                     )
                   })}
@@ -376,7 +432,9 @@ export function PricingOverridesPanel() {
       pricingApi.updateOverride(id, { enabled }),
     onSuccess: () => {
       toast.success('客户覆盖状态已更新')
-      void queryClient.invalidateQueries({ queryKey: ['admin-pricing-overrides'] })
+      void queryClient.invalidateQueries({
+        queryKey: ['admin-pricing-overrides'],
+      })
     },
     onError: (err) => toast.error(describeError(err).message),
   })
@@ -385,7 +443,9 @@ export function PricingOverridesPanel() {
     mutationFn: (id: string) => pricingApi.deleteOverride(id),
     onSuccess: () => {
       toast.success('客户价格覆盖已删除')
-      void queryClient.invalidateQueries({ queryKey: ['admin-pricing-overrides'] })
+      void queryClient.invalidateQueries({
+        queryKey: ['admin-pricing-overrides'],
+      })
       setDeleting(null)
     },
     onError: (err) => {
@@ -484,7 +544,10 @@ export function PricingOverridesPanel() {
                             {org?.name ?? item.organization_id}
                           </div>
                           {org && (
-                            <Badge variant='outline' className='mt-0.5 text-[10px]'>
+                            <Badge
+                              variant='outline'
+                              className='mt-0.5 text-[10px]'
+                            >
                               {org.settlement_currency}
                             </Badge>
                           )}

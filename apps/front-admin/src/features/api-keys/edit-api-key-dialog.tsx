@@ -2,10 +2,7 @@ import { useState } from 'react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { observabilityApi } from '@/api'
 import { toast } from 'sonner'
-import {
-  type AdminApiKey,
-  type ApiKeySpendWindow,
-} from '@/api/observability'
+import { type AdminApiKey, type ApiKeySpendWindow } from '@/api/observability'
 import { describeError } from '@/lib/api-error'
 import { isoToLocalInput, localInputToIso } from '@/lib/datetime'
 import {
@@ -46,8 +43,9 @@ export function EditApiKeyDialog({
 }) {
   const queryClient = useQueryClient()
   const { registry } = useCurrencies()
+  const isRevoked = Boolean(apiKey.revoked_at)
   const [name, setName] = useState(apiKey.name)
-  const [enabled, setEnabled] = useState(apiKey.enabled)
+  const [enabled, setEnabled] = useState(isRevoked ? false : apiKey.enabled)
   const [tagsText, setTagsText] = useState(apiKey.tags.join(', '))
   const [allowedModelsText, setAllowedModelsText] = useState(
     (apiKey.allowed_models ?? []).join(', ')
@@ -133,7 +131,7 @@ export function EditApiKeyDialog({
 
       return observabilityApi.updateApiKey(apiKey.id, {
         name: name.trim(),
-        enabled,
+        ...(isRevoked ? {} : { enabled }),
         tags,
         allowed_models: allowedModelsList.length > 0 ? allowedModelsList : null,
         rpm_limit: rpm,
@@ -173,6 +171,13 @@ export function EditApiKeyDialog({
           {error && (
             <Alert variant='destructive'>
               <AlertDescription>{error}</AlertDescription>
+            </Alert>
+          )}
+          {isRevoked && (
+            <Alert variant='destructive'>
+              <AlertDescription>
+                该密钥已被永久吊销，不可重新启用
+              </AlertDescription>
             </Alert>
           )}
           <div className='grid gap-1.5'>
@@ -260,7 +265,7 @@ export function EditApiKeyDialog({
                 <SelectContent>
                   <SelectItem value='DAILY'>每日（DAILY）</SelectItem>
                   <SelectItem value='MONTHLY'>每月（MONTHLY）</SelectItem>
-                  <SelectItem value='TOTAL'>累计（TOTAL）</SelectItem>
+                  <SelectItem value='LIFETIME'>累计（LIFETIME）</SelectItem>
                 </SelectContent>
               </Select>
             </div>
@@ -278,8 +283,11 @@ export function EditApiKeyDialog({
             <Label htmlFor='ak-enabled'>启用状态</Label>
             <Switch
               id='ak-enabled'
-              checked={enabled}
-              onCheckedChange={setEnabled}
+              checked={isRevoked ? false : enabled}
+              disabled={isRevoked}
+              onCheckedChange={(checked) => {
+                if (!isRevoked) setEnabled(checked)
+              }}
             />
           </div>
           <DialogFooter>

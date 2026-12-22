@@ -1,23 +1,20 @@
 import { switchOrganizationCurrency } from "@gateway/billing";
 import {
-  atomsSchema,
-  currencySchema,
   GatewayError,
-  settlementCurrencySchema,
   updateOrganizationInputSchema,
   userRoleSchema,
   type AuthUserView,
   type OrganizationView,
 } from "@gateway/contracts";
+import type { UserRole } from "@gateway/db";
 import {
   DEFAULT_CURRENCY_DECIMALS,
   type CurrencyDecimalsMap,
   type SettlementCurrency,
 } from "@gateway/kernel";
-import { encryptWithKeyring } from "@gateway/runtime";
 import type { Hono } from "hono";
 import { z } from "zod";
-import { assertSettlementCurrencyEnabled, type ConsoleDeps, type ConsoleEnv } from "../deps.ts";
+import type { ConsoleDeps, ConsoleEnv } from "../deps.ts";
 import {
   getClientIp,
   parseJsonBody,
@@ -26,6 +23,7 @@ import {
   parseQuery,
   requireUuid,
   TS_ISO_FMT,
+  TS_ISO_US_FMT,
   writeAuditLog,
 } from "../http.ts";
 import { convertSignedAtomsByActiveFx, type ActiveFxRow } from "../pricing-compiler.ts";
@@ -39,12 +37,29 @@ const updateAdminUserSchema = z
   })
   .strict();
 
-const listPaginationSchema = z
+const adminUsersQuerySchema = z
   .object({
     limit: z.coerce.number().int().min(1).max(200).default(50),
     email: z.string().trim().max(254).optional(),
+    before_created_at: z.iso.datetime({ offset: true }).optional(),
+    before_id: z.uuid().optional(),
   })
-  .strict();
+  .strict()
+  .refine((q) => (q.before_created_at === undefined) === (q.before_id === undefined), {
+    message: "before_created_at and before_id must be provided together",
+  });
+
+const adminOrgsQuerySchema = z
+  .object({
+    limit: z.coerce.number().int().min(1).max(200).default(50),
+    q: z.string().trim().max(120).optional(),
+    before_created_at: z.iso.datetime({ offset: true }).optional(),
+    before_id: z.uuid().optional(),
+  })
+  .strict()
+  .refine((q) => (q.before_created_at === undefined) === (q.before_id === undefined), {
+    message: "before_created_at and before_id must be provided together",
+  });
 
 const dashboardQuerySchema = z
   .object({
@@ -56,36 +71,6 @@ const dashboardQuerySchema = z
     path: ["to"],
     message: "to date must be on or after from date",
   });
-
-const updatePlatformSettingsSchema = z
-  .object({
-    default_settlement_currency: settlementCurrencySchema.optional(),
-    reporting_base_currency: currencySchema.optional(),
-    points_per_usd: z.number().int().min(1).max(1_000_000_000).optional(),
-    cny_per_usd_bps: z.number().int().min(1_000).max(1_000_000).optional(),
-    signup_bonus_usd_atoms: atomsSchema.optional(),
-    signup_bonus_cny_atoms: atomsSchema.optional(),
-    signup_bonus_points_atoms: atomsSchema.optional(),
-    signup_bonus_by_currency: z.record(currencySchema, atomsSchema).optional(),
-    referral_rate_bps: z.number().int().min(0).max(10_000).optional(),
-    global_min_balance_usd_atoms: atomsSchema.optional(),
-    global_min_balance_cny_atoms: atomsSchema.optional(),
-    global_min_balance_points_atoms: atomsSchema.optional(),
-    default_min_balance_atoms: atomsSchema.optional(),
-    reservation_output_cap_tokens: z.number().int().min(64).max(1_000_000).optional(),
-    smtp_enabled: z.boolean().optional(),
-    smtp_host: z.string().trim().max(255).nullable().optional(),
-    smtp_port: z.number().int().min(1).max(65_535).nullable().optional(),
-    smtp_user: z.string().trim().max(255).nullable().optional(),
-    smtp_pass: z.string().max(512).nullable().optional(),
-    smtp_from: z.string().trim().max(254).nullable().optional(),
-    smtp_secure: z.boolean().optional(),
-    usage_monitor_error_burst_threshold: z.number().int().min(1).max(1_000_000).optional(),
-    usage_monitor_spend_spike_multiplier: z.number().min(1).max(1_000).optional(),
-    usage_monitor_high_reject_rate_bps: z.number().int().min(100).max(10_000).optional(),
-    usage_monitor_high_reject_min_requests: z.number().int().min(1).max(1_000_000).optional(),
-  })
-  .strict();
 
 const auditLogsQuerySchema = z
   .object({
@@ -151,24 +136,54 @@ export function registerAdminOpsRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDeps)
   const requireAdmin = createSessionMiddleware(deps.db, deps.config, "admin");
 
   app.get("/admin/v1/users", requireAdmin, async (c) => {
-    const query = parseQuery(c, listPaginationSchema);
+    const query = parseQuery(c, adminUsersQuerySchema);
     const emailPattern = query.email ? `%${query.email.toLowerCase()}%` : null;
-    const rows = await deps.db<AuthUserView[]>`
-      SELECT
-        id,
-        email,
-        email_verified,
-        name,
-        avatar_url,
-        role,
-        disabled,
-        to_char(created_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS created_at
-      FROM public.users
-      WHERE (${emailPattern}::text IS NULL OR email LIKE ${emailPattern}::text)
-      ORDER BY created_at DESC
-      LIMIT ${query.limit}
-    `;
-    return c.json({ items: rows });
+    const [rows, [countRow]] = await Promise.all([
+      deps.db<(AuthUserView & { cursor_created_at: string })[]>`
+        SELECT
+          u.id,
+          u.email,
+          u.email_verified,
+          u.name,
+          u.avatar_url,
+          u.role,
+          u.disabled,
+          to_char(u.created_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS created_at,
+          to_char(u.created_at AT TIME ZONE 'UTC', ${TS_ISO_US_FMT}) AS cursor_created_at
+        FROM public.users u
+        WHERE (${emailPattern}::text IS NULL OR u.email LIKE ${emailPattern}::text)
+          AND (
+            ${query.before_created_at ?? null}::timestamptz IS NULL
+            OR (u.created_at, u.id) < (${query.before_created_at ?? null}::timestamptz, ${query.before_id ?? null}::uuid)
+          )
+        ORDER BY u.created_at DESC, u.id DESC
+        LIMIT ${query.limit + 1}
+      `,
+      deps.db<{ total: string }[]>`
+        SELECT count(*)::text AS total
+        FROM public.users
+        WHERE (${emailPattern}::text IS NULL OR email LIKE ${emailPattern}::text)
+      `,
+    ]);
+    const hasMore = rows.length > query.limit;
+    const sliced = rows.slice(0, query.limit);
+    const items: AuthUserView[] = sliced.map((row) => ({
+      id: row.id,
+      email: row.email,
+      email_verified: row.email_verified,
+      name: row.name,
+      avatar_url: row.avatar_url,
+      role: row.role,
+      disabled: row.disabled,
+      created_at: row.created_at,
+    }));
+    const last = sliced.at(-1);
+    return c.json({
+      items,
+      next_cursor:
+        hasMore && last ? { before_created_at: last.cursor_created_at, before_id: last.id } : null,
+      total: Number(countRow?.total ?? "0"),
+    });
   });
 
   app.patch("/admin/v1/users/:userId", requireAdmin, async (c) => {
@@ -198,6 +213,37 @@ export function registerAdminOpsRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDeps)
 
     const ip = getClientIp(c);
     const result = await deps.db.begin("isolation level read committed", async (tx) => {
+      const lockedUsers = await tx<
+        { id: string; name: string; role: UserRole; disabled: boolean }[]
+      >`
+        SELECT id, name, role, disabled
+        FROM public.users
+        WHERE id = ${userId}::uuid OR (role = 'SUPER_ADMIN' AND disabled = false)
+        ORDER BY id ASC
+        FOR UPDATE
+      `;
+      const target = lockedUsers.find((u) => u.id === userId);
+      if (!target) throw new GatewayError(404, "user_not_found", "User not found");
+
+      const nextRole = input.role ?? target.role;
+      const nextDisabled = input.disabled ?? target.disabled;
+      if (
+        target.role === "SUPER_ADMIN" &&
+        !target.disabled &&
+        (nextDisabled === true || nextRole !== "SUPER_ADMIN")
+      ) {
+        const otherActiveSuperAdmins = lockedUsers.filter(
+          (u) => u.id !== userId && u.role === "SUPER_ADMIN" && !u.disabled,
+        ).length;
+        if (otherActiveSuperAdmins < 1) {
+          throw new GatewayError(
+            409,
+            "last_super_admin",
+            "Cannot demote or disable the last active SUPER_ADMIN",
+          );
+        }
+      }
+
       params.push(userId);
       const [row] = await tx.unsafe<AuthUserView[]>(
         `UPDATE public.users
@@ -215,7 +261,7 @@ export function registerAdminOpsRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDeps)
         await tx`DELETE FROM public.sessions WHERE user_id = ${userId}::uuid`;
         const keys = await tx<{ key_hash: string }[]>`
           UPDATE public.api_keys
-          SET enabled = false
+          SET enabled = false, revoked_at = COALESCE(revoked_at, now())
           WHERE created_by_user_id = ${userId}::uuid
             OR organization_id IN (
               SELECT o.id
@@ -230,6 +276,17 @@ export function registerAdminOpsRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDeps)
         for (const k of keys) revokedHashes.push(k.key_hash);
       }
 
+      const changes: Record<string, { before: unknown; after: unknown }> = {};
+      if (input.name !== undefined && input.name !== target.name) {
+        changes.name = { before: target.name, after: input.name };
+      }
+      if (input.role !== undefined && input.role !== target.role) {
+        changes.role = { before: target.role, after: input.role };
+      }
+      if (input.disabled !== undefined && input.disabled !== target.disabled) {
+        changes.disabled = { before: target.disabled, after: input.disabled };
+      }
+
       await writeAuditLog(tx, {
         actorUserId: auth.user.id,
         action: "user.update",
@@ -237,6 +294,7 @@ export function registerAdminOpsRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDeps)
         targetId: userId,
         payload: {
           updated_fields: Object.keys(input),
+          changes,
           revoked_api_keys: revokedHashes.length,
         },
         ip,
@@ -251,43 +309,88 @@ export function registerAdminOpsRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDeps)
   });
 
   app.get("/admin/v1/orgs", requireAdmin, async (c) => {
-    const query = parseQuery(c, listPaginationSchema);
-    const rows = await deps.db<
-      (Omit<AdminOrgRow, "member_count" | "active_allocation_count"> & {
-        member_count: string;
-        active_allocation_count: string;
-      })[]
-    >`
-      SELECT
-        o.id,
-        o.name,
-        o.slug,
-        o.kind,
-        o.settlement_currency,
-        o.customer_group_id,
-        o.referral_code,
-        o.referred_by_org_id,
-        o.min_balance_atoms::text,
-        o.max_concurrency,
-        o.disabled,
-        to_char(o.created_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS created_at,
-        w.cash_atoms::text,
-        w.balance_version::text,
-        w.frozen_debt,
-        coalesce((SELECT count(*)::bigint FROM public.org_members m WHERE m.organization_id = o.id), 0)::text AS member_count,
-        coalesce((SELECT count(*)::bigint FROM public.enterprise_member_allocations a WHERE a.organization_id = o.id AND a.revoked_at IS NULL AND (a.expires_at IS NULL OR a.expires_at > now())), 0)::text AS active_allocation_count,
-        coalesce((SELECT sum(a.allocated_atoms)::bigint FROM public.enterprise_member_allocations a WHERE a.organization_id = o.id AND a.revoked_at IS NULL AND (a.expires_at IS NULL OR a.expires_at > now())), 0)::text AS total_allocated_atoms
-      FROM public.organizations o
-      JOIN public.wallets w ON w.organization_id = o.id
-      ORDER BY o.created_at DESC
-      LIMIT ${query.limit}
-    `;
+    const query = parseQuery(c, adminOrgsQuerySchema);
+    const searchPattern = query.q ? `%${query.q}%` : null;
+    const [rows, [countRow]] = await Promise.all([
+      deps.db<
+        (Omit<AdminOrgRow, "member_count" | "active_allocation_count"> & {
+          member_count: string;
+          active_allocation_count: string;
+          cursor_created_at: string;
+        })[]
+      >`
+        SELECT
+          o.id,
+          o.name,
+          o.slug,
+          o.kind,
+          o.settlement_currency,
+          o.customer_group_id,
+          o.referral_code,
+          o.referred_by_org_id,
+          o.min_balance_atoms::text,
+          o.max_concurrency,
+          o.disabled,
+          to_char(o.created_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS created_at,
+          to_char(o.created_at AT TIME ZONE 'UTC', ${TS_ISO_US_FMT}) AS cursor_created_at,
+          w.cash_atoms::text,
+          w.balance_version::text,
+          w.frozen_debt,
+          coalesce((SELECT count(*)::bigint FROM public.org_members m WHERE m.organization_id = o.id), 0)::text AS member_count,
+          coalesce((SELECT count(*)::bigint FROM public.enterprise_member_allocations a WHERE a.organization_id = o.id AND a.revoked_at IS NULL AND (a.expires_at IS NULL OR a.expires_at > now())), 0)::text AS active_allocation_count,
+          coalesce((SELECT sum(a.allocated_atoms)::bigint FROM public.enterprise_member_allocations a WHERE a.organization_id = o.id AND a.revoked_at IS NULL AND (a.expires_at IS NULL OR a.expires_at > now())), 0)::text AS total_allocated_atoms
+        FROM public.organizations o
+        JOIN public.wallets w ON w.organization_id = o.id
+        WHERE (
+          ${searchPattern}::text IS NULL
+          OR o.name ILIKE ${searchPattern}::text
+          OR o.slug ILIKE ${searchPattern}::text
+        )
+          AND (
+            ${query.before_created_at ?? null}::timestamptz IS NULL
+            OR (o.created_at, o.id) < (${query.before_created_at ?? null}::timestamptz, ${query.before_id ?? null}::uuid)
+          )
+        ORDER BY o.created_at DESC, o.id DESC
+        LIMIT ${query.limit + 1}
+      `,
+      deps.db<{ total: string }[]>`
+        SELECT count(*)::text AS total
+        FROM public.organizations o
+        JOIN public.wallets w ON w.organization_id = o.id
+        WHERE (
+          ${searchPattern}::text IS NULL
+          OR o.name ILIKE ${searchPattern}::text
+          OR o.slug ILIKE ${searchPattern}::text
+        )
+      `,
+    ]);
+    const hasMore = rows.length > query.limit;
+    const sliced = rows.slice(0, query.limit);
+    const last = sliced.at(-1);
     return c.json({
-      items: rows.map((r) => ({
-        ...r,
+      items: sliced.map((r) => ({
+        id: r.id,
+        name: r.name,
+        slug: r.slug,
+        kind: r.kind,
+        settlement_currency: r.settlement_currency,
+        customer_group_id: r.customer_group_id,
+        referral_code: r.referral_code,
+        referred_by_org_id: r.referred_by_org_id,
+        min_balance_atoms: r.min_balance_atoms,
+        max_concurrency: r.max_concurrency,
+        disabled: r.disabled,
+        created_at: r.created_at,
+        cash_atoms: r.cash_atoms,
+        balance_version: r.balance_version,
+        frozen_debt: r.frozen_debt,
         member_count: Number(r.member_count),
         active_allocation_count: Number(r.active_allocation_count),
+        total_allocated_atoms: r.total_allocated_atoms,
       })),
+      next_cursor:
+        hasMore && last ? { before_created_at: last.cursor_created_at, before_id: last.id } : null,
+      total: Number(countRow?.total ?? "0"),
     });
   });
 
@@ -628,123 +731,43 @@ export function registerAdminOpsRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDeps)
     });
   });
 
-  const formatSettingsRows = (rows: readonly { key: string; value: unknown }[]) => {
-    const settings: Record<string, unknown> = {};
-    for (const row of rows) {
-      const val = parsePlatformSettingValue(row.value);
-      if (row.key === "smtp_pass") {
-        settings.smtp_pass_configured = typeof val === "string" && val.length > 0;
-        continue;
-      }
-      settings[row.key] = val;
-    }
-    return settings;
-  };
-
-  app.get("/admin/v1/settings", requireAdmin, async (c) => {
-    const rows = await deps.db<{ key: string; value: unknown; updated_at: string }[]>`
-      SELECT
-        key,
-        value,
-        to_char(updated_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS updated_at
-      FROM public.platform_settings
-      ORDER BY key ASC
-    `;
-    return c.json({ settings: formatSettingsRows(rows) });
-  });
-
-  app.patch("/admin/v1/settings", requireAdmin, async (c) => {
-    const auth = c.get("auth")!;
-    const input = await parseJsonBody(c, updatePlatformSettingsSchema);
-    const entries = Object.entries(input).filter(([, value]) => value !== undefined);
-    if (entries.length === 0) {
-      throw new GatewayError(400, "validation_error", "At least one setting must be provided");
-    }
-    const ip = getClientIp(c);
-    await deps.db.begin("isolation level read committed", async (tx) => {
-      if (input.default_settlement_currency !== undefined) {
-        await assertSettlementCurrencyEnabled(tx, input.default_settlement_currency);
-      }
-      if (input.reporting_base_currency !== undefined) {
-        const [cur] = await tx<{ code: string }[]>`
-          SELECT code FROM public.currencies WHERE code = ${input.reporting_base_currency}
-        `;
-        if (!cur) {
-          throw new GatewayError(
-            404,
-            "currency_not_found",
-            `Reporting base currency not found: ${input.reporting_base_currency}`,
-          );
-        }
-      }
-      const auditPayload: Record<string, unknown> = {};
-      for (const [key, rawValue] of entries) {
-        const storedValue =
-          key === "smtp_pass" && typeof rawValue === "string" && rawValue.length > 0
-            ? encryptWithKeyring(
-                rawValue,
-                deps.config.encryptionKeyring,
-                "platform_setting:smtp_pass",
-              )
-            : rawValue;
-        await tx`
-          INSERT INTO public.platform_settings (key, value, updated_at)
-          VALUES (${key}, ${tx.json(storedValue)}, now())
-          ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()
-        `;
-        auditPayload[key] = key === "smtp_pass" ? (rawValue ? "[REDACTED]" : null) : rawValue;
-      }
-      await writeAuditLog(tx, {
-        actorUserId: auth.user.id,
-        action: "settings.update",
-        targetType: "platform_settings",
-        targetId: "global",
-        payload: auditPayload,
-        ip,
-      });
-    });
-    await deps.invalidator.bumpConfigEpoch();
-    const rows = await deps.db<{ key: string; value: unknown }[]>`
-      SELECT key, value FROM public.platform_settings ORDER BY key ASC
-    `;
-    return c.json({ settings: formatSettingsRows(rows) });
-  });
-
   app.get("/admin/v1/audit-logs", requireAdmin, async (c) => {
     const query = parseQuery(c, auditLogsQuerySchema);
-    const rows = await deps.db<AuditLogRow[]>`
+    const rows = await deps.db<(AuditLogRow & { cursor_created_at: string })[]>`
       SELECT
-        id,
-        actor_user_id,
-        organization_id,
-        action,
-        target_type,
-        target_id,
-        payload,
-        ip,
-        to_char(created_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS created_at
-      FROM public.admin_audit_logs
-      WHERE (${query.action ?? null}::text IS NULL OR action = ${query.action ?? null}::text)
-        AND (${query.target_type ?? null}::text IS NULL OR target_type = ${query.target_type ?? null}::text)
-        AND (${query.actor_user_id ?? null}::uuid IS NULL OR actor_user_id = ${query.actor_user_id ?? null}::uuid)
-        AND (${query.organization_id ?? null}::uuid IS NULL OR organization_id = ${query.organization_id ?? null}::uuid)
+        l.id,
+        l.actor_user_id,
+        l.organization_id,
+        l.action,
+        l.target_type,
+        l.target_id,
+        l.payload,
+        l.ip,
+        to_char(l.created_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS created_at,
+        to_char(l.created_at AT TIME ZONE 'UTC', ${TS_ISO_US_FMT}) AS cursor_created_at
+      FROM public.admin_audit_logs l
+      WHERE (${query.action ?? null}::text IS NULL OR l.action = ${query.action ?? null}::text)
+        AND (${query.target_type ?? null}::text IS NULL OR l.target_type = ${query.target_type ?? null}::text)
+        AND (${query.actor_user_id ?? null}::uuid IS NULL OR l.actor_user_id = ${query.actor_user_id ?? null}::uuid)
+        AND (${query.organization_id ?? null}::uuid IS NULL OR l.organization_id = ${query.organization_id ?? null}::uuid)
         AND (
           ${query.before_created_at ?? null}::timestamptz IS NULL
-          OR (created_at, id) < (${query.before_created_at ?? null}::timestamptz, ${query.before_id ?? null}::uuid)
+          OR (l.created_at, l.id) < (${query.before_created_at ?? null}::timestamptz, ${query.before_id ?? null}::uuid)
         )
-      ORDER BY created_at DESC, id DESC
+      ORDER BY l.created_at DESC, l.id DESC
       LIMIT ${query.limit + 1}
     `;
     const hasMore = rows.length > query.limit;
-    const items = rows.slice(0, query.limit).map((row) => ({
+    const sliced = rows.slice(0, query.limit);
+    const items = sliced.map(({ cursor_created_at: _cursorCreatedAt, ...row }) => ({
       ...row,
       payload: parseJsonField<Record<string, unknown>>(row.payload, {}),
     }));
-    const last = items.at(-1);
+    const last = sliced.at(-1);
     return c.json({
       items,
       next_cursor:
-        hasMore && last ? { before_created_at: last.created_at, before_id: last.id } : null,
+        hasMore && last ? { before_created_at: last.cursor_created_at, before_id: last.id } : null,
     });
   });
 }

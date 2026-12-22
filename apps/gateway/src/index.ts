@@ -1,3 +1,8 @@
+export {
+  createApiKeyUsageTracker,
+  type ApiKeyUsageTracker,
+  type ApiKeyUsageTrackerOptions,
+} from "./api-key-usage-tracker.ts";
 export { createGatewayApp, type CreateGatewayAppOptions, type GatewayInstance } from "./app.ts";
 export {
   assertModelAllowed,

@@ -173,9 +173,7 @@ describe('Overview, Commercial Operations, Wallet Adjust/Grant & Audit Logs', ()
     await userEvent.click(
       orgScreen.getByRole('button', { name: '编辑组织 Locked CN Org' })
     )
-    await userEvent.click(
-      orgScreen.getByRole('combobox', { name: '结算币种' })
-    )
+    await userEvent.click(orgScreen.getByRole('combobox', { name: '结算币种' }))
     await userEvent.click(orgScreen.getByRole('option', { name: /USD/ }))
     await userEvent.click(orgScreen.getByRole('button', { name: '保存' }))
     await expect
@@ -510,5 +508,150 @@ describe('Overview, Commercial Operations, Wallet Adjust/Grant & Audit Logs', ()
     await expect
       .element(screen.getByText(/"amount_atoms": "50000000"/))
       .toBeVisible()
+
+    await userEvent.keyboard('{Escape}')
+    const auditReqCount = adminServer.requestsTo('GET /audit-logs').length
+    await userEvent.fill(screen.getByPlaceholder('操作人 UUID'), 'invalid-uuid')
+    await expect
+      .element(screen.getByText('请输入完整有效的操作人 UUID'))
+      .toBeVisible()
+    expect(adminServer.requestsTo('GET /audit-logs')).toHaveLength(
+      auditReqCount
+    )
+  })
+
+  it('requires confirmation before toggling org disabled status and resets OrgAllocationsSheet state across orgs', async () => {
+    const orgAId = '99999999-9999-4999-8999-99999999990a'
+    const orgBId = '99999999-9999-4999-8999-99999999990b'
+    const memberAId = '77777777-7777-4777-8777-77777777770a'
+    const memberBId = '77777777-7777-4777-8777-77777777770b'
+    let orgADisabled = false
+
+    adminServer.on('GET /orgs', () => ({
+      body: {
+        items: [
+          {
+            id: orgAId,
+            name: 'Org Alpha',
+            slug: 'org-alpha',
+            kind: 'TEAM',
+            settlement_currency: 'USD',
+            referral_code: 'ALPHA',
+            referred_by_org_id: null,
+            min_balance_atoms: '0',
+            max_concurrency: 50,
+            disabled: orgADisabled,
+            created_at: '2026-12-01T00:00:00.000Z',
+            cash_atoms: '10000000000',
+            balance_version: '1',
+            frozen_debt: false,
+          },
+          {
+            id: orgBId,
+            name: 'Org Beta',
+            slug: 'org-beta',
+            kind: 'TEAM',
+            settlement_currency: 'USD',
+            referral_code: 'BETA',
+            referred_by_org_id: null,
+            min_balance_atoms: '0',
+            max_concurrency: 50,
+            disabled: false,
+            created_at: '2026-12-01T00:00:00.000Z',
+            cash_atoms: '20000000000',
+            balance_version: '1',
+            frozen_debt: false,
+          },
+        ],
+        next_cursor: null,
+        total: 2,
+      },
+    }))
+    adminServer.on(`PATCH /orgs/${orgAId}`, ({ body }) => {
+      orgADisabled = Boolean((body as { disabled?: boolean }).disabled)
+      return { body: { organization: { id: orgAId, disabled: orgADisabled } } }
+    })
+    adminServer.on(`GET /orgs/${orgAId}/members`, () => ({
+      body: {
+        items: [
+          {
+            organization_id: orgAId,
+            user_id: memberAId,
+            role: 'OWNER',
+            suspended: false,
+            email: 'alpha@example.com',
+            name: 'Alpha Member',
+            created_at: '2026-12-01T00:00:00.000Z',
+            api_key_count: 0,
+            allocation_id: null,
+            allocated_atoms: null,
+            spent_atoms: null,
+            remaining_atoms: null,
+            allocation_expires_at: null,
+          },
+        ],
+      },
+    }))
+    adminServer.on(`GET /orgs/${orgBId}/members`, () => ({
+      body: {
+        items: [
+          {
+            organization_id: orgBId,
+            user_id: memberBId,
+            role: 'OWNER',
+            suspended: false,
+            email: 'beta@example.com',
+            name: 'Beta Member',
+            created_at: '2026-12-01T00:00:00.000Z',
+            api_key_count: 0,
+            allocation_id: null,
+            allocated_atoms: null,
+            spent_atoms: null,
+            remaining_atoms: null,
+            allocation_expires_at: null,
+          },
+        ],
+      },
+    }))
+    adminServer.on(`GET /orgs/${orgAId}/allocations`, () => ({
+      body: { items: [] },
+    }))
+    adminServer.on(`GET /orgs/${orgBId}/allocations`, () => ({
+      body: { items: [] },
+    }))
+
+    const { screen } = await renderApp('/orgs')
+    await expect.element(screen.getByText('Org Alpha')).toBeVisible()
+    await expect.element(screen.getByText('共 2 条')).toBeVisible()
+
+    await userEvent.click(
+      screen.getByRole('switch', { name: '切换组织 Org Alpha 启用状态' })
+    )
+    expect(adminServer.requestsTo(`PATCH /orgs/${orgAId}`)).toHaveLength(0)
+    await expect
+      .element(screen.getByRole('heading', { name: '确认停用组织' }))
+      .toBeVisible()
+    await userEvent.click(screen.getByRole('button', { name: '确认停用' }))
+    expect(adminServer.requestsTo(`PATCH /orgs/${orgAId}`)).toHaveLength(1)
+    expect(adminServer.requestsTo(`PATCH /orgs/${orgAId}`)[0]?.body).toEqual({
+      disabled: true,
+    })
+
+    const allocButtons = screen.getByRole('button', { name: '成员配额' })
+    await userEvent.click(allocButtons.nth(0))
+    await expect.element(screen.getByText('企业管理：Org Alpha')).toBeVisible()
+    await userEvent.fill(screen.getByLabelText(/配额上限/), '75.00')
+    await userEvent.fill(
+      screen.getByLabelText('分配原因（可选）'),
+      'Org A note'
+    )
+    await userEvent.keyboard('{Escape}')
+
+    await userEvent.click(allocButtons.nth(1))
+    await expect.element(screen.getByText('企业管理：Org Beta')).toBeVisible()
+    await expect.element(screen.getByLabelText(/配额上限/)).toHaveValue('')
+    await expect
+      .element(screen.getByLabelText('分配原因（可选）'))
+      .toHaveValue('')
   })
 })

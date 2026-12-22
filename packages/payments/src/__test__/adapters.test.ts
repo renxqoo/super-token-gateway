@@ -14,7 +14,6 @@ import {
   createEpayAdapter,
   createStripeAdapter,
   createWechatAdapter,
-  fiatCentsToCreditAtoms,
   formatCentsToDecimal,
   parseFiatDecimalToCents,
 } from "../index.ts";
@@ -731,7 +730,7 @@ describe("EPay adapter with mandatory active order verification", () => {
 });
 
 describe("Exact fiat decimal parsing and cross-currency math", () => {
-  test("parses fiat decimals without floating-point inaccuracy and converts USD/CNY/POINTS accurately", () => {
+  test("parses fiat decimals without floating-point inaccuracy and converts referral rewards accurately", () => {
     expect(parseFiatDecimalToCents("0.01")).toBe(1);
     expect(parseFiatDecimalToCents("19.99")).toBe(1999);
     expect(parseFiatDecimalToCents("100")).toBe(10000);
@@ -739,16 +738,6 @@ describe("Exact fiat decimal parsing and cross-currency math", () => {
     expect(() => parseFiatDecimalToCents("19.999")).toThrow(PaymentError);
     expect(() => parseFiatDecimalToCents("-1.00")).toThrow(PaymentError);
     expect(() => parseFiatDecimalToCents("0.00")).toThrow(PaymentError);
-
-    expect(
-      fiatCentsToCreditAtoms("USD", 1000, "USD", { pointsPerUsd: 1000n, cnyPerUsdBps: 72000n }),
-    ).toBe(10_000_000_000n);
-    expect(
-      fiatCentsToCreditAtoms("CNY", 7200, "USD", { pointsPerUsd: 1000n, cnyPerUsdBps: 72000n }),
-    ).toBe(10_000_000_000n);
-    expect(
-      fiatCentsToCreditAtoms("CNY", 7200, "POINTS", { pointsPerUsd: 1000n, cnyPerUsdBps: 72000n }),
-    ).toBe(10_000_000_000n);
 
     expect(convertReferralRewardAtoms(10_000_000_000n, "USD", "POINTS", 1000, 1000n)).toBe(
       1_000_000_000n,

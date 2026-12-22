@@ -1,9 +1,17 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, useNavigate } from '@tanstack/react-router'
 import { authApi, channelsApi, quickstartApi } from '@/api'
 import { type SettlementCurrency } from '@gateway/kernel'
-import { CheckCircle2, Copy, KeyRound, Rocket, Terminal } from 'lucide-react'
+import {
+  AlertTriangle,
+  CheckCircle2,
+  Copy,
+  KeyRound,
+  Lock,
+  Rocket,
+  Terminal,
+} from 'lucide-react'
 import { toast } from 'sonner'
 import {
   type QuickstartBootstrapInput,
@@ -34,8 +42,10 @@ import {
   SelectValue,
 } from '@/components/ui/select'
 import { Separator } from '@/components/ui/separator'
+import { Skeleton } from '@/components/ui/skeleton'
 import { Switch } from '@/components/ui/switch'
 import { CopyableText } from '@/components/display/copyable-text'
+import { resolveDocumentTitle } from '@/components/layout/route-title'
 import { AuthLayout } from './auth-layout'
 
 function buildChatCurlSnippet(apiKey: string, modelId: string): string {
@@ -53,6 +63,10 @@ export function QuickstartPage() {
   const queryClient = useQueryClient()
   const session = useAuthStore((state) => state.session)
   const { settlementCurrencies } = useCurrencies({ enabled: Boolean(session) })
+
+  useEffect(() => {
+    document.title = resolveDocumentTitle('/quickstart')
+  }, [])
 
   const statusQuery = useQuery({
     queryKey: ['quickstart-status'],
@@ -86,10 +100,17 @@ export function QuickstartPage() {
   const needsAdminAccount = statusQuery.data
     ? !statusQuery.data.has_super_admin
     : !session
+  const requiresBootstrapToken = Boolean(
+    needsAdminAccount && statusQuery.data?.requires_bootstrap_token
+  )
+  const blockedByExistingAdmin = Boolean(
+    statusQuery.data?.has_super_admin && !session
+  )
 
   const [adminEmail, setAdminEmail] = useState('')
   const [adminPassword, setAdminPassword] = useState('')
   const [adminName, setAdminName] = useState('Platform Admin')
+  const [bootstrapToken, setBootstrapToken] = useState('')
   const [defaultCurrency, setDefaultCurrency] =
     useState<SettlementCurrency>('USD')
 
@@ -108,8 +129,13 @@ export function QuickstartPage() {
   const [result, setResult] = useState<QuickstartBootstrapResult | null>(null)
 
   const bootstrapMutation = useMutation({
-    mutationFn: (payload: QuickstartBootstrapInput) =>
-      quickstartApi.bootstrap(payload),
+    mutationFn: ({
+      payload,
+      token,
+    }: {
+      payload: QuickstartBootstrapInput
+      token?: string
+    }) => quickstartApi.bootstrap(payload, token),
     onSuccess: async ({ data }) => {
       setResult(data)
       setFormError(null)
@@ -142,6 +168,10 @@ export function QuickstartPage() {
         setFormError('首次初始化请填写管理员邮箱与至少 8 位密码')
         return
       }
+      if (requiresBootstrapToken && !bootstrapToken.trim()) {
+        setFormError('当前实例要求填写初始化令牌（ADMIN_BOOTSTRAP_TOKEN）')
+        return
+      }
     }
     if (!channelName.trim() || !apiKey.trim()) {
       setFormError('请填写渠道名称与上游 API Key')
@@ -161,9 +191,9 @@ export function QuickstartPage() {
             admin_email: adminEmail.trim(),
             admin_password: adminPassword,
             admin_name: adminName.trim() || 'Platform Admin',
+            default_settlement_currency: defaultCurrency,
           }
         : {}),
-      default_settlement_currency: defaultCurrency,
       channel_name: channelName.trim(),
       provider_preset: presetKey,
       ...(baseUrl.trim() ? { base_url: baseUrl.trim() } : {}),
@@ -180,7 +210,10 @@ export function QuickstartPage() {
       ],
       create_demo_api_key: createDemoKey,
     }
-    bootstrapMutation.mutate(payload)
+    bootstrapMutation.mutate({
+      payload,
+      token: requiresBootstrapToken ? bootstrapToken.trim() : undefined,
+    })
   }
 
   async function copyCurl(snippet: string) {
@@ -273,6 +306,65 @@ export function QuickstartPage() {
     )
   }
 
+  if (statusQuery.isPending && !session) {
+    return (
+      <AuthLayout>
+        <div className='space-y-4' role='status' aria-label='加载初始化状态'>
+          <Skeleton className='h-6 w-44' />
+          <Skeleton className='h-20 w-full' />
+          <Skeleton className='h-10 w-32' />
+        </div>
+      </AuthLayout>
+    )
+  }
+
+  if (blockedByExistingAdmin) {
+    const noActiveAdmin = statusQuery.data?.has_active_super_admin === false
+    return (
+      <AuthLayout>
+        <div className='space-y-6'>
+          <div className='flex items-start gap-3'>
+            <Lock className='mt-0.5 size-6 shrink-0 text-primary' />
+            <div className='space-y-1'>
+              <h1 className='text-xl font-semibold tracking-tight'>
+                平台已完成初始化
+              </h1>
+              <p className='text-sm text-muted-foreground'>
+                当前实例已存在平台超级管理员账号，匿名访问快速向导已关闭。请先使用管理员账号登录后再管理渠道或模型。
+              </p>
+            </div>
+          </div>
+
+          {noActiveAdmin && (
+            <Alert variant='destructive'>
+              <AlertTriangle className='size-4' />
+              <AlertTitle>当前无可用的启用中超级管理员</AlertTitle>
+              <AlertDescription className='space-y-1 text-xs'>
+                <p>
+                  检测到平台所有超级管理员账号均已停用，无法直接通过 Web
+                  登录恢复。
+                </p>
+                <p>
+                  请在服务端终端执行{' '}
+                  <code className='rounded bg-muted px-1 py-0.5 font-mono'>
+                    console:reset-password
+                  </code>{' '}
+                  CLI 命令重新启用管理员并重置密码。
+                </p>
+              </AlertDescription>
+            </Alert>
+          )}
+
+          <div className='flex justify-end'>
+            <Button asChild>
+              <Link to='/sign-in'>前往管理员登录</Link>
+            </Button>
+          </div>
+        </div>
+      </AuthLayout>
+    )
+  }
+
   return (
     <AuthLayout wide>
       <form onSubmit={handleSubmit} className='space-y-6'>
@@ -286,7 +378,9 @@ export function QuickstartPage() {
               <Badge variant='secondary'>{presets.length} 个内置预设</Badge>
             </div>
             <p className='text-sm text-muted-foreground'>
-              单屏完成管理员账号、默认结算币种、上游供应商渠道、首个模型定价与测试 API Key 的一键部署。
+              {needsAdminAccount
+                ? '单屏完成管理员账号、默认结算币种、上游供应商渠道、首个模型定价与测试 API Key 的一键部署。'
+                : '快速添加新的上游供应商渠道、模型与路由（不更改现有平台默认结算币种）。'}
             </p>
           </div>
           {session ? (
@@ -363,6 +457,23 @@ export function QuickstartPage() {
                     </SelectContent>
                   </Select>
                 </div>
+                {requiresBootstrapToken && (
+                  <div className='grid gap-1.5 sm:col-span-2'>
+                    <Label htmlFor='qs-bootstrap-token'>
+                      初始化令牌（ADMIN_BOOTSTRAP_TOKEN）
+                    </Label>
+                    <Input
+                      id='qs-bootstrap-token'
+                      type='password'
+                      required
+                      value={bootstrapToken}
+                      onChange={(event) =>
+                        setBootstrapToken(event.target.value)
+                      }
+                      placeholder='请填写服务端配置的初始化令牌'
+                    />
+                  </div>
+                )}
               </div>
             </div>
             <Separator />

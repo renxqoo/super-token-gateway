@@ -236,9 +236,13 @@ export async function decodeInferenceRequest(
     (operation === "speech" && clientBody.stream_format === "sse");
 
   const estimatedInputTokens = estimateRequestTokens(operation, clientBody);
+  const effectiveModelOutputLimit =
+    snapshot.settings.reservationOutputCapTokens !== null
+      ? Math.min(model.maxOutputTokens, snapshot.settings.reservationOutputCapTokens)
+      : model.maxOutputTokens;
   const { outputBound: requestedOutputBound } =
     isConversationalOperation(operation) || operation === "completions"
-      ? resolveOutputReservationBounds(clientBody, operation, model.maxOutputTokens)
+      ? resolveOutputReservationBounds(clientBody, operation, effectiveModelOutputLimit)
       : { outputBound: 0 };
   const requiredOutputTokens = explicitThinkingMinOutputTokens(operation, clientBody);
   const signals = inspectMeteredRequestSignals(clientBody, operation);

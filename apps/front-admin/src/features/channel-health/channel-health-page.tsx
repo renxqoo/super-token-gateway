@@ -12,6 +12,7 @@ import {
 import { type KeysetCursor } from '@/api/shared'
 import { describeError } from '@/lib/api-error'
 import { Button } from '@/components/ui/button'
+import { ConfirmDialog } from '@/components/confirm-dialog'
 import { PageLayout } from '@/components/page/page-layout'
 import { QueryContent } from '@/components/page/query-content'
 import { ChannelHealthDrawer } from './channel-health-drawer'
@@ -85,6 +86,8 @@ export function ChannelHealthPage() {
     typeof rawSearch.channel_id === 'string' ? rawSearch.channel_id : null
   )
   const [overrideTarget, setOverrideTarget] =
+    useState<ChannelHealthSummaryItem | null>(null)
+  const [resetTarget, setResetTarget] =
     useState<ChannelHealthSummaryItem | null>(null)
   const [eventTypeFilter, setEventTypeFilter] = useState<
     'ALL' | ChannelHealthEventType
@@ -179,6 +182,7 @@ export function ChannelHealthPage() {
       toast.success(
         `${channel.channel_name} 熔断已解除，重置 ${data.reset_keys} 个密钥冷却状态（配置纪元 #${data.config_epoch}）`
       )
+      setResetTarget(null)
       invalidateAll()
     },
     onError: (err) => toast.error(describeError(err).message),
@@ -427,7 +431,7 @@ export function ChannelHealthPage() {
                   resetPending={resetCircuitMutation.isPending}
                   onSelectChannel={(id) => setSelectedChannelId(id)}
                   onProbe={(ch) => probeMutation.mutate(ch)}
-                  onReset={(ch) => resetCircuitMutation.mutate(ch)}
+                  onReset={(ch) => setResetTarget(ch)}
                   onOpenOverride={(ch) => setOverrideTarget(ch)}
                 />
               )}
@@ -463,7 +467,7 @@ export function ChannelHealthPage() {
         probePending={probeMutation.isPending}
         resetPending={resetCircuitMutation.isPending}
         onProbe={(ch) => probeMutation.mutate(ch)}
-        onReset={(ch) => resetCircuitMutation.mutate(ch)}
+        onReset={(ch) => setResetTarget(ch)}
         onOpenOverride={(ch) => setOverrideTarget(ch)}
         onClose={() => setSelectedChannelId(null)}
       />
@@ -475,6 +479,20 @@ export function ChannelHealthPage() {
           onClose={() => setOverrideTarget(null)}
         />
       )}
+
+      <ConfirmDialog
+        open={Boolean(resetTarget)}
+        onOpenChange={(open) => !open && setResetTarget(null)}
+        title='确认解除渠道熔断'
+        desc={`确认手动解除渠道「${resetTarget?.channel_name ?? ''}」的熔断并恢复路由？此操作将同时重置该渠道下所有密钥的冷却状态。`}
+        cancelBtnText='取消'
+        confirmText='确认解除熔断'
+        destructive
+        isLoading={resetCircuitMutation.isPending}
+        handleConfirm={() =>
+          resetTarget && resetCircuitMutation.mutate(resetTarget)
+        }
+      />
     </PageLayout>
   )
 }

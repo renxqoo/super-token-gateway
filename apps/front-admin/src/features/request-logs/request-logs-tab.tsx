@@ -57,30 +57,31 @@ export function RequestLogsTab() {
     retry: false,
   })
 
+  const filtersValid = orgValid && reqIdValid && statusValid
+
   const logsQuery = useQuery({
     queryKey: [
       'admin-request-logs',
-      orgValid ? trimmedOrg : '',
+      trimmedOrg,
       modelFilter.trim(),
       channelFilter,
-      statusValid ? parsedStatus : null,
+      parsedStatus,
       errorCodeFilter.trim(),
-      reqIdValid ? trimmedReqId : '',
+      trimmedReqId,
       currentCursor,
     ],
+    enabled: filtersValid,
     queryFn: () =>
       observabilityApi.listRequestLogs({
         limit: 50,
-        ...(orgValid && trimmedOrg ? { organization_id: trimmedOrg } : {}),
+        ...(trimmedOrg ? { organization_id: trimmedOrg } : {}),
         ...(modelFilter.trim() ? { model_public_id: modelFilter.trim() } : {}),
         ...(channelFilter !== 'all' ? { channel_id: channelFilter } : {}),
-        ...(statusValid && parsedStatus !== null
-          ? { http_status: parsedStatus }
-          : {}),
+        ...(parsedStatus !== null ? { http_status: parsedStatus } : {}),
         ...(errorCodeFilter.trim()
           ? { error_code: errorCodeFilter.trim() }
           : {}),
-        ...(reqIdValid && trimmedReqId ? { request_id: trimmedReqId } : {}),
+        ...(trimmedReqId ? { request_id: trimmedReqId } : {}),
         ...(currentCursor
           ? {
               before_started_at: currentCursor.before_started_at,
@@ -163,137 +164,144 @@ export function RequestLogsTab() {
         />
       </div>
 
-      {(!orgValid || !reqIdValid || !statusValid) && (
-        <p className='text-xs text-destructive'>
-          请检查 UUID 或 HTTP 状态码（100–599）格式。
-        </p>
-      )}
-
-      <QueryContent query={logsQuery}>
-        {({ items, next_cursor }) => (
-          <div className='space-y-3'>
-            {items.length === 0 ? (
-              <div className='rounded-lg border border-dashed p-8 text-center text-sm text-muted-foreground'>
-                暂无匹配的请求日志。
-              </div>
-            ) : (
-              <div className='overflow-x-auto rounded-md border'>
-                <Table>
-                  <TableHeader>
-                    <TableRow>
-                      <TableHead>时间 / Request ID</TableHead>
-                      <TableHead>组织 / 渠道</TableHead>
-                      <TableHead>模型 / 操作</TableHead>
-                      <TableHead>HTTP / 错误码</TableHead>
-                      <TableHead className='text-right'>延迟 / TTFT</TableHead>
-                      <TableHead className='text-right'>尝试次数</TableHead>
-                      <TableHead className='text-right'>操作</TableHead>
-                    </TableRow>
-                  </TableHeader>
-                  <TableBody>
-                    {items.map((log) => (
-                      <TableRow key={log.request_id}>
-                        <TableCell className='space-y-0.5'>
-                          <div className='text-xs whitespace-nowrap text-muted-foreground'>
-                            {formatDateTime(log.started_at)}
-                          </div>
-                          <CopyableText value={log.request_id} />
-                        </TableCell>
-                        <TableCell className='text-xs'>
-                          <div className='font-medium'>
-                            {log.organization_name ??
-                              log.organization_id ??
-                              '—'}
-                          </div>
-                          <div className='text-muted-foreground'>
-                            {log.channel_name ?? log.channel_id ?? '未路由'}
-                          </div>
-                        </TableCell>
-                        <TableCell className='font-mono text-xs'>
-                          <div>{log.model_public_id}</div>
-                          <div className='text-muted-foreground'>
-                            {log.operation}
-                          </div>
-                        </TableCell>
-                        <TableCell>
-                          <div className='flex flex-wrap items-center gap-1'>
-                            <Badge
-                              variant={
-                                log.http_status >= 400
-                                  ? 'destructive'
-                                  : 'secondary'
-                              }
-                              className='font-mono text-xs'
-                            >
-                              {log.http_status}
-                            </Badge>
-                            {log.error_code && (
-                              <Badge
-                                variant='outline'
-                                className='font-mono text-[11px]'
-                              >
-                                {log.error_code}
-                              </Badge>
-                            )}
-                          </div>
-                        </TableCell>
-                        <TableCell className='text-right font-mono text-xs tabular-nums'>
-                          <div>{log.duration_ms}ms</div>
-                          <div className='text-muted-foreground'>
-                            {log.ttft_ms !== null ? `${log.ttft_ms}ms` : '—'}
-                          </div>
-                        </TableCell>
-                        <TableCell className='text-right font-mono text-xs tabular-nums'>
-                          {log.attempts.length}
-                        </TableCell>
-                        <TableCell className='text-right'>
-                          <Button
-                            type='button'
-                            size='sm'
-                            variant='outline'
-                            onClick={() => setInspectingId(log.request_id)}
-                          >
-                            <Eye className='size-3.5' /> 诊断详情
-                          </Button>
-                        </TableCell>
-                      </TableRow>
-                    ))}
-                  </TableBody>
-                </Table>
-              </div>
-            )}
-
-            <div className='flex items-center justify-between'>
-              <Button
-                type='button'
-                size='sm'
-                variant='outline'
-                disabled={cursorStack.length <= 1}
-                onClick={() =>
-                  setCursorStack((prev) =>
-                    prev.length > 1 ? prev.slice(0, -1) : prev
-                  )
-                }
-              >
-                上一页
-              </Button>
-              <Button
-                type='button'
-                size='sm'
-                variant='outline'
-                disabled={!next_cursor}
-                onClick={() => {
-                  if (next_cursor) {
-                    setCursorStack((prev) => [...prev, next_cursor])
-                  }
-                }}
-              >
-                下一页
-              </Button>
-            </div>
+      {!filtersValid ? (
+        <div className='space-y-2'>
+          <p className='text-xs text-destructive'>
+            请检查 UUID 或 HTTP 状态码（100–599）格式。
+          </p>
+          <div className='rounded-lg border border-dashed p-8 text-center text-sm text-destructive'>
+            请修正上方无效的筛选条件后再查询请求日志。
           </div>
-        )}
-      </QueryContent>
+        </div>
+      ) : (
+        <QueryContent query={logsQuery}>
+          {({ items, next_cursor }) => (
+            <div className='space-y-3'>
+              {items.length === 0 ? (
+                <div className='rounded-lg border border-dashed p-8 text-center text-sm text-muted-foreground'>
+                  暂无匹配的请求日志。
+                </div>
+              ) : (
+                <div className='overflow-x-auto rounded-md border'>
+                  <Table>
+                    <TableHeader>
+                      <TableRow>
+                        <TableHead>时间 / Request ID</TableHead>
+                        <TableHead>组织 / 渠道</TableHead>
+                        <TableHead>模型 / 操作</TableHead>
+                        <TableHead>HTTP / 错误码</TableHead>
+                        <TableHead className='text-right'>
+                          延迟 / TTFT
+                        </TableHead>
+                        <TableHead className='text-right'>尝试次数</TableHead>
+                        <TableHead className='text-right'>操作</TableHead>
+                      </TableRow>
+                    </TableHeader>
+                    <TableBody>
+                      {items.map((log) => (
+                        <TableRow key={log.request_id}>
+                          <TableCell className='space-y-0.5'>
+                            <div className='text-xs whitespace-nowrap text-muted-foreground'>
+                              {formatDateTime(log.started_at)}
+                            </div>
+                            <CopyableText value={log.request_id} />
+                          </TableCell>
+                          <TableCell className='text-xs'>
+                            <div className='font-medium'>
+                              {log.organization_name ??
+                                log.organization_id ??
+                                '—'}
+                            </div>
+                            <div className='text-muted-foreground'>
+                              {log.channel_name ?? log.channel_id ?? '未路由'}
+                            </div>
+                          </TableCell>
+                          <TableCell className='font-mono text-xs'>
+                            <div>{log.model_public_id}</div>
+                            <div className='text-muted-foreground'>
+                              {log.operation}
+                            </div>
+                          </TableCell>
+                          <TableCell>
+                            <div className='flex flex-wrap items-center gap-1'>
+                              <Badge
+                                variant={
+                                  log.http_status >= 400
+                                    ? 'destructive'
+                                    : 'secondary'
+                                }
+                                className='font-mono text-xs'
+                              >
+                                {log.http_status}
+                              </Badge>
+                              {log.error_code && (
+                                <Badge
+                                  variant='outline'
+                                  className='font-mono text-[11px]'
+                                >
+                                  {log.error_code}
+                                </Badge>
+                              )}
+                            </div>
+                          </TableCell>
+                          <TableCell className='text-right font-mono text-xs tabular-nums'>
+                            <div>{log.duration_ms}ms</div>
+                            <div className='text-muted-foreground'>
+                              {log.ttft_ms !== null ? `${log.ttft_ms}ms` : '—'}
+                            </div>
+                          </TableCell>
+                          <TableCell className='text-right font-mono text-xs tabular-nums'>
+                            {log.attempts.length}
+                          </TableCell>
+                          <TableCell className='text-right'>
+                            <Button
+                              type='button'
+                              size='sm'
+                              variant='outline'
+                              onClick={() => setInspectingId(log.request_id)}
+                            >
+                              <Eye className='size-3.5' /> 诊断详情
+                            </Button>
+                          </TableCell>
+                        </TableRow>
+                      ))}
+                    </TableBody>
+                  </Table>
+                </div>
+              )}
+
+              <div className='flex items-center justify-between'>
+                <Button
+                  type='button'
+                  size='sm'
+                  variant='outline'
+                  disabled={cursorStack.length <= 1}
+                  onClick={() =>
+                    setCursorStack((prev) =>
+                      prev.length > 1 ? prev.slice(0, -1) : prev
+                    )
+                  }
+                >
+                  上一页
+                </Button>
+                <Button
+                  type='button'
+                  size='sm'
+                  variant='outline'
+                  disabled={!next_cursor}
+                  onClick={() => {
+                    if (next_cursor) {
+                      setCursorStack((prev) => [...prev, next_cursor])
+                    }
+                  }}
+                >
+                  下一页
+                </Button>
+              </div>
+            </div>
+          )}
+        </QueryContent>
+      )}
 
       <RequestLogDetailSheet
         requestId={inspectingId}

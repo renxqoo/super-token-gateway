@@ -330,6 +330,7 @@ export interface QuotaGuard {
   publishConfigEpoch(): Promise<number>;
   getConfigEpoch(): Promise<number>;
   revokeKeyTombstone(keyHash: string, ttlSec?: number): Promise<void>;
+  clearKeyTombstone(keyHash: string): Promise<void>;
   isKeyRevoked(keyHash: string): Promise<boolean>;
   inspectOrgState(orgId: string): Promise<QuotaOrgState | null>;
   inspectKeySpend(apiKeyId: string, windowKey: string): Promise<QuotaKeySpendState | null>;

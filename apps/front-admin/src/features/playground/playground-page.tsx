@@ -19,6 +19,7 @@ import {
 import { Copy, Eye, EyeOff, Play, Square } from 'lucide-react'
 import { toast } from 'sonner'
 import { describeError } from '@/lib/api-error'
+import { resolveGatewayCurlOrigin } from '@/lib/quickstart'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -86,7 +87,7 @@ export function AdminPlaygroundPage() {
     const streaming = canStream && stream
     const parsedTemperature = Number(temperature)
     const curl = buildPlaygroundCurl({
-      url: `${window.location.origin}${publicInferencePath(protocol, chosenModel, streaming)}`,
+      url: `${resolveGatewayCurlOrigin()}${publicInferencePath(protocol, chosenModel, streaming)}`,
       authHeaders: publicApiKeyHeaders(
         protocol,
         apiKey.trim() ? 'YOUR_API_KEY' : 'sk_...'

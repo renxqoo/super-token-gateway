@@ -22,6 +22,7 @@ type ExistingApiKeyRow = {
   member_user_id: string | null;
   key_hash: string;
   enabled: boolean;
+  revoked_at: string | null;
   allowed_models: string[] | null;
   rpm_limit: number | null;
   tpm_limit: string | null;
@@ -46,6 +47,7 @@ const API_KEY_COLUMNS = `
   spend_limit_atoms::text,
   spend_limit_window,
   enabled,
+  to_char(revoked_at AT TIME ZONE 'UTC', '${TS_ISO_FMT}') AS revoked_at,
   to_char(expires_at AT TIME ZONE 'UTC', '${TS_ISO_FMT}') AS expires_at,
   to_char(last_used_at AT TIME ZONE 'UTC', '${TS_ISO_FMT}') AS last_used_at,
   to_char(created_at AT TIME ZONE 'UTC', '${TS_ISO_FMT}') AS created_at
@@ -83,6 +85,7 @@ function mapApiKeyRow(row: Record<string, unknown>): ApiKeyView {
         }
       : {}),
     enabled: Boolean(row.enabled),
+    revoked_at: row.revoked_at ? String(row.revoked_at) : null,
     expires_at: row.expires_at ? String(row.expires_at) : null,
     last_used_at: row.last_used_at ? String(row.last_used_at) : null,
     created_at: String(row.created_at),
@@ -188,6 +191,7 @@ export function registerClientOrgApiKeyRoutes(app: Hono<ConsoleEnv>, deps: Conso
                  ELSE NULL
                END AS current_spend_window_key,
                k.enabled,
+               to_char(k.revoked_at AT TIME ZONE 'UTC', '${TS_ISO_FMT}') AS revoked_at,
                to_char(k.expires_at AT TIME ZONE 'UTC', '${TS_ISO_FMT}') AS expires_at,
                to_char(k.last_used_at AT TIME ZONE 'UTC', '${TS_ISO_FMT}') AS last_used_at,
                to_char(k.created_at AT TIME ZONE 'UTC', '${TS_ISO_FMT}') AS created_at
@@ -228,6 +232,7 @@ export function registerClientOrgApiKeyRoutes(app: Hono<ConsoleEnv>, deps: Conso
                  ELSE NULL
                END AS current_spend_window_key,
                k.enabled,
+               to_char(k.revoked_at AT TIME ZONE 'UTC', '${TS_ISO_FMT}') AS revoked_at,
                to_char(k.expires_at AT TIME ZONE 'UTC', '${TS_ISO_FMT}') AS expires_at,
                to_char(k.last_used_at AT TIME ZONE 'UTC', '${TS_ISO_FMT}') AS last_used_at,
                to_char(k.created_at AT TIME ZONE 'UTC', '${TS_ISO_FMT}') AS created_at
@@ -346,6 +351,7 @@ export function registerClientOrgApiKeyRoutes(app: Hono<ConsoleEnv>, deps: Conso
           member_user_id,
           key_hash,
           enabled,
+          to_char(revoked_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS revoked_at,
           allowed_models,
           rpm_limit,
           tpm_limit::text,
@@ -364,7 +370,7 @@ export function registerClientOrgApiKeyRoutes(app: Hono<ConsoleEnv>, deps: Conso
         }
         assertMemberPatchRestrictions(existing, input);
       }
-      if (input.enabled === true && !existing.enabled) {
+      if (input.enabled === true && existing.revoked_at !== null) {
         throw new GatewayError(409, "api_key_revoked", "Revoked API keys cannot be re-enabled");
       }
 
@@ -448,6 +454,8 @@ export function registerClientOrgApiKeyRoutes(app: Hono<ConsoleEnv>, deps: Conso
     });
     if (input.enabled === false) {
       await deps.invalidator.revokeApiKeyHashes([outcome.keyHash]);
+    } else if (input.enabled === true) {
+      await deps.invalidator.clearApiKeyTombstones([outcome.keyHash]);
     } else {
       await deps.invalidator.bumpConfigEpoch();
     }
@@ -476,7 +484,7 @@ export function registerClientOrgApiKeyRoutes(app: Hono<ConsoleEnv>, deps: Conso
 
       const [revoked] = await tx.unsafe<ApiKeyRow[]>(
         `UPDATE public.api_keys
-         SET enabled = false
+         SET enabled = false, revoked_at = COALESCE(revoked_at, now())
          WHERE id = $1::uuid AND organization_id = $2::uuid
          RETURNING ${API_KEY_COLUMNS}`,
         [keyId, orgId],

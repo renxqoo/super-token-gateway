@@ -27,6 +27,7 @@ import { registerAdminOpsRoutes } from "./routes/admin-ops.ts";
 import { registerAdminPricingRuleRoutes } from "./routes/admin-pricing-rules.ts";
 import { registerAdminPricingRoutes } from "./routes/admin-pricing.ts";
 import { registerAdminQuickstartRoutes } from "./routes/admin-quickstart.ts";
+import { registerAdminSettingsRoutes } from "./routes/admin-settings.ts";
 import { registerAdminUsageMonitorRoutes } from "./routes/admin-usage-monitor.ts";
 import { registerClientAlertRoutes } from "./routes/client-alerts.ts";
 import { registerClientAuthRoutes } from "./routes/client-auth.ts";
@@ -146,6 +147,7 @@ export function createConsoleApps(options: CreateConsoleAppsOptions): ConsoleApp
   registerAdminEnterpriseOpsRoutes(adminApp, deps);
   registerAdminOpsActionsRoutes(adminApp, deps);
   registerAdminOpsRoutes(adminApp, deps);
+  registerAdminSettingsRoutes(adminApp, deps);
   registerAdminPlaygroundRoutes(adminApp, deps);
   adminApp.notFound((c) =>
     c.json({ error: { code: "not_found", message: "Route not found" } }, 404),
@@ -163,6 +165,7 @@ export function createConsoleApps(options: CreateConsoleAppsOptions): ConsoleApp
       if (closed) return;
       closed = true;
       await deps.invalidator.close().catch(() => undefined);
+      await deps.authRateLimiter.close().catch(() => undefined);
       await deps.oauthStateStore.close().catch(() => undefined);
       if (deps.ownsQuotaGuard) {
         await deps.quotaGuard.close().catch(() => undefined);

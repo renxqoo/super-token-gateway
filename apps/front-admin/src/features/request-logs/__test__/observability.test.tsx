@@ -310,4 +310,48 @@ describe('Global Request Logs, Charges CSV/Refund & Async Tasks Manual Review', 
     await expect.element(growthScreen.getByText('Acme Studio')).toBeVisible()
     await expect.element(growthScreen.getByText('$3.00')).toBeVisible()
   })
+
+  it('pauses queries and shows inline validation error when an invalid UUID is typed on /request-logs and /async-tasks', async () => {
+    adminServer.on('GET /channels', () => ({ body: { items: [] } }))
+    adminServer.on('GET /request-logs', () => ({
+      body: { items: [], next_cursor: null },
+    }))
+    adminServer.on('GET /async-tasks', () => ({
+      body: { items: [], next_cursor: null },
+    }))
+
+    const { screen: logsScreen } = await renderApp('/request-logs')
+    await expect
+      .element(logsScreen.getByText('暂无匹配的请求日志。'))
+      .toBeVisible()
+    const logsCountBefore = adminServer.requestsTo('GET /request-logs').length
+    await userEvent.fill(
+      logsScreen.getByPlaceholder('组织 UUID'),
+      'bad-uuid-value'
+    )
+    await expect
+      .element(
+        logsScreen.getByText('请检查 UUID 或 HTTP 状态码（100–599）格式。')
+      )
+      .toBeVisible()
+    expect(adminServer.requestsTo('GET /request-logs')).toHaveLength(
+      logsCountBefore
+    )
+
+    const { screen: tasksScreen } = await renderApp('/async-tasks')
+    await expect
+      .element(tasksScreen.getByText('暂无匹配的异步任务记录。'))
+      .toBeVisible()
+    const tasksCountBefore = adminServer.requestsTo('GET /async-tasks').length
+    await userEvent.fill(
+      tasksScreen.getByPlaceholder('按组织 UUID 筛选…'),
+      'bad-org-uuid'
+    )
+    await expect
+      .element(tasksScreen.getByText('请输入完整有效的组织 UUID'))
+      .toBeVisible()
+    expect(adminServer.requestsTo('GET /async-tasks')).toHaveLength(
+      tasksCountBefore
+    )
+  })
 })

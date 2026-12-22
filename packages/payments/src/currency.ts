@@ -1,4 +1,3 @@
-import type * as DB from "@gateway/db";
 import {
   type SettlementCurrency,
   convertAtomsWithFx,
@@ -47,8 +46,7 @@ type FxRow = {
 };
 
 export const DEFAULT_POINTS_PER_USD = 1_000n;
-export const DEFAULT_CNY_PER_USD_BPS = 72_000n;
-const [USD_ATOMS_PER_CENT, BPS] = [10_000_000n, 10_000n];
+const BPS = 10_000n;
 
 const unquote = (raw: unknown) => (typeof raw === "string" ? raw.trim().replace(/^"|"$/g, "") : "");
 function parsePosBig(raw: unknown, fb: bigint): bigint {
@@ -66,11 +64,10 @@ function parseBps(raw: unknown, fb: number): number {
 
 export async function readCommerceSettings(sql: SQL): Promise<CommerceSettings> {
   const rows: { key: string; value: unknown }[] =
-    await sql`SELECT key, value FROM public.platform_settings WHERE key IN ('points_per_usd', 'referral_rate_bps', 'cny_per_usd_bps')`;
+    await sql`SELECT key, value FROM public.platform_settings WHERE key IN ('points_per_usd', 'referral_rate_bps')`;
   const out: CommerceSettings = {
     pointsPerUsd: DEFAULT_POINTS_PER_USD,
     referralRateBps: 0,
-    cnyPerUsdBps: DEFAULT_CNY_PER_USD_BPS,
   };
   for (const r of rows) {
     let v = r.value;
@@ -80,34 +77,8 @@ export async function readCommerceSettings(sql: SQL): Promise<CommerceSettings> 
       } catch {}
     if (r.key === "points_per_usd") out.pointsPerUsd = parsePosBig(v, DEFAULT_POINTS_PER_USD);
     else if (r.key === "referral_rate_bps") out.referralRateBps = parseBps(v, 0);
-    else if (r.key === "cny_per_usd_bps")
-      out.cnyPerUsdBps = parsePosBig(v, DEFAULT_CNY_PER_USD_BPS);
   }
   return out;
-}
-
-export function fiatCentsToUsdAtoms(
-  fiat: DB.FiatCurrency,
-  cents: number,
-  cnyPerUsdBps = DEFAULT_CNY_PER_USD_BPS,
-) {
-  if (!Number.isSafeInteger(cents) || cents <= 0)
-    failPayment("INVALID_AMOUNT", "fiatAmountCents must be positive");
-  if (cnyPerUsdBps <= 0n)
-    failPayment("INVALID_EXCHANGE_RATE", "cnyPerUsdBps must be positive", 500);
-  if (fiat === "USD") return BigInt(cents) * USD_ATOMS_PER_CENT;
-  if (fiat === "CNY") return (BigInt(cents) * USD_ATOMS_PER_CENT * BPS) / cnyPerUsdBps;
-  failPayment("UNSUPPORTED_FIAT_CURRENCY", `Unsupported fiat: ${String(fiat)}`);
-}
-
-export function fiatCentsToCreditAtoms(
-  fiat: DB.FiatCurrency,
-  cents: number,
-  cur: SettlementCurrency,
-  s: Pick<CommerceSettings, "pointsPerUsd" | "cnyPerUsdBps">,
-) {
-  const usd = fiatCentsToUsdAtoms(fiat, cents, s.cnyPerUsdBps);
-  return cur === "USD" ? usd : convertUsdToPointsAtoms(usd, s.pointsPerUsd, "floor");
 }
 
 export function convertReferralRewardAtoms(

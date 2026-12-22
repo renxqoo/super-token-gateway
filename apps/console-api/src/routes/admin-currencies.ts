@@ -142,6 +142,13 @@ export function registerAdminCurrencyRoutes(app: Hono<ConsoleEnv>, deps: Console
   app.post("/admin/v1/currencies", requireAdmin, async (c) => {
     const auth = c.get("auth")!;
     const input = await parseJsonBody(c, createCurrencyInputSchema);
+    if (input.minor_digits > input.decimals) {
+      throw new GatewayError(
+        400,
+        "validation_error",
+        "minor_digits must be less than or equal to decimals",
+      );
+    }
     const ip = getClientIp(c);
     let currency: CurrencyView;
     try {
@@ -200,8 +207,10 @@ export function registerAdminCurrencyRoutes(app: Hono<ConsoleEnv>, deps: Console
     const ip = getClientIp(c);
 
     const currency = await deps.db.begin("isolation level read committed", async (tx) => {
-      const [existing] = await tx<{ code: string; kind: "FIAT" | "VIRTUAL"; decimals: number }[]>`
-        SELECT code, kind, decimals
+      const [existing] = await tx<
+        { code: string; kind: "FIAT" | "VIRTUAL"; decimals: number; minor_digits: number }[]
+      >`
+        SELECT code, kind, decimals, minor_digits
         FROM public.currencies
         WHERE code = ${code}
         FOR UPDATE
@@ -216,13 +225,26 @@ export function registerAdminCurrencyRoutes(app: Hono<ConsoleEnv>, deps: Console
           "VIRTUAL currencies cannot enable fiat_payment_enabled",
         );
       }
-      if (input.decimals !== undefined && input.decimals !== Number(existing.decimals)) {
+      const currentDecimals = Number(existing.decimals);
+      const currentMinorDigits = Number(existing.minor_digits);
+      const nextDecimals = input.decimals ?? currentDecimals;
+      const nextMinorDigits = input.minor_digits ?? currentMinorDigits;
+      if (nextMinorDigits > nextDecimals) {
+        throw new GatewayError(
+          400,
+          "validation_error",
+          "minor_digits must be less than or equal to decimals",
+        );
+      }
+      const decimalsChanged = nextDecimals !== currentDecimals;
+      const minorDigitsChanged = nextMinorDigits !== currentMinorDigits;
+      if (decimalsChanged || minorDigitsChanged) {
         const inUse = await isCurrencyInUse(tx, code);
         if (inUse) {
           throw new GatewayError(
             409,
             "currency_in_use",
-            `Cannot modify decimals for referenced currency: ${code}`,
+            `Cannot modify decimals or minor_digits for referenced currency: ${code}`,
           );
         }
       }

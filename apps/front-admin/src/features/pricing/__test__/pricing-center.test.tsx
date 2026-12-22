@@ -1,5 +1,6 @@
 import { adminServer, testSession } from '@/test-utils/admin-server'
 import { renderApp } from '@/test-utils/render-app'
+import { toast } from 'sonner'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { userEvent } from 'vitest/browser'
 import { useAuthStore } from '@/stores/auth-store'
@@ -65,6 +66,7 @@ const MODELS = [
 
 describe('Multimodal Pricing Center, Negative Margin Confirmation, Modifiers & Simulator', () => {
   beforeEach(() => {
+    toast.dismiss()
     adminServer.reset()
     resetCurrencyRegistry()
     useAuthStore.getState().setSession(testSession)
@@ -357,5 +359,318 @@ describe('Multimodal Pricing Center, Negative Margin Confirmation, Modifiers & S
     expect((simReqs[0]?.body as { rated_at: string }).rated_at).toMatch(
       /T02:00:00\+08:00$/
     )
+  })
+
+  it('shows disabled create toast when creating a modifier with enabled set to false', async () => {
+    adminServer.on('POST /pricing/modifiers', ({ body }) => ({
+      status: 201,
+      body: {
+        modifier: {
+          id: '66666666-6666-4666-8666-666666666667',
+          ...(body as Record<string, unknown>),
+          created_at: '2026-12-22T00:00:00.000Z',
+          updated_at: '2026-12-22T00:00:00.000Z',
+        },
+      },
+    }))
+
+    const { screen } = await renderApp('/pricing?tab=modifiers')
+
+    await userEvent.click(screen.getByRole('button', { name: '新建调价规则' }))
+    await userEvent.fill(screen.getByLabelText('规则名称'), '预置停用折扣')
+    await userEvent.click(screen.getByRole('switch', { name: '立即启用' }))
+    await userEvent.click(screen.getByRole('button', { name: '保存调价规则' }))
+
+    const reqs = adminServer.requestsTo('POST /pricing/modifiers')
+    expect(reqs).toHaveLength(1)
+    expect(reqs[0]?.body).toMatchObject({
+      name: '预置停用折扣',
+      enabled: false,
+    })
+    await expect
+      .element(screen.getByText('调价规则已创建（未启用）'))
+      .toBeVisible()
+    expect(screen.getByText('调价规则已创建并生效').query()).toBeNull()
+  })
+
+  it('filters EXACT_RATE_CARD options by matchModel and matchOperation and clears stale selection', async () => {
+    const modelBId = '77777777-7777-4777-8777-777777777778'
+    adminServer.on('GET /models', () => ({
+      body: {
+        items: [
+          ...MODELS,
+          {
+            id: modelBId,
+            public_id: 'gpt-4o',
+            display_name: 'GPT-4o',
+            provider_family: 'openai',
+            capabilities: ['text'],
+            context_window: 128000,
+            max_output_tokens: 16384,
+            enabled: true,
+            created_at: '2026-12-01T00:00:00.000Z',
+          },
+        ],
+      },
+    }))
+    adminServer.on('GET /pricing/versions', () => ({
+      body: {
+        items: [
+          {
+            id: '11111111-1111-4111-8111-111111111101',
+            model_id: MODEL_ID,
+            operation: '*',
+            side: 'CUSTOMER',
+            currency: 'CNY',
+            basis: 'PROVIDER_USAGE',
+            rates: { input_tokens: { numerator: '1000', denominator: '1' } },
+            ceilings: {},
+            pricing_spec: {},
+            version: 2,
+            effective_from: '2026-12-01T00:00:00.000Z',
+            source: 'MANUAL',
+            source_digest: 'a'.repeat(64),
+            created_at: '2026-12-01T00:00:00.000Z',
+          },
+          {
+            id: '11111111-1111-4111-8111-111111111102',
+            model_id: modelBId,
+            operation: '*',
+            side: 'CUSTOMER',
+            currency: 'CNY',
+            basis: 'PROVIDER_USAGE',
+            rates: { input_tokens: { numerator: '2000', denominator: '1' } },
+            ceilings: {},
+            pricing_spec: {},
+            version: 3,
+            effective_from: '2026-12-01T00:00:00.000Z',
+            source: 'MANUAL',
+            source_digest: 'b'.repeat(64),
+            created_at: '2026-12-01T00:00:00.000Z',
+          },
+          {
+            id: '11111111-1111-4111-8111-111111111103',
+            model_id: null,
+            operation: '*',
+            side: 'CUSTOMER',
+            currency: 'CNY',
+            basis: 'PROVIDER_USAGE',
+            rates: { input_tokens: { numerator: '500', denominator: '1' } },
+            ceilings: {},
+            pricing_spec: {},
+            version: 1,
+            effective_from: '2026-12-01T00:00:00.000Z',
+            source: 'MANUAL',
+            source_digest: 'c'.repeat(64),
+            created_at: '2026-12-01T00:00:00.000Z',
+          },
+          {
+            id: '11111111-1111-4111-8111-111111111104',
+            model_id: MODEL_ID,
+            operation: 'images',
+            side: 'CUSTOMER',
+            currency: 'CNY',
+            basis: 'PROVIDER_USAGE',
+            rates: { images: { numerator: '100000000', denominator: '1' } },
+            ceilings: {},
+            pricing_spec: {},
+            version: 4,
+            effective_from: '2026-12-01T00:00:00.000Z',
+            source: 'MANUAL',
+            source_digest: 'd'.repeat(64),
+            created_at: '2026-12-01T00:00:00.000Z',
+          },
+        ],
+      },
+    }))
+
+    const { screen } = await renderApp('/pricing?tab=modifiers')
+
+    await userEvent.click(screen.getByRole('button', { name: '新建调价规则' }))
+    await userEvent.fill(screen.getByLabelText('规则名称'), '指定低谷价卡')
+    await userEvent.click(screen.getByLabelText('调价方式'))
+    await userEvent.click(
+      screen.getByRole('option', { name: '切换指定价卡 (EXACT_RATE_CARD)' })
+    )
+
+    await userEvent.click(screen.getByLabelText('模型'))
+    await userEvent.click(screen.getByRole('option', { name: 'deepseek-chat' }))
+
+    await userEvent.click(
+      screen.getByLabelText('目标价卡版本（rate_card_price_version_id）')
+    )
+    await expect
+      .element(
+        screen.getByRole('option', {
+          name: 'deepseek-chat · * · CUSTOMER · CNY · v2',
+        })
+      )
+      .toBeVisible()
+    await expect
+      .element(
+        screen.getByRole('option', {
+          name: '* · * · CUSTOMER · CNY · v1',
+        })
+      )
+      .toBeVisible()
+    expect(
+      screen
+        .getByRole('option', { name: 'gpt-4o · * · CUSTOMER · CNY · v3' })
+        .query()
+    ).toBeNull()
+    expect(
+      screen
+        .getByRole('option', {
+          name: 'deepseek-chat · images · CUSTOMER · CNY · v4',
+        })
+        .query()
+    ).toBeNull()
+
+    await userEvent.click(
+      screen.getByRole('option', {
+        name: 'deepseek-chat · * · CUSTOMER · CNY · v2',
+      })
+    )
+
+    await userEvent.click(screen.getByLabelText('模型'))
+    await userEvent.click(screen.getByRole('option', { name: 'gpt-4o' }))
+
+    await userEvent.click(screen.getByRole('button', { name: '保存调价规则' }))
+    await expect
+      .element(screen.getByText('请选择切换的目标价卡版本'))
+      .toBeVisible()
+    expect(adminServer.requestsTo('POST /pricing/modifiers')).toHaveLength(0)
+  })
+
+  it('displays live reference margin preview in Simple mode and warns on negative margin', async () => {
+    adminServer.on('GET /pricing/versions', () => ({
+      body: {
+        items: [
+          {
+            id: '22222222-2222-4222-8222-222222222201',
+            model_id: MODEL_ID,
+            operation: '*',
+            side: 'SUPPLIER',
+            currency: 'CNY',
+            basis: 'PROVIDER_USAGE',
+            rates: {
+              input_tokens: { numerator: '2000', denominator: '1' },
+              output_tokens: { numerator: '8000', denominator: '1' },
+            },
+            ceilings: {},
+            pricing_spec: {},
+            version: 1,
+            effective_from: '2026-12-01T00:00:00.000Z',
+            source: 'MANUAL',
+            source_digest: 'e'.repeat(64),
+            created_at: '2026-12-01T00:00:00.000Z',
+          },
+        ],
+      },
+    }))
+
+    const { screen } = await renderApp('/pricing')
+
+    await userEvent.click(screen.getByRole('button', { name: '新建价目版本' }))
+    await userEvent.fill(screen.getByLabelText('输入单价（¥ / 1M）'), '1')
+    await userEvent.fill(screen.getByLabelText('输出单价（¥ / 1M）'), '4')
+
+    await expect
+      .element(
+        screen.getByText('实时参考毛利预览（存在负毛利，低于参考上游成本）')
+      )
+      .toBeVisible()
+    await expect.element(screen.getByText('4:1 综合毛利 -100.0%')).toBeVisible()
+
+    await userEvent.fill(screen.getByLabelText('输入单价（¥ / 1M）'), '4')
+    await userEvent.fill(screen.getByLabelText('输出单价（¥ / 1M）'), '16')
+
+    await expect.element(screen.getByText('4:1 综合毛利 +50.0%')).toBeVisible()
+  })
+
+  it('filters EXACT_PRICE override versions by operation and clears stale priceVersionId when operation changes', async () => {
+    adminServer.on('GET /pricing/versions', () => ({
+      body: {
+        items: [
+          {
+            id: '33333333-3333-4333-8333-333333333301',
+            model_id: MODEL_ID,
+            operation: 'chat',
+            side: 'CUSTOMER',
+            currency: 'CNY',
+            basis: 'PROVIDER_USAGE',
+            rates: { input_tokens: { numerator: '1500', denominator: '1' } },
+            ceilings: {},
+            pricing_spec: {},
+            version: 2,
+            effective_from: '2026-12-01T00:00:00.000Z',
+            source: 'MANUAL',
+            source_digest: 'f'.repeat(64),
+            created_at: '2026-12-01T00:00:00.000Z',
+          },
+          {
+            id: '33333333-3333-4333-8333-333333333302',
+            model_id: MODEL_ID,
+            operation: '*',
+            side: 'CUSTOMER',
+            currency: 'CNY',
+            basis: 'PROVIDER_USAGE',
+            rates: { input_tokens: { numerator: '1800', denominator: '1' } },
+            ceilings: {},
+            pricing_spec: {},
+            version: 1,
+            effective_from: '2026-12-01T00:00:00.000Z',
+            source: 'MANUAL',
+            source_digest: '0'.repeat(64),
+            created_at: '2026-12-01T00:00:00.000Z',
+          },
+        ],
+      },
+    }))
+
+    const { screen } = await renderApp('/pricing?tab=overrides')
+
+    await userEvent.click(screen.getByRole('button', { name: '新建客户覆盖' }))
+    await userEvent.click(screen.getByLabelText('覆盖类型'))
+    await userEvent.click(
+      screen.getByRole('option', { name: '专属价卡 (EXACT_PRICE)' })
+    )
+
+    await userEvent.click(screen.getByLabelText('适用操作'))
+    await userEvent.click(
+      screen.getByRole('option', { name: '文本对话 (chat)' })
+    )
+
+    await userEvent.click(screen.getByLabelText('专属客户价卡（CUSTOMER 侧）'))
+    await expect
+      .element(
+        screen.getByRole('option', {
+          name: 'deepseek-chat · chat · CNY · v2',
+        })
+      )
+      .toBeVisible()
+    await expect
+      .element(
+        screen.getByRole('option', {
+          name: 'deepseek-chat · * · CNY · v1',
+        })
+      )
+      .toBeVisible()
+    await userEvent.click(
+      screen.getByRole('option', {
+        name: 'deepseek-chat · chat · CNY · v2',
+      })
+    )
+
+    await userEvent.click(screen.getByLabelText('适用操作'))
+    await userEvent.click(
+      screen.getByRole('option', { name: '图片生成 (images)' })
+    )
+
+    await userEvent.click(screen.getByRole('button', { name: '保存覆盖' }))
+    await expect
+      .element(screen.getByText('请选择专属客户价卡版本'))
+      .toBeVisible()
+    expect(adminServer.requestsTo('POST /pricing/overrides')).toHaveLength(0)
   })
 })

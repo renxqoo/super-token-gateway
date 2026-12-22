@@ -66,9 +66,7 @@ export function SmtpSettingsSection({
             />
           </div>
           <div className='flex items-center justify-between rounded-md border px-3 py-2'>
-            <Label htmlFor='st-smtp-secure'>
-              启用 TLS / SSL（smtp_secure）
-            </Label>
+            <Label htmlFor='st-smtp-secure'>启用 TLS / SSL 加密连接</Label>
             <Switch
               id='st-smtp-secure'
               checked={smtpSecure}
@@ -78,7 +76,7 @@ export function SmtpSettingsSection({
         </div>
         <div className='grid gap-4 sm:grid-cols-2 lg:grid-cols-3'>
           <div className='grid gap-1.5'>
-            <Label htmlFor='st-smtp-host'>SMTP 主机（smtp_host）</Label>
+            <Label htmlFor='st-smtp-host'>SMTP 主机</Label>
             <Input
               id='st-smtp-host'
               value={smtpHost}
@@ -87,7 +85,7 @@ export function SmtpSettingsSection({
             />
           </div>
           <div className='grid gap-1.5'>
-            <Label htmlFor='st-smtp-port'>SMTP 端口（smtp_port）</Label>
+            <Label htmlFor='st-smtp-port'>SMTP 端口</Label>
             <Input
               id='st-smtp-port'
               type='number'
@@ -97,7 +95,7 @@ export function SmtpSettingsSection({
             />
           </div>
           <div className='grid gap-1.5'>
-            <Label htmlFor='st-smtp-from'>发件人地址（smtp_from）</Label>
+            <Label htmlFor='st-smtp-from'>发件人地址</Label>
             <Input
               id='st-smtp-from'
               value={smtpFrom}
@@ -106,7 +104,7 @@ export function SmtpSettingsSection({
             />
           </div>
           <div className='grid gap-1.5'>
-            <Label htmlFor='st-smtp-user'>SMTP 用户名（smtp_user）</Label>
+            <Label htmlFor='st-smtp-user'>SMTP 用户名</Label>
             <Input
               id='st-smtp-user'
               value={smtpUser}
@@ -114,9 +112,7 @@ export function SmtpSettingsSection({
             />
           </div>
           <div className='grid gap-1.5 sm:col-span-2'>
-            <Label htmlFor='st-smtp-pass'>
-              SMTP 密码（smtp_pass，留空保持不变）
-            </Label>
+            <Label htmlFor='st-smtp-pass'>SMTP 密码（留空保持不变）</Label>
             <Input
               id='st-smtp-pass'
               type='password'

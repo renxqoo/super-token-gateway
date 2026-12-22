@@ -157,6 +157,96 @@ test("static validators reject malformed cards, non-monotonic tiers, invalid tim
   ).toThrow("differ");
 });
 
+test("symptom: EXACT_RATE_CARD modifiers reject cross-model, unscoped wildcard model, and cross-operation rate cards while allowing matched or wildcard rate cards", () => {
+  const baseCard = {
+    id: "rc-1",
+    side: "CUSTOMER" as const,
+    currency: "USD",
+    basis: "PROVIDER_USAGE" as const,
+    rates: { input_tokens: R("1") },
+    ceilings: { input_tokens: "1000" },
+  };
+  const makeExactModifier = (
+    match: Parameters<typeof validatePriceModifier>[0]["match"],
+    cardOverrides: Partial<{ model: string; operation: "chat" | "images" | "*" }> = {},
+  ) => ({
+    id: "exact-mod",
+    layer: "COMMERCIAL" as const,
+    kind: "EXACT_RATE_CARD" as const,
+    stacking: "EXCLUSIVE" as const,
+    priority: 1,
+    enabled: true,
+    match,
+    rate_card: {
+      ...baseCard,
+      ...cardOverrides,
+    },
+  });
+
+  expect(() =>
+    validatePriceModifier(makeExactModifier({ model: "model-a" }, { model: "model-b" })),
+  ).toThrow("match.model");
+
+  expect(() =>
+    validatePriceModifier(makeExactModifier({ model: "*" }, { model: "model-b" })),
+  ).toThrow("match.model");
+
+  expect(() => validatePriceModifier(makeExactModifier({}, { model: "model-b" }))).toThrow(
+    "match.model",
+  );
+
+  expect(() =>
+    validatePriceModifier(
+      makeExactModifier(
+        { model: "model-a", operation: "chat" },
+        { model: "model-a", operation: "images" },
+      ),
+    ),
+  ).toThrow("match.operation");
+
+  expect(() =>
+    validatePriceModifier(
+      makeExactModifier(
+        { model: "model-a", operation: "*" },
+        { model: "model-a", operation: "images" },
+      ),
+    ),
+  ).toThrow("match.operation");
+
+  expect(() =>
+    validatePriceModifier(
+      makeExactModifier({ model: "model-a" }, { model: "model-a", operation: "images" }),
+    ),
+  ).toThrow("match.operation");
+
+  expect(() =>
+    validatePriceModifier(makeExactModifier({ model: "model-a" }, { model: "model-a" })),
+  ).not.toThrow();
+
+  expect(() =>
+    validatePriceModifier(
+      makeExactModifier({ model: "model-a" }, { model: "model-a", operation: "*" }),
+    ),
+  ).not.toThrow();
+
+  expect(() =>
+    validatePriceModifier(
+      makeExactModifier(
+        { model: "model-a", operation: "chat" },
+        { model: "model-a", operation: "chat" },
+      ),
+    ),
+  ).not.toThrow();
+
+  expect(() =>
+    validatePriceModifier(makeExactModifier({ model: "model-a" }, { model: "*" })),
+  ).not.toThrow();
+
+  expect(() =>
+    validatePriceModifier(makeExactModifier({ model: "model-a", operation: "chat" })),
+  ).not.toThrow();
+});
+
 test("an unavailable exact override shadows lower priority discounts", () => {
   const baseRates = { input_tokens: R("10"), output_tokens: R("30") };
   const overrides = [

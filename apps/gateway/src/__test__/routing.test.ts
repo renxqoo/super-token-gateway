@@ -551,9 +551,10 @@ describe("GatewayRouter strategies and OpenRouter extensions", () => {
       configEpoch: 1,
       settings: {
         defaultSettlementCurrency: "USD",
-        pointsPerUsd: 1_000n,
         globalMinBalanceUsdAtoms: 0n,
+        globalMinBalanceCnyAtoms: null,
         globalMinBalancePointsAtoms: 0n,
+        reservationOutputCapTokens: null,
       },
       modelsByPublicId: new Map([[model.publicId, model]]),
       modelsById: new Map([[model.id, model]]),

@@ -123,14 +123,15 @@ describe("fastUuidV7 and NIL_UUID", () => {
 });
 
 describe("migration manifest and checksum verification", () => {
-  test("contains 0001 baseline and 0002 business parity migrations matching SCHEMA_VERSION and verified SHA-256", async () => {
-    expect(SCHEMA_VERSION).toBe(2026122201);
-    expect(MIGRATION_MANIFEST.migrations).toHaveLength(2);
+  test("contains 0001 baseline, 0002 business parity, and 0003 api key revocation migrations matching SCHEMA_VERSION and verified SHA-256", async () => {
+    expect(SCHEMA_VERSION).toBe(2026122301);
+    expect(MIGRATION_MANIFEST.migrations).toHaveLength(3);
     expect(MIGRATION_MANIFEST.migrations[0]?.version).toBe(2026122110);
     expect(MIGRATION_MANIFEST.migrations[1]?.version).toBe(2026122201);
+    expect(MIGRATION_MANIFEST.migrations[2]?.version).toBe(2026122301);
 
     const verified = await verifyMigrationChecksums();
-    expect(verified).toHaveLength(2);
+    expect(verified).toHaveLength(3);
     const paths: string[] = [];
     for (const entry of verified) {
       expect(entry.files).toHaveLength(1);
@@ -142,6 +143,7 @@ describe("migration manifest and checksum verification", () => {
     expect(paths).toEqual([
       "./migrations/0001_v6_baseline.sql",
       "./migrations/0002_v6_business_parity.sql",
+      "./migrations/0003_v6_api_key_revocation.sql",
     ]);
 
     const sqlFiles = await Array.fromAsync(
@@ -158,20 +160,17 @@ describe("migration manifest and checksum verification", () => {
 });
 
 describe("44-table Drizzle schema parity and explicit exports", () => {
-  test("exports exact 44 user tables matching 0001 + 0002 SQL tables and columns", async () => {
+  test("exports exact 44 user tables matching 0001 + 0002 + 0003 SQL tables and columns", async () => {
     const drizzleTables = Object.values(userTables);
     expect(drizzleTables).toHaveLength(44);
 
     const drizzleNames: string[] = drizzleTables.map((table) => getTableName(table)).sort();
     expect(drizzleNames).toEqual(EXPECTED_USER_TABLES);
 
-    const baselineSql = await Bun.file(
-      new URL("../migrations/0001_v6_baseline.sql", import.meta.url),
-    ).text();
-    const paritySql = await Bun.file(
-      new URL("../migrations/0002_v6_business_parity.sql", import.meta.url),
-    ).text();
-    const combinedSql = `${baselineSql}\n${paritySql}`;
+    const verified = await verifyMigrationChecksums();
+    const combinedSql = verified
+      .flatMap((entry) => entry.files.map((file) => file.source))
+      .join("\n");
     const droppedTables = new Set(
       [...combinedSql.matchAll(/DROP TABLE (?:IF EXISTS )?public\.(\w+)\s*;/g)].map(
         (match) => match[1]!,

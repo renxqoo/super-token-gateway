@@ -1,3 +1,4 @@
+import { timingSafeEqual } from "node:crypto";
 import { grantCredit } from "@gateway/billing";
 import {
   atomsSchema,
@@ -51,9 +52,18 @@ const quickstartBootstrapExtendedSchema = quickstartBootstrapInputSchema
 
 type QuickstartStatusRow = {
   has_super_admin: boolean;
+  has_active_super_admin: boolean;
   has_channel: boolean;
   has_model: boolean;
 };
+
+function matchesBootstrapToken(provided: string | undefined, expected: string): boolean {
+  if (!provided) return false;
+  const providedBuf = Buffer.from(provided, "utf8");
+  const expectedBuf = Buffer.from(expected, "utf8");
+  if (providedBuf.length !== expectedBuf.length) return false;
+  return timingSafeEqual(providedBuf, expectedBuf);
+}
 
 type RawChannelRow = Omit<ChannelView, "routing_policy"> & {
   routing_policy: ChannelView["routing_policy"] | string;
@@ -63,20 +73,24 @@ export function registerAdminQuickstartRoutes(app: Hono<ConsoleEnv>, deps: Conso
   app.get("/admin/v1/quickstart/status", async (c) => {
     const [row] = await deps.db<QuickstartStatusRow[]>`
       SELECT
+        EXISTS (SELECT 1 FROM public.users WHERE role = 'SUPER_ADMIN') AS has_super_admin,
         EXISTS (
           SELECT 1 FROM public.users WHERE role = 'SUPER_ADMIN' AND disabled = false
-        ) AS has_super_admin,
+        ) AS has_active_super_admin,
         EXISTS (SELECT 1 FROM public.channels WHERE enabled = true) AS has_channel,
         EXISTS (SELECT 1 FROM public.models WHERE enabled = true) AS has_model
     `;
     const hasSuperAdmin = row?.has_super_admin === true;
+    const hasActiveSuperAdmin = row?.has_active_super_admin === true;
     const hasChannel = row?.has_channel === true;
     const hasModel = row?.has_model === true;
     return c.json({
       initialized: hasSuperAdmin && hasChannel && hasModel,
       has_super_admin: hasSuperAdmin,
+      has_active_super_admin: hasActiveSuperAdmin,
       has_channel: hasChannel,
       has_model: hasModel,
+      requires_bootstrap_token: Boolean(deps.config.adminBootstrapToken),
     });
   });
 
@@ -106,6 +120,7 @@ export function registerAdminQuickstartRoutes(app: Hono<ConsoleEnv>, deps: Conso
       cookieHeader: c.req.header("cookie"),
     });
     const passwordHash = input.admin_password ? await hashPassword(input.admin_password) : null;
+    const providedBootstrapToken = c.req.header("x-admin-bootstrap-token")?.trim();
     const ip = getClientIp(c);
     const userAgent = c.req.header("user-agent")?.slice(0, 512) ?? null;
 
@@ -121,12 +136,19 @@ export function registerAdminQuickstartRoutes(app: Hono<ConsoleEnv>, deps: Conso
       let organizationId: string;
       let newAdminCookie: string | null = null;
 
-      const validatedDefaultCurrency = input.default_settlement_currency
-        ? await assertSettlementCurrencyEnabled(tx, input.default_settlement_currency)
-        : undefined;
       const decimalsMap = await loadCurrencyDecimalsMap(tx);
 
       if (!hasSuperAdmin) {
+        if (
+          deps.config.adminBootstrapToken &&
+          !matchesBootstrapToken(providedBootstrapToken, deps.config.adminBootstrapToken)
+        ) {
+          throw new GatewayError(
+            403,
+            "invalid_bootstrap_token",
+            "Invalid or missing admin bootstrap token",
+          );
+        }
         if (!input.admin_email || !passwordHash) {
           throw new GatewayError(
             400,
@@ -134,6 +156,9 @@ export function registerAdminQuickstartRoutes(app: Hono<ConsoleEnv>, deps: Conso
             "admin_email and admin_password are required for initial bootstrap",
           );
         }
+        const validatedDefaultCurrency = input.default_settlement_currency
+          ? await assertSettlementCurrencyEnabled(tx, input.default_settlement_currency)
+          : undefined;
         const adminName = input.admin_name ?? input.admin_email.split("@")[0] ?? "Admin";
         const [createdUser] = await tx<AuthUserView[]>`
           INSERT INTO public.users (email, email_verified, password_hash, name, role)
@@ -182,17 +207,6 @@ export function registerAdminQuickstartRoutes(app: Hono<ConsoleEnv>, deps: Conso
           throw new GatewayError(sessionCheck.status, sessionCheck.code, sessionCheck.message);
         }
         actorUser = sessionCheck.auth.user;
-        if (validatedDefaultCurrency) {
-          await tx`
-            INSERT INTO public.platform_settings (key, value, updated_at)
-            VALUES (
-              'default_settlement_currency',
-              ${tx.json(validatedDefaultCurrency)},
-              now()
-            )
-            ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()
-          `;
-        }
         const [personalOrg] = await tx<{ id: string }[]>`
           SELECT o.id
           FROM public.organizations o
@@ -204,7 +218,7 @@ export function registerAdminQuickstartRoutes(app: Hono<ConsoleEnv>, deps: Conso
         if (personalOrg) {
           organizationId = personalOrg.id;
         } else {
-          const currency = validatedDefaultCurrency ?? (await readDefaultSettlementCurrency(tx));
+          const currency = await readDefaultSettlementCurrency(tx);
           const created = await createOrgWithWalletInTx(tx, {
             ownerUserId: actorUser.id,
             name: `${actorUser.name || "Admin"}'s Workspace`,

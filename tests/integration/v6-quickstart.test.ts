@@ -1,11 +1,6 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { createHmac, createSign, generateKeyPairSync } from "node:crypto";
-import {
-  auditBillingConservation,
-  createRedisQuotaGuard,
-  drainUsageDailyRollups,
-  type QuotaGuard,
-} from "@gateway/billing";
+import { createRedisQuotaGuard, drainUsageDailyRollups, type QuotaGuard } from "@gateway/billing";
 import { publicInferencePaths } from "@gateway/contracts";
 import type { SQL } from "bun";
 import { Hono } from "hono";
@@ -20,7 +15,7 @@ import {
   type GatewayInstance,
 } from "../../apps/gateway/src/index.ts";
 import { createMockApp } from "../../apps/mock-providers/src/app.ts";
-import { assertChannelJsonbCrud } from "./v6-subdomain-r2-cases.ts";
+import { assertChannelJsonbCrud, assertQuickstartConservation } from "./v6-subdomain-r2-cases.ts";
 import { startIsolatedPgRedis, waitFor } from "./v6-test-infra.ts";
 
 const ENCRYPTION_KEYS_RAW = "v1:fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
@@ -235,6 +230,8 @@ describe("Dimension A2, E1, E3: 60s Quickstart, Pricing Sync, Payment Webhooks, 
     expect(await preStatusRes.json()).toEqual({
       initialized: false,
       has_super_admin: false,
+      has_active_super_admin: false,
+      requires_bootstrap_token: false,
       has_channel: false,
       has_model: false,
     });
@@ -280,6 +277,8 @@ describe("Dimension A2, E1, E3: 60s Quickstart, Pricing Sync, Payment Webhooks, 
     expect(await postStatusRes.json()).toEqual({
       initialized: true,
       has_super_admin: true,
+      has_active_super_admin: true,
+      requires_bootstrap_token: false,
       has_channel: true,
       has_model: true,
     });
@@ -776,25 +775,16 @@ describe("Dimension A2, E1, E3: 60s Quickstart, Pricing Sync, Payment Webhooks, 
     const auditActions = ((await auditRes.json()) as { items: { action: string }[] }).items.map(
       (entry) => entry.action,
     );
-    expect(auditActions).toContain("quickstart.bootstrap");
-    expect(auditActions).toContain("pricing.sync_apply");
-    expect(auditActions).toContain("billing.charge_refund");
-    expect(auditActions).toContain("wallet.admin_adjust");
-    expect(auditActions).toContain("redeem_code.create");
+    expect(auditActions).toEqual(
+      expect.arrayContaining([
+        "quickstart.bootstrap",
+        "pricing.sync_apply",
+        "billing.charge_refund",
+        "wallet.admin_adjust",
+        "redeem_code.create",
+      ]),
+    );
 
-    const conservation = await auditBillingConservation(db, quotaGuard);
-    expect(conservation.violations).toEqual([]);
-    expect(conservation.ok).toBe(true);
-    expect(conservation.i1CashDriftAtoms).toBe(0n);
-    expect(conservation.i2GrantDriftAtoms).toBe(0n);
-    expect(conservation.i3SubscriptionDriftAtoms).toBe(0n);
-    expect(conservation.i4ChargeDriftAtoms).toBe(0n);
-    expect(conservation.i4RefundDriftAtoms).toBe(0n);
-    expect(conservation.i4DuplicateRequestIds).toBe(0);
-    expect(conservation.i5BoundsViolations).toBe(0);
-    expect(conservation.i6RedisDriftAtoms).toBe(0n);
-    expect(conservation.i6RedisReservedAtoms).toBe(0n);
-    expect(conservation.i6RedisHoldsCount).toBe(0);
-    expect(conservation.i6KeySpendDriftAtoms).toBe(0n);
+    await assertQuickstartConservation(db, quotaGuard);
   });
 });

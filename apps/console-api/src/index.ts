@@ -21,8 +21,10 @@ export {
   type StoredOAuthState,
 } from "./oauth.ts";
 export { isAllowedPlaygroundPath } from "./routes/client-playground.ts";
+export { RateLimitExceededError } from "./http.ts";
 export {
   clearHostOnlyCookie,
+  createAuthRateLimiter,
   createCsrfMiddleware,
   evaluateCsrfRequest,
   formatHostOnlyCookie,
@@ -34,6 +36,10 @@ export {
   maskSecret,
   readCookieValue,
   verifyPassword,
+  type AuthRateLimitDecision,
+  type AuthRateLimiter,
+  type AuthRateLimiterInput,
+  type AuthRateLimiterOptions,
   type CsrfCheckResult,
   type GatewayInvalidator,
 } from "./security.ts";

@@ -108,7 +108,7 @@
 
 ### 5.2 纯 TS Provider 预设与上游探针（`packages/providers`）
 
-- 保持 **50+ 内置纯 TS Provider 预设**（覆盖全球前沿、中国前沿、推理云、AWS Bedrock SigV4、GCP Vertex OAuth、Azure OpenAI 等）；
+- 保持 **28 个内置纯 TS Provider 预设（含 `openai_compatible` 通用预设）**（覆盖全球前沿、中国前沿、推理云、AWS Bedrock SigV4、GCP Vertex OAuth、Azure OpenAI 等）；
 - 在 `packages/providers` 内补齐两个纯 TS 工具模块（供 `console-api` 与 `worker` 共享，全程经过 `packages/runtime` SSRF 防护与解密密钥环）：
   1. **上游模型发现器（`discoverChannelModels`）**：调用上游 `GET /v1/models`（按预设适配路径与认证方案），自动归一化模型 ID、上下文窗口与能力标签，支撑后台“一键发现并批量上架”；
   2. **上游余额探针（`fetchProviderBalance`）**：内置主流支持余额 API 的上游适配器（如 DeepSeek `/user/balance`、OpenRouter `/api/v1/credits`、Moonshot、SiliconFlow、OneAPI/NewAPI 兼容格式等），返回原币种余额与查询时间并写入 `channels.upstream_balance_snapshot`；不支持余额查询的官方后付费渠道（如原生 AWS/Vertex）返回明确 `unsupported` 状态而非报错。

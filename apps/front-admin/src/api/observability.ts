@@ -146,13 +146,14 @@ export type ResolveAsyncTaskResult = {
   grant_refund_atoms?: string
 }
 
-export type ApiKeySpendWindow = 'DAILY' | 'MONTHLY' | 'LIFETIME' | 'TOTAL'
+export type ApiKeySpendWindow = 'DAILY' | 'MONTHLY' | 'LIFETIME'
 
 export type AdminApiKey = {
   id: string
   organization_id: string
   organization_name: string | null
   organization_slug: string | null
+  organization_currency?: string | null
   created_by_user_id: string | null
   member_user_id: string | null
   name: string
@@ -167,6 +168,7 @@ export type AdminApiKey = {
   current_spend_atoms?: string
   current_spend_window_key?: string | null
   enabled: boolean
+  revoked_at?: string | null
   expires_at: string | null
   last_used_at: string | null
   created_at: string
@@ -305,7 +307,14 @@ export const observabilityApi = {
     q?: string
     enabled?: 'true' | 'false'
     limit?: number
-  }) => http.get<{ items: AdminApiKey[] }>('/api-keys', query),
+    before_created_at?: string
+    before_id?: string
+  }) =>
+    http.get<{
+      items: AdminApiKey[]
+      next_cursor?: KeysetCursor | null
+      total?: number
+    }>('/api-keys', query),
   updateApiKey: (keyId: string, body: AdminUpdateApiKeyInput) =>
     http.patch<{ api_key: AdminApiKey }>(`/api-keys/${segment(keyId)}`, body),
   revokeApiKey: (keyId: string) =>
@@ -318,11 +327,14 @@ export const observabilityApi = {
     rule_code?: UsageMonitorRuleCode
     severity?: UsageMonitorSeverity
     limit?: number
+    before_created_at?: string
+    before_id?: string
   }) =>
-    http.get<{ items: AdminUsageMonitorFinding[] }>(
-      '/usage-monitor/findings',
-      query
-    ),
+    http.get<{
+      items: AdminUsageMonitorFinding[]
+      next_cursor?: KeysetCursor | null
+      total?: number
+    }>('/usage-monitor/findings', query),
   updateUsageMonitorFinding: (
     findingId: string,
     body: { status: 'ACKNOWLEDGED' | 'RESOLVED' }

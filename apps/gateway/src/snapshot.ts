@@ -96,9 +96,10 @@ export type CatalogModelRoute = {
 
 export type PlatformSettings = {
   readonly defaultSettlementCurrency: SettlementCurrency;
-  readonly pointsPerUsd: bigint;
   readonly globalMinBalanceUsdAtoms: bigint;
+  readonly globalMinBalanceCnyAtoms: bigint | null;
   readonly globalMinBalancePointsAtoms: bigint;
+  readonly reservationOutputCapTokens: number | null;
 };
 
 export type OrgRoutingPreference = {
@@ -278,6 +279,40 @@ function parseBigIntSetting(raw: unknown, fallback: bigint, min = 0n): bigint {
   return fallback;
 }
 
+function parseOptionalBigIntSetting(raw: unknown, min = 0n): bigint | null {
+  if (raw === null || raw === undefined) return null;
+  const val = typeof raw === "string" ? raw.trim() : raw;
+  if (typeof val === "bigint") return val >= min ? val : null;
+  if (typeof val === "number" && Number.isSafeInteger(val)) {
+    const out = BigInt(val);
+    return out >= min ? out : null;
+  }
+  if (typeof val === "string" && /^-?\d+$/.test(val)) {
+    const out = BigInt(val);
+    return out >= min ? out : null;
+  }
+  return null;
+}
+
+function parseOptionalBoundedIntSetting(raw: unknown, min: number, max: number): number | null {
+  if (raw === null || raw === undefined) return null;
+  let parsed: number | null = null;
+  if (typeof raw === "number" && Number.isSafeInteger(raw)) {
+    parsed = raw;
+  } else if (typeof raw === "bigint") {
+    const num = Number(raw);
+    if (Number.isSafeInteger(num) && BigInt(num) === raw) parsed = num;
+  } else if (typeof raw === "string") {
+    const trimmed = raw.trim();
+    if (/^-?\d+$/.test(trimmed)) {
+      const num = Number(trimmed);
+      if (Number.isSafeInteger(num)) parsed = num;
+    }
+  }
+  if (parsed === null || parsed < min || parsed > max) return null;
+  return parsed;
+}
+
 const VALID_OPERATIONS = new Set<string>(ALL_OPERATIONS);
 
 function parseOperations(raw: string[] | null | undefined): Operation[] {
@@ -399,9 +434,10 @@ export async function loadGatewaySnapshot(
       FROM public.platform_settings
       WHERE key IN (
         'default_settlement_currency',
-        'points_per_usd',
         'global_min_balance_usd_atoms',
-        'global_min_balance_points_atoms'
+        'global_min_balance_cny_atoms',
+        'global_min_balance_points_atoms',
+        'reservation_output_cap_tokens'
       )
     `,
   ]);
@@ -413,16 +449,24 @@ export async function loadGatewaySnapshot(
   const settings: PlatformSettings = {
     defaultSettlementCurrency:
       typeof rawCurrency === "string" && rawCurrency.length > 0 ? rawCurrency : "USD",
-    pointsPerUsd: parseBigIntSetting(settingsMap.get("points_per_usd"), 1_000n, 1n),
     globalMinBalanceUsdAtoms: parseBigIntSetting(
       settingsMap.get("global_min_balance_usd_atoms"),
       0n,
+      0n,
+    ),
+    globalMinBalanceCnyAtoms: parseOptionalBigIntSetting(
+      settingsMap.get("global_min_balance_cny_atoms"),
       0n,
     ),
     globalMinBalancePointsAtoms: parseBigIntSetting(
       settingsMap.get("global_min_balance_points_atoms"),
       0n,
       0n,
+    ),
+    reservationOutputCapTokens: parseOptionalBoundedIntSetting(
+      settingsMap.get("reservation_output_cap_tokens"),
+      64,
+      1_000_000,
     ),
   };
 
@@ -636,9 +680,10 @@ export function createSnapshotStore(options: SnapshotStoreOptions): SnapshotStor
     configEpoch: 0,
     settings: {
       defaultSettlementCurrency: "USD",
-      pointsPerUsd: 1_000n,
       globalMinBalanceUsdAtoms: 0n,
+      globalMinBalanceCnyAtoms: null,
       globalMinBalancePointsAtoms: 0n,
+      reservationOutputCapTokens: null,
     },
     modelsByPublicId: new Map(),
     modelsById: new Map(),

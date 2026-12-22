@@ -277,6 +277,7 @@ export const apiKeys = pgTable(
     spendLimitAtoms: bigint("spend_limit_atoms", { mode: "bigint" }),
     spendLimitWindow: text("spend_limit_window").$type<ApiKeySpendWindow>(),
     enabled: boolean("enabled").notNull().default(true),
+    revokedAt: pgTimestamptz("revoked_at"),
     expiresAt: pgTimestamptz("expires_at"),
     lastUsedAt: pgTimestamptz("last_used_at"),
     createdAt: pgTimestamptz("created_at")

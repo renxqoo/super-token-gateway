@@ -12,6 +12,7 @@ import { createModerationWebhookClient, createPiiGuard } from "@gateway/provider
 import { createTransport, Lifecycle, VertexTokens } from "@gateway/runtime";
 import type { SQL } from "bun";
 import { Hono } from "hono";
+import { createApiKeyUsageTracker } from "./api-key-usage-tracker.ts";
 import { registerAsyncTaskRoutes } from "./async-tasks.ts";
 import { createApiKeyCache } from "./auth.ts";
 import type { GatewayConfig } from "./config.ts";
@@ -37,6 +38,7 @@ export type GatewayInstance = {
   readonly deps: GatewayDeps;
   start(): Promise<void>;
   flushRequestLogs(): Promise<void>;
+  flushApiKeyUsage(): Promise<void>;
   close(): Promise<void>;
 };
 
@@ -66,6 +68,7 @@ export function createGatewayApp(options: CreateGatewayAppOptions): GatewayInsta
   const nowMs = options.nowMs ?? (() => Date.now());
   const router = options.router ?? new GatewayRouter({ now: nowMs });
   const apiKeyCache = createApiKeyCache(db, config.apiKeyCacheTtlMs);
+  const apiKeyUsageTracker = createApiKeyUsageTracker(db, { nowMs });
   const snapshotStore = createSnapshotStore({
     db,
     keyring: config.encryptionKeyring,
@@ -105,6 +108,7 @@ export function createGatewayApp(options: CreateGatewayAppOptions): GatewayInsta
     settlementBatcher,
     snapshotStore,
     apiKeyCache,
+    apiKeyUsageTracker,
     router,
     metrics,
     transport,
@@ -227,6 +231,7 @@ export function createGatewayApp(options: CreateGatewayAppOptions): GatewayInsta
     async start() {
       closed = false;
       requestLogWriter.start();
+      apiKeyUsageTracker.start();
       await snapshotStore.start();
       const logHeartbeatError = (error: unknown) => {
         console.error(
@@ -248,6 +253,9 @@ export function createGatewayApp(options: CreateGatewayAppOptions): GatewayInsta
     async flushRequestLogs() {
       await requestLogWriter.flush();
     },
+    async flushApiKeyUsage() {
+      await apiKeyUsageTracker.flush();
+    },
     async close() {
       if (closed) return;
       closed = true;
@@ -258,6 +266,7 @@ export function createGatewayApp(options: CreateGatewayAppOptions): GatewayInsta
       await lifecycle.drain(5_000, 15_000);
       await settlementBatcher.drain();
       await requestLogWriter.close();
+      await apiKeyUsageTracker.close();
       await snapshotStore.close();
       moderationWebhook?.close();
       transport.close();

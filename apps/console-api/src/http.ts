@@ -11,6 +11,17 @@ import type { ConsoleEnv } from "./deps.ts";
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export const TS_ISO_FMT = 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"';
+export const TS_ISO_US_FMT = 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"';
+
+export class RateLimitExceededError extends GatewayError {
+  readonly retryAfterSec: number;
+
+  constructor(message: string, retryAfterSec: number) {
+    super(429, "rate_limit_exceeded", message);
+    this.name = "RateLimitExceededError";
+    this.retryAfterSec = Math.max(1, Math.ceil(retryAfterSec));
+  }
+}
 
 export function tsIsoExpr(column: string, alias?: string): string {
   return `to_char(${column} AT TIME ZONE 'UTC', '${TS_ISO_FMT}') AS ${alias ?? column}`;
@@ -62,6 +73,12 @@ export function errorJson(
 }
 
 export function handleConsoleError(c: Context, error: unknown): Response {
+  if (error instanceof RateLimitExceededError) {
+    c.header("Retry-After", String(error.retryAfterSec));
+    return errorJson(c, error.status, error.code, error.message, {
+      retry_after_sec: error.retryAfterSec,
+    });
+  }
   if (error instanceof GatewayError) {
     return errorJson(c, error.status, error.code, error.message);
   }

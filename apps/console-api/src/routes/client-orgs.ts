@@ -407,10 +407,10 @@ export function registerClientOrgRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDeps
         }
       }
       const memberKeys = await tx<{ key_hash: string }[]>`
-        SELECT key_hash
-        FROM public.api_keys
+        UPDATE public.api_keys
+        SET enabled = false, revoked_at = COALESCE(revoked_at, now())
         WHERE organization_id = ${orgId}::uuid AND member_user_id = ${targetUserId}::uuid
-        FOR UPDATE
+        RETURNING key_hash
       `;
       const revokedAlloc = await revokeActiveMemberAllocationInTx(tx, {
         organizationId: orgId,

@@ -15,7 +15,14 @@ import {
   type ConsoleDeps,
   type ConsoleEnv,
 } from "../deps.ts";
-import { getClientIp, parseJsonBody, requireUuid, TS_ISO_FMT, writeAuditLog } from "../http.ts";
+import {
+  getClientIp,
+  parseJsonBody,
+  RateLimitExceededError,
+  requireUuid,
+  TS_ISO_FMT,
+  writeAuditLog,
+} from "../http.ts";
 import { registerOAuthRoutes } from "../oauth.ts";
 import { registerAccountSecurityRoutes } from "./auth-account.ts";
 import { registerClientPasswordResetRoutes } from "./client-password-reset.ts";
@@ -160,6 +167,20 @@ export function registerClientAuthRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDep
 
   app.post("/api/v1/auth/login", async (c) => {
     const input = await parseJsonBody(c, emailLoginInputSchema);
+    const ip = getClientIp(c);
+    const rateLimitIp = ip ?? "unknown";
+    const decision = await deps.authRateLimiter.checkAndConsumeAttempt({
+      scope: "client",
+      ip: rateLimitIp,
+      email: input.email,
+    });
+    if (!decision.allowed) {
+      throw new RateLimitExceededError(
+        "Too many login attempts; please try again later",
+        decision.retryAfterSec,
+      );
+    }
+
     const [row] = await deps.db<UserAuthRow[]>`
       SELECT
         id,
@@ -177,11 +198,26 @@ export function registerClientAuthRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDep
     const hashToVerify = row?.password_hash ?? (await getDummyPasswordHash());
     const valid = await verifyPassword(input.password, hashToVerify);
     if (!row || !row.password_hash || !valid) {
+      await deps.authRateLimiter.recordFailure({
+        scope: "client",
+        ip: rateLimitIp,
+        email: input.email,
+      });
       throw new GatewayError(401, "invalid_credentials", "Invalid email or password");
     }
     if (row.disabled) {
+      await deps.authRateLimiter.recordFailure({
+        scope: "client",
+        ip: rateLimitIp,
+        email: input.email,
+      });
       throw new GatewayError(403, "account_disabled", "User account is disabled");
     }
+    await deps.authRateLimiter.recordSuccess({
+      scope: "client",
+      ip: rateLimitIp,
+      email: input.email,
+    });
     await revokePriorSessionCookie({
       sql: deps.db,
       config: deps.config,
@@ -193,7 +229,7 @@ export function registerClientAuthRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDep
       config: deps.config,
       userId: row.id,
       audience: "client",
-      ip: getClientIp(c),
+      ip,
       userAgent: c.req.header("user-agent")?.slice(0, 512) ?? null,
     });
     appendSetCookie(c, sessionResult.cookieHeader);

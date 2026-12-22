@@ -455,7 +455,10 @@ async function sendBestEffortUpstreamCancel(
 }
 
 export function registerAsyncTaskRoutes(app: Hono, deps: GatewayDeps): void {
-  const { db, config, apiKeyCache, quotaGuard } = deps;
+  const { db, config, apiKeyCache, apiKeyUsageTracker, quotaGuard, nowMs } = deps;
+  const onApiKeyAuthenticated = (apiKeyId: string, tsMs: number) => {
+    apiKeyUsageTracker.touch(apiKeyId, tsMs);
+  };
   const videosPath = publicInferencePaths.videos;
 
   app.get(videosPath, async (c) => {
@@ -468,6 +471,8 @@ export function registerAsyncTaskRoutes(app: Hono, deps: GatewayDeps): void {
         apiKeyCache,
         quotaGuard,
         checkRevocationNow: true,
+        onApiKeyAuthenticated,
+        nowMs,
       });
       const rawStatus = c.req.query("status")?.trim();
       const statusFilter = rawStatus ? (rawStatus.toUpperCase() as AsyncTaskStatus) : null;
@@ -539,6 +544,8 @@ export function registerAsyncTaskRoutes(app: Hono, deps: GatewayDeps): void {
         apiKeyCache,
         quotaGuard,
         checkRevocationNow: true,
+        onApiKeyAuthenticated,
+        nowMs,
       });
       const taskUuid = parseAsyncTaskUuid(c.req.param("taskId"));
       if (!taskUuid) {
@@ -627,6 +634,8 @@ export function registerAsyncTaskRoutes(app: Hono, deps: GatewayDeps): void {
         apiKeyCache,
         quotaGuard,
         checkRevocationNow: true,
+        onApiKeyAuthenticated,
+        nowMs,
       });
       const taskUuid = parseAsyncTaskUuid(c.req.param("taskId"));
       if (!taskUuid) {

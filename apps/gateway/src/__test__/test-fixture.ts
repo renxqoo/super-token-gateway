@@ -13,6 +13,7 @@ import {
 import { createTransport, Lifecycle, verifier, VertexTokens } from "@gateway/runtime";
 import { compileRatingPlan, DEFAULT_CURRENCY_DECIMALS } from "@gateway/kernel";
 import type { SQL } from "bun";
+import { createApiKeyUsageTracker } from "../api-key-usage-tracker.ts";
 import type { ApiKeyCache, AuthenticatedApiKey } from "../auth.ts";
 import { loadGatewayConfig } from "../config.ts";
 import type { GatewayDeps } from "../inference/types.ts";
@@ -192,9 +193,10 @@ export function makeGatewayUnitFixture(opts: {
     configEpoch: 1,
     settings: {
       defaultSettlementCurrency: "USD",
-      pointsPerUsd: 1_000n,
       globalMinBalanceUsdAtoms: 0n,
+      globalMinBalanceCnyAtoms: null,
       globalMinBalancePointsAtoms: 0n,
+      reservationOutputCapTokens: null,
     },
     modelsByPublicId: new Map([[model.publicId, model]]),
     modelsById: new Map([[model.id, model]]),
@@ -301,6 +303,7 @@ export function makeGatewayUnitFixture(opts: {
     mode: "off",
     metrics,
   });
+  const apiKeyUsageTracker = createApiKeyUsageTracker(db, { nowMs });
   const subsidyTracker = createSubsidyBudgetTracker(nowMs);
 
   const deps: GatewayDeps = {
@@ -309,6 +312,7 @@ export function makeGatewayUnitFixture(opts: {
     settlementBatcher: opts.batcher ?? defaultBatcher,
     snapshotStore,
     apiKeyCache,
+    apiKeyUsageTracker,
     router: new GatewayRouter(),
     metrics,
     transport,

@@ -24,6 +24,10 @@ export const createCurrencyInputSchema = z
         message: "VIRTUAL currencies cannot enable fiat_payment_enabled",
       });
     }
+  })
+  .refine((v) => v.minor_digits <= v.decimals, {
+    message: "minor_digits must be less than or equal to decimals",
+    path: ["minor_digits"],
   });
 
 export type CreateCurrencyInput = z.infer<typeof createCurrencyInputSchema>;
@@ -40,7 +44,14 @@ export const updateCurrencyInputSchema = z
   .strict()
   .refine((input) => Object.keys(input).length > 0, {
     message: "At least one currency field must be provided",
-  });
+  })
+  .refine(
+    (v) => v.minor_digits === undefined || v.decimals === undefined || v.minor_digits <= v.decimals,
+    {
+      message: "minor_digits must be less than or equal to decimals",
+      path: ["minor_digits"],
+    },
+  );
 
 export type UpdateCurrencyInput = z.infer<typeof updateCurrencyInputSchema>;
 

@@ -497,7 +497,7 @@ async function resolveOAuthAccountTx(
       await tx`DELETE FROM public.sessions WHERE user_id = ${byEmail.id}::uuid`;
       const revokedKeys = await tx<{ key_hash: string }[]>`
         UPDATE public.api_keys
-        SET enabled = false
+        SET enabled = false, revoked_at = COALESCE(revoked_at, now())
         WHERE created_by_user_id = ${byEmail.id}::uuid
           OR organization_id IN (
             SELECT o.id

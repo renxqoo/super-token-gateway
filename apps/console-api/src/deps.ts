@@ -8,7 +8,7 @@ import {
 import { GatewayError, type AuthSessionResponse, type AuthUserView } from "@gateway/contracts";
 type AuthSessionInfo = AuthSessionResponse["session"];
 import { createDbPool, fastUuidV7, type OrganizationKind } from "@gateway/db";
-import { isCurrencyCode, type SettlementCurrency } from "@gateway/kernel";
+import { convertAtomsWithFx, isCurrencyCode, type SettlementCurrency } from "@gateway/kernel";
 import {
   createAlipayAdapter,
   createEpayAdapter,
@@ -22,7 +22,12 @@ import type { SQL } from "bun";
 import type { ConsoleConfig } from "./config.ts";
 import { parsePlatformSettingValue } from "./http.ts";
 import { createOAuthStateStore, type OAuthFetchFn, type OAuthStateStore } from "./oauth.ts";
-import { createGatewayInvalidator, type GatewayInvalidator } from "./security.ts";
+import {
+  createAuthRateLimiter,
+  createGatewayInvalidator,
+  type AuthRateLimiter,
+  type GatewayInvalidator,
+} from "./security.ts";
 
 export type AuthContext = {
   readonly user: AuthUserView;
@@ -78,6 +83,7 @@ export type ConsoleDeps = {
   readonly quotaGuard: QuotaGuard;
   readonly ownsQuotaGuard: boolean;
   readonly invalidator: GatewayInvalidator;
+  readonly authRateLimiter: AuthRateLimiter;
   readonly payments: PaymentsService;
   readonly oauthStateStore: OAuthStateStore;
   readonly oauthFetch?: OAuthFetchFn | undefined;
@@ -90,6 +96,7 @@ export type CreateConsoleDepsOptions = {
   readonly config: ConsoleConfig;
   readonly db?: SQL | undefined;
   readonly quotaGuard?: QuotaGuard | undefined;
+  readonly authRateLimiter?: AuthRateLimiter | undefined;
   readonly paymentAdapters?:
     Readonly<Partial<Record<"stripe" | "alipay" | "wechat" | "epay", PaymentAdapter>>> | undefined;
   readonly oauthFetch?: OAuthFetchFn | undefined;
@@ -113,6 +120,12 @@ export function createConsoleDeps(options: CreateConsoleDepsOptions): ConsoleDep
     redisUrl: config.redisUrl,
     redisKeyPrefix: config.redisKeyPrefix,
   });
+  const authRateLimiter =
+    options.authRateLimiter ??
+    createAuthRateLimiter({
+      redisUrl: config.redisUrl,
+      redisKeyPrefix: config.redisKeyPrefix,
+    });
 
   const adapters: Partial<Record<"stripe" | "alipay" | "wechat" | "epay", PaymentAdapter>> = {
     ...(config.payments.stripe ? { stripe: createStripeAdapter(config.payments.stripe) } : {}),
@@ -135,6 +148,7 @@ export function createConsoleDeps(options: CreateConsoleDepsOptions): ConsoleDep
     quotaGuard,
     ownsQuotaGuard,
     invalidator,
+    authRateLimiter,
     payments,
     oauthStateStore,
     oauthFetch: options.oauthFetch,
@@ -220,6 +234,90 @@ function parsePositiveAtomsSetting(val: unknown): bigint {
   return 0n;
 }
 
+function parseNonNegativeAtomsSetting(val: unknown): bigint {
+  if (typeof val === "number" && Number.isInteger(val) && val >= 0) return BigInt(val);
+  if (typeof val === "string" && /^(0|[1-9][0-9]*)$/.test(val.trim())) return BigInt(val.trim());
+  return 0n;
+}
+
+async function resolveDefaultMinBalanceAtoms(
+  tx: SQL,
+  settlementCurrency: SettlementCurrency,
+): Promise<string> {
+  const rows = await tx<{ key: string; value: unknown }[]>`
+    SELECT key, value
+    FROM public.platform_settings
+    WHERE key IN ('default_min_balance_atoms', 'default_settlement_currency')
+  `;
+  const byKey = new Map(rows.map((r) => [r.key, parsePlatformSettingValue(r.value)]));
+  const baseMinAtoms = parseNonNegativeAtomsSetting(byKey.get("default_min_balance_atoms"));
+  if (baseMinAtoms <= 0n) return "0";
+
+  const rawDefaultCur = byKey.get("default_settlement_currency");
+  const candidateCur =
+    typeof rawDefaultCur === "string" ? rawDefaultCur.trim().toUpperCase() : "USD";
+  const defaultSettlementCurrency = isCurrencyCode(candidateCur) ? candidateCur : "USD";
+  if (settlementCurrency === defaultSettlementCurrency) {
+    return baseMinAtoms.toString();
+  }
+
+  const currencyRows = await tx<{ code: string; decimals: number }[]>`
+    SELECT code, decimals
+    FROM public.currencies
+    WHERE code IN (${defaultSettlementCurrency}, ${settlementCurrency})
+  `;
+  const decimalsByCode = new Map(currencyRows.map((r) => [r.code, Number(r.decimals)]));
+  const baseDecimals = decimalsByCode.get(defaultSettlementCurrency);
+  const quoteDecimals = decimalsByCode.get(settlementCurrency);
+  if (baseDecimals === undefined || quoteDecimals === undefined) return "0";
+
+  const [directFx] = await tx<{ rate_numerator: string; rate_denominator: string }[]>`
+    SELECT rate_numerator::text, rate_denominator::text
+    FROM public.fx_rate_versions
+    WHERE base_currency = ${defaultSettlementCurrency}
+      AND quote_currency = ${settlementCurrency}
+      AND cancelled_at IS NULL
+      AND effective_from <= now()
+      AND (effective_to IS NULL OR effective_to > now())
+    ORDER BY effective_from DESC, created_at DESC
+    LIMIT 1
+  `;
+  if (directFx) {
+    return convertAtomsWithFx({
+      atoms: baseMinAtoms,
+      rateNumerator: BigInt(directFx.rate_numerator),
+      rateDenominator: BigInt(directFx.rate_denominator),
+      baseDecimals,
+      quoteDecimals,
+      rounding: "floor",
+    }).toString();
+  }
+
+  const [inverseFx] = await tx<{ rate_numerator: string; rate_denominator: string }[]>`
+    SELECT rate_numerator::text, rate_denominator::text
+    FROM public.fx_rate_versions
+    WHERE base_currency = ${settlementCurrency}
+      AND quote_currency = ${defaultSettlementCurrency}
+      AND cancelled_at IS NULL
+      AND effective_from <= now()
+      AND (effective_to IS NULL OR effective_to > now())
+    ORDER BY effective_from DESC, created_at DESC
+    LIMIT 1
+  `;
+  if (inverseFx) {
+    return convertAtomsWithFx({
+      atoms: baseMinAtoms,
+      rateNumerator: BigInt(inverseFx.rate_denominator),
+      rateDenominator: BigInt(inverseFx.rate_numerator),
+      baseDecimals,
+      quoteDecimals,
+      rounding: "floor",
+    }).toString();
+  }
+
+  return "0";
+}
+
 export async function readSignupBonusAtoms(
   sql: SQL,
   currency: SettlementCurrency,
@@ -271,6 +369,10 @@ export async function createOrgWithWalletInTx(
   },
 ): Promise<{ readonly id: string; readonly slug: string; readonly referralCode: string }> {
   const settlementCurrency = await assertSettlementCurrencyEnabled(tx, input.settlementCurrency);
+  const resolvedMinBalanceAtoms =
+    input.minBalanceAtoms !== undefined
+      ? input.minBalanceAtoms
+      : await resolveDefaultMinBalanceAtoms(tx, settlementCurrency);
   const id = fastUuidV7();
   const slug = input.slug ?? generateOrganizationSlug(input.name);
   const referralCode = generateReferralCode();
@@ -288,7 +390,7 @@ export async function createOrgWithWalletInTx(
       ${referralCode},
       ${input.referredByOrgId ?? null}::uuid,
       ${input.customerGroupId ?? null},
-      ${input.minBalanceAtoms ?? "0"}::bigint,
+      ${resolvedMinBalanceAtoms}::bigint,
       ${input.maxConcurrency ?? 50}
     )
   `;

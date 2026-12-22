@@ -3,7 +3,7 @@ import type { SessionAudience } from "@gateway/db";
 import type { Hono, MiddlewareHandler } from "hono";
 import { z } from "zod";
 import type { ConsoleDeps, ConsoleEnv } from "../deps.ts";
-import { parseJsonBody, requireUuid, TS_ISO_FMT } from "../http.ts";
+import { getClientIp, parseJsonBody, requireUuid, TS_ISO_FMT, writeAuditLog } from "../http.ts";
 import {
   appendSetCookie,
   clearHostOnlyCookie,
@@ -66,6 +66,7 @@ export function registerAccountSecurityRoutes(
       nextPasswordHash = await hashPassword(input.new_password);
     }
 
+    const ip = getClientIp(c);
     const outcome = await deps.db.begin("isolation level read committed", async (tx) => {
       const sets: string[] = [];
       const params: unknown[] = [];
@@ -103,6 +104,24 @@ export function registerAccountSecurityRoutes(
         `;
         revokedOtherSessions = deleted.length;
       }
+
+      const updatedFields: string[] = [];
+      if (input.name !== undefined) updatedFields.push("name");
+      if (nextPasswordHash !== undefined) updatedFields.push("password");
+
+      await writeAuditLog(tx, {
+        actorUserId: auth.user.id,
+        action: nextPasswordHash !== undefined ? "auth.password_change" : "auth.profile_update",
+        targetType: "user",
+        targetId: auth.user.id,
+        payload: {
+          audience,
+          password_updated: nextPasswordHash !== undefined,
+          revoked_other_sessions: revokedOtherSessions,
+          updated_fields: updatedFields,
+        },
+        ip,
+      });
       return { user, revokedOtherSessions };
     });
 
@@ -136,16 +155,32 @@ export function registerAccountSecurityRoutes(
   app.delete(`${prefix}/auth/sessions/:sessionId`, requireAuth, async (c) => {
     const auth = c.get("auth")!;
     const sessionId = requireUuid(c.req.param("sessionId"), "sessionId");
-    const deleted = await deps.db<{ id: string }[]>`
-      DELETE FROM public.sessions
-      WHERE id = ${sessionId}::uuid
-        AND user_id = ${auth.user.id}::uuid
-      RETURNING id
-    `;
-    if (deleted.length === 0) {
-      throw new GatewayError(404, "session_not_found", "Session not found");
-    }
-    if (sessionId === auth.session.id) {
+    const ip = getClientIp(c);
+    const selfRevoke = sessionId === auth.session.id;
+    await deps.db.begin("isolation level read committed", async (tx) => {
+      const deleted = await tx<{ id: string }[]>`
+        DELETE FROM public.sessions
+        WHERE id = ${sessionId}::uuid
+          AND user_id = ${auth.user.id}::uuid
+        RETURNING id
+      `;
+      if (deleted.length === 0) {
+        throw new GatewayError(404, "session_not_found", "Session not found");
+      }
+      await writeAuditLog(tx, {
+        actorUserId: auth.user.id,
+        action: "auth.session_revoke",
+        targetType: "session",
+        targetId: sessionId,
+        payload: {
+          audience,
+          session_id: sessionId,
+          self_revoke: selfRevoke,
+        },
+        ip,
+      });
+    });
+    if (selfRevoke) {
       const cookieName = getSessionCookieName(audience, deps.config.insecureLocalDev);
       appendSetCookie(c, clearHostOnlyCookie(cookieName, deps.config.insecureLocalDev));
     }

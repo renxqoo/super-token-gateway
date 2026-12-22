@@ -130,7 +130,9 @@ describe('Currencies & FX Management UI', () => {
       },
     ]
 
-    adminServer.on('GET /currencies', () => ({ body: { items: BASE_CURRENCIES } }))
+    adminServer.on('GET /currencies', () => ({
+      body: { items: BASE_CURRENCIES },
+    }))
     adminServer.on('GET /fx-rates', () => ({ body: { items: fxItems } }))
     adminServer.on('POST /fx-rates', ({ body }) => {
       const payload = body as {
@@ -161,9 +163,7 @@ describe('Currencies & FX Management UI', () => {
 
     await expect.element(screen.getByText('1 USD = 7.2 CNY')).toBeVisible()
     await userEvent.click(screen.getByRole('button', { name: '新建汇率版本' }))
-    await expect
-      .element(screen.getByText(/29 \/ 4/))
-      .toBeVisible()
+    await expect.element(screen.getByText(/29 \/ 4/)).toBeVisible()
     await userEvent.click(screen.getByRole('button', { name: '发布汇率版本' }))
 
     const createReqs = adminServer.requestsTo('POST /fx-rates')
@@ -185,5 +185,67 @@ describe('Currencies & FX Management UI', () => {
     const cancelReqs = adminServer.requestsTo(`POST /fx-rates/${fxId}/cancel`)
     expect(cancelReqs).toHaveLength(1)
     expect(cancelReqs[0]?.body).toEqual({ reason: '切换新季度牌价' })
+  })
+
+  it('omits unchanged decimals and minor_digits on PATCH and blocks minor_digits exceeding decimals client-side', async () => {
+    const items = BASE_CURRENCIES.map((item) => ({ ...item }))
+    adminServer.on('GET /currencies', () => ({ body: { items } }))
+    adminServer.on('PATCH /currencies/CNY', ({ body }) => {
+      const patch = body as { name?: string; symbol?: string }
+      const target = items.find((item) => item.code === 'CNY')
+      if (target) {
+        if (patch.name !== undefined) target.name = patch.name
+        if (patch.symbol !== undefined) target.symbol = patch.symbol
+      }
+      return { body: { currency: target } }
+    })
+
+    const { screen } = await renderApp('/currencies')
+
+    await expect.element(screen.getByText('Chinese Yuan')).toBeVisible()
+    await userEvent.click(screen.getByRole('button', { name: '编辑币种 CNY' }))
+    await expect
+      .element(
+        screen.getByText(
+          /已被钱包、订单、发票或定价引用的币种不可修改原子精度（decimals）与最小显示位数（minor_digits）/
+        )
+      )
+      .toBeVisible()
+
+    await userEvent.fill(screen.getByLabelText('币种名称'), '人民币')
+    await userEvent.fill(screen.getByLabelText('货币符号'), 'CN¥')
+    await userEvent.click(screen.getByRole('button', { name: '保存币种' }))
+
+    await expect.element(screen.getByText('人民币')).toBeVisible()
+    const patchReqs = adminServer.requestsTo('PATCH /currencies/CNY')
+    expect(patchReqs).toHaveLength(1)
+    const patchBody = patchReqs[0]?.body as Record<string, unknown>
+    expect(patchBody).toEqual({
+      name: '人民币',
+      symbol: 'CN¥',
+      settlement_enabled: true,
+      fiat_payment_enabled: true,
+    })
+    expect(Object.hasOwn(patchBody, 'decimals')).toBe(false)
+    expect(Object.hasOwn(patchBody, 'minor_digits')).toBe(false)
+
+    await userEvent.click(screen.getByRole('button', { name: '新增币种' }))
+    await userEvent.fill(screen.getByLabelText('币种代码（code）'), 'JPY')
+    await userEvent.fill(screen.getByLabelText('币种名称'), 'Japanese Yen')
+    await userEvent.fill(screen.getByLabelText('货币符号'), '¥')
+    await userEvent.fill(
+      screen.getByLabelText('原子精度（decimals，0–9）'),
+      '1'
+    )
+    await userEvent.fill(
+      screen.getByLabelText('法币最小位（minor_digits，0–4）'),
+      '2'
+    )
+    await userEvent.click(screen.getByRole('button', { name: '保存币种' }))
+
+    await expect
+      .element(screen.getByText('最小显示位数不可大于原子精度'))
+      .toBeVisible()
+    expect(adminServer.requestsTo('POST /currencies')).toHaveLength(0)
   })
 })

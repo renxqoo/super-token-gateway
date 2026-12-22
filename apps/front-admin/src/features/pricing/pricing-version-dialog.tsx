@@ -44,6 +44,7 @@ import {
   type PricingEditorMode,
 } from './pricing-formula-helpers'
 import { PricingNegativeMarginAlert } from './pricing-negative-margin-alert'
+import { PricingSimpleMarginPreview } from './pricing-simple-margin-preview'
 import {
   PricingVersionImageFields,
   PricingVersionMediaFields,
@@ -711,6 +712,30 @@ export function PricingVersionDialog({
               />
             </div>
           </div>
+
+          {editorMode === 'simple' &&
+            side === 'CUSTOMER' &&
+            modality === 'text' &&
+            existingVersions &&
+            existingVersions.length > 0 && (
+              <PricingSimpleMarginPreview
+                existingVersions={existingVersions}
+                modelId={modelId}
+                operation={operation}
+                currency={currency}
+                customerInputRaw={
+                  cliffEnabled
+                    ? (cliffRows[0]?.input ?? '')
+                    : textFields.textInput
+                }
+                customerOutputRaw={
+                  cliffEnabled
+                    ? (cliffRows[0]?.output ?? '')
+                    : textFields.textOutput
+                }
+                registry={registry}
+              />
+            )}
 
           <DialogFooter className='shrink-0 border-t bg-background px-6 py-3'>
             <Button type='button' variant='outline' onClick={onClose}>

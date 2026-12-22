@@ -51,12 +51,13 @@ export function SubscriptionsTab() {
   const orgValid = !trimmedOrg || uuidSchema.safeParse(trimmedOrg).success
 
   const subsQuery = useQuery({
-    queryKey: ['admin-subscriptions', statusFilter, orgValid ? trimmedOrg : ''],
+    queryKey: ['admin-subscriptions', statusFilter, trimmedOrg],
+    enabled: orgValid,
     queryFn: () =>
       billingApi.listSubscriptions({
         limit: 100,
         ...(statusFilter !== 'all' ? { status: statusFilter } : {}),
-        ...(orgValid && trimmedOrg ? { organization_id: trimmedOrg } : {}),
+        ...(trimmedOrg ? { organization_id: trimmedOrg } : {}),
       }),
   })
 
@@ -109,96 +110,105 @@ export function SubscriptionsTab() {
         )}
       </div>
 
-      <QueryContent query={subsQuery}>
-        {({ items }) =>
-          items.length === 0 ? (
-            <div className='rounded-lg border border-dashed p-8 text-center text-sm text-muted-foreground'>
-              暂无匹配的租户订阅记录。
-            </div>
-          ) : (
-            <div className='overflow-x-auto rounded-md border'>
-              <Table>
-                <TableHeader>
-                  <TableRow>
-                    <TableHead>组织</TableHead>
-                    <TableHead>套餐</TableHead>
-                    <TableHead>剩余 / 周期额度</TableHead>
-                    <TableHead>状态</TableHead>
-                    <TableHead>账期结束 / 下次重置</TableHead>
-                    <TableHead className='text-right'>操作</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {items.map((sub) => {
-                    const active =
-                      sub.status === 'ACTIVE' || sub.status === 'PAST_DUE'
-                    return (
-                      <TableRow key={sub.id}>
-                        <TableCell className='space-y-0.5 text-xs'>
-                          <div className='font-medium'>
-                            {sub.organization_name}
-                          </div>
-                          <CopyableText value={sub.organization_id} />
-                        </TableCell>
-                        <TableCell className='text-xs'>
-                          <div className='font-medium'>{sub.plan_name}</div>
-                          <div className='font-mono text-muted-foreground'>
-                            {sub.plan_code}
-                          </div>
-                        </TableCell>
-                        <TableCell className='font-mono text-xs'>
-                          <Amount
-                            atoms={sub.remaining_atoms}
-                            currency={sub.currency}
-                            registry={registry}
-                          />{' '}
-                          /{' '}
-                          <Amount
-                            atoms={sub.allowance_atoms}
-                            currency={sub.currency}
-                            registry={registry}
-                          />
-                        </TableCell>
-                        <TableCell>
-                          <Badge
-                            variant={
-                              sub.status === 'ACTIVE' ? 'secondary' : 'outline'
-                            }
-                          >
-                            {sub.status}
-                          </Badge>
-                        </TableCell>
-                        <TableCell className='text-xs text-muted-foreground'>
-                          <div>到期：{formatDateTime(sub.period_end)}</div>
-                          <div>
-                            重置：{formatDateTime(sub.next_allowance_reset_at)}
-                          </div>
-                        </TableCell>
-                        <TableCell className='text-right'>
-                          {active ? (
-                            <Button
-                              type='button'
-                              size='sm'
-                              variant='destructive'
-                              onClick={() => setCancelling(sub)}
+      {!orgValid ? (
+        <div className='rounded-lg border border-dashed p-8 text-center text-sm text-destructive'>
+          请修正无效的组织 UUID 筛选条件后再查询租户订阅。
+        </div>
+      ) : (
+        <QueryContent query={subsQuery}>
+          {({ items }) =>
+            items.length === 0 ? (
+              <div className='rounded-lg border border-dashed p-8 text-center text-sm text-muted-foreground'>
+                暂无匹配的租户订阅记录。
+              </div>
+            ) : (
+              <div className='overflow-x-auto rounded-md border'>
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead>组织</TableHead>
+                      <TableHead>套餐</TableHead>
+                      <TableHead>剩余 / 周期额度</TableHead>
+                      <TableHead>状态</TableHead>
+                      <TableHead>账期结束 / 下次重置</TableHead>
+                      <TableHead className='text-right'>操作</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {items.map((sub) => {
+                      const active =
+                        sub.status === 'ACTIVE' || sub.status === 'PAST_DUE'
+                      return (
+                        <TableRow key={sub.id}>
+                          <TableCell className='space-y-0.5 text-xs'>
+                            <div className='font-medium'>
+                              {sub.organization_name}
+                            </div>
+                            <CopyableText value={sub.organization_id} />
+                          </TableCell>
+                          <TableCell className='text-xs'>
+                            <div className='font-medium'>{sub.plan_name}</div>
+                            <div className='font-mono text-muted-foreground'>
+                              {sub.plan_code}
+                            </div>
+                          </TableCell>
+                          <TableCell className='font-mono text-xs'>
+                            <Amount
+                              atoms={sub.remaining_atoms}
+                              currency={sub.currency}
+                              registry={registry}
+                            />{' '}
+                            /{' '}
+                            <Amount
+                              atoms={sub.allowance_atoms}
+                              currency={sub.currency}
+                              registry={registry}
+                            />
+                          </TableCell>
+                          <TableCell>
+                            <Badge
+                              variant={
+                                sub.status === 'ACTIVE'
+                                  ? 'secondary'
+                                  : 'outline'
+                              }
                             >
-                              <Ban className='size-3.5' /> 强制取消
-                            </Button>
-                          ) : (
-                            <span className='text-xs text-muted-foreground'>
-                              —
-                            </span>
-                          )}
-                        </TableCell>
-                      </TableRow>
-                    )
-                  })}
-                </TableBody>
-              </Table>
-            </div>
-          )
-        }
-      </QueryContent>
+                              {sub.status}
+                            </Badge>
+                          </TableCell>
+                          <TableCell className='text-xs text-muted-foreground'>
+                            <div>到期：{formatDateTime(sub.period_end)}</div>
+                            <div>
+                              重置：
+                              {formatDateTime(sub.next_allowance_reset_at)}
+                            </div>
+                          </TableCell>
+                          <TableCell className='text-right'>
+                            {active ? (
+                              <Button
+                                type='button'
+                                size='sm'
+                                variant='destructive'
+                                onClick={() => setCancelling(sub)}
+                              >
+                                <Ban className='size-3.5' /> 强制取消
+                              </Button>
+                            ) : (
+                              <span className='text-xs text-muted-foreground'>
+                                —
+                              </span>
+                            )}
+                          </TableCell>
+                        </TableRow>
+                      )
+                    })}
+                  </TableBody>
+                </Table>
+              </div>
+            )
+          }
+        </QueryContent>
+      )}
 
       <ConfirmDialog
         open={Boolean(cancelling)}

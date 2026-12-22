@@ -302,15 +302,16 @@ export function OrdersTab() {
       'admin-orders',
       statusFilter,
       providerFilter,
-      orgValid ? trimmedOrg : '',
+      trimmedOrg,
       currentCursor,
     ],
+    enabled: orgValid,
     queryFn: () =>
       billingApi.listOrders({
         limit: 50,
         ...(statusFilter !== 'all' ? { status: statusFilter } : {}),
         ...(providerFilter !== 'all' ? { provider: providerFilter } : {}),
-        ...(orgValid && trimmedOrg ? { organization_id: trimmedOrg } : {}),
+        ...(trimmedOrg ? { organization_id: trimmedOrg } : {}),
         ...(currentCursor
           ? {
               before_created_at: currentCursor.before_created_at,
@@ -458,180 +459,190 @@ export function OrdersTab() {
           )}
         </div>
 
-        <QueryContent query={ordersQuery}>
-          {({ items, next_cursor }) => (
-            <div className='space-y-3'>
-              {items.length === 0 ? (
-                <div className='rounded-md border border-dashed p-8 text-center text-sm text-muted-foreground'>
-                  暂无匹配的支付订单。
-                </div>
-              ) : (
-                <div className='overflow-x-auto rounded-md border'>
-                  <Table>
-                    <TableHeader>
-                      <TableRow>
-                        <TableHead>订单 ID / 组织</TableHead>
-                        <TableHead>类型 / 渠道</TableHead>
-                        <TableHead>法币金额 / 已退</TableHead>
-                        <TableHead>入账额度</TableHead>
-                        <TableHead>状态</TableHead>
-                        <TableHead>时间</TableHead>
-                        <TableHead className='text-right'>操作</TableHead>
-                      </TableRow>
-                    </TableHeader>
-                    <TableBody>
-                      {items.map((order) => {
-                        const refundable =
-                          (order.status === 'PAID' ||
-                            order.status === 'PARTIALLY_REFUNDED') &&
-                          order.fiat_amount_cents > order.refunded_fiat_cents
-                        return (
-                          <TableRow key={order.id}>
-                            <TableCell className='space-y-1'>
-                              <CopyableText value={order.id} />
-                              <div className='text-xs text-muted-foreground'>
-                                组织：
-                                <CopyableText value={order.organization_id} />
-                              </div>
-                            </TableCell>
-                            <TableCell className='space-y-1'>
-                              <StatusBadge
-                                domain='paymentOrderKind'
-                                value={order.kind}
-                              />
-                              <div>
-                                <Badge
-                                  variant='outline'
-                                  className='font-mono text-[11px]'
-                                >
-                                  {order.provider}
-                                </Badge>
-                              </div>
-                            </TableCell>
-                            <TableCell className='text-sm tabular-nums'>
-                              <div className='font-medium'>
-                                {formatFiatCents(
-                                  order.fiat_amount_cents,
-                                  order.fiat_currency,
-                                  registry
-                                )}
-                              </div>
-                              {order.refunded_fiat_cents > 0 && (
+        {!orgValid ? (
+          <div className='rounded-md border border-dashed p-8 text-center text-sm text-destructive'>
+            请修正无效的组织 UUID 筛选条件后再查询支付订单。
+          </div>
+        ) : (
+          <QueryContent query={ordersQuery}>
+            {({ items, next_cursor }) => (
+              <div className='space-y-3'>
+                {items.length === 0 ? (
+                  <div className='rounded-md border border-dashed p-8 text-center text-sm text-muted-foreground'>
+                    暂无匹配的支付订单。
+                  </div>
+                ) : (
+                  <div className='overflow-x-auto rounded-md border'>
+                    <Table>
+                      <TableHeader>
+                        <TableRow>
+                          <TableHead>订单 ID / 组织</TableHead>
+                          <TableHead>类型 / 渠道</TableHead>
+                          <TableHead>法币金额 / 已退</TableHead>
+                          <TableHead>入账额度</TableHead>
+                          <TableHead>状态</TableHead>
+                          <TableHead>时间</TableHead>
+                          <TableHead className='text-right'>操作</TableHead>
+                        </TableRow>
+                      </TableHeader>
+                      <TableBody>
+                        {items.map((order) => {
+                          const refundable =
+                            (order.status === 'PAID' ||
+                              order.status === 'PARTIALLY_REFUNDED') &&
+                            order.fiat_amount_cents > order.refunded_fiat_cents
+                          return (
+                            <TableRow key={order.id}>
+                              <TableCell className='space-y-1'>
+                                <CopyableText value={order.id} />
                                 <div className='text-xs text-muted-foreground'>
-                                  已退{' '}
+                                  组织：
+                                  <CopyableText value={order.organization_id} />
+                                </div>
+                              </TableCell>
+                              <TableCell className='space-y-1'>
+                                <StatusBadge
+                                  domain='paymentOrderKind'
+                                  value={order.kind}
+                                />
+                                <div>
+                                  <Badge
+                                    variant='outline'
+                                    className='font-mono text-[11px]'
+                                  >
+                                    {order.provider}
+                                  </Badge>
+                                </div>
+                              </TableCell>
+                              <TableCell className='text-sm tabular-nums'>
+                                <div className='font-medium'>
                                   {formatFiatCents(
-                                    order.refunded_fiat_cents,
+                                    order.fiat_amount_cents,
                                     order.fiat_currency,
                                     registry
                                   )}
                                 </div>
-                              )}
-                            </TableCell>
-                            <TableCell className='text-sm'>
-                              <Amount
-                                atoms={order.credit_atoms}
-                                currency={order.credit_currency}
-                                registry={registry}
-                              />
-                              {BigInt(order.bonus_atoms) > 0n && (
-                                <div className='text-xs text-muted-foreground'>
-                                  赠金 +
-                                  {formatCurrencyAtoms(
-                                    order.bonus_atoms,
-                                    order.credit_currency,
-                                    { registry }
-                                  )}
-                                </div>
-                              )}
-                            </TableCell>
-                            <TableCell>
-                              <StatusBadge
-                                domain='paymentOrder'
-                                value={order.status}
-                              />
-                            </TableCell>
-                            <TableCell className='text-xs text-muted-foreground'>
-                              <div>
-                                创建：{formatDateTime(order.created_at)}
-                              </div>
-                              {order.paid_at && (
-                                <div>支付：{formatDateTime(order.paid_at)}</div>
-                              )}
-                            </TableCell>
-                            <TableCell className='text-right'>
-                              <div className='inline-flex flex-wrap justify-end gap-1'>
-                                {(order.refunded_fiat_cents > 0 ||
-                                  order.status === 'REFUNDED' ||
-                                  order.status === 'PARTIALLY_REFUNDED' ||
-                                  order.status === 'CHARGEBACK') && (
-                                  <Button
-                                    type='button'
-                                    size='sm'
-                                    variant='ghost'
-                                    onClick={() => setRefundHistoryOrder(order)}
-                                  >
-                                    <History className='size-3.5' /> 退款流水
-                                  </Button>
+                                {order.refunded_fiat_cents > 0 && (
+                                  <div className='text-xs text-muted-foreground'>
+                                    已退{' '}
+                                    {formatFiatCents(
+                                      order.refunded_fiat_cents,
+                                      order.fiat_currency,
+                                      registry
+                                    )}
+                                  </div>
                                 )}
-                                {refundable ? (
-                                  <Button
-                                    type='button'
-                                    size='sm'
-                                    variant='outline'
-                                    onClick={() => {
-                                      setRefundDialogNonce((prev) => prev + 1)
-                                      setRefundOrderTarget(order)
-                                    }}
-                                  >
-                                    <RotateCcw className='size-3.5' /> 退款 /
-                                    拒付
-                                  </Button>
-                                ) : order.refunded_fiat_cents === 0 ? (
-                                  <span className='text-xs text-muted-foreground'>
-                                    —
-                                  </span>
-                                ) : null}
-                              </div>
-                            </TableCell>
-                          </TableRow>
-                        )
-                      })}
-                    </TableBody>
-                  </Table>
-                </div>
-              )}
+                              </TableCell>
+                              <TableCell className='text-sm'>
+                                <Amount
+                                  atoms={order.credit_atoms}
+                                  currency={order.credit_currency}
+                                  registry={registry}
+                                />
+                                {BigInt(order.bonus_atoms) > 0n && (
+                                  <div className='text-xs text-muted-foreground'>
+                                    赠金 +
+                                    {formatCurrencyAtoms(
+                                      order.bonus_atoms,
+                                      order.credit_currency,
+                                      { registry }
+                                    )}
+                                  </div>
+                                )}
+                              </TableCell>
+                              <TableCell>
+                                <StatusBadge
+                                  domain='paymentOrder'
+                                  value={order.status}
+                                />
+                              </TableCell>
+                              <TableCell className='text-xs text-muted-foreground'>
+                                <div>
+                                  创建：{formatDateTime(order.created_at)}
+                                </div>
+                                {order.paid_at && (
+                                  <div>
+                                    支付：{formatDateTime(order.paid_at)}
+                                  </div>
+                                )}
+                              </TableCell>
+                              <TableCell className='text-right'>
+                                <div className='inline-flex flex-wrap justify-end gap-1'>
+                                  {(order.refunded_fiat_cents > 0 ||
+                                    order.status === 'REFUNDED' ||
+                                    order.status === 'PARTIALLY_REFUNDED' ||
+                                    order.status === 'CHARGEBACK') && (
+                                    <Button
+                                      type='button'
+                                      size='sm'
+                                      variant='ghost'
+                                      onClick={() =>
+                                        setRefundHistoryOrder(order)
+                                      }
+                                    >
+                                      <History className='size-3.5' /> 退款流水
+                                    </Button>
+                                  )}
+                                  {refundable ? (
+                                    <Button
+                                      type='button'
+                                      size='sm'
+                                      variant='outline'
+                                      onClick={() => {
+                                        setRefundDialogNonce((prev) => prev + 1)
+                                        setRefundOrderTarget(order)
+                                      }}
+                                    >
+                                      <RotateCcw className='size-3.5' /> 退款 /
+                                      拒付
+                                    </Button>
+                                  ) : order.refunded_fiat_cents === 0 ? (
+                                    <span className='text-xs text-muted-foreground'>
+                                      —
+                                    </span>
+                                  ) : null}
+                                </div>
+                              </TableCell>
+                            </TableRow>
+                          )
+                        })}
+                      </TableBody>
+                    </Table>
+                  </div>
+                )}
 
-              <div className='flex items-center justify-between'>
-                <Button
-                  type='button'
-                  size='sm'
-                  variant='outline'
-                  disabled={cursorStack.length <= 1}
-                  onClick={() =>
-                    setCursorStack((prev) =>
-                      prev.length > 1 ? prev.slice(0, -1) : prev
-                    )
-                  }
-                >
-                  上一页
-                </Button>
-                <Button
-                  type='button'
-                  size='sm'
-                  variant='outline'
-                  disabled={!next_cursor}
-                  onClick={() => {
-                    if (next_cursor) {
-                      setCursorStack((prev) => [...prev, next_cursor])
+                <div className='flex items-center justify-between'>
+                  <Button
+                    type='button'
+                    size='sm'
+                    variant='outline'
+                    disabled={cursorStack.length <= 1}
+                    onClick={() =>
+                      setCursorStack((prev) =>
+                        prev.length > 1 ? prev.slice(0, -1) : prev
+                      )
                     }
-                  }}
-                >
-                  下一页
-                </Button>
+                  >
+                    上一页
+                  </Button>
+                  <Button
+                    type='button'
+                    size='sm'
+                    variant='outline'
+                    disabled={!next_cursor}
+                    onClick={() => {
+                      if (next_cursor) {
+                        setCursorStack((prev) => [...prev, next_cursor])
+                      }
+                    }}
+                  >
+                    下一页
+                  </Button>
+                </div>
               </div>
-            </div>
-          )}
-        </QueryContent>
+            )}
+          </QueryContent>
+        )}
       </SectionCard>
 
       <SectionCard

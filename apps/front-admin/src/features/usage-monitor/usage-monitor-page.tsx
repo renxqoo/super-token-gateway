@@ -10,6 +10,7 @@ import {
   type UsageMonitorSeverity,
   type UsageMonitorStatus,
 } from '@/api/observability'
+import { type KeysetCursor } from '@/api/shared'
 import { describeError } from '@/lib/api-error'
 import { formatDateTime } from '@/lib/datetime'
 import { uuidSchema } from '@/lib/validation'
@@ -31,6 +32,7 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table'
+import { ConfirmDialog } from '@/components/confirm-dialog'
 import { CopyableText } from '@/components/display/copyable-text'
 import { DetailList } from '@/components/display/detail-list'
 import { DetailSheet } from '@/components/display/detail-sheet'
@@ -66,13 +68,19 @@ export function UsageMonitorPage() {
     'all'
   )
   const [orgFilter, setOrgFilter] = useState('')
+  const [cursorStack, setCursorStack] = useState<(KeysetCursor | null)[]>([
+    null,
+  ])
   const [inspecting, setInspecting] = useState<AdminUsageMonitorFinding | null>(
     null
   )
+  const [resolvingFinding, setResolvingFinding] =
+    useState<AdminUsageMonitorFinding | null>(null)
   const [lastReplay, setLastReplay] = useState<
     UsageMonitorReplayResult['summary'] | null
   >(null)
 
+  const currentCursor = cursorStack[cursorStack.length - 1] ?? null
   const trimmedOrg = orgFilter.trim()
   const orgValid = !trimmedOrg || uuidSchema.safeParse(trimmedOrg).success
 
@@ -82,15 +90,23 @@ export function UsageMonitorPage() {
       statusFilter,
       severityFilter,
       ruleFilter,
-      orgValid ? trimmedOrg : '',
+      trimmedOrg,
+      currentCursor,
     ],
+    enabled: orgValid,
     queryFn: () =>
       observabilityApi.listUsageMonitorFindings({
         limit: 100,
         ...(statusFilter !== 'all' ? { status: statusFilter } : {}),
         ...(severityFilter !== 'all' ? { severity: severityFilter } : {}),
         ...(ruleFilter !== 'all' ? { rule_code: ruleFilter } : {}),
-        ...(orgValid && trimmedOrg ? { organization_id: trimmedOrg } : {}),
+        ...(trimmedOrg ? { organization_id: trimmedOrg } : {}),
+        ...(currentCursor
+          ? {
+              before_created_at: currentCursor.before_created_at,
+              before_id: currentCursor.before_id,
+            }
+          : {}),
       }),
   })
 
@@ -104,8 +120,13 @@ export function UsageMonitorPage() {
     }) => observabilityApi.updateUsageMonitorFinding(id, { status }),
     onSuccess: (_, variables) => {
       toast.success(
-        variables.status === 'RESOLVED' ? '异常告警已标为已解决' : '异常告警已确认'
+        variables.status === 'RESOLVED'
+          ? '异常告警已标为已解决'
+          : '异常告警已确认'
       )
+      if (variables.status === 'RESOLVED') {
+        setResolvingFinding(null)
+      }
       void queryClient.invalidateQueries({
         queryKey: ['admin-usage-monitor-findings'],
       })
@@ -128,6 +149,10 @@ export function UsageMonitorPage() {
     },
     onError: (err) => toast.error(describeError(err).message),
   })
+
+  function resetPagination() {
+    setCursorStack([null])
+  }
 
   return (
     <PageLayout
@@ -161,9 +186,10 @@ export function UsageMonitorPage() {
       <div className='flex flex-wrap items-center gap-2'>
         <Select
           value={statusFilter}
-          onValueChange={(value) =>
+          onValueChange={(value) => {
             setStatusFilter(value as 'all' | UsageMonitorStatus)
-          }
+            resetPagination()
+          }}
         >
           <SelectTrigger className='w-36'>
             <SelectValue placeholder='处理状态' />
@@ -180,9 +206,10 @@ export function UsageMonitorPage() {
 
         <Select
           value={severityFilter}
-          onValueChange={(value) =>
+          onValueChange={(value) => {
             setSeverityFilter(value as 'all' | UsageMonitorSeverity)
-          }
+            resetPagination()
+          }}
         >
           <SelectTrigger className='w-36'>
             <SelectValue placeholder='严重等级' />
@@ -199,9 +226,10 @@ export function UsageMonitorPage() {
 
         <Select
           value={ruleFilter}
-          onValueChange={(value) =>
+          onValueChange={(value) => {
             setRuleFilter(value as 'all' | UsageMonitorRuleCode)
-          }
+            resetPagination()
+          }}
         >
           <SelectTrigger className='w-44'>
             <SelectValue placeholder='触发规则' />
@@ -218,121 +246,167 @@ export function UsageMonitorPage() {
 
         <Input
           value={orgFilter}
-          onChange={(event) => setOrgFilter(event.target.value)}
+          onChange={(event) => {
+            setOrgFilter(event.target.value)
+            resetPagination()
+          }}
           placeholder='按组织 UUID 筛选…'
           className='w-52 font-mono text-xs'
         />
+        {!orgValid && (
+          <span className='text-xs text-destructive'>
+            请输入完整有效的组织 UUID
+          </span>
+        )}
       </div>
 
-      <QueryContent query={findingsQuery}>
-        {({ items }) =>
-          items.length === 0 ? (
-            <div className='rounded-lg border border-dashed p-8 text-center text-sm text-muted-foreground'>
-              暂无异常用量发现记录。
+      {!orgValid ? (
+        <div className='rounded-lg border border-dashed p-8 text-center text-sm text-destructive'>
+          请修正无效的组织 UUID 筛选条件后再查询异常用量发现记录。
+        </div>
+      ) : (
+        <QueryContent query={findingsQuery}>
+          {({ items, next_cursor, total }) => (
+            <div className='space-y-3'>
+              {items.length === 0 ? (
+                <div className='rounded-lg border border-dashed p-8 text-center text-sm text-muted-foreground'>
+                  暂无异常用量发现记录。
+                </div>
+              ) : (
+                <div className='overflow-x-auto rounded-md border'>
+                  <Table>
+                    <TableHeader>
+                      <TableRow>
+                        <TableHead>发现时间</TableHead>
+                        <TableHead>规则 / 等级</TableHead>
+                        <TableHead>组织 / API Key</TableHead>
+                        <TableHead>检测窗口</TableHead>
+                        <TableHead>状态</TableHead>
+                        <TableHead className='text-right'>处置</TableHead>
+                      </TableRow>
+                    </TableHeader>
+                    <TableBody>
+                      {items.map((finding) => (
+                        <TableRow key={finding.id}>
+                          <TableCell className='text-xs whitespace-nowrap text-muted-foreground'>
+                            {formatDateTime(finding.created_at)}
+                          </TableCell>
+                          <TableCell>
+                            <div className='flex flex-wrap items-center gap-1'>
+                              <StatusBadge
+                                domain='usageMonitorRule'
+                                value={finding.rule_code}
+                              />
+                              <StatusBadge
+                                domain='usageMonitorSeverity'
+                                value={finding.severity}
+                              />
+                            </div>
+                          </TableCell>
+                          <TableCell className='text-xs'>
+                            <div className='font-medium'>
+                              {finding.organization_name ??
+                                finding.organization_id}
+                            </div>
+                            {finding.api_key_prefix && (
+                              <div className='font-mono text-muted-foreground'>
+                                {finding.api_key_name ?? ''} (
+                                {finding.api_key_prefix}…)
+                              </div>
+                            )}
+                          </TableCell>
+                          <TableCell className='text-xs text-muted-foreground'>
+                            <div>{formatDateTime(finding.window_start)}</div>
+                            <div>至 {formatDateTime(finding.window_end)}</div>
+                          </TableCell>
+                          <TableCell>
+                            <StatusBadge
+                              domain='usageMonitorStatus'
+                              value={finding.status}
+                            />
+                          </TableCell>
+                          <TableCell className='text-right'>
+                            <div className='inline-flex flex-wrap justify-end gap-1'>
+                              {finding.status === 'OPEN' && (
+                                <Button
+                                  type='button'
+                                  size='sm'
+                                  variant='outline'
+                                  disabled={updateMutation.isPending}
+                                  onClick={() =>
+                                    updateMutation.mutate({
+                                      id: finding.id,
+                                      status: 'ACKNOWLEDGED',
+                                    })
+                                  }
+                                >
+                                  <Check className='size-3.5' /> 确认
+                                </Button>
+                              )}
+                              {finding.status !== 'RESOLVED' && (
+                                <Button
+                                  type='button'
+                                  size='sm'
+                                  disabled={updateMutation.isPending}
+                                  onClick={() => setResolvingFinding(finding)}
+                                >
+                                  <CheckCheck className='size-3.5' /> 标为已解决
+                                </Button>
+                              )}
+                              <Button
+                                type='button'
+                                size='sm'
+                                variant='ghost'
+                                onClick={() => setInspecting(finding)}
+                              >
+                                <Eye className='size-3.5' /> 指标
+                              </Button>
+                            </div>
+                          </TableCell>
+                        </TableRow>
+                      ))}
+                    </TableBody>
+                  </Table>
+                </div>
+              )}
+
+              <div className='flex items-center justify-between'>
+                <Button
+                  type='button'
+                  size='sm'
+                  variant='outline'
+                  disabled={cursorStack.length <= 1}
+                  onClick={() =>
+                    setCursorStack((prev) =>
+                      prev.length > 1 ? prev.slice(0, -1) : prev
+                    )
+                  }
+                >
+                  上一页
+                </Button>
+                {total !== undefined && (
+                  <span className='text-xs text-muted-foreground tabular-nums'>
+                    共 {total} 条
+                  </span>
+                )}
+                <Button
+                  type='button'
+                  size='sm'
+                  variant='outline'
+                  disabled={!next_cursor}
+                  onClick={() => {
+                    if (next_cursor) {
+                      setCursorStack((prev) => [...prev, next_cursor])
+                    }
+                  }}
+                >
+                  下一页
+                </Button>
+              </div>
             </div>
-          ) : (
-            <div className='overflow-x-auto rounded-md border'>
-              <Table>
-                <TableHeader>
-                  <TableRow>
-                    <TableHead>发现时间</TableHead>
-                    <TableHead>规则 / 等级</TableHead>
-                    <TableHead>组织 / API Key</TableHead>
-                    <TableHead>检测窗口</TableHead>
-                    <TableHead>状态</TableHead>
-                    <TableHead className='text-right'>处置</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {items.map((finding) => (
-                    <TableRow key={finding.id}>
-                      <TableCell className='text-xs whitespace-nowrap text-muted-foreground'>
-                        {formatDateTime(finding.created_at)}
-                      </TableCell>
-                      <TableCell>
-                        <div className='flex flex-wrap items-center gap-1'>
-                          <StatusBadge
-                            domain='usageMonitorRule'
-                            value={finding.rule_code}
-                          />
-                          <StatusBadge
-                            domain='usageMonitorSeverity'
-                            value={finding.severity}
-                          />
-                        </div>
-                      </TableCell>
-                      <TableCell className='text-xs'>
-                        <div className='font-medium'>
-                          {finding.organization_name ?? finding.organization_id}
-                        </div>
-                        {finding.api_key_prefix && (
-                          <div className='font-mono text-muted-foreground'>
-                            {finding.api_key_name ?? ''} (
-                            {finding.api_key_prefix}…)
-                          </div>
-                        )}
-                      </TableCell>
-                      <TableCell className='text-xs text-muted-foreground'>
-                        <div>{formatDateTime(finding.window_start)}</div>
-                        <div>至 {formatDateTime(finding.window_end)}</div>
-                      </TableCell>
-                      <TableCell>
-                        <StatusBadge
-                          domain='usageMonitorStatus'
-                          value={finding.status}
-                        />
-                      </TableCell>
-                      <TableCell className='text-right'>
-                        <div className='inline-flex flex-wrap justify-end gap-1'>
-                          {finding.status === 'OPEN' && (
-                            <Button
-                              type='button'
-                              size='sm'
-                              variant='outline'
-                              disabled={updateMutation.isPending}
-                              onClick={() =>
-                                updateMutation.mutate({
-                                  id: finding.id,
-                                  status: 'ACKNOWLEDGED',
-                                })
-                              }
-                            >
-                              <Check className='size-3.5' /> 确认
-                            </Button>
-                          )}
-                          {finding.status !== 'RESOLVED' && (
-                            <Button
-                              type='button'
-                              size='sm'
-                              disabled={updateMutation.isPending}
-                              onClick={() =>
-                                updateMutation.mutate({
-                                  id: finding.id,
-                                  status: 'RESOLVED',
-                                })
-                              }
-                            >
-                              <CheckCheck className='size-3.5' /> 标为已解决
-                            </Button>
-                          )}
-                          <Button
-                            type='button'
-                            size='sm'
-                            variant='ghost'
-                            onClick={() => setInspecting(finding)}
-                          >
-                            <Eye className='size-3.5' /> 指标
-                          </Button>
-                        </div>
-                      </TableCell>
-                    </TableRow>
-                  ))}
-                </TableBody>
-              </Table>
-            </div>
-          )
-        }
-      </QueryContent>
+          )}
+        </QueryContent>
+      )}
 
       <DetailSheet
         open={Boolean(inspecting)}
@@ -378,6 +452,23 @@ export function UsageMonitorPage() {
           </div>
         )}
       </DetailSheet>
+
+      <ConfirmDialog
+        open={Boolean(resolvingFinding)}
+        onOpenChange={(open) => !open && setResolvingFinding(null)}
+        title='确认标记异常已解决'
+        desc={`确认将组织「${resolvingFinding?.organization_name ?? resolvingFinding?.organization_id ?? ''}」的 ${resolvingFinding?.rule_code ?? ''} 异常告警标记为已解决？标记后该告警将从待办风险列表移出。`}
+        cancelBtnText='取消'
+        confirmText='确认标为已解决'
+        isLoading={updateMutation.isPending}
+        handleConfirm={() =>
+          resolvingFinding &&
+          updateMutation.mutate({
+            id: resolvingFinding.id,
+            status: 'RESOLVED',
+          })
+        }
+      />
     </PageLayout>
   )
 }
