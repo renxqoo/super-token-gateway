@@ -678,16 +678,15 @@ async function main(): Promise<void> {
     );
     const recoveryMs = Date.now() - killStartedAt;
 
-    const workerMetricsText = await (await fetch(`${workerBaseUrl}/metrics`)).text();
-    const workerOrphanHoldsSwept = parseMetricValue(
-      workerMetricsText,
-      "stg_worker_orphan_holds_swept_total",
+    const workerOrphanHoldsSwept = await waitFor(
+      async () => {
+        const metricsText = await (await fetch(`${workerBaseUrl}/metrics`)).text();
+        const swept = parseMetricValue(metricsText, "stg_worker_orphan_holds_swept_total");
+        return swept >= TOTAL_INFLIGHT_HOLDS ? swept : null;
+      },
+      5_000,
+      `worker to record >= ${TOTAL_INFLIGHT_HOLDS} swept orphan holds`,
     );
-    if (workerOrphanHoldsSwept < TOTAL_INFLIGHT_HOLDS) {
-      throw new Error(
-        `Expected worker to sweep >= ${TOTAL_INFLIGHT_HOLDS} orphan holds, observed ${workerOrphanHoldsSwept}`,
-      );
-    }
 
     await configureMockScenario(mockBaseUrl, "gpt-4o", {
       output: "Post-SIGKILL recovery verified",

@@ -363,15 +363,16 @@ describe("v6 PostgreSQL 17 baseline schema, triggers, and partition lifecycle", 
     expect(debtWallet?.frozenDebt).toBe(true);
   });
 
-  test("child partitions carry 3 B-tree + 1 BRIN(commit_xid) indexes and enforce_usage_charges_uniqueness blocks same-month and cross-month duplicates", async () => {
+  test("child partitions carry 3 B-tree + 2 BRIN(commit_xid, created_at) indexes and enforce_usage_charges_uniqueness blocks same-month and cross-month duplicates", async () => {
     const curPart = `usage_charges_${currentUtcMonth.replace("-", "")}`;
     const indexRows = await db<
-      { indexname: string; amname: string; reloptions: string[] | null }[]
+      { indexname: string; amname: string; reloptions: string[] | null; inddef: string }[]
     >`
       SELECT
         c.relname AS indexname,
         am.amname,
-        c.reloptions
+        c.reloptions,
+        pg_get_indexdef(i.indexrelid) AS inddef
       FROM pg_catalog.pg_index i
       JOIN pg_catalog.pg_class c ON c.oid = i.indexrelid
       JOIN pg_catalog.pg_am am ON am.oid = c.relam
@@ -381,9 +382,14 @@ describe("v6 PostgreSQL 17 baseline schema, triggers, and partition lifecycle", 
     const btreeCount = indexRows.filter((row) => row.amname === "btree").length;
     const brinIndexes = indexRows.filter((row) => row.amname === "brin");
     expect(btreeCount).toBe(3);
-    expect(brinIndexes).toHaveLength(1);
-    expect(brinIndexes[0]?.reloptions).toEqual(
+    expect(brinIndexes).toHaveLength(2);
+    const xidBrin = brinIndexes.find((row) => row.inddef.includes("xid8_to_int8"));
+    const createdBrin = brinIndexes.find((row) => row.inddef.includes("(created_at)"));
+    expect(xidBrin?.reloptions).toEqual(
       expect.arrayContaining(["pages_per_range=16", "autosummarize=on"]),
+    );
+    expect(createdBrin?.reloptions).toEqual(
+      expect.arrayContaining(["pages_per_range=32", "autosummarize=on"]),
     );
 
     const orgId = fastUuidV7();

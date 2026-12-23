@@ -168,7 +168,7 @@ export async function runUsageMonitorEvaluation(
 
   const [errorRows, spendRows] = await Promise.all([
     db<ErrorStatsRow[]>`
-      WITH combined AS (
+      WITH req_logs AS MATERIALIZED (
         SELECT
           l.request_id,
           l.organization_id,
@@ -179,9 +179,16 @@ export async function runUsageMonitorEvaluation(
         WHERE l.organization_id IS NOT NULL
           AND l.started_at >= ${windowStartIso}::timestamptz
           AND l.started_at < ${windowEndIso}::timestamptz
+      ),
+      combined AS (
+        SELECT
+          organization_id,
+          api_key_id,
+          is_burst_err,
+          is_reject_err
+        FROM req_logs
         UNION ALL
         SELECT
-          uc.request_id,
           uc.organization_id,
           uc.api_key_id,
           (uc.status = 'ERROR' OR uc.error_code IS NOT NULL) AS is_burst_err,
@@ -191,10 +198,8 @@ export async function runUsageMonitorEvaluation(
           AND uc.created_at < ${windowEndIso}::timestamptz
           AND NOT EXISTS (
             SELECT 1
-            FROM public.inference_request_logs l2
-            WHERE l2.request_id = uc.request_id
-              AND l2.started_at >= ${windowStartIso}::timestamptz
-              AND l2.started_at < ${windowEndIso}::timestamptz
+            FROM req_logs rl
+            WHERE rl.request_id = uc.request_id
           )
       )
       SELECT

@@ -151,7 +151,21 @@ if umu ~= '' and mver >= 0 then mu_upd = upd_member(p .. ':quota:member:' .. oid
 return {rel, ou, ku, mu_upd}`;
 
 const HYDRATE_IF_NEWER_SCRIPT = `${LUA_COMMON}
-return upd_org(KEYS[1], ARGV[1], tonumber(ARGV[2]), tonumber(ARGV[3]), ARGV[4], ARGV[5])`;
+local ok = KEYS[1]
+local av, ver, asof, frz, nexp = ARGV[1], tonumber(ARGV[2]), tonumber(ARGV[3]), ARGV[4], ARGV[5]
+local inv_ch, oid = ARGV[6] or '', ARGV[7] or ''
+local prev = redis.call('HMGET', ok, 'avail_atoms', 'frozen_debt', 'next_expiry_ms')
+local updated = upd_org(ok, av, ver, asof, frz, nexp)
+if updated == 1 and inv_ch ~= '' and oid ~= '' then
+  local new_av, new_frz, new_nexp = tonumber(av) or 0, tonumber(frz) or 0, tonumber(nexp) or 0
+  local had_prev = prev[1] ~= false
+  local old_av, old_nexp = tonumber(prev[1] or '0') or 0, tonumber(prev[3] or '0') or 0
+  local tighter_exp = new_nexp > 0 and (old_nexp == 0 or new_nexp < old_nexp)
+  if new_frz == 1 or (had_prev and (new_av < old_av or tighter_exp)) then
+    redis.call('PUBLISH', inv_ch, oid)
+  end
+end
+return updated`;
 
 const HYDRATE_KEY_IF_NEWER_SCRIPT = `${LUA_COMMON}
 return upd_key(KEYS[1], ARGV[1], tonumber(ARGV[2]), tonumber(ARGV[3]))`;

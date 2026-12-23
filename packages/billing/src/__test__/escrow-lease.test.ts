@@ -640,4 +640,88 @@ describe("Tier-2 Escrow Leases + Instant Revocation Pub/Sub (real Redis)", () =>
       await worker.close();
     }
   });
+
+  test("symptom: cross-instance grant revocation or debt freeze via syncBalance immediately invalidates active escrow lease on gateway without affecting sibling warm orgs", async () => {
+    const prefix = "stg_esc_orginv";
+    const gw = createRedisQuotaGuard(redisUrl, {
+      keyPrefix: prefix,
+      defaultGwId: "gw-orginv",
+      escrowWarmupCount: 24,
+      escrowIdleReleaseMs: 30_000,
+      escrowTtlMs: 30_000,
+    });
+    const consoleQg = createRedisQuotaGuard(redisUrl, {
+      keyPrefix: prefix,
+      defaultGwId: "console-orginv",
+      enableEscrowLeases: false,
+    });
+    try {
+      const orgA = nextOrgId();
+      const orgB = nextOrgId();
+      await consoleQg.hydrateOrg(makeOrgSnap(orgA, 10_000_000n, 1n));
+      await consoleQg.hydrateOrg(makeOrgSnap(orgB, 10_000_000n, 1n));
+      const wA = await warmUpOrg(gw, orgA, 24, 10_000_000n);
+      const wB = await warmUpOrg(gw, orgB, 24, 10_000_000n);
+
+      const rA0 = await gw.reserve({
+        organizationId: orgA,
+        requestId: "oi-a-0",
+        maxEstAtoms: 5_000n,
+      });
+      const rB0 = await gw.reserve({
+        organizationId: orgB,
+        requestId: "oi-b-0",
+        maxEstAtoms: 5_000n,
+      });
+      expect(rA0.status).toBe("OK");
+      expect(rB0.status).toBe("OK");
+      await gw.releaseHold(orgA, "oi-a-0");
+      await gw.releaseHold(orgB, "oi-b-0");
+
+      const beforeA = await gw.inspectOrgState(orgA);
+      const beforeB = await gw.inspectOrgState(orgB);
+      expect(beforeA?.holdsCount).toBe(1);
+      expect(beforeB?.holdsCount).toBe(1);
+
+      await consoleQg.syncBalance(makeOrgSnap(orgA, 12_000_000n, wA.ver + 1n));
+      await Bun.sleep(100);
+      const afterTopupA = await gw.inspectOrgState(orgA);
+      expect(afterTopupA?.holdsCount).toBe(1);
+
+      await consoleQg.syncBalance(makeOrgSnap(orgA, 1_000n, wA.ver + 2n));
+      const droppedA = await waitFor(async () => {
+        const st = await gw.inspectOrgState(orgA);
+        return st && st.holdsCount === 0 && st.reservedAtoms === 0n ? st : null;
+      }, 2_000);
+      expect(droppedA.availAtoms).toBe(1_000n);
+
+      const rejA = await gw.reserve({
+        organizationId: orgA,
+        requestId: "oi-a-post-revoke",
+        maxEstAtoms: 5_000n,
+      });
+      expect(rejA.status).toBe("REJECT");
+      if (rejA.status === "REJECT") expect(rejA.reason).toBe("INSUFFICIENT_BALANCE");
+
+      const siblingB = await gw.inspectOrgState(orgB);
+      expect(siblingB?.holdsCount).toBe(1);
+
+      await consoleQg.syncBalance(makeOrgSnap(orgB, 0n, wB.ver + 1n, { frozenDebt: true }));
+      await waitFor(async () => {
+        const st = await gw.inspectOrgState(orgB);
+        return st && st.holdsCount === 0 && st.reservedAtoms === 0n ? st : null;
+      }, 2_000);
+
+      const rejB = await gw.reserve({
+        organizationId: orgB,
+        requestId: "oi-b-frozen",
+        maxEstAtoms: 5_000n,
+      });
+      expect(rejB.status).toBe("REJECT");
+      if (rejB.status === "REJECT") expect(rejB.reason).toBe("FROZEN_DEBT");
+    } finally {
+      await gw.close();
+      await consoleQg.close();
+    }
+  });
 });

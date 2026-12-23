@@ -281,7 +281,7 @@ export function createRedisQuotaGuard(
     const updated = await settleCh.luaFlag(
       "HYDRATE_IF_NEWER",
       [`${p}:quota:org:${s.organizationId}`],
-      orgBalanceArgs(s),
+      [...orgBalanceArgs(s), `${p}:org:invalidate`, s.organizationId],
     );
     if (escrow) await escrow.onOrgSnapshot(s);
     return updated;

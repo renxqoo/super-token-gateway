@@ -90,6 +90,20 @@ export function computeTargetAtoms(maxEst: bigint): bigint {
   return raw > MAX_LEASE_TARGET ? MAX_LEASE_TARGET : raw;
 }
 
+export function pruneBoundedMap<K, V>(
+  map: Map<K, V>,
+  maxEntries: number,
+  isExpired: (value: V) => boolean,
+): void {
+  if (map.size < maxEntries) return;
+  for (const [k, v] of map) if (isExpired(v)) map.delete(k);
+  while (map.size >= maxEntries) {
+    const oldest = map.keys().next().value;
+    if (oldest === undefined) break;
+    map.delete(oldest);
+  }
+}
+
 export function computeClampedTtl(lease: EscrowLease, desiredTtl: number, orgNextExp = 0): number {
   let ttl = Math.trunc(desiredTtl);
   const now = Date.now();

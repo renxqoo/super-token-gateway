@@ -671,4 +671,47 @@ describe("0002_v6_business_parity migration, currency locking, and inference log
     expect(exportedRow.pricingSnapshotId).toBe(snapRow!.id);
     expect(exportedRow.pricingSnapshot).toEqual({ rc: "card-004", mods: ["peak"] });
   });
+
+  test("symptom: migration 0005 adds created_at BRIN index on usage_charges partitions and tunes wallet_transactions autovacuum", async () => {
+    const curPartition = `usage_charges_${currentUtcMonth.replace("-", "")}`;
+    const brinRows = await db<
+      {
+        relname: string;
+        amname: string;
+        inddef: string;
+      }[]
+    >`
+      SELECT
+        t.relname,
+        am.amname,
+        pg_get_indexdef(i.indexrelid) AS inddef
+      FROM pg_index i
+      JOIN pg_class idx ON idx.oid = i.indexrelid
+      JOIN pg_class t ON t.oid = i.indrelid
+      JOIN pg_am am ON am.oid = idx.relam
+      WHERE t.relnamespace = 'public'::regnamespace
+        AND t.relname IN ('usage_charges', ${curPartition})
+        AND am.amname = 'brin'
+        AND pg_get_indexdef(i.indexrelid) LIKE '%(created_at)%'
+      ORDER BY t.relname
+    `;
+    expect(brinRows.map((r) => r.relname)).toEqual(["usage_charges", curPartition]);
+    for (const row of brinRows) {
+      expect(row.inddef).toContain("pages_per_range='32'");
+      expect(row.inddef).toContain("autosummarize='on'");
+    }
+
+    const [wtRel] = await db<{ reloptions: string[] | null }[]>`
+      SELECT reloptions
+      FROM pg_class
+      WHERE oid = 'public.wallet_transactions'::regclass
+    `;
+    expect(wtRel?.reloptions).toEqual(
+      expect.arrayContaining([
+        "fillfactor=70",
+        "autovacuum_vacuum_scale_factor=0.05",
+        "autovacuum_vacuum_threshold=200",
+      ]),
+    );
+  });
 });

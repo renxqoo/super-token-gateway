@@ -13,6 +13,7 @@ import {
   runUsageMonitorEvaluation,
   settleChargeBatch,
 } from "../index.ts";
+import { pruneBoundedMap } from "../escrow-lease-ops.ts";
 
 const ORG_A = "00000000-0000-7000-8000-000000000101";
 const ORG_B = "00000000-0000-7000-8000-000000000102";
@@ -558,6 +559,24 @@ describe("Stage 1B perf-10x billing optimizations", () => {
     const spendQuery = queries.find((q) => q.includes("minute_spend_atoms"))!;
     expect(spendQuery).toContain("FROM public.usage_daily_rollups");
     expect(spendQuery.split("FROM public.usage_charges").length - 1).toBe(1);
+    const errorQuery = queries.find((q) => q.includes("is_burst_err"))!;
+    expect(errorQuery).toContain("WITH req_logs AS MATERIALIZED");
+    expect(errorQuery.split("FROM public.inference_request_logs").length - 1).toBe(1);
+    expect(errorQuery).toContain("FROM req_logs rl");
+  });
+
+  test("symptom: pruneBoundedMap evicts expired entries first and enforces hard cap under burst", () => {
+    const map = new Map<string, number>();
+    for (let i = 0; i < 4; i++) map.set(`old-${i}`, i < 2 ? 10 : 100);
+    pruneBoundedMap(map, 4, (v) => v <= 10);
+    expect([...map.keys()]).toEqual(["old-2", "old-3"]);
+
+    map.set("fresh-1", 100);
+    map.set("fresh-2", 100);
+    pruneBoundedMap(map, 4, () => false);
+    expect(map.size).toBe(3);
+    expect(map.has("old-2")).toBe(false);
+    expect([...map.keys()]).toEqual(["old-3", "fresh-1", "fresh-2"]);
   });
 
   test("createSettlementBatcher extends lowMs timer to highMs when queue crosses highLoadThreshold", async () => {

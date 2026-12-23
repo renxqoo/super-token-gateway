@@ -11,6 +11,7 @@ import {
   execSyncSettleEscrow,
   execTopUpLocalHold,
   makeLeaseKey,
+  pruneBoundedMap,
 } from "./escrow-lease-ops.ts";
 import type { BillingLuaScriptName } from "./lua-scripts.ts";
 import type {
@@ -23,7 +24,10 @@ import * as B from "./types.ts";
 
 const FALLBACK_COOLDOWN_MS = 250;
 const MAX_WARMTH_ENTRIES = 10_000;
+const MAX_FALLBACK_COOLDOWNS = 10_000;
+const MAX_REVOKED_HASHES = 50_000;
 const MAX_VERIFIED_KEYS = 100_000;
+const MAX_ORG_INV_GEN_ENTRIES = 10_000;
 
 type WarmthCounter = { bucketId: number; curCount: number; prevCount: number };
 
@@ -79,6 +83,7 @@ export type EscrowLeaseManager = {
   onOrgSnapshot(s: B.HydratedOrgBalance): Promise<void>;
   onKeyRevoked(keyHash: string): void;
   onKeyUnrevoked(keyHash: string): void;
+  onOrgInvalidate(orgId: string): void;
   onConfigInvalidate(epoch?: number): void;
   releaseIdleLeases(): Promise<void>;
   releaseAllLeases(): Promise<void>;
@@ -93,6 +98,7 @@ export function createEscrowLeaseManager(opts: EscrowLeaseManagerOptions): Escro
   const revokedCh = `${opts.prefix}:key:revoked`;
   const unrevokedCh = `${opts.prefix}:key:unrevoked`;
   const cfgInvCh = `${opts.prefix}:config:invalidate`;
+  const orgInvCh = `${opts.prefix}:org:invalidate`;
 
   const warmth = new Map<string, WarmthCounter>();
   const activeLeases = new Map<string, EscrowLease>();
@@ -102,6 +108,7 @@ export function createEscrowLeaseManager(opts: EscrowLeaseManagerOptions): Escro
   const fallbackCooldowns = new Map<string, number>();
   const revokedHashes = new Set<string>();
   const verifiedKeyHashes = new Set<string>();
+  const orgInvalidationGen = new Map<string, number>();
 
   let leaseSeq = 0;
   let lastConfigEpoch = 0;
@@ -123,11 +130,9 @@ export function createEscrowLeaseManager(opts: EscrowLeaseManagerOptions): Escro
   const recordCompleted = (orgId: string, count: number, nowMs = Date.now()): void => {
     if (count <= 0) return;
     const b = Math.floor(nowMs / 1000);
-    let c = warmth.get(orgId);
+    const c = warmth.get(orgId);
     if (!c) {
-      if (warmth.size >= MAX_WARMTH_ENTRIES) {
-        for (const [k, v] of warmth) if (v.bucketId < b - 1) warmth.delete(k);
-      }
+      pruneBoundedMap(warmth, MAX_WARMTH_ENTRIES, (v) => v.bucketId < b - 1);
       warmth.set(orgId, { bucketId: b, curCount: count, prevCount: 0 });
       return;
     }
@@ -141,6 +146,12 @@ export function createEscrowLeaseManager(opts: EscrowLeaseManagerOptions): Escro
       c.curCount = count;
       c.bucketId = b;
     }
+  };
+
+  const setFallbackCooldown = (leaseKey: string, nowMs: number): void => {
+    if (fallbackCooldowns.has(leaseKey)) fallbackCooldowns.delete(leaseKey);
+    else pruneBoundedMap(fallbackCooldowns, MAX_FALLBACK_COOLDOWNS, (exp) => exp <= nowMs);
+    fallbackCooldowns.set(leaseKey, nowMs + FALLBACK_COOLDOWN_MS);
   };
 
   const rememberVerifiedKey = (keyHash: string): void => {
@@ -262,6 +273,11 @@ export function createEscrowLeaseManager(opts: EscrowLeaseManagerOptions): Escro
 
   const onKeyRevoked = (keyHash: string): void => {
     if (!keyHash) return;
+    if (!revokedHashes.has(keyHash) && revokedHashes.size >= MAX_REVOKED_HASHES) {
+      revokedHashes.clear();
+      verifiedKeyHashes.clear();
+      invalidateAllLeases(true);
+    }
     revokedHashes.add(keyHash);
     verifiedKeyHashes.delete(keyHash);
     for (const lease of activeLeases.values()) {
@@ -275,6 +291,21 @@ export function createEscrowLeaseManager(opts: EscrowLeaseManagerOptions): Escro
     if (keyHash) revokedHashes.delete(keyHash);
   };
 
+  const onOrgInvalidate = (orgId: string): void => {
+    if (!orgId) return;
+    if (!orgInvalidationGen.has(orgId) && orgInvalidationGen.size >= MAX_ORG_INV_GEN_ENTRIES) {
+      invalidationGen += 1;
+      orgInvalidationGen.clear();
+    }
+    orgInvalidationGen.set(orgId, (orgInvalidationGen.get(orgId) ?? 0) + 1);
+    for (const key of fallbackCooldowns.keys()) {
+      if (key.startsWith(`${orgId}\0`)) fallbackCooldowns.delete(key);
+    }
+    for (const lease of [...activeLeases.values(), ...drainingLeases]) {
+      if (lease.orgId === orgId) void detachAndDrainLease(lease, true);
+    }
+  };
+
   const onConfigInvalidate = (epoch?: number): void => {
     if (epoch !== undefined && epoch > lastConfigEpoch) lastConfigEpoch = epoch;
     invalidateAllLeases(true);
@@ -283,6 +314,7 @@ export function createEscrowLeaseManager(opts: EscrowLeaseManagerOptions): Escro
   const onPubSubMessage = (message: string, channel: string): void => {
     if (channel === revokedCh) onKeyRevoked(message);
     else if (channel === unrevokedCh) onKeyUnrevoked(message);
+    else if (channel === orgInvCh) onOrgInvalidate(message);
     else if (channel === cfgInvCh) {
       const parsed = Number(message);
       onConfigInvalidate(Number.isFinite(parsed) && parsed > 0 ? parsed : undefined);
@@ -313,7 +345,7 @@ export function createEscrowLeaseManager(opts: EscrowLeaseManagerOptions): Escro
           subClient = client;
         }
         if (!client.connected) await client.connect();
-        await client.subscribe([revokedCh, unrevokedCh, cfgInvCh], onPubSubMessage);
+        await client.subscribe([revokedCh, unrevokedCh, cfgInvCh, orgInvCh], onPubSubMessage);
         if (!closing && !opts.isClosed()) {
           subReady = true;
           return true;
@@ -405,6 +437,7 @@ export function createEscrowLeaseManager(opts: EscrowLeaseManagerOptions): Escro
     n: NormalizedReserve,
   ): Promise<AcquireOutcome> => {
     const startGen = invalidationGen;
+    const startOrgGen = orgInvalidationGen.get(n.orgId) ?? 0;
     if (!(await ensureSubReady()) || closing || opts.isClosed()) return { kind: "FALLBACK" };
     let existing = activeLeases.get(leaseKey);
     let isTopUp = false;
@@ -502,7 +535,7 @@ export function createEscrowLeaseManager(opts: EscrowLeaseManagerOptions): Escro
       return { kind: "FALLBACK" };
     }
     if (st !== "OK") {
-      fallbackCooldowns.set(leaseKey, Date.now() + FALLBACK_COOLDOWN_MS);
+      setFallbackCooldown(leaseKey, Date.now());
       if (existing) await detachAndDrainLease(existing, true);
       return { kind: "FALLBACK" };
     }
@@ -526,7 +559,11 @@ export function createEscrowLeaseManager(opts: EscrowLeaseManagerOptions): Escro
         void releaseLeaseInRedis(existing);
         return { kind: "FALLBACK" };
       }
-      if (invalidationGen !== startGen || existing.invalidated) {
+      if (
+        invalidationGen !== startGen ||
+        (orgInvalidationGen.get(n.orgId) ?? 0) !== startOrgGen ||
+        existing.invalidated
+      ) {
         if (existing.inFlightCount === 0) void releaseLeaseInRedis(existing);
         return { kind: "FALLBACK" };
       }
@@ -563,7 +600,12 @@ export function createEscrowLeaseManager(opts: EscrowLeaseManagerOptions): Escro
       gone: false,
       releasePromise: null,
     };
-    if (closing || opts.isClosed() || invalidationGen !== startGen) {
+    if (
+      closing ||
+      opts.isClosed() ||
+      invalidationGen !== startGen ||
+      (orgInvalidationGen.get(n.orgId) ?? 0) !== startOrgGen
+    ) {
       void releaseLeaseInRedis(created);
       return { kind: "FALLBACK" };
     }
@@ -581,7 +623,11 @@ export function createEscrowLeaseManager(opts: EscrowLeaseManagerOptions): Escro
     const nowMs = Date.now();
     if (!isEligible(req, n, nowMs)) return null;
     const leaseKey = makeLeaseKey(n);
-    if ((fallbackCooldowns.get(leaseKey) ?? 0) > nowMs) return null;
+    const cd = fallbackCooldowns.get(leaseKey);
+    if (cd !== undefined) {
+      if (cd > nowMs) return null;
+      fallbackCooldowns.delete(leaseKey);
+    }
     const cur = activeLeases.get(leaseKey);
     if (
       cur &&
@@ -691,6 +737,7 @@ export function createEscrowLeaseManager(opts: EscrowLeaseManagerOptions): Escro
     },
     onKeyRevoked,
     onKeyUnrevoked,
+    onOrgInvalidate,
     onConfigInvalidate,
     async releaseIdleLeases() {
       const tasks: Promise<void>[] = [];
