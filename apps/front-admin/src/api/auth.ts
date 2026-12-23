@@ -43,8 +43,10 @@ export const authApi = {
     http.post<AuthSessionResponse>('/auth/login', body),
   logout: () => http.post<{ ok: boolean }>('/auth/logout'),
   me: () => http.get<AuthSessionResponse>('/auth/me'),
-  updateMe: (body: UpdateMeInput) => http.patch<UpdateMeResponse>('/auth/me', body),
-  listSessions: () => http.get<{ items: ActiveSessionItem[] }>('/auth/sessions'),
+  updateMe: (body: UpdateMeInput) =>
+    http.patch<UpdateMeResponse>('/auth/me', body),
+  listSessions: () =>
+    http.get<{ items: ActiveSessionItem[] }>('/auth/sessions'),
   revokeSession: (sessionId: string) =>
     http.delete<{ revoked: boolean; session_id: string }>(
       `/auth/sessions/${segment(sessionId)}`

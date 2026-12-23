@@ -343,4 +343,43 @@ describe('auth views, OAuth 2.0 buttons, and cookie sessions', () => {
       ).toHaveLength(1)
     )
   })
+
+  it('activates admin-created customer account via /reset-password?token=...&mode=activate', async () => {
+    clientServer.on('POST /auth/password-reset/confirm', () => ({
+      body: { reset: true },
+    }))
+    clientServer.on('GET /auth/oauth/providers', () => ({
+      body: { github: false, google: false },
+    }))
+
+    const { screen } = await renderApp(
+      '/reset-password?token=activate-token-1234567890abcdef&mode=activate'
+    )
+    await expect
+      .element(screen.getByText('激活账号并设置登录密码'))
+      .toBeVisible()
+    await userEvent.fill(
+      screen.getByLabelText('新密码', { exact: true }),
+      'ActivatedPass123!'
+    )
+    await userEvent.fill(
+      screen.getByLabelText('确认新密码', { exact: true }),
+      'ActivatedPass123!'
+    )
+    await userEvent.click(
+      screen.getByRole('button', { name: '激活账号并设置密码' })
+    )
+
+    await vi.waitFor(() =>
+      expect(
+        clientServer.requestsTo('POST /auth/password-reset/confirm')
+      ).toHaveLength(1)
+    )
+    expect(
+      clientServer.requestsTo('POST /auth/password-reset/confirm')[0]?.body
+    ).toEqual({
+      token: 'activate-token-1234567890abcdef',
+      new_password: 'ActivatedPass123!',
+    })
+  })
 })

@@ -1,7 +1,8 @@
 import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { Link } from '@tanstack/react-router'
 import { observabilityApi } from '@/api'
-import { Check, CheckCheck, Eye, Play } from 'lucide-react'
+import { Check, CheckCheck, Eye, Play, SlidersHorizontal } from 'lucide-react'
 import { toast } from 'sonner'
 import {
   type AdminUsageMonitorFinding,
@@ -15,8 +16,10 @@ import { describeError } from '@/lib/api-error'
 import { formatDateTime } from '@/lib/datetime'
 import { uuidSchema } from '@/lib/validation'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
+import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
+import { Label } from '@/components/ui/label'
 import {
   Select,
   SelectContent,
@@ -24,6 +27,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select'
+import { Switch } from '@/components/ui/switch'
 import {
   Table,
   TableBody,
@@ -46,6 +50,7 @@ const RULE_CODES: readonly UsageMonitorRuleCode[] = [
   'ERROR_BURST',
   'HIGH_REJECT_RATE',
   'KEY_ABUSE',
+  'IP_BLOCK_BURST',
 ]
 
 const SEVERITIES: readonly UsageMonitorSeverity[] = ['INFO', 'WARN', 'CRITICAL']
@@ -68,6 +73,7 @@ export function UsageMonitorPage() {
     'all'
   )
   const [orgFilter, setOrgFilter] = useState('')
+  const [includeInternal, setIncludeInternal] = useState(false)
   const [cursorStack, setCursorStack] = useState<(KeysetCursor | null)[]>([
     null,
   ])
@@ -91,6 +97,7 @@ export function UsageMonitorPage() {
       severityFilter,
       ruleFilter,
       trimmedOrg,
+      includeInternal,
       currentCursor,
     ],
     enabled: orgValid,
@@ -101,6 +108,7 @@ export function UsageMonitorPage() {
         ...(severityFilter !== 'all' ? { severity: severityFilter } : {}),
         ...(ruleFilter !== 'all' ? { rule_code: ruleFilter } : {}),
         ...(trimmedOrg ? { organization_id: trimmedOrg } : {}),
+        ...(includeInternal ? { include_internal: 'true' as const } : {}),
         ...(currentCursor
           ? {
               before_created_at: currentCursor.before_created_at,
@@ -159,14 +167,22 @@ export function UsageMonitorPage() {
       title='异常用量监控'
       description='滑动窗口巡检组织与 API Key 的费用突增、高频报错与高拒绝率异常，支持一键触发检测并跟进闭环处理。'
       actions={
-        <Button
-          type='button'
-          disabled={replayMutation.isPending}
-          onClick={() => replayMutation.mutate()}
-        >
-          <Play className='size-4' />
-          {replayMutation.isPending ? '检测中…' : '立即执行检测'}
-        </Button>
+        <div className='flex flex-wrap items-center gap-2'>
+          <Button type='button' variant='outline' asChild>
+            <Link to='/settings/monitor'>
+              <SlidersHorizontal className='size-4' />
+              配置阈值
+            </Link>
+          </Button>
+          <Button
+            type='button'
+            disabled={replayMutation.isPending}
+            onClick={() => replayMutation.mutate()}
+          >
+            <Play className='size-4' />
+            {replayMutation.isPending ? '检测中…' : '立即执行检测'}
+          </Button>
+        </div>
       }
     >
       {lastReplay && (
@@ -178,7 +194,8 @@ export function UsageMonitorPage() {
             {lastReplay.findings_created} 条（费用突增{' '}
             {lastReplay.spend_spike_findings} · 高频报错{' '}
             {lastReplay.error_burst_findings} · 高拒绝率{' '}
-            {lastReplay.high_reject_rate_findings}）
+            {lastReplay.high_reject_rate_findings} · IP 白名单拦截突增{' '}
+            {lastReplay.ip_block_burst_findings ?? 0}）
           </AlertDescription>
         </Alert>
       )}
@@ -253,6 +270,22 @@ export function UsageMonitorPage() {
           placeholder='按组织 UUID 筛选…'
           className='w-52 font-mono text-xs'
         />
+        <div className='flex items-center gap-2 pl-1'>
+          <Switch
+            id='um-include-internal'
+            checked={includeInternal}
+            onCheckedChange={(checked) => {
+              setIncludeInternal(checked)
+              resetPagination()
+            }}
+          />
+          <Label
+            htmlFor='um-include-internal'
+            className='text-xs text-muted-foreground'
+          >
+            显示内部调试账户
+          </Label>
+        </div>
         {!orgValid && (
           <span className='text-xs text-destructive'>
             请输入完整有效的组织 UUID
@@ -270,7 +303,12 @@ export function UsageMonitorPage() {
             <div className='space-y-3'>
               {items.length === 0 ? (
                 <div className='rounded-lg border border-dashed p-8 text-center text-sm text-muted-foreground'>
-                  暂无异常用量发现记录。
+                  <div>暂无异常用量发现记录。</div>
+                  {!includeInternal && (
+                    <div className='mt-2 text-xs'>
+                      平台内部调试账户的异常记录默认已隐藏，可开启上方「显示内部调试账户」查看，或点击右上角「配置阈值」调整检测底线。
+                    </div>
+                  )}
                 </div>
               ) : (
                 <div className='overflow-x-auto rounded-md border'>
@@ -304,9 +342,19 @@ export function UsageMonitorPage() {
                             </div>
                           </TableCell>
                           <TableCell className='text-xs'>
-                            <div className='font-medium'>
-                              {finding.organization_name ??
-                                finding.organization_id}
+                            <div className='flex flex-wrap items-center gap-1.5 font-medium'>
+                              <span>
+                                {finding.organization_name ??
+                                  finding.organization_id}
+                              </span>
+                              {finding.organization_is_internal && (
+                                <Badge
+                                  variant='secondary'
+                                  className='text-[10px]'
+                                >
+                                  内部调试
+                                </Badge>
+                              )}
                             </div>
                             {finding.api_key_prefix && (
                               <div className='font-mono text-muted-foreground'>

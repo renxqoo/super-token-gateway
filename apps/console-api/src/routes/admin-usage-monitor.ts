@@ -9,6 +9,7 @@ import {
   batchMemberAllocationsInputSchema,
   createMemberAllocationInputSchema,
   GatewayError,
+  positiveAtomsSchema,
   updateMemberAllocationInputSchema,
   updateUsageMonitorFindingInputSchema,
   usageMonitorFindingsQuerySchema,
@@ -36,8 +37,10 @@ const usageMonitorReplaySchema = z
     now_ms: z.number().int().positive().optional(),
     error_burst_threshold: z.number().int().min(1).max(1_000_000).optional(),
     spend_spike_multiplier: z.number().min(1).max(1_000).optional(),
+    spend_spike_min_atoms: positiveAtomsSchema.optional(),
     high_reject_rate_bps: z.number().int().min(100).max(10_000).optional(),
     high_reject_min_requests: z.number().int().min(1).max(1_000_000).optional(),
+    ip_block_burst_threshold: z.number().int().min(1).max(1_000_000).optional(),
   })
   .strict();
 
@@ -51,6 +54,7 @@ type RawFindingRow = Omit<UsageMonitorFindingView, "metrics"> & {
   metrics: Record<string, unknown> | string;
   organization_name?: string | null | undefined;
   organization_slug?: string | null | undefined;
+  organization_is_internal?: boolean | null | undefined;
   api_key_name?: string | null | undefined;
   api_key_prefix?: string | null | undefined;
   cursor_created_at?: string | undefined;
@@ -79,6 +83,9 @@ function mapFindingRow(row: RawFindingRow) {
     organization_id: row.organization_id,
     ...(row.organization_name !== undefined ? { organization_name: row.organization_name } : {}),
     ...(row.organization_slug !== undefined ? { organization_slug: row.organization_slug } : {}),
+    ...(row.organization_is_internal !== undefined
+      ? { organization_is_internal: Boolean(row.organization_is_internal) }
+      : {}),
     api_key_id: row.api_key_id,
     ...(row.api_key_name !== undefined ? { api_key_name: row.api_key_name } : {}),
     ...(row.api_key_prefix !== undefined ? { api_key_prefix: row.api_key_prefix } : {}),
@@ -121,6 +128,7 @@ export function registerAdminUsageMonitorRoutes(app: Hono<ConsoleEnv>, deps: Con
 
   app.get("/admin/v1/usage-monitor/findings", requireAdmin, async (c) => {
     const query = parseQuery(c, usageMonitorFindingsQuerySchema);
+    const includeInternal = query.include_internal === "true";
     const [rows, [countRow]] = await Promise.all([
       deps.db<RawFindingRow[]>`
         SELECT
@@ -128,6 +136,7 @@ export function registerAdminUsageMonitorRoutes(app: Hono<ConsoleEnv>, deps: Con
           f.organization_id,
           o.name AS organization_name,
           o.slug AS organization_slug,
+          coalesce(o.is_internal, false) AS organization_is_internal,
           f.api_key_id,
           k.name AS api_key_name,
           k.key_prefix AS api_key_prefix,
@@ -148,6 +157,7 @@ export function registerAdminUsageMonitorRoutes(app: Hono<ConsoleEnv>, deps: Con
           AND (${query.status ?? null}::text IS NULL OR f.status = ${query.status ?? null}::text)
           AND (${query.rule_code ?? null}::text IS NULL OR f.rule_code = ${query.rule_code ?? null}::text)
           AND (${query.severity ?? null}::text IS NULL OR f.severity = ${query.severity ?? null}::text)
+          AND (${includeInternal}::boolean OR coalesce(o.is_internal, false) = false)
           AND (
             ${query.before_created_at ?? null}::timestamptz IS NULL
             OR (f.created_at, f.id) < (${query.before_created_at ?? null}::timestamptz, ${query.before_id ?? null}::uuid)
@@ -158,10 +168,12 @@ export function registerAdminUsageMonitorRoutes(app: Hono<ConsoleEnv>, deps: Con
       deps.db<{ total: string }[]>`
         SELECT count(*)::text AS total
         FROM public.usage_monitor_findings f
+        LEFT JOIN public.organizations o ON o.id = f.organization_id
         WHERE (${query.organization_id ?? null}::uuid IS NULL OR f.organization_id = ${query.organization_id ?? null}::uuid)
           AND (${query.status ?? null}::text IS NULL OR f.status = ${query.status ?? null}::text)
           AND (${query.rule_code ?? null}::text IS NULL OR f.rule_code = ${query.rule_code ?? null}::text)
           AND (${query.severity ?? null}::text IS NULL OR f.severity = ${query.severity ?? null}::text)
+          AND (${includeInternal}::boolean OR coalesce(o.is_internal, false) = false)
       `,
     ]);
     const hasMore = rows.length > query.limit;
@@ -246,8 +258,12 @@ export function registerAdminUsageMonitorRoutes(app: Hono<ConsoleEnv>, deps: Con
       nowMs: input.now_ms,
       errorBurstThreshold: input.error_burst_threshold,
       spendSpikeMultiplier: input.spend_spike_multiplier,
+      spendSpikeMinAtoms: input.spend_spike_min_atoms
+        ? BigInt(input.spend_spike_min_atoms)
+        : undefined,
       highRejectRateBps: input.high_reject_rate_bps,
       highRejectMinRequests: input.high_reject_min_requests,
+      ipBlockBurstThreshold: input.ip_block_burst_threshold,
     });
     await writeAuditLog(deps.db, {
       actorUserId: auth.user.id,
@@ -269,6 +285,7 @@ export function registerAdminUsageMonitorRoutes(app: Hono<ConsoleEnv>, deps: Con
         error_burst_findings: summary.errorBurstFindings,
         spend_spike_findings: summary.spendSpikeFindings,
         high_reject_rate_findings: summary.highRejectRateFindings,
+        ip_block_burst_findings: summary.ipBlockBurstFindings,
       },
     });
   });

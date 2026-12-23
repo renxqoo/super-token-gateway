@@ -29,9 +29,28 @@ const MODEL_COLUMNS = `
   allowed_operations,
   context_window,
   max_output_tokens,
+  default_rpm_limit,
+  default_tpm_limit::text AS default_tpm_limit,
+  default_max_concurrency,
   enabled,
   to_char(created_at AT TIME ZONE 'UTC', '${TS_ISO_FMT}') AS created_at
 `;
+
+type RawModelRow = Omit<ModelView, "default_tpm_limit"> & {
+  default_tpm_limit: string | number | null;
+};
+
+function mapModel(row: RawModelRow): ModelView {
+  return {
+    ...row,
+    default_rpm_limit: row.default_rpm_limit ?? null,
+    default_tpm_limit:
+      row.default_tpm_limit !== null && row.default_tpm_limit !== undefined
+        ? Number(row.default_tpm_limit)
+        : null,
+    default_max_concurrency: row.default_max_concurrency ?? null,
+  };
+}
 
 const ROUTE_COLUMNS = `
   id,
@@ -73,10 +92,10 @@ export function registerAdminCatalogRoutes(app: Hono<ConsoleEnv>, deps: ConsoleD
   const requireAdmin = createSessionMiddleware(deps.db, deps.config, "admin");
 
   app.get("/admin/v1/models", requireAdmin, async (c) => {
-    const rows = await deps.db.unsafe<ModelView[]>(
+    const rows = await deps.db.unsafe<RawModelRow[]>(
       `SELECT ${MODEL_COLUMNS} FROM public.models ORDER BY public_id ASC`,
     );
-    return c.json({ items: rows });
+    return c.json({ items: rows.map(mapModel) });
   });
 
   app.post("/admin/v1/models", requireAdmin, async (c) => {
@@ -85,12 +104,13 @@ export function registerAdminCatalogRoutes(app: Hono<ConsoleEnv>, deps: ConsoleD
     const id = fastUuidV7();
     const ip = getClientIp(c);
     const model = await deps.db.begin("isolation level read committed", async (tx) => {
-      const [row] = await tx.unsafe<ModelView[]>(
+      const [row] = await tx.unsafe<RawModelRow[]>(
         `INSERT INTO public.models (
            id, public_id, display_name, provider_family, capabilities, allowed_operations,
-           context_window, max_output_tokens, enabled
+           context_window, max_output_tokens,
+           default_rpm_limit, default_tpm_limit, default_max_concurrency, enabled
          )
-         VALUES ($1::uuid, $2, $3, $4, $5::text[], $6::text[], $7, $8, $9)
+         VALUES ($1::uuid, $2, $3, $4, $5::text[], $6::text[], $7, $8, $9, $10::bigint, $11, $12)
          RETURNING ${MODEL_COLUMNS}`,
         [
           id,
@@ -101,6 +121,11 @@ export function registerAdminCatalogRoutes(app: Hono<ConsoleEnv>, deps: ConsoleD
           input.allowed_operations,
           input.context_window,
           input.max_output_tokens,
+          input.default_rpm_limit ?? null,
+          input.default_tpm_limit !== undefined && input.default_tpm_limit !== null
+            ? String(input.default_tpm_limit)
+            : null,
+          input.default_max_concurrency ?? null,
           input.enabled,
         ],
       );
@@ -112,7 +137,7 @@ export function registerAdminCatalogRoutes(app: Hono<ConsoleEnv>, deps: ConsoleD
         payload: { public_id: input.public_id },
         ip,
       });
-      return row!;
+      return mapModel(row!);
     });
     await deps.invalidator.bumpConfigEpoch();
     return c.json({ model }, 201);
@@ -137,6 +162,17 @@ export function registerAdminCatalogRoutes(app: Hono<ConsoleEnv>, deps: ConsoleD
     }
     if (input.context_window !== undefined) push("context_window", input.context_window);
     if (input.max_output_tokens !== undefined) push("max_output_tokens", input.max_output_tokens);
+    if (input.default_rpm_limit !== undefined) push("default_rpm_limit", input.default_rpm_limit);
+    if (input.default_tpm_limit !== undefined) {
+      push(
+        "default_tpm_limit",
+        input.default_tpm_limit !== null ? String(input.default_tpm_limit) : null,
+        "::bigint",
+      );
+    }
+    if (input.default_max_concurrency !== undefined) {
+      push("default_max_concurrency", input.default_max_concurrency);
+    }
     if (input.enabled !== undefined) push("enabled", input.enabled);
     if (sets.length === 0) {
       throw new GatewayError(400, "validation_error", "At least one field must be provided");
@@ -145,7 +181,7 @@ export function registerAdminCatalogRoutes(app: Hono<ConsoleEnv>, deps: ConsoleD
     const ip = getClientIp(c);
     const model = await deps.db.begin("isolation level read committed", async (tx) => {
       params.push(modelId);
-      const [row] = await tx.unsafe<ModelView[]>(
+      const [row] = await tx.unsafe<RawModelRow[]>(
         `UPDATE public.models SET ${sets.join(", ")} WHERE id = $${params.length}::uuid RETURNING ${MODEL_COLUMNS}`,
         params,
       );
@@ -158,7 +194,7 @@ export function registerAdminCatalogRoutes(app: Hono<ConsoleEnv>, deps: ConsoleD
         payload: { updated_fields: Object.keys(input) },
         ip,
       });
-      return row;
+      return mapModel(row);
     });
     await deps.invalidator.bumpConfigEpoch();
     return c.json({ model });

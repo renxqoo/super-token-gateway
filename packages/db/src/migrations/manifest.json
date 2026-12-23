@@ -44,6 +44,24 @@
           "checksum": "7ae480604bd181f1039f2a2496dcfa0649b79943d22ea5a1a44e4b441d5008ac"
         }
       ]
+    },
+    {
+      "version": 2026122304,
+      "files": [
+        {
+          "path": "./migrations/0006_v6_risk_control.sql",
+          "checksum": "6883938756f0946564e69e1d7278da3ffc28f3cbc4c2c22eb0767c75a5f6b22c"
+        }
+      ]
+    },
+    {
+      "version": 2026122305,
+      "files": [
+        {
+          "path": "./migrations/0007_v6_customer_domain_and_enterprise_onboarding.sql",
+          "checksum": "7be5db371402b9d709a85a16682108c6cf4444e5da4bc6c3962b477a22058322"
+        }
+      ]
     }
   ]
 }

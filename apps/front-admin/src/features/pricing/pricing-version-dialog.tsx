@@ -16,7 +16,10 @@ import {
   parseNegativeMarginDetails,
   type NegativeMarginDetails,
 } from '@/lib/pricing'
-import { useCurrencies } from '@/hooks/use-currencies'
+import {
+  useCurrencies,
+  usePlatformDefaultCurrency,
+} from '@/hooks/use-currencies'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import {
@@ -83,8 +86,9 @@ export function PricingVersionDialog({
 }) {
   const queryClient = useQueryClient()
   const { currencies, registry } = useCurrencies()
+  const platformDefaultCurrency = usePlatformDefaultCurrency('CNY')
 
-  const initCurrency = initialVersion?.currency ?? 'CNY'
+  const initCurrency = initialVersion?.currency ?? platformDefaultCurrency
   const initOp: PricingOperation = initialVersion?.operation ?? '*'
   const initSide: PricingSide = initialVersion?.side ?? 'CUSTOMER'
 
@@ -107,11 +111,13 @@ export function PricingVersionDialog({
   )
   const [operation, setOperation] = useState<PricingOperation>(initOp)
   const [side, setSide] = useState<PricingSide>(initSide)
-  const [currency, setCurrency] = useState<string>(
-    currencies.some((c) => c.code === initCurrency)
+  const [currencyOverride, setCurrencyOverride] = useState<string | null>(null)
+  const currency =
+    currencyOverride ??
+    (currencies.some((c) => c.code === initCurrency)
       ? initCurrency
-      : (currencies[0]?.code ?? 'USD')
-  )
+      : (currencies[0]?.code ?? 'USD'))
+  const setCurrency = setCurrencyOverride
   const [effectiveFrom, setEffectiveFrom] = useState('')
   const [textFields, setTextFields] = useState(() =>
     createInitialTextFields(initialVersion, initCurrency, registry)

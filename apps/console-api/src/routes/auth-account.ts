@@ -130,6 +130,7 @@ export function registerAccountSecurityRoutes(
       session: auth.session,
       password_updated: nextPasswordHash !== undefined,
       revoked_other_sessions: outcome.revokedOtherSessions,
+      request_ip: ip,
     });
   });
 

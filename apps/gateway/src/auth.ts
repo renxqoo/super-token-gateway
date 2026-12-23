@@ -2,8 +2,9 @@ import type { QuotaGuard } from "@gateway/billing";
 import { GatewayError } from "@gateway/contracts";
 import type { ApiKeySpendWindow } from "@gateway/db";
 import type { SettlementCurrency } from "@gateway/kernel";
-import { verifier } from "@gateway/runtime";
+import { inCidrs, verifier } from "@gateway/runtime";
 import type { SQL } from "bun";
+import { buildIpAllowlistError } from "./rate-limit-headers.ts";
 
 export type AuthenticatedApiKey = {
   readonly id: string;
@@ -15,6 +16,7 @@ export type AuthenticatedApiKey = {
   readonly keyPrefix: string;
   readonly name: string;
   readonly allowedModels: readonly string[] | null;
+  readonly allowedIpCidrs?: readonly string[] | undefined;
   readonly tags: readonly string[];
   readonly rpmLimit: number | null;
   readonly tpmLimit: bigint | null;
@@ -26,6 +28,9 @@ export type AuthenticatedApiKey = {
   readonly orgSettlementCurrency: SettlementCurrency;
   readonly orgMinBalanceAtoms: bigint;
   readonly orgMaxConcurrency: number;
+  readonly orgRpmLimit?: number | null | undefined;
+  readonly orgTpmLimit?: bigint | null | undefined;
+  readonly orgAllowedIpCidrs?: readonly string[] | undefined;
   readonly orgDisabled: boolean;
 };
 
@@ -39,6 +44,7 @@ type ApiKeyRow = {
   key_prefix: string;
   name: string;
   allowed_models: string[] | null;
+  allowed_ip_cidrs?: string[] | null;
   tags?: string[] | null;
   rpm_limit: number | null;
   tpm_limit: string | null;
@@ -50,6 +56,9 @@ type ApiKeyRow = {
   settlement_currency: SettlementCurrency;
   min_balance_atoms: string;
   org_max_concurrency: number;
+  org_rpm_limit?: number | null;
+  org_tpm_limit?: string | null;
+  org_allowed_ip_cidrs?: string[] | null;
   org_disabled: boolean;
 };
 
@@ -252,6 +261,7 @@ export function createApiKeyCache(
             k.key_prefix,
             k.name,
             k.allowed_models,
+            k.allowed_ip_cidrs,
             k.tags,
             k.rpm_limit,
             k.tpm_limit::text,
@@ -263,6 +273,9 @@ export function createApiKeyCache(
             o.settlement_currency,
             o.min_balance_atoms::text,
             o.max_concurrency AS org_max_concurrency,
+            o.rpm_limit AS org_rpm_limit,
+            o.tpm_limit::text AS org_tpm_limit,
+            o.allowed_ip_cidrs AS org_allowed_ip_cidrs,
             o.disabled AS org_disabled
           FROM public.api_keys k
           JOIN public.organizations o ON o.id = k.organization_id
@@ -289,6 +302,9 @@ export function createApiKeyCache(
           keyPrefix: row.key_prefix,
           name: row.name,
           allowedModels: Array.isArray(row.allowed_models) ? row.allowed_models : null,
+          allowedIpCidrs: Array.isArray(row.allowed_ip_cidrs)
+            ? row.allowed_ip_cidrs.filter((item): item is string => typeof item === "string")
+            : [],
           tags: Array.isArray(row.tags)
             ? row.tags.filter((item): item is string => typeof item === "string")
             : [],
@@ -302,6 +318,14 @@ export function createApiKeyCache(
           orgSettlementCurrency: row.settlement_currency,
           orgMinBalanceAtoms: BigInt(row.min_balance_atoms),
           orgMaxConcurrency: row.org_max_concurrency,
+          orgRpmLimit: row.org_rpm_limit ?? null,
+          orgTpmLimit:
+            row.org_tpm_limit !== null && row.org_tpm_limit !== undefined
+              ? BigInt(row.org_tpm_limit)
+              : null,
+          orgAllowedIpCidrs: Array.isArray(row.org_allowed_ip_cidrs)
+            ? row.org_allowed_ip_cidrs.filter((item): item is string => typeof item === "string")
+            : [],
           orgDisabled: row.org_disabled,
         };
         if (inFlight.get(keyHash) === flight) {
@@ -429,5 +453,17 @@ export function assertModelAllowed(apiKey: AuthenticatedApiKey, publicModelId: s
       "model_not_allowed",
       `API key is not permitted to access model ${publicModelId}`,
     );
+  }
+}
+
+export function assertIpAllowed(apiKey: AuthenticatedApiKey, clientIp: string | undefined): void {
+  const orgCidrs = apiKey.orgAllowedIpCidrs ?? [];
+  const keyCidrs = apiKey.allowedIpCidrs ?? [];
+  if (orgCidrs.length === 0 && keyCidrs.length === 0) return;
+  if (orgCidrs.length > 0 && (!clientIp || !inCidrs(clientIp, orgCidrs))) {
+    throw buildIpAllowlistError("organization");
+  }
+  if (keyCidrs.length > 0 && (!clientIp || !inCidrs(clientIp, keyCidrs))) {
+    throw buildIpAllowlistError("api_key");
   }
 }

@@ -62,7 +62,7 @@ function AlertsContent() {
   const rulesQuery = useQuery({
     queryKey: ['client-alert-rules', orgId],
     queryFn: () => alertsApi.listRules(orgId!),
-    enabled: Boolean(orgId),
+    enabled: Boolean(orgId) && !workspace.isTeamMember,
   })
 
   const toggleMutation = useMutation({
@@ -221,6 +221,23 @@ function AlertsContent() {
       },
     },
   ]
+
+  if (workspace.isTeamMember) {
+    return (
+      <PageLayout
+        title='告警中心'
+        description='企业告警规则与 Webhook 投递记录仅限企业所有者或管理员查看与配置。'
+      >
+        <Alert>
+          <Lock className='size-4' />
+          <AlertTitle>无权查看企业告警配置</AlertTitle>
+          <AlertDescription className='text-xs'>
+            请联系当前企业管理员管理告警规则，或切换至你的个人账户配置个人消费告警。
+          </AlertDescription>
+        </Alert>
+      </PageLayout>
+    )
+  }
 
   return (
     <PageLayout

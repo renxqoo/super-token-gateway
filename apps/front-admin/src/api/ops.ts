@@ -2,110 +2,29 @@ import { type PlaygroundRequest } from '@gateway/ai/playground'
 import { type SettlementCurrency } from '@gateway/kernel'
 import { type AdminUser } from '@/stores/auth-store'
 import { http } from './client'
+import {
+  type AdminCreateOrgActivation,
+  type AdminCreateOrgInput,
+  type AdminCreateOrgResponse,
+  type AdminOrg,
+  type AdminOrgBudgetSummary,
+  type CurrencyRollupSummary,
+  type DashboardOverview,
+  type ReportingSummary,
+  type UpdateOrgInput,
+} from './ops-org-types'
 import { segment, type JsonObject, type KeysetCursor } from './shared'
 
-export type CurrencyRollupSummary = {
-  request_count: string
-  error_count: string
-  customer_revenue_atoms: string
-  refunded_atoms: string
-  net_revenue_atoms: string
-  supplier_cost_usd_atoms: string
-  subsidy_atoms?: string
-}
-
-export type ReportingSummary = {
-  currency: string
-  net_customer_revenue_atoms: string
-  supplier_cost_atoms: string
-  gross_margin_atoms: string
-  subsidy_atoms: string
-  unconverted_currencies: string[]
-}
-
-export type DashboardOverview = {
-  from: string
-  to: string
-  reporting_base_currency?: string
-  revenue_by_currency: Record<string, CurrencyRollupSummary>
-  reporting_summary?: ReportingSummary
-  usd_summary: {
-    points_per_usd: string
-    net_customer_revenue_usd_atoms: string
-    supplier_cost_usd_atoms: string
-    gross_margin_usd_atoms: string
-    subsidy_usd_atoms?: string
-  }
-  organizations: {
-    total: number
-    active: number
-    disabled: number
-    frozen_debt: number
-  }
-  channel_health: {
-    channels_total: number
-    channels_enabled: number
-    channels_auto_disabled: number
-    keys_total: number
-    keys_healthy: number
-    keys_cooling_down: number
-    keys_disabled: number
-  }
-}
-
-export type AdminOrg = {
-  id: string
-  name: string
-  slug: string
-  kind: 'PERSONAL' | 'TEAM'
-  settlement_currency: SettlementCurrency
-  customer_group_id?: string | null
-  referral_code: string
-  referred_by_org_id: string | null
-  referred_by_org_name?: string | null
-  referred_by_org_slug?: string | null
-  min_balance_atoms: string
-  max_concurrency: number
-  disabled: boolean
-  created_at: string
-  cash_atoms: string
-  balance_version: string
-  frozen_debt: boolean
-  member_count?: number
-  active_allocation_count?: number
-  total_allocated_atoms?: string
-}
-
-export type AdminCreateOrgInput = {
-  name: string
-  slug?: string
-  settlement_currency: SettlementCurrency
-  owner_user_id?: string
-  owner_email?: string
-  customer_group_id?: string | null
-  min_balance_atoms?: string
-  max_concurrency?: number
-}
-
-export type UpdateOrgInput = {
-  name?: string
-  settlement_currency?: SettlementCurrency
-  customer_group_id?: string | null
-  min_balance_atoms?: string
-  max_concurrency?: number
-  disabled?: boolean
-}
-
-export type AdminOrgBudgetSummary = {
-  currency: SettlementCurrency
-  wallet_available_atoms: string
-  cash_atoms: string
-  frozen_debt: boolean
-  active_allocation_count: number
-  total_allocated_atoms: string
-  total_allocation_spent_atoms: string
-  total_allocation_remaining_atoms: string
-  overallocated: boolean
+export type {
+  AdminCreateOrgActivation,
+  AdminCreateOrgInput,
+  AdminCreateOrgResponse,
+  AdminOrg,
+  AdminOrgBudgetSummary,
+  CurrencyRollupSummary,
+  DashboardOverview,
+  ReportingSummary,
+  UpdateOrgInput,
 }
 
 export type AdminOrgMember = {
@@ -365,8 +284,16 @@ export type PlatformSettingsMap = {
   smtp_secure?: boolean
   usage_monitor_error_burst_threshold?: number
   usage_monitor_spend_spike_multiplier?: number
+  usage_monitor_spend_spike_min_atoms?: string
   usage_monitor_high_reject_rate_bps?: number
   usage_monitor_high_reject_min_requests?: number
+  usage_monitor_ip_block_burst_threshold?: number
+  default_org_rpm?: number | null
+  default_org_tpm?: number | null
+  gateway_ip_auth_fail_limit?: number
+  gateway_ip_auth_block_sec?: number
+  gateway_ip_rpm_limit?: number
+  enterprise_onboarding_mode?: 'APPROVAL' | 'AUTO' | 'ADMIN_ONLY'
   [key: string]: unknown
 }
 
@@ -393,8 +320,16 @@ export type UpdatePlatformSettingsInput = {
   smtp_secure?: boolean
   usage_monitor_error_burst_threshold?: number
   usage_monitor_spend_spike_multiplier?: number
+  usage_monitor_spend_spike_min_atoms?: string
   usage_monitor_high_reject_rate_bps?: number
   usage_monitor_high_reject_min_requests?: number
+  usage_monitor_ip_block_burst_threshold?: number
+  default_org_rpm?: number | null
+  default_org_tpm?: number | null
+  gateway_ip_auth_fail_limit?: number
+  gateway_ip_auth_block_sec?: number
+  gateway_ip_rpm_limit?: number
+  enterprise_onboarding_mode?: 'APPROVAL' | 'AUTO' | 'ADMIN_ONLY'
 }
 
 export type ActionItemUnhealthyChannel = {
@@ -445,6 +380,16 @@ export type ActionItemFrozenDebtOrg = {
   updated_at: string
 }
 
+export type ActionItemPendingEnterpriseApp = {
+  id: string
+  company_name: string
+  settlement_currency: string
+  applicant_user_id: string
+  applicant_email: string
+  applicant_name: string
+  created_at: string
+}
+
 export type OverviewActionItemsResponse = {
   total_count: number
   counts: {
@@ -452,11 +397,13 @@ export type OverviewActionItemsResponse = {
     manual_review_async_tasks: number
     open_usage_monitor_findings: number
     frozen_debt_organizations: number
+    pending_enterprise_applications?: number
   }
   unhealthy_channels: ActionItemUnhealthyChannel[]
   manual_review_async_tasks: ActionItemManualReviewTask[]
   open_usage_monitor_findings: ActionItemOpenFinding[]
   frozen_debt_organizations: ActionItemFrozenDebtOrg[]
+  pending_enterprise_applications?: ActionItemPendingEnterpriseApp[]
 }
 
 export type AnalyticsGroupBy = 'day' | 'model' | 'channel' | 'org' | 'currency'
@@ -562,17 +509,22 @@ export type AdminAuditLog = {
 }
 
 export const opsApi = {
-  getOverview: (query?: { from?: string; to?: string }) =>
-    http.get<DashboardOverview>('/dashboard/overview', query),
+  getOverview: (query?: {
+    from?: string
+    to?: string
+    include_internal?: 'true' | 'false'
+  }) => http.get<DashboardOverview>('/dashboard/overview', query),
   getActionItems: () =>
     http.get<OverviewActionItemsResponse>('/overview/action-items'),
   getAnalyticsTimeseries: (query?: {
     from?: string
     to?: string
     group_by?: AnalyticsGroupBy
+    include_internal?: 'true' | 'false'
   }) => http.get<AnalyticsTimeseriesResponse>('/analytics/timeseries', query),
   listUsers: (query?: {
     email?: string
+    role?: 'USER' | 'SUPER_ADMIN'
     limit?: number
     before_created_at?: string
     before_id?: string
@@ -593,6 +545,8 @@ export const opsApi = {
     http.patch<{ user: AdminUser }>(`/users/${segment(userId)}`, body),
   listOrgs: (query?: {
     q?: string
+    kind?: 'PERSONAL' | 'TEAM'
+    include_internal?: 'true' | 'false'
     limit?: number
     before_created_at?: string
     before_id?: string
@@ -603,12 +557,7 @@ export const opsApi = {
       total?: number
     }>('/orgs', query),
   createOrg: (body: AdminCreateOrgInput) =>
-    http.post<{
-      organization: Omit<
-        AdminOrg,
-        'cash_atoms' | 'balance_version' | 'frozen_debt'
-      >
-    }>('/orgs', body),
+    http.post<AdminCreateOrgResponse>('/orgs', body),
   getOrgDetail: (orgId: string) =>
     http.get<AdminOrgDetailResponse>(`/orgs/${segment(orgId)}/detail`),
   listOrgMembers: (orgId: string) =>

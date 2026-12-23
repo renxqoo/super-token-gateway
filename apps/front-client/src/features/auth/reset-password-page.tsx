@@ -29,10 +29,16 @@ const confirmResetSchema = z
     error: '两次填写的密码不一致',
   })
 
-export function ResetPasswordPage({ initialToken }: { initialToken?: string }) {
+export function ResetPasswordPage({
+  initialToken,
+  activationMode = false,
+}: {
+  initialToken?: string
+  activationMode?: boolean
+}) {
   const router = useRouter()
   const [mode, setMode] = useState<'request' | 'confirm'>(
-    initialToken ? 'confirm' : 'request'
+    initialToken || activationMode ? 'confirm' : 'request'
   )
   const [requestSent, setRequestSent] = useState(false)
 
@@ -51,12 +57,18 @@ export function ResetPasswordPage({ initialToken }: { initialToken?: string }) {
         <Card>
           <CardHeader>
             <CardTitle>
-              {mode === 'request' ? '找回登录密码' : '设置新的登录密码'}
+              {mode === 'request'
+                ? '找回登录密码'
+                : activationMode
+                  ? '激活账号并设置登录密码'
+                  : '设置新的登录密码'}
             </CardTitle>
             <CardDescription>
               {mode === 'request'
                 ? '输入注册邮箱后，系统会将重置密码链接入队邮件投递（30 分钟内有效）。'
-                : '输入邮件中的重置令牌并设置新密码，提交后所有历史登录会话将立即失效。'}
+                : activationMode
+                  ? '您的客户账户已开通，请设置您的登录密码以完成邮箱验证并激活账号。'
+                  : '输入邮件中的重置令牌并设置新密码，提交后所有历史登录会话将立即失效。'}
             </CardDescription>
           </CardHeader>
           <CardContent className='space-y-4'>
@@ -98,8 +110,14 @@ export function ResetPasswordPage({ initialToken }: { initialToken?: string }) {
                   new_password: '',
                   confirmation: '',
                 }}
-                submitText='确认重置密码'
-                successText='密码已重置，请使用新密码登录'
+                submitText={
+                  activationMode ? '激活账号并设置密码' : '确认重置密码'
+                }
+                successText={
+                  activationMode
+                    ? '账号已激活，请使用新密码登录'
+                    : '密码已重置，请使用新密码登录'
+                }
                 onSubmit={({ token, new_password }) =>
                   authApi.confirmPasswordReset({ token, new_password })
                 }
@@ -113,8 +131,12 @@ export function ResetPasswordPage({ initialToken }: { initialToken?: string }) {
                       <TextField
                         control={control}
                         name='token'
-                        label='重置令牌'
-                        placeholder='粘贴邮件中的重置令牌'
+                        label={activationMode ? '激活令牌' : '重置令牌'}
+                        placeholder={
+                          activationMode
+                            ? '粘贴激活链接中的激活令牌'
+                            : '粘贴邮件中的重置令牌'
+                        }
                       />
                     </div>
                     <PasswordField
@@ -135,20 +157,25 @@ export function ResetPasswordPage({ initialToken }: { initialToken?: string }) {
             )}
 
             <div className='flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground'>
-              <Button
-                type='button'
-                variant='link'
-                size='sm'
-                className='h-auto p-0 text-xs'
-                onClick={() =>
-                  setMode(mode === 'request' ? 'confirm' : 'request')
-                }
+              {!(mode === 'confirm' && activationMode) && (
+                <Button
+                  type='button'
+                  variant='link'
+                  size='sm'
+                  className='h-auto p-0 text-xs'
+                  onClick={() =>
+                    setMode(mode === 'request' ? 'confirm' : 'request')
+                  }
+                >
+                  {mode === 'request'
+                    ? '已有重置令牌？直接重设'
+                    : '重新申请重置邮件'}
+                </Button>
+              )}
+              <Link
+                to='/sign-in'
+                className='ml-auto underline underline-offset-4'
               >
-                {mode === 'request'
-                  ? '已有重置令牌？直接重设'
-                  : '重新申请重置邮件'}
-              </Button>
-              <Link to='/sign-in' className='underline underline-offset-4'>
                 返回登录
               </Link>
             </div>

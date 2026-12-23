@@ -3,8 +3,10 @@ import {
   apiKeySpendWindowSchema,
   atomsSchema,
   GatewayError,
+  ipCidrListSchema,
   type ApiKeyView,
 } from "@gateway/contracts";
+import { normalizeCidrList } from "@gateway/runtime";
 import type { Hono } from "hono";
 import { z } from "zod";
 import type { ConsoleDeps, ConsoleEnv } from "../deps.ts";
@@ -38,6 +40,7 @@ const adminUpdateApiKeySchema = z
     name: z.string().trim().min(1).max(120).optional(),
     enabled: z.boolean().optional(),
     allowed_models: z.array(z.string().trim().min(1).max(150)).max(200).nullable().optional(),
+    allowed_ip_cidrs: ipCidrListSchema.optional(),
     rpm_limit: z.number().int().min(1).max(1_000_000).nullable().optional(),
     tpm_limit: z.number().int().min(1).max(9_007_199_254_740_991).nullable().optional(),
     max_concurrency: z.number().int().min(1).max(100_000).nullable().optional(),
@@ -59,6 +62,7 @@ type RawAdminApiKeyRow = {
   name: string;
   key_prefix: string;
   allowed_models: string[] | null;
+  allowed_ip_cidrs: string[] | null;
   tags: string[] | null;
   rpm_limit: number | null;
   tpm_limit: string | number | null;
@@ -87,6 +91,7 @@ function mapAdminApiKey(row: RawAdminApiKeyRow) {
     name: row.name,
     key_prefix: row.key_prefix,
     allowed_models: Array.isArray(row.allowed_models) ? row.allowed_models : null,
+    allowed_ip_cidrs: Array.isArray(row.allowed_ip_cidrs) ? row.allowed_ip_cidrs : [],
     tags: Array.isArray(row.tags) ? row.tags : [],
     rpm_limit: row.rpm_limit,
     tpm_limit: row.tpm_limit !== null && row.tpm_limit !== undefined ? Number(row.tpm_limit) : null,
@@ -133,6 +138,7 @@ export function registerAdminApiKeyRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDe
           k.name,
           k.key_prefix,
           k.allowed_models,
+          k.allowed_ip_cidrs,
           k.tags,
           k.rpm_limit,
           k.tpm_limit::text AS tpm_limit,
@@ -265,6 +271,9 @@ export function registerAdminApiKeyRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDe
       if (input.enabled !== undefined) push("enabled", input.enabled);
       if (input.allowed_models !== undefined)
         push("allowed_models", input.allowed_models, "::text[]");
+      if (input.allowed_ip_cidrs !== undefined) {
+        push("allowed_ip_cidrs", normalizeCidrList(input.allowed_ip_cidrs, 128), "::text[]");
+      }
       if (input.rpm_limit !== undefined) push("rpm_limit", input.rpm_limit);
       if (input.tpm_limit !== undefined) {
         push("tpm_limit", input.tpm_limit !== null ? String(input.tpm_limit) : null, "::bigint");
@@ -299,6 +308,7 @@ export function registerAdminApiKeyRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDe
            k.name,
            k.key_prefix,
            k.allowed_models,
+           k.allowed_ip_cidrs,
            k.tags,
            k.rpm_limit,
            k.tpm_limit::text AS tpm_limit,
@@ -370,6 +380,7 @@ export function registerAdminApiKeyRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDe
           k.name,
           k.key_prefix,
           k.allowed_models,
+          k.allowed_ip_cidrs,
           k.tags,
           k.rpm_limit,
           k.tpm_limit::text AS tpm_limit,

@@ -94,7 +94,7 @@ export function registerClientAlertRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDe
   app.get("/api/v1/orgs/:orgId/alerts/deliveries", requireClient, async (c) => {
     const auth = c.get("auth")!;
     const orgId = requireUuid(c.req.param("orgId"), "orgId");
-    await requireOrgMember(deps.db, orgId, auth.user.id);
+    await requireOrgMember(deps.db, orgId, auth.user.id, ["OWNER", "ADMIN"]);
     const query = parseQuery(c, alertDeliveriesQuerySchema);
     const rows = await deps.db<RawAlertDeliveryRow[]>`
       SELECT
@@ -128,7 +128,7 @@ export function registerClientAlertRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDe
   app.get("/api/v1/orgs/:orgId/alerts", requireClient, async (c) => {
     const auth = c.get("auth")!;
     const orgId = requireUuid(c.req.param("orgId"), "orgId");
-    await requireOrgMember(deps.db, orgId, auth.user.id);
+    await requireOrgMember(deps.db, orgId, auth.user.id, ["OWNER", "ADMIN"]);
     const rows = await deps.db<AlertRuleView[]>`
       SELECT
         id,

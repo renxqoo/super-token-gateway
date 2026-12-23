@@ -14,14 +14,14 @@ try {
     hostname: config.host,
     port: config.clientPort,
     idleTimeout: 60,
-    fetch: (req) => consoleApps.clientApp.fetch(req),
+    fetch: (req, srv) => consoleApps.clientApp.fetch(req, { peerIp: srv.requestIP(req)?.address }),
   });
 
   adminServer = Bun.serve({
     hostname: config.adminHost,
     port: config.adminPort,
     idleTimeout: 60,
-    fetch: (req) => consoleApps.adminApp.fetch(req),
+    fetch: (req, srv) => consoleApps.adminApp.fetch(req, { peerIp: srv.requestIP(req)?.address }),
   });
 } catch (error) {
   await Promise.allSettled([

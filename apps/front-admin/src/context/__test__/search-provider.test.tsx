@@ -140,9 +140,7 @@ describe('SearchProvider and CommandMenu', () => {
     )
 
     await expect
-      .element(
-        screen.getByRole('option', { name: '币种与汇率', exact: true })
-      )
+      .element(screen.getByRole('option', { name: '币种与汇率', exact: true }))
       .toBeInTheDocument()
   })
 

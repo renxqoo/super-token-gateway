@@ -17,10 +17,7 @@ import {
   ShieldAlert,
   TrendingUp,
 } from 'lucide-react'
-import {
-  currencyDecimalsFor,
-  formatCurrencyAtoms,
-} from '@/lib/money'
+import { currencyDecimalsFor, formatCurrencyAtoms } from '@/lib/money'
 import { useCurrencies } from '@/hooks/use-currencies'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
@@ -172,9 +169,12 @@ export function OverviewPage() {
               {unconverted.length > 0 && (
                 <Alert variant='destructive'>
                   <AlertTriangle className='size-4' />
-                  <AlertTitle>部分币种缺少至 {reportingCurrency} 的有效汇率</AlertTitle>
+                  <AlertTitle>
+                    部分币种缺少至 {reportingCurrency} 的有效汇率
+                  </AlertTitle>
                   <AlertDescription className='text-xs'>
-                    未折算币种：{unconverted.join('、')}。请前往「币种与汇率」发布对应汇率版本。
+                    未折算币种：{unconverted.join('、')}
+                    。请前往「币种与汇率」发布对应汇率版本。
                   </AlertDescription>
                 </Alert>
               )}
@@ -248,7 +248,8 @@ export function OverviewPage() {
                 {currencyEntries.map(([code, summary]) => {
                   const meta = registry[code]
                   const decimals = currencyDecimalsFor(code, registry)
-                  const isVirtual = meta?.kind === 'VIRTUAL' || code === 'POINTS'
+                  const isVirtual =
+                    meta?.kind === 'VIRTUAL' || code === 'POINTS'
                   return (
                     <SectionCard
                       key={code}
@@ -298,10 +299,17 @@ export function OverviewPage() {
 
               <div className='grid gap-4 sm:grid-cols-3'>
                 <StatCard
-                  label='活跃组织 / 全部组织'
+                  label='活跃客户 / 外部客户总数'
                   value={`${data.organizations.active} / ${data.organizations.total}`}
                   hint={
                     <span className='flex flex-wrap gap-2'>
+                      {data.organizations.team_total !== undefined &&
+                        data.organizations.personal_total !== undefined && (
+                          <span>
+                            企业 {data.organizations.team_total} · 个人{' '}
+                            {data.organizations.personal_total}
+                          </span>
+                        )}
                       <span>停用 {data.organizations.disabled}</span>
                       {data.organizations.frozen_debt > 0 && (
                         <Badge variant='destructive' className='text-[11px]'>

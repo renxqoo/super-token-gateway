@@ -8,8 +8,14 @@ const statuses = {
     false: { label: '已吊销', tone: 'danger' },
   },
   orgKind: {
-    PERSONAL: { label: '个人工作空间', tone: 'neutral' },
-    TEAM: { label: '团队组织', tone: 'info' },
+    PERSONAL: { label: '个人账户', tone: 'neutral' },
+    TEAM: { label: '企业账户', tone: 'info' },
+  },
+  enterpriseApplicationStatus: {
+    PENDING: { label: '待审核', tone: 'warning' },
+    APPROVED: { label: '已通过', tone: 'success' },
+    REJECTED: { label: '已驳回', tone: 'danger' },
+    CANCELLED: { label: '已撤回', tone: 'neutral' },
   },
   orgRole: {
     OWNER: { label: '所有者', tone: 'info' },

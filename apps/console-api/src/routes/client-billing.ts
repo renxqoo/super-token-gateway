@@ -466,7 +466,7 @@ export function registerClientBillingRoutes(app: Hono<ConsoleEnv>, deps: Console
   app.get("/api/v1/orgs/:orgId/wallet", requireClient, async (c) => {
     const auth = c.get("auth")!;
     const orgId = requireUuid(c.req.param("orgId"), "orgId");
-    await requireOrgMember(deps.db, orgId, auth.user.id);
+    await requireOrgMember(deps.db, orgId, auth.user.id, ["OWNER", "ADMIN"]);
 
     const [hydrated, redisState, walletMetaRows, grants] = await Promise.all([
       hydrateOrgBalance(deps.db, orgId),

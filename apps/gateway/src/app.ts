@@ -1,9 +1,12 @@
 import { parseGeminiActionPath, parseGeminiCountTokensModel } from "@gateway/ai";
 import type { Operation } from "@gateway/ai/values";
 import {
+  createMemoryEdgeIpGuard,
   createMemoryQuotaGuard,
+  createRedisEdgeIpGuard,
   createRedisQuotaGuard,
   createSettlementBatcher,
+  type EdgeIpGuard,
   type QuotaGuard,
 } from "@gateway/billing";
 import { GatewayError, geminiModelRoutePrefixes, publicInferencePaths } from "@gateway/contracts";
@@ -25,16 +28,23 @@ import { GatewayRouter } from "./routing.ts";
 import { createSnapshotStore } from "./snapshot.ts";
 import { createSubsidyBudgetTracker } from "./subsidy.ts";
 
+export type GatewayHonoEnv = {
+  Bindings: {
+    peerIp?: string | undefined;
+  };
+};
+
 export type CreateGatewayAppOptions = {
   readonly db: SQL;
   readonly config: GatewayConfig;
   readonly quotaGuard?: QuotaGuard | undefined;
+  readonly edgeIpGuard?: EdgeIpGuard | undefined;
   readonly router?: GatewayRouter | undefined;
   readonly nowMs?: (() => number) | undefined;
 };
 
 export type GatewayInstance = {
-  readonly app: Hono;
+  readonly app: Hono<GatewayHonoEnv>;
   readonly deps: GatewayDeps;
   start(): Promise<void>;
   flushRequestLogs(): Promise<void>;
@@ -66,6 +76,14 @@ export function createGatewayApp(options: CreateGatewayAppOptions): GatewayInsta
   });
 
   const nowMs = options.nowMs ?? (() => Date.now());
+  const ownsEdgeIpGuard = !options.edgeIpGuard;
+  const edgeIpGuard =
+    options.edgeIpGuard ??
+    (config.redisUrl
+      ? createRedisEdgeIpGuard(config.redisUrl, {
+          keyPrefix: config.redisKeyPrefix,
+        })
+      : createMemoryEdgeIpGuard({ now: nowMs }));
   const router = options.router ?? new GatewayRouter({ now: nowMs });
   const apiKeyCache = createApiKeyCache(db, config.apiKeyCacheTtlMs);
   const apiKeyUsageTracker = createApiKeyUsageTracker(db, { nowMs });
@@ -110,6 +128,7 @@ export function createGatewayApp(options: CreateGatewayAppOptions): GatewayInsta
   const deps: GatewayDeps = {
     db,
     quotaGuard,
+    edgeIpGuard,
     settlementBatcher,
     snapshotStore,
     apiKeyCache,
@@ -127,7 +146,7 @@ export function createGatewayApp(options: CreateGatewayAppOptions): GatewayInsta
     nowMs,
   };
 
-  const app = new Hono();
+  const app = new Hono<GatewayHonoEnv>();
 
   app.get("/livez", (c) => c.json({ status: "ok", instance_id: config.instanceId }));
 
@@ -171,6 +190,7 @@ export function createGatewayApp(options: CreateGatewayAppOptions): GatewayInsta
       deps,
       request: c.req.raw,
       protocol: "messages",
+      peerIp: c.env?.peerIp,
     }),
   );
 
@@ -179,6 +199,7 @@ export function createGatewayApp(options: CreateGatewayAppOptions): GatewayInsta
       deps,
       request: c.req.raw,
       protocol: "responses",
+      peerIp: c.env?.peerIp,
     }),
   );
 
@@ -191,6 +212,7 @@ export function createGatewayApp(options: CreateGatewayAppOptions): GatewayInsta
         deps,
         request: c.req.raw,
         operation: opName,
+        peerIp: c.env?.peerIp,
       }),
     );
   }
@@ -205,6 +227,7 @@ export function createGatewayApp(options: CreateGatewayAppOptions): GatewayInsta
           request: c.req.raw,
           protocol: "gemini",
           modelFromPath: countModel,
+          peerIp: c.env?.peerIp,
         });
       }
       const parsed = parseGeminiActionPath(action);
@@ -221,6 +244,7 @@ export function createGatewayApp(options: CreateGatewayAppOptions): GatewayInsta
         operation: "gemini",
         modelFromPath: parsed.model,
         streamFromPath: parsed.stream,
+        peerIp: c.env?.peerIp,
       });
     });
   }
@@ -276,6 +300,9 @@ export function createGatewayApp(options: CreateGatewayAppOptions): GatewayInsta
       moderationWebhook?.close();
       transport.close();
       apiKeyCache.clear();
+      if (ownsEdgeIpGuard) {
+        await edgeIpGuard.close().catch(() => undefined);
+      }
       if (ownsQuotaGuard) {
         await quotaGuard.close().catch(() => undefined);
       }

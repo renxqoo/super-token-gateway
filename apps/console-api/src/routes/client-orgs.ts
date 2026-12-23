@@ -2,20 +2,35 @@ import { revokeActiveMemberAllocationInTx, switchOrganizationCurrency } from "@g
 import {
   createOrganizationInputSchema,
   GatewayError,
+  ipCidrListSchema,
   settlementCurrencySchema,
   updateOrgMemberInputSchema,
   type OrganizationView,
   type OrgMemberView,
 } from "@gateway/contracts";
 import type { OrganizationKind, OrgMemberRole } from "@gateway/db";
+import { inCidrs, normalizeCidrList } from "@gateway/runtime";
 import type { SQL } from "bun";
 import type { Hono } from "hono";
 import { z } from "zod";
-import { createOrgWithWalletInTx, type ConsoleDeps, type ConsoleEnv } from "../deps.ts";
-import { getClientIp, parseJsonBody, requireUuid, TS_ISO_FMT, writeAuditLog } from "../http.ts";
+import {
+  createOrgWithWalletInTx,
+  readEnterpriseOnboardingMode,
+  type ConsoleDeps,
+  type ConsoleEnv,
+} from "../deps.ts";
+import {
+  DetailedGatewayError,
+  getClientIp,
+  parseJsonBody,
+  requireUuid,
+  TS_ISO_FMT,
+  writeAuditLog,
+} from "../http.ts";
 import { createSessionMiddleware } from "../security.ts";
 import { registerClientOrgApiKeyRoutes } from "./client-org-api-keys.ts";
 import { registerClientOrgInvitationRoutes } from "./client-org-invitations.ts";
+import { computeEffectiveOrgLimit, loadDefaultOrgRateLimits } from "./rate-limit-overrides.ts";
 
 export type OrgMembership = {
   readonly organizationId: string;
@@ -53,15 +68,38 @@ const clientUpdateOrgSchema = z
   .object({
     name: z.string().trim().min(1).max(120).optional(),
     settlement_currency: settlementCurrencySchema.optional(),
+    allowed_ip_cidrs: ipCidrListSchema.optional(),
+    enforce_ip_allowlist_on_console: z.boolean().optional(),
   })
   .strict()
-  .refine((v) => v.name !== undefined || v.settlement_currency !== undefined, {
-    message: "At least one field must be provided",
-  });
+  .refine(
+    (v) =>
+      v.name !== undefined ||
+      v.settlement_currency !== undefined ||
+      v.allowed_ip_cidrs !== undefined ||
+      v.enforce_ip_allowlist_on_console !== undefined,
+    {
+      message: "At least one field must be provided",
+    },
+  );
 
-type OrgListRow = OrganizationView & {
+type RawOrgRow = Omit<OrganizationView, "tpm_limit" | "allowed_ip_cidrs"> & {
+  allowed_ip_cidrs: string[] | null;
+  enforce_ip_allowlist_on_console: boolean;
+  rpm_limit: number | null;
+  tpm_limit: string | number | null;
+  is_internal: boolean;
+};
+
+type OrgListRow = RawOrgRow & {
   member_role: OrgMemberRole;
   member_suspended: boolean;
+  wallet_available_atoms: string | null;
+  alloc_id: string | null;
+  alloc_currency: string | null;
+  alloc_allocated_atoms: string | null;
+  alloc_spent_atoms: string | null;
+  alloc_expires_at: string | null;
 };
 
 const ORG_COLUMNS = `
@@ -75,28 +113,164 @@ const ORG_COLUMNS = `
   o.referred_by_org_id,
   o.min_balance_atoms::text,
   o.max_concurrency,
+  o.allowed_ip_cidrs,
+  o.enforce_ip_allowlist_on_console,
+  o.rpm_limit,
+  o.tpm_limit::text AS tpm_limit,
+  o.is_internal,
   o.disabled,
   to_char(o.created_at AT TIME ZONE 'UTC', '${TS_ISO_FMT}') AS created_at
 `;
+
+function mapClientOrgRow(
+  row: RawOrgRow,
+  defaults?: { readonly defaultOrgRpm: number | null; readonly defaultOrgTpm: number | null },
+): OrganizationView {
+  const cidrs = Array.isArray(row.allowed_ip_cidrs) ? row.allowed_ip_cidrs : [];
+  const tpmLimit =
+    row.tpm_limit !== null && row.tpm_limit !== undefined ? Number(row.tpm_limit) : null;
+  return {
+    ...row,
+    allowed_ip_cidrs: cidrs,
+    enforce_ip_allowlist_on_console: Boolean(row.enforce_ip_allowlist_on_console),
+    rpm_limit: row.rpm_limit ?? null,
+    tpm_limit: tpmLimit,
+    is_internal: Boolean(row.is_internal),
+    ...(defaults
+      ? {
+          effective_rpm_limit: computeEffectiveOrgLimit(row.rpm_limit, defaults.defaultOrgRpm),
+          effective_tpm_limit: computeEffectiveOrgLimit(tpmLimit, defaults.defaultOrgTpm),
+        }
+      : {}),
+  };
+}
 
 export function registerClientOrgRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDeps): void {
   const requireClient = createSessionMiddleware(deps.db, deps.config, "client");
 
   app.get("/api/v1/orgs", requireClient, async (c) => {
     const auth = c.get("auth")!;
-    const rows = await deps.db.unsafe<OrgListRow[]>(
-      `SELECT ${ORG_COLUMNS}, m.role AS member_role, m.suspended AS member_suspended
-       FROM public.organizations o
-       JOIN public.org_members m ON m.organization_id = o.id
-       WHERE m.user_id = $1::uuid AND m.suspended = false
-       ORDER BY o.created_at ASC`,
-      [auth.user.id],
-    );
-    return c.json({ items: rows });
+    const clientIp = getClientIp(c);
+    const [rows, defaults, onboardingMode] = await Promise.all([
+      deps.db.unsafe<OrgListRow[]>(
+        `SELECT
+           ${ORG_COLUMNS},
+           m.role AS member_role,
+           m.suspended AS member_suspended,
+           CASE
+             WHEN o.kind = 'PERSONAL' OR m.role IN ('OWNER', 'ADMIN') THEN (
+               coalesce(w.cash_atoms, 0)
+               + coalesce((
+                   SELECT sum(g.remaining_atoms)::bigint
+                   FROM public.wallet_grants g
+                   WHERE g.organization_id = o.id
+                     AND g.remaining_atoms > 0
+                     AND (g.expires_at IS NULL OR g.expires_at > now())
+                 ), 0)
+               + coalesce((
+                   SELECT sum(s.remaining_atoms)::bigint
+                   FROM public.subscriptions s
+                   WHERE s.organization_id = o.id
+                     AND s.status = 'ACTIVE'
+                     AND s.remaining_atoms > 0
+                 ), 0)
+             )::text
+             ELSE NULL
+           END AS wallet_available_atoms,
+           a.id AS alloc_id,
+           a.currency AS alloc_currency,
+           a.allocated_atoms::text AS alloc_allocated_atoms,
+           a.spent_atoms::text AS alloc_spent_atoms,
+           to_char(a.expires_at AT TIME ZONE 'UTC', '${TS_ISO_FMT}') AS alloc_expires_at
+         FROM public.organizations o
+         JOIN public.org_members m ON m.organization_id = o.id
+         LEFT JOIN public.wallets w ON w.organization_id = o.id
+         LEFT JOIN public.enterprise_member_allocations a
+           ON a.organization_id = o.id
+          AND a.user_id = m.user_id
+          AND a.revoked_at IS NULL
+          AND (a.expires_at IS NULL OR a.expires_at > now())
+         WHERE m.user_id = $1::uuid AND m.suspended = false
+         ORDER BY (o.kind = 'PERSONAL') DESC, o.created_at ASC`,
+        [auth.user.id],
+      ),
+      loadDefaultOrgRateLimits(deps.db),
+      readEnterpriseOnboardingMode(deps.db),
+    ]);
+    return c.json({
+      items: rows.map((row) => {
+        const {
+          member_role,
+          member_suspended,
+          wallet_available_atoms,
+          alloc_id,
+          alloc_currency,
+          alloc_allocated_atoms,
+          alloc_spent_atoms,
+          alloc_expires_at,
+          ...rawOrg
+        } = row;
+        const mapped = mapClientOrgRow(rawOrg, defaults);
+        const cidrs = mapped.allowed_ip_cidrs ?? [];
+        const ipAllowlistEnabled =
+          Boolean(mapped.enforce_ip_allowlist_on_console) && cidrs.length > 0;
+        const currentIpAllowed =
+          !ipAllowlistEnabled || (clientIp !== null && inCidrs(clientIp, cidrs));
+        const myAllocation =
+          mapped.kind === "TEAM" &&
+          alloc_id &&
+          alloc_currency &&
+          alloc_allocated_atoms !== null &&
+          alloc_spent_atoms !== null
+            ? (() => {
+                const allocated = BigInt(alloc_allocated_atoms);
+                const spent = BigInt(alloc_spent_atoms);
+                const remaining = allocated > spent ? allocated - spent : 0n;
+                return {
+                  id: alloc_id,
+                  currency: alloc_currency,
+                  allocated_atoms: allocated.toString(),
+                  spent_atoms: spent.toString(),
+                  remaining_atoms: remaining.toString(),
+                  expires_at: alloc_expires_at ?? null,
+                };
+              })()
+            : null;
+        return {
+          ...mapped,
+          member_role,
+          member_suspended,
+          ip_allowlist_enabled: ipAllowlistEnabled,
+          current_ip_allowed: currentIpAllowed,
+          wallet_available_atoms:
+            mapped.kind === "TEAM" && member_role === "MEMBER"
+              ? null
+              : (wallet_available_atoms ?? "0"),
+          my_allocation: myAllocation,
+        };
+      }),
+      request_ip: clientIp,
+      enterprise_onboarding_mode: onboardingMode,
+    });
   });
 
   app.post("/api/v1/orgs", requireClient, async (c) => {
     const auth = c.get("auth")!;
+    const mode = await readEnterpriseOnboardingMode(deps.db);
+    if (mode === "ADMIN_ONLY") {
+      throw new GatewayError(
+        403,
+        "enterprise_self_service_disabled",
+        "Enterprise onboarding is currently managed directly by platform administrators",
+      );
+    }
+    if (mode === "APPROVAL") {
+      throw new GatewayError(
+        403,
+        "enterprise_approval_required",
+        "Enterprise accounts require administrator approval; submit an enterprise application instead",
+      );
+    }
     const input = await parseJsonBody(c, createOrganizationInputSchema);
     const org = await deps.db.begin("isolation level read committed", async (tx) => {
       let referredByOrgId: string | null = null;
@@ -139,11 +313,11 @@ export function registerClientOrgRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDeps
         settlementCurrency: input.settlement_currency,
         referredByOrgId,
       });
-      const [row] = await tx.unsafe<OrganizationView[]>(
+      const [row] = await tx.unsafe<RawOrgRow[]>(
         `SELECT ${ORG_COLUMNS} FROM public.organizations o WHERE o.id = $1::uuid`,
         [created.id],
       );
-      return row!;
+      return mapClientOrgRow(row!);
     });
     return c.json({ organization: org }, 201);
   });
@@ -152,15 +326,22 @@ export function registerClientOrgRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDeps
     const auth = c.get("auth")!;
     const orgId = requireUuid(c.req.param("orgId"), "orgId");
     const membership = await requireOrgMember(deps.db, orgId, auth.user.id);
-    const [row] = await deps.db.unsafe<OrganizationView[]>(
-      `SELECT ${ORG_COLUMNS}, ref.name AS referred_by_org_name, ref.slug AS referred_by_org_slug
-       FROM public.organizations o
-       LEFT JOIN public.organizations ref ON ref.id = o.referred_by_org_id
-       WHERE o.id = $1::uuid`,
-      [orgId],
-    );
+    const [[row], defaults] = await Promise.all([
+      deps.db.unsafe<RawOrgRow[]>(
+        `SELECT ${ORG_COLUMNS}, ref.name AS referred_by_org_name, ref.slug AS referred_by_org_slug
+         FROM public.organizations o
+         LEFT JOIN public.organizations ref ON ref.id = o.referred_by_org_id
+         WHERE o.id = $1::uuid`,
+        [orgId],
+      ),
+      loadDefaultOrgRateLimits(deps.db),
+    ]);
     if (!row) throw new GatewayError(404, "organization_not_found", "Organization not found");
-    return c.json({ organization: row, role: membership.role });
+    return c.json({
+      organization: mapClientOrgRow(row, defaults),
+      role: membership.role,
+      request_ip: getClientIp(c),
+    });
   });
 
   app.patch("/api/v1/orgs/:orgId", requireClient, async (c) => {
@@ -168,6 +349,11 @@ export function registerClientOrgRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDeps
     const orgId = requireUuid(c.req.param("orgId"), "orgId");
     await requireOrgMember(deps.db, orgId, auth.user.id, ["OWNER", "ADMIN"]);
     const input = await parseJsonBody(c, clientUpdateOrgSchema);
+    const clientIp = getClientIp(c);
+    const normalizedCidrs =
+      input.allowed_ip_cidrs !== undefined
+        ? normalizeCidrList(input.allowed_ip_cidrs, 128)
+        : undefined;
 
     let currencyChanged = false;
     if (input.settlement_currency !== undefined) {
@@ -178,40 +364,106 @@ export function registerClientOrgRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDeps
       currencyChanged = switched.changed;
     }
 
-    let row: OrganizationView | undefined;
-    if (input.name !== undefined) {
-      const [updated] = await deps.db.unsafe<OrganizationView[]>(
-        `UPDATE public.organizations o SET name = $1 WHERE o.id = $2::uuid RETURNING ${ORG_COLUMNS}`,
-        [input.name, orgId],
-      );
-      row = updated;
-    } else {
-      const [fetched] = await deps.db.unsafe<OrganizationView[]>(
-        `SELECT ${ORG_COLUMNS} FROM public.organizations o WHERE o.id = $1::uuid`,
-        [orgId],
-      );
-      row = fetched;
-    }
-    if (!row) throw new GatewayError(404, "organization_not_found", "Organization not found");
-    await writeAuditLog(deps.db, {
-      actorUserId: auth.user.id,
-      organizationId: orgId,
-      action: "organization.update",
-      targetType: "organization",
-      targetId: orgId,
-      payload: { updated_fields: Object.keys(input) },
-      ip: getClientIp(c),
+    const row = await deps.db.begin("isolation level read committed", async (tx) => {
+      const [existing] = await tx<
+        {
+          id: string;
+          allowed_ip_cidrs: string[] | null;
+          enforce_ip_allowlist_on_console: boolean;
+        }[]
+      >`
+        SELECT id, allowed_ip_cidrs, enforce_ip_allowlist_on_console
+        FROM public.organizations
+        WHERE id = ${orgId}::uuid
+        FOR UPDATE
+      `;
+      if (!existing)
+        throw new GatewayError(404, "organization_not_found", "Organization not found");
+
+      const currentCidrs = Array.isArray(existing.allowed_ip_cidrs)
+        ? existing.allowed_ip_cidrs
+        : [];
+      const nextCidrs = normalizedCidrs !== undefined ? normalizedCidrs : currentCidrs;
+      const nextEnforce =
+        input.enforce_ip_allowlist_on_console !== undefined
+          ? input.enforce_ip_allowlist_on_console
+          : existing.enforce_ip_allowlist_on_console;
+
+      if (nextEnforce && nextCidrs.length === 0) {
+        throw new DetailedGatewayError(
+          400,
+          "ip_allowlist_empty",
+          "Add at least one allowed IP CIDR before enabling console IP allowlist enforcement",
+          { client_ip: clientIp },
+        );
+      }
+      if (nextEnforce && nextCidrs.length > 0 && (!clientIp || !inCidrs(clientIp, nextCidrs))) {
+        throw new DetailedGatewayError(
+          400,
+          "ip_allowlist_self_lockout",
+          "Current client IP must match allowed_ip_cidrs before enabling console IP allowlist enforcement",
+          { client_ip: clientIp },
+        );
+      }
+
+      const sets: string[] = [];
+      const params: unknown[] = [];
+      const push = (col: string, val: unknown, cast = "") => {
+        params.push(val);
+        sets.push(`${col} = $${params.length}${cast}`);
+      };
+      if (input.name !== undefined) push("name", input.name);
+      if (normalizedCidrs !== undefined) push("allowed_ip_cidrs", normalizedCidrs, "::text[]");
+      if (input.enforce_ip_allowlist_on_console !== undefined) {
+        push("enforce_ip_allowlist_on_console", input.enforce_ip_allowlist_on_console);
+      }
+
+      let fetched: RawOrgRow | undefined;
+      if (sets.length > 0) {
+        params.push(orgId);
+        const [updated] = await tx.unsafe<RawOrgRow[]>(
+          `UPDATE public.organizations o
+           SET ${sets.join(", ")}
+           WHERE o.id = $${params.length}::uuid
+           RETURNING ${ORG_COLUMNS}`,
+          params,
+        );
+        fetched = updated;
+      } else {
+        const [current] = await tx.unsafe<RawOrgRow[]>(
+          `SELECT ${ORG_COLUMNS} FROM public.organizations o WHERE o.id = $1::uuid`,
+          [orgId],
+        );
+        fetched = current;
+      }
+      if (!fetched) throw new GatewayError(404, "organization_not_found", "Organization not found");
+      await writeAuditLog(tx, {
+        actorUserId: auth.user.id,
+        organizationId: orgId,
+        action: "organization.update",
+        targetType: "organization",
+        targetId: orgId,
+        payload: { updated_fields: Object.keys(input) },
+        ip: clientIp,
+      });
+      return fetched;
     });
-    if (currencyChanged) {
+
+    if (
+      currencyChanged ||
+      normalizedCidrs !== undefined ||
+      input.enforce_ip_allowlist_on_console !== undefined
+    ) {
       await deps.invalidator.bumpConfigEpoch();
     }
-    return c.json({ organization: row });
+    const defaults = await loadDefaultOrgRateLimits(deps.db);
+    return c.json({ organization: mapClientOrgRow(row, defaults), request_ip: clientIp });
   });
 
   app.get("/api/v1/orgs/:orgId/members", requireClient, async (c) => {
     const auth = c.get("auth")!;
     const orgId = requireUuid(c.req.param("orgId"), "orgId");
-    await requireOrgMember(deps.db, orgId, auth.user.id);
+    await requireOrgMember(deps.db, orgId, auth.user.id, ["OWNER", "ADMIN"]);
     const rows = await deps.db<OrgMemberView[]>`
       SELECT
         m.organization_id,

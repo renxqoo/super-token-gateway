@@ -191,6 +191,7 @@ export function registerAdminQuickstartRoutes(app: Hono<ConsoleEnv>, deps: Conso
           name: `${adminName}'s Workspace`,
           kind: "PERSONAL",
           settlementCurrency: currency,
+          isInternal: true,
         });
         organizationId = org.id;
         const createdSession = await createSessionRecord({
@@ -224,6 +225,7 @@ export function registerAdminQuickstartRoutes(app: Hono<ConsoleEnv>, deps: Conso
             name: `${actorUser.name || "Admin"}'s Workspace`,
             kind: "PERSONAL",
             settlementCurrency: currency,
+            isInternal: true,
           });
           organizationId = created.id;
         }

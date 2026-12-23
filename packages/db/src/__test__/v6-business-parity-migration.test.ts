@@ -250,7 +250,7 @@ describe("0002_v6_business_parity migration, currency locking, and inference log
         AND NOT c.relispartition
       ORDER BY c.relname
     `;
-    expect(pgTables.filter((t) => t.relname !== "schema_migrations")).toHaveLength(45);
+    expect(pgTables.filter((t) => t.relname !== "schema_migrations")).toHaveLength(47);
 
     for (const table of Object.values(userTables)) {
       const tableName = getTableName(table);

@@ -4,6 +4,16 @@ import { segment } from './shared'
 
 export type OrgKind = 'PERSONAL' | 'TEAM'
 export type OrgMemberRole = 'OWNER' | 'ADMIN' | 'MEMBER'
+export type EnterpriseOnboardingMode = 'APPROVAL' | 'AUTO' | 'ADMIN_ONLY'
+
+export type MemberAllocationSummary = {
+  id: string
+  currency: SettlementCurrency
+  allocated_atoms: string
+  spent_atoms: string
+  remaining_atoms: string
+  expires_at: string | null
+}
 
 export type Organization = {
   id: string
@@ -18,6 +28,13 @@ export type Organization = {
   referred_by_org_slug?: string | null
   min_balance_atoms: string
   max_concurrency: number
+  allowed_ip_cidrs?: string[]
+  enforce_ip_allowlist_on_console?: boolean
+  rpm_limit?: number | null
+  tpm_limit?: number | null
+  effective_rpm_limit?: number | null
+  effective_tpm_limit?: number | null
+  is_internal?: boolean
   disabled: boolean
   created_at: string
 }
@@ -25,6 +42,51 @@ export type Organization = {
 export type OrgListItem = Organization & {
   member_role: OrgMemberRole
   member_suspended?: boolean
+  ip_allowlist_enabled?: boolean
+  current_ip_allowed?: boolean
+  wallet_available_atoms?: string | null
+  my_allocation?: MemberAllocationSummary | null
+}
+
+export type OrgModelRateLimitSummary = {
+  model_id: string
+  model_public_id: string
+  display_name: string
+  default_rpm_limit: number | null
+  default_tpm_limit: number | null
+  default_max_concurrency: number | null
+  effective_org_rpm_limit: number | null
+  effective_org_tpm_limit: number | null
+  effective_org_max_concurrency: number | null
+}
+
+export type ClientRateLimitOverride = {
+  id: string
+  scope_type: 'ORG' | 'API_KEY'
+  scope_id: string
+  organization_id: string
+  api_key_id: string | null
+  model_id: string
+  model_public_id?: string
+  api_key_name?: string | null
+  api_key_prefix?: string | null
+  rpm_limit: number | null
+  tpm_limit: number | null
+  max_concurrency: number | null
+  created_at: string
+  updated_at: string
+}
+
+export type OrgRateLimitOverviewResponse = {
+  org_limits: {
+    max_concurrency: number
+    rpm_limit: number | null
+    tpm_limit: number | null
+    effective_rpm_limit: number | null
+    effective_tpm_limit: number | null
+  }
+  model_limits: OrgModelRateLimitSummary[]
+  items: ClientRateLimitOverride[]
 }
 
 export type OrgMember = {
@@ -61,18 +123,37 @@ export type CreateOrganizationInput = {
 }
 
 export const orgsApi = {
-  listOrgs: () => http.get<{ items: OrgListItem[] }>('/orgs'),
+  listOrgs: () =>
+    http.get<{
+      items: OrgListItem[]
+      request_ip?: string | null
+      enterprise_onboarding_mode?: EnterpriseOnboardingMode
+    }>('/orgs'),
   createOrg: (body: CreateOrganizationInput) =>
     http.post<{ organization: Organization }>('/orgs', body),
   getOrg: (orgId: string) =>
-    http.get<{ organization: Organization; role: OrgMemberRole }>(
-      `/orgs/${segment(orgId)}`
-    ),
+    http.get<{
+      organization: Organization
+      role: OrgMemberRole
+      request_ip?: string | null
+    }>(`/orgs/${segment(orgId)}`),
   updateOrg: (
     orgId: string,
-    body: { name?: string; settlement_currency?: SettlementCurrency }
+    body: {
+      name?: string
+      settlement_currency?: SettlementCurrency
+      allowed_ip_cidrs?: string[]
+      enforce_ip_allowlist_on_console?: boolean
+    }
   ) =>
-    http.patch<{ organization: Organization }>(`/orgs/${segment(orgId)}`, body),
+    http.patch<{ organization: Organization; request_ip?: string | null }>(
+      `/orgs/${segment(orgId)}`,
+      body
+    ),
+  listRateLimitOverrides: (orgId: string) =>
+    http.get<OrgRateLimitOverviewResponse>(
+      `/orgs/${segment(orgId)}/rate-limit-overrides`
+    ),
   listMembers: (orgId: string) =>
     http.get<{ items: OrgMember[] }>(`/orgs/${segment(orgId)}/members`),
   updateMemberRole: (

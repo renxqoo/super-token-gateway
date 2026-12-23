@@ -16,6 +16,7 @@ const analyticsTimeseriesQuerySchema = z
     from: z.iso.date().optional(),
     to: z.iso.date().optional(),
     group_by: z.enum(["day", "model", "channel", "org", "currency"]).default("day"),
+    include_internal: z.enum(["true", "false"]).optional(),
   })
   .strict()
   .refine((q) => !q.from || !q.to || q.from <= q.to, {
@@ -84,20 +85,21 @@ export function registerAdminAnalyticsRoutes(app: Hono<ConsoleEnv>, deps: Consol
   const requireAdmin = createSessionMiddleware(deps.db, deps.config, "admin");
 
   app.get("/admin/v1/overview/action-items", requireAdmin, async (c) => {
-    const [unhealthyChannels, manualReviewTasks, openFindings, frozenDebtOrgs] = await Promise.all([
-      deps.db<
-        {
-          channel_id: string;
-          channel_name: string;
-          provider_preset: string;
-          enabled: boolean;
-          auto_disabled_reason: string | null;
-          forced_status: string | null;
-          enabled_keys: string;
-          healthy_keys: string;
-          cooled_keys: string;
-        }[]
-      >`
+    const [unhealthyChannels, manualReviewTasks, openFindings, frozenDebtOrgs, pendingApps] =
+      await Promise.all([
+        deps.db<
+          {
+            channel_id: string;
+            channel_name: string;
+            provider_preset: string;
+            enabled: boolean;
+            auto_disabled_reason: string | null;
+            forced_status: string | null;
+            enabled_keys: string;
+            healthy_keys: string;
+            cooled_keys: string;
+          }[]
+        >`
         SELECT
           c.id AS channel_id,
           c.name AS channel_name,
@@ -131,19 +133,19 @@ export function registerAdminAnalyticsRoutes(app: Hono<ConsoleEnv>, deps: Consol
         ORDER BY c.created_at DESC
         LIMIT 50
       `,
-      deps.db<
-        {
-          id: string;
-          organization_id: string;
-          organization_name: string | null;
-          model_public_id: string;
-          operation: string;
-          status: string;
-          failure_category: string | null;
-          charge_id: string | null;
-          created_at: string;
-        }[]
-      >`
+        deps.db<
+          {
+            id: string;
+            organization_id: string;
+            organization_name: string | null;
+            model_public_id: string;
+            operation: string;
+            status: string;
+            failure_category: string | null;
+            charge_id: string | null;
+            created_at: string;
+          }[]
+        >`
         SELECT
           t.id,
           t.organization_id,
@@ -157,22 +159,23 @@ export function registerAdminAnalyticsRoutes(app: Hono<ConsoleEnv>, deps: Consol
         FROM public.async_tasks t
         LEFT JOIN public.organizations o ON o.id = t.organization_id
         WHERE t.refund_eligibility = 'MANUAL_REVIEW'
+          AND coalesce(o.is_internal, false) = false
         ORDER BY t.created_at DESC
         LIMIT 50
       `,
-      deps.db<
-        {
-          id: string;
-          organization_id: string;
-          organization_name: string | null;
-          api_key_id: string | null;
-          rule_code: string;
-          severity: string;
-          status: string;
-          metrics: Record<string, unknown> | string;
-          created_at: string;
-        }[]
-      >`
+        deps.db<
+          {
+            id: string;
+            organization_id: string;
+            organization_name: string | null;
+            api_key_id: string | null;
+            rule_code: string;
+            severity: string;
+            status: string;
+            metrics: Record<string, unknown> | string;
+            created_at: string;
+          }[]
+        >`
         SELECT
           f.id,
           f.organization_id,
@@ -186,19 +189,20 @@ export function registerAdminAnalyticsRoutes(app: Hono<ConsoleEnv>, deps: Consol
         FROM public.usage_monitor_findings f
         LEFT JOIN public.organizations o ON o.id = f.organization_id
         WHERE f.status = 'OPEN'
+          AND coalesce(o.is_internal, false) = false
         ORDER BY f.created_at DESC
         LIMIT 50
       `,
-      deps.db<
-        {
-          organization_id: string;
-          organization_name: string;
-          slug: string;
-          currency: string;
-          cash_atoms: string;
-          updated_at: string;
-        }[]
-      >`
+        deps.db<
+          {
+            organization_id: string;
+            organization_name: string;
+            slug: string;
+            currency: string;
+            cash_atoms: string;
+            updated_at: string;
+          }[]
+        >`
         SELECT
           o.id AS organization_id,
           o.name AS organization_name,
@@ -209,10 +213,36 @@ export function registerAdminAnalyticsRoutes(app: Hono<ConsoleEnv>, deps: Consol
         FROM public.wallets w
         JOIN public.organizations o ON o.id = w.organization_id
         WHERE w.frozen_debt = true
+          AND o.is_internal = false
         ORDER BY w.cash_atoms ASC
         LIMIT 50
       `,
-    ]);
+        deps.db<
+          {
+            id: string;
+            company_name: string;
+            settlement_currency: string;
+            applicant_user_id: string;
+            applicant_email: string;
+            applicant_name: string;
+            created_at: string;
+          }[]
+        >`
+        SELECT
+          a.id,
+          a.company_name,
+          a.settlement_currency,
+          a.applicant_user_id,
+          u.email AS applicant_email,
+          u.name AS applicant_name,
+          to_char(a.created_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS created_at
+        FROM public.enterprise_applications a
+        JOIN public.users u ON u.id = a.applicant_user_id
+        WHERE a.status = 'PENDING'
+        ORDER BY a.created_at ASC
+        LIMIT 50
+      `,
+      ]);
 
     const mappedChannels = unhealthyChannels.map((ch) => ({
       channel_id: ch.channel_id,
@@ -251,6 +281,7 @@ export function registerAdminAnalyticsRoutes(app: Hono<ConsoleEnv>, deps: Consol
       manual_review_async_tasks: mappedTasks.length,
       open_usage_monitor_findings: mappedFindings.length,
       frozen_debt_organizations: mappedDebtOrgs.length,
+      pending_enterprise_applications: pendingApps.length,
     };
 
     return c.json({
@@ -258,12 +289,14 @@ export function registerAdminAnalyticsRoutes(app: Hono<ConsoleEnv>, deps: Consol
         counts.unhealthy_channels +
         counts.manual_review_async_tasks +
         counts.open_usage_monitor_findings +
-        counts.frozen_debt_organizations,
+        counts.frozen_debt_organizations +
+        counts.pending_enterprise_applications,
       counts,
       unhealthy_channels: mappedChannels,
       manual_review_async_tasks: mappedTasks,
       open_usage_monitor_findings: mappedFindings,
       frozen_debt_organizations: mappedDebtOrgs,
+      pending_enterprise_applications: pendingApps,
     });
   });
 
@@ -272,6 +305,7 @@ export function registerAdminAnalyticsRoutes(app: Hono<ConsoleEnv>, deps: Consol
     const defaults = defaultDateWindow(30);
     const from = query.from ?? defaults.from;
     const to = query.to ?? defaults.to;
+    const includeInternal = query.include_internal === "true";
     const spanDays = (Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 86_400_000;
     if (spanDays > 366) {
       throw new GatewayError(
@@ -308,7 +342,9 @@ export function registerAdminAnalyticsRoutes(app: Hono<ConsoleEnv>, deps: Consol
         LEFT JOIN public.organizations o ON o.id = r.organization_id
         LEFT JOIN public.models m ON m.id = r.model_id
         LEFT JOIN public.channels ch ON ch.id = r.channel_id
-        WHERE r.day >= ${from}::date AND r.day <= ${to}::date
+        WHERE r.day >= ${from}::date
+          AND r.day <= ${to}::date
+          AND (${includeInternal}::boolean OR coalesce(o.is_internal, false) = false)
         ORDER BY r.day ASC
       `,
       deps.db<{ code: string; decimals: number }[]>`

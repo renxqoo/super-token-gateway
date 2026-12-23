@@ -368,7 +368,20 @@ export function createEscrowLeaseManager(opts: EscrowLeaseManagerOptions): Escro
 
   const isEligible = (req: B.ReserveRequest, n: NormalizedReserve, nowMs: number): boolean => {
     if (closing || opts.isClosed() || !isWarm(n.orgId, nowMs)) return false;
-    if (n.rpmLimit > 0 || n.tpmLimit > 0n || n.keyMaxConc > 0 || n.memberUserId !== "") {
+    if (
+      n.orgRpmLimit > 0 ||
+      n.orgTpmLimit > 0n ||
+      n.rpmLimit > 0 ||
+      n.tpmLimit > 0n ||
+      n.keyMaxConc > 0 ||
+      n.orgModelMaxConc > 0 ||
+      n.orgModelRpmLimit > 0 ||
+      n.orgModelTpmLimit > 0n ||
+      n.keyModelMaxConc > 0 ||
+      n.keyModelRpmLimit > 0 ||
+      n.keyModelTpmLimit > 0n ||
+      n.memberUserId !== ""
+    ) {
       return false;
     }
     if ((n.orgMaxConc > 0 && n.orgMaxConc < 128) || n.maxEst <= 0n) return false;

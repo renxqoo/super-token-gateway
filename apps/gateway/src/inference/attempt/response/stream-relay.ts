@@ -9,6 +9,7 @@ import {
 } from "@gateway/ai";
 import { ModelError, type Usage } from "@gateway/ai/values";
 import { GatewayError, type FastUpstreamResult } from "@gateway/contracts";
+import { buildRateLimitResponseHeaders } from "../../../rate-limit-headers.ts";
 import type { DispatchCandidate } from "../../../routing.ts";
 import type { RequestAccounting } from "../../accounting.ts";
 import type { AttemptResult, GatewayDeps, RequestContext } from "../../types.ts";
@@ -134,6 +135,7 @@ export function baseStreamHeaders(
     "cache-control": "no-cache",
     "x-request-id": ctx.requestId,
     "x-gateway-channel": candidate.route.channel.name,
+    ...buildRateLimitResponseHeaders(ctx.admitted.rateLimit, false),
   };
 }
 

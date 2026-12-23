@@ -666,6 +666,11 @@ describe("Dimension E2: GitHub + Google OAuth 2.0 & Pre-Registration Hijack Prot
       "personal_org_single_owner",
     );
 
+    await db`
+      INSERT INTO public.platform_settings (key, value)
+      VALUES ('enterprise_onboarding_mode', ${db.json("AUTO")})
+      ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()
+    `;
     const attackerTeamRes = await postCli(
       "/api/v1/orgs",
       { name: "Attacker Planted Team", settlement_currency: "USD" },

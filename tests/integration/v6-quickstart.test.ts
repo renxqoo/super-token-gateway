@@ -756,14 +756,15 @@ describe("Dimension A2, E1, E3: 60s Quickstart, Pricing Sync, Payment Webhooks, 
     expect(overviewRes.status).toBe(200);
     const overview = (await overviewRes.json()) as {
       revenue_by_currency: { USD: { refunded_atoms: string; request_count: string } };
-      organizations: { active: number };
+      organizations: { active: number; internal_total: number };
       channel_health: { channels_enabled: number; keys_healthy: number };
     };
     expect(Number(overview.revenue_by_currency.USD.request_count)).toBeGreaterThanOrEqual(2);
     expect(BigInt(overview.revenue_by_currency.USD.refunded_atoms)).toBe(
       BigInt(chargeRow.customer_cost_atoms),
     );
-    expect(overview.organizations.active).toBeGreaterThanOrEqual(2);
+    expect(overview.organizations.active).toBe(1);
+    expect(overview.organizations.internal_total).toBe(1);
     expect(overview.channel_health.channels_enabled).toBe(1);
     expect(overview.channel_health.keys_healthy).toBe(1);
     await assertChannelJsonbCrud(adminOrigin, adminCookie);

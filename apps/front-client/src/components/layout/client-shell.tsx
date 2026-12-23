@@ -39,7 +39,9 @@ import {
 import {
   Select,
   SelectContent,
+  SelectGroup,
   SelectItem,
+  SelectLabel,
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select'
@@ -47,7 +49,7 @@ import { Sheet, SheetContent, SheetTitle } from '@/components/ui/sheet'
 import { Amount } from '@/components/display/amount'
 import { FrozenDebtBanner } from '@/components/display/frozen-debt-banner'
 import { ThemeSwitch } from '@/components/theme-switch'
-import { CreateOrgDialog } from './create-org-dialog'
+import { EnterpriseApplicationDialog } from './enterprise-application-dialog'
 import { clientNavGroups } from './nav-items'
 
 function SidebarBody({
@@ -59,6 +61,16 @@ function SidebarBody({
 }) {
   const { pathname } = useLocation()
   const workspace = useWorkspace()
+  const personalOrgs = workspace.orgs.filter((org) => org.kind === 'PERSONAL')
+  const teamOrgs = workspace.orgs.filter((org) => org.kind === 'TEAM')
+  const visibleNavGroups = clientNavGroups
+    .map((group) => ({
+      ...group,
+      items: group.items.filter(
+        (item) => !(item.adminOnly && workspace.isTeamMember)
+      ),
+    }))
+    .filter((group) => group.items.length > 0)
 
   return (
     <div className='flex h-full flex-col gap-4 p-4'>
@@ -83,7 +95,7 @@ function SidebarBody({
       <div className='space-y-2 rounded-lg border bg-muted/30 p-2.5'>
         <div className='flex items-center justify-between gap-2'>
           <span className='text-[11px] font-medium text-muted-foreground'>
-            当前组织
+            当前计费账户
           </span>
           {workspace.org && (
             <Badge
@@ -99,37 +111,61 @@ function SidebarBody({
             value={workspace.orgId ?? undefined}
             onValueChange={(value) => workspace.setOrg(value)}
           >
-            <SelectTrigger aria-label='切换组织' className='h-8 w-full text-xs'>
-              <SelectValue placeholder='选择组织' />
+            <SelectTrigger aria-label='切换账户' className='h-8 w-full text-xs'>
+              <SelectValue placeholder='选择账户' />
             </SelectTrigger>
             <SelectContent>
-              {workspace.orgs.map((org) => (
-                <SelectItem key={org.id} value={org.id}>
-                  {org.name} · {org.settlement_currency}
-                </SelectItem>
-              ))}
+              {personalOrgs.length > 0 && (
+                <SelectGroup>
+                  <SelectLabel>个人账户</SelectLabel>
+                  {personalOrgs.map((org) => (
+                    <SelectItem key={org.id} value={org.id}>
+                      {org.name} · {org.settlement_currency}
+                    </SelectItem>
+                  ))}
+                </SelectGroup>
+              )}
+              {teamOrgs.length > 0 && (
+                <SelectGroup>
+                  <SelectLabel>企业账户</SelectLabel>
+                  {teamOrgs.map((org) => (
+                    <SelectItem key={org.id} value={org.id}>
+                      {org.name} · {org.settlement_currency}
+                      {org.member_role === 'MEMBER'
+                        ? org.my_allocation
+                          ? '（企业配额）'
+                          : '（无配额）'
+                        : ''}
+                    </SelectItem>
+                  ))}
+                </SelectGroup>
+              )}
             </SelectContent>
           </Select>
         ) : (
           <div className='text-xs text-muted-foreground'>加载工作空间…</div>
         )}
-        <Button
-          type='button'
-          size='sm'
-          variant='outline'
-          className='h-7 w-full justify-start gap-1.5 text-xs'
-          onClick={() => {
-            onNavigate?.()
-            onCreateOrg()
-          }}
-        >
-          <Plus className='size-3.5' />
-          新建组织
-        </Button>
+        {workspace.onboardingMode !== 'ADMIN_ONLY' && (
+          <Button
+            type='button'
+            size='sm'
+            variant='outline'
+            className='h-7 w-full justify-start gap-1.5 text-xs'
+            onClick={() => {
+              onNavigate?.()
+              onCreateOrg()
+            }}
+          >
+            <Plus className='size-3.5' />
+            {workspace.onboardingMode === 'AUTO'
+              ? '开通企业账户'
+              : '申请开通企业'}
+          </Button>
+        )}
       </div>
 
       <nav className='flex-1 space-y-5 overflow-y-auto'>
-        {clientNavGroups.map((group) => (
+        {visibleNavGroups.map((group) => (
           <div key={group.title} className='space-y-1'>
             <div className='px-2 text-[11px] font-medium tracking-wide text-muted-foreground uppercase'>
               {group.title}
@@ -181,7 +217,7 @@ export function ClientShell() {
   const walletQuery = useQuery({
     queryKey: ['client-wallet', workspace.orgId],
     queryFn: () => billingApi.getWallet(workspace.orgId!),
-    enabled: Boolean(workspace.orgId),
+    enabled: Boolean(workspace.orgId) && !workspace.isTeamMember,
   })
 
   useEffect(() => {
@@ -205,7 +241,18 @@ export function ClientShell() {
     void navigate({ to: '/sign-in' })
   }
 
-  const wallet = walletQuery.data
+  const wallet = workspace.isTeamMember ? undefined : walletQuery.data
+  const memberAlloc = workspace.isTeamMember
+    ? (workspace.org?.my_allocation ?? null)
+    : null
+  const commandGroups = clientNavGroups
+    .map((group) => ({
+      ...group,
+      items: group.items.filter(
+        (item) => !(item.adminOnly && workspace.isTeamMember)
+      ),
+    }))
+    .filter((group) => group.items.length > 0)
 
   return (
     <div className='flex min-h-svh w-full bg-background'>
@@ -252,33 +299,54 @@ export function ClientShell() {
           </div>
 
           <div className='flex items-center gap-2'>
-            {wallet && (
+            {workspace.isTeamMember ? (
               <Link
-                to='/billing'
-                search={{ tab: wallet.frozen_debt ? 'topup' : undefined }}
-                className={cn(
-                  'inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-medium transition-colors',
-                  wallet.frozen_debt
-                    ? 'border-destructive/50 bg-destructive/10 text-destructive hover:bg-destructive/15'
-                    : 'bg-muted/40 hover:bg-muted'
-                )}
+                to='/organization'
+                className='inline-flex items-center gap-1.5 rounded-full border bg-muted/40 px-3 py-1 text-xs font-medium transition-colors hover:bg-muted'
               >
-                {wallet.frozen_debt ? (
-                  <AlertTriangle className='size-3.5 shrink-0' />
+                <Wallet className='size-3.5 text-primary' />
+                {memberAlloc ? (
+                  <>
+                    <span>企业配额剩余</span>
+                    <Amount
+                      atoms={memberAlloc.remaining_atoms}
+                      currency={memberAlloc.currency}
+                      className='font-mono'
+                    />
+                  </>
                 ) : (
-                  <Wallet className='size-3.5 text-primary' />
+                  <span>暂无企业配额</span>
                 )}
-                <span>{wallet.frozen_debt ? '欠款冻结' : '可用余额'}</span>
-                <Amount
-                  atoms={
-                    wallet.frozen_debt
-                      ? wallet.cash_atoms
-                      : wallet.available_atoms
-                  }
-                  currency={wallet.currency}
-                  className='font-mono'
-                />
               </Link>
+            ) : (
+              wallet && (
+                <Link
+                  to='/billing'
+                  search={{ tab: wallet.frozen_debt ? 'topup' : undefined }}
+                  className={cn(
+                    'inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-medium transition-colors',
+                    wallet.frozen_debt
+                      ? 'border-destructive/50 bg-destructive/10 text-destructive hover:bg-destructive/15'
+                      : 'bg-muted/40 hover:bg-muted'
+                  )}
+                >
+                  {wallet.frozen_debt ? (
+                    <AlertTriangle className='size-3.5 shrink-0' />
+                  ) : (
+                    <Wallet className='size-3.5 text-primary' />
+                  )}
+                  <span>{wallet.frozen_debt ? '欠款冻结' : '可用余额'}</span>
+                  <Amount
+                    atoms={
+                      wallet.frozen_debt
+                        ? wallet.cash_atoms
+                        : wallet.available_atoms
+                    }
+                    currency={wallet.currency}
+                    className='font-mono'
+                  />
+                </Link>
+              )
             )}
             {workspace.org && (
               <Badge
@@ -351,7 +419,7 @@ export function ClientShell() {
         <CommandInput placeholder='输入页面名称快速跳转…' />
         <CommandList>
           <CommandEmpty>未找到匹配的页面</CommandEmpty>
-          {clientNavGroups.map((group) => (
+          {commandGroups.map((group) => (
             <CommandGroup key={group.title} heading={group.title}>
               {group.items.map((item) => (
                 <CommandItem
@@ -370,7 +438,8 @@ export function ClientShell() {
       </CommandDialog>
 
       {creatingOrg && (
-        <CreateOrgDialog
+        <EnterpriseApplicationDialog
+          mode={workspace.onboardingMode}
           onCreated={(org) => {
             workspace.setOrg(org.id)
           }}

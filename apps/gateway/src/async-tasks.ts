@@ -17,8 +17,8 @@ import {
 } from "@gateway/providers";
 import { decryptWithKeyring } from "@gateway/runtime";
 import type { Hono } from "hono";
+import type { GatewayHonoEnv } from "./app.ts";
 import { formatPublicAsyncTask, normalizeAsyncTaskRecord } from "./async-tasks-store.ts";
-import { authenticateRequest } from "./auth.ts";
 import { createKeySigner } from "./inference/ai.ts";
 import type { GatewayDeps } from "./inference/types.ts";
 import {
@@ -27,7 +27,7 @@ import {
   resolveCustomerPricingSnapshot,
   resolveSupplierPricingSnapshot,
 } from "./pricing.ts";
-import { formatErrorResponse } from "./proxy.ts";
+import { authenticateAndGuardClient, formatErrorResponse } from "./proxy.ts";
 
 const VALID_STATUSES = new Set<AsyncTaskStatus>([
   "QUEUED",
@@ -454,25 +454,18 @@ async function sendBestEffortUpstreamCancel(
   }
 }
 
-export function registerAsyncTaskRoutes(app: Hono, deps: GatewayDeps): void {
-  const { db, config, apiKeyCache, apiKeyUsageTracker, quotaGuard, nowMs } = deps;
-  const onApiKeyAuthenticated = (apiKeyId: string, tsMs: number) => {
-    apiKeyUsageTracker.touch(apiKeyId, tsMs);
-  };
+export function registerAsyncTaskRoutes(app: Hono<GatewayHonoEnv>, deps: GatewayDeps): void {
+  const { db } = deps;
   const videosPath = publicInferencePaths.videos;
 
   app.get(videosPath, async (c) => {
     const requestId = crypto.randomUUID();
     try {
-      const apiKey = await authenticateRequest({
-        headers: c.req.raw.headers,
-        requestUrl: c.req.url,
-        keyPepper: config.keyPepper,
-        apiKeyCache,
-        quotaGuard,
+      const { apiKey } = await authenticateAndGuardClient({
+        deps,
+        request: c.req.raw,
+        peerIp: c.env?.peerIp,
         checkRevocationNow: true,
-        onApiKeyAuthenticated,
-        nowMs,
       });
       const rawStatus = c.req.query("status")?.trim();
       const statusFilter = rawStatus ? (rawStatus.toUpperCase() as AsyncTaskStatus) : null;
@@ -537,15 +530,11 @@ export function registerAsyncTaskRoutes(app: Hono, deps: GatewayDeps): void {
   app.get(`${videosPath}/:taskId`, async (c) => {
     const requestId = crypto.randomUUID();
     try {
-      const apiKey = await authenticateRequest({
-        headers: c.req.raw.headers,
-        requestUrl: c.req.url,
-        keyPepper: config.keyPepper,
-        apiKeyCache,
-        quotaGuard,
+      const { apiKey } = await authenticateAndGuardClient({
+        deps,
+        request: c.req.raw,
+        peerIp: c.env?.peerIp,
         checkRevocationNow: true,
-        onApiKeyAuthenticated,
-        nowMs,
       });
       const taskUuid = parseAsyncTaskUuid(c.req.param("taskId"));
       if (!taskUuid) {
@@ -627,15 +616,11 @@ export function registerAsyncTaskRoutes(app: Hono, deps: GatewayDeps): void {
   app.post(`${videosPath}/:taskId/cancel`, async (c) => {
     const requestId = crypto.randomUUID();
     try {
-      const apiKey = await authenticateRequest({
-        headers: c.req.raw.headers,
-        requestUrl: c.req.url,
-        keyPepper: config.keyPepper,
-        apiKeyCache,
-        quotaGuard,
+      const { apiKey } = await authenticateAndGuardClient({
+        deps,
+        request: c.req.raw,
+        peerIp: c.env?.peerIp,
         checkRevocationNow: true,
-        onApiKeyAuthenticated,
-        nowMs,
       });
       const taskUuid = parseAsyncTaskUuid(c.req.param("taskId"));
       if (!taskUuid) {

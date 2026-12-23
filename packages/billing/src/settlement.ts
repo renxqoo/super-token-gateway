@@ -245,12 +245,22 @@ export function createSettlementBatcher(
                     null)
                   : null;
                 const actualCostAtoms = itemRes?.status === "COMMITTED" ? it.customerCostAtoms : 0n;
+                const actualTokens =
+                  itemRes?.status === "COMMITTED"
+                    ? (it.inputTokens ?? 0n) +
+                      (it.outputTokens ?? 0n) +
+                      (it.cacheReadTokens ?? 0n) +
+                      (it.cacheWrite5mTokens ?? 0n) +
+                      (it.cacheWrite1hTokens ?? 0n) +
+                      (it.reasoningTokens ?? 0n)
+                    : 0n;
                 syncs.push({
                   organizationId: it.organizationId,
                   requestId: it.requestId,
                   orgBalance,
                   keySpend: k ? (res.keySpendSnapshots.get(k) ?? null) : null,
                   actualCostAtoms,
+                  actualTokens,
                   ...(m ? { memberAllocation: m } : {}),
                 });
               }

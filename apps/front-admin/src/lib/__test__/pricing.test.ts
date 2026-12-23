@@ -129,10 +129,16 @@ describe('pricing helpers: cross-midnight splitting, rationals, and quickstart o
     )
 
     expect(
-      resolveGatewayCurlOrigin({ origin: 'http://localhost:5173', port: '5173' })
+      resolveGatewayCurlOrigin({
+        origin: 'http://localhost:5173',
+        port: '5173',
+      })
     ).toBe('http://127.0.0.1:8080')
     expect(
-      resolveGatewayCurlOrigin({ origin: 'http://127.0.0.1:8093', port: '8093' })
+      resolveGatewayCurlOrigin({
+        origin: 'http://127.0.0.1:8093',
+        port: '8093',
+      })
     ).toBe('http://127.0.0.1:8080')
     expect(
       resolveGatewayCurlOrigin({

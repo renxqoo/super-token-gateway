@@ -237,6 +237,9 @@ export const models = pgTable(
       .default(sql`'{}'::text[]`),
     contextWindow: integer("context_window").notNull().default(128000),
     maxOutputTokens: integer("max_output_tokens").notNull().default(8192),
+    defaultRpmLimit: integer("default_rpm_limit"),
+    defaultTpmLimit: bigint("default_tpm_limit", { mode: "bigint" }),
+    defaultMaxConcurrency: integer("default_max_concurrency"),
     enabled: boolean("enabled").notNull().default(true),
     createdAt: pgTimestamptz("created_at")
       .notNull()
@@ -245,6 +248,18 @@ export const models = pgTable(
   (t) => [
     check("models_context_window_check", sql`${t.contextWindow} > 0`),
     check("models_max_output_tokens_check", sql`${t.maxOutputTokens} > 0`),
+    check(
+      "models_default_rpm_limit_check",
+      sql`${t.defaultRpmLimit} IS NULL OR ${t.defaultRpmLimit} >= 1`,
+    ),
+    check(
+      "models_default_tpm_limit_check",
+      sql`${t.defaultTpmLimit} IS NULL OR ${t.defaultTpmLimit} >= 1`,
+    ),
+    check(
+      "models_default_max_concurrency_check",
+      sql`${t.defaultMaxConcurrency} IS NULL OR ${t.defaultMaxConcurrency} >= 1`,
+    ),
   ],
 );
 

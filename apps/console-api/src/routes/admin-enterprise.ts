@@ -1,6 +1,5 @@
 import { revokeActiveMemberAllocationInTx } from "@gateway/billing";
 import {
-  adminCreateOrganizationInputSchema,
   GatewayError,
   updateOrgMemberInputSchema,
   type OrgBillingProfileView,
@@ -11,7 +10,7 @@ import {
 import type { OrganizationKind, OrgMemberRole } from "@gateway/db";
 import type { Hono } from "hono";
 import { z } from "zod";
-import { createOrgWithWalletInTx, type ConsoleDeps, type ConsoleEnv } from "../deps.ts";
+import type { ConsoleDeps, ConsoleEnv } from "../deps.ts";
 import {
   getClientIp,
   parseJsonBody,
@@ -23,6 +22,7 @@ import {
 } from "../http.ts";
 import { createSessionMiddleware } from "../security.ts";
 import { queryOrgBudgetSummary, queryOrgMemberUsage } from "./org-member-usage.ts";
+import { computeEffectiveOrgLimit, loadDefaultOrgRateLimits } from "./rate-limit-overrides.ts";
 
 const memberUsageQuerySchema = z
   .object({
@@ -124,99 +124,62 @@ function sanitizeMailPayload(raw: Record<string, unknown>): Record<string, unkno
 export function registerAdminEnterpriseRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDeps): void {
   const requireAdmin = createSessionMiddleware(deps.db, deps.config, "admin");
 
-  app.post("/admin/v1/orgs", requireAdmin, async (c) => {
-    const auth = c.get("auth")!;
-    const input = await parseJsonBody(c, adminCreateOrganizationInputSchema);
-    const ip = getClientIp(c);
-
-    const organization = await deps.db.begin("isolation level read committed", async (tx) => {
-      const ownerRow = input.owner_user_id
-        ? (
-            await tx<{ id: string; email: string }[]>`
-              SELECT id, email FROM public.users WHERE id = ${input.owner_user_id}::uuid
-            `
-          )[0]
-        : (
-            await tx<{ id: string; email: string }[]>`
-              SELECT id, email FROM public.users WHERE email = ${input.owner_email!}
-            `
-          )[0];
-      if (!ownerRow) {
-        throw new GatewayError(404, "user_not_found", "Specified owner user was not found");
-      }
-      const created = await createOrgWithWalletInTx(tx, {
-        ownerUserId: ownerRow.id,
-        name: input.name,
-        slug: input.slug,
-        kind: "TEAM",
-        settlementCurrency: input.settlement_currency,
-        customerGroupId: input.customer_group_id ?? null,
-        minBalanceAtoms: input.min_balance_atoms,
-        maxConcurrency: input.max_concurrency,
-      });
-      const [row] = await tx<OrganizationView[]>`
-        SELECT
-          id,
-          name,
-          slug,
-          kind,
-          settlement_currency,
-          customer_group_id,
-          referral_code,
-          referred_by_org_id,
-          min_balance_atoms::text,
-          max_concurrency,
-          disabled,
-          to_char(created_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS created_at
-        FROM public.organizations
-        WHERE id = ${created.id}::uuid
-      `;
-      await writeAuditLog(tx, {
-        actorUserId: auth.user.id,
-        organizationId: created.id,
-        action: "organization.admin_create",
-        targetType: "organization",
-        targetId: created.id,
-        payload: {
-          name: input.name,
-          slug: created.slug,
-          owner_user_id: ownerRow.id,
-          owner_email: ownerRow.email,
-          settlement_currency: input.settlement_currency,
-          customer_group_id: input.customer_group_id ?? null,
-        },
-        ip,
-      });
-      return row!;
-    });
-
-    await deps.invalidator.bumpConfigEpoch();
-    return c.json({ organization }, 201);
-  });
-
   app.get("/admin/v1/orgs/:orgId/detail", requireAdmin, async (c) => {
     const orgId = requireUuid(c.req.param("orgId"), "orgId");
-    const [orgRow] = await deps.db<OrganizationView[]>`
-      SELECT
-        o.id,
-        o.name,
-        o.slug,
-        o.kind,
-        o.settlement_currency,
-        o.customer_group_id,
-        o.referral_code,
-        o.referred_by_org_id,
-        ref.name AS referred_by_org_name,
-        ref.slug AS referred_by_org_slug,
-        o.min_balance_atoms::text,
-        o.max_concurrency,
-        o.disabled,
-        to_char(o.created_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS created_at
-      FROM public.organizations o
-      LEFT JOIN public.organizations ref ON ref.id = o.referred_by_org_id
-      WHERE o.id = ${orgId}::uuid
-    `;
+    const [[orgRow], defaults] = await Promise.all([
+      deps.db<(Omit<OrganizationView, "tpm_limit"> & { tpm_limit: string | null })[]>`
+        SELECT
+          o.id,
+          o.name,
+          o.slug,
+          o.kind,
+          o.settlement_currency,
+          o.customer_group_id,
+          o.referral_code,
+          o.referred_by_org_id,
+          ref.name AS referred_by_org_name,
+          ref.slug AS referred_by_org_slug,
+          o.min_balance_atoms::text,
+          o.max_concurrency,
+          o.allowed_ip_cidrs,
+          o.enforce_ip_allowlist_on_console,
+          o.rpm_limit,
+          o.tpm_limit::text,
+          o.is_internal,
+          o.disabled,
+          ow.user_id AS owner_user_id,
+          ow.email AS owner_email,
+          ow.name AS owner_name,
+          to_char(o.created_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS created_at
+        FROM public.organizations o
+        LEFT JOIN public.organizations ref ON ref.id = o.referred_by_org_id
+        LEFT JOIN LATERAL (
+          SELECT m.user_id, u.email, u.name
+          FROM public.org_members m
+          JOIN public.users u ON u.id = m.user_id
+          WHERE m.organization_id = o.id AND m.role = 'OWNER'
+          ORDER BY m.created_at ASC
+          LIMIT 1
+        ) ow ON true
+        WHERE o.id = ${orgId}::uuid
+      `,
+      loadDefaultOrgRateLimits(deps.db),
+    ]);
     if (!orgRow) throw new GatewayError(404, "organization_not_found", "Organization not found");
+    const orgTpm = orgRow.tpm_limit !== null ? Number(orgRow.tpm_limit) : null;
+    const organization: OrganizationView = {
+      ...orgRow,
+      allowed_ip_cidrs: Array.isArray(orgRow.allowed_ip_cidrs) ? orgRow.allowed_ip_cidrs : [],
+      enforce_ip_allowlist_on_console: Boolean(orgRow.enforce_ip_allowlist_on_console),
+      rpm_limit: orgRow.rpm_limit ?? null,
+      tpm_limit: orgTpm,
+      is_internal: Boolean(orgRow.is_internal),
+      owner_user_id: orgRow.owner_user_id ?? null,
+      owner_email: orgRow.owner_email ?? null,
+      owner_name: orgRow.owner_name ?? null,
+      effective_rpm_limit: computeEffectiveOrgLimit(orgRow.rpm_limit, defaults.defaultOrgRpm),
+      effective_tpm_limit: computeEffectiveOrgLimit(orgTpm, defaults.defaultOrgTpm),
+    };
 
     const [budgetSummary, [billingProfile], [prefRow], [memberCountRow]] = await Promise.all([
       queryOrgBudgetSummary(deps.db, orgId),
@@ -276,7 +239,7 @@ export function registerAdminEnterpriseRoutes(app: Hono<ConsoleEnv>, deps: Conso
       : null;
 
     return c.json({
-      organization: orgRow,
+      organization,
       budget_summary: budgetSummary,
       billing_profile: billingProfile ?? null,
       routing_preferences: routingPreferences,

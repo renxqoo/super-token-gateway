@@ -10,6 +10,7 @@ import { useCurrencies } from '@/hooks/use-currencies'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
+import { Label } from '@/components/ui/label'
 import { Switch } from '@/components/ui/switch'
 import {
   Table,
@@ -19,6 +20,7 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table'
+import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { ConfirmDialog } from '@/components/confirm-dialog'
 import { Amount } from '@/components/display/amount'
 import { CopyableText } from '@/components/display/copyable-text'
@@ -36,6 +38,10 @@ import {
 export function OrgsPage() {
   const queryClient = useQueryClient()
   const { registry } = useCurrencies()
+  const [kindFilter, setKindFilter] = useState<'ALL' | 'TEAM' | 'PERSONAL'>(
+    'ALL'
+  )
+  const [includeInternal, setIncludeInternal] = useState(false)
   const [search, setSearch] = useState('')
   const [cursorStack, setCursorStack] = useState<(KeysetCursor | null)[]>([
     null,
@@ -54,10 +60,18 @@ export function OrgsPage() {
   const trimmedSearch = search.trim()
 
   const orgsQuery = useQuery({
-    queryKey: ['admin-orgs', trimmedSearch, currentCursor],
+    queryKey: [
+      'admin-orgs',
+      kindFilter,
+      includeInternal,
+      trimmedSearch,
+      currentCursor,
+    ],
     queryFn: () =>
       opsApi.listOrgs({
         limit: 100,
+        ...(kindFilter !== 'ALL' ? { kind: kindFilter } : {}),
+        ...(includeInternal ? { include_internal: 'true' as const } : {}),
         ...(trimmedSearch ? { q: trimmedSearch } : {}),
         ...(currentCursor
           ? {
@@ -81,24 +95,55 @@ export function OrgsPage() {
 
   return (
     <PageLayout
-      title='组织与钱包管理'
-      description='查看各组织原生多币种现金余额、专属客户组、成员权限与子配额，支持平台主动开通企业、现金调账与赠金发放。'
+      title='客户与账户管理'
+      description='按企业客户与个人客户分层管理多币种账户余额、归属账号、专属客户组、风控策略及企业成员配额；默认隐藏平台内部调试空间。'
       actions={
         <Button onClick={() => setCreating(true)}>
-          <Plus className='size-4' /> 开通企业组织
+          <Plus className='size-4' /> 新增客户
         </Button>
       }
     >
-      <div className='flex flex-wrap items-center gap-3'>
-        <Input
-          value={search}
-          onChange={(event) => {
-            setSearch(event.target.value)
+      <div className='flex flex-wrap items-center justify-between gap-3'>
+        <Tabs
+          value={kindFilter}
+          onValueChange={(value) => {
+            setKindFilter(value as 'ALL' | 'TEAM' | 'PERSONAL')
             setCursorStack([null])
           }}
-          placeholder='按组织名称、slug 或 UUID 筛选…'
-          className='max-w-sm'
-        />
+        >
+          <TabsList className='h-auto flex-wrap'>
+            <TabsTrigger value='ALL'>全部客户</TabsTrigger>
+            <TabsTrigger value='TEAM'>企业客户</TabsTrigger>
+            <TabsTrigger value='PERSONAL'>个人客户</TabsTrigger>
+          </TabsList>
+        </Tabs>
+        <div className='flex flex-wrap items-center gap-3'>
+          <Input
+            value={search}
+            onChange={(event) => {
+              setSearch(event.target.value)
+              setCursorStack([null])
+            }}
+            placeholder='按客户名称、slug、UUID 或归属邮箱筛选…'
+            className='w-64'
+          />
+          <div className='flex items-center gap-2'>
+            <Switch
+              id='orgs-include-internal'
+              checked={includeInternal}
+              onCheckedChange={(checked) => {
+                setIncludeInternal(checked)
+                setCursorStack([null])
+              }}
+            />
+            <Label
+              htmlFor='orgs-include-internal'
+              className='text-xs text-muted-foreground'
+            >
+              显示内部调试账户
+            </Label>
+          </div>
+        </div>
       </div>
 
       <QueryContent query={orgsQuery}>
@@ -106,14 +151,19 @@ export function OrgsPage() {
           <div className='space-y-3'>
             {items.length === 0 ? (
               <div className='rounded-lg border border-dashed p-8 text-center text-sm text-muted-foreground'>
-                暂无匹配的组织记录。
+                <div>暂无匹配的客户记录。</div>
+                {!includeInternal && !trimmedSearch && (
+                  <div className='mt-2 text-xs'>
+                    平台内部调试账户默认已隐藏，可开启右上角「显示内部调试账户」查看，或点击右上角「新增客户」创建个人或企业客户。
+                  </div>
+                )}
               </div>
             ) : (
               <div className='overflow-x-auto rounded-md border'>
                 <Table>
                   <TableHeader>
                     <TableRow>
-                      <TableHead>组织 / Slug</TableHead>
+                      <TableHead>客户 / 归属账号</TableHead>
                       <TableHead>结算币种</TableHead>
                       <TableHead>现金余额 / 状态</TableHead>
                       <TableHead>最低阈值 / 并发</TableHead>
@@ -128,6 +178,14 @@ export function OrgsPage() {
                           <div className='flex flex-wrap items-center gap-1.5 font-medium'>
                             <span>{org.name}</span>
                             <StatusBadge domain='orgKind' value={org.kind} />
+                            {org.is_internal && (
+                              <Badge
+                                variant='secondary'
+                                className='text-[10px]'
+                              >
+                                内部调试
+                              </Badge>
+                            )}
                             {org.customer_group_id && (
                               <Badge
                                 variant='outline'
@@ -137,16 +195,24 @@ export function OrgsPage() {
                               </Badge>
                             )}
                           </div>
+                          {org.owner_email && (
+                            <div className='text-xs text-foreground/80'>
+                              {org.kind === 'PERSONAL' ? '归属用户' : 'Owner'}：
+                              {org.owner_email}
+                              {org.owner_name ? `（${org.owner_name}）` : ''}
+                            </div>
+                          )}
                           <div className='text-xs text-muted-foreground'>
                             <span className='font-mono'>{org.slug}</span> ·{' '}
                             <CopyableText value={org.id} />
                           </div>
-                          {org.member_count !== undefined && (
-                            <div className='mt-0.5 text-[11px] text-muted-foreground'>
-                              成员 {org.member_count} 人 · 有效配额{' '}
-                              {org.active_allocation_count ?? 0} 人
-                            </div>
-                          )}
+                          {org.kind === 'TEAM' &&
+                            org.member_count !== undefined && (
+                              <div className='mt-0.5 text-[11px] text-muted-foreground'>
+                                成员 {org.member_count} 人 · 有效配额{' '}
+                                {org.active_allocation_count ?? 0} 人
+                              </div>
+                            )}
                         </TableCell>
                         <TableCell>
                           <StatusBadge
@@ -221,14 +287,16 @@ export function OrgsPage() {
                             >
                               <Gift className='size-3.5' /> 赠金
                             </Button>
-                            <Button
-                              type='button'
-                              size='sm'
-                              variant='outline'
-                              onClick={() => setAllocationsOrg(org)}
-                            >
-                              <Users className='size-3.5' /> 成员配额
-                            </Button>
+                            {org.kind === 'TEAM' && (
+                              <Button
+                                type='button'
+                                size='sm'
+                                variant='outline'
+                                onClick={() => setAllocationsOrg(org)}
+                              >
+                                <Users className='size-3.5' /> 成员配额
+                              </Button>
+                            )}
                             <Button
                               type='button'
                               size='icon'

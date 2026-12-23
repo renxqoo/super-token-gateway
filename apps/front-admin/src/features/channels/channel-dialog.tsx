@@ -329,13 +329,13 @@ export function ChannelDialog({
           </div>
 
           <div className='grid gap-4 sm:grid-cols-3'>
-            <div className='grid gap-1.5'>
+            <div className='grid min-w-0 gap-1.5'>
               <Label htmlFor='ch-budget-currency'>软预算币种</Label>
               <Select
                 value={softBudgetCurrency}
                 onValueChange={setSoftBudgetCurrency}
               >
-                <SelectTrigger id='ch-budget-currency'>
+                <SelectTrigger id='ch-budget-currency' className='w-full'>
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
@@ -347,18 +347,18 @@ export function ChannelDialog({
                 </SelectContent>
               </Select>
             </div>
-            <div className='grid gap-1.5'>
+            <div className='grid min-w-0 gap-1.5'>
               <Label htmlFor='ch-budget'>
-                软预算限额（{softBudgetCurrency}，可选）
+                软预算限额（{softBudgetCurrency}）
               </Label>
               <Input
                 id='ch-budget'
                 value={softBudgetAmount}
                 onChange={(event) => setSoftBudgetAmount(event.target.value)}
-                placeholder='例如 500.00（留空不限）'
+                placeholder='留空不限'
               />
             </div>
-            <div className='grid gap-1.5'>
+            <div className='grid min-w-0 gap-1.5'>
               <Label htmlFor='ch-budget-window'>软预算周期</Label>
               <Select
                 value={softBudgetWindow}
@@ -366,7 +366,7 @@ export function ChannelDialog({
                   setSoftBudgetWindow(value as ChannelSoftBudgetWindow)
                 }
               >
-                <SelectTrigger id='ch-budget-window'>
+                <SelectTrigger id='ch-budget-window' className='w-full'>
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>

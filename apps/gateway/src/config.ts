@@ -1,6 +1,6 @@
 import { availableParallelism } from "node:os";
 import type { PiiGuardMode } from "@gateway/providers";
-import { parseEncryptionKeyring, type EncryptionKeyring } from "@gateway/runtime";
+import { parseEncryptionKeyring, validateCidr, type EncryptionKeyring } from "@gateway/runtime";
 
 export type RequestLogMode = "errors_only" | "all";
 export type InferenceLogMode = "full" | "errors_only" | "off";
@@ -32,6 +32,7 @@ export type GatewayConfig = {
   readonly settlementLanes: number;
   readonly allowPrivateUpstream: boolean;
   readonly privateUpstreamCidrs: readonly string[];
+  readonly trustedProxyCidrs: readonly string[];
   readonly maxBodyBytes: number;
   readonly maxInFlight: number;
   readonly connectTimeoutMs: number;
@@ -211,6 +212,7 @@ export function loadGatewayConfig(
     settlementLanes: parseIntInRange(env.SETTLEMENT_LANES, 4, 1, 16, "SETTLEMENT_LANES"),
     allowPrivateUpstream: parseBool(env.ALLOW_PRIVATE_UPSTREAM, false),
     privateUpstreamCidrs: parseCidrs(env.PRIVATE_UPSTREAM_CIDRS),
+    trustedProxyCidrs: parseCidrs(env.TRUSTED_PROXY_CIDRS).map((entry) => validateCidr(entry)),
     maxBodyBytes: parseIntInRange(
       env.MAX_BODY_BYTES,
       16 * 1024 * 1024,

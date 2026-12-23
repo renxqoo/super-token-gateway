@@ -220,7 +220,13 @@ export function MemberUsagePanel({ orgId }: { orgId: string }) {
 
           return (
             <div className='space-y-4'>
-              <div className='grid gap-3 sm:grid-cols-3'>
+              <div
+                className={
+                  report.budget_summary
+                    ? 'grid gap-3 sm:grid-cols-3'
+                    : 'grid gap-3 sm:grid-cols-2'
+                }
+              >
                 <StatCard
                   label={`近 ${days} 天成员总请求`}
                   value={Number(report.totals.request_count).toLocaleString()}
@@ -236,20 +242,22 @@ export function MemberUsagePanel({ orgId }: { orgId: string }) {
                   }
                   hint={`总计 ${Number(report.totals.input_tokens).toLocaleString()} / ${Number(report.totals.output_tokens).toLocaleString()} tokens`}
                 />
-                <StatCard
-                  label='组织可用余额'
-                  value={
-                    <Amount
-                      atoms={report.budget_summary.wallet_available_atoms}
-                      currency={report.currency}
-                    />
-                  }
-                  hint={
-                    report.budget_summary.overallocated
-                      ? '警告：成员剩余配额总和高于组织可用余额'
-                      : `已分配 ${report.budget_summary.active_allocation_count} 位成员`
-                  }
-                />
+                {report.budget_summary && (
+                  <StatCard
+                    label='组织可用余额'
+                    value={
+                      <Amount
+                        atoms={report.budget_summary.wallet_available_atoms}
+                        currency={report.currency}
+                      />
+                    }
+                    hint={
+                      report.budget_summary.overallocated
+                        ? '警告：成员剩余配额总和高于组织可用余额'
+                        : `已分配 ${report.budget_summary.active_allocation_count} 位成员`
+                    }
+                  />
+                )}
               </div>
 
               <DataGrid

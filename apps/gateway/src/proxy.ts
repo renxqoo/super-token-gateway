@@ -4,13 +4,23 @@ import { BillingError } from "@gateway/billing";
 import { GatewayError } from "@gateway/contracts";
 import { fastUuidV7, type InferenceLogAttempt } from "@gateway/db";
 import { DomainError } from "@gateway/kernel";
-import { assertModelAllowed, authenticateRequest, type AuthenticatedApiKey } from "./auth.ts";
+import {
+  assertIpAllowed,
+  assertModelAllowed,
+  authenticateRequest,
+  type AuthenticatedApiKey,
+} from "./auth.ts";
 import { createRequestAccounting } from "./inference/accounting.ts";
 import { admitInferenceRequest } from "./inference/admission.ts";
 import { dispatchCountTokens } from "./inference/count-tokens.ts";
 import { dispatchInference } from "./inference/dispatch.ts";
 import { decodeCountTokensRequest, decodeInferenceRequest } from "./inference/request.ts";
 import type { GatewayDeps, RecordRequestLogInput, RequestContext } from "./inference/types.ts";
+import {
+  buildEdgeIpBlockError,
+  GatewayAccessError,
+  resolveGatewayClientIp,
+} from "./rate-limit-headers.ts";
 import { parseRoutingExtensions, resolveModelSuffix, type DispatchCandidate } from "./routing.ts";
 import { resolveActiveFallbackSubsidy } from "./subsidy.ts";
 
@@ -32,7 +42,69 @@ export type ProxyInferenceInput = {
   readonly operation: Operation;
   readonly modelFromPath?: string | undefined;
   readonly streamFromPath?: boolean | undefined;
+  readonly peerIp?: string | undefined;
 };
+
+export async function authenticateAndGuardClient(input: {
+  deps: GatewayDeps;
+  request: Request;
+  peerIp?: string | undefined;
+  checkRevocationNow?: boolean | undefined;
+  onAuthenticatedKey?: ((apiKey: AuthenticatedApiKey) => void) | undefined;
+}): Promise<{ apiKey: AuthenticatedApiKey; clientIp: string | undefined }> {
+  const { deps, request, peerIp, checkRevocationNow, onAuthenticatedKey } = input;
+  const clientIp = resolveGatewayClientIp(request, peerIp, deps.config.trustedProxyCidrs);
+  const snapshot = deps.snapshotStore.get();
+  if (clientIp && deps.edgeIpGuard) {
+    const edgeCheck = await deps.edgeIpGuard.checkBeforeAuth(clientIp, {
+      ipRpmLimit: snapshot.settings.gatewayIpRpmLimit ?? 0,
+      nowMs: deps.nowMs(),
+    });
+    if (!edgeCheck.allowed) {
+      deps.metrics.recordEdgeIpBlocked(
+        edgeCheck.reason === "ip_auth_blocked" ? "auth_fail" : "ip_rpm",
+      );
+      throw buildEdgeIpBlockError(edgeCheck);
+    }
+  }
+  let apiKey: AuthenticatedApiKey;
+  try {
+    apiKey = await authenticateRequest({
+      headers: request.headers,
+      requestUrl: request.url,
+      keyPepper: deps.config.keyPepper,
+      apiKeyCache: deps.apiKeyCache,
+      quotaGuard: deps.quotaGuard,
+      checkRevocationNow,
+      onApiKeyAuthenticated: (apiKeyId, tsMs) => {
+        deps.apiKeyUsageTracker.touch(apiKeyId, tsMs);
+      },
+      nowMs: deps.nowMs,
+    });
+  } catch (error) {
+    if (error instanceof ModelError && error.status === 401 && clientIp && deps.edgeIpGuard) {
+      await deps.edgeIpGuard
+        .recordAuthFailure(clientIp, {
+          failLimit: snapshot.settings.gatewayIpAuthFailLimit ?? 30,
+          blockSec: snapshot.settings.gatewayIpAuthBlockSec ?? 300,
+          nowMs: deps.nowMs(),
+        })
+        .catch(() => undefined);
+    }
+    throw error;
+  }
+  onAuthenticatedKey?.(apiKey);
+  try {
+    assertIpAllowed(apiKey, clientIp);
+  } catch (error) {
+    if (error instanceof GatewayAccessError && error.code === "ip_not_allowed") {
+      const rawScope = error.extra?.scope;
+      deps.metrics.recordIpAllowlistBlocked(rawScope === "api_key" ? "api_key" : "org");
+    }
+    throw error;
+  }
+  return { apiKey, clientIp };
+}
 
 function isClientCeilingDomainError(error: unknown): error is DomainError {
   return (
@@ -66,15 +138,24 @@ export function formatErrorResponse(
     isClientCeilingDomainError(error)
       ? error.message
       : "Internal gateway error";
+  const extra = error instanceof GatewayAccessError ? error.extra : undefined;
+  const headers: Record<string, string> = {
+    "content-type": "application/json",
+    "x-request-id": requestId,
+    ...(error instanceof GatewayAccessError && error.headers ? error.headers : {}),
+  };
   return new Response(
-    JSON.stringify(formatProtocolError(operation, status, code, message, requestId)),
-    {
-      status,
-      headers: {
-        "content-type": "application/json",
-        "x-request-id": requestId,
-      },
-    },
+    JSON.stringify(
+      formatProtocolError(
+        operation,
+        status,
+        code,
+        message,
+        requestId,
+        extra ? { ...extra } : undefined,
+      ),
+    ),
+    { status, headers },
   );
 }
 
@@ -132,18 +213,14 @@ export async function proxyInferenceRequest(input: ProxyInferenceInput): Promise
   };
 
   try {
-    const apiKey = await authenticateRequest({
-      headers: request.headers,
-      requestUrl: request.url,
-      keyPepper: deps.config.keyPepper,
-      apiKeyCache: deps.apiKeyCache,
-      quotaGuard: deps.quotaGuard,
-      onApiKeyAuthenticated: (apiKeyId, tsMs) => {
-        deps.apiKeyUsageTracker.touch(apiKeyId, tsMs);
+    const { apiKey } = await authenticateAndGuardClient({
+      deps,
+      request,
+      peerIp: input.peerIp,
+      onAuthenticatedKey: (key) => {
+        authedKey = key;
       },
-      nowMs: deps.nowMs,
     });
-    authedKey = apiKey;
     const snapshot = deps.snapshotStore.get();
     const decoded = await decodeInferenceRequest({
       deps,
@@ -364,23 +441,18 @@ export async function proxyCountTokensRequest(input: {
   request: Request;
   protocol: "messages" | "responses" | "gemini";
   modelFromPath?: string | undefined;
+  peerIp?: string | undefined;
 }): Promise<Response> {
-  const { deps, request, protocol, modelFromPath } = input;
+  const { deps, request, protocol, modelFromPath, peerIp } = input;
   const startedAtMs = performance.now();
   const requestId = crypto.randomUUID();
   let status = 200;
   try {
-    const apiKey = await authenticateRequest({
-      headers: request.headers,
-      requestUrl: request.url,
-      keyPepper: deps.config.keyPepper,
-      apiKeyCache: deps.apiKeyCache,
-      quotaGuard: deps.quotaGuard,
+    const { apiKey } = await authenticateAndGuardClient({
+      deps,
+      request,
+      peerIp,
       checkRevocationNow: true,
-      onApiKeyAuthenticated: (apiKeyId, tsMs) => {
-        deps.apiKeyUsageTracker.touch(apiKeyId, tsMs);
-      },
-      nowMs: deps.nowMs,
     });
     const decoded = await decodeCountTokensRequest({
       request,

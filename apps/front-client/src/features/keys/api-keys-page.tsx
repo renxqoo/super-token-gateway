@@ -1,35 +1,15 @@
 import { useMemo, useState } from 'react'
-import { z } from 'zod'
 import { useQuery } from '@tanstack/react-query'
 import { type ColumnDef } from '@tanstack/react-table'
 import { enterpriseApi, keysApi, marketplaceApi, orgsApi } from '@/api'
-import { type SettlementCurrency } from '@gateway/kernel'
-import { KeyRound, Plus } from 'lucide-react'
-import {
-  type ApiKeyRecord,
-  type CreateApiKeyResponse,
-  type SpendLimitWindow,
-} from '@/api/keys'
+import { Copy, KeyRound, Plus } from 'lucide-react'
+import { toast } from 'sonner'
+import { type ApiKeyRecord, type CreateApiKeyResponse } from '@/api/keys'
 import { type OrgMember } from '@/api/orgs'
 import { useAuthStore } from '@/stores/auth-store'
-import {
-  formatDateTime,
-  isoToLocalInput,
-  localInputToIso,
-} from '@/lib/datetime'
-import {
-  atomsToDecimal,
-  currencyBadgeLabel,
-  currencyDecimalsFor,
-  currencyUnitLabel,
-  decimalToAtoms,
-  isValidCurrencyAmount,
-  resolveCurrencyMetadata,
-  type CurrencyCatalog,
-} from '@/lib/money'
+import { formatDateTime } from '@/lib/datetime'
+import { currencyBadgeLabel } from '@/lib/money'
 import { statusLabel } from '@/lib/status'
-import { formatTagList, parseTagList } from '@/lib/tags'
-import { optionalDateTime, requiredText } from '@/lib/validation'
 import { useCurrencies } from '@/hooks/use-currencies'
 import { useWorkspace } from '@/hooks/use-workspace'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
@@ -50,273 +30,13 @@ import { Amount } from '@/components/display/amount'
 import { CopyableText } from '@/components/display/copyable-text'
 import { StatusBadge } from '@/components/display/status-badge'
 import { TagList } from '@/components/display/tag-list'
-import {
-  ConfirmAction,
-  FormDialog,
-  MultiSelectField,
-  SelectField,
-  TagInputField,
-  TextField,
-} from '@/components/form'
+import { ConfirmAction } from '@/components/form'
 import { PageLayout } from '@/components/page/page-layout'
 import { QueryContent } from '@/components/page/query-content'
 import { DataGrid, RowActions } from '@/components/resource-table'
-
-const optionalPosInt = (max: number) =>
-  z
-    .string()
-    .trim()
-    .refine(
-      (val) =>
-        val === '' ||
-        (/^[1-9][0-9]*$/.test(val) &&
-          Number.isSafeInteger(Number(val)) &&
-          Number(val) <= max),
-      { error: `请输入 1–${max.toLocaleString()} 的正整数或留空` }
-    )
+import { KeyDialog } from './key-dialog'
 
 const UNBOUND_MEMBER = '__NONE__'
-
-function createKeySchema(
-  currency: SettlementCurrency,
-  currencies?: CurrencyCatalog
-) {
-  const decimals = currencyDecimalsFor(currency, currencies)
-  return z.object({
-    name: requiredText('密钥名称', 120),
-    member_user_id: z.string(),
-    tags_text: z.string().superRefine((raw, ctx) => {
-      const parsed = parseTagList(raw)
-      if (parsed.length > 32) {
-        ctx.addIssue({ code: 'custom', message: '最多配置 32 个标签' })
-      }
-      if (parsed.some((tag) => tag.length > 64)) {
-        ctx.addIssue({
-          code: 'custom',
-          message: '单个标签长度不能超过 64 个字符',
-        })
-      }
-    }),
-    allowed_models: z.array(z.string().trim().min(1).max(150)).max(200),
-    rpm_limit: optionalPosInt(1_000_000),
-    tpm_limit: optionalPosInt(9_007_199_254_740_991),
-    max_concurrency: optionalPosInt(100_000),
-    spend_limit_decimal: z
-      .string()
-      .trim()
-      .refine(
-        (value) =>
-          value === '' ||
-          isValidCurrencyAmount(
-            value,
-            currency,
-            { allowZero: true },
-            currencies
-          ),
-        { error: `消费上限必须是非负数字（最多 ${decimals} 位小数）` }
-      ),
-    spend_limit_window: z.enum(['DAILY', 'MONTHLY', 'LIFETIME']),
-    expires_at: optionalDateTime,
-  })
-}
-
-function KeyDialog({
-  orgId,
-  currency,
-  currencies,
-  modelOptions,
-  memberOptions,
-  existing,
-  onCreated,
-  onClose,
-}: {
-  orgId: string
-  currency: SettlementCurrency
-  currencies?: CurrencyCatalog
-  modelOptions: { value: string; label: string }[]
-  memberOptions: { value: string; label: string }[]
-  existing?: ApiKeyRecord
-  onCreated?: (created: CreateApiKeyResponse) => void
-  onClose: () => void
-}) {
-  const schema = useMemo(
-    () => createKeySchema(currency, currencies),
-    [currency, currencies]
-  )
-  const currencyMeta = resolveCurrencyMetadata(currency, currencies)
-  const expiryInput = isoToLocalInput(existing?.expires_at ?? undefined)
-
-  return (
-    <FormDialog
-      title={existing ? '编辑 API Key' : '创建 API Key'}
-      description={
-        existing
-          ? '更新允许模型、绑定成员子配额、标签、RPM/TPM、最大并发、消费限额或过期时间。'
-          : '完整密钥（sk_live_...）仅在创建后展示一次，请立即复制妥善保存。'
-      }
-      wide
-      schema={schema}
-      defaultValues={{
-        name: existing?.name ?? '',
-        member_user_id: existing?.member_user_id ?? UNBOUND_MEMBER,
-        tags_text: formatTagList(existing?.tags),
-        allowed_models: existing?.allowed_models ?? [],
-        rpm_limit: existing?.rpm_limit ? String(existing.rpm_limit) : '',
-        tpm_limit: existing?.tpm_limit ? String(existing.tpm_limit) : '',
-        max_concurrency: existing?.max_concurrency
-          ? String(existing.max_concurrency)
-          : '',
-        spend_limit_decimal: existing?.spend_limit_atoms
-          ? atomsToDecimal(existing.spend_limit_atoms, currency, currencies)
-          : '',
-        spend_limit_window:
-          (existing?.spend_limit_window as SpendLimitWindow | null) ??
-          'MONTHLY',
-        expires_at: expiryInput,
-      }}
-      submitText={existing ? '保存修改' : '创建密钥'}
-      successText={existing ? 'API Key 已更新' : 'API Key 已创建'}
-      refresh={['client-api-keys']}
-      onSubmit={(values) => {
-        const spendAtoms = values.spend_limit_decimal
-          ? decimalToAtoms(
-              values.spend_limit_decimal,
-              currency,
-              { allowZero: true },
-              currencies
-            )
-          : null
-        const spendWindow =
-          spendAtoms !== null ? values.spend_limit_window : null
-        const allowedModels =
-          values.allowed_models.length > 0
-            ? [...new Set(values.allowed_models)]
-            : null
-        const memberUserId =
-          values.member_user_id && values.member_user_id !== UNBOUND_MEMBER
-            ? values.member_user_id
-            : null
-        const tags = parseTagList(values.tags_text)
-        const rpmLimit = values.rpm_limit ? Number(values.rpm_limit) : null
-        const tpmLimit = values.tpm_limit ? Number(values.tpm_limit) : null
-        const maxConcurrency = values.max_concurrency
-          ? Number(values.max_concurrency)
-          : null
-
-        if (existing) {
-          return keysApi.update(orgId, existing.id, {
-            name: values.name,
-            member_user_id: memberUserId,
-            tags,
-            allowed_models: allowedModels,
-            rpm_limit: rpmLimit,
-            tpm_limit: tpmLimit,
-            max_concurrency: maxConcurrency,
-            spend_limit_atoms: spendAtoms,
-            spend_limit_window: spendWindow,
-            ...(values.expires_at !== localInputToIso(expiryInput)
-              ? { expires_at: values.expires_at ?? null }
-              : {}),
-          })
-        }
-        return keysApi.create(orgId, {
-          name: values.name,
-          member_user_id: memberUserId,
-          tags,
-          allowed_models: allowedModels,
-          rpm_limit: rpmLimit,
-          tpm_limit: tpmLimit,
-          max_concurrency: maxConcurrency,
-          spend_limit_atoms: spendAtoms,
-          spend_limit_window: spendWindow,
-          ...(values.expires_at ? { expires_at: values.expires_at } : {}),
-        })
-      }}
-      onDone={({ data }) => {
-        if (!existing && 'secret_key' in data) {
-          onCreated?.(data as CreateApiKeyResponse)
-        }
-      }}
-      onClose={onClose}
-    >
-      {({ control }) => (
-        <>
-          <TextField
-            control={control}
-            name='name'
-            label='密钥名称'
-            placeholder='例如：Production Backend'
-          />
-          <SelectField
-            control={control}
-            name='member_user_id'
-            label='绑定成员子配额（选填）'
-            description='绑定后该密钥的推理消费将同步计入该成员的企业子预算配额。'
-            options={memberOptions}
-          />
-          <div className='full'>
-            <TagInputField
-              control={control}
-              name='tags_text'
-              label='标签（选填，逗号分隔）'
-              placeholder='例如：prod, backend, team-a'
-              description='标签将自动透传至请求日志，便于按业务线或环境检索排障。'
-            />
-          </div>
-          <TextField
-            control={control}
-            name='spend_limit_decimal'
-            label={`消费上限（${currencyUnitLabel(currency, currencies)}，留空不限）`}
-            placeholder={currencyMeta.kind === 'VIRTUAL' ? '1000' : '50.00'}
-          />
-          <SelectField
-            control={control}
-            name='spend_limit_window'
-            label='限额周期'
-            options={[
-              { value: 'DAILY', label: '按天（DAILY）' },
-              { value: 'MONTHLY', label: '按月（MONTHLY）' },
-              { value: 'LIFETIME', label: '总计（LIFETIME）' },
-            ]}
-          />
-          <TextField
-            control={control}
-            name='rpm_limit'
-            label='RPM 限制（留空不限）'
-            placeholder='600'
-          />
-          <TextField
-            control={control}
-            name='tpm_limit'
-            label='TPM 限制（留空不限）'
-            placeholder='1000000'
-          />
-          <TextField
-            control={control}
-            name='max_concurrency'
-            label='最大并发数（留空继承组织）'
-            placeholder='20'
-          />
-          <TextField
-            control={control}
-            name='expires_at'
-            label='过期时间（选填）'
-            type='datetime-local'
-          />
-          <div className='full'>
-            <MultiSelectField
-              control={control}
-              name='allowed_models'
-              label='允许模型白名单（留空允许全部模型）'
-              options={modelOptions}
-              allowCustom
-            />
-          </div>
-        </>
-      )}
-    </FormDialog>
-  )
-}
 
 function SecretRevealDialog({
   created,
@@ -325,26 +45,43 @@ function SecretRevealDialog({
   created: CreateApiKeyResponse
   onClose: () => void
 }) {
+  const secretKey = created.secret_key
   return (
     <Dialog open onOpenChange={(open) => !open && onClose()}>
-      <DialogContent className='sm:max-w-lg'>
-        <DialogHeader>
+      <DialogContent className='overflow-hidden sm:max-w-lg'>
+        <DialogHeader className='min-w-0'>
           <DialogTitle className='flex items-center gap-2'>
-            <KeyRound className='size-4 text-primary' />
+            <KeyRound className='size-4 shrink-0 text-primary' />
             保存你的新 API Key
           </DialogTitle>
-          <DialogDescription>
+          <DialogDescription className='break-words'>
             密钥「{created.api_key.name}
             」已创建。完整明文密钥仅在此处展示一次，关闭后将无法再次查看。
           </DialogDescription>
         </DialogHeader>
-        <Alert>
+        <Alert className='min-w-0 overflow-hidden'>
           <AlertTitle>请立即复制并安全保存</AlertTitle>
-          <AlertDescription className='mt-2'>
-            <CopyableText
-              value={created.secret_key}
-              className='max-w-full font-mono text-xs break-all'
-            />
+          <AlertDescription className='mt-2 min-w-0'>
+            <div className='flex w-full min-w-0 items-start gap-2 rounded-md border bg-muted/40 px-2.5 py-2'>
+              <code className='min-w-0 flex-1 font-mono text-xs break-all select-all'>
+                {secretKey}
+              </code>
+              <Button
+                type='button'
+                size='icon'
+                variant='ghost'
+                className='size-6 shrink-0'
+                aria-label={`复制 ${secretKey}`}
+                onClick={() => {
+                  void navigator.clipboard
+                    .writeText(secretKey)
+                    .then(() => toast.success('密钥已复制'))
+                    .catch(() => toast.error('复制失败，请手动选择文本复制'))
+                }}
+              >
+                <Copy className='size-3.5' />
+              </Button>
+            </div>
           </AlertDescription>
         </Alert>
         <DialogFooter>
@@ -365,6 +102,8 @@ function ApiKeysContent() {
   const { byCode } = useCurrencies()
   const orgId = workspace.orgId
   const userId = useAuthStore((state) => state.session?.user.id)
+  const userName = useAuthStore((state) => state.session?.user.name)
+  const userEmail = useAuthStore((state) => state.session?.user.email)
   const [search, setSearch] = useState('')
   const [showRevoked, setShowRevoked] = useState(false)
   const [creating, setCreating] = useState(false)
@@ -408,7 +147,7 @@ function ApiKeysContent() {
   const membersQuery = useQuery({
     queryKey: ['client-org-members', orgId],
     queryFn: () => orgsApi.listMembers(orgId!),
-    enabled: Boolean(orgId),
+    enabled: Boolean(orgId) && workspace.isOrgAdmin,
   })
 
   const membersById = useMemo(
@@ -428,7 +167,10 @@ function ApiKeysContent() {
       ? items
       : items.filter((member) => member.user_id === userId)
     return [
-      { value: UNBOUND_MEMBER, label: '不绑定成员' },
+      {
+        value: UNBOUND_MEMBER,
+        label: '不绑定成员（组织公共密钥，不计入成员子配额）',
+      },
       ...selectable.map((member) => ({
         value: member.user_id,
         label: member.name
@@ -485,7 +227,13 @@ function ApiKeysContent() {
           return <span className='text-xs text-muted-foreground'>未绑定</span>
         }
         const member = membersById.get(boundId)
-        const label = member?.name || member?.email || `${boundId.slice(0, 8)}…`
+        const selfFallback =
+          boundId === userId ? userName || userEmail || '本人' : null
+        const label =
+          member?.name ||
+          member?.email ||
+          selfFallback ||
+          `${boundId.slice(0, 8)}…`
         return (
           <Badge variant='secondary' className='text-xs'>
             {label}
@@ -699,10 +447,16 @@ function ApiKeysContent() {
       {creating && orgId && (
         <KeyDialog
           orgId={orgId}
+          orgName={workspace.org?.name ?? ''}
+          orgKind={workspace.org?.kind ?? 'TEAM'}
+          isTeamMember={workspace.isTeamMember}
+          myAllocation={workspace.org?.my_allocation ?? null}
           currency={workspace.currency}
           currencies={byCode}
+          models={modelsQuery.data?.items ?? []}
           modelOptions={modelOptions}
           memberOptions={memberOptions}
+          canEditModelLimits={workspace.isOrgAdmin}
           onCreated={(created) => setRevealed(created)}
           onClose={() => setCreating(false)}
         />
@@ -710,10 +464,16 @@ function ApiKeysContent() {
       {editing && orgId && (
         <KeyDialog
           orgId={orgId}
+          orgName={workspace.org?.name ?? ''}
+          orgKind={workspace.org?.kind ?? 'TEAM'}
+          isTeamMember={workspace.isTeamMember}
+          myAllocation={workspace.org?.my_allocation ?? null}
           currency={workspace.currency}
           currencies={byCode}
+          models={modelsQuery.data?.items ?? []}
           modelOptions={modelOptions}
           memberOptions={memberOptions}
+          canEditModelLimits={workspace.isOrgAdmin}
           existing={editing}
           onClose={() => setEditing(null)}
         />

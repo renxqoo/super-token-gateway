@@ -9,6 +9,9 @@ export type AdminUser = {
   role: 'USER' | 'SUPER_ADMIN'
   disabled: boolean
   created_at: string
+  owned_org_count?: number
+  member_org_count?: number
+  has_external_customer_org?: boolean
 }
 
 export type AdminSessionInfo = {

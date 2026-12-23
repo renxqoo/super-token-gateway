@@ -17,6 +17,7 @@ import {
 } from "../security.ts";
 
 const PASSWORD_RESET_TTL_MS = 30 * 60_000;
+const ACCOUNT_ACTIVATION_TTL_MS = 72 * 3_600_000;
 const EMAIL_VERIFY_TTL_MS = 24 * 3_600_000;
 
 type TokenMailRow = {
@@ -32,16 +33,33 @@ export async function enqueuePasswordResetInTx(
     readonly userId: string;
     readonly email: string;
     readonly actorUserId: string;
-    readonly action: "auth.password_reset_request" | "user.admin_password_reset";
+    readonly action:
+      "auth.password_reset_request" | "user.admin_password_reset" | "user.admin_activation_invite";
+    readonly purpose?: "PASSWORD_RESET" | "ACCOUNT_ACTIVATION";
+    readonly organizationName?: string;
+    readonly ttlMs?: number;
     readonly ip: string | null;
   },
-): Promise<{ readonly mailJobId: string; readonly expiresAt: string }> {
+): Promise<{ readonly mailJobId: string; readonly expiresAt: string; readonly actionUrl: string }> {
+  const purpose = params.purpose ?? "PASSWORD_RESET";
+  const ttlMs =
+    params.ttlMs ??
+    (purpose === "ACCOUNT_ACTIVATION" ? ACCOUNT_ACTIVATION_TTL_MS : PASSWORD_RESET_TTL_MS);
   const resetToken = generateOpaqueToken(32);
   const tokenHash = hashSessionToken(resetToken, deps.config.keyPepper);
   const nowIso = new Date().toISOString();
-  const expiresAt = new Date(Date.now() + PASSWORD_RESET_TTL_MS).toISOString();
+  const expiresAt = new Date(Date.now() + ttlMs).toISOString();
   const clientOrigin = deps.config.clientOrigins[0] ?? "http://127.0.0.1:5174";
-  const resetUrl = `${clientOrigin}/reset-password?token=${encodeURIComponent(resetToken)}`;
+  const actionUrl =
+    purpose === "ACCOUNT_ACTIVATION"
+      ? `${clientOrigin}/reset-password?token=${encodeURIComponent(resetToken)}&mode=activate`
+      : `${clientOrigin}/reset-password?token=${encodeURIComponent(resetToken)}`;
+  const subject =
+    purpose === "ACCOUNT_ACTIVATION"
+      ? params.organizationName
+        ? `Activate your Super Token Gateway account (${params.organizationName})`
+        : "Activate your Super Token Gateway account"
+      : "Reset your Super Token Gateway password";
 
   await tx`
     UPDATE public.mail_jobs
@@ -60,12 +78,14 @@ export async function enqueuePasswordResetInTx(
       ${mailJobId}::uuid,
       ${params.email},
       'PASSWORD_RESET',
-      'Reset your Super Token Gateway password',
+      ${subject},
       ${tx.json({
+        purpose,
+        ...(params.organizationName ? { organization_name: params.organizationName } : {}),
         user_id: params.userId,
         token_hash: tokenHash,
         reset_token: resetToken,
-        reset_url: resetUrl,
+        reset_url: actionUrl,
         expires_at: expiresAt,
         used_at: null,
       })},
@@ -80,11 +100,11 @@ export async function enqueuePasswordResetInTx(
     action: params.action,
     targetType: "user",
     targetId: params.userId,
-    payload: { mail_job_id: mailJobId, expires_at: expiresAt },
+    payload: { mail_job_id: mailJobId, purpose, expires_at: expiresAt },
     ip: params.ip,
   });
 
-  return { mailJobId, expiresAt };
+  return { mailJobId, expiresAt, actionUrl };
 }
 
 export function registerClientPasswordResetRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDeps): void {

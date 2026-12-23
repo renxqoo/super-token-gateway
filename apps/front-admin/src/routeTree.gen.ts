@@ -20,7 +20,9 @@ import { Route as AuthenticatedAuditLogsRouteImport } from './routes/_authentica
 import { Route as AuthenticatedChannelHealthRouteImport } from './routes/_authenticated/channel-health'
 import { Route as AuthenticatedChannelsRouteImport } from './routes/_authenticated/channels'
 import { Route as AuthenticatedCurrenciesRouteImport } from './routes/_authenticated/currencies'
+import { Route as AuthenticatedEnterpriseApplicationsRouteImport } from './routes/_authenticated/enterprise-applications'
 import { Route as AuthenticatedGrowthRouteImport } from './routes/_authenticated/growth'
+import { Route as AuthenticatedMailJobsRouteImport } from './routes/_authenticated/mail-jobs'
 import { Route as AuthenticatedModelsRouteImport } from './routes/_authenticated/models'
 import { Route as AuthenticatedOrdersRouteImport } from './routes/_authenticated/orders'
 import { Route as AuthenticatedOrgsRouteImport } from './routes/_authenticated/orgs'
@@ -28,9 +30,13 @@ import { Route as AuthenticatedPlansRouteImport } from './routes/_authenticated/
 import { Route as AuthenticatedPlaygroundRouteImport } from './routes/_authenticated/playground'
 import { Route as AuthenticatedPricingRouteImport } from './routes/_authenticated/pricing'
 import { Route as AuthenticatedRequestLogsRouteImport } from './routes/_authenticated/request-logs'
-import { Route as AuthenticatedSettingsRouteImport } from './routes/_authenticated/settings'
 import { Route as AuthenticatedUsageMonitorRouteImport } from './routes/_authenticated/usage-monitor'
 import { Route as AuthenticatedUsersRouteImport } from './routes/_authenticated/users'
+import { Route as AuthenticatedSettingsIndexRouteImport } from './routes/_authenticated/settings/index'
+import { Route as AuthenticatedSettingsGeneralRouteImport } from './routes/_authenticated/settings/general'
+import { Route as AuthenticatedSettingsMailRouteImport } from './routes/_authenticated/settings/mail'
+import { Route as AuthenticatedSettingsMonitorRouteImport } from './routes/_authenticated/settings/monitor'
+import { Route as AuthenticatedSettingsRiskRouteImport } from './routes/_authenticated/settings/risk'
 
 const AuthenticatedRouteRoute = AuthenticatedRouteRouteImport.update({
   id: '/_authenticated',
@@ -87,9 +93,20 @@ const AuthenticatedCurrenciesRoute = AuthenticatedCurrenciesRouteImport.update({
   path: '/currencies',
   getParentRoute: () => AuthenticatedRouteRoute,
 } as any)
+const AuthenticatedEnterpriseApplicationsRoute =
+  AuthenticatedEnterpriseApplicationsRouteImport.update({
+    id: '/enterprise-applications',
+    path: '/enterprise-applications',
+    getParentRoute: () => AuthenticatedRouteRoute,
+  } as any)
 const AuthenticatedGrowthRoute = AuthenticatedGrowthRouteImport.update({
   id: '/growth',
   path: '/growth',
+  getParentRoute: () => AuthenticatedRouteRoute,
+} as any)
+const AuthenticatedMailJobsRoute = AuthenticatedMailJobsRouteImport.update({
+  id: '/mail-jobs',
+  path: '/mail-jobs',
   getParentRoute: () => AuthenticatedRouteRoute,
 } as any)
 const AuthenticatedModelsRoute = AuthenticatedModelsRouteImport.update({
@@ -128,11 +145,6 @@ const AuthenticatedRequestLogsRoute =
     path: '/request-logs',
     getParentRoute: () => AuthenticatedRouteRoute,
   } as any)
-const AuthenticatedSettingsRoute = AuthenticatedSettingsRouteImport.update({
-  id: '/settings',
-  path: '/settings',
-  getParentRoute: () => AuthenticatedRouteRoute,
-} as any)
 const AuthenticatedUsageMonitorRoute =
   AuthenticatedUsageMonitorRouteImport.update({
     id: '/usage-monitor',
@@ -144,6 +156,36 @@ const AuthenticatedUsersRoute = AuthenticatedUsersRouteImport.update({
   path: '/users',
   getParentRoute: () => AuthenticatedRouteRoute,
 } as any)
+const AuthenticatedSettingsIndexRoute =
+  AuthenticatedSettingsIndexRouteImport.update({
+    id: '/settings/',
+    path: '/settings/',
+    getParentRoute: () => AuthenticatedRouteRoute,
+  } as any)
+const AuthenticatedSettingsGeneralRoute =
+  AuthenticatedSettingsGeneralRouteImport.update({
+    id: '/settings/general',
+    path: '/settings/general',
+    getParentRoute: () => AuthenticatedRouteRoute,
+  } as any)
+const AuthenticatedSettingsMailRoute =
+  AuthenticatedSettingsMailRouteImport.update({
+    id: '/settings/mail',
+    path: '/settings/mail',
+    getParentRoute: () => AuthenticatedRouteRoute,
+  } as any)
+const AuthenticatedSettingsMonitorRoute =
+  AuthenticatedSettingsMonitorRouteImport.update({
+    id: '/settings/monitor',
+    path: '/settings/monitor',
+    getParentRoute: () => AuthenticatedRouteRoute,
+  } as any)
+const AuthenticatedSettingsRiskRoute =
+  AuthenticatedSettingsRiskRouteImport.update({
+    id: '/settings/risk',
+    path: '/settings/risk',
+    getParentRoute: () => AuthenticatedRouteRoute,
+  } as any)
 
 export interface FileRoutesByFullPath {
   '/': typeof AuthenticatedIndexRoute
@@ -156,7 +198,9 @@ export interface FileRoutesByFullPath {
   '/channel-health': typeof AuthenticatedChannelHealthRoute
   '/channels': typeof AuthenticatedChannelsRoute
   '/currencies': typeof AuthenticatedCurrenciesRoute
+  '/enterprise-applications': typeof AuthenticatedEnterpriseApplicationsRoute
   '/growth': typeof AuthenticatedGrowthRoute
+  '/mail-jobs': typeof AuthenticatedMailJobsRoute
   '/models': typeof AuthenticatedModelsRoute
   '/orders': typeof AuthenticatedOrdersRoute
   '/orgs': typeof AuthenticatedOrgsRoute
@@ -164,9 +208,13 @@ export interface FileRoutesByFullPath {
   '/playground': typeof AuthenticatedPlaygroundRoute
   '/pricing': typeof AuthenticatedPricingRoute
   '/request-logs': typeof AuthenticatedRequestLogsRoute
-  '/settings': typeof AuthenticatedSettingsRoute
   '/usage-monitor': typeof AuthenticatedUsageMonitorRoute
   '/users': typeof AuthenticatedUsersRoute
+  '/settings/general': typeof AuthenticatedSettingsGeneralRoute
+  '/settings/mail': typeof AuthenticatedSettingsMailRoute
+  '/settings/monitor': typeof AuthenticatedSettingsMonitorRoute
+  '/settings/risk': typeof AuthenticatedSettingsRiskRoute
+  '/settings/': typeof AuthenticatedSettingsIndexRoute
 }
 export interface FileRoutesByTo {
   '/quickstart': typeof authQuickstartRoute
@@ -178,7 +226,9 @@ export interface FileRoutesByTo {
   '/channel-health': typeof AuthenticatedChannelHealthRoute
   '/channels': typeof AuthenticatedChannelsRoute
   '/currencies': typeof AuthenticatedCurrenciesRoute
+  '/enterprise-applications': typeof AuthenticatedEnterpriseApplicationsRoute
   '/growth': typeof AuthenticatedGrowthRoute
+  '/mail-jobs': typeof AuthenticatedMailJobsRoute
   '/models': typeof AuthenticatedModelsRoute
   '/orders': typeof AuthenticatedOrdersRoute
   '/orgs': typeof AuthenticatedOrgsRoute
@@ -186,10 +236,14 @@ export interface FileRoutesByTo {
   '/playground': typeof AuthenticatedPlaygroundRoute
   '/pricing': typeof AuthenticatedPricingRoute
   '/request-logs': typeof AuthenticatedRequestLogsRoute
-  '/settings': typeof AuthenticatedSettingsRoute
   '/usage-monitor': typeof AuthenticatedUsageMonitorRoute
   '/users': typeof AuthenticatedUsersRoute
   '/': typeof AuthenticatedIndexRoute
+  '/settings/general': typeof AuthenticatedSettingsGeneralRoute
+  '/settings/mail': typeof AuthenticatedSettingsMailRoute
+  '/settings/monitor': typeof AuthenticatedSettingsMonitorRoute
+  '/settings/risk': typeof AuthenticatedSettingsRiskRoute
+  '/settings': typeof AuthenticatedSettingsIndexRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
@@ -203,7 +257,9 @@ export interface FileRoutesById {
   '/_authenticated/channel-health': typeof AuthenticatedChannelHealthRoute
   '/_authenticated/channels': typeof AuthenticatedChannelsRoute
   '/_authenticated/currencies': typeof AuthenticatedCurrenciesRoute
+  '/_authenticated/enterprise-applications': typeof AuthenticatedEnterpriseApplicationsRoute
   '/_authenticated/growth': typeof AuthenticatedGrowthRoute
+  '/_authenticated/mail-jobs': typeof AuthenticatedMailJobsRoute
   '/_authenticated/models': typeof AuthenticatedModelsRoute
   '/_authenticated/orders': typeof AuthenticatedOrdersRoute
   '/_authenticated/orgs': typeof AuthenticatedOrgsRoute
@@ -211,10 +267,14 @@ export interface FileRoutesById {
   '/_authenticated/playground': typeof AuthenticatedPlaygroundRoute
   '/_authenticated/pricing': typeof AuthenticatedPricingRoute
   '/_authenticated/request-logs': typeof AuthenticatedRequestLogsRoute
-  '/_authenticated/settings': typeof AuthenticatedSettingsRoute
   '/_authenticated/usage-monitor': typeof AuthenticatedUsageMonitorRoute
   '/_authenticated/users': typeof AuthenticatedUsersRoute
   '/_authenticated/': typeof AuthenticatedIndexRoute
+  '/_authenticated/settings/general': typeof AuthenticatedSettingsGeneralRoute
+  '/_authenticated/settings/mail': typeof AuthenticatedSettingsMailRoute
+  '/_authenticated/settings/monitor': typeof AuthenticatedSettingsMonitorRoute
+  '/_authenticated/settings/risk': typeof AuthenticatedSettingsRiskRoute
+  '/_authenticated/settings/': typeof AuthenticatedSettingsIndexRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
@@ -229,7 +289,9 @@ export interface FileRouteTypes {
     | '/channel-health'
     | '/channels'
     | '/currencies'
+    | '/enterprise-applications'
     | '/growth'
+    | '/mail-jobs'
     | '/models'
     | '/orders'
     | '/orgs'
@@ -237,9 +299,13 @@ export interface FileRouteTypes {
     | '/playground'
     | '/pricing'
     | '/request-logs'
-    | '/settings'
     | '/usage-monitor'
     | '/users'
+    | '/settings/general'
+    | '/settings/mail'
+    | '/settings/monitor'
+    | '/settings/risk'
+    | '/settings/'
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/quickstart'
@@ -251,7 +317,9 @@ export interface FileRouteTypes {
     | '/channel-health'
     | '/channels'
     | '/currencies'
+    | '/enterprise-applications'
     | '/growth'
+    | '/mail-jobs'
     | '/models'
     | '/orders'
     | '/orgs'
@@ -259,10 +327,14 @@ export interface FileRouteTypes {
     | '/playground'
     | '/pricing'
     | '/request-logs'
-    | '/settings'
     | '/usage-monitor'
     | '/users'
     | '/'
+    | '/settings/general'
+    | '/settings/mail'
+    | '/settings/monitor'
+    | '/settings/risk'
+    | '/settings'
   id:
     | '__root__'
     | '/_authenticated'
@@ -275,7 +347,9 @@ export interface FileRouteTypes {
     | '/_authenticated/channel-health'
     | '/_authenticated/channels'
     | '/_authenticated/currencies'
+    | '/_authenticated/enterprise-applications'
     | '/_authenticated/growth'
+    | '/_authenticated/mail-jobs'
     | '/_authenticated/models'
     | '/_authenticated/orders'
     | '/_authenticated/orgs'
@@ -283,10 +357,14 @@ export interface FileRouteTypes {
     | '/_authenticated/playground'
     | '/_authenticated/pricing'
     | '/_authenticated/request-logs'
-    | '/_authenticated/settings'
     | '/_authenticated/usage-monitor'
     | '/_authenticated/users'
     | '/_authenticated/'
+    | '/_authenticated/settings/general'
+    | '/_authenticated/settings/mail'
+    | '/_authenticated/settings/monitor'
+    | '/_authenticated/settings/risk'
+    | '/_authenticated/settings/'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
@@ -374,11 +452,25 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthenticatedCurrenciesRouteImport
       parentRoute: typeof AuthenticatedRouteRoute
     }
+    '/_authenticated/enterprise-applications': {
+      id: '/_authenticated/enterprise-applications'
+      path: '/enterprise-applications'
+      fullPath: '/enterprise-applications'
+      preLoaderRoute: typeof AuthenticatedEnterpriseApplicationsRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
+    }
     '/_authenticated/growth': {
       id: '/_authenticated/growth'
       path: '/growth'
       fullPath: '/growth'
       preLoaderRoute: typeof AuthenticatedGrowthRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
+    }
+    '/_authenticated/mail-jobs': {
+      id: '/_authenticated/mail-jobs'
+      path: '/mail-jobs'
+      fullPath: '/mail-jobs'
+      preLoaderRoute: typeof AuthenticatedMailJobsRouteImport
       parentRoute: typeof AuthenticatedRouteRoute
     }
     '/_authenticated/models': {
@@ -430,13 +522,6 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthenticatedRequestLogsRouteImport
       parentRoute: typeof AuthenticatedRouteRoute
     }
-    '/_authenticated/settings': {
-      id: '/_authenticated/settings'
-      path: '/settings'
-      fullPath: '/settings'
-      preLoaderRoute: typeof AuthenticatedSettingsRouteImport
-      parentRoute: typeof AuthenticatedRouteRoute
-    }
     '/_authenticated/usage-monitor': {
       id: '/_authenticated/usage-monitor'
       path: '/usage-monitor'
@@ -451,6 +536,41 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthenticatedUsersRouteImport
       parentRoute: typeof AuthenticatedRouteRoute
     }
+    '/_authenticated/settings/': {
+      id: '/_authenticated/settings/'
+      path: '/settings'
+      fullPath: '/settings/'
+      preLoaderRoute: typeof AuthenticatedSettingsIndexRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
+    }
+    '/_authenticated/settings/general': {
+      id: '/_authenticated/settings/general'
+      path: '/settings/general'
+      fullPath: '/settings/general'
+      preLoaderRoute: typeof AuthenticatedSettingsGeneralRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
+    }
+    '/_authenticated/settings/mail': {
+      id: '/_authenticated/settings/mail'
+      path: '/settings/mail'
+      fullPath: '/settings/mail'
+      preLoaderRoute: typeof AuthenticatedSettingsMailRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
+    }
+    '/_authenticated/settings/monitor': {
+      id: '/_authenticated/settings/monitor'
+      path: '/settings/monitor'
+      fullPath: '/settings/monitor'
+      preLoaderRoute: typeof AuthenticatedSettingsMonitorRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
+    }
+    '/_authenticated/settings/risk': {
+      id: '/_authenticated/settings/risk'
+      path: '/settings/risk'
+      fullPath: '/settings/risk'
+      preLoaderRoute: typeof AuthenticatedSettingsRiskRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
+    }
   }
 }
 
@@ -462,7 +582,9 @@ interface AuthenticatedRouteRouteChildren {
   AuthenticatedChannelHealthRoute: typeof AuthenticatedChannelHealthRoute
   AuthenticatedChannelsRoute: typeof AuthenticatedChannelsRoute
   AuthenticatedCurrenciesRoute: typeof AuthenticatedCurrenciesRoute
+  AuthenticatedEnterpriseApplicationsRoute: typeof AuthenticatedEnterpriseApplicationsRoute
   AuthenticatedGrowthRoute: typeof AuthenticatedGrowthRoute
+  AuthenticatedMailJobsRoute: typeof AuthenticatedMailJobsRoute
   AuthenticatedModelsRoute: typeof AuthenticatedModelsRoute
   AuthenticatedOrdersRoute: typeof AuthenticatedOrdersRoute
   AuthenticatedOrgsRoute: typeof AuthenticatedOrgsRoute
@@ -470,10 +592,14 @@ interface AuthenticatedRouteRouteChildren {
   AuthenticatedPlaygroundRoute: typeof AuthenticatedPlaygroundRoute
   AuthenticatedPricingRoute: typeof AuthenticatedPricingRoute
   AuthenticatedRequestLogsRoute: typeof AuthenticatedRequestLogsRoute
-  AuthenticatedSettingsRoute: typeof AuthenticatedSettingsRoute
   AuthenticatedUsageMonitorRoute: typeof AuthenticatedUsageMonitorRoute
   AuthenticatedUsersRoute: typeof AuthenticatedUsersRoute
   AuthenticatedIndexRoute: typeof AuthenticatedIndexRoute
+  AuthenticatedSettingsGeneralRoute: typeof AuthenticatedSettingsGeneralRoute
+  AuthenticatedSettingsMailRoute: typeof AuthenticatedSettingsMailRoute
+  AuthenticatedSettingsMonitorRoute: typeof AuthenticatedSettingsMonitorRoute
+  AuthenticatedSettingsRiskRoute: typeof AuthenticatedSettingsRiskRoute
+  AuthenticatedSettingsIndexRoute: typeof AuthenticatedSettingsIndexRoute
 }
 
 const AuthenticatedRouteRouteChildren: AuthenticatedRouteRouteChildren = {
@@ -484,7 +610,10 @@ const AuthenticatedRouteRouteChildren: AuthenticatedRouteRouteChildren = {
   AuthenticatedChannelHealthRoute: AuthenticatedChannelHealthRoute,
   AuthenticatedChannelsRoute: AuthenticatedChannelsRoute,
   AuthenticatedCurrenciesRoute: AuthenticatedCurrenciesRoute,
+  AuthenticatedEnterpriseApplicationsRoute:
+    AuthenticatedEnterpriseApplicationsRoute,
   AuthenticatedGrowthRoute: AuthenticatedGrowthRoute,
+  AuthenticatedMailJobsRoute: AuthenticatedMailJobsRoute,
   AuthenticatedModelsRoute: AuthenticatedModelsRoute,
   AuthenticatedOrdersRoute: AuthenticatedOrdersRoute,
   AuthenticatedOrgsRoute: AuthenticatedOrgsRoute,
@@ -492,10 +621,14 @@ const AuthenticatedRouteRouteChildren: AuthenticatedRouteRouteChildren = {
   AuthenticatedPlaygroundRoute: AuthenticatedPlaygroundRoute,
   AuthenticatedPricingRoute: AuthenticatedPricingRoute,
   AuthenticatedRequestLogsRoute: AuthenticatedRequestLogsRoute,
-  AuthenticatedSettingsRoute: AuthenticatedSettingsRoute,
   AuthenticatedUsageMonitorRoute: AuthenticatedUsageMonitorRoute,
   AuthenticatedUsersRoute: AuthenticatedUsersRoute,
   AuthenticatedIndexRoute: AuthenticatedIndexRoute,
+  AuthenticatedSettingsGeneralRoute: AuthenticatedSettingsGeneralRoute,
+  AuthenticatedSettingsMailRoute: AuthenticatedSettingsMailRoute,
+  AuthenticatedSettingsMonitorRoute: AuthenticatedSettingsMonitorRoute,
+  AuthenticatedSettingsRiskRoute: AuthenticatedSettingsRiskRoute,
+  AuthenticatedSettingsIndexRoute: AuthenticatedSettingsIndexRoute,
 }
 
 const AuthenticatedRouteRouteWithChildren =

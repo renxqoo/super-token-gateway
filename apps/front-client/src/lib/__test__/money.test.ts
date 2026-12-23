@@ -191,9 +191,7 @@ describe('dynamic multi-currency money helpers', () => {
     expect(formatPerMillionRate('10/3', 'USD')).toBe('$3.3333 / 1M')
     expect(formatPerMillionRate('14.4', 'CNY')).toBe('¥14.40 / 1M')
     expect(formatPerMillionRate('2500', 'POINTS')).toBe('2,500.00 pts / 1M')
-    expect(formatPerMillionRate('4.2', 'EUR', customCatalog)).toBe(
-      '€4.20 / 1M'
-    )
+    expect(formatPerMillionRate('4.2', 'EUR', customCatalog)).toBe('€4.20 / 1M')
     expect(formatPerUnitRate('1.5', 'CNY', '秒')).toBe('¥1.50 / 秒')
     expect(formatPerUnitRate('0.08', 'EUR', '张', customCatalog)).toBe(
       '€0.08 / 张'

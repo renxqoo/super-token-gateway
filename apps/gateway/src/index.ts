@@ -3,8 +3,14 @@ export {
   type ApiKeyUsageTracker,
   type ApiKeyUsageTrackerOptions,
 } from "./api-key-usage-tracker.ts";
-export { createGatewayApp, type CreateGatewayAppOptions, type GatewayInstance } from "./app.ts";
 export {
+  createGatewayApp,
+  type CreateGatewayAppOptions,
+  type GatewayHonoEnv,
+  type GatewayInstance,
+} from "./app.ts";
+export {
+  assertIpAllowed,
   assertModelAllowed,
   authenticateRequest,
   createApiKeyCache,
@@ -21,6 +27,13 @@ export {
   type RoutingStrategy,
 } from "./config.ts";
 export { createGatewayMetrics, type GatewayMetrics } from "./metrics.ts";
+export {
+  buildRateLimitResponseHeaders,
+  GatewayAccessError,
+  resolveEffectiveRateLimits,
+  type EffectiveRateLimits,
+  type ModelRateLimitOverride,
+} from "./rate-limit-headers.ts";
 export {
   createRequestLogWriter,
   type InferenceRequestLogEntry,

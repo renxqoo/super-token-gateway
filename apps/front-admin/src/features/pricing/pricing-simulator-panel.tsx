@@ -15,7 +15,10 @@ import {
   operationModality,
   SIMULATOR_OPERATIONS,
 } from '@/lib/pricing'
-import { useCurrencies } from '@/hooks/use-currencies'
+import {
+  useCurrencies,
+  usePlatformDefaultCurrency,
+} from '@/hooks/use-currencies'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import {
@@ -53,6 +56,7 @@ function parseKeyValueMetrics(raw: string): Record<string, string> | undefined {
 
 export function PricingSimulatorPanel() {
   const { currencies, registry } = useCurrencies()
+  const platformDefaultCurrency = usePlatformDefaultCurrency('CNY')
 
   const modelsQuery = useQuery({
     queryKey: ['admin-models'],
@@ -82,7 +86,13 @@ export function PricingSimulatorPanel() {
 
   const [modelPublicId, setModelPublicId] = useState('')
   const [operation, setOperation] = useState<Operation>('chat')
-  const [currency, setCurrency] = useState('CNY')
+  const [currencyOverride, setCurrencyOverride] = useState<string | null>(null)
+  const currency =
+    currencyOverride ??
+    (currencies.some((c) => c.code === platformDefaultCurrency)
+      ? platformDefaultCurrency
+      : (currencies[0]?.code ?? 'USD'))
+  const setCurrency = setCurrencyOverride
   const [executionMode, setExecutionMode] = useState<ExecutionMode>('SYNC')
   const [ratedAt, setRatedAt] = useState(() => new Date().toISOString())
   const [orgId, setOrgId] = useState(NONE_VALUE)

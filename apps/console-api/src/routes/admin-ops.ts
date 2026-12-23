@@ -1,10 +1,8 @@
-import { switchOrganizationCurrency } from "@gateway/billing";
 import {
+  createPlatformAdminInputSchema,
   GatewayError,
-  updateOrganizationInputSchema,
   userRoleSchema,
   type AuthUserView,
-  type OrganizationView,
 } from "@gateway/contracts";
 import type { UserRole } from "@gateway/db";
 import {
@@ -27,7 +25,7 @@ import {
   writeAuditLog,
 } from "../http.ts";
 import { convertSignedAtomsByActiveFx, type ActiveFxRow } from "../pricing-compiler.ts";
-import { createSessionMiddleware } from "../security.ts";
+import { createSessionMiddleware, hashPassword } from "../security.ts";
 
 const updateAdminUserSchema = z
   .object({
@@ -41,18 +39,7 @@ const adminUsersQuerySchema = z
   .object({
     limit: z.coerce.number().int().min(1).max(200).default(50),
     email: z.string().trim().max(254).optional(),
-    before_created_at: z.iso.datetime({ offset: true }).optional(),
-    before_id: z.uuid().optional(),
-  })
-  .strict()
-  .refine((q) => (q.before_created_at === undefined) === (q.before_id === undefined), {
-    message: "before_created_at and before_id must be provided together",
-  });
-
-const adminOrgsQuerySchema = z
-  .object({
-    limit: z.coerce.number().int().min(1).max(200).default(50),
-    q: z.string().trim().max(120).optional(),
+    role: userRoleSchema.optional(),
     before_created_at: z.iso.datetime({ offset: true }).optional(),
     before_id: z.uuid().optional(),
   })
@@ -65,6 +52,7 @@ const dashboardQuerySchema = z
   .object({
     from: z.iso.date().optional(),
     to: z.iso.date().optional(),
+    include_internal: z.enum(["true", "false"]).optional(),
   })
   .strict()
   .refine((q) => !q.from || !q.to || q.from <= q.to, {
@@ -95,15 +83,6 @@ type CurrencyRollupAggRow = {
   refunded_atoms: string;
   supplier_cost_usd_atoms: string;
   subsidy_atoms: string;
-};
-
-type AdminOrgRow = OrganizationView & {
-  cash_atoms: string;
-  balance_version: string;
-  frozen_debt: boolean;
-  member_count: number;
-  active_allocation_count: number;
-  total_allocated_atoms: string;
 };
 
 type AuditLogRow = {
@@ -138,8 +117,16 @@ export function registerAdminOpsRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDeps)
   app.get("/admin/v1/users", requireAdmin, async (c) => {
     const query = parseQuery(c, adminUsersQuerySchema);
     const emailPattern = query.email ? `%${query.email.toLowerCase()}%` : null;
+    const roleFilter = query.role ?? null;
     const [rows, [countRow]] = await Promise.all([
-      deps.db<(AuthUserView & { cursor_created_at: string })[]>`
+      deps.db<
+        (AuthUserView & {
+          cursor_created_at: string;
+          owned_org_count: string;
+          member_org_count: string;
+          has_external_customer_org: boolean;
+        })[]
+      >`
         SELECT
           u.id,
           u.email,
@@ -149,9 +136,28 @@ export function registerAdminOpsRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDeps)
           u.role,
           u.disabled,
           to_char(u.created_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS created_at,
-          to_char(u.created_at AT TIME ZONE 'UTC', ${TS_ISO_US_FMT}) AS cursor_created_at
+          to_char(u.created_at AT TIME ZONE 'UTC', ${TS_ISO_US_FMT}) AS cursor_created_at,
+          coalesce((
+            SELECT count(*)::bigint
+            FROM public.org_members m
+            JOIN public.organizations o ON o.id = m.organization_id
+            WHERE m.user_id = u.id AND m.role = 'OWNER' AND o.is_internal = false
+          ), 0)::text AS owned_org_count,
+          coalesce((
+            SELECT count(*)::bigint
+            FROM public.org_members m
+            JOIN public.organizations o ON o.id = m.organization_id
+            WHERE m.user_id = u.id AND o.is_internal = false
+          ), 0)::text AS member_org_count,
+          EXISTS (
+            SELECT 1
+            FROM public.org_members m
+            JOIN public.organizations o ON o.id = m.organization_id
+            WHERE m.user_id = u.id AND o.is_internal = false
+          ) AS has_external_customer_org
         FROM public.users u
         WHERE (${emailPattern}::text IS NULL OR u.email LIKE ${emailPattern}::text)
+          AND (${roleFilter}::text IS NULL OR u.role = ${roleFilter}::text)
           AND (
             ${query.before_created_at ?? null}::timestamptz IS NULL
             OR (u.created_at, u.id) < (${query.before_created_at ?? null}::timestamptz, ${query.before_id ?? null}::uuid)
@@ -163,11 +169,12 @@ export function registerAdminOpsRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDeps)
         SELECT count(*)::text AS total
         FROM public.users
         WHERE (${emailPattern}::text IS NULL OR email LIKE ${emailPattern}::text)
+          AND (${roleFilter}::text IS NULL OR role = ${roleFilter}::text)
       `,
     ]);
     const hasMore = rows.length > query.limit;
     const sliced = rows.slice(0, query.limit);
-    const items: AuthUserView[] = sliced.map((row) => ({
+    const items = sliced.map((row) => ({
       id: row.id,
       email: row.email,
       email_verified: row.email_verified,
@@ -176,6 +183,9 @@ export function registerAdminOpsRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDeps)
       role: row.role,
       disabled: row.disabled,
       created_at: row.created_at,
+      owned_org_count: Number(row.owned_org_count),
+      member_org_count: Number(row.member_org_count),
+      has_external_customer_org: Boolean(row.has_external_customer_org),
     }));
     const last = sliced.at(-1);
     return c.json({
@@ -184,6 +194,45 @@ export function registerAdminOpsRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDeps)
         hasMore && last ? { before_created_at: last.cursor_created_at, before_id: last.id } : null,
       total: Number(countRow?.total ?? "0"),
     });
+  });
+
+  app.post("/admin/v1/platform-admins", requireAdmin, async (c) => {
+    const auth = c.get("auth")!;
+    const input = await parseJsonBody(c, createPlatformAdminInputSchema);
+    const passwordHash = await hashPassword(input.password);
+    const ip = getClientIp(c);
+
+    const user = await deps.db.begin("isolation level read committed", async (tx) => {
+      const [existing] = await tx<{ id: string }[]>`
+        SELECT id FROM public.users WHERE email = ${input.email}
+      `;
+      if (existing) {
+        throw new GatewayError(409, "email_already_registered", "Email is already registered");
+      }
+      const [created] = await tx<AuthUserView[]>`
+        INSERT INTO public.users (email, email_verified, password_hash, name, role)
+        VALUES (${input.email}, true, ${passwordHash}, ${input.name}, 'SUPER_ADMIN')
+        RETURNING
+          id,
+          email,
+          email_verified,
+          name,
+          avatar_url,
+          role,
+          disabled,
+          to_char(created_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS created_at
+      `;
+      await writeAuditLog(tx, {
+        actorUserId: auth.user.id,
+        action: "platform_admin.create",
+        targetType: "user",
+        targetId: created!.id,
+        payload: { email: created!.email, name: created!.name, role: "SUPER_ADMIN" },
+        ip,
+      });
+      return created!;
+    });
+    return c.json({ user }, 201);
   });
 
   app.patch("/admin/v1/users/:userId", requireAdmin, async (c) => {
@@ -227,6 +276,24 @@ export function registerAdminOpsRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDeps)
 
       const nextRole = input.role ?? target.role;
       const nextDisabled = input.disabled ?? target.disabled;
+      if (target.role !== "SUPER_ADMIN" && nextRole === "SUPER_ADMIN") {
+        const [extLink] = await tx<{ has_external: boolean }[]>`
+          SELECT EXISTS (
+            SELECT 1
+            FROM public.org_members m
+            JOIN public.organizations o ON o.id = m.organization_id
+            WHERE m.user_id = ${userId}::uuid
+              AND o.is_internal = false
+          ) AS has_external
+        `;
+        if (extLink?.has_external) {
+          throw new GatewayError(
+            409,
+            "external_customer_cannot_be_promoted",
+            "External customer accounts cannot be promoted to SUPER_ADMIN; create a dedicated platform admin instead",
+          );
+        }
+      }
       if (
         target.role === "SUPER_ADMIN" &&
         !target.disabled &&
@@ -308,183 +375,12 @@ export function registerAdminOpsRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDeps)
     return c.json({ user: result.user });
   });
 
-  app.get("/admin/v1/orgs", requireAdmin, async (c) => {
-    const query = parseQuery(c, adminOrgsQuerySchema);
-    const searchPattern = query.q ? `%${query.q}%` : null;
-    const [rows, [countRow]] = await Promise.all([
-      deps.db<
-        (Omit<AdminOrgRow, "member_count" | "active_allocation_count"> & {
-          member_count: string;
-          active_allocation_count: string;
-          cursor_created_at: string;
-        })[]
-      >`
-        SELECT
-          o.id,
-          o.name,
-          o.slug,
-          o.kind,
-          o.settlement_currency,
-          o.customer_group_id,
-          o.referral_code,
-          o.referred_by_org_id,
-          o.min_balance_atoms::text,
-          o.max_concurrency,
-          o.disabled,
-          to_char(o.created_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS created_at,
-          to_char(o.created_at AT TIME ZONE 'UTC', ${TS_ISO_US_FMT}) AS cursor_created_at,
-          w.cash_atoms::text,
-          w.balance_version::text,
-          w.frozen_debt,
-          coalesce((SELECT count(*)::bigint FROM public.org_members m WHERE m.organization_id = o.id), 0)::text AS member_count,
-          coalesce((SELECT count(*)::bigint FROM public.enterprise_member_allocations a WHERE a.organization_id = o.id AND a.revoked_at IS NULL AND (a.expires_at IS NULL OR a.expires_at > now())), 0)::text AS active_allocation_count,
-          coalesce((SELECT sum(a.allocated_atoms)::bigint FROM public.enterprise_member_allocations a WHERE a.organization_id = o.id AND a.revoked_at IS NULL AND (a.expires_at IS NULL OR a.expires_at > now())), 0)::text AS total_allocated_atoms
-        FROM public.organizations o
-        JOIN public.wallets w ON w.organization_id = o.id
-        WHERE (
-          ${searchPattern}::text IS NULL
-          OR o.name ILIKE ${searchPattern}::text
-          OR o.slug ILIKE ${searchPattern}::text
-        )
-          AND (
-            ${query.before_created_at ?? null}::timestamptz IS NULL
-            OR (o.created_at, o.id) < (${query.before_created_at ?? null}::timestamptz, ${query.before_id ?? null}::uuid)
-          )
-        ORDER BY o.created_at DESC, o.id DESC
-        LIMIT ${query.limit + 1}
-      `,
-      deps.db<{ total: string }[]>`
-        SELECT count(*)::text AS total
-        FROM public.organizations o
-        JOIN public.wallets w ON w.organization_id = o.id
-        WHERE (
-          ${searchPattern}::text IS NULL
-          OR o.name ILIKE ${searchPattern}::text
-          OR o.slug ILIKE ${searchPattern}::text
-        )
-      `,
-    ]);
-    const hasMore = rows.length > query.limit;
-    const sliced = rows.slice(0, query.limit);
-    const last = sliced.at(-1);
-    return c.json({
-      items: sliced.map((r) => ({
-        id: r.id,
-        name: r.name,
-        slug: r.slug,
-        kind: r.kind,
-        settlement_currency: r.settlement_currency,
-        customer_group_id: r.customer_group_id,
-        referral_code: r.referral_code,
-        referred_by_org_id: r.referred_by_org_id,
-        min_balance_atoms: r.min_balance_atoms,
-        max_concurrency: r.max_concurrency,
-        disabled: r.disabled,
-        created_at: r.created_at,
-        cash_atoms: r.cash_atoms,
-        balance_version: r.balance_version,
-        frozen_debt: r.frozen_debt,
-        member_count: Number(r.member_count),
-        active_allocation_count: Number(r.active_allocation_count),
-        total_allocated_atoms: r.total_allocated_atoms,
-      })),
-      next_cursor:
-        hasMore && last ? { before_created_at: last.cursor_created_at, before_id: last.id } : null,
-      total: Number(countRow?.total ?? "0"),
-    });
-  });
-
-  app.patch("/admin/v1/orgs/:orgId", requireAdmin, async (c) => {
-    const auth = c.get("auth")!;
-    const orgId = requireUuid(c.req.param("orgId"), "orgId");
-    const input = await parseJsonBody(c, updateOrganizationInputSchema);
-
-    const sets: string[] = [];
-    const params: unknown[] = [];
-    const push = (col: string, val: unknown, cast = "") => {
-      params.push(val);
-      sets.push(`${col} = $${params.length}${cast}`);
-    };
-    if (input.name !== undefined) push("name", input.name);
-    if (input.customer_group_id !== undefined) push("customer_group_id", input.customer_group_id);
-    if (input.min_balance_atoms !== undefined) {
-      push("min_balance_atoms", input.min_balance_atoms, "::bigint");
-    }
-    if (input.max_concurrency !== undefined) push("max_concurrency", input.max_concurrency);
-    if (input.disabled !== undefined) push("disabled", input.disabled);
-    if (sets.length === 0 && input.settlement_currency === undefined) {
-      throw new GatewayError(400, "validation_error", "At least one field must be provided");
-    }
-
-    const [orgExists] = await deps.db<{ id: string }[]>`
-      SELECT id FROM public.organizations WHERE id = ${orgId}::uuid
-    `;
-    if (!orgExists) throw new GatewayError(404, "organization_not_found", "Organization not found");
-
-    if (input.settlement_currency !== undefined) {
-      await switchOrganizationCurrency(deps.db, deps.quotaGuard, {
-        organizationId: orgId,
-        newCurrency: input.settlement_currency,
-      });
-    }
-
-    const ip = getClientIp(c);
-    const organization = await deps.db.begin("isolation level read committed", async (tx) => {
-      let row: OrganizationView | undefined;
-      if (sets.length > 0) {
-        params.push(orgId);
-        const [updated] = await tx.unsafe<OrganizationView[]>(
-          `UPDATE public.organizations
-           SET ${sets.join(", ")}
-           WHERE id = $${params.length}::uuid
-           RETURNING
-             id, name, slug, kind, settlement_currency, customer_group_id,
-             referral_code, referred_by_org_id,
-             min_balance_atoms::text, max_concurrency, disabled,
-             to_char(created_at AT TIME ZONE 'UTC', '${TS_ISO_FMT}') AS created_at`,
-          params,
-        );
-        row = updated;
-      } else {
-        const [fetched] = await tx.unsafe<OrganizationView[]>(
-          `SELECT
-             id, name, slug, kind, settlement_currency, customer_group_id,
-             referral_code, referred_by_org_id,
-             min_balance_atoms::text, max_concurrency, disabled,
-             to_char(created_at AT TIME ZONE 'UTC', '${TS_ISO_FMT}') AS created_at
-           FROM public.organizations
-           WHERE id = $1::uuid`,
-          [orgId],
-        );
-        row = fetched;
-      }
-      if (!row) throw new GatewayError(404, "organization_not_found", "Organization not found");
-      await writeAuditLog(tx, {
-        actorUserId: auth.user.id,
-        organizationId: orgId,
-        action: "organization.update",
-        targetType: "organization",
-        targetId: orgId,
-        payload: {
-          updated_fields: Object.keys(input),
-          ...(input.settlement_currency !== undefined
-            ? { settlement_currency: input.settlement_currency }
-            : {}),
-        },
-        ip,
-      });
-      return row;
-    });
-
-    await deps.invalidator.bumpConfigEpoch();
-    return c.json({ organization });
-  });
-
   app.get("/admin/v1/dashboard/overview", requireAdmin, async (c) => {
     const query = parseQuery(c, dashboardQuerySchema);
     const defaults = defaultDateWindow();
     const from = query.from ?? defaults.from;
     const to = query.to ?? defaults.to;
+    const includeInternal = query.include_internal === "true";
 
     const [
       rollupRows,
@@ -497,16 +393,19 @@ export function registerAdminOpsRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDeps)
     ] = await Promise.all([
       deps.db<CurrencyRollupAggRow[]>`
         SELECT
-          customer_currency,
-          coalesce(sum(request_count), 0)::text AS request_count,
-          coalesce(sum(error_count), 0)::text AS error_count,
-          coalesce(sum(customer_cost_atoms), 0)::text AS customer_cost_atoms,
-          coalesce(sum(refunded_atoms), 0)::text AS refunded_atoms,
-          coalesce(sum(supplier_cost_usd_atoms), 0)::text AS supplier_cost_usd_atoms,
-          coalesce(sum(subsidy_atoms), 0)::text AS subsidy_atoms
-        FROM public.usage_daily_rollups
-        WHERE day >= ${from}::date AND day <= ${to}::date
-        GROUP BY customer_currency
+          r.customer_currency,
+          coalesce(sum(r.request_count), 0)::text AS request_count,
+          coalesce(sum(r.error_count), 0)::text AS error_count,
+          coalesce(sum(r.customer_cost_atoms), 0)::text AS customer_cost_atoms,
+          coalesce(sum(r.refunded_atoms), 0)::text AS refunded_atoms,
+          coalesce(sum(r.supplier_cost_usd_atoms), 0)::text AS supplier_cost_usd_atoms,
+          coalesce(sum(r.subsidy_atoms), 0)::text AS subsidy_atoms
+        FROM public.usage_daily_rollups r
+        LEFT JOIN public.organizations o ON o.id = r.organization_id
+        WHERE r.day >= ${from}::date
+          AND r.day <= ${to}::date
+          AND (${includeInternal}::boolean OR coalesce(o.is_internal, false) = false)
+        GROUP BY r.customer_currency
       `,
       deps.db<{ code: string; decimals: number }[]>`
         SELECT code, decimals FROM public.currencies ORDER BY code ASC
@@ -529,13 +428,19 @@ export function registerAdminOpsRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDeps)
           active_orgs: string;
           disabled_orgs: string;
           frozen_debt_orgs: string;
+          personal_total: string;
+          team_total: string;
+          internal_total: string;
         }[]
       >`
         SELECT
-          count(*)::text AS total_orgs,
-          count(*) FILTER (WHERE NOT o.disabled)::text AS active_orgs,
-          count(*) FILTER (WHERE o.disabled)::text AS disabled_orgs,
-          count(*) FILTER (WHERE w.frozen_debt)::text AS frozen_debt_orgs
+          count(*) FILTER (WHERE ${includeInternal}::boolean OR o.is_internal = false)::text AS total_orgs,
+          count(*) FILTER (WHERE (${includeInternal}::boolean OR o.is_internal = false) AND NOT o.disabled)::text AS active_orgs,
+          count(*) FILTER (WHERE (${includeInternal}::boolean OR o.is_internal = false) AND o.disabled)::text AS disabled_orgs,
+          count(*) FILTER (WHERE (${includeInternal}::boolean OR o.is_internal = false) AND w.frozen_debt)::text AS frozen_debt_orgs,
+          count(*) FILTER (WHERE o.is_internal = false AND o.kind = 'PERSONAL')::text AS personal_total,
+          count(*) FILTER (WHERE o.is_internal = false AND o.kind = 'TEAM')::text AS team_total,
+          count(*) FILTER (WHERE o.is_internal = true)::text AS internal_total
         FROM public.organizations o
         JOIN public.wallets w ON w.organization_id = o.id
       `,
@@ -718,6 +623,9 @@ export function registerAdminOpsRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDeps)
         active: Number(orgStats?.active_orgs ?? "0"),
         disabled: Number(orgStats?.disabled_orgs ?? "0"),
         frozen_debt: Number(orgStats?.frozen_debt_orgs ?? "0"),
+        personal_total: Number(orgStats?.personal_total ?? "0"),
+        team_total: Number(orgStats?.team_total ?? "0"),
+        internal_total: Number(orgStats?.internal_total ?? "0"),
       },
       channel_health: {
         channels_total: Number(channelStats?.total_channels ?? "0"),

@@ -1,7 +1,9 @@
 import {
   atomsSchema,
   currencySchema,
+  enterpriseOnboardingModeSchema,
   GatewayError,
+  positiveAtomsSchema,
   settlementCurrencySchema,
 } from "@gateway/contracts";
 import { fastUuidV7 } from "@gateway/db";
@@ -45,8 +47,16 @@ const updatePlatformSettingsSchema = z
     smtp_secure: z.boolean().optional(),
     usage_monitor_error_burst_threshold: z.number().int().min(1).max(1_000_000).optional(),
     usage_monitor_spend_spike_multiplier: z.number().min(1).max(1_000).optional(),
+    usage_monitor_spend_spike_min_atoms: positiveAtomsSchema.optional(),
     usage_monitor_high_reject_rate_bps: z.number().int().min(100).max(10_000).optional(),
     usage_monitor_high_reject_min_requests: z.number().int().min(1).max(1_000_000).optional(),
+    usage_monitor_ip_block_burst_threshold: z.number().int().min(1).max(1_000_000).optional(),
+    default_org_rpm: z.number().int().min(1).max(10_000_000).nullable().optional(),
+    default_org_tpm: z.number().int().min(1).max(9_007_199_254_740_991).nullable().optional(),
+    gateway_ip_auth_fail_limit: z.number().int().min(0).max(100_000).optional(),
+    gateway_ip_auth_block_sec: z.number().int().min(10).max(86_400).optional(),
+    gateway_ip_rpm_limit: z.number().int().min(0).max(1_000_000).optional(),
+    enterprise_onboarding_mode: enterpriseOnboardingModeSchema.optional(),
   })
   .strict();
 
@@ -134,6 +144,13 @@ async function loadSettingsWithEffectiveFx(sql: SQL): Promise<{
   ]);
 
   const settings = formatSettingsRows(rows);
+  if (
+    settings.enterprise_onboarding_mode !== "AUTO" &&
+    settings.enterprise_onboarding_mode !== "APPROVAL" &&
+    settings.enterprise_onboarding_mode !== "ADMIN_ONLY"
+  ) {
+    settings.enterprise_onboarding_mode = "APPROVAL";
+  }
   const fallbackPoints = parsePositiveBigInt(settings.points_per_usd, 1000n);
 
   let usdToPointsView: EffectiveFxEntry;

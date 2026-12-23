@@ -5,12 +5,14 @@ import { billingApi, marketplaceApi } from '@/api'
 import { type SettlementCurrency } from '@gateway/kernel'
 import {
   ArrowRight,
+  Building2,
   CreditCard,
   KeyRound,
   Sparkles,
   Terminal,
 } from 'lucide-react'
 import { type UsageChartPoint, type UsageDailyRollup } from '@/api/billing'
+import { formatDateTime } from '@/lib/datetime'
 import {
   atomsToDecimal,
   currencyBadgeLabel,
@@ -109,7 +111,7 @@ export function OverviewPage() {
   const walletQuery = useQuery({
     queryKey: ['client-wallet', orgId],
     queryFn: () => billingApi.getWallet(orgId!),
-    enabled: Boolean(orgId),
+    enabled: Boolean(orgId) && !workspace.isTeamMember,
   })
   const summaryQuery = useQuery({
     queryKey: ['client-usage-summary', orgId, from30d, toToday],
@@ -162,11 +164,13 @@ export function OverviewPage() {
               <KeyRound /> 管理 API Keys
             </Link>
           </Button>
-          <Button variant='outline' asChild>
-            <Link to='/billing' search={{ tab: 'topup' }}>
-              <CreditCard /> 充值与账单
-            </Link>
-          </Button>
+          {!workspace.isTeamMember && (
+            <Button variant='outline' asChild>
+              <Link to='/billing' search={{ tab: 'topup' }}>
+                <CreditCard /> 充值与账单
+              </Link>
+            </Button>
+          )}
           <Button asChild>
             <Link to='/playground'>
               <Terminal /> 打开 Playground
@@ -175,92 +179,218 @@ export function OverviewPage() {
         </div>
       }
     >
-      <QueryContent query={walletQuery}>
-        {(wallet) => (
-          <div className='grid gap-4 sm:grid-cols-2 xl:grid-cols-4'>
-            <StatCard
-              label='总可用余额'
-              value={
+      {workspace.isTeamMember ? (
+        <div className='grid gap-4 sm:grid-cols-2 xl:grid-cols-4'>
+          <StatCard
+            label='企业分配总额度'
+            value={
+              workspace.org?.my_allocation ? (
                 <Amount
-                  atoms={wallet.available_atoms}
-                  currency={wallet.currency}
+                  atoms={workspace.org.my_allocation.allocated_atoms}
+                  currency={workspace.org.my_allocation.currency}
                 />
-              }
-              hint={
-                BigInt(wallet.reserved_atoms) > 0n ? (
-                  <>
-                    请求预扣中{' '}
-                    <Amount
-                      atoms={wallet.reserved_atoms}
-                      currency={wallet.currency}
-                    />
-                  </>
-                ) : (
+              ) : (
+                '未分配'
+              )
+            }
+            hint='由企业管理员分配给您的消费上限，按实际调用从企业账户扣减'
+          />
+          <StatCard
+            label='已使用企业配额'
+            value={
+              workspace.org?.my_allocation ? (
+                <Amount
+                  atoms={workspace.org.my_allocation.spent_atoms}
+                  currency={workspace.org.my_allocation.currency}
+                />
+              ) : (
+                '0'
+              )
+            }
+            hint='仅统计您在当前企业下的个人调用'
+          />
+          <StatCard
+            label='剩余可用配额'
+            value={
+              workspace.org?.my_allocation ? (
+                <Amount
+                  atoms={workspace.org.my_allocation.remaining_atoms}
+                  currency={workspace.org.my_allocation.currency}
+                />
+              ) : (
+                '0'
+              )
+            }
+            hint={
+              workspace.org?.my_allocation ? (
+                <Link to='/keys' className='underline underline-offset-4'>
+                  前往创建绑定配额的 API Key
+                </Link>
+              ) : (
+                '请联系企业管理员为您分配额度'
+              )
+            }
+          />
+          <StatCard
+            label='配额有效期'
+            value={
+              workspace.org?.my_allocation?.expires_at
+                ? formatDateTime(workspace.org.my_allocation.expires_at)
+                : workspace.org?.my_allocation
+                  ? '长期有效'
+                  : '—'
+            }
+            hint='到期或被撤销后企业 Key 将自动停止扣费，不影响个人账户'
+          />
+        </div>
+      ) : (
+        <QueryContent query={walletQuery}>
+          {(wallet) => (
+            <div className='grid gap-4 sm:grid-cols-2 xl:grid-cols-4'>
+              <StatCard
+                label='总可用余额'
+                value={
+                  <Amount
+                    atoms={wallet.available_atoms}
+                    currency={wallet.currency}
+                  />
+                }
+                hint={
+                  BigInt(wallet.reserved_atoms) > 0n ? (
+                    <>
+                      请求预扣中{' '}
+                      <Amount
+                        atoms={wallet.reserved_atoms}
+                        currency={wallet.currency}
+                      />
+                    </>
+                  ) : (
+                    <Link
+                      to='/billing'
+                      search={{ tab: 'topup' }}
+                      className='underline underline-offset-4'
+                    >
+                      立即充值
+                    </Link>
+                  )
+                }
+              />
+              <StatCard
+                label='现金余额'
+                value={
+                  <Amount
+                    atoms={wallet.cash_atoms}
+                    currency={wallet.currency}
+                  />
+                }
+                hint={
+                  wallet.frozen_debt ? (
+                    <span className='font-medium text-destructive'>
+                      欠款冻结中（需补足{' '}
+                      <Amount
+                        atoms={wallet.debt_atoms}
+                        currency={wallet.currency}
+                      />
+                      ）
+                    </span>
+                  ) : (
+                    '永不过期，优先抵扣订阅与赠金后的消费'
+                  )
+                }
+              />
+              <StatCard
+                label='有效赠金'
+                value={
+                  <Amount
+                    atoms={wallet.grant_remaining_atoms}
+                    currency={wallet.currency}
+                  />
+                }
+                hint={
+                  wallet.grants.length > 0
+                    ? `${wallet.grants.length} 笔有效赠金批次`
+                    : '支持兑换码与邀请返利入账'
+                }
+              />
+              <StatCard
+                label='订阅剩余额度'
+                value={
+                  <Amount
+                    atoms={wallet.subscription_remaining_atoms}
+                    currency={wallet.currency}
+                  />
+                }
+                hint={
                   <Link
                     to='/billing'
-                    search={{ tab: 'topup' }}
+                    search={{ tab: 'subscriptions' }}
                     className='underline underline-offset-4'
                   >
-                    立即充值
+                    管理订阅套餐
                   </Link>
-                )
-              }
-            />
-            <StatCard
-              label='现金余额'
-              value={
-                <Amount atoms={wallet.cash_atoms} currency={wallet.currency} />
-              }
-              hint={
-                wallet.frozen_debt ? (
-                  <span className='font-medium text-destructive'>
-                    欠款冻结中（需补足{' '}
-                    <Amount
-                      atoms={wallet.debt_atoms}
-                      currency={wallet.currency}
-                    />
-                    ）
-                  </span>
-                ) : (
-                  '永不过期，优先抵扣订阅与赠金后的消费'
-                )
-              }
-            />
-            <StatCard
-              label='有效赠金'
-              value={
-                <Amount
-                  atoms={wallet.grant_remaining_atoms}
-                  currency={wallet.currency}
-                />
-              }
-              hint={
-                wallet.grants.length > 0
-                  ? `${wallet.grants.length} 笔有效赠金批次`
-                  : '支持兑换码与邀请返利入账'
-              }
-            />
-            <StatCard
-              label='订阅剩余额度'
-              value={
-                <Amount
-                  atoms={wallet.subscription_remaining_atoms}
-                  currency={wallet.currency}
-                />
-              }
-              hint={
-                <Link
-                  to='/billing'
-                  search={{ tab: 'subscriptions' }}
-                  className='underline underline-offset-4'
+                }
+              />
+            </div>
+          )}
+        </QueryContent>
+      )}
+
+      {workspace.isPersonal && workspace.enterpriseQuotaOrgs.length > 0 && (
+        <SectionCard
+          title='我加入的企业配额'
+          description='以下企业已为您分配专属调用配额。切换至对应企业后创建的 API Key 将直接消耗企业配额，与个人账户余额完全隔离。'
+        >
+          <div className='grid gap-3 md:grid-cols-2'>
+            {workspace.enterpriseQuotaOrgs.map((ent) => {
+              const alloc = ent.my_allocation!
+              return (
+                <div
+                  key={ent.id}
+                  className='flex flex-wrap items-center justify-between gap-3 rounded-md border p-3'
                 >
-                  管理订阅套餐
-                </Link>
-              }
-            />
+                  <div className='min-w-0 space-y-1'>
+                    <div className='flex items-center gap-2 font-medium'>
+                      <Building2 className='size-4 text-primary' />
+                      <span className='truncate'>{ent.name}</span>
+                      <Badge
+                        variant='outline'
+                        className='font-mono text-[10px]'
+                      >
+                        {alloc.currency}
+                      </Badge>
+                    </div>
+                    <div className='text-xs text-muted-foreground'>
+                      剩余{' '}
+                      <Amount
+                        atoms={alloc.remaining_atoms}
+                        currency={alloc.currency}
+                        className='font-mono font-medium text-foreground'
+                      />{' '}
+                      / 总额{' '}
+                      <Amount
+                        atoms={alloc.allocated_atoms}
+                        currency={alloc.currency}
+                        className='font-mono'
+                      />
+                      {alloc.expires_at
+                        ? ` · 到期 ${formatDateTime(alloc.expires_at)}`
+                        : ''}
+                    </div>
+                  </div>
+                  <Button
+                    type='button'
+                    size='sm'
+                    variant='outline'
+                    onClick={() => workspace.setOrg(ent.id)}
+                  >
+                    切换并使用
+                  </Button>
+                </div>
+              )
+            })}
           </div>
-        )}
-      </QueryContent>
+        </SectionCard>
+      )}
 
       <QueryContent query={summaryQuery}>
         {(summary) => {
@@ -308,23 +438,25 @@ export function OverviewPage() {
                   value={fmt(totalTokens)}
                   hint={`输入 ${fmt(summary.totals.input_tokens)} · 输出 ${fmt(summary.totals.output_tokens)}`}
                 />
-                <StatCard
-                  label='组织邀请返利'
-                  value={
-                    <span className='font-mono text-base'>
-                      {workspace.org?.referral_code ?? '—'}
-                    </span>
-                  }
-                  hint={
-                    <Link
-                      to='/billing'
-                      search={{ tab: 'referrals' }}
-                      className='underline underline-offset-4'
-                    >
-                      查看推荐奖励与链接
-                    </Link>
-                  }
-                />
+                {!workspace.isTeamMember && (
+                  <StatCard
+                    label='组织邀请返利'
+                    value={
+                      <span className='font-mono text-base'>
+                        {workspace.org?.referral_code ?? '—'}
+                      </span>
+                    }
+                    hint={
+                      <Link
+                        to='/billing'
+                        search={{ tab: 'referrals' }}
+                        className='underline underline-offset-4'
+                      >
+                        查看推荐奖励与链接
+                      </Link>
+                    }
+                  />
+                )}
               </div>
 
               <div className='grid grid-cols-1 gap-6 xl:grid-cols-3'>

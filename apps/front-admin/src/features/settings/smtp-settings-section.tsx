@@ -107,6 +107,7 @@ export function SmtpSettingsSection({
             <Label htmlFor='st-smtp-user'>SMTP 用户名</Label>
             <Input
               id='st-smtp-user'
+              autoComplete='off'
               value={smtpUser}
               onChange={(event) => onSmtpUserChange(event.target.value)}
             />
@@ -116,6 +117,8 @@ export function SmtpSettingsSection({
             <Input
               id='st-smtp-pass'
               type='password'
+              autoComplete='new-password'
+              spellCheck={false}
               value={smtpPass}
               disabled={clearSmtpPass}
               onChange={(event) => onSmtpPassChange(event.target.value)}

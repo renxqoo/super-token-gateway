@@ -110,6 +110,108 @@ describe('Usage Monitor & Global API Keys management', () => {
     expect(adminServer.requestsTo('POST /usage-monitor/replay')).toHaveLength(1)
   })
 
+  it('toggles include_internal on /usage-monitor and links to /settings?tab=monitor with aligned defaults and spend_spike_min_atoms editing', async () => {
+    adminServer.on('GET /usage-monitor/findings', ({ params }) => {
+      if (params.include_internal === 'true') {
+        return {
+          body: {
+            items: [
+              {
+                id: findingId,
+                organization_id: orgId,
+                organization_name: "Platform Admin's Workspace",
+                organization_slug: 'platform-admin',
+                organization_is_internal: true,
+                api_key_id: keyId,
+                api_key_name: 'debug-key',
+                api_key_prefix: 'sk_live_dbg',
+                rule_code: 'SPEND_SPIKE',
+                severity: 'WARN',
+                status: 'OPEN',
+                window_start: '2026-12-22T07:00:00.000Z',
+                window_end: '2026-12-22T08:00:00.000Z',
+                metrics: {
+                  minute_spend_atoms: '10000000',
+                  min_spend_threshold_atoms: '1000000',
+                },
+                resolved_by_user_id: null,
+                resolved_at: null,
+                created_at: '2026-12-22T08:01:00.000Z',
+              },
+            ],
+            next_cursor: null,
+            total: 1,
+          },
+        }
+      }
+      return { body: { items: [], next_cursor: null, total: 0 } }
+    })
+    adminServer.on('GET /settings', () => ({
+      body: {
+        settings: {
+          default_settlement_currency: 'USD',
+          reporting_base_currency: 'USD',
+          points_per_usd: 1000,
+        },
+      },
+    }))
+    adminServer.on('GET /mail-jobs', () => ({ body: { items: [] } }))
+    adminServer.on('PATCH /settings', ({ body }) => ({
+      body: { settings: body },
+    }))
+
+    const { screen } = await renderApp('/usage-monitor')
+
+    await expect
+      .element(screen.getByText(/平台内部调试账户的异常记录默认已隐藏/))
+      .toBeVisible()
+    const initialFindingsReq = adminServer
+      .requestsTo('GET /usage-monitor/findings')
+      .at(-1)
+    expect(initialFindingsReq?.params.include_internal).toBeUndefined()
+
+    await userEvent.click(
+      screen.getByRole('switch', { name: '显示内部调试账户' })
+    )
+    await expect
+      .element(screen.getByText("Platform Admin's Workspace"))
+      .toBeVisible()
+    await expect
+      .element(screen.getByText('内部调试', { exact: true }))
+      .toBeVisible()
+    expect(
+      adminServer.requestsTo('GET /usage-monitor/findings').at(-1)?.params
+        .include_internal
+    ).toBe('true')
+
+    await userEvent.click(screen.getByRole('link', { name: '配置阈值' }))
+    await expect.element(screen.getByLabelText('高频报错阈值')).toHaveValue(20)
+    await expect
+      .element(screen.getByLabelText(/高拒绝率阈值/))
+      .toHaveValue(5000)
+    await expect
+      .element(screen.getByLabelText('费用突增最低触发金额（USD）'))
+      .toHaveValue('0.001')
+
+    await userEvent.fill(
+      screen.getByLabelText('费用突增最低触发金额（USD）'),
+      '0.05'
+    )
+    await userEvent.click(screen.getByRole('button', { name: '保存监控阈值' }))
+
+    const patchPayload = adminServer.requestsTo('PATCH /settings').at(-1)
+      ?.body as Record<string, unknown>
+    expect(patchPayload).toMatchObject({
+      usage_monitor_error_burst_threshold: 20,
+      usage_monitor_spend_spike_multiplier: 5,
+      usage_monitor_spend_spike_min_atoms: '50000000',
+      usage_monitor_high_reject_rate_bps: 5000,
+      usage_monitor_high_reject_min_requests: 20,
+      usage_monitor_ip_block_burst_threshold: 10,
+    })
+    expect(Object.hasOwn(patchPayload, 'smtp_enabled')).toBe(false)
+  })
+
   it('edits with LIFETIME spend window, uses organization_currency directly, enforces revoked key lock, and supports cursor pagination on /api-keys', async () => {
     let keyTags = ['prod']
     const nextCursor = {

@@ -46,6 +46,13 @@ const codeMessages: Record<string, string> = {
   order_not_found: '支付订单不存在',
   plan_not_found: '订阅套餐不存在',
   user_not_found: '用户不存在',
+  email_already_exists:
+    '该邮箱已被注册，请切换为「绑定已有用户」或使用其他邮箱',
+  personal_org_already_exists:
+    '该登录账号已拥有个人客户账户，如需新增独立结算账户请选择「企业客户」',
+  external_customer_cannot_be_promoted:
+    '外部客户账号不可直接提升为平台管理员，请在「平台管理员」页签新建专用管理员账号',
+  application_already_processed: '该企业开通申请已处理完成，不可重复操作',
   organization_not_found: '组织不存在',
   idempotency_conflict: '幂等键已用于其他操作，请核对后重试',
   validation_error: '提交参数校验未通过',

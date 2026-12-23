@@ -149,6 +149,11 @@ describe("Stage 1B: platform settings runtime wiring (P1-1)", () => {
       globalMinBalanceCnyAtoms: 500_000_000n,
       globalMinBalancePointsAtoms: 250_000n,
       reservationOutputCapTokens: 16_384,
+      defaultOrgRpm: null,
+      defaultOrgTpm: null,
+      gatewayIpAuthFailLimit: 30,
+      gatewayIpAuthBlockSec: 300,
+      gatewayIpRpmLimit: 0,
     });
     expect("pointsPerUsd" in snapshot.settings).toBe(false);
   });

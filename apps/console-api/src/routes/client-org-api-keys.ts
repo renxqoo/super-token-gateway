@@ -6,6 +6,7 @@ import {
   type ApiKeyView,
   type UpdateApiKeyInput,
 } from "@gateway/contracts";
+import { normalizeCidrList } from "@gateway/runtime";
 import type { Hono } from "hono";
 import type { ConsoleDeps, ConsoleEnv } from "../deps.ts";
 import { getClientIp, parseJsonBody, requireUuid, TS_ISO_FMT, writeAuditLog } from "../http.ts";
@@ -40,6 +41,7 @@ const API_KEY_COLUMNS = `
   name,
   key_prefix,
   allowed_models,
+  allowed_ip_cidrs,
   tags,
   rpm_limit,
   tpm_limit::bigint AS tpm_limit,
@@ -65,6 +67,9 @@ function mapApiKeyRow(row: Record<string, unknown>): ApiKeyView {
     allowed_models: Array.isArray(row.allowed_models)
       ? row.allowed_models.map((item) => String(item))
       : null,
+    allowed_ip_cidrs: Array.isArray(row.allowed_ip_cidrs)
+      ? row.allowed_ip_cidrs.map((item) => String(item))
+      : [],
     tags: Array.isArray(row.tags) ? row.tags.map((item) => String(item)) : [],
     rpm_limit: typeof row.rpm_limit === "number" ? row.rpm_limit : null,
     tpm_limit: rawTpm !== null && rawTpm !== undefined ? Number(rawTpm) : null,
@@ -177,6 +182,7 @@ export function registerClientOrgApiKeyRoutes(app: Hono<ConsoleEnv>, deps: Conso
                k.name,
                k.key_prefix,
                k.allowed_models,
+               k.allowed_ip_cidrs,
                k.tags,
                k.rpm_limit,
                k.tpm_limit::bigint AS tpm_limit,
@@ -218,6 +224,7 @@ export function registerClientOrgApiKeyRoutes(app: Hono<ConsoleEnv>, deps: Conso
                k.name,
                k.key_prefix,
                k.allowed_models,
+               k.allowed_ip_cidrs,
                k.tags,
                k.rpm_limit,
                k.tpm_limit::bigint AS tpm_limit,
@@ -282,6 +289,8 @@ export function registerClientOrgApiKeyRoutes(app: Hono<ConsoleEnv>, deps: Conso
         );
       }
     }
+    const normalizedCidrs =
+      input.allowed_ip_cidrs !== undefined ? normalizeCidrList(input.allowed_ip_cidrs, 128) : [];
     const { secretKey, keyPrefix } = generateApiKey();
     const keyHash = hashApiKey(secretKey, deps.config.keyPepper);
     const ip = getClientIp(c);
@@ -289,13 +298,13 @@ export function registerClientOrgApiKeyRoutes(app: Hono<ConsoleEnv>, deps: Conso
       const [row] = await tx.unsafe<Record<string, unknown>[]>(
         `INSERT INTO public.api_keys (
            organization_id, created_by_user_id, member_user_id, name, key_prefix, key_hash,
-           allowed_models, tags, rpm_limit, tpm_limit, max_concurrency,
+           allowed_models, allowed_ip_cidrs, tags, rpm_limit, tpm_limit, max_concurrency,
            spend_limit_atoms, spend_limit_window, expires_at
          )
          VALUES (
            $1::uuid, $2::uuid, $3::uuid, $4, $5, $6,
-           $7::text[], $8::text[], $9, $10::bigint, $11,
-           $12::bigint, $13, $14::timestamptz
+           $7::text[], $8::text[], $9::text[], $10, $11::bigint, $12,
+           $13::bigint, $14, $15::timestamptz
          )
          RETURNING ${API_KEY_COLUMNS}`,
         [
@@ -306,6 +315,7 @@ export function registerClientOrgApiKeyRoutes(app: Hono<ConsoleEnv>, deps: Conso
           keyPrefix,
           keyHash,
           input.allowed_models ?? null,
+          normalizedCidrs,
           input.tags ?? [],
           input.rpm_limit ?? null,
           input.tpm_limit !== undefined && input.tpm_limit !== null
@@ -416,6 +426,9 @@ export function registerClientOrgApiKeyRoutes(app: Hono<ConsoleEnv>, deps: Conso
       }
       if (input.allowed_models !== undefined)
         push("allowed_models", input.allowed_models, "::text[]");
+      if (input.allowed_ip_cidrs !== undefined) {
+        push("allowed_ip_cidrs", normalizeCidrList(input.allowed_ip_cidrs, 128), "::text[]");
+      }
       if (input.tags !== undefined) push("tags", input.tags, "::text[]");
       if (input.rpm_limit !== undefined) push("rpm_limit", input.rpm_limit);
       if (input.tpm_limit !== undefined) {

@@ -305,7 +305,7 @@ describe('Account Security, Org Allocations, Extended Settings & Overview Analyt
       },
     }))
 
-    const { screen } = await renderApp('/settings')
+    const { router, screen } = await renderApp('/settings')
     await expect
       .element(screen.getByText('当前生效核心汇率（以「币种与汇率」为准）'))
       .toBeVisible()
@@ -316,27 +316,57 @@ describe('Account Security, Org Allocations, Extended Settings & Overview Analyt
     expect(screen.getByText(/points_per_usd/).query()).toBeNull()
 
     await userEvent.fill(screen.getByLabelText('每 1 USD 对应积分数'), '2000')
-    await userEvent.click(screen.getByRole('tab', { name: 'SMTP 邮件配置' }))
+    await userEvent.click(screen.getByRole('button', { name: '保存基础设置' }))
+
+    await vi.waitFor(() =>
+      expect(adminServer.requestsTo('PATCH /settings')).toHaveLength(1)
+    )
+    const generalPayload = adminServer.requestsTo('PATCH /settings')[0]
+      ?.body as Record<string, unknown>
+    expect(generalPayload).toMatchObject({ points_per_usd: 2000 })
+    expect(Object.hasOwn(generalPayload, 'cny_per_usd_bps')).toBe(false)
+    expect(Object.hasOwn(generalPayload, 'smtp_host')).toBe(false)
+
+    await router.navigate({ to: '/settings/risk' })
+    await expect
+      .element(screen.getByLabelText('预扣输出 Token 上限'))
+      .toHaveValue(16_384)
+    await userEvent.click(screen.getByRole('button', { name: '保存风控策略' }))
+
+    await vi.waitFor(() =>
+      expect(adminServer.requestsTo('PATCH /settings')).toHaveLength(2)
+    )
+    const riskPayload = adminServer.requestsTo('PATCH /settings')[1]
+      ?.body as Record<string, unknown>
+    expect(riskPayload).toMatchObject({
+      reservation_output_cap_tokens: 16_384,
+    })
+    expect(Object.hasOwn(riskPayload, 'smtp_host')).toBe(false)
+
+    await router.navigate({ to: '/settings/mail' })
     await expect.element(screen.getByText('已配置 SMTP 密码')).toBeVisible()
+    await expect
+      .element(screen.getByRole('link', { name: '查看投递日志' }))
+      .toBeVisible()
     expect(screen.getByText(/smtp_host/).query()).toBeNull()
+    expect(adminServer.requestsTo('GET /mail-jobs')).toHaveLength(0)
     await userEvent.click(
       screen.getByRole('switch', { name: '启用 SMTP 邮件投递' })
     )
     await userEvent.fill(screen.getByLabelText('SMTP 主机'), 'smtp.new.test')
-    await userEvent.click(screen.getByRole('button', { name: '保存平台设置' }))
+    await userEvent.click(screen.getByRole('button', { name: '保存邮件配置' }))
 
-    const patchReqs = adminServer.requestsTo('PATCH /settings')
-    expect(patchReqs).toHaveLength(1)
-    const patchPayload = patchReqs[0]?.body as Record<string, unknown>
-    expect(patchPayload).toMatchObject({
-      points_per_usd: 2000,
+    await vi.waitFor(() =>
+      expect(adminServer.requestsTo('PATCH /settings')).toHaveLength(3)
+    )
+    const mailPayload = adminServer.requestsTo('PATCH /settings')[2]
+      ?.body as Record<string, unknown>
+    expect(mailPayload).toMatchObject({
       smtp_enabled: true,
       smtp_host: 'smtp.new.test',
-      reservation_output_cap_tokens: 16_384,
-      usage_monitor_error_burst_threshold: 50,
     })
-    expect(Object.hasOwn(patchPayload, 'cny_per_usd_bps')).toBe(false)
-    expect(Object.hasOwn(patchPayload, 'smtp_pass')).toBe(false)
+    expect(Object.hasOwn(mailPayload, 'smtp_pass')).toBe(false)
+    expect(Object.hasOwn(mailPayload, 'points_per_usd')).toBe(false)
 
     adminServer.on('GET /quickstart/status', () => ({
       body: {

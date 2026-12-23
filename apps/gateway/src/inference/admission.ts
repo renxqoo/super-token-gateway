@@ -7,6 +7,7 @@ import {
   hydrateMemberAllocation,
   hydrateOrgBalance,
   QuotaUnavailableError,
+  type RateLimitInfo,
   type RenewHoldItem,
   type ReserveRejectReason,
   type ReserveRequest,
@@ -26,6 +27,11 @@ import {
   resolveCustomerPricingSnapshot,
 } from "../pricing.ts";
 import { getPlanResolutionCache } from "../pricing-cache.ts";
+import {
+  buildRateLimitResponseHeaders,
+  GatewayAccessError,
+  resolveEffectiveRateLimits,
+} from "../rate-limit-headers.ts";
 import type { DispatchCandidate } from "../routing.ts";
 import type { CatalogModel, GatewaySnapshot } from "../snapshot.ts";
 import { resolveActiveFallbackSubsidy } from "../subsidy.ts";
@@ -124,6 +130,7 @@ function mapRejectReason(
   reason: ReserveRejectReason,
   apiKey: AuthenticatedApiKey,
   deps: GatewayDeps,
+  rateLimit: RateLimitInfo | undefined,
 ): GatewayError {
   switch (reason) {
     case "KEY_REVOKED":
@@ -146,13 +153,56 @@ function mapRejectReason(
         "Enterprise member allocation exceeded or inactive",
       );
     case "ORG_CONCURRENCY_LIMIT":
-      return new GatewayError(429, "rate_limit_exceeded", "Organization concurrency limit reached");
     case "KEY_CONCURRENCY_LIMIT":
-      return new GatewayError(429, "rate_limit_exceeded", "API key concurrency limit reached");
+    case "ORG_MODEL_CONCURRENCY_LIMIT":
+    case "KEY_MODEL_CONCURRENCY_LIMIT":
     case "RATE_LIMIT_RPM":
-      return new GatewayError(429, "rate_limit_exceeded", "API key RPM limit exceeded");
-    case "RATE_LIMIT_TPM":
-      return new GatewayError(429, "rate_limit_exceeded", "API key TPM limit exceeded");
+    case "RATE_LIMIT_TPM": {
+      const scope =
+        rateLimit?.scope ??
+        (reason === "ORG_CONCURRENCY_LIMIT"
+          ? "org"
+          : reason === "ORG_MODEL_CONCURRENCY_LIMIT"
+            ? "org_model"
+            : reason === "KEY_MODEL_CONCURRENCY_LIMIT"
+              ? "key_model"
+              : "api_key");
+      const kind =
+        rateLimit?.limitKind ??
+        (reason === "RATE_LIMIT_RPM" ? "rpm" : reason === "RATE_LIMIT_TPM" ? "tpm" : "concurrency");
+      deps.metrics.recordRateLimitRejected(scope, kind);
+      const retryAfterMs = rateLimit?.retryAfterMs ?? 1_000;
+      const limitValue = rateLimit?.limitValue ?? 0;
+      const message =
+        reason === "ORG_CONCURRENCY_LIMIT"
+          ? "Organization concurrency limit reached"
+          : reason === "KEY_CONCURRENCY_LIMIT"
+            ? "API key concurrency limit reached"
+            : reason === "ORG_MODEL_CONCURRENCY_LIMIT"
+              ? "Organization model concurrency limit reached"
+              : reason === "KEY_MODEL_CONCURRENCY_LIMIT"
+                ? "API key model concurrency limit reached"
+                : reason === "RATE_LIMIT_RPM"
+                  ? "Request rate limit (RPM) exceeded"
+                  : "Token rate limit (TPM) exceeded";
+      return new GatewayAccessError(429, "rate_limit_exceeded", message, {
+        headers: buildRateLimitResponseHeaders(rateLimit, true),
+        extra: {
+          scope,
+          limit_kind: kind,
+          retry_after_ms: retryAfterMs,
+          details: {
+            limit_kind: kind,
+            scope,
+            limit: limitValue,
+            retry_after_ms: retryAfterMs,
+            ...(rateLimit?.singleRequestExceedsLimit
+              ? { reason: "single_request_exceeds_tpm_limit" }
+              : {}),
+          },
+        },
+      });
+    }
     case "DUPLICATE_REQUEST":
       return new GatewayError(409, "duplicate_request", "Duplicate in-flight request ID");
   }
@@ -418,6 +468,8 @@ export async function admitInferenceRequest(input: {
   );
   let admittedModels: CatalogModel[] = distinctModels;
 
+  const effectiveLimits = resolveEffectiveRateLimits(apiKey, model, snapshot);
+
   const buildReserveReq = (estAtoms: bigint, outBound: number): ReserveRequest => ({
     organizationId: apiKey.organizationId,
     requestId: decoded.requestId,
@@ -435,6 +487,21 @@ export async function admitInferenceRequest(input: {
     spendLimitAtoms: apiKey.spendLimitAtoms,
     spendLimitWindow: apiKey.spendLimitWindow,
     memberUserId: apiKey.memberUserId,
+    modelId: model.id,
+    orgRpmLimit: effectiveLimits.orgRpmLimit > 0 ? effectiveLimits.orgRpmLimit : null,
+    orgTpmLimit: effectiveLimits.orgTpmLimit > 0n ? effectiveLimits.orgTpmLimit : null,
+    orgModelMaxConcurrency:
+      effectiveLimits.orgModelMaxConcurrency > 0 ? effectiveLimits.orgModelMaxConcurrency : null,
+    orgModelRpmLimit:
+      effectiveLimits.orgModelRpmLimit > 0 ? effectiveLimits.orgModelRpmLimit : null,
+    orgModelTpmLimit:
+      effectiveLimits.orgModelTpmLimit > 0n ? effectiveLimits.orgModelTpmLimit : null,
+    keyModelMaxConcurrency:
+      effectiveLimits.keyModelMaxConcurrency > 0 ? effectiveLimits.keyModelMaxConcurrency : null,
+    keyModelRpmLimit:
+      effectiveLimits.keyModelRpmLimit > 0 ? effectiveLimits.keyModelRpmLimit : null,
+    keyModelTpmLimit:
+      effectiveLimits.keyModelTpmLimit > 0n ? effectiveLimits.keyModelTpmLimit : null,
   });
 
   const canClampOutput =
@@ -578,7 +645,7 @@ export async function admitInferenceRequest(input: {
   }
 
   if (result.status === "REJECT") {
-    throw mapRejectReason(result.reason, apiKey, deps);
+    throw mapRejectReason(result.reason, apiKey, deps, result.rateLimit);
   }
   if (result.status !== "OK") {
     throw new GatewayError(503, "quota_unavailable", "Quota admission could not be completed");
@@ -625,6 +692,7 @@ export async function admitInferenceRequest(input: {
     customerSnapshotsByRouteKey,
     ...(hasRequestCustomMetrics ? { requestCustomMetrics } : {}),
     admittedModelIds,
+    ...(result.rateLimit ? { rateLimit: result.rateLimit } : {}),
     stopRenew,
   };
 }

@@ -51,6 +51,23 @@ const codeMessages: Record<string, string> = {
   allocation_below_spent: '新配额不能低于成员已使用金额',
   allocation_revoked: '该成员配额已吊销，无法修改',
   personal_org_single_owner: '个人工作空间仅支持单一所有者',
+  org_ip_not_allowed:
+    '当前来访 IP 不在该组织的控制台白名单内，请切换至办公网络或联系平台管理员紧急解锁',
+  ip_allowlist_self_lockout:
+    '当前来访 IP 未包含在白名单中，为防止自锁已拒绝开启控制台白名单拦截',
+  ip_allowlist_empty: '请先至少添加一条合法 IP/CIDR，再开启控制台白名单拦截',
+  invalid_cidr: 'IP 白名单格式无效，请填写合法的 IPv4/IPv6 地址或 CIDR 网段',
+  ip_not_allowed: '当前来源 IP 不在允许访问的白名单范围内',
+  ip_auth_blocked: '该 IP 鉴权失败次数过多，已被临时封禁，请稍后重试',
+  ip_rate_limit_exceeded: '该 IP 请求频率超限，请稍后重试',
+  enterprise_approval_required: '当前开通企业账户需提交申请由平台管理员审核',
+  enterprise_self_service_disabled:
+    '当前仅支持由平台管理员在后台直接开通企业账户，请联系客服或销售',
+  duplicate_pending_application: '您已提交过同名企业的待审核申请，请勿重复提交',
+  too_many_pending_applications:
+    '同时待审核的企业申请数量已达上限（最多 3 条）',
+  application_not_found: '未找到对应的企业开通申请',
+  application_already_processed: '该企业开通申请已处理，无法重复操作',
 }
 
 function readErrorBody(data: unknown) {

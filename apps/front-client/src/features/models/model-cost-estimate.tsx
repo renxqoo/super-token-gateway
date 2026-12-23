@@ -430,7 +430,11 @@ export function ModelCostEstimate({
               <div className='text-right'>
                 <output
                   data-testid='cost-estimate-total'
-                  className='block font-mono text-2xl font-semibold'
+                  className={
+                    estimate.formulaUnavailableReason
+                      ? 'block text-sm font-medium text-muted-foreground'
+                      : 'block font-mono text-2xl font-semibold'
+                  }
                 >
                   {estimate.formattedTotal}
                 </output>
@@ -446,6 +450,12 @@ export function ModelCostEstimate({
                 )}
               </div>
             </div>
+
+            {estimate.formulaUnavailableReason && (
+              <p className='text-xs text-muted-foreground'>
+                {estimate.formulaUnavailableReason}
+              </p>
+            )}
 
             {(estimate.matchedCliffMinDriver !== null ||
               estimate.clampedBy !== null) && (

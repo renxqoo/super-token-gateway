@@ -254,6 +254,12 @@ beforeAll(async () => {
   });
   const adminCookie = extractCookie(bootRes, "stg_admin_session");
   const channelId = ((await bootRes.json()) as { channel: { id: string } }).channel.id;
+  await expectJson(
+    await sendHttp(adminOrigin, "PATCH", "/admin/v1/settings", adminCookie, {
+      enterprise_onboarding_mode: "AUTO",
+    }),
+    200,
+  );
 
   const modelPublicId = "cny-fixed-006";
   await seedCnyFixedModel(db, adminOrigin, adminCookie, channelId, modelPublicId, 60_000_000n);

@@ -1,5 +1,9 @@
 import { type PlaygroundRequest } from '@gateway/ai/playground'
-import { type AttrValue, type Dimension, type Operation } from '@gateway/ai/values'
+import {
+  type AttrValue,
+  type Dimension,
+  type Operation,
+} from '@gateway/ai/values'
 import {
   type ExecutionMode,
   type ModifierKind,
@@ -15,9 +19,7 @@ import { type CurrencyView } from './currencies'
 import { segment } from './shared'
 
 export type PricingBasis =
-  | 'PROVIDER_USAGE'
-  | 'INPUT_CHARACTERS'
-  | 'REQUEST_COMPLETION'
+  'PROVIDER_USAGE' | 'INPUT_CHARACTERS' | 'REQUEST_COMPLETION'
 
 export type MarketplaceDisplayRates = {
   currency: string

@@ -9,6 +9,7 @@ import {
 } from "../../apps/console-api/src/index.ts";
 import { createGatewayApp, loadGatewayConfig } from "../../apps/gateway/src/index.ts";
 import { expectJson, extractCookie } from "./v6-console-test-harness.ts";
+import { sendHttp } from "./v6-customer-domain-fixture.ts";
 import { findFreePort, startIsolatedPgRedis, waitFor } from "./v6-test-infra.ts";
 
 const ENC_KEYS = "v1:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
@@ -31,27 +32,26 @@ type CursorPage<T> = {
 let f!: Awaited<ReturnType<typeof createFixture>>;
 
 const local = (port: number) => `http://127.0.0.1:${port}`;
-const serve = (port: number, fetch: (r: Request) => Response | Promise<Response>) =>
-  Bun.serve({ hostname: "127.0.0.1", port, fetch });
+const serve = (
+  port: number,
+  fetch: (r: Request, env?: { peerIp?: string | undefined }) => Response | Promise<Response>,
+) =>
+  Bun.serve({
+    hostname: "127.0.0.1",
+    port,
+    fetch: (req, srv) => fetch(req, { peerIp: srv.requestIP(req)?.address }),
+  });
 
-function req(
+const req = (
   url: string,
   method: Method,
   body?: unknown,
   cookie?: string | null,
   headers?: Record<string, string>,
-) {
-  return fetch(url, {
-    method,
-    headers: {
-      ...(cookie ? { cookie } : {}),
-      ...(method !== "GET" ? { origin: new URL(url).origin, "sec-fetch-site": "same-origin" } : {}),
-      ...(body !== undefined ? { "content-type": "application/json" } : {}),
-      ...headers,
-    },
-    ...(body !== undefined ? { body: JSON.stringify(body) } : {}),
-  });
-}
+) => {
+  const u = new URL(url);
+  return sendHttp(u.origin, method, `${u.pathname}${u.search}`, cookie, body, headers);
+};
 
 async function expectErr(res: Response, status: number, code: string) {
   expect(res.status).toBe(status);
@@ -112,6 +112,7 @@ const consoleCfg = (
     CLIENT_ORIGIN: origins[0],
     ADMIN_ORIGIN: origins[1],
     GATEWAY_BASE_URL: origins[2],
+    TRUSTED_PROXY_CIDRS: "127.0.0.1/32,::1/128",
     ...(token ? { ADMIN_BOOTSTRAP_TOKEN: token } : {}),
   });
 
@@ -189,6 +190,11 @@ async function fundedKey(email: string, cur: "USD" | "CNY", atoms: string, tag: 
   return { ...u, key: await issueKey(u.orgId, u.cookie, tag) };
 }
 
+const newAdmin = (email: string, password: string, name: string) =>
+  aJson<{ user: IdRow }>("POST", "/admin/v1/platform-admins", 201, { email, password, name }).then(
+    (r) => r.user.id,
+  );
+
 async function collectPages<T extends IdRow>(basePath: string, limit: number) {
   const items: T[] = [];
   let cursor: { before_created_at: string; before_id: string } | null = null;
@@ -196,7 +202,8 @@ async function collectPages<T extends IdRow>(basePath: string, limit: number) {
   let pages = 0;
   while (pages < 50) {
     const qs = new URLSearchParams({ limit: String(limit), ...cursor });
-    const page = await aGet<CursorPage<T>>(`${basePath}?${qs.toString()}`);
+    const sep = basePath.includes("?") ? "&" : "?";
+    const page = await aGet<CursorPage<T>>(`${basePath}${sep}${qs.toString()}`);
     pages += 1;
     if (total === -1) total = page.total;
     expect(page.total).toBe(total);
@@ -600,7 +607,7 @@ describe("V6 Admin Audit Regressions (P1-1..P2-7)", () => {
       return scanned.items;
     };
     await assertScan("/admin/v1/users", dbUsers);
-    await assertScan("/admin/v1/orgs", dbOrgs);
+    await assertScan("/admin/v1/orgs?include_internal=true", dbOrgs);
     await assertScan("/admin/v1/usage-monitor/findings", dbFindings);
     const keys = await assertScan<{
       id: string;
@@ -617,19 +624,21 @@ describe("V6 Admin Audit Regressions (P1-1..P2-7)", () => {
   });
 
   test("P2-5: admin auth rate limit, audit trail, user diff changes, last-SUPER_ADMIN concurrent guard, and ADMIN_BOOTSTRAP_TOKEN", async () => {
-    const secEmail = "sec-admin@example.com";
-    const [secPass, secNew] = ["SecAdminPassword123!", "SecAdminRotatedPassword456!"];
-    const sec = await registerClient(secEmail, "USD", secPass);
-    await patchUser(sec.userId, { role: "SUPER_ADMIN" });
-    for (let i = 0; i < 5; i++) {
+    const [secEmail, secPass, secNew, ip55] = [
+      "sec-admin@example.com",
+      "SecAdminPassword123!",
+      "SecAdminRotatedPassword456!",
+      "203.0.113.55",
+    ];
+    const secUserId = await newAdmin(secEmail, secPass, "Sec Admin");
+    for (let i = 0; i < 5; i++)
       await expectErr(
-        await loginReq(secEmail, "WrongPassword999!", "203.0.113.55"),
+        await loginReq(secEmail, "WrongPassword999!", ip55),
         401,
         "invalid_credentials",
       );
-    }
     const locked = await expectErr(
-      await loginReq(secEmail, secPass, "203.0.113.55"),
+      await loginReq(secEmail, secPass, ip55),
       429,
       "rate_limit_exceeded",
     );
@@ -652,27 +661,25 @@ describe("V6 Admin Audit Regressions (P1-1..P2-7)", () => {
     const failed = authLogs.filter((r) => r.action === "admin_auth.login_failed");
     expect(failed.length).toBeGreaterThanOrEqual(6);
     expect(failed.some((r) => r.reason === "account_lockout")).toBe(true);
-    for (const act of ["admin_auth.login_success", "admin_auth.logout", "auth.password_change"]) {
+    for (const act of ["admin_auth.login_success", "admin_auth.logout", "auth.password_change"])
       expect(authLogs.some((r) => r.action === act)).toBe(true);
-    }
 
-    const diff = await registerClient("audit-diff-user@example.com", "USD");
-    await patchUser(diff.userId, { role: "SUPER_ADMIN" });
-    await patchUser(diff.userId, { role: "USER", disabled: true });
+    const diffUserId = await newAdmin("audit-diff-user@example.com", "DiffAdminPassword123!", "D");
+    await patchUser(diffUserId, { role: "USER", disabled: true });
     const diffAudit = await aGet<{
       items: { target_id: string; payload: { changes?: Record<string, unknown> } }[];
     }>("/admin/v1/audit-logs?action=user.update&limit=20");
-    expect(diffAudit.items.find((x) => x.target_id === diff.userId)?.payload.changes).toEqual({
+    expect(diffAudit.items.find((x) => x.target_id === diffUserId)?.payload.changes).toEqual({
       role: { before: "SUPER_ADMIN", after: "USER" },
       disabled: { before: false, after: true },
     });
 
     const secActive = await adminLogin(secEmail, secNew, "203.0.113.57");
-    const demote = await runSuperAdminRace(f.adminCookie, f.rootAdminId, secActive, sec.userId, {
+    const demote = await runSuperAdminRace(f.adminCookie, f.rootAdminId, secActive, secUserId, {
       role: "USER",
     });
     await patchUser(demote.loserId, { role: "SUPER_ADMIN" }, demote.survivorCookie);
-    const disable = await runSuperAdminRace(f.adminCookie, f.rootAdminId, secActive, sec.userId, {
+    const disable = await runSuperAdminRace(f.adminCookie, f.rootAdminId, secActive, secUserId, {
       disabled: true,
     });
     await aErr(
@@ -687,7 +694,7 @@ describe("V6 Admin Audit Regressions (P1-1..P2-7)", () => {
       await patchUser(f.rootAdminId, { role: "SUPER_ADMIN", disabled: false }, secActive);
       f.adminCookie = await adminLogin(ROOT_EMAIL, ROOT_PASS, "203.0.113.58");
     }
-    await patchUser(sec.userId, { role: "USER" });
+    await patchUser(secUserId, { role: "USER" });
 
     const pgUrl = (db: string) => new URL(`/${db}`, f.databaseUrl).toString();
     const pgAdmin = createDbPool(pgUrl("postgres"), "migration");

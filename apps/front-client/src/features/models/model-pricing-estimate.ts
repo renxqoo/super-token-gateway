@@ -1,8 +1,10 @@
-import { type Dimension } from '@gateway/ai/values'
+import { type Dimension, type Usage } from '@gateway/ai/values'
 import {
   addRational,
   ceilRational,
   compareRational,
+  compileFormulaSpec,
+  evaluateCompiledFormula,
   formatDecimalRational,
   multiplyRational,
   parseDecimalToRational,
@@ -11,6 +13,7 @@ import {
   perUnitRateToAtomRational,
   quantizeQuantity,
   reduceRational,
+  scaleMajorRationalToAtoms,
   UNIT_RATIONAL,
   ZERO_RATIONAL,
   type CurrencyDecimalsMap,
@@ -94,6 +97,17 @@ export function getRateCardInputDimensions(
   if (matrixEntry) {
     addRates(matrixEntry.rates)
     if (matrixEntry.reasoning_rate) present.add('reasoning_tokens')
+  }
+  if (card.pricing_spec.formula) {
+    try {
+      const compiled = compileFormulaSpec(card.pricing_spec.formula, 'CUSTOMER')
+      for (const dim of compiled.expr.referencedDimensions) {
+        present.add(dim as Dimension)
+      }
+    } catch {
+      present.add('input_tokens')
+      present.add('output_tokens')
+    }
   }
   if (card.basis === 'REQUEST_COMPLETION') present.add('requests')
   if (card.basis === 'INPUT_CHARACTERS') present.add('characters')
@@ -298,7 +312,142 @@ export type CostEstimateResult = {
   matchedCliffTierIndex: number | null
   matchedCliffMinDriver: string | null
   clampedBy: 'MIN_CHARGE' | 'MAX_CHARGE' | null
+  formulaUnavailableReason?: string | null
   breakdown: CostBreakdownItem[]
+}
+
+function buildDecimalsMap(currencies?: CurrencyCatalog): CurrencyDecimalsMap {
+  const map = toCurrencyMap(currencies)
+  return Object.fromEntries(
+    Object.entries(map).map(([code, meta]) => [code, meta.decimals])
+  )
+}
+
+function estimateFormulaCardCost(input: {
+  card: PublicRateCardView
+  usage: RateUsageInputs
+  multiplier: ExactRational
+  fx: ExactRational | null
+  currency: string
+  fxConverted: boolean
+  minAtoms: bigint | null
+  maxAtoms: bigint | null
+  currencies?: CurrencyCatalog
+}): CostEstimateResult {
+  const { card, usage, multiplier, fx, currency, fxConverted, currencies } =
+    input
+  const formula = card.pricing_spec.formula!
+  const makeUnavailable = (reason: string): CostEstimateResult => ({
+    currency,
+    fxConverted,
+    totalAtoms: 0n,
+    preModifierAtoms: 0n,
+    formattedTotal: '按实际结算核算',
+    formattedPreModifier: '按实际结算核算',
+    savingsAtoms: 0n,
+    formattedSavings: null,
+    matchedCliffTierIndex: null,
+    matchedCliffMinDriver: null,
+    clampedBy: null,
+    formulaUnavailableReason: reason,
+    breakdown: [],
+  })
+
+  try {
+    const compiled = compileFormulaSpec(formula, 'CUSTOMER')
+    if (compiled.expr.usesSupplierCost || formula.mode === 'cost_plus') {
+      return makeUnavailable(
+        '该价卡采用成本加成动态公式，实际费用按上游实时成本核算，暂不支持前端离线估算。'
+      )
+    }
+    const usageRecord: Usage = {}
+    for (const rawDim of compiled.expr.referencedDimensions) {
+      const dim = rawDim as Dimension
+      const qty = parseUsageQuantity(usage[dim], dim)
+      usageRecord[dim] = formatDecimalRational(qty)
+    }
+    const evaluated = evaluateCompiledFormula(
+      compiled.expr,
+      { usage: usageRecord },
+      true
+    )
+    const decimalsMap = buildDecimalsMap(currencies)
+    const baseAtomsRational = scaleMajorRationalToAtoms(
+      evaluated.totalMajor,
+      card.currency,
+      undefined,
+      decimalsMap
+    )
+    const displayRational = fx
+      ? multiplyRational(baseAtomsRational, fx)
+      : baseAtomsRational
+    const preModifierAtoms = ceilRational(displayRational)
+    let totalAtoms = ceilRational(multiplyRational(displayRational, multiplier))
+    let clampedBy: 'MIN_CHARGE' | 'MAX_CHARGE' | null = null
+    if (
+      input.minAtoms !== null &&
+      totalAtoms > 0n &&
+      totalAtoms < input.minAtoms
+    ) {
+      totalAtoms = input.minAtoms
+      clampedBy = 'MIN_CHARGE'
+    }
+    if (input.maxAtoms !== null && totalAtoms > input.maxAtoms) {
+      totalAtoms = input.maxAtoms
+      clampedBy = 'MAX_CHARGE'
+    }
+    const savingsAtoms =
+      preModifierAtoms > totalAtoms ? preModifierAtoms - totalAtoms : 0n
+    const breakdown: CostBreakdownItem[] = evaluated.terms
+      .filter((term) => term.value.numerator > 0n)
+      .map((term) => {
+        const termAtomsRaw = scaleMajorRationalToAtoms(
+          term.value,
+          card.currency,
+          undefined,
+          decimalsMap
+        )
+        const scaled = fx ? multiplyRational(termAtomsRaw, fx) : termAtomsRaw
+        const atoms = ceilRational(multiplyRational(scaled, multiplier))
+        return {
+          dimension: term.name,
+          label: term.name,
+          rawQuantity: '公式分项',
+          quantizedQuantity: '公式分项',
+          atoms,
+          formatted: formatCurrencyAtoms(atoms, currency, {
+            catalog: currencies,
+          }),
+        }
+      })
+
+    return {
+      currency,
+      fxConverted,
+      totalAtoms,
+      preModifierAtoms,
+      formattedTotal: formatCurrencyAtoms(totalAtoms, currency, {
+        catalog: currencies,
+      }),
+      formattedPreModifier: formatCurrencyAtoms(preModifierAtoms, currency, {
+        catalog: currencies,
+      }),
+      savingsAtoms,
+      formattedSavings:
+        savingsAtoms > 0n
+          ? formatCurrencyAtoms(savingsAtoms, currency, { catalog: currencies })
+          : null,
+      matchedCliffTierIndex: null,
+      matchedCliffMinDriver: null,
+      clampedBy,
+      formulaUnavailableReason: null,
+      breakdown,
+    }
+  } catch {
+    return makeUnavailable(
+      '该计费公式依赖运行时请求或响应指标，暂不支持前端离线估算，实际费用以结算账单为准。'
+    )
+  }
 }
 
 export function estimateRateCardCost(input: {
@@ -364,6 +513,30 @@ export function estimateRateCardCost(input: {
 
   const scaleToDisplay = (r: ExactRational) =>
     fx ? multiplyRational(r, fx) : r
+  const scaleBound = (raw: string | undefined): bigint | null => {
+    if (!raw) return null
+    const base = BigInt(raw)
+    if (!fx) return base
+    return ceilRational(
+      multiplyRational({ numerator: base, denominator: 1n }, fx)
+    )
+  }
+  const minAtoms = scaleBound(minChargeRaw)
+  const maxAtoms = scaleBound(maxChargeRaw)
+
+  if (card.pricing_spec.formula) {
+    return estimateFormulaCardCost({
+      card,
+      usage,
+      multiplier: modMultiplier,
+      fx,
+      currency,
+      fxConverted: Boolean(fx && input.outputCurrency),
+      minAtoms,
+      maxAtoms,
+      currencies,
+    })
+  }
 
   let totalRational = ZERO_RATIONAL
   const breakdown: CostBreakdownItem[] = []
@@ -430,17 +603,6 @@ export function estimateRateCardCost(input: {
   const rawAfterModifier = ceilRational(
     multiplyRational(totalRational, modMultiplier)
   )
-
-  const scaleBound = (raw: string | undefined): bigint | null => {
-    if (!raw) return null
-    const base = BigInt(raw)
-    if (!fx) return base
-    return ceilRational(
-      multiplyRational({ numerator: base, denominator: 1n }, fx)
-    )
-  }
-  const minAtoms = scaleBound(minChargeRaw)
-  const maxAtoms = scaleBound(maxChargeRaw)
 
   let totalAtoms = rawAfterModifier
   let clampedBy: 'MIN_CHARGE' | 'MAX_CHARGE' | null = null

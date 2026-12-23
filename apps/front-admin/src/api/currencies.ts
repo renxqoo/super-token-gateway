@@ -69,7 +69,10 @@ export const currenciesApi = {
   createCurrency: (body: CreateCurrencyInput) =>
     http.post<{ currency: CurrencyView }>('/currencies', body),
   updateCurrency: (code: string, body: UpdateCurrencyInput) =>
-    http.patch<{ currency: CurrencyView }>(`/currencies/${segment(code)}`, body),
+    http.patch<{ currency: CurrencyView }>(
+      `/currencies/${segment(code)}`,
+      body
+    ),
   deleteCurrency: (code: string) =>
     http.delete<{ deleted: boolean; code: string }>(
       `/currencies/${segment(code)}`

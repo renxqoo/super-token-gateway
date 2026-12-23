@@ -5,10 +5,12 @@ import {
   createRouter,
 } from '@tanstack/react-router'
 import { routeTree } from '@/routeTree.gen'
+import { toast } from 'sonner'
 import { render } from 'vitest-browser-react'
 import { ThemeProvider } from '@/context/theme-provider'
 
 export async function renderApp(initialPath = '/') {
+  toast.dismiss()
   const queryClient = new QueryClient({
     defaultOptions: {
       queries: { retry: false, gcTime: 0 },

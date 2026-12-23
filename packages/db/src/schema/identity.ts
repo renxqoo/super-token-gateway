@@ -120,6 +120,16 @@ export const organizations = pgTable(
     }),
     minBalanceAtoms: bigint("min_balance_atoms", { mode: "bigint" }).notNull().default(0n),
     maxConcurrency: integer("max_concurrency").notNull().default(20),
+    allowedIpCidrs: text("allowed_ip_cidrs")
+      .array()
+      .notNull()
+      .default(sql`'{}'::text[]`),
+    enforceIpAllowlistOnConsole: boolean("enforce_ip_allowlist_on_console")
+      .notNull()
+      .default(false),
+    rpmLimit: integer("rpm_limit"),
+    tpmLimit: bigint("tpm_limit", { mode: "bigint" }),
+    isInternal: boolean("is_internal").notNull().default(false),
     disabled: boolean("disabled").notNull().default(false),
     createdAt: pgTimestamptz("created_at")
       .notNull()
@@ -129,6 +139,9 @@ export const organizations = pgTable(
     check("organizations_kind_check", sql`${t.kind} IN ('PERSONAL', 'TEAM')`),
     check("organizations_not_self_referred_check", sql`${t.referredByOrgId} <> ${t.id}`),
     check("organizations_max_concurrency_check", sql`${t.maxConcurrency} >= 1`),
+    check("organizations_allowed_ip_cidrs_len_check", sql`cardinality(${t.allowedIpCidrs}) <= 128`),
+    check("organizations_rpm_limit_check", sql`${t.rpmLimit} IS NULL OR ${t.rpmLimit} >= 0`),
+    check("organizations_tpm_limit_check", sql`${t.tpmLimit} IS NULL OR ${t.tpmLimit} >= 0`),
   ],
 );
 
@@ -267,6 +280,10 @@ export const apiKeys = pgTable(
     keyPrefix: text("key_prefix").notNull(),
     keyHash: text("key_hash").notNull().unique(),
     allowedModels: text("allowed_models").array(),
+    allowedIpCidrs: text("allowed_ip_cidrs")
+      .array()
+      .notNull()
+      .default(sql`'{}'::text[]`),
     tags: text("tags")
       .array()
       .notNull()
@@ -313,6 +330,7 @@ export const apiKeys = pgTable(
       "api_keys_spend_limit_pair_check",
       sql`${t.spendLimitAtoms} IS NULL OR ${t.spendLimitWindow} IS NOT NULL`,
     ),
+    check("api_keys_allowed_ip_cidrs_len_check", sql`cardinality(${t.allowedIpCidrs}) <= 128`),
   ],
 );
 

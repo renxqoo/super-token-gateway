@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { opsApi } from '@/api'
-import { Eye, Pencil, ShieldAlert } from 'lucide-react'
+import { enterpriseApplicationsApi, opsApi } from '@/api'
+import { Eye, Pencil, Plus, ShieldAlert } from 'lucide-react'
 import { toast } from 'sonner'
 import { type KeysetCursor } from '@/api/shared'
 import { useAuthStore, type AdminUser } from '@/stores/auth-store'
@@ -20,13 +20,6 @@ import {
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select'
-import {
   Table,
   TableBody,
   TableCell,
@@ -34,6 +27,7 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table'
+import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { ConfirmDialog } from '@/components/confirm-dialog'
 import { CopyableText } from '@/components/display/copyable-text'
 import { StatusBadge } from '@/components/display/status-badge'
@@ -43,139 +37,181 @@ import { UserDetailSheet } from './user-detail-sheet'
 
 function EditUserDialog({
   user,
-  isSelf,
   onClose,
 }: {
   user: AdminUser
-  isSelf: boolean
   onClose: () => void
 }) {
   const queryClient = useQueryClient()
   const [name, setName] = useState(user.name)
-  const [role, setRole] = useState<'USER' | 'SUPER_ADMIN'>(user.role)
-  const [confirmPromote, setConfirmPromote] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
   const mutation = useMutation({
     mutationFn: () => {
       if (!name.trim()) throw new Error('请填写姓名')
-      return opsApi.updateUser(user.id, {
-        name: name.trim(),
-        ...(isSelf ? {} : { role }),
-      })
+      return opsApi.updateUser(user.id, { name: name.trim() })
     },
     onSuccess: () => {
-      toast.success('用户信息已更新')
-      setConfirmPromote(false)
+      toast.success('账号信息已更新')
       void queryClient.invalidateQueries({ queryKey: ['admin-users'] })
       onClose()
     },
-    onError: (err) => {
-      setConfirmPromote(false)
-      setError(describeError(err).message)
-    },
+    onError: (err) => setError(describeError(err).message),
   })
 
-  const isPromotingToSuperAdmin =
-    !isSelf && user.role !== 'SUPER_ADMIN' && role === 'SUPER_ADMIN'
+  return (
+    <Dialog open onOpenChange={(next) => !next && onClose()}>
+      <DialogContent className='sm:max-w-md'>
+        <DialogHeader>
+          <DialogTitle>
+            {user.role === 'SUPER_ADMIN' ? '编辑平台管理员' : '编辑登录账号'}
+          </DialogTitle>
+          <DialogDescription>{user.email}</DialogDescription>
+        </DialogHeader>
+        <form
+          onSubmit={(event) => {
+            event.preventDefault()
+            setError(null)
+            mutation.mutate()
+          }}
+          className='space-y-4'
+        >
+          {error && (
+            <Alert variant='destructive'>
+              <AlertDescription>{error}</AlertDescription>
+            </Alert>
+          )}
+          <div className='grid gap-1.5'>
+            <Label htmlFor='eu-name'>名称</Label>
+            <Input
+              id='eu-name'
+              value={name}
+              onChange={(event) => setName(event.target.value)}
+              required
+            />
+          </div>
+          {user.role === 'USER' && (
+            <p className='text-xs text-muted-foreground'>
+              外部登录账号遵循 L2
+              隔离规范，不可直接升级为平台管理员；如需新增运营人员，请在「平台管理员」标签页单独创建。
+            </p>
+          )}
+          <DialogFooter>
+            <Button type='button' variant='outline' onClick={onClose}>
+              取消
+            </Button>
+            <Button type='submit' disabled={mutation.isPending}>
+              {mutation.isPending ? '保存中…' : '保存'}
+            </Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
+  )
+}
+
+function CreatePlatformAdminDialog({ onClose }: { onClose: () => void }) {
+  const queryClient = useQueryClient()
+  const [email, setEmail] = useState('')
+  const [name, setName] = useState('')
+  const [password, setPassword] = useState('')
+  const [error, setError] = useState<string | null>(null)
+
+  const mutation = useMutation({
+    mutationFn: () => {
+      if (!email.trim()) throw new Error('请填写管理员邮箱')
+      if (!name.trim()) throw new Error('请填写管理员姓名')
+      if (password.length < 8) throw new Error('初始密码至少 8 位')
+      return enterpriseApplicationsApi.createPlatformAdmin({
+        email: email.trim(),
+        name: name.trim(),
+        password,
+      })
+    },
+    onSuccess: (res) => {
+      toast.success(`已创建平台管理员 ${res.data.user.email}`)
+      void queryClient.invalidateQueries({ queryKey: ['admin-users'] })
+      onClose()
+    },
+    onError: (err) => setError(describeError(err).message),
+  })
 
   return (
-    <>
-      <Dialog open onOpenChange={(next) => !next && onClose()}>
-        <DialogContent className='sm:max-w-md'>
-          <DialogHeader>
-            <DialogTitle>编辑用户</DialogTitle>
-            <DialogDescription>{user.email}</DialogDescription>
-          </DialogHeader>
-          <form
-            onSubmit={(event) => {
-              event.preventDefault()
-              setError(null)
-              if (!name.trim()) {
-                setError('请填写姓名')
-                return
-              }
-              if (isPromotingToSuperAdmin) {
-                setConfirmPromote(true)
-                return
-              }
-              mutation.mutate()
-            }}
-            className='space-y-4'
-          >
-            {error && (
-              <Alert variant='destructive'>
-                <AlertDescription>{error}</AlertDescription>
-              </Alert>
-            )}
-            <div className='grid gap-1.5'>
-              <Label htmlFor='eu-name'>名称</Label>
-              <Input
-                id='eu-name'
-                value={name}
-                onChange={(event) => setName(event.target.value)}
-                required
-              />
-            </div>
-            <div className='grid gap-1.5'>
-              <Label htmlFor='eu-role'>角色</Label>
-              <Select
-                value={role}
-                disabled={isSelf}
-                onValueChange={(value) =>
-                  setRole(value as 'USER' | 'SUPER_ADMIN')
-                }
-              >
-                <SelectTrigger id='eu-role'>
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value='USER'>普通用户（USER）</SelectItem>
-                  <SelectItem value='SUPER_ADMIN'>
-                    超级管理员（SUPER_ADMIN）
-                  </SelectItem>
-                </SelectContent>
-              </Select>
-              {isSelf && (
-                <p className='text-xs text-muted-foreground'>
-                  不可降级当前登录的超级管理员账号。
-                </p>
-              )}
-            </div>
-            <DialogFooter>
-              <Button type='button' variant='outline' onClick={onClose}>
-                取消
-              </Button>
-              <Button type='submit' disabled={mutation.isPending}>
-                {mutation.isPending ? '保存中…' : '保存'}
-              </Button>
-            </DialogFooter>
-          </form>
-        </DialogContent>
-      </Dialog>
-
-      <ConfirmDialog
-        open={confirmPromote}
-        onOpenChange={setConfirmPromote}
-        title='确认授予超级管理员权限'
-        desc={`确认授予「${user.email}」超级管理员权限？该角色拥有平台全部资金、密钥与配置权限。`}
-        cancelBtnText='取消'
-        confirmText='确认授予权限'
-        destructive
-        isLoading={mutation.isPending}
-        handleConfirm={() => mutation.mutate()}
-      />
-    </>
+    <Dialog open onOpenChange={(next) => !next && onClose()}>
+      <DialogContent className='sm:max-w-md'>
+        <DialogHeader>
+          <DialogTitle>新建平台管理员</DialogTitle>
+          <DialogDescription>
+            纯运营身份，仅用于登录管理后台，不会自动创建外部客户空间或钱包。
+          </DialogDescription>
+        </DialogHeader>
+        <form
+          onSubmit={(event) => {
+            event.preventDefault()
+            setError(null)
+            mutation.mutate()
+          }}
+          className='space-y-4'
+        >
+          {error && (
+            <Alert variant='destructive'>
+              <AlertDescription>{error}</AlertDescription>
+            </Alert>
+          )}
+          <div className='grid gap-1.5'>
+            <Label htmlFor='pa-email'>管理员邮箱</Label>
+            <Input
+              id='pa-email'
+              type='email'
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              placeholder='ops@company.com'
+              required
+            />
+          </div>
+          <div className='grid gap-1.5'>
+            <Label htmlFor='pa-name'>姓名</Label>
+            <Input
+              id='pa-name'
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              placeholder='运营负责人'
+              required
+            />
+          </div>
+          <div className='grid gap-1.5'>
+            <Label htmlFor='pa-pass'>初始密码（至少 8 位）</Label>
+            <Input
+              id='pa-pass'
+              type='password'
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              required
+            />
+          </div>
+          <DialogFooter>
+            <Button type='button' variant='outline' onClick={onClose}>
+              取消
+            </Button>
+            <Button type='submit' disabled={mutation.isPending}>
+              {mutation.isPending ? '创建中…' : '创建平台管理员'}
+            </Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
   )
 }
 
 export function UsersPage() {
   const queryClient = useQueryClient()
   const currentUserId = useAuthStore((state) => state.session?.user.id)
+  const [roleTab, setRoleTab] = useState<'USER' | 'SUPER_ADMIN'>('USER')
   const [emailQuery, setEmailQuery] = useState('')
   const [cursorStack, setCursorStack] = useState<(KeysetCursor | null)[]>([
     null,
   ])
+  const [creatingAdmin, setCreatingAdmin] = useState(false)
   const [inspecting, setInspecting] = useState<AdminUser | null>(null)
   const [editing, setEditing] = useState<AdminUser | null>(null)
   const [toggling, setToggling] = useState<AdminUser | null>(null)
@@ -183,10 +219,11 @@ export function UsersPage() {
   const currentCursor = cursorStack[cursorStack.length - 1] ?? null
 
   const usersQuery = useQuery({
-    queryKey: ['admin-users', emailQuery.trim(), currentCursor],
+    queryKey: ['admin-users', roleTab, emailQuery.trim(), currentCursor],
     queryFn: () =>
       opsApi.listUsers({
         limit: 100,
+        role: roleTab,
         ...(emailQuery.trim() ? { email: emailQuery.trim() } : {}),
         ...(currentCursor
           ? {
@@ -203,8 +240,8 @@ export function UsersPage() {
     onSuccess: (_res, user) => {
       toast.success(
         user.disabled
-          ? '用户已重新启用'
-          : '用户已停用，其活跃会话与个人 API Key 已吊销'
+          ? '账号已重新启用'
+          : '账号已停用，其活跃会话与个人 API Key 已吊销'
       )
       setToggling(null)
       void queryClient.invalidateQueries({ queryKey: ['admin-users'] })
@@ -214,10 +251,30 @@ export function UsersPage() {
 
   return (
     <PageLayout
-      title='用户管理'
-      description='检索平台用户、调整超级管理员角色及停用/启用账号。停用用户将立即吊销其活跃会话和个人名下 API Key。'
+      title='账号与管理员'
+      description='按 L2 隔离原则分离管理「外部客户登录账号」与「平台管理员」，避免内外部特权混用。'
+      actions={
+        roleTab === 'SUPER_ADMIN' ? (
+          <Button onClick={() => setCreatingAdmin(true)}>
+            <Plus className='size-4' /> 新建平台管理员
+          </Button>
+        ) : null
+      }
     >
-      <div className='flex flex-wrap items-center gap-3'>
+      <div className='flex flex-wrap items-center justify-between gap-3'>
+        <Tabs
+          value={roleTab}
+          onValueChange={(value) => {
+            setRoleTab(value as 'USER' | 'SUPER_ADMIN')
+            setCursorStack([null])
+          }}
+        >
+          <TabsList className='h-auto flex-wrap'>
+            <TabsTrigger value='USER'>外部登录账号</TabsTrigger>
+            <TabsTrigger value='SUPER_ADMIN'>平台管理员</TabsTrigger>
+          </TabsList>
+        </Tabs>
+
         <Input
           value={emailQuery}
           onChange={(event) => {
@@ -225,7 +282,7 @@ export function UsersPage() {
             setCursorStack([null])
           }}
           placeholder='按邮箱关键词搜索…'
-          className='max-w-sm'
+          className='max-w-xs'
         />
       </div>
 
@@ -234,18 +291,20 @@ export function UsersPage() {
           <div className='space-y-3'>
             {items.length === 0 ? (
               <div className='rounded-lg border border-dashed p-8 text-center text-sm text-muted-foreground'>
-                暂无匹配用户。
+                暂无匹配账号。
               </div>
             ) : (
               <div className='overflow-x-auto rounded-md border'>
                 <Table>
                   <TableHeader>
                     <TableRow>
-                      <TableHead>用户 / 邮箱</TableHead>
+                      <TableHead>账号 / 邮箱</TableHead>
                       <TableHead>用户 ID</TableHead>
-                      <TableHead>角色</TableHead>
+                      <TableHead>
+                        {roleTab === 'USER' ? '关联客户账户' : '角色'}
+                      </TableHead>
                       <TableHead>状态</TableHead>
-                      <TableHead>注册时间</TableHead>
+                      <TableHead>创建时间</TableHead>
                       <TableHead className='text-right'>操作</TableHead>
                     </TableRow>
                   </TableHeader>
@@ -271,7 +330,17 @@ export function UsersPage() {
                             <CopyableText value={user.id} />
                           </TableCell>
                           <TableCell>
-                            <StatusBadge domain='userRole' value={user.role} />
+                            {roleTab === 'USER' ? (
+                              <span className='text-xs text-muted-foreground tabular-nums'>
+                                拥有 {user.owned_org_count ?? 0} · 所属{' '}
+                                {user.member_org_count ?? 0}
+                              </span>
+                            ) : (
+                              <StatusBadge
+                                domain='userRole'
+                                value={user.role}
+                              />
+                            )}
                           </TableCell>
                           <TableCell>
                             <StatusBadge
@@ -360,11 +429,14 @@ export function UsersPage() {
         )}
       </QueryContent>
 
+      {creatingAdmin && (
+        <CreatePlatformAdminDialog onClose={() => setCreatingAdmin(false)} />
+      )}
+
       {editing && (
         <EditUserDialog
           key={editing.id}
           user={editing}
-          isSelf={editing.id === currentUserId}
           onClose={() => setEditing(null)}
         />
       )}
@@ -374,11 +446,11 @@ export function UsersPage() {
       <ConfirmDialog
         open={Boolean(toggling)}
         onOpenChange={(open) => !open && setToggling(null)}
-        title={toggling?.disabled ? '启用用户账号' : '停用用户账号'}
+        title={toggling?.disabled ? '启用账号' : '停用账号'}
         desc={
           toggling?.disabled
-            ? `确定重新启用用户「${toggling.email}」？`
-            : `停用「${toggling?.email ?? ''}」后，将立即吊销其所有活跃会话（Sessions）以及由其创建或个人工作空间名下的全部 API Key。确定继续？`
+            ? `确定重新启用账号「${toggling.email}」？`
+            : `停用「${toggling?.email ?? ''}」后，将立即吊销其所有活跃会话（Sessions）以及由其创建或个人账户名下的全部 API Key。确定继续？`
         }
         cancelBtnText='取消'
         confirmText={toggling?.disabled ? '确认启用' : '确认停用并吊销'}

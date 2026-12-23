@@ -134,7 +134,7 @@ export const usageMonitorFindings = pgTable(
     index("usage_monitor_findings_org_idx").on(t.organizationId, t.createdAt),
     check(
       "usage_monitor_findings_rule_code_check",
-      sql`${t.ruleCode} IN ('SPEND_SPIKE', 'ERROR_BURST', 'HIGH_REJECT_RATE', 'KEY_ABUSE')`,
+      sql`${t.ruleCode} IN ('SPEND_SPIKE', 'ERROR_BURST', 'HIGH_REJECT_RATE', 'KEY_ABUSE', 'IP_BLOCK_BURST')`,
     ),
     check(
       "usage_monitor_findings_severity_check",

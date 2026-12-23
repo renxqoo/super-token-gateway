@@ -3,10 +3,10 @@ import { GatewayError } from "@gateway/contracts";
 import type { PricingSnapshotSummary } from "@gateway/db";
 import { formatAtomsToDecimal, type SettlementCurrency } from "@gateway/kernel";
 import type { Context, Hono } from "hono";
-import { authenticateRequest } from "./auth.ts";
+import type { GatewayHonoEnv } from "./app.ts";
 import type { GatewayDeps } from "./inference/types.ts";
 import { buildPublicPricingSummary } from "./public-pricing-summary.ts";
-import { formatErrorResponse } from "./proxy.ts";
+import { authenticateAndGuardClient, formatErrorResponse } from "./proxy.ts";
 import { effectiveChannelWeight, getActiveRuntimeOverride } from "./routing.ts";
 import { getRouteMetadata, type CatalogModel, type GatewaySnapshot } from "./snapshot.ts";
 
@@ -107,25 +107,17 @@ function buildPublicModelView(input: {
   };
 }
 
-export function registerPublicMetadataRoutes(app: Hono, deps: GatewayDeps): void {
-  const { db, config, apiKeyCache, apiKeyUsageTracker, quotaGuard, snapshotStore, router, nowMs } =
-    deps;
-  const onApiKeyAuthenticated = (apiKeyId: string, tsMs: number) => {
-    apiKeyUsageTracker.touch(apiKeyId, tsMs);
-  };
+export function registerPublicMetadataRoutes(app: Hono<GatewayHonoEnv>, deps: GatewayDeps): void {
+  const { db, quotaGuard, snapshotStore, router, nowMs } = deps;
 
   app.get("/v1/models", async (c) => {
     const requestId = crypto.randomUUID();
     try {
-      const apiKey = await authenticateRequest({
-        headers: c.req.raw.headers,
-        requestUrl: c.req.url,
-        keyPepper: config.keyPepper,
-        apiKeyCache,
-        quotaGuard,
+      const { apiKey } = await authenticateAndGuardClient({
+        deps,
+        request: c.req.raw,
+        peerIp: c.env?.peerIp,
         checkRevocationNow: true,
-        onApiKeyAuthenticated,
-        nowMs,
       });
       const snapshot = snapshotStore.get();
       const ratedAtIso = new Date(nowMs()).toISOString();
@@ -151,15 +143,11 @@ export function registerPublicMetadataRoutes(app: Hono, deps: GatewayDeps): void
   app.get("/v1/models/:id{.+}", async (c) => {
     const requestId = crypto.randomUUID();
     try {
-      const apiKey = await authenticateRequest({
-        headers: c.req.raw.headers,
-        requestUrl: c.req.url,
-        keyPepper: config.keyPepper,
-        apiKeyCache,
-        quotaGuard,
+      const { apiKey } = await authenticateAndGuardClient({
+        deps,
+        request: c.req.raw,
+        peerIp: c.env?.peerIp,
         checkRevocationNow: true,
-        onApiKeyAuthenticated,
-        nowMs,
       });
       const pathname = new URL(c.req.url).pathname;
       const rawTail = pathname.startsWith("/v1/models/")
@@ -290,18 +278,14 @@ export function registerPublicMetadataRoutes(app: Hono, deps: GatewayDeps): void
     return promise;
   }
 
-  const handleKeyInfo = async (c: Context) => {
+  const handleKeyInfo = async (c: Context<GatewayHonoEnv>) => {
     const requestId = crypto.randomUUID();
     try {
-      const apiKey = await authenticateRequest({
-        headers: c.req.raw.headers,
-        requestUrl: c.req.url,
-        keyPepper: config.keyPepper,
-        apiKeyCache,
-        quotaGuard,
+      const { apiKey } = await authenticateAndGuardClient({
+        deps,
+        request: c.req.raw,
+        peerIp: c.env?.peerIp,
         checkRevocationNow: true,
-        onApiKeyAuthenticated,
-        nowMs,
       });
       const currentMs = nowMs();
       const windowKey = computeSpendWindowKey(apiKey.spendLimitWindow ?? "LIFETIME", currentMs);
@@ -407,15 +391,11 @@ export function registerPublicMetadataRoutes(app: Hono, deps: GatewayDeps): void
   app.get("/v1/credits", async (c) => {
     const requestId = crypto.randomUUID();
     try {
-      const apiKey = await authenticateRequest({
-        headers: c.req.raw.headers,
-        requestUrl: c.req.url,
-        keyPepper: config.keyPepper,
-        apiKeyCache,
-        quotaGuard,
+      const { apiKey } = await authenticateAndGuardClient({
+        deps,
+        request: c.req.raw,
+        peerIp: c.env?.peerIp,
         checkRevocationNow: true,
-        onApiKeyAuthenticated,
-        nowMs,
       });
       const row = await coalesceInFlight(inflightCredits, apiKey.organizationId, async () => {
         const [loaded] = await db<CreditsRow[]>`
@@ -494,18 +474,14 @@ export function registerPublicMetadataRoutes(app: Hono, deps: GatewayDeps): void
     }
   });
 
-  const handleGeneration = async (c: Context, rawId: string | undefined) => {
+  const handleGeneration = async (c: Context<GatewayHonoEnv>, rawId: string | undefined) => {
     const requestId = crypto.randomUUID();
     try {
-      const apiKey = await authenticateRequest({
-        headers: c.req.raw.headers,
-        requestUrl: c.req.url,
-        keyPepper: config.keyPepper,
-        apiKeyCache,
-        quotaGuard,
+      const { apiKey } = await authenticateAndGuardClient({
+        deps,
+        request: c.req.raw,
+        peerIp: c.env?.peerIp,
         checkRevocationNow: true,
-        onApiKeyAuthenticated,
-        nowMs,
       });
       const lookupId = rawId?.trim() ?? "";
       if (!lookupId || lookupId.length > 256) {

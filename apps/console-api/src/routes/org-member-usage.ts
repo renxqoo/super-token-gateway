@@ -43,7 +43,7 @@ export type OrgMemberUsageReport = {
   readonly from: string;
   readonly to: string;
   readonly currency: SettlementCurrency;
-  readonly budget_summary: OrgBudgetSummary;
+  readonly budget_summary?: OrgBudgetSummary;
   readonly totals: {
     readonly request_count: string;
     readonly error_count: string;
@@ -102,6 +102,7 @@ export async function queryOrgMemberUsage(
     readonly fromIso: string;
     readonly toIso: string;
     readonly filterUserId?: string | null | undefined;
+    readonly includeBudgetSummary?: boolean | undefined;
   },
 ): Promise<OrgMemberUsageReport> {
   const fromMs = Date.parse(input.fromIso);
@@ -113,8 +114,18 @@ export async function queryOrgMemberUsage(
     throw new GatewayError(400, "invalid_date_range", "Usage query range cannot exceed 93 days");
   }
 
-  const [budgetSummary, rows] = await Promise.all([
-    queryOrgBudgetSummary(db, input.organizationId),
+  const includeBudgetSummary = input.includeBudgetSummary ?? true;
+  const [budgetSummary, currencyRow, rows] = await Promise.all([
+    includeBudgetSummary
+      ? queryOrgBudgetSummary(db, input.organizationId)
+      : Promise.resolve(undefined),
+    includeBudgetSummary
+      ? Promise.resolve(undefined)
+      : db<{ settlement_currency: SettlementCurrency }[]>`
+          SELECT settlement_currency
+          FROM public.organizations
+          WHERE id = ${input.organizationId}::uuid
+        `.then((r) => r[0]),
     db<
       {
         user_id: string;
@@ -242,11 +253,14 @@ export async function queryOrgMemberUsage(
     };
   });
 
+  const currency: SettlementCurrency =
+    budgetSummary?.currency ?? currencyRow?.settlement_currency ?? "USD";
+
   return {
     from: input.fromIso,
     to: input.toIso,
-    currency: budgetSummary.currency,
-    budget_summary: budgetSummary,
+    currency,
+    ...(budgetSummary ? { budget_summary: budgetSummary } : {}),
     totals: {
       request_count: totalRequests.toString(),
       error_count: totalErrors.toString(),

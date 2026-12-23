@@ -119,6 +119,16 @@ function formatMailBody(template: MailJobTemplate, payload: Record<string, unkno
     const resetUrl = typeof payload.reset_url === "string" ? payload.reset_url : "";
     const resetToken = typeof payload.reset_token === "string" ? payload.reset_token : "";
     const expiresAt = typeof payload.expires_at === "string" ? payload.expires_at : "";
+    if (payload.purpose === "ACCOUNT_ACTIVATION") {
+      const orgName =
+        typeof payload.organization_name === "string" ? payload.organization_name : "";
+      return [
+        `Your Super Token Gateway account${orgName ? ` (${orgName})` : ""} is ready. Please activate your account and set your password using the link below.`,
+        ...(resetUrl ? [`Activation link: ${resetUrl}`] : []),
+        ...(resetToken ? [`Activation token: ${resetToken}`] : []),
+        ...(expiresAt ? [`Expires at (UTC): ${expiresAt}`] : []),
+      ].join("\n\n");
+    }
     return [
       "You requested a password reset for your Super Token Gateway account.",
       ...(resetUrl ? [`Reset link: ${resetUrl}`] : []),

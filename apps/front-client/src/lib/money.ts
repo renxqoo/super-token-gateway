@@ -177,9 +177,7 @@ export function currencyBadgeLabel(
   catalog?: CurrencyCatalog
 ): string {
   const meta = resolveCurrencyMetadata(currency, catalog)
-  return meta.symbol === meta.code
-    ? meta.code
-    : `${meta.code} (${meta.symbol})`
+  return meta.symbol === meta.code ? meta.code : `${meta.code} (${meta.symbol})`
 }
 
 export function currencySelectLabel(meta: CurrencyMetadata): string {
@@ -343,8 +341,7 @@ export function parseFiatToCents(raw: string, minorDigits = 2): number | null {
   const match = pattern.exec(trimmed)
   if (!match) return null
   const whole = Number(match[1])
-  const frac =
-    digits > 0 ? Number((match[2] ?? '').padEnd(digits, '0')) : 0
+  const frac = digits > 0 ? Number((match[2] ?? '').padEnd(digits, '0')) : 0
   const cents = whole * 10 ** digits + frac
   if (!Number.isSafeInteger(cents) || cents < 1 || cents > 1_000_000_000) {
     return null

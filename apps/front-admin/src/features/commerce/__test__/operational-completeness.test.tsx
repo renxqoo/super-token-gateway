@@ -343,44 +343,91 @@ describe('Admin V10 operational completeness UI flows', () => {
           id: userId,
           email: 'ops-target@example.com',
           email_verified: true,
-          name: 'Target Dev',
+          name: 'Renamed Dev',
+          avatar_url: null,
+          role: 'USER',
+          disabled: false,
+          created_at: '2026-12-01T00:00:00.000Z',
+        },
+      },
+    }))
+    adminServer.on('POST /platform-admins', () => ({
+      status: 201,
+      body: {
+        user: {
+          id: '66000000-0000-4000-8000-000000000099',
+          email: 'new-ops@example.com',
+          email_verified: true,
+          name: 'New Ops',
           avatar_url: null,
           role: 'SUPER_ADMIN',
           disabled: false,
-          created_at: '2026-12-01T00:00:00.000Z',
+          created_at: '2026-12-23T00:00:00.000Z',
         },
       },
     }))
 
     const { screen } = await renderApp('/users')
     await expect.element(screen.getByText('共 2 条')).toBeVisible()
+    expect(adminServer.requestsTo('GET /users')[0]?.params).toMatchObject({
+      role: 'USER',
+    })
 
     await userEvent.click(
       screen.getByRole('button', { name: '编辑用户 ops-target@example.com' })
     )
-    await userEvent.click(screen.getByRole('combobox', { name: '角色' }))
-    await userEvent.click(
-      screen.getByRole('option', { name: /超级管理员（SUPER_ADMIN）/ })
-    )
+    expect(screen.getByRole('combobox', { name: '角色' }).query()).toBeNull()
+    const nameInput = screen.getByLabelText('名称')
+    await userEvent.clear(nameInput)
+    await userEvent.fill(nameInput, 'Renamed Dev')
     await userEvent.click(screen.getByRole('button', { name: '保存' }))
 
-    expect(adminServer.requestsTo(`PATCH /users/${userId}`)).toHaveLength(0)
-    await expect
-      .element(screen.getByText('确认授予超级管理员权限'))
-      .toBeVisible()
-    await userEvent.click(screen.getByRole('button', { name: '确认授予权限' }))
-    expect(adminServer.requestsTo(`PATCH /users/${userId}`)).toHaveLength(1)
+    await vi.waitFor(() =>
+      expect(adminServer.requestsTo(`PATCH /users/${userId}`)).toHaveLength(1)
+    )
     expect(adminServer.requestsTo(`PATCH /users/${userId}`)[0]?.body).toEqual({
-      name: 'Target Dev',
-      role: 'SUPER_ADMIN',
+      name: 'Renamed Dev',
     })
 
     await userEvent.click(screen.getByRole('button', { name: '下一页' }))
     await expect.element(screen.getByText('page-two@example.com')).toBeVisible()
     const userListReqs = adminServer.requestsTo('GET /users')
     expect(userListReqs.at(-1)?.params).toMatchObject({
+      role: 'USER',
       before_created_at: nextCursor.before_created_at,
       before_id: nextCursor.before_id,
+    })
+
+    await userEvent.click(screen.getByRole('tab', { name: '平台管理员' }))
+    await vi.waitFor(() =>
+      expect(
+        adminServer
+          .requestsTo('GET /users')
+          .some((req) => req.params.role === 'SUPER_ADMIN')
+      ).toBe(true)
+    )
+    await userEvent.click(
+      screen.getByRole('button', { name: /新建平台管理员/ })
+    )
+    await userEvent.fill(
+      screen.getByLabelText('管理员邮箱'),
+      'new-ops@example.com'
+    )
+    await userEvent.fill(screen.getByLabelText('姓名'), 'New Ops')
+    await userEvent.fill(
+      screen.getByLabelText('初始密码（至少 8 位）'),
+      'OpsPass123!'
+    )
+    await userEvent.click(
+      screen.getByRole('button', { name: '创建平台管理员' })
+    )
+    await vi.waitFor(() =>
+      expect(adminServer.requestsTo('POST /platform-admins')).toHaveLength(1)
+    )
+    expect(adminServer.requestsTo('POST /platform-admins')[0]?.body).toEqual({
+      email: 'new-ops@example.com',
+      name: 'New Ops',
+      password: 'OpsPass123!',
     })
   })
 })

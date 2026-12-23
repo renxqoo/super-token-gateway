@@ -1,4 +1,5 @@
 import { checkDbReadiness } from "@gateway/db";
+import { clientAddress } from "@gateway/runtime";
 import { Hono } from "hono";
 import {
   createConsoleDeps,
@@ -24,6 +25,7 @@ import { registerAdminObservabilityRoutes } from "./routes/admin-observability.t
 import { registerAdminOnboardingRoutes } from "./routes/admin-onboarding.ts";
 import { registerAdminOpsActionsRoutes } from "./routes/admin-ops-actions.ts";
 import { registerAdminOpsRoutes } from "./routes/admin-ops.ts";
+import { registerAdminOrgRoutes } from "./routes/admin-orgs.ts";
 import { registerAdminPricingRuleRoutes } from "./routes/admin-pricing-rules.ts";
 import { registerAdminPricingRoutes } from "./routes/admin-pricing.ts";
 import { registerAdminQuickstartRoutes } from "./routes/admin-quickstart.ts";
@@ -40,6 +42,15 @@ import {
   registerAdminPlaygroundRoutes,
   registerClientPlaygroundRoutes,
 } from "./routes/client-playground.ts";
+import {
+  registerAdminEnterpriseApplicationRoutes,
+  registerClientEnterpriseApplicationRoutes,
+} from "./routes/enterprise-applications.ts";
+import {
+  createOrgIpAllowlistMiddleware,
+  registerAdminRiskControlRoutes,
+  registerClientRiskControlRoutes,
+} from "./routes/rate-limit-overrides.ts";
 import { createCsrfMiddleware, PAYMENT_WEBHOOK_CSRF_EXEMPT_RE } from "./security.ts";
 
 export type CreateConsoleAppsOptions = CreateConsoleDepsOptions;
@@ -85,6 +96,13 @@ export function createConsoleApps(options: CreateConsoleAppsOptions): ConsoleApp
   clientApp.onError((error, c) => handleConsoleError(c, error));
   clientApp.use("*", async (c, next) => {
     deps.metrics.clientRequests += 1;
+    const resolvedIp = clientAddress(
+      c.env?.peerIp,
+      c.req.header("x-forwarded-for") ?? null,
+      deps.config.trustedProxyCidrs,
+      c.req.header("x-real-ip") ?? null,
+    );
+    if (resolvedIp) c.set("clientIp", resolvedIp);
     await next();
   });
   clientApp.use(
@@ -94,10 +112,15 @@ export function createConsoleApps(options: CreateConsoleAppsOptions): ConsoleApp
       exemptPathPatterns: [PAYMENT_WEBHOOK_CSRF_EXEMPT_RE],
     }),
   );
+  const orgIpGuard = createOrgIpAllowlistMiddleware(deps);
+  clientApp.use("/api/v1/orgs/:orgId", orgIpGuard);
+  clientApp.use("/api/v1/orgs/:orgId/*", orgIpGuard);
   registerHealthEndpoints(clientApp, deps, "client");
   registerClientAuthRoutes(clientApp, deps);
   registerClientCurrencyRoutes(clientApp, deps);
   registerClientOrgRoutes(clientApp, deps);
+  registerClientEnterpriseApplicationRoutes(clientApp, deps);
+  registerClientRiskControlRoutes(clientApp, deps);
   registerClientEnterpriseRoutes(clientApp, deps);
   registerClientAlertRoutes(clientApp, deps);
   registerClientBillingRoutes(clientApp, deps);
@@ -112,6 +135,13 @@ export function createConsoleApps(options: CreateConsoleAppsOptions): ConsoleApp
   adminApp.onError((error, c) => handleConsoleError(c, error));
   adminApp.use("*", async (c, next) => {
     deps.metrics.adminRequests += 1;
+    const resolvedIp = clientAddress(
+      c.env?.peerIp,
+      c.req.header("x-forwarded-for") ?? null,
+      deps.config.trustedProxyCidrs,
+      c.req.header("x-real-ip") ?? null,
+    );
+    if (resolvedIp) c.set("clientIp", resolvedIp);
     await next();
   });
   adminApp.use(
@@ -144,9 +174,12 @@ export function createConsoleApps(options: CreateConsoleAppsOptions): ConsoleApp
   registerAdminAnalyticsRoutes(adminApp, deps);
   registerAdminUsageMonitorRoutes(adminApp, deps);
   registerAdminEnterpriseRoutes(adminApp, deps);
+  registerAdminEnterpriseApplicationRoutes(adminApp, deps);
   registerAdminEnterpriseOpsRoutes(adminApp, deps);
   registerAdminOpsActionsRoutes(adminApp, deps);
   registerAdminOpsRoutes(adminApp, deps);
+  registerAdminOrgRoutes(adminApp, deps);
+  registerAdminRiskControlRoutes(adminApp, deps);
   registerAdminSettingsRoutes(adminApp, deps);
   registerAdminPlaygroundRoutes(adminApp, deps);
   adminApp.notFound((c) =>

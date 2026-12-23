@@ -151,13 +151,14 @@ export function normalizeReserveRequest(
   defGw: string,
   nowMs: number,
 ) {
-  const [apiKeyId, gwId, minBal, memberUserId] = [
+  const [apiKeyId, gwId, minBal, memberUserId, modelId] = [
     req.apiKeyId ?? "",
     req.gwId ?? defGw,
     req.minBalanceAtoms ?? 0n,
     req.memberUserId ?? "",
+    req.modelId ?? "",
   ];
-  for (const s of [req.organizationId, req.requestId, apiKeyId, gwId, memberUserId])
+  for (const s of [req.organizationId, req.requestId, apiKeyId, gwId, memberUserId, modelId])
     assertNoPipe(s, "reserve arg");
   assertNonNegAtoms(req.maxEstAtoms, "maxEstAtoms");
   assertNonNegAtoms(minBal, "minBalanceAtoms");
@@ -178,14 +179,23 @@ export function normalizeReserveRequest(
     requestId: req.requestId,
     apiKeyId,
     memberUserId,
+    modelId,
     gwId,
     maxEst: req.maxEstAtoms,
     minBal,
     ttlMs,
     orgMaxConc: ti(req.orgMaxConcurrency),
     keyMaxConc: ti(req.keyMaxConcurrency),
+    orgRpmLimit: ti(req.orgRpmLimit),
+    orgTpmLimit: req.orgTpmLimit ?? 0n,
     rpmLimit: ti(req.rpmLimit),
     tpmLimit: req.tpmLimit ?? 0n,
+    orgModelMaxConc: ti(req.orgModelMaxConcurrency),
+    orgModelRpmLimit: ti(req.orgModelRpmLimit),
+    orgModelTpmLimit: req.orgModelTpmLimit ?? 0n,
+    keyModelMaxConc: ti(req.keyModelMaxConcurrency),
+    keyModelRpmLimit: ti(req.keyModelRpmLimit),
+    keyModelTpmLimit: req.keyModelTpmLimit ?? 0n,
     estTokens: req.estTokens ?? 0n,
     spendLimit,
     spendWindow,
@@ -231,24 +241,55 @@ export type HydratedMemberAllocation = R<
     expiresAtMs: number;
     revoked: boolean;
   };
+export type RateLimitScope = "org" | "api_key" | "org_model" | "key_model";
+export type RateLimitKind = "rpm" | "tpm" | "concurrency";
+export type RateLimitHeaderState = {
+  readonly limit: number;
+  readonly remaining: number;
+  readonly resetMs: number;
+};
+export type RateLimitInfo = {
+  readonly requests?: U<RateLimitHeaderState>;
+  readonly tokens?: U<RateLimitHeaderState>;
+  readonly retryAfterMs?: U<number>;
+  readonly scope?: U<RateLimitScope>;
+  readonly limitKind?: U<RateLimitKind>;
+  readonly limitValue?: U<number>;
+  readonly singleRequestExceedsLimit?: U<boolean>;
+};
 export type ReserveRejectReason =
   | "KEY_REVOKED"
   | "FROZEN_DEBT"
   | "DUPLICATE_REQUEST"
   | "ORG_CONCURRENCY_LIMIT"
   | "KEY_CONCURRENCY_LIMIT"
+  | "ORG_MODEL_CONCURRENCY_LIMIT"
+  | "KEY_MODEL_CONCURRENCY_LIMIT"
   | "RATE_LIMIT_RPM"
   | "RATE_LIMIT_TPM"
   | "INSUFFICIENT_BALANCE"
   | "KEY_SPEND_LIMIT_EXCEEDED"
   | "MEMBER_ALLOCATION_EXCEEDED";
 export type ReserveRequest = R<"organizationId" | "requestId", string> &
-  PR<"apiKeyId" | "keyHash" | "memberUserId", NU<string>> &
+  PR<"apiKeyId" | "keyHash" | "memberUserId" | "modelId", NU<string>> &
   PR<"gwId" | "windowKey", U<string>> &
   PR<"ttlMs" | "nowMs", U<number>> &
-  PR<"orgMaxConcurrency" | "keyMaxConcurrency" | "rpmLimit", NU<number>> &
+  PR<
+    | "orgMaxConcurrency"
+    | "keyMaxConcurrency"
+    | "orgRpmLimit"
+    | "rpmLimit"
+    | "orgModelMaxConcurrency"
+    | "orgModelRpmLimit"
+    | "keyModelMaxConcurrency"
+    | "keyModelRpmLimit",
+    NU<number>
+  > &
   PR<"minBalanceAtoms" | "estTokens", U<bigint>> &
-  PR<"tpmLimit" | "spendLimitAtoms", NU<bigint>> & {
+  PR<
+    "orgTpmLimit" | "tpmLimit" | "orgModelTpmLimit" | "keyModelTpmLimit" | "spendLimitAtoms",
+    NU<bigint>
+  > & {
     maxEstAtoms: bigint;
     spendLimitWindow?: NU<ApiKeySpendWindow>;
   };
@@ -259,8 +300,20 @@ export type HoldLease = R<"holdAtoms" | "balanceVersion", bigint> &
     memberUserId?: string | null | undefined;
   };
 export type ReserveResult =
-  | { status: "OK"; lease: HoldLease; nowMs: number; configEpoch: number }
-  | { status: "REJECT"; reason: ReserveRejectReason; nowMs: number; configEpoch: number }
+  | {
+      status: "OK";
+      lease: HoldLease;
+      nowMs: number;
+      configEpoch: number;
+      rateLimit?: U<RateLimitInfo>;
+    }
+  | {
+      status: "REJECT";
+      reason: ReserveRejectReason;
+      nowMs: number;
+      configEpoch: number;
+      rateLimit?: U<RateLimitInfo>;
+    }
   | { status: "CACHE_MISS" | "STALE_EXPIRY"; nowMs: number; configEpoch: number }
   | { status: "KEY_CACHE_MISS"; windowKey: SpendWindowKey; nowMs: number; configEpoch: number }
   | { status: "MEMBER_CACHE_MISS"; memberUserId: string; nowMs: number; configEpoch: number };
@@ -270,6 +323,7 @@ export type SyncSettleRequest = R<"organizationId" | "requestId", string> & {
   keySpendWindow?: NU<ApiKeySpendWindow>;
   memberAllocation?: NU<HydratedMemberAllocation>;
   actualCostAtoms?: U<bigint>;
+  actualTokens?: U<bigint>;
 };
 export type SyncSettleResult = R<"released" | "orgUpdated" | "keyUpdated", boolean> & {
   memberUpdated?: boolean | undefined;

@@ -41,7 +41,7 @@ export type OrgMemberUsageReport = {
   from: string
   to: string
   currency: SettlementCurrency
-  budget_summary: OrgBudgetSummary
+  budget_summary?: OrgBudgetSummary
   totals: {
     request_count: string
     error_count: string

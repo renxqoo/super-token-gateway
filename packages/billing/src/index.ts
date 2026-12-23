@@ -14,6 +14,13 @@ export {
 } from "./async-task-refund.ts";
 export { auditBillingConservation } from "./conservation.ts";
 export { switchOrganizationCurrency } from "./currency-switch.ts";
+export {
+  createMemoryEdgeIpGuard,
+  createRedisEdgeIpGuard,
+  type EdgeIpAuthFailureResult,
+  type EdgeIpCheckResult,
+  type EdgeIpGuard,
+} from "./edge-ip-guard.ts";
 export { revokeWalletGrant } from "./grant-revocation.ts";
 export {
   admitWithHydration,
@@ -43,6 +50,14 @@ export {
 } from "./lua-scripts.ts";
 export { createMemoryQuotaGuard, type MemoryQuotaGuardOptions } from "./quota-memory.ts";
 export { createRedisQuotaGuard, type RedisQuotaGuardOptions } from "./quota-redis.ts";
+export {
+  RL_WINDOW_MS,
+  evaluateSlidingWindow,
+  formatRateLimitResetDuration,
+  parseRateLimitPayload,
+  pickTightestHeader,
+  type SlidingWindowEval,
+} from "./rate-limit-math.ts";
 export { drainUsageDailyRollups, refreshUsageDailyRollups } from "./rollups.ts";
 export { createSettlementBatcher, settleChargeBatch } from "./settlement.ts";
 export {
@@ -68,6 +83,10 @@ export {
   type QuotaKeySpendState,
   type QuotaMemberAllocationState,
   type QuotaOrgState,
+  type RateLimitHeaderState,
+  type RateLimitInfo,
+  type RateLimitKind,
+  type RateLimitScope,
   type RefundOrChargebackOrderInput,
   type RefundUsageChargeInput,
   type RenewHoldItem,

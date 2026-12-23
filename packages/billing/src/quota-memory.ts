@@ -1,4 +1,5 @@
 import type { ApiKeySpendWindow } from "@gateway/db";
+import { RL_WINDOW_MS, evaluateSlidingWindow, pickTightestHeader } from "./rate-limit-math.ts";
 import * as B from "./types.ts";
 
 export type MemoryQuotaGuardOptions = {
@@ -12,10 +13,16 @@ type HoldEntry = {
   apiKeyId: string;
   windowKey: string;
   memberUserId: string;
+  modelId: string;
   gwId: string;
   createdAtMs: number;
   expiresAtMs: number;
   trackKeyConc: boolean;
+  trackOmConc: boolean;
+  trackKmConc: boolean;
+  tpmBucket: number;
+  tpmEst: bigint;
+  tpmMask: number;
 };
 type KeyEntry = B.QuotaKeySpendState & { expireAtMs: number };
 type MemberEntry = B.QuotaMemberAllocationState;
@@ -25,6 +32,13 @@ const bumpNum = (m: Map<string, number>, k: string, d: number) => {
   const v = (m.get(k) ?? 0) + d;
   if (v <= 0) m.delete(k);
   else m.set(k, v);
+};
+const adjBig = (m: Map<string, bigint>, k: string, d: bigint) => {
+  if (d === 0n) return;
+  const cur = m.get(k);
+  if (cur === undefined) return;
+  const next = cur + d;
+  m.set(k, next < 0n ? 0n : next);
 };
 
 export function createMemoryQuotaGuard(options?: MemoryQuotaGuardOptions): B.QuotaGuard {
@@ -36,6 +50,8 @@ export function createMemoryQuotaGuard(options?: MemoryQuotaGuardOptions): B.Quo
   const keySpend = new Map<string, KeyEntry>();
   const memberAllocs = new Map<string, MemberEntry>();
   const keyConc = new Map<string, number>();
+  const omConc = new Map<string, number>();
+  const kmConc = new Map<string, number>();
   const gwAlive = new Map<string, number>();
   const revoked = new Map<string, number>();
   const rpm = new Map<string, number>();
@@ -44,7 +60,7 @@ export function createMemoryQuotaGuard(options?: MemoryQuotaGuardOptions): B.Quo
   let reserveOps = 0;
 
   const pruneMaps = (nowMs: number) => {
-    const minBucket = Math.floor(nowMs / 60_000) - 1;
+    const minBucket = Math.floor(nowMs / RL_WINDOW_MS) - 1;
     for (const k of rpm.keys()) {
       if (Number(k.slice(k.lastIndexOf(":") + 1)) < minBucket) rpm.delete(k);
     }
@@ -69,7 +85,7 @@ export function createMemoryQuotaGuard(options?: MemoryQuotaGuardOptions): B.Quo
     }
     return e;
   };
-  const releaseEntry = (orgId: string, h: HoldEntry) => {
+  const releaseEntry = (orgId: string, h: HoldEntry, actualTokens: bigint | null) => {
     const o = orgs.get(orgId);
     if (o) {
       o.reservedAtoms = sub0(o.reservedAtoms, h.holdAtoms);
@@ -81,17 +97,30 @@ export function createMemoryQuotaGuard(options?: MemoryQuotaGuardOptions): B.Quo
       const ks = h.windowKey ? keySpend.get(ksKey(h.apiKeyId, h.windowKey)) : undefined;
       if (ks) ks.reservedAtoms = sub0(ks.reservedAtoms, h.holdAtoms);
     }
+    if (h.trackOmConc && h.modelId) bumpNum(omConc, `${orgId}:${h.modelId}`, -1);
+    if (h.trackKmConc && h.apiKeyId && h.modelId) bumpNum(kmConc, `${h.apiKeyId}:${h.modelId}`, -1);
     if (h.memberUserId) {
       const ma = memberAllocs.get(maKey(orgId, h.memberUserId));
       if (ma) ma.reservedAtoms = sub0(ma.reservedAtoms, h.holdAtoms);
     }
+    if (h.tpmMask > 0 && actualTokens !== null) {
+      const delta = actualTokens - h.tpmEst;
+      if (delta !== 0n) {
+        const b = h.tpmBucket;
+        if ((h.tpmMask & 1) !== 0) adjBig(tpm, `org:${orgId}:${b}`, delta);
+        if ((h.tpmMask & 2) !== 0 && h.apiKeyId) adjBig(tpm, `key:${h.apiKeyId}:${b}`, delta);
+        if ((h.tpmMask & 4) !== 0 && h.modelId) adjBig(tpm, `om:${orgId}:${h.modelId}:${b}`, delta);
+        if ((h.tpmMask & 8) !== 0 && h.apiKeyId && h.modelId)
+          adjBig(tpm, `km:${h.apiKeyId}:${h.modelId}:${b}`, delta);
+      }
+    }
   };
-  const dropHold = (orgId: string, reqId: string) => {
+  const dropHold = (orgId: string, reqId: string, actualTokens: bigint | null) => {
     const m = holdsByOrg.get(orgId);
     const h = m?.get(reqId);
     if (!m || !h) return null;
     m.delete(reqId);
-    releaseEntry(orgId, h);
+    releaseEntry(orgId, h, actualTokens);
     if (m.size === 0) holdsByOrg.delete(orgId);
     return h;
   };
@@ -102,7 +131,7 @@ export function createMemoryQuotaGuard(options?: MemoryQuotaGuardOptions): B.Quo
     for (const [reqId, h] of m) {
       if (h.expiresAtMs > nowMs) continue;
       m.delete(reqId);
-      releaseEntry(orgId, h);
+      releaseEntry(orgId, h, 0n);
       n += 1;
       if (limit > 0 && n >= limit) break;
     }
@@ -180,12 +209,10 @@ export function createMemoryQuotaGuard(options?: MemoryQuotaGuardOptions): B.Quo
       const nowMs = Math.trunc(req.nowMs ?? clock());
       if ((++reserveOps & 255) === 0) pruneMaps(nowMs);
       const n = B.normalizeReserveRequest(req, defTtl, defGw, nowMs);
-      const rej = (reason: B.ReserveRejectReason): B.ReserveResult => ({
-        status: "REJECT",
-        reason,
-        nowMs,
-        configEpoch,
-      });
+      const rej = (reason: B.ReserveRejectReason, rateLimit?: B.RateLimitInfo): B.ReserveResult =>
+        rateLimit
+          ? { status: "REJECT", reason, nowMs, configEpoch, rateLimit }
+          : { status: "REJECT", reason, nowMs, configEpoch };
       if (req.keyHash && isRevokedAt(req.keyHash, nowMs)) return rej("KEY_REVOKED");
       pruneExpired(n.orgId, nowMs, 64);
       const o = orgs.get(n.orgId);
@@ -195,19 +222,160 @@ export function createMemoryQuotaGuard(options?: MemoryQuotaGuardOptions): B.Quo
         return { status: "STALE_EXPIRY", nowMs, configEpoch };
       const orgHolds = holdsByOrg.get(n.orgId);
       if (orgHolds?.has(n.requestId)) return rej("DUPLICATE_REQUEST");
-      if (n.orgMaxConc > 0 && o.inflight + 1 > n.orgMaxConc) return rej("ORG_CONCURRENCY_LIMIT");
-      if (n.apiKeyId && n.keyMaxConc > 0 && (keyConc.get(n.apiKeyId) ?? 0) + 1 > n.keyMaxConc)
-        return rej("KEY_CONCURRENCY_LIMIT");
+      if (n.orgMaxConc > 0 && o.inflight + 1 > n.orgMaxConc) {
+        return rej("ORG_CONCURRENCY_LIMIT", {
+          scope: "org",
+          limitKind: "concurrency",
+          limitValue: n.orgMaxConc,
+          retryAfterMs: 1_000,
+        });
+      }
+      if (n.apiKeyId && n.keyMaxConc > 0 && (keyConc.get(n.apiKeyId) ?? 0) + 1 > n.keyMaxConc) {
+        return rej("KEY_CONCURRENCY_LIMIT", {
+          scope: "api_key",
+          limitKind: "concurrency",
+          limitValue: n.keyMaxConc,
+          retryAfterMs: 1_000,
+        });
+      }
+      const omKey = n.modelId ? `${n.orgId}:${n.modelId}` : "";
+      if (omKey && n.orgModelMaxConc > 0 && (omConc.get(omKey) ?? 0) + 1 > n.orgModelMaxConc) {
+        return rej("ORG_MODEL_CONCURRENCY_LIMIT", {
+          scope: "org_model",
+          limitKind: "concurrency",
+          limitValue: n.orgModelMaxConc,
+          retryAfterMs: 1_000,
+        });
+      }
+      const kmKey = n.apiKeyId && n.modelId ? `${n.apiKeyId}:${n.modelId}` : "";
+      if (kmKey && n.keyModelMaxConc > 0 && (kmConc.get(kmKey) ?? 0) + 1 > n.keyModelMaxConc) {
+        return rej("KEY_MODEL_CONCURRENCY_LIMIT", {
+          scope: "key_model",
+          limitKind: "concurrency",
+          limitValue: n.keyModelMaxConc,
+          retryAfterMs: 1_000,
+        });
+      }
 
-      const b = Math.floor(nowMs / 60_000);
-      const pw = 1 - (nowMs % 60_000) / 60_000;
-      const [ck, pk] = [`${n.apiKeyId}:${b}`, `${n.apiKeyId}:${b - 1}`];
-      const rpmUsed = (rpm.get(pk) ?? 0) * pw + (rpm.get(ck) ?? 0) + 1;
-      if (n.apiKeyId && n.rpmLimit > 0 && rpmUsed > n.rpmLimit) return rej("RATE_LIMIT_RPM");
-      const tpmUsed =
-        Number(tpm.get(pk) ?? 0n) * pw + Number(tpm.get(ck) ?? 0n) + Number(n.estTokens);
-      if (n.apiKeyId && n.tpmLimit > 0n && n.estTokens > 0n && tpmUsed > Number(n.tpmLimit))
-        return rej("RATE_LIMIT_TPM");
+      const b = Math.floor(nowMs / RL_WINDOW_MS);
+      const rpmChecks: readonly { scope: B.RateLimitScope; lim: number; prefix: string }[] = [
+        { scope: "org", lim: n.orgRpmLimit, prefix: `org:${n.orgId}` },
+        { scope: "api_key", lim: n.apiKeyId ? n.rpmLimit : 0, prefix: `key:${n.apiKeyId}` },
+        { scope: "org_model", lim: omKey ? n.orgModelRpmLimit : 0, prefix: `om:${omKey}` },
+        { scope: "key_model", lim: kmKey ? n.keyModelRpmLimit : 0, prefix: `km:${kmKey}` },
+      ];
+      let tightReq: B.RateLimitHeaderState | undefined;
+      let rpmRej: { scope: B.RateLimitScope; lim: number; retryMs: number } | null = null;
+      const activeRpmKeys: string[] = [];
+      for (const c of rpmChecks) {
+        if (c.lim <= 0) continue;
+        const ev = evaluateSlidingWindow(
+          BigInt(rpm.get(`${c.prefix}:${b - 1}`) ?? 0),
+          BigInt(rpm.get(`${c.prefix}:${b}`) ?? 0),
+          1n,
+          BigInt(c.lim),
+          nowMs,
+        );
+        if (!ev.allowed) {
+          if (!rpmRej || ev.retryAfterMs > rpmRej.retryMs) {
+            rpmRej = { scope: c.scope, lim: ev.limit, retryMs: ev.retryAfterMs };
+          }
+        } else {
+          activeRpmKeys.push(`${c.prefix}:${b}`);
+          tightReq = pickTightestHeader(tightReq, {
+            limit: ev.limit,
+            remaining: ev.remaining,
+            resetMs: ev.resetMs,
+          });
+        }
+      }
+      if (rpmRej) {
+        return rej("RATE_LIMIT_RPM", {
+          scope: rpmRej.scope,
+          limitKind: "rpm",
+          limitValue: rpmRej.lim,
+          retryAfterMs: rpmRej.retryMs,
+          requests: { limit: rpmRej.lim, remaining: 0, resetMs: rpmRej.retryMs },
+        });
+      }
+
+      let tightTok: B.RateLimitHeaderState | undefined;
+      const activeTpmKeys: string[] = [];
+      let tpmMask = 0;
+      if (n.estTokens > 0n) {
+        const tpmChecks: readonly {
+          scope: B.RateLimitScope;
+          lim: bigint;
+          prefix: string;
+          bit: number;
+        }[] = [
+          { scope: "org", lim: n.orgTpmLimit, prefix: `org:${n.orgId}`, bit: 1 },
+          {
+            scope: "api_key",
+            lim: n.apiKeyId ? n.tpmLimit : 0n,
+            prefix: `key:${n.apiKeyId}`,
+            bit: 2,
+          },
+          {
+            scope: "org_model",
+            lim: omKey ? n.orgModelTpmLimit : 0n,
+            prefix: `om:${omKey}`,
+            bit: 4,
+          },
+          {
+            scope: "key_model",
+            lim: kmKey ? n.keyModelTpmLimit : 0n,
+            prefix: `km:${kmKey}`,
+            bit: 8,
+          },
+        ];
+        let tpmRej: {
+          scope: B.RateLimitScope;
+          lim: number;
+          retryMs: number;
+          single: boolean;
+        } | null = null;
+        for (const c of tpmChecks) {
+          if (c.lim <= 0n) continue;
+          const ev = evaluateSlidingWindow(
+            tpm.get(`${c.prefix}:${b - 1}`) ?? 0n,
+            tpm.get(`${c.prefix}:${b}`) ?? 0n,
+            n.estTokens,
+            c.lim,
+            nowMs,
+          );
+          if (!ev.allowed) {
+            if (!tpmRej || ev.retryAfterMs > tpmRej.retryMs) {
+              tpmRej = {
+                scope: c.scope,
+                lim: ev.limit,
+                retryMs: ev.retryAfterMs,
+                single: ev.singleExceeds,
+              };
+            }
+          } else {
+            activeTpmKeys.push(`${c.prefix}:${b}`);
+            tpmMask |= c.bit;
+            tightTok = pickTightestHeader(tightTok, {
+              limit: ev.limit,
+              remaining: ev.remaining,
+              resetMs: ev.resetMs,
+            });
+          }
+        }
+        if (tpmRej) {
+          return rej("RATE_LIMIT_TPM", {
+            scope: tpmRej.scope,
+            limitKind: "tpm",
+            limitValue: tpmRej.lim,
+            retryAfterMs: tpmRej.retryMs,
+            ...(tpmRej.single ? { singleRequestExceedsLimit: true } : {}),
+            ...(tightReq ? { requests: tightReq } : {}),
+            tokens: { limit: tpmRej.lim, remaining: 0, resetMs: tpmRej.retryMs },
+          });
+        }
+      }
+
       if (o.availAtoms - o.reservedAtoms < (n.maxEst > n.minBal ? n.maxEst : n.minBal))
         return rej("INSUFFICIENT_BALANCE");
 
@@ -234,33 +402,50 @@ export function createMemoryQuotaGuard(options?: MemoryQuotaGuardOptions): B.Quo
       if (!orgHolds) holdsByOrg.set(n.orgId, holds);
       const boundWin = n.spendLimit !== null ? n.windowKey : "";
       const trackKeyConc = Boolean(n.apiKeyId && n.keyMaxConc > 0);
+      const trackOmConc = Boolean(omKey && n.orgModelMaxConc > 0);
+      const trackKmConc = Boolean(kmKey && n.keyModelMaxConc > 0);
       holds.set(n.requestId, {
         holdAtoms: n.maxEst,
         apiKeyId: n.apiKeyId,
         windowKey: boundWin,
         memberUserId: n.memberUserId,
+        modelId: n.modelId,
         gwId: n.gwId,
         createdAtMs: nowMs,
         expiresAtMs: nowMs + n.ttlMs,
         trackKeyConc,
+        trackOmConc,
+        trackKmConc,
+        tpmBucket: b,
+        tpmEst: tpmMask > 0 ? n.estTokens : 0n,
+        tpmMask,
       });
       o.reservedAtoms += n.maxEst;
       o.inflight += 1;
       o.holdsCount += 1;
       if (trackKeyConc) bumpNum(keyConc, n.apiKeyId, 1);
+      if (trackOmConc) bumpNum(omConc, omKey, 1);
+      if (trackKmConc) bumpNum(kmConc, kmKey, 1);
       if (ke) {
         ke.reservedAtoms += n.maxEst;
         if (n.winExpSec > 0) ke.expireAtMs = n.winExpSec * 1000;
       }
       if (ma) ma.reservedAtoms += n.maxEst;
-      if (n.apiKeyId && n.rpmLimit > 0) bumpNum(rpm, ck, 1);
-      if (n.apiKeyId && n.tpmLimit > 0n && n.estTokens > 0n)
-        tpm.set(ck, (tpm.get(ck) ?? 0n) + n.estTokens);
+      for (const rk of activeRpmKeys) bumpNum(rpm, rk, 1);
+      for (const tk of activeTpmKeys) tpm.set(tk, (tpm.get(tk) ?? 0n) + n.estTokens);
+      const rateLimit: B.RateLimitInfo | undefined =
+        tightReq || tightTok
+          ? {
+              ...(tightReq ? { requests: tightReq } : {}),
+              ...(tightTok ? { tokens: tightTok } : {}),
+            }
+          : undefined;
       return {
         status: "OK",
         nowMs,
         configEpoch,
         lease: n.toLease(boundWin || null, nowMs, configEpoch, o.balanceVersion),
+        ...(rateLimit ? { rateLimit } : {}),
       };
     },
     async topUpHold(
@@ -329,9 +514,10 @@ export function createMemoryQuotaGuard(options?: MemoryQuotaGuardOptions): B.Quo
         return true;
       });
     },
-    releaseHold: async (orgId, reqId) => dropHold(orgId, reqId) !== null,
+    releaseHold: async (orgId, reqId) => dropHold(orgId, reqId, 0n) !== null,
     async syncSettle(req: B.SyncSettleRequest) {
-      const h = req.requestId ? dropHold(req.organizationId, req.requestId) : null;
+      const atok = req.actualTokens !== undefined ? req.actualTokens : null;
+      const h = req.requestId ? dropHold(req.organizationId, req.requestId, atok) : null;
       const orgUpdated = applyOrg(req.orgBalance);
       const apiKeyId = req.keySpend?.apiKeyId || h?.apiKeyId || "";
       const windowKey = req.keySpend?.windowKey || h?.windowKey || "";
@@ -383,7 +569,7 @@ export function createMemoryQuotaGuard(options?: MemoryQuotaGuardOptions): B.Quo
         for (const [reqId, h] of m)
           if (h.gwId && nowMs - h.createdAtMs >= graceMs && (gwAlive.get(h.gwId) ?? 0) <= nowMs) {
             m.delete(reqId);
-            releaseEntry(id, h);
+            releaseEntry(id, h, 0n);
             holdsSwept += 1;
           }
         if (m.size === 0) holdsByOrg.delete(id);

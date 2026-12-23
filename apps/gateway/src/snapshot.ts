@@ -25,6 +25,7 @@ import {
   queryPricingRules,
 } from "./pricing-loader.ts";
 import { getPriceDigest, type ModelPricingMeta } from "./pricing.ts";
+import type { ModelRateLimitOverride } from "./rate-limit-headers.ts";
 import {
   parseBigIntSetting,
   parseFallbackSubsidyPolicy,
@@ -47,6 +48,9 @@ export type CatalogModel = {
   readonly allowedOperations: readonly Operation[];
   readonly contextWindow: number;
   readonly maxOutputTokens: number;
+  readonly defaultRpmLimit?: number | null | undefined;
+  readonly defaultTpmLimit?: bigint | null | undefined;
+  readonly defaultMaxConcurrency?: number | null | undefined;
   readonly enabled: boolean;
 };
 
@@ -111,6 +115,11 @@ export type PlatformSettings = {
   readonly globalMinBalanceCnyAtoms: bigint | null;
   readonly globalMinBalancePointsAtoms: bigint;
   readonly reservationOutputCapTokens: number | null;
+  readonly defaultOrgRpm?: number | null | undefined;
+  readonly defaultOrgTpm?: bigint | null | undefined;
+  readonly gatewayIpAuthFailLimit?: number | undefined;
+  readonly gatewayIpAuthBlockSec?: number | undefined;
+  readonly gatewayIpRpmLimit?: number | undefined;
 };
 
 export type OrgRoutingPreference = {
@@ -131,6 +140,8 @@ export type GatewaySnapshot = {
   readonly channelsById: ReadonlyMap<string, CatalogChannel>;
   readonly routesByModelId: ReadonlyMap<string, readonly CatalogModelRoute[]>;
   readonly routingPrefsByOrgId: ReadonlyMap<string, OrgRoutingPreference>;
+  readonly orgModelRateLimitsByKey?: ReadonlyMap<string, ModelRateLimitOverride> | undefined;
+  readonly keyModelRateLimitsByKey?: ReadonlyMap<string, ModelRateLimitOverride> | undefined;
   readonly pricingPlan: CompiledRatingPlan;
   readonly currencyDecimals: CurrencyDecimalsMap;
   readonly pricingMetaByModelId: ReadonlyMap<string, ModelPricingMeta>;
@@ -193,6 +204,9 @@ type ModelRow = {
   allowed_operations: string[] | null;
   context_window: number;
   max_output_tokens: number;
+  default_rpm_limit: number | null;
+  default_tpm_limit: string | null;
+  default_max_concurrency: number | null;
   enabled: boolean;
 };
 
@@ -265,6 +279,15 @@ type OrgRoutingPrefRow = {
   zdr_only: boolean;
 };
 
+type RateLimitOverrideRow = {
+  scope_type: "ORG" | "API_KEY";
+  scope_id: string;
+  model_id: string;
+  rpm_limit: number | null;
+  tpm_limit: string | null;
+  max_concurrency: number | null;
+};
+
 export async function loadGatewaySnapshot(
   db: SQL,
   keyring: EncryptionKeyring,
@@ -274,7 +297,8 @@ export async function loadGatewaySnapshot(
   const [modelRows, channelRows, keyRows, routeRows, settingRows] = await Promise.all([
     db<ModelRow[]>`
       SELECT id, public_id, display_name, provider_family, capabilities, allowed_operations,
-        context_window, max_output_tokens, enabled
+        context_window, max_output_tokens,
+        default_rpm_limit, default_tpm_limit::text, default_max_concurrency, enabled
       FROM public.models
       WHERE enabled = true
       ORDER BY public_id ASC
@@ -309,7 +333,12 @@ export async function loadGatewaySnapshot(
         'global_min_balance_usd_atoms',
         'global_min_balance_cny_atoms',
         'global_min_balance_points_atoms',
-        'reservation_output_cap_tokens'
+        'reservation_output_cap_tokens',
+        'default_org_rpm',
+        'default_org_tpm',
+        'gateway_ip_auth_fail_limit',
+        'gateway_ip_auth_block_sec',
+        'gateway_ip_rpm_limit'
       )
     `,
   ]);
@@ -337,7 +366,13 @@ export async function loadGatewaySnapshot(
     queryPricingMetadata(db),
   ]);
 
-  const pricingRules = await queryPricingRules(db);
+  const [pricingRules, rateLimitOverrideRows] = await Promise.all([
+    queryPricingRules(db),
+    db<RateLimitOverrideRow[]>`
+      SELECT scope_type, scope_id, model_id, rpm_limit, tpm_limit::text, max_concurrency
+      FROM public.rate_limit_overrides
+    `,
+  ]);
   const pricingTables = { ...pricingMetadata, ...pricingRules };
 
   const settingsMap = new Map<string, unknown>(
@@ -366,6 +401,20 @@ export async function loadGatewaySnapshot(
       64,
       1_000_000,
     ),
+    defaultOrgRpm: parseOptionalBoundedIntSetting(
+      settingsMap.get("default_org_rpm"),
+      1,
+      10_000_000,
+    ),
+    defaultOrgTpm: parseOptionalBigIntSetting(settingsMap.get("default_org_tpm"), 1n),
+    gatewayIpAuthFailLimit:
+      parseOptionalBoundedIntSetting(settingsMap.get("gateway_ip_auth_fail_limit"), 0, 100_000) ??
+      30,
+    gatewayIpAuthBlockSec:
+      parseOptionalBoundedIntSetting(settingsMap.get("gateway_ip_auth_block_sec"), 10, 86_400) ??
+      300,
+    gatewayIpRpmLimit:
+      parseOptionalBoundedIntSetting(settingsMap.get("gateway_ip_rpm_limit"), 0, 1_000_000) ?? 0,
   };
 
   const keysByChannel = new Map<string, CatalogChannelKey[]>();
@@ -465,6 +514,12 @@ export async function loadGatewaySnapshot(
       allowedOperations: parseOperations(row.allowed_operations),
       contextWindow: row.context_window,
       maxOutputTokens: row.max_output_tokens,
+      defaultRpmLimit: row.default_rpm_limit ?? null,
+      defaultTpmLimit:
+        row.default_tpm_limit !== null && row.default_tpm_limit !== undefined
+          ? BigInt(row.default_tpm_limit)
+          : null,
+      defaultMaxConcurrency: row.default_max_concurrency ?? null,
       enabled: row.enabled,
     };
     modelsByPublicId.set(model.publicId, model);
@@ -533,6 +588,19 @@ export async function loadGatewaySnapshot(
     });
   }
 
+  const orgModelRateLimitsByKey = new Map<string, ModelRateLimitOverride>();
+  const keyModelRateLimitsByKey = new Map<string, ModelRateLimitOverride>();
+  for (const row of rateLimitOverrideRows) {
+    const entry: ModelRateLimitOverride = {
+      rpmLimit: row.rpm_limit,
+      tpmLimit: row.tpm_limit !== null ? BigInt(row.tpm_limit) : null,
+      maxConcurrency: row.max_concurrency,
+    };
+    const key = `${row.scope_id}:${row.model_id}`;
+    if (row.scope_type === "ORG") orgModelRateLimitsByKey.set(key, entry);
+    else keyModelRateLimitsByKey.set(key, entry);
+  }
+
   const pricingDigest = computePricingTablesDigest(pricingTables, modelsById);
   const { pricingPlan, currencyDecimals, pricingMetaByModelId } =
     previous && previous.pricingDigest === pricingDigest
@@ -552,6 +620,8 @@ export async function loadGatewaySnapshot(
     channelsById,
     routesByModelId,
     routingPrefsByOrgId,
+    orgModelRateLimitsByKey,
+    keyModelRateLimitsByKey,
     pricingPlan,
     currencyDecimals,
     pricingMetaByModelId,
@@ -595,12 +665,19 @@ export function createSnapshotStore(options: SnapshotStoreOptions): SnapshotStor
       globalMinBalanceCnyAtoms: null,
       globalMinBalancePointsAtoms: 0n,
       reservationOutputCapTokens: null,
+      defaultOrgRpm: null,
+      defaultOrgTpm: null,
+      gatewayIpAuthFailLimit: 30,
+      gatewayIpAuthBlockSec: 300,
+      gatewayIpRpmLimit: 0,
     },
     modelsByPublicId: new Map(),
     modelsById: new Map(),
     channelsById: new Map(),
     routesByModelId: new Map(),
     routingPrefsByOrgId: new Map(),
+    orgModelRateLimitsByKey: new Map(),
+    keyModelRateLimitsByKey: new Map(),
     pricingPlan: compileRatingPlan({ rateCards: [] }),
     currencyDecimals: { ...DEFAULT_CURRENCY_DECIMALS },
     pricingMetaByModelId: new Map(),

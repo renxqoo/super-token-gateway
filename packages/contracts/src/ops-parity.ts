@@ -511,6 +511,7 @@ export const usageMonitorRuleCodeSchema = z.enum([
   "ERROR_BURST",
   "HIGH_REJECT_RATE",
   "KEY_ABUSE",
+  "IP_BLOCK_BURST",
 ]);
 export const usageMonitorSeveritySchema = z.enum(["INFO", "WARN", "CRITICAL"]);
 export const usageMonitorStatusSchema = z.enum(["OPEN", "ACKNOWLEDGED", "RESOLVED"]);
@@ -540,6 +541,7 @@ export const usageMonitorFindingsQuerySchema = z
     status: usageMonitorStatusSchema.optional(),
     rule_code: usageMonitorRuleCodeSchema.optional(),
     severity: usageMonitorSeveritySchema.optional(),
+    include_internal: z.enum(["true", "false"]).optional(),
     limit: z.coerce.number().int().min(1).max(200).default(50),
     before_created_at: z.iso.datetime({ offset: true }).optional(),
     before_id: z.uuid().optional(),

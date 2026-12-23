@@ -19,16 +19,16 @@ export function AppSidebar() {
     queryFn: () => quickstartApi.getStatus(),
     retry: false,
   })
-  const hideQuickstart = statusQuery.data?.initialized === true
+  const showQuickstart = statusQuery.data?.initialized === false
   const visibleGroups = useMemo(
     () =>
-      hideQuickstart
-        ? navGroups.map((group) => ({
+      showQuickstart
+        ? navGroups
+        : navGroups.map((group) => ({
             ...group,
             items: group.items.filter((item) => item.url !== '/quickstart'),
-          }))
-        : navGroups,
-    [hideQuickstart]
+          })),
+    [showQuickstart]
   )
 
   return (

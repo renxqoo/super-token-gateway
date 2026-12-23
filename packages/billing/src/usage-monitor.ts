@@ -13,6 +13,7 @@ export type UsageMonitorJobOptions = {
   readonly spendSpikeMinAtoms?: bigint | undefined;
   readonly highRejectRateBps?: number | undefined;
   readonly highRejectMinRequests?: number | undefined;
+  readonly ipBlockBurstThreshold?: number | undefined;
 };
 
 export type UsageMonitorJobSummary = {
@@ -22,6 +23,7 @@ export type UsageMonitorJobSummary = {
   readonly errorBurstFindings: number;
   readonly spendSpikeFindings: number;
   readonly highRejectRateFindings: number;
+  readonly ipBlockBurstFindings: number;
 };
 
 type SettingRow = {
@@ -35,6 +37,7 @@ type WindowStatsRow = {
   total_count: string;
   burst_error_count: string;
   reject_error_count: string;
+  ip_block_count?: string | undefined;
   minute_spend_atoms: string;
   baseline_24h_atoms: string;
 };
@@ -137,7 +140,8 @@ export async function runUsageMonitorEvaluation(
       'usage_monitor_spend_spike_multiplier',
       'usage_monitor_spend_spike_min_atoms',
       'usage_monitor_high_reject_rate_bps',
-      'usage_monitor_high_reject_min_requests'
+      'usage_monitor_high_reject_min_requests',
+      'usage_monitor_ip_block_burst_threshold'
     )
   `;
   const settingsMap = new Map(settingRows.map((row) => [row.key, row.value]));
@@ -160,6 +164,10 @@ export async function runUsageMonitorEvaluation(
     options?.highRejectMinRequests ??
       readNumSetting(settingsMap.get("usage_monitor_high_reject_min_requests"), 20, 1),
   );
+  const ipBlockBurstThreshold = Math.trunc(
+    options?.ipBlockBurstThreshold ??
+      readNumSetting(settingsMap.get("usage_monitor_ip_block_burst_threshold"), 10, 1),
+  );
 
   const windowRows = await db.begin("isolation level read committed read only", async (tx) => {
     await tx`SET LOCAL enable_nestloop = off`;
@@ -171,7 +179,8 @@ export async function runUsageMonitorEvaluation(
           l.organization_id,
           l.api_key_id,
           (l.http_status >= 500 OR l.http_status = 402) AS is_burst_err,
-          (l.http_status >= 400) AS is_reject_err
+          (l.http_status >= 400) AS is_reject_err,
+          (l.http_status = 403 AND l.error_code = 'ip_not_allowed') AS is_ip_block
         FROM public.inference_request_logs l
         WHERE l.organization_id IS NOT NULL
           AND l.started_at >= ${windowStartIso}::timestamptz
@@ -183,7 +192,8 @@ export async function runUsageMonitorEvaluation(
           api_key_id,
           count(*)::bigint AS total_count,
           count(*) FILTER (WHERE is_burst_err)::bigint AS burst_error_count,
-          count(*) FILTER (WHERE is_reject_err)::bigint AS reject_error_count
+          count(*) FILTER (WHERE is_reject_err)::bigint AS reject_error_count,
+          count(*) FILTER (WHERE is_ip_block)::bigint AS ip_block_count
         FROM req_logs
         GROUP BY organization_id, api_key_id
       ),
@@ -214,6 +224,7 @@ export async function runUsageMonitorEvaluation(
           (coalesce(la.total_count, 0) + coalesce(ca.total_count, 0))::bigint AS total_count,
           (coalesce(la.burst_error_count, 0) + coalesce(ca.err_count, 0))::bigint AS burst_error_count,
           (coalesce(la.reject_error_count, 0) + coalesce(ca.err_count, 0))::bigint AS reject_error_count,
+          coalesce(la.ip_block_count, 0)::bigint AS ip_block_count,
           coalesce(ca.minute_spend_atoms, 0)::bigint AS minute_spend_atoms
         FROM charge_agg ca
         FULL OUTER JOIN log_agg la
@@ -242,6 +253,7 @@ export async function runUsageMonitorEvaluation(
         m.total_count::text,
         m.burst_error_count::text,
         m.reject_error_count::text,
+        m.ip_block_count::text,
         m.minute_spend_atoms::text,
         (
           coalesce(b.yesterday_weighted_atoms, 0)
@@ -261,12 +273,14 @@ export async function runUsageMonitorEvaluation(
   let errorBurstFindings = 0;
   let highRejectRateFindings = 0;
   let spendSpikeFindings = 0;
+  let ipBlockBurstFindings = 0;
   const multScaled = BigInt(Math.round(spendSpikeMultiplier * 1_000));
 
   for (const row of windowRows) {
     const totalCount = Number(row.total_count);
     const burstCount = Number(row.burst_error_count);
     const rejectCount = Number(row.reject_error_count);
+    const ipBlockCount = Number(row.ip_block_count ?? "0");
 
     if (burstCount >= errorBurstThreshold) {
       const severity: UsageMonitorSeverity =
@@ -337,18 +351,40 @@ export async function runUsageMonitorEvaluation(
           baseline_avg_per_minute_atoms: avgPerMin.toString(),
           multiplier_observed: ratio,
           multiplier_threshold: spendSpikeMultiplier,
+          min_spend_threshold_atoms: spendSpikeMinAtoms.toString(),
         },
       });
       if (created) spendSpikeFindings += 1;
+    }
+
+    if (ipBlockCount >= ipBlockBurstThreshold) {
+      const severity: UsageMonitorSeverity =
+        ipBlockCount >= ipBlockBurstThreshold * 2 ? "CRITICAL" : "WARN";
+      const created = await recordFindingIfNew(db, {
+        organizationId: row.organization_id,
+        apiKeyId: row.api_key_id,
+        ruleCode: "IP_BLOCK_BURST",
+        severity,
+        windowStartIso,
+        windowEndIso,
+        metrics: {
+          ip_block_count: ipBlockCount,
+          total_count: totalCount,
+          threshold: ipBlockBurstThreshold,
+        },
+      });
+      if (created) ipBlockBurstFindings += 1;
     }
   }
 
   return {
     windowStart: windowStartIso,
     windowEnd: windowEndIso,
-    findingsCreated: errorBurstFindings + spendSpikeFindings + highRejectRateFindings,
+    findingsCreated:
+      errorBurstFindings + spendSpikeFindings + highRejectRateFindings + ipBlockBurstFindings,
     errorBurstFindings,
     spendSpikeFindings,
     highRejectRateFindings,
+    ipBlockBurstFindings,
   };
 }

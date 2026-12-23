@@ -1,4 +1,5 @@
 import type { BillingLuaScriptName } from "./lua-scripts.ts";
+import { parseRateLimitPayload } from "./rate-limit-math.ts";
 import * as B from "./types.ts";
 
 export type NormalizedReserve = ReturnType<typeof B.normalizeReserveRequest>;
@@ -39,12 +40,18 @@ export function parseReserveReply(reply: unknown, n: NormalizedReserve): B.Reser
   const [nowMs, configEpoch] = [B.toNum(reply[2], "nowMs"), B.toNum(reply[3], "ep")];
   if (st === "OK") {
     const lease = n.toLease(det || null, nowMs, configEpoch, B.toBigInt(reply[4] ?? "0", "v"));
-    return { status: "OK", nowMs, configEpoch, lease };
+    const rateLimit = parseRateLimitPayload(reply[5], false);
+    return rateLimit
+      ? { status: "OK", nowMs, configEpoch, lease, rateLimit }
+      : { status: "OK", nowMs, configEpoch, lease };
   }
   if (st === "CACHE_MISS" || st === "STALE_EXPIRY") return { status: st, nowMs, configEpoch };
   if (st === "KEY_CACHE_MISS") return { status: st, windowKey: det, nowMs, configEpoch };
   if (st === "MEMBER_CACHE_MISS") return { status: st, memberUserId: det, nowMs, configEpoch };
-  return { status: "REJECT", reason: det as B.ReserveRejectReason, nowMs, configEpoch };
+  const rateLimit = parseRateLimitPayload(reply[5], true);
+  return rateLimit
+    ? { status: "REJECT", reason: det as B.ReserveRejectReason, nowMs, configEpoch, rateLimit }
+    : { status: "REJECT", reason: det as B.ReserveRejectReason, nowMs, configEpoch };
 }
 
 export function validateSyncSettleRequest(req: B.SyncSettleRequest): void {
@@ -78,7 +85,8 @@ export function buildSingleSyncArgs(prefix: string, req: B.SyncSettleRequest): s
         `${B.resolveWindowExpireSec(ks.windowKey, req.keySpendWindow)}`,
       ]
     : ["", "", "0", "-1", "0"];
-  const mArgs = ma ? [ma.userId, ...memberAllocationArgs(ma)] : [];
+  const mArgs = ma ? [ma.userId, ...memberAllocationArgs(ma)] : ["", "0", "0", "-1", "0", "0"];
+  const atokArg = req.actualTokens !== undefined ? `${req.actualTokens}` : "-1";
   return [
     prefix,
     req.organizationId,
@@ -86,6 +94,7 @@ export function buildSingleSyncArgs(prefix: string, req: B.SyncSettleRequest): s
     ...orgBalanceArgs(req.orgBalance),
     ...ka,
     ...mArgs,
+    atokArg,
   ];
 }
 
@@ -153,6 +162,11 @@ export function prepareOrgSyncSettlePayload(
     ...orgBalanceArgs(bestOrg),
     `${entries.length}`,
     ...entries.map((e, i) => (escrowedPositions?.has(i) ? "" : e.req.requestId)),
+    ...entries.map((e, i) =>
+      escrowedPositions?.has(i) || e.req.actualTokens === undefined
+        ? "-1"
+        : `${e.req.actualTokens}`,
+    ),
     `${keyList.length}`,
   ];
   for (const [, { ks, expSec }] of keyList) {
@@ -319,6 +333,15 @@ export function buildReserveBatchArgs(
       n.spendWindow ?? "",
       n.memberUserId,
       req.keyHash ? `${prefix}:key:revoked:${req.keyHash}` : "",
+      n.modelId,
+      `${n.orgRpmLimit}`,
+      `${n.orgTpmLimit}`,
+      `${n.orgModelMaxConc}`,
+      `${n.orgModelRpmLimit}`,
+      `${n.orgModelTpmLimit}`,
+      `${n.keyModelMaxConc}`,
+      `${n.keyModelRpmLimit}`,
+      `${n.keyModelTpmLimit}`,
     );
   }
   return args;

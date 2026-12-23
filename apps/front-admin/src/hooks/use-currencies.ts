@@ -1,10 +1,12 @@
 import { useMemo } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { currenciesApi } from '@/api'
+import { currenciesApi, opsApi } from '@/api'
+import { type SettlementCurrency } from '@gateway/kernel'
 import { type CurrencyView } from '@/api/currencies'
 import {
   buildDecimalsMap,
   DEFAULT_CURRENCIES,
+  resolveSettlementCurrency,
   syncCurrencyRegistry,
   type CurrencyMeta,
   type CurrencyRegistry,
@@ -71,4 +73,19 @@ export function useCurrencies(options?: { enabled?: boolean }) {
     decimalsMap,
     getCurrency: (code: string) => registry[code.trim().toUpperCase()],
   }
+}
+
+export function usePlatformDefaultCurrency(
+  fallback: SettlementCurrency = 'USD'
+): SettlementCurrency {
+  const settingsQuery = useQuery({
+    queryKey: ['admin-settings'],
+    queryFn: () => opsApi.getSettings(),
+    staleTime: 60_000,
+    retry: false,
+  })
+  const raw = settingsQuery.data?.settings?.default_settlement_currency
+  return typeof raw === 'string' && raw.trim().length > 0
+    ? resolveSettlementCurrency(raw)
+    : resolveSettlementCurrency(fallback)
 }

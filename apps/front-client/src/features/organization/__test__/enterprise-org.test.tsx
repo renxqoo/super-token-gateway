@@ -420,7 +420,7 @@ describe('enterprise org allocations, billing profile, audit logs, and key bindi
 
     const { screen: personalScreen } = await renderApp('/organization')
     await expect
-      .element(personalScreen.getByText('当前为个人工作空间'))
+      .element(personalScreen.getByText('当前为个人账户'))
       .toBeVisible()
     expect(
       personalScreen.getByRole('tab', { name: '成员配额' }).query()

@@ -9,10 +9,12 @@ import {
   type CurrencyMetadata,
 } from '@/lib/money'
 
-const fallbackCurrencies: CurrencyView[] = BUILTIN_CURRENCY_LIST.map((item) => ({
-  ...item,
-  created_at: '',
-}))
+const fallbackCurrencies: CurrencyView[] = BUILTIN_CURRENCY_LIST.map(
+  (item) => ({
+    ...item,
+    created_at: '',
+  })
+)
 
 export function useCurrencies() {
   const setCurrencies = useCurrencyStore((state) => state.setCurrencies)

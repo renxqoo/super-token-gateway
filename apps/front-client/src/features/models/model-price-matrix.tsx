@@ -202,6 +202,11 @@ function RateCardBlock({
               匹配当前组织币种
             </Badge>
           )}
+          {spec.formula && (
+            <Badge variant='secondary' className='text-[10px]'>
+              {spec.formula.mode === 'cost_plus' ? '成本加成公式' : '公式计价'}
+            </Badge>
+          )}
         </div>
         <div className='flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground'>
           <span>{basisLabels[card.basis]}</span>
@@ -209,6 +214,55 @@ function RateCardBlock({
           <span className='font-mono'>v{card.version}</span>
         </div>
       </div>
+
+      {spec.formula && (
+        <div className='space-y-2 rounded-md bg-muted/30 p-2.5 text-xs'>
+          {(spec.formula.display_summary?.prompt ||
+            spec.formula.display_summary?.completion ||
+            spec.formula.display_summary?.unit_label) && (
+            <div className='space-y-1 border-b pb-2'>
+              {spec.formula.display_summary.prompt && (
+                <div className='flex items-baseline justify-between gap-2'>
+                  <span className='text-muted-foreground'>参考输入单价</span>
+                  <span className='font-mono font-medium'>
+                    {spec.formula.display_summary.prompt}
+                  </span>
+                </div>
+              )}
+              {spec.formula.display_summary.completion && (
+                <div className='flex items-baseline justify-between gap-2'>
+                  <span className='text-muted-foreground'>参考输出单价</span>
+                  <span className='font-mono font-medium'>
+                    {spec.formula.display_summary.completion}
+                  </span>
+                </div>
+              )}
+              {spec.formula.display_summary.unit_label && (
+                <div className='flex items-baseline justify-between gap-2'>
+                  <span className='text-muted-foreground'>计费说明</span>
+                  <span className='font-medium'>
+                    {spec.formula.display_summary.unit_label}
+                  </span>
+                </div>
+              )}
+            </div>
+          )}
+          {spec.formula.mode === 'cost_plus' ? (
+            <p className='text-muted-foreground'>
+              按上游实时成本与平台加成规则动态核算，最终费用以实际结算账单为准。
+            </p>
+          ) : (
+            <div className='space-y-1'>
+              <div className='text-[11px] font-medium text-muted-foreground'>
+                精确有理数计费公式（{card.currency}）
+              </div>
+              <pre className='overflow-x-auto rounded border bg-background/80 p-2 font-mono text-[11px] leading-relaxed break-all whitespace-pre-wrap'>
+                {spec.formula.expr}
+              </pre>
+            </div>
+          )}
+        </div>
+      )}
 
       {(baseRateEntries.length > 0 || spec.reasoning_rate) && (
         <div className='space-y-1.5 rounded-md bg-muted/30 p-2.5'>

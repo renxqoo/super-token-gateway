@@ -64,7 +64,8 @@ const portalCurrencies = [
 
 function seedWorkspace(
   currency = 'USD',
-  kind: 'PERSONAL' | 'TEAM' = 'PERSONAL'
+  kind: 'PERSONAL' | 'TEAM' = 'PERSONAL',
+  onboardingMode: 'APPROVAL' | 'AUTO' | 'ADMIN_ONLY' = 'APPROVAL'
 ) {
   useAuthStore.getState().setSession(testSession)
   useWorkspaceStore.getState().setOrg(orgId)
@@ -73,6 +74,7 @@ function seedWorkspace(
   }))
   clientServer.on('GET /orgs', () => ({
     body: {
+      enterprise_onboarding_mode: onboardingMode,
       items: [
         {
           id: orgId,
@@ -406,7 +408,48 @@ describe('front-client v6 core portal flows', () => {
   })
 
   it('switches zero-tx org settlement currency, surfaces 409 currency_locked, creates dynamic-currency org, and invites a member', async () => {
-    seedWorkspace('USD', 'TEAM')
+    seedWorkspace('USD', 'TEAM', 'AUTO')
+    clientServer.on('GET /enterprise-applications', () => ({
+      body: { enterprise_onboarding_mode: 'AUTO', items: [] },
+    }))
+    clientServer.on('POST /enterprise-applications', () => ({
+      status: 201,
+      body: {
+        application: {
+          id: '85000000-0000-4000-8000-000000000002',
+          applicant_user_id: testSession.user.id,
+          company_name: 'Team Points',
+          slug: 'team-points',
+          settlement_currency: 'POINTS',
+          legal_name: null,
+          tax_id: null,
+          billing_email: null,
+          contact_name: null,
+          contact_phone: null,
+          expected_monthly_spend_note: null,
+          status: 'APPROVED',
+          created_organization_id: '20000000-0000-4000-8000-000000000002',
+          reviewed_by_user_id: null,
+          reviewed_at: null,
+          review_note: null,
+          created_at: '2026-12-20T00:00:00.000Z',
+          updated_at: '2026-12-20T00:00:00.000Z',
+        },
+        organization: {
+          id: '20000000-0000-4000-8000-000000000002',
+          name: 'Team Points',
+          slug: 'team-points',
+          kind: 'TEAM',
+          settlement_currency: 'POINTS',
+          referral_code: 'REF-TEAM',
+          referred_by_org_id: null,
+          min_balance_atoms: '0',
+          max_concurrency: 20,
+          disabled: false,
+          created_at: '2026-12-20T00:00:00.000Z',
+        },
+      },
+    }))
     let activeCurrency = 'USD'
     let lockCurrency = false
     clientServer.on(`GET /orgs/${orgId}`, () => ({
@@ -480,24 +523,6 @@ describe('front-client v6 core portal flows', () => {
     clientServer.on(`GET /orgs/${orgId}/invitations`, () => ({
       body: { items: [] },
     }))
-    clientServer.on('POST /orgs', () => ({
-      status: 201,
-      body: {
-        organization: {
-          id: '20000000-0000-4000-8000-000000000002',
-          name: 'Team Points',
-          slug: 'team-points',
-          kind: 'TEAM',
-          settlement_currency: 'POINTS',
-          referral_code: 'REF-TEAM',
-          referred_by_org_id: null,
-          min_balance_atoms: '0',
-          max_concurrency: 20,
-          disabled: false,
-          created_at: '2026-12-20T00:00:00.000Z',
-        },
-      },
-    }))
     clientServer.on(`POST /orgs/${orgId}/invitations`, () => ({
       status: 201,
       body: {
@@ -570,18 +595,24 @@ describe('front-client v6 core portal flows', () => {
       .toBeVisible()
 
     const main = screen.getByRole('main')
-    await userEvent.click(main.getByRole('button', { name: '新建团队组织' }))
-    const dialog = screen.getByRole('dialog', { name: '创建新组织' })
-    await userEvent.fill(dialog.getByLabelText('组织名称'), 'Team Points')
-    await userEvent.click(dialog.getByRole('combobox', { name: '结算币种' }))
+    await userEvent.click(main.getByRole('button', { name: '开通企业账户' }))
+    const dialog = screen.getByRole('dialog', { name: '开通企业账户' })
+    await userEvent.fill(dialog.getByLabelText('企业名称'), 'Team Points')
+    await userEvent.click(
+      dialog.getByRole('combobox', { name: '企业结算币种' })
+    )
     await userEvent.click(screen.getByRole('option', { name: 'POINTS (积分)' }))
-    await userEvent.click(dialog.getByRole('button', { name: '创建组织' }))
+    await userEvent.click(dialog.getByRole('button', { name: '立即开通企业' }))
 
     await vi.waitFor(() =>
-      expect(clientServer.requestsTo('POST /orgs')).toHaveLength(1)
+      expect(
+        clientServer.requestsTo('POST /enterprise-applications')
+      ).toHaveLength(1)
     )
-    expect(clientServer.requestsTo('POST /orgs')[0]?.body).toEqual({
-      name: 'Team Points',
+    expect(
+      clientServer.requestsTo('POST /enterprise-applications')[0]?.body
+    ).toEqual({
+      company_name: 'Team Points',
       settlement_currency: 'POINTS',
     })
   })

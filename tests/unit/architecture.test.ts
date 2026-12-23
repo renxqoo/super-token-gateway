@@ -203,7 +203,7 @@ test("database schema baseline has a checksummed single-owner manifest for every
   const manifest = (await Bun.file(`${root}migrations/manifest.json`).json()) as {
     migrations: { version: number; files: { path: string; checksum: string }[] }[];
   };
-  expect(manifest.migrations.length).toBe(5);
+  expect(manifest.migrations.length).toBe(7);
   const reachable = new Set<string>();
   for (const entry of manifest.migrations.flatMap((m) => m.files)) {
     expect(reachable.has(entry.path)).toBe(false);

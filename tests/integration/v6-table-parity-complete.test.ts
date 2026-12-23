@@ -168,6 +168,12 @@ beforeAll(async () => {
   });
   const adminCookie = extractCookie(bootRes, "stg_admin_session");
   await expectJson(bootRes, 201);
+  await expectJson(
+    await sendHttp(adminOrigin, "PATCH", "/admin/v1/settings", adminCookie, {
+      enterprise_onboarding_mode: "AUTO",
+    }),
+    200,
+  );
   await gateway.deps.snapshotStore.reload();
 
   const regOwner = await sendHttp(clientOrigin, "POST", "/api/v1/auth/register", undefined, {

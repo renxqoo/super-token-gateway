@@ -34,6 +34,7 @@ import {
   subscriptions,
 } from "./commerce.ts";
 import { currencies, fxRateVersions } from "./currencies.ts";
+import { enterpriseApplications } from "./enterprise-applications.ts";
 import {
   apiKeys,
   enterpriseMemberAllocations,
@@ -48,6 +49,7 @@ import {
 } from "./identity.ts";
 import { alertDeliveries, alertRules, mailJobs, usageMonitorFindings } from "./monitoring.ts";
 import { orgPricingOverrides, priceVersions, pricingModifiers } from "./pricing.ts";
+import { rateLimitOverrides } from "./risk-control.ts";
 
 export const userTables = {
   users,
@@ -59,6 +61,7 @@ export const userTables = {
   orgBillingProfiles,
   orgRoutingPreferences,
   apiKeys,
+  enterpriseApplications,
   enterpriseMemberAllocations,
   currencies,
   fxRateVersions,
@@ -95,6 +98,7 @@ export const userTables = {
   alertDeliveries,
   usageMonitorFindings,
   mailJobs,
+  rateLimitOverrides,
 } as const;
 
 export const dbSchema = {
@@ -119,6 +123,7 @@ export {
   orgBillingProfiles,
   orgRoutingPreferences,
   apiKeys,
+  enterpriseApplications,
   enterpriseMemberAllocations,
   currencies,
   fxRateVersions,
@@ -155,6 +160,7 @@ export {
   alertDeliveries,
   usageMonitorFindings,
   mailJobs,
+  rateLimitOverrides,
 };
 
 export type {
@@ -171,6 +177,8 @@ export type {
   ChannelRoutingPolicy,
   ChannelSoftBudgetWindow,
   CurrencyKind,
+  EnterpriseApplicationStatus,
+  EnterpriseOnboardingMode,
   FallbackSubsidyPolicy,
   FiatCurrency,
   InferenceLogAttempt,
@@ -196,6 +204,7 @@ export type {
   PriceSide,
   PricingSnapshotSummary,
   PricingSource,
+  RateLimitOverrideScope,
   ReferralTriggerType,
   SessionAudience,
   SubscriptionStatus,

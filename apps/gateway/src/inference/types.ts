@@ -1,5 +1,11 @@
 import type { AttrValue, Operation, Usage } from "@gateway/ai/values";
-import type { HoldLease, QuotaGuard, SettlementBatcher } from "@gateway/billing";
+import type {
+  EdgeIpGuard,
+  HoldLease,
+  QuotaGuard,
+  RateLimitInfo,
+  SettlementBatcher,
+} from "@gateway/billing";
 import type { InferenceLogAttempt } from "@gateway/db";
 import type { CompiledSnapshot, SnapshotReservationMeasurement } from "@gateway/kernel";
 import type { ModerationWebhookClient, PiiGuard } from "@gateway/providers";
@@ -23,6 +29,7 @@ export type GatewayTransport = ReturnType<typeof createTransport>;
 export type GatewayDeps = {
   readonly db: SQL;
   readonly quotaGuard: QuotaGuard;
+  readonly edgeIpGuard?: EdgeIpGuard | undefined;
   readonly settlementBatcher: SettlementBatcher;
   readonly snapshotStore: SnapshotStore;
   readonly apiKeyCache: ApiKeyCache;
@@ -71,6 +78,7 @@ export type AdmittedRequest = {
   readonly customerSnapshotsByRouteKey?: ReadonlyMap<string, CompiledSnapshot | null> | undefined;
   readonly requestCustomMetrics?: Record<string, string> | undefined;
   readonly admittedModelIds: ReadonlySet<string>;
+  readonly rateLimit?: RateLimitInfo | undefined;
   readonly stopRenew: () => void;
 };
 

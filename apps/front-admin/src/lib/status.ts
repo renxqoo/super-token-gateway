@@ -16,8 +16,14 @@ const statuses = {
     USER: { label: '普通用户', tone: 'neutral' },
   },
   orgKind: {
-    PERSONAL: { label: '个人空间', tone: 'neutral' },
-    TEAM: { label: '团队组织', tone: 'info' },
+    PERSONAL: { label: '个人客户', tone: 'neutral' },
+    TEAM: { label: '企业客户', tone: 'info' },
+  },
+  enterpriseApplicationStatus: {
+    PENDING: { label: '待审核', tone: 'warning' },
+    APPROVED: { label: '已通过', tone: 'success' },
+    REJECTED: { label: '已驳回', tone: 'danger' },
+    CANCELLED: { label: '已撤回', tone: 'neutral' },
   },
   currency: {
     USD: { label: 'USD', tone: 'info' },
@@ -153,6 +159,7 @@ const statuses = {
     ERROR_BURST: { label: '高频报错', tone: 'danger' },
     HIGH_REJECT_RATE: { label: '高拒绝率', tone: 'warning' },
     KEY_ABUSE: { label: '密钥滥用', tone: 'danger' },
+    IP_BLOCK_BURST: { label: 'IP 白名单拦截突增', tone: 'danger' },
   },
 } satisfies Record<string, Record<string, StatusMeta>>
 

@@ -19,6 +19,7 @@ export type NavItem = {
   title: string
   url: LinkProps['to']
   icon: ComponentType<{ className?: string }>
+  adminOnly?: boolean
 }
 
 export type NavGroup = {
@@ -42,20 +43,25 @@ export const clientNavGroups: NavGroup[] = [
       { title: 'API Keys', url: '/keys', icon: KeyRound },
       { title: '用量与明细', url: '/usage', icon: Activity },
       { title: '请求日志与任务', url: '/logs', icon: FileSearch },
-      { title: '账单与充值', url: '/billing', icon: CreditCard },
+      {
+        title: '账单与充值',
+        url: '/billing',
+        icon: CreditCard,
+        adminOnly: true,
+      },
     ],
   },
   {
     title: '路由与风控',
     items: [
       { title: '路由偏好', url: '/preferences', icon: SlidersHorizontal },
-      { title: '告警中心', url: '/alerts', icon: Bell },
+      { title: '告警中心', url: '/alerts', icon: Bell, adminOnly: true },
     ],
   },
   {
-    title: '组织与账号',
+    title: '账户与账号',
     items: [
-      { title: '组织与团队', url: '/organization', icon: Building2 },
+      { title: '账户与团队', url: '/organization', icon: Building2 },
       { title: '账号与安全', url: '/account', icon: ShieldCheck },
     ],
   },

@@ -214,6 +214,15 @@ export function createRedisQuotaGuard(
       n.explicitWindowKey ? n.winExpSec : 0,
       n.spendWindow ?? "",
       n.memberUserId,
+      n.modelId,
+      n.orgRpmLimit,
+      n.orgTpmLimit,
+      n.orgModelMaxConc,
+      n.orgModelRpmLimit,
+      n.orgModelTpmLimit,
+      n.keyModelMaxConc,
+      n.keyModelRpmLimit,
+      n.keyModelTpmLimit,
     ].map(String);
     const parsed = parseReserveReply(await admitCh.runLua("RESERVE", keys, args), n);
     escrow?.noteDirectReserveResult(req, parsed);

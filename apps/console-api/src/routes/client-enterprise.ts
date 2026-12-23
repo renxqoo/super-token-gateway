@@ -185,6 +185,7 @@ export function registerClientEnterpriseRoutes(app: Hono<ConsoleEnv>, deps: Cons
       fromIso,
       toIso,
       filterUserId: membership.role === "MEMBER" ? auth.user.id : null,
+      includeBudgetSummary: membership.role !== "MEMBER",
     });
     return c.json(report);
   });
@@ -412,7 +413,7 @@ export function registerClientEnterpriseRoutes(app: Hono<ConsoleEnv>, deps: Cons
   app.get("/api/v1/orgs/:orgId/billing-profile", requireClient, async (c) => {
     const auth = c.get("auth")!;
     const orgId = requireUuid(c.req.param("orgId"), "orgId");
-    await requireOrgMember(deps.db, orgId, auth.user.id);
+    await requireOrgMember(deps.db, orgId, auth.user.id, ["OWNER", "ADMIN"]);
     const [row] = await deps.db<OrgBillingProfileView[]>`
       SELECT
         organization_id,

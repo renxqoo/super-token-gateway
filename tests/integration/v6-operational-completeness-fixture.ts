@@ -228,6 +228,12 @@ export async function startV10Fixture(): Promise<V10Fixture> {
   });
   await expectJson(loginRes, 200);
   const adminCookie = extractCookie(loginRes, "stg_admin_session");
+  await expectJson(
+    await sendHttp(adminOrigin, "PATCH", "/admin/v1/settings", adminCookie, {
+      enterprise_onboarding_mode: "AUTO",
+    }),
+    200,
+  );
   await gateway.deps.snapshotStore.reload();
 
   return {

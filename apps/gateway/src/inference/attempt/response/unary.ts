@@ -21,6 +21,7 @@ import { fastUuidV7 } from "@gateway/db";
 import { formatAtomsToDecimal } from "@gateway/kernel";
 import { extractUpstreamAsyncTaskId, normalizeInitialAsyncTaskStatus } from "@gateway/providers";
 import { formatPublicAsyncTask, persistVideoAsyncTask } from "../../../async-tasks-store.ts";
+import { buildRateLimitResponseHeaders } from "../../../rate-limit-headers.ts";
 import type { DispatchCandidate } from "../../../routing.ts";
 import type { RequestAccounting } from "../../accounting.ts";
 import type { AttemptResult, GatewayDeps, RequestContext } from "../../types.ts";
@@ -256,6 +257,7 @@ export async function handleUnaryResponse(input: HandleUnaryInput): Promise<Atte
         decimalsMap: ctx.snapshot.currencyDecimals,
       }),
       "x-gateway-cost-currency": apiKey.orgSettlementCurrency,
+      ...buildRateLimitResponseHeaders(ctx.admitted.rateLimit, false),
     };
     return {
       kind: "response",
@@ -530,6 +532,7 @@ export async function handleUnaryResponse(input: HandleUnaryInput): Promise<Atte
       decimalsMap: ctx.snapshot.currencyDecimals,
     }),
     "x-gateway-cost-currency": apiKey.orgSettlementCurrency,
+    ...buildRateLimitResponseHeaders(ctx.admitted.rateLimit, false),
   };
 
   if (blockedMessage) {

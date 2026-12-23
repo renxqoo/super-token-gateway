@@ -106,22 +106,23 @@ local ok, hmk, hek, aok = KEYS[1], KEYS[2], KEYS[3], KEYS[4]
 local p, oid = ARGV[1], ARGV[2]
 local av, ov, oa, frz, nexp = ARGV[3], tonumber(ARGV[4]), tonumber(ARGV[5]), ARGV[6], ARGV[7]
 local req_n = tonumber(ARGV[8])
-local rel_flags, non_idx, non_ids = {}, {}, {}
+local rel_flags, non_idx, non_ids, non_atoks = {}, {}, {}, {}
 for i = 1, req_n do
   rel_flags[i] = 0
   local rid = ARGV[8 + i]
-  if rid ~= '' then non_idx[#non_idx + 1] = i; non_ids[#non_ids + 1] = rid end
+  local atok = tonumber(ARGV[8 + req_n + i] or '-1')
+  if rid ~= '' then non_idx[#non_idx + 1] = i; non_ids[#non_ids + 1] = rid; non_atoks[#non_atoks + 1] = atok end
 end
 if #non_ids > 0 then
   local metas = hmget_chunks(hmk, non_ids)
   call_chunks('ZREM', hek, non_ids, 1000)
-  local seen, del_ids, del_metas = {}, {}, {}
+  local seen, del_ids, del_metas, del_atoks = {}, {}, {}, {}
   for i = 1, #non_ids do
     local rid, m = non_ids[i], metas[i]
-    if m ~= false and not seen[rid] then seen[rid] = true; del_ids[#del_ids + 1] = rid; del_metas[#del_metas + 1] = m; rel_flags[non_idx[i]] = 1 end
+    if m ~= false and not seen[rid] then seen[rid] = true; del_ids[#del_ids + 1] = rid; del_metas[#del_metas + 1] = m; del_atoks[#del_atoks + 1] = non_atoks[i]; rel_flags[non_idx[i]] = 1 end
   end
   if #del_ids > 0 then
-    call_chunks('HDEL', hmk, del_ids, 1000); rel_many(p, ok, oid, del_metas)
+    call_chunks('HDEL', hmk, del_ids, 1000); rel_many(p, ok, oid, del_metas, del_atoks)
     if redis.call('HLEN', hmk) == 0 then redis.call('SREM', aok, oid) end
   end
 end
@@ -134,7 +135,7 @@ else
   local cv, ca = tonumber(p_ov), tonumber(p_oa)
   if ov > cv or (ov == cv and oa > ca) then redis.call('HSET', ok, 'avail_atoms', av, 'balance_version', fmt(ov), 'hydrated_as_of_ms', fmt(oa), 'frozen_debt', frz, 'next_expiry_ms', nexp) end
 end
-local pos = 8 + req_n + 1
+local pos = 8 + req_n * 2 + 1
 local key_n = tonumber(ARGV[pos] or '0'); pos = pos + 1
 local prev_kv = {}
 for i = 1, key_n do

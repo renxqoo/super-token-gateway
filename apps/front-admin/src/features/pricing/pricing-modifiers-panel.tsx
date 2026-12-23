@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { type ModifierKind, type ModifierLayer } from '@gateway/kernel'
 import { catalogApi, channelsApi, opsApi, pricingApi } from '@/api'
+import { type ModifierKind, type ModifierLayer } from '@gateway/kernel'
 import { Pencil, Plus, Trash2 } from 'lucide-react'
 import { toast } from 'sonner'
 import {
@@ -9,10 +9,7 @@ import {
   type PricingModifierView,
 } from '@/api/pricing'
 import { describeError } from '@/lib/api-error'
-import {
-  formatRationalDisplay,
-  formatTimeWindowsSummary,
-} from '@/lib/pricing'
+import { formatRationalDisplay, formatTimeWindowsSummary } from '@/lib/pricing'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import {
@@ -93,7 +90,9 @@ export function PricingModifiersPanel() {
       pricingApi.updateModifier(id, { enabled }),
     onSuccess: () => {
       toast.success('调价规则状态已更新')
-      void queryClient.invalidateQueries({ queryKey: ['admin-pricing-modifiers'] })
+      void queryClient.invalidateQueries({
+        queryKey: ['admin-pricing-modifiers'],
+      })
     },
     onError: (err) => toast.error(describeError(err).message),
   })
@@ -102,7 +101,9 @@ export function PricingModifiersPanel() {
     mutationFn: (id: string) => pricingApi.deleteModifier(id),
     onSuccess: () => {
       toast.success('调价规则已删除')
-      void queryClient.invalidateQueries({ queryKey: ['admin-pricing-modifiers'] })
+      void queryClient.invalidateQueries({
+        queryKey: ['admin-pricing-modifiers'],
+      })
       setDeleting(null)
     },
     onError: (err) => {
@@ -164,7 +165,8 @@ export function PricingModifiersPanel() {
         {({ items }) =>
           items.length === 0 ? (
             <div className='rounded-lg border border-dashed p-8 text-center text-sm text-muted-foreground'>
-              暂无峰谷或调价规则，点击「新建调价规则」可一键应用 DeepSeek 闲时五折、夜间八折或 Batch 折扣模板。
+              暂无峰谷或调价规则，点击「新建调价规则」可一键应用 DeepSeek
+              闲时五折、夜间八折或 Batch 折扣模板。
             </div>
           ) : (
             <div className='overflow-x-auto rounded-md border'>
@@ -211,7 +213,10 @@ export function PricingModifiersPanel() {
                               domain='modifierLayer'
                               value={item.layer}
                             />
-                            <Badge variant='outline' className='font-mono text-[10px]'>
+                            <Badge
+                              variant='outline'
+                              className='font-mono text-[10px]'
+                            >
                               {item.stacking}
                             </Badge>
                           </div>

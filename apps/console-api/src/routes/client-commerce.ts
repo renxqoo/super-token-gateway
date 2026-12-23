@@ -128,7 +128,7 @@ export function registerClientCommerceRoutes(app: Hono<ConsoleEnv>, deps: Consol
   app.get("/api/v1/orgs/:orgId/subscription", requireClient, async (c) => {
     const auth = c.get("auth")!;
     const orgId = requireUuid(c.req.param("orgId"), "orgId");
-    await requireOrgMember(deps.db, orgId, auth.user.id);
+    await requireOrgMember(deps.db, orgId, auth.user.id, ["OWNER", "ADMIN"]);
     const [row] = await deps.db<(SubscriptionView & { plan_code: string; plan_name: string })[]>`
       SELECT
         s.id,
@@ -337,7 +337,7 @@ export function registerClientCommerceRoutes(app: Hono<ConsoleEnv>, deps: Consol
   app.get("/api/v1/orgs/:orgId/referrals", requireClient, async (c) => {
     const auth = c.get("auth")!;
     const orgId = requireUuid(c.req.param("orgId"), "orgId");
-    await requireOrgMember(deps.db, orgId, auth.user.id);
+    await requireOrgMember(deps.db, orgId, auth.user.id, ["OWNER", "ADMIN"]);
     const query = parseQuery(c, referralsQuerySchema);
 
     const [orgRow] = await deps.db<

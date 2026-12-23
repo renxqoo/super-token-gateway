@@ -2,12 +2,15 @@ import { useQuery } from '@tanstack/react-query'
 import { useNavigate } from '@tanstack/react-router'
 import { type ColumnDef } from '@tanstack/react-table'
 import { billingApi } from '@/api'
+import { Lock } from 'lucide-react'
 import { type WalletGrant } from '@/api/billing'
 import { formatDateTime } from '@/lib/datetime'
 import { currencyBadgeLabel } from '@/lib/money'
 import { useCurrencies } from '@/hooks/use-currencies'
 import { useWorkspace } from '@/hooks/use-workspace'
+import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Amount } from '@/components/display/amount'
 import { CopyableText } from '@/components/display/copyable-text'
@@ -52,7 +55,7 @@ function BillingContent({ activeTab }: { activeTab: BillingTab }) {
   const walletQuery = useQuery({
     queryKey: ['client-wallet', orgId],
     queryFn: () => billingApi.getWallet(orgId!),
-    enabled: Boolean(orgId),
+    enabled: Boolean(orgId) && !workspace.isTeamMember,
   })
 
   const grantCols: ColumnDef<WalletGrant>[] = [
@@ -113,6 +116,32 @@ function BillingContent({ activeTab }: { activeTab: BillingTab }) {
     (activeTab === 'invoices' || activeTab === 'transactions')
       ? 'topup'
       : activeTab
+
+  if (workspace.isTeamMember) {
+    return (
+      <PageLayout
+        title='账单与商业化'
+        description='企业钱包、充值订单、订阅套餐、发票与资金流水仅限企业所有者或管理员访问。'
+      >
+        <Alert>
+          <Lock className='size-4' />
+          <AlertTitle>无权查看企业财务信息</AlertTitle>
+          <AlertDescription className='mt-2 flex flex-wrap items-center justify-between gap-2 text-xs'>
+            <span>
+              你当前是该企业的普通成员，可在总览或组织页面查看个人获分配的企业子配额，或切换至你的个人账户管理个人余额与充值。
+            </span>
+            <Button
+              size='sm'
+              variant='outline'
+              onClick={() => void navigate({ to: '/' })}
+            >
+              返回总览
+            </Button>
+          </AlertDescription>
+        </Alert>
+      </PageLayout>
+    )
+  }
 
   return (
     <PageLayout

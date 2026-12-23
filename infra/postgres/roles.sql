@@ -43,6 +43,7 @@ GRANT SELECT ON
   public.channel_keys,
   public.models,
   public.model_routes,
+  public.rate_limit_overrides,
   public.pricing_catalog,
   public.wallets,
   public.wallet_grants,
@@ -113,10 +114,12 @@ GRANT SELECT, INSERT, UPDATE ON
 GRANT SELECT, INSERT, UPDATE, DELETE ON
   public.org_members,
   public.org_invitations,
+  public.enterprise_applications,
   public.channels,
   public.channel_keys,
   public.models,
-  public.model_routes
+  public.model_routes,
+  public.rate_limit_overrides
   TO stg_console;
 GRANT SELECT, UPDATE (refunded_atoms) ON public.usage_charges TO stg_console;
 

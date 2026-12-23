@@ -32,6 +32,7 @@ export type AuthMeResponse = {
   session: ClientSessionInfo
   has_password?: boolean
   oauth_accounts: OAuthAccountSummary[]
+  request_ip?: string | null
 }
 
 export type AuthSessionRecord = {
@@ -56,6 +57,7 @@ export type UpdateProfileResponse = {
   session: ClientSessionInfo
   password_updated: boolean
   revoked_other_sessions: number
+  request_ip?: string | null
 }
 
 export function toClientSession(

@@ -261,6 +261,8 @@ export function AdminPlaygroundPage() {
                 <Input
                   id='pg-apikey'
                   type={showKey ? 'text' : 'password'}
+                  autoComplete='new-password'
+                  spellCheck={false}
                   value={apiKey}
                   placeholder='sk_live_...'
                   onChange={(event) => setApiKey(event.target.value)}

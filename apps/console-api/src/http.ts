@@ -13,6 +13,16 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 export const TS_ISO_FMT = 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"';
 export const TS_ISO_US_FMT = 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"';
 
+export class DetailedGatewayError extends GatewayError {
+  readonly details: Record<string, unknown>;
+
+  constructor(status: number, code: string, message: string, details: Record<string, unknown>) {
+    super(status, code, message);
+    this.name = "DetailedGatewayError";
+    this.details = details;
+  }
+}
+
 export class RateLimitExceededError extends GatewayError {
   readonly retryAfterSec: number;
 
@@ -78,6 +88,9 @@ export function handleConsoleError(c: Context, error: unknown): Response {
     return errorJson(c, error.status, error.code, error.message, {
       retry_after_sec: error.retryAfterSec,
     });
+  }
+  if (error instanceof DetailedGatewayError) {
+    return errorJson(c, error.status, error.code, error.message, error.details);
   }
   if (error instanceof GatewayError) {
     return errorJson(c, error.status, error.code, error.message);
@@ -184,10 +197,6 @@ export function requireUuid(value: string, label: string): string {
 }
 
 export function getClientIp(c: Context<ConsoleEnv>): string | null {
-  const forwarded = c.req.header("x-forwarded-for")?.split(",")[0]?.trim();
-  if (forwarded) return forwarded.slice(0, 128);
-  const realIp = c.req.header("x-real-ip")?.trim();
-  if (realIp) return realIp.slice(0, 128);
   const peer = c.get("clientIp")?.trim();
   return peer ? peer.slice(0, 128) : null;
 }

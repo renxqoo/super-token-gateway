@@ -5,6 +5,9 @@ export type GatewayMetrics = {
   decrementActiveStreams(): void;
   recordFailover(reason: string): void;
   recordSettlementBatch(succeeded: boolean): void;
+  recordIpAllowlistBlocked(scope: "org" | "api_key"): void;
+  recordEdgeIpBlocked(reason: "auth_fail" | "ip_rpm"): void;
+  recordRateLimitRejected(scope: string, kind: string): void;
   incrementRequestLogDropped(count?: number): void;
   getRequestLogDropped(): number;
   renderPrometheus(): string;
@@ -55,6 +58,9 @@ function escapeLabel(value: string): string {
 export function createGatewayMetrics(): GatewayMetrics {
   const requests = new Map<string, number>();
   const failovers = new Map<string, number>();
+  const ipAllowlistBlocked = new Map<string, number>();
+  const edgeIpBlocked = new Map<string, number>();
+  const rateLimitRejected = new Map<string, number>();
   const requestDuration = createHistogram();
   const ttft = createHistogram();
   let activeStreams = 0;
@@ -84,6 +90,16 @@ export function createGatewayMetrics(): GatewayMetrics {
       settlementBatches += 1;
       if (!succeeded) settlementErrors += 1;
     },
+    recordIpAllowlistBlocked(scope) {
+      ipAllowlistBlocked.set(scope, (ipAllowlistBlocked.get(scope) ?? 0) + 1);
+    },
+    recordEdgeIpBlocked(reason) {
+      edgeIpBlocked.set(reason, (edgeIpBlocked.get(reason) ?? 0) + 1);
+    },
+    recordRateLimitRejected(scope, kind) {
+      const key = `${scope}\0${kind}`;
+      rateLimitRejected.set(key, (rateLimitRejected.get(key) ?? 0) + 1);
+    },
     incrementRequestLogDropped(count = 1) {
       if (count > 0) requestLogDropped += count;
     },
@@ -109,6 +125,22 @@ export function createGatewayMetrics(): GatewayMetrics {
       lines.push(`stg_gateway_settlement_batches_total ${settlementBatches}`);
       lines.push(`stg_gateway_settlement_errors_total ${settlementErrors}`);
       lines.push(`stg_gateway_request_log_dropped_total ${requestLogDropped}`);
+      for (const [scope, count] of ipAllowlistBlocked) {
+        lines.push(
+          `stg_gateway_ip_allowlist_blocked_total{scope="${escapeLabel(scope)}"} ${count}`,
+        );
+      }
+      for (const [reason, count] of edgeIpBlocked) {
+        lines.push(`stg_gateway_edge_ip_blocked_total{reason="${escapeLabel(reason)}"} ${count}`);
+      }
+      for (const [key, count] of rateLimitRejected) {
+        const sep = key.indexOf("\0");
+        const scope = escapeLabel(key.slice(0, sep));
+        const kind = escapeLabel(key.slice(sep + 1));
+        lines.push(
+          `stg_gateway_rate_limit_rejected_total{scope="${scope}",kind="${kind}"} ${count}`,
+        );
+      }
       return `${lines.join("\n")}\n`;
     },
   };

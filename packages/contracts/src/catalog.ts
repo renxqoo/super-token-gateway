@@ -1,3 +1,8 @@
+import {
+  modelDefaultMaxConcurrencySchema,
+  modelDefaultRpmLimitSchema,
+  modelDefaultTpmLimitSchema,
+} from "./risk-control.ts";
 import { operations } from "@gateway/ai/values";
 import { z } from "zod";
 import { atomsSchema, currencySchema, settlementCurrencySchema } from "./billing.ts";
@@ -165,6 +170,9 @@ export const createModelInputSchema = z
     allowed_operations: z.array(z.enum(operations)).max(32).default([]),
     context_window: z.number().int().min(1).max(100_000_000).default(128_000),
     max_output_tokens: z.number().int().min(1).max(10_000_000).default(8_192),
+    default_rpm_limit: modelDefaultRpmLimitSchema.optional(),
+    default_tpm_limit: modelDefaultTpmLimitSchema.optional(),
+    default_max_concurrency: modelDefaultMaxConcurrencySchema.optional(),
     enabled: z.boolean().default(true),
   })
   .strict();
@@ -179,6 +187,9 @@ export const updateModelInputSchema = z
     allowed_operations: z.array(z.enum(operations)).max(32).optional(),
     context_window: z.number().int().min(1).max(100_000_000).optional(),
     max_output_tokens: z.number().int().min(1).max(10_000_000).optional(),
+    default_rpm_limit: modelDefaultRpmLimitSchema.optional(),
+    default_tpm_limit: modelDefaultTpmLimitSchema.optional(),
+    default_max_concurrency: modelDefaultMaxConcurrencySchema.optional(),
     enabled: z.boolean().optional(),
   })
   .strict();
@@ -193,6 +204,9 @@ export const modelSchema = z
     allowed_operations: z.array(z.string()).optional(),
     context_window: z.number().int().min(1),
     max_output_tokens: z.number().int().min(1),
+    default_rpm_limit: z.number().int().min(1).nullable().optional(),
+    default_tpm_limit: z.number().int().min(1).nullable().optional(),
+    default_max_concurrency: z.number().int().min(1).nullable().optional(),
     enabled: z.boolean(),
     created_at: z.iso.datetime({ offset: true }),
   })

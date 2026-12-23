@@ -5,7 +5,7 @@ import type {
   StripeAdapterConfig,
   WechatAdapterConfig,
 } from "@gateway/payments";
-import { parseEncryptionKeyring, type EncryptionKeyring } from "@gateway/runtime";
+import { parseEncryptionKeyring, validateCidr, type EncryptionKeyring } from "@gateway/runtime";
 
 export type GitHubOAuthConfig = {
   readonly clientId: string;
@@ -58,6 +58,7 @@ export type ConsoleConfig = {
   readonly allowPrivateUpstream: boolean;
   readonly allowPrivateAlertWebhooks: boolean;
   readonly privateUpstreamCidrs: readonly string[];
+  readonly trustedProxyCidrs: readonly string[];
   readonly alertSigningSecret: string;
   readonly adminBootstrapToken?: string | undefined;
   readonly oauth: ConsoleOAuthConfig;
@@ -260,6 +261,9 @@ export function loadConsoleConfig(
     false,
   );
   const privateUpstreamCidrs = parseCsvList(env.PRIVATE_UPSTREAM_CIDRS);
+  const trustedProxyCidrs = parseCsvList(env.TRUSTED_PROXY_CIDRS).map((entry) =>
+    validateCidr(entry),
+  );
   const alertSigningSecret =
     env.ALERT_SIGNING_SECRET?.trim() ||
     createHmac("sha256", keyPepper).update("alert-signing-v1").digest("hex");
@@ -309,6 +313,7 @@ export function loadConsoleConfig(
     allowPrivateUpstream,
     allowPrivateAlertWebhooks,
     privateUpstreamCidrs,
+    trustedProxyCidrs,
     alertSigningSecret,
     adminBootstrapToken: env.ADMIN_BOOTSTRAP_TOKEN?.trim() || undefined,
     oauth: loadOAuthConfig(env),

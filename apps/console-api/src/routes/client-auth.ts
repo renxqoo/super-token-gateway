@@ -268,6 +268,7 @@ export function registerClientAuthRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDep
       session: auth.session,
       has_password: Boolean(userPwd?.has_password),
       oauth_accounts: oauthAccounts,
+      request_ip: getClientIp(c),
     });
   });
 

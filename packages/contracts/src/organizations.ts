@@ -1,6 +1,11 @@
 import { z } from "zod";
 import { normalizedEmailSchema } from "./auth.ts";
 import { atomsSchema, settlementCurrencySchema, signedAtomsSchema } from "./billing.ts";
+import {
+  ipCidrListSchema,
+  orgOptionalRpmLimitSchema,
+  orgOptionalTpmLimitSchema,
+} from "./risk-control.ts";
 
 export const organizationKindSchema = z.enum(["PERSONAL", "TEAM"]);
 export const orgMemberRoleSchema = z.enum(["OWNER", "ADMIN", "MEMBER"]);
@@ -31,6 +36,10 @@ export const updateOrganizationInputSchema = z
     customer_group_id: z.string().trim().min(1).max(64).nullable().optional(),
     min_balance_atoms: signedAtomsSchema.optional(),
     max_concurrency: z.number().int().min(1).max(100_000).optional(),
+    allowed_ip_cidrs: ipCidrListSchema.optional(),
+    enforce_ip_allowlist_on_console: z.boolean().optional(),
+    rpm_limit: orgOptionalRpmLimitSchema.optional(),
+    tpm_limit: orgOptionalTpmLimitSchema.optional(),
     disabled: z.boolean().optional(),
   })
   .strict();
@@ -41,17 +50,37 @@ export const adminCreateOrganizationInputSchema = z
   .object({
     name: z.string().trim().min(1).max(120),
     slug: organizationSlugSchema.optional(),
+    kind: organizationKindSchema.default("TEAM"),
     settlement_currency: settlementCurrencySchema,
     owner_user_id: z.uuid().optional(),
     owner_email: normalizedEmailSchema.optional(),
+    owner_name: z.string().trim().min(1).max(120).optional(),
+    owner_password: z.string().min(8).max(128).optional(),
+    send_activation_email: z.boolean().optional(),
     customer_group_id: z.string().trim().min(1).max(64).nullable().optional(),
     min_balance_atoms: signedAtomsSchema.optional(),
     max_concurrency: z.number().int().min(1).max(100_000).optional(),
+    allowed_ip_cidrs: ipCidrListSchema.optional(),
+    enforce_ip_allowlist_on_console: z.boolean().optional(),
+    rpm_limit: orgOptionalRpmLimitSchema.optional(),
+    tpm_limit: orgOptionalTpmLimitSchema.optional(),
   })
   .strict()
   .refine((v) => v.owner_user_id !== undefined || v.owner_email !== undefined, {
     message: "Either owner_user_id or owner_email is required",
-  });
+  })
+  .refine((v) => !(v.owner_password !== undefined && v.send_activation_email === true), {
+    message: "owner_password and send_activation_email cannot both be set",
+  })
+  .refine(
+    (v) =>
+      (v.owner_password === undefined && v.send_activation_email !== true) ||
+      (v.owner_email !== undefined && v.owner_user_id === undefined),
+    {
+      message:
+        "Creating a new owner account requires owner_email and cannot be combined with owner_user_id",
+    },
+  );
 
 export type AdminCreateOrganizationInput = z.infer<typeof adminCreateOrganizationInputSchema>;
 
@@ -69,6 +98,16 @@ export const organizationSchema = z
     referred_by_org_slug: z.string().max(64).nullable().optional(),
     min_balance_atoms: signedAtomsSchema,
     max_concurrency: z.number().int().min(1),
+    allowed_ip_cidrs: ipCidrListSchema.optional(),
+    enforce_ip_allowlist_on_console: z.boolean().optional(),
+    rpm_limit: orgOptionalRpmLimitSchema.optional(),
+    tpm_limit: orgOptionalTpmLimitSchema.optional(),
+    effective_rpm_limit: z.number().int().min(0).nullable().optional(),
+    effective_tpm_limit: z.number().int().min(0).nullable().optional(),
+    is_internal: z.boolean().optional(),
+    owner_user_id: z.uuid().nullable().optional(),
+    owner_email: normalizedEmailSchema.nullable().optional(),
+    owner_name: z.string().max(120).nullable().optional(),
     disabled: z.boolean(),
     created_at: z.iso.datetime({ offset: true }),
   })
@@ -153,6 +192,7 @@ export const createApiKeyInputSchema = z
     name: z.string().trim().min(1).max(120),
     member_user_id: z.uuid().nullable().optional(),
     allowed_models: allowedModelsSchema.nullable().optional(),
+    allowed_ip_cidrs: ipCidrListSchema.optional(),
     tags: apiKeyTagsSchema.optional(),
     rpm_limit: z.number().int().min(1).max(1_000_000).nullable().optional(),
     tpm_limit: z.number().int().min(1).max(9_007_199_254_740_991).nullable().optional(),
@@ -183,6 +223,7 @@ export const updateApiKeyInputSchema = z
     name: z.string().trim().min(1).max(120).optional(),
     member_user_id: z.uuid().nullable().optional(),
     allowed_models: allowedModelsSchema.nullable().optional(),
+    allowed_ip_cidrs: ipCidrListSchema.optional(),
     tags: apiKeyTagsSchema.optional(),
     rpm_limit: z.number().int().min(1).max(1_000_000).nullable().optional(),
     tpm_limit: z.number().int().min(1).max(9_007_199_254_740_991).nullable().optional(),
@@ -219,6 +260,7 @@ export const apiKeySchema = z
     name: z.string().min(1).max(120),
     key_prefix: z.string().min(1).max(32),
     allowed_models: z.array(z.string()).nullable(),
+    allowed_ip_cidrs: ipCidrListSchema.optional(),
     tags: z.array(z.string().max(64)),
     rpm_limit: z.number().int().min(1).nullable(),
     tpm_limit: z.number().int().min(1).nullable(),

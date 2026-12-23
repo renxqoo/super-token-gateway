@@ -103,6 +103,15 @@ export function ModelFormDialog({
   const [maxOutputTokens, setMaxOutputTokens] = useState(
     String(model?.max_output_tokens ?? 8_192)
   )
+  const [defaultRpm, setDefaultRpm] = useState(
+    model?.default_rpm_limit ? String(model.default_rpm_limit) : ''
+  )
+  const [defaultTpm, setDefaultTpm] = useState(
+    model?.default_tpm_limit ? String(model.default_tpm_limit) : ''
+  )
+  const [defaultConc, setDefaultConc] = useState(
+    model?.default_max_concurrency ? String(model.default_max_concurrency) : ''
+  )
   const [enabled, setEnabled] = useState(model?.enabled ?? true)
   const [error, setError] = useState<string | null>(null)
 
@@ -119,6 +128,21 @@ export function ModelFormDialog({
       if (!Number.isInteger(maxOut) || maxOut < 1) {
         throw new Error('最大输出 Token 须为正整数')
       }
+      const parseOptLimit = (raw: string, label: string, max: number) => {
+        if (!raw.trim()) return null
+        const n = Number(raw.trim())
+        if (!Number.isInteger(n) || n < 1 || n > max) {
+          throw new Error(`${label} 须为 1–${max} 整数或留空`)
+        }
+        return n
+      }
+      const defRpm = parseOptLimit(defaultRpm, '单租户默认 RPM', 1_000_000)
+      const defTpm = parseOptLimit(
+        defaultTpm,
+        '单租户默认 TPM',
+        9_007_199_254_740_991
+      )
+      const defConc = parseOptLimit(defaultConc, '单租户默认并发', 100_000)
       const capabilities = capabilitiesText
         .split(',')
         .map((item) => item.trim())
@@ -131,6 +155,9 @@ export function ModelFormDialog({
           allowed_operations: allowedOperations,
           context_window: ctxWin,
           max_output_tokens: maxOut,
+          default_rpm_limit: defRpm,
+          default_tpm_limit: defTpm,
+          default_max_concurrency: defConc,
           enabled,
         })
       }
@@ -142,6 +169,9 @@ export function ModelFormDialog({
         allowed_operations: allowedOperations,
         context_window: ctxWin,
         max_output_tokens: maxOut,
+        default_rpm_limit: defRpm,
+        default_tpm_limit: defTpm,
+        default_max_concurrency: defConc,
         enabled,
       })
     },
@@ -257,6 +287,38 @@ export function ModelFormDialog({
                 网关会以此值封顶发往上游的
                 max_tokens，请按模型实际输出上限填写。
               </p>
+            </div>
+          </div>
+          <div className='grid gap-3 rounded-md border p-3 sm:grid-cols-3'>
+            <div className='grid gap-1.5'>
+              <Label htmlFor='md-def-rpm'>单租户默认 RPM</Label>
+              <Input
+                id='md-def-rpm'
+                type='number'
+                value={defaultRpm}
+                onChange={(event) => setDefaultRpm(event.target.value)}
+                placeholder='不限'
+              />
+            </div>
+            <div className='grid gap-1.5'>
+              <Label htmlFor='md-def-tpm'>单租户默认 TPM</Label>
+              <Input
+                id='md-def-tpm'
+                type='number'
+                value={defaultTpm}
+                onChange={(event) => setDefaultTpm(event.target.value)}
+                placeholder='不限'
+              />
+            </div>
+            <div className='grid gap-1.5'>
+              <Label htmlFor='md-def-conc'>单租户默认并发</Label>
+              <Input
+                id='md-def-conc'
+                type='number'
+                value={defaultConc}
+                onChange={(event) => setDefaultConc(event.target.value)}
+                placeholder='不限'
+              />
             </div>
           </div>
           <div className='flex items-center justify-between rounded-md border px-3 py-2'>

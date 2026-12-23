@@ -305,6 +305,11 @@ export function createSessionMiddleware(
   audience: SessionAudience,
 ): MiddlewareHandler<ConsoleEnv> {
   return async (c, next) => {
+    const existing = c.get("auth");
+    if (existing && existing.session.audience === audience) {
+      await next();
+      return;
+    }
     const resolved = await resolveSessionFromRequest({
       db,
       config,

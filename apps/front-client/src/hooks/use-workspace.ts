@@ -2,7 +2,7 @@ import { useEffect, useMemo } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { orgsApi } from '@/api'
 import { type SettlementCurrency } from '@gateway/kernel'
-import { type OrgMemberRole } from '@/api/orgs'
+import { type EnterpriseOnboardingMode, type OrgMemberRole } from '@/api/orgs'
 import { useAuthStore } from '@/stores/auth-store'
 import { useWorkspaceStore } from '@/stores/workspace-store'
 
@@ -32,6 +32,20 @@ export function useWorkspace() {
 
   const role: OrgMemberRole = activeOrg?.member_role ?? 'MEMBER'
   const currency: SettlementCurrency = activeOrg?.settlement_currency ?? 'USD'
+  const isPersonal = activeOrg?.kind === 'PERSONAL'
+  const isTeamMember = activeOrg?.kind === 'TEAM' && role === 'MEMBER'
+  const onboardingMode: EnterpriseOnboardingMode =
+    orgsQuery.data?.enterprise_onboarding_mode ?? 'APPROVAL'
+  const enterpriseQuotaOrgs = useMemo(
+    () =>
+      orgs.filter(
+        (item) =>
+          item.kind === 'TEAM' &&
+          item.my_allocation !== null &&
+          item.my_allocation !== undefined
+      ),
+    [orgs]
+  )
 
   return {
     orgs,
@@ -39,8 +53,12 @@ export function useWorkspace() {
     orgId: activeOrg?.id ?? null,
     currency,
     role,
+    isPersonal,
+    isTeamMember,
     isOrgOwner: role === 'OWNER',
     isOrgAdmin: role === 'OWNER' || role === 'ADMIN',
+    onboardingMode,
+    enterpriseQuotaOrgs,
     loading: orgsQuery.isPending,
     error: orgsQuery.error,
     setOrg,

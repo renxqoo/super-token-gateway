@@ -1,10 +1,12 @@
 import { BlockList, isIP } from "node:net";
 import { GatewayError } from "@gateway/contracts";
-function normalizeAddress(address: string): string {
-  return address.startsWith("::ffff:") && isIP(address.slice(7)) === 4 ? address.slice(7) : address;
+export function normalizeAddress(address: string): string {
+  const trimmed = address.trim();
+  return trimmed.startsWith("::ffff:") && isIP(trimmed.slice(7)) === 4 ? trimmed.slice(7) : trimmed;
 }
 export function validateCidr(value: string): string {
-  const parts = value.split("/");
+  const trimmed = value.trim();
+  const parts = trimmed.split("/");
   const address = normalizeAddress(parts[0] ?? "");
   const family = isIP(address);
   const bits = family === 4 ? 32 : 128;
@@ -20,8 +22,27 @@ export function validateCidr(value: string): string {
     throw new GatewayError(400, "invalid_cidr", "IP ranges require valid IPv4 or IPv6 CIDRs");
   return `${address}/${prefix}`;
 }
+export function normalizeCidrList(values: readonly string[], maxEntries = 128): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of values) {
+    const normalized = validateCidr(raw);
+    if (seen.has(normalized)) continue;
+    seen.add(normalized);
+    out.push(normalized);
+    if (out.length > maxEntries) {
+      throw new GatewayError(
+        400,
+        "invalid_cidr",
+        `IP allowlist cannot exceed ${maxEntries} distinct CIDR entries`,
+      );
+    }
+  }
+  return out;
+}
 const matchers = new Map<string, BlockList>();
 export function inCidrs(address: string, ranges: readonly string[]): boolean {
+  if (ranges.length === 0) return false;
   address = normalizeAddress(address);
   const family = isIP(address);
   if (!family) return false;
@@ -42,20 +63,38 @@ export function clientAddress(
   peer: string | undefined,
   forwarded: string | null,
   trusted: readonly string[],
+  realIp?: string | null,
 ): string | undefined {
   if (!peer) return undefined;
   peer = normalizeAddress(peer);
   if (!isIP(peer)) return undefined;
-  if (!trusted.length || !inCidrs(peer, trusted) || !forwarded) return peer;
-  const chain = forwarded.split(",").map((v) => normalizeAddress(v.trim()));
-  if (chain.length > 32 || chain.some((v) => !isIP(v)))
-    throw new GatewayError(400, "invalid_forwarded_ip", "Invalid trusted proxy address chain");
-  let current = peer;
-  for (let i = chain.length - 1; i >= 0; i--) {
-    if (!inCidrs(current, trusted)) break;
-    current = chain[i]!;
+  if (!trusted.length || !inCidrs(peer, trusted)) return peer;
+  if (forwarded && forwarded.trim().length > 0) {
+    const parts = forwarded.split(",");
+    let current = peer;
+    let hops = 0;
+    for (let i = parts.length - 1; i >= 0; i--) {
+      if (!inCidrs(current, trusted)) break;
+      hops += 1;
+      if (hops > 32) {
+        throw new GatewayError(400, "invalid_forwarded_ip", "Invalid trusted proxy address chain");
+      }
+      const hop = normalizeAddress(parts[i]!);
+      if (!isIP(hop)) {
+        throw new GatewayError(400, "invalid_forwarded_ip", "Invalid trusted proxy address chain");
+      }
+      current = hop;
+    }
+    return current;
   }
-  return current;
+  if (realIp && realIp.trim().length > 0) {
+    const candidate = normalizeAddress(realIp);
+    if (!isIP(candidate)) {
+      throw new GatewayError(400, "invalid_forwarded_ip", "Invalid trusted proxy address chain");
+    }
+    return candidate;
+  }
+  return peer;
 }
 
 const blocked = new BlockList();

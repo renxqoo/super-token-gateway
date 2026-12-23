@@ -7,7 +7,12 @@ import {
 } from "@gateway/billing";
 import { GatewayError, type AuthSessionResponse, type AuthUserView } from "@gateway/contracts";
 type AuthSessionInfo = AuthSessionResponse["session"];
-import { createDbPool, fastUuidV7, type OrganizationKind } from "@gateway/db";
+import {
+  createDbPool,
+  fastUuidV7,
+  type EnterpriseOnboardingMode,
+  type OrganizationKind,
+} from "@gateway/db";
 import { convertAtomsWithFx, isCurrencyCode, type SettlementCurrency } from "@gateway/kernel";
 import {
   createAlipayAdapter,
@@ -35,6 +40,9 @@ export type AuthContext = {
 };
 
 export type ConsoleEnv = {
+  Bindings: {
+    peerIp?: string | undefined;
+  };
   Variables: {
     auth?: AuthContext | undefined;
     clientIp?: string | undefined;
@@ -354,6 +362,17 @@ export async function resolveReferralOrgId(
   return row?.id ?? null;
 }
 
+export async function readEnterpriseOnboardingMode(sql: SQL): Promise<EnterpriseOnboardingMode> {
+  const [row] = await sql<{ value: unknown }[]>`
+    SELECT value FROM public.platform_settings WHERE key = 'enterprise_onboarding_mode'
+  `;
+  const raw = parsePlatformSettingValue(row?.value);
+  if (raw === "AUTO" || raw === "APPROVAL" || raw === "ADMIN_ONLY") {
+    return raw;
+  }
+  return "APPROVAL";
+}
+
 export async function createOrgWithWalletInTx(
   tx: SQL,
   input: {
@@ -362,10 +381,15 @@ export async function createOrgWithWalletInTx(
     readonly slug?: string | undefined;
     readonly kind: OrganizationKind;
     readonly settlementCurrency: SettlementCurrency;
+    readonly isInternal?: boolean | undefined;
     readonly referredByOrgId?: string | null | undefined;
     readonly customerGroupId?: string | null | undefined;
     readonly minBalanceAtoms?: string | undefined;
     readonly maxConcurrency?: number | undefined;
+    readonly allowedIpCidrs?: readonly string[] | undefined;
+    readonly enforceIpAllowlistOnConsole?: boolean | undefined;
+    readonly rpmLimit?: number | null | undefined;
+    readonly tpmLimit?: number | null | undefined;
   },
 ): Promise<{ readonly id: string; readonly slug: string; readonly referralCode: string }> {
   const settlementCurrency = await assertSettlementCurrencyEnabled(tx, input.settlementCurrency);
@@ -376,10 +400,12 @@ export async function createOrgWithWalletInTx(
   const id = fastUuidV7();
   const slug = input.slug ?? generateOrganizationSlug(input.name);
   const referralCode = generateReferralCode();
+  const allowedIpCidrs = input.allowedIpCidrs ? [...input.allowedIpCidrs] : [];
   await tx`
     INSERT INTO public.organizations (
       id, name, slug, kind, settlement_currency, referral_code, referred_by_org_id,
-      customer_group_id, min_balance_atoms, max_concurrency
+      customer_group_id, min_balance_atoms, max_concurrency,
+      allowed_ip_cidrs, enforce_ip_allowlist_on_console, rpm_limit, tpm_limit, is_internal
     )
     VALUES (
       ${id}::uuid,
@@ -391,7 +417,12 @@ export async function createOrgWithWalletInTx(
       ${input.referredByOrgId ?? null}::uuid,
       ${input.customerGroupId ?? null},
       ${resolvedMinBalanceAtoms}::bigint,
-      ${input.maxConcurrency ?? 50}
+      ${input.maxConcurrency ?? 50},
+      ${tx.array(allowedIpCidrs, "TEXT")}::text[],
+      ${input.enforceIpAllowlistOnConsole ?? false},
+      ${input.rpmLimit ?? null},
+      ${input.tpmLimit !== undefined && input.tpmLimit !== null ? String(input.tpmLimit) : null}::bigint,
+      ${input.isInternal ?? false}
     )
   `;
   await tx`

@@ -418,4 +418,72 @@ describe('ModelCostEstimate component', () => {
       .toHaveTextContent('¥7.50')
     await expect.element(screen.getByText(/3 → 量化 5/)).toBeVisible()
   })
+
+  it('symptom: formula rate cards never render blank or misreport ¥0.00 in ModelPriceMatrix and ModelCostEstimate', async () => {
+    const formulaPricing: MarketplaceModelPricing = {
+      display_currency: 'CNY',
+      customer_rates: null,
+      time_window_modifiers: [],
+      rate_cards: [
+        {
+          id: 'card-formula-cny',
+          operation: '*',
+          currency: 'CNY',
+          basis: 'PROVIDER_USAGE',
+          rates: {},
+          ceilings: {},
+          pricing_spec: {
+            formula: {
+              version: 1,
+              mode: 'expression',
+              expr: 'input_cost = input_tokens / 1e6 * 3.5;\noutput_cost = output_tokens / 1e6 * 14.0;\ninput_cost + output_cost',
+            },
+          },
+          version: 1,
+          effective_from: '2026-12-23T00:00:00.000Z',
+        },
+        {
+          id: 'card-cost-plus-usd',
+          operation: 'chat',
+          currency: 'USD',
+          basis: 'PROVIDER_USAGE',
+          rates: {},
+          ceilings: {},
+          pricing_spec: {
+            formula: {
+              version: 1,
+              mode: 'cost_plus',
+              expr: 'supplier_cost * 1.25',
+            },
+          },
+          version: 1,
+          effective_from: '2026-12-23T00:00:00.000Z',
+        },
+      ],
+    }
+
+    const matrixScreen = await render(
+      <ModelPriceMatrix pricing={formulaPricing} orgCurrency='CNY' />
+    )
+    await expect.element(matrixScreen.getByText('公式计价')).toBeVisible()
+    await expect
+      .element(matrixScreen.getByText(/input_tokens \/ 1e6 \* 3\.5/))
+      .toBeVisible()
+    await expect.element(matrixScreen.getByText('成本加成公式')).toBeVisible()
+
+    const estScreen = await render(
+      <ModelCostEstimate pricing={formulaPricing} orgCurrency='CNY' />
+    )
+    await expect
+      .element(estScreen.getByTestId('cost-estimate-total'))
+      .toHaveTextContent('¥0.63')
+
+    await userEvent.click(
+      estScreen.getByRole('button', { name: '文本对话 (chat) · USD' })
+    )
+    await expect
+      .element(estScreen.getByTestId('cost-estimate-total'))
+      .toHaveTextContent('按实际结算核算')
+    await expect.element(estScreen.getByText(/成本加成动态公式/)).toBeVisible()
+  })
 })

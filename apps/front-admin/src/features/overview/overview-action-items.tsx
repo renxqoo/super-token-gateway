@@ -5,6 +5,7 @@ import {
   AlertTriangle,
   ArrowRight,
   Building2,
+  ClipboardCheck,
   HeartPulse,
   ListChecks,
   ShieldAlert,
@@ -165,6 +166,50 @@ export function OverviewActionItems() {
             >
               <Link to='/usage-monitor'>
                 前往异常用量监控
+                <ArrowRight className='size-3.5' />
+              </Link>
+            </Button>
+          </div>
+        )}
+
+        {(data.counts.pending_enterprise_applications ?? 0) > 0 && (
+          <div className='flex flex-col justify-between gap-2 rounded-md border border-indigo-500/30 bg-indigo-500/5 p-3'>
+            <div className='space-y-1.5'>
+              <div className='flex items-center justify-between gap-2'>
+                <span className='flex items-center gap-1.5 text-sm font-medium'>
+                  <ClipboardCheck className='size-4 text-indigo-600' />
+                  待审批企业申请
+                </span>
+                <Badge variant='secondary'>
+                  {data.counts.pending_enterprise_applications}
+                </Badge>
+              </div>
+              <div className='space-y-1 text-xs text-muted-foreground'>
+                {(data.pending_enterprise_applications ?? [])
+                  .slice(0, 3)
+                  .map((app) => (
+                    <div
+                      key={app.id}
+                      className='flex items-center justify-between gap-2'
+                    >
+                      <span className='truncate font-medium text-foreground'>
+                        {app.company_name}
+                      </span>
+                      <span className='shrink-0 font-mono'>
+                        {app.settlement_currency}
+                      </span>
+                    </div>
+                  ))}
+              </div>
+            </div>
+            <Button
+              variant='outline'
+              size='sm'
+              className='w-full justify-between'
+              asChild
+            >
+              <Link to='/enterprise-applications'>
+                前往企业申请审批
                 <ArrowRight className='size-3.5' />
               </Link>
             </Button>

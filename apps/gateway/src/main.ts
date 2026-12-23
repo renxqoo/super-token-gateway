@@ -72,7 +72,7 @@ async function runWorker(config: GatewayConfig, reusePort: boolean): Promise<voi
   const server = Bun.serve({
     hostname: config.host,
     port: config.port,
-    fetch: gateway.app.fetch,
+    fetch: (req, srv) => gateway.app.fetch(req, { peerIp: srv.requestIP(req)?.address }),
     idleTimeout: 255,
     ...(reusePort ? { reusePort: true } : {}),
   });

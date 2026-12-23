@@ -159,6 +159,7 @@ export type AdminApiKey = {
   name: string
   key_prefix: string
   allowed_models: string[] | null
+  allowed_ip_cidrs?: string[]
   tags: string[]
   rpm_limit: number | null
   tpm_limit: number | null
@@ -178,6 +179,7 @@ export type AdminUpdateApiKeyInput = {
   name?: string
   enabled?: boolean
   allowed_models?: string[] | null
+  allowed_ip_cidrs?: string[]
   rpm_limit?: number | null
   tpm_limit?: number | null
   max_concurrency?: number | null
@@ -188,7 +190,11 @@ export type AdminUpdateApiKeyInput = {
 }
 
 export type UsageMonitorRuleCode =
-  'SPEND_SPIKE' | 'ERROR_BURST' | 'HIGH_REJECT_RATE' | 'KEY_ABUSE'
+  | 'SPEND_SPIKE'
+  | 'ERROR_BURST'
+  | 'HIGH_REJECT_RATE'
+  | 'KEY_ABUSE'
+  | 'IP_BLOCK_BURST'
 export type UsageMonitorSeverity = 'INFO' | 'WARN' | 'CRITICAL'
 export type UsageMonitorStatus = 'OPEN' | 'ACKNOWLEDGED' | 'RESOLVED'
 
@@ -197,6 +203,7 @@ export type AdminUsageMonitorFinding = {
   organization_id: string
   organization_name?: string | null
   organization_slug?: string | null
+  organization_is_internal?: boolean
   api_key_id: string | null
   api_key_name?: string | null
   api_key_prefix?: string | null
@@ -215,8 +222,10 @@ export type UsageMonitorReplayInput = {
   now_ms?: number
   error_burst_threshold?: number
   spend_spike_multiplier?: number
+  spend_spike_min_atoms?: string
   high_reject_rate_bps?: number
   high_reject_min_requests?: number
+  ip_block_burst_threshold?: number
 }
 
 export type UsageMonitorReplayResult = {
@@ -227,6 +236,7 @@ export type UsageMonitorReplayResult = {
     error_burst_findings: number
     spend_spike_findings: number
     high_reject_rate_findings: number
+    ip_block_burst_findings?: number
   }
 }
 
@@ -326,6 +336,7 @@ export const observabilityApi = {
     status?: UsageMonitorStatus
     rule_code?: UsageMonitorRuleCode
     severity?: UsageMonitorSeverity
+    include_internal?: 'true' | 'false'
     limit?: number
     before_created_at?: string
     before_id?: string

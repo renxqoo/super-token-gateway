@@ -69,6 +69,7 @@ import {
   OrgOverviewPanel,
   OrgUsageAndInvoicesPanel,
 } from './org-overview-panel'
+import { OrgRiskControlPanel } from './org-risk-control-panel'
 
 function EditAllocationDialog({
   org,
@@ -342,12 +343,13 @@ export function OrgAllocationsSheet({
           {org && (
             <div className='px-4 pb-6'>
               <Tabs defaultValue='allocations' className='space-y-4'>
-                <TabsList className='flex-wrap'>
+                <TabsList className='h-auto flex-wrap'>
                   <TabsTrigger value='allocations'>成员配额</TabsTrigger>
                   <TabsTrigger value='members'>
                     成员与权限 ({members.length})
                   </TabsTrigger>
                   <TabsTrigger value='overview'>企业概览与资料</TabsTrigger>
+                  <TabsTrigger value='risk'>访问控制与限流</TabsTrigger>
                   <TabsTrigger value='usage'>成员用量与发票</TabsTrigger>
                 </TabsList>
 
@@ -741,6 +743,10 @@ export function OrgAllocationsSheet({
 
                 <TabsContent value='overview'>
                   <OrgOverviewPanel org={org} />
+                </TabsContent>
+
+                <TabsContent value='risk'>
+                  <OrgRiskControlPanel key={org.id} org={org} />
                 </TabsContent>
 
                 <TabsContent value='usage'>

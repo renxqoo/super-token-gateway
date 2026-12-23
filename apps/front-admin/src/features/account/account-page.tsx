@@ -258,7 +258,10 @@ export function AccountPage() {
                       <TableRow key={item.id}>
                         <TableCell className='space-y-1'>
                           <div className='flex items-center gap-1.5'>
-                            <Badge variant='outline' className='font-mono text-xs'>
+                            <Badge
+                              variant='outline'
+                              className='font-mono text-xs'
+                            >
                               {item.audience}
                             </Badge>
                             {item.current && (

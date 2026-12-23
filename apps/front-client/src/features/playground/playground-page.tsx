@@ -423,6 +423,8 @@ function OrgPlayground({
               <Input
                 id='cpg-key'
                 type='password'
+                autoComplete='new-password'
+                spellCheck={false}
                 placeholder='sk_live_...'
                 value={apiKey}
                 onChange={(event) => setApiKey(event.target.value)}

@@ -139,7 +139,9 @@ function CreateFxRateDialog({
         <DialogHeader>
           <DialogTitle>发布汇率版本</DialogTitle>
           <DialogDescription>
-            输入小数（如 7.25）或精确分数（如 100/725），系统自动归约为精确有理数存储（1 基础币种 = 汇率 × 目标币种）。
+            输入小数（如 7.25）或精确分数（如
+            100/725），系统自动归约为精确有理数存储（1 基础币种 = 汇率 ×
+            目标币种）。
           </DialogDescription>
         </DialogHeader>
         <form
@@ -231,7 +233,9 @@ function CreateFxRateDialog({
           </div>
           <div className='grid gap-4 sm:grid-cols-2'>
             <div className='grid gap-1.5'>
-              <Label htmlFor='fx-from'>生效开始时间（可选，留空立即生效）</Label>
+              <Label htmlFor='fx-from'>
+                生效开始时间（可选，留空立即生效）
+              </Label>
               <Input
                 id='fx-from'
                 type='datetime-local'

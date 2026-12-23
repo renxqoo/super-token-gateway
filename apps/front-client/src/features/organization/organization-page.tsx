@@ -3,7 +3,14 @@ import { z } from 'zod'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { type ColumnDef } from '@tanstack/react-table'
 import { orgsApi } from '@/api'
-import { ArrowLeftRight, Lock, Pencil, Plus, UserPlus } from 'lucide-react'
+import {
+  ArrowLeftRight,
+  Lock,
+  LogOut,
+  Pencil,
+  Plus,
+  UserPlus,
+} from 'lucide-react'
 import { toast } from 'sonner'
 import { type OrgMember, type OrgMemberRole } from '@/api/orgs'
 import { useAuthStore } from '@/stores/auth-store'
@@ -27,7 +34,7 @@ import {
   SelectField,
   TextField,
 } from '@/components/form'
-import { CreateOrgDialog } from '@/components/layout/create-org-dialog'
+import { EnterpriseApplicationDialog } from '@/components/layout/enterprise-application-dialog'
 import { PageLayout } from '@/components/page/page-layout'
 import { QueryContent } from '@/components/page/query-content'
 import { SectionCard } from '@/components/page/section-card'
@@ -37,6 +44,7 @@ import { BillingProfilePanel } from './billing-profile-panel'
 import { InvitationsPanel } from './invitations-panel'
 import { MemberUsagePanel } from './member-usage-panel'
 import { OrgAuditPanel } from './org-audit-panel'
+import { OrgSecurityPanel } from './org-security-panel'
 
 const renameSchema = z.object({
   name: requiredText('组织名称', 120),
@@ -77,6 +85,7 @@ function OrganizationContent() {
   const [accepting, setAccepting] = useState(false)
   const [inviteToken, setInviteToken] = useState<string | null>(null)
   const [removingMember, setRemovingMember] = useState<OrgMember | null>(null)
+  const [leavingOrg, setLeavingOrg] = useState(false)
 
   const currencyOptions = useMemo(
     () =>
@@ -95,12 +104,15 @@ function OrganizationContent() {
   const membersQuery = useQuery({
     queryKey: ['client-org-members', orgId],
     queryFn: () => orgsApi.listMembers(orgId!),
-    enabled: Boolean(orgId),
+    enabled: Boolean(orgId) && workspace.isOrgAdmin,
   })
 
   const orgKind =
     orgQuery.data?.organization.kind ?? workspace.org?.kind ?? 'TEAM'
   const isTeamOrg = orgKind === 'TEAM'
+  const canSelfOnboard = workspace.onboardingMode !== 'ADMIN_ONLY'
+  const onboardingLabel =
+    workspace.onboardingMode === 'AUTO' ? '开通企业账户' : '申请开通企业'
 
   const memberUpdateMutation = useMutation({
     mutationFn: ({
@@ -229,9 +241,16 @@ function OrganizationContent() {
           <Button variant='outline' onClick={() => setAccepting(true)}>
             接受组织邀请
           </Button>
-          <Button onClick={() => setCreatingOrg(true)}>
-            <Plus /> 新建团队组织
-          </Button>
+          {canSelfOnboard && (
+            <Button onClick={() => setCreatingOrg(true)}>
+              <Plus /> {onboardingLabel}
+            </Button>
+          )}
+          {workspace.isTeamMember && orgId && userId && (
+            <Button variant='destructive' onClick={() => setLeavingOrg(true)}>
+              <LogOut className='size-4' /> 退出企业
+            </Button>
+          )}
         </div>
       }
     >
@@ -322,15 +341,19 @@ function OrganizationContent() {
                   label: '我的角色',
                   value: <StatusBadge domain='orgRole' value={role} />,
                 },
-                {
-                  label: '组织推荐码',
-                  value: (
-                    <CopyableText
-                      value={organization.referral_code}
-                      className='font-mono'
-                    />
-                  ),
-                },
+                ...(!workspace.isTeamMember
+                  ? [
+                      {
+                        label: '组织推荐码',
+                        value: (
+                          <CopyableText
+                            value={organization.referral_code}
+                            className='font-mono'
+                          />
+                        ),
+                      },
+                    ]
+                  : []),
                 ...(organization.referred_by_org_id
                   ? [
                       {
@@ -367,18 +390,20 @@ function OrganizationContent() {
 
       {!isTeamOrg && (
         <Alert>
-          <AlertTitle>当前为个人工作空间</AlertTitle>
+          <AlertTitle>当前为个人账户</AlertTitle>
           <AlertDescription className='mt-1 flex flex-wrap items-center justify-between gap-2 text-xs'>
             <span>
-              个人工作空间仅限单人使用，不支持邀请团队成员或分配成员子配额。如需多人协作、成员预算控制和按成员成本分摊，请创建独立的团队组织。
+              个人账户仅限单人使用，不支持邀请团队成员或分配成员子配额。如需多人协作、成员预算控制和按成员成本分摊，请开通独立的企业账户（原有个人账户与余额保持不变）。
             </span>
-            <Button
-              size='sm'
-              variant='outline'
-              onClick={() => setCreatingOrg(true)}
-            >
-              <Plus className='size-3.5' /> 立即新建团队组织
-            </Button>
+            {canSelfOnboard && (
+              <Button
+                size='sm'
+                variant='outline'
+                onClick={() => setCreatingOrg(true)}
+              >
+                <Plus className='size-3.5' /> {onboardingLabel}
+              </Button>
+            )}
           </AlertDescription>
         </Alert>
       )}
@@ -402,10 +427,15 @@ function OrganizationContent() {
         </Alert>
       )}
 
-      <Tabs defaultValue='members' className='gap-4'>
+      <Tabs
+        defaultValue={workspace.isTeamMember ? 'allocations' : 'members'}
+        className='gap-4'
+      >
         <div className='flex flex-wrap items-center justify-between gap-2'>
-          <TabsList className='flex-wrap'>
-            <TabsTrigger value='members'>团队成员</TabsTrigger>
+          <TabsList className='h-auto flex-wrap'>
+            {workspace.isOrgAdmin && (
+              <TabsTrigger value='members'>团队成员</TabsTrigger>
+            )}
             {isTeamOrg && workspace.isOrgAdmin && (
               <TabsTrigger value='invitations'>邀请记录</TabsTrigger>
             )}
@@ -415,7 +445,10 @@ function OrganizationContent() {
             {isTeamOrg && (
               <TabsTrigger value='member-usage'>成员用量分摊</TabsTrigger>
             )}
-            <TabsTrigger value='billing-profile'>开票资料</TabsTrigger>
+            {workspace.isOrgAdmin && (
+              <TabsTrigger value='billing-profile'>开票资料</TabsTrigger>
+            )}
+            <TabsTrigger value='security'>安全与限流配额</TabsTrigger>
             {workspace.isOrgAdmin && (
               <TabsTrigger value='audit-logs'>组织审计日志</TabsTrigger>
             )}
@@ -427,18 +460,20 @@ function OrganizationContent() {
           )}
         </div>
 
-        <TabsContent value='members'>
-          <QueryContent query={membersQuery}>
-            {({ items }) => (
-              <DataGrid
-                rows={items}
-                columns={memberCols}
-                getRowId={(item) => item.user_id}
-                emptyText='暂无组织成员。'
-              />
-            )}
-          </QueryContent>
-        </TabsContent>
+        {workspace.isOrgAdmin && (
+          <TabsContent value='members'>
+            <QueryContent query={membersQuery}>
+              {({ items }) => (
+                <DataGrid
+                  rows={items}
+                  columns={memberCols}
+                  getRowId={(item) => item.user_id}
+                  emptyText='暂无组织成员。'
+                />
+              )}
+            </QueryContent>
+          </TabsContent>
+        )}
 
         {isTeamOrg && workspace.isOrgAdmin && orgId && (
           <TabsContent value='invitations'>
@@ -469,9 +504,26 @@ function OrganizationContent() {
           </TabsContent>
         )}
 
-        <TabsContent value='billing-profile'>
-          {orgId && (
-            <BillingProfilePanel orgId={orgId} canEdit={workspace.isOrgAdmin} />
+        {workspace.isOrgAdmin && (
+          <TabsContent value='billing-profile'>
+            {orgId && (
+              <BillingProfilePanel
+                orgId={orgId}
+                canEdit={workspace.isOrgAdmin}
+              />
+            )}
+          </TabsContent>
+        )}
+
+        <TabsContent value='security'>
+          {orgId && orgQuery.data && (
+            <OrgSecurityPanel
+              key={`${orgId}:${(orgQuery.data.organization.allowed_ip_cidrs ?? []).join(',')}:${String(orgQuery.data.organization.enforce_ip_allowlist_on_console)}`}
+              orgId={orgId}
+              organization={orgQuery.data.organization}
+              requestIp={orgQuery.data.request_ip}
+              canEdit={workspace.isOrgAdmin}
+            />
           )}
         </TabsContent>
 
@@ -482,10 +534,24 @@ function OrganizationContent() {
         )}
       </Tabs>
 
-      {creatingOrg && (
-        <CreateOrgDialog
+      {creatingOrg && canSelfOnboard && (
+        <EnterpriseApplicationDialog
+          mode={workspace.onboardingMode}
           onCreated={(org) => workspace.setOrg(org.id)}
           onClose={() => setCreatingOrg(false)}
+        />
+      )}
+
+      {leavingOrg && orgId && userId && (
+        <ConfirmAction
+          title='退出企业'
+          description={`确认退出企业「${orgQuery.data?.organization.name ?? workspace.org?.name ?? ''}」吗？你在该企业下创建的 API Key 与未消耗的企业子配额将被立即吊销，你的个人账户与余额不受任何影响。`}
+          confirmText='确认退出'
+          destructive
+          successText='已退出企业'
+          refresh={['client-orgs']}
+          onConfirm={() => orgsApi.removeMember(orgId, userId)}
+          onClose={() => setLeavingOrg(false)}
         />
       )}
 

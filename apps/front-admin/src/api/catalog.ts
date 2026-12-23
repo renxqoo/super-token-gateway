@@ -27,6 +27,9 @@ export type AdminModel = {
   allowed_operations?: string[]
   context_window: number
   max_output_tokens: number
+  default_rpm_limit?: number | null
+  default_tpm_limit?: number | null
+  default_max_concurrency?: number | null
   enabled: boolean
   created_at: string
 }
@@ -39,6 +42,9 @@ export type CreateModelInput = {
   allowed_operations?: Operation[]
   context_window?: number
   max_output_tokens?: number
+  default_rpm_limit?: number | null
+  default_tpm_limit?: number | null
+  default_max_concurrency?: number | null
   enabled?: boolean
 }
 

@@ -1,4 +1,5 @@
 import { http } from './client'
+import { type ClientRateLimitOverride } from './orgs'
 import { segment } from './shared'
 
 export type SpendLimitWindow = 'DAILY' | 'MONTHLY' | 'LIFETIME'
@@ -11,6 +12,7 @@ export type ApiKeyRecord = {
   name: string
   key_prefix: string
   allowed_models: string[] | null
+  allowed_ip_cidrs?: string[]
   tags?: string[]
   rpm_limit: number | null
   tpm_limit: number | null
@@ -29,6 +31,7 @@ export type CreateApiKeyInput = {
   name: string
   member_user_id?: string | null
   allowed_models?: string[] | null
+  allowed_ip_cidrs?: string[]
   tags?: string[]
   rpm_limit?: number | null
   tpm_limit?: number | null
@@ -42,6 +45,7 @@ export type UpdateApiKeyInput = {
   name?: string
   member_user_id?: string | null
   allowed_models?: string[] | null
+  allowed_ip_cidrs?: string[]
   tags?: string[]
   rpm_limit?: number | null
   tpm_limit?: number | null
@@ -55,6 +59,12 @@ export type UpdateApiKeyInput = {
 export type CreateApiKeyResponse = {
   api_key: ApiKeyRecord
   secret_key: string
+}
+
+export type UpsertKeyModelLimitInput = {
+  rpm_limit?: number | null
+  tpm_limit?: number | null
+  max_concurrency?: number | null
 }
 
 const keyBase = (orgId: string) => `/orgs/${segment(orgId)}/api-keys`
@@ -71,5 +81,19 @@ export const keysApi = {
   revoke: (orgId: string, keyId: string) =>
     http.delete<{ revoked: boolean; api_key: ApiKeyRecord }>(
       `${keyBase(orgId)}/${segment(keyId)}`
+    ),
+  upsertModelLimit: (
+    orgId: string,
+    keyId: string,
+    modelId: string,
+    body?: UpsertKeyModelLimitInput
+  ) =>
+    http.put<{ override: ClientRateLimitOverride }>(
+      `${keyBase(orgId)}/${segment(keyId)}/model-limits/${segment(modelId)}`,
+      body && typeof body === 'object' ? body : {}
+    ),
+  deleteModelLimit: (orgId: string, keyId: string, modelId: string) =>
+    http.delete<{ deleted: boolean }>(
+      `${keyBase(orgId)}/${segment(keyId)}/model-limits/${segment(modelId)}`
     ),
 }
