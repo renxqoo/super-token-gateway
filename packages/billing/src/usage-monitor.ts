@@ -29,17 +29,12 @@ type SettingRow = {
   value: unknown;
 };
 
-type ErrorStatsRow = {
+type WindowStatsRow = {
   organization_id: string;
   api_key_id: string | null;
   total_count: string;
   burst_error_count: string;
   reject_error_count: string;
-};
-
-type SpendWindowRow = {
-  organization_id: string;
-  api_key_id: string | null;
   minute_spend_atoms: string;
   baseline_24h_atoms: string;
 };
@@ -166,8 +161,10 @@ export async function runUsageMonitorEvaluation(
       readNumSetting(settingsMap.get("usage_monitor_high_reject_min_requests"), 20, 1),
   );
 
-  const [errorRows, spendRows] = await Promise.all([
-    db<ErrorStatsRow[]>`
+  const windowRows = await db.begin("isolation level read committed read only", async (tx) => {
+    await tx`SET LOCAL enable_nestloop = off`;
+    await tx`SET LOCAL enable_sort = off`;
+    return tx<WindowStatsRow[]>`
       WITH req_logs AS MATERIALIZED (
         SELECT
           l.request_id,
@@ -180,48 +177,48 @@ export async function runUsageMonitorEvaluation(
           AND l.started_at >= ${windowStartIso}::timestamptz
           AND l.started_at < ${windowEndIso}::timestamptz
       ),
-      combined AS (
+      log_agg AS (
         SELECT
           organization_id,
           api_key_id,
-          is_burst_err,
-          is_reject_err
+          count(*)::bigint AS total_count,
+          count(*) FILTER (WHERE is_burst_err)::bigint AS burst_error_count,
+          count(*) FILTER (WHERE is_reject_err)::bigint AS reject_error_count
         FROM req_logs
-        UNION ALL
+        GROUP BY organization_id, api_key_id
+      ),
+      log_ids AS (
+        SELECT DISTINCT request_id
+        FROM req_logs
+      ),
+      charge_agg AS (
         SELECT
           uc.organization_id,
           uc.api_key_id,
-          (uc.status = 'ERROR' OR uc.error_code IS NOT NULL) AS is_burst_err,
-          (uc.status = 'ERROR' OR uc.error_code IS NOT NULL) AS is_reject_err
+          count(*) FILTER (WHERE li.request_id IS NULL)::bigint AS total_count,
+          count(*) FILTER (
+            WHERE li.request_id IS NULL
+              AND (uc.status = 'ERROR' OR uc.error_code IS NOT NULL)
+          )::bigint AS err_count,
+          coalesce(sum(uc.customer_cost_atoms), 0)::bigint AS minute_spend_atoms
         FROM public.usage_charges uc
+        LEFT JOIN log_ids li ON li.request_id = uc.request_id
         WHERE uc.created_at >= ${windowStartIso}::timestamptz
           AND uc.created_at < ${windowEndIso}::timestamptz
-          AND NOT EXISTS (
-            SELECT 1
-            FROM req_logs rl
-            WHERE rl.request_id = uc.request_id
-          )
-      )
-      SELECT
-        organization_id,
-        api_key_id,
-        count(*)::text AS total_count,
-        count(*) FILTER (WHERE is_burst_err)::text AS burst_error_count,
-        count(*) FILTER (WHERE is_reject_err)::text AS reject_error_count
-      FROM combined
-      GROUP BY organization_id, api_key_id
-    `,
-    db<SpendWindowRow[]>`
-      WITH cur AS (
+        GROUP BY uc.organization_id, uc.api_key_id
+      ),
+      merged AS MATERIALIZED (
         SELECT
-          organization_id,
-          api_key_id,
-          coalesce(sum(customer_cost_atoms), 0)::bigint AS minute_spend_atoms
-        FROM public.usage_charges
-        WHERE created_at >= ${windowStartIso}::timestamptz
-          AND created_at < ${windowEndIso}::timestamptz
-        GROUP BY organization_id, api_key_id
-        HAVING coalesce(sum(customer_cost_atoms), 0) > 0
+          coalesce(ca.organization_id, la.organization_id) AS organization_id,
+          coalesce(ca.api_key_id, la.api_key_id) AS api_key_id,
+          (coalesce(la.total_count, 0) + coalesce(ca.total_count, 0))::bigint AS total_count,
+          (coalesce(la.burst_error_count, 0) + coalesce(ca.err_count, 0))::bigint AS burst_error_count,
+          (coalesce(la.reject_error_count, 0) + coalesce(ca.err_count, 0))::bigint AS reject_error_count,
+          coalesce(ca.minute_spend_atoms, 0)::bigint AS minute_spend_atoms
+        FROM charge_agg ca
+        FULL OUTER JOIN log_agg la
+          ON la.organization_id = ca.organization_id
+         AND la.api_key_id IS NOT DISTINCT FROM ca.api_key_id
       ),
       base AS (
         SELECT
@@ -234,34 +231,39 @@ export async function runUsageMonitorEvaluation(
           )::bigint AS yesterday_weighted_atoms,
           coalesce(sum(r.customer_cost_atoms) FILTER (WHERE r.day = ${todayDay}::date), 0)::bigint AS today_atoms
         FROM public.usage_daily_rollups r
-        JOIN (SELECT DISTINCT organization_id FROM cur) c ON c.organization_id = r.organization_id
+        JOIN (SELECT DISTINCT organization_id FROM merged WHERE minute_spend_atoms > 0) c
+          ON c.organization_id = r.organization_id
         WHERE r.day IN (${yesterdayDay}::date, ${todayDay}::date)
         GROUP BY r.organization_id, r.api_key_id
       )
       SELECT
-        cur.organization_id,
-        cur.api_key_id,
-        cur.minute_spend_atoms::text,
+        m.organization_id,
+        m.api_key_id,
+        m.total_count::text,
+        m.burst_error_count::text,
+        m.reject_error_count::text,
+        m.minute_spend_atoms::text,
         (
-          coalesce(base.yesterday_weighted_atoms, 0)
+          coalesce(b.yesterday_weighted_atoms, 0)
           + CASE
-              WHEN coalesce(base.today_atoms, 0) >= cur.minute_spend_atoms
-                THEN coalesce(base.today_atoms, 0) - cur.minute_spend_atoms
-              ELSE coalesce(base.today_atoms, 0)
+              WHEN coalesce(b.today_atoms, 0) >= m.minute_spend_atoms
+                THEN coalesce(b.today_atoms, 0) - m.minute_spend_atoms
+              ELSE coalesce(b.today_atoms, 0)
             END
         )::text AS baseline_24h_atoms
-      FROM cur
-      LEFT JOIN base
-        ON base.organization_id = cur.organization_id
-       AND base.api_key_id IS NOT DISTINCT FROM cur.api_key_id
-    `,
-  ]);
+      FROM merged m
+      LEFT JOIN base b
+        ON b.organization_id = m.organization_id
+       AND b.api_key_id IS NOT DISTINCT FROM m.api_key_id
+    `;
+  });
 
   let errorBurstFindings = 0;
   let highRejectRateFindings = 0;
   let spendSpikeFindings = 0;
+  const multScaled = BigInt(Math.round(spendSpikeMultiplier * 1_000));
 
-  for (const row of errorRows) {
+  for (const row of windowRows) {
     const totalCount = Number(row.total_count);
     const burstCount = Number(row.burst_error_count);
     const rejectCount = Number(row.reject_error_count);
@@ -306,14 +308,15 @@ export async function runUsageMonitorEvaluation(
         if (created) highRejectRateFindings += 1;
       }
     }
-  }
 
-  const multScaled = BigInt(Math.round(spendSpikeMultiplier * 1_000));
-  for (const row of spendRows) {
     const minuteSpend = BigInt(row.minute_spend_atoms);
     const baseline24h = BigInt(row.baseline_24h_atoms);
-    if (baseline24h <= 0n || minuteSpend < spendSpikeMinAtoms) continue;
-    if (minuteSpend * 1_440_000n > baseline24h * multScaled) {
+    if (
+      minuteSpend > 0n &&
+      baseline24h > 0n &&
+      minuteSpend >= spendSpikeMinAtoms &&
+      minuteSpend * 1_440_000n > baseline24h * multScaled
+    ) {
       const avgPerMin = baseline24h / 1_440n;
       const ratio =
         baseline24h > 0n

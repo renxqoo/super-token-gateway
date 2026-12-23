@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { fastUuidV7 } from "@gateway/db";
+import { runUsageMonitorEvaluation } from "@gateway/billing";
+import { NIL_UUID, fastUuidV7 } from "@gateway/db";
 import {
   runAlertsAndMailJob,
   signAlertPayload,
@@ -634,5 +635,141 @@ describe("T8.1 Routing Preferences, Alerts, Usage Monitor & Account Security (V7
       200,
     );
     expect(adminMe.user.name).toBe("Ops Admin Renamed");
+  });
+
+  test("symptom: single-pass usageMonitor deduplicates overlapping request_ids, merges NULL api_key_id cohorts, and fires all 3 rules with exact metrics", async () => {
+    const nowUtc = new Date();
+    const monthStartMs = Date.UTC(nowUtc.getUTCFullYear(), nowUtc.getUTCMonth(), 1, 0, 5, 0);
+    const winStartMs = Math.max(monthStartMs, Math.floor(Date.now() / 60_000) * 60_000 - 300_000);
+    const winStartIso = new Date(winStartMs).toISOString();
+    const todayDay = winStartIso.slice(0, 10);
+    const yesterdayDay = new Date(winStartMs - 86_400_000).toISOString().slice(0, 10);
+    const [modelRow] = await f.db<{ id: string }[]>`SELECT id FROM public.models LIMIT 1`;
+    const modelId = modelRow!.id;
+
+    await f.db`
+      DELETE FROM public.usage_daily_rollups
+      WHERE organization_id = ${f.orgId}::uuid
+        AND day IN (${yesterdayDay}::date, ${todayDay}::date)
+    `;
+
+    const mkLog = (
+      requestId: string,
+      sec: number,
+      apiKeyId: string | null,
+      httpStatus: number,
+      errorCode: string,
+    ) => ({
+      request_id: requestId,
+      started_at: new Date(winStartMs + sec * 1_000).toISOString(),
+      organization_id: f.orgId,
+      api_key_id: apiKeyId,
+      operation: "chat",
+      model_public_id: "pref-dual",
+      http_status: httpStatus,
+      duration_ms: 10,
+      error_code: errorCode,
+    });
+    const mkCharge = (
+      requestId: string,
+      sec: number,
+      apiKeyId: string | null,
+      status: "SETTLED" | "ERROR",
+      cost: number,
+      errorCode: string | null,
+    ) => ({
+      id: fastUuidV7(),
+      request_id: requestId,
+      created_at: new Date(winStartMs + sec * 1_000).toISOString(),
+      organization_id: f.orgId,
+      api_key_id: apiKeyId,
+      model_id: modelId,
+      operation: "chat",
+      status,
+      customer_currency: "USD",
+      customer_cost_atoms: cost,
+      cash_deducted_atoms: cost,
+      error_code: errorCode,
+    });
+
+    const logRows: Record<string, unknown>[] = [];
+    const chargeRows: Record<string, unknown>[] = [];
+    for (let i = 0; i < 10; i++) {
+      const reqId = fastUuidV7();
+      logRows.push(mkLog(reqId, i + 1, f.orgApiKeyId, 500, "upstream_error"));
+      chargeRows.push(mkCharge(reqId, i + 1, f.orgApiKeyId, "ERROR", 1_000_000, "upstream_error"));
+      chargeRows.push(mkCharge(fastUuidV7(), i + 15, f.orgApiKeyId, "SETTLED", 500_000, null));
+    }
+    for (let i = 0; i < 5; i++) {
+      logRows.push(mkLog(fastUuidV7(), i + 30, f.orgApiKeyId, 400, "bad_request"));
+    }
+    for (let i = 0; i < 6; i++) {
+      logRows.push(mkLog(fastUuidV7(), i + 40, null, 402, "insufficient_balance"));
+      chargeRows.push(mkCharge(fastUuidV7(), i + 40, null, "ERROR", 2_000_000, "upstream_timeout"));
+    }
+    await f.db`INSERT INTO public.inference_request_logs ${f.db(logRows)}`;
+    await f.db`INSERT INTO public.usage_charges ${f.db(chargeRows)}`;
+    await f.db`
+      INSERT INTO public.usage_daily_rollups (
+        day, organization_id, api_key_id, model_id, channel_id,
+        customer_currency, request_count, customer_cost_atoms
+      )
+      VALUES
+        (${todayDay}::date, ${f.orgId}::uuid, ${f.orgApiKeyId}::uuid, ${modelId}::uuid, ${NIL_UUID}::uuid, 'USD', 20, 159000000),
+        (${todayDay}::date, ${f.orgId}::uuid, ${NIL_UUID}::uuid, ${modelId}::uuid, ${NIL_UUID}::uuid, 'USD', 6, 156000000)
+    `;
+
+    const summary = await runUsageMonitorEvaluation(f.db, {
+      nowMs: winStartMs + 5_000,
+      errorBurstThreshold: 10,
+      highRejectRateBps: 5_000,
+      highRejectMinRequests: 10,
+      spendSpikeMultiplier: 5,
+      spendSpikeMinAtoms: 1_000_000n,
+    });
+    expect(summary).toMatchObject({
+      errorBurstFindings: 2,
+      highRejectRateFindings: 2,
+      spendSpikeFindings: 2,
+      findingsCreated: 6,
+    });
+
+    const findings = await f.db<
+      { api_key_id: string | null; rule_code: string; metrics: Record<string, unknown> }[]
+    >`
+      SELECT api_key_id, rule_code, metrics
+      FROM public.usage_monitor_findings
+      WHERE organization_id = ${f.orgId}::uuid
+        AND window_start = ${winStartIso}::timestamptz
+    `;
+    const m = (keyId: string | null, rule: string) =>
+      findings.find((r) => r.api_key_id === keyId && r.rule_code === rule)?.metrics;
+
+    expect(m(f.orgApiKeyId, "ERROR_BURST")).toEqual({
+      error_count: 10,
+      total_count: 25,
+      threshold: 10,
+    });
+    expect(m(f.orgApiKeyId, "HIGH_REJECT_RATE")).toEqual({
+      reject_count: 15,
+      total_count: 25,
+      reject_rate_bps: 6000,
+      threshold_bps: 5000,
+    });
+    expect(m(f.orgApiKeyId, "SPEND_SPIKE")).toMatchObject({
+      minute_spend_atoms: "15000000",
+      baseline_24h_atoms: "144000000",
+    });
+    expect(m(null, "ERROR_BURST")).toEqual({ error_count: 12, total_count: 12, threshold: 10 });
+    expect(m(null, "HIGH_REJECT_RATE")).toEqual({
+      reject_count: 12,
+      total_count: 12,
+      reject_rate_bps: 10000,
+      threshold_bps: 5000,
+    });
+    expect(m(null, "SPEND_SPIKE")).toMatchObject({
+      minute_spend_atoms: "12000000",
+      baseline_24h_atoms: "144000000",
+    });
   });
 });

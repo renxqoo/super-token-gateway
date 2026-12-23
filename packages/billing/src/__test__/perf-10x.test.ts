@@ -523,46 +523,67 @@ describe("Stage 1B perf-10x billing optimizations", () => {
     expect(executed.some((q) => q.includes("ORDER BY public.xid8_to_int8"))).toBe(false);
   });
 
-  test("runUsageMonitorEvaluation reads 24h spend baseline from usage_daily_rollups and creates SPEND_SPIKE finding", async () => {
+  test("symptom: runUsageMonitorEvaluation uses single-pass hash aggregation with stale-stats guards instead of double-scanning usage_charges or unaggregated UNION ALL", async () => {
     const queries: string[] = [];
-    const fakeDb = Object.assign(
-      async (strings: TemplateStringsArray) => {
-        const q = strings.join("?");
-        queries.push(q);
-        if (q.includes("FROM public.platform_settings")) return [];
-        if (q.includes("FROM public.inference_request_logs")) return [];
-        if (q.includes("FROM public.usage_daily_rollups")) {
-          return [
-            {
-              organization_id: ORG_A,
-              api_key_id: KEY_1,
-              minute_spend_atoms: "10000000",
-              baseline_24h_atoms: "144000000",
-            },
-          ];
-        }
-        if (q.includes("INSERT INTO public.usage_monitor_findings")) {
-          return [{ id: "finding-1" }];
-        }
-        return [];
+    const beginModes: string[] = [];
+    const queryFn = async (strings: TemplateStringsArray) => {
+      const q = strings.join("?");
+      queries.push(q);
+      if (q.includes("FROM public.platform_settings")) return [];
+      if (q.includes("FROM public.usage_daily_rollups")) {
+        return [
+          {
+            organization_id: ORG_A,
+            api_key_id: KEY_1,
+            total_count: "30",
+            burst_error_count: "25",
+            reject_error_count: "28",
+            minute_spend_atoms: "10000000",
+            baseline_24h_atoms: "144000000",
+          },
+        ];
+      }
+      if (q.includes("INSERT INTO public.usage_monitor_findings")) {
+        return [{ id: "finding-1" }];
+      }
+      return [];
+    };
+    const fakeTx = Object.assign(queryFn, { json: (v: unknown) => v });
+    const fakeDb = Object.assign(queryFn, {
+      json: (v: unknown) => v,
+      begin: async (iso: string, fn: (tx: unknown) => Promise<unknown>) => {
+        beginModes.push(iso);
+        return fn(fakeTx);
       },
-      { json: (v: unknown) => v },
-    ) as unknown as SQL;
+    }) as unknown as SQL;
 
     const summary = await runUsageMonitorEvaluation(fakeDb, {
       nowMs: Date.UTC(2026, 11, 23, 12, 30, 0),
+      errorBurstThreshold: 20,
+      highRejectRateBps: 5_000,
+      highRejectMinRequests: 20,
       spendSpikeMultiplier: 5,
       spendSpikeMinAtoms: 1_000_000n,
     });
+    expect(summary.errorBurstFindings).toBe(1);
+    expect(summary.highRejectRateFindings).toBe(1);
     expect(summary.spendSpikeFindings).toBe(1);
-    expect(summary.findingsCreated).toBe(1);
-    const spendQuery = queries.find((q) => q.includes("minute_spend_atoms"))!;
-    expect(spendQuery).toContain("FROM public.usage_daily_rollups");
-    expect(spendQuery.split("FROM public.usage_charges").length - 1).toBe(1);
-    const errorQuery = queries.find((q) => q.includes("is_burst_err"))!;
-    expect(errorQuery).toContain("WITH req_logs AS MATERIALIZED");
-    expect(errorQuery.split("FROM public.inference_request_logs").length - 1).toBe(1);
-    expect(errorQuery).toContain("FROM req_logs rl");
+    expect(summary.findingsCreated).toBe(3);
+    expect(beginModes).toEqual(["isolation level read committed read only"]);
+    expect(queries.some((q) => q.includes("SET LOCAL enable_nestloop = off"))).toBe(true);
+    expect(queries.some((q) => q.includes("SET LOCAL enable_sort = off"))).toBe(true);
+    const evalQueries = queries.filter((q) => q.includes("FROM public.usage_charges"));
+    expect(evalQueries).toHaveLength(1);
+    const singlePass = evalQueries[0]!;
+    expect(singlePass.split("FROM public.usage_charges").length - 1).toBe(1);
+    expect(singlePass.split("FROM public.inference_request_logs").length - 1).toBe(1);
+    expect(singlePass).toContain("WITH req_logs AS MATERIALIZED");
+    expect(singlePass).toContain("log_agg AS");
+    expect(singlePass).toContain("charge_agg AS");
+    expect(singlePass).toContain("merged AS MATERIALIZED");
+    expect(singlePass).toContain("FROM public.usage_daily_rollups");
+    expect(singlePass).not.toContain("UNION ALL");
+    expect(singlePass).not.toContain("NOT EXISTS");
   });
 
   test("symptom: pruneBoundedMap evicts expired entries first and enforces hard cap under burst", () => {
