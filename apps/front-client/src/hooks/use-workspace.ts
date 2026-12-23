@@ -34,6 +34,11 @@ export function useWorkspace() {
   const currency: SettlementCurrency = activeOrg?.settlement_currency ?? 'USD'
   const isPersonal = activeOrg?.kind === 'PERSONAL'
   const isTeamMember = activeOrg?.kind === 'TEAM' && role === 'MEMBER'
+  const hasOwnedTeamOrg = useMemo(
+    () =>
+      orgs.some((item) => item.kind === 'TEAM' && item.member_role === 'OWNER'),
+    [orgs]
+  )
   const onboardingMode: EnterpriseOnboardingMode =
     orgsQuery.data?.enterprise_onboarding_mode ?? 'APPROVAL'
   const enterpriseQuotaOrgs = useMemo(
@@ -55,6 +60,7 @@ export function useWorkspace() {
     role,
     isPersonal,
     isTeamMember,
+    hasOwnedTeamOrg,
     isOrgOwner: role === 'OWNER',
     isOrgAdmin: role === 'OWNER' || role === 'ADMIN',
     onboardingMode,

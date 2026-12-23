@@ -330,7 +330,7 @@ export function OrgAllocationsSheet({
       <Sheet open={Boolean(org)} onOpenChange={(next) => !next && onClose()}>
         <SheetContent className='w-full overflow-y-auto sm:max-w-4xl'>
           <SheetHeader>
-            <SheetTitle>企业管理：{org?.name ?? ''}</SheetTitle>
+            <SheetTitle>组织管理：{org?.name ?? ''}</SheetTitle>
             <SheetDescription>
               结算币种：{org?.settlement_currency ?? 'USD'}
               {org?.customer_group_id
@@ -348,7 +348,7 @@ export function OrgAllocationsSheet({
                   <TabsTrigger value='members'>
                     成员与权限 ({members.length})
                   </TabsTrigger>
-                  <TabsTrigger value='overview'>企业概览与资料</TabsTrigger>
+                  <TabsTrigger value='overview'>组织概览与资料</TabsTrigger>
                   <TabsTrigger value='risk'>访问控制与限流</TabsTrigger>
                   <TabsTrigger value='usage'>成员用量与发票</TabsTrigger>
                 </TabsList>
@@ -358,7 +358,7 @@ export function OrgAllocationsSheet({
                     <Alert>
                       <AlertTitle>个人空间不支持成员子配额</AlertTitle>
                       <AlertDescription className='text-xs'>
-                        仅团队/企业组织（TEAM）支持按成员分配独立预算子配额。
+                        仅组织客户（TEAM）支持按成员分配独立预算子配额。
                       </AlertDescription>
                     </Alert>
                   )}

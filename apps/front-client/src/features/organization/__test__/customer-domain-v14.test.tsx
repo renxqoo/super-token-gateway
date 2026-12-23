@@ -51,7 +51,10 @@ function seedCurrencies() {
   }))
 }
 
-function seedDualAccountWorkspace(onboardingMode: EnterpriseOnboardingMode) {
+function seedDualAccountWorkspace(
+  onboardingMode: EnterpriseOnboardingMode,
+  teamRole: 'OWNER' | 'MEMBER' = 'MEMBER'
+) {
   useAuthStore.getState().setSession(testSession)
   useWorkspaceStore.getState().setOrg(personalOrgId)
   seedCurrencies()
@@ -86,8 +89,8 @@ function seedDualAccountWorkspace(onboardingMode: EnterpriseOnboardingMode) {
       max_concurrency: 50,
       disabled: false,
       created_at: '2026-12-02T00:00:00.000Z',
-      member_role: 'MEMBER',
-      wallet_available_atoms: null,
+      member_role: teamRole,
+      wallet_available_atoms: teamRole === 'OWNER' ? '50000000000' : null,
       my_allocation: {
         id: allocId,
         currency: 'CNY',
@@ -404,10 +407,13 @@ describe('V14-9c front-client customer domain & member privacy isolation', () =>
     const { screen } = await renderApp('/')
 
     await expect
-      .element(screen.getByText('我加入的企业配额', { exact: true }))
+      .element(screen.getByText('我加入的组织配额', { exact: true }))
       .toBeVisible()
     await expect
       .element(screen.getByText('Acme Corp', { exact: true }))
+      .toBeVisible()
+    await expect
+      .element(screen.getByRole('button', { name: '申请开通组织' }))
       .toBeVisible()
 
     await userEvent.click(screen.getByRole('combobox', { name: '切换账户' }))
@@ -415,7 +421,7 @@ describe('V14-9c front-client customer domain & member privacy isolation', () =>
       .element(screen.getByText('个人账户', { exact: true }))
       .toBeVisible()
     await expect
-      .element(screen.getByText('企业账户', { exact: true }))
+      .element(screen.getByText('组织账户', { exact: true }))
       .toBeVisible()
     await userEvent.keyboard('{Escape}')
 
@@ -426,8 +432,11 @@ describe('V14-9c front-client customer domain & member privacy isolation', () =>
     })
 
     await expect
-      .element(screen.getByText('企业配额剩余', { exact: true }))
+      .element(screen.getByText('组织配额剩余', { exact: true }))
       .toBeVisible()
+    expect(
+      screen.getByRole('button', { name: '申请开通组织' }).query()
+    ).toBeNull()
     expect(screen.getByRole('link', { name: '账单与充值' }).query()).toBeNull()
     expect(screen.getByRole('link', { name: '告警中心' }).query()).toBeNull()
 
@@ -439,7 +448,7 @@ describe('V14-9c front-client customer domain & member privacy isolation', () =>
       .element(screen.getByTestId('key-billing-attribution'))
       .toBeVisible()
     await expect
-      .element(screen.getByText('计费归属：企业账户「Acme Corp」成员配额'))
+      .element(screen.getByText('计费归属：组织账户「Acme Corp」成员配额'))
       .toBeVisible()
     await userEvent.click(screen.getByRole('button', { name: '取消' }))
 
@@ -450,7 +459,10 @@ describe('V14-9c front-client customer domain & member privacy isolation', () =>
       .element(screen.getByRole('tab', { name: '成员配额' }))
       .toBeVisible()
     await expect
-      .element(screen.getByRole('button', { name: '退出企业' }))
+      .element(screen.getByRole('button', { name: '申请新组织' }))
+      .toBeVisible()
+    await expect
+      .element(screen.getByRole('button', { name: '退出组织' }))
       .toBeVisible()
     expect(screen.getByRole('tab', { name: '团队成员' }).query()).toBeNull()
     expect(screen.getByRole('tab', { name: '邀请记录' }).query()).toBeNull()
@@ -470,13 +482,13 @@ describe('V14-9c front-client customer domain & member privacy isolation', () =>
     const { screen: approvalScreen } = await renderApp('/organization')
     const approvalMain = approvalScreen.getByRole('main')
     await userEvent.click(
-      approvalMain.getByRole('button', { name: '申请开通企业' }).first()
+      approvalMain.getByRole('button', { name: '申请开通组织' }).first()
     )
     const dialog = approvalScreen.getByRole('dialog', {
-      name: '申请开通企业账户',
+      name: '申请开通组织',
     })
-    await userEvent.fill(dialog.getByLabelText('企业名称'), '星辰科技')
-    await userEvent.click(dialog.getByRole('button', { name: '提交企业申请' }))
+    await userEvent.fill(dialog.getByLabelText('组织名称'), '星辰科技')
+    await userEvent.click(dialog.getByRole('button', { name: '提交组织申请' }))
     await vi.waitFor(() =>
       expect(
         clientServer.requestsTo('POST /enterprise-applications')
@@ -498,12 +510,12 @@ describe('V14-9c front-client customer domain & member privacy isolation', () =>
     const { screen: autoScreen } = await renderApp('/organization')
     const autoMain = autoScreen.getByRole('main')
     await userEvent.click(
-      autoMain.getByRole('button', { name: '开通企业账户' }).first()
+      autoMain.getByRole('button', { name: '开通组织账户' }).first()
     )
-    const autoDialog = autoScreen.getByRole('dialog', { name: '开通企业账户' })
-    await userEvent.fill(autoDialog.getByLabelText('企业名称'), '极光智能')
+    const autoDialog = autoScreen.getByRole('dialog', { name: '开通组织账户' })
+    await userEvent.fill(autoDialog.getByLabelText('组织名称'), '极光智能')
     await userEvent.click(
-      autoDialog.getByRole('button', { name: '立即开通企业' })
+      autoDialog.getByRole('button', { name: '立即开通组织' })
     )
     await vi.waitFor(() =>
       expect(useWorkspaceStore.getState().orgId).toBe(createdTeamOrgId)
@@ -517,10 +529,30 @@ describe('V14-9c front-client customer domain & member privacy isolation', () =>
       .element(lockedScreen.getByText('当前为个人账户', { exact: true }))
       .toBeVisible()
     expect(
-      lockedScreen.getByRole('button', { name: '申请开通企业' }).query()
+      lockedScreen.getByRole('button', { name: '申请开通组织' }).query()
     ).toBeNull()
     expect(
-      lockedScreen.getByRole('button', { name: '开通企业账户' }).query()
+      lockedScreen.getByRole('button', { name: '开通组织账户' }).query()
     ).toBeNull()
+  })
+
+  it('symptom: sidebar shows apply button even when user already owns an organization', async () => {
+    const { innerWidth, innerHeight } = window
+    onTestFinished(async () => {
+      await page.viewport(innerWidth, innerHeight)
+    })
+    await page.viewport(1280, 900)
+    seedDualAccountWorkspace('APPROVAL', 'OWNER')
+    const { screen } = await renderApp('/organization')
+
+    await expect
+      .element(screen.getByText('当前为个人账户', { exact: true }))
+      .toBeVisible()
+    expect(
+      screen.getByRole('button', { name: '申请开通组织' }).query()
+    ).toBeNull()
+    await expect
+      .element(screen.getByRole('button', { name: '申请新组织' }).first())
+      .toBeVisible()
   })
 })

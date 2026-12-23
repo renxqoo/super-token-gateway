@@ -93,7 +93,7 @@ export function CreateOrgDialog({ onClose }: { onClose: () => void }) {
     mutationFn: () => {
       if (!name.trim()) {
         throw new Error(
-          kind === 'PERSONAL' ? '请填写个人客户名称' : '请填写企业客户名称'
+          kind === 'PERSONAL' ? '请填写个人客户名称' : '请填写组织客户名称'
         )
       }
       const conc = Number(maxConcurrency)
@@ -145,7 +145,7 @@ export function CreateOrgDialog({ onClose }: { onClose: () => void }) {
     },
     onSuccess: ({ data }) => {
       const label =
-        data.organization.kind === 'PERSONAL' ? '个人客户' : '企业客户'
+        data.organization.kind === 'PERSONAL' ? '个人客户' : '组织客户'
       toast.success(`${label}「${data.organization.name}」已创建`)
       void queryClient.invalidateQueries({ queryKey: ['admin-orgs'] })
       void queryClient.invalidateQueries({ queryKey: ['admin-users'] })
@@ -223,7 +223,7 @@ export function CreateOrgDialog({ onClose }: { onClose: () => void }) {
         <DialogHeader>
           <DialogTitle>新增客户</DialogTitle>
           <DialogDescription>
-            创建独立的个人客户或企业客户账户，支持发送邮箱激活链接或绑定已有外部用户。
+            创建独立的个人客户或组织客户账户，支持发送邮箱激活链接或绑定已有外部用户。
           </DialogDescription>
         </DialogHeader>
         <form
@@ -247,13 +247,13 @@ export function CreateOrgDialog({ onClose }: { onClose: () => void }) {
               onValueChange={(v) => handleKindChange(v as CustomerKind)}
             >
               <TabsList className='grid w-full grid-cols-2'>
-                <TabsTrigger value='TEAM'>企业客户（TEAM）</TabsTrigger>
+                <TabsTrigger value='TEAM'>组织客户（TEAM）</TabsTrigger>
                 <TabsTrigger value='PERSONAL'>个人客户（PERSONAL）</TabsTrigger>
               </TabsList>
             </Tabs>
             <p className='text-xs text-muted-foreground'>
               {kind === 'TEAM'
-                ? '支持多人协作、企业成员子配额分配与独立企业钱包结算。'
+                ? '支持多人协作、组织成员子配额分配与独立组织钱包结算。'
                 : '单人专属独立钱包与计费账户；每个登录账号最多绑定 1 个个人客户账户。'}
             </p>
           </div>
@@ -377,7 +377,7 @@ export function CreateOrgDialog({ onClose }: { onClose: () => void }) {
           <div className='grid gap-4 sm:grid-cols-2'>
             <div className='grid min-w-0 gap-1.5'>
               <Label htmlFor='co-name'>
-                {kind === 'PERSONAL' ? '个人客户名称' : '企业客户名称'}
+                {kind === 'PERSONAL' ? '个人客户名称' : '组织客户名称'}
               </Label>
               <Input
                 id='co-name'
@@ -453,7 +453,7 @@ export function CreateOrgDialog({ onClose }: { onClose: () => void }) {
                 ? '创建中…'
                 : kind === 'PERSONAL'
                   ? '创建个人客户'
-                  : '创建企业客户'}
+                  : '创建组织客户'}
             </Button>
           </DialogFooter>
         </form>

@@ -20,7 +20,7 @@ const ROUTE_TITLES: Record<string, string> = {
   '/plans': '订阅套餐',
   '/growth': '兑换码与返佣',
   '/orgs': '客户与账户',
-  '/enterprise-applications': '企业申请审批',
+  '/enterprise-applications': '组织申请审批',
   '/users': '账号与管理员',
   '/settings': '系统设置',
   '/settings/general': '基础与赠金设置',

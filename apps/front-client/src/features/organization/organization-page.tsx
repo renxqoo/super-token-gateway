@@ -111,8 +111,15 @@ function OrganizationContent() {
     orgQuery.data?.organization.kind ?? workspace.org?.kind ?? 'TEAM'
   const isTeamOrg = orgKind === 'TEAM'
   const canSelfOnboard = workspace.onboardingMode !== 'ADMIN_ONLY'
+  const hasExistingOrg = workspace.hasOwnedTeamOrg || isTeamOrg
   const onboardingLabel =
-    workspace.onboardingMode === 'AUTO' ? '开通企业账户' : '申请开通企业'
+    workspace.onboardingMode === 'AUTO'
+      ? hasExistingOrg
+        ? '新建组织'
+        : '开通组织账户'
+      : hasExistingOrg
+        ? '申请新组织'
+        : '申请开通组织'
 
   const memberUpdateMutation = useMutation({
     mutationFn: ({
@@ -242,13 +249,16 @@ function OrganizationContent() {
             接受组织邀请
           </Button>
           {canSelfOnboard && (
-            <Button onClick={() => setCreatingOrg(true)}>
+            <Button
+              variant={hasExistingOrg ? 'outline' : 'default'}
+              onClick={() => setCreatingOrg(true)}
+            >
               <Plus /> {onboardingLabel}
             </Button>
           )}
           {workspace.isTeamMember && orgId && userId && (
             <Button variant='destructive' onClick={() => setLeavingOrg(true)}>
-              <LogOut className='size-4' /> 退出企业
+              <LogOut className='size-4' /> 退出组织
             </Button>
           )}
         </div>
@@ -393,7 +403,7 @@ function OrganizationContent() {
           <AlertTitle>当前为个人账户</AlertTitle>
           <AlertDescription className='mt-1 flex flex-wrap items-center justify-between gap-2 text-xs'>
             <span>
-              个人账户仅限单人使用，不支持邀请团队成员或分配成员子配额。如需多人协作、成员预算控制和按成员成本分摊，请开通独立的企业账户（原有个人账户与余额保持不变）。
+              个人账户仅限单人使用，不支持邀请团队成员或分配成员子配额。如需多人协作、成员预算控制和按成员成本分摊，请开通独立的组织账户（原有个人账户与余额保持不变）。
             </span>
             {canSelfOnboard && (
               <Button
@@ -537,6 +547,7 @@ function OrganizationContent() {
       {creatingOrg && canSelfOnboard && (
         <EnterpriseApplicationDialog
           mode={workspace.onboardingMode}
+          isAdditional={hasExistingOrg}
           onCreated={(org) => workspace.setOrg(org.id)}
           onClose={() => setCreatingOrg(false)}
         />
@@ -544,11 +555,11 @@ function OrganizationContent() {
 
       {leavingOrg && orgId && userId && (
         <ConfirmAction
-          title='退出企业'
-          description={`确认退出企业「${orgQuery.data?.organization.name ?? workspace.org?.name ?? ''}」吗？你在该企业下创建的 API Key 与未消耗的企业子配额将被立即吊销，你的个人账户与余额不受任何影响。`}
+          title='退出组织'
+          description={`确认退出组织「${orgQuery.data?.organization.name ?? workspace.org?.name ?? ''}」吗？你在该组织下创建的 API Key 与未消耗的组织子配额将被立即吊销，你的个人账户与余额不受任何影响。`}
           confirmText='确认退出'
           destructive
-          successText='已退出企业'
+          successText='已退出组织'
           refresh={['client-orgs']}
           onConfirm={() => orgsApi.removeMember(orgId, userId)}
           onClose={() => setLeavingOrg(false)}

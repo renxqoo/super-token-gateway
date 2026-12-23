@@ -32,10 +32,12 @@ import { StatusBadge } from '@/components/display/status-badge'
 
 export function EnterpriseApplicationDialog({
   mode,
+  isAdditional = false,
   onCreated,
   onClose,
 }: {
   mode: EnterpriseOnboardingMode
+  isAdditional?: boolean
   onCreated?: (org: Organization) => void
   onClose: () => void
 }) {
@@ -73,7 +75,7 @@ export function EnterpriseApplicationDialog({
 
   const submitMutation = useMutation({
     mutationFn: () => {
-      if (!companyName.trim()) throw new Error('请填写企业名称')
+      if (!companyName.trim()) throw new Error('请填写组织名称')
       return enterpriseApplicationsApi.submit({
         company_name: companyName.trim(),
         ...(slug.trim() ? { slug: slug.trim().toLowerCase() } : {}),
@@ -96,11 +98,11 @@ export function EnterpriseApplicationDialog({
       })
       void queryClient.invalidateQueries({ queryKey: ['client-orgs'] })
       if (data.organization) {
-        toast.success(`企业账户「${data.organization.name}」已开通`)
+        toast.success(`组织账户「${data.organization.name}」已开通`)
         onCreated?.(data.organization)
         onClose()
       } else {
-        toast.success('企业开通申请已提交，请等待平台管理员审核')
+        toast.success('组织开通申请已提交，请等待平台管理员审核')
         setCompanyName('')
         setSlug('')
         setLegalName('')
@@ -117,7 +119,7 @@ export function EnterpriseApplicationDialog({
   const cancelMutation = useMutation({
     mutationFn: (id: string) => enterpriseApplicationsApi.cancel(id),
     onSuccess: () => {
-      toast.success('已撤回企业开通申请')
+      toast.success('已撤回组织开通申请')
       void queryClient.invalidateQueries({
         queryKey: ['client-enterprise-applications'],
       })
@@ -133,12 +135,18 @@ export function EnterpriseApplicationDialog({
       <DialogContent className='max-h-[90vh] overflow-y-auto sm:max-w-xl'>
         <DialogHeader>
           <DialogTitle>
-            {effectiveMode === 'AUTO' ? '开通企业账户' : '申请开通企业账户'}
+            {effectiveMode === 'AUTO'
+              ? isAdditional
+                ? '新建组织'
+                : '开通组织账户'
+              : isAdditional
+                ? '申请新组织'
+                : '申请开通组织'}
           </DialogTitle>
           <DialogDescription>
             {effectiveMode === 'AUTO'
-              ? '提交后将为您创建独立的企业账户与钱包，保留您原有的个人账户不变。'
-              : '提交企业资质与结算偏好，管理员审核通过后将为您开通独立企业账户（原有个人账户保持不变）。'}
+              ? '提交后将为您创建独立的组织账户与钱包，保留您原有的个人账户与其他组织不变。'
+              : '提交组织信息与结算偏好，管理员审核通过后将为您开通独立组织账户（原有个人账户保持不变）。'}
           </DialogDescription>
         </DialogHeader>
 
@@ -157,17 +165,17 @@ export function EnterpriseApplicationDialog({
           )}
           <div className='grid gap-3 sm:grid-cols-2'>
             <div className='grid gap-1.5 sm:col-span-2'>
-              <Label htmlFor='ent-app-name'>企业名称</Label>
+              <Label htmlFor='ent-app-name'>组织名称</Label>
               <Input
                 id='ent-app-name'
                 value={companyName}
                 onChange={(e) => setCompanyName(e.target.value)}
-                placeholder='例如：星辰智能科技'
+                placeholder='例如：星辰研发团队'
                 required
               />
             </div>
             <div className='grid gap-1.5'>
-              <Label htmlFor='ent-app-slug'>企业标识 Slug（选填）</Label>
+              <Label htmlFor='ent-app-slug'>组织标识 Slug（选填）</Label>
               <Input
                 id='ent-app-slug'
                 value={slug}
@@ -176,7 +184,7 @@ export function EnterpriseApplicationDialog({
               />
             </div>
             <div className='grid gap-1.5'>
-              <Label htmlFor='ent-app-currency'>企业结算币种</Label>
+              <Label htmlFor='ent-app-currency'>组织结算币种</Label>
               <Select value={currency} onValueChange={setCurrency}>
                 <SelectTrigger id='ent-app-currency'>
                   <SelectValue />
@@ -191,7 +199,7 @@ export function EnterpriseApplicationDialog({
               </Select>
             </div>
             <div className='grid gap-1.5'>
-              <Label htmlFor='ent-app-legal'>开票企业抬头（选填）</Label>
+              <Label htmlFor='ent-app-legal'>开票抬头（选填）</Label>
               <Input
                 id='ent-app-legal'
                 value={legalName}
@@ -255,8 +263,10 @@ export function EnterpriseApplicationDialog({
               {submitMutation.isPending
                 ? '提交中…'
                 : effectiveMode === 'AUTO'
-                  ? '立即开通企业'
-                  : '提交企业申请'}
+                  ? isAdditional
+                    ? '立即创建组织'
+                    : '立即开通组织'
+                  : '提交组织申请'}
             </Button>
           </DialogFooter>
         </form>
@@ -264,7 +274,7 @@ export function EnterpriseApplicationDialog({
         {applications.length > 0 && (
           <div className='space-y-2 border-t pt-4'>
             <div className='text-xs font-medium text-muted-foreground'>
-              我的企业申请记录
+              我的组织申请记录
             </div>
             <div className='space-y-2'>
               {applications.map((item) => (

@@ -227,7 +227,7 @@ export function OrgMembersPanel({
       <ConfirmDialog
         open={Boolean(removing)}
         onOpenChange={(open) => !open && setRemoving(null)}
-        title='移除企业成员'
+        title='移除组织成员'
         desc={`确定将 ${removing?.email ?? removing?.user_id ?? ''} 移出「${org.name}」吗？该成员绑定的 API Key 和有效子配额将被立即吊销。`}
         cancelBtnText='取消'
         confirmText='确认移除'

@@ -124,7 +124,7 @@ function AllocationDialog({
       description={
         existing
           ? '调整成员可用预算上限、过期时间或备注；新额度不得低于成员当前已使用金额。'
-          : '为组织成员设置独立的企业预算子配额，绑定该成员的 API Key 将受此额度约束。'
+          : '为组织成员设置独立的组织预算子配额，绑定该成员的 API Key 将受此额度约束。'
       }
       schema={schema}
       defaultValues={{
@@ -321,7 +321,7 @@ function BatchAllocationDialog({
         <DialogHeader>
           <DialogTitle>批量分配成员配额</DialogTitle>
           <DialogDescription>
-            一次性为多名成员分配或更新企业子预算配额（单位：
+            一次性为多名成员分配或更新组织子预算配额（单位：
             {currencyUnitLabel(currency, currencies)}）。
           </DialogDescription>
         </DialogHeader>

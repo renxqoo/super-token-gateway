@@ -182,7 +182,7 @@ export function OverviewPage() {
       {workspace.isTeamMember ? (
         <div className='grid gap-4 sm:grid-cols-2 xl:grid-cols-4'>
           <StatCard
-            label='企业分配总额度'
+            label='组织分配总额度'
             value={
               workspace.org?.my_allocation ? (
                 <Amount
@@ -193,10 +193,10 @@ export function OverviewPage() {
                 '未分配'
               )
             }
-            hint='由企业管理员分配给您的消费上限，按实际调用从企业账户扣减'
+            hint='由组织管理员分配给您的消费上限，按实际调用从组织账户扣减'
           />
           <StatCard
-            label='已使用企业配额'
+            label='已使用组织配额'
             value={
               workspace.org?.my_allocation ? (
                 <Amount
@@ -207,7 +207,7 @@ export function OverviewPage() {
                 '0'
               )
             }
-            hint='仅统计您在当前企业下的个人调用'
+            hint='仅统计您在当前组织下的个人调用'
           />
           <StatCard
             label='剩余可用配额'
@@ -227,7 +227,7 @@ export function OverviewPage() {
                   前往创建绑定配额的 API Key
                 </Link>
               ) : (
-                '请联系企业管理员为您分配额度'
+                '请联系组织管理员为您分配额度'
               )
             }
           />
@@ -240,7 +240,7 @@ export function OverviewPage() {
                   ? '长期有效'
                   : '—'
             }
-            hint='到期或被撤销后企业 Key 将自动停止扣费，不影响个人账户'
+            hint='到期或被撤销后组织 Key 将自动停止扣费，不影响个人账户'
           />
         </div>
       ) : (
@@ -337,8 +337,8 @@ export function OverviewPage() {
 
       {workspace.isPersonal && workspace.enterpriseQuotaOrgs.length > 0 && (
         <SectionCard
-          title='我加入的企业配额'
-          description='以下企业已为您分配专属调用配额。切换至对应企业后创建的 API Key 将直接消耗企业配额，与个人账户余额完全隔离。'
+          title='我加入的组织配额'
+          description='以下组织已为您分配专属调用配额。切换至对应组织后创建的 API Key 将直接消耗组织配额，与个人账户余额完全隔离。'
         >
           <div className='grid gap-3 md:grid-cols-2'>
             {workspace.enterpriseQuotaOrgs.map((ent) => {

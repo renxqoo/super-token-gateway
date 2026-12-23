@@ -77,7 +77,7 @@ export function OrgOverviewPanel({ org }: { org: AdminOrg }) {
           </div>
 
           <div className='space-y-2'>
-            <h4 className='text-sm font-medium'>企业基础配置</h4>
+            <h4 className='text-sm font-medium'>组织基础配置</h4>
             <DetailList
               items={[
                 { label: '组织名称', value: organization.name },
@@ -125,7 +125,7 @@ export function OrgOverviewPanel({ org }: { org: AdminOrg }) {
           </div>
 
           <div className='space-y-2'>
-            <h4 className='text-sm font-medium'>企业开票资料</h4>
+            <h4 className='text-sm font-medium'>组织开票资料</h4>
             {billing_profile ? (
               <DetailList
                 items={[
@@ -153,7 +153,7 @@ export function OrgOverviewPanel({ org }: { org: AdminOrg }) {
               />
             ) : (
               <p className='rounded-md border border-dashed p-3 text-xs text-muted-foreground'>
-                该组织尚未配置企业开票资料。
+                该组织尚未配置开票资料。
               </p>
             )}
           </div>

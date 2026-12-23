@@ -127,13 +127,13 @@ function SidebarBody({
               )}
               {teamOrgs.length > 0 && (
                 <SelectGroup>
-                  <SelectLabel>企业账户</SelectLabel>
+                  <SelectLabel>组织账户</SelectLabel>
                   {teamOrgs.map((org) => (
                     <SelectItem key={org.id} value={org.id}>
                       {org.name} · {org.settlement_currency}
                       {org.member_role === 'MEMBER'
                         ? org.my_allocation
-                          ? '（企业配额）'
+                          ? '（组织配额）'
                           : '（无配额）'
                         : ''}
                     </SelectItem>
@@ -145,23 +145,25 @@ function SidebarBody({
         ) : (
           <div className='text-xs text-muted-foreground'>加载工作空间…</div>
         )}
-        {workspace.onboardingMode !== 'ADMIN_ONLY' && (
-          <Button
-            type='button'
-            size='sm'
-            variant='outline'
-            className='h-7 w-full justify-start gap-1.5 text-xs'
-            onClick={() => {
-              onNavigate?.()
-              onCreateOrg()
-            }}
-          >
-            <Plus className='size-3.5' />
-            {workspace.onboardingMode === 'AUTO'
-              ? '开通企业账户'
-              : '申请开通企业'}
-          </Button>
-        )}
+        {workspace.onboardingMode !== 'ADMIN_ONLY' &&
+          workspace.isPersonal &&
+          !workspace.hasOwnedTeamOrg && (
+            <Button
+              type='button'
+              size='sm'
+              variant='outline'
+              className='h-7 w-full justify-start gap-1.5 text-xs'
+              onClick={() => {
+                onNavigate?.()
+                onCreateOrg()
+              }}
+            >
+              <Plus className='size-3.5' />
+              {workspace.onboardingMode === 'AUTO'
+                ? '开通组织账户'
+                : '申请开通组织'}
+            </Button>
+          )}
       </div>
 
       <nav className='flex-1 space-y-5 overflow-y-auto'>
@@ -307,7 +309,7 @@ export function ClientShell() {
                 <Wallet className='size-3.5 text-primary' />
                 {memberAlloc ? (
                   <>
-                    <span>企业配额剩余</span>
+                    <span>组织配额剩余</span>
                     <Amount
                       atoms={memberAlloc.remaining_atoms}
                       currency={memberAlloc.currency}
@@ -315,7 +317,7 @@ export function ClientShell() {
                     />
                   </>
                 ) : (
-                  <span>暂无企业配额</span>
+                  <span>暂无组织配额</span>
                 )}
               </Link>
             ) : (

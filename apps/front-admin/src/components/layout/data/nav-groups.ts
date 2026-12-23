@@ -75,7 +75,7 @@ export const navGroups: NavGroup[] = [
     items: [
       { title: '客户与账户', url: '/orgs', icon: Building2 },
       {
-        title: '企业申请',
+        title: '组织申请',
         url: '/enterprise-applications',
         icon: ClipboardCheck,
       },

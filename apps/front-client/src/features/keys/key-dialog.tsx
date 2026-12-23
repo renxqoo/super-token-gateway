@@ -250,16 +250,16 @@ export function KeyDialog({
                 {orgKind === 'PERSONAL'
                   ? `计费归属：个人账户「${orgName}」`
                   : isTeamMember
-                    ? `计费归属：企业账户「${orgName}」成员配额`
-                    : `计费归属：企业账户「${orgName}」`}
+                    ? `计费归属：组织账户「${orgName}」成员配额`
+                    : `计费归属：组织账户「${orgName}」`}
               </AlertTitle>
               <AlertDescription className='text-xs'>
                 {orgKind === 'PERSONAL' ? (
-                  '此密钥调用产生的费用将直接扣减你的个人钱包余额，与任何企业账户完全隔离。'
+                  '此密钥调用产生的费用将直接扣减你的个人钱包余额，与任何组织账户完全隔离。'
                 ) : isTeamMember ? (
                   <span className='inline-flex flex-wrap items-center gap-1'>
                     <span>
-                      系统将自动绑定你的个人成员子配额，扣减企业配额而不扣减你的个人余额。
+                      系统将自动绑定你的个人成员子配额，扣减组织配额而不扣减你的个人余额。
                     </span>
                     {myAllocation && (
                       <span>
@@ -275,11 +275,11 @@ export function KeyDialog({
                 ) : (
                   <span className='space-y-1'>
                     <span className='block'>
-                      此密钥调用产生的费用扣减企业账户钱包；绑定成员后将同步受该成员企业子配额上限约束。
+                      此密钥调用产生的费用扣减组织账户钱包；绑定成员后将同步受该成员组织子配额上限约束。
                     </span>
                     {myAllocation && (
                       <span className='block'>
-                        你当前拥有企业成员子配额（剩余{' '}
+                        你当前拥有组织成员子配额（剩余{' '}
                         <Amount
                           atoms={myAllocation.remaining_atoms}
                           currency={myAllocation.currency}
@@ -304,7 +304,7 @@ export function KeyDialog({
               control={control}
               name='member_user_id'
               label='绑定成员子配额（选填）'
-              description='绑定后该密钥的推理消费将同步计入该成员的企业子预算配额。'
+              description='绑定后该密钥的推理消费将同步计入该成员的组织子预算配额。'
               options={memberOptions}
             />
           )}

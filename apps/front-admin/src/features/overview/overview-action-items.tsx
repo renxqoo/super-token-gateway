@@ -178,7 +178,7 @@ export function OverviewActionItems() {
               <div className='flex items-center justify-between gap-2'>
                 <span className='flex items-center gap-1.5 text-sm font-medium'>
                   <ClipboardCheck className='size-4 text-indigo-600' />
-                  待审批企业申请
+                  待审批组织申请
                 </span>
                 <Badge variant='secondary'>
                   {data.counts.pending_enterprise_applications}
@@ -209,7 +209,7 @@ export function OverviewActionItems() {
               asChild
             >
               <Link to='/enterprise-applications'>
-                前往企业申请审批
+                前往组织申请审批
                 <ArrowRight className='size-3.5' />
               </Link>
             </Button>

@@ -595,14 +595,14 @@ describe('front-client v6 core portal flows', () => {
       .toBeVisible()
 
     const main = screen.getByRole('main')
-    await userEvent.click(main.getByRole('button', { name: '开通企业账户' }))
-    const dialog = screen.getByRole('dialog', { name: '开通企业账户' })
-    await userEvent.fill(dialog.getByLabelText('企业名称'), 'Team Points')
+    await userEvent.click(main.getByRole('button', { name: '新建组织' }))
+    const dialog = screen.getByRole('dialog', { name: '新建组织' })
+    await userEvent.fill(dialog.getByLabelText('组织名称'), 'Team Points')
     await userEvent.click(
-      dialog.getByRole('combobox', { name: '企业结算币种' })
+      dialog.getByRole('combobox', { name: '组织结算币种' })
     )
     await userEvent.click(screen.getByRole('option', { name: 'POINTS (积分)' }))
-    await userEvent.click(dialog.getByRole('button', { name: '立即开通企业' }))
+    await userEvent.click(dialog.getByRole('button', { name: '立即创建组织' }))
 
     await vi.waitFor(() =>
       expect(

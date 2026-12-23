@@ -154,7 +154,7 @@ describe('Admin V14 customer domain and enterprise onboarding UI flows', () => {
     await expect.element(screen.getByText(/alice@acme\.io/)).toBeVisible()
     expect(screen.getByRole('button', { name: /成员配额/ }).query()).toBeNull()
 
-    await userEvent.click(screen.getByRole('tab', { name: '企业客户' }))
+    await userEvent.click(screen.getByRole('tab', { name: '组织客户' }))
     await vi.waitFor(() =>
       expect(
         adminServer
@@ -249,9 +249,9 @@ describe('Admin V14 customer domain and enterprise onboarding UI flows', () => {
       screen.getByLabelText('专属客户组（可选）'),
       'ent-tier1'
     )
-    await userEvent.fill(screen.getByLabelText('企业 RPM 上限（可选）'), '120')
+    await userEvent.fill(screen.getByLabelText('组织 RPM 上限（可选）'), '120')
     await userEvent.click(
-      screen.getByRole('button', { name: '批准并开通企业' })
+      screen.getByRole('button', { name: '批准并开通组织' })
     )
     await vi.waitFor(() =>
       expect(
@@ -409,8 +409,8 @@ describe('Admin V14 customer domain and enterprise onboarding UI flows', () => {
 
     await expect.element(dialog.getByLabelText('登录邮箱')).toBeVisible()
     await userEvent.fill(dialog.getByLabelText('登录邮箱'), 'fresh@acme.io')
-    await userEvent.fill(dialog.getByLabelText('企业客户名称'), 'Acme USD')
-    await userEvent.click(dialog.getByRole('button', { name: '创建企业客户' }))
+    await userEvent.fill(dialog.getByLabelText('组织客户名称'), 'Acme USD')
+    await userEvent.click(dialog.getByRole('button', { name: '创建组织客户' }))
 
     await vi.waitFor(() =>
       expect(adminServer.requestsTo('POST /orgs')).toHaveLength(1)

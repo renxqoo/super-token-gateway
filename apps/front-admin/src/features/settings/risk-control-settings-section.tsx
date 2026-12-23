@@ -40,12 +40,12 @@ export function RiskControlSettingsSection({
 }) {
   return (
     <SectionCard
-      title='全局默认限流、L0 边缘 IP 防护与企业开通策略'
-      description='为未单独配置限流的客户账户提供默认 RPM/TPM 天花板，配置边缘撞库拦截与开发者端企业开通准入策略。'
+      title='全局默认限流、L0 边缘 IP 防护与组织开通策略'
+      description='为未单独配置限流的客户账户提供默认 RPM/TPM 天花板，配置边缘撞库拦截与开发者端组织开通准入策略。'
     >
       <div className='grid gap-4 sm:grid-cols-2 lg:grid-cols-3'>
         <div className='grid gap-1.5'>
-          <Label htmlFor='st-ent-mode'>企业客户开通策略</Label>
+          <Label htmlFor='st-ent-mode'>组织客户开通策略</Label>
           <Select
             value={enterpriseOnboardingMode}
             onValueChange={(v) =>

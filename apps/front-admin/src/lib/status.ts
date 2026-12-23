@@ -17,7 +17,7 @@ const statuses = {
   },
   orgKind: {
     PERSONAL: { label: '个人客户', tone: 'neutral' },
-    TEAM: { label: '企业客户', tone: 'info' },
+    TEAM: { label: '组织客户', tone: 'info' },
   },
   enterpriseApplicationStatus: {
     PENDING: { label: '待审核', tone: 'warning' },

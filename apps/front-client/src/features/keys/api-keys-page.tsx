@@ -404,7 +404,7 @@ function ApiKeysContent() {
         (!activeSelfAllocation ||
           BigInt(activeSelfAllocation.remaining_atoms) <= 0n) && (
           <Alert variant='destructive'>
-            <AlertTitle>当前账号尚未获得可用的企业成员子配额</AlertTitle>
+            <AlertTitle>当前账号尚未获得可用的组织成员子配额</AlertTitle>
             <AlertDescription className='text-xs'>
               在团队组织中，普通成员创建的 API Key
               会自动绑定个人成员配额。当前你的有效剩余配额为

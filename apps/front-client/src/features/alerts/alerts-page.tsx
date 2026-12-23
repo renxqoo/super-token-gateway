@@ -226,13 +226,13 @@ function AlertsContent() {
     return (
       <PageLayout
         title='告警中心'
-        description='企业告警规则与 Webhook 投递记录仅限企业所有者或管理员查看与配置。'
+        description='组织告警规则与 Webhook 投递记录仅限组织所有者或管理员查看与配置。'
       >
         <Alert>
           <Lock className='size-4' />
-          <AlertTitle>无权查看企业告警配置</AlertTitle>
+          <AlertTitle>无权查看组织告警配置</AlertTitle>
           <AlertDescription className='text-xs'>
-            请联系当前企业管理员管理告警规则，或切换至你的个人账户配置个人消费告警。
+            请联系当前组织管理员管理告警规则，或切换至你的个人账户配置个人消费告警。
           </AlertDescription>
         </Alert>
       </PageLayout>

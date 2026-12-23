@@ -60,14 +60,14 @@ const codeMessages: Record<string, string> = {
   ip_not_allowed: '当前来源 IP 不在允许访问的白名单范围内',
   ip_auth_blocked: '该 IP 鉴权失败次数过多，已被临时封禁，请稍后重试',
   ip_rate_limit_exceeded: '该 IP 请求频率超限，请稍后重试',
-  enterprise_approval_required: '当前开通企业账户需提交申请由平台管理员审核',
+  enterprise_approval_required: '当前开通组织账户需提交申请由平台管理员审核',
   enterprise_self_service_disabled:
-    '当前仅支持由平台管理员在后台直接开通企业账户，请联系客服或销售',
-  duplicate_pending_application: '您已提交过同名企业的待审核申请，请勿重复提交',
+    '当前仅支持由平台管理员在后台直接开通组织账户，请联系客服或销售',
+  duplicate_pending_application: '您已提交过同名组织的待审核申请，请勿重复提交',
   too_many_pending_applications:
-    '同时待审核的企业申请数量已达上限（最多 3 条）',
-  application_not_found: '未找到对应的企业开通申请',
-  application_already_processed: '该企业开通申请已处理，无法重复操作',
+    '同时待审核的组织申请数量已达上限（最多 3 条）',
+  application_not_found: '未找到对应的组织开通申请',
+  application_already_processed: '该组织开通申请已处理，无法重复操作',
 }
 
 function readErrorBody(data: unknown) {

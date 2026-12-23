@@ -9,7 +9,7 @@ const statuses = {
   },
   orgKind: {
     PERSONAL: { label: '个人账户', tone: 'neutral' },
-    TEAM: { label: '企业账户', tone: 'info' },
+    TEAM: { label: '组织账户', tone: 'info' },
   },
   enterpriseApplicationStatus: {
     PENDING: { label: '待审核', tone: 'warning' },

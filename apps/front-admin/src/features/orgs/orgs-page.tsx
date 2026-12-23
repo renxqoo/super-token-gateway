@@ -96,7 +96,7 @@ export function OrgsPage() {
   return (
     <PageLayout
       title='客户与账户管理'
-      description='按企业客户与个人客户分层管理多币种账户余额、归属账号、专属客户组、风控策略及企业成员配额；默认隐藏平台内部调试空间。'
+      description='按组织客户与个人客户分层管理多币种账户余额、归属账号、专属客户组、风控策略及组织成员配额；默认隐藏平台内部调试空间。'
       actions={
         <Button onClick={() => setCreating(true)}>
           <Plus className='size-4' /> 新增客户
@@ -113,7 +113,7 @@ export function OrgsPage() {
         >
           <TabsList className='h-auto flex-wrap'>
             <TabsTrigger value='ALL'>全部客户</TabsTrigger>
-            <TabsTrigger value='TEAM'>企业客户</TabsTrigger>
+            <TabsTrigger value='TEAM'>组织客户</TabsTrigger>
             <TabsTrigger value='PERSONAL'>个人客户</TabsTrigger>
           </TabsList>
         </Tabs>
@@ -154,7 +154,7 @@ export function OrgsPage() {
                 <div>暂无匹配的客户记录。</div>
                 {!includeInternal && !trimmedSearch && (
                   <div className='mt-2 text-xs'>
-                    平台内部调试账户默认已隐藏，可开启右上角「显示内部调试账户」查看，或点击右上角「新增客户」创建个人或企业客户。
+                    平台内部调试账户默认已隐藏，可开启右上角「显示内部调试账户」查看，或点击右上角「新增客户」创建个人或组织客户。
                   </div>
                 )}
               </div>

@@ -112,7 +112,7 @@ function ApproveApplicationDialog({
       return enterpriseApplicationsApi.approve(application.id, payload)
     },
     onSuccess: (res) => {
-      toast.success(`已批准并开通企业客户「${res.data.organization.name}」`)
+      toast.success(`已批准并开通组织客户「${res.data.organization.name}」`)
       void queryClient.invalidateQueries({
         queryKey: ['admin-enterprise-applications'],
       })
@@ -127,7 +127,7 @@ function ApproveApplicationDialog({
     <Dialog open onOpenChange={(next) => !next && onClose()}>
       <DialogContent className='sm:max-w-lg'>
         <DialogHeader>
-          <DialogTitle>批准开通企业客户</DialogTitle>
+          <DialogTitle>批准开通组织客户</DialogTitle>
           <DialogDescription>
             {application.company_name} · 申请人{' '}
             {application.applicant_email ?? application.applicant_user_id}
@@ -208,7 +208,7 @@ function ApproveApplicationDialog({
               />
             </div>
             <div className='grid gap-1.5'>
-              <Label htmlFor='approve-rpm'>企业 RPM 上限（可选）</Label>
+              <Label htmlFor='approve-rpm'>组织 RPM 上限（可选）</Label>
               <Input
                 id='approve-rpm'
                 type='number'
@@ -218,7 +218,7 @@ function ApproveApplicationDialog({
               />
             </div>
             <div className='grid gap-1.5'>
-              <Label htmlFor='approve-tpm'>企业 TPM 上限（可选）</Label>
+              <Label htmlFor='approve-tpm'>组织 TPM 上限（可选）</Label>
               <Input
                 id='approve-tpm'
                 type='number'
@@ -234,7 +234,7 @@ function ApproveApplicationDialog({
               id='approve-note'
               value={reviewNote}
               onChange={(e) => setReviewNote(e.target.value)}
-              placeholder='例如：资质已核验，绑定企业阶梯价'
+              placeholder='例如：资质已核验，绑定组织阶梯价'
             />
           </div>
           <DialogFooter>
@@ -242,7 +242,7 @@ function ApproveApplicationDialog({
               取消
             </Button>
             <Button type='submit' disabled={mutation.isPending}>
-              {mutation.isPending ? '开通中…' : '批准并开通企业'}
+              {mutation.isPending ? '开通中…' : '批准并开通组织'}
             </Button>
           </DialogFooter>
         </form>
@@ -270,7 +270,7 @@ function RejectApplicationDialog({
       })
     },
     onSuccess: () => {
-      toast.success('已驳回企业开通申请')
+      toast.success('已驳回组织开通申请')
       void queryClient.invalidateQueries({
         queryKey: ['admin-enterprise-applications'],
       })
@@ -284,7 +284,7 @@ function RejectApplicationDialog({
     <Dialog open onOpenChange={(next) => !next && onClose()}>
       <DialogContent className='sm:max-w-md'>
         <DialogHeader>
-          <DialogTitle>驳回企业开通申请</DialogTitle>
+          <DialogTitle>驳回组织开通申请</DialogTitle>
           <DialogDescription>{application.company_name}</DialogDescription>
         </DialogHeader>
         <form
@@ -369,8 +369,8 @@ export function EnterpriseApplicationsPage() {
 
   return (
     <PageLayout
-      title='企业开通申请审批'
-      description='审核个人开发者提交的企业客户开通申请。批准后将保留其原个人账户，并原子创建独立企业客户、开票资料与可选初始赠金。'
+      title='组织开通申请审批'
+      description='审核个人开发者提交的组织客户开通申请。批准后将保留其原个人账户，并原子创建独立组织客户、开票资料与可选初始赠金。'
       actions={
         query.data && query.data.pending_count > 0 ? (
           <Badge variant='destructive'>
@@ -402,7 +402,7 @@ export function EnterpriseApplicationsPage() {
             setSearch(e.target.value)
             setCursorStack([null])
           }}
-          placeholder='按企业名、抬头或申请人邮箱搜索…'
+          placeholder='按组织名、抬头或申请人邮箱搜索…'
           className='max-w-xs'
         />
       </div>
@@ -412,14 +412,14 @@ export function EnterpriseApplicationsPage() {
           <div className='space-y-3'>
             {items.length === 0 ? (
               <div className='rounded-lg border border-dashed p-8 text-center text-sm text-muted-foreground'>
-                暂无符合条件的企业开通申请。
+                暂无符合条件的组织开通申请。
               </div>
             ) : (
               <div className='overflow-x-auto rounded-md border'>
                 <Table>
                   <TableHeader>
                     <TableRow>
-                      <TableHead>企业信息</TableHead>
+                      <TableHead>组织信息</TableHead>
                       <TableHead>申请人</TableHead>
                       <TableHead>币种</TableHead>
                       <TableHead>状态与备注</TableHead>
@@ -468,7 +468,7 @@ export function EnterpriseApplicationsPage() {
                           )}
                           {item.created_organization_id && (
                             <div className='text-[11px] text-muted-foreground'>
-                              企业 ID：
+                              组织 ID：
                               <CopyableText
                                 value={item.created_organization_id}
                               />

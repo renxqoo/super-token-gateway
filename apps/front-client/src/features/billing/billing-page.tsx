@@ -121,14 +121,14 @@ function BillingContent({ activeTab }: { activeTab: BillingTab }) {
     return (
       <PageLayout
         title='账单与商业化'
-        description='企业钱包、充值订单、订阅套餐、发票与资金流水仅限企业所有者或管理员访问。'
+        description='组织钱包、充值订单、订阅套餐、发票与资金流水仅限组织所有者或管理员访问。'
       >
         <Alert>
           <Lock className='size-4' />
-          <AlertTitle>无权查看企业财务信息</AlertTitle>
+          <AlertTitle>无权查看组织财务信息</AlertTitle>
           <AlertDescription className='mt-2 flex flex-wrap items-center justify-between gap-2 text-xs'>
             <span>
-              你当前是该企业的普通成员，可在总览或组织页面查看个人获分配的企业子配额，或切换至你的个人账户管理个人余额与充值。
+              你当前是该组织的普通成员，可在总览或组织页面查看个人获分配的组织子配额，或切换至你的个人账户管理个人余额与充值。
             </span>
             <Button
               size='sm'

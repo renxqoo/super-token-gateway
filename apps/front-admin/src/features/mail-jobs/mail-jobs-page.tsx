@@ -91,7 +91,7 @@ export function MailJobsPage() {
   return (
     <PageLayout
       title='邮件投递日志'
-      description='追踪账号激活、密码重置、企业团队邀请、邮箱验证与余额告警的异步邮件投递记录，支持排查失败原因并一键重试。'
+      description='追踪账号激活、密码重置、组织团队邀请、邮箱验证与余额告警的异步邮件投递记录，支持排查失败原因并一键重试。'
       actions={
         <div className='flex items-center gap-2'>
           <Button

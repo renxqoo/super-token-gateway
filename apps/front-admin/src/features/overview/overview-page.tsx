@@ -306,7 +306,7 @@ export function OverviewPage() {
                       {data.organizations.team_total !== undefined &&
                         data.organizations.personal_total !== undefined && (
                           <span>
-                            企业 {data.organizations.team_total} · 个人{' '}
+                            组织 {data.organizations.team_total} · 个人{' '}
                             {data.organizations.personal_total}
                           </span>
                         )}

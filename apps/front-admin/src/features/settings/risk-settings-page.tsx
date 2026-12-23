@@ -260,7 +260,7 @@ export function RiskSettingsPage() {
   return (
     <PageLayout
       title='风控与准入策略'
-      description='管理最低余额阈值、单次预扣封顶、默认组织 RPM/TPM 限流、L0 边缘 IP 防护与企业客户开通策略。'
+      description='管理最低余额阈值、单次预扣封顶、默认组织 RPM/TPM 限流、L0 边缘 IP 防护与组织客户开通策略。'
     >
       <QueryContent query={settingsQuery}>
         {({ settings }) => (

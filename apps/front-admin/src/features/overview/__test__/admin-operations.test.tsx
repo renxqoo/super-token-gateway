@@ -639,7 +639,7 @@ describe('Overview, Commercial Operations, Wallet Adjust/Grant & Audit Logs', ()
 
     const allocButtons = screen.getByRole('button', { name: '成员配额' })
     await userEvent.click(allocButtons.nth(0))
-    await expect.element(screen.getByText('企业管理：Org Alpha')).toBeVisible()
+    await expect.element(screen.getByText('组织管理：Org Alpha')).toBeVisible()
     await userEvent.fill(screen.getByLabelText(/配额上限/), '75.00')
     await userEvent.fill(
       screen.getByLabelText('分配原因（可选）'),
@@ -648,7 +648,7 @@ describe('Overview, Commercial Operations, Wallet Adjust/Grant & Audit Logs', ()
     await userEvent.keyboard('{Escape}')
 
     await userEvent.click(allocButtons.nth(1))
-    await expect.element(screen.getByText('企业管理：Org Beta')).toBeVisible()
+    await expect.element(screen.getByText('组织管理：Org Beta')).toBeVisible()
     await expect.element(screen.getByLabelText(/配额上限/)).toHaveValue('')
     await expect
       .element(screen.getByLabelText('分配原因（可选）'))
