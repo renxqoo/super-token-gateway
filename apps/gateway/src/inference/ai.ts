@@ -1,5 +1,11 @@
 import type { HeaderAuthScheme, RequestSigner, StaticAuthHeader } from "@gateway/ai";
 import { applyAuthToRequest, isValidHttpHeaderValue, type VertexTokens } from "@gateway/runtime";
+import type { CatalogChannelKey } from "../snapshot.ts";
+
+const cachedKeySigners = new WeakMap<
+  CatalogChannelKey,
+  { readonly vertexTokens: VertexTokens; readonly signer: RequestSigner }
+>();
 
 export function createKeySigner(secret: string, vertexTokens: VertexTokens): RequestSigner {
   let cachedAuth: HeaderAuthScheme | undefined;
@@ -30,4 +36,17 @@ export function createKeySigner(secret: string, vertexTokens: VertexTokens): Req
       });
     },
   };
+}
+
+export function getCachedKeySigner(
+  channelKey: CatalogChannelKey,
+  vertexTokens: VertexTokens,
+): RequestSigner {
+  const cached = cachedKeySigners.get(channelKey);
+  if (cached && cached.vertexTokens === vertexTokens) {
+    return cached.signer;
+  }
+  const signer = createKeySigner(channelKey.secret, vertexTokens);
+  cachedKeySigners.set(channelKey, { vertexTokens, signer });
+  return signer;
 }

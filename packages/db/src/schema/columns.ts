@@ -180,6 +180,25 @@ export function pgTimestamptz(name: string) {
   })(name);
 }
 
+export function pgBytea(name: string) {
+  return customType<{ data: Uint8Array; driverData: Uint8Array | Buffer | string }>({
+    dataType() {
+      return "bytea";
+    },
+    toDriver(value: Uint8Array): Uint8Array {
+      return value;
+    },
+    fromDriver(value: Uint8Array | Buffer | string): Uint8Array {
+      if (value instanceof Uint8Array) return value;
+      if (typeof value === "string") {
+        const hex = value.startsWith("\\x") ? value.slice(2) : value;
+        return Uint8Array.from(Buffer.from(hex, "hex"));
+      }
+      return new Uint8Array(value);
+    },
+  })(name);
+}
+
 export function pgXid8(name: string) {
   return customType<{ data: string; driverData: string | number | bigint }>({
     dataType() {

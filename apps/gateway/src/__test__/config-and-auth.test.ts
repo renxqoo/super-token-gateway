@@ -43,7 +43,7 @@ function makeApiKeyRecord(overrides: Partial<AuthenticatedApiKey> = {}): Authent
 }
 
 describe("Gateway config, auth, and Prometheus metrics", () => {
-  test("loadGatewayConfig enforces DB_MAX_CONNECTIONS <= 12 and validates required env", () => {
+  test("loadGatewayConfig enforces DB_MAX_CONNECTIONS <= 64 and validates required env", () => {
     const cfg = loadGatewayConfig({
       DATABASE_URL: "postgres://u:p@127.0.0.1:5432/db",
       ENCRYPTION_KEYS: VALID_KEYRING,
@@ -52,7 +52,10 @@ describe("Gateway config, auth, and Prometheus metrics", () => {
       PII_GUARD_MODE: "redact",
     });
     expect(cfg.port).toBe(8080);
+    expect(cfg.gatewayWorkers).toBe(1);
     expect(cfg.dbMaxConnections).toBe(12);
+    expect(cfg.upstreamMaxConnections).toBe(4096);
+    expect(cfg.upstreamDialConcurrency).toBe(256);
     expect(cfg.adaptiveLowFlushMs).toBe(1);
     expect(cfg.adaptiveHighFlushMs).toBe(3);
     expect(cfg.batchMaxSize).toBe(256);
@@ -66,8 +69,10 @@ describe("Gateway config, auth, and Prometheus metrics", () => {
       ENCRYPTION_KEYS: VALID_KEYRING,
       KEY_PEPPER: "pepper-1",
       INFERENCE_LOG_MODE: "full",
+      DB_MAX_CONNECTIONS: "64",
     });
     expect(cfgFull.inferenceLogMode).toBe("full");
+    expect(cfgFull.dbMaxConnections).toBe(64);
 
     expect(() =>
       loadGatewayConfig({
@@ -83,7 +88,7 @@ describe("Gateway config, auth, and Prometheus metrics", () => {
         DATABASE_URL: "postgres://u:p@127.0.0.1:5432/db",
         ENCRYPTION_KEYS: VALID_KEYRING,
         KEY_PEPPER: "pepper-1",
-        DB_MAX_CONNECTIONS: "13",
+        DB_MAX_CONNECTIONS: "65",
       }),
     ).toThrow(RangeError);
 

@@ -299,12 +299,13 @@ export function resolveCustomerPricingSnapshot(input: {
     }
   }
   try {
+    const ratedAtIso = input.ratedAtIso || new Date(input.ratedAtMs ?? Date.now()).toISOString();
     const snapshot = resolvePricingSnapshot(input.plan, {
       side: "CUSTOMER",
       model: input.modelPublicId,
       operation: input.operation,
       currency: input.currency,
-      rated_at: input.ratedAtIso,
+      rated_at: ratedAtIso,
       billing_account_id: input.organizationId,
       ...(input.customerGroupId ? { customer_group_id: input.customerGroupId } : {}),
       ...(input.channelId ? { channel_id: input.channelId } : {}),
@@ -354,12 +355,13 @@ export function resolveSupplierPricingSnapshot(input: {
     input.channelId,
   );
   try {
+    const ratedAtIso = input.ratedAtIso || new Date(input.ratedAtMs ?? Date.now()).toISOString();
     const snapshot = resolvePricingSnapshot(input.plan, {
       side: "SUPPLIER",
       model: input.modelPublicId,
       operation: input.operation,
       currency: nativeCurrency,
-      rated_at: input.ratedAtIso,
+      rated_at: ratedAtIso,
       ...(input.channelId ? { channel_id: input.channelId } : {}),
       ...(input.serviceTier ? { service_tier: input.serviceTier } : {}),
       ...(input.attrs ? { attrs: input.attrs } : {}),
@@ -612,7 +614,11 @@ export function rankRouteSupplierCostUsdAtoms(input: {
     plan: input.plan,
     modelPublicId: input.modelPublicId,
     operation: input.operation,
-    ratedAtIso: new Date(input.ratedAtMs).toISOString(),
+    ratedAtIso:
+      !cache.hasTimeWindows && cache.exactTransitionsMs.length === 0
+        ? ""
+        : new Date(input.ratedAtMs).toISOString(),
+    ratedAtMs: input.ratedAtMs,
     channelId: input.channelId,
   });
   if (!supplierSnapshot) {

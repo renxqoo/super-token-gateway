@@ -20,6 +20,37 @@ import {
 } from "node:zlib";
 import { PassThrough, Readable, pipeline } from "node:stream";
 
+const STREAM_HIGH_WATER_BYTES = 256 * 1024;
+
+type PausableSocket = Bun.Socket<PooledConn> & {
+  pause?: () => void;
+  resume?: () => void;
+};
+
+function pauseSocket(conn: PooledConn): void {
+  if (conn.readPaused || conn.closed) return;
+  const sock = conn.socket as PausableSocket | null;
+  if (!sock || typeof sock.pause !== "function") return;
+  conn.readPaused = true;
+  try {
+    sock.pause();
+  } catch {
+    conn.readPaused = false;
+  }
+}
+
+function resumeSocket(conn: PooledConn): void {
+  if (!conn.readPaused || conn.closed) return;
+  conn.readPaused = false;
+  const sock = conn.socket as PausableSocket | null;
+  if (!sock || typeof sock.resume !== "function") return;
+  try {
+    sock.resume();
+  } catch {
+    void 0;
+  }
+}
+
 function tryDecodeCompleteChunked(
   buf: Buffer,
   maxBytes: number,
@@ -98,10 +129,13 @@ export function createHttp1ResponseHandler({
         cancelActiveExchange(conn, ex);
         return;
       }
-      ex.zlibInput.write(chunk);
+      if (!ex.zlibInput.write(chunk)) pauseSocket(conn);
     } else if (ex.streamController) {
       try {
         ex.streamController.enqueue(chunk);
+        if (ex.streamController.desiredSize !== null && ex.streamController.desiredSize <= 0) {
+          pauseSocket(conn);
+        }
       } catch {
         cancelActiveExchange(conn, ex);
       }
@@ -540,6 +574,9 @@ export function createHttp1ResponseHandler({
           cancelActiveExchange(conn, ex);
         }
       });
+      input.on("drain", () => {
+        if (!ex.finished && ex.zlibInput === input) resumeSocket(conn);
+      });
       input.once("close", () => {
         if (!ex.finished && ex.zlibInput === input) {
           cancelActiveExchange(conn, ex);
@@ -553,14 +590,23 @@ export function createHttp1ResponseHandler({
     }
 
     if (!isChunked && contentLen < 0) ex.connectionClose = true;
-    const stream = new ReadableStream<Uint8Array>({
-      start(controller) {
-        ex.streamController = controller;
+    const stream = new ReadableStream<Uint8Array>(
+      {
+        start(controller) {
+          ex.streamController = controller;
+        },
+        pull() {
+          if (!ex.finished && conn.exchange === ex) resumeSocket(conn);
+        },
+        cancel() {
+          cancelActiveExchange(conn, ex);
+        },
       },
-      cancel() {
-        cancelActiveExchange(conn, ex);
+      {
+        highWaterMark: STREAM_HIGH_WATER_BYTES,
+        size: (chunk) => chunk?.byteLength ?? 0,
       },
-    });
+    );
     const res = createResponse(conn, ex, stream, parsed.status, parsed.headers);
     if (!res) return;
     ex.settledHeader = true;

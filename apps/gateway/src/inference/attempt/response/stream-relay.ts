@@ -12,6 +12,7 @@ import { GatewayError, type FastUpstreamResult } from "@gateway/contracts";
 import type { DispatchCandidate } from "../../../routing.ts";
 import type { RequestAccounting } from "../../accounting.ts";
 import type { AttemptResult, GatewayDeps, RequestContext } from "../../types.ts";
+import { createStreamReadGuard } from "./stream-idle-wheel.ts";
 import { createStreamResponsePolicy, PolicyBlockError } from "./stream-policy.ts";
 
 export type HandleStreamInput = {
@@ -24,6 +25,7 @@ export type HandleStreamInput = {
   readonly fastResult: FastUpstreamResult;
   readonly upstreamStatus: number;
   readonly attemptStartedAtMs: number;
+  readonly abortUpstream?: ((reason: unknown) => void) | undefined;
 };
 
 export const EMPTY_BYTES = new Uint8Array(0);
@@ -101,46 +103,6 @@ export function concatChunks(chunks: readonly Uint8Array[]): Uint8Array {
     offset += chunk.byteLength;
   }
   return out;
-}
-
-export function readChunkWithIdleTimeout(
-  reader: ReadableStreamDefaultReader<Uint8Array>,
-  idleTimeoutMs: number,
-  clientSignal?: AbortSignal,
-  drainSignal?: AbortSignal,
-) {
-  if (clientSignal?.aborted) {
-    return Promise.reject(new ModelError(499, "client_aborted", "Client disconnected"));
-  }
-  if (drainSignal?.aborted) {
-    return Promise.reject(new ModelError(503, "gateway_draining", "Gateway is shutting down"));
-  }
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  let onClientAbort: (() => void) | undefined;
-  let onDrainAbort: (() => void) | undefined;
-  return Promise.race([
-    reader.read(),
-    new Promise<never>((_resolve, reject) => {
-      timer = setTimeout(
-        () => reject(new ModelError(502, "stream_idle_timeout", "Upstream stream idle timeout")),
-        idleTimeoutMs,
-      );
-      timer.unref();
-      if (clientSignal) {
-        onClientAbort = () => reject(new ModelError(499, "client_aborted", "Client disconnected"));
-        clientSignal.addEventListener("abort", onClientAbort, { once: true });
-      }
-      if (drainSignal) {
-        onDrainAbort = () =>
-          reject(new ModelError(503, "gateway_draining", "Gateway is shutting down"));
-        drainSignal.addEventListener("abort", onDrainAbort, { once: true });
-      }
-    }),
-  ]).finally(() => {
-    if (timer !== undefined) clearTimeout(timer);
-    if (clientSignal && onClientAbort) clientSignal.removeEventListener("abort", onClientAbort);
-    if (drainSignal && onDrainAbort) drainSignal.removeEventListener("abort", onDrainAbort);
-  });
 }
 
 function mapStreamRetryReason(error: unknown): {
@@ -339,14 +301,15 @@ export async function handleRelayStream(input: HandleStreamInput): Promise<Attem
       } else {
         const parts: Uint8Array[] = [];
         let totalBytes = 0;
+        const readGuard = createStreamReadGuard({
+          reader,
+          clientSignal: ctx.clientSignal,
+          drainSignal: ctx.drainSignal,
+          abortUpstream: input.abortUpstream,
+        });
         try {
           for (;;) {
-            const res = await readChunkWithIdleTimeout(
-              reader,
-              deps.config.streamIdleTimeoutMs,
-              ctx.clientSignal,
-              ctx.drainSignal,
-            );
+            const res = await readGuard.read(deps.config.streamIdleTimeoutMs);
             if (res.done) break;
             totalBytes += res.value.byteLength;
             if (totalBytes > deps.config.maxBodyBytes) {
@@ -359,9 +322,11 @@ export async function handleRelayStream(input: HandleStreamInput): Promise<Attem
             parts.push(res.value);
           }
         } catch (err) {
+          readGuard.dispose();
           await reader.cancel().catch(() => undefined);
           throw err;
         } finally {
+          readGuard.dispose();
           try {
             reader.releaseLock();
           } catch {}

@@ -1,6 +1,6 @@
 import { type SettlementCurrency, isSettlementCurrency } from "@gateway/kernel";
 import type { SQL } from "bun";
-import { and, asc, getTableColumns, gte, lt, sql } from "drizzle-orm";
+import { and, asc, eq, getTableColumns, gte, lt, sql } from "drizzle-orm";
 import { createHash } from "node:crypto";
 import { createReadStream, createWriteStream } from "node:fs";
 import { lstat, mkdir, realpath, rename, rm, writeFile } from "node:fs/promises";
@@ -9,7 +9,12 @@ import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { createGzip } from "node:zlib";
 import { SCHEMA_VERSION, getSchemaVersion } from "./migrate.ts";
-import { createDrizzle, usageCharges } from "./schema/index.ts";
+import {
+  type PricingSnapshotSummary,
+  createDrizzle,
+  pricingSnapshots,
+  usageCharges,
+} from "./schema/index.ts";
 
 const MONTH_PATTERN = /^\d{4}-(0[1-9]|1[0-2])$/;
 const ARCHIVE_FILE_PATTERN = /^usage-charges-[0-9a-f-]+\.ndjson\.gz$/;
@@ -384,9 +389,11 @@ export async function exportUsageChargesMonth(
           const rows = await orm
             .select({
               ...chargeColumns,
+              pricingSnapshot: sql<PricingSnapshotSummary | null>`COALESCE(${pricingSnapshots.snapshot}, ${usageCharges.pricingSnapshot})`,
               createdAt: sql<string>`to_char(${usageCharges.createdAt} AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`,
             })
             .from(usageCharges)
+            .leftJoin(pricingSnapshots, eq(pricingSnapshots.id, usageCharges.pricingSnapshotId))
             .where(
               and(
                 gte(usageCharges.createdAt, startIso),

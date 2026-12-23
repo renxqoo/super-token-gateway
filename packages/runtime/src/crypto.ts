@@ -2,7 +2,6 @@ import {
   createCipheriv,
   createDecipheriv,
   createHash,
-  createHmac,
   randomBytes,
   timingSafeEqual,
 } from "node:crypto";
@@ -24,7 +23,7 @@ export const sha256 = (value: string | Uint8Array): string =>
   createHash("sha256").update(value).digest("hex");
 
 export function verifier(value: string, pepper: string): string {
-  return createHmac("sha256", pepper).update(value).digest("hex");
+  return new Bun.CryptoHasher("sha256", pepper).update(value).digest("hex");
 }
 
 export function secureEqual(a: string, b: string): boolean {

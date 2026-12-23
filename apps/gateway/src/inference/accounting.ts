@@ -70,7 +70,16 @@ function runWithTimeout<T>(
 }
 
 export function createRequestAccounting(deps: GatewayDeps, ctx: RequestContext): RequestAccounting {
-  const { apiKey, snapshot, decoded, primaryModel, admitted } = ctx;
+  const { apiKey, snapshot, primaryModel, admitted } = ctx;
+  const {
+    requestId,
+    operation,
+    serviceTier,
+    pricingAttrs,
+    requestMetrics,
+    estimatedInputTokens,
+    inputCharacters,
+  } = ctx.decoded;
   let finalized = false;
   let activeSubsidyToken: SubsidyReservationToken | null = null;
 
@@ -85,30 +94,30 @@ export function createRequestAccounting(deps: GatewayDeps, ctx: RequestContext):
     return resolveCustomerPricingSnapshot({
       plan: snapshot.pricingPlan,
       modelPublicId: candidate.model.publicId,
-      operation: decoded.operation,
+      operation,
       currency: apiKey.orgSettlementCurrency,
       ratedAtIso: admitted.admittedAtIso,
       ratedAtMs: admitted.admittedAtMs,
       organizationId: apiKey.organizationId,
       customerGroupId: apiKey.customerGroupId,
       channelId: candidate.route.channelId,
-      serviceTier: decoded.serviceTier,
-      attrs: decoded.pricingAttrs,
+      serviceTier,
+      attrs: pricingAttrs,
     });
   };
 
   const buildEvalExtras = (customMetrics?: Readonly<Record<string, string>>) => ({
-    requestMetrics: decoded.requestMetrics,
+    requestMetrics,
     customMetrics: customMetrics ?? admitted.requestCustomMetrics,
-    attrs: decoded.pricingAttrs,
-    estimatedInputTokens: decoded.estimatedInputTokens,
+    attrs: pricingAttrs,
+    estimatedInputTokens,
     outputBound: admitted.effectiveOutputBound,
   });
 
   const resolveCustomerCost = (candidate: DispatchCandidate, usage: Usage): bigint => {
     const customerSnap = getCustomerSnapshot(candidate);
     if (!customerSnap) return 0n;
-    return evaluateSnapshotAtoms(customerSnap, usage, decoded.inputCharacters, buildEvalExtras());
+    return evaluateSnapshotAtoms(customerSnap, usage, inputCharacters, buildEvalExtras());
   };
 
   return {
@@ -136,7 +145,7 @@ export function createRequestAccounting(deps: GatewayDeps, ctx: RequestContext):
       if (finalized) {
         return {
           result: {
-            requestId: decoded.requestId,
+            requestId,
             chargeId: null,
             organizationId: apiKey.organizationId,
             status: "ALREADY_SETTLED" as const,
@@ -165,7 +174,7 @@ export function createRequestAccounting(deps: GatewayDeps, ctx: RequestContext):
             customerBreakdown = evaluateSnapshotCost(
               customerSnap,
               input.usage,
-              decoded.inputCharacters,
+              inputCharacters,
               evalExtras,
             );
             actualCustomerCostAtoms = customerBreakdown.total_atoms;
@@ -173,7 +182,7 @@ export function createRequestAccounting(deps: GatewayDeps, ctx: RequestContext):
             actualCustomerCostAtoms = evaluateSnapshotAtoms(
               customerSnap,
               input.usage,
-              decoded.inputCharacters,
+              inputCharacters,
               evalExtras,
             );
           }
@@ -196,7 +205,7 @@ export function createRequestAccounting(deps: GatewayDeps, ctx: RequestContext):
               const primaryCostAtoms = evaluateSnapshotAtoms(
                 primarySnap,
                 input.usage,
-                decoded.inputCharacters,
+                inputCharacters,
                 evalExtras,
               );
               const diff =
@@ -232,12 +241,12 @@ export function createRequestAccounting(deps: GatewayDeps, ctx: RequestContext):
         const supplierSnap = resolveSupplierPricingSnapshot({
           plan: snapshot.pricingPlan,
           modelPublicId: input.candidate.model.publicId,
-          operation: decoded.operation,
+          operation,
           ratedAtIso: admitted.admittedAtIso,
           ratedAtMs: admitted.admittedAtMs,
           channelId: input.candidate.route.channelId,
-          serviceTier: decoded.serviceTier,
-          attrs: decoded.pricingAttrs,
+          serviceTier,
+          attrs: pricingAttrs,
         });
         const supplierEval = supplierSnap
           ? evaluateSupplierCost({
@@ -247,7 +256,7 @@ export function createRequestAccounting(deps: GatewayDeps, ctx: RequestContext):
               costMultiplierBps: input.candidate.route.channel.costMultiplierBps,
               ratedAtMs: admitted.admittedAtMs,
               currencyDecimals: snapshot.currencyDecimals,
-              inputCharacters: decoded.inputCharacters,
+              inputCharacters,
               evalExtras,
             })
           : { supplierCurrency: "USD", supplierCostAtoms: 0n, supplierCostUsdAtoms: 0n };
@@ -268,7 +277,7 @@ export function createRequestAccounting(deps: GatewayDeps, ctx: RequestContext):
         const cacheWrite1h = toBigIntCount(input.usage.cache_write_1h_tokens);
 
         const item: SettlementItem = {
-          requestId: decoded.requestId,
+          requestId,
           organizationId: apiKey.organizationId,
           apiKeyId: apiKey.id,
           memberUserId: apiKey.memberUserId,
@@ -276,7 +285,7 @@ export function createRequestAccounting(deps: GatewayDeps, ctx: RequestContext):
           modelId: input.candidate.model.id,
           channelId: input.candidate.route.channelId,
           channelKeyId: input.candidate.channelKey.id,
-          operation: decoded.operation,
+          operation,
           status: "SETTLED",
           inputTokens: toBigIntCount(input.usage.input_tokens),
           outputTokens: toBigIntCount(input.usage.output_tokens),
@@ -327,7 +336,7 @@ export function createRequestAccounting(deps: GatewayDeps, ctx: RequestContext):
         if (!metricRecorded) deps.metrics.recordSettlementBatch(false);
         if (!timedOut) {
           await deps.quotaGuard
-            .releaseHold(apiKey.organizationId, decoded.requestId)
+            .releaseHold(apiKey.organizationId, requestId)
             .catch(() => undefined);
         }
         if (error instanceof BillingError) throw error;
@@ -358,7 +367,7 @@ export function createRequestAccounting(deps: GatewayDeps, ctx: RequestContext):
         if (shouldLogRow) {
           const customerSnap = input.candidate ? getCustomerSnapshot(input.candidate) : null;
           const item: SettlementItem = {
-            requestId: decoded.requestId,
+            requestId,
             organizationId: apiKey.organizationId,
             apiKeyId: apiKey.id,
             memberUserId: apiKey.memberUserId,
@@ -366,7 +375,7 @@ export function createRequestAccounting(deps: GatewayDeps, ctx: RequestContext):
             modelId: input.candidate?.model.id ?? primaryModel.id,
             channelId: input.candidate?.route.channelId ?? null,
             channelKeyId: input.candidate?.channelKey.id ?? null,
-            operation: decoded.operation,
+            operation,
             status: "ERROR",
             customerCurrency: apiKey.orgSettlementCurrency,
             customerCostAtoms: 0n,
@@ -384,12 +393,12 @@ export function createRequestAccounting(deps: GatewayDeps, ctx: RequestContext):
             deps.config.settlementTimeoutMs,
           ).catch(async () => {
             await deps.quotaGuard
-              .releaseHold(apiKey.organizationId, decoded.requestId)
+              .releaseHold(apiKey.organizationId, requestId)
               .catch(() => undefined);
           });
         } else {
           await deps.quotaGuard
-            .releaseHold(apiKey.organizationId, decoded.requestId)
+            .releaseHold(apiKey.organizationId, requestId)
             .catch(() => undefined);
         }
       } finally {

@@ -132,11 +132,12 @@ async function insertDualPrice(input: Omit<Parameters<typeof insertPriceVersion>
 async function readChargeByReqId(requestId: string): Promise<ChargeAuditRow> {
   return waitFor(async () => {
     const [row] = await db<ChargeAuditRow[]>`
-      SELECT request_id, customer_currency, customer_cost_atoms::text,
-        supplier_currency, supplier_cost_atoms::text, supplier_cost_usd_atoms::text,
-        fx_rate_snapshot::text, pricing_snapshot
-      FROM public.usage_charges
-      WHERE request_id = ${requestId}::uuid
+      SELECT c.request_id, c.customer_currency, c.customer_cost_atoms::text,
+        c.supplier_currency, c.supplier_cost_atoms::text, c.supplier_cost_usd_atoms::text,
+        c.fx_rate_snapshot::text, COALESCE(ps.snapshot, c.pricing_snapshot) AS pricing_snapshot
+      FROM public.usage_charges c
+      LEFT JOIN public.pricing_snapshots ps ON ps.id = c.pricing_snapshot_id
+      WHERE c.request_id = ${requestId}::uuid
     `;
     return row ?? null;
   }, 5_000);

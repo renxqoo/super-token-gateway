@@ -50,15 +50,11 @@ function parseExactJson(source: string, preserveMeteringIntegers: boolean): unkn
   let depth = 0;
   let fields = 0;
   let needsReviver = false;
-  let numLen = 0;
-  let inNumber = false;
   const len = source.length;
   const checkFields = len >= 100000;
   for (let i = 0; i < len; i++) {
     const code = source.charCodeAt(i);
     if (code === 34) {
-      inNumber = false;
-      numLen = 0;
       let j = i + 1;
       for (;;) {
         const quote = source.indexOf('"', j);
@@ -79,35 +75,45 @@ function parseExactJson(source: string, preserveMeteringIntegers: boolean): unkn
         j = quote + 1;
       }
     } else if (code === 123 || code === 91) {
-      inNumber = false;
-      numLen = 0;
       if (++depth > 64) {
         throw new ModelError(502, "json_limit", "JSON nesting exceeds protocol budget");
       }
     } else if (code === 125 || code === 93) {
-      inNumber = false;
-      numLen = 0;
       depth--;
     } else if (code === 58 || code === 44) {
-      inNumber = false;
-      numLen = 0;
       if (checkFields && ++fields > 100000) {
         throw new ModelError(502, "json_limit", "JSON field count exceeds protocol budget");
       }
-    } else if (!needsReviver) {
-      if ((code >= 48 && code <= 57) || code === 45) {
-        if (!inNumber) {
-          inNumber = true;
-          numLen = 1;
-        } else if (++numLen >= 15) {
+    } else if (!needsReviver && ((code >= 48 && code <= 57) || code === 45)) {
+      const numStart = i;
+      let hasFloatOrExp = false;
+      while (i + 1 < len) {
+        const next = source.charCodeAt(i + 1);
+        if (next >= 48 && next <= 57) {
+          i++;
+        } else if (next === 46 || next === 101 || next === 69 || next === 43 || next === 45) {
+          hasFloatOrExp = true;
+          i++;
+        } else {
+          break;
+        }
+      }
+      if (hasFloatOrExp) {
+        const raw = source.slice(numStart, i + 1);
+        const parsed = Number(raw);
+        if (
+          String(parsed) !== raw ||
+          (preserveMeteringIntegers && Number.isInteger(parsed) && !Number.isSafeInteger(parsed))
+        ) {
           needsReviver = true;
         }
-      } else if (inNumber) {
-        if (code === 46 || code === 101 || code === 69 || code === 43) {
+      } else {
+        const digitCount = code === 45 ? i - numStart : i + 1 - numStart;
+        if (
+          digitCount >= 16 ||
+          (code === 45 && i > numStart && source.charCodeAt(numStart + 1) === 48)
+        ) {
           needsReviver = true;
-        } else {
-          inNumber = false;
-          numLen = 0;
         }
       }
     }

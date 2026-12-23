@@ -73,6 +73,7 @@ export {
   platformSettings,
   priceVersions,
   pricingModifiers,
+  pricingSnapshots,
   redeemCodeClaims,
   redeemCodes,
   referralRewards,

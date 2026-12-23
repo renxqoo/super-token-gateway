@@ -23,6 +23,7 @@ import {
   prepareInferenceRequestLogsMonth,
   prepareUsageChargesMonth,
   priceVersions,
+  pricingSnapshots,
   usageCharges,
   usageDailyRollups,
   userTables,
@@ -249,7 +250,7 @@ describe("0002_v6_business_parity migration, currency locking, and inference log
         AND NOT c.relispartition
       ORDER BY c.relname
     `;
-    expect(pgTables.filter((t) => t.relname !== "schema_migrations")).toHaveLength(44);
+    expect(pgTables.filter((t) => t.relname !== "schema_migrations")).toHaveLength(45);
 
     for (const table of Object.values(userTables)) {
       const tableName = getTableName(table);
@@ -543,5 +544,131 @@ describe("0002_v6_business_parity migration, currency locking, and inference log
         total_supplier_cost_usd_atoms: "27586207",
       },
     ]);
+  });
+
+  test("0004 applies partial wallet_transactions indexes, fillfactor=70, and lossless pricing_snapshots archive export", async () => {
+    const fillRows = await db<{ relname: string; reloptions: string[] | null }[]>`
+      SELECT c.relname, c.reloptions
+      FROM pg_catalog.pg_class c
+      JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+      WHERE n.nspname = 'public'
+        AND c.relname IN ('wallets', 'api_key_spend_buckets', 'usage_daily_rollups', 'wallet_transactions')
+      ORDER BY c.relname
+    `;
+    expect(fillRows).toHaveLength(4);
+    for (const r of fillRows) {
+      expect(r.reloptions).toEqual(expect.arrayContaining(["fillfactor=70"]));
+    }
+
+    const idxRows = await db<{ indexname: string }[]>`
+      SELECT indexname
+      FROM pg_catalog.pg_indexes
+      WHERE schemaname = 'public' AND tablename = 'wallet_transactions'
+      ORDER BY indexname
+    `;
+    const idxNames = idxRows.map((r) => r.indexname);
+    expect(idxNames).toContain("wallet_transactions_idempotency_non_usage_uq");
+    expect(idxNames).toContain("wallet_transactions_currency_kind_non_usage_idx");
+    expect(idxNames).toContain("wallet_transactions_usage_bucket_uq");
+    expect(idxNames).not.toContain("wallet_transactions_idempotency_key_key");
+    expect(idxNames).not.toContain("wallet_transactions_currency_kind_idx");
+
+    const snapDigest = new Bun.CryptoHasher("sha256")
+      .update('{"mods":["peak"],"rc":"card-004"}')
+      .digest();
+    const orm = createDrizzle(db);
+    const [snapRow] = await orm
+      .insert(pricingSnapshots)
+      .values({
+        digest: new Uint8Array(snapDigest),
+        snapshot: { rc: "card-004", mods: ["peak"] },
+      })
+      .returning();
+    expect(snapRow?.id).toBeGreaterThan(0);
+
+    const coldMonth = addUtcMonths(currentUtcMonth, -1);
+    expect(await prepareUsageChargesMonth(db, coldMonth)).toBe(true);
+    const orgId = fastUuidV7();
+    const modelId = fastUuidV7();
+    const day = `${coldMonth}-15`;
+    const reqId = fastUuidV7();
+    const chgId = fastUuidV7();
+    await orm.insert(usageCharges).values({
+      id: chgId,
+      requestId: reqId,
+      createdAt: `${day}T10:00:00.000Z`,
+      organizationId: orgId,
+      modelId,
+      operation: "chat",
+      status: "SETTLED",
+      customerCurrency: "USD",
+      customerCostAtoms: 500_000n,
+      cashDeductedAtoms: 500_000n,
+      pricingSnapshot: null,
+      pricingSnapshotId: snapRow!.id,
+      latencyMs: 50,
+    });
+    await expectPgError(
+      () =>
+        orm.insert(usageCharges).values({
+          id: fastUuidV7(),
+          requestId: reqId,
+          createdAt: `${currentUtcMonth}-15T10:00:00.000Z`,
+          organizationId: orgId,
+          modelId,
+          operation: "chat",
+          status: "SETTLED",
+          customerCurrency: "USD",
+          customerCostAtoms: 100_000n,
+          cashDeductedAtoms: 100_000n,
+          latencyMs: 10,
+        }),
+      "23505",
+    );
+    await expectPgError(
+      () =>
+        orm.insert(usageCharges).values({
+          id: chgId,
+          requestId: fastUuidV7(),
+          createdAt: `${currentUtcMonth}-15T10:00:00.000Z`,
+          organizationId: orgId,
+          modelId,
+          operation: "chat",
+          status: "SETTLED",
+          customerCurrency: "USD",
+          customerCostAtoms: 100_000n,
+          cashDeductedAtoms: 100_000n,
+          latencyMs: 10,
+        }),
+      "23505",
+    );
+    const planRows = await db<{ "QUERY PLAN": string }[]>`
+      EXPLAIN (COSTS OFF)
+      SELECT 1
+      FROM public.usage_charges c
+      WHERE (c.created_at < ${`${currentUtcMonth}-01T00:00:00.000Z`}::timestamptz
+         OR c.created_at >= ${`${addUtcMonths(currentUtcMonth, 1)}-01T00:00:00.000Z`}::timestamptz)
+        AND c.request_id = ANY(${db.array([reqId], "UUID")})
+    `;
+    const planText = planRows.map((r) => r["QUERY PLAN"]).join("\n");
+    expect(planText).not.toContain(`usage_charges_${currentUtcMonth.replace("-", "")}`);
+    const manifestPath = await exportUsageChargesMonth(
+      db,
+      coldMonth,
+      join(tempDir, "archive-dedup-snap"),
+    );
+    const manifestDoc = (await Bun.file(manifestPath).json()) as { file: string; rows: number };
+    expect(manifestDoc.rows).toBe(1);
+    const gzText = await new Response(
+      Bun.file(join(tempDir, "archive-dedup-snap", manifestDoc.file))
+        .stream()
+        .pipeThrough(new DecompressionStream("gzip")),
+    ).text();
+    const exportedRow = JSON.parse(gzText.trim()) as {
+      pricingSnapshot: { rc: string; mods: string[] } | null;
+      pricingSnapshotId: number | null;
+    };
+    expect(exportedRow.pricingSnapshotId).toBe(snapRow!.id);
+    expect(exportedRow.pricingSnapshot).toEqual({ rc: "card-004", mods: ["peak"] });
   });
 });

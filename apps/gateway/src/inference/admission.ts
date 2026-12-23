@@ -7,6 +7,7 @@ import {
   hydrateMemberAllocation,
   hydrateOrgBalance,
   QuotaUnavailableError,
+  type RenewHoldItem,
   type ReserveRejectReason,
   type ReserveRequest,
 } from "@gateway/billing";
@@ -51,7 +52,7 @@ type SharedHoldRenewer = {
 
 const holdRenewers = new WeakMap<GatewayDeps["quotaGuard"], SharedHoldRenewer>();
 
-function registerSharedHoldRenewal(
+export function registerSharedHoldRenewal(
   quotaGuard: GatewayDeps["quotaGuard"],
   orgId: string,
   requestId: string,
@@ -66,12 +67,13 @@ function registerSharedHoldRenewal(
   const safeInterval = Math.max(10, Math.trunc(intervalMs));
   const desiredTick = Math.min(1000, Math.max(10, Math.floor(safeInterval / 2)));
   const now = Date.now();
+  const initialDelayMs = Math.max(10, Math.round(safeInterval * (0.9 + Math.random() * 0.2)));
   renewer.entries.set(requestId, {
     orgId,
     requestId,
     ttlMs,
     intervalMs: safeInterval,
-    nextRenewAtMs: now + safeInterval,
+    nextRenewAtMs: now + initialDelayMs,
   });
   if (!renewer.timer || desiredTick < renewer.tickMs) {
     if (renewer.timer) clearInterval(renewer.timer);
@@ -87,13 +89,19 @@ function registerSharedHoldRenewal(
         return;
       }
       const tickNow = Date.now();
+      const due: RenewHoldItem[] = [];
       for (const entry of currentRenewer.entries.values()) {
         if (tickNow >= entry.nextRenewAtMs) {
           entry.nextRenewAtMs = tickNow + entry.intervalMs;
-          void quotaGuard
-            .renewHold(entry.orgId, entry.requestId, entry.ttlMs)
-            .catch(() => undefined);
+          due.push({
+            orgId: entry.orgId,
+            requestId: entry.requestId,
+            ttlMs: entry.ttlMs,
+          });
         }
+      }
+      if (due.length > 0) {
+        void quotaGuard.renewHoldBatch(due).catch(() => undefined);
       }
     }, desiredTick);
     timer.unref();
@@ -248,7 +256,11 @@ export async function admitInferenceRequest(input: {
 }): Promise<AdmittedRequest> {
   const { deps, apiKey, snapshot, model, decoded } = input;
   const admittedAtMs = deps.nowMs();
-  const admittedAtIso = new Date(admittedAtMs).toISOString();
+  const planCache = getPlanResolutionCache(snapshot.pricingPlan);
+  const admittedAtIso =
+    !planCache.hasTimeWindows && planCache.exactTransitionsMs.length === 0
+      ? ""
+      : new Date(admittedAtMs).toISOString();
 
   const distinctModels: CatalogModel[] = [];
   const seenModelIds = new Set<string>();
@@ -281,8 +293,7 @@ export async function admitInferenceRequest(input: {
 
   const customerSnapshotsByRouteKey = new Map<string, CompiledSnapshot | null>();
   const distinctRouteCandidates: DispatchCandidate[] = [];
-  const planHasTargetedChannels =
-    getPlanResolutionCache(snapshot.pricingPlan).targetedChannelIds.size > 0;
+  const planHasTargetedChannels = planCache.targetedChannelIds.size > 0;
   const registerRouteSnapshot = (cand: DispatchCandidate) => {
     const rKey = candidateRouteKey(cand.model.id, cand.route.channelId);
     if (customerSnapshotsByRouteKey.has(rKey)) return;

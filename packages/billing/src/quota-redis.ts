@@ -1,14 +1,41 @@
 import type { ApiKeySpendWindow } from "@gateway/db";
 import { RedisClient } from "bun";
+import { createEscrowLeaseManager } from "./escrow-lease.ts";
 import { BILLING_LUA_SCRIPTS, type BillingLuaScriptName } from "./lua-scripts.ts";
+import {
+  type NormalizedReserve,
+  buildReserveBatchArgs,
+  buildSingleSyncArgs,
+  memberAllocationArgs,
+  orgBalanceArgs,
+  parseReserveReply,
+  parseSingleSyncReply,
+  runOrgSyncSettleBatch,
+  runRenewHoldBatch,
+  validateSyncSettleRequest,
+} from "./quota-redis-batch.ts";
 import * as B from "./types.ts";
 
 export type RedisQuotaGuardOptions = Partial<
   Record<"keyPrefix" | "defaultGwId", string | undefined>
 > &
-  Partial<Record<"defaultHoldTtlMs" | "connectionTimeoutMs", number | undefined>> & {
+  Partial<
+    Record<
+      | "defaultHoldTtlMs"
+      | "connectionTimeoutMs"
+      | "escrowWarmupCount"
+      | "escrowIdleReleaseMs"
+      | "escrowTtlMs",
+      number | undefined
+    >
+  > & {
     ownsClient?: boolean | undefined;
+    enableEscrowLeases?: boolean | undefined;
   };
+
+const RESERVE_BATCH_MAX = 64;
+const SWEEP_SLICE_LIMIT = 256;
+const SWEEP_MAX_SLICES_PER_ORG = 512;
 
 const toErr = (e: unknown, ctx: string) =>
   e instanceof B.QuotaUnavailableError
@@ -29,31 +56,24 @@ function asMap(raw: unknown): Record<string, string> {
   return out;
 }
 
-export function createRedisQuotaGuard(
-  redisUrlOrClient: string | RedisClient,
-  opts?: RedisQuotaGuardOptions,
-): B.QuotaGuard {
-  const p = opts?.keyPrefix ?? B.DEFAULT_KEY_PREFIX;
-  const defTtl = opts?.defaultHoldTtlMs ?? B.DEFAULT_HOLD_TTL_MS;
-  const defGw = opts?.defaultGwId ?? "";
-  B.assertNoPipe(p, "keyPrefix");
-  B.assertNoPipe(defGw, "defaultGwId");
-  const owns = opts?.ownsClient ?? typeof redisUrlOrClient === "string";
-  const client =
-    typeof redisUrlOrClient === "string"
-      ? new RedisClient(redisUrlOrClient, {
-          connectionTimeout: opts?.connectionTimeoutMs ?? 2000,
-          enableOfflineQueue: false,
-          enableAutoPipelining: true,
-          autoReconnect: true,
-          maxRetries: 2,
-        })
-      : redisUrlOrClient;
+type SocketChannel = {
+  send: (cmd: string, args: readonly (string | number)[]) => Promise<unknown>;
+  runLua: (
+    name: BillingLuaScriptName,
+    keys: readonly string[],
+    args: readonly (string | number)[],
+  ) => Promise<unknown>;
+  luaFlag: (
+    name: BillingLuaScriptName,
+    keys: readonly string[],
+    args: readonly (string | number)[],
+  ) => Promise<boolean>;
+};
 
+function createSocketChannel(client: RedisClient, isClosed: () => boolean): SocketChannel {
   let connP: Promise<void> | null = null;
-  let closed = false;
   const send = async (cmd: string, args: readonly (string | number)[]): Promise<unknown> => {
-    if (closed) throw new B.QuotaUnavailableError("Redis quota client is closed");
+    if (isClosed()) throw new B.QuotaUnavailableError("Redis quota client is closed");
     if (!client.connected) {
       if (!connP)
         connP = client.connect().finally(() => {
@@ -86,10 +106,52 @@ export function createRedisQuotaGuard(
     }
   };
   const luaFlag = async (
-    n: BillingLuaScriptName,
+    name: BillingLuaScriptName,
     keys: readonly string[],
     args: readonly (string | number)[],
-  ) => B.toNum(await runLua(n, keys, args), n) === 1;
+  ) => B.toNum(await runLua(name, keys, args), name) === 1;
+  return { send, runLua, luaFlag };
+}
+
+type PendingReserve = {
+  req: B.ReserveRequest;
+  n: NormalizedReserve;
+  resolve: (r: B.ReserveResult) => void;
+  reject: (e: unknown) => void;
+};
+
+export function createRedisQuotaGuard(
+  redisUrlOrClient: string | RedisClient,
+  opts?: RedisQuotaGuardOptions,
+): B.QuotaGuard {
+  const p = opts?.keyPrefix ?? B.DEFAULT_KEY_PREFIX;
+  const defTtl = opts?.defaultHoldTtlMs ?? B.DEFAULT_HOLD_TTL_MS;
+  const defGw = opts?.defaultGwId ?? "";
+  B.assertNoPipe(p, "keyPrefix");
+  B.assertNoPipe(defGw, "defaultGwId");
+  const owns = opts?.ownsClient ?? typeof redisUrlOrClient === "string";
+  const clientOpts = {
+    connectionTimeout: opts?.connectionTimeoutMs ?? 2000,
+    enableOfflineQueue: false,
+    enableAutoPipelining: true,
+    autoReconnect: true,
+    maxRetries: 2,
+  };
+  const admitClient =
+    typeof redisUrlOrClient === "string"
+      ? new RedisClient(redisUrlOrClient, clientOpts)
+      : redisUrlOrClient;
+  const settleClient =
+    typeof redisUrlOrClient === "string"
+      ? new RedisClient(redisUrlOrClient, clientOpts)
+      : redisUrlOrClient;
+
+  let closed = false;
+  const isClosed = () => closed;
+  const admitCh = createSocketChannel(admitClient, isClosed);
+  const settleCh =
+    settleClient === admitClient ? admitCh : createSocketChannel(settleClient, isClosed);
+
   const actK = `${p}:holds:active_orgs`;
   const epK = `${p}:config:epoch`;
   const orgK = (id: string) => [
@@ -98,102 +160,152 @@ export function createRedisQuotaGuard(
     `${p}:holds:exp:${id}`,
     actK,
   ];
-  const orgArgs = (b: B.HydratedOrgBalance) => [
-    `${b.exactAvailAtoms}`,
-    `${b.balanceVersion}`,
-    `${Math.trunc(b.hydratedAsOfMs)}`,
-    b.frozenDebt ? "1" : "0",
-    `${Math.trunc(b.nextExpiryMs)}`,
-  ];
 
-  const memberArgs = (m: B.HydratedMemberAllocation) => [
-    `${m.allocatedAtoms}`,
-    `${m.spentAtoms}`,
-    `${m.allocationVersion}`,
-    `${Math.trunc(m.expiresAtMs)}`,
-    m.revoked ? "1" : "0",
-  ];
+  const isUrl = typeof redisUrlOrClient === "string";
+  const escrowEnabled = isUrl
+    ? opts?.enableEscrowLeases !== false
+    : opts?.enableEscrowLeases === true;
+  const dupFn =
+    !isUrl && typeof (redisUrlOrClient as { duplicate?: unknown }).duplicate === "function"
+      ? () => redisUrlOrClient.duplicate()
+      : undefined;
+  const escrow = escrowEnabled
+    ? createEscrowLeaseManager({
+        prefix: p,
+        redisUrl: isUrl ? redisUrlOrClient : null,
+        duplicateSubClient: dupFn,
+        defaultGwId: defGw,
+        warmupCount: opts?.escrowWarmupCount ?? 24,
+        idleReleaseMs: opts?.escrowIdleReleaseMs ?? 150,
+        leaseTtlMs: opts?.escrowTtlMs ?? 10_000,
+        connectionTimeoutMs: opts?.connectionTimeoutMs ?? 2000,
+        admitRunLua: admitCh.runLua,
+        settleRunLua: settleCh.runLua,
+        settleLuaFlag: settleCh.luaFlag,
+        orgKeys: orgK,
+        epochKey: epK,
+        isClosed,
+      })
+    : null;
 
-  function syncSettleCall(req: B.SyncSettleRequest): Promise<unknown> {
-    B.assertNoPipe(req.organizationId, "organizationId");
-    B.assertNoPipe(req.requestId, "requestId");
-    B.assertLuaSafeAtoms(req.orgBalance.exactAvailAtoms, "exactAvailAtoms");
-    const ks = req.keySpend ?? null;
-    if (ks) B.assertKeySpend(ks);
-    const ma = req.memberAllocation ?? null;
-    if (ma) B.assertMemberAllocation(ma);
-    const ka = ks
-      ? [
-          ks.apiKeyId,
-          ks.windowKey,
-          `${ks.spentAtoms}`,
-          `${ks.spendVersion}`,
-          `${B.resolveWindowExpireSec(ks.windowKey, req.keySpendWindow)}`,
-        ]
-      : ["", "", "0", "-1", "0"];
-    const mArgs = ma ? [ma.userId, ...memberArgs(ma)] : [];
-    return runLua("SYNC_SETTLE", orgK(req.organizationId), [
+  const pendingReserves = new Map<string, PendingReserve[]>();
+
+  const runSingleReserve = async (
+    req: B.ReserveRequest,
+    n: NormalizedReserve,
+  ): Promise<B.ReserveResult> => {
+    const keys = [...orgK(n.orgId), epK, req.keyHash ? `${p}:key:revoked:${req.keyHash}` : ""];
+    const args = [
       p,
-      req.organizationId,
-      req.requestId,
-      ...orgArgs(req.orgBalance),
-      ...ka,
-      ...mArgs,
-    ]);
-  }
-  const parseSync = (raw: unknown, hasMember: boolean): B.SyncSettleResult => {
-    const a = Array.isArray(raw) ? raw : [];
-    const base: B.SyncSettleResult = {
-      released: B.toNum(a[0] ?? 0, "r") === 1,
-      orgUpdated: B.toNum(a[1] ?? 0, "o") === 1,
-      keyUpdated: B.toNum(a[2] ?? 0, "k") === 1,
-    };
-    if (hasMember) base.memberUpdated = B.toNum(a[3] ?? 0, "m") === 1;
-    return base;
+      n.orgId,
+      n.requestId,
+      n.apiKeyId,
+      n.gwId,
+      n.maxEst,
+      n.minBal,
+      n.ttlMs,
+      n.orgMaxConc,
+      n.keyMaxConc,
+      n.rpmLimit,
+      n.tpmLimit,
+      n.estTokens,
+      n.spendLimit ?? -1n,
+      n.explicitWindowKey ? n.windowKey : "",
+      n.explicitWindowKey ? n.winExpSec : 0,
+      n.spendWindow ?? "",
+      n.memberUserId,
+    ].map(String);
+    const parsed = parseReserveReply(await admitCh.runLua("RESERVE", keys, args), n);
+    escrow?.noteDirectReserveResult(req, parsed);
+    return parsed;
   };
 
-  const syncBalance = (s: B.HydratedOrgBalance) => {
+  const flushOrgReserves = (orgId: string) => {
+    const list = pendingReserves.get(orgId);
+    if (!list || list.length === 0) return;
+    pendingReserves.delete(orgId);
+    if (list.length === 1) {
+      const only = list[0]!;
+      runSingleReserve(only.req, only.n).then(only.resolve, only.reject);
+      return;
+    }
+    for (let off = 0; off < list.length; off += RESERVE_BATCH_MAX) {
+      const slice = list.slice(off, off + RESERVE_BATCH_MAX);
+      if (slice.length === 1) {
+        const only = slice[0]!;
+        runSingleReserve(only.req, only.n).then(only.resolve, only.reject);
+        continue;
+      }
+      const keys = [...orgK(orgId), epK];
+      const args = buildReserveBatchArgs(p, orgId, slice);
+      admitCh.runLua("RESERVE_BATCH", keys, args).then(
+        (raw) => {
+          if (!Array.isArray(raw) || raw.length !== slice.length) {
+            const err = new B.QuotaUnavailableError("Bad RESERVE_BATCH reply");
+            for (const ent of slice) ent.reject(err);
+            return;
+          }
+          for (let i = 0; i < slice.length; i++) {
+            try {
+              const parsed = parseReserveReply(raw[i], slice[i]!.n);
+              escrow?.noteDirectReserveResult(slice[i]!.req, parsed);
+              slice[i]!.resolve(parsed);
+            } catch (e) {
+              slice[i]!.reject(e);
+            }
+          }
+        },
+        (e) => {
+          for (const ent of slice) ent.reject(e);
+        },
+      );
+    }
+  };
+
+  const enqueueDirectReserve = (
+    req: B.ReserveRequest,
+    n: NormalizedReserve,
+  ): Promise<B.ReserveResult> =>
+    new Promise<B.ReserveResult>((resolve, reject) => {
+      let list = pendingReserves.get(n.orgId);
+      if (!list) {
+        list = [];
+        pendingReserves.set(n.orgId, list);
+        queueMicrotask(() => flushOrgReserves(n.orgId));
+      }
+      list.push({ req, n, resolve, reject });
+    });
+
+  const syncBalance = async (s: B.HydratedOrgBalance) => {
     B.assertLuaSafeAtoms(s.exactAvailAtoms, "exactAvailAtoms");
-    return luaFlag("HYDRATE_IF_NEWER", [`${p}:quota:org:${s.organizationId}`], orgArgs(s));
+    const updated = await settleCh.luaFlag(
+      "HYDRATE_IF_NEWER",
+      [`${p}:quota:org:${s.organizationId}`],
+      orgBalanceArgs(s),
+    );
+    if (escrow) await escrow.onOrgSnapshot(s);
+    return updated;
   };
 
   return {
-    async reserve(req: B.ReserveRequest): Promise<B.ReserveResult> {
-      const n = B.normalizeReserveRequest(req, defTtl, defGw, req.nowMs ?? Date.now());
-      const keys = [...orgK(n.orgId), epK, req.keyHash ? `${p}:key:revoked:${req.keyHash}` : ""];
-      const args = [
-        p,
-        n.orgId,
-        n.requestId,
-        n.apiKeyId,
-        n.gwId,
-        n.maxEst,
-        n.minBal,
-        n.ttlMs,
-        n.orgMaxConc,
-        n.keyMaxConc,
-        n.rpmLimit,
-        n.tpmLimit,
-        n.estTokens,
-        n.spendLimit ?? -1n,
-        n.explicitWindowKey ? n.windowKey : "",
-        n.explicitWindowKey ? n.winExpSec : 0,
-        n.spendWindow ?? "",
-        n.memberUserId,
-      ].map(String);
-      const reply = await runLua("RESERVE", keys, args);
-      if (!Array.isArray(reply) || reply.length < 4)
-        throw new B.QuotaUnavailableError("Bad RESERVE reply");
-      const [st, det] = [String(reply[0]), String(reply[1] ?? "")];
-      const [nowMs, configEpoch] = [B.toNum(reply[2], "nowMs"), B.toNum(reply[3], "ep")];
-      if (st === "OK") {
-        const lease = n.toLease(det || null, nowMs, configEpoch, B.toBigInt(reply[4] ?? "0", "v"));
-        return { status: "OK", nowMs, configEpoch, lease };
+    reserve(req: B.ReserveRequest): Promise<B.ReserveResult> {
+      let n: NormalizedReserve;
+      try {
+        n = B.normalizeReserveRequest(req, defTtl, defGw, req.nowMs ?? Date.now());
+      } catch (e) {
+        return Promise.reject(e);
       }
-      if (st === "CACHE_MISS" || st === "STALE_EXPIRY") return { status: st, nowMs, configEpoch };
-      if (st === "KEY_CACHE_MISS") return { status: st, windowKey: det, nowMs, configEpoch };
-      if (st === "MEMBER_CACHE_MISS") return { status: st, memberUserId: det, nowMs, configEpoch };
-      return { status: "REJECT", reason: det as B.ReserveRejectReason, nowMs, configEpoch };
+      if (escrow) {
+        const nowMs = Date.now();
+        const fast = escrow.tryReserveSync(req, n, nowMs);
+        if (fast) return Promise.resolve(fast);
+        if (escrow.isEligible(req, n, nowMs)) {
+          return escrow
+            .acquireAndReserve(req, n)
+            .then((res) => res ?? enqueueDirectReserve(req, n));
+        }
+      }
+      return enqueueDirectReserve(req, n);
     },
     async topUpHold(
       orgId: string,
@@ -208,7 +320,9 @@ export function createRedisQuotaGuard(
       B.assertNonNegAtoms(minBal, "minBalanceAtoms");
       const spendLimit = topUpOpts?.spendLimitAtoms ?? null;
       if (spendLimit !== null) B.assertNonNegAtoms(spendLimit, "spendLimitAtoms");
-      const reply = await runLua(
+      const local = escrow?.topUpLocalHold(orgId, requestId, deltaAtoms, topUpOpts);
+      if (local) return local;
+      const reply = await settleCh.runLua(
         "TOP_UP_HOLD",
         [`${p}:quota:org:${orgId}`, `${p}:holds:meta:${orgId}`],
         [
@@ -226,32 +340,103 @@ export function createRedisQuotaGuard(
       if (st === "OK") return { status: "OK", newHoldAtoms: B.toBigInt(det, "newHoldAtoms") };
       return { status: "REJECT", reason: det as B.TopUpHoldRejectReason };
     },
-    renewHold: (orgId, reqId, ttlMs = defTtl) =>
-      luaFlag(
+    renewHold: (orgId, reqId, ttlMs = defTtl) => {
+      const local = escrow?.renewLocalHold(orgId, reqId, Math.trunc(ttlMs));
+      if (local) return local;
+      return settleCh.luaFlag(
         "RENEW_HOLD",
         [`${p}:holds:meta:${orgId}`, `${p}:holds:exp:${orgId}`],
         [reqId, `${Math.trunc(ttlMs)}`],
-      ),
-    releaseHold: (orgId, reqId) => luaFlag("RELEASE_HOLD", orgK(orgId), [p, orgId, reqId]),
-    syncSettle: async (req) => parseSync(await syncSettleCall(req), Boolean(req.memberAllocation)),
+      );
+    },
+    renewHoldBatch: (items) =>
+      escrow
+        ? escrow.renewHoldBatch(items, defTtl)
+        : runRenewHoldBatch(settleCh.runLua, p, items, defTtl),
+    releaseHold: (orgId, reqId) => {
+      const local = escrow?.releaseLocalHold(orgId, reqId);
+      if (local) return local;
+      return settleCh.luaFlag("RELEASE_HOLD", orgK(orgId), [p, orgId, reqId]);
+    },
+    syncSettle: async (req) => {
+      validateSyncSettleRequest(req);
+      escrow?.recordCompleted(req.organizationId, 1);
+      if (escrow) {
+        const escP = escrow.syncSettleOrg(req.organizationId, [{ idx: 0, req }]);
+        if (escP) return (await escP).get(0)!;
+      }
+      const raw = await settleCh.runLua(
+        "SYNC_SETTLE",
+        orgK(req.organizationId),
+        buildSingleSyncArgs(p, req),
+      );
+      if (escrow) await escrow.onOrgSnapshot(req.orgBalance);
+      return parseSingleSyncReply(raw, Boolean(req.memberAllocation));
+    },
     async syncSettleBatch(reqs) {
       if (!reqs.length) return [];
+      const byOrg = new Map<string, { idx: number; req: B.SyncSettleRequest }[]>();
+      let firstError: unknown = null;
+      let hasError = false;
+      for (let i = 0; i < reqs.length; i++) {
+        const req = reqs[i]!;
+        try {
+          validateSyncSettleRequest(req);
+        } catch (e) {
+          if (!hasError) {
+            firstError = e;
+            hasError = true;
+          }
+          continue;
+        }
+        let list = byOrg.get(req.organizationId);
+        if (!list) {
+          list = [];
+          byOrg.set(req.organizationId, list);
+        }
+        list.push({ idx: i, req });
+      }
       const settled = await Promise.allSettled(
-        reqs.map((r) =>
-          Promise.resolve()
-            .then(() => syncSettleCall(r))
-            .then((raw) => parseSync(raw, Boolean(r.memberAllocation))),
-        ),
+        [...byOrg.entries()].map(async ([orgId, entries]) => {
+          escrow?.recordCompleted(orgId, entries.length);
+          const escP = escrow?.syncSettleOrg(orgId, entries);
+          if (escP) return escP;
+          const res = await runOrgSyncSettleBatch(settleCh.runLua, p, orgK, orgId, entries);
+          if (escrow) {
+            let best = entries[0]!.req.orgBalance;
+            for (const { req } of entries) {
+              if (
+                req.orgBalance.balanceVersion > best.balanceVersion ||
+                (req.orgBalance.balanceVersion === best.balanceVersion &&
+                  req.orgBalance.hydratedAsOfMs > best.hydratedAsOfMs)
+              ) {
+                best = req.orgBalance;
+              }
+            }
+            await escrow.onOrgSnapshot(best);
+          }
+          return res;
+        }),
       );
-      const failed = settled.find((r): r is PromiseRejectedResult => r.status === "rejected");
-      if (failed) throw failed.reason;
-      return settled.map((r) => (r as PromiseFulfilledResult<B.SyncSettleResult>).value);
+      const results = Array.from<B.SyncSettleResult>({ length: reqs.length });
+      for (const s of settled) {
+        if (s.status === "rejected") {
+          if (!hasError) {
+            firstError = s.reason;
+            hasError = true;
+          }
+        } else {
+          for (const [idx, val] of s.value) results[idx] = val;
+        }
+      }
+      if (hasError) throw firstError;
+      return results;
     },
     syncBalance,
     hydrateOrg: syncBalance,
     hydrateKey: (s: B.HydratedKeySpend, win?: ApiKeySpendWindow) => {
       B.assertKeySpend(s);
-      return luaFlag(
+      return settleCh.luaFlag(
         "HYDRATE_KEY_IF_NEWER",
         [`${p}:quota:key:${s.apiKeyId}:${s.windowKey}`],
         [`${s.spentAtoms}`, `${s.spendVersion}`, `${B.resolveWindowExpireSec(s.windowKey, win)}`],
@@ -259,26 +444,31 @@ export function createRedisQuotaGuard(
     },
     hydrateMemberAllocation: (s: B.HydratedMemberAllocation) => {
       B.assertMemberAllocation(s);
-      return luaFlag(
+      return settleCh.luaFlag(
         "HYDRATE_MEMBER_IF_NEWER",
         [`${p}:quota:member:${s.organizationId}:${s.userId}`],
-        memberArgs(s),
+        memberAllocationArgs(s),
       );
     },
     syncMemberAllocation: (s: B.HydratedMemberAllocation) => {
       B.assertMemberAllocation(s);
-      return luaFlag(
+      return settleCh.luaFlag(
         "SYNC_MEMBER_ALLOCATION",
         [`${p}:quota:member:${s.organizationId}:${s.userId}`],
-        memberArgs(s),
+        memberAllocationArgs(s),
       );
     },
     heartbeat: async (gwId, ttlSec = B.DEFAULT_GATEWAY_HEARTBEAT_TTL_SEC) => {
       B.assertNoPipe(gwId, "gwId");
-      await send("SET", [`${p}:gw:alive:${gwId}`, "1", "EX", Math.max(1, Math.trunc(ttlSec))]);
+      await settleCh.send("SET", [
+        `${p}:gw:alive:${gwId}`,
+        "1",
+        "EX",
+        Math.max(1, Math.trunc(ttlSec)),
+      ]);
     },
     async sweepOrphanHolds(sweepOpts) {
-      const raw = await send("SMEMBERS", [actK]);
+      const raw = await settleCh.send("SMEMBERS", [actK]);
       const ids = Array.isArray(raw) ? raw.map(String) : [];
       if (!ids.length) return { orgsScanned: 0, holdsSwept: 0 };
       const grace = String(
@@ -288,34 +478,65 @@ export function createRedisQuotaGuard(
         ),
       );
       const counts = await Promise.all(
-        ids.map((id) => runLua("SWEEP_EXPIRED", orgK(id), [p, id, grace])),
+        ids.map(async (id) => {
+          let cursor = "0";
+          let swept = 0;
+          for (let slice = 0; slice < SWEEP_MAX_SLICES_PER_ORG; slice++) {
+            const reply = await settleCh.runLua("SWEEP_EXPIRED", orgK(id), [
+              p,
+              id,
+              grace,
+              cursor,
+              `${SWEEP_SLICE_LIMIT}`,
+            ]);
+            if (Array.isArray(reply)) {
+              swept += B.toNum(reply[0] ?? 0, "sw");
+              cursor = String(reply[1] ?? "0");
+              if (B.toNum(reply[2] ?? 0, "more") !== 1) break;
+            } else {
+              swept += B.toNum(reply ?? 0, "sw");
+              break;
+            }
+          }
+          return swept;
+        }),
       );
       return {
         orgsScanned: ids.length,
-        holdsSwept: counts.reduce<number>((s, c) => s + B.toNum(c, "sw"), 0),
+        holdsSwept: counts.reduce<number>((s, c) => s + c, 0),
       };
     },
-    publishConfigEpoch: async () => B.toNum(await send("INCR", [epK]), "ep"),
+    publishConfigEpoch: async () => {
+      const ep = B.toNum(await settleCh.send("INCR", [epK]), "ep");
+      escrow?.onConfigInvalidate(ep);
+      await settleCh.send("PUBLISH", [`${p}:config:invalidate`, `${ep}`]).catch(() => undefined);
+      return ep;
+    },
     getConfigEpoch: async () => {
-      const r = await send("GET", [epK]);
+      const r = await admitCh.send("GET", [epK]);
       return r === null || r === undefined ? 0 : B.toNum(r, "ep");
     },
     revokeKeyTombstone: async (h, ttlSec) => {
-      await send(
+      await settleCh.send(
         "SET",
         ttlSec !== undefined && ttlSec > 0
           ? [`${p}:key:revoked:${h}`, "1", "EX", Math.trunc(ttlSec)]
           : [`${p}:key:revoked:${h}`, "1"],
       );
+      escrow?.onKeyRevoked(h);
+      await settleCh.send("PUBLISH", [`${p}:key:revoked`, h]).catch(() => undefined);
     },
     clearKeyTombstone: async (h) => {
-      await send("DEL", [`${p}:key:revoked:${h}`]);
+      await settleCh.send("DEL", [`${p}:key:revoked:${h}`]);
+      escrow?.onKeyUnrevoked(h);
+      await settleCh.send("PUBLISH", [`${p}:key:unrevoked`, h]).catch(() => undefined);
     },
-    isKeyRevoked: async (h) => B.toNum(await send("EXISTS", [`${p}:key:revoked:${h}`]), "rv") === 1,
+    isKeyRevoked: async (h) =>
+      B.toNum(await admitCh.send("EXISTS", [`${p}:key:revoked:${h}`]), "rv") === 1,
     async inspectOrgState(orgId) {
       const [h, cnt] = await Promise.all([
-        send("HGETALL", [`${p}:quota:org:${orgId}`]),
-        send("HLEN", [`${p}:holds:meta:${orgId}`]),
+        settleCh.send("HGETALL", [`${p}:quota:org:${orgId}`]),
+        settleCh.send("HLEN", [`${p}:holds:meta:${orgId}`]),
       ]);
       const f = asMap(h);
       if (!Object.keys(f).length) return null;
@@ -336,7 +557,7 @@ export function createRedisQuotaGuard(
       };
     },
     async inspectKeySpend(apiKeyId, windowKey) {
-      const f = asMap(await send("HGETALL", [`${p}:quota:key:${apiKeyId}:${windowKey}`]));
+      const f = asMap(await settleCh.send("HGETALL", [`${p}:quota:key:${apiKeyId}:${windowKey}`]));
       if (!Object.keys(f).length) return null;
       const bi = (k: string) => B.toBigInt(f[k] ?? "0", k);
       return {
@@ -348,7 +569,7 @@ export function createRedisQuotaGuard(
       };
     },
     async inspectMemberAllocation(orgId, userId) {
-      const f = asMap(await send("HGETALL", [`${p}:quota:member:${orgId}:${userId}`]));
+      const f = asMap(await settleCh.send("HGETALL", [`${p}:quota:member:${orgId}:${userId}`]));
       if (!Object.keys(f).length) return null;
       const bi = (k: string) => B.toBigInt(f[k] ?? "0", k);
       const nm = (k: string) => B.toNum(f[k] ?? "0", k);
@@ -364,16 +585,23 @@ export function createRedisQuotaGuard(
       };
     },
     listActiveHoldOrgs: async () => {
-      const r = await send("SMEMBERS", [actK]);
+      const r = await settleCh.send("SMEMBERS", [actK]);
       return Array.isArray(r) ? r.map(String).sort() : [];
     },
+    releaseAllEscrowLeases: () => (escrow ? escrow.releaseAllLeases() : Promise.resolve()),
+    releaseIdleEscrowLeases: () => (escrow ? escrow.releaseIdleLeases() : Promise.resolve()),
     ping: async () =>
-      send("PING", [])
+      admitCh
+        .send("PING", [])
         .then((r) => r === "PONG")
         .catch(() => false),
     close: async () => {
+      if (escrow) await escrow.close().catch(() => undefined);
       closed = true;
-      if (owns) client.close();
+      if (owns) {
+        admitClient.close();
+        if (settleClient !== admitClient) settleClient.close();
+      }
     },
   };
 }

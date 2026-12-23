@@ -4,29 +4,37 @@ import type { SQL } from "bun";
 export type RollupsJobSummary = {
   readonly processedRows: number;
   readonly upsertedBuckets: number;
+  readonly batches: number;
   readonly hasMore: boolean;
+};
+
+export type RollupsJobOptions = {
+  readonly batchLimit?: number | undefined;
+  readonly maxBatches?: number | undefined;
+  readonly maxWallMs?: number | undefined;
 };
 
 export async function runRollupsRefresh(
   db: SQL,
-  options?: {
-    readonly batchLimit?: number | undefined;
-    readonly maxBatches?: number | undefined;
-  },
+  options?: RollupsJobOptions,
 ): Promise<RollupsJobSummary> {
   const batchLimit = options?.batchLimit ?? 10_000;
-  const maxBatches = options?.maxBatches ?? 5;
+  const maxBatches = Math.max(1, Math.trunc(options?.maxBatches ?? 100));
+  const maxWallMs = Math.max(1, Math.trunc(options?.maxWallMs ?? 5_000));
+  const started = performance.now();
   let processedRows = 0;
   let upsertedBuckets = 0;
+  let batches = 0;
   let hasMore = false;
 
-  for (let i = 0; i < maxBatches; i++) {
+  while (batches < maxBatches && (batches === 0 || performance.now() - started < maxWallMs)) {
     const res = await refreshUsageDailyRollups(db, batchLimit);
+    batches += 1;
     processedRows += res.processedRows;
     upsertedBuckets += res.upsertedBuckets;
     hasMore = res.hasMore;
     if (!res.hasMore) break;
   }
 
-  return { processedRows, upsertedBuckets, hasMore };
+  return { processedRows, upsertedBuckets, batches, hasMore };
 }

@@ -86,14 +86,19 @@ type OrgPricingOverrideRow = {
   enabled: boolean;
 };
 
-export type LoadedPricingTables = {
+export type LoadedPricingMetadata = {
   readonly currencyRows: readonly CurrencyRow[];
   readonly fxRows: readonly FxRateRow[];
+};
+
+export type LoadedPricingRules = {
   readonly activePriceRows: readonly PriceVersionRow[];
   readonly referencedPriceRows: readonly PriceVersionRow[];
   readonly modifierRows: readonly PricingModifierRow[];
   readonly overrideRows: readonly OrgPricingOverrideRow[];
 };
+
+export type LoadedPricingTables = LoadedPricingMetadata & LoadedPricingRules;
 
 export type CompiledGatewayPricing = {
   readonly pricingPlan: CompiledRatingPlan;
@@ -194,78 +199,140 @@ function hydrateModifierMatch(
   return match;
 }
 
-export async function queryPricingTables(db: SQL): Promise<LoadedPricingTables> {
-  const [currencyRows, fxRows, activePriceRows, referencedPriceRows, modifierRows, overrideRows] =
-    await Promise.all([
-      db<CurrencyRow[]>`
-        SELECT code, decimals
-        FROM public.currencies
-      `,
-      db<FxRateRow[]>`
-        SELECT id, base_currency, quote_currency,
-          rate_numerator::text, rate_denominator::text,
-          to_char(effective_from AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS effective_from,
-          to_char(effective_to AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS effective_to
-        FROM public.fx_rate_versions
-        WHERE cancelled_at IS NULL
-        ORDER BY effective_from DESC, id ASC
-      `,
-      db<PriceVersionRow[]>`
-        SELECT DISTINCT ON (model_id, operation, side, currency)
-          id, model_id, operation, side, currency, basis, rates, ceilings, pricing_spec, version, source_digest
-        FROM public.price_versions
-        WHERE effective_from <= now()
-          AND id NOT IN (
-            SELECT rate_card_price_version_id
-            FROM public.pricing_modifiers
-            WHERE rate_card_price_version_id IS NOT NULL
-            UNION
-            SELECT price_version_id
-            FROM public.org_pricing_overrides
-            WHERE price_version_id IS NOT NULL
-          )
-        ORDER BY model_id NULLS FIRST, operation, side, currency, effective_from DESC, version DESC, id DESC
-      `,
-      db<PriceVersionRow[]>`
-        SELECT id, model_id, operation, side, currency, basis, rates, ceilings, pricing_spec, version, source_digest
-        FROM public.price_versions
-        WHERE id IN (
+export async function queryPricingMetadata(db: SQL): Promise<LoadedPricingMetadata> {
+  const [currencyRows, fxRows] = await Promise.all([
+    db<CurrencyRow[]>`
+      SELECT code, decimals
+      FROM public.currencies
+      ORDER BY code ASC
+    `,
+    db<FxRateRow[]>`
+      SELECT id, base_currency, quote_currency,
+        rate_numerator::text, rate_denominator::text,
+        to_char(effective_from AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS effective_from,
+        to_char(effective_to AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS effective_to
+      FROM public.fx_rate_versions
+      WHERE cancelled_at IS NULL
+      ORDER BY effective_from DESC, id ASC
+    `,
+  ]);
+  return { currencyRows, fxRows };
+}
+
+export async function queryPricingRules(db: SQL): Promise<LoadedPricingRules> {
+  const [activePriceRows, referencedPriceRows, modifierRows, overrideRows] = await Promise.all([
+    db<PriceVersionRow[]>`
+      SELECT DISTINCT ON (model_id, operation, side, currency)
+        id, model_id, operation, side, currency, basis, rates, ceilings, pricing_spec, version, source_digest
+      FROM public.price_versions
+      WHERE effective_from <= now()
+        AND id NOT IN (
           SELECT rate_card_price_version_id
           FROM public.pricing_modifiers
-          WHERE enabled = true AND rate_card_price_version_id IS NOT NULL
+          WHERE rate_card_price_version_id IS NOT NULL
           UNION
           SELECT price_version_id
           FROM public.org_pricing_overrides
-          WHERE enabled = true AND price_version_id IS NOT NULL
+          WHERE price_version_id IS NOT NULL
         )
-      `,
-      db<PricingModifierRow[]>`
-        SELECT id, layer, kind, stacking, priority, enabled,
-          to_char(effective_from AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS effective_from,
-          to_char(effective_to AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS effective_to,
-          time_windows, match,
-          multiplier_numerator::text, multiplier_denominator::text,
-          rate_card_price_version_id
+      ORDER BY model_id NULLS FIRST, operation, side, currency, effective_from DESC, version DESC, id DESC
+    `,
+    db<PriceVersionRow[]>`
+      SELECT id, model_id, operation, side, currency, basis, rates, ceilings, pricing_spec, version, source_digest
+      FROM public.price_versions
+      WHERE id IN (
+        SELECT rate_card_price_version_id
         FROM public.pricing_modifiers
-        WHERE enabled = true
-        ORDER BY priority ASC, id ASC
-      `,
-      db<OrgPricingOverrideRow[]>`
-        SELECT id, organization_id, model_id, operation, override_kind,
-          price_version_id, multiplier_numerator::text, multiplier_denominator::text, enabled
+        WHERE enabled = true AND rate_card_price_version_id IS NOT NULL
+        UNION
+        SELECT price_version_id
         FROM public.org_pricing_overrides
-        WHERE enabled = true
-        ORDER BY id ASC
-      `,
-    ]);
+        WHERE enabled = true AND price_version_id IS NOT NULL
+      )
+      ORDER BY id ASC
+    `,
+    db<PricingModifierRow[]>`
+      SELECT id, layer, kind, stacking, priority, enabled,
+        to_char(effective_from AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS effective_from,
+        to_char(effective_to AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS effective_to,
+        time_windows, match,
+        multiplier_numerator::text, multiplier_denominator::text,
+        rate_card_price_version_id
+      FROM public.pricing_modifiers
+      WHERE enabled = true
+      ORDER BY priority ASC, id ASC
+    `,
+    db<OrgPricingOverrideRow[]>`
+      SELECT id, organization_id, model_id, operation, override_kind,
+        price_version_id, multiplier_numerator::text, multiplier_denominator::text, enabled
+      FROM public.org_pricing_overrides
+      WHERE enabled = true
+      ORDER BY id ASC
+    `,
+  ]);
   return {
-    currencyRows,
-    fxRows,
     activePriceRows,
     referencedPriceRows,
     modifierRows,
     overrideRows,
   };
+}
+
+export async function queryPricingTables(db: SQL): Promise<LoadedPricingTables> {
+  const metadata = await queryPricingMetadata(db);
+  const rules = await queryPricingRules(db);
+  return {
+    ...metadata,
+    ...rules,
+  };
+}
+
+function stableFieldText(raw: unknown): string {
+  if (raw === null || raw === undefined) return "";
+  return typeof raw === "string" ? raw : JSON.stringify(raw);
+}
+
+export function computePricingTablesDigest(
+  tables: LoadedPricingTables,
+  modelsById: ReadonlyMap<string, PricingModelRef>,
+): string {
+  const hasher = new Bun.CryptoHasher("sha256");
+  hasher.update("m:");
+  for (const model of modelsById.values()) {
+    hasher.update(`${model.id}|${model.publicId}|${model.contextWindow}|${model.maxOutputTokens};`);
+  }
+  hasher.update("\nc:");
+  for (const row of tables.currencyRows) {
+    hasher.update(`${row.code}|${row.decimals};`);
+  }
+  hasher.update("\nfx:");
+  for (const row of tables.fxRows) {
+    hasher.update(
+      `${row.id}|${row.base_currency}|${row.quote_currency}|${row.rate_numerator}|${row.rate_denominator}|${row.effective_from}|${row.effective_to ?? ""};`,
+    );
+  }
+  const hashPriceRow = (row: PriceVersionRow) => {
+    hasher.update(
+      `${row.id}|${row.model_id ?? ""}|${row.operation}|${row.side}|${row.currency}|${row.basis}|${row.version}|${row.source_digest}|${stableFieldText(row.rates)}|${stableFieldText(row.ceilings)}|${stableFieldText(row.pricing_spec)};`,
+    );
+  };
+  hasher.update("\nap:");
+  for (const row of tables.activePriceRows) hashPriceRow(row);
+  hasher.update("\nrp:");
+  for (const row of tables.referencedPriceRows) hashPriceRow(row);
+  hasher.update("\nmod:");
+  for (const row of tables.modifierRows) {
+    hasher.update(
+      `${row.id}|${row.layer}|${row.kind}|${row.stacking}|${row.priority}|${row.enabled ? 1 : 0}|${row.effective_from ?? ""}|${row.effective_to ?? ""}|${stableFieldText(row.time_windows)}|${stableFieldText(row.match)}|${row.multiplier_numerator ?? ""}|${row.multiplier_denominator ?? ""}|${row.rate_card_price_version_id ?? ""};`,
+    );
+  }
+  hasher.update("\nov:");
+  for (const row of tables.overrideRows) {
+    hasher.update(
+      `${row.id}|${row.organization_id}|${row.model_id ?? ""}|${row.operation}|${row.override_kind}|${row.price_version_id ?? ""}|${row.multiplier_numerator ?? ""}|${row.multiplier_denominator ?? ""}|${row.enabled ? 1 : 0};`,
+    );
+  }
+  return hasher.digest("hex");
 }
 
 function orgOverridePriority(modelId: string | null, operation: string): number {

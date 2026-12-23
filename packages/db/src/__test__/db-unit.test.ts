@@ -43,6 +43,7 @@ const EXPECTED_USER_TABLES = [
   "platform_settings",
   "price_versions",
   "pricing_modifiers",
+  "pricing_snapshots",
   "redeem_code_claims",
   "redeem_codes",
   "referral_rewards",
@@ -123,15 +124,16 @@ describe("fastUuidV7 and NIL_UUID", () => {
 });
 
 describe("migration manifest and checksum verification", () => {
-  test("contains 0001 baseline, 0002 business parity, and 0003 api key revocation migrations matching SCHEMA_VERSION and verified SHA-256", async () => {
-    expect(SCHEMA_VERSION).toBe(2026122301);
-    expect(MIGRATION_MANIFEST.migrations).toHaveLength(3);
+  test("contains 0001 baseline, 0002 business parity, 0003 api key revocation, and 0004 perf 10x migrations matching SCHEMA_VERSION and verified SHA-256", async () => {
+    expect(SCHEMA_VERSION).toBe(2026122302);
+    expect(MIGRATION_MANIFEST.migrations).toHaveLength(4);
     expect(MIGRATION_MANIFEST.migrations[0]?.version).toBe(2026122110);
     expect(MIGRATION_MANIFEST.migrations[1]?.version).toBe(2026122201);
     expect(MIGRATION_MANIFEST.migrations[2]?.version).toBe(2026122301);
+    expect(MIGRATION_MANIFEST.migrations[3]?.version).toBe(2026122302);
 
     const verified = await verifyMigrationChecksums();
-    expect(verified).toHaveLength(3);
+    expect(verified).toHaveLength(4);
     const paths: string[] = [];
     for (const entry of verified) {
       expect(entry.files).toHaveLength(1);
@@ -144,6 +146,7 @@ describe("migration manifest and checksum verification", () => {
       "./migrations/0001_v6_baseline.sql",
       "./migrations/0002_v6_business_parity.sql",
       "./migrations/0003_v6_api_key_revocation.sql",
+      "./migrations/0004_v6_perf_10x.sql",
     ]);
 
     const sqlFiles = await Array.fromAsync(
@@ -159,10 +162,10 @@ describe("migration manifest and checksum verification", () => {
   });
 });
 
-describe("44-table Drizzle schema parity and explicit exports", () => {
-  test("exports exact 44 user tables matching 0001 + 0002 + 0003 SQL tables and columns", async () => {
+describe("45-table Drizzle schema parity and explicit exports", () => {
+  test("exports exact 45 user tables matching 0001 + 0002 + 0003 + 0004 SQL tables and columns", async () => {
     const drizzleTables = Object.values(userTables);
-    expect(drizzleTables).toHaveLength(44);
+    expect(drizzleTables).toHaveLength(45);
 
     const drizzleNames: string[] = drizzleTables.map((table) => getTableName(table)).sort();
     expect(drizzleNames).toEqual(EXPECTED_USER_TABLES);

@@ -15,6 +15,7 @@ type HoldEntry = {
   gwId: string;
   createdAtMs: number;
   expiresAtMs: number;
+  trackKeyConc: boolean;
 };
 type KeyEntry = B.QuotaKeySpendState & { expireAtMs: number };
 type MemberEntry = B.QuotaMemberAllocationState;
@@ -76,7 +77,7 @@ export function createMemoryQuotaGuard(options?: MemoryQuotaGuardOptions): B.Quo
       o.holdsCount = Math.max(0, o.holdsCount - 1);
     }
     if (h.apiKeyId) {
-      bumpNum(keyConc, h.apiKeyId, -1);
+      if (h.trackKeyConc) bumpNum(keyConc, h.apiKeyId, -1);
       const ks = h.windowKey ? keySpend.get(ksKey(h.apiKeyId, h.windowKey)) : undefined;
       if (ks) ks.reservedAtoms = sub0(ks.reservedAtoms, h.holdAtoms);
     }
@@ -232,6 +233,7 @@ export function createMemoryQuotaGuard(options?: MemoryQuotaGuardOptions): B.Quo
       const holds = orgHolds ?? new Map<string, HoldEntry>();
       if (!orgHolds) holdsByOrg.set(n.orgId, holds);
       const boundWin = n.spendLimit !== null ? n.windowKey : "";
+      const trackKeyConc = Boolean(n.apiKeyId && n.keyMaxConc > 0);
       holds.set(n.requestId, {
         holdAtoms: n.maxEst,
         apiKeyId: n.apiKeyId,
@@ -240,11 +242,12 @@ export function createMemoryQuotaGuard(options?: MemoryQuotaGuardOptions): B.Quo
         gwId: n.gwId,
         createdAtMs: nowMs,
         expiresAtMs: nowMs + n.ttlMs,
+        trackKeyConc,
       });
       o.reservedAtoms += n.maxEst;
       o.inflight += 1;
       o.holdsCount += 1;
-      if (n.apiKeyId) bumpNum(keyConc, n.apiKeyId, 1);
+      if (trackKeyConc) bumpNum(keyConc, n.apiKeyId, 1);
       if (ke) {
         ke.reservedAtoms += n.maxEst;
         if (n.winExpSec > 0) ke.expireAtMs = n.winExpSec * 1000;
@@ -315,6 +318,16 @@ export function createMemoryQuotaGuard(options?: MemoryQuotaGuardOptions): B.Quo
       if (!h) return false;
       h.expiresAtMs = Math.trunc(clock()) + Math.trunc(ttlMs);
       return true;
+    },
+    renewHoldBatch: async (items) => {
+      if (!items.length) return [];
+      const nowMs = Math.trunc(clock());
+      return items.map((item) => {
+        const h = holdsByOrg.get(item.orgId)?.get(item.requestId);
+        if (!h) return false;
+        h.expiresAtMs = nowMs + Math.trunc(item.ttlMs ?? defTtl);
+        return true;
+      });
     },
     releaseHold: async (orgId, reqId) => dropHold(orgId, reqId) !== null,
     async syncSettle(req: B.SyncSettleRequest) {

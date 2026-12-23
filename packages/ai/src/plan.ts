@@ -47,6 +47,7 @@ export type PrepareUpstreamOptions = {
   alreadyValidated?: boolean;
   meteredValidation?: MeteredValidationOptions;
   estimateInputTokens?: boolean;
+  includeTokenCount?: boolean;
   tenantId?: string;
   traceparent?: string;
   unboundProviderRelease?: boolean;
@@ -316,7 +317,10 @@ export function planDeclarativeRequest(
     staticEndpoints.set(endpointKey, url);
   }
 
-  const measureInput = measurePlannedInput(options, upstreamProtocol, url);
+  const measureInput =
+    options.estimateInputTokens === true
+      ? measurePlannedInput(options, upstreamProtocol, url)
+      : undefined;
   const {
     payload,
     droppedFields,
@@ -351,13 +355,14 @@ export function planDeclarativeRequest(
       headers[authHeader.name] = authHeader.value;
     }
   }
-  const tokenCount = mergedOverrides.tokenCount
-    ? planProviderTokenCount(plan, operation, upstreamProtocol, url, headers, payload)
-    : undefined;
+  const tokenCount =
+    options.includeTokenCount !== false && mergedOverrides.tokenCount
+      ? planProviderTokenCount(plan, operation, upstreamProtocol, url, headers, payload)
+      : undefined;
 
   const body = stringifyExact(payload);
   options.onPreparedJson?.(payload);
-  const inputMeasurement = measureInput(payload, body, tokenCount?.body);
+  const inputMeasurement = measureInput?.(payload, body, tokenCount?.body);
   const request: PreparedUpstreamRequest = {
     url,
     headers,

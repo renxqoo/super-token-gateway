@@ -406,7 +406,7 @@ export function registerAdminObservabilityRoutes(app: Hono<ConsoleEnv>, deps: Co
         uc.supplier_cost_usd_atoms::text,
         uc.subsidy_atoms::text,
         uc.fx_rate_snapshot::text,
-        uc.pricing_snapshot,
+        COALESCE(ps.snapshot, uc.pricing_snapshot) AS pricing_snapshot,
         uc.member_user_id,
         uc.response_id,
         uc.latency_ms,
@@ -416,6 +416,7 @@ export function registerAdminObservabilityRoutes(app: Hono<ConsoleEnv>, deps: Co
       LEFT JOIN public.organizations o ON o.id = uc.organization_id
       LEFT JOIN public.models m ON m.id = uc.model_id
       LEFT JOIN public.channels ch ON ch.id = uc.channel_id
+      LEFT JOIN public.pricing_snapshots ps ON ps.id = uc.pricing_snapshot_id
       WHERE (${logRow.charge_id}::uuid IS NOT NULL AND uc.id = ${logRow.charge_id}::uuid)
          OR uc.request_id = ${requestId}::uuid
       ORDER BY uc.created_at DESC
@@ -465,7 +466,7 @@ export function registerAdminObservabilityRoutes(app: Hono<ConsoleEnv>, deps: Co
         uc.supplier_cost_usd_atoms::text,
         uc.subsidy_atoms::text,
         uc.fx_rate_snapshot::text,
-        uc.pricing_snapshot,
+        COALESCE(ps.snapshot, uc.pricing_snapshot) AS pricing_snapshot,
         uc.member_user_id,
         uc.response_id,
         uc.latency_ms,
@@ -475,6 +476,7 @@ export function registerAdminObservabilityRoutes(app: Hono<ConsoleEnv>, deps: Co
       LEFT JOIN public.organizations o ON o.id = uc.organization_id
       LEFT JOIN public.models m ON m.id = uc.model_id
       LEFT JOIN public.channels ch ON ch.id = uc.channel_id
+      LEFT JOIN public.pricing_snapshots ps ON ps.id = uc.pricing_snapshot_id
       WHERE (${query.organization_id ?? null}::uuid IS NULL OR uc.organization_id = ${query.organization_id ?? null}::uuid)
         AND (${query.api_key_id ?? null}::uuid IS NULL OR uc.api_key_id = ${query.api_key_id ?? null}::uuid)
         AND (${query.model_id ?? null}::uuid IS NULL OR uc.model_id = ${query.model_id ?? null}::uuid)

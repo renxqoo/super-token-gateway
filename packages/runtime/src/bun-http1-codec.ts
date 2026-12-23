@@ -136,6 +136,7 @@ export type PooledConn = {
   connected: boolean;
   closed: boolean;
   inUse: boolean;
+  readPaused: boolean;
   exchange: ActiveExchange | null;
   writeBuf: string | Buffer | null;
   writeBytes: number;

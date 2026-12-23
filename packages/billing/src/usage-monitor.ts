@@ -1,4 +1,9 @@
-import { fastUuidV7, type UsageMonitorRuleCode, type UsageMonitorSeverity } from "@gateway/db";
+import {
+  NIL_UUID,
+  fastUuidV7,
+  type UsageMonitorRuleCode,
+  type UsageMonitorSeverity,
+} from "@gateway/db";
 import type { SQL } from "bun";
 
 export type UsageMonitorJobOptions = {
@@ -121,7 +126,13 @@ export async function runUsageMonitorEvaluation(
 
   const windowStartIso = new Date(windowStartMs).toISOString();
   const windowEndIso = new Date(windowEndMs).toISOString();
-  const baselineStartIso = new Date(baselineStartMs).toISOString();
+  const todayDay = windowStartIso.slice(0, 10);
+  const yesterdayDay = new Date(baselineStartMs).toISOString().slice(0, 10);
+  const todayStartMs = Date.parse(`${todayDay}T00:00:00.000Z`);
+  const yesterdayWeightMs = Math.max(
+    0,
+    Math.min(86_400_000, 86_400_000 - (windowStartMs - todayStartMs)),
+  );
 
   const settingRows = await db<SettingRow[]>`
     SELECT key, value
@@ -205,27 +216,39 @@ export async function runUsageMonitorEvaluation(
         WHERE created_at >= ${windowStartIso}::timestamptz
           AND created_at < ${windowEndIso}::timestamptz
         GROUP BY organization_id, api_key_id
+        HAVING coalesce(sum(customer_cost_atoms), 0) > 0
       ),
       base AS (
         SELECT
-          organization_id,
-          api_key_id,
-          coalesce(sum(customer_cost_atoms), 0)::bigint AS baseline_24h_atoms
-        FROM public.usage_charges
-        WHERE created_at >= ${baselineStartIso}::timestamptz
-          AND created_at < ${windowStartIso}::timestamptz
-        GROUP BY organization_id, api_key_id
+          r.organization_id,
+          NULLIF(r.api_key_id, ${NIL_UUID}::uuid) AS api_key_id,
+          floor(
+            coalesce(sum(r.customer_cost_atoms) FILTER (WHERE r.day = ${yesterdayDay}::date), 0)
+            * ${yesterdayWeightMs.toString()}::numeric
+            / 86400000
+          )::bigint AS yesterday_weighted_atoms,
+          coalesce(sum(r.customer_cost_atoms) FILTER (WHERE r.day = ${todayDay}::date), 0)::bigint AS today_atoms
+        FROM public.usage_daily_rollups r
+        JOIN (SELECT DISTINCT organization_id FROM cur) c ON c.organization_id = r.organization_id
+        WHERE r.day IN (${yesterdayDay}::date, ${todayDay}::date)
+        GROUP BY r.organization_id, r.api_key_id
       )
       SELECT
         cur.organization_id,
         cur.api_key_id,
         cur.minute_spend_atoms::text,
-        coalesce(base.baseline_24h_atoms, 0)::text AS baseline_24h_atoms
+        (
+          coalesce(base.yesterday_weighted_atoms, 0)
+          + CASE
+              WHEN coalesce(base.today_atoms, 0) >= cur.minute_spend_atoms
+                THEN coalesce(base.today_atoms, 0) - cur.minute_spend_atoms
+              ELSE coalesce(base.today_atoms, 0)
+            END
+        )::text AS baseline_24h_atoms
       FROM cur
       LEFT JOIN base
         ON base.organization_id = cur.organization_id
        AND base.api_key_id IS NOT DISTINCT FROM cur.api_key_id
-      WHERE cur.minute_spend_atoms > 0
     `,
   ]);
 

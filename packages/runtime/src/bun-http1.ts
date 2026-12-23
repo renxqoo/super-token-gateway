@@ -97,6 +97,7 @@ export function createBunHttp1Pool(
     allConns.delete(conn);
     conn.closed = true;
     conn.inUse = false;
+    conn.readPaused = false;
     conn.writeBuf = null;
     conn.writeBytes = 0;
     conn.writeOffset = 0;
@@ -109,6 +110,18 @@ export function createBunHttp1Pool(
     if (closed || conn.closed || !conn.socket || maxIdle === 0) {
       destroyConn(conn);
       return;
+    }
+    if (conn.readPaused) {
+      conn.readPaused = false;
+      const pausable = conn.socket as Bun.Socket<PooledConn> & { resume?: () => void };
+      if (typeof pausable.resume === "function") {
+        try {
+          pausable.resume();
+        } catch {
+          destroyConn(conn);
+          return;
+        }
+      }
     }
     const waiting = reuseWaiters.get(conn.origin);
     if (waiting) {
@@ -512,6 +525,7 @@ export function createBunHttp1Pool(
         connected: false,
         closed: false,
         inUse: true,
+        readPaused: false,
         exchange: null,
         writeBuf: null,
         writeBytes: 0,

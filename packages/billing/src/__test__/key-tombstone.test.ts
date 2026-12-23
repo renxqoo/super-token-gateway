@@ -100,8 +100,10 @@ describe("QuotaGuard key tombstone revocation and clearing", () => {
 
     expect(calls).toEqual([
       { cmd: "SET", args: ["stg_tomb:key:revoked:hash-redis", "1"] },
+      { cmd: "PUBLISH", args: ["stg_tomb:key:revoked", "hash-redis"] },
       { cmd: "EXISTS", args: ["stg_tomb:key:revoked:hash-redis"] },
       { cmd: "DEL", args: ["stg_tomb:key:revoked:hash-redis"] },
+      { cmd: "PUBLISH", args: ["stg_tomb:key:unrevoked", "hash-redis"] },
       { cmd: "EXISTS", args: ["stg_tomb:key:revoked:hash-redis"] },
     ]);
     await qg.close();

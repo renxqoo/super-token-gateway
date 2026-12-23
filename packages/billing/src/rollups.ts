@@ -1,38 +1,16 @@
 import { NIL_UUID, type UsageRollupWatermark } from "@gateway/db";
-import type { SettlementCurrency } from "@gateway/kernel";
 import type { SQL } from "bun";
 import * as B from "./types.ts";
 
-type Row = B.StrRow<
-  | "commit_xid_int"
-  | "id"
-  | "day"
-  | "organization_id"
-  | "api_key_id"
-  | "model_id"
-  | "channel_id"
-  | "status"
-  | "input_tokens"
-  | "output_tokens"
-  | "cache_read_tokens"
-  | "reasoning_tokens"
-  | "customer_cost_atoms"
-  | "supplier_cost_usd_atoms"
-  | "subsidy_atoms"
-> & { customer_currency: SettlementCurrency };
-const NUM_COLS = [
-  "input_tokens",
-  "output_tokens",
-  "cache_read_tokens",
-  "reasoning_tokens",
-  "customer_cost_atoms",
-  "supplier_cost_usd_atoms",
-  "subsidy_atoms",
-] as const;
-type Buck = Record<"day" | "organization_id" | "api_key_id" | "model_id" | "channel_id", string> & {
-  customer_currency: SettlementCurrency;
-  c: bigint[];
+const MAX_UUID = "ffffffff-ffff-ffff-ffff-ffffffffffff";
+const MAX_XID_STRIDE = 2_000;
+
+type ProbeRow = {
+  safe_xmin: string;
+  sample_xid: string | null;
 };
+
+type AggResultRow = B.StrRow<"processed_rows" | "upserted_buckets">;
 
 function parseWm(raw: unknown): UsageRollupWatermark {
   const p = typeof raw === "string" ? (JSON.parse(raw) as unknown) : raw;
@@ -53,69 +31,122 @@ export async function refreshUsageDailyRollups(
 ): Promise<B.RollupRefreshResult> {
   if (!Number.isInteger(batchLimit) || batchLimit < 1)
     throw new RangeError("batchLimit must be positive");
+  const xidStride = BigInt(Math.max(1, Math.min(MAX_XID_STRIDE, Math.ceil(batchLimit / 5))));
   return db.begin("isolation level read committed", async (tx) => {
     const [wmRow]: { value: unknown }[] =
       await tx`SELECT value FROM public.platform_settings WHERE key = 'usage_rollup_watermark' FOR UPDATE`;
     const wm = parseWm(wmRow?.value);
-    const rows = await tx<Row[]>`
-      SELECT public.xid8_to_int8(commit_xid)::text AS commit_xid_int, id, to_char((created_at AT TIME ZONE 'UTC')::date, 'YYYY-MM-DD') AS day,
-        organization_id, coalesce(api_key_id, ${NIL_UUID}::uuid) AS api_key_id, model_id, coalesce(channel_id, ${NIL_UUID}::uuid) AS channel_id,
-        customer_currency, status, input_tokens::text, output_tokens::text, cache_read_tokens::text, reasoning_tokens::text, customer_cost_atoms::text, supplier_cost_usd_atoms::text, subsidy_atoms::text
-      FROM public.usage_charges
-      WHERE public.xid8_to_int8(commit_xid) < public.xid8_to_int8(pg_snapshot_xmin(pg_current_snapshot()))
-        AND public.xid8_to_int8(commit_xid) >= ${wm.last_commit_xid}::bigint
-        AND (public.xid8_to_int8(commit_xid), id) > (${wm.last_commit_xid}::bigint, ${wm.last_id}::uuid)
-      ORDER BY public.xid8_to_int8(commit_xid) ASC, id ASC LIMIT ${batchLimit}
+    const wmXid = BigInt(wm.last_commit_xid);
+    const lo = wm.last_id === MAX_UUID ? wmXid + 1n : wmXid;
+    const loStr = lo.toString();
+
+    const [probe]: ProbeRow[] = await tx`
+      WITH snap AS (
+        SELECT public.xid8_to_int8(pg_snapshot_xmin(pg_current_snapshot())) AS safe_xmin
+      )
+      SELECT
+        snap.safe_xmin::text AS safe_xmin,
+        (
+          SELECT public.xid8_to_int8(uc.commit_xid)::text
+          FROM public.usage_charges uc
+          WHERE public.xid8_to_int8(uc.commit_xid) >= ${loStr}::bigint
+            AND public.xid8_to_int8(uc.commit_xid) < snap.safe_xmin
+            AND (public.xid8_to_int8(uc.commit_xid) > ${wm.last_commit_xid}::bigint OR uc.id > ${wm.last_id}::uuid)
+          LIMIT 1
+        ) AS sample_xid
+      FROM snap
     `;
-    if (rows.length === 0)
+    if (!probe?.sample_xid)
       return { processedRows: 0, upsertedBuckets: 0, watermark: wm, hasMore: false };
-    const map = new Map<string, Buck>();
-    for (const r of rows) {
-      const k = `${r.day}|${r.organization_id}|${r.api_key_id}|${r.model_id}|${r.channel_id}`;
-      const b = map.get(k) ?? {
-        day: r.day,
-        organization_id: r.organization_id,
-        api_key_id: r.api_key_id,
-        model_id: r.model_id,
-        channel_id: r.channel_id,
-        customer_currency: r.customer_currency,
-        c: [0n, 0n, 0n, 0n, 0n, 0n, 0n, 0n, 0n],
-      };
-      b.c[0]! += 1n;
-      if (r.status === "ERROR") b.c[1]! += 1n;
-      for (let i = 0; i < NUM_COLS.length; i++) b.c[i + 2]! += B.toBigInt(r[NUM_COLS[i]!], "n");
-      map.set(k, b);
-    }
-    const keys = [...map.keys()].sort();
-    const payload = keys.map((k) => {
-      const { c, ...d } = map.get(k)!;
-      const out: Record<string, string> = {
-        ...d,
-        request_count: c[0]!.toString(),
-        error_count: c[1]!.toString(),
-      };
-      for (let i = 0; i < NUM_COLS.length; i++) out[NUM_COLS[i]!] = c[i + 2]!.toString();
-      return out;
-    });
-    await tx`
-      INSERT INTO public.usage_daily_rollups ${tx(payload)}
-      ON CONFLICT (day, organization_id, api_key_id, model_id, channel_id) DO UPDATE
-      SET request_count = public.usage_daily_rollups.request_count + EXCLUDED.request_count, error_count = public.usage_daily_rollups.error_count + EXCLUDED.error_count,
-          input_tokens = public.usage_daily_rollups.input_tokens + EXCLUDED.input_tokens, output_tokens = public.usage_daily_rollups.output_tokens + EXCLUDED.output_tokens,
-          cache_read_tokens = public.usage_daily_rollups.cache_read_tokens + EXCLUDED.cache_read_tokens, reasoning_tokens = public.usage_daily_rollups.reasoning_tokens + EXCLUDED.reasoning_tokens,
-          customer_cost_atoms = public.usage_daily_rollups.customer_cost_atoms + EXCLUDED.customer_cost_atoms, supplier_cost_usd_atoms = public.usage_daily_rollups.supplier_cost_usd_atoms + EXCLUDED.supplier_cost_usd_atoms, subsidy_atoms = public.usage_daily_rollups.subsidy_atoms + EXCLUDED.subsidy_atoms
+
+    const safeXmin = BigInt(probe.safe_xmin);
+    const sampleXid = BigInt(probe.sample_xid);
+    const anchor = sampleXid > lo ? sampleXid : lo;
+    const windowEnd = anchor + xidStride;
+    const hi = windowEnd < safeXmin ? windowEnd : safeXmin;
+    const hiStr = hi.toString();
+
+    const [agg]: AggResultRow[] = await tx`
+      WITH batch AS (
+        SELECT
+          (created_at AT TIME ZONE 'UTC')::date AS day,
+          organization_id,
+          coalesce(api_key_id, ${NIL_UUID}::uuid) AS api_key_id,
+          model_id,
+          coalesce(channel_id, ${NIL_UUID}::uuid) AS channel_id,
+          customer_currency,
+          status,
+          input_tokens,
+          output_tokens,
+          cache_read_tokens,
+          reasoning_tokens,
+          customer_cost_atoms,
+          supplier_cost_usd_atoms,
+          subsidy_atoms
+        FROM public.usage_charges
+        WHERE public.xid8_to_int8(commit_xid) >= ${loStr}::bigint
+          AND public.xid8_to_int8(commit_xid) < ${hiStr}::bigint
+          AND (public.xid8_to_int8(commit_xid) > ${wm.last_commit_xid}::bigint OR id > ${wm.last_id}::uuid)
+      ),
+      agg AS (
+        SELECT
+          day,
+          organization_id,
+          api_key_id,
+          model_id,
+          channel_id,
+          customer_currency,
+          count(*)::bigint AS request_count,
+          count(*) FILTER (WHERE status = 'ERROR')::bigint AS error_count,
+          coalesce(sum(input_tokens), 0)::bigint AS input_tokens,
+          coalesce(sum(output_tokens), 0)::bigint AS output_tokens,
+          coalesce(sum(cache_read_tokens), 0)::bigint AS cache_read_tokens,
+          coalesce(sum(reasoning_tokens), 0)::bigint AS reasoning_tokens,
+          coalesce(sum(customer_cost_atoms), 0)::bigint AS customer_cost_atoms,
+          coalesce(sum(supplier_cost_usd_atoms), 0)::bigint AS supplier_cost_usd_atoms,
+          coalesce(sum(subsidy_atoms), 0)::bigint AS subsidy_atoms
+        FROM batch
+        GROUP BY day, organization_id, api_key_id, model_id, channel_id, customer_currency
+      ),
+      upserted AS (
+        INSERT INTO public.usage_daily_rollups (
+          day, organization_id, api_key_id, model_id, channel_id, customer_currency,
+          request_count, error_count, input_tokens, output_tokens, cache_read_tokens,
+          reasoning_tokens, customer_cost_atoms, supplier_cost_usd_atoms, subsidy_atoms
+        )
+        SELECT
+          day, organization_id, api_key_id, model_id, channel_id, customer_currency,
+          request_count, error_count, input_tokens, output_tokens, cache_read_tokens,
+          reasoning_tokens, customer_cost_atoms, supplier_cost_usd_atoms, subsidy_atoms
+        FROM agg
+        ORDER BY day ASC, organization_id ASC, api_key_id ASC, model_id ASC, channel_id ASC
+        ON CONFLICT (day, organization_id, api_key_id, model_id, channel_id) DO UPDATE
+        SET request_count = public.usage_daily_rollups.request_count + EXCLUDED.request_count,
+            error_count = public.usage_daily_rollups.error_count + EXCLUDED.error_count,
+            input_tokens = public.usage_daily_rollups.input_tokens + EXCLUDED.input_tokens,
+            output_tokens = public.usage_daily_rollups.output_tokens + EXCLUDED.output_tokens,
+            cache_read_tokens = public.usage_daily_rollups.cache_read_tokens + EXCLUDED.cache_read_tokens,
+            reasoning_tokens = public.usage_daily_rollups.reasoning_tokens + EXCLUDED.reasoning_tokens,
+            customer_cost_atoms = public.usage_daily_rollups.customer_cost_atoms + EXCLUDED.customer_cost_atoms,
+            supplier_cost_usd_atoms = public.usage_daily_rollups.supplier_cost_usd_atoms + EXCLUDED.supplier_cost_usd_atoms,
+            subsidy_atoms = public.usage_daily_rollups.subsidy_atoms + EXCLUDED.subsidy_atoms
+        RETURNING 1
+      )
+      SELECT
+        coalesce((SELECT sum(request_count)::bigint FROM agg), 0)::text AS processed_rows,
+        (SELECT count(*)::bigint FROM upserted)::text AS upserted_buckets
     `;
-    const last = rows.at(-1)!;
+
     const watermark: UsageRollupWatermark = {
-      last_commit_xid: last.commit_xid_int,
-      last_id: last.id,
+      last_commit_xid: (hi - 1n).toString(),
+      last_id: MAX_UUID,
     };
     await tx`INSERT INTO public.platform_settings (key, value, updated_at) VALUES ('usage_rollup_watermark', ${tx.json(watermark)}, now()) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()`;
     return {
-      processedRows: rows.length,
-      upsertedBuckets: keys.length,
+      processedRows: B.toNum(agg?.processed_rows ?? "0", "processed_rows"),
+      upsertedBuckets: B.toNum(agg?.upserted_buckets ?? "0", "upserted_buckets"),
       watermark,
-      hasMore: rows.length === batchLimit,
+      hasMore: hi < safeXmin,
     };
   });
 }

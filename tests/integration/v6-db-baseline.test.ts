@@ -187,9 +187,10 @@ describe("v6 PostgreSQL 17 baseline schema, triggers, and partition lifecycle", 
       ORDER BY c.relname
     `;
     const tableNames = tableRows.map((row) => row.relname);
-    expect(tableNames).toHaveLength(45);
+    expect(tableNames).toHaveLength(46);
     expect(tableNames).toContain("schema_migrations");
-    expect(tableNames.filter((name) => name !== "schema_migrations")).toHaveLength(44);
+    expect(tableNames).toContain("pricing_snapshots");
+    expect(tableNames.filter((name) => name !== "schema_migrations")).toHaveLength(45);
 
     const settingsRows = await db<{ key: string }[]>`
       SELECT key FROM public.platform_settings ORDER BY key

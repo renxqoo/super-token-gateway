@@ -1,3 +1,4 @@
+import { availableParallelism } from "node:os";
 import type { PiiGuardMode } from "@gateway/providers";
 import { parseEncryptionKeyring, type EncryptionKeyring } from "@gateway/runtime";
 
@@ -21,7 +22,10 @@ export type GatewayConfig = {
   readonly requestLogMode: RequestLogMode;
   readonly inferenceLogMode: InferenceLogMode;
   readonly instanceId: string;
+  readonly gatewayWorkers: number;
   readonly dbMaxConnections: number;
+  readonly upstreamMaxConnections: number;
+  readonly upstreamDialConcurrency: number;
   readonly adaptiveLowFlushMs: number;
   readonly adaptiveHighFlushMs: number;
   readonly batchMaxSize: number;
@@ -111,6 +115,14 @@ function parseRoutingStrategy(raw: string | undefined): RoutingStrategy {
   throw new TypeError(`Invalid DEFAULT_ROUTING_STRATEGY: ${raw}`);
 }
 
+function parseGatewayWorkers(raw: string | undefined): number {
+  if (raw === undefined || raw.trim() === "") return 1;
+  if (raw.trim().toLowerCase() === "auto") {
+    return Math.max(1, Math.min(64, availableParallelism()));
+  }
+  return parseIntInRange(raw, 1, 1, 64, "GATEWAY_WORKERS");
+}
+
 function parseCidrs(raw: string | undefined): string[] {
   if (!raw || raw.trim() === "") return [];
   return raw
@@ -153,6 +165,9 @@ export function loadGatewayConfig(
     "ADAPTIVE_HIGH_FLUSH_MS",
   );
 
+  const maxInFlight = parseIntInRange(env.MAX_IN_FLIGHT, 4096, 1, 100_000, "MAX_IN_FLIGHT");
+  const defaultUpstreamMaxConnections = Math.min(65_535, Math.max(1024, maxInFlight));
+
   return {
     databaseUrl,
     redisUrl,
@@ -174,7 +189,22 @@ export function loadGatewayConfig(
     requestLogMode: parseRequestLogMode(env.REQUEST_LOG_MODE),
     inferenceLogMode: parseInferenceLogMode(env.INFERENCE_LOG_MODE),
     instanceId,
-    dbMaxConnections: parseIntInRange(env.DB_MAX_CONNECTIONS, 12, 1, 12, "DB_MAX_CONNECTIONS"),
+    gatewayWorkers: parseGatewayWorkers(env.GATEWAY_WORKERS),
+    dbMaxConnections: parseIntInRange(env.DB_MAX_CONNECTIONS, 12, 1, 64, "DB_MAX_CONNECTIONS"),
+    upstreamMaxConnections: parseIntInRange(
+      env.UPSTREAM_MAX_CONNECTIONS,
+      defaultUpstreamMaxConnections,
+      64,
+      65_535,
+      "UPSTREAM_MAX_CONNECTIONS",
+    ),
+    upstreamDialConcurrency: parseIntInRange(
+      env.UPSTREAM_DIAL_CONCURRENCY,
+      256,
+      8,
+      4096,
+      "UPSTREAM_DIAL_CONCURRENCY",
+    ),
     adaptiveLowFlushMs,
     adaptiveHighFlushMs,
     batchMaxSize: parseIntInRange(env.BATCH_MAX_SIZE, 256, 1, 1024, "BATCH_MAX_SIZE"),
@@ -188,7 +218,7 @@ export function loadGatewayConfig(
       128 * 1024 * 1024,
       "MAX_BODY_BYTES",
     ),
-    maxInFlight: parseIntInRange(env.MAX_IN_FLIGHT, 4096, 1, 100_000, "MAX_IN_FLIGHT"),
+    maxInFlight,
     connectTimeoutMs: parseIntInRange(
       env.CONNECT_TIMEOUT_MS,
       5_000,

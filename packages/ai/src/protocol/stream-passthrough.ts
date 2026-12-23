@@ -52,6 +52,31 @@ function restoreOpenAICacheDetail(
   return true;
 }
 
+function isCanonicalPassthroughWire(event: SSEEvent): boolean {
+  const wire = event.wire;
+  const len = wire.length;
+  if (event.event === "message") {
+    return (
+      len >= 8 &&
+      wire.startsWith("data: ") &&
+      wire.charCodeAt(len - 1) === 10 &&
+      wire.indexOf("\n") === len - 2
+    );
+  }
+  const name = event.event;
+  if (!name) return false;
+  const nameLen = name.length;
+  const dataStart = 7 + nameLen + 7;
+  return (
+    len >= dataStart + 2 &&
+    wire.startsWith("event: ") &&
+    wire.startsWith(name, 7) &&
+    wire.startsWith("\ndata: ", 7 + nameLen) &&
+    wire.charCodeAt(len - 1) === 10 &&
+    wire.indexOf("\n", dataStart) === len - 2
+  );
+}
+
 export function encodeSameProtocolEvent(
   source: Protocol,
   model: string,
@@ -95,10 +120,7 @@ export function encodeSameProtocolEvent(
       modified = true;
     }
   }
-  return !modified &&
-    event.event === "message" &&
-    event.wire.startsWith("data: ") &&
-    event.wire.indexOf("\n") === event.wire.length - 2
+  return !modified && isCanonicalPassthroughWire(event)
     ? (event.wireBytes ?? passthroughEncoder.encode(event.wire))
     : encodeSSE(body, event.event === "message" ? undefined : event.event);
 }

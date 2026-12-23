@@ -11,6 +11,7 @@ import {
   pgTable,
   primaryKey,
   text,
+  uniqueIndex,
   uuid,
 } from "drizzle-orm/pg-core";
 import { channelKeys, channels } from "./catalog.ts";
@@ -25,6 +26,7 @@ import {
   type WalletGrantSource,
   type WalletTransactionGrantBreakdownItem,
   type WalletTransactionKind,
+  pgBytea,
   pgJsonb,
   pgTimestamptz,
   pgXid8,
@@ -105,7 +107,7 @@ export const walletTransactions = pgTable(
     organizationId: uuid("organization_id")
       .notNull()
       .references(() => organizations.id, { onDelete: "restrict" }),
-    idempotencyKey: text("idempotency_key").notNull().unique(),
+    idempotencyKey: text("idempotency_key").notNull(),
     kind: text("kind").$type<WalletTransactionKind>().notNull(),
     currency: text("currency").$type<SettlementCurrency>().notNull(),
     subDeltaAtoms: bigint("sub_delta_atoms", { mode: "bigint" }).notNull().default(0n),
@@ -127,7 +129,15 @@ export const walletTransactions = pgTable(
     index("wallet_transactions_subscription_idx")
       .on(t.subscriptionId)
       .where(sql`${t.subscriptionId} IS NOT NULL`),
-    index("wallet_transactions_currency_kind_idx").on(t.currency, t.kind),
+    uniqueIndex("wallet_transactions_idempotency_non_usage_uq")
+      .on(t.idempotencyKey)
+      .where(sql`${t.kind} <> 'USAGE_BATCH'`),
+    index("wallet_transactions_currency_kind_non_usage_idx")
+      .on(t.currency, t.kind)
+      .where(sql`${t.kind} <> 'USAGE_BATCH'`),
+    uniqueIndex("wallet_transactions_usage_bucket_uq")
+      .on(t.organizationId, t.idempotencyKey)
+      .where(sql`${t.kind} = 'USAGE_BATCH'`),
     check(
       "wallet_transactions_kind_check",
       sql`${t.kind} IN ('TOPUP', 'USAGE_BATCH', 'CHARGE_REFUND', 'REFUND', 'CHARGEBACK', 'GRANT_CREDIT', 'GRANT_EXPIRE', 'SUBSCRIPTION_GRANT', 'SUBSCRIPTION_RESET', 'SUBSCRIPTION_EXPIRE', 'REDEEM', 'REFERRAL_REWARD', 'REFERRAL_CLAWBACK', 'ADMIN_ADJUST')`,
@@ -161,6 +171,16 @@ export const apiKeySpendBuckets = pgTable(
     check("api_key_spend_buckets_spent_atoms_check", sql`${t.spentAtoms} >= 0`),
     check("api_key_spend_buckets_spend_version_check", sql`${t.spendVersion} >= 0`),
   ],
+);
+
+export const pricingSnapshots = pgTable(
+  "pricing_snapshots",
+  {
+    id: integer("id").generatedAlwaysAsIdentity().primaryKey(),
+    digest: pgBytea("digest").notNull().unique(),
+    snapshot: pgJsonb<PricingSnapshotSummary>("snapshot").notNull(),
+  },
+  (t) => [check("pricing_snapshots_snapshot_check", sql`jsonb_typeof(${t.snapshot}) = 'object'`)],
 );
 
 export const usageCharges = pgTable(
@@ -202,6 +222,7 @@ export const usageCharges = pgTable(
     subsidyAtoms: bigint("subsidy_atoms", { mode: "bigint" }).notNull().default(0n),
     fxRateSnapshot: numeric("fx_rate_snapshot", { precision: 20, scale: 6 }),
     pricingSnapshot: pgJsonb<PricingSnapshotSummary>("pricing_snapshot"),
+    pricingSnapshotId: integer("pricing_snapshot_id").references(() => pricingSnapshots.id),
     memberUserId: uuid("member_user_id"),
     responseId: text("response_id"),
     latencyMs: integer("latency_ms").notNull().default(0),

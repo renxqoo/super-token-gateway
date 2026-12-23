@@ -26,6 +26,15 @@
           "checksum": "99de166e3044d1c2db8a5c7682773bca1a5eba3239a8a6f5ecd5dad9b3c34aa1"
         }
       ]
+    },
+    {
+      "version": 2026122302,
+      "files": [
+        {
+          "path": "./migrations/0004_v6_perf_10x.sql",
+          "checksum": "369adbddb48ed48e8e27cea981a8fd98e7fa314ae929f4daffd47b1ff6c3919e"
+        }
+      ]
     }
   ]
 }

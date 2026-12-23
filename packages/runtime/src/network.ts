@@ -21,6 +21,12 @@ export type TransportOptions = {
   dnsCacheMaxEntries?: number;
   dnsLookup?: DnsLookupFn;
   dial?: DialLimits;
+  maxQueued?: number;
+  maxQueueBytes?: number;
+  maxIdle?: number;
+  dialConcurrency?: number;
+  dialRatePerSec?: number;
+  dialMaxQueued?: number;
 };
 
 type DispatchInit = Pick<
@@ -149,8 +155,10 @@ function createDnsResolver(options: TransportOptions = {}) {
         const hit = cache.get(hostname);
         if (hit) {
           if (hit.expiresAt > now) {
-            cache.delete(hostname);
-            cache.set(hostname, hit);
+            if (cache.size >= maxEntries / 2) {
+              cache.delete(hostname);
+              cache.set(hostname, hit);
+            }
             return Promise.resolve(hit.addresses);
           }
           cache.delete(hostname);
@@ -260,7 +268,7 @@ function createPreparedDispatch(
 }
 
 export function createTransport(maxConnections = 1024, options: TransportOptions = {}) {
-  const pool = createHttpPool(maxConnections, options.dial);
+  const pool = createHttpPool(maxConnections, options);
   const dns = createDnsResolver(options);
   const fallbackBudget = options.dial?.maxQueueWaitMs ?? DEFAULT_DIAL_QUEUE_WAIT_MS;
   return {

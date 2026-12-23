@@ -21,10 +21,10 @@ import { connectionFailure, createBunHttp1Pool } from "./bun-http1.ts";
 import { readUrlParts, type OutboundReservation } from "./bun-http1-codec.ts";
 import {
   createDialScheduler,
-  DEFAULT_DIAL_QUEUE_WAIT_MS,
   dialTargetKey,
-  type DialLimits,
+  resolveHttpPoolConfig,
   type DialPermit,
+  type HttpPoolOptions,
 } from "./dial-scheduler.ts";
 import { markUpstream } from "./transport-timing.ts";
 
@@ -91,11 +91,9 @@ type NodeDial = {
   timing: UpstreamTimingObserver | undefined;
 };
 
-export function createHttpPool(maxConnections: number, dialLimits?: DialLimits) {
-  if (!Number.isSafeInteger(maxConnections) || maxConnections < 1 || maxConnections > 65535) {
-    throw new RangeError("Invalid upstream connection capacity");
-  }
-  const maxIdle = Math.min(4096, Math.max(1, Math.floor(maxConnections / 2)));
+export function createHttpPool(maxConnections: number, poolOptions?: HttpPoolOptions) {
+  const { maxIdle, maxQueued, maxQueueBytes, maxQueueWaitMs, dialMaxQueued, dialLimits } =
+    resolveHttpPoolConfig(maxConnections, poolOptions);
   const options = {
     keepAlive: true,
     maxSockets: maxConnections,
@@ -109,13 +107,13 @@ export function createHttpPool(maxConnections: number, dialLimits?: DialLimits) 
   const watched = new WeakSet<Duplex>();
   const sseFraming = new WeakMap<Response, "chunked" | number>();
   const bufferedBodies = new WeakMap<Response, Uint8Array>();
-  const dialScheduler = createDialScheduler(maxConnections, dialLimits);
+  const dialScheduler = createDialScheduler(dialMaxQueued, dialLimits);
   const bunPlain = createBunHttp1Pool(maxIdle, sseFraming, bufferedBodies, dialScheduler);
   const active = new Set<ClientRequest>();
   const httpSlots = { inUse: 0, waiting: new Map<() => void, () => void>() };
   const httpsSlots = { inUse: 0, waiting: new Map<() => void, () => void>() };
-  const maxSlotQueueBytes = dialLimits?.maxQueueBytes ?? 64 * 1024 * 1024;
-  const maxSlotQueueWait = dialLimits?.maxQueueWaitMs ?? DEFAULT_DIAL_QUEUE_WAIT_MS;
+  const maxSlotQueueBytes = maxQueueBytes;
+  const maxSlotQueueWait = maxQueueWaitMs;
   let slotQueueBytes = 0;
   let idleSweepTimer: ReturnType<typeof setInterval> | undefined;
   let closed = false;
@@ -258,7 +256,7 @@ export function createHttpPool(maxConnections: number, dialLimits?: DialLimits) 
           "upstream_capacity",
           "Upstream connection wait queue capacity exceeded",
         );
-      if (slots.waiting.size >= maxConnections || bytes > maxSlotQueueBytes - slotQueueBytes) {
+      if (slots.waiting.size >= maxQueued || bytes > maxSlotQueueBytes - slotQueueBytes) {
         throw capacity();
       }
       markUpstream(init.onTiming, "wait_start");

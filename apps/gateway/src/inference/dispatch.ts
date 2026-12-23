@@ -5,13 +5,13 @@ import {
   parseProviderJson,
   prepareUpstreamRequest,
 } from "@gateway/ai";
-import { isConversationalOperation, ModelError } from "@gateway/ai/values";
+import { ModelError } from "@gateway/ai/values";
 import { GatewayError, readBounded, type FastUpstreamResult } from "@gateway/contracts";
 import { quoteReservationAtoms } from "../pricing.ts";
 import { stripRoutingExtensions, type DispatchCandidate } from "../routing.ts";
 import { resolveActiveFallbackSubsidy, type SubsidyReservationToken } from "../subsidy.ts";
 import type { RequestAccounting } from "./accounting.ts";
-import { createKeySigner } from "./ai.ts";
+import { getCachedKeySigner } from "./ai.ts";
 import { handleStreamResponse } from "./attempt/response/stream.ts";
 import { handleUnaryResponse } from "./attempt/response/unary.ts";
 import {
@@ -347,7 +347,7 @@ export async function dispatchInference(input: {
         candidate.model.publicId,
         decoded.routing.enableThinking,
       );
-      const signer = createKeySigner(candidate.channelKey.secret, deps.vertexTokens);
+      const signer = getCachedKeySigner(candidate.channelKey, deps.vertexTokens);
       const prepared = await prepareUpstreamRequest({
         binding: candidate.route.binding,
         signer,
@@ -359,24 +359,34 @@ export async function dispatchInference(input: {
           : {}),
         ...(decoded.multipartEntries ? { multipartEntries: decoded.multipartEntries } : {}),
         isStream: decoded.isStream,
-        estimateInputTokens: isConversationalOperation(decoded.operation),
+        includeTokenCount: false,
+        estimateInputTokens: false,
+        alreadyValidated: true,
         ...(decoded.operation === "videos" ? { unboundProviderRelease: true } : {}),
         signal: attemptController.signal,
       });
 
-      const fastResult = await deps.transport.fetchFast(
+      const fetchInit = {
+        method: "POST",
+        headers: prepared.headers,
+        body: prepared.body as BodyInit,
+        signal: attemptController.signal,
+        dispatchDeadline: performance.now() + deps.config.connectTimeoutMs,
+        ...(prepared.headersValidated ? { headersValidated: true } : {}),
+      };
+      const syncDispatch = deps.transport.tryPrepareDispatchSync(
         prepared.url,
-        {
-          method: "POST",
-          headers: prepared.headers,
-          body: prepared.body as BodyInit,
-          signal: attemptController.signal,
-          dispatchDeadline: performance.now() + deps.config.connectTimeoutMs,
-          ...(prepared.headersValidated ? { headersValidated: true } : {}),
-        },
         deps.config.allowPrivateUpstream,
         deps.config.privateUpstreamCidrs,
       );
+      const fastResult = syncDispatch
+        ? await syncDispatch.fetchFast(fetchInit)
+        : await deps.transport.fetchFast(
+            prepared.url,
+            fetchInit,
+            deps.config.allowPrivateUpstream,
+            deps.config.privateUpstreamCidrs,
+          );
 
       const upstreamStatus = fastResult.fast ? fastResult.status : fastResult.response.status;
       const upstreamHeaders = fastResult.fast ? fastResult.headers : fastResult.response.headers;
@@ -527,6 +537,7 @@ export async function dispatchInference(input: {
           fastResult,
           upstreamStatus,
           attemptStartedAtMs,
+          abortUpstream: (reason) => attemptController.abort(reason),
         });
         if (streamRes.kind === "response") {
           handedOffResponse = true;

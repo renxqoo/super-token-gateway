@@ -34,6 +34,7 @@ export async function revokeWalletGrant(
       SELECT id, organization_id, grant_delta_atoms::text
       FROM public.wallet_transactions
       WHERE idempotency_key = ${idempotencyKey}
+        AND kind <> 'USAGE_BATCH'
     `;
     if (existing) {
       if (existing.organization_id !== input.organizationId) {

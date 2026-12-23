@@ -177,7 +177,7 @@ async function runOrgMut<T extends Record<string, unknown>>(
   const res = await db.begin("isolation level read committed", async (tx) => {
     const w = (await lockWalletsAsc(tx, [key.organizationId])).get(key.organizationId)!;
     const [ex]: ExTxR[] =
-      await tx`SELECT id, organization_id, cash_delta_atoms::text, grant_delta_atoms::text, grant_breakdown, subscription_id FROM public.wallet_transactions WHERE idempotency_key = ${key.idempotencyKey}`;
+      await tx`SELECT id, organization_id, cash_delta_atoms::text, grant_delta_atoms::text, grant_breakdown, subscription_id FROM public.wallet_transactions WHERE idempotency_key = ${key.idempotencyKey} AND kind <> 'USAGE_BATCH'`;
     if (ex && ex.organization_id !== key.organizationId) {
       fail("IDEMPOTENCY_KEY_CONFLICT", "Idempotency key belongs to another organization", 409);
     }
@@ -452,7 +452,7 @@ export async function refundUsageChargeInTx(
   i: ChargeRefundInTxInput,
 ): Promise<ChargeRefundInTxResult> {
   const [ex]: ExTxR[] =
-    await tx`SELECT id, organization_id, cash_delta_atoms::text, grant_delta_atoms::text, grant_breakdown, subscription_id FROM public.wallet_transactions WHERE idempotency_key = ${i.idempotencyKey}`;
+    await tx`SELECT id, organization_id, cash_delta_atoms::text, grant_delta_atoms::text, grant_breakdown, subscription_id FROM public.wallet_transactions WHERE idempotency_key = ${i.idempotencyKey} AND kind <> 'USAGE_BATCH'`;
   if (ex) {
     if (ex.organization_id !== w.organizationId) {
       fail("IDEMPOTENCY_KEY_CONFLICT", "Idempotency key belongs to another organization", 409);

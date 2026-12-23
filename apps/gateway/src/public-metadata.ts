@@ -119,7 +119,7 @@ export function registerPublicMetadataRoutes(app: Hono, deps: GatewayDeps): void
     try {
       const apiKey = await authenticateRequest({
         headers: c.req.raw.headers,
-        url: new URL(c.req.url),
+        requestUrl: c.req.url,
         keyPepper: config.keyPepper,
         apiKeyCache,
         quotaGuard,
@@ -153,7 +153,7 @@ export function registerPublicMetadataRoutes(app: Hono, deps: GatewayDeps): void
     try {
       const apiKey = await authenticateRequest({
         headers: c.req.raw.headers,
-        url: new URL(c.req.url),
+        requestUrl: c.req.url,
         keyPepper: config.keyPepper,
         apiKeyCache,
         quotaGuard,
@@ -295,7 +295,7 @@ export function registerPublicMetadataRoutes(app: Hono, deps: GatewayDeps): void
     try {
       const apiKey = await authenticateRequest({
         headers: c.req.raw.headers,
-        url: new URL(c.req.url),
+        requestUrl: c.req.url,
         keyPepper: config.keyPepper,
         apiKeyCache,
         quotaGuard,
@@ -409,7 +409,7 @@ export function registerPublicMetadataRoutes(app: Hono, deps: GatewayDeps): void
     try {
       const apiKey = await authenticateRequest({
         headers: c.req.raw.headers,
-        url: new URL(c.req.url),
+        requestUrl: c.req.url,
         keyPepper: config.keyPepper,
         apiKeyCache,
         quotaGuard,
@@ -499,7 +499,7 @@ export function registerPublicMetadataRoutes(app: Hono, deps: GatewayDeps): void
     try {
       const apiKey = await authenticateRequest({
         headers: c.req.raw.headers,
-        url: new URL(c.req.url),
+        requestUrl: c.req.url,
         keyPepper: config.keyPepper,
         apiKeyCache,
         quotaGuard,
@@ -533,11 +533,12 @@ export function registerPublicMetadataRoutes(app: Hono, deps: GatewayDeps): void
               uc.customer_currency,
               uc.latency_ms,
               uc.ttft_ms,
-              uc.pricing_snapshot,
+              COALESCE(ps.snapshot, uc.pricing_snapshot) AS pricing_snapshot,
               to_char(uc.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS created_at
             FROM public.usage_charges uc
             LEFT JOIN public.models m ON m.id = uc.model_id
             LEFT JOIN public.channels ch ON ch.id = uc.channel_id
+            LEFT JOIN public.pricing_snapshots ps ON ps.id = uc.pricing_snapshot_id
             WHERE uc.organization_id = ${apiKey.organizationId}::uuid
               AND (
                 uc.request_id = ${lookupUuid}::uuid
@@ -564,11 +565,12 @@ export function registerPublicMetadataRoutes(app: Hono, deps: GatewayDeps): void
               uc.customer_currency,
               uc.latency_ms,
               uc.ttft_ms,
-              uc.pricing_snapshot,
+              COALESCE(ps.snapshot, uc.pricing_snapshot) AS pricing_snapshot,
               to_char(uc.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS created_at
             FROM public.usage_charges uc
             LEFT JOIN public.models m ON m.id = uc.model_id
             LEFT JOIN public.channels ch ON ch.id = uc.channel_id
+            LEFT JOIN public.pricing_snapshots ps ON ps.id = uc.pricing_snapshot_id
             WHERE uc.organization_id = ${apiKey.organizationId}::uuid
               AND uc.response_id = ${lookupId}
             ORDER BY uc.created_at DESC

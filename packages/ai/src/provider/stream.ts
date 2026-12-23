@@ -1,4 +1,4 @@
-import { ModelError, object, providerObject } from "../values/errors.ts";
+import { ModelError, providerObject } from "../values/errors.ts";
 import type { Protocol, Usage, UsageDialect } from "../values/vocabulary.ts";
 import { copyExact, parseProviderJson } from "../protocol/json.ts";
 import type { ThinkingDisplay } from "../protocol/request.ts";
@@ -340,25 +340,32 @@ export function createProviderStream(options: ProviderStreamOptions) {
     parsedBody: Record<string, unknown> | undefined,
   ): ProviderStreamFrame {
     const observe = options.observeResponse;
-    const eventName =
-      event.data === "[DONE]" && !isNamedStreamFailure(event.event) ? "[DONE]" : event.event;
-    if (observe && (!event.data || event.data === "[DONE]")) observe(undefined, eventName);
+    if (!event.data || event.data === "[DONE]") {
+      if (observe) {
+        observe(
+          undefined,
+          event.data === "[DONE]" && !isNamedStreamFailure(event.event) ? "[DONE]" : event.event,
+        );
+      }
+      return translator.consume(
+        event,
+        trackSourceContent,
+        parsedBody,
+        aliases?.finalOutputUsage === true,
+      );
+    }
     if (
-      (!errorRules.length &&
-        !usageAliases.length &&
-        !isNamedStreamFailure(event.event) &&
-        !event.data.includes('"error"') &&
-        !event.data.includes('"response.failed"')) ||
-      !event.data ||
-      event.data === "[DONE]"
+      !errorRules.length &&
+      !usageAliases.length &&
+      !isNamedStreamFailure(event.event) &&
+      !event.data.includes('"error"') &&
+      !event.data.includes('"response.failed"')
     ) {
-      if (observe && event.data && event.data !== "[DONE]") {
-        if (isNamedStreamFailure(event.event)) {
-          parsedBody ??= parseProviderSseObject(event);
-        } else if (!translator.terminal || translator.source === "gemini") {
-          parsedBody ??= object(parseProviderJson(event.data));
+      if (observe) {
+        if (!translator.terminal || translator.source === "gemini") {
+          parsedBody ??= providerObject(parseProviderJson(event.data));
         }
-        observe(parsedBody, eventName);
+        observe(parsedBody, event.event);
       }
       return translator.consume(
         event,
@@ -369,13 +376,13 @@ export function createProviderStream(options: ProviderStreamOptions) {
     }
     const providerBody = parsedBody ?? parseProviderSseObject(event);
     if (!providerBody) {
-      observe?.(undefined, eventName);
+      if (observe) observe(undefined, event.event);
       return translator.consume(event, trackSourceContent);
     }
     const error =
       evaluateErrorRules(upstreamStatus, providerBody, errorRules) ??
       classifyProviderResponseError(upstreamStatus, providerBody, event.event);
-    observe?.(providerBody, eventName, error ?? undefined);
+    if (observe) observe(providerBody, event.event, error ?? undefined);
     if (error) {
       failedFrame = providerBody;
       throw new UpstreamStreamError(error, "Upstream stream error");

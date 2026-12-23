@@ -53,6 +53,6 @@ test.each([
   (_label, candidate) => {
     const result = launch("worker", candidate);
     expect(result.exitCode).toBe(1);
-    expect(result.stderr.toString()).toContain("WORKER_DB_MAX must be an integer between 3 and 4");
+    expect(result.stderr.toString()).toContain("WORKER_DB_MAX must be an integer between 3 and 16");
   },
 );

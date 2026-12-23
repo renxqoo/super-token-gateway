@@ -76,9 +76,12 @@ export function createGatewayApp(options: CreateGatewayAppOptions): GatewayInsta
     redisUrl: config.redisUrl,
     redisKeyPrefix: config.redisKeyPrefix,
     refreshIntervalMs: config.snapshotRefreshMs,
-    onReload: (snapshot) => {
+    onReload: (snapshot, meta) => {
       router.syncSnapshotCooldowns(snapshot);
-      apiKeyCache.clear();
+      if (meta.epochChanged || meta.reason === "epoch" || meta.reason === "manual") {
+        apiKeyCache.clear();
+        void quotaGuard.releaseAllEscrowLeases?.().catch(() => undefined);
+      }
     },
   });
   const metrics = createGatewayMetrics();
@@ -88,7 +91,9 @@ export function createGatewayApp(options: CreateGatewayAppOptions): GatewayInsta
     metrics,
   });
   const subsidyTracker = createSubsidyBudgetTracker(nowMs);
-  const transport = createTransport(1024);
+  const transport = createTransport(config.upstreamMaxConnections, {
+    dialConcurrency: config.upstreamDialConcurrency,
+  });
   const vertexTokens = new VertexTokens();
   const lifecycle = new Lifecycle(config.maxInFlight);
   const piiGuard = createPiiGuard({ mode: config.piiGuardMode });

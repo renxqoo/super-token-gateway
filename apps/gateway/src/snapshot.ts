@@ -1,5 +1,5 @@
 import { compileProviderBinding, type ProviderBinding, type RequestPolicy } from "@gateway/ai";
-import { operations as ALL_OPERATIONS, type Operation } from "@gateway/ai/values";
+import type { Operation } from "@gateway/ai/values";
 import type { QuotaGuard } from "@gateway/billing";
 import type { ChannelRoutingPolicy, RouteRetryPolicyContract } from "@gateway/contracts";
 import type {
@@ -18,8 +18,25 @@ import {
 import { resolveChannelProvider, type ResolvedChannelProvider } from "@gateway/providers";
 import { decryptWithKeyring, type EncryptionKeyring } from "@gateway/runtime";
 import { RedisClient, type SQL } from "bun";
-import { compileGatewayPricing, queryPricingTables } from "./pricing-loader.ts";
+import {
+  compileGatewayPricing,
+  computePricingTablesDigest,
+  queryPricingMetadata,
+  queryPricingRules,
+} from "./pricing-loader.ts";
 import { getPriceDigest, type ModelPricingMeta } from "./pricing.ts";
+import {
+  parseBigIntSetting,
+  parseFallbackSubsidyPolicy,
+  parseJsonField,
+  parseOperations,
+  parseOptionalBigIntSetting,
+  parseOptionalBoundedIntSetting,
+  parseOptionalObject,
+  type ParsedFallbackSubsidyPolicy,
+} from "./snapshot-parse.ts";
+
+export type { ParsedFallbackSubsidyPolicy } from "./snapshot-parse.ts";
 
 export type CatalogModel = {
   readonly id: string;
@@ -38,12 +55,6 @@ export type ChannelRuntimeOverride = {
   readonly weightOverride: number | null;
   readonly priorityOverride: number | null;
   readonly expiresAtMs: number | null;
-};
-
-export type ParsedFallbackSubsidyPolicy = {
-  readonly enabled: boolean;
-  readonly maxSubsidyPerRequestAtoms: bigint;
-  readonly maxSubsidyPerHourAtoms: bigint;
 };
 
 export type CatalogChannelKey = {
@@ -123,6 +134,7 @@ export type GatewaySnapshot = {
   readonly pricingPlan: CompiledRatingPlan;
   readonly currencyDecimals: CurrencyDecimalsMap;
   readonly pricingMetaByModelId: ReadonlyMap<string, ModelPricingMeta>;
+  readonly pricingDigest?: string | undefined;
 };
 
 export type RouteProfile = {
@@ -253,133 +265,13 @@ type OrgRoutingPrefRow = {
   zdr_only: boolean;
 };
 
-function parseJsonField<T>(raw: T | string | null | undefined, fallback: T): T {
-  if (raw === null || raw === undefined) return fallback;
-  if (typeof raw === "string") {
-    try {
-      return JSON.parse(raw) as T;
-    } catch {
-      return fallback;
-    }
-  }
-  return raw;
-}
-
-function parseBigIntSetting(raw: unknown, fallback: bigint, min = 0n): bigint {
-  const val = typeof raw === "string" ? raw.trim() : raw;
-  if (typeof val === "bigint") return val >= min ? val : fallback;
-  if (typeof val === "number" && Number.isInteger(val)) {
-    const out = BigInt(val);
-    return out >= min ? out : fallback;
-  }
-  if (typeof val === "string" && /^-?\d+$/.test(val)) {
-    const out = BigInt(val);
-    return out >= min ? out : fallback;
-  }
-  return fallback;
-}
-
-function parseOptionalBigIntSetting(raw: unknown, min = 0n): bigint | null {
-  if (raw === null || raw === undefined) return null;
-  const val = typeof raw === "string" ? raw.trim() : raw;
-  if (typeof val === "bigint") return val >= min ? val : null;
-  if (typeof val === "number" && Number.isSafeInteger(val)) {
-    const out = BigInt(val);
-    return out >= min ? out : null;
-  }
-  if (typeof val === "string" && /^-?\d+$/.test(val)) {
-    const out = BigInt(val);
-    return out >= min ? out : null;
-  }
-  return null;
-}
-
-function parseOptionalBoundedIntSetting(raw: unknown, min: number, max: number): number | null {
-  if (raw === null || raw === undefined) return null;
-  let parsed: number | null = null;
-  if (typeof raw === "number" && Number.isSafeInteger(raw)) {
-    parsed = raw;
-  } else if (typeof raw === "bigint") {
-    const num = Number(raw);
-    if (Number.isSafeInteger(num) && BigInt(num) === raw) parsed = num;
-  } else if (typeof raw === "string") {
-    const trimmed = raw.trim();
-    if (/^-?\d+$/.test(trimmed)) {
-      const num = Number(trimmed);
-      if (Number.isSafeInteger(num)) parsed = num;
-    }
-  }
-  if (parsed === null || parsed < min || parsed > max) return null;
-  return parsed;
-}
-
-const VALID_OPERATIONS = new Set<string>(ALL_OPERATIONS);
-
-function parseOperations(raw: string[] | null | undefined): Operation[] {
-  if (!Array.isArray(raw) || raw.length === 0) return [];
-  const out: Operation[] = [];
-  for (const entry of raw) {
-    if (typeof entry === "string" && VALID_OPERATIONS.has(entry)) {
-      out.push(entry as Operation);
-    }
-  }
-  return out;
-}
-
-function parseNonNegativeAtomsValue(raw: unknown): bigint | null {
-  if (typeof raw === "bigint") return raw >= 0n ? raw : null;
-  if (typeof raw === "number" && Number.isSafeInteger(raw) && raw >= 0) return BigInt(raw);
-  if (typeof raw === "string") {
-    const trimmed = raw.trim();
-    if (/^\d+$/.test(trimmed)) return BigInt(trimmed);
-  }
-  return null;
-}
-
-function parseFallbackSubsidyPolicy(
-  raw: FallbackSubsidyPolicy | Record<string, unknown> | string | null | undefined,
-): ParsedFallbackSubsidyPolicy | null {
-  const parsed = parseJsonField<Record<string, unknown>>(
-    raw as Record<string, unknown> | string | null | undefined,
-    {},
-  );
-  if (!parsed || typeof parsed !== "object" || parsed.enabled !== true) return null;
-  const maxPerReq = parseNonNegativeAtomsValue(parsed.max_subsidy_per_request_atoms);
-  const maxPerHour = parseNonNegativeAtomsValue(parsed.max_subsidy_per_hour_atoms);
-  if (maxPerReq === null || maxPerHour === null || maxPerReq <= 0n || maxPerHour <= 0n) {
-    return null;
-  }
-  return {
-    enabled: true,
-    maxSubsidyPerRequestAtoms: maxPerReq,
-    maxSubsidyPerHourAtoms: maxPerHour,
-  };
-}
-
-function parseOptionalObject<T extends Record<string, unknown>>(
-  raw: T | string | null | undefined,
-): T | undefined {
-  const parsed = parseJsonField<T | Record<string, unknown>>(raw, {});
-  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return undefined;
-  return Object.keys(parsed).length > 0 ? (parsed as T) : undefined;
-}
-
 export async function loadGatewaySnapshot(
   db: SQL,
   keyring: EncryptionKeyring,
   configEpoch: number,
+  previous?: GatewaySnapshot | null,
 ): Promise<GatewaySnapshot> {
-  const [
-    modelRows,
-    channelRows,
-    keyRows,
-    routeRows,
-    overrideRows,
-    circuitResetRows,
-    orgPrefRows,
-    pricingTables,
-    settingRows,
-  ] = await Promise.all([
+  const [modelRows, channelRows, keyRows, routeRows, settingRows] = await Promise.all([
     db<ModelRow[]>`
       SELECT id, public_id, display_name, provider_family, capabilities, allowed_operations,
         context_window, max_output_tokens, enabled
@@ -409,6 +301,20 @@ export async function loadGatewaySnapshot(
       WHERE enabled = true
       ORDER BY priority DESC, weight DESC, id ASC
     `,
+    db<SettingRow[]>`
+      SELECT key, value
+      FROM public.platform_settings
+      WHERE key IN (
+        'default_settlement_currency',
+        'global_min_balance_usd_atoms',
+        'global_min_balance_cny_atoms',
+        'global_min_balance_points_atoms',
+        'reservation_output_cap_tokens'
+      )
+    `,
+  ]);
+
+  const [overrideRows, circuitResetRows, orgPrefRows, pricingMetadata] = await Promise.all([
     db<ChannelRuntimeOverrideRow[]>`
       SELECT channel_id, forced_status, weight_override, priority_override,
         to_char(expires_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS expires_at
@@ -428,19 +334,11 @@ export async function loadGatewaySnapshot(
         fallback_models, zdr_only
       FROM public.org_routing_preferences
     `,
-    queryPricingTables(db),
-    db<SettingRow[]>`
-      SELECT key, value
-      FROM public.platform_settings
-      WHERE key IN (
-        'default_settlement_currency',
-        'global_min_balance_usd_atoms',
-        'global_min_balance_cny_atoms',
-        'global_min_balance_points_atoms',
-        'reservation_output_cap_tokens'
-      )
-    `,
+    queryPricingMetadata(db),
   ]);
+
+  const pricingRules = await queryPricingRules(db);
+  const pricingTables = { ...pricingMetadata, ...pricingRules };
 
   const settingsMap = new Map<string, unknown>(
     settingRows.map((row) => [row.key, parseJsonField(row.value, row.value)]),
@@ -635,10 +533,15 @@ export async function loadGatewaySnapshot(
     });
   }
 
-  const { pricingPlan, currencyDecimals, pricingMetaByModelId } = compileGatewayPricing(
-    pricingTables,
-    modelsById,
-  );
+  const pricingDigest = computePricingTablesDigest(pricingTables, modelsById);
+  const { pricingPlan, currencyDecimals, pricingMetaByModelId } =
+    previous && previous.pricingDigest === pricingDigest
+      ? {
+          pricingPlan: previous.pricingPlan,
+          currencyDecimals: previous.currencyDecimals,
+          pricingMetaByModelId: previous.pricingMetaByModelId,
+        }
+      : compileGatewayPricing(pricingTables, modelsById);
 
   return {
     loadedAtMs: Date.now(),
@@ -652,8 +555,16 @@ export async function loadGatewaySnapshot(
     pricingPlan,
     currencyDecimals,
     pricingMetaByModelId,
+    pricingDigest,
   };
 }
+
+export type SnapshotReloadReason = "start" | "timer" | "epoch" | "manual";
+
+export type SnapshotReloadMeta = {
+  readonly reason: SnapshotReloadReason;
+  readonly epochChanged: boolean;
+};
 
 export type SnapshotStoreOptions = {
   readonly db: SQL;
@@ -662,7 +573,7 @@ export type SnapshotStoreOptions = {
   readonly redisUrl?: string | undefined;
   readonly redisKeyPrefix: string;
   readonly refreshIntervalMs: number;
-  readonly onReload?: ((snapshot: GatewaySnapshot) => void) | undefined;
+  readonly onReload?: ((snapshot: GatewaySnapshot, meta: SnapshotReloadMeta) => void) | undefined;
 };
 
 export type SnapshotStore = {
@@ -695,37 +606,53 @@ export function createSnapshotStore(options: SnapshotStoreOptions): SnapshotStor
     pricingMetaByModelId: new Map(),
   };
   let inflightReload: Promise<GatewaySnapshot> | null = null;
-  let queuedReload = false;
+  let queuedReason: SnapshotReloadReason | null = null;
   let refreshTimer: ReturnType<typeof setInterval> | null = null;
   let subscriber: RedisClient | null = null;
   let closed = false;
 
-  async function performReload(): Promise<GatewaySnapshot> {
+  function mergeReason(
+    prev: SnapshotReloadReason | null,
+    next: SnapshotReloadReason,
+  ): SnapshotReloadReason {
+    if (prev === "manual" || next === "manual") return "manual";
+    if (prev === "epoch" || next === "epoch") return "epoch";
+    if (prev === "start" || next === "start") return "start";
+    return "timer";
+  }
+
+  async function performReload(reason: SnapshotReloadReason): Promise<GatewaySnapshot> {
+    const prevEpoch = current.configEpoch;
     const epoch = await quotaGuard.getConfigEpoch().catch(() => current.configEpoch);
-    const next = await loadGatewaySnapshot(db, keyring, epoch);
+    const next = await loadGatewaySnapshot(db, keyring, epoch, current);
     current = next;
-    options.onReload?.(next);
+    options.onReload?.(next, { reason, epochChanged: next.configEpoch !== prevEpoch });
     return next;
   }
 
-  function reload(): Promise<GatewaySnapshot> {
+  function reloadWithReason(reason: SnapshotReloadReason): Promise<GatewaySnapshot> {
     if (inflightReload) {
-      queuedReload = true;
+      queuedReason = mergeReason(queuedReason, reason);
       return inflightReload;
     }
-    inflightReload = performReload().finally(() => {
+    inflightReload = performReload(reason).finally(() => {
       inflightReload = null;
-      if (queuedReload && !closed) {
-        queuedReload = false;
-        void reload().catch(() => undefined);
+      if (queuedReason !== null && !closed) {
+        const nextReason = queuedReason;
+        queuedReason = null;
+        void reloadWithReason(nextReason).catch(() => undefined);
       }
     });
     return inflightReload;
   }
 
+  function reload(): Promise<GatewaySnapshot> {
+    return reloadWithReason("manual");
+  }
+
   function notifyEpoch(observedEpoch: number): void {
     if (!closed && observedEpoch > current.configEpoch) {
-      void reload().catch(() => undefined);
+      void reloadWithReason("epoch").catch(() => undefined);
     }
   }
 
@@ -741,7 +668,7 @@ export function createSnapshotStore(options: SnapshotStoreOptions): SnapshotStor
     try {
       await client.connect();
       await client.subscribe(channel, () => {
-        if (!closed) void reload().catch(() => undefined);
+        if (!closed) void reloadWithReason("epoch").catch(() => undefined);
       });
     } catch {
       client.close();
@@ -755,11 +682,11 @@ export function createSnapshotStore(options: SnapshotStoreOptions): SnapshotStor
     notifyEpoch,
     async start() {
       closed = false;
-      await reload();
+      await reloadWithReason("start");
       await startSubscriber();
       refreshTimer = setInterval(() => {
         if (closed) return;
-        void reload().catch(() => undefined);
+        void reloadWithReason("timer").catch(() => undefined);
       }, refreshIntervalMs);
       refreshTimer.unref();
     },

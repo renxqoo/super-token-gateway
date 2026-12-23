@@ -179,30 +179,67 @@ export const hydrateMemberAllocation = (db: SQL, orgId: string, userId: string) 
     readMemberAllocationInTx(tx, orgId, userId),
   );
 
+type HydrationSingleflight = {
+  readonly org: Map<string, Promise<boolean>>;
+  readonly key: Map<string, Promise<boolean>>;
+  readonly member: Map<string, Promise<boolean>>;
+};
+
+const hydrationSingleflights = new WeakMap<B.QuotaGuard, HydrationSingleflight>();
+
+function getHydrationSingleflight(qg: B.QuotaGuard): HydrationSingleflight {
+  let state = hydrationSingleflights.get(qg);
+  if (!state) {
+    state = { org: new Map(), key: new Map(), member: new Map() };
+    hydrationSingleflights.set(qg, state);
+  }
+  return state;
+}
+
+function runSingleflight<T>(
+  map: Map<string, Promise<T>>,
+  key: string,
+  fn: () => Promise<T>,
+): Promise<T> {
+  const existing = map.get(key);
+  if (existing) return existing;
+  const p = fn().finally(() => {
+    if (map.get(key) === p) map.delete(key);
+  });
+  map.set(key, p);
+  return p;
+}
+
 export async function admitWithHydration(
   db: SQL,
   qg: B.QuotaGuard,
   req: B.ReserveRequest,
 ): Promise<B.ReserveResult> {
+  const sf = getHydrationSingleflight(qg);
   for (let attempt = 0; attempt <= 4; attempt++) {
     const res = await qg.reserve(req);
     if (res.status === "OK" || res.status === "REJECT" || attempt === 4) return res;
     if (res.status === "KEY_CACHE_MISS") {
       if (!req.apiKeyId) throw new B.BillingError("INVALID_ARGUMENT", "apiKeyId required");
-      await qg.hydrateKey(
-        await hydrateKeySpend(db, req.apiKeyId, res.windowKey),
-        req.spendLimitWindow ?? undefined,
+      const apiKeyId = req.apiKeyId;
+      const win = req.spendLimitWindow ?? undefined;
+      await runSingleflight(sf.key, `${apiKeyId}:${res.windowKey}`, () =>
+        hydrateKeySpend(db, apiKeyId, res.windowKey).then((s) => qg.hydrateKey(s, win)),
       );
       continue;
     }
     if (res.status === "MEMBER_CACHE_MISS") {
-      await qg.hydrateMemberAllocation(
-        await hydrateMemberAllocation(db, req.organizationId, res.memberUserId),
+      await runSingleflight(sf.member, `${req.organizationId}:${res.memberUserId}`, () =>
+        hydrateMemberAllocation(db, req.organizationId, res.memberUserId).then((s) =>
+          qg.hydrateMemberAllocation(s),
+        ),
       );
       continue;
     }
     const tasks: Promise<unknown>[] = [
-      hydrateOrgBalance(db, req.organizationId, res.nowMs).then((s) => qg.hydrateOrg(s)),
+      runSingleflight(sf.org, req.organizationId, () =>
+        hydrateOrgBalance(db, req.organizationId, res.nowMs).then((s) => qg.hydrateOrg(s)),
+      ),
     ];
     if (
       res.status === "CACHE_MISS" &&
@@ -210,14 +247,22 @@ export async function admitWithHydration(
       req.spendLimitAtoms !== null &&
       req.spendLimitAtoms !== undefined
     ) {
+      const apiKeyId = req.apiKeyId;
       const win = req.spendLimitWindow ?? "LIFETIME";
       const wk = req.windowKey ?? B.computeSpendWindowKey(win, res.nowMs);
-      tasks.push(hydrateKeySpend(db, req.apiKeyId, wk).then((s) => qg.hydrateKey(s, win)));
+      tasks.push(
+        runSingleflight(sf.key, `${apiKeyId}:${wk}`, () =>
+          hydrateKeySpend(db, apiKeyId, wk).then((s) => qg.hydrateKey(s, win)),
+        ),
+      );
     }
     if (res.status === "CACHE_MISS" && req.memberUserId) {
+      const memberUserId = req.memberUserId;
       tasks.push(
-        hydrateMemberAllocation(db, req.organizationId, req.memberUserId).then((s) =>
-          qg.hydrateMemberAllocation(s),
+        runSingleflight(sf.member, `${req.organizationId}:${memberUserId}`, () =>
+          hydrateMemberAllocation(db, req.organizationId, memberUserId).then((s) =>
+            qg.hydrateMemberAllocation(s),
+          ),
         ),
       );
     }

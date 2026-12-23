@@ -24,6 +24,8 @@ const streamDecoders: Record<Protocol, (context: StreamDecoderContext) => Stream
   gemini: createGeminiStreamDecoder,
 };
 
+const noopPushDelta = () => {};
+
 export type { StreamDelta } from "./stream-encode.ts";
 
 function hasNativePayload(source: Protocol, type: string, body: Record<string, unknown>): boolean {
@@ -254,11 +256,20 @@ export class StreamTranslator {
     const previousOutputChunks = this.observedOutput.chunks;
     const omitReasoning = this.options.thinkingDisplay === "omitted";
     let deltas: StreamDelta[] | undefined;
-    const decoded = this.decoder.decode(event, body, rawType, trackSourceContent, (delta) => {
-      if (delta.type === "reasoning" && omitReasoning) return;
-      if (delta.type !== "tool" && delta.text.length === 0) return;
-      (deltas ??= []).push(delta);
-    });
+    const collectDeltas = Boolean(this.converter || trackSourceContent);
+    const decoded = this.decoder.decode(
+      event,
+      body,
+      rawType,
+      trackSourceContent,
+      collectDeltas
+        ? (delta) => {
+            if (delta.type === "reasoning" && omitReasoning) return;
+            if (delta.type !== "tool" && delta.text.length === 0) return;
+            (deltas ??= []).push(delta);
+          }
+        : noopPushDelta,
+    );
     this.hasNamedTool ||= decoded.hasNamedTool === true;
     const nonTextOutput = decoded.nonTextOutput;
     const hasNewOutput =

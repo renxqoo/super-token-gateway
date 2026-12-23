@@ -269,6 +269,7 @@ export type SyncSettleRequest = R<"organizationId" | "requestId", string> & {
   keySpend?: NU<HydratedKeySpend>;
   keySpendWindow?: NU<ApiKeySpendWindow>;
   memberAllocation?: NU<HydratedMemberAllocation>;
+  actualCostAtoms?: U<bigint>;
 };
 export type SyncSettleResult = R<"released" | "orgUpdated" | "keyUpdated", boolean> & {
   memberUpdated?: boolean | undefined;
@@ -307,6 +308,11 @@ export type TopUpHoldRejectReason =
   | "MEMBER_ALLOCATION_EXCEEDED";
 export type TopUpHoldResult =
   { status: "OK"; newHoldAtoms: bigint } | { status: "REJECT"; reason: TopUpHoldRejectReason };
+export type RenewHoldItem = {
+  readonly orgId: string;
+  readonly requestId: string;
+  readonly ttlMs?: U<number>;
+};
 
 export interface QuotaGuard {
   reserve(req: ReserveRequest): Promise<ReserveResult>;
@@ -317,6 +323,7 @@ export interface QuotaGuard {
     opts?: TopUpHoldOptions,
   ): Promise<TopUpHoldResult>;
   renewHold(orgId: string, requestId: string, ttlMs?: number): Promise<boolean>;
+  renewHoldBatch(items: readonly RenewHoldItem[]): Promise<boolean[]>;
   releaseHold(orgId: string, requestId: string): Promise<boolean>;
   syncSettle(req: SyncSettleRequest): Promise<SyncSettleResult>;
   syncSettleBatch(reqs: readonly SyncSettleRequest[]): Promise<SyncSettleResult[]>;
@@ -339,6 +346,8 @@ export interface QuotaGuard {
     userId: string,
   ): Promise<QuotaMemberAllocationState | null>;
   listActiveHoldOrgs(): Promise<string[]>;
+  releaseAllEscrowLeases?(): Promise<void>;
+  releaseIdleEscrowLeases?(): Promise<void>;
   ping(): Promise<boolean>;
   close(): Promise<void>;
 }

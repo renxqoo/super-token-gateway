@@ -3,28 +3,43 @@ import { describe, expect, test } from "bun:test";
 import { SCHEMA_VERSION } from "@gateway/db";
 import { encryptWithKeyring, parseEncryptionKeyring } from "@gateway/runtime";
 import type { SQL } from "bun";
-import { sendViaSmtp } from "../alerts-and-mail-job.ts";
+import { runAlertsAndMailJob, sendViaSmtp } from "../alerts-and-mail-job.ts";
 import { computeNextResetAt } from "../billing-maintenance-job.ts";
 import { checkChannelSoftBudgets, probeCooledDownKeys } from "../channel-health-job.ts";
 import { loadWorkerConfig } from "../config.ts";
 import { runPricingSyncJob } from "../pricing-sync-job.ts";
+import { runRollupsRefresh } from "../rollups-job.ts";
 import { createWorkerHttpHandler, type WorkerRunner } from "../runner.ts";
 
 describe("Worker config, HTTP endpoints, and soft-budget guard", () => {
-  test("loadWorkerConfig validates defaults, DB max cap <= 4, and pricing sync source", () => {
+  test("loadWorkerConfig validates defaults, DB max range 3..16 (default 8), and pricing sync source", () => {
     const cfg = loadWorkerConfig({
       DATABASE_URL: "postgres://u:p@127.0.0.1:5432/db",
     });
     expect(cfg.port).toBe(8082);
-    expect(cfg.dbMaxConnections).toBe(4);
+    expect(cfg.dbMaxConnections).toBe(8);
     expect(cfg.rollupIntervalMs).toBe(1_000);
     expect(cfg.orphanSweepIntervalMs).toBe(30_000);
     expect(cfg.partitionRunwayTargetMonths).toBe(3);
 
+    expect(
+      loadWorkerConfig({
+        DATABASE_URL: "postgres://u:p@127.0.0.1:5432/db",
+        WORKER_DB_MAX: "3",
+      }).dbMaxConnections,
+    ).toBe(3);
+
+    expect(
+      loadWorkerConfig({
+        DATABASE_URL: "postgres://u:p@127.0.0.1:5432/db",
+        WORKER_DB_MAX: "16",
+      }).dbMaxConnections,
+    ).toBe(16);
+
     expect(() =>
       loadWorkerConfig({
         DATABASE_URL: "postgres://u:p@127.0.0.1:5432/db",
-        WORKER_DB_MAX: "5",
+        WORKER_DB_MAX: "17",
       }),
     ).toThrow(RangeError);
 
@@ -530,5 +545,176 @@ describe("Worker config, HTTP endpoints, and soft-budget guard", () => {
       abruptServer.stop(true);
       overflowServer.stop(true);
     }
+  });
+
+  test("runRollupsRefresh drains > 5 batches continuously until caught up and enforces maxBatches and maxWallMs bounds", async () => {
+    function createRollupMockDb(safeXmin: bigint, batchDelayMs = 0): SQL {
+      let watermark: { last_commit_xid: string; last_id: string } = {
+        last_commit_xid: "1000",
+        last_id: "ffffffff-ffff-ffff-ffff-ffffffffffff",
+      };
+      const txFn = Object.assign(
+        async (strings: TemplateStringsArray, ...values: unknown[]) => {
+          const q = strings.join("?").replace(/\s+/g, " ").trim();
+          if (q.includes("usage_rollup_watermark") && q.includes("FOR UPDATE")) {
+            return [{ value: watermark }];
+          }
+          if (q.includes("pg_snapshot_xmin")) {
+            const lo = BigInt(String(values[0]));
+            return [
+              {
+                safe_xmin: safeXmin.toString(),
+                sample_xid: lo < safeXmin ? lo.toString() : null,
+              },
+            ];
+          }
+          if (q.includes("INSERT INTO public.usage_daily_rollups")) {
+            if (batchDelayMs > 0) await Bun.sleep(batchDelayMs);
+            return [{ processed_rows: "10000", upserted_buckets: "5" }];
+          }
+          if (q.includes("INSERT INTO public.platform_settings")) {
+            watermark = values[0] as { last_commit_xid: string; last_id: string };
+            return [];
+          }
+          return [];
+        },
+        { json: (v: unknown) => v },
+      );
+      return {
+        begin: async (_iso: string, fn: (tx: unknown) => Promise<unknown>) => fn(txFn),
+      } as unknown as SQL;
+    }
+
+    const drained = await runRollupsRefresh(createRollupMockDb(25_001n));
+    expect(drained).toEqual({
+      processedRows: 120_000,
+      upsertedBuckets: 60,
+      batches: 12,
+      hasMore: false,
+    });
+
+    const capped = await runRollupsRefresh(createRollupMockDb(250_001n), { maxBatches: 7 });
+    expect(capped).toEqual({
+      processedRows: 70_000,
+      upsertedBuckets: 35,
+      batches: 7,
+      hasMore: true,
+    });
+
+    const timeBounded = await runRollupsRefresh(createRollupMockDb(500_001n, 15), {
+      maxBatches: 100,
+      maxWallMs: 35,
+    });
+    expect(timeBounded.batches).toBeGreaterThanOrEqual(2);
+    expect(timeBounded.batches).toBeLessThan(10);
+    expect(timeBounded.hasMore).toBe(true);
+    expect(timeBounded.processedRows).toBe(timeBounded.batches * 10_000);
+  });
+
+  test("DAILY_SPEND alert reads usage_daily_rollups plus BRIN-bounded unrolled tail in repeatable read snapshot", async () => {
+    const orgOverId = "01960000-0000-7000-8000-0000000000e1";
+    const orgUnderId = "01960000-0000-7000-8000-0000000000e2";
+    const ruleOverId = "01960000-0000-7000-8000-0000000000f1";
+    const ruleUnderId = "01960000-0000-7000-8000-0000000000f2";
+    const beginModes: string[] = [];
+    const spendQueries: { sql: string; values: unknown[] }[] = [];
+    const insertedPayloads: Record<string, unknown>[] = [];
+
+    const txFn = Object.assign(
+      async (strings: TemplateStringsArray, ...values: unknown[]) => {
+        const q = strings.join("?").replace(/\s+/g, " ").trim();
+        if (q.includes("FROM public.platform_settings") && q.includes("usage_rollup_watermark")) {
+          return [
+            {
+              value: {
+                last_commit_xid: "42000",
+                last_id: "ffffffff-ffff-ffff-ffff-ffffffffffff",
+              },
+            },
+          ];
+        }
+        if (
+          q.includes("FROM public.usage_daily_rollups") &&
+          q.includes("FROM public.usage_charges")
+        ) {
+          spendQueries.push({ sql: q, values });
+          return [{ spent: values[0] === orgOverId ? "5500000000" : "4999999999" }];
+        }
+        if (q.startsWith("UPDATE public.alert_rules")) {
+          return [{ id: String(values[1]) }];
+        }
+        if (q.startsWith("INSERT INTO public.alert_deliveries")) {
+          insertedPayloads.push(values[3] as Record<string, unknown>);
+          return [];
+        }
+        return [];
+      },
+      { json: (v: unknown) => v },
+    );
+
+    const mockDb = Object.assign(
+      async (strings: TemplateStringsArray) => {
+        const q = strings.join("?").replace(/\s+/g, " ").trim();
+        if (q.includes("FROM public.alert_rules r")) {
+          return [
+            {
+              id: ruleOverId,
+              organization_id: orgOverId,
+              kind: "DAILY_SPEND",
+              threshold_atoms: "5000000000",
+              webhook_url: "https://93.184.216.34/daily",
+              notify_email: null,
+              cooldown_seconds: 3600,
+              currency: "CNY",
+            },
+            {
+              id: ruleUnderId,
+              organization_id: orgUnderId,
+              kind: "DAILY_SPEND",
+              threshold_atoms: "5000000000",
+              webhook_url: "https://93.184.216.34/daily",
+              notify_email: null,
+              cooldown_seconds: 3600,
+              currency: "CNY",
+            },
+          ];
+        }
+        return [];
+      },
+      {
+        begin: async (iso: string, fn: (tx: unknown) => Promise<unknown>) => {
+          beginModes.push(iso);
+          return fn(txFn);
+        },
+        json: (v: unknown) => v,
+      },
+    ) as unknown as SQL;
+
+    const summary = await runAlertsAndMailJob(mockDb, {
+      nowMs: Date.UTC(2026, 11, 22, 15, 30, 0),
+    });
+
+    expect(summary.rulesEvaluated).toBe(2);
+    expect(summary.rulesTriggered).toBe(1);
+    expect(
+      beginModes.filter((m) => m === "isolation level repeatable read read only"),
+    ).toHaveLength(2);
+    expect(spendQueries).toHaveLength(2);
+    expect(spendQueries[0]?.sql).toContain("FROM public.usage_daily_rollups r");
+    expect(spendQueries[0]?.sql).toContain("public.xid8_to_int8(uc.commit_xid) >=");
+    expect(spendQueries[0]?.values).toEqual([
+      orgOverId,
+      "2026-12-22",
+      orgOverId,
+      "2026-12-22T00:00:00.000Z",
+      "2026-12-22T15:30:00.000Z",
+      "42001",
+      "42000",
+      "ffffffff-ffff-ffff-ffff-ffffffffffff",
+    ]);
+    expect(insertedPayloads).toHaveLength(1);
+    expect(insertedPayloads[0]?.event).toBe("alert.daily_spend");
+    expect(insertedPayloads[0]?.current_value).toBe("5500000000");
+    expect(insertedPayloads[0]?.organization_id).toBe(orgOverId);
   });
 });

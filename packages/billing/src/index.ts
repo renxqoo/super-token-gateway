@@ -70,6 +70,7 @@ export {
   type QuotaOrgState,
   type RefundOrChargebackOrderInput,
   type RefundUsageChargeInput,
+  type RenewHoldItem,
   type ReserveRejectReason,
   type ReserveRequest,
   type ReserveResult,

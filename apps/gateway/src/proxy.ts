@@ -132,10 +132,9 @@ export async function proxyInferenceRequest(input: ProxyInferenceInput): Promise
   };
 
   try {
-    const url = new URL(request.url);
     const apiKey = await authenticateRequest({
       headers: request.headers,
-      url,
+      requestUrl: request.url,
       keyPepper: deps.config.keyPepper,
       apiKeyCache: deps.apiKeyCache,
       quotaGuard: deps.quotaGuard,
@@ -371,10 +370,9 @@ export async function proxyCountTokensRequest(input: {
   const requestId = crypto.randomUUID();
   let status = 200;
   try {
-    const url = new URL(request.url);
     const apiKey = await authenticateRequest({
       headers: request.headers,
-      url,
+      requestUrl: request.url,
       keyPepper: deps.config.keyPepper,
       apiKeyCache: deps.apiKeyCache,
       quotaGuard: deps.quotaGuard,

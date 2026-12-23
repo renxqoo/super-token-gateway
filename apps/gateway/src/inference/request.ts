@@ -19,7 +19,8 @@ import { GatewayError, readBounded } from "@gateway/contracts";
 import { fastUuidV7 } from "@gateway/db";
 import type { SnapshotReservationMeasurement } from "@gateway/kernel";
 import type { AuthenticatedApiKey } from "../auth.ts";
-import { parseRoutingExtensions } from "../routing.ts";
+import { planUsesCharacterPricing } from "../pricing-cache.ts";
+import { parseRoutingExtensions, resolveModelSuffix } from "../routing.ts";
 import type { GatewaySnapshot } from "../snapshot.ts";
 import type { DecodedInferenceRequest, GatewayDeps } from "./types.ts";
 
@@ -247,7 +248,23 @@ export async function decodeInferenceRequest(
   const requiredOutputTokens = explicitThinkingMinOutputTokens(operation, clientBody);
   const signals = inspectMeteredRequestSignals(clientBody, operation);
   const requestMetrics = extractRequestPricingMetrics(operation, clientBody);
-  const rawChars = requestCharacters(operation, clientBody);
+  let needsInputCharacters =
+    operation === "speech" ||
+    operation === "music" ||
+    planUsesCharacterPricing(snapshot.pricingPlan, model.publicId);
+  if (!needsInputCharacters && routing.fallbackModels.length > 0) {
+    for (let i = 0; i < routing.fallbackModels.length; i++) {
+      const resolvedFallback = resolveModelSuffix(
+        routing.fallbackModels[i]!,
+        snapshot.modelsByPublicId,
+      );
+      if (planUsesCharacterPricing(snapshot.pricingPlan, resolvedFallback.modelName)) {
+        needsInputCharacters = true;
+        break;
+      }
+    }
+  }
+  const rawChars = needsInputCharacters ? requestCharacters(operation, clientBody) : undefined;
   const inputCharacters = rawChars !== undefined ? String(rawChars) : undefined;
   const reservationMeasurement = buildReservationMeasurement({
     operation,

@@ -78,12 +78,16 @@ describe("spend window key helpers", () => {
 });
 
 describe("BILLING_LUA_SCRIPTS integrity", () => {
-  test("all 9 Lua scripts have valid sha1 digests and zero Lua comments", () => {
+  test("all 13 Lua scripts have valid sha1 digests and zero Lua comments", () => {
     const names = [
       "RESERVE",
+      "RESERVE_BATCH",
+      "TOP_UP_HOLD",
       "RENEW_HOLD",
+      "RENEW_HOLD_BATCH",
       "RELEASE_HOLD",
       "SYNC_SETTLE",
+      "SYNC_SETTLE_BATCH",
       "HYDRATE_IF_NEWER",
       "HYDRATE_KEY_IF_NEWER",
       "HYDRATE_MEMBER_IF_NEWER",
@@ -521,8 +525,7 @@ describe("MemoryQuotaGuard", () => {
     const fakeTx = Object.assign(
       async (strings: TemplateStringsArray) => {
         const q = strings.join("?");
-        if (q.includes("AS now_iso")) return [{ now_iso: "2026-12-21T00:00:00.000000Z" }];
-        if (q.includes("FROM public.wallets WHERE organization_id")) {
+        if (q.includes("FROM public.wallets") && q.includes("FOR UPDATE")) {
           return [
             {
               organization_id: ORG_A,
@@ -530,25 +533,13 @@ describe("MemoryQuotaGuard", () => {
               cash_atoms: "1000",
               balance_version: "1",
               frozen_debt: false,
+              now_iso: "2026-12-21T00:00:00.000000Z",
+              now_ms: "1700000000000",
+              epoch_min: "28333333",
             },
           ];
         }
         if (q.includes("INSERT INTO public.usage_charges")) return [{ id: "chg-1" }];
-        if (q.includes("WITH eff AS")) {
-          return [
-            {
-              organization_id: ORG_A,
-              currency: "USD",
-              cash_atoms: "900",
-              balance_version: "2",
-              frozen_debt: false,
-              hydrated_as_of_ms: "1700000000000",
-              grant_atoms: "0",
-              sub_atoms: "0",
-              next_expiry_ms: "0",
-            },
-          ];
-        }
         return [];
       },
       { array: (v: unknown) => v, json: (v: unknown) => v },

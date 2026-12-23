@@ -105,7 +105,7 @@ export function loadWorkerConfig(
     port: parseIntInRange(portRaw, 8082, 0, 65535, portVarName),
     host: hostRaw || "0.0.0.0",
     encryptionKeyring: rawKeys ? parseEncryptionKeyring(rawKeys) : null,
-    dbMaxConnections: parseIntInRange(env.WORKER_DB_MAX, 4, 3, 4, "WORKER_DB_MAX"),
+    dbMaxConnections: parseIntInRange(env.WORKER_DB_MAX, 8, 3, 16, "WORKER_DB_MAX"),
     leaderLockKey: parseIntInRange(
       env.WORKER_LEADER_LOCK_KEY,
       88421001,

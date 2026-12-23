@@ -35,7 +35,11 @@ export {
   type PricingSyncJobOptions,
   type PricingSyncJobSummary,
 } from "./pricing-sync-job.ts";
-export { runRollupsRefresh, type RollupsJobSummary } from "./rollups-job.ts";
+export {
+  runRollupsRefresh,
+  type RollupsJobOptions,
+  type RollupsJobSummary,
+} from "./rollups-job.ts";
 export {
   runUsageMonitorJob,
   type UsageMonitorJobOptions,

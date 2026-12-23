@@ -466,7 +466,7 @@ export function registerAsyncTaskRoutes(app: Hono, deps: GatewayDeps): void {
     try {
       const apiKey = await authenticateRequest({
         headers: c.req.raw.headers,
-        url: new URL(c.req.url),
+        requestUrl: c.req.url,
         keyPepper: config.keyPepper,
         apiKeyCache,
         quotaGuard,
@@ -539,7 +539,7 @@ export function registerAsyncTaskRoutes(app: Hono, deps: GatewayDeps): void {
     try {
       const apiKey = await authenticateRequest({
         headers: c.req.raw.headers,
-        url: new URL(c.req.url),
+        requestUrl: c.req.url,
         keyPepper: config.keyPepper,
         apiKeyCache,
         quotaGuard,
@@ -629,7 +629,7 @@ export function registerAsyncTaskRoutes(app: Hono, deps: GatewayDeps): void {
     try {
       const apiKey = await authenticateRequest({
         headers: c.req.raw.headers,
-        url: new URL(c.req.url),
+        requestUrl: c.req.url,
         keyPepper: config.keyPepper,
         apiKeyCache,
         quotaGuard,

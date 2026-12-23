@@ -14,6 +14,8 @@ export type PlanResolutionCache = {
   readonly targetedOrgIds: Set<string>;
   readonly targetedGroupIds: Set<string>;
   readonly targetedChannelIds: Set<string>;
+  readonly characterPricingModels: ReadonlySet<string>;
+  readonly hasWildcardCharacterPricing: boolean;
   readonly hasServiceTierModifiers: boolean;
   readonly hasAttrsOrMatrix: boolean;
   readonly hasNonUsdSupplierCards: boolean;
@@ -33,23 +35,50 @@ export type SnapshotUsageFlags = {
 const planResolutionCaches = new WeakMap<CompiledRatingPlan, PlanResolutionCache>();
 const snapshotUsageFlagsCache = new WeakMap<CompiledSnapshot, SnapshotUsageFlags>();
 
+function cardUsesCharacters(card: RateCard): boolean {
+  if (card.basis === "INPUT_CHARACTERS" || card.formula !== undefined) return true;
+  if (card.rates.characters !== undefined) return true;
+  if (card.progressive?.characters !== undefined) return true;
+  if (card.cliff?.tiers.some((tier) => tier.rates.characters !== undefined)) return true;
+  if (card.matrix?.some((entry) => entry.rates.characters !== undefined)) return true;
+  return false;
+}
+
+export function planUsesCharacterPricing(plan: CompiledRatingPlan, modelPublicId: string): boolean {
+  const cache = getPlanResolutionCache(plan);
+  return cache.hasWildcardCharacterPricing || cache.characterPricingModels.has(modelPublicId);
+}
+
 export function getPlanResolutionCache(plan: CompiledRatingPlan): PlanResolutionCache {
   let cached = planResolutionCaches.get(plan);
   if (cached) return cached;
   const targetedOrgIds = new Set<string>();
   const targetedGroupIds = new Set<string>();
   const targetedChannelIds = new Set<string>();
+  const characterPricingModels = new Set<string>();
   const transitionSet = new Set<number>();
+  let hasWildcardCharacterPricing = false;
   let hasServiceTierModifiers = false;
   let hasAttrsOrMatrix = false;
   let hasNonUsdSupplierCards = false;
   let hasTimeWindows = false;
+
+  const markCharacterCard = (card: RateCard, fallbackModel?: string) => {
+    if (!cardUsesCharacters(card)) return;
+    const targetModel = fallbackModel ?? card.model;
+    if (!targetModel || targetModel === "*") {
+      hasWildcardCharacterPricing = true;
+    } else {
+      characterPricingModels.add(targetModel);
+    }
+  };
 
   const inspectCards = (cards: readonly RateCard[]) => {
     for (let i = 0; i < cards.length; i++) {
       const card = cards[i]!;
       if (card.matrix && card.matrix.length > 0) hasAttrsOrMatrix = true;
       if (card.side === "SUPPLIER" && card.currency !== "USD") hasNonUsdSupplierCards = true;
+      markCharacterCard(card);
     }
   };
   for (const list of plan.cardsBySideModel.CUSTOMER.values()) inspectCards(list);
@@ -67,6 +96,9 @@ export function getPlanResolutionCache(plan: CompiledRatingPlan): PlanResolution
       if (m.service_tier !== undefined) hasServiceTierModifiers = true;
       if (mod.attrEntries.length > 0) hasAttrsOrMatrix = true;
       if (mod.raw.rate_card?.matrix && mod.raw.rate_card.matrix.length > 0) hasAttrsOrMatrix = true;
+      if (mod.raw.rate_card) {
+        markCharacterCard(mod.raw.rate_card, m.model);
+      }
       if (
         mod.raw.rate_card &&
         mod.raw.rate_card.side === "SUPPLIER" &&
@@ -96,6 +128,8 @@ export function getPlanResolutionCache(plan: CompiledRatingPlan): PlanResolution
     targetedOrgIds,
     targetedGroupIds,
     targetedChannelIds,
+    characterPricingModels,
+    hasWildcardCharacterPricing,
     hasServiceTierModifiers,
     hasAttrsOrMatrix,
     hasNonUsdSupplierCards,
@@ -239,7 +273,7 @@ function bigintLcm(a: bigint, b: bigint): bigint {
 
 function parseNonNegIntFast(raw: string): bigint | null {
   const len = raw.length;
-  if (len === 0) return null;
+  if (len === 0 || len > 38) return null;
   const c0 = raw.charCodeAt(0);
   if (c0 === 48) return len === 1 ? 0n : null;
   if (c0 < 49 || c0 > 57) return null;
@@ -362,47 +396,80 @@ export function tryEvaluateFastLinearAtoms(
   if (!plan) return null;
   if (plan.requiresInput && usage.input_tokens === undefined) return null;
   if (plan.requiresOutput && usage.output_tokens === undefined) return null;
-  if (plan.hasSplitCacheWrites) {
-    if (usage.cache_write_tokens !== undefined) return null;
-    if (
-      (usage.cache_write_5m_tokens !== undefined) !==
-      (usage.cache_write_1h_tokens !== undefined)
-    ) {
-      return null;
-    }
-  }
-  if (plan.hasAggregateCacheWrite) {
-    if (usage.cache_write_5m_tokens !== undefined || usage.cache_write_1h_tokens !== undefined) {
-      return null;
-    }
-  }
+  if (plan.hasSplitCacheWrites && plan.hasAggregateCacheWrite) return null;
 
   let num = 0n;
+  let outputQty: bigint | null = null;
+  let reasoningQty: bigint | null = null;
+  let cwAggQty: bigint | null = null;
+  let cw5mQty: bigint | null = null;
+  let cw1hQty: bigint | null = null;
+
   for (const key in usage) {
-    const raw = usage[key as Dimension];
-    if (raw === undefined) continue;
-    if (key === "reasoning_tokens") {
-      if (raw !== "0") return null;
-      continue;
-    }
+    if (!Object.hasOwn(usage, key)) continue;
+    const raw = usage[key as keyof Usage];
+    if (typeof raw !== "string") return null;
     const qty = parseNonNegIntFast(raw);
     if (qty === null) return null;
     if (key === "input_tokens") {
       if (qty > 0n && plan.inRate > 0n) num += qty * plan.inRate;
     } else if (key === "output_tokens") {
+      outputQty = qty;
       if (qty > 0n && plan.outRate > 0n) num += qty * plan.outRate;
+    } else if (key === "reasoning_tokens") {
+      reasoningQty = qty;
     } else if (key === "cached_input_tokens") {
       if (qty > 0n && plan.cacheReadRate > 0n) num += qty * plan.cacheReadRate;
     } else if (key === "cache_write_tokens") {
-      if (qty > 0n && plan.cacheWriteRate > 0n) num += qty * plan.cacheWriteRate;
+      cwAggQty = qty;
     } else if (key === "cache_write_5m_tokens") {
-      if (qty > 0n && plan.cacheWrite5mRate > 0n) num += qty * plan.cacheWrite5mRate;
+      cw5mQty = qty;
     } else if (key === "cache_write_1h_tokens") {
-      if (qty > 0n && plan.cacheWrite1hRate > 0n) num += qty * plan.cacheWrite1hRate;
+      cw1hQty = qty;
     } else {
       return null;
     }
   }
+
+  if (reasoningQty !== null && outputQty !== null && reasoningQty > outputQty) {
+    return null;
+  }
+
+  if (cwAggQty !== null) {
+    if (cw5mQty !== null && cw1hQty !== null) {
+      if (cw5mQty + cw1hQty !== cwAggQty) return null;
+    } else if (cw5mQty !== null) {
+      if (cw5mQty > cwAggQty) return null;
+    } else if (cw1hQty !== null) {
+      if (cw1hQty > cwAggQty) return null;
+    }
+  }
+
+  if (plan.hasSplitCacheWrites) {
+    if (cwAggQty !== null && cw5mQty === null && cw1hQty === null) {
+      if (cwAggQty > 0n && plan.cacheWrite5mRate > 0n) num += cwAggQty * plan.cacheWrite5mRate;
+    } else if (cw5mQty !== null || cw1hQty !== null) {
+      if (cwAggQty !== 0n) {
+        if (plan.cacheWrite5mRate > 0n && cw5mQty === null) return null;
+        if (plan.cacheWrite1hRate > 0n && cw1hQty === null) return null;
+      }
+      if (cw5mQty !== null && cw5mQty > 0n && plan.cacheWrite5mRate > 0n) {
+        num += cw5mQty * plan.cacheWrite5mRate;
+      }
+      if (cw1hQty !== null && cw1hQty > 0n && plan.cacheWrite1hRate > 0n) {
+        num += cw1hQty * plan.cacheWrite1hRate;
+      }
+    }
+  } else if (plan.hasAggregateCacheWrite) {
+    const effAgg =
+      cwAggQty !== null
+        ? cwAggQty
+        : cw5mQty !== null || cw1hQty !== null
+          ? (cw5mQty ?? 0n) + (cw1hQty ?? 0n)
+          : 0n;
+    if (effAgg > 0n && plan.cacheWriteRate > 0n) num += effAgg * plan.cacheWriteRate;
+  }
+
   return clampLinearAtoms(num, plan);
 }
 
