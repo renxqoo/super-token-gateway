@@ -253,6 +253,7 @@ export function OverviewPage() {
                   <Amount
                     atoms={wallet.available_atoms}
                     currency={wallet.currency}
+                    splitMicroDecimals
                   />
                 }
                 hint={
@@ -281,11 +282,12 @@ export function OverviewPage() {
                   <Amount
                     atoms={wallet.cash_atoms}
                     currency={wallet.currency}
+                    splitMicroDecimals
                   />
                 }
                 hint={
                   wallet.frozen_debt ? (
-                    <span className='font-medium text-destructive'>
+                    <span className='font-medium text-[var(--status-danger)]'>
                       欠款冻结中（需补足{' '}
                       <Amount
                         atoms={wallet.debt_atoms}
@@ -294,7 +296,7 @@ export function OverviewPage() {
                       ）
                     </span>
                   ) : (
-                    '永不过期，优先抵扣订阅与赠金后的消费'
+                    '实时可用现金，永不过期'
                   )
                 }
               />
@@ -304,6 +306,7 @@ export function OverviewPage() {
                   <Amount
                     atoms={wallet.grant_remaining_atoms}
                     currency={wallet.currency}
+                    splitMicroDecimals
                   />
                 }
                 hint={
@@ -318,6 +321,7 @@ export function OverviewPage() {
                   <Amount
                     atoms={wallet.subscription_remaining_atoms}
                     currency={wallet.currency}
+                    splitMicroDecimals
                   />
                 }
                 hint={
@@ -462,6 +466,7 @@ export function OverviewPage() {
               <div className='grid grid-cols-1 gap-6 xl:grid-cols-3'>
                 <SectionCard
                   title='近 30 天消费与调用趋势'
+                  description={`统计区间：${summary.from} 至 ${summary.to}（按 UTC 自然日汇总）`}
                   className='xl:col-span-2'
                   actions={
                     <Button size='sm' variant='ghost' asChild>
@@ -476,6 +481,8 @@ export function OverviewPage() {
                     currency={workspace.currency}
                     currencies={byCode}
                     granularity='day'
+                    fromDay={summary.from || from30d}
+                    toDay={summary.to || toToday}
                   />
                 </SectionCard>
 

@@ -210,3 +210,35 @@ it.each([
     .element(screen.getByText(/区间合计/))
     .toHaveTextContent('区间合计（Token 用量）：' + total)
 })
+
+it('aligns daily chart across the full selected UTC window when fromDay and toDay are provided', async () => {
+  const screen = await render(
+    <UsageChart
+      currency='USD'
+      granularity='day'
+      fromDay='2026-11-22'
+      toDay='2026-12-21'
+      items={[
+        {
+          bucket: '2026-12-20',
+          request_count: 5,
+          input_tokens: 100,
+          output_tokens: 50,
+          cached_input_tokens: 0,
+          reasoning_tokens: 0,
+          customer_atoms: '1000000000',
+          customer_decimal: '1',
+        },
+      ]}
+    />
+  )
+  await expect.element(screen.getByText('按 UTC 自然日统计')).toBeVisible()
+  const chart = screen.getByRole('img', { name: '消费金额趋势图' })
+  const buckets = [...chart.element().querySelectorAll('rect')]
+  expect(buckets).toHaveLength(30)
+  await userEvent.hover(buckets[0]!)
+  await expect
+    .element(screen.getByText('2026-11-22', { exact: true }))
+    .toBeVisible()
+  await expect.element(screen.getByText('UTC', { exact: true })).toBeVisible()
+})

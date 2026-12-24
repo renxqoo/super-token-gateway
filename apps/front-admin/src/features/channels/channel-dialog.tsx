@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { channelsApi } from '@/api'
+import { AlertTriangle } from 'lucide-react'
 import { toast } from 'sonner'
 import {
   type Channel,
@@ -18,6 +19,7 @@ import {
   isValidCurrencyAmount,
 } from '@/lib/money'
 import { PROVIDER_CATEGORY_LABELS } from '@/lib/provider-presets'
+import { cn } from '@/lib/utils'
 import { useCurrencies } from '@/hooks/use-currencies'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
@@ -41,6 +43,7 @@ import {
   SelectValue,
 } from '@/components/ui/select'
 import { Switch } from '@/components/ui/switch'
+import { ProviderBadge } from '@/components/display/provider-badge'
 
 type ChannelDialogProps = {
   open: boolean
@@ -103,6 +106,14 @@ export function ChannelDialog({
   const [enabled, setEnabled] = useState(channel?.enabled ?? true)
   const [clearAutoDisabled, setClearAutoDisabled] = useState(false)
   const [error, setError] = useState<string | null>(null)
+
+  const parsedBps = Number(costMultiplierBps)
+  const multiplierPreview =
+    costMultiplierBps.trim() !== '' &&
+    Number.isFinite(parsedBps) &&
+    parsedBps > 0
+      ? `= ${formatBpsMultiplier(parsedBps)}`
+      : '= —'
 
   const mutation = useMutation({
     mutationFn: async () => {
@@ -180,6 +191,9 @@ export function ChannelDialog({
     onSuccess: () => {
       toast.success(isEdit ? '渠道已更新' : '渠道已创建')
       void queryClient.invalidateQueries({ queryKey: ['admin-channels'] })
+      void queryClient.invalidateQueries({
+        queryKey: ['admin-channel-health-summary'],
+      })
       onClose()
     },
     onError: (err) => {
@@ -200,11 +214,16 @@ export function ChannelDialog({
 
   return (
     <Dialog open={open} onOpenChange={(next) => !next && onClose()}>
-      <DialogContent className='max-h-[90vh] overflow-y-auto sm:max-w-xl'>
-        <DialogHeader>
-          <DialogTitle>{isEdit ? '编辑渠道' : '新建渠道'}</DialogTitle>
+      <DialogContent className='flex max-h-[90svh] flex-col gap-0 overflow-hidden rounded-2xl p-0 sm:max-w-[680px]'>
+        <DialogHeader className='shrink-0 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-6 py-4'>
+          <div className='flex items-center gap-2.5'>
+            <ProviderBadge provider={preset} size='md' />
+            <DialogTitle>
+              {isEdit ? `编辑渠道 · ${channel!.name}` : '新建渠道'}
+            </DialogTitle>
+          </div>
           <DialogDescription>
-            选择内置供应商预设并配置路由策略、成本倍率及软预算。
+            调整上游端点、供应商预设、成本倍率、区域路由与软预算熔断阈值。
           </DialogDescription>
         </DialogHeader>
         <form
@@ -213,196 +232,262 @@ export function ChannelDialog({
             setError(null)
             mutation.mutate()
           }}
-          className='space-y-4'
+          className='flex min-h-0 flex-1 flex-col overflow-hidden'
         >
-          {error && (
-            <Alert variant='destructive'>
-              <AlertDescription>{error}</AlertDescription>
-            </Alert>
-          )}
+          <div className='flex-1 space-y-5 overflow-y-auto overscroll-contain px-6 py-5'>
+            {error && (
+              <Alert variant='destructive'>
+                <AlertDescription>{error}</AlertDescription>
+              </Alert>
+            )}
 
-          <div className='grid gap-4 sm:grid-cols-2'>
+            {channel?.auto_disabled_reason && (
+              <div className='flex items-center justify-between gap-4 rounded-xl border border-[var(--status-warning-border)] bg-[var(--status-warning-bg)] px-4 py-3'>
+                <div className='flex items-start gap-2.5'>
+                  <AlertTriangle
+                    aria-hidden='true'
+                    className='mt-0.5 size-4 shrink-0 text-[var(--status-warning)]'
+                  />
+                  <div className='space-y-0.5'>
+                    <Label
+                      htmlFor='ch-clear-reason'
+                      className='text-[13px] font-semibold text-[var(--status-warning)]'
+                    >
+                      清除自动停用标记
+                    </Label>
+                    <p className='font-mono-tabular text-[12px] text-[var(--status-warning)]/90'>
+                      当前自动停用原因：{channel.auto_disabled_reason}
+                    </p>
+                  </div>
+                </div>
+                <Switch
+                  id='ch-clear-reason'
+                  checked={clearAutoDisabled}
+                  onCheckedChange={setClearAutoDisabled}
+                />
+              </div>
+            )}
+
+            <div className='grid gap-4 sm:grid-cols-2'>
+              <div className='grid gap-1.5'>
+                <Label htmlFor='ch-name'>渠道名称</Label>
+                <Input
+                  id='ch-name'
+                  value={name}
+                  onChange={(event) => setName(event.target.value)}
+                  placeholder='OpenAI US Primary'
+                  required
+                />
+              </div>
+              <div className='grid gap-1.5'>
+                <Label htmlFor='ch-preset'>供应商预设</Label>
+                <Select value={preset} onValueChange={handlePresetChange}>
+                  <SelectTrigger id='ch-preset' className='w-full'>
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {groupedPresets.map(([category, items]) => (
+                      <SelectGroup key={category}>
+                        <SelectLabel>
+                          {PROVIDER_CATEGORY_LABELS[
+                            category as keyof typeof PROVIDER_CATEGORY_LABELS
+                          ] ?? category}
+                        </SelectLabel>
+                        {items.map((item) => (
+                          <SelectItem key={item.key} value={item.key}>
+                            {item.display_name} ({item.key})
+                          </SelectItem>
+                        ))}
+                      </SelectGroup>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+            </div>
+
             <div className='grid gap-1.5'>
-              <Label htmlFor='ch-name'>渠道名称</Label>
+              <Label htmlFor='ch-base-url'>上游 Base URL</Label>
               <Input
-                id='ch-name'
-                value={name}
-                onChange={(event) => setName(event.target.value)}
-                placeholder='OpenAI US-East'
+                id='ch-base-url'
+                className='font-mono-tabular'
+                value={baseUrl}
+                onChange={(event) => setBaseUrl(event.target.value)}
+                placeholder='https://api.openai.com'
                 required
               />
             </div>
-            <div className='grid gap-1.5'>
-              <Label htmlFor='ch-preset'>供应商预设</Label>
-              <Select value={preset} onValueChange={handlePresetChange}>
-                <SelectTrigger id='ch-preset'>
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {groupedPresets.map(([category, items]) => (
-                    <SelectGroup key={category}>
-                      <SelectLabel>
-                        {PROVIDER_CATEGORY_LABELS[
-                          category as keyof typeof PROVIDER_CATEGORY_LABELS
-                        ] ?? category}
-                      </SelectLabel>
-                      {items.map((item) => (
-                        <SelectItem key={item.key} value={item.key}>
-                          {item.display_name} ({item.key})
-                        </SelectItem>
-                      ))}
-                    </SelectGroup>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-          </div>
 
-          <div className='grid gap-1.5'>
-            <Label htmlFor='ch-base-url'>Base URL</Label>
-            <Input
-              id='ch-base-url'
-              value={baseUrl}
-              onChange={(event) => setBaseUrl(event.target.value)}
-              placeholder='https://api.openai.com'
-              required
-            />
-          </div>
-
-          <div className='grid gap-4 sm:grid-cols-2'>
-            <div className='grid gap-1.5'>
-              <Label htmlFor='ch-region'>
-                路由区域（routing_policy.region）
-              </Label>
-              <Input
-                id='ch-region'
-                value={region}
-                onChange={(event) => setRegion(event.target.value)}
-                placeholder='us / eu / cn（可选）'
-              />
-            </div>
-            <div className='flex items-center justify-between rounded-md border px-3 py-2'>
-              <div>
-                <Label htmlFor='ch-zdr'>零数据留存（ZDR）</Label>
-                <p className='text-xs text-muted-foreground'>
-                  routing_policy.zdr
-                </p>
+            <div className='grid gap-4 sm:grid-cols-2'>
+              <div className='grid gap-1.5'>
+                <Label htmlFor='ch-region'>
+                  路由区域（routing_policy.region）
+                </Label>
+                <Input
+                  id='ch-region'
+                  className='font-mono-tabular'
+                  value={region}
+                  onChange={(event) => setRegion(event.target.value)}
+                  placeholder='us-east / eu-central / cn（可选）'
+                />
               </div>
-              <Switch id='ch-zdr' checked={zdr} onCheckedChange={setZdr} />
+              <div className='flex items-end'>
+                <div className='flex h-9 w-full items-center justify-between rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)] px-3'>
+                  <Label
+                    htmlFor='ch-zdr'
+                    className='cursor-pointer text-[13px] font-medium text-[var(--text-primary)]'
+                  >
+                    零数据留存 (ZDR)
+                  </Label>
+                  <Switch id='ch-zdr' checked={zdr} onCheckedChange={setZdr} />
+                </div>
+              </div>
             </div>
-          </div>
 
-          <div className='grid gap-4 sm:grid-cols-3'>
-            <div className='grid gap-1.5'>
-              <Label htmlFor='ch-bps'>
-                成本倍率 bps（
-                {Number.isFinite(Number(costMultiplierBps))
-                  ? formatBpsMultiplier(Number(costMultiplierBps))
-                  : '—'}
-                ）
-              </Label>
-              <Input
-                id='ch-bps'
-                type='number'
-                value={costMultiplierBps}
-                onChange={(event) => setCostMultiplierBps(event.target.value)}
-              />
+            <div className='grid gap-4 sm:grid-cols-2'>
+              <div className='grid gap-1.5'>
+                <Label htmlFor='ch-bps'>成本倍率 (bps)</Label>
+                <div className='relative flex items-center'>
+                  <Input
+                    id='ch-bps'
+                    type='number'
+                    className='font-mono-tabular pr-20'
+                    value={costMultiplierBps}
+                    onChange={(event) =>
+                      setCostMultiplierBps(event.target.value)
+                    }
+                  />
+                  <span className='font-mono-tabular pointer-events-none absolute right-2 rounded-md border border-[var(--brand-border)] bg-[var(--brand-soft)] px-2 py-0.5 text-[11.5px] font-semibold text-[var(--brand-on-soft)]'>
+                    {multiplierPreview}
+                  </span>
+                </div>
+              </div>
+              <div className='grid gap-1.5'>
+                <span className='text-[13px] leading-none font-medium text-[var(--text-primary)]'>
+                  优先级 / 权重
+                </span>
+                <div className='grid grid-cols-2 gap-2.5'>
+                  <div className='relative flex items-center'>
+                    <Label
+                      htmlFor='ch-priority'
+                      className='font-mono-tabular pointer-events-none absolute left-3 text-[11.5px] text-[var(--text-muted)]'
+                    >
+                      P
+                    </Label>
+                    <Input
+                      id='ch-priority'
+                      type='number'
+                      aria-label='优先级'
+                      className='font-mono-tabular pl-7'
+                      value={priority}
+                      onChange={(event) => setPriority(event.target.value)}
+                    />
+                  </div>
+                  <div className='relative flex items-center'>
+                    <Label
+                      htmlFor='ch-weight'
+                      className='font-mono-tabular pointer-events-none absolute left-3 text-[11.5px] text-[var(--text-muted)]'
+                    >
+                      W
+                    </Label>
+                    <Input
+                      id='ch-weight'
+                      type='number'
+                      aria-label='权重'
+                      className='font-mono-tabular pl-8'
+                      value={weight}
+                      onChange={(event) => setWeight(event.target.value)}
+                    />
+                  </div>
+                </div>
+              </div>
             </div>
-            <div className='grid gap-1.5'>
-              <Label htmlFor='ch-priority'>优先级</Label>
-              <Input
-                id='ch-priority'
-                type='number'
-                value={priority}
-                onChange={(event) => setPriority(event.target.value)}
-              />
-            </div>
-            <div className='grid gap-1.5'>
-              <Label htmlFor='ch-weight'>权重</Label>
-              <Input
-                id='ch-weight'
-                type='number'
-                value={weight}
-                onChange={(event) => setWeight(event.target.value)}
-              />
-            </div>
-          </div>
 
-          <div className='grid gap-4 sm:grid-cols-3'>
-            <div className='grid min-w-0 gap-1.5'>
-              <Label htmlFor='ch-budget-currency'>软预算币种</Label>
-              <Select
-                value={softBudgetCurrency}
-                onValueChange={setSoftBudgetCurrency}
-              >
-                <SelectTrigger id='ch-budget-currency' className='w-full'>
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {currencies.map((item) => (
-                    <SelectItem key={item.code} value={item.code}>
-                      {formatCurrencyOptionLabel(item)}
-                    </SelectItem>
+            <div className='grid gap-3 sm:grid-cols-3'>
+              <div className='grid min-w-0 gap-1.5'>
+                <Label htmlFor='ch-budget-currency'>软预算币种</Label>
+                <Select
+                  value={softBudgetCurrency}
+                  onValueChange={setSoftBudgetCurrency}
+                >
+                  <SelectTrigger id='ch-budget-currency' className='w-full'>
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {currencies.map((item) => (
+                      <SelectItem key={item.code} value={item.code}>
+                        {formatCurrencyOptionLabel(item)}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+              <div className='grid min-w-0 gap-1.5'>
+                <Label htmlFor='ch-budget'>
+                  软预算限额（{softBudgetCurrency}）
+                </Label>
+                <Input
+                  id='ch-budget'
+                  className='font-mono-tabular'
+                  value={softBudgetAmount}
+                  onChange={(event) => setSoftBudgetAmount(event.target.value)}
+                  placeholder='留空不限'
+                />
+              </div>
+              <div className='grid min-w-0 gap-1.5'>
+                <span className='text-[13px] leading-none font-medium text-[var(--text-primary)]'>
+                  统计周期
+                </span>
+                <div
+                  role='group'
+                  aria-label='软预算周期'
+                  className='flex h-9 items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)] p-1'
+                >
+                  {(
+                    [
+                      { value: 'DAILY', label: '每日' },
+                      { value: 'MONTHLY', label: '每月' },
+                    ] as const
+                  ).map((item) => (
+                    <button
+                      key={item.value}
+                      type='button'
+                      aria-pressed={softBudgetWindow === item.value}
+                      onClick={() => setSoftBudgetWindow(item.value)}
+                      className={cn(
+                        'h-full flex-1 rounded-md text-[12px] transition-colors',
+                        softBudgetWindow === item.value
+                          ? 'border border-[var(--brand-border)] bg-[var(--brand-soft)] font-semibold text-[var(--brand-on-soft)] shadow-2xs'
+                          : 'font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                      )}
+                    >
+                      {item.label}
+                    </button>
                   ))}
-                </SelectContent>
-              </Select>
+                </div>
+              </div>
             </div>
-            <div className='grid min-w-0 gap-1.5'>
-              <Label htmlFor='ch-budget'>
-                软预算限额（{softBudgetCurrency}）
-              </Label>
-              <Input
-                id='ch-budget'
-                value={softBudgetAmount}
-                onChange={(event) => setSoftBudgetAmount(event.target.value)}
-                placeholder='留空不限'
-              />
-            </div>
-            <div className='grid min-w-0 gap-1.5'>
-              <Label htmlFor='ch-budget-window'>软预算周期</Label>
-              <Select
-                value={softBudgetWindow}
-                onValueChange={(value) =>
-                  setSoftBudgetWindow(value as ChannelSoftBudgetWindow)
-                }
-              >
-                <SelectTrigger id='ch-budget-window' className='w-full'>
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value='DAILY'>每日（DAILY）</SelectItem>
-                  <SelectItem value='MONTHLY'>每月（MONTHLY）</SelectItem>
-                </SelectContent>
-              </Select>
-            </div>
-          </div>
 
-          <div className='flex items-center justify-between rounded-md border px-3 py-2.5'>
-            <Label htmlFor='ch-enabled'>启用渠道</Label>
-            <Switch
-              id='ch-enabled'
-              checked={enabled}
-              onCheckedChange={setEnabled}
-            />
-          </div>
-
-          {channel?.auto_disabled_reason && (
-            <div className='flex items-center justify-between rounded-md border border-amber-500/40 bg-amber-500/5 px-3 py-2.5'>
-              <div className='space-y-0.5'>
-                <Label htmlFor='ch-clear-reason'>清除自动停用标记</Label>
-                <p className='text-xs text-muted-foreground'>
-                  当前原因：{channel.auto_disabled_reason}
+            <div className='flex items-center justify-between gap-4 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)] px-4 py-3'>
+              <div>
+                <Label
+                  htmlFor='ch-enabled'
+                  className='cursor-pointer text-[13px] font-semibold text-[var(--text-primary)]'
+                >
+                  启用渠道
+                </Label>
+                <p className='mt-0.5 text-[12px] text-[var(--text-muted)]'>
+                  关闭后该渠道不参与新请求的路由调度，已在进行中的请求不受影响。
                 </p>
               </div>
               <Switch
-                id='ch-clear-reason'
-                checked={clearAutoDisabled}
-                onCheckedChange={setClearAutoDisabled}
+                id='ch-enabled'
+                checked={enabled}
+                onCheckedChange={setEnabled}
               />
             </div>
-          )}
+          </div>
 
-          <DialogFooter>
+          <DialogFooter className='shrink-0 border-t border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)] px-6 py-3.5'>
             <Button type='button' variant='outline' onClick={onClose}>
               取消
             </Button>
@@ -410,7 +495,7 @@ export function ChannelDialog({
               {mutation.isPending
                 ? '保存中…'
                 : isEdit
-                  ? '保存渠道'
+                  ? '保存渠道配置'
                   : '创建渠道'}
             </Button>
           </DialogFooter>

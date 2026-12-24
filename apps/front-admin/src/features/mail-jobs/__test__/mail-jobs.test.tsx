@@ -104,7 +104,7 @@ function buildSampleJobs(): AdminMailJobRecord[] {
 }
 
 describe('mail-job-helpers', () => {
-  it('classifies all five business categories accurately from template and payload', () => {
+  it('classifies all five business categories accurately from template, payload, and activation subject', () => {
     const jobs = buildSampleJobs()
     expect(jobs.map((job) => resolveMailJobCategory(job))).toEqual([
       'ACCOUNT_ACTIVATION',
@@ -113,6 +113,20 @@ describe('mail-job-helpers', () => {
       'EMAIL_VERIFY',
       'ALERT',
     ])
+    expect(
+      resolveMailJobCategory({
+        template: 'PASSWORD_RESET',
+        subject: 'Activate your account',
+        payload: {},
+      })
+    ).toBe('ACCOUNT_ACTIVATION')
+    expect(
+      resolveMailJobCategory({
+        template: 'PASSWORD_RESET',
+        subject: '请激活您的账号',
+        payload: {},
+      })
+    ).toBe('ACCOUNT_ACTIVATION')
   })
 
   it('maps category filters to backend template query parameters and filters accurately', () => {
@@ -209,6 +223,20 @@ describe('MailJobsPage & MailSettingsPage separation', () => {
     await expect
       .element(screen.getByText('账号激活', { exact: true }))
       .toBeVisible()
+    await expect
+      .element(screen.getByText('客户首次激活邮件', { exact: true }))
+      .toBeVisible()
+    await expect
+      .element(screen.getByText('安全密码重置邮件', { exact: true }))
+      .toBeVisible()
+    await expect.element(screen.getByText('排队中').first()).toBeVisible()
+    expect(screen.getByText('PENDING', { exact: true }).query()).toBeNull()
+    expect(
+      screen.getByText('PASSWORD_RESET', { exact: true }).query()
+    ).toBeNull()
+    expect(
+      screen.getByRole('combobox', { name: '筛选投递状态' }).query()
+    ).toBeNull()
     await expect
       .element(screen.getByText('密码重置', { exact: true }))
       .toBeVisible()

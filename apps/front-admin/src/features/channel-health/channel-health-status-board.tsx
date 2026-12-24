@@ -5,10 +5,10 @@ import {
   type ChannelRouteHealthSlaItem,
 } from '@/api/channel-health'
 import { cn } from '@/lib/utils'
+import { ProviderBadge } from '@/components/display/provider-badge'
+import { EmptyState } from '@/components/page/empty-state'
 import {
-  formatBalanceSummary,
   formatCount,
-  formatLatencyMs,
   formatPercent,
   formatStatusSlotRange,
   inferModelFamily,
@@ -18,73 +18,73 @@ import {
   type ModelFamilyKey,
 } from './channel-health-format'
 
-const familyStyles: Record<
+const FAMILY_BADGE_STYLE: Record<
   ModelFamilyKey,
-  { border: string; badge: string; label: string }
+  { badge: string; label: string }
 > = {
   Claude: {
-    border: 'border-l-orange-400',
-    badge:
-      'bg-orange-100/90 text-orange-800 dark:bg-orange-950/70 dark:text-orange-300',
+    badge: 'bg-[var(--brand-soft)] text-[var(--brand-on-soft)]',
     label: 'Claude',
   },
   GPT: {
-    border: 'border-l-sky-500',
-    badge: 'bg-sky-100/90 text-sky-800 dark:bg-sky-950/70 dark:text-sky-300',
+    badge: 'bg-[var(--status-info-bg)] text-[var(--status-info)]',
     label: 'GPT',
   },
   Gemini: {
-    border: 'border-l-violet-500',
-    badge:
-      'bg-violet-100/90 text-violet-800 dark:bg-violet-950/70 dark:text-violet-300',
+    badge: 'bg-[var(--status-success-bg)] text-[var(--status-success)]',
     label: 'Gemini',
   },
   DeepSeek: {
-    border: 'border-l-indigo-500',
-    badge:
-      'bg-indigo-100/90 text-indigo-800 dark:bg-indigo-950/70 dark:text-indigo-300',
+    badge: 'bg-[var(--bg-surface-muted)] text-[var(--text-secondary)]',
     label: 'DeepSeek',
   },
   Other: {
-    border: 'border-l-emerald-500',
-    badge:
-      'bg-emerald-100/90 text-emerald-800 dark:bg-emerald-950/70 dark:text-emerald-300',
-    label: 'Model',
+    badge: 'bg-[var(--bg-surface-muted)] text-[var(--text-secondary)]',
+    label: '其他',
   },
 }
 
-const chipToneClass: Record<HealthSignalTone, string> = {
-  green:
-    'bg-emerald-100/80 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300',
-  amber:
-    'bg-amber-100/85 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300',
-  red: 'bg-rose-100/85 text-rose-800 dark:bg-rose-950/60 dark:text-rose-300',
-  neutral: 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300',
+const CHIP_TONE_CLASS: Record<HealthSignalTone, string> = {
+  green: 'bg-[var(--status-success-bg)] text-[var(--status-success)]',
+  amber: 'bg-[var(--status-warning-bg)] text-[var(--status-warning)]',
+  red: 'bg-[var(--status-danger-bg)] text-[var(--status-danger)]',
+  neutral: 'bg-[var(--bg-surface-muted)] text-[var(--text-secondary)]',
+  standby:
+    'border border-[var(--brand-border)] bg-[var(--bg-surface-muted)] text-[var(--text-secondary)]',
 }
 
-const railToneClass: Record<HealthSignalTone, string> = {
-  green: 'bg-emerald-500/75',
-  amber: 'bg-amber-400/85',
-  red: 'bg-rose-500/85',
-  neutral: 'bg-slate-300 dark:bg-slate-600',
+const RAIL_HEX: Record<HealthSignalTone, string> = {
+  green: '#10b981',
+  amber: '#f59e0b',
+  red: '#e11d48',
+  neutral: 'var(--border-subtle)',
+  standby: 'var(--border-strong)',
 }
 
 function slaTextTone(rate: number | null | undefined): string {
   if (rate === null || rate === undefined || !Number.isFinite(rate)) {
-    return 'text-muted-foreground/70'
+    return 'text-[var(--text-muted)]'
   }
-  if (rate >= 0.95) return 'text-emerald-600 dark:text-emerald-400'
-  if (rate >= 0.7) return 'text-amber-600 dark:text-amber-400'
-  return 'text-rose-600 dark:text-rose-400'
+  if (rate >= 0.95) return 'text-[var(--status-success)]'
+  if (rate >= 0.7) return 'text-[var(--status-warning)]'
+  return 'text-[var(--status-danger)]'
 }
 
-function slotRailColor(slot: ChannelHealthStatusSlot): string {
-  if (slot.attempts <= 0) return 'bg-slate-200/70 dark:bg-slate-700/40'
-  if (slot.status === 'outage') return 'bg-rose-500'
-  if (slot.rate_limited_429 > 0 || slot.status === 'degraded') {
-    return 'bg-amber-400'
+function slotFillColor(slot: ChannelHealthStatusSlot | null): string {
+  if (!slot || slot.attempts <= 0) return 'var(--chart-bar-muted)'
+  if (slot.status === 'outage') return '#e11d48'
+  if (slot.rate_limited_429 > 0 || slot.status === 'degraded') return '#f59e0b'
+  return '#10b981'
+}
+
+function cardBorderClass(route: ChannelRouteHealthSlaItem): string {
+  if (route.status === 'open' || route.status === 'auto_disabled') {
+    return 'border-[var(--status-danger-border)]'
   }
-  return 'bg-emerald-500/80'
+  if (route.status === 'degraded') {
+    return 'border-[var(--status-warning-border)]'
+  }
+  return 'border-[var(--border-subtle)]'
 }
 
 export function ChannelHealthBarcodeStrip({
@@ -99,152 +99,184 @@ export function ChannelHealthBarcodeStrip({
   tall?: boolean
 }) {
   const [hoveredIdx, setHoveredIdx] = useState<number | null>(null)
-  const hovered = hoveredIdx !== null ? slots[hoveredIdx] : null
+  const bucketCount = Math.max(slots.length, 30)
+  const padLeft = bucketCount - slots.length
+  const hoveredSlot =
+    hoveredIdx !== null && hoveredIdx >= padLeft
+      ? (slots[hoveredIdx - padLeft] ?? null)
+      : null
+
+  const viewWidth = tall ? 560 : 300
+  const barHeight = tall ? 30 : 22
+  const viewHeight = tall ? 38 : 28
+  const gap = tall ? 3 : 2
+  const barWidth = Math.max(
+    2,
+    (viewWidth - gap * (bucketCount - 1)) / bucketCount
+  )
+  const railY = barHeight + 3
 
   return (
     <div
-      className='relative'
-      style={{ position: 'relative' }}
+      className='relative space-y-1.5'
       onMouseLeave={() => setHoveredIdx(null)}
     >
-      {hovered && (
+      {hoveredSlot && (
         <div
-          style={{ position: 'absolute', bottom: '100%', left: 0 }}
-          className='pointer-events-none z-20 mb-1 flex max-w-full items-center gap-1.5 truncate rounded border bg-popover px-2 py-0.5 font-mono text-[10px] text-popover-foreground shadow-sm'
+          style={{
+            left: `${Math.min(72, Math.max(2, ((hoveredIdx ?? 0) / bucketCount) * 100 - 14))}%`,
+          }}
+          className='font-mono-tabular pointer-events-none absolute bottom-full z-20 mb-1.5 flex items-center gap-2 rounded-lg border border-[var(--chart-tooltip-border)] bg-[var(--chart-tooltip-bg)] px-2.5 py-1.5 text-[11px] whitespace-nowrap text-white shadow-lg'
         >
           <span
-            className={cn(
-              'size-1.5 shrink-0 rounded-full',
-              hovered.status === 'ok'
-                ? 'bg-emerald-500'
-                : hovered.status === 'degraded'
-                  ? 'bg-amber-400'
-                  : hovered.status === 'outage'
-                    ? 'bg-rose-500'
-                    : 'bg-slate-400'
-            )}
+            aria-hidden='true'
+            className='size-1.5 shrink-0 rounded-full'
+            style={{ backgroundColor: slotFillColor(hoveredSlot) }}
           />
           <span>
             {formatStatusSlotRange(
-              hovered.bucket_start,
-              hovered.bucket_end,
+              hoveredSlot.bucket_start,
+              hoveredSlot.bucket_end,
               window
             )}
           </span>
           <span className='font-semibold'>
-            {hovered.attempts > 0
-              ? formatPercent(hovered.complete_rate)
+            {hoveredSlot.attempts > 0
+              ? `完成率 ${formatPercent(hoveredSlot.complete_rate)}`
               : '无流量'}
           </span>
-          {hovered.attempts > 0 && (
-            <span className='text-muted-foreground'>
-              {hovered.attempts}次/{hovered.channel_failures}败
-              {hovered.rate_limited_429 > 0
-                ? `/429:${hovered.rate_limited_429}`
+          {hoveredSlot.attempts > 0 && (
+            <span className='text-amber-300'>
+              {hoveredSlot.attempts} 尝试 · {hoveredSlot.channel_failures} 失败
+              {hoveredSlot.rate_limited_429 > 0
+                ? ` · ${hoveredSlot.rate_limited_429}×429`
                 : ''}
             </span>
           )}
         </div>
       )}
 
-      <div
-        className={cn(
-          'flex items-stretch gap-[1px]',
-          tall ? 'h-5' : 'h-[16px]'
-        )}
+      <svg
+        className={cn('w-full select-none', tall ? 'h-10' : 'h-7')}
+        viewBox={`0 0 ${viewWidth} ${viewHeight}`}
+        preserveAspectRatio='none'
         role='img'
         aria-label='时间片 SLA 红绿状态条'
       >
-        {slots.length > 0 ? (
-          slots.map((slot, index) => {
-            const range = formatStatusSlotRange(
-              slot.bucket_start,
-              slot.bucket_end,
-              window
-            )
-            const label = `${range} ${statusSlotLabel(slot.status)}，完成率 ${formatPercent(slot.complete_rate)}，尝试 ${slot.attempts}，失败 ${slot.channel_failures}`
-            const total = Math.max(
-              slot.attempts,
-              slot.complete_deliveries + slot.channel_failures
-            )
-            const nonRateFailures = Math.max(
-              0,
-              slot.channel_failures - slot.rate_limited_429
-            )
-            const failPct = total > 0 ? (nonRateFailures / total) * 100 : 0
-            const ratePct =
-              total > 0 ? (slot.rate_limited_429 / total) * 100 : 0
-            const okPct =
-              total > 0 ? (slot.complete_deliveries / total) * 100 : 0
-            const isHovered = hoveredIdx === index
+        {Array.from({ length: bucketCount }).map((_, idx) => {
+          const slot = idx >= padLeft ? (slots[idx - padLeft] ?? null) : null
+          const x = idx * (barWidth + gap)
+          const isHovered = hoveredIdx === idx
+          const fill = slotFillColor(slot)
+          const range = slot
+            ? formatStatusSlotRange(slot.bucket_start, slot.bucket_end, window)
+            : '无流量'
+          const label = slot
+            ? `${range} ${statusSlotLabel(slot.status)}，完成率 ${formatPercent(slot.complete_rate)}，尝试 ${slot.attempts}，失败 ${slot.channel_failures}`
+            : '无流量时间片'
 
-            return (
-              <div
-                key={slot.bucket_start}
-                role='img'
-                tabIndex={0}
-                aria-label={label}
-                title={label}
-                onMouseEnter={() => setHoveredIdx(index)}
-                onFocus={() => setHoveredIdx(index)}
-                onBlur={() => setHoveredIdx(null)}
-                style={{ height: tall ? 20 : 16 }}
-                className={cn(
-                  'flex min-w-[2px] flex-1 flex-col justify-end overflow-hidden rounded-[1px] transition-opacity',
-                  slot.attempts <= 0 && 'bg-slate-200/75 dark:bg-slate-700/45',
-                  isHovered && 'ring-1 ring-foreground/60'
-                )}
-              >
-                {slot.attempts > 0 && (
-                  <>
-                    {failPct > 0 && (
-                      <span
-                        className='w-full bg-rose-500'
-                        style={{ height: `${failPct}%` }}
-                      />
-                    )}
-                    {ratePct > 0 && (
-                      <span
-                        className='w-full bg-amber-400'
-                        style={{ height: `${ratePct}%` }}
-                      />
-                    )}
-                    {okPct > 0 && (
-                      <span
-                        className='w-full bg-emerald-500'
-                        style={{ height: `${okPct}%` }}
-                      />
-                    )}
-                  </>
-                )}
-              </div>
-            )
-          })
-        ) : (
-          <div className='h-full w-full rounded-[1px] bg-slate-200/75 dark:bg-slate-700/45' />
-        )}
-      </div>
+          const total = slot
+            ? Math.max(
+                slot.attempts,
+                slot.complete_deliveries + slot.channel_failures
+              )
+            : 0
+          const nonRateFailures = slot
+            ? Math.max(0, slot.channel_failures - slot.rate_limited_429)
+            : 0
+          const failH = total > 0 ? (nonRateFailures / total) * barHeight : 0
+          const rateH =
+            slot && total > 0 ? (slot.rate_limited_429 / total) * barHeight : 0
+          const okH =
+            slot && total > 0
+              ? (slot.complete_deliveries / total) * barHeight
+              : 0
 
-      <div className='mt-[2px] flex h-[2px] items-stretch gap-[1px]'>
-        {slots.length > 0 ? (
-          slots.map((slot) => (
-            <span
-              key={`rail-${slot.bucket_start}`}
-              className={cn(
-                'min-w-[2px] flex-1 rounded-[0.5px]',
-                slotRailColor(slot)
+          return (
+            <g
+              key={slot ? slot.bucket_start : `pad-${idx}`}
+              tabIndex={slot ? 0 : undefined}
+              aria-label={label}
+              className={cn(slot && 'cursor-pointer outline-none')}
+              onMouseEnter={() => setHoveredIdx(idx)}
+              onFocus={() => setHoveredIdx(idx)}
+              onBlur={() => setHoveredIdx(null)}
+            >
+              <title>{label}</title>
+              {!slot || slot.attempts <= 0 ? (
+                <rect
+                  x={x}
+                  y={isHovered ? 0 : 1}
+                  width={barWidth}
+                  height={isHovered ? barHeight + 1 : barHeight - 1}
+                  rx={1.5}
+                  fill='var(--chart-bar-muted)'
+                  stroke={isHovered ? 'var(--text-primary)' : undefined}
+                  strokeWidth={isHovered ? 1 : 0}
+                />
+              ) : (
+                <>
+                  {okH > 0 && (
+                    <rect
+                      x={x}
+                      y={barHeight - okH}
+                      width={barWidth}
+                      height={okH}
+                      rx={1.2}
+                      fill='#10b981'
+                    />
+                  )}
+                  {rateH > 0 && (
+                    <rect
+                      x={x}
+                      y={barHeight - okH - rateH}
+                      width={barWidth}
+                      height={rateH}
+                      rx={1.2}
+                      fill='#f59e0b'
+                    />
+                  )}
+                  {failH > 0 && (
+                    <rect
+                      x={x}
+                      y={0}
+                      width={barWidth}
+                      height={Math.max(1.5, failH)}
+                      rx={1.2}
+                      fill='#e11d48'
+                    />
+                  )}
+                  {isHovered && (
+                    <rect
+                      x={x}
+                      y={0}
+                      width={barWidth}
+                      height={barHeight}
+                      rx={1.5}
+                      fill='none'
+                      stroke='var(--text-primary)'
+                      strokeWidth={1.2}
+                    />
+                  )}
+                </>
               )}
-            />
-          ))
-        ) : (
-          <span
-            className={cn(
-              'h-full w-full rounded-full',
-              railToneClass[railTone ?? 'neutral']
-            )}
-          />
-        )}
-      </div>
+              <rect
+                x={x}
+                y={railY}
+                width={barWidth}
+                height={tall ? 3 : 2}
+                rx={1}
+                fill={
+                  slot && slot.attempts > 0
+                    ? fill
+                    : RAIL_HEX[railTone ?? 'neutral']
+                }
+                opacity={slot && slot.attempts > 0 ? 0.9 : 0.4}
+              />
+            </g>
+          )
+        })}
+      </svg>
     </div>
   )
 }
@@ -260,75 +292,70 @@ export function ChannelSlaCardGrid({
 }) {
   if (routes.length === 0) {
     return (
-      <div className='rounded-lg border border-dashed bg-card p-8 text-center text-sm text-muted-foreground'>
-        当前筛选条件下暂无匹配的渠道路由
-      </div>
+      <EmptyState
+        title='暂无匹配的渠道路由'
+        description='调整上方模型家族、状态或时间窗筛选条件后重试。'
+      />
     )
   }
 
   return (
-    <div className='grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4'>
+    <section
+      className='grid grid-cols-1 items-stretch gap-5 md:grid-cols-2 xl:grid-cols-3'
+      aria-label='路由 SLA 卡片墙'
+    >
       {routes.map((route) => {
         const family =
-          familyStyles[inferModelFamily(route.model, route.provider_preset)]
+          FAMILY_BADGE_STYLE[
+            inferModelFamily(route.model, route.provider_preset)
+          ]
         const chip = routeStatusChip(route)
-        const balance = formatBalanceSummary(route.upstream_balance_snapshot)
-        const rightMeta =
-          route.p99_latency_ms !== null
-            ? `P99 ${formatLatencyMs(route.p99_latency_ms)}`
-            : balance
-              ? balance
-              : route.enabled
-                ? `密钥 ${route.keys.healthy}/${route.keys.enabled} · W${route.weight}`
-                : '已停用'
 
         return (
           <article
             key={`${route.route_id}-${route.model}`}
             onClick={() => onSelectChannel(route.channel_id)}
             className={cn(
-              'group cursor-pointer rounded-lg border border-l-[3px] bg-card px-3 py-2.5 text-left transition-colors hover:border-foreground/25 hover:bg-accent/20',
-              family.border,
+              'group flex cursor-pointer flex-col justify-between gap-4 rounded-xl border bg-[var(--bg-surface)] p-5 text-left shadow-[var(--shadow-card)] transition-all hover:border-[var(--brand-border)] hover:shadow-[var(--shadow-card-hover)]',
+              cardBorderClass(route),
               !route.enabled && 'opacity-70'
             )}
           >
-            <div className='flex items-center justify-between gap-2'>
-              <div className='flex min-w-0 items-center gap-1.5'>
+            <div className='space-y-1.5'>
+              <div className='flex items-center justify-between gap-2'>
+                <div className='flex min-w-0 items-center gap-2'>
+                  <span
+                    className={cn(
+                      'shrink-0 rounded-md px-2 py-0.5 text-[11px] font-semibold',
+                      family.badge
+                    )}
+                  >
+                    {family.label}
+                  </span>
+                  <ProviderBadge provider={route.provider_preset} />
+                  <span
+                    className='font-mono-tabular truncate text-[13.5px] font-semibold text-[var(--text-primary)] group-hover:text-[var(--brand-text)]'
+                    title={route.model}
+                  >
+                    {route.model}
+                  </span>
+                </div>
                 <span
                   className={cn(
-                    'shrink-0 rounded px-1.5 py-0.5 text-[10px] leading-none font-semibold',
-                    family.badge
+                    'font-kpi-tabular shrink-0 text-[17px] font-bold',
+                    slaTextTone(route.complete_rate)
                   )}
                 >
-                  {family.label}
-                </span>
-                <span
-                  className='truncate font-mono text-[13px] font-semibold text-foreground group-hover:underline'
-                  title={route.model}
-                >
-                  {route.model}
+                  {route.attempts_total > 0
+                    ? formatPercent(route.complete_rate)
+                    : '—'}
                 </span>
               </div>
-              <span
-                className={cn(
-                  'shrink-0 font-mono text-[13px] font-bold tabular-nums',
-                  slaTextTone(route.complete_rate)
-                )}
-              >
-                {route.attempts_total > 0
-                  ? formatPercent(route.complete_rate)
-                  : '—'}
-              </span>
-            </div>
 
-            <div className='mt-1 flex items-center justify-between gap-2 text-[11px] text-muted-foreground'>
-              <div className='flex min-w-0 items-center gap-1'>
-                <span className='shrink-0 font-mono text-[10px] font-medium text-foreground/70'>
-                  P{route.priority}
-                </span>
+              <div className='flex items-center justify-between gap-2 text-[12px] text-[var(--text-muted)]'>
                 <button
                   type='button'
-                  className='truncate text-left hover:text-foreground hover:underline'
+                  className='truncate text-left transition-colors hover:text-[var(--text-primary)] hover:underline'
                   title={route.channel_name}
                   onClick={(event) => {
                     event.stopPropagation()
@@ -337,22 +364,21 @@ export function ChannelSlaCardGrid({
                 >
                   {route.channel_name}
                 </button>
+                <span className='font-mono-tabular shrink-0 text-[11.5px]'>
+                  P{route.priority} · 密钥 {route.keys.healthy}/
+                  {route.keys.enabled} · W{route.weight}
+                </span>
               </div>
-              <span className='shrink-0 font-mono text-[10px] text-muted-foreground'>
-                {rightMeta}
-              </span>
             </div>
 
-            <div className='mt-2'>
-              <ChannelHealthBarcodeStrip
-                slots={route.timeline}
-                window={window}
-                railTone={chip.tone}
-              />
-            </div>
+            <ChannelHealthBarcodeStrip
+              slots={route.timeline}
+              window={window}
+              railTone={chip.tone}
+            />
 
-            <div className='mt-2 flex items-center justify-between gap-2 text-[11px]'>
-              <div className='truncate font-mono text-[10.5px] text-muted-foreground'>
+            <div className='flex items-center justify-between gap-2 border-t border-[var(--bg-surface-muted)] pt-3'>
+              <div className='font-mono-tabular truncate text-[12px] text-[var(--text-muted)]'>
                 {route.attempts_total > 0 ? (
                   <>
                     <span>{formatCount(route.attempts_total)} 样本</span>
@@ -360,7 +386,7 @@ export function ChannelSlaCardGrid({
                     <span
                       className={
                         route.channel_failures_total > 0
-                          ? 'font-medium text-rose-600 dark:text-rose-400'
+                          ? 'font-medium text-[var(--status-danger)]'
                           : ''
                       }
                     >
@@ -373,8 +399,8 @@ export function ChannelSlaCardGrid({
               </div>
               <span
                 className={cn(
-                  'shrink-0 rounded px-1.5 py-0.5 text-[10px] leading-none font-medium',
-                  chipToneClass[chip.tone]
+                  'font-mono-tabular shrink-0 rounded-full px-2.5 py-0.5 text-[11.5px] font-semibold whitespace-nowrap',
+                  CHIP_TONE_CLASS[chip.tone]
                 )}
               >
                 {chip.label}
@@ -383,6 +409,6 @@ export function ChannelSlaCardGrid({
           </article>
         )
       })}
-    </div>
+    </section>
   )
 }

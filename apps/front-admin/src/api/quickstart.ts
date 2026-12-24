@@ -13,6 +13,8 @@ export type QuickstartStatus = {
   has_super_admin: boolean
   has_active_super_admin?: boolean
   requires_bootstrap_token?: boolean
+  bootstrap_token_configured?: boolean
+  bootstrap_locked?: boolean
   has_channel: boolean
   has_model: boolean
 }

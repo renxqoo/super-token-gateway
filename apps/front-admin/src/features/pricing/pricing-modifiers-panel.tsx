@@ -1,7 +1,11 @@
 import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { catalogApi, channelsApi, opsApi, pricingApi } from '@/api'
-import { type ModifierKind, type ModifierLayer } from '@gateway/kernel'
+import {
+  type ModifierKind,
+  type ModifierLayer,
+  type TimeWindow,
+} from '@gateway/kernel'
 import { Pencil, Plus, Trash2 } from 'lucide-react'
 import { toast } from 'sonner'
 import {
@@ -9,7 +13,12 @@ import {
   type PricingModifierView,
 } from '@/api/pricing'
 import { describeError } from '@/lib/api-error'
-import { formatRationalDisplay, formatTimeWindowsSummary } from '@/lib/pricing'
+import {
+  formatMinuteOfDay,
+  formatRationalDisplay,
+  formatTimeWindowsSummary,
+} from '@/lib/pricing'
+import { cn } from '@/lib/utils'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import {
@@ -30,20 +39,94 @@ import {
 } from '@/components/ui/table'
 import { ConfirmDialog } from '@/components/confirm-dialog'
 import { StatusBadge } from '@/components/display/status-badge'
+import { DataTableCard } from '@/components/page/data-table-card'
+import { FilterToolbar } from '@/components/page/filter-toolbar'
 import { QueryContent } from '@/components/page/query-content'
 import { PricingModifierDialog } from './pricing-modifier-dialog'
 
-function formatMatchBadges(match: PricingModifierMatch): string[] {
+function formatMatchSummary(match: PricingModifierMatch): string[] {
   const badges: string[] = []
   if (match.side) badges.push(`侧别:${match.side}`)
   if (match.currency) badges.push(`币种:${match.currency}`)
   if (match.model) badges.push(`模型:${match.model}`)
   if (match.operation) badges.push(`操作:${match.operation}`)
-  if (match.execution_mode) badges.push(`模式:${match.execution_mode}`)
+  if (match.execution_mode) badges.push(`mode=${match.execution_mode}`)
   if (match.organization_id || match.billing_account_id) badges.push('定向组织')
   if (match.channel_id) badges.push('定向渠道')
   if (match.customer_group_id) badges.push(`客户组:${match.customer_group_id}`)
   return badges.length > 0 ? badges : ['全局匹配']
+}
+
+const STACKING_META: Record<
+  string,
+  { label: string; variant: 'success' | 'warning' | 'info' | 'secondary' }
+> = {
+  MULTIPLY: { label: '累乘叠加 MULTIPLY', variant: 'success' },
+  BEST_FOR_CUSTOMER: { label: '客户最优 BEST', variant: 'info' },
+  EXCLUSIVE: { label: '独占 EXCLUSIVE', variant: 'warning' },
+}
+
+function TimeWindowRibbon({
+  windows,
+  kind,
+}: {
+  windows: readonly TimeWindow[]
+  kind: ModifierKind
+}) {
+  if (windows.length === 0) {
+    return (
+      <div className='w-64 space-y-1.5'>
+        <div className='font-mono-tabular flex items-center justify-between text-[11px] text-[var(--text-secondary)]'>
+          <span>全天 00:00–24:00</span>
+          <span className='text-[var(--text-muted)]'>全局生效</span>
+        </div>
+        <div className='relative h-2 w-full overflow-hidden rounded-full bg-[var(--bg-surface-muted)]'>
+          <div
+            className={cn(
+              'absolute inset-0 rounded-full',
+              kind === 'EXACT_RATE_CARD'
+                ? 'bg-[var(--status-success)]'
+                : 'bg-[var(--chart-series-2)]'
+            )}
+          />
+        </div>
+      </div>
+    )
+  }
+
+  const primaryTz = windows[0]?.timezone ?? 'UTC'
+  const rangeLabel = windows
+    .map(
+      (tw) =>
+        `${formatMinuteOfDay(tw.start_minute)}–${formatMinuteOfDay(tw.end_minute)}`
+    )
+    .join(' / ')
+
+  return (
+    <div className='w-64 space-y-1.5' title={formatTimeWindowsSummary(windows)}>
+      <div className='font-mono-tabular flex items-center justify-between gap-2 text-[11px] text-[var(--text-secondary)]'>
+        <span className='truncate'>{rangeLabel}</span>
+        <span className='shrink-0 text-[var(--text-muted)]'>{primaryTz}</span>
+      </div>
+      <div className='relative h-2 w-full overflow-hidden rounded-full bg-[var(--bg-surface-muted)]'>
+        {windows.map((tw, idx) => {
+          const leftPct = (Math.max(0, tw.start_minute) / 1440) * 100
+          const widthPct =
+            (Math.max(15, tw.end_minute - tw.start_minute) / 1440) * 100
+          return (
+            <div
+              key={`${tw.timezone}-${tw.start_minute}-${tw.end_minute}-${idx}`}
+              className='absolute inset-y-0 rounded-full bg-[var(--brand-primary)]'
+              style={{
+                left: `${leftPct}%`,
+                width: `${Math.min(100 - leftPct, widthPct)}%`,
+              }}
+            />
+          )
+        })}
+      </div>
+    </div>
+  )
 }
 
 export function PricingModifiersPanel() {
@@ -114,186 +197,214 @@ export function PricingModifiersPanel() {
 
   return (
     <div className='space-y-4'>
-      <div className='flex flex-wrap items-center justify-between gap-3'>
-        <div className='flex flex-wrap items-center gap-2'>
-          <Select
-            value={layerFilter}
-            onValueChange={(value) =>
-              setLayerFilter(value as 'all' | ModifierLayer)
-            }
+      <FilterToolbar
+        rightSlot={
+          <Button
+            onClick={() => {
+              setEditing(null)
+              setDialogOpen(true)
+            }}
           >
-            <SelectTrigger className='w-40' aria-label='按层级筛选调价规则'>
-              <SelectValue placeholder='全部层级' />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value='all'>全部层级</SelectItem>
-              <SelectItem value='PRODUCT'>产品层 (PRODUCT)</SelectItem>
-              <SelectItem value='COMMERCIAL'>商业层 (COMMERCIAL)</SelectItem>
-            </SelectContent>
-          </Select>
-
-          <Select
-            value={kindFilter}
-            onValueChange={(value) =>
-              setKindFilter(value as 'all' | ModifierKind)
-            }
-          >
-            <SelectTrigger className='w-44' aria-label='按类型筛选调价规则'>
-              <SelectValue placeholder='全部类型' />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value='all'>全部类型</SelectItem>
-              <SelectItem value='MULTIPLIER'>倍率调价 (MULTIPLIER)</SelectItem>
-              <SelectItem value='EXACT_RATE_CARD'>
-                切换价卡 (EXACT_RATE_CARD)
-              </SelectItem>
-            </SelectContent>
-          </Select>
-        </div>
-
-        <Button
-          onClick={() => {
-            setEditing(null)
-            setDialogOpen(true)
-          }}
+            <Plus className='size-4' /> 新建调价规则
+          </Button>
+        }
+      >
+        <Select
+          value={layerFilter}
+          onValueChange={(value) =>
+            setLayerFilter(value as 'all' | ModifierLayer)
+          }
         >
-          <Plus className='size-4' /> 新建调价规则
-        </Button>
-      </div>
+          <SelectTrigger
+            className='w-auto min-w-44 bg-[var(--bg-surface)]'
+            aria-label='按层级筛选调价规则'
+          >
+            <SelectValue placeholder='全部层级' />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value='all'>全部层级 (PRODUCT / COMMERCIAL)</SelectItem>
+            <SelectItem value='PRODUCT'>产品层 (PRODUCT)</SelectItem>
+            <SelectItem value='COMMERCIAL'>商业层 (COMMERCIAL)</SelectItem>
+          </SelectContent>
+        </Select>
+
+        <Select
+          value={kindFilter}
+          onValueChange={(value) =>
+            setKindFilter(value as 'all' | ModifierKind)
+          }
+        >
+          <SelectTrigger
+            className='w-auto min-w-52 bg-[var(--bg-surface)]'
+            aria-label='按类型筛选调价规则'
+          >
+            <SelectValue placeholder='全部类型' />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value='all'>
+              全部类型 (MULTIPLIER / EXACT_RATE_CARD)
+            </SelectItem>
+            <SelectItem value='MULTIPLIER'>倍率调价 (MULTIPLIER)</SelectItem>
+            <SelectItem value='EXACT_RATE_CARD'>
+              切换价卡 (EXACT_RATE_CARD)
+            </SelectItem>
+          </SelectContent>
+        </Select>
+      </FilterToolbar>
 
       <QueryContent query={modifiersQuery}>
-        {({ items }) =>
-          items.length === 0 ? (
-            <div className='rounded-lg border border-dashed p-8 text-center text-sm text-muted-foreground'>
-              暂无峰谷或调价规则，点击「新建调价规则」可一键应用 DeepSeek
-              闲时五折、夜间八折或 Batch 折扣模板。
-            </div>
-          ) : (
-            <div className='overflow-x-auto rounded-md border'>
-              <Table>
-                <TableHeader>
-                  <TableRow>
-                    <TableHead>名称 / 优先级</TableHead>
-                    <TableHead>层级 / 叠加</TableHead>
-                    <TableHead>调价效果</TableHead>
-                    <TableHead>峰谷时间窗</TableHead>
-                    <TableHead>匹配范围</TableHead>
-                    <TableHead>启用</TableHead>
-                    <TableHead className='text-right'>操作</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {items.map((item) => {
-                    const multText =
-                      item.kind === 'MULTIPLIER' &&
-                      item.multiplier_numerator &&
-                      item.multiplier_denominator
-                        ? (() => {
-                            const fmt = formatRationalDisplay(
-                              item.multiplier_numerator,
-                              item.multiplier_denominator
-                            )
-                            return `${fmt.decimal}x (${fmt.fraction})`
-                          })()
-                        : `价卡 ${item.rate_card_price_version_id?.slice(0, 8) ?? '—'}`
-                    return (
-                      <TableRow key={item.id}>
-                        <TableCell>
-                          <div className='font-medium'>{item.name}</div>
-                          <Badge
-                            variant='outline'
-                            className='mt-1 font-mono text-[10px]'
-                          >
-                            P{item.priority}
-                          </Badge>
-                        </TableCell>
-                        <TableCell>
-                          <div className='flex flex-wrap gap-1'>
-                            <StatusBadge
-                              domain='modifierLayer'
-                              value={item.layer}
-                            />
-                            <Badge
-                              variant='outline'
-                              className='font-mono text-[10px]'
-                            >
-                              {item.stacking}
-                            </Badge>
-                          </div>
-                        </TableCell>
-                        <TableCell>
-                          <div className='space-y-1'>
-                            <StatusBadge
-                              domain='modifierKind'
-                              value={item.kind}
-                            />
-                            <div className='font-mono text-xs font-semibold'>
-                              {multText}
-                            </div>
-                          </div>
-                        </TableCell>
-                        <TableCell className='max-w-xs text-xs text-muted-foreground'>
-                          {formatTimeWindowsSummary(item.time_windows)}
-                        </TableCell>
-                        <TableCell>
-                          <div className='flex flex-wrap gap-1'>
-                            {formatMatchBadges(item.match).map((label) => (
-                              <Badge
-                                key={label}
-                                variant='secondary'
-                                className='text-[10px]'
-                              >
-                                {label}
-                              </Badge>
-                            ))}
-                          </div>
-                        </TableCell>
-                        <TableCell>
-                          <Switch
-                            aria-label={`切换调价规则 ${item.name} 状态`}
-                            checked={item.enabled}
-                            disabled={toggleMutation.isPending}
-                            onCheckedChange={(checked) =>
-                              toggleMutation.mutate({
-                                id: item.id,
-                                enabled: checked,
-                              })
-                            }
+        {({ items }) => (
+          <DataTableCard
+            isEmpty={items.length === 0}
+            emptyTitle='暂无峰谷或调价规则'
+            emptyDescription='点击右上角「新建调价规则」可一键应用 DeepSeek 闲时五折、夜间八折或 Batch 折扣模板。'
+            footerLeft={<span>24h 峰谷时间窗 · 精确有理数倍率</span>}
+            countLabel={`共 ${items.length} 条调价规则`}
+          >
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>规则名称 & 层级</TableHead>
+                  <TableHead>24h 生效时间窗</TableHead>
+                  <TableHead>调价方式与精确倍率</TableHead>
+                  <TableHead>叠加策略</TableHead>
+                  <TableHead>启用</TableHead>
+                  <TableHead className='w-px text-right whitespace-nowrap'>
+                    操作
+                  </TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {items.map((item) => {
+                  const stackingMeta = STACKING_META[item.stacking] ?? {
+                    label: item.stacking,
+                    variant: 'secondary' as const,
+                  }
+                  const matchBadges = formatMatchSummary(item.match)
+                  const multText =
+                    item.kind === 'MULTIPLIER' &&
+                    item.multiplier_numerator &&
+                    item.multiplier_denominator
+                      ? (() => {
+                          const fmt = formatRationalDisplay(
+                            item.multiplier_numerator,
+                            item.multiplier_denominator
+                          )
+                          return `${fmt.decimal}x (${fmt.fraction})`
+                        })()
+                      : null
+                  return (
+                    <TableRow key={item.id} className='h-[68px]'>
+                      <TableCell className='py-3.5'>
+                        <div className='text-[13.5px] font-semibold text-[var(--text-primary)]'>
+                          {item.name}
+                        </div>
+                        <div className='mt-1.5 flex flex-wrap items-center gap-1.5'>
+                          <StatusBadge
+                            domain='modifierLayer'
+                            value={item.layer}
                           />
-                        </TableCell>
-                        <TableCell className='text-right'>
-                          <div className='inline-flex items-center gap-1'>
-                            <Button
-                              type='button'
-                              size='icon'
-                              variant='ghost'
-                              aria-label={`编辑调价规则 ${item.name}`}
-                              onClick={() => {
-                                setEditing(item)
-                                setDialogOpen(true)
-                              }}
+                          <span className='font-mono-tabular rounded bg-[var(--bg-surface-muted)] px-1.5 py-0.5 text-[11px] font-semibold text-[var(--text-secondary)]'>
+                            P{item.priority}
+                          </span>
+                          {matchBadges.slice(0, 3).map((label) => (
+                            <span
+                              key={label}
+                              className='font-mono-tabular rounded border border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)] px-1.5 py-0.5 text-[11px] whitespace-nowrap text-[var(--text-muted)]'
                             >
-                              <Pencil className='size-4' />
-                            </Button>
-                            <Button
-                              type='button'
-                              size='icon'
-                              variant='ghost'
-                              aria-label={`删除调价规则 ${item.name}`}
-                              onClick={() => setDeleting(item)}
-                            >
-                              <Trash2 className='size-4 text-destructive' />
-                            </Button>
+                              {label}
+                            </span>
+                          ))}
+                          {matchBadges.length > 3 && (
+                            <span className='font-mono-tabular text-[11px] text-[var(--text-muted)]'>
+                              +{matchBadges.length - 3}
+                            </span>
+                          )}
+                        </div>
+                      </TableCell>
+
+                      <TableCell className='py-3.5'>
+                        <TimeWindowRibbon
+                          windows={item.time_windows}
+                          kind={item.kind}
+                        />
+                      </TableCell>
+
+                      <TableCell className='py-3.5'>
+                        {multText ? (
+                          <span className='font-mono-tabular inline-flex items-center rounded-md border border-[var(--brand-border)] bg-[var(--brand-soft)] px-2.5 py-1 text-[12px] font-semibold whitespace-nowrap text-[var(--brand-on-soft)]'>
+                            {multText}
+                          </span>
+                        ) : (
+                          <div className='flex flex-col gap-1'>
+                            <span className='font-mono-tabular inline-flex w-fit items-center rounded-md border border-[var(--border-strong)] bg-[var(--bg-surface-subtle)] px-2 py-0.5 text-[11.5px] font-semibold whitespace-nowrap text-[var(--text-primary)]'>
+                              EXACT_RATE_CARD
+                            </span>
+                            <span className='font-mono-tabular text-[11px] text-[var(--text-muted)]'>
+                              价卡{' '}
+                              {item.rate_card_price_version_id?.slice(0, 8) ??
+                                '—'}
+                            </span>
                           </div>
-                        </TableCell>
-                      </TableRow>
-                    )
-                  })}
-                </TableBody>
-              </Table>
-            </div>
-          )
-        }
+                        )}
+                      </TableCell>
+
+                      <TableCell className='py-3.5'>
+                        <Badge
+                          variant={stackingMeta.variant}
+                          className='font-mono-tabular text-[11.5px] font-medium'
+                        >
+                          {stackingMeta.label}
+                        </Badge>
+                      </TableCell>
+
+                      <TableCell className='py-3.5'>
+                        <Switch
+                          aria-label={`切换调价规则 ${item.name} 状态`}
+                          checked={item.enabled}
+                          disabled={toggleMutation.isPending}
+                          onCheckedChange={(checked) =>
+                            toggleMutation.mutate({
+                              id: item.id,
+                              enabled: checked,
+                            })
+                          }
+                        />
+                      </TableCell>
+
+                      <TableCell className='w-px py-3.5 text-right whitespace-nowrap'>
+                        <div className='inline-flex items-center justify-end gap-1'>
+                          <Button
+                            type='button'
+                            size='icon'
+                            variant='ghost'
+                            aria-label={`编辑调价规则 ${item.name}`}
+                            onClick={() => {
+                              setEditing(item)
+                              setDialogOpen(true)
+                            }}
+                          >
+                            <Pencil className='size-4' />
+                          </Button>
+                          <Button
+                            type='button'
+                            size='icon'
+                            variant='ghost'
+                            className='hover-danger-bg text-[var(--status-danger)] hover:text-[var(--status-danger)]'
+                            aria-label={`删除调价规则 ${item.name}`}
+                            onClick={() => setDeleting(item)}
+                          >
+                            <Trash2 className='size-4' />
+                          </Button>
+                        </div>
+                      </TableCell>
+                    </TableRow>
+                  )
+                })}
+              </TableBody>
+            </Table>
+          </DataTableCard>
+        )}
       </QueryContent>
 
       {dialogOpen && (

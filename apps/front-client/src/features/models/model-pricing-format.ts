@@ -18,6 +18,10 @@ import {
   parseRatePerMillionNumber,
   type CurrencyCatalog,
 } from '@/lib/money'
+import {
+  formatOperationLabel,
+  localizedOperationLabels,
+} from '@/lib/operations'
 
 export const dimensionLabels: Record<Dimension | 'reasoning_tokens', string> = {
   input_tokens: '输入 Token',
@@ -50,23 +54,7 @@ export const dimensionLabels: Record<Dimension | 'reasoning_tokens', string> = {
 
 export const operationLabels: Record<string, string> = {
   '*': '通用 (*)',
-  chat: '文本对话 (chat)',
-  responses: 'Responses API',
-  messages: 'Messages API',
-  gemini: 'Gemini API',
-  completions: '文本补全',
-  images: '图像生成 (images)',
-  image_edits: '图像编辑 (image_edits)',
-  videos: '视频生成 (videos)',
-  speech: '语音合成 (speech)',
-  transcription: '语音转写 (transcription)',
-  translation: '语音翻译 (translation)',
-  music: '音乐生成 (music)',
-  embeddings: '向量嵌入 (embeddings)',
-  rerank: '重排 (rerank)',
-  moderations: '内容审核',
-  files: '文件处理',
-  batches: '批处理',
+  ...localizedOperationLabels,
 }
 
 export const attrKeyLabels: Record<string, string> = {
@@ -135,9 +123,7 @@ export function dimensionLabel(dimension: string): string {
 }
 
 export function operationLabel(operation: string): string {
-  return Object.hasOwn(operationLabels, operation)
-    ? operationLabels[operation]!
-    : operation
+  return formatOperationLabel(operation)
 }
 
 export function attrKeyLabel(key: string): string {

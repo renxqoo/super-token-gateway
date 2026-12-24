@@ -50,13 +50,26 @@ export function PricingVersionScopeHeader({
   onSideChange,
   onCurrencyChange,
 }: Props) {
+  const maxVersion = modelActiveVersions.reduce(
+    (max, ver) => Math.max(max, ver.version),
+    0
+  )
+
   return (
     <div className='space-y-3'>
-      <div className='grid gap-3 sm:grid-cols-2 lg:grid-cols-4'>
+      <div className='grid gap-3.5 sm:grid-cols-2 lg:grid-cols-4'>
         <div className='grid min-w-0 gap-1.5'>
-          <Label htmlFor='pv-model'>目标模型</Label>
+          <Label
+            htmlFor='pv-model'
+            className='text-[12px] font-semibold text-[var(--text-secondary)]'
+          >
+            目标模型
+          </Label>
           <Select value={modelId} onValueChange={onModelChange}>
-            <SelectTrigger id='pv-model' className='w-full min-w-0'>
+            <SelectTrigger
+              id='pv-model'
+              className='font-mono-tabular w-full min-w-0'
+            >
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
@@ -71,14 +84,22 @@ export function PricingVersionScopeHeader({
         </div>
 
         <div className='grid min-w-0 gap-1.5'>
-          <Label htmlFor='pv-operation'>适用操作</Label>
+          <Label
+            htmlFor='pv-operation'
+            className='text-[12px] font-semibold text-[var(--text-secondary)]'
+          >
+            适用操作
+          </Label>
           <Select
             value={operation}
             onValueChange={(value) =>
               onOperationChange(value as PricingOperation)
             }
           >
-            <SelectTrigger id='pv-operation' className='w-full min-w-0'>
+            <SelectTrigger
+              id='pv-operation'
+              className='font-mono-tabular w-full min-w-0'
+            >
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
@@ -92,7 +113,12 @@ export function PricingVersionScopeHeader({
         </div>
 
         <div className='grid min-w-0 gap-1.5'>
-          <Label htmlFor='pv-side'>定价侧别</Label>
+          <Label
+            htmlFor='pv-side'
+            className='text-[12px] font-semibold text-[var(--text-secondary)]'
+          >
+            定价侧别
+          </Label>
           <Select
             value={side}
             onValueChange={(value) => onSideChange(value as PricingSide)}
@@ -108,9 +134,17 @@ export function PricingVersionScopeHeader({
         </div>
 
         <div className='grid min-w-0 gap-1.5'>
-          <Label htmlFor='pv-currency'>计价币种</Label>
+          <Label
+            htmlFor='pv-currency'
+            className='text-[12px] font-semibold text-[var(--text-secondary)]'
+          >
+            计价币种
+          </Label>
           <Select value={currency} onValueChange={onCurrencyChange}>
-            <SelectTrigger id='pv-currency' className='w-full min-w-0'>
+            <SelectTrigger
+              id='pv-currency'
+              className='font-mono-tabular w-full min-w-0'
+            >
               <SelectValue>
                 {activeCurrencyMeta
                   ? formatCurrencyShortLabel(activeCurrencyMeta)
@@ -129,20 +163,33 @@ export function PricingVersionScopeHeader({
       </div>
 
       {modelActiveVersions.length > 0 && (
-        <div className='flex items-start gap-2 rounded-md border bg-muted/25 px-3 py-2 text-xs text-muted-foreground'>
-          <Info className='mt-0.5 size-3.5 shrink-0 text-primary' />
-          <div className='min-w-0 flex-1 space-y-0.5'>
-            <span className='font-medium text-foreground'>当前生效参考：</span>
-            <div className='flex flex-wrap gap-x-4 gap-y-0.5 font-mono text-[11px]'>
-              {modelActiveVersions.slice(0, 4).map((ver) => (
-                <span key={ver.id}>
+        <div className='flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)] px-3.5 py-2 text-[12px]'>
+          <div className='flex min-w-0 flex-1 flex-wrap items-center gap-x-3 gap-y-1'>
+            <span className='inline-flex items-center gap-1.5 font-semibold whitespace-nowrap text-[var(--text-secondary)]'>
+              <Info className='size-3.5 shrink-0 text-[var(--brand-primary)]' />
+              生效参考：
+            </span>
+            {modelActiveVersions.slice(0, 3).map((ver, idx) => (
+              <span
+                key={ver.id}
+                className='font-mono-tabular inline-flex items-center gap-1.5 text-[11.5px] text-[var(--text-primary)]'
+              >
+                {idx > 0 && (
+                  <span className='text-[var(--border-strong)]'>·</span>
+                )}
+                <span>
                   {ver.side === 'CUSTOMER' ? '客户售价' : '上游成本'} (
-                  {ver.currency} · {ver.operation}):{' '}
+                  {ver.currency} · {ver.operation} · v{ver.version}):{' '}
                   {summarizePriceVersion(ver, registry).slice(0, 2).join(' / ')}
                 </span>
-              ))}
-            </div>
+              </span>
+            ))}
           </div>
+          {maxVersion > 0 && (
+            <span className='font-mono-tabular shrink-0 text-[11.5px] whitespace-nowrap text-[var(--text-muted)]'>
+              下一版本将自动递增为 v{maxVersion + 1}
+            </span>
+          )}
         </div>
       )}
     </div>

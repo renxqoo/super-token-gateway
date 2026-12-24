@@ -335,8 +335,13 @@ describe('Admin V14 customer domain and enterprise onboarding UI flows', () => {
     await userEvent.click(screen.getByRole('button', { name: '新增客户' }))
     const dialog = screen.getByRole('dialog', { name: '新增客户' })
 
+    await userEvent.click(dialog.getByRole('radio', { name: /个人客户/ }))
     await userEvent.click(
-      dialog.getByRole('tab', { name: '个人客户（PERSONAL）' })
+      dialog.getByRole('radio', { name: '手动设置初始密码' })
+    )
+    await expect.element(dialog.getByLabelText('初始登录密码')).toBeVisible()
+    await userEvent.click(
+      dialog.getByRole('radio', { name: '邮箱发送激活链接' })
     )
     await userEvent.fill(
       dialog.getByLabelText('登录邮箱'),
@@ -422,5 +427,152 @@ describe('Admin V14 customer domain and enterprise onboarding UI flows', () => {
       owner_email: 'fresh@acme.io',
       send_activation_email: true,
     })
+  })
+
+  it('symptom: personal customer drawer hides team-only tabs/requests and shows account-level 30d usage and active API key count', async () => {
+    seedCommon()
+    const personalId = '11000000-0000-4000-8000-000000000077'
+    adminServer.on('GET /orgs', () => ({
+      body: {
+        items: [
+          {
+            id: personalId,
+            name: 'Alice Personal Space',
+            slug: 'alice-personal-space',
+            kind: 'PERSONAL',
+            settlement_currency: 'USD',
+            customer_group_id: null,
+            referral_code: 'REFALICE77',
+            referred_by_org_id: null,
+            min_balance_atoms: '0',
+            max_concurrency: 20,
+            is_internal: false,
+            owner_user_id: '21000000-0000-4000-8000-000000000077',
+            owner_email: 'alice77@example.com',
+            owner_name: 'Alice',
+            disabled: false,
+            created_at: '2026-12-20T00:00:00.000Z',
+            cash_atoms: '28000000000',
+            balance_version: '2',
+            frozen_debt: false,
+            member_count: 1,
+            active_allocation_count: 0,
+          },
+        ],
+        next_cursor: null,
+        total: 1,
+      },
+    }))
+    adminServer.on(`GET /orgs/${personalId}/detail`, () => ({
+      body: {
+        organization: {
+          id: personalId,
+          name: 'Alice Personal Space',
+          slug: 'alice-personal-space',
+          kind: 'PERSONAL',
+          settlement_currency: 'USD',
+          customer_group_id: null,
+          referral_code: 'REFALICE77',
+          referred_by_org_id: null,
+          min_balance_atoms: '0',
+          max_concurrency: 20,
+          is_internal: false,
+          owner_user_id: '21000000-0000-4000-8000-000000000077',
+          owner_email: 'alice77@example.com',
+          owner_name: 'Alice',
+          disabled: false,
+          created_at: '2026-12-20T00:00:00.000Z',
+        },
+        budget_summary: {
+          currency: 'USD',
+          wallet_available_atoms: '28000000000',
+          cash_atoms: '28000000000',
+          frozen_debt: false,
+          active_allocation_count: 0,
+          total_allocated_atoms: '0',
+          total_allocation_spent_atoms: '0',
+          total_allocation_remaining_atoms: '0',
+          overallocated: false,
+        },
+        billing_profile: null,
+        routing_preferences: null,
+        member_counts: { total: 1, suspended: 0 },
+        active_api_key_count: 3,
+        usage_30d: {
+          from: '2026-11-24T00:00:00.000Z',
+          to: '2026-12-24T00:00:00.000Z',
+          request_count: '42',
+          error_count: '2',
+          input_tokens: '125000',
+          output_tokens: '48000',
+          customer_cost_atoms: '12500000000',
+          refunded_atoms: '0',
+          net_cost_atoms: '12500000000',
+        },
+      },
+    }))
+    adminServer.on(`GET /orgs/${personalId}/wallet/grants`, () => ({
+      body: { items: [] },
+    }))
+    adminServer.on(`GET /orgs/${personalId}/alerts`, () => ({
+      body: { rules: [], deliveries: [] },
+    }))
+    adminServer.on('GET /invoices', () => ({
+      body: { items: [] },
+    }))
+    adminServer.on('GET /models', () => ({
+      body: { items: [] },
+    }))
+    adminServer.on('GET /rate-limit-overrides', () => ({
+      body: { items: [] },
+    }))
+
+    const { screen } = await renderApp('/orgs')
+    await expect.element(screen.getByText('Alice Personal Space')).toBeVisible()
+    await userEvent.click(screen.getByRole('button', { name: '账户详情' }))
+
+    await expect
+      .element(screen.getByText('个人账户：Alice Personal Space'))
+      .toBeVisible()
+    await expect
+      .element(screen.getByRole('tab', { name: '账户概览与资料' }))
+      .toBeVisible()
+    await expect
+      .element(screen.getByRole('tab', { name: '用量与发票' }))
+      .toBeVisible()
+    await expect
+      .element(screen.getByRole('tab', { name: '风控与白名单' }))
+      .toBeVisible()
+    expect(screen.getByRole('tab', { name: /成员配额/ }).query()).toBeNull()
+    expect(screen.getByRole('tab', { name: /成员与权限/ }).query()).toBeNull()
+    expect(screen.getByText('组织邀请记录').query()).toBeNull()
+
+    await expect.element(screen.getByText('3 个')).toBeVisible()
+    await expect.element(screen.getByText('$12.50')).toBeVisible()
+    await expect.element(screen.getByText('42 次请求')).toBeVisible()
+
+    await userEvent.click(screen.getByRole('tab', { name: '用量与发票' }))
+    await expect.element(screen.getByText('近 30 天账户用量汇总')).toBeVisible()
+    await expect.element(screen.getByText('42 / 2')).toBeVisible()
+    await expect.element(screen.getByText('125,000')).toBeVisible()
+    await expect.element(screen.getByText('48,000')).toBeVisible()
+
+    await userEvent.click(screen.getByRole('tab', { name: '风控与白名单' }))
+    await expect
+      .element(screen.getByText('个人账户总限流与 IP 白名单（三态继承）'))
+      .toBeVisible()
+
+    expect(
+      adminServer.requestsTo(`GET /orgs/${personalId}/allocations`)
+    ).toHaveLength(0)
+    expect(
+      adminServer.requestsTo(`GET /orgs/${personalId}/members`)
+    ).toHaveLength(0)
+    expect(
+      adminServer.requestsTo(`GET /orgs/${personalId}/invitations`)
+    ).toHaveLength(0)
+    expect(
+      adminServer.requestsTo(`GET /orgs/${personalId}/usage/by-member`)
+    ).toHaveLength(0)
   })
 })

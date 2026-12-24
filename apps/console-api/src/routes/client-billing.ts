@@ -25,6 +25,7 @@ import {
   currencyDecimals as resolveCurrencyDecimals,
   DEFAULT_CURRENCY_DECIMALS,
   matchesCompiledTimeWindow,
+  perUnitRateToAtomRational,
   scaleRationalByDecimalsDiff,
   type CurrencyDecimalsMap,
   type Rational,
@@ -114,6 +115,8 @@ type MarketplaceDisplayRates = {
   fx_applied: boolean;
   operation: string;
   basis: "PROVIDER_USAGE" | "INPUT_CHARACTERS" | "REQUEST_COMPLETION";
+  pricing_mode: "STANDARD" | "FORMULA";
+  unit_label?: string;
   input?: string;
   output?: string;
   cache_read?: string;
@@ -194,13 +197,39 @@ export function buildMarketplaceDisplayRates(
   const imgRate = rates.images ?? firstMatrix?.rates.images;
   const vidSecRate = rates.video_seconds ?? firstMatrix?.rates.video_seconds;
   const audSecRate = rates.audio_seconds ?? firstMatrix?.rates.audio_seconds;
+  const isFormula = Boolean(spec.formula);
   const out: MarketplaceDisplayRates = {
     currency: resolvedCurrency,
     source_currency: selected.currency,
     fx_applied: resolvedCurrency !== selected.currency,
     operation: selected.operation,
     basis: selected.basis,
+    pricing_mode: isFormula ? "FORMULA" : "STANDARD",
   };
+  if (isFormula && spec.formula) {
+    const summary = spec.formula.display_summary;
+    const convertSummaryAmount = (raw: string | undefined): string | undefined => {
+      if (!raw) return undefined;
+      if (!fxAtomRate) return raw;
+      try {
+        const unitRational = perUnitRateToAtomRational(raw, selected.currency, decimalsMap);
+        return atomRationalToDisplayRateString(unitRational, {
+          currency: resolvedCurrency,
+          perMillion: false,
+          decimalsMap,
+          fxAtomRate,
+        });
+      } catch {
+        return raw;
+      }
+    };
+    const formulaInput = convertSummaryAmount(summary?.prompt);
+    const formulaOutput = convertSummaryAmount(summary?.completion);
+    if (summary?.unit_label) out.unit_label = summary.unit_label;
+    if (formulaInput !== undefined) out.input = formulaInput;
+    if (formulaOutput !== undefined) out.output = formulaOutput;
+    return out;
+  }
   const input = fmt(rates.input_tokens, true);
   const output = fmt(rates.output_tokens, true);
   const cacheRead = fmt(rates.cached_input_tokens, true);

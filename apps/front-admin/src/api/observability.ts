@@ -154,6 +154,8 @@ export type AdminApiKey = {
   organization_name: string | null
   organization_slug: string | null
   organization_currency?: string | null
+  organization_kind?: 'PERSONAL' | 'TEAM' | null
+  organization_is_internal?: boolean
   created_by_user_id: string | null
   member_user_id: string | null
   name: string
@@ -314,6 +316,7 @@ export const observabilityApi = {
     ),
   listApiKeys: (query?: {
     organization_id?: string
+    include_internal?: 'true' | 'false'
     q?: string
     enabled?: 'true' | 'false'
     limit?: number

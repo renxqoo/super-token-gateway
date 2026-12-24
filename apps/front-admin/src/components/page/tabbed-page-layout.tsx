@@ -42,18 +42,26 @@ export function TabbedPageLayout({
         onValueChange={(next) => {
           void navigate({
             to: '.',
-            search: (next === defaultTab ? {} : { tab: next }) as never,
+            search: ((prev: Record<string, unknown>) => {
+              const updated = { ...prev }
+              if (next === defaultTab) {
+                delete updated.tab
+              } else {
+                updated.tab = next
+              }
+              return updated
+            }) as never,
           })
         }}
         className='gap-5'
       >
-        <TabsList aria-label={ariaLabel ?? title} className='flex-wrap'>
+        <TabsList
+          variant='underline'
+          aria-label={ariaLabel ?? title}
+          className='no-scrollbar overflow-x-auto'
+        >
           {tabs.map((item) => (
-            <TabsTrigger
-              key={item.value}
-              value={item.value}
-              className='gap-1.5'
-            >
+            <TabsTrigger key={item.value} value={item.value}>
               <span>{item.label}</span>
               {item.badge}
             </TabsTrigger>

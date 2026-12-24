@@ -241,18 +241,35 @@ describe('Overview, Commercial Operations, Wallet Adjust/Grant & Audit Logs', ()
     await expect.element(screen.getByText('$50.00').first()).toBeVisible()
     await userEvent.click(screen.getByRole('button', { name: '退款 / 拒付' }))
     await userEvent.fill(screen.getByLabelText('原因说明'), '客户要求全额退款')
+    await expect
+      .element(screen.getByRole('button', { name: '确认执行' }))
+      .toBeDisabled()
+    await userEvent.click(
+      screen.getByRole('checkbox', {
+        name: '确认按比例追回余额/赠金/返佣并提交不可逆退款流水。',
+      })
+    )
     await userEvent.click(screen.getByRole('button', { name: '确认执行' }))
 
     await expect
       .element(screen.getByText(/订单退款已完成（新状态：REFUNDED）/))
       .toBeVisible()
 
+    await userEvent.click(screen.getByRole('button', { name: '单笔调用冲正' }))
     await userEvent.fill(
       screen.getByLabelText('调用账单 ID（charge_id UUID）'),
       chargeId
     )
     await userEvent.fill(screen.getByLabelText('退款金额（USD）'), '1.5')
     await userEvent.fill(screen.getByLabelText('退款原因'), '上游超时补偿')
+    await expect
+      .element(screen.getByRole('button', { name: '执行单笔调用退款' }))
+      .toBeDisabled()
+    await userEvent.click(
+      screen.getByRole('checkbox', {
+        name: '确认执行单笔调用冲正并写入不可篡改账本，该操作不可逆。',
+      })
+    )
     await userEvent.click(
       screen.getByRole('button', { name: '执行单笔调用退款' })
     )
@@ -336,6 +353,14 @@ describe('Overview, Commercial Operations, Wallet Adjust/Grant & Audit Logs', ()
 
     await userEvent.click(screen.getByRole('button', { name: '退款 / 拒付' }))
     await userEvent.fill(screen.getByLabelText('原因说明'), '重试测试退款')
+    await expect
+      .element(screen.getByRole('button', { name: '确认执行' }))
+      .toBeDisabled()
+    await userEvent.click(
+      screen.getByRole('checkbox', {
+        name: '确认按比例追回余额/赠金/返佣并提交不可逆退款流水。',
+      })
+    )
     await userEvent.click(screen.getByRole('button', { name: '确认执行' }))
     await expect.element(screen.getByText('Temporary PSP error')).toBeVisible()
 
@@ -353,6 +378,14 @@ describe('Overview, Commercial Operations, Wallet Adjust/Grant & Audit Logs', ()
 
     await userEvent.click(screen.getByRole('button', { name: '退款 / 拒付' }))
     await userEvent.fill(screen.getByLabelText('原因说明'), '新对话框退款')
+    await expect
+      .element(screen.getByRole('button', { name: '确认执行' }))
+      .toBeDisabled()
+    await userEvent.click(
+      screen.getByRole('checkbox', {
+        name: '确认按比例追回余额/赠金/返佣并提交不可逆退款流水。',
+      })
+    )
     await userEvent.click(screen.getByRole('button', { name: '确认执行' }))
 
     const reqs = adminServer.requestsTo(`POST /orders/${orderId}/refund`)
@@ -448,16 +481,31 @@ describe('Overview, Commercial Operations, Wallet Adjust/Grant & Audit Logs', ()
     const { screen } = await renderApp('/orgs')
 
     await expect.element(screen.getByText('Acme AI Team')).toBeVisible()
-    await expect
-      .element(screen.getByText('欠费冻结（frozen_debt）'))
-      .toBeVisible()
+    await expect.element(screen.getByText('欠费冻结').first()).toBeVisible()
 
     await userEvent.click(screen.getByRole('button', { name: '调账' }))
+    await expect
+      .element(
+        screen.getByRole('heading', { name: '钱包现金调账 · Acme AI Team' })
+      )
+      .toBeVisible()
+    expect(screen.getByText('操作类型').query()).toBeNull()
+    expect(
+      screen.getByRole('button', { name: '发放赠金 Grant' }).query()
+    ).toBeNull()
     await userEvent.fill(
       screen.getByLabelText('现金变动额（pts，支持负值）'),
       '100'
     )
     await userEvent.fill(screen.getByLabelText('调账原因'), '线下打款核销欠费')
+    await expect
+      .element(screen.getByRole('button', { name: '确认调账' }))
+      .toBeDisabled()
+    await userEvent.click(
+      screen.getByRole('checkbox', {
+        name: '确认向 Acme AI Team 写入不可撤销的现金账本调账流水。',
+      })
+    )
     await userEvent.click(screen.getByRole('button', { name: '确认调账' }))
 
     const adjustReqs = adminServer.requestsTo(
@@ -470,6 +518,13 @@ describe('Overview, Commercial Operations, Wallet Adjust/Grant & Audit Logs', ()
     })
 
     await userEvent.click(screen.getByRole('button', { name: '赠金' }))
+    await expect
+      .element(screen.getByRole('heading', { name: '发放赠金 · Acme AI Team' }))
+      .toBeVisible()
+    expect(screen.getByText('操作类型').query()).toBeNull()
+    expect(
+      screen.getByRole('button', { name: '现金调账 Adjust' }).query()
+    ).toBeNull()
     await userEvent.fill(screen.getByLabelText('赠金额度（pts）'), '50')
     await userEvent.fill(screen.getByLabelText('发放原因'), '大客户试点赠送')
     await userEvent.click(screen.getByRole('button', { name: '确认发放' }))

@@ -46,6 +46,7 @@ import { ErrorAlert } from '@/components/display/error-alert'
 import { StatusBadge } from '@/components/display/status-badge'
 import { SectionCard } from '@/components/page/section-card'
 import { DataGrid } from '@/components/resource-table'
+import { type BillingTab } from './billing-page'
 
 const fallbackProviders: PaymentProvider[] = [
   'stripe',
@@ -66,9 +67,14 @@ function presetAmountsFor(
 type TopUpPanelProps = {
   orgId: string
   canManageBilling: boolean
+  onSwitchTab?: (tab: BillingTab) => void
 }
 
-export function TopUpPanel({ orgId, canManageBilling }: TopUpPanelProps) {
+export function TopUpPanel({
+  orgId,
+  canManageBilling,
+  onSwitchTab,
+}: TopUpPanelProps) {
   const queryClient = useQueryClient()
   const { fiatPaymentCurrencies, byCode } = useCurrencies()
   const [provider, setProvider] = useState<PaymentProvider>('stripe')
@@ -318,9 +324,21 @@ export function TopUpPanel({ orgId, canManageBilling }: TopUpPanelProps) {
         ) : providersQuery.isSuccess && availableProviders.length === 0 ? (
           <Alert data-testid='no-payment-providers-alert'>
             <AlertTitle>平台暂未配置在线支付通道</AlertTitle>
-            <AlertDescription>
-              当前环境未启用
-              Stripe、支付宝、微信支付或易支付渠道。请通过「兑换码」充值或联系平台管理员为您人工入账。
+            <AlertDescription className='mt-1.5 flex flex-wrap items-center justify-between gap-3'>
+              <span>
+                当前环境未启用
+                Stripe、支付宝、微信支付或易支付渠道。请通过「兑换码」充值或联系平台管理员为您人工入账。
+              </span>
+              {onSwitchTab && (
+                <Button
+                  type='button'
+                  size='sm'
+                  variant='outline'
+                  onClick={() => onSwitchTab('redeem')}
+                >
+                  前往兑换码充值
+                </Button>
+              )}
             </AlertDescription>
           </Alert>
         ) : (

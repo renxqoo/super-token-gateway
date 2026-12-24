@@ -27,6 +27,8 @@ export type MarketplaceDisplayRates = {
   fx_applied: boolean
   operation: string
   basis: PricingBasis
+  pricing_mode?: 'STANDARD' | 'FORMULA'
+  unit_label?: string
   input?: string
   output?: string
   cache_read?: string

@@ -313,7 +313,7 @@ describe('Channel Health, Channel Test/Balance & Model Onboarding', () => {
     await expect.element(screen.getByText('deepseek-flash')).toBeVisible()
     await expect.element(screen.getByText('DeepSeek CN').first()).toBeVisible()
     await expect.element(screen.getByText('已熔断')).toBeVisible()
-    await expect.element(screen.getByText('触发熔断')).toBeVisible()
+    await expect.element(screen.getByText('触发熔断')).not.toBeInTheDocument()
     await expect
       .element(screen.getByRole('button', { name: 'DeepSeek 1' }))
       .toBeVisible()
@@ -328,7 +328,7 @@ describe('Channel Health, Channel Test/Balance & Model Onboarding', () => {
     await expect.element(screen.getByText('上游限流 (429)')).toBeVisible()
     await expect.element(screen.getByText('上游服务异常 (5xx)')).toBeVisible()
 
-    await userEvent.click(screen.getByRole('button', { name: '检查连通性' }))
+    await userEvent.click(screen.getByRole('button', { name: '测活' }))
     expect(
       adminServer.requestsTo(`POST /channels/${channelId}/test`)
     ).toHaveLength(1)
@@ -339,8 +339,7 @@ describe('Channel Health, Channel Test/Balance & Model Onboarding', () => {
 
     await userEvent.keyboard('{Escape}')
 
-    await userEvent.click(screen.getByRole('button', { name: '表格' }))
-    await expect.element(screen.getByText('渠道实时健康矩阵')).toBeVisible()
+    await userEvent.click(screen.getByRole('tab', { name: /实时健康矩阵/ }))
     await expect.element(screen.getByText('熔断中')).toBeVisible()
 
     await userEvent.click(screen.getByRole('button', { name: '解除熔断' }))
@@ -378,6 +377,9 @@ describe('Channel Health, Channel Test/Balance & Model Onboarding', () => {
     expect(
       adminServer.requestsTo(`DELETE /channels/${channelId}/runtime-override`)
     ).toHaveLength(1)
+
+    await userEvent.click(screen.getByRole('tab', { name: /健康与探测事件/ }))
+    await expect.element(screen.getByText('触发熔断')).toBeVisible()
   })
 
   it('runs channel test (OK & SSRF error) and upstream balance refresh from /channels', async () => {
@@ -465,12 +467,12 @@ describe('Channel Health, Channel Test/Balance & Model Onboarding', () => {
     const { screen } = await renderApp('/channels')
 
     await expect.element(screen.getByText('DeepSeek Prod')).toBeVisible()
-    await userEvent.click(screen.getByRole('button', { name: '一键测试' }))
+    await userEvent.click(screen.getByRole('button', { name: '测活' }))
     await expect
       .element(screen.getByText(/测活通过 · HTTP 200 · 145ms · 14 模型/))
       .toBeVisible()
 
-    await userEvent.click(screen.getByRole('button', { name: '一键测试' }))
+    await userEvent.click(screen.getByRole('button', { name: '测活' }))
     await expect.element(screen.getByText(/SSRF 安全策略拦截/)).toBeVisible()
 
     await userEvent.click(
@@ -570,5 +572,195 @@ describe('Channel Health, Channel Test/Balance & Model Onboarding', () => {
     expect(
       adminServer.requestsTo('POST /models/onboarding/apply')
     ).toHaveLength(1)
+  })
+
+  it('symptom: P1-9 distinguishes 无样本待命 standby channels from 有样本健康 verified healthy channels in summary, cards, and matrix', async () => {
+    const sampledChannelId = '11111111-1111-4111-8111-111111111201'
+    const standbyChannelId = '11111111-1111-4111-8111-111111111202'
+
+    adminServer.on('GET /channels/health/summary', () => ({
+      body: {
+        window: '1h',
+        generated_at_ms: 1797926400000,
+        summary_counts: {
+          healthy: 2,
+          degraded: 0,
+          open: 0,
+          draining: 0,
+          deweighted: 0,
+          disabled: 0,
+          auto_disabled: 0,
+        },
+        overall: {
+          total_channels: 2,
+          total_routes: 2,
+          sampled_routes: 1,
+          attempts_total: 42,
+          complete_deliveries: 42,
+          channel_failures_total: 0,
+          rate_limited_429: 0,
+          failover_out_total: 0,
+          complete_rate: 1,
+          subsidy_loss_by_currency: {},
+        },
+        routes: [
+          {
+            route_id: '33333333-3333-4333-8333-333333333201',
+            model_id: '44444444-4444-4444-8444-444444444201',
+            model: 'gpt-4o-mini',
+            upstream_model: 'gpt-4o-mini',
+            channel_id: sampledChannelId,
+            channel_name: 'OpenAI Live',
+            provider_preset: 'openai',
+            priority: 100,
+            weight: 100,
+            enabled: true,
+            status: 'healthy',
+            runtime_override: null,
+            keys: { total: 1, enabled: 1, healthy: 1, cooled: 0 },
+            upstream_balance_snapshot: null,
+            attempts_total: 42,
+            complete_deliveries: 42,
+            channel_failures_total: 0,
+            rate_limited_429: 0,
+            complete_rate: 1,
+            p50_ttft_ms: 180,
+            p95_ttft_ms: 320,
+            p99_latency_ms: 540,
+            cache_hit_rate: 0.2,
+            failover_out_total: 0,
+            subsidy_loss_by_currency: {},
+            timeline: [],
+          },
+          {
+            route_id: '33333333-3333-4333-8333-333333333202',
+            model_id: '44444444-4444-4444-8444-444444444202',
+            model: 'claude-3-7-sonnet',
+            upstream_model: 'claude-3-7-sonnet',
+            channel_id: standbyChannelId,
+            channel_name: 'Anthropic Standby',
+            provider_preset: 'anthropic',
+            priority: 90,
+            weight: 100,
+            enabled: true,
+            status: 'healthy',
+            runtime_override: null,
+            keys: { total: 1, enabled: 1, healthy: 1, cooled: 0 },
+            upstream_balance_snapshot: null,
+            attempts_total: 0,
+            complete_deliveries: 0,
+            channel_failures_total: 0,
+            rate_limited_429: 0,
+            complete_rate: null,
+            p50_ttft_ms: null,
+            p95_ttft_ms: null,
+            p99_latency_ms: null,
+            cache_hit_rate: null,
+            failover_out_total: 0,
+            subsidy_loss_by_currency: {},
+            timeline: [],
+          },
+        ],
+        items: [
+          {
+            channel_id: sampledChannelId,
+            channel_name: 'OpenAI Live',
+            provider_preset: 'openai',
+            enabled: true,
+            status: 'healthy',
+            priority: 100,
+            weight: 100,
+            auto_disabled_reason: null,
+            soft_budget_usd_atoms: null,
+            soft_budget_currency: 'USD',
+            soft_budget_window: null,
+            upstream_balance_snapshot: null,
+            keys: { total: 1, enabled: 1, healthy: 1, cooled: 0 },
+            runtime_override: null,
+            metrics: {
+              request_count: 42,
+              error_count: 0,
+              error_rate: 0,
+              avg_latency_ms: 300,
+              avg_ttft_ms: 180,
+              supplier_cost_usd_atoms: '100000000',
+            },
+            metrics_24h: {
+              request_count: 42,
+              error_count: 0,
+              error_rate: 0,
+              avg_latency_ms: 300,
+              avg_ttft_ms: 180,
+              supplier_cost_usd_atoms: '100000000',
+            },
+            attempts_total: 42,
+            complete_deliveries: 42,
+            channel_failures_total: 0,
+            rate_limited_429: 0,
+            complete_rate: 1,
+            p99_latency_ms: 540,
+            timeline: [],
+            last_event: null,
+          },
+          {
+            channel_id: standbyChannelId,
+            channel_name: 'Anthropic Standby',
+            provider_preset: 'anthropic',
+            enabled: true,
+            status: 'healthy',
+            priority: 90,
+            weight: 100,
+            auto_disabled_reason: null,
+            soft_budget_usd_atoms: null,
+            soft_budget_currency: 'USD',
+            soft_budget_window: null,
+            upstream_balance_snapshot: null,
+            keys: { total: 1, enabled: 1, healthy: 1, cooled: 0 },
+            runtime_override: null,
+            metrics: {
+              request_count: 0,
+              error_count: 0,
+              error_rate: 0,
+              avg_latency_ms: null,
+              avg_ttft_ms: null,
+              supplier_cost_usd_atoms: '0',
+            },
+            metrics_24h: {
+              request_count: 0,
+              error_count: 0,
+              error_rate: 0,
+              avg_latency_ms: null,
+              avg_ttft_ms: null,
+              supplier_cost_usd_atoms: '0',
+            },
+            attempts_total: 0,
+            complete_deliveries: 0,
+            channel_failures_total: 0,
+            rate_limited_429: 0,
+            complete_rate: null,
+            p99_latency_ms: null,
+            timeline: [],
+            last_event: null,
+          },
+        ],
+      },
+    }))
+    adminServer.on('GET /channels/health/events', () => ({
+      body: { items: [], next_cursor: null },
+    }))
+
+    const { screen } = await renderApp('/channel-health')
+
+    await expect.element(screen.getByText('有样本健康').first()).toBeVisible()
+    await expect.element(screen.getByText('无样本待命').first()).toBeVisible()
+    await expect
+      .element(screen.getByText('有样本健康 · P99 540 ms'))
+      .toBeVisible()
+
+    await userEvent.click(screen.getByRole('tab', { name: /实时健康矩阵/ }))
+    const openAiRow = screen.getByRole('row', { name: /OpenAI Live/ })
+    const anthropicRow = screen.getByRole('row', { name: /Anthropic Standby/ })
+    await expect.element(openAiRow.getByText('有样本健康')).toBeVisible()
+    await expect.element(anthropicRow.getByText('无样本待命')).toBeVisible()
   })
 })

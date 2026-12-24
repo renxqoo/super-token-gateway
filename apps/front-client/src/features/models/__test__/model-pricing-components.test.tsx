@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest'
 import { render } from 'vitest-browser-react'
 import { userEvent } from 'vitest/browser'
 import {
+  type MarketplaceModel,
   type MarketplaceModelPricing,
   type PublicRateCardView,
   type PublicTimeWindowModifierView,
@@ -10,6 +11,7 @@ import {
 import { type CurrencyMetadata } from '@/lib/money'
 import { ModelCostEstimate } from '../model-cost-estimate'
 import { ModelPriceMatrix } from '../model-price-matrix'
+import { summarizeModelPricing } from '../model-pricing'
 import {
   deriveCardFxAtomRatio,
   estimateRateCardCost,
@@ -467,6 +469,16 @@ describe('ModelCostEstimate component', () => {
     )
     await expect.element(matrixScreen.getByText('公式计价')).toBeVisible()
     await expect
+      .element(matrixScreen.getByText(/按自定义公式实时计费/))
+      .toBeVisible()
+    await expect
+      .element(matrixScreen.getByText('查看计费公式源码'))
+      .toBeVisible()
+    await expect
+      .element(matrixScreen.getByText(/input_tokens \/ 1e6 \* 3\.5/))
+      .not.toBeVisible()
+    await userEvent.click(matrixScreen.getByText('查看计费公式源码'))
+    await expect
       .element(matrixScreen.getByText(/input_tokens \/ 1e6 \* 3\.5/))
       .toBeVisible()
     await expect.element(matrixScreen.getByText('成本加成公式')).toBeVisible()
@@ -485,5 +497,93 @@ describe('ModelCostEstimate component', () => {
       .element(estScreen.getByTestId('cost-estimate-total'))
       .toHaveTextContent('按实际结算核算')
     await expect.element(estScreen.getByText(/成本加成动态公式/)).toBeVisible()
+  })
+
+  it('symptom: CNY formula card alongside USD standard card never leaks USD rates in summarizeModelPricing', () => {
+    const usdStandardCard: PublicRateCardView = {
+      id: 'card-usd-std',
+      operation: 'chat',
+      currency: 'USD',
+      basis: 'PROVIDER_USAGE',
+      rates: {
+        input_tokens: { numerator: '500', denominator: '1' },
+        output_tokens: { numerator: '2000', denominator: '1' },
+      },
+      ceilings: {},
+      pricing_spec: {},
+      version: 1,
+      effective_from: '2026-12-01T00:00:00.000Z',
+    }
+    const cnyFormulaNoSummary: PublicRateCardView = {
+      id: 'card-cny-formula-bare',
+      operation: '*',
+      currency: 'CNY',
+      basis: 'PROVIDER_USAGE',
+      rates: {},
+      ceilings: {},
+      pricing_spec: {
+        formula: {
+          version: 1,
+          mode: 'expression',
+          expr: 'input_tokens / 1e6 * 3.5 + output_tokens / 1e6 * 14',
+        },
+      },
+      version: 1,
+      effective_from: '2026-12-01T00:00:00.000Z',
+    }
+
+    const bareModel: Pick<MarketplaceModel, 'pricing'> = {
+      pricing: {
+        display_currency: 'CNY',
+        customer_rates: {
+          currency: 'CNY',
+          source_currency: 'CNY',
+          fx_applied: false,
+          operation: '*',
+          basis: 'PROVIDER_USAGE',
+          pricing_mode: 'FORMULA',
+        },
+        rate_cards: [cnyFormulaNoSummary, usdStandardCard],
+        time_window_modifiers: [],
+      },
+    }
+    const bareSummary = summarizeModelPricing(bareModel, 'CNY')
+    expect(bareSummary.isFormula).toBe(true)
+    expect(bareSummary.displayCurrency).toBe('CNY')
+    expect(bareSummary.items).toHaveLength(1)
+    expect(bareSummary.items[0]?.label).toBe('公式计价')
+    expect(bareSummary.items[0]?.value).toBe('按公式实时计费')
+    expect(bareSummary.items.some((item) => item.value.includes('$'))).toBe(
+      false
+    )
+
+    const withSummaryModel: Pick<MarketplaceModel, 'pricing'> = {
+      pricing: {
+        display_currency: 'CNY',
+        customer_rates: {
+          currency: 'CNY',
+          source_currency: 'CNY',
+          fx_applied: false,
+          operation: '*',
+          basis: 'PROVIDER_USAGE',
+          pricing_mode: 'FORMULA',
+          unit_label: '1M',
+          input: '3.5',
+          output: '14',
+        },
+        rate_cards: [cnyFormulaNoSummary, usdStandardCard],
+        time_window_modifiers: [],
+      },
+    }
+    const withSummary = summarizeModelPricing(withSummaryModel, 'CNY')
+    expect(withSummary.isFormula).toBe(true)
+    expect(withSummary.displayCurrency).toBe('CNY')
+    expect(withSummary.items.map((item) => item.value)).toEqual([
+      '¥3.50 / 1M',
+      '¥14.00 / 1M',
+    ])
+    expect(withSummary.items.some((item) => item.value.includes('$'))).toBe(
+      false
+    )
   })
 })

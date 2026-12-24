@@ -1,13 +1,15 @@
 import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { enterpriseApplicationsApi, opsApi } from '@/api'
-import { Eye, Pencil, Plus, ShieldAlert } from 'lucide-react'
+import { Pencil, Plus, Search, ShieldAlert } from 'lucide-react'
 import { toast } from 'sonner'
 import { type KeysetCursor } from '@/api/shared'
 import { useAuthStore, type AdminUser } from '@/stores/auth-store'
 import { describeError } from '@/lib/api-error'
 import { formatDateTime } from '@/lib/datetime'
+import { cn } from '@/lib/utils'
 import { Alert, AlertDescription } from '@/components/ui/alert'
+import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import {
   Dialog,
@@ -29,8 +31,8 @@ import {
 } from '@/components/ui/table'
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { ConfirmDialog } from '@/components/confirm-dialog'
-import { CopyableText } from '@/components/display/copyable-text'
 import { StatusBadge } from '@/components/display/status-badge'
+import { DataTableCard } from '@/components/page/data-table-card'
 import { PageLayout } from '@/components/page/page-layout'
 import { QueryContent } from '@/components/page/query-content'
 import { UserDetailSheet } from './user-detail-sheet'
@@ -61,12 +63,14 @@ function EditUserDialog({
 
   return (
     <Dialog open onOpenChange={(next) => !next && onClose()}>
-      <DialogContent className='sm:max-w-md'>
+      <DialogContent className='sm:max-w-[480px]'>
         <DialogHeader>
           <DialogTitle>
             {user.role === 'SUPER_ADMIN' ? '编辑平台管理员' : '编辑登录账号'}
           </DialogTitle>
-          <DialogDescription>{user.email}</DialogDescription>
+          <DialogDescription className='font-mono-tabular'>
+            {user.email}
+          </DialogDescription>
         </DialogHeader>
         <form
           onSubmit={(event) => {
@@ -91,10 +95,10 @@ function EditUserDialog({
             />
           </div>
           {user.role === 'USER' && (
-            <p className='text-xs text-muted-foreground'>
-              外部登录账号遵循 L2
-              隔离规范，不可直接升级为平台管理员；如需新增运营人员，请在「平台管理员」标签页单独创建。
-            </p>
+            <div className='token-well px-3.5 py-2.5 text-[12px] leading-relaxed text-[var(--text-muted)]'>
+              外部客户账号遵循 L2
+              隔离规范，不可直接升级为平台管理员；如需新增运营人员，请通过「新建平台管理员」单独创建。
+            </div>
           )}
           <DialogFooter>
             <Button type='button' variant='outline' onClick={onClose}>
@@ -138,7 +142,7 @@ function CreatePlatformAdminDialog({ onClose }: { onClose: () => void }) {
 
   return (
     <Dialog open onOpenChange={(next) => !next && onClose()}>
-      <DialogContent className='sm:max-w-md'>
+      <DialogContent className='sm:max-w-[500px]'>
         <DialogHeader>
           <DialogTitle>新建平台管理员</DialogTitle>
           <DialogDescription>
@@ -164,7 +168,7 @@ function CreatePlatformAdminDialog({ onClose }: { onClose: () => void }) {
               id='pa-email'
               type='email'
               value={email}
-              onChange={(e) => setEmail(e.target.value)}
+              onChange={(event) => setEmail(event.target.value)}
               placeholder='ops@company.com'
               required
             />
@@ -174,7 +178,7 @@ function CreatePlatformAdminDialog({ onClose }: { onClose: () => void }) {
             <Input
               id='pa-name'
               value={name}
-              onChange={(e) => setName(e.target.value)}
+              onChange={(event) => setName(event.target.value)}
               placeholder='运营负责人'
               required
             />
@@ -185,7 +189,8 @@ function CreatePlatformAdminDialog({ onClose }: { onClose: () => void }) {
               id='pa-pass'
               type='password'
               value={password}
-              onChange={(e) => setPassword(e.target.value)}
+              onChange={(event) => setPassword(event.target.value)}
+              spellCheck={false}
               required
             />
           </div>
@@ -203,10 +208,12 @@ function CreatePlatformAdminDialog({ onClose }: { onClose: () => void }) {
   )
 }
 
+type RoleFilter = 'ALL' | 'USER' | 'SUPER_ADMIN'
+
 export function UsersPage() {
   const queryClient = useQueryClient()
   const currentUserId = useAuthStore((state) => state.session?.user.id)
-  const [roleTab, setRoleTab] = useState<'USER' | 'SUPER_ADMIN'>('USER')
+  const [roleTab, setRoleTab] = useState<RoleFilter>('USER')
   const [emailQuery, setEmailQuery] = useState('')
   const [cursorStack, setCursorStack] = useState<(KeysetCursor | null)[]>([
     null,
@@ -223,7 +230,7 @@ export function UsersPage() {
     queryFn: () =>
       opsApi.listUsers({
         limit: 100,
-        role: roleTab,
+        ...(roleTab !== 'ALL' ? { role: roleTab } : {}),
         ...(emailQuery.trim() ? { email: emailQuery.trim() } : {}),
         ...(currentCursor
           ? {
@@ -252,180 +259,196 @@ export function UsersPage() {
   return (
     <PageLayout
       title='账号与管理员'
-      description='按 L2 隔离原则分离管理「外部客户登录账号」与「平台管理员」，避免内外部特权混用。'
+      description='按 L2 隔离原则分离管理外部客户账号与平台管理员，支持安全详情核查、代发重置密码邮件与启停管控。'
       actions={
-        roleTab === 'SUPER_ADMIN' ? (
-          <Button onClick={() => setCreatingAdmin(true)}>
-            <Plus className='size-4' /> 新建平台管理员
-          </Button>
-        ) : null
+        <Button onClick={() => setCreatingAdmin(true)}>
+          <Plus className='size-4' aria-hidden='true' />
+          <span>新建平台管理员</span>
+        </Button>
       }
     >
-      <div className='flex flex-wrap items-center justify-between gap-3'>
+      <div className='space-y-4'>
         <Tabs
           value={roleTab}
           onValueChange={(value) => {
-            setRoleTab(value as 'USER' | 'SUPER_ADMIN')
+            setRoleTab(value as RoleFilter)
             setCursorStack([null])
           }}
         >
-          <TabsList className='h-auto flex-wrap'>
-            <TabsTrigger value='USER'>外部登录账号</TabsTrigger>
+          <TabsList variant='underline'>
+            <TabsTrigger value='USER'>外部客户账号</TabsTrigger>
             <TabsTrigger value='SUPER_ADMIN'>平台管理员</TabsTrigger>
+            <TabsTrigger value='ALL'>全部账号</TabsTrigger>
           </TabsList>
         </Tabs>
 
-        <Input
-          value={emailQuery}
-          onChange={(event) => {
-            setEmailQuery(event.target.value)
-            setCursorStack([null])
-          }}
-          placeholder='按邮箱关键词搜索…'
-          className='max-w-xs'
-        />
+        <div className='flex flex-wrap items-center justify-between gap-4'>
+          <div className='relative w-full sm:w-80'>
+            <Search
+              className='pointer-events-none absolute inset-s-3 top-1/2 size-4 -translate-y-1/2 text-[var(--text-muted)]'
+              aria-hidden='true'
+            />
+            <Input
+              value={emailQuery}
+              onChange={(event) => {
+                setEmailQuery(event.target.value)
+                setCursorStack([null])
+              }}
+              placeholder='按邮箱关键词搜索…'
+              aria-label='按邮箱关键词搜索'
+              className='ps-9'
+            />
+          </div>
+          {usersQuery.data?.total !== undefined && (
+            <span className='font-mono-tabular text-[12.5px] font-medium text-[var(--text-secondary)]'>
+              共 {usersQuery.data.total.toLocaleString()} 条
+            </span>
+          )}
+        </div>
       </div>
 
       <QueryContent query={usersQuery}>
         {({ items, next_cursor, total }) => (
-          <div className='space-y-3'>
-            {items.length === 0 ? (
-              <div className='rounded-lg border border-dashed p-8 text-center text-sm text-muted-foreground'>
-                暂无匹配账号。
-              </div>
-            ) : (
-              <div className='overflow-x-auto rounded-md border'>
-                <Table>
-                  <TableHeader>
-                    <TableRow>
-                      <TableHead>账号 / 邮箱</TableHead>
-                      <TableHead>用户 ID</TableHead>
-                      <TableHead>
-                        {roleTab === 'USER' ? '关联客户账户' : '角色'}
-                      </TableHead>
-                      <TableHead>状态</TableHead>
-                      <TableHead>创建时间</TableHead>
-                      <TableHead className='text-right'>操作</TableHead>
-                    </TableRow>
-                  </TableHeader>
-                  <TableBody>
-                    {items.map((user) => {
-                      const isSelf = user.id === currentUserId
-                      return (
-                        <TableRow key={user.id}>
-                          <TableCell>
-                            <div className='font-medium'>
-                              {user.name || '—'}
-                              {isSelf && (
-                                <span className='ms-1.5 text-xs text-muted-foreground'>
-                                  （当前账号）
-                                </span>
-                              )}
-                            </div>
-                            <div className='text-xs text-muted-foreground'>
-                              {user.email}
-                            </div>
-                          </TableCell>
-                          <TableCell>
-                            <CopyableText value={user.id} />
-                          </TableCell>
-                          <TableCell>
-                            {roleTab === 'USER' ? (
-                              <span className='text-xs text-muted-foreground tabular-nums'>
+          <DataTableCard
+            isEmpty={items.length === 0}
+            emptyTitle='暂无匹配账号'
+            emptyDescription='尝试切换账号分组标签或清空邮箱搜索关键词。'
+            total={total}
+            hasPrev={cursorStack.length > 1}
+            hasNext={Boolean(next_cursor)}
+            onPrev={() =>
+              setCursorStack((prev) =>
+                prev.length > 1 ? prev.slice(0, -1) : prev
+              )
+            }
+            onNext={() => {
+              if (next_cursor) {
+                setCursorStack((prev) => [...prev, next_cursor])
+              }
+            }}
+          >
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>用户 / 邮箱</TableHead>
+                  <TableHead>角色</TableHead>
+                  <TableHead>状态</TableHead>
+                  <TableHead>注册时间</TableHead>
+                  <TableHead className='w-px text-right'>操作</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {items.map((user) => {
+                  const isSelf = user.id === currentUserId
+                  const isSelected = inspecting?.id === user.id
+                  return (
+                    <TableRow
+                      key={user.id}
+                      data-state={isSelected ? 'selected' : undefined}
+                      className='h-16'
+                    >
+                      <TableCell>
+                        <div className='flex flex-wrap items-center gap-2'>
+                          <span className='font-semibold text-[var(--text-primary)]'>
+                            {user.name || '—'}
+                          </span>
+                          {isSelf && <Badge variant='success'>当前账号</Badge>}
+                        </div>
+                        <div className='font-mono-tabular mt-0.5 text-[12px] text-[var(--text-muted)]'>
+                          {user.email}
+                        </div>
+                      </TableCell>
+                      <TableCell>
+                        <div className='flex flex-col items-start gap-1'>
+                          <Badge
+                            variant={
+                              user.role === 'SUPER_ADMIN'
+                                ? 'brand'
+                                : 'secondary'
+                            }
+                            className='font-mono-tabular'
+                          >
+                            {user.role}
+                          </Badge>
+                          {user.role === 'USER' &&
+                            (user.owned_org_count !== undefined ||
+                              user.member_org_count !== undefined) && (
+                              <span className='font-mono-tabular text-[11.5px] text-[var(--text-muted)]'>
                                 拥有 {user.owned_org_count ?? 0} · 所属{' '}
                                 {user.member_org_count ?? 0}
                               </span>
-                            ) : (
-                              <StatusBadge
-                                domain='userRole'
-                                value={user.role}
-                              />
                             )}
-                          </TableCell>
-                          <TableCell>
-                            <StatusBadge
-                              domain='disabled'
-                              value={user.disabled}
-                            />
-                          </TableCell>
-                          <TableCell className='text-xs text-muted-foreground'>
-                            {formatDateTime(user.created_at)}
-                          </TableCell>
-                          <TableCell className='text-right'>
-                            <div className='inline-flex items-center gap-1'>
-                              <Button
-                                type='button'
-                                size='sm'
-                                variant='outline'
-                                onClick={() => setInspecting(user)}
-                              >
-                                <Eye className='size-3.5' /> 详情
-                              </Button>
-                              <Button
-                                type='button'
-                                size='icon'
-                                variant='ghost'
-                                aria-label={`编辑用户 ${user.email}`}
-                                onClick={() => setEditing(user)}
-                              >
-                                <Pencil className='size-4' />
-                              </Button>
-                              <Button
-                                type='button'
-                                size='sm'
-                                variant={
-                                  user.disabled ? 'outline' : 'destructive'
-                                }
-                                disabled={isSelf}
-                                onClick={() => setToggling(user)}
-                              >
-                                <ShieldAlert className='size-3.5' />
-                                {user.disabled ? '启用' : '停用'}
-                              </Button>
-                            </div>
-                          </TableCell>
-                        </TableRow>
-                      )
-                    })}
-                  </TableBody>
-                </Table>
-              </div>
-            )}
-
-            <div className='flex items-center justify-between'>
-              <Button
-                type='button'
-                size='sm'
-                variant='outline'
-                disabled={cursorStack.length <= 1}
-                onClick={() =>
-                  setCursorStack((prev) =>
-                    prev.length > 1 ? prev.slice(0, -1) : prev
+                        </div>
+                      </TableCell>
+                      <TableCell>
+                        <StatusBadge
+                          domain='disabled'
+                          value={user.disabled}
+                          dot
+                        />
+                      </TableCell>
+                      <TableCell className='font-mono-tabular text-[12.5px] whitespace-nowrap text-[var(--text-secondary)]'>
+                        {formatDateTime(user.created_at)}
+                      </TableCell>
+                      <TableCell className='w-px text-right whitespace-nowrap'>
+                        <div className='inline-flex items-center justify-end gap-1.5'>
+                          <Button
+                            type='button'
+                            size='sm'
+                            variant={isSelected ? 'soft' : 'ghost'}
+                            onClick={() => setInspecting(user)}
+                          >
+                            详情
+                          </Button>
+                          <Button
+                            type='button'
+                            size='sm'
+                            variant='ghost'
+                            aria-label={`编辑用户 ${user.email}`}
+                            onClick={() => setEditing(user)}
+                          >
+                            <Pencil className='size-3.5' aria-hidden='true' />
+                            <span>编辑</span>
+                          </Button>
+                          {isSelf ? (
+                            <Button
+                              type='button'
+                              size='sm'
+                              variant='secondary'
+                              disabled
+                              aria-label='当前登录账号不可停用'
+                              title='当前登录账号不可停用'
+                              className='cursor-not-allowed text-[var(--text-muted)]'
+                            >
+                              不可停用
+                            </Button>
+                          ) : (
+                            <Button
+                              type='button'
+                              size='sm'
+                              variant='ghost'
+                              onClick={() => setToggling(user)}
+                              className={cn(
+                                user.disabled
+                                  ? 'hover-success-bg text-[var(--status-success)] hover:text-[var(--status-success)]'
+                                  : 'hover-danger-bg text-[var(--status-danger)] hover:text-[var(--status-danger)]'
+                              )}
+                            >
+                              <ShieldAlert
+                                className='size-3.5'
+                                aria-hidden='true'
+                              />
+                              <span>{user.disabled ? '启用' : '停用'}</span>
+                            </Button>
+                          )}
+                        </div>
+                      </TableCell>
+                    </TableRow>
                   )
-                }
-              >
-                上一页
-              </Button>
-              {total !== undefined && (
-                <span className='text-xs text-muted-foreground tabular-nums'>
-                  共 {total} 条
-                </span>
-              )}
-              <Button
-                type='button'
-                size='sm'
-                variant='outline'
-                disabled={!next_cursor}
-                onClick={() => {
-                  if (next_cursor) {
-                    setCursorStack((prev) => [...prev, next_cursor])
-                  }
-                }}
-              >
-                下一页
-              </Button>
-            </div>
-          </div>
+                })}
+              </TableBody>
+            </Table>
+          </DataTableCard>
         )}
       </QueryContent>
 

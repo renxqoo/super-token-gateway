@@ -1,5 +1,6 @@
 import { Link, useLocation } from '@tanstack/react-router'
 import { ChevronRight } from 'lucide-react'
+import { cn } from '@/lib/utils'
 import {
   Collapsible,
   CollapsibleContent,
@@ -25,29 +26,54 @@ import {
   DropdownMenuTrigger,
 } from '../ui/dropdown-menu'
 import {
+  type NavBadgeKey,
+  type NavBadgeTone,
   type NavCollapsible,
+  type NavGroup as NavGroupProps,
   type NavItem,
   type NavLink,
-  type NavGroup as NavGroupProps,
 } from './types'
 
-export function NavGroup({ title, items }: NavGroupProps) {
+export type NavBadgeCounts = Partial<Record<NavBadgeKey, number>>
+
+const BADGE_TONE_CLASSES: Record<NavBadgeTone, string> = {
+  danger: 'bg-[var(--status-danger-bg)] text-[var(--status-danger)]',
+  warning: 'bg-[var(--status-warning-bg)] text-[var(--status-warning)]',
+  brand: 'bg-[var(--brand-soft)] text-[var(--brand-on-soft)]',
+}
+
+export function NavGroup({
+  title,
+  items,
+  badgeCounts,
+}: NavGroupProps & { badgeCounts?: NavBadgeCounts }) {
   const { state, isMobile } = useSidebar()
   const href = useLocation({ select: (location) => location.href })
   return (
-    <SidebarGroup>
-      <SidebarGroupLabel>{title}</SidebarGroupLabel>
-      <SidebarMenu>
+    <SidebarGroup className='px-2.5 py-0.5 group-data-[collapsible=icon]:items-center group-data-[collapsible=icon]:px-0'>
+      <SidebarGroupLabel className='mb-0.5 h-[18px] px-2.5 text-[10.5px] font-semibold tracking-wider text-[var(--text-muted)] uppercase group-data-[collapsible=icon]:hidden'>
+        {title}
+      </SidebarGroupLabel>
+      <SidebarMenu className='gap-[1px] group-data-[collapsible=icon]:items-center'>
         {items.map((item) => {
           const key = `${item.title}-${item.url}`
 
-          if (!item.items)
-            return <SidebarMenuLink key={key} item={item} href={href} />
+          if (!item.items) {
+            return (
+              <SidebarMenuLink
+                key={key}
+                item={item}
+                href={href}
+                badgeCounts={badgeCounts}
+              />
+            )
+          }
 
-          if (state === 'collapsed' && !isMobile)
+          if (state === 'collapsed' && !isMobile) {
             return (
               <SidebarMenuCollapsedDropdown key={key} item={item} href={href} />
             )
+          }
 
           return <SidebarMenuCollapsible key={key} item={item} href={href} />
         })}
@@ -56,18 +82,56 @@ export function NavGroup({ title, items }: NavGroupProps) {
   )
 }
 
-function SidebarMenuLink({ item, href }: { item: NavLink; href: string }) {
+function SidebarMenuLink({
+  item,
+  href,
+  badgeCounts,
+}: {
+  item: NavLink
+  href: string
+  badgeCounts?: NavBadgeCounts
+}) {
   const { setOpenMobile } = useSidebar()
+  const active = checkIsActive(href, item)
+  const badgeCount = item.badgeKey ? (badgeCounts?.[item.badgeKey] ?? 0) : 0
+  const badgeTone = item.badgeTone ?? 'danger'
+
   return (
     <SidebarMenuItem>
       <SidebarMenuButton
         asChild
-        isActive={checkIsActive(href, item)}
+        isActive={active}
         tooltip={item.title}
+        className={cn(
+          'nav-item-rail h-[26px] rounded-lg py-0 ps-3 pe-2.5 text-[12.5px] font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-surface-muted)] hover:text-[var(--text-primary)]',
+          active &&
+            'bg-[var(--bg-sidebar-active)] font-semibold text-[var(--text-sidebar-active)] hover:bg-[var(--bg-sidebar-active)] hover:text-[var(--text-sidebar-active)]'
+        )}
       >
-        <Link to={item.url} onClick={() => setOpenMobile(false)}>
-          {item.icon && <item.icon />}
-          <span>{item.title}</span>
+        <Link
+          to={item.url}
+          onClick={() => setOpenMobile(false)}
+          aria-current={active ? 'page' : undefined}
+        >
+          {item.icon && (
+            <item.icon
+              className={cn(
+                'size-[15px] shrink-0',
+                active ? 'text-[var(--brand-text)]' : 'text-[var(--text-muted)]'
+              )}
+            />
+          )}
+          <span className='flex-1 truncate'>{item.title}</span>
+          {badgeCount > 0 && (
+            <span
+              className={cn(
+                'font-mono-tabular ms-auto rounded-full px-1.5 py-0.5 text-[11px] leading-none font-semibold group-data-[collapsible=icon]:hidden',
+                BADGE_TONE_CLASSES[badgeTone]
+              )}
+            >
+              {badgeCount}
+            </span>
+          )}
         </Link>
       </SidebarMenuButton>
     </SidebarMenuItem>
@@ -145,7 +209,9 @@ function SidebarMenuCollapsedDropdown({
             <DropdownMenuItem key={`${sub.title}-${sub.url}`} asChild>
               <Link
                 to={sub.url}
-                className={`${checkIsActive(href, sub) ? 'bg-secondary' : ''}`}
+                className={
+                  checkIsActive(href, sub) ? 'bg-[var(--brand-soft)]' : ''
+                }
               >
                 {sub.icon && <sub.icon />}
                 <span className='max-w-52 text-wrap'>{sub.title}</span>

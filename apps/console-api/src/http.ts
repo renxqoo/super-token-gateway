@@ -82,6 +82,13 @@ export function errorJson(
   );
 }
 
+function sanitizeValidationMessage(raw: string): string {
+  if (/must match pattern\s*\/.*\//i.test(raw) || /Invalid string:\s*must match/i.test(raw)) {
+    return "Invalid format";
+  }
+  return raw;
+}
+
 export function handleConsoleError(c: Context, error: unknown): Response {
   if (error instanceof RateLimitExceededError) {
     c.header("Retry-After", String(error.retryAfterSec));
@@ -102,9 +109,15 @@ export function handleConsoleError(c: Context, error: unknown): Response {
     return errorJson(c, error.statusCode, error.code.toLowerCase(), error.message);
   }
   if (error instanceof ZodError) {
-    const first = error.issues[0];
-    const path = first?.path.length ? `${first.path.join(".")}: ` : "";
-    return errorJson(c, 400, "validation_error", `${path}${first?.message ?? "Invalid input"}`);
+    const issues = error.issues.slice(0, 5).map((issue) => ({
+      path: issue.path.map(String),
+      message: sanitizeValidationMessage(issue.message),
+    }));
+    const first = issues[0];
+    const path = first && first.path.length > 0 ? `${first.path.join(".")}: ` : "";
+    return errorJson(c, 400, "validation_error", `${path}${first?.message ?? "Invalid input"}`, {
+      issues,
+    });
   }
   const pgCode = extractPgCode(error);
   if (pgCode === "23505") {

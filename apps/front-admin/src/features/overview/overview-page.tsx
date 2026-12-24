@@ -1,36 +1,23 @@
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
 import { opsApi, quickstartApi } from '@/api'
-import {
-  AlertTriangle,
-  Building2,
-  Cable,
-  Coins,
-  FileSearch,
-  HeartPulse,
-  Percent,
-  ReceiptText,
-  Rocket,
-  Route,
-  ScrollText,
-  ShieldAlert,
-  TrendingUp,
-} from 'lucide-react'
-import { currencyDecimalsFor, formatCurrencyAtoms } from '@/lib/money'
+import { AlertTriangle, Calendar, Rocket } from 'lucide-react'
+import { atomsToDecimal, formatCurrencyAtoms } from '@/lib/money'
+import { cn } from '@/lib/utils'
 import { useCurrencies } from '@/hooks/use-currencies'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
-import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
-import { Label } from '@/components/ui/label'
+import { Skeleton } from '@/components/ui/skeleton'
 import { Amount } from '@/components/display/amount'
 import { StatCard } from '@/components/display/stat-card'
 import { PageLayout } from '@/components/page/page-layout'
 import { QueryContent } from '@/components/page/query-content'
-import { SectionCard } from '@/components/page/section-card'
 import { OverviewActionItems } from './overview-action-items'
 import { OverviewAnalyticsPanel } from './overview-analytics-panel'
+import { OverviewComboChart } from './overview-combo-chart'
+import { OverviewCurrencyDonut } from './overview-currency-donut'
 
 function isoDateDaysAgo(days: number): string {
   return new Date(Date.now() - days * 86_400_000).toISOString().slice(0, 10)
@@ -47,14 +34,119 @@ function computeMarginPercent(
   return `${(bps / 100).toFixed(1)}%`
 }
 
+function computeRatioPercent(
+  partAtoms: string,
+  totalAtoms: string
+): string | null {
+  const total = BigInt(totalAtoms)
+  if (total <= 0n) return null
+  const bps = Number((BigInt(partAtoms) * 10_000n) / total)
+  return `${(bps / 100).toFixed(1)}%`
+}
+
+function OverviewSkeleton() {
+  return (
+    <div role='status' aria-label='加载经营概览数据' className='space-y-6'>
+      <section
+        aria-label='核心指标加载骨架'
+        className='grid gap-5 sm:grid-cols-2 xl:grid-cols-4'
+      >
+        {Array.from({ length: 4 }).map((_, index) => (
+          <div
+            key={index}
+            data-slot='overview-kpi-skeleton'
+            className='kpi-card flex flex-col justify-between gap-3 p-5'
+          >
+            <div className='flex items-center justify-between gap-2'>
+              <Skeleton className='h-4 w-28 rounded-md bg-[var(--bg-surface-muted)]' />
+              <Skeleton className='h-5 w-14 rounded-full bg-[var(--bg-surface-subtle)]' />
+            </div>
+            <Skeleton className='h-8 w-36 rounded-md bg-[var(--bg-surface-muted)]' />
+            <div className='flex items-center justify-between gap-2 pt-1'>
+              <Skeleton className='h-3.5 w-32 rounded bg-[var(--bg-surface-subtle)]' />
+              <Skeleton className='h-7 w-20 rounded bg-[var(--bg-surface-subtle)]' />
+            </div>
+          </div>
+        ))}
+      </section>
+
+      <section
+        aria-label='趋势与多币种图表加载骨架'
+        className='grid grid-cols-12 items-stretch gap-5'
+      >
+        <div
+          data-slot='overview-chart-skeleton'
+          className='token-card col-span-12 space-y-4 p-6 xl:col-span-8'
+        >
+          <div className='flex items-center justify-between gap-2'>
+            <div className='space-y-1.5'>
+              <Skeleton className='h-5 w-44 rounded-md bg-[var(--bg-surface-muted)]' />
+              <Skeleton className='h-3.5 w-64 rounded bg-[var(--bg-surface-subtle)]' />
+            </div>
+            <Skeleton className='h-7 w-32 rounded-lg bg-[var(--bg-surface-subtle)]' />
+          </div>
+          <Skeleton className='h-[280px] w-full rounded-xl bg-[var(--bg-surface-subtle)]' />
+        </div>
+
+        <div
+          data-slot='overview-chart-skeleton'
+          className='token-card col-span-12 flex flex-col justify-between gap-4 p-6 xl:col-span-4'
+        >
+          <div className='space-y-1.5'>
+            <Skeleton className='h-5 w-36 rounded-md bg-[var(--bg-surface-muted)]' />
+            <Skeleton className='h-3.5 w-52 rounded bg-[var(--bg-surface-subtle)]' />
+          </div>
+          <div className='my-2 flex items-center justify-center'>
+            <Skeleton className='size-[176px] rounded-full bg-[var(--bg-surface-subtle)]' />
+          </div>
+          <div className='space-y-2.5 border-t border-[var(--border-subtle)] pt-3'>
+            <Skeleton className='h-9 w-full rounded-lg bg-[var(--bg-surface-subtle)]' />
+            <Skeleton className='h-9 w-full rounded-lg bg-[var(--bg-surface-subtle)]' />
+          </div>
+        </div>
+      </section>
+
+      <div className='token-card space-y-3 p-6'>
+        <Skeleton className='h-5 w-48 rounded-md bg-[var(--bg-surface-muted)]' />
+        <Skeleton className='h-10 w-full rounded-lg bg-[var(--bg-surface-subtle)]' />
+        <Skeleton className='h-10 w-full rounded-lg bg-[var(--bg-surface-subtle)]' />
+      </div>
+    </div>
+  )
+}
+
 export function OverviewPage() {
   const { registry } = useCurrencies()
+  const [activeDays, setActiveDays] = useState<number | null>(30)
   const [from, setFrom] = useState(() => isoDateDaysAgo(30))
   const [to, setTo] = useState(() => isoDateDaysAgo(0))
+  const [validRange, setValidRange] = useState(() => ({
+    from: isoDateDaysAgo(30),
+    to: isoDateDaysAgo(0),
+  }))
+
+  const isDateRangeInvalid = Boolean(from && to && from > to)
 
   const overviewQuery = useQuery({
-    queryKey: ['admin-overview', from, to],
-    queryFn: () => opsApi.getOverview({ from, to }),
+    queryKey: ['admin-overview', validRange.from, validRange.to],
+    queryFn: () =>
+      opsApi.getOverview({ from: validRange.from, to: validRange.to }),
+  })
+
+  const timeseriesQuery = useQuery({
+    queryKey: [
+      'admin-analytics-timeseries',
+      validRange.from,
+      validRange.to,
+      'day',
+    ],
+    queryFn: () =>
+      opsApi.getAnalyticsTimeseries({
+        from: validRange.from,
+        to: validRange.to,
+        group_by: 'day',
+      }),
+    retry: false,
   })
 
   const statusQuery = useQuery({
@@ -63,57 +155,151 @@ export function OverviewPage() {
     retry: false,
   })
 
-  function applyWindow(days: number) {
-    setFrom(isoDateDaysAgo(days))
-    setTo(isoDateDaysAgo(0))
+  function updateDateRange(nextFrom: string, nextTo: string) {
+    setActiveDays(null)
+    setFrom(nextFrom)
+    setTo(nextTo)
+    if (nextFrom && nextTo && nextFrom <= nextTo) {
+      setValidRange({ from: nextFrom, to: nextTo })
+    }
   }
+
+  function applyWindow(days: number) {
+    const nextFrom = isoDateDaysAgo(days)
+    const nextTo = isoDateDaysAgo(0)
+    setActiveDays(days)
+    setFrom(nextFrom)
+    setTo(nextTo)
+    setValidRange({ from: nextFrom, to: nextTo })
+  }
+
+  const sparklines = useMemo(() => {
+    const points = timeseriesQuery.data?.timeseries ?? []
+    const currency =
+      timeseriesQuery.data?.reporting_base_currency ??
+      overviewQuery.data?.reporting_summary?.currency ??
+      overviewQuery.data?.reporting_base_currency ??
+      'USD'
+    return {
+      revenue: points.map((p) =>
+        Number(
+          atomsToDecimal(p.net_revenue_reporting_atoms, currency, { registry })
+        )
+      ),
+      cost: points.map((p) =>
+        Number(
+          atomsToDecimal(p.supplier_cost_reporting_atoms, currency, {
+            registry,
+          })
+        )
+      ),
+      margin: points.map((p) =>
+        Number(
+          atomsToDecimal(p.gross_margin_reporting_atoms, currency, { registry })
+        )
+      ),
+      requests: points.map((p) => Number(p.request_count)),
+    }
+  }, [timeseriesQuery.data, overviewQuery.data, registry])
 
   return (
     <PageLayout
-      title='经营概览与渠道健康'
-      description='多币种客户营收、统一基准币种折算毛利核算及多密钥池健康总览。'
+      title='经营概览与数据分析'
+      description='统一基准币种折算营收、毛利趋势、多币种构成与平台供给健康实时洞察。'
       actions={
-        <div className='flex flex-wrap items-end gap-2'>
-          <div className='flex items-center gap-1.5'>
-            <Label htmlFor='ov-from' className='text-xs text-muted-foreground'>
-              起
-            </Label>
+        <div className='flex w-full max-w-full min-w-0 flex-wrap items-center gap-2.5 sm:w-auto'>
+          <div
+            className={cn(
+              'flex min-h-9 w-full max-w-full flex-wrap items-center gap-1.5 rounded-lg border bg-[var(--bg-surface)] px-2.5 py-1 sm:w-auto sm:flex-nowrap sm:py-0',
+              isDateRangeInvalid
+                ? 'border-[var(--status-danger-border)]'
+                : 'border-[var(--border-subtle)]'
+            )}
+          >
+            <Calendar className='size-3.5 shrink-0 text-[var(--text-muted)]' />
             <Input
               id='ov-from'
+              aria-label='开始日期'
+              aria-invalid={isDateRangeInvalid}
               type='date'
+              max={to || undefined}
               value={from}
-              onChange={(event) => setFrom(event.target.value)}
-              className='h-8 w-36'
+              onChange={(event) => updateDateRange(event.target.value, to)}
+              className='font-mono-tabular h-7 min-w-0 flex-1 border-0 bg-transparent px-1 text-[12px] shadow-none focus-visible:ring-0 sm:w-[124px] sm:flex-none'
             />
-          </div>
-          <div className='flex items-center gap-1.5'>
-            <Label htmlFor='ov-to' className='text-xs text-muted-foreground'>
-              止
-            </Label>
+            <span className='shrink-0 text-[12px] text-[var(--text-muted)]'>
+              至
+            </span>
             <Input
               id='ov-to'
+              aria-label='结束日期'
+              aria-invalid={isDateRangeInvalid}
               type='date'
+              min={from || undefined}
               value={to}
-              onChange={(event) => setTo(event.target.value)}
-              className='h-8 w-36'
+              onChange={(event) => updateDateRange(from, event.target.value)}
+              className='font-mono-tabular h-7 min-w-0 flex-1 border-0 bg-transparent px-1 text-[12px] shadow-none focus-visible:ring-0 sm:w-[124px] sm:flex-none'
             />
           </div>
-          {[7, 30, 90].map((days) => (
-            <Button
-              key={days}
-              type='button'
-              size='sm'
-              variant='outline'
-              onClick={() => applyWindow(days)}
-            >
-              近 {days} 天
-            </Button>
-          ))}
+
+          <div
+            role='group'
+            aria-label='时间窗口快捷切换'
+            className='flex h-9 max-w-full items-center gap-0.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)] p-1'
+          >
+            {[7, 30, 90].map((days) => (
+              <button
+                key={days}
+                type='button'
+                onClick={() => applyWindow(days)}
+                className={cn(
+                  'h-full rounded-md px-2.5 text-[12.5px] whitespace-nowrap transition-colors',
+                  activeDays === days
+                    ? 'border border-[var(--border-subtle)] bg-[var(--bg-surface)] font-semibold text-[var(--brand-text)] shadow-xs'
+                    : 'font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                )}
+              >
+                近 {days} 天
+              </button>
+            ))}
+          </div>
         </div>
       }
     >
+      {isDateRangeInvalid && (
+        <Alert variant='destructive'>
+          <AlertTriangle className='size-4' />
+          <AlertTitle>日期区间无效</AlertTitle>
+          <AlertDescription className='flex flex-wrap items-center justify-between gap-2'>
+            <span>
+              开始日期（{from}）不能晚于结束日期（{to}
+              ），当前仍展示最近有效区间（{validRange.from} 至 {validRange.to}
+              ）的数据。
+            </span>
+            <div className='flex flex-wrap items-center gap-2'>
+              <Button
+                type='button'
+                size='sm'
+                variant='outline'
+                onClick={() => updateDateRange(to, from)}
+              >
+                互换起止日期
+              </Button>
+              <Button
+                type='button'
+                size='sm'
+                variant='outline'
+                onClick={() => applyWindow(30)}
+              >
+                恢复近 30 天
+              </Button>
+            </div>
+          </AlertDescription>
+        </Alert>
+      )}
+
       {statusQuery.data && !statusQuery.data.initialized && (
-        <Alert>
+        <Alert variant='info'>
           <Rocket className='size-4' />
           <AlertTitle>尚需完成初始渠道与模型配置</AlertTitle>
           <AlertDescription className='flex flex-wrap items-center justify-between gap-2'>
@@ -127,9 +313,7 @@ export function OverviewPage() {
         </Alert>
       )}
 
-      <OverviewActionItems />
-
-      <QueryContent query={overviewQuery}>
+      <QueryContent query={overviewQuery} fallback={<OverviewSkeleton />}>
         {(data) => {
           const currencyEntries = Object.entries(data.revenue_by_currency)
           let totalRequests = 0n
@@ -163,358 +347,135 @@ export function OverviewPage() {
             reportingNetRevenue,
             reportingGrossMargin
           )
+          const costRatioPct = computeRatioPercent(
+            reportingSupplierCost,
+            reportingNetRevenue
+          )
+          const availabilityPct =
+            totalRequests > 0n
+              ? (
+                  ((Number(totalRequests) - Number(totalErrors)) /
+                    Number(totalRequests)) *
+                  100
+                ).toFixed(2)
+              : null
+          const errorPct =
+            totalRequests > 0n
+              ? ((Number(totalErrors) / Number(totalRequests)) * 100).toFixed(2)
+              : '0.00'
 
           return (
             <div className='space-y-6'>
-              {unconverted.length > 0 && (
-                <Alert variant='destructive'>
-                  <AlertTriangle className='size-4' />
-                  <AlertTitle>
-                    部分币种缺少至 {reportingCurrency} 的有效汇率
-                  </AlertTitle>
-                  <AlertDescription className='text-xs'>
-                    未折算币种：{unconverted.join('、')}
-                    。请前往「币种与汇率」发布对应汇率版本。
-                  </AlertDescription>
-                </Alert>
-              )}
+              <OverviewActionItems unconvertedCurrencies={unconverted} />
 
-              <div className='grid gap-4 sm:grid-cols-2 xl:grid-cols-4'>
+              <section className='grid gap-5 sm:grid-cols-2 xl:grid-cols-4'>
                 <StatCard
-                  label={`折算净营收（${reportingCurrency}）`}
+                  label={`折算净营收 (${reportingCurrency})`}
                   value={
                     <Amount
                       atoms={reportingNetRevenue}
                       currency={reportingCurrency}
                       registry={registry}
+                      className='font-kpi-tabular'
                     />
                   }
-                  hint={`积分换算锚定：${data.usd_summary.points_per_usd} pts / $1`}
+                  badge={reportingCurrency}
+                  badgeTone='brand'
+                  hint={`积分锚定 ${data.usd_summary.points_per_usd} pts/$1`}
+                  sparkline={sparklines.revenue}
+                  sparklineTone='brand'
                 />
+
                 <StatCard
-                  label={`上游供应商成本（${reportingCurrency}）`}
+                  label={`上游供应商成本 (${reportingCurrency})`}
                   value={
                     <Amount
                       atoms={reportingSupplierCost}
                       currency={reportingCurrency}
                       registry={registry}
+                      className='font-kpi-tabular'
                     />
                   }
+                  badge={costRatioPct ? `占比 ${costRatioPct}` : undefined}
+                  badgeTone='neutral'
                   hint={
                     reportingCurrency !== 'USD'
-                      ? `原生 USD 成本：${formatCurrencyAtoms(data.usd_summary.supplier_cost_usd_atoms, 'USD', { registry })}`
+                      ? `原生 USD：${formatCurrencyAtoms(data.usd_summary.supplier_cost_usd_atoms, 'USD', { registry })}`
                       : `统计区间 ${data.from} 至 ${data.to}`
                   }
+                  sparkline={sparklines.cost}
+                  sparklineTone='neutral'
                 />
+
                 <StatCard
-                  label={`综合毛利（${reportingCurrency}）`}
+                  label={`综合毛利 (${reportingCurrency})`}
                   value={
-                    <div className='flex items-center gap-2'>
-                      <Amount
-                        atoms={reportingGrossMargin}
-                        currency={reportingCurrency}
-                        registry={registry}
-                        showSign
-                      />
-                      {marginPct && (
-                        <Badge
-                          variant='secondary'
-                          className='font-mono text-xs'
-                        >
-                          <TrendingUp className='mr-1 size-3' />
-                          {marginPct}
-                        </Badge>
-                      )}
-                    </div>
+                    <Amount
+                      atoms={reportingGrossMargin}
+                      currency={reportingCurrency}
+                      registry={registry}
+                      showSign
+                      className='font-kpi-tabular'
+                    />
+                  }
+                  badge={marginPct ? `毛利率 ${marginPct}` : undefined}
+                  badgeTone={
+                    BigInt(reportingGrossMargin) < 0n ? 'danger' : 'success'
                   }
                   hint={
                     BigInt(reportingSubsidy) > 0n
                       ? `含平台补贴 ${formatCurrencyAtoms(reportingSubsidy, reportingCurrency, { registry })}`
                       : '折算净营收 − 上游成本'
                   }
+                  sparkline={sparklines.margin}
+                  sparklineTone='success'
                 />
+
                 <StatCard
-                  label='总请求 / 异常请求'
-                  value={`${totalRequests.toLocaleString()} / ${totalErrors.toLocaleString()}`}
-                  hint={
-                    totalRequests > 0n
-                      ? `错误率 ${((Number(totalErrors) / Number(totalRequests)) * 100).toFixed(2)}%`
-                      : '暂无请求记录'
+                  label='总请求量 / 可用性'
+                  value={totalRequests.toLocaleString()}
+                  badge={availabilityPct ? `${availabilityPct}%` : '待采样'}
+                  badgeTone={
+                    availabilityPct && Number(availabilityPct) < 98
+                      ? 'warning'
+                      : 'success'
                   }
-                />
-              </div>
-
-              <div className='grid gap-4 lg:grid-cols-2'>
-                {currencyEntries.map(([code, summary]) => {
-                  const meta = registry[code]
-                  const decimals = currencyDecimalsFor(code, registry)
-                  const isVirtual =
-                    meta?.kind === 'VIRTUAL' || code === 'POINTS'
-                  return (
-                    <SectionCard
-                      key={code}
-                      title={`${code} ${meta?.name ? `· ${meta.name}` : '结算营收'}（${decimals} 位精度）`}
-                      description={`请求 ${Number(summary.request_count).toLocaleString()} 次 · 异常 ${Number(summary.error_count).toLocaleString()} 次`}
-                    >
-                      <div className='grid gap-3 sm:grid-cols-3'>
-                        <div className='rounded-md border p-3'>
-                          <p className='text-xs text-muted-foreground'>
-                            {isVirtual ? '毛消耗' : '毛营收'}
-                          </p>
-                          <p className='mt-1 text-base font-semibold'>
-                            {formatCurrencyAtoms(
-                              summary.customer_revenue_atoms,
-                              code,
-                              { registry }
-                            )}
-                          </p>
-                        </div>
-                        <div className='rounded-md border p-3'>
-                          <p className='text-xs text-muted-foreground'>
-                            {isVirtual ? '已退积分' : '已退费用'}
-                          </p>
-                          <p className='mt-1 text-base font-semibold'>
-                            {formatCurrencyAtoms(summary.refunded_atoms, code, {
-                              registry,
-                            })}
-                          </p>
-                        </div>
-                        <div className='rounded-md border p-3'>
-                          <p className='text-xs text-muted-foreground'>
-                            {isVirtual ? '净消耗' : '净营收'}
-                          </p>
-                          <p className='mt-1 text-base font-semibold'>
-                            {formatCurrencyAtoms(
-                              summary.net_revenue_atoms,
-                              code,
-                              { registry }
-                            )}
-                          </p>
-                        </div>
-                      </div>
-                    </SectionCard>
-                  )
-                })}
-              </div>
-
-              <div className='grid gap-4 sm:grid-cols-3'>
-                <StatCard
-                  label='活跃客户 / 外部客户总数'
-                  value={`${data.organizations.active} / ${data.organizations.total}`}
                   hint={
-                    <span className='flex flex-wrap gap-2'>
-                      {data.organizations.team_total !== undefined &&
-                        data.organizations.personal_total !== undefined && (
-                          <span>
-                            组织 {data.organizations.team_total} · 个人{' '}
-                            {data.organizations.personal_total}
-                          </span>
-                        )}
-                      <span>停用 {data.organizations.disabled}</span>
-                      {data.organizations.frozen_debt > 0 && (
-                        <Badge variant='destructive' className='text-[11px]'>
-                          欠费冻结 {data.organizations.frozen_debt}
-                        </Badge>
-                      )}
+                    <span>
+                      异常请求{' '}
+                      <span className='font-mono-tabular font-medium text-[var(--text-secondary)]'>
+                        {totalErrors.toLocaleString()} ({errorPct}%)
+                      </span>
                     </span>
                   }
+                  sparkline={sparklines.requests}
+                  sparklineTone='info'
                 />
-                <StatCard
-                  label='启用渠道 / 全部渠道'
-                  value={`${data.channel_health.channels_enabled} / ${data.channel_health.channels_total}`}
-                  hint={
-                    data.channel_health.channels_auto_disabled > 0 ? (
-                      <Badge variant='destructive' className='text-[11px]'>
-                        自动熔断停用{' '}
-                        {data.channel_health.channels_auto_disabled}
-                      </Badge>
-                    ) : (
-                      '无自动熔断渠道'
-                    )
-                  }
-                />
-                <StatCard
-                  label='健康密钥 / 密钥池总数'
-                  value={`${data.channel_health.keys_healthy} / ${data.channel_health.keys_total}`}
-                  hint={
-                    <span className='flex flex-wrap items-center gap-2'>
-                      {data.channel_health.keys_cooling_down > 0 ? (
-                        <Badge
-                          variant='outline'
-                          className='border-amber-600/30 bg-amber-500/10 text-[11px] text-amber-800 dark:text-amber-300'
-                        >
-                          冷却中 {data.channel_health.keys_cooling_down}
-                        </Badge>
-                      ) : (
-                        <span>无冷却密钥</span>
-                      )}
-                      <span>停用 {data.channel_health.keys_disabled}</span>
-                    </span>
-                  }
-                />
-              </div>
+              </section>
 
-              <OverviewAnalyticsPanel from={from} to={to} />
-
-              <SectionCard
-                title='高频运维入口'
-                description='快速直达核心配置与资金处理模块'
-              >
-                <div className='grid gap-3 sm:grid-cols-2 lg:grid-cols-3'>
-                  <Button
-                    variant='outline'
-                    className='h-auto justify-start gap-3 py-3'
-                    asChild
-                  >
-                    <Link to='/channels'>
-                      <Cable className='size-4 text-primary' />
-                      <div className='text-left'>
-                        <p className='text-sm font-medium'>渠道与多密钥池</p>
-                        <p className='text-xs text-muted-foreground'>
-                          管理预设、一键测试、上游余额与密钥冷却重置
-                        </p>
-                      </div>
-                    </Link>
-                  </Button>
-                  <Button
-                    variant='outline'
-                    className='h-auto justify-start gap-3 py-3'
-                    asChild
-                  >
-                    <Link to='/channel-health'>
-                      <HeartPulse className='size-4 text-primary' />
-                      <div className='text-left'>
-                        <p className='text-sm font-medium'>渠道健康看板</p>
-                        <p className='text-xs text-muted-foreground'>
-                          查看故障事件流、延迟趋势、解除熔断与摘流覆盖
-                        </p>
-                      </div>
-                    </Link>
-                  </Button>
-                  <Button
-                    variant='outline'
-                    className='h-auto justify-start gap-3 py-3'
-                    asChild
-                  >
-                    <Link to='/request-logs'>
-                      <FileSearch className='size-4 text-primary' />
-                      <div className='text-left'>
-                        <p className='text-sm font-medium'>请求日志与账单</p>
-                        <p className='text-xs text-muted-foreground'>
-                          排查故障转移链、导出账单 CSV 与触发单笔退款
-                        </p>
-                      </div>
-                    </Link>
-                  </Button>
-                  <Button
-                    variant='outline'
-                    className='h-auto justify-start gap-3 py-3'
-                    asChild
-                  >
-                    <Link to='/usage-monitor'>
-                      <ShieldAlert className='size-4 text-primary' />
-                      <div className='text-left'>
-                        <p className='text-sm font-medium'>异常用量监控</p>
-                        <p className='text-xs text-muted-foreground'>
-                          处理费用突增、高频报错与高拒绝率巡检告警
-                        </p>
-                      </div>
-                    </Link>
-                  </Button>
-                  <Button
-                    variant='outline'
-                    className='h-auto justify-start gap-3 py-3'
-                    asChild
-                  >
-                    <Link to='/pricing'>
-                      <Percent className='size-4 text-primary' />
-                      <div className='text-left'>
-                        <p className='text-sm font-medium'>定价中心</p>
-                        <p className='text-xs text-muted-foreground'>
-                          全模态价卡、峰谷规则、试算器与社区同步
-                        </p>
-                      </div>
-                    </Link>
-                  </Button>
-                  <Button
-                    variant='outline'
-                    className='h-auto justify-start gap-3 py-3'
-                    asChild
-                  >
-                    <Link to='/currencies'>
-                      <Coins className='size-4 text-primary' />
-                      <div className='text-left'>
-                        <p className='text-sm font-medium'>币种与汇率管理</p>
-                        <p className='text-xs text-muted-foreground'>
-                          动态配置多币种符号、精度与有理数汇率版本
-                        </p>
-                      </div>
-                    </Link>
-                  </Button>
-                  <Button
-                    variant='outline'
-                    className='h-auto justify-start gap-3 py-3'
-                    asChild
-                  >
-                    <Link to='/orders'>
-                      <ReceiptText className='size-4 text-primary' />
-                      <div className='text-left'>
-                        <p className='text-sm font-medium'>
-                          订单退款与费用冲正
-                        </p>
-                        <p className='text-xs text-muted-foreground'>
-                          处理退款、拒付争议与单笔调用退款
-                        </p>
-                      </div>
-                    </Link>
-                  </Button>
-                  <Button
-                    variant='outline'
-                    className='h-auto justify-start gap-3 py-3'
-                    asChild
-                  >
-                    <Link to='/models'>
-                      <Route className='size-4 text-primary' />
-                      <div className='text-left'>
-                        <p className='text-sm font-medium'>模型目录与路由</p>
-                        <p className='text-xs text-muted-foreground'>
-                          维护对外模型与上游渠道权重映射
-                        </p>
-                      </div>
-                    </Link>
-                  </Button>
-                  <Button
-                    variant='outline'
-                    className='h-auto justify-start gap-3 py-3'
-                    asChild
-                  >
-                    <Link to='/orgs'>
-                      <Building2 className='size-4 text-primary' />
-                      <div className='text-left'>
-                        <p className='text-sm font-medium'>组织与钱包调账</p>
-                        <p className='text-xs text-muted-foreground'>
-                          管理组织币种、限流、现金调账与赠金发放
-                        </p>
-                      </div>
-                    </Link>
-                  </Button>
-                  <Button
-                    variant='outline'
-                    className='h-auto justify-start gap-3 py-3'
-                    asChild
-                  >
-                    <Link to='/audit-logs'>
-                      <ScrollText className='size-4 text-primary' />
-                      <div className='text-left'>
-                        <p className='text-sm font-medium'>管理审计日志</p>
-                        <p className='text-xs text-muted-foreground'>
-                          按操作类型、目标与操作人检索完整记录
-                        </p>
-                      </div>
-                    </Link>
-                  </Button>
+              <section className='grid grid-cols-12 items-stretch gap-5'>
+                <div className='col-span-12 xl:col-span-8'>
+                  <OverviewComboChart
+                    timeseries={timeseriesQuery.data?.timeseries ?? []}
+                    reportingCurrency={reportingCurrency}
+                    registry={registry}
+                  />
                 </div>
-              </SectionCard>
+                <div className='col-span-12 xl:col-span-4'>
+                  <OverviewCurrencyDonut
+                    revenueByCurrency={data.revenue_by_currency}
+                    reportingCurrency={reportingCurrency}
+                    reportingTotalAtoms={reportingNetRevenue}
+                    registry={registry}
+                  />
+                </div>
+              </section>
+
+              <OverviewAnalyticsPanel
+                from={validRange.from}
+                to={validRange.to}
+                overview={data}
+              />
             </div>
           )
         }}

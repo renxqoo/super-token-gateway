@@ -10,6 +10,7 @@ import {
   type CurrencyRegistry,
 } from '@/lib/money'
 import { atomRationalToDisplayRate, formatRationalDisplay } from '@/lib/pricing'
+import { cn } from '@/lib/utils'
 import { WILDCARD_MODEL } from './pricing-version-payload'
 
 type RateMarginComparison = {
@@ -336,19 +337,19 @@ export function PricingSimpleMarginPreview({
   if (!preview) return null
 
   const toneClass = preview.isNegative
-    ? 'border-destructive/40 bg-destructive/10 text-destructive'
+    ? 'border-[var(--status-danger-border)] bg-[var(--status-danger-bg)] text-[var(--status-danger)]'
     : preview.isLowMargin
-      ? 'border-amber-500/40 bg-amber-500/10 text-amber-800 dark:text-amber-200'
-      : 'border-emerald-500/30 bg-emerald-500/5 text-emerald-800 dark:text-emerald-200'
+      ? 'border-[var(--status-warning-border)] bg-[var(--status-warning-bg)] text-[var(--status-warning)]'
+      : 'border-[var(--status-success-border)] bg-[var(--status-success-bg)] text-[var(--status-success)]'
 
   return (
     <div
       role='status'
       aria-label='实时参考毛利预览'
-      className={`shrink-0 border-t px-6 py-2.5 text-xs ${toneClass}`}
+      className={cn('shrink-0 border-t px-7 py-2.5 text-[12px]', toneClass)}
     >
       <div className='flex flex-wrap items-center justify-between gap-2'>
-        <div className='flex items-center gap-1.5 font-medium'>
+        <div className='flex items-center gap-1.5 font-semibold'>
           {preview.isNegative ? (
             <AlertTriangle className='size-3.5 shrink-0' />
           ) : (
@@ -364,12 +365,12 @@ export function PricingSimpleMarginPreview({
           </span>
         </div>
         {preview.blendedMarginPct !== null && (
-          <span className='font-mono font-semibold'>
+          <span className='font-mono-tabular font-semibold whitespace-nowrap'>
             4:1 综合毛利 {formatPct(preview.blendedMarginPct)}
           </span>
         )}
       </div>
-      <div className='mt-1 flex flex-wrap items-center gap-x-4 gap-y-0.5 font-mono text-[11px]'>
+      <div className='font-mono-tabular mt-1 flex flex-wrap items-center gap-x-4 gap-y-0.5 text-[11.5px]'>
         {preview.input && (
           <span>
             输入：
@@ -409,7 +410,7 @@ export function PricingSimpleMarginPreview({
           </span>
         )}
         {preview.fxLabel && (
-          <span className='opacity-80'>按生效汇率 {preview.fxLabel} 折算</span>
+          <span className='opacity-85'>按生效汇率 {preview.fxLabel} 折算</span>
         )}
       </div>
     </div>

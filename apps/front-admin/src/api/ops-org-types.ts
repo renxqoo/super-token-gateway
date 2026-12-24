@@ -6,6 +6,7 @@ export type CurrencyRollupSummary = {
   customer_revenue_atoms: string
   refunded_atoms: string
   net_revenue_atoms: string
+  net_revenue_reporting_atoms?: string | null
   supplier_cost_usd_atoms: string
   subsidy_atoms?: string
 }

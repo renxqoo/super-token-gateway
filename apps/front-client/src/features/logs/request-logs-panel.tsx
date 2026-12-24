@@ -10,6 +10,7 @@ import {
   type RequestLogCursor,
 } from '@/api/observability'
 import { formatDateTime } from '@/lib/datetime'
+import { formatOperationLabel } from '@/lib/operations'
 import { cn } from '@/lib/utils'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -150,7 +151,10 @@ function RequestLogDetailSheet({
                       </span>
                     ),
                   },
-                  { label: '操作类型', value: log.operation },
+                  {
+                    label: '操作类型',
+                    value: formatOperationLabel(log.operation),
+                  },
                   {
                     label: 'HTTP 状态',
                     value: (
@@ -397,7 +401,15 @@ export function RequestLogsPanel({ orgId }: { orgId: string }) {
         </span>
       ),
     },
-    { accessorKey: 'operation', header: '操作' },
+    {
+      accessorKey: 'operation',
+      header: '操作',
+      cell: ({ row }) => (
+        <span className='text-xs'>
+          {formatOperationLabel(row.original.operation)}
+        </span>
+      ),
+    },
     {
       accessorKey: 'http_status',
       header: '状态码',
@@ -483,14 +495,14 @@ export function RequestLogsPanel({ orgId }: { orgId: string }) {
           </SelectContent>
         </Select>
         <Select value={operationSelect} onValueChange={setOperationSelect}>
-          <SelectTrigger className='w-36' aria-label='按操作筛选'>
+          <SelectTrigger className='w-52' aria-label='按操作筛选'>
             <SelectValue placeholder='全部操作' />
           </SelectTrigger>
           <SelectContent>
             <SelectItem value='ALL'>全部操作</SelectItem>
             {operations.map((op) => (
               <SelectItem key={op} value={op}>
-                {op}
+                {formatOperationLabel(op)}
               </SelectItem>
             ))}
           </SelectContent>

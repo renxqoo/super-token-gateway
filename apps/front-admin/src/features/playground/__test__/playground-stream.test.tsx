@@ -36,8 +36,10 @@ it('symptom: enabling Gemini streaming sends a non-streaming request', async () 
     })
   try {
     const { screen } = await renderApp('/playground')
-    await userEvent.click(screen.getByRole('combobox', { name: '入口协议' }))
-    await userEvent.click(screen.getByRole('option', { name: /Google Gemini/ }))
+    expect(
+      screen.getByRole('combobox', { name: '入口协议' }).query()
+    ).toBeNull()
+    await userEvent.click(screen.getByRole('button', { name: /Google Gemini/ }))
     await userEvent.fill(screen.getByLabelText(/模型名称/), 'gemini-fixture')
     await userEvent.fill(
       screen.getByLabelText('推理 API Key'),
@@ -243,6 +245,60 @@ it('symptom: generated cURL snippet points to resolved Gateway origin rather tha
       configurable: true,
       value: originalClipboard,
     })
+    useAuthStore.getState().clear()
+  }
+})
+
+it('auto-selects first catalog model in a single Select, toggles custom model input, and renders quick navigation links', async () => {
+  adminServer.reset()
+  useAuthStore.getState().setSession(testSession)
+  adminServer.on('GET /models', () => ({
+    body: {
+      items: [
+        {
+          id: '44000000-0000-4000-8000-000000000001',
+          public_id: 'openai/gpt-4o-mini',
+          display_name: 'GPT-4o Mini',
+          provider_family: 'openai',
+          capabilities: ['text'],
+          context_window: 128000,
+          max_output_tokens: 16384,
+          enabled: true,
+          created_at: '2026-12-20T00:00:00.000Z',
+        },
+        {
+          id: '44000000-0000-4000-8000-000000000002',
+          public_id: 'anthropic/claude-3-7-sonnet',
+          display_name: 'Claude 3.7 Sonnet',
+          provider_family: 'anthropic',
+          capabilities: ['text'],
+          context_window: 200000,
+          max_output_tokens: 8192,
+          enabled: true,
+          created_at: '2026-12-20T00:00:00.000Z',
+        },
+      ],
+    },
+  }))
+
+  try {
+    const { screen } = await renderApp('/playground')
+
+    await expect
+      .element(screen.getByRole('combobox', { name: '模型名称' }))
+      .toHaveTextContent('openai/gpt-4o-mini')
+    await expect
+      .element(screen.getByRole('link', { name: '前往全局 API Key' }))
+      .toBeVisible()
+    await expect
+      .element(screen.getByRole('link', { name: '60秒快速向导' }))
+      .toBeVisible()
+
+    await userEvent.click(screen.getByLabelText('自定义模型 ID'))
+    await expect
+      .element(screen.getByLabelText(/模型名称/))
+      .toHaveValue('openai/gpt-4o-mini')
+  } finally {
     useAuthStore.getState().clear()
   }
 })

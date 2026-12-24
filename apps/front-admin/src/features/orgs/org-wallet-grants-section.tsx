@@ -79,23 +79,27 @@ export function OrgWalletGrantsSection({ org }: { org: AdminOrg }) {
   })
 
   return (
-    <div className='space-y-2'>
-      <h4 className='text-sm font-medium'>赠金批次（wallet_grants）</h4>
+    <div className='space-y-2.5'>
+      <h4 className='text-[13.5px] font-semibold text-[var(--text-primary)]'>
+        赠金批次
+      </h4>
       <QueryContent query={grantsQuery}>
         {({ items }) =>
           items.length === 0 ? (
-            <p className='rounded-md border border-dashed p-3 text-xs text-muted-foreground'>
-              该组织暂无赠金发放批次。
+            <p className='rounded-xl border border-dashed border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)] p-4 text-[12px] text-[var(--text-muted)]'>
+              {org.kind === 'TEAM'
+                ? '该组织暂无赠金发放批次。'
+                : '该个人账户暂无赠金发放批次。'}
             </p>
           ) : (
-            <div className='overflow-x-auto rounded-md border'>
+            <div className='token-card overflow-hidden'>
               <Table>
                 <TableHeader>
                   <TableRow>
                     <TableHead>来源</TableHead>
                     <TableHead>剩余 / 初始</TableHead>
                     <TableHead>过期时间</TableHead>
-                    <TableHead className='text-right'>操作</TableHead>
+                    <TableHead className='w-px text-right'>操作</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
@@ -105,40 +109,42 @@ export function OrgWalletGrantsSection({ org }: { org: AdminOrg }) {
                       grant.expired_at === null
                     return (
                       <TableRow key={grant.id}>
-                        <TableCell className='text-xs'>
+                        <TableCell>
                           <Badge
-                            variant='outline'
-                            className='font-mono text-[11px]'
+                            variant='secondary'
+                            className='font-mono-tabular text-[11px]'
                           >
                             {grant.source}
                           </Badge>
                         </TableCell>
-                        <TableCell className='font-mono text-xs'>
+                        <TableCell className='font-mono-tabular text-[12px] whitespace-nowrap'>
                           <Amount
                             atoms={grant.remaining_atoms}
                             currency={grant.currency}
                             registry={registry}
+                            className='font-semibold text-[var(--text-primary)]'
                           />{' '}
-                          /{' '}
+                          <span className='text-[var(--text-muted)]'>/</span>{' '}
                           <Amount
                             atoms={grant.initial_atoms}
                             currency={grant.currency}
                             registry={registry}
+                            className='text-[var(--text-secondary)]'
                           />
                         </TableCell>
-                        <TableCell className='text-xs text-muted-foreground'>
+                        <TableCell className='font-mono-tabular text-[12px] whitespace-nowrap text-[var(--text-muted)]'>
                           {grant.expired_at
                             ? `已失效 (${formatDateTime(grant.expired_at)})`
                             : grant.expires_at
                               ? formatDateTime(grant.expires_at)
                               : '永不过期'}
                         </TableCell>
-                        <TableCell className='text-right'>
+                        <TableCell className='w-px text-right whitespace-nowrap'>
                           {revocable ? (
                             <Button
                               type='button'
                               size='sm'
-                              variant='destructive'
+                              variant='ghost'
                               onClick={() => {
                                 setRevokeTarget(grant)
                                 setReason('')
@@ -147,11 +153,13 @@ export function OrgWalletGrantsSection({ org }: { org: AdminOrg }) {
                                   createIdempotencyKey('grant_revoke')
                                 )
                               }}
+                              className='hover-danger-bg text-[var(--status-danger)] hover:text-[var(--status-danger)]'
                             >
-                              <Trash2 className='size-3.5' /> 撤销余量
+                              <Trash2 className='size-3.5' aria-hidden='true' />
+                              <span>撤销余量</span>
                             </Button>
                           ) : (
-                            <span className='text-xs text-muted-foreground'>
+                            <span className='text-[12px] text-[var(--text-muted)]'>
                               已耗尽/过期
                             </span>
                           )}
@@ -170,7 +178,7 @@ export function OrgWalletGrantsSection({ org }: { org: AdminOrg }) {
         open={Boolean(revokeTarget)}
         onOpenChange={(next) => !next && setRevokeTarget(null)}
       >
-        <DialogContent className='sm:max-w-md'>
+        <DialogContent className='sm:max-w-[480px]'>
           <DialogHeader>
             <DialogTitle>撤销误发赠金余量</DialogTitle>
             <DialogDescription>
@@ -207,7 +215,7 @@ export function OrgWalletGrantsSection({ org }: { org: AdminOrg }) {
                 id='gr-idem'
                 value={idempotencyKey}
                 onChange={(event) => setIdempotencyKey(event.target.value)}
-                className='font-mono text-xs'
+                className='font-mono-tabular text-[12px]'
                 required
               />
             </div>

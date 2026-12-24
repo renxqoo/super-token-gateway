@@ -24,6 +24,7 @@ import { createSessionMiddleware } from "../security.ts";
 const adminApiKeysQuerySchema = z
   .object({
     organization_id: z.uuid().optional(),
+    include_internal: z.enum(["true", "false"]).optional(),
     q: z.string().trim().max(120).optional(),
     enabled: z.enum(["true", "false"]).optional(),
     limit: z.coerce.number().int().min(1).max(200).default(50),
@@ -57,6 +58,8 @@ type RawAdminApiKeyRow = {
   organization_name: string | null;
   organization_slug: string | null;
   organization_currency: string | null;
+  organization_kind: "PERSONAL" | "TEAM" | null;
+  organization_is_internal: boolean | null;
   created_by_user_id: string | null;
   member_user_id: string | null;
   name: string;
@@ -86,6 +89,8 @@ function mapAdminApiKey(row: RawAdminApiKeyRow) {
     organization_name: row.organization_name,
     organization_slug: row.organization_slug,
     organization_currency: row.organization_currency,
+    organization_kind: row.organization_kind,
+    organization_is_internal: Boolean(row.organization_is_internal),
     created_by_user_id: row.created_by_user_id,
     member_user_id: row.member_user_id,
     name: row.name,
@@ -120,6 +125,9 @@ export function registerAdminApiKeyRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDe
     const searchPattern = query.q ? `%${query.q.toLowerCase()}%` : null;
     const enabledFilter =
       query.enabled === "true" ? true : query.enabled === "false" ? false : null;
+    const includeInternal =
+      query.include_internal === "true" ||
+      (query.include_internal !== "false" && query.organization_id !== undefined);
 
     const nowMs = Date.now();
     const dailyKey = computeSpendWindowKey("DAILY", nowMs);
@@ -133,6 +141,8 @@ export function registerAdminApiKeyRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDe
           o.name AS organization_name,
           o.slug AS organization_slug,
           o.settlement_currency AS organization_currency,
+          o.kind AS organization_kind,
+          o.is_internal AS organization_is_internal,
           k.created_by_user_id,
           k.member_user_id,
           k.name,
@@ -169,6 +179,7 @@ export function registerAdminApiKeyRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDe
             ELSE NULL
           END
         WHERE (${query.organization_id ?? null}::uuid IS NULL OR k.organization_id = ${query.organization_id ?? null}::uuid)
+          AND (${includeInternal}::boolean OR coalesce(o.is_internal, false) = false)
           AND (${enabledFilter}::boolean IS NULL OR k.enabled = ${enabledFilter}::boolean)
           AND (
             ${searchPattern}::text IS NULL
@@ -189,6 +200,7 @@ export function registerAdminApiKeyRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDe
         FROM public.api_keys k
         LEFT JOIN public.organizations o ON o.id = k.organization_id
         WHERE (${query.organization_id ?? null}::uuid IS NULL OR k.organization_id = ${query.organization_id ?? null}::uuid)
+          AND (${includeInternal}::boolean OR coalesce(o.is_internal, false) = false)
           AND (${enabledFilter}::boolean IS NULL OR k.enabled = ${enabledFilter}::boolean)
           AND (
             ${searchPattern}::text IS NULL

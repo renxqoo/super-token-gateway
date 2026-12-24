@@ -8,16 +8,14 @@ const LAYOUT_COLLAPSIBLE_COOKIE_NAME = 'layout_collapsible'
 const LAYOUT_VARIANT_COOKIE_NAME = 'layout_variant'
 const LAYOUT_COOKIE_MAX_AGE = 60 * 60 * 24 * 7
 
-const DEFAULT_VARIANT = 'inset'
-const DEFAULT_COLLAPSIBLE = 'icon'
+const DEFAULT_VARIANT: Variant = 'sidebar'
+const DEFAULT_COLLAPSIBLE: Collapsible = 'icon'
 
 type LayoutContextType = {
   resetLayout: () => void
-
   defaultCollapsible: Collapsible
   collapsible: Collapsible
   setCollapsible: (collapsible: Collapsible) => void
-
   defaultVariant: Variant
   variant: Variant
   setVariant: (variant: Variant) => void
@@ -37,7 +35,10 @@ export function LayoutProvider({ children }: LayoutProviderProps) {
 
   const [variant, _setVariant] = useState<Variant>(() => {
     const saved = getCookie(LAYOUT_VARIANT_COOKIE_NAME)
-    return (saved as Variant) || DEFAULT_VARIANT
+    if (saved === 'sidebar' || saved === 'inset' || saved === 'floating') {
+      return saved
+    }
+    return DEFAULT_VARIANT
   })
 
   const setCollapsible = (newCollapsible: Collapsible) => {

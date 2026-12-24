@@ -34,8 +34,8 @@ import { QueryContent } from '@/components/page/query-content'
 import { modelCapabilityLabels } from './model-capabilities'
 import {
   getActiveTimeWindowModifiers,
-  getSummaryRateItems,
   isDiscountModifier,
+  summarizeModelPricing,
 } from './model-pricing'
 import { formatModifierMultiplier } from './model-pricing-format'
 
@@ -92,12 +92,12 @@ export function ModelsPage() {
     })
     return [...list].sort((a, b) => {
       if (sortBy === 'price_asc') {
-        const pa = getSummaryRateItems(
+        const pa = summarizeModelPricing(
           a,
           workspace.currency,
           currencies
         ).primarySortPrice
-        const pb = getSummaryRateItems(
+        const pb = summarizeModelPricing(
           b,
           workspace.currency,
           currencies
@@ -175,10 +175,13 @@ export function ModelsPage() {
           ) : (
             <div className='grid gap-4 md:grid-cols-2 xl:grid-cols-3'>
               {filtered.map((model) => {
-                const summary = getSummaryRateItems(
+                const summary = summarizeModelPricing(
                   model,
                   workspace.currency,
                   currencies
+                )
+                const hasPricing = Boolean(
+                  model.pricing && model.pricing.rate_cards.length > 0
                 )
                 const activeModifiers = getActiveTimeWindowModifiers(model)
                 const primaryActiveModifier =
@@ -206,10 +209,20 @@ export function ModelsPage() {
                         <Badge variant='secondary' className='text-[10px]'>
                           {model.available_routes} 条可用路由
                         </Badge>
+                        {summary.isFormula && (
+                          <Badge
+                            variant='brand'
+                            data-testid={`formula-badge-${model.public_id}`}
+                            className='text-[10px]'
+                          >
+                            公式计价
+                          </Badge>
+                        )}
                         {primaryActiveModifier && (
                           <Badge
+                            variant='success'
                             data-testid={`active-modifier-badge-${model.public_id}`}
-                            className='gap-1 bg-emerald-600 text-[10px] text-white hover:bg-emerald-600'
+                            className='gap-1 text-[10px]'
                           >
                             <Sparkles className='size-3' />
                             {isDiscountModifier(primaryActiveModifier)
@@ -226,36 +239,45 @@ export function ModelsPage() {
                       </div>
                     </CardHeader>
                     <CardContent className='flex-1 space-y-3 text-sm'>
-                      <div className='grid grid-cols-2 gap-2 rounded-md bg-muted/40 p-2.5 text-xs wrap-anywhere'>
+                      <div className='grid grid-cols-2 gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)] p-2.5 text-xs wrap-anywhere'>
                         {summary.items.length > 0 ? (
                           summary.items.slice(0, 4).map((item) => (
-                            <div key={item.key}>
-                              <div className='text-muted-foreground'>
+                            <div
+                              key={item.key}
+                              className={
+                                item.key === 'formula'
+                                  ? 'col-span-2'
+                                  : undefined
+                              }
+                            >
+                              <div className='text-[var(--text-muted)]'>
                                 {item.label}
                               </div>
-                              <div className='font-mono font-medium'>
+                              <div className='font-mono-tabular font-medium text-[var(--text-primary)]'>
                                 {item.value}
                               </div>
                             </div>
                           ))
                         ) : (
-                          <div className='col-span-2 text-muted-foreground'>
+                          <div className='col-span-2 text-[var(--text-muted)]'>
                             暂未发布公开单价
                           </div>
                         )}
                         <div>
-                          <div className='text-muted-foreground'>
+                          <div className='text-[var(--text-muted)]'>
                             上下文窗口
                           </div>
-                          <div className='font-mono'>
+                          <div className='font-mono-tabular'>
                             {model.context_window >= 1000
                               ? `${Math.round(model.context_window / 1000)}K`
                               : model.context_window}
                           </div>
                         </div>
                         <div>
-                          <div className='text-muted-foreground'>最大输出</div>
-                          <div className='font-mono'>
+                          <div className='text-[var(--text-muted)]'>
+                            最大输出
+                          </div>
+                          <div className='font-mono-tabular'>
                             {model.max_output_tokens >= 1000
                               ? `${Math.round(model.max_output_tokens / 1000)}K`
                               : model.max_output_tokens}
@@ -274,15 +296,27 @@ export function ModelsPage() {
                         ))}
                       </div>
                     </CardContent>
-                    <CardFooter className='flex justify-between gap-2 border-t pt-3'>
-                      <Button size='sm' variant='outline' asChild>
-                        <Link
-                          to='/playground'
-                          search={{ model: model.public_id }}
+                    <CardFooter className='flex justify-between gap-2 border-t border-[var(--border-subtle)] pt-3'>
+                      {hasPricing ? (
+                        <Button size='sm' variant='outline' asChild>
+                          <Link
+                            to='/playground'
+                            search={{ model: model.public_id }}
+                          >
+                            <Terminal /> 试用
+                          </Link>
+                        </Button>
+                      ) : (
+                        <Button
+                          size='sm'
+                          variant='outline'
+                          disabled
+                          title='暂未发布定价，暂不可调用'
+                          className='opacity-60'
                         >
                           <Terminal /> 试用
-                        </Link>
-                      </Button>
+                        </Button>
+                      )}
                       <Button size='sm' variant='ghost' asChild>
                         <Link
                           to='/models/$modelName'

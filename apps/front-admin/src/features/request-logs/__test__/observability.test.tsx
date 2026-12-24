@@ -141,7 +141,15 @@ describe('Global Request Logs, Charges CSV/Refund & Async Tasks Manual Review', 
 
     await userEvent.click(screen.getByRole('button', { name: '单笔退款' }))
     await userEvent.fill(screen.getByLabelText('退款原因'), '故障切换异常补偿')
-    await userEvent.click(screen.getByRole('button', { name: '确认退款' }))
+    const confirmRefundButton = screen.getByRole('button', { name: '确认退款' })
+    await expect.element(confirmRefundButton).toBeDisabled()
+    await userEvent.click(
+      screen.getByRole('checkbox', {
+        name: '确认执行消费退款并写入不可篡改账本，该操作不可逆。',
+      })
+    )
+    await expect.element(confirmRefundButton).toBeEnabled()
+    await userEvent.click(confirmRefundButton)
 
     const refundReqs = adminServer.requestsTo(
       `POST /charges/${chargeId}/refund`
@@ -313,6 +321,9 @@ describe('Global Request Logs, Charges CSV/Refund & Async Tasks Manual Review', 
 
   it('pauses queries and shows inline validation error when an invalid UUID is typed on /request-logs and /async-tasks', async () => {
     adminServer.on('GET /channels', () => ({ body: { items: [] } }))
+    adminServer.on('GET /orgs', () => ({
+      body: { items: [], next_cursor: null, total: 0 },
+    }))
     adminServer.on('GET /request-logs', () => ({
       body: { items: [], next_cursor: null },
     }))
@@ -326,7 +337,7 @@ describe('Global Request Logs, Charges CSV/Refund & Async Tasks Manual Review', 
       .toBeVisible()
     const logsCountBefore = adminServer.requestsTo('GET /request-logs').length
     await userEvent.fill(
-      logsScreen.getByPlaceholder('组织 UUID'),
+      logsScreen.getByPlaceholder('Request ID (UUID)'),
       'bad-uuid-value'
     )
     await expect
@@ -352,6 +363,66 @@ describe('Global Request Logs, Charges CSV/Refund & Async Tasks Manual Review', 
       .toBeVisible()
     expect(adminServer.requestsTo('GET /async-tasks')).toHaveLength(
       tasksCountBefore
+    )
+  })
+
+  it('supports searchable customer selector and organization_id URL deep link across request logs and charges tabs', async () => {
+    adminServer.on('GET /channels', () => ({ body: { items: [] } }))
+    adminServer.on('GET /orgs', () => ({
+      body: {
+        items: [
+          {
+            id: orgId,
+            name: 'Acme Lab',
+            slug: 'acme-lab',
+            kind: 'TEAM',
+            settlement_currency: 'USD',
+            referral_code: 'ACME',
+            referred_by_org_id: null,
+            min_balance_atoms: '0',
+            max_concurrency: 50,
+            is_internal: false,
+            disabled: false,
+            created_at: '2026-12-20T00:00:00.000Z',
+            cash_atoms: '10000000000',
+            balance_version: '1',
+            frozen_debt: false,
+          },
+        ],
+        next_cursor: null,
+        total: 1,
+      },
+    }))
+    adminServer.on('GET /request-logs', () => ({
+      body: { items: [], next_cursor: null },
+    }))
+    adminServer.on('GET /charges', () => ({
+      body: { items: [], next_cursor: null },
+    }))
+
+    const { screen } = await renderApp(`/request-logs?organization_id=${orgId}`)
+
+    await expect
+      .element(screen.getByRole('combobox', { name: '按客户筛选请求日志' }))
+      .toHaveTextContent('Acme Lab (USD)')
+    await vi.waitFor(() =>
+      expect(
+        adminServer
+          .requestsTo('GET /request-logs')
+          .some((req) => req.params.organization_id === orgId)
+      ).toBe(true)
+    )
+
+    await userEvent.click(screen.getByRole('tab', { name: '全局账单明细' }))
+    await expect
+      .element(screen.getByRole('combobox', { name: '按客户筛选账单明细' }))
+      .toHaveTextContent('Acme Lab (USD)')
+    await vi.waitFor(() =>
+      expect(
+        adminServer
+          .requestsTo('GET /charges')
+          .some((req) => req.params.organization_id === orgId)
+      ).toBe(true)
     )
   })
 })

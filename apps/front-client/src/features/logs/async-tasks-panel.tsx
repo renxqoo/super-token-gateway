@@ -9,6 +9,7 @@ import {
   type ClientAsyncTask,
 } from '@/api/observability'
 import { formatDateTime } from '@/lib/datetime'
+import { formatOperationLabel } from '@/lib/operations'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import {
@@ -90,8 +91,8 @@ export function AsyncTasksPanel({ orgId }: { orgId: string }) {
       accessorKey: 'operation',
       header: '操作',
       cell: ({ row }) => (
-        <Badge variant='outline' className='font-mono text-xs'>
-          {row.original.operation}
+        <Badge variant='outline' className='text-xs'>
+          {formatOperationLabel(row.original.operation)}
         </Badge>
       ),
     },
@@ -191,13 +192,17 @@ export function AsyncTasksPanel({ orgId }: { orgId: string }) {
             setOperationFilter(value as 'ALL' | AsyncTaskOperation)
           }
         >
-          <SelectTrigger className='w-36' aria-label='按任务类型筛选'>
+          <SelectTrigger className='w-44' aria-label='按任务类型筛选'>
             <SelectValue placeholder='全部操作' />
           </SelectTrigger>
           <SelectContent>
             <SelectItem value='ALL'>全部操作</SelectItem>
-            <SelectItem value='videos'>videos</SelectItem>
-            <SelectItem value='batches'>batches</SelectItem>
+            <SelectItem value='videos'>
+              {formatOperationLabel('videos')}
+            </SelectItem>
+            <SelectItem value='batches'>
+              {formatOperationLabel('batches')}
+            </SelectItem>
           </SelectContent>
         </Select>
 
@@ -261,7 +266,10 @@ export function AsyncTasksPanel({ orgId }: { orgId: string }) {
                   </span>
                 ),
               },
-              { label: '操作类型', value: selectedTask.operation },
+              {
+                label: '操作类型',
+                value: formatOperationLabel(selectedTask.operation),
+              },
               {
                 label: '任务状态',
                 value: (

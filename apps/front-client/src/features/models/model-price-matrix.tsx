@@ -9,6 +9,9 @@ import {
 import {
   currencyBadgeLabel,
   formatCurrencyAtoms,
+  formatPerMillionRate,
+  formatPerUnitRate,
+  parseRatePerMillionNumber,
   type CurrencyCatalog,
 } from '@/lib/money'
 import { Badge } from '@/components/ui/badge'
@@ -203,12 +206,12 @@ function RateCardBlock({
             </Badge>
           )}
           {spec.formula && (
-            <Badge variant='secondary' className='text-[10px]'>
+            <Badge variant='brand' className='text-[10px]'>
               {spec.formula.mode === 'cost_plus' ? '成本加成公式' : '公式计价'}
             </Badge>
           )}
         </div>
-        <div className='flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground'>
+        <div className='flex flex-wrap items-center gap-1.5 text-[11px] text-[var(--text-muted)]'>
           <span>{basisLabels[card.basis]}</span>
           <span>·</span>
           <span className='font-mono'>v{card.version}</span>
@@ -216,31 +219,57 @@ function RateCardBlock({
       </div>
 
       {spec.formula && (
-        <div className='space-y-2 rounded-md bg-muted/30 p-2.5 text-xs'>
+        <div className='space-y-2.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)] p-3 text-xs'>
           {(spec.formula.display_summary?.prompt ||
             spec.formula.display_summary?.completion ||
             spec.formula.display_summary?.unit_label) && (
-            <div className='space-y-1 border-b pb-2'>
+            <div className='space-y-1.5 border-b border-[var(--border-subtle)] pb-2.5'>
               {spec.formula.display_summary.prompt && (
                 <div className='flex items-baseline justify-between gap-2'>
-                  <span className='text-muted-foreground'>参考输入单价</span>
-                  <span className='font-mono font-medium'>
-                    {spec.formula.display_summary.prompt}
+                  <span className='text-[var(--text-muted)]'>参考输入单价</span>
+                  <span className='font-mono-tabular font-semibold text-[var(--text-primary)]'>
+                    {(() => {
+                      const raw = spec.formula.display_summary.prompt
+                      const unit =
+                        spec.formula.display_summary.unit_label?.trim() || '1M'
+                      if (parseRatePerMillionNumber(raw) === null) return raw
+                      return unit === '1M'
+                        ? formatPerMillionRate(raw, card.currency, currencies)
+                        : formatPerUnitRate(
+                            raw,
+                            card.currency,
+                            unit,
+                            currencies
+                          )
+                    })()}
                   </span>
                 </div>
               )}
               {spec.formula.display_summary.completion && (
                 <div className='flex items-baseline justify-between gap-2'>
-                  <span className='text-muted-foreground'>参考输出单价</span>
-                  <span className='font-mono font-medium'>
-                    {spec.formula.display_summary.completion}
+                  <span className='text-[var(--text-muted)]'>参考输出单价</span>
+                  <span className='font-mono-tabular font-semibold text-[var(--text-primary)]'>
+                    {(() => {
+                      const raw = spec.formula.display_summary.completion
+                      const unit =
+                        spec.formula.display_summary.unit_label?.trim() || '1M'
+                      if (parseRatePerMillionNumber(raw) === null) return raw
+                      return unit === '1M'
+                        ? formatPerMillionRate(raw, card.currency, currencies)
+                        : formatPerUnitRate(
+                            raw,
+                            card.currency,
+                            unit,
+                            currencies
+                          )
+                    })()}
                   </span>
                 </div>
               )}
               {spec.formula.display_summary.unit_label && (
                 <div className='flex items-baseline justify-between gap-2'>
-                  <span className='text-muted-foreground'>计费说明</span>
-                  <span className='font-medium'>
+                  <span className='text-[var(--text-muted)]'>计费单位</span>
+                  <span className='font-medium text-[var(--text-primary)]'>
                     {spec.formula.display_summary.unit_label}
                   </span>
                 </div>
@@ -248,17 +277,23 @@ function RateCardBlock({
             </div>
           )}
           {spec.formula.mode === 'cost_plus' ? (
-            <p className='text-muted-foreground'>
+            <p className='text-[var(--text-secondary)]'>
               按上游实时成本与平台加成规则动态核算，最终费用以实际结算账单为准。
             </p>
           ) : (
-            <div className='space-y-1'>
-              <div className='text-[11px] font-medium text-muted-foreground'>
-                精确有理数计费公式（{card.currency}）
-              </div>
-              <pre className='overflow-x-auto rounded border bg-background/80 p-2 font-mono text-[11px] leading-relaxed break-all whitespace-pre-wrap'>
-                {spec.formula.expr}
-              </pre>
+            <div className='space-y-2'>
+              <p className='text-[var(--text-secondary)]'>
+                按自定义公式实时计费，实际费用按请求参数与用量结算（结算币种：
+                {card.currency}）。
+              </p>
+              <details className='rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2'>
+                <summary className='cursor-pointer text-[12px] font-medium text-[var(--text-secondary)] select-none hover:text-[var(--text-primary)]'>
+                  查看计费公式源码
+                </summary>
+                <pre className='mt-2 overflow-x-auto rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)] p-2.5 font-mono text-[11px] leading-relaxed break-all whitespace-pre-wrap text-[var(--text-primary)]'>
+                  {spec.formula.expr}
+                </pre>
+              </details>
             </div>
           )}
         </div>

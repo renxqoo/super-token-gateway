@@ -20,6 +20,7 @@ import {
   currencyBadgeLabel,
   type CurrencyCatalog,
 } from '@/lib/money'
+import { formatOperationLabel } from '@/lib/operations'
 import { useCurrencies } from '@/hooks/use-currencies'
 import { useWorkspace } from '@/hooks/use-workspace'
 import { Badge } from '@/components/ui/badge'
@@ -348,7 +349,15 @@ function UsageContent() {
         </span>
       ),
     },
-    { accessorKey: 'operation', header: '操作' },
+    {
+      accessorKey: 'operation',
+      header: '操作',
+      cell: ({ row }) => (
+        <span className='text-xs'>
+          {formatOperationLabel(row.original.operation)}
+        </span>
+      ),
+    },
     {
       accessorKey: 'status',
       header: '状态',
@@ -406,8 +415,7 @@ function UsageContent() {
       description={
         <span className='inline-flex flex-wrap items-center gap-2'>
           <span>
-            查看按日汇总的消费与 Token 趋势、逐笔推理计费日志（Keyset
-            分页）并导出 CSV 账单。
+            查看按日汇总的消费与 Token 趋势、逐笔推理计费日志并导出 CSV 账单。
           </span>
           <Badge variant='outline' className='font-mono text-xs'>
             {currencyBadgeLabel(workspace.currency, byCode)}
@@ -528,7 +536,10 @@ function UsageContent() {
               />
             </div>
 
-            <SectionCard title='每日消费与调用趋势'>
+            <SectionCard
+              title='每日消费与调用趋势'
+              description={`统计区间：${summary.from} 至 ${summary.to}（按 UTC 自然日汇总）`}
+            >
               <UsageChart
                 items={buildChartPoints(
                   summary.items,
@@ -538,6 +549,8 @@ function UsageContent() {
                 currency={workspace.currency}
                 currencies={byCode}
                 granularity='day'
+                fromDay={summary.from || fromDay}
+                toDay={summary.to || toDay}
               />
             </SectionCard>
           </>
@@ -614,7 +627,10 @@ function UsageContent() {
                     selectedCharge.api_key_id)
                   : '—',
               },
-              { label: '操作', value: selectedCharge.operation },
+              {
+                label: '操作',
+                value: formatOperationLabel(selectedCharge.operation),
+              },
               {
                 label: '状态',
                 value: (

@@ -3,6 +3,15 @@
 }
 
 {$STG_SCHEME:http}://api.{$STG_DOMAIN:localhost} {
+	header {
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "no-referrer"
+		Permissions-Policy "camera=(), microphone=(), geolocation=()"
+		Cache-Control "no-store"
+		-Server
+	}
+
 	@inference {
 		path /v1/* /v1beta/models/*
 	}
@@ -30,6 +39,14 @@
 }
 
 {$STG_SCHEME:http}://app.{$STG_DOMAIN:localhost} {
+	header {
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		Permissions-Policy "camera=(), microphone=(), geolocation=()"
+		-Server
+	}
+
 	@blocked {
 		path /admin /admin/* /v1 /v1/* /v1beta/* /metrics
 	}
@@ -49,6 +66,8 @@
 	}
 
 	handle {
+		header Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data: blob: https:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
+		header /index.html Cache-Control "no-cache"
 		root * /srv/front-client
 		try_files {path} /index.html
 		file_server
@@ -56,6 +75,14 @@
 }
 
 {$STG_SCHEME:http}://admin.{$STG_DOMAIN:localhost} {
+	header {
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "no-referrer"
+		Permissions-Policy "camera=(), microphone=(), geolocation=()"
+		-Server
+	}
+
 	@blocked {
 		path /api /api/* /v1 /v1/* /v1beta/* /metrics
 	}
@@ -69,12 +96,16 @@
 	}
 
 	handle @admin_api {
+		header Cache-Control "no-store"
+		header Pragma "no-cache"
 		reverse_proxy {$STG_CONSOLE_ADMIN_UPSTREAM:console-api:8093} {
 			flush_interval -1
 		}
 	}
 
 	handle {
+		header Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data: blob:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"
+		header /index.html Cache-Control "no-cache"
 		root * /srv/front-admin
 		try_files {path} /index.html
 		file_server

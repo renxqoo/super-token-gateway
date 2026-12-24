@@ -613,7 +613,7 @@ describe("V6 Admin Audit Regressions (P1-1..P2-7)", () => {
       id: string;
       organization_id: string;
       organization_currency: string | null;
-    }>("/admin/v1/api-keys", dbKeys);
+    }>("/admin/v1/api-keys?include_internal=true", dbKeys);
     const curByOrg = new Map(dbOrgs.map((o) => [o.id, o.settlement_currency]));
     const seen = new Set<string>();
     for (const k of keys) {

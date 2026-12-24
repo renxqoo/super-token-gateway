@@ -172,6 +172,13 @@ describe('Client V10 operational completeness UI flows', () => {
     await expect
       .element(screen.getByTestId('no-payment-providers-alert'))
       .toBeVisible()
+    await expect.element(screen.getByText('实时可用现金')).toBeVisible()
+    await userEvent.click(
+      screen.getByRole('button', { name: '前往兑换码充值' })
+    )
+    await expect
+      .element(screen.getByRole('textbox', { name: '兑换码' }))
+      .toBeVisible()
 
     await userEvent.click(screen.getByRole('tab', { name: '订阅套餐' }))
     await userEvent.click(screen.getByRole('button', { name: '取消订阅' }))

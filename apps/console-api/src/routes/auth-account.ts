@@ -60,7 +60,7 @@ export function registerAccountSecurityRoutes(
         }
         const ok = await verifyPassword(input.current_password, current.password_hash);
         if (!ok) {
-          throw new GatewayError(401, "invalid_credentials", "Current password is incorrect");
+          throw new GatewayError(401, "invalid_current_password", "Current password is incorrect");
         }
       }
       nextPasswordHash = await hashPassword(input.new_password);

@@ -331,14 +331,17 @@ describe('Multimodal Pricing Center, Negative Margin Confirmation, Modifiers & S
 
     const { screen } = await renderApp('/pricing?tab=simulator')
 
+    await expect.element(screen.getByText('输入 Token')).toBeVisible()
+    await expect.element(screen.getByText('输出 Token')).toBeVisible()
     await userEvent.click(
-      screen.getByRole('button', { name: 'DeepSeek 闲时 02:00' })
+      screen.getByRole('button', { name: '夜间闲时 02:00' })
     )
     await userEvent.click(screen.getByRole('button', { name: '开始试算' }))
 
     await expect.element(screen.getByText('负毛利警告')).toBeVisible()
     await expect.element(screen.getByText('DeepSeek 闲时五折')).toBeVisible()
-    await expect.element(screen.getByText('¥0.20')).toBeVisible()
+    await expect.element(screen.getByText('¥0.20').first()).toBeVisible()
+    await expect.element(screen.getByText('客户应收合计（CNY）')).toBeVisible()
     await expect
       .element(screen.getByText('$0.04', { exact: true }))
       .toBeVisible()
@@ -356,9 +359,73 @@ describe('Multimodal Pricing Center, Negative Margin Confirmation, Modifiers & S
       currency: 'CNY',
       execution_mode: 'SYNC',
     })
-    expect((simReqs[0]?.body as { rated_at: string }).rated_at).toMatch(
-      /T02:00:00\+08:00$/
-    )
+    const sentRatedAt = (simReqs[0]?.body as { rated_at: string }).rated_at
+    const parsedRatedAt = new Date(sentRatedAt)
+    expect(Number.isNaN(parsedRatedAt.getTime())).toBe(false)
+    expect(parsedRatedAt.getHours()).toBe(2)
+    expect(parsedRatedAt.getMinutes()).toBe(0)
+  })
+
+  it('symptom: P2-4 renders break-even 保本 (0.00%) badge instead of green 正毛利安全 when gross margin is zero', async () => {
+    adminServer.on('POST /pricing/simulate', () => ({
+      body: {
+        rated_at: '2026-12-24T06:00:00.000Z',
+        customer: {
+          currency: 'USD',
+          base_currency: 'USD',
+          rate_card_id: '88888888-8888-4888-8888-888888888888',
+          matched_matrix_index: null,
+          matched_cliff_tier_index: null,
+          fx_version_id: null,
+          fx_rate: null,
+          atom_fx_rate: null,
+          combined_multiplier: { numerator: '1', denominator: '1' },
+          applied_modifiers: [],
+          components: [],
+          raw_atoms: '100000000',
+          clamped_by: null,
+          total_atoms: '100000000',
+          reservation_atoms: '100000000',
+        },
+        supplier: {
+          currency: 'USD',
+          base_currency: 'USD',
+          rate_card_id: '55555555-5555-4555-8555-555555555555',
+          matched_matrix_index: null,
+          matched_cliff_tier_index: null,
+          fx_version_id: null,
+          fx_rate: null,
+          atom_fx_rate: null,
+          combined_multiplier: { numerator: '1', denominator: '1' },
+          applied_modifiers: [],
+          components: [],
+          raw_atoms: '100000000',
+          clamped_by: null,
+          total_atoms: '100000000',
+        },
+        margin: {
+          comparable: true,
+          customer_currency: 'USD',
+          supplier_currency: 'USD',
+          customer_atoms: '100000000',
+          supplier_atoms: '100000000',
+          normalized_supplier_atoms: '100000000',
+          supplier_usd_atoms: '100000000',
+          gross_margin_atoms: '0',
+          margin_bps: '0',
+          is_negative_margin: false,
+          allowed: true,
+        },
+      },
+    }))
+
+    const { screen } = await renderApp('/pricing?tab=simulator')
+    await userEvent.click(screen.getByRole('button', { name: '开始试算' }))
+
+    await expect.element(screen.getByText('保本 (0.00%)')).toBeVisible()
+    await expect.element(screen.getByText('毛利率 0.00%')).toBeVisible()
+    expect(screen.getByText('正毛利安全').query()).toBeNull()
+    expect(screen.getByText('负毛利警告').query()).toBeNull()
   })
 
   it('shows disabled create toast when creating a modifier with enabled set to false', async () => {

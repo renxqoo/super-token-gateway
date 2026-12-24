@@ -9,6 +9,7 @@ import {
 } from "@gateway/contracts";
 import { verifier } from "@gateway/runtime";
 import { Hono } from "hono";
+import { z } from "zod";
 import { loadConsoleConfig } from "../config.ts";
 import type { ConsoleEnv } from "../deps.ts";
 import { handleConsoleError, RateLimitExceededError } from "../http.ts";
@@ -497,6 +498,29 @@ describe("console-api security primitives", () => {
         details: { retry_after_sec: 45 },
       },
     });
+  });
+
+  test("symptom P3-1: handleConsoleError sanitizes Zod regex patterns and attaches structured details.issues", async () => {
+    const app = new Hono<ConsoleEnv>();
+    app.onError((error, c) => handleConsoleError(c, error));
+    const schema = z.object({ slug: z.string().regex(/^[a-z0-9-]+$/) });
+    app.post("/admin/v1/test-zod", () => {
+      schema.parse({ slug: "INVALID SLUG!" });
+      return new Response("ok");
+    });
+    const res = await app.request("/admin/v1/test-zod", { method: "POST" });
+    expect(res.status).toBe(400);
+    const body = (await res.json()) as {
+      error: {
+        code: string;
+        message: string;
+        details?: { issues?: { path: string[]; message: string }[] };
+      };
+    };
+    expect(body.error.code).toBe("validation_error");
+    expect(body.error.message).toBe("slug: Invalid format");
+    expect(body.error.message).not.toContain("/^[a-z0-9-]+$/");
+    expect(body.error.details?.issues).toEqual([{ path: ["slug"], message: "Invalid format" }]);
   });
 
   test("clearApiKeyTombstones removes only targeted tombstones and bumps config epoch", async () => {

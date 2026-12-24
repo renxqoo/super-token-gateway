@@ -248,4 +248,32 @@ describe('Currencies & FX Management UI', () => {
       .toBeVisible()
     expect(adminServer.requestsTo('POST /currencies')).toHaveLength(0)
   })
+
+  it('symptom: P2-5 disables delete button and marks USD, default_settlement_currency, and reporting_base_currency as protected', async () => {
+    adminServer.on('GET /currencies', () => ({
+      body: { items: BASE_CURRENCIES },
+    }))
+    adminServer.on('GET /settings', () => ({
+      body: {
+        settings: {
+          default_settlement_currency: 'CNY',
+          reporting_base_currency: 'USD',
+        },
+      },
+    }))
+
+    const { screen } = await renderApp('/currencies')
+
+    await expect.element(screen.getByText('US Dollar')).toBeVisible()
+    await expect.element(screen.getByText('系统受保护').first()).toBeVisible()
+    await expect
+      .element(screen.getByRole('button', { name: '删除币种 USD' }))
+      .toBeDisabled()
+    await expect
+      .element(screen.getByRole('button', { name: '删除币种 CNY' }))
+      .toBeDisabled()
+    await expect
+      .element(screen.getByRole('button', { name: '删除币种 POINTS' }))
+      .toBeEnabled()
+  })
 })

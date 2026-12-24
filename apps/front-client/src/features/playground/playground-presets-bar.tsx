@@ -59,11 +59,13 @@ function parsePresets(
 
 export function PlaygroundPresetsBar({
   orgId,
+  isPersonal = false,
   canManage,
   currentState,
   onLoadPreset,
 }: {
   orgId: string | null
+  isPersonal?: boolean
   canManage: boolean
   currentState: SavedPlaygroundPreset
   onLoadPreset: (preset: SavedPlaygroundPreset) => void
@@ -115,7 +117,7 @@ export function PlaygroundPresetsBar({
       onSuccess: () => {
         setSelectedName(name)
         setPresetName('')
-        toast.success(`预设「${name}」已保存至组织偏好`)
+        toast.success(`预设「${name}」已保存`)
       },
     })
   }
@@ -136,9 +138,10 @@ export function PlaygroundPresetsBar({
   if (!orgId) return null
 
   return (
-    <div className='space-y-2.5 rounded-md border bg-muted/20 p-3'>
-      <div className='flex items-center gap-1.5 text-xs font-medium'>
-        <Bookmark className='size-3.5' /> 组织预设（playground_presets）
+    <div className='space-y-2.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)] p-3'>
+      <div className='flex items-center gap-1.5 text-xs font-medium text-[var(--text-primary)]'>
+        <Bookmark className='size-3.5 text-[var(--brand-primary)]' />
+        {isPersonal ? '预设模板' : '组织预设模板'}
       </div>
       {presetNames.length > 0 && (
         <div className='flex items-center gap-2'>

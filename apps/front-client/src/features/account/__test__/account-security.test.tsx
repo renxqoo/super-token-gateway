@@ -168,9 +168,83 @@ describe('account security and updated docs', () => {
       .not.toBeInTheDocument()
   })
 
-  it('documents metadata and async video polling endpoints on /docs', async () => {
+  it('documents metadata and async video polling endpoints on /docs with dynamic model switcher and personal copy', async () => {
     seedWorkspace()
+    clientServer.on('GET /models', () => ({
+      body: {
+        items: [
+          {
+            id: '30000000-0000-4000-8000-000000000001',
+            public_id: 'unpriced-draft',
+            display_name: 'Unpriced Draft',
+            provider_family: 'openai',
+            capabilities: ['text'],
+            context_window: 32000,
+            max_output_tokens: 4096,
+            enabled: true,
+            created_at: '2026-12-01T00:00:00.000Z',
+            available_routes: 1,
+            pricing: null,
+          },
+          {
+            id: '30000000-0000-4000-8000-000000000002',
+            public_id: 'claude-sonnet-4',
+            display_name: 'Claude Sonnet 4',
+            provider_family: 'anthropic',
+            capabilities: ['text'],
+            context_window: 200000,
+            max_output_tokens: 8192,
+            enabled: true,
+            created_at: '2026-12-01T00:00:00.000Z',
+            available_routes: 2,
+            pricing: {
+              display_currency: 'USD',
+              customer_rates: {
+                currency: 'USD',
+                source_currency: 'USD',
+                fx_applied: false,
+                operation: 'chat',
+                basis: 'PROVIDER_USAGE',
+                input: '3',
+                output: '15',
+              },
+              rate_cards: [
+                {
+                  id: 'rc-1',
+                  operation: 'chat',
+                  currency: 'USD',
+                  basis: 'PROVIDER_USAGE',
+                  rates: {
+                    input_tokens: { numerator: '3000', denominator: '1' },
+                  },
+                  ceilings: {},
+                  pricing_spec: {},
+                  version: 1,
+                  effective_from: '2026-12-01T00:00:00.000Z',
+                },
+              ],
+              time_window_modifiers: [],
+            },
+          },
+        ],
+      },
+    }))
     const { screen } = await renderApp('/docs')
+    await expect
+      .element(screen.getByText(/使用个人 API Key 调用统一多协议推理网关/))
+      .toBeVisible()
+    await expect
+      .element(screen.getByText(/model: "claude-sonnet-4"/))
+      .toBeVisible()
+    await userEvent.click(
+      screen.getByRole('combobox', { name: '选择示例模型' })
+    )
+    await userEvent.click(
+      screen.getByRole('option', { name: 'Unpriced Draft (unpriced-draft)' })
+    )
+    await expect
+      .element(screen.getByText(/model: "unpriced-draft"/))
+      .toBeVisible()
     await expect
       .element(screen.getByText('元数据查询与异步任务接口'))
       .toBeVisible()

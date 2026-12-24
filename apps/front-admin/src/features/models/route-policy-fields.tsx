@@ -18,13 +18,15 @@ export function RoutePolicyFields({
   onChange: (next: RoutePolicyFormState) => void
 }) {
   return (
-    <div className='space-y-3 rounded-md border p-3'>
-      <div className='text-xs font-medium'>
+    <div className='token-well space-y-3 p-4'>
+      <div className='text-[12.5px] font-semibold text-[var(--text-primary)]'>
         请求转换与重试策略（request_policy / retry_policy）
       </div>
       <div className='grid gap-3 sm:grid-cols-2'>
         <div className='grid gap-1.5'>
-          <Label htmlFor='rt-conv-mode'>跨协议转换模式</Label>
+          <Label htmlFor='rt-conv-mode' className='text-[12px]'>
+            跨协议转换模式
+          </Label>
           <Select
             value={value.conversionMode}
             onValueChange={(next) =>
@@ -34,7 +36,10 @@ export function RoutePolicyFields({
               })
             }
           >
-            <SelectTrigger id='rt-conv-mode'>
+            <SelectTrigger
+              id='rt-conv-mode'
+              className='h-9 w-full bg-[var(--bg-surface)]'
+            >
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
@@ -45,10 +50,13 @@ export function RoutePolicyFields({
           </Select>
         </div>
         <div className='grid gap-1.5'>
-          <Label htmlFor='rt-max-attempts'>最大尝试次数（1–10）</Label>
+          <Label htmlFor='rt-max-attempts' className='text-[12px]'>
+            最大尝试次数（1–10）
+          </Label>
           <Input
             id='rt-max-attempts'
             type='number'
+            className='font-mono-tabular h-9 bg-[var(--bg-surface)]'
             value={value.maxAttempts}
             onChange={(event) =>
               onChange({ ...value, maxAttempts: event.target.value })
@@ -59,9 +67,12 @@ export function RoutePolicyFields({
       </div>
       <div className='grid gap-3 sm:grid-cols-2'>
         <div className='grid gap-1.5'>
-          <Label htmlFor='rt-blocked-params'>屏蔽参数（逗号分隔）</Label>
+          <Label htmlFor='rt-blocked-params' className='text-[12px]'>
+            屏蔽参数（逗号分隔）
+          </Label>
           <Input
             id='rt-blocked-params'
+            className='font-mono-tabular h-9 bg-[var(--bg-surface)] text-[12.5px]'
             value={value.blockedParameters}
             onChange={(event) =>
               onChange({ ...value, blockedParameters: event.target.value })
@@ -70,9 +81,12 @@ export function RoutePolicyFields({
           />
         </div>
         <div className='grid gap-1.5'>
-          <Label htmlFor='rt-allowed-params'>允许参数白名单（可选）</Label>
+          <Label htmlFor='rt-allowed-params' className='text-[12px]'>
+            允许参数白名单（可选）
+          </Label>
           <Input
             id='rt-allowed-params'
+            className='font-mono-tabular h-9 bg-[var(--bg-surface)] text-[12.5px]'
             value={value.allowedParameters}
             onChange={(event) =>
               onChange({ ...value, allowedParameters: event.target.value })
@@ -83,10 +97,13 @@ export function RoutePolicyFields({
       </div>
       <div className='grid gap-3 sm:grid-cols-3'>
         <div className='grid gap-1.5'>
-          <Label htmlFor='rt-conn-ms'>连接超时 (ms)</Label>
+          <Label htmlFor='rt-conn-ms' className='text-[12px]'>
+            连接超时 (ms)
+          </Label>
           <Input
             id='rt-conn-ms'
             type='number'
+            className='font-mono-tabular h-9 bg-[var(--bg-surface)]'
             value={value.connectTimeoutMs}
             onChange={(event) =>
               onChange({ ...value, connectTimeoutMs: event.target.value })
@@ -95,10 +112,13 @@ export function RoutePolicyFields({
           />
         </div>
         <div className='grid gap-1.5'>
-          <Label htmlFor='rt-fc-ms'>首字超时 (ms)</Label>
+          <Label htmlFor='rt-fc-ms' className='text-[12px]'>
+            首字超时 (ms)
+          </Label>
           <Input
             id='rt-fc-ms'
             type='number'
+            className='font-mono-tabular h-9 bg-[var(--bg-surface)]'
             value={value.firstContentTimeoutMs}
             onChange={(event) =>
               onChange({ ...value, firstContentTimeoutMs: event.target.value })
@@ -107,10 +127,13 @@ export function RoutePolicyFields({
           />
         </div>
         <div className='grid gap-1.5'>
-          <Label htmlFor='rt-idle-ms'>流式空闲超时 (ms)</Label>
+          <Label htmlFor='rt-idle-ms' className='text-[12px]'>
+            流式空闲超时 (ms)
+          </Label>
           <Input
             id='rt-idle-ms'
             type='number'
+            className='font-mono-tabular h-9 bg-[var(--bg-surface)]'
             value={value.streamIdleTimeoutMs}
             onChange={(event) =>
               onChange({ ...value, streamIdleTimeoutMs: event.target.value })
@@ -119,12 +142,12 @@ export function RoutePolicyFields({
           />
         </div>
       </div>
-      <div className='flex items-center justify-between rounded-md border px-3 py-2'>
+      <div className='flex items-center justify-between gap-3 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2.5'>
         <div>
-          <Label htmlFor='rt-ambiguous' className='text-xs'>
+          <Label htmlFor='rt-ambiguous' className='cursor-pointer text-[12px]'>
             允许模糊失败重试（retry_on_ambiguous）
           </Label>
-          <p className='text-[11px] text-muted-foreground'>
+          <p className='mt-0.5 text-[11px] text-[var(--text-muted)]'>
             开启后上游连接中途断开且无响应头时允许自动切路由重试
           </p>
         </div>

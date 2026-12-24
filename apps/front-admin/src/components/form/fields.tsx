@@ -37,6 +37,7 @@ type TextFieldProps<In extends FieldValues, Out> = FieldProps<In, Out> & {
   type?: 'text' | 'email' | 'password' | 'datetime-local'
   autoComplete?: string
   inputMode?: ComponentProps<typeof Input>['inputMode']
+  inputClassName?: string
   suffix?: string
 }
 
@@ -50,6 +51,7 @@ export function TextField<In extends FieldValues, Out>({
   type = 'text',
   autoComplete = 'off',
   inputMode,
+  inputClassName,
   suffix,
 }: TextFieldProps<In, Out>) {
   return (
@@ -76,6 +78,7 @@ export function TextField<In extends FieldValues, Out>({
                 placeholder={placeholder}
                 autoComplete={autoComplete}
                 inputMode={inputMode}
+                className={inputClassName}
               />
             </FormControl>
             {type === 'datetime-local' && !disabled && (
@@ -109,7 +112,13 @@ export function PasswordField<In extends FieldValues, Out>({
   description,
   disabled,
   autoComplete = 'off',
-}: FieldProps<In, Out> & { autoComplete?: string }) {
+  placeholder,
+  inputClassName,
+}: FieldProps<In, Out> & {
+  autoComplete?: string
+  placeholder?: string
+  inputClassName?: string
+}) {
   return (
     <FormField
       control={control}
@@ -122,6 +131,8 @@ export function PasswordField<In extends FieldValues, Out>({
               {...field}
               disabled={disabled}
               autoComplete={autoComplete}
+              placeholder={placeholder}
+              inputClassName={inputClassName}
             />
           </FormControl>
           {description && <FormDescription>{description}</FormDescription>}

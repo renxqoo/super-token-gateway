@@ -1,6 +1,6 @@
 import { checkDbReadiness } from "@gateway/db";
 import { clientAddress } from "@gateway/runtime";
-import { Hono } from "hono";
+import { Hono, type MiddlewareHandler } from "hono";
 import {
   createConsoleDeps,
   type ConsoleDeps,
@@ -63,6 +63,50 @@ export type ConsoleAppsInstance = {
   close(): Promise<void>;
 };
 
+function createSecurityHeadersMiddleware(
+  surface: "client" | "admin",
+): MiddlewareHandler<ConsoleEnv> {
+  const referrerPolicy = surface === "admin" ? "no-referrer" : "strict-origin-when-cross-origin";
+  return async (c, next) => {
+    await next();
+    const path = c.req.path;
+    const forceNoStore =
+      surface === "admin" || path.startsWith("/api/v1/auth/") || path.startsWith("/api/v1/orgs/");
+    const apply = (headers: Headers) => {
+      if (!headers.has("x-content-type-options")) {
+        headers.set("x-content-type-options", "nosniff");
+      }
+      if (!headers.has("x-frame-options")) {
+        headers.set("x-frame-options", "DENY");
+      }
+      if (!headers.has("referrer-policy")) {
+        headers.set("referrer-policy", referrerPolicy);
+      }
+      if (!headers.has("permissions-policy")) {
+        headers.set("permissions-policy", "camera=(), microphone=(), geolocation=()");
+      }
+      if (!headers.has("content-security-policy")) {
+        headers.set("content-security-policy", "default-src 'none'; frame-ancestors 'none'");
+      }
+      if (forceNoStore && !headers.has("cache-control")) {
+        headers.set("cache-control", "no-store");
+        headers.set("pragma", "no-cache");
+      }
+    };
+    try {
+      apply(c.res.headers);
+    } catch {
+      const cloned = new Headers(c.res.headers);
+      apply(cloned);
+      c.res = new Response(c.res.body, {
+        status: c.res.status,
+        statusText: c.res.statusText,
+        headers: cloned,
+      });
+    }
+  };
+}
+
 function registerHealthEndpoints(
   app: Hono<ConsoleEnv>,
   deps: ConsoleDeps,
@@ -94,6 +138,7 @@ export function createConsoleApps(options: CreateConsoleAppsOptions): ConsoleApp
 
   const clientApp = new Hono<ConsoleEnv>();
   clientApp.onError((error, c) => handleConsoleError(c, error));
+  clientApp.use("*", createSecurityHeadersMiddleware("client"));
   clientApp.use("*", async (c, next) => {
     deps.metrics.clientRequests += 1;
     const resolvedIp = clientAddress(
@@ -133,6 +178,7 @@ export function createConsoleApps(options: CreateConsoleAppsOptions): ConsoleApp
 
   const adminApp = new Hono<ConsoleEnv>();
   adminApp.onError((error, c) => handleConsoleError(c, error));
+  adminApp.use("*", createSecurityHeadersMiddleware("admin"));
   adminApp.use("*", async (c, next) => {
     deps.metrics.adminRequests += 1;
     const resolvedIp = clientAddress(

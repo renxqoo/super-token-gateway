@@ -22,7 +22,15 @@ import {
 } from './settings-shared'
 import { UsageMonitorSettingsSection } from './usage-monitor-settings-section'
 
-function MonitorSettingsForm({ settings }: { settings: PlatformSettingsMap }) {
+const MONITOR_FORM_ID = 'settings-monitor-form'
+
+function MonitorSettingsForm({
+  settings,
+  onPendingChange,
+}: {
+  settings: PlatformSettingsMap
+  onPendingChange: (pending: boolean) => void
+}) {
   const { registry } = useCurrencies()
   const defaultCurrency = resolveSettlementCurrency(
     typeof settings.default_settlement_currency === 'string'
@@ -57,8 +65,14 @@ function MonitorSettingsForm({ settings }: { settings: PlatformSettingsMap }) {
 
   const mutation = useSavePlatformSettings({
     successMessage: '异常用量监控阈值已保存并刷新网关配置纪元',
-    onSuccess: () => setError(null),
-    onError: setError,
+    onSuccess: () => {
+      setError(null)
+      onPendingChange(false)
+    },
+    onError: (msg) => {
+      setError(msg)
+      onPendingChange(false)
+    },
   })
 
   function buildPayload(): UpdatePlatformSettingsInput {
@@ -114,9 +128,11 @@ function MonitorSettingsForm({ settings }: { settings: PlatformSettingsMap }) {
 
   return (
     <form
+      id={MONITOR_FORM_ID}
       onSubmit={(event) => {
         event.preventDefault()
         setError(null)
+        onPendingChange(true)
         mutation.mutate(buildPayload)
       }}
       className='space-y-6'
@@ -143,31 +159,40 @@ function MonitorSettingsForm({ settings }: { settings: PlatformSettingsMap }) {
         ipBlockBurstThreshold={ipBlockBurstThreshold}
         onIpBlockBurstThresholdChange={setIpBlockBurstThreshold}
       />
-
-      <div className='flex justify-end'>
-        <Button type='submit' disabled={mutation.isPending}>
-          <Save className='size-4' />
-          {mutation.isPending ? '保存中…' : '保存监控阈值'}
-        </Button>
-      </div>
     </form>
   )
 }
 
 export function MonitorSettingsPage() {
   const settingsQuery = usePlatformSettingsQuery()
+  const [saving, setSaving] = useState(false)
 
   return (
     <PageLayout
       title='监控阈值设置'
       description='配置 Worker 滑动窗口异常用量巡检的费用突增、高频报错、高拒绝率与 IP 突发拦截触发阈值。'
       actions={
-        <Button type='button' variant='outline' asChild>
-          <Link to='/usage-monitor'>
-            <ShieldAlert className='size-4' />
-            查看异常监控
-          </Link>
-        </Button>
+        <div className='flex flex-col items-end gap-1'>
+          <div className='flex items-center gap-2'>
+            <Button type='button' variant='outline' asChild>
+              <Link to='/usage-monitor'>
+                <ShieldAlert className='size-4' aria-hidden='true' />
+                <span>查看异常监控</span>
+              </Link>
+            </Button>
+            <Button
+              type='submit'
+              form={MONITOR_FORM_ID}
+              disabled={!settingsQuery.data || saving}
+            >
+              <Save className='size-4' aria-hidden='true' />
+              <span>{saving ? '保存中…' : '保存监控阈值'}</span>
+            </Button>
+          </div>
+          <span className='text-[11.5px] text-[var(--text-muted)]'>
+            保存后自动刷新网关 Epoch
+          </span>
+        </div>
       }
     >
       <QueryContent query={settingsQuery}>
@@ -175,6 +200,7 @@ export function MonitorSettingsPage() {
           <MonitorSettingsForm
             key={JSON.stringify(settings)}
             settings={settings}
+            onPendingChange={setSaving}
           />
         )}
       </QueryContent>

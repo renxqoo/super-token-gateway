@@ -56,7 +56,7 @@ describe('describeError', () => {
     })
   })
 
-  it('formats field-level 400 validation_error details from Zod issue arrays, field maps, and specific messages', () => {
+  it('formats field-level 400 validation_error details into localized Chinese without leaking raw regex', () => {
     const arrayIssues = describeError(
       httpError(400, {
         error: {
@@ -70,7 +70,7 @@ describe('describeError', () => {
       })
     )
     expect(arrayIssues.message).toBe(
-      '提交参数校验未通过：spend_limit_window: Invalid option；rpm_limit: Must be >= 1'
+      '提交参数校验未通过：消费限额周期：选项不在允许范围内；RPM 限流：数值不能小于 1'
     )
     expect(arrayIssues.details).toEqual({
       issues: [
@@ -88,20 +88,18 @@ describe('describeError', () => {
         },
       })
     )
-    expect(mapDetails.message).toBe(
-      '提交参数校验未通过：email: Invalid email address'
-    )
+    expect(mapDetails.message).toBe('提交参数校验未通过：邮箱：邮箱格式不正确')
 
     const consoleMessage = describeError(
       httpError(400, {
         error: {
           code: 'validation_error',
-          message: 'spend_limit_window: expected LIFETIME',
+          message: 'slug: Invalid string: must match pattern /^[a-z0-9-]+$/',
         },
       })
     )
     expect(consoleMessage.message).toBe(
-      '提交参数校验未通过：spend_limit_window: expected LIFETIME'
+      '提交参数校验未通过：唯一标识（Slug）：格式不符合要求'
     )
 
     const genericMessage = describeError(

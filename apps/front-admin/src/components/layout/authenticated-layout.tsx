@@ -4,9 +4,11 @@ import { getCookie } from '@/lib/cookies'
 import { cn } from '@/lib/utils'
 import { LayoutProvider } from '@/context/layout-provider'
 import { SearchProvider } from '@/context/search-provider'
+import { TodoDrawerProvider } from '@/context/todo-drawer-context'
 import { useCurrencies } from '@/hooks/use-currencies'
 import { SidebarInset, SidebarProvider } from '@/components/ui/sidebar'
 import { AppSidebar } from '@/components/layout/app-sidebar'
+import { GlobalTodoDrawer } from '@/components/layout/global-todo-drawer'
 import { resolveDocumentTitle } from '@/components/layout/route-title'
 import { SkipToMain } from '@/components/skip-to-main'
 
@@ -25,21 +27,24 @@ export function AuthenticatedLayout({ children }: AuthenticatedLayoutProps) {
   const defaultOpen = getCookie('sidebar_state') !== 'false'
   return (
     <SearchProvider>
-      <LayoutProvider>
-        <SidebarProvider defaultOpen={defaultOpen}>
-          <SkipToMain />
-          <AppSidebar />
-          <SidebarInset
-            className={cn(
-              '@container/content',
-              'has-data-[layout=fixed]:h-svh',
-              'peer-data-[variant=inset]:has-data-[layout=fixed]:h-[calc(100svh-(var(--spacing)*4))]'
-            )}
-          >
-            {children ?? <Outlet />}
-          </SidebarInset>
-        </SidebarProvider>
-      </LayoutProvider>
+      <TodoDrawerProvider>
+        <LayoutProvider>
+          <SidebarProvider defaultOpen={defaultOpen}>
+            <SkipToMain />
+            <AppSidebar />
+            <SidebarInset
+              className={cn(
+                '@container/content bg-[var(--bg-canvas)]',
+                'has-data-[layout=fixed]:h-svh',
+                'peer-data-[variant=inset]:has-data-[layout=fixed]:h-[calc(100svh-(var(--spacing)*4))]'
+              )}
+            >
+              {children ?? <Outlet />}
+            </SidebarInset>
+            <GlobalTodoDrawer />
+          </SidebarProvider>
+        </LayoutProvider>
+      </TodoDrawerProvider>
     </SearchProvider>
   )
 }

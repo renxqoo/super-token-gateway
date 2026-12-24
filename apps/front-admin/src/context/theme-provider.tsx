@@ -1,17 +1,27 @@
-import { createContext, useContext, useEffect, useState, useMemo } from 'react'
-import { getCookie, setCookie, removeCookie } from '@/lib/cookies'
+import { createContext, useContext, useEffect, useMemo, useState } from 'react'
+import { getCookie, removeCookie, setCookie } from '@/lib/cookies'
 
-type Theme = 'dark' | 'light' | 'system'
-type ResolvedTheme = Exclude<Theme, 'system'>
+export type Theme = 'dark' | 'light' | 'system'
+export type ResolvedTheme = Exclude<Theme, 'system'>
+export type BrandPreset = 'indigo' | 'cobalt' | 'teal'
 
-const DEFAULT_THEME = 'system'
+const DEFAULT_THEME: Theme = 'system'
+const DEFAULT_BRAND: BrandPreset = 'indigo'
 const THEME_COOKIE_NAME = 'vite-ui-theme'
+const BRAND_COOKIE_NAME = 'vite-ui-brand'
 const THEME_COOKIE_MAX_AGE = 60 * 60 * 24 * 365
+
+function parseBrandPreset(value: string | undefined): BrandPreset {
+  if (value === 'cobalt' || value === 'teal' || value === 'indigo') return value
+  return DEFAULT_BRAND
+}
 
 type ThemeProviderProps = {
   children: React.ReactNode
   defaultTheme?: Theme
+  defaultBrand?: BrandPreset
   storageKey?: string
+  brandStorageKey?: string
 }
 
 type ThemeProviderState = {
@@ -20,6 +30,9 @@ type ThemeProviderState = {
   theme: Theme
   setTheme: (theme: Theme) => void
   resetTheme: () => void
+  brand: BrandPreset
+  setBrand: (brand: BrandPreset) => void
+  resetBrand: () => void
 }
 
 const initialState: ThemeProviderState = {
@@ -28,6 +41,9 @@ const initialState: ThemeProviderState = {
   theme: DEFAULT_THEME,
   setTheme: () => null,
   resetTheme: () => null,
+  brand: DEFAULT_BRAND,
+  setBrand: () => null,
+  resetBrand: () => null,
 }
 
 const ThemeContext = createContext<ThemeProviderState>(initialState)
@@ -35,11 +51,16 @@ const ThemeContext = createContext<ThemeProviderState>(initialState)
 export function ThemeProvider({
   children,
   defaultTheme = DEFAULT_THEME,
+  defaultBrand = DEFAULT_BRAND,
   storageKey = THEME_COOKIE_NAME,
+  brandStorageKey = BRAND_COOKIE_NAME,
   ...props
 }: ThemeProviderProps) {
   const [theme, _setTheme] = useState<Theme>(
     () => (getCookie(storageKey) as Theme) || defaultTheme
+  )
+  const [brand, _setBrand] = useState<BrandPreset>(() =>
+    parseBrandPreset(getCookie(brandStorageKey) ?? defaultBrand)
   )
 
   const resolvedTheme = useMemo((): ResolvedTheme => {
@@ -58,6 +79,7 @@ export function ThemeProvider({
     const applyTheme = (currentResolvedTheme: ResolvedTheme) => {
       root.classList.remove('light', 'dark')
       root.classList.add(currentResolvedTheme)
+      root.dataset.theme = currentResolvedTheme
     }
 
     const handleChange = () => {
@@ -68,20 +90,32 @@ export function ThemeProvider({
     }
 
     applyTheme(resolvedTheme)
-
     mediaQuery.addEventListener('change', handleChange)
-
     return () => mediaQuery.removeEventListener('change', handleChange)
   }, [theme, resolvedTheme])
 
-  const setTheme = (theme: Theme) => {
-    setCookie(storageKey, theme, THEME_COOKIE_MAX_AGE)
-    _setTheme(theme)
+  useEffect(() => {
+    window.document.documentElement.dataset.brand = brand
+  }, [brand])
+
+  const setTheme = (nextTheme: Theme) => {
+    setCookie(storageKey, nextTheme, THEME_COOKIE_MAX_AGE)
+    _setTheme(nextTheme)
   }
 
   const resetTheme = () => {
     removeCookie(storageKey)
     _setTheme(DEFAULT_THEME)
+  }
+
+  const setBrand = (nextBrand: BrandPreset) => {
+    setCookie(brandStorageKey, nextBrand, THEME_COOKIE_MAX_AGE)
+    _setBrand(nextBrand)
+  }
+
+  const resetBrand = () => {
+    removeCookie(brandStorageKey)
+    _setBrand(DEFAULT_BRAND)
   }
 
   const contextValue = {
@@ -90,6 +124,9 @@ export function ThemeProvider({
     resetTheme,
     theme,
     setTheme,
+    brand,
+    setBrand,
+    resetBrand,
   }
 
   return (
@@ -101,8 +138,6 @@ export function ThemeProvider({
 
 export const useTheme = () => {
   const context = useContext(ThemeContext)
-
   if (!context) throw new Error('useTheme must be used within a ThemeProvider')
-
   return context
 }

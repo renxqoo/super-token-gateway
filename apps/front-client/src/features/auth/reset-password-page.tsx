@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { z } from 'zod'
 import { Link, useRouter } from '@tanstack/react-router'
 import { authApi } from '@/api'
+import { Logo } from '@/assets/logo'
 import { emailSchema, newPasswordSchema } from '@/lib/validation'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
@@ -13,6 +14,7 @@ import {
   CardTitle,
 } from '@/components/ui/card'
 import { ApiForm, PasswordField, TextField } from '@/components/form'
+import { ThemeSwitch } from '@/components/theme-switch'
 
 const requestResetSchema = z.object({
   email: emailSchema,
@@ -43,19 +45,24 @@ export function ResetPasswordPage({
   const [requestSent, setRequestSent] = useState(false)
 
   return (
-    <div className='flex min-h-svh items-center justify-center bg-muted/30 p-4'>
-      <div className='w-full max-w-md space-y-4'>
+    <div className='relative flex min-h-svh items-center justify-center bg-[var(--bg-surface-subtle)] p-4'>
+      <div className='fixed top-4 right-4 z-10'>
+        <ThemeSwitch />
+      </div>
+      <div className='w-full max-w-md space-y-5'>
         <div className='flex items-center justify-center gap-2.5'>
-          <div className='flex size-9 items-center justify-center rounded-lg bg-primary text-sm font-bold text-primary-foreground'>
-            ST
-          </div>
-          <div>
-            <div className='font-semibold'>Super Token Gateway</div>
-            <div className='text-xs text-muted-foreground'>开发者控制台</div>
+          <Logo className='size-9' />
+          <div className='leading-tight'>
+            <div className='text-[15px] font-bold tracking-tight text-[var(--text-primary)]'>
+              Super Token Gateway
+            </div>
+            <div className='text-[12px] text-[var(--text-muted)]'>
+              开发者门户
+            </div>
           </div>
         </div>
         <Card>
-          <CardHeader>
+          <CardHeader className='border-b border-[var(--border-subtle)] pb-4'>
             <CardTitle>
               {mode === 'request'
                 ? '找回登录密码'

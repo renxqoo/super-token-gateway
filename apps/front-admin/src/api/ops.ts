@@ -43,6 +43,18 @@ export type AdminOrgMember = {
   allocation_expires_at: string | null
 }
 
+export type AdminOrgUsage30dSummary = {
+  from: string
+  to: string
+  request_count: string
+  error_count: string
+  input_tokens: string
+  output_tokens: string
+  customer_cost_atoms: string
+  refunded_atoms: string
+  net_cost_atoms: string
+}
+
 export type AdminOrgDetailResponse = {
   organization: Omit<AdminOrg, 'cash_atoms' | 'balance_version' | 'frozen_debt'>
   budget_summary: AdminOrgBudgetSummary
@@ -69,6 +81,8 @@ export type AdminOrgDetailResponse = {
     total: number
     suspended: number
   }
+  active_api_key_count?: number
+  usage_30d?: AdminOrgUsage30dSummary
 }
 
 export type AdminOrgMemberUsageReport = {
@@ -175,7 +189,7 @@ export type AdminOrgInvitation = {
 export type AdminAlertRule = {
   id: string
   organization_id: string
-  kind: 'LOW_BALANCE' | 'DAILY_SPEND' | 'MONTHLY_SPEND'
+  kind: 'LOW_BALANCE' | 'DAILY_SPEND' | 'MONTHLY_SPEND' | 'ERROR_RATE'
   threshold_atoms: string
   webhook_url: string | null
   notify_email: string | null

@@ -357,6 +357,32 @@ describe("V14-1 ~ V14-3: migration 0007 backfill, L2 admin isolation, and report
       expect(byEmail.items).toHaveLength(1);
       expect(byEmail.items[0]!.id).toBe(p1.orgId);
 
+      await expectJson(
+        await sendHttp(r.clientOrigin, "POST", `/api/v1/orgs/${p1.orgId}/api-keys`, p1.cookie, {
+          name: "Personal Default Key",
+        }),
+        201,
+      );
+      const p1Detail = await expectJson<{
+        active_api_key_count: number;
+        usage_30d: {
+          request_count: string;
+          error_count: string;
+          customer_cost_atoms: string;
+          refunded_atoms: string;
+          net_cost_atoms: string;
+        };
+      }>(
+        await sendHttp(r.adminOrigin, "GET", `/admin/v1/orgs/${p1.orgId}/detail`, r.adminCookie),
+        200,
+      );
+      expect(p1Detail.active_api_key_count).toBe(1);
+      expect(p1Detail.usage_30d.request_count).toBe("1");
+      expect(p1Detail.usage_30d.error_count).toBe("0");
+      expect(p1Detail.usage_30d.customer_cost_atoms).toBe("3000000");
+      expect(p1Detail.usage_30d.refunded_atoms).toBe("0");
+      expect(p1Detail.usage_30d.net_cost_atoms).toBe("3000000");
+
       const ovDefault = await expectJson<{
         organizations: {
           total: number;
@@ -442,6 +468,136 @@ describe("V14-1 ~ V14-3: migration 0007 backfill, L2 admin isolation, and report
       );
       expect(actionItems.counts.frozen_debt_organizations).toBe(0);
       expect(actionItems.counts.open_usage_monitor_findings).toBe(0);
+
+      const p2OrgBefore = await expectJson<{ currency_locked: boolean }>(
+        await sendHttp(r.clientOrigin, "GET", `/api/v1/orgs/${p2.orgId}`, p2.cookie),
+        200,
+      );
+      expect(p2OrgBefore.currency_locked).toBe(false);
+
+      const p1OrgAfter = await expectJson<{ currency_locked: boolean }>(
+        await sendHttp(r.clientOrigin, "GET", `/api/v1/orgs/${p1.orgId}`, p1.cookie),
+        200,
+      );
+      expect(p1OrgAfter.currency_locked).toBe(true);
+
+      await r.db`
+        INSERT INTO public.api_keys (
+          id, organization_id, name, key_prefix, key_hash, enabled
+        ) VALUES (
+          ${fastUuidV7()}::uuid,
+          ${r.adminOrgId}::uuid,
+          'Internal Debug Key',
+          'sk_int_dbg01',
+          ${`hash-internal-${fastUuidV7()}`},
+          true
+        )
+      `;
+      const keysDefault = await expectJson<{
+        items: {
+          organization_id: string;
+          organization_kind: string | null;
+          organization_is_internal: boolean;
+        }[];
+        total: number;
+      }>(await sendHttp(r.adminOrigin, "GET", "/admin/v1/api-keys", r.adminCookie), 200);
+      expect(keysDefault.items.some((k) => k.organization_id === r.adminOrgId)).toBe(false);
+      expect(keysDefault.items.some((k) => k.organization_id === p1.orgId)).toBe(true);
+      expect(keysDefault.items.find((k) => k.organization_id === p1.orgId)?.organization_kind).toBe(
+        "PERSONAL",
+      );
+      expect(
+        keysDefault.items.find((k) => k.organization_id === p1.orgId)?.organization_is_internal,
+      ).toBe(false);
+
+      const keysWithInternal = await expectJson<{
+        items: { organization_id: string; organization_is_internal: boolean }[];
+        total: number;
+      }>(
+        await sendHttp(
+          r.adminOrigin,
+          "GET",
+          "/admin/v1/api-keys?include_internal=true",
+          r.adminCookie,
+        ),
+        200,
+      );
+      expect(keysWithInternal.items.some((k) => k.organization_id === r.adminOrgId)).toBe(true);
+      expect(
+        keysWithInternal.items.find((k) => k.organization_id === r.adminOrgId)
+          ?.organization_is_internal,
+      ).toBe(true);
+
+      const keysExplicitInternalOrg = await expectJson<{
+        items: { organization_id: string }[];
+      }>(
+        await sendHttp(
+          r.adminOrigin,
+          "GET",
+          `/admin/v1/api-keys?organization_id=${r.adminOrgId}`,
+          r.adminCookie,
+        ),
+        200,
+      );
+      expect(keysExplicitInternalOrg.items).toHaveLength(1);
+
+      await expectJson(
+        await sendHttp(r.adminOrigin, "POST", "/admin/v1/fx-rates", r.adminCookie, {
+          base_currency: "USD",
+          quote_currency: "CNY",
+          rate_numerator: "725",
+          rate_denominator: "100",
+          effective_from: new Date(Date.now() - 3_600_000).toISOString(),
+        }),
+        201,
+      );
+      const cnyOrg = await expectJson<{ organization: { id: string } }>(
+        await sendHttp(r.adminOrigin, "POST", "/admin/v1/orgs", r.adminCookie, {
+          name: "CNY FX Corp",
+          settlement_currency: "CNY",
+          owner_email: "cny-fx-corp@acme.io",
+          owner_password: "Password123!",
+          owner_name: "CNY Owner",
+        }),
+        201,
+      );
+      await creditTopup(r.db, r.quotaGuard, {
+        organizationId: cnyOrg.organization.id,
+        cashAtoms: 100_000_000n,
+        idempotencyKey: "v14-3-cny-seed",
+        referenceType: "test_seed",
+        referenceId: cnyOrg.organization.id,
+      });
+      const cnySettled = await settleChargeBatch(r.db, [
+        {
+          requestId: fastUuidV7(),
+          organizationId: cnyOrg.organization.id,
+          modelId: r.fixedModelId,
+          channelId: r.channelId,
+          operation: "chat",
+          status: "SETTLED",
+          customerCurrency: "CNY",
+          customerCostAtoms: 72_500_000n,
+          supplierCostUsdAtoms: 5_000_000n,
+        },
+      ]);
+      for (const snap of cnySettled.orgSnapshots.values()) {
+        await r.quotaGuard.syncBalance(snap);
+      }
+      await drainUsageDailyRollups(r.db, 50);
+
+      const ovFx = await expectJson<{
+        reporting_base_currency: string;
+        revenue_by_currency: Record<
+          string,
+          { net_revenue_atoms: string; net_revenue_reporting_atoms: string | null }
+        >;
+      }>(await sendHttp(r.adminOrigin, "GET", "/admin/v1/dashboard/overview", r.adminCookie), 200);
+      expect(ovFx.reporting_base_currency).toBe("USD");
+      expect(ovFx.revenue_by_currency.USD?.net_revenue_atoms).toBe("10000000");
+      expect(ovFx.revenue_by_currency.USD?.net_revenue_reporting_atoms).toBe("10000000");
+      expect(ovFx.revenue_by_currency.CNY?.net_revenue_atoms).toBe("72500000");
+      expect(ovFx.revenue_by_currency.CNY?.net_revenue_reporting_atoms).toBe("10000000");
 
       await r.assertCleanConservation();
     } finally {

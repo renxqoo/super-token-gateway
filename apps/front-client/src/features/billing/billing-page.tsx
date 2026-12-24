@@ -167,6 +167,7 @@ function BillingContent({ activeTab }: { activeTab: BillingTab }) {
                   <Amount
                     atoms={wallet.available_atoms}
                     currency={wallet.currency}
+                    splitMicroDecimals
                   />
                 }
                 hint={
@@ -185,11 +186,12 @@ function BillingContent({ activeTab }: { activeTab: BillingTab }) {
                   <Amount
                     atoms={wallet.cash_atoms}
                     currency={wallet.currency}
+                    splitMicroDecimals
                   />
                 }
                 hint={
                   wallet.frozen_debt ? (
-                    <span className='text-destructive'>
+                    <span className='text-[var(--status-danger)]'>
                       欠款冻结{' '}
                       <Amount
                         atoms={wallet.debt_atoms}
@@ -197,7 +199,7 @@ function BillingContent({ activeTab }: { activeTab: BillingTab }) {
                       />
                     </span>
                   ) : (
-                    `账本版本 v${wallet.balance_version}`
+                    '实时可用现金'
                   )
                 }
               />
@@ -207,6 +209,7 @@ function BillingContent({ activeTab }: { activeTab: BillingTab }) {
                   <Amount
                     atoms={wallet.grant_remaining_atoms}
                     currency={wallet.currency}
+                    splitMicroDecimals
                   />
                 }
                 hint={`${wallet.grants.length} 笔有效赠金`}
@@ -217,6 +220,7 @@ function BillingContent({ activeTab }: { activeTab: BillingTab }) {
                   <Amount
                     atoms={wallet.subscription_remaining_atoms}
                     currency={wallet.currency}
+                    splitMicroDecimals
                   />
                 }
                 hint='优先于赠金与现金扣费'
@@ -263,7 +267,17 @@ function BillingContent({ activeTab }: { activeTab: BillingTab }) {
           </TabsList>
 
           <TabsContent value='topup'>
-            <TopUpPanel orgId={orgId} canManageBilling={workspace.isOrgAdmin} />
+            <TopUpPanel
+              orgId={orgId}
+              canManageBilling={workspace.isOrgAdmin}
+              onSwitchTab={(tab) => {
+                void navigate({
+                  to: '/billing',
+                  search: { tab },
+                  replace: true,
+                })
+              }}
+            />
           </TabsContent>
           <TabsContent value='subscriptions'>
             <SubscriptionsPanel

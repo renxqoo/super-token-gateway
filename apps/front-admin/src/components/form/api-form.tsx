@@ -23,6 +23,9 @@ export type ApiFormProps<In extends FieldValues, Out, Data> = {
   pendingText?: string
   submitText?: string
   destructive?: boolean
+  fullWidthSubmit?: boolean
+  submitIcon?: ReactNode
+  footerClassName?: string
   refresh?: string[]
   resetOnDone?: boolean
   onDone?: (result: WriteResult<Data>) => void
@@ -41,6 +44,9 @@ export function ApiForm<In extends FieldValues, Out, Data>({
   pendingText,
   submitText = '保存',
   destructive = false,
+  fullWidthSubmit = false,
+  submitIcon,
+  footerClassName,
   refresh,
   resetOnDone = false,
   onDone,
@@ -101,15 +107,18 @@ export function ApiForm<In extends FieldValues, Out, Data>({
           {children(form)}
         </fieldset>
         {mutation.isError && <ErrorAlert error={mutation.error} write />}
-        <div className='flex justify-end gap-2'>
+        <div className={cn('flex justify-end gap-2', footerClassName)}>
           {secondaryAction?.(mutation.isPending)}
           <Button
             type='submit'
+            size={fullWidthSubmit ? 'lg' : 'default'}
             variant={destructive ? 'destructive' : 'default'}
             disabled={mutation.isPending}
+            className={cn(fullWidthSubmit && 'w-full')}
           >
             {mutation.isPending && <Loader2 className='animate-spin' />}
-            {submitText}
+            <span>{submitText}</span>
+            {!mutation.isPending && submitIcon}
           </Button>
         </div>
       </form>

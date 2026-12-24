@@ -109,16 +109,50 @@ function ModelPickerField({
   models: MarketplaceModel[]
   onChange: (next: string) => void
 }) {
-  const matchedOption = models.some((item) => item.public_id === value)
-    ? value
-    : ''
+  const inCatalog = models.some((item) => item.public_id === value)
+  const [customInputOpen, setCustomInputOpen] = useState(
+    () => Boolean(value) && models.length > 0 && !inCatalog
+  )
+  const showCustomInput =
+    models.length === 0 || customInputOpen || (Boolean(value) && !inCatalog)
 
   return (
     <div className='grid min-w-0 gap-1.5'>
-      <Label htmlFor={id}>{label}</Label>
-      {models.length > 0 && (
-        <Select value={matchedOption} onValueChange={onChange}>
+      <div className='flex items-center justify-between gap-2'>
+        <Label htmlFor={id}>{label}</Label>
+        {models.length > 0 && (
+          <Button
+            type='button'
+            variant='ghost'
+            size='sm'
+            className='h-6 px-2 text-[11px] text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+            onClick={() => {
+              if (showCustomInput) {
+                setCustomInputOpen(false)
+                if (!inCatalog && models[0]) {
+                  onChange(models[0].public_id)
+                }
+              } else {
+                setCustomInputOpen(true)
+              }
+            }}
+          >
+            {showCustomInput ? '从目录选择' : '自定义模型 ID'}
+          </Button>
+        )}
+      </div>
+      {showCustomInput ? (
+        <Input
+          id={id}
+          list='client-pg-models'
+          value={value}
+          placeholder={placeholder}
+          onChange={(event) => onChange(event.target.value)}
+        />
+      ) : (
+        <Select value={inCatalog ? value : ''} onValueChange={onChange}>
           <SelectTrigger
+            id={id}
             aria-label={`选择在线${label}`}
             className='w-full min-w-0 [&>span]:truncate'
           >
@@ -135,13 +169,6 @@ function ModelPickerField({
           </SelectContent>
         </Select>
       )}
-      <Input
-        id={id}
-        list='client-pg-models'
-        value={value}
-        placeholder={placeholder}
-        onChange={(event) => onChange(event.target.value)}
-      />
     </div>
   )
 }
@@ -153,11 +180,12 @@ export function PlaygroundPage({
   initialModel?: string
   initialOperation?: PlaygroundOperation
 }) {
-  const { orgId, isOrgAdmin } = useWorkspace()
+  const { orgId, isOrgAdmin, isPersonal } = useWorkspace()
   return (
     <OrgPlayground
       key={orgId ?? 'none'}
       orgId={orgId}
+      isPersonal={isPersonal}
       canManagePresets={isOrgAdmin}
       initialModel={initialModel}
       initialOperation={initialOperation}
@@ -167,11 +195,13 @@ export function PlaygroundPage({
 
 function OrgPlayground({
   orgId,
+  isPersonal,
   canManagePresets,
   initialModel,
   initialOperation,
 }: {
   orgId: string | null
+  isPersonal: boolean
   canManagePresets: boolean
   initialModel?: string
   initialOperation?: PlaygroundOperation
@@ -306,14 +336,19 @@ function OrgPlayground({
     }
   }
 
+  const scopeLabel = isPersonal ? '个人账户' : '组织'
+  const apiKeyFieldLabel = isPersonal
+    ? '个人 API Key（必填）'
+    : '组织 API Key（必填）'
+
   async function handleRun() {
     if (abortRef.current) return
     if (!orgId) {
-      toast.error('当前没有可用的组织工作空间')
+      toast.error(`当前没有可用的${scopeLabel}工作空间`)
       return
     }
     if (!apiKey.trim()) {
-      toast.error('请先填写属于当前组织的 API Key（sk_live_...）')
+      toast.error(`请先填写属于当前${scopeLabel}的 API Key（sk_live_...）`)
       return
     }
     if (!targetA) {
@@ -378,10 +413,10 @@ function OrgPlayground({
       {keysQuery.isSuccess && activeKeyCount === 0 && (
         <Alert>
           <KeyRound className='size-4' />
-          <AlertTitle>当前组织尚未创建可用 API Key</AlertTitle>
+          <AlertTitle>当前{scopeLabel}尚未创建可用 API Key</AlertTitle>
           <AlertDescription className='flex flex-wrap items-center justify-between gap-2'>
             <span>
-              Playground 代理要求提供归属当前组织的启用中 API
+              Playground 代理要求提供归属当前{scopeLabel}的启用中 API
               Key（sk_live_...）。
             </span>
             <Button size='sm' variant='outline' asChild>
@@ -393,33 +428,9 @@ function OrgPlayground({
 
       <div className='grid grid-cols-1 items-start gap-6 lg:grid-cols-[380px_minmax(0,1fr)]'>
         <SectionCard title='参数配置' className='min-w-0'>
-          <div className='grid min-w-0 gap-3'>
-            <PlaygroundPresetsBar
-              orgId={orgId}
-              canManage={canManagePresets}
-              currentState={{
-                protocol,
-                model: modelA,
-                suffix,
-                maxTokens,
-                temperature,
-                stream,
-                systemPrompt,
-                userPrompt,
-              }}
-              onLoadPreset={(preset: SavedPlaygroundPreset) => {
-                setProtocol(preset.protocol)
-                if (preset.model) setModelA(preset.model)
-                setSuffix(preset.suffix)
-                setMaxTokens(preset.maxTokens)
-                setTemperature(preset.temperature)
-                setStream(preset.stream)
-                setSystemPrompt(preset.systemPrompt)
-                if (preset.userPrompt) setUserPrompt(preset.userPrompt)
-              }}
-            />
+          <div className='grid min-w-0 gap-3.5'>
             <div className='grid min-w-0 gap-1.5'>
-              <Label htmlFor='cpg-key'>组织 API Key（必填）</Label>
+              <Label htmlFor='cpg-key'>{apiKeyFieldLabel}</Label>
               <Input
                 id='cpg-key'
                 type='password'
@@ -429,7 +440,7 @@ function OrgPlayground({
                 value={apiKey}
                 onChange={(event) => setApiKey(event.target.value)}
               />
-              <p className='text-[11px] text-muted-foreground'>
+              <p className='text-[11px] text-[var(--text-muted)]'>
                 仅保存在当前页面内存中用于本次代理调用，不会写入本地存储。
               </p>
             </div>
@@ -458,7 +469,7 @@ function OrgPlayground({
               id='cpg-model-a'
               label={compareMode && canStream ? '模型 A' : '模型'}
               value={modelA}
-              placeholder={defaultA || '选择或输入模型 ID'}
+              placeholder={defaultA || '输入自定义模型 ID'}
               models={modelOptions}
               onChange={setModelA}
             />
@@ -472,11 +483,36 @@ function OrgPlayground({
                 id='cpg-model-b'
                 label='模型 B'
                 value={modelB}
-                placeholder={defaultB || targetA || '对比模型 ID'}
+                placeholder={defaultB || targetA || '输入对比模型 ID'}
                 models={modelOptions}
                 onChange={setModelB}
               />
             )}
+            <PlaygroundPresetsBar
+              orgId={orgId}
+              isPersonal={isPersonal}
+              canManage={canManagePresets}
+              currentState={{
+                protocol,
+                model: modelA,
+                suffix,
+                maxTokens,
+                temperature,
+                stream,
+                systemPrompt,
+                userPrompt,
+              }}
+              onLoadPreset={(preset: SavedPlaygroundPreset) => {
+                setProtocol(preset.protocol)
+                if (preset.model) setModelA(preset.model)
+                setSuffix(preset.suffix)
+                setMaxTokens(preset.maxTokens)
+                setTemperature(preset.temperature)
+                setStream(preset.stream)
+                setSystemPrompt(preset.systemPrompt)
+                if (preset.userPrompt) setUserPrompt(preset.userPrompt)
+              }}
+            />
             {canStream && (
               <>
                 <div className='grid gap-1.5'>

@@ -10,6 +10,7 @@ export type ApiErrorInfo = {
 
 const codeMessages: Record<string, string> = {
   invalid_credentials: '邮箱或密码错误',
+  invalid_current_password: '当前密码不正确',
   account_disabled: '账号已停用',
   forbidden: '需要超级管理员权限',
   unauthorized: '登录状态已失效，请重新登录',
@@ -19,6 +20,8 @@ const codeMessages: Record<string, string> = {
     '系统至少需要保留一名启用中的超级管理员，无法停用或降级最后一个超级管理员',
   invalid_bootstrap_token:
     '初始化令牌无效或缺失，请核对服务端 ADMIN_BOOTSTRAP_TOKEN 配置',
+  bootstrap_token_required:
+    '生产环境初始化前需先在服务端配置 ADMIN_BOOTSTRAP_TOKEN 环境变量',
   api_key_revoked: '该 API Key 已被永久吊销，不可重新启用',
   rate_limit_exceeded: '请求过于频繁，请稍后重试',
   immutable_field: '结算币种已锁定，不可修改',
@@ -85,11 +88,128 @@ const GENERIC_VALIDATION_MESSAGES = new Set([
   'bad request',
 ])
 
+const FIELD_LABELS: Record<string, string> = {
+  from: '开始日期',
+  to: '结束日期',
+  email: '邮箱',
+  admin_email: '管理员邮箱',
+  owner_email: '归属邮箱',
+  password: '密码',
+  admin_password: '管理员密码',
+  owner_password: '初始密码',
+  current_password: '当前密码',
+  new_password: '新密码',
+  name: '名称',
+  display_name: '显示名称',
+  slug: '唯一标识（Slug）',
+  code: '代码',
+  public_id: '模型 ID',
+  upstream_model_id: '上游模型 ID',
+  base_url: '上游地址（Base URL）',
+  api_key: 'API 密钥',
+  settlement_currency: '结算币种',
+  currency: '币种',
+  max_concurrency: '最大并发数',
+  min_balance_atoms: '最低余额阈值',
+  cash_delta_atoms: '现金变动额',
+  amount_atoms: '金额',
+  expires_at: '到期时间',
+  webhook_url: 'Webhook 地址',
+  allowed_ip_cidrs: 'IP 白名单',
+  rpm_limit: 'RPM 限流',
+  tpm_limit: 'TPM 限流',
+  spend_limit_window: '消费限额周期',
+  spend_limit_atoms: '消费限额',
+  reason: '原因',
+}
+
+function translateFieldName(rawPath: string): string {
+  const trimmed = rawPath.trim()
+  if (!trimmed) return ''
+  const segments = trimmed.split('.').filter(Boolean)
+  const leaf = segments[segments.length - 1] ?? trimmed
+  return FIELD_LABELS[trimmed] ?? FIELD_LABELS[leaf] ?? trimmed
+}
+
+function localizeValidationMessage(raw: string): string {
+  const text = raw.trim()
+  if (!text) return ''
+  if (/[\u4e00-\u9fff]/.test(text)) return text
+  const lower = text.toLowerCase()
+  if (lower.includes('to date must be on or after from date')) {
+    return '结束日期不能早于开始日期'
+  }
+  if (lower.includes('current_password is required')) {
+    return '修改密码时必须填写当前密码'
+  }
+  if (lower.includes('provide name or new_password')) {
+    return '请填写名称或新密码后再保存'
+  }
+  if (lower.includes('invalid email')) {
+    return '邮箱格式不正确'
+  }
+  if (lower.includes('invalid uuid')) {
+    return '标识格式不正确'
+  }
+  if (
+    lower.includes('invalid iso date') ||
+    lower.includes('invalid datetime')
+  ) {
+    return '日期或时间格式不正确'
+  }
+  if (lower.includes('invalid url')) {
+    return '链接地址格式不正确'
+  }
+  if (
+    /must match pattern\s*\/.*\//i.test(text) ||
+    lower.includes('invalid format') ||
+    lower.includes('invalid string')
+  ) {
+    return '格式不符合要求'
+  }
+  const minStrMatch = /expected string to have >=(\d+)/i.exec(text)
+  if (minStrMatch) {
+    return `长度不能少于 ${minStrMatch[1]} 个字符`
+  }
+  const maxStrMatch = /expected string to have <=(\d+)/i.exec(text)
+  if (maxStrMatch) {
+    return `长度不能超过 ${maxStrMatch[1]} 个字符`
+  }
+  const minNumMatch = /(?:expected number to be|must be)\s*>=\s*(\d+)/i.exec(
+    text
+  )
+  if (minNumMatch) {
+    return `数值不能小于 ${minNumMatch[1]}`
+  }
+  const maxNumMatch = /(?:expected number to be|must be)\s*<=\s*(\d+)/i.exec(
+    text
+  )
+  if (maxNumMatch) {
+    return `数值不能大于 ${maxNumMatch[1]}`
+  }
+  if (lower.includes('invalid option') || lower.includes('invalid enum')) {
+    return '选项不在允许范围内'
+  }
+  if (
+    lower.includes('required') ||
+    lower.includes('expected string, received undefined')
+  ) {
+    return '不能为空'
+  }
+  if (lower.includes('expected number') || lower.includes('expected int')) {
+    return '请填写有效数字'
+  }
+  if (lower.includes('unrecognized key')) {
+    return '包含不支持的参数字段'
+  }
+  return '格式或取值无效'
+}
+
 function formatIssueList(items: unknown[]): string[] {
   const parts: string[] = []
   for (const item of items) {
     if (typeof item === 'string' && item.trim()) {
-      parts.push(item.trim())
+      parts.push(localizeValidationMessage(item))
       continue
     }
     if (typeof item !== 'object' || item === null) continue
@@ -98,7 +218,7 @@ function formatIssueList(items: unknown[]): string[] {
       field?: unknown
       message?: unknown
     }
-    const pathText = Array.isArray(rec.path)
+    const rawPath = Array.isArray(rec.path)
       ? rec.path
           .filter((seg) => typeof seg === 'string' || typeof seg === 'number')
           .join('.')
@@ -107,13 +227,17 @@ function formatIssueList(items: unknown[]): string[] {
         : typeof rec.field === 'string'
           ? rec.field.trim()
           : ''
-    const msgText = typeof rec.message === 'string' ? rec.message.trim() : ''
+    const pathText = translateFieldName(rawPath)
+    const msgText =
+      typeof rec.message === 'string'
+        ? localizeValidationMessage(rec.message)
+        : ''
     if (pathText && msgText) {
-      parts.push(`${pathText}: ${msgText}`)
+      parts.push(`${pathText}：${msgText}`)
     } else if (msgText) {
       parts.push(msgText)
     } else if (pathText) {
-      parts.push(pathText)
+      parts.push(`${pathText}格式无效`)
     }
   }
   return parts
@@ -140,26 +264,28 @@ function formatValidationDetails(
       for (const [field, value] of Object.entries(
         rec.fieldErrors as Record<string, unknown>
       )) {
+        const fieldLabel = translateFieldName(field)
         if (Array.isArray(value)) {
           const text = value
             .filter((item): item is string => typeof item === 'string')
-            .map((item) => item.trim())
+            .map((item) => localizeValidationMessage(item))
             .filter(Boolean)
-            .join(', ')
-          if (text) parts.push(`${field}: ${text}`)
+            .join('、')
+          if (text) parts.push(`${fieldLabel}：${text}`)
         } else if (typeof value === 'string' && value.trim()) {
-          parts.push(`${field}: ${value.trim()}`)
+          parts.push(`${fieldLabel}：${localizeValidationMessage(value)}`)
         }
       }
     } else {
       for (const [field, value] of Object.entries(rec)) {
+        const fieldLabel = translateFieldName(field)
         if (typeof value === 'string' && value.trim()) {
-          parts.push(`${field}: ${value.trim()}`)
+          parts.push(`${fieldLabel}：${localizeValidationMessage(value)}`)
         } else if (Array.isArray(value)) {
-          const nested = formatIssueList(value).join(', ')
-          if (nested) parts.push(`${field}: ${nested}`)
+          const nested = formatIssueList(value).join('、')
+          if (nested) parts.push(`${fieldLabel}：${nested}`)
         } else if (typeof value === 'number' || typeof value === 'boolean') {
-          parts.push(`${field}: ${String(value)}`)
+          parts.push(`${fieldLabel}：${String(value)}`)
         }
       }
     }
@@ -172,7 +298,18 @@ function formatValidationDetails(
     trimmedMessage &&
     !GENERIC_VALIDATION_MESSAGES.has(trimmedMessage.toLowerCase())
   ) {
-    return trimmedMessage
+    const colonIdx = trimmedMessage.indexOf(': ')
+    if (
+      colonIdx > 0 &&
+      !/[\u4e00-\u9fff]/.test(trimmedMessage.slice(0, colonIdx))
+    ) {
+      const fieldLabel = translateFieldName(trimmedMessage.slice(0, colonIdx))
+      const localizedMsg = localizeValidationMessage(
+        trimmedMessage.slice(colonIdx + 2)
+      )
+      return fieldLabel ? `${fieldLabel}：${localizedMsg}` : localizedMsg
+    }
+    return localizeValidationMessage(trimmedMessage)
   }
   return null
 }
@@ -245,6 +382,12 @@ export function describeError(error: unknown): ApiErrorInfo {
   const fallback =
     status === null ? '无法连接到服务器' : `请求失败（HTTP ${status}）`
   let message = (code && codeMessages[code]) || body?.message || fallback
+  if (
+    code === 'invalid_credentials' &&
+    body?.message?.toLowerCase().includes('current password')
+  ) {
+    message = codeMessages.invalid_current_password!
+  }
   if (code === 'validation_error') {
     const detailText = formatValidationDetails(
       body?.rawDetails,

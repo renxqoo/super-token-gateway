@@ -5,14 +5,14 @@ import { authApi, channelsApi, quickstartApi } from '@/api'
 import { type SettlementCurrency } from '@gateway/kernel'
 import {
   AlertTriangle,
-  CheckCircle2,
-  Copy,
-  KeyRound,
+  ArrowRight,
+  Check,
+  Info,
   Lock,
   Rocket,
-  Terminal,
 } from 'lucide-react'
 import { toast } from 'sonner'
+import { Logo } from '@/assets/logo'
 import {
   type QuickstartBootstrapInput,
   type QuickstartBootstrapResult,
@@ -26,6 +26,7 @@ import {
   type ProviderPresetSummary,
 } from '@/lib/provider-presets'
 import { resolveGatewayCurlOrigin } from '@/lib/quickstart'
+import { cn } from '@/lib/utils'
 import { useCurrencies } from '@/hooks/use-currencies'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
@@ -41,12 +42,14 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select'
-import { Separator } from '@/components/ui/separator'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Switch } from '@/components/ui/switch'
-import { CopyableText } from '@/components/display/copyable-text'
+import { ProviderBadge } from '@/components/display/provider-badge'
 import { resolveDocumentTitle } from '@/components/layout/route-title'
+import { PasswordInput } from '@/components/password-input'
 import { AuthLayout } from './auth-layout'
+import { QuickstartPreviewPanel } from './quickstart-preview-panel'
+import { QuickstartStepper } from './quickstart-stepper'
 
 function buildChatCurlSnippet(apiKey: string, modelId: string): string {
   const origin = resolveGatewayCurlOrigin()
@@ -54,7 +57,12 @@ function buildChatCurlSnippet(apiKey: string, modelId: string): string {
     `curl ${origin}/v1/chat/completions \\`,
     `  -H "Authorization: Bearer ${apiKey}" \\`,
     '  -H "Content-Type: application/json" \\',
-    `  -d '{"model":"${modelId}","messages":[{"role":"user","content":"Hello from Super Token Gateway!"}]}'`,
+    "  -d '{",
+    `    "model": "${modelId}",`,
+    '    "messages": [',
+    '      {"role": "user", "content": "ping"}',
+    '    ]',
+    "  }'",
   ].join('\n')
 }
 
@@ -97,11 +105,27 @@ export function QuickstartPage() {
     return [...groups.entries()]
   }, [presets])
 
+  const [activeCategory, setActiveCategory] = useState<string>('')
+  const selectedCategory =
+    activeCategory && groupedPresets.some(([cat]) => cat === activeCategory)
+      ? activeCategory
+      : (groupedPresets[0]?.[0] ?? 'global_frontier')
+
+  const visibleCategoryPresets = useMemo(() => {
+    return (
+      groupedPresets.find(([cat]) => cat === selectedCategory)?.[1] ??
+      presets.slice(0, 6)
+    )
+  }, [groupedPresets, selectedCategory, presets])
+
   const needsAdminAccount = statusQuery.data
     ? !statusQuery.data.has_super_admin
     : !session
   const requiresBootstrapToken = Boolean(
     needsAdminAccount && statusQuery.data?.requires_bootstrap_token
+  )
+  const bootstrapLocked = Boolean(
+    needsAdminAccount && statusQuery.data?.bootstrap_locked
   )
   const blockedByExistingAdmin = Boolean(
     statusQuery.data?.has_super_admin && !session
@@ -157,6 +181,7 @@ export function QuickstartPage() {
     if (matched) {
       setBaseUrl(matched.default_base_url)
       setChannelName(`${matched.display_name} Primary`)
+      setActiveCategory(matched.category)
     }
   }
 
@@ -225,87 +250,6 @@ export function QuickstartPage() {
     }
   }
 
-  if (result) {
-    const modelId = result.models[0]?.public_id ?? publicModelId
-    const demoSecret = result.demo_api_key?.secret_key ?? 'sk_live_YOUR_KEY'
-    const curlSnippet = buildChatCurlSnippet(demoSecret, modelId)
-    return (
-      <AuthLayout wide>
-        <div className='space-y-6'>
-          <div className='flex items-start gap-3'>
-            <CheckCircle2 className='mt-0.5 size-6 shrink-0 text-emerald-600' />
-            <div className='space-y-1'>
-              <h1 className='text-xl font-semibold tracking-tight'>
-                网关已就绪，立即开始调用
-              </h1>
-              <p className='text-sm text-muted-foreground'>
-                渠道「{result.channel.name}」、模型「{modelId}
-                」与路由已原子创建并生效。
-              </p>
-            </div>
-          </div>
-
-          {result.demo_api_key && (
-            <Alert>
-              <KeyRound className='size-4' />
-              <AlertTitle>
-                您的 Gateway API Key（仅展示一次，请立即保存）
-              </AlertTitle>
-              <AlertDescription className='mt-2 space-y-2'>
-                <div className='flex flex-wrap items-center gap-2 rounded-md border bg-background px-3 py-2'>
-                  <CopyableText
-                    value={result.demo_api_key.secret_key}
-                    className='max-w-full font-mono text-xs font-semibold'
-                  />
-                </div>
-                <p className='text-xs text-muted-foreground'>
-                  密钥前缀：{result.demo_api_key.key_prefix} · 所属组织 ID：
-                  <span className='font-mono'>{result.organization_id}</span>
-                </p>
-              </AlertDescription>
-            </Alert>
-          )}
-
-          <div className='space-y-2'>
-            <div className='flex items-center justify-between'>
-              <Label className='flex items-center gap-1.5 text-sm font-medium'>
-                <Terminal className='size-4' /> 快速测试
-                cURL（/v1/chat/completions）
-              </Label>
-              <Button
-                type='button'
-                size='sm'
-                variant='outline'
-                onClick={() => void copyCurl(curlSnippet)}
-              >
-                <Copy className='size-3.5' /> 复制 cURL
-              </Button>
-            </div>
-            <pre className='overflow-x-auto rounded-md border bg-muted/40 p-3 font-mono text-xs whitespace-pre-wrap'>
-              {curlSnippet}
-            </pre>
-          </div>
-
-          <div className='flex flex-wrap items-center justify-end gap-2'>
-            <Button
-              type='button'
-              variant='outline'
-              onClick={() => setResult(null)}
-            >
-              继续添加渠道
-            </Button>
-            <Button
-              type='button'
-              onClick={() => void navigate({ to: '/', replace: true })}
-            >
-              进入管理后台
-            </Button>
-          </div>
-        </div>
-      </AuthLayout>
-    )
-  }
-
   if (statusQuery.isPending && !session) {
     return (
       <AuthLayout>
@@ -324,12 +268,14 @@ export function QuickstartPage() {
       <AuthLayout>
         <div className='space-y-6'>
           <div className='flex items-start gap-3'>
-            <Lock className='mt-0.5 size-6 shrink-0 text-primary' />
+            <div className='flex size-9 shrink-0 items-center justify-center rounded-lg bg-[var(--brand-soft)] text-[var(--brand-primary)]'>
+              <Lock className='size-4' />
+            </div>
             <div className='space-y-1'>
-              <h1 className='text-xl font-semibold tracking-tight'>
+              <h1 className='text-[18px] font-bold tracking-tight text-[var(--text-primary)]'>
                 平台已完成初始化
               </h1>
-              <p className='text-sm text-muted-foreground'>
+              <p className='text-[13px] text-[var(--text-secondary)]'>
                 当前实例已存在平台超级管理员账号，匿名访问快速向导已关闭。请先使用管理员账号登录后再管理渠道或模型。
               </p>
             </div>
@@ -346,7 +292,7 @@ export function QuickstartPage() {
                 </p>
                 <p>
                   请在服务端终端执行{' '}
-                  <code className='rounded bg-muted px-1 py-0.5 font-mono'>
+                  <code className='font-mono-tabular rounded bg-[var(--bg-surface)] px-1 py-0.5'>
                     console:reset-password
                   </code>{' '}
                   CLI 命令重新启用管理员并重置密码。
@@ -365,34 +311,82 @@ export function QuickstartPage() {
     )
   }
 
+  const previewModelId =
+    result?.models[0]?.public_id ?? (publicModelId.trim() || 'gpt-4o-mini')
+  const previewSecret = result?.demo_api_key?.secret_key ?? 'sk_live_YOUR_KEY'
+  const previewCurl = buildChatCurlSnippet(previewSecret, previewModelId)
+  const step1Done =
+    !needsAdminAccount ||
+    (adminEmail.trim().length > 0 && adminPassword.length >= 8)
+  const step2Done =
+    Boolean(result) ||
+    (channelName.trim().length > 0 && apiKey.trim().length > 0)
+  const isAlreadyInitialized = Boolean(
+    statusQuery.data?.initialized ||
+    statusQuery.data?.has_channel ||
+    statusQuery.data?.has_model ||
+    (!needsAdminAccount && session)
+  )
+
   return (
-    <AuthLayout wide>
-      <form onSubmit={handleSubmit} className='space-y-6'>
-        <div className='flex flex-wrap items-start justify-between gap-3'>
-          <div className='space-y-1'>
-            <div className='flex items-center gap-2'>
-              <Rocket className='size-5 text-primary' />
-              <h1 className='text-xl font-semibold tracking-tight'>
-                60 秒快速启动向导
-              </h1>
-              <Badge variant='secondary'>{presets.length} 个内置预设</Badge>
-            </div>
-            <p className='text-sm text-muted-foreground'>
-              {needsAdminAccount
-                ? '单屏完成管理员账号、默认结算币种、上游供应商渠道、首个模型定价与测试 API Key 的一键部署。'
-                : '快速添加新的上游供应商渠道、模型与路由（不更改现有平台默认结算币种）。'}
-            </p>
-          </div>
-          {session ? (
-            <Button size='sm' variant='outline' asChild>
-              <Link to='/'>返回控制台</Link>
-            </Button>
-          ) : (
-            <Button size='sm' variant='outline' asChild>
-              <Link to='/sign-in'>已有账号？去登录</Link>
-            </Button>
-          )}
+    <div className='flex min-h-svh w-full flex-col bg-[var(--bg-surface-subtle)]'>
+      <header className='flex h-[56px] shrink-0 items-center justify-between border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-6 lg:px-8'>
+        <div className='flex items-center gap-3'>
+          <Logo />
+          <h1 className='text-[15px] font-bold tracking-tight text-[var(--text-primary)]'>
+            60 秒快速启动向导
+          </h1>
+          <Badge variant='brand'>{presets.length} 个内置预设</Badge>
         </div>
+
+        {session ? (
+          <Button size='sm' variant='outline' asChild>
+            <Link to='/'>返回控制台</Link>
+          </Button>
+        ) : (
+          <Link
+            to='/sign-in'
+            className='flex items-center gap-1 text-[13px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+          >
+            <span>已有账号？去登录</span>
+            <ArrowRight className='size-3.5 text-[var(--brand-primary)]' />
+          </Link>
+        )}
+      </header>
+
+      <main className='mx-auto flex w-full max-w-[1160px] flex-1 flex-col gap-6 px-6 py-7 lg:px-8'>
+        {bootstrapLocked && (
+          <Alert variant='destructive'>
+            <Lock className='size-4' />
+            <AlertTitle>生产环境初始化保护已生效</AlertTitle>
+            <AlertDescription>
+              当前处于生产模式（INSECURE_LOCAL_DEV=0）且尚未配置服务端环境变量
+              ADMIN_BOOTSTRAP_TOKEN，系统已拒绝未认证的首次管理员注册。请先在服务端配置
+              ADMIN_BOOTSTRAP_TOKEN 并重启 Console API 后再执行初始化。
+            </AlertDescription>
+          </Alert>
+        )}
+
+        {isAlreadyInitialized && (
+          <Alert variant='info'>
+            <Info className='size-4' />
+            <AlertTitle>平台已完成初始化</AlertTitle>
+            <AlertDescription>
+              当前平台已完成初始化，提交后将追加新的上游渠道、模型与定价，不会覆盖现有配置。
+            </AlertDescription>
+          </Alert>
+        )}
+
+        <QuickstartStepper
+          step1Done={step1Done}
+          step2Done={step2Done}
+          completed={Boolean(result)}
+          step1Subtitle={
+            !needsAdminAccount
+              ? `已完成 · ${session?.user.email ?? '管理员会话'}`
+              : `默认币种 ${defaultCurrency}`
+          }
+        />
 
         {formError && (
           <Alert variant='destructive'>
@@ -401,234 +395,362 @@ export function QuickstartPage() {
           </Alert>
         )}
 
-        {needsAdminAccount && (
-          <>
-            <div className='space-y-3'>
-              <h2 className='text-sm font-semibold'>1. 创建平台超级管理员</h2>
-              <div className='grid gap-4 sm:grid-cols-2'>
-                <div className='grid gap-1.5'>
-                  <Label htmlFor='qs-admin-email'>管理员邮箱</Label>
-                  <Input
-                    id='qs-admin-email'
-                    type='email'
-                    required
-                    value={adminEmail}
-                    onChange={(event) => setAdminEmail(event.target.value)}
-                    placeholder='admin@example.com'
-                  />
+        <div className='grid grid-cols-12 items-start gap-6'>
+          <form
+            onSubmit={handleSubmit}
+            className='col-span-12 flex flex-col gap-4 lg:col-span-7'
+          >
+            {needsAdminAccount ? (
+              <section className='token-card flex flex-col gap-4 p-5'>
+                <div className='flex items-center justify-between'>
+                  <h2 className='text-[15px] font-semibold text-[var(--text-primary)]'>
+                    1. 创建平台超级管理员与结算币种
+                  </h2>
+                  <Badge variant='brand'>首次初始化</Badge>
                 </div>
-                <div className='grid gap-1.5'>
-                  <Label htmlFor='qs-admin-password'>
-                    管理员密码（至少 8 位）
-                  </Label>
-                  <Input
-                    id='qs-admin-password'
-                    type='password'
-                    required
-                    value={adminPassword}
-                    onChange={(event) => setAdminPassword(event.target.value)}
-                    placeholder='至少 8 位强密码'
-                  />
+                <div className='grid gap-3.5 sm:grid-cols-2'>
+                  <div className='grid gap-1.5'>
+                    <Label htmlFor='qs-admin-email'>管理员邮箱</Label>
+                    <Input
+                      id='qs-admin-email'
+                      type='email'
+                      required
+                      value={adminEmail}
+                      onChange={(event) => setAdminEmail(event.target.value)}
+                      placeholder='admin@example.com'
+                    />
+                  </div>
+                  <div className='grid gap-1.5'>
+                    <Label htmlFor='qs-admin-password'>
+                      管理员密码（至少 8 位）
+                    </Label>
+                    <Input
+                      id='qs-admin-password'
+                      type='password'
+                      required
+                      value={adminPassword}
+                      onChange={(event) => setAdminPassword(event.target.value)}
+                      placeholder='至少 8 位强密码'
+                    />
+                  </div>
+                  <div className='grid gap-1.5'>
+                    <Label htmlFor='qs-admin-name'>管理员名称</Label>
+                    <Input
+                      id='qs-admin-name'
+                      value={adminName}
+                      onChange={(event) => setAdminName(event.target.value)}
+                      placeholder='Platform Admin'
+                    />
+                  </div>
+                  <div className='grid gap-1.5'>
+                    <Label htmlFor='qs-currency'>平台默认结算币种</Label>
+                    <Select
+                      value={defaultCurrency}
+                      onValueChange={(value) => setDefaultCurrency(value)}
+                    >
+                      <SelectTrigger id='qs-currency' className='w-full'>
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {settlementCurrencies.map((item) => (
+                          <SelectItem key={item.code} value={item.code}>
+                            {formatCurrencyOptionLabel(item)}
+                          </SelectItem>
+                        ))}
+                      </SelectContent>
+                    </Select>
+                  </div>
+                  {requiresBootstrapToken && (
+                    <div className='grid gap-1.5 sm:col-span-2'>
+                      <Label htmlFor='qs-bootstrap-token'>
+                        初始化令牌（ADMIN_BOOTSTRAP_TOKEN）
+                      </Label>
+                      <Input
+                        id='qs-bootstrap-token'
+                        type='password'
+                        required
+                        value={bootstrapToken}
+                        onChange={(event) =>
+                          setBootstrapToken(event.target.value)
+                        }
+                        placeholder='请填写服务端配置的初始化令牌'
+                      />
+                    </div>
+                  )}
                 </div>
-                <div className='grid gap-1.5'>
-                  <Label htmlFor='qs-admin-name'>管理员名称</Label>
-                  <Input
-                    id='qs-admin-name'
-                    value={adminName}
-                    onChange={(event) => setAdminName(event.target.value)}
-                    placeholder='Platform Admin'
-                  />
+              </section>
+            ) : (
+              <section className='token-card flex flex-col gap-2 px-5 py-4'>
+                <div className='flex items-center justify-between gap-2'>
+                  <h2 className='text-[15px] font-semibold text-[var(--text-primary)]'>
+                    1. 管理员与结算币种
+                  </h2>
+                  <Badge variant='success' className='gap-1'>
+                    <Check className='size-3' /> 已完成
+                  </Badge>
                 </div>
+                <p className='text-[13px] text-[var(--text-secondary)]'>
+                  已使用超级管理员身份：
+                  <span className='font-mono-tabular font-semibold text-[var(--text-primary)]'>
+                    {session?.user.email}
+                  </span>
+                  （追加配置不会更改平台默认结算币种）
+                </p>
+              </section>
+            )}
+
+            <section className='token-card flex flex-col gap-4 border-[var(--brand-border)] p-5'>
+              <div className='flex items-center justify-between gap-2'>
+                <h2 className='text-[15px] font-semibold text-[var(--text-primary)]'>
+                  2. 配置上游供应商与密钥
+                </h2>
+                <Badge variant='brand' className='font-mono-tabular'>
+                  AES-256-GCM 加密
+                </Badge>
+              </div>
+
+              <div
+                role='tablist'
+                aria-label='供应商分类'
+                className='no-scrollbar flex items-center gap-1 overflow-x-auto rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)] p-1'
+              >
+                {groupedPresets.map(([category]) => {
+                  const active = selectedCategory === category
+                  return (
+                    <button
+                      key={category}
+                      type='button'
+                      role='tab'
+                      aria-selected={active}
+                      onClick={() => setActiveCategory(category)}
+                      className={cn(
+                        'shrink-0 rounded-md px-2.5 py-1 text-[12px] transition-colors',
+                        active
+                          ? 'bg-[var(--bg-surface)] font-semibold text-[var(--brand-on-soft)] shadow-xs'
+                          : 'font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                      )}
+                    >
+                      {PROVIDER_CATEGORY_LABELS[
+                        category as keyof typeof PROVIDER_CATEGORY_LABELS
+                      ] ?? category}
+                    </button>
+                  )
+                })}
+              </div>
+
+              <div className='grid grid-cols-2 gap-2.5 sm:grid-cols-3'>
+                {visibleCategoryPresets.slice(0, 6).map((item) => {
+                  const selected = presetKey === item.key
+                  return (
+                    <button
+                      key={item.key}
+                      type='button'
+                      aria-pressed={selected}
+                      onClick={() => handlePresetChange(item.key)}
+                      className={cn(
+                        'allow-wrap flex items-center justify-between rounded-xl border p-3 text-left transition-colors',
+                        selected
+                          ? 'border-2 border-[var(--brand-primary)] bg-[var(--brand-soft)]'
+                          : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:bg-[var(--bg-surface-subtle)]'
+                      )}
+                    >
+                      <span className='flex min-w-0 items-center gap-2'>
+                        <ProviderBadge provider={item.key} />
+                        <span className='flex min-w-0 flex-col'>
+                          <span
+                            className={cn(
+                              'truncate text-[12.5px]',
+                              selected
+                                ? 'font-semibold text-[var(--brand-on-soft)]'
+                                : 'font-medium text-[var(--text-primary)]'
+                            )}
+                          >
+                            {item.display_name}
+                          </span>
+                          <span className='font-mono-tabular truncate text-[11px] text-[var(--text-muted)]'>
+                            {item.key}
+                          </span>
+                        </span>
+                      </span>
+                      {selected && (
+                        <span className='flex size-4 shrink-0 items-center justify-center rounded-full bg-[var(--brand-primary)] text-white'>
+                          <Check className='size-2.5' />
+                        </span>
+                      )}
+                    </button>
+                  )
+                })}
+              </div>
+
+              <div className='grid gap-3.5 sm:grid-cols-2'>
                 <div className='grid gap-1.5'>
-                  <Label htmlFor='qs-currency'>平台默认结算币种</Label>
-                  <Select
-                    value={defaultCurrency}
-                    onValueChange={(value) => setDefaultCurrency(value)}
-                  >
-                    <SelectTrigger id='qs-currency'>
+                  <Label htmlFor='qs-preset'>供应商预设</Label>
+                  <Select value={presetKey} onValueChange={handlePresetChange}>
+                    <SelectTrigger id='qs-preset' className='w-full'>
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent>
-                      {settlementCurrencies.map((item) => (
-                        <SelectItem key={item.code} value={item.code}>
-                          {formatCurrencyOptionLabel(item)}
-                        </SelectItem>
+                      {groupedPresets.map(([category, items]) => (
+                        <SelectGroup key={category}>
+                          <SelectLabel>
+                            {PROVIDER_CATEGORY_LABELS[
+                              category as keyof typeof PROVIDER_CATEGORY_LABELS
+                            ] ?? category}
+                          </SelectLabel>
+                          {items.map((item) => (
+                            <SelectItem key={item.key} value={item.key}>
+                              {item.display_name} ({item.key})
+                            </SelectItem>
+                          ))}
+                        </SelectGroup>
                       ))}
                     </SelectContent>
                   </Select>
                 </div>
-                {requiresBootstrapToken && (
-                  <div className='grid gap-1.5 sm:col-span-2'>
-                    <Label htmlFor='qs-bootstrap-token'>
-                      初始化令牌（ADMIN_BOOTSTRAP_TOKEN）
-                    </Label>
-                    <Input
-                      id='qs-bootstrap-token'
-                      type='password'
-                      required
-                      value={bootstrapToken}
-                      onChange={(event) =>
-                        setBootstrapToken(event.target.value)
-                      }
-                      placeholder='请填写服务端配置的初始化令牌'
-                    />
-                  </div>
-                )}
+                <div className='grid gap-1.5'>
+                  <Label htmlFor='qs-channel-name'>渠道名称</Label>
+                  <Input
+                    id='qs-channel-name'
+                    required
+                    value={channelName}
+                    onChange={(event) => setChannelName(event.target.value)}
+                    placeholder='OpenAI Primary'
+                  />
+                </div>
+                <div className='grid gap-1.5 sm:col-span-2'>
+                  <Label htmlFor='qs-base-url'>上游 Base URL</Label>
+                  <Input
+                    id='qs-base-url'
+                    required
+                    value={baseUrl}
+                    onChange={(event) => setBaseUrl(event.target.value)}
+                    placeholder='https://api.openai.com'
+                    className='font-mono-tabular'
+                  />
+                </div>
+                <div className='grid gap-1.5'>
+                  <Label htmlFor='qs-api-key'>
+                    上游 API Key（AES-256-GCM 加密存储）
+                  </Label>
+                  <PasswordInput
+                    id='qs-api-key'
+                    required
+                    autoComplete='new-password'
+                    spellCheck={false}
+                    value={apiKey}
+                    onChange={(event) => setApiKey(event.target.value)}
+                    placeholder='sk-...'
+                    inputClassName='font-mono-tabular'
+                  />
+                </div>
+                <div className='grid gap-1.5'>
+                  <Label htmlFor='qs-key-label'>密钥标签</Label>
+                  <Input
+                    id='qs-key-label'
+                    value={keyLabel}
+                    onChange={(event) => setKeyLabel(event.target.value)}
+                    placeholder='primary'
+                    className='font-mono-tabular'
+                  />
+                </div>
               </div>
-            </div>
-            <Separator />
-          </>
-        )}
+            </section>
 
-        <div className='space-y-3'>
-          <h2 className='text-sm font-semibold'>
-            {needsAdminAccount ? '2. ' : '1. '}配置上游供应商与密钥
-          </h2>
-          <div className='grid gap-4 sm:grid-cols-2'>
-            <div className='grid gap-1.5'>
-              <Label htmlFor='qs-preset'>供应商预设</Label>
-              <Select value={presetKey} onValueChange={handlePresetChange}>
-                <SelectTrigger id='qs-preset'>
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {groupedPresets.map(([category, items]) => (
-                    <SelectGroup key={category}>
-                      <SelectLabel>
-                        {PROVIDER_CATEGORY_LABELS[
-                          category as keyof typeof PROVIDER_CATEGORY_LABELS
-                        ] ?? category}
-                      </SelectLabel>
-                      {items.map((item) => (
-                        <SelectItem key={item.key} value={item.key}>
-                          {item.display_name} ({item.key})
-                        </SelectItem>
-                      ))}
-                    </SelectGroup>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-            <div className='grid gap-1.5'>
-              <Label htmlFor='qs-channel-name'>渠道名称</Label>
-              <Input
-                id='qs-channel-name'
-                required
-                value={channelName}
-                onChange={(event) => setChannelName(event.target.value)}
-                placeholder='OpenAI Primary'
-              />
-            </div>
-            <div className='grid gap-1.5 sm:col-span-2'>
-              <Label htmlFor='qs-base-url'>上游 Base URL</Label>
-              <Input
-                id='qs-base-url'
-                required
-                value={baseUrl}
-                onChange={(event) => setBaseUrl(event.target.value)}
-                placeholder='https://api.openai.com'
-              />
-            </div>
-            <div className='grid gap-1.5'>
-              <Label htmlFor='qs-api-key'>
-                上游 API Key（AES-256-GCM 加密存储）
-              </Label>
-              <Input
-                id='qs-api-key'
-                type='password'
-                required
-                value={apiKey}
-                onChange={(event) => setApiKey(event.target.value)}
-                placeholder='sk-...'
-              />
-            </div>
-            <div className='grid gap-1.5'>
-              <Label htmlFor='qs-key-label'>密钥标签</Label>
-              <Input
-                id='qs-key-label'
-                value={keyLabel}
-                onChange={(event) => setKeyLabel(event.target.value)}
-                placeholder='primary'
-              />
-            </div>
-          </div>
+            <section className='token-card flex flex-col gap-4 p-5'>
+              <div className='flex items-center justify-between'>
+                <h2 className='text-[15px] font-semibold text-[var(--text-primary)]'>
+                  3. 首个模型与每百万 Token 定价（USD）
+                </h2>
+                <span className='text-[12px] text-[var(--text-muted)]'>
+                  精确有理数费率
+                </span>
+              </div>
+
+              <div className='grid gap-3.5 sm:grid-cols-2'>
+                <div className='grid gap-1.5'>
+                  <Label htmlFor='qs-public-model'>对外公开模型 ID</Label>
+                  <Input
+                    id='qs-public-model'
+                    required
+                    value={publicModelId}
+                    onChange={(event) => setPublicModelId(event.target.value)}
+                    placeholder='gpt-4o-mini'
+                    className='font-mono-tabular'
+                  />
+                </div>
+                <div className='grid gap-1.5'>
+                  <Label htmlFor='qs-upstream-model'>上游实际模型 ID</Label>
+                  <Input
+                    id='qs-upstream-model'
+                    required
+                    value={upstreamModelId}
+                    onChange={(event) => setUpstreamModelId(event.target.value)}
+                    placeholder='gpt-4o-mini'
+                    className='font-mono-tabular'
+                  />
+                </div>
+                <div className='grid gap-1.5'>
+                  <Label htmlFor='qs-input-rate'>
+                    输入单价（USD / 1M tokens）
+                  </Label>
+                  <Input
+                    id='qs-input-rate'
+                    value={inputRateUsd}
+                    onChange={(event) => setInputRateUsd(event.target.value)}
+                    placeholder='0.15'
+                    className='font-mono-tabular text-right'
+                  />
+                </div>
+                <div className='grid gap-1.5'>
+                  <Label htmlFor='qs-output-rate'>
+                    输出单价（USD / 1M tokens）
+                  </Label>
+                  <Input
+                    id='qs-output-rate'
+                    value={outputRateUsd}
+                    onChange={(event) => setOutputRateUsd(event.target.value)}
+                    placeholder='0.60'
+                    className='font-mono-tabular text-right'
+                  />
+                </div>
+              </div>
+
+              <div className='flex flex-wrap items-center justify-between gap-3 border-t border-[var(--border-subtle)] pt-3.5'>
+                <div className='flex items-center gap-2.5'>
+                  <Switch
+                    id='qs-demo-key'
+                    checked={createDemoKey}
+                    onCheckedChange={setCreateDemoKey}
+                  />
+                  <Label htmlFor='qs-demo-key' className='text-[13px]'>
+                    自动签发首个可用 Gateway API Key
+                  </Label>
+                </div>
+
+                <Button
+                  type='submit'
+                  size='lg'
+                  disabled={bootstrapMutation.isPending || bootstrapLocked}
+                >
+                  <Rocket className='size-4' />
+                  {bootstrapMutation.isPending
+                    ? '正在初始化…'
+                    : '一键部署并生成 API Key'}
+                </Button>
+              </div>
+            </section>
+          </form>
+
+          <QuickstartPreviewPanel
+            result={result}
+            previewModelId={previewModelId}
+            previewCurl={previewCurl}
+            onCopyCurl={(snippet) => void copyCurl(snippet)}
+            onReset={() => setResult(null)}
+            onEnterAdmin={() => void navigate({ to: '/', replace: true })}
+          />
         </div>
-
-        <Separator />
-
-        <div className='space-y-3'>
-          <h2 className='text-sm font-semibold'>
-            {needsAdminAccount ? '3. ' : '2. '}首个模型与每百万 Token
-            定价（USD）
-          </h2>
-          <div className='grid gap-4 sm:grid-cols-2'>
-            <div className='grid gap-1.5'>
-              <Label htmlFor='qs-public-model'>对外公开模型 ID</Label>
-              <Input
-                id='qs-public-model'
-                required
-                value={publicModelId}
-                onChange={(event) => setPublicModelId(event.target.value)}
-                placeholder='gpt-4o-mini'
-              />
-            </div>
-            <div className='grid gap-1.5'>
-              <Label htmlFor='qs-upstream-model'>上游实际模型 ID</Label>
-              <Input
-                id='qs-upstream-model'
-                required
-                value={upstreamModelId}
-                onChange={(event) => setUpstreamModelId(event.target.value)}
-                placeholder='gpt-4o-mini'
-              />
-            </div>
-            <div className='grid gap-1.5'>
-              <Label htmlFor='qs-input-rate'>输入单价（USD / 1M tokens）</Label>
-              <Input
-                id='qs-input-rate'
-                value={inputRateUsd}
-                onChange={(event) => setInputRateUsd(event.target.value)}
-                placeholder='0.15'
-              />
-            </div>
-            <div className='grid gap-1.5'>
-              <Label htmlFor='qs-output-rate'>
-                输出单价（USD / 1M tokens）
-              </Label>
-              <Input
-                id='qs-output-rate'
-                value={outputRateUsd}
-                onChange={(event) => setOutputRateUsd(event.target.value)}
-                placeholder='0.60'
-              />
-            </div>
-          </div>
-          <div className='flex items-center justify-between rounded-md border px-3 py-2.5'>
-            <div className='space-y-0.5'>
-              <Label htmlFor='qs-demo-key'>
-                自动签发首个可用 Gateway API Key
-              </Label>
-              <p className='text-xs text-muted-foreground'>
-                完成后立即展示 `sk_live_...` 密钥与可执行 cURL 示例
-              </p>
-            </div>
-            <Switch
-              id='qs-demo-key'
-              checked={createDemoKey}
-              onCheckedChange={setCreateDemoKey}
-            />
-          </div>
-        </div>
-
-        <div className='flex justify-end gap-2'>
-          <Button type='submit' disabled={bootstrapMutation.isPending}>
-            <Rocket className='size-4' />
-            {bootstrapMutation.isPending
-              ? '正在初始化…'
-              : '一键部署并生成 API Key'}
-          </Button>
-        </div>
-      </form>
-    </AuthLayout>
+      </main>
+    </div>
   )
 }

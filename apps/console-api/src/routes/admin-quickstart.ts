@@ -84,13 +84,18 @@ export function registerAdminQuickstartRoutes(app: Hono<ConsoleEnv>, deps: Conso
     const hasActiveSuperAdmin = row?.has_active_super_admin === true;
     const hasChannel = row?.has_channel === true;
     const hasModel = row?.has_model === true;
+    const bootstrapTokenConfigured = Boolean(deps.config.adminBootstrapToken);
+    const bootstrapLocked =
+      !hasSuperAdmin && !deps.config.insecureLocalDev && !bootstrapTokenConfigured;
     return c.json({
       initialized: hasSuperAdmin && hasChannel && hasModel,
       has_super_admin: hasSuperAdmin,
       has_active_super_admin: hasActiveSuperAdmin,
       has_channel: hasChannel,
       has_model: hasModel,
-      requires_bootstrap_token: Boolean(deps.config.adminBootstrapToken),
+      requires_bootstrap_token: bootstrapTokenConfigured || bootstrapLocked,
+      bootstrap_token_configured: bootstrapTokenConfigured,
+      bootstrap_locked: bootstrapLocked,
     });
   });
 
@@ -139,6 +144,13 @@ export function registerAdminQuickstartRoutes(app: Hono<ConsoleEnv>, deps: Conso
       const decimalsMap = await loadCurrencyDecimalsMap(tx);
 
       if (!hasSuperAdmin) {
+        if (!deps.config.insecureLocalDev && !deps.config.adminBootstrapToken) {
+          throw new GatewayError(
+            403,
+            "bootstrap_token_required",
+            "ADMIN_BOOTSTRAP_TOKEN must be configured before initial bootstrap in production",
+          );
+        }
         if (
           deps.config.adminBootstrapToken &&
           !matchesBootstrapToken(providedBootstrapToken, deps.config.adminBootstrapToken)

@@ -365,14 +365,20 @@ export function AccountPage() {
                 />
               </SectionCard>
 
-              <SectionCard title='当前会话（Host-Only Cookie）'>
+              <SectionCard title='当前登录会话'>
                 <DetailList
                   items={[
                     {
                       label: '会话 ID',
                       value: <CopyableText value={session.id} />,
                     },
-                    { label: '受众域', value: session.audience },
+                    {
+                      label: '访问门户',
+                      value:
+                        session.audience === 'client'
+                          ? '开发者门户'
+                          : session.audience,
+                    },
                     {
                       label: '登录时间',
                       value: formatDateTime(session.created_at),

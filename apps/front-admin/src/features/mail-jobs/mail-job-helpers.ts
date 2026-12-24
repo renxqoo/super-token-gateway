@@ -19,13 +19,25 @@ export const MAIL_JOB_CATEGORY_LABELS: Record<MailJobBusinessCategory, string> =
     ALERT: '余额 / 消费告警',
   }
 
-export const MAIL_JOB_STATUS_LABELS: Record<
-  AdminMailJobRecord['status'],
+export const MAIL_JOB_CATEGORY_SUBTITLES: Record<
+  MailJobBusinessCategory,
   string
 > = {
-  PENDING: '待投递',
+  ACCOUNT_ACTIVATION: '客户首次激活邮件',
+  PASSWORD_RESET: '安全密码重置邮件',
+  ORG_INVITE: '组织成员邀请邮件',
+  EMAIL_VERIFY: '邮箱地址验证邮件',
+  ALERT: '余额与用量告警邮件',
+}
+
+export const MAIL_JOB_STATUS_LABELS: Record<
+  AdminMailJobRecord['status'] | 'SENDING',
+  string
+> = {
+  PENDING: '排队中',
+  SENDING: '发送中',
   SENT: '已发送',
-  FAILED: '投递失败',
+  FAILED: '发送失败',
 }
 
 export const MAIL_JOB_CATEGORY_ORDER: readonly MailJobBusinessCategory[] = [
@@ -37,12 +49,22 @@ export const MAIL_JOB_CATEGORY_ORDER: readonly MailJobBusinessCategory[] = [
 ]
 
 export function resolveMailJobCategory(
-  job: Pick<AdminMailJobRecord, 'template' | 'payload'>
+  job: Pick<AdminMailJobRecord, 'template' | 'payload'> & {
+    subject?: string
+  }
 ): MailJobBusinessCategory {
   if (job.template === 'PASSWORD_RESET') {
-    return job.payload.purpose === 'ACCOUNT_ACTIVATION'
-      ? 'ACCOUNT_ACTIVATION'
-      : 'PASSWORD_RESET'
+    if (job.payload.purpose === 'ACCOUNT_ACTIVATION') {
+      return 'ACCOUNT_ACTIVATION'
+    }
+    const normalizedSubject = job.subject?.toLowerCase() ?? ''
+    if (
+      normalizedSubject.includes('activate') ||
+      normalizedSubject.includes('激活')
+    ) {
+      return 'ACCOUNT_ACTIVATION'
+    }
+    return 'PASSWORD_RESET'
   }
   if (job.template === 'ORG_INVITE') {
     return 'ORG_INVITE'

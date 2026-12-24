@@ -19,14 +19,14 @@ async function copyText(value: string) {
 }
 
 export function CopyableText({ value, label, className }: CopyableTextProps) {
-  if (!value) return <span className='text-muted-foreground'>—</span>
+  if (!value) return <span className='text-[var(--text-muted)]'>—</span>
   return (
     <span className='inline-flex max-w-full items-center gap-1'>
       <span
         title={value}
         className={cn(
-          'max-w-40 truncate',
-          !label && 'font-mono text-xs',
+          'max-w-44 truncate',
+          !label && 'font-mono-tabular text-[12px]',
           className
         )}
       >
@@ -36,7 +36,7 @@ export function CopyableText({ value, label, className }: CopyableTextProps) {
         type='button'
         size='icon'
         variant='ghost'
-        className='size-6 shrink-0'
+        className='size-6 shrink-0 rounded-md text-[var(--text-muted)] hover:text-[var(--text-primary)]'
         aria-label={`复制 ${value}`}
         onClick={() => void copyText(value)}
       >

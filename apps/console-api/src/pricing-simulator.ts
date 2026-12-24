@@ -13,6 +13,7 @@ import {
   evaluateMargin,
   findActiveFx,
   quoteCompiledSnapshotReservation,
+  reduceRational,
   resolvePricingSnapshot,
   resolvePricingSnapshotForCard,
   type CompiledRatingPlan,
@@ -203,6 +204,25 @@ function buildSimulatedSideResult(input: {
   }
 
   const snap = input.compiled.snapshot;
+  const combinedNum = BigInt(snap.combined_multiplier.numerator);
+  const combinedDen = BigInt(snap.combined_multiplier.denominator);
+  const hasBpsScale = input.costMultiplierBps !== undefined && input.costMultiplierBps !== 10_000;
+  const effectiveNum = hasBpsScale
+    ? combinedNum * BigInt(Math.max(0, input.costMultiplierBps!))
+    : combinedNum;
+  const effectiveDen = hasBpsScale ? combinedDen * 10_000n : combinedDen;
+  const scaledComponents = breakdown.components.map((comp) => {
+    if (effectiveNum === effectiveDen) return comp;
+    const scaled = reduceRational(
+      BigInt(comp.numerator) * effectiveNum,
+      BigInt(comp.denominator) * effectiveDen,
+    );
+    return {
+      ...comp,
+      numerator: scaled.numerator.toString(),
+      denominator: scaled.denominator.toString(),
+    };
+  });
   return {
     currency: snap.currency,
     base_currency: snap.base_currency,
@@ -222,7 +242,7 @@ function buildSimulatedSideResult(input: {
       ...(mod.multiplier ? { multiplier: mod.multiplier } : {}),
       ...(mod.rate_card_id ? { rate_card_id: mod.rate_card_id } : {}),
     })),
-    components: [...breakdown.components],
+    components: scaledComponents,
     raw_atoms: breakdown.raw_atoms.toString(),
     clamped_by: breakdown.clamped_by,
     total_atoms: totalAtoms.toString(),

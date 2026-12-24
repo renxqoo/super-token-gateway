@@ -19,6 +19,8 @@ import { cn } from '@/lib/utils'
 
 type ChartMetric = 'spend' | 'requests' | 'tokens'
 
+const DAY_MS = 86_400_000
+
 const labels: Record<ChartMetric, string> = {
   spend: '消费金额',
   requests: '请求数',
@@ -177,12 +179,72 @@ function emptyPoint(bucket: string): UsageChartPoint {
   }
 }
 
+function buildRangeDailySeries(
+  items: UsageChartPoint[],
+  fromDay: string,
+  toDay: string,
+  currency: SettlementCurrency,
+  catalog?: CurrencyCatalog
+): UsageChartPoint[] {
+  const byDay = new Map<number, UsageChartPoint>()
+  let earliest = Date.parse(`${fromDay.slice(0, 10)}T00:00:00Z`)
+  let latest = Date.parse(`${toDay.slice(0, 10)}T00:00:00Z`)
+  for (const item of items) {
+    const ts = Date.parse(`${item.bucket.slice(0, 10)}T00:00:00Z`)
+    if (!Number.isFinite(ts)) continue
+    const dayKey = new Date(ts).toISOString().slice(0, 10)
+    const existing = byDay.get(ts)
+    byDay.set(
+      ts,
+      existing
+        ? combineUsage(existing, item, currency, catalog)
+        : { ...item, bucket: dayKey }
+    )
+    if (!Number.isFinite(earliest) || ts < earliest) earliest = ts
+    if (!Number.isFinite(latest) || ts > latest) latest = ts
+  }
+  if (
+    !Number.isFinite(earliest) ||
+    !Number.isFinite(latest) ||
+    latest < earliest
+  ) {
+    return items
+  }
+  const spanDays = Math.round((latest - earliest) / DAY_MS)
+  if (spanDays <= 180) {
+    for (let ts = earliest; ts <= latest; ts += DAY_MS) {
+      if (!byDay.has(ts)) {
+        byDay.set(ts, emptyPoint(new Date(ts).toISOString().slice(0, 10)))
+      }
+    }
+  } else {
+    const steps = 90
+    for (let i = 0; i <= steps; i++) {
+      const ts = earliest + Math.round((i * spanDays) / steps) * DAY_MS
+      if (!byDay.has(ts)) {
+        byDay.set(ts, emptyPoint(new Date(ts).toISOString().slice(0, 10)))
+      }
+    }
+  }
+  return [...byDay.entries()]
+    .sort(([left], [right]) => left - right)
+    .map(([, point]) => point)
+}
+
 function buildContinuousSeries(
   items: UsageChartPoint[],
   granularity: 'day' | 'hour',
   currency: SettlementCurrency,
-  catalog?: CurrencyCatalog
+  catalog?: CurrencyCatalog,
+  fromDay?: string,
+  toDay?: string
 ): { points: UsageChartPoint[]; singleLocalDay: boolean } {
+  if (granularity === 'day' && fromDay && toDay) {
+    return {
+      points: buildRangeDailySeries(items, fromDay, toDay, currency, catalog),
+      singleLocalDay: false,
+    }
+  }
   const { buckets, singleLocalDay } =
     granularity === 'hour'
       ? hourlyUsageBuckets(items)
@@ -216,11 +278,15 @@ export function UsageChart({
   currency,
   granularity,
   currencies,
+  fromDay,
+  toDay,
 }: {
   items: UsageChartPoint[]
   currency: SettlementCurrency
   granularity: 'day' | 'hour'
   currencies?: CurrencyCatalog
+  fromDay?: string
+  toDay?: string
 }) {
   const storeByCode = useCurrencyStore((state) => state.byCode)
   const catalog = currencies ?? storeByCode
@@ -229,15 +295,32 @@ export function UsageChart({
   const gradientId = useId().replace(/:/g, '')
 
   const { points, singleLocalDay } = useMemo(
-    () => buildContinuousSeries(items, granularity, currency, catalog),
-    [items, granularity, currency, catalog]
+    () =>
+      buildContinuousSeries(
+        items,
+        granularity,
+        currency,
+        catalog,
+        fromDay,
+        toDay
+      ),
+    [items, granularity, currency, catalog, fromDay, toDay]
   )
 
   if (items.length === 0) {
     return (
-      <p className='py-8 text-center text-sm text-muted-foreground'>
-        当前时间范围内暂无调用数据。
-      </p>
+      <div className='space-y-1 py-8 text-center'>
+        <p className='text-sm text-[var(--text-muted)]'>
+          当前时间范围内暂无调用数据。
+        </p>
+        {granularity === 'day' && (
+          <p className='text-[11px] text-[var(--text-muted)]'>
+            {fromDay && toDay
+              ? `${fromDay} 至 ${toDay} · 按 UTC 自然日统计`
+              : '按 UTC 自然日统计'}
+          </p>
+        )}
+      </div>
     )
   }
 
@@ -294,12 +377,21 @@ export function UsageChart({
   return (
     <div className='space-y-3'>
       <div className='flex flex-wrap items-center justify-between gap-2'>
-        <div className='text-xs text-muted-foreground'>
-          区间合计（{labels[metric]}）：
-          <strong className='font-mono text-sm text-foreground'>{total}</strong>
+        <div className='flex flex-wrap items-center gap-2'>
+          <div className='text-xs text-[var(--text-muted)]'>
+            区间合计（{labels[metric]}）：
+            <strong className='font-mono-tabular text-sm text-[var(--text-primary)]'>
+              {total}
+            </strong>
+          </div>
+          {granularity === 'day' && (
+            <span className='rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)] px-2 py-0.5 text-[11px] text-[var(--text-muted)]'>
+              按 UTC 自然日统计
+            </span>
+          )}
         </div>
         <div
-          className='inline-flex items-center rounded-lg bg-muted p-0.5'
+          className='inline-flex items-center rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)] p-0.5'
           role='group'
           aria-label='图表指标'
         >
@@ -311,8 +403,8 @@ export function UsageChart({
               className={cn(
                 'rounded-md px-2.5 py-1 text-xs font-medium transition-colors',
                 metric === item
-                  ? 'bg-background text-foreground shadow-xs'
-                  : 'text-muted-foreground hover:text-foreground'
+                  ? 'bg-[var(--bg-surface)] text-[var(--brand-text)] shadow-xs'
+                  : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
               )}
             >
               {labels[item]}
@@ -327,20 +419,27 @@ export function UsageChart({
       >
         {hovered && (
           <div
-            className='pointer-events-none absolute top-2 z-10 rounded-lg border bg-popover/95 px-3 py-2 text-xs text-popover-foreground shadow-md backdrop-blur-xs'
+            className='pointer-events-none absolute top-2 z-10 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]/95 px-3 py-2 text-xs text-[var(--text-primary)] shadow-[var(--shadow-elevated)] backdrop-blur-xs'
             style={{
               left: `${Math.min(72, Math.max(8, (hovered.x / svgWidth) * 100 - 10))}%`,
             }}
           >
-            <div className='font-medium text-foreground'>
-              {granularity === 'hour'
-                ? formatDateTime(hovered.point.bucket, true)
-                : hovered.point.bucket}
+            <div className='flex items-center gap-1.5 font-medium text-[var(--text-primary)]'>
+              <span>
+                {granularity === 'hour'
+                  ? formatDateTime(hovered.point.bucket, true)
+                  : hovered.point.bucket}
+              </span>
+              {granularity === 'day' && (
+                <span className='rounded bg-[var(--bg-surface-muted)] px-1 text-[10px] font-normal text-[var(--text-muted)]'>
+                  UTC
+                </span>
+              )}
             </div>
-            <div className='mt-0.5 font-mono text-sm font-semibold text-chart-1'>
+            <div className='font-mono-tabular mt-0.5 text-sm font-semibold text-[var(--chart-series-1)]'>
               {formatValue(hovered.point, metric, currency, catalog)}
             </div>
-            <div className='mt-1 text-[11px] text-muted-foreground'>
+            <div className='mt-1 text-[11px] text-[var(--text-muted)]'>
               请求 {hovered.point.request_count} · 输入{' '}
               {BigInt(hovered.point.input_tokens).toLocaleString('zh-CN')} ·
               输出 {BigInt(hovered.point.output_tokens).toLocaleString('zh-CN')}
@@ -381,7 +480,9 @@ export function UsageChart({
                 x2={svgWidth - plotRight}
                 y1={tick.y}
                 y2={tick.y}
-                className={idx === 0 ? 'stroke-border' : 'stroke-border/60'}
+                stroke={
+                  idx === 0 ? 'var(--chart-grid-strong)' : 'var(--chart-grid)'
+                }
                 strokeDasharray={idx === 0 ? undefined : '3 3'}
                 strokeWidth={1}
               />
@@ -441,7 +542,7 @@ export function UsageChart({
                     cx={item.x}
                     cy={item.y}
                     r={isHovered ? 4.5 : item.value > 0 ? 3.5 : 2.25}
-                    fill={isHovered ? 'var(--chart-1)' : 'var(--background)'}
+                    fill={isHovered ? 'var(--chart-1)' : 'var(--bg-surface)'}
                     stroke='var(--chart-1)'
                     strokeWidth={2}
                   />

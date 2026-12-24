@@ -27,6 +27,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select'
+import { ProviderBadge } from '@/components/display/provider-badge'
 
 type RuntimeOverrideDialogProps = {
   item: ChannelHealthSummaryItem
@@ -124,9 +125,12 @@ export function RuntimeOverrideDialog({
 
   return (
     <Dialog open onOpenChange={(next) => !next && onClose()}>
-      <DialogContent className='sm:max-w-lg'>
-        <DialogHeader>
-          <DialogTitle>临时运行时覆盖：{item.channel_name}</DialogTitle>
+      <DialogContent className='flex max-h-[90svh] flex-col gap-0 overflow-hidden rounded-2xl p-0 sm:max-w-[540px]'>
+        <DialogHeader className='shrink-0 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-6 py-4'>
+          <div className='flex items-center gap-2.5'>
+            <ProviderBadge provider={item.provider_preset} size='md' />
+            <DialogTitle>临时运行时覆盖：{item.channel_name}</DialogTitle>
+          </div>
           <DialogDescription>
             在不修改渠道静态配置的前提下临时摘流、停用或调整路由权重与优先级，到期自动恢复。
           </DialogDescription>
@@ -137,72 +141,77 @@ export function RuntimeOverrideDialog({
             setError(null)
             upsertMutation.mutate()
           }}
-          className='space-y-4'
+          className='flex min-h-0 flex-1 flex-col overflow-hidden'
         >
-          {error && (
-            <Alert variant='destructive'>
-              <AlertDescription>{error}</AlertDescription>
-            </Alert>
-          )}
-          <div className='grid gap-1.5'>
-            <Label htmlFor='ro-status'>强制状态（forced_status）</Label>
-            <Select
-              value={forcedStatus}
-              onValueChange={(value) =>
-                setForcedStatus(value as ChannelForcedStatus)
-              }
-            >
-              <SelectTrigger id='ro-status'>
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value='NORMAL'>正常（NORMAL）</SelectItem>
-                <SelectItem value='DRAINING'>临时摘流（DRAINING）</SelectItem>
-                <SelectItem value='DISABLED'>临时停用（DISABLED）</SelectItem>
-              </SelectContent>
-            </Select>
-          </div>
-          <div className='grid gap-4 sm:grid-cols-2'>
+          <div className='flex-1 space-y-4 overflow-y-auto overscroll-contain px-6 py-5'>
+            {error && (
+              <Alert variant='destructive'>
+                <AlertDescription>{error}</AlertDescription>
+              </Alert>
+            )}
             <div className='grid gap-1.5'>
-              <Label htmlFor='ro-weight'>临时权重覆盖（可选）</Label>
+              <Label htmlFor='ro-status'>强制状态（forced_status）</Label>
+              <Select
+                value={forcedStatus}
+                onValueChange={(value) =>
+                  setForcedStatus(value as ChannelForcedStatus)
+                }
+              >
+                <SelectTrigger id='ro-status' className='w-full'>
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value='NORMAL'>正常（NORMAL）</SelectItem>
+                  <SelectItem value='DRAINING'>临时摘流（DRAINING）</SelectItem>
+                  <SelectItem value='DISABLED'>临时停用（DISABLED）</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+            <div className='grid gap-4 sm:grid-cols-2'>
+              <div className='grid gap-1.5'>
+                <Label htmlFor='ro-weight'>临时权重覆盖（可选）</Label>
+                <Input
+                  id='ro-weight'
+                  type='number'
+                  className='font-mono-tabular'
+                  value={weightOverride}
+                  onChange={(event) => setWeightOverride(event.target.value)}
+                  placeholder={`默认 ${item.weight}`}
+                />
+              </div>
+              <div className='grid gap-1.5'>
+                <Label htmlFor='ro-priority'>临时优先级覆盖（可选）</Label>
+                <Input
+                  id='ro-priority'
+                  type='number'
+                  className='font-mono-tabular'
+                  value={priorityOverride}
+                  onChange={(event) => setPriorityOverride(event.target.value)}
+                  placeholder={`默认 ${item.priority}`}
+                />
+              </div>
+            </div>
+            <div className='grid gap-1.5'>
+              <Label htmlFor='ro-expires'>自动失效时间（可选）</Label>
               <Input
-                id='ro-weight'
-                type='number'
-                value={weightOverride}
-                onChange={(event) => setWeightOverride(event.target.value)}
-                placeholder={`默认 ${item.weight}`}
+                id='ro-expires'
+                type='datetime-local'
+                className='font-mono-tabular'
+                value={expiresAt}
+                onChange={(event) => setExpiresAt(event.target.value)}
               />
             </div>
             <div className='grid gap-1.5'>
-              <Label htmlFor='ro-priority'>临时优先级覆盖（可选）</Label>
+              <Label htmlFor='ro-reason'>操作原因</Label>
               <Input
-                id='ro-priority'
-                type='number'
-                value={priorityOverride}
-                onChange={(event) => setPriorityOverride(event.target.value)}
-                placeholder={`默认 ${item.priority}`}
+                id='ro-reason'
+                value={reason}
+                onChange={(event) => setReason(event.target.value)}
+                placeholder='例如：上游延迟升高，临时降权观察'
               />
             </div>
           </div>
-          <div className='grid gap-1.5'>
-            <Label htmlFor='ro-expires'>自动失效时间（可选）</Label>
-            <Input
-              id='ro-expires'
-              type='datetime-local'
-              value={expiresAt}
-              onChange={(event) => setExpiresAt(event.target.value)}
-            />
-          </div>
-          <div className='grid gap-1.5'>
-            <Label htmlFor='ro-reason'>操作原因</Label>
-            <Input
-              id='ro-reason'
-              value={reason}
-              onChange={(event) => setReason(event.target.value)}
-              placeholder='例如：上游延迟升高，临时降权观察'
-            />
-          </div>
-          <DialogFooter className='flex-wrap justify-between gap-2 sm:justify-between'>
+          <DialogFooter className='shrink-0 flex-wrap justify-between gap-2 border-t border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)] px-6 py-3.5 sm:justify-between'>
             <div>
               {existing && (
                 <Button

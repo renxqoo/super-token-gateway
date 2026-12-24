@@ -121,7 +121,15 @@ describe('Admin V10 operational completeness UI flows', () => {
 
     await userEvent.click(screen.getByRole('button', { name: '作废发票' }))
     await userEvent.fill(screen.getByLabelText('作废原因'), '重新开票')
-    await userEvent.click(screen.getByRole('button', { name: '确认作废' }))
+    const confirmVoidButton = screen.getByRole('button', { name: '确认作废' })
+    await expect.element(confirmVoidButton).toBeDisabled()
+    await userEvent.click(
+      screen.getByRole('checkbox', {
+        name: '确认永久作废该发票（ISSUED → VOID），知悉不可恢复。',
+      })
+    )
+    await expect.element(confirmVoidButton).toBeEnabled()
+    await userEvent.click(confirmVoidButton)
     await expect
       .element(screen.getByText('已作废', { exact: true }))
       .toBeVisible()
@@ -368,7 +376,7 @@ describe('Admin V10 operational completeness UI flows', () => {
     }))
 
     const { screen } = await renderApp('/users')
-    await expect.element(screen.getByText('共 2 条')).toBeVisible()
+    await expect.element(screen.getByText('共 2 条').first()).toBeVisible()
     expect(adminServer.requestsTo('GET /users')[0]?.params).toMatchObject({
       role: 'USER',
     })
@@ -429,5 +437,220 @@ describe('Admin V10 operational completeness UI flows', () => {
       name: 'New Ops',
       password: 'OpsPass123!',
     })
+  })
+
+  it('supports order quick-views, segmented chargeback refund, single-charge refund modal, and refund history on /orders', async () => {
+    const orderId = '80000000-0000-4000-8000-000000000101'
+    const chargeId = '80000000-0000-4000-8000-000000000102'
+
+    adminServer.on('GET /orders', ({ params }) => ({
+      body: {
+        items:
+          params.status === 'PENDING'
+            ? []
+            : [
+                {
+                  id: orderId,
+                  organization_id: orgId,
+                  kind: 'TOPUP',
+                  plan_id: null,
+                  provider: 'stripe',
+                  external_id: 'cs_live_101',
+                  fiat_currency: 'USD',
+                  fiat_amount_cents: 50000,
+                  credit_currency: 'USD',
+                  credit_atoms: '500000000000',
+                  bonus_atoms: '50000000000',
+                  refunded_fiat_cents: 10000,
+                  refunded_credit_atoms: '100000000000',
+                  status: 'PARTIALLY_REFUNDED',
+                  checkout_url: null,
+                  paid_at: '2026-12-23T01:12:00.000Z',
+                  created_at: '2026-12-23T01:12:00.000Z',
+                },
+              ],
+        next_cursor: null,
+      },
+    }))
+    adminServer.on(`GET /orders/${orderId}/refunds`, () => ({
+      body: {
+        items: [
+          {
+            id: '80000000-0000-4000-8000-000000000103',
+            order_id: orderId,
+            kind: 'REFUND',
+            status: 'SUCCEEDED',
+            external_refund_id: 're_history_001',
+            fiat_cents: 10000,
+            credit_atoms: '100000000000',
+            bonus_clawback_atoms: '10000000000',
+            referral_clawback_atoms: '0',
+            reason: '部分退款记录',
+            created_at: '2026-12-23T01:30:00.000Z',
+          },
+        ],
+      },
+    }))
+    adminServer.on(`POST /orders/${orderId}/refund`, () => ({
+      body: {
+        applied: true,
+        refund_id: '80000000-0000-4000-8000-000000000104',
+        external_refund_id: 'chb_001',
+        order_status: 'CHARGEBACK',
+        credit_atoms: '400000000000',
+        bonus_clawback_atoms: '40000000000',
+        referral_clawback_atoms: '0',
+        invoice_voided: true,
+      },
+    }))
+    adminServer.on(`POST /charges/${chargeId}/refund`, () => ({
+      body: {
+        applied: true,
+        transaction_id: '80000000-0000-4000-8000-000000000105',
+        cash_refund_atoms: '2500000000',
+        grant_refund_atoms: '0',
+        refund_grant_id: null,
+        balance_version: '12',
+      },
+    }))
+
+    const { screen } = await renderApp('/orders')
+    await expect.element(screen.getByText('$500.00').first()).toBeVisible()
+
+    await userEvent.click(screen.getByRole('button', { name: '待支付' }))
+    await expect.element(screen.getByText('暂无匹配的支付订单')).toBeVisible()
+    await userEvent.click(screen.getByRole('button', { name: '已退款/争议' }))
+    await expect.element(screen.getByText('$500.00').first()).toBeVisible()
+
+    await userEvent.click(screen.getByRole('button', { name: '退款流水' }))
+    await expect.element(screen.getByText('re_history_001')).toBeVisible()
+    await userEvent.click(screen.getByRole('button', { name: '关闭' }).first())
+
+    await userEvent.click(screen.getByRole('button', { name: '退款 / 拒付' }))
+    await userEvent.click(
+      screen.getByRole('radio', { name: '拒付 CHARGEBACK' })
+    )
+    await userEvent.fill(screen.getByLabelText('原因说明'), '发卡行争议扣款')
+    const confirmOrderRefundButton = screen.getByRole('button', {
+      name: '确认执行',
+    })
+    await expect.element(confirmOrderRefundButton).toBeDisabled()
+    await userEvent.click(
+      screen.getByRole('checkbox', {
+        name: '确认按比例追回余额/赠金/返佣并提交不可逆退款流水。',
+      })
+    )
+    await expect.element(confirmOrderRefundButton).toBeEnabled()
+    await userEvent.click(confirmOrderRefundButton)
+    await expect
+      .element(screen.getByText(/订单退款已完成（新状态：CHARGEBACK）/))
+      .toBeVisible()
+    expect(
+      adminServer.requestsTo(`POST /orders/${orderId}/refund`)[0]?.body
+    ).toMatchObject({
+      fiat_cents: 40000,
+      kind: 'CHARGEBACK',
+      reason: '发卡行争议扣款',
+    })
+
+    await userEvent.click(screen.getByRole('button', { name: '单笔调用冲正' }))
+    await userEvent.fill(
+      screen.getByLabelText('调用账单 ID（charge_id UUID）'),
+      chargeId
+    )
+    await userEvent.fill(screen.getByLabelText('退款金额（USD）'), '2.5')
+    await userEvent.fill(screen.getByLabelText('退款原因'), '上游断流补偿')
+    const confirmChargeRefundButton = screen.getByRole('button', {
+      name: '执行单笔调用退款',
+    })
+    await expect.element(confirmChargeRefundButton).toBeDisabled()
+    await userEvent.click(
+      screen.getByRole('checkbox', {
+        name: '确认执行单笔调用冲正并写入不可篡改账本，该操作不可逆。',
+      })
+    )
+    await expect.element(confirmChargeRefundButton).toBeEnabled()
+    await userEvent.click(confirmChargeRefundButton)
+    await expect.element(screen.getByText('单笔费用退款成功')).toBeVisible()
+    expect(
+      adminServer.requestsTo(`POST /charges/${chargeId}/refund`)[0]?.body
+    ).toMatchObject({
+      amount_atoms: '2500000000',
+      reason: '上游断流补偿',
+    })
+  })
+
+  it('creates a redeem code with one-time plaintext reveal banner and switches to referral rewards on /growth', async () => {
+    const referralOrg = '80000000-0000-4000-8000-000000000201'
+    adminServer.on('GET /redeem-codes', () => ({
+      body: {
+        items: [
+          {
+            id: codeId,
+            code_prefix: 'STG-LAUN',
+            currency: 'USD',
+            grant_atoms: '50000000000',
+            expires_at: null,
+            max_uses: 100,
+            used_count: 64,
+            created_at: '2026-12-20T10:15:00.000Z',
+          },
+        ],
+      },
+    }))
+    adminServer.on('POST /redeem-codes', () => ({
+      status: 201,
+      body: {
+        code: 'STG-LAUNCH-2026-X9K4',
+        redeem_code: {
+          id: '80000000-0000-4000-8000-000000000202',
+          code_prefix: 'STG-LAUN',
+          currency: 'USD',
+          grant_atoms: '50000000000',
+          expires_at: null,
+          max_uses: 50,
+          used_count: 0,
+          created_at: '2026-12-23T02:00:00.000Z',
+        },
+      },
+    }))
+    adminServer.on('GET /referrals', () => ({
+      body: {
+        items: [
+          {
+            id: '80000000-0000-4000-8000-000000000203',
+            referrer_org_id: orgId,
+            referee_org_id: referralOrg,
+            trigger_type: 'FIRST_TOPUP',
+            trigger_id: '80000000-0000-4000-8000-000000000204',
+            currency: 'USD',
+            reward_atoms: '15000000000',
+            clawed_back_atoms: '0',
+            wallet_grant_id: '80000000-0000-4000-8000-000000000205',
+            created_at: '2026-12-22T12:00:00.000Z',
+          },
+        ],
+      },
+    }))
+
+    const { screen } = await renderApp('/growth')
+    await expect.element(screen.getByText('64 / 100')).toBeVisible()
+
+    await userEvent.click(screen.getByRole('button', { name: '新建兑换码' }))
+    await userEvent.clear(screen.getByLabelText('面值（USD）'))
+    await userEvent.fill(screen.getByLabelText('面值（USD）'), '50')
+    await userEvent.clear(screen.getByLabelText('最大可用次数'))
+    await userEvent.fill(screen.getByLabelText('最大可用次数'), '50')
+    await userEvent.click(screen.getByRole('button', { name: '创建兑换码' }))
+
+    await expect.element(screen.getByText('STG-LAUNCH-2026-X9K4')).toBeVisible()
+    await userEvent.click(
+      screen.getByRole('button', { name: '收起一次性兑换码提示' })
+    )
+    expect(screen.getByText('STG-LAUNCH-2026-X9K4').query()).toBeNull()
+
+    await userEvent.click(screen.getByRole('tab', { name: '推广返佣记录' }))
+    await expect.element(screen.getByText('首次充值')).toBeVisible()
+    await expect.element(screen.getByText('$15.00')).toBeVisible()
   })
 })

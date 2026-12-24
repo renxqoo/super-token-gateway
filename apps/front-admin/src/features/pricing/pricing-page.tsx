@@ -1,3 +1,7 @@
+import { useState } from 'react'
+import { useSearch } from '@tanstack/react-router'
+import { Plus } from 'lucide-react'
+import { Button } from '@/components/ui/button'
 import { TabbedPageLayout } from '@/components/page/tabbed-page-layout'
 import { PricingModifiersPanel } from './pricing-modifiers-panel'
 import { PricingOverridesPanel } from './pricing-overrides-panel'
@@ -6,16 +10,33 @@ import { PricingSyncPanel } from './pricing-sync-panel'
 import { PricingVersionsPanel } from './pricing-versions-panel'
 
 export function PricingPage() {
+  const rawSearch = useSearch({ strict: false }) as { tab?: string }
+  const activeTab = rawSearch.tab ?? 'versions'
+  const [createVersionOpen, setCreateVersionOpen] = useState(false)
+
   return (
     <TabbedPageLayout
       title='定价中心'
-      description='可视化管理全模态标准价目表、峰谷与定向调价规则、大客户覆盖、实时毛利试算及社区价格同步。'
+      description='统一管理全模态标准价目表、峰谷调价规则、客户专属覆盖、实时毛利试算与社区价格同步。'
+      ariaLabel='定价中心子视图'
       defaultTab='versions'
+      actions={
+        activeTab === 'versions' ? (
+          <Button onClick={() => setCreateVersionOpen(true)}>
+            <Plus className='size-4' /> 新建价目版本
+          </Button>
+        ) : undefined
+      }
       tabs={[
         {
           value: 'versions',
           label: '标准价目表',
-          content: <PricingVersionsPanel />,
+          content: (
+            <PricingVersionsPanel
+              createOpen={createVersionOpen}
+              onCreateOpenChange={setCreateVersionOpen}
+            />
+          ),
         },
         {
           value: 'modifiers',

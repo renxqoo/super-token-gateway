@@ -278,7 +278,7 @@ describe('Channels & Multi-Key Pool management', () => {
       .element(screen.getByLabelText('上游密钥（Secret）'))
       .toHaveValue('')
 
-    await userEvent.click(screen.getByRole('button', { name: '编辑 / 轮换' }))
+    await userEvent.click(screen.getByRole('button', { name: '轮换' }))
     await userEvent.clear(screen.getByLabelText('密钥标签'))
     await userEvent.fill(screen.getByLabelText('密钥标签'), 'prod-b-rotated')
     await userEvent.clear(screen.getByLabelText('密钥权重'))

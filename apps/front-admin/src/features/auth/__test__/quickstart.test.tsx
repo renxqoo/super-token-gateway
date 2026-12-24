@@ -233,6 +233,26 @@ describe('60-second Quickstart Wizard', () => {
 
     await expect.element(screen.getByText('返回控制台')).toBeVisible()
     expect(screen.getByText('已有账号？去登录').query()).toBeNull()
+    await expect
+      .element(
+        screen.getByText(
+          '当前平台已完成初始化，提交后将追加新的上游渠道、模型与定价，不会覆盖现有配置。'
+        )
+      )
+      .toBeVisible()
+    await expect
+      .element(screen.getByRole('heading', { name: '1. 管理员与结算币种' }))
+      .toBeVisible()
+    await expect
+      .element(screen.getByRole('heading', { name: '2. 配置上游供应商与密钥' }))
+      .toBeVisible()
+    await expect
+      .element(
+        screen.getByRole('heading', {
+          name: '3. 首个模型与每百万 Token 定价（USD）',
+        })
+      )
+      .toBeVisible()
 
     await userEvent.fill(
       screen.getByLabelText('上游 API Key（AES-256-GCM 加密存储）'),

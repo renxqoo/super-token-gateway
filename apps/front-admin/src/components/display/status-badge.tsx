@@ -4,26 +4,55 @@ import { Badge } from '@/components/ui/badge'
 
 const toneClasses: Record<Tone, string> = {
   success:
-    'border-emerald-600/30 bg-emerald-500/10 text-emerald-800 dark:text-emerald-300',
+    'border-[var(--status-success-border)] bg-[var(--status-success-bg)] text-[var(--status-success)]',
   warning:
-    'border-amber-600/30 bg-amber-500/10 text-amber-800 dark:text-amber-300',
-  danger: 'border-red-600/30 bg-red-500/10 text-red-800 dark:text-red-300',
-  info: 'border-sky-600/30 bg-sky-500/10 text-sky-800 dark:text-sky-300',
-  neutral: 'bg-muted text-muted-foreground',
+    'border-[var(--status-warning-border)] bg-[var(--status-warning-bg)] text-[var(--status-warning)]',
+  danger:
+    'border-[var(--status-danger-border)] bg-[var(--status-danger-bg)] text-[var(--status-danger)]',
+  info: 'border-[var(--status-info-border)] bg-[var(--status-info-bg)] text-[var(--status-info)]',
+  neutral:
+    'border-[var(--border-subtle)] bg-[var(--bg-surface-muted)] text-[var(--text-secondary)]',
+}
+
+const dotClasses: Record<Tone, string> = {
+  success: 'bg-[var(--status-success)]',
+  warning: 'bg-[var(--status-warning)]',
+  danger: 'bg-[var(--status-danger)]',
+  info: 'bg-[var(--status-info)]',
+  neutral: 'bg-[var(--text-muted)]',
 }
 
 type StatusBadgeProps = {
   domain: StatusDomain
   value: string | boolean | null | undefined
   title?: string
+  dot?: boolean
+  className?: string
 }
 
-export function StatusBadge({ domain, value, title }: StatusBadgeProps) {
-  if (value === null || value === undefined)
-    return <span className='text-muted-foreground'>—</span>
+export function StatusBadge({
+  domain,
+  value,
+  title,
+  dot = false,
+  className,
+}: StatusBadgeProps) {
+  if (value === null || value === undefined) {
+    return <span className='text-[var(--text-muted)]'>—</span>
+  }
   const { label, tone } = statusMeta(domain, String(value))
   return (
-    <Badge variant='outline' className={cn(toneClasses[tone])} title={title}>
+    <Badge
+      variant='outline'
+      className={cn(toneClasses[tone], className)}
+      title={title}
+    >
+      {dot && (
+        <span
+          aria-hidden='true'
+          className={cn('size-1.5 shrink-0 rounded-full', dotClasses[tone])}
+        />
+      )}
       {label}
     </Badge>
   )

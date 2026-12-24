@@ -1,17 +1,20 @@
 import { useMemo, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useNavigate, useSearch } from '@tanstack/react-router'
 import { observabilityApi, opsApi } from '@/api'
-import { Ban, Pencil } from 'lucide-react'
+import { Ban, Pencil, Search, X } from 'lucide-react'
 import { toast } from 'sonner'
 import { type AdminApiKey } from '@/api/observability'
 import { type KeysetCursor } from '@/api/shared'
 import { describeError } from '@/lib/api-error'
 import { formatDateTime } from '@/lib/datetime'
 import { formatCurrencyAtoms } from '@/lib/money'
+import { cn } from '@/lib/utils'
 import { useCurrencies } from '@/hooks/use-currencies'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
+import { Label } from '@/components/ui/label'
 import {
   Select,
   SelectContent,
@@ -19,6 +22,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select'
+import { Switch } from '@/components/ui/switch'
 import {
   Table,
   TableBody,
@@ -28,38 +32,61 @@ import {
   TableRow,
 } from '@/components/ui/table'
 import { ConfirmDialog } from '@/components/confirm-dialog'
+import { ProgressBar } from '@/components/display/progress-bar'
 import { StatusBadge } from '@/components/display/status-badge'
 import { TagList } from '@/components/display/tag-list'
+import { DataTableCard } from '@/components/page/data-table-card'
+import { FilterToolbar } from '@/components/page/filter-toolbar'
 import { PageLayout } from '@/components/page/page-layout'
 import { QueryContent } from '@/components/page/query-content'
 import { EditApiKeyDialog } from './edit-api-key-dialog'
 
+function formatLimitNum(value: number | null): string {
+  if (value === null) return '∞'
+  if (value >= 1_000_000 && value % 1_000_000 === 0) {
+    return `${value / 1_000_000}M`
+  }
+  if (value >= 1_000 && value % 1_000 === 0) {
+    return `${value / 1_000}K`
+  }
+  return value.toLocaleString()
+}
+
 export function ApiKeysPage() {
   const queryClient = useQueryClient()
+  const navigate = useNavigate()
+  const search = useSearch({ from: '/_authenticated/api-keys' })
   const { registry } = useCurrencies()
   const [q, setQ] = useState('')
-  const [orgFilter, setOrgFilter] = useState('all')
   const [enabledFilter, setEnabledFilter] = useState<'all' | 'true' | 'false'>(
     'all'
   )
+  const [includeInternal, setIncludeInternal] = useState(false)
   const [cursorStack, setCursorStack] = useState<(KeysetCursor | null)[]>([
     null,
   ])
   const [editing, setEditing] = useState<AdminApiKey | null>(null)
   const [revoking, setRevoking] = useState<AdminApiKey | null>(null)
 
+  const orgFilter = search.organization_id ?? 'all'
   const currentCursor = cursorStack[cursorStack.length - 1] ?? null
 
   const orgsQuery = useQuery({
-    queryKey: ['admin-orgs-filter'],
-    queryFn: () => opsApi.listOrgs({ limit: 200 }),
+    queryKey: ['admin-orgs-filter', includeInternal || orgFilter !== 'all'],
+    queryFn: () =>
+      opsApi.listOrgs({
+        limit: 200,
+        ...(includeInternal || orgFilter !== 'all'
+          ? { include_internal: 'true' as const }
+          : {}),
+      }),
     retry: false,
   })
 
-  const orgCurrencyMap = useMemo(() => {
-    const map = new Map<string, string>()
+  const orgMap = useMemo(() => {
+    const map = new Map<string, { name: string; currency: string }>()
     for (const org of orgsQuery.data?.items ?? []) {
-      map.set(org.id, org.settlement_currency)
+      map.set(org.id, { name: org.name, currency: org.settlement_currency })
     }
     return map
   }, [orgsQuery.data?.items])
@@ -70,6 +97,7 @@ export function ApiKeysPage() {
       q.trim(),
       orgFilter,
       enabledFilter,
+      includeInternal,
       currentCursor,
     ],
     queryFn: () =>
@@ -78,6 +106,7 @@ export function ApiKeysPage() {
         ...(q.trim() ? { q: q.trim() } : {}),
         ...(orgFilter !== 'all' ? { organization_id: orgFilter } : {}),
         ...(enabledFilter !== 'all' ? { enabled: enabledFilter } : {}),
+        ...(includeInternal ? { include_internal: 'true' as const } : {}),
         ...(currentCursor
           ? {
               before_created_at: currentCursor.before_created_at,
@@ -101,33 +130,94 @@ export function ApiKeysPage() {
     setCursorStack([null])
   }
 
+  function updateOrgFilter(next: string) {
+    resetPagination()
+    void navigate({
+      to: '/api-keys',
+      search: next !== 'all' ? { organization_id: next } : {},
+    })
+  }
+
+  const activeOrgLabel =
+    orgFilter !== 'all'
+      ? (orgMap.get(orgFilter)?.name ?? `${orgFilter.slice(0, 8)}…`)
+      : null
+
+  const hasFilters = Boolean(
+    q.trim() || orgFilter !== 'all' || enabledFilter !== 'all'
+  )
+
   return (
     <PageLayout
-      title='全局 API Key 管理'
-      description='跨组织检索开发者推理 API Key，调整速率/消费限额与标签，并支持对泄露密钥执行紧急吊销。'
+      title='全局 API Key 治理'
+      description='跨组织检索开发者推理 API Key，监控消费上限与限流配额，默认隐藏内部调试账户密钥，支持紧急吊销。'
     >
-      <div className='flex flex-wrap items-center gap-2'>
-        <Input
-          value={q}
-          onChange={(event) => {
-            setQ(event.target.value)
-            resetPagination()
-          }}
-          placeholder='按密钥名称、前缀、组织名称或 Slug 搜索…'
-          className='max-w-sm'
-        />
-        <Select
-          value={orgFilter}
-          onValueChange={(value) => {
-            setOrgFilter(value)
-            resetPagination()
-          }}
-        >
-          <SelectTrigger className='w-48'>
-            <SelectValue placeholder='全部组织' />
+      <FilterToolbar
+        rightSlot={
+          <div className='flex flex-wrap items-center gap-3'>
+            <div className='flex shrink-0 items-center gap-2'>
+              <Switch
+                id='api-keys-include-internal'
+                checked={includeInternal}
+                onCheckedChange={(checked) => {
+                  setIncludeInternal(checked)
+                  resetPagination()
+                }}
+              />
+              <Label
+                htmlFor='api-keys-include-internal'
+                className='cursor-pointer text-[12.5px] font-medium whitespace-nowrap text-[var(--text-secondary)]'
+              >
+                显示内部调试账户
+              </Label>
+            </div>
+            {hasFilters && (
+              <Button
+                type='button'
+                size='sm'
+                variant='ghost'
+                onClick={() => {
+                  setQ('')
+                  setEnabledFilter('all')
+                  updateOrgFilter('all')
+                }}
+              >
+                <X className='size-3.5' /> 清空筛选
+              </Button>
+            )}
+          </div>
+        }
+      >
+        <div className='relative w-80 max-w-full'>
+          <Search
+            aria-hidden='true'
+            className='pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-[var(--text-muted)]'
+          />
+          <Input
+            value={q}
+            onChange={(event) => {
+              setQ(event.target.value)
+              resetPagination()
+            }}
+            placeholder='按密钥名称、前缀、组织名称或 Slug 搜索…'
+            aria-label='按密钥名称、前缀或组织搜索'
+            className='h-9 bg-[var(--bg-surface)] pl-8 text-[12.5px]'
+          />
+        </div>
+        <Select value={orgFilter} onValueChange={updateOrgFilter}>
+          <SelectTrigger
+            aria-label='按组织筛选'
+            className='h-9 w-52 bg-[var(--bg-surface)] text-[12.5px]'
+          >
+            <SelectValue placeholder='全部客户' />
           </SelectTrigger>
           <SelectContent>
-            <SelectItem value='all'>全部组织</SelectItem>
+            <SelectItem value='all'>全部客户</SelectItem>
+            {orgFilter !== 'all' && !orgMap.has(orgFilter) && (
+              <SelectItem value={orgFilter}>
+                客户 {orgFilter.slice(0, 8)}…
+              </SelectItem>
+            )}
             {(orgsQuery.data?.items ?? []).map((org) => (
               <SelectItem key={org.id} value={org.id}>
                 {org.name} ({org.slug})
@@ -142,8 +232,11 @@ export function ApiKeysPage() {
             resetPagination()
           }}
         >
-          <SelectTrigger className='w-32'>
-            <SelectValue placeholder='状态' />
+          <SelectTrigger
+            aria-label='按状态筛选'
+            className='h-9 w-32 bg-[var(--bg-surface)] text-[12.5px]'
+          >
+            <SelectValue placeholder='全部状态' />
           </SelectTrigger>
           <SelectContent>
             <SelectItem value='all'>全部状态</SelectItem>
@@ -151,191 +244,321 @@ export function ApiKeysPage() {
             <SelectItem value='false'>已停用</SelectItem>
           </SelectContent>
         </Select>
-      </div>
+      </FilterToolbar>
+
+      {activeOrgLabel && (
+        <div className='flex flex-wrap items-center gap-2'>
+          <Badge variant='brand' className='gap-1.5 py-1 pr-1.5 pl-2.5'>
+            <span>已按客户筛选：{activeOrgLabel}</span>
+            <button
+              type='button'
+              aria-label='移除客户筛选'
+              onClick={() => updateOrgFilter('all')}
+              className='rounded-full p-0.5 hover:bg-[var(--bg-surface)]/50'
+            >
+              <X className='size-3' />
+            </button>
+          </Badge>
+        </div>
+      )}
 
       <QueryContent query={keysQuery}>
         {({ items, next_cursor, total }) => (
-          <div className='space-y-3'>
-            {items.length === 0 ? (
-              <div className='rounded-lg border border-dashed p-8 text-center text-sm text-muted-foreground'>
-                暂无匹配的 API Key 记录。
-              </div>
-            ) : (
-              <div className='overflow-x-auto rounded-md border'>
-                <Table>
-                  <TableHeader>
-                    <TableRow>
-                      <TableHead>名称 / 前缀</TableHead>
-                      <TableHead>所属组织</TableHead>
-                      <TableHead>标签</TableHead>
-                      <TableHead>限流与消费上限</TableHead>
-                      <TableHead>最近使用 / 到期</TableHead>
-                      <TableHead>状态</TableHead>
-                      <TableHead className='text-right'>操作</TableHead>
-                    </TableRow>
-                  </TableHeader>
-                  <TableBody>
-                    {items.map((key) => {
-                      const orgCurrency =
-                        key.organization_currency ??
-                        orgCurrencyMap.get(key.organization_id) ??
-                        'USD'
-                      const isRevoked = Boolean(key.revoked_at)
-                      return (
-                        <TableRow key={key.id}>
-                          <TableCell>
-                            <div className='font-medium'>{key.name}</div>
-                            <div className='font-mono text-xs text-muted-foreground'>
-                              {key.key_prefix}…
-                            </div>
-                          </TableCell>
-                          <TableCell className='text-xs'>
-                            <div className='font-medium'>
-                              {key.organization_name ?? key.organization_id}
-                            </div>
-                            {key.organization_slug && (
-                              <div className='font-mono text-muted-foreground'>
-                                {key.organization_slug}
-                              </div>
-                            )}
-                          </TableCell>
-                          <TableCell>
-                            <TagList values={key.tags} />
-                          </TableCell>
-                          <TableCell className='font-mono text-xs tabular-nums'>
-                            <div>
-                              RPM {key.rpm_limit ?? '∞'} · TPM{' '}
-                              {key.tpm_limit ?? '∞'} · 并发{' '}
-                              {key.max_concurrency ?? '∞'}
-                            </div>
-                            {key.spend_limit_atoms &&
-                              (() => {
-                                const limitBig = BigInt(key.spend_limit_atoms)
-                                const spentBig = BigInt(
-                                  key.current_spend_atoms ?? '0'
-                                )
-                                const pct =
-                                  limitBig > 0n
-                                    ? Math.min(
-                                        100,
-                                        Number((spentBig * 10000n) / limitBig) /
-                                          100
-                                      )
-                                    : 0
-                                const barClass =
-                                  pct >= 100
-                                    ? 'bg-destructive'
-                                    : pct >= 80
-                                      ? 'bg-amber-500'
-                                      : 'bg-emerald-500'
-                                return (
-                                  <div className='mt-1 space-y-1'>
-                                    <div className='text-muted-foreground'>
-                                      已用{' '}
-                                      {formatCurrencyAtoms(
-                                        key.current_spend_atoms ?? '0',
-                                        orgCurrency,
-                                        { registry }
-                                      )}{' '}
-                                      /{' '}
-                                      {formatCurrencyAtoms(
-                                        key.spend_limit_atoms,
-                                        orgCurrency,
-                                        { registry }
-                                      )}{' '}
-                                      (
-                                      {key.current_spend_window_key ??
-                                        key.spend_limit_window ??
-                                        '—'}
-                                      )
-                                    </div>
-                                    <div className='h-1.5 w-36 overflow-hidden rounded-full bg-muted'>
-                                      <div
-                                        className={`h-full rounded-full ${barClass}`}
-                                        style={{ width: `${pct}%` }}
-                                      />
-                                    </div>
-                                  </div>
-                                )
-                              })()}
-                          </TableCell>
-                          <TableCell className='text-xs text-muted-foreground'>
-                            <div>使用：{formatDateTime(key.last_used_at)}</div>
-                            <div>到期：{formatDateTime(key.expires_at)}</div>
-                          </TableCell>
-                          <TableCell>
-                            {isRevoked ? (
-                              <Badge variant='destructive'>已吊销</Badge>
-                            ) : !key.enabled ? (
-                              <Badge variant='secondary'>已停用</Badge>
-                            ) : (
-                              <StatusBadge domain='enabled' value={true} />
-                            )}
-                          </TableCell>
-                          <TableCell className='text-right'>
-                            <div className='inline-flex items-center gap-1'>
-                              <Button
-                                type='button'
-                                size='sm'
-                                variant='outline'
-                                onClick={() => setEditing(key)}
-                              >
-                                <Pencil className='size-3.5' /> 编辑
-                              </Button>
-                              {!isRevoked && (
-                                <Button
-                                  type='button'
-                                  size='sm'
-                                  variant='destructive'
-                                  onClick={() => setRevoking(key)}
-                                >
-                                  <Ban className='size-3.5' /> 紧急吊销
-                                </Button>
-                              )}
-                            </div>
-                          </TableCell>
-                        </TableRow>
-                      )
-                    })}
-                  </TableBody>
-                </Table>
-              </div>
-            )}
+          <DataTableCard
+            isEmpty={items.length === 0}
+            emptyTitle='暂无匹配的 API Key 记录。'
+            emptyDescription={
+              !includeInternal && !hasFilters
+                ? '平台内部调试账户的 API Key 默认已隐藏，可开启「显示内部调试账户」查看。'
+                : '可清空搜索关键词或切换组织与状态筛选。'
+            }
+            total={total}
+            countLabel={
+              total !== undefined
+                ? `共 ${total} 条`
+                : `本页 ${items.length} 条 · Keyset 游标分页`
+            }
+            hasPrev={cursorStack.length > 1}
+            hasNext={Boolean(next_cursor)}
+            onPrev={() =>
+              setCursorStack((prev) =>
+                prev.length > 1 ? prev.slice(0, -1) : prev
+              )
+            }
+            onNext={() => {
+              if (next_cursor) {
+                setCursorStack((prev) => [...prev, next_cursor])
+              }
+            }}
+          >
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>名称 / 前缀</TableHead>
+                  <TableHead>所属组织 &amp; 标签</TableHead>
+                  <TableHead className='min-w-60'>限流与消费进度</TableHead>
+                  <TableHead>最近使用 / 到期</TableHead>
+                  <TableHead>状态</TableHead>
+                  <TableHead className='text-right'>操作</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {items.map((key) => {
+                  const orgCurrency =
+                    key.organization_currency ??
+                    orgMap.get(key.organization_id)?.currency ??
+                    'USD'
+                  const isRevoked = Boolean(key.revoked_at)
+                  const isSelected = editing?.id === key.id
+                  const rateLabel = `RPM ${formatLimitNum(key.rpm_limit)} · TPM ${formatLimitNum(key.tpm_limit)}${key.max_concurrency !== null ? ` · 并发 ${key.max_concurrency}` : ''}`
 
-            <div className='flex items-center justify-between'>
-              <Button
-                type='button'
-                size='sm'
-                variant='outline'
-                disabled={cursorStack.length <= 1}
-                onClick={() =>
-                  setCursorStack((prev) =>
-                    prev.length > 1 ? prev.slice(0, -1) : prev
-                  )
-                }
-              >
-                上一页
-              </Button>
-              {total !== undefined && (
-                <span className='text-xs text-muted-foreground tabular-nums'>
-                  共 {total} 条
-                </span>
-              )}
-              <Button
-                type='button'
-                size='sm'
-                variant='outline'
-                disabled={!next_cursor}
-                onClick={() => {
-                  if (next_cursor) {
-                    setCursorStack((prev) => [...prev, next_cursor])
+                  let spendPct = 0
+                  if (key.spend_limit_atoms) {
+                    const limitBig = BigInt(key.spend_limit_atoms)
+                    const spentBig = BigInt(key.current_spend_atoms ?? '0')
+                    spendPct =
+                      limitBig > 0n
+                        ? Math.min(
+                            100,
+                            Number((spentBig * 10000n) / limitBig) / 100
+                          )
+                        : 0
                   }
-                }}
-              >
-                下一页
-              </Button>
-            </div>
-          </div>
+
+                  const spendTone =
+                    spendPct >= 100
+                      ? 'danger'
+                      : spendPct >= 80
+                        ? 'warning'
+                        : 'success'
+                  const windowLabel =
+                    key.current_spend_window_key ??
+                    key.spend_limit_window ??
+                    '—'
+                  const spendBottomText = `已用 ${formatCurrencyAtoms(
+                    key.current_spend_atoms ?? '0',
+                    orgCurrency,
+                    { registry }
+                  )} / ${formatCurrencyAtoms(
+                    key.spend_limit_atoms ?? '0',
+                    orgCurrency,
+                    { registry }
+                  )} (${windowLabel}${spendPct >= 100 && !isRevoked ? ' · 已触顶' : ''})`
+
+                  return (
+                    <TableRow
+                      key={key.id}
+                      data-state={isSelected ? 'selected' : undefined}
+                    >
+                      <TableCell>
+                        <div className='space-y-0.5'>
+                          <div
+                            className={cn(
+                              'text-[13px] font-semibold',
+                              isSelected
+                                ? 'text-[var(--brand-on-soft)]'
+                                : isRevoked
+                                  ? 'text-[var(--text-muted)] line-through'
+                                  : 'text-[var(--text-primary)]'
+                            )}
+                          >
+                            {key.name}
+                          </div>
+                          <div className='font-mono-tabular text-[12px] text-[var(--text-muted)]'>
+                            {key.key_prefix}…
+                          </div>
+                        </div>
+                      </TableCell>
+                      <TableCell>
+                        <div className='space-y-1'>
+                          <div className='flex flex-wrap items-center gap-1.5 text-[13px] font-medium text-[var(--text-primary)]'>
+                            <span>
+                              {key.organization_name ?? key.organization_id}
+                            </span>
+                            {key.organization_kind && (
+                              <StatusBadge
+                                domain='orgKind'
+                                value={key.organization_kind}
+                                className='px-1.5 py-0 text-[10.5px]'
+                              />
+                            )}
+                            {key.organization_is_internal && (
+                              <Badge
+                                variant='secondary'
+                                className='px-1.5 py-0 text-[10.5px]'
+                              >
+                                内部调试
+                              </Badge>
+                            )}
+                          </div>
+                          {key.organization_slug && (
+                            <div className='font-mono-tabular text-[11.5px] font-normal text-[var(--text-muted)]'>
+                              {key.organization_slug}
+                            </div>
+                          )}
+                          {key.tags.length > 0 && <TagList values={key.tags} />}
+                        </div>
+                      </TableCell>
+                      <TableCell className='w-64'>
+                        {key.spend_limit_atoms ? (
+                          isRevoked ? (
+                            <div className='w-full space-y-1'>
+                              <div className='flex items-center justify-between gap-2 text-[11.5px]'>
+                                <span className='font-mono-tabular text-[var(--text-muted)]'>
+                                  {rateLabel}
+                                </span>
+                                <span className='font-mono-tabular font-semibold text-[var(--text-muted)]'>
+                                  {Math.round(spendPct)}%
+                                </span>
+                              </div>
+                              <div
+                                role='progressbar'
+                                aria-valuemin={0}
+                                aria-valuemax={100}
+                                aria-valuenow={
+                                  Math.round(
+                                    Math.max(0, Math.min(100, spendPct)) * 10
+                                  ) / 10
+                                }
+                                className='h-1.5 w-full overflow-hidden rounded-full bg-[var(--bg-surface-muted)]'
+                              >
+                                <div
+                                  className='h-full rounded-full bg-[var(--chart-series-neutral)] transition-all'
+                                  style={{
+                                    width: `${Math.max(0, Math.min(100, spendPct))}%`,
+                                  }}
+                                />
+                              </div>
+                              <div className='font-mono-tabular text-[11px] text-[var(--text-muted)]'>
+                                {spendBottomText}
+                              </div>
+                            </div>
+                          ) : (
+                            <ProgressBar
+                              percent={spendPct}
+                              tone={spendTone}
+                              topLeft={
+                                <span className='text-[11.5px] text-[var(--text-secondary)]'>
+                                  {rateLabel}
+                                </span>
+                              }
+                              topRight={
+                                <span
+                                  className={cn(
+                                    'text-[11.5px] font-semibold',
+                                    spendPct >= 100
+                                      ? 'text-[var(--status-danger)]'
+                                      : spendPct >= 80
+                                        ? 'text-[var(--status-warning)]'
+                                        : 'text-[var(--status-success)]'
+                                  )}
+                                >
+                                  {Math.round(spendPct)}%
+                                </span>
+                              }
+                              bottomLabel={
+                                <span
+                                  className={cn(
+                                    spendPct >= 100 &&
+                                      'text-[var(--status-danger)]'
+                                  )}
+                                >
+                                  {spendBottomText}
+                                </span>
+                              }
+                            />
+                          )
+                        ) : (
+                          <div className='space-y-0.5'>
+                            <div
+                              className={cn(
+                                'font-mono-tabular text-[12px]',
+                                isRevoked
+                                  ? 'text-[var(--text-muted)]'
+                                  : 'text-[var(--text-secondary)]'
+                              )}
+                            >
+                              {rateLabel}
+                            </div>
+                            <div className='text-[11.5px] text-[var(--text-muted)]'>
+                              未设消费上限
+                            </div>
+                          </div>
+                        )}
+                      </TableCell>
+                      <TableCell className='font-mono-tabular text-[12px]'>
+                        <div
+                          className={
+                            isRevoked
+                              ? 'text-[var(--text-muted)]'
+                              : 'text-[var(--text-primary)]'
+                          }
+                        >
+                          {key.last_used_at
+                            ? formatDateTime(key.last_used_at)
+                            : '尚未使用'}
+                        </div>
+                        <div className='text-[11.5px] text-[var(--text-muted)]'>
+                          {key.revoked_at
+                            ? `吊销于 ${formatDateTime(key.revoked_at)}`
+                            : `到期：${
+                                key.expires_at
+                                  ? formatDateTime(key.expires_at)
+                                  : '永不过期'
+                              }`}
+                        </div>
+                      </TableCell>
+                      <TableCell>
+                        {isRevoked ? (
+                          <span className='inline-flex items-center gap-1.5 rounded-full border border-[var(--status-danger-border)] bg-[var(--status-danger-bg)] px-2 py-0.5 text-[11.5px] font-semibold whitespace-nowrap text-[var(--status-danger)]'>
+                            <span
+                              aria-hidden='true'
+                              className='size-1.5 rounded-full bg-[var(--status-danger)]'
+                            />
+                            已吊销
+                          </span>
+                        ) : !key.enabled ? (
+                          <span className='inline-flex items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface-muted)] px-2 py-0.5 text-[11.5px] font-semibold whitespace-nowrap text-[var(--text-secondary)]'>
+                            <span
+                              aria-hidden='true'
+                              className='size-1.5 rounded-full bg-[var(--text-muted)]'
+                            />
+                            已停用
+                          </span>
+                        ) : (
+                          <StatusBadge domain='enabled' value={true} dot />
+                        )}
+                      </TableCell>
+                      <TableCell className='w-px text-right whitespace-nowrap'>
+                        <div className='inline-flex items-center justify-end gap-1.5'>
+                          <Button
+                            type='button'
+                            size='sm'
+                            variant='outline'
+                            className='border-[var(--brand-border)] text-[var(--brand-text)] hover:bg-[var(--brand-soft)]'
+                            onClick={() => setEditing(key)}
+                          >
+                            <Pencil className='size-3.5' /> 编辑
+                          </Button>
+                          {!isRevoked && (
+                            <Button
+                              type='button'
+                              size='sm'
+                              variant='outline'
+                              className='border-[var(--status-danger-border)] bg-[var(--status-danger-bg)] text-[var(--status-danger)] hover:bg-[var(--status-danger)] hover:text-white'
+                              onClick={() => setRevoking(key)}
+                            >
+                              <Ban className='size-3.5' /> 紧急吊销
+                            </Button>
+                          )}
+                        </div>
+                      </TableCell>
+                    </TableRow>
+                  )
+                })}
+              </TableBody>
+            </Table>
+          </DataTableCard>
         )}
       </QueryContent>
 
@@ -345,7 +568,7 @@ export function ApiKeysPage() {
           apiKey={editing}
           orgCurrency={
             editing.organization_currency ??
-            orgCurrencyMap.get(editing.organization_id) ??
+            orgMap.get(editing.organization_id)?.currency ??
             'USD'
           }
           onClose={() => setEditing(null)}

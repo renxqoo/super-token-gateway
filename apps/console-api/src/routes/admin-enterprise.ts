@@ -181,7 +181,18 @@ export function registerAdminEnterpriseRoutes(app: Hono<ConsoleEnv>, deps: Conso
       effective_tpm_limit: computeEffectiveOrgLimit(orgTpm, defaults.defaultOrgTpm),
     };
 
-    const [budgetSummary, [billingProfile], [prefRow], [memberCountRow]] = await Promise.all([
+    const nowMs = Date.now();
+    const usageToIso = new Date(nowMs).toISOString();
+    const usageFromIso = new Date(nowMs - 30 * 86_400_000).toISOString();
+
+    const [
+      budgetSummary,
+      [billingProfile],
+      [prefRow],
+      [memberCountRow],
+      [apiKeyCountRow],
+      [usage30dRow],
+    ] = await Promise.all([
       queryOrgBudgetSummary(deps.db, orgId),
       deps.db<OrgBillingProfileView[]>`
         SELECT
@@ -216,6 +227,36 @@ export function registerAdminEnterpriseRoutes(app: Hono<ConsoleEnv>, deps: Conso
         FROM public.org_members
         WHERE organization_id = ${orgId}::uuid
       `,
+      deps.db<{ active_count: string }[]>`
+        SELECT count(*)::text AS active_count
+        FROM public.api_keys
+        WHERE organization_id = ${orgId}::uuid
+          AND enabled = true
+          AND revoked_at IS NULL
+          AND (expires_at IS NULL OR expires_at > now())
+      `,
+      deps.db<
+        {
+          request_count: string;
+          error_count: string;
+          input_tokens: string;
+          output_tokens: string;
+          customer_cost_atoms: string;
+          refunded_atoms: string;
+        }[]
+      >`
+        SELECT
+          count(*)::text AS request_count,
+          count(*) FILTER (WHERE status = 'ERROR')::text AS error_count,
+          coalesce(sum(input_tokens), 0)::text AS input_tokens,
+          coalesce(sum(output_tokens), 0)::text AS output_tokens,
+          coalesce(sum(customer_cost_atoms), 0)::text AS customer_cost_atoms,
+          coalesce(sum(refunded_atoms), 0)::text AS refunded_atoms
+        FROM public.usage_charges
+        WHERE organization_id = ${orgId}::uuid
+          AND created_at >= ${usageFromIso}::timestamptz
+          AND created_at <= ${usageToIso}::timestamptz
+      `,
     ]);
 
     const routingPreferences: OrgRoutingPreferencesView | null = prefRow
@@ -238,6 +279,9 @@ export function registerAdminEnterpriseRoutes(app: Hono<ConsoleEnv>, deps: Conso
         }
       : null;
 
+    const customerCostAtoms = BigInt(usage30dRow?.customer_cost_atoms ?? "0");
+    const refundedAtoms = BigInt(usage30dRow?.refunded_atoms ?? "0");
+
     return c.json({
       organization,
       budget_summary: budgetSummary,
@@ -246,6 +290,18 @@ export function registerAdminEnterpriseRoutes(app: Hono<ConsoleEnv>, deps: Conso
       member_counts: {
         total: Number(memberCountRow?.total ?? "0"),
         suspended: Number(memberCountRow?.suspended ?? "0"),
+      },
+      active_api_key_count: Number(apiKeyCountRow?.active_count ?? "0"),
+      usage_30d: {
+        from: usageFromIso,
+        to: usageToIso,
+        request_count: usage30dRow?.request_count ?? "0",
+        error_count: usage30dRow?.error_count ?? "0",
+        input_tokens: usage30dRow?.input_tokens ?? "0",
+        output_tokens: usage30dRow?.output_tokens ?? "0",
+        customer_cost_atoms: customerCostAtoms.toString(),
+        refunded_atoms: refundedAtoms.toString(),
+        net_cost_atoms: (customerCostAtoms - refundedAtoms).toString(),
       },
     });
   });

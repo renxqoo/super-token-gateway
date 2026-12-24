@@ -1,8 +1,7 @@
-import { useState } from 'react'
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useMemo, useState } from 'react'
+import { useQuery } from '@tanstack/react-query'
 import { observabilityApi } from '@/api'
-import { Eye, Gavel } from 'lucide-react'
-import { toast } from 'sonner'
+import { Eye, Gavel, Search } from 'lucide-react'
 import {
   type AdminAsyncTask,
   type AsyncTaskOperation,
@@ -10,23 +9,12 @@ import {
   type AsyncTaskStatus,
 } from '@/api/observability'
 import { type KeysetCursor } from '@/api/shared'
-import { describeError } from '@/lib/api-error'
 import { formatDateTime } from '@/lib/datetime'
+import { cn } from '@/lib/utils'
 import { uuidSchema } from '@/lib/validation'
 import { useCurrencies } from '@/hooks/use-currencies'
-import { Alert, AlertDescription } from '@/components/ui/alert'
-import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
-import { Label } from '@/components/ui/label'
 import {
   Select,
   SelectContent,
@@ -42,14 +30,19 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table'
+import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Amount } from '@/components/display/amount'
 import { CopyableText } from '@/components/display/copyable-text'
 import { DetailList } from '@/components/display/detail-list'
 import { DetailSheet } from '@/components/display/detail-sheet'
 import { JsonView } from '@/components/display/json-view'
+import { ProviderBadge } from '@/components/display/provider-badge'
 import { StatusBadge } from '@/components/display/status-badge'
+import { DataTableCard } from '@/components/page/data-table-card'
+import { FilterToolbar } from '@/components/page/filter-toolbar'
 import { PageLayout } from '@/components/page/page-layout'
 import { QueryContent } from '@/components/page/query-content'
+import { ResolveAsyncTaskDialog } from './resolve-async-task-dialog'
 
 const TASK_STATUSES: readonly AsyncTaskStatus[] = [
   'QUEUED',
@@ -69,117 +62,6 @@ const REFUND_ELIGIBILITIES: readonly AsyncTaskRefundEligibility[] = [
   'DENIED_ABUSE_LIMIT',
   'NOT_APPLICABLE',
 ]
-
-function ResolveAsyncTaskDialog({
-  task,
-  onClose,
-}: {
-  task: AdminAsyncTask
-  onClose: () => void
-}) {
-  const queryClient = useQueryClient()
-  const [action, setAction] = useState<'APPROVE_REFUND' | 'DENY_REFUND'>(
-    'APPROVE_REFUND'
-  )
-  const [reason, setReason] = useState('')
-  const [error, setError] = useState<string | null>(null)
-
-  const mutation = useMutation({
-    mutationFn: () => {
-      if (!reason.trim()) throw new Error('请填写人工复核理由')
-      return observabilityApi.resolveAsyncTask(task.id, {
-        action,
-        reason: reason.trim(),
-      })
-    },
-    onSuccess: ({ data }) => {
-      toast.success(
-        data.action === 'REFUND'
-          ? '已批准异步任务退款并入账'
-          : '已驳回该异步任务退款申请'
-      )
-      void queryClient.invalidateQueries({ queryKey: ['admin-async-tasks'] })
-      void queryClient.invalidateQueries({ queryKey: ['admin-action-items'] })
-      onClose()
-    },
-    onError: (err) => setError(describeError(err).message),
-  })
-
-  return (
-    <Dialog open onOpenChange={(next) => !next && onClose()}>
-      <DialogContent className='sm:max-w-lg'>
-        <DialogHeader>
-          <DialogTitle>人工复核异步任务退款</DialogTitle>
-          <DialogDescription>
-            任务 {task.public_id} · 模型 {task.model_public_id} · 失败分类：
-            {task.failure_category ?? '—'}
-          </DialogDescription>
-        </DialogHeader>
-        <form
-          onSubmit={(event) => {
-            event.preventDefault()
-            setError(null)
-            mutation.mutate()
-          }}
-          className='space-y-4'
-        >
-          {error && (
-            <Alert variant='destructive'>
-              <AlertDescription>{error}</AlertDescription>
-            </Alert>
-          )}
-          <div className='grid gap-1.5'>
-            <Label htmlFor='at-resolve-action'>复核决定</Label>
-            <Select
-              value={action}
-              onValueChange={(value) =>
-                setAction(value as 'APPROVE_REFUND' | 'DENY_REFUND')
-              }
-            >
-              <SelectTrigger id='at-resolve-action'>
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value='APPROVE_REFUND'>
-                  批准退款（APPROVE_REFUND）
-                </SelectItem>
-                <SelectItem value='DENY_REFUND'>
-                  驳回退款（DENY_REFUND）
-                </SelectItem>
-              </SelectContent>
-            </Select>
-          </div>
-          <div className='grid gap-1.5'>
-            <Label htmlFor='at-resolve-reason'>复核说明</Label>
-            <Input
-              id='at-resolve-reason'
-              value={reason}
-              onChange={(event) => setReason(event.target.value)}
-              placeholder='例如：核实上游未产出视频且未扣费，批准全额退还'
-              required
-            />
-          </div>
-          <DialogFooter>
-            <Button type='button' variant='outline' onClick={onClose}>
-              取消
-            </Button>
-            <Button
-              type='submit'
-              variant={action === 'DENY_REFUND' ? 'destructive' : 'default'}
-              disabled={mutation.isPending}
-            >
-              {mutation.isPending
-                ? '提交中…'
-                : action === 'APPROVE_REFUND'
-                  ? '批准退款'
-                  : '驳回退款'}
-            </Button>
-          </DialogFooter>
-        </form>
-      </DialogContent>
-    </Dialog>
-  )
-}
 
 export function AsyncTasksPage() {
   const { registry } = useCurrencies()
@@ -231,33 +113,50 @@ export function AsyncTasksPage() {
       }),
   })
 
+  const manualReviewCount = useMemo(
+    () =>
+      (tasksQuery.data?.items ?? []).filter(
+        (task) => task.refund_eligibility === 'MANUAL_REVIEW'
+      ).length,
+    [tasksQuery.data?.items]
+  )
+
   function resetPagination() {
     setCursorStack([null])
   }
 
+  const quickTabValue =
+    eligibilityFilter === 'MANUAL_REVIEW' ? 'manual_review' : 'all'
+
   return (
     <PageLayout
-      title='全局异步任务与退款复核'
-      description='跟踪视频生成与批处理等异步长任务状态，高亮待人工复核（MANUAL_REVIEW）任务并执行批准退款或驳回。'
+      title='全局异步任务与人工退款复核'
+      description='视频生成与批量推理异步队列监控，以及上游超时计费异常的人工退款裁决。'
       actions={
-        <Button
-          type='button'
-          size='sm'
-          variant={
-            eligibilityFilter === 'MANUAL_REVIEW' ? 'default' : 'outline'
-          }
-          onClick={() => {
-            setEligibilityFilter((prev) =>
-              prev === 'MANUAL_REVIEW' ? 'all' : 'MANUAL_REVIEW'
+        <Tabs
+          value={quickTabValue}
+          onValueChange={(next) => {
+            setEligibilityFilter(
+              next === 'manual_review' ? 'MANUAL_REVIEW' : 'all'
             )
             resetPagination()
           }}
         >
-          仅看待人工复核
-        </Button>
+          <TabsList variant='segmented' aria-label='异步任务快捷视图'>
+            <TabsTrigger value='manual_review'>
+              <span>待人工复核任务</span>
+              {manualReviewCount > 0 && (
+                <span className='font-mono-tabular rounded-full bg-[var(--status-warning-bg)] px-1.5 py-0.25 text-[11px] font-bold text-[var(--status-warning)]'>
+                  {manualReviewCount}
+                </span>
+              )}
+            </TabsTrigger>
+            <TabsTrigger value='all'>全部任务</TabsTrigger>
+          </TabsList>
+        </Tabs>
       }
     >
-      <div className='flex flex-wrap items-center gap-2'>
+      <FilterToolbar>
         <Select
           value={statusFilter}
           onValueChange={(value) => {
@@ -265,7 +164,10 @@ export function AsyncTasksPage() {
             resetPagination()
           }}
         >
-          <SelectTrigger className='w-36'>
+          <SelectTrigger
+            aria-label='按任务状态筛选'
+            className='h-9 w-36 bg-[var(--bg-surface)] text-[12.5px]'
+          >
             <SelectValue placeholder='任务状态' />
           </SelectTrigger>
           <SelectContent>
@@ -285,7 +187,10 @@ export function AsyncTasksPage() {
             resetPagination()
           }}
         >
-          <SelectTrigger className='w-48'>
+          <SelectTrigger
+            aria-label='按退款资格筛选'
+            className='h-9 w-48 bg-[var(--bg-surface)] text-[12.5px]'
+          >
             <SelectValue placeholder='退款资格' />
           </SelectTrigger>
           <SelectContent>
@@ -305,7 +210,10 @@ export function AsyncTasksPage() {
             resetPagination()
           }}
         >
-          <SelectTrigger className='w-32'>
+          <SelectTrigger
+            aria-label='按操作类型筛选'
+            className='h-9 w-32 bg-[var(--bg-surface)] text-[12.5px]'
+          >
             <SelectValue placeholder='操作' />
           </SelectTrigger>
           <SelectContent>
@@ -315,179 +223,190 @@ export function AsyncTasksPage() {
           </SelectContent>
         </Select>
 
-        <Input
-          value={orgFilter}
-          onChange={(event) => {
-            setOrgFilter(event.target.value)
-            resetPagination()
-          }}
-          placeholder='按组织 UUID 筛选…'
-          className='w-52 font-mono text-xs'
-        />
+        <div className='relative w-56'>
+          <Search
+            aria-hidden='true'
+            className='pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-[var(--text-muted)]'
+          />
+          <Input
+            value={orgFilter}
+            onChange={(event) => {
+              setOrgFilter(event.target.value)
+              resetPagination()
+            }}
+            placeholder='按组织 UUID 筛选…'
+            aria-label='按组织 UUID 筛选'
+            className='font-mono-tabular h-9 bg-[var(--bg-surface)] pl-8 text-[12.5px]'
+          />
+        </div>
         {!orgValid && (
-          <span className='text-xs text-destructive'>
+          <span className='text-[12px] font-medium text-[var(--status-danger)]'>
             请输入完整有效的组织 UUID
           </span>
         )}
-      </div>
+      </FilterToolbar>
 
       {!orgValid ? (
-        <div className='rounded-lg border border-dashed p-8 text-center text-sm text-destructive'>
+        <div className='rounded-xl border border-[var(--status-danger-border)] bg-[var(--status-danger-bg)] px-4 py-6 text-center text-[13px] text-[var(--status-danger)]'>
           请修正无效的组织 UUID 筛选条件后再查询异步任务。
         </div>
       ) : (
         <QueryContent query={tasksQuery}>
           {({ items, next_cursor }) => (
-            <div className='space-y-3'>
-              {items.length === 0 ? (
-                <div className='rounded-lg border border-dashed p-8 text-center text-sm text-muted-foreground'>
-                  暂无匹配的异步任务记录。
-                </div>
-              ) : (
-                <div className='overflow-x-auto rounded-md border'>
-                  <Table>
-                    <TableHeader>
-                      <TableRow>
-                        <TableHead>创建时间 / 任务 ID</TableHead>
-                        <TableHead>组织 / 模型</TableHead>
-                        <TableHead>任务状态</TableHead>
-                        <TableHead>失败分类 / 退款资格</TableHead>
-                        <TableHead className='text-right'>关联费用</TableHead>
-                        <TableHead className='text-right'>操作</TableHead>
-                      </TableRow>
-                    </TableHeader>
-                    <TableBody>
-                      {items.map((task) => {
-                        const needsReview =
-                          task.refund_eligibility === 'MANUAL_REVIEW'
-                        return (
-                          <TableRow
-                            key={task.id}
-                            className={
-                              needsReview ? 'bg-amber-500/5' : undefined
-                            }
-                          >
-                            <TableCell className='space-y-0.5'>
-                              <div className='text-xs whitespace-nowrap text-muted-foreground'>
-                                {formatDateTime(task.created_at)}
-                              </div>
-                              <CopyableText value={task.public_id} />
-                            </TableCell>
-                            <TableCell className='text-xs'>
-                              <div className='font-medium'>
-                                {task.organization_name ?? task.organization_id}
-                              </div>
-                              <div className='font-mono text-muted-foreground'>
+            <DataTableCard
+              isEmpty={items.length === 0}
+              emptyTitle='暂无匹配的异步任务记录。'
+              emptyDescription='可切换为「全部任务」或放宽状态筛选查看历史队列。'
+              countLabel={`本页 ${items.length} 条 · Keyset 游标分页`}
+              hasPrev={cursorStack.length > 1}
+              hasNext={Boolean(next_cursor)}
+              onPrev={() =>
+                setCursorStack((prev) =>
+                  prev.length > 1 ? prev.slice(0, -1) : prev
+                )
+              }
+              onNext={() => {
+                if (next_cursor) {
+                  setCursorStack((prev) => [...prev, next_cursor])
+                }
+              }}
+            >
+              <Table>
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>创建时间 / 任务 ID</TableHead>
+                    <TableHead>组织 / 模型</TableHead>
+                    <TableHead>任务状态</TableHead>
+                    <TableHead>失败分类 / 退款资格</TableHead>
+                    <TableHead className='text-right'>关联费用</TableHead>
+                    <TableHead className='text-right'>操作</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {items.map((task) => {
+                    const needsReview =
+                      task.refund_eligibility === 'MANUAL_REVIEW'
+                    const isSelected =
+                      resolving?.id === task.id || inspecting?.id === task.id
+                    return (
+                      <TableRow
+                        key={task.id}
+                        data-state={isSelected ? 'selected' : undefined}
+                        className={cn(
+                          needsReview &&
+                            !isSelected &&
+                            'bg-[var(--status-warning-bg)]/45 shadow-[inset_3px_0_0_var(--chart-series-4)]',
+                          needsReview &&
+                            isSelected &&
+                            'shadow-[inset_3px_0_0_var(--chart-series-4)]'
+                        )}
+                      >
+                        <TableCell>
+                          <div className='space-y-0.5'>
+                            <CopyableText
+                              value={task.public_id}
+                              className='font-semibold text-[var(--text-primary)]'
+                            />
+                            <div className='font-mono-tabular text-[11.5px] whitespace-nowrap text-[var(--text-muted)]'>
+                              {formatDateTime(task.created_at)}
+                            </div>
+                          </div>
+                        </TableCell>
+                        <TableCell>
+                          <div className='space-y-0.5'>
+                            <div className='text-[13px] font-medium text-[var(--text-primary)]'>
+                              {task.organization_name ?? task.organization_id}
+                            </div>
+                            <div className='font-mono-tabular flex items-center gap-1.5 text-[12px] text-[var(--text-muted)]'>
+                              <ProviderBadge provider={task.model_public_id} />
+                              <span>
                                 {task.model_public_id} · {task.operation}
-                              </div>
-                            </TableCell>
-                            <TableCell>
+                              </span>
+                            </div>
+                          </div>
+                        </TableCell>
+                        <TableCell>
+                          <StatusBadge
+                            domain='asyncTaskStatus'
+                            value={task.status}
+                            dot
+                          />
+                        </TableCell>
+                        <TableCell>
+                          <div className='space-y-1'>
+                            <div>
                               <StatusBadge
-                                domain='asyncTaskStatus'
-                                value={task.status}
+                                domain='refundEligibility'
+                                value={task.refund_eligibility}
+                                dot
                               />
-                            </TableCell>
-                            <TableCell className='space-y-1'>
-                              <div>
-                                <StatusBadge
-                                  domain='refundEligibility'
-                                  value={task.refund_eligibility}
+                            </div>
+                            {task.failure_category && (
+                              <div className='font-mono-tabular text-[11.5px] text-[var(--text-secondary)]'>
+                                {task.failure_category}
+                              </div>
+                            )}
+                          </div>
+                        </TableCell>
+                        <TableCell className='text-right'>
+                          {task.charge_cost_atoms && task.charge_currency ? (
+                            <div className='space-y-0.5'>
+                              <div className='text-[13px] font-semibold text-[var(--text-primary)]'>
+                                <Amount
+                                  atoms={task.charge_cost_atoms}
+                                  currency={task.charge_currency}
+                                  registry={registry}
                                 />
                               </div>
-                              {task.failure_category && (
-                                <Badge
-                                  variant='outline'
-                                  className='font-mono text-[11px]'
-                                >
-                                  {task.failure_category}
-                                </Badge>
-                              )}
-                            </TableCell>
-                            <TableCell className='text-right text-sm'>
-                              {task.charge_cost_atoms &&
-                              task.charge_currency ? (
-                                <div>
+                              {task.charge_refunded_atoms &&
+                              BigInt(task.charge_refunded_atoms) > 0n ? (
+                                <div className='font-mono-tabular text-[11.5px] text-[var(--status-success)]'>
+                                  已退{' '}
                                   <Amount
-                                    atoms={task.charge_cost_atoms}
+                                    atoms={task.charge_refunded_atoms}
                                     currency={task.charge_currency}
                                     registry={registry}
                                   />
-                                  {task.charge_refunded_atoms &&
-                                    BigInt(task.charge_refunded_atoms) > 0n && (
-                                      <div className='text-xs text-muted-foreground'>
-                                        已退{' '}
-                                        <Amount
-                                          atoms={task.charge_refunded_atoms}
-                                          currency={task.charge_currency}
-                                          registry={registry}
-                                        />
-                                      </div>
-                                    )}
                                 </div>
-                              ) : (
-                                <span className='text-xs text-muted-foreground'>
-                                  —
-                                </span>
-                              )}
-                            </TableCell>
-                            <TableCell className='text-right'>
-                              <div className='inline-flex items-center gap-1'>
-                                {needsReview && (
-                                  <Button
-                                    type='button'
-                                    size='sm'
-                                    onClick={() => setResolving(task)}
-                                  >
-                                    <Gavel className='size-3.5' /> 复核处理
-                                  </Button>
-                                )}
-                                <Button
-                                  type='button'
-                                  size='sm'
-                                  variant='outline'
-                                  onClick={() => setInspecting(task)}
-                                >
-                                  <Eye className='size-3.5' /> 详情
-                                </Button>
-                              </div>
-                            </TableCell>
-                          </TableRow>
-                        )
-                      })}
-                    </TableBody>
-                  </Table>
-                </div>
-              )}
-
-              <div className='flex items-center justify-between'>
-                <Button
-                  type='button'
-                  size='sm'
-                  variant='outline'
-                  disabled={cursorStack.length <= 1}
-                  onClick={() =>
-                    setCursorStack((prev) =>
-                      prev.length > 1 ? prev.slice(0, -1) : prev
+                              ) : task.charge_id ? (
+                                <div className='font-mono-tabular text-[11px] text-[var(--text-muted)]'>
+                                  {task.charge_id.slice(0, 12)}…
+                                </div>
+                              ) : null}
+                            </div>
+                          ) : (
+                            <span className='text-[12px] text-[var(--text-muted)]'>
+                              —
+                            </span>
+                          )}
+                        </TableCell>
+                        <TableCell className='w-px text-right whitespace-nowrap'>
+                          <div className='inline-flex items-center justify-end gap-1.5'>
+                            {needsReview && (
+                              <Button
+                                type='button'
+                                size='sm'
+                                onClick={() => setResolving(task)}
+                              >
+                                <Gavel className='size-3.5' /> 复核处理
+                              </Button>
+                            )}
+                            <Button
+                              type='button'
+                              size='sm'
+                              variant='outline'
+                              onClick={() => setInspecting(task)}
+                            >
+                              <Eye className='size-3.5' /> 详情
+                            </Button>
+                          </div>
+                        </TableCell>
+                      </TableRow>
                     )
-                  }
-                >
-                  上一页
-                </Button>
-                <Button
-                  type='button'
-                  size='sm'
-                  variant='outline'
-                  disabled={!next_cursor}
-                  onClick={() => {
-                    if (next_cursor) {
-                      setCursorStack((prev) => [...prev, next_cursor])
-                    }
-                  }}
-                >
-                  下一页
-                </Button>
-              </div>
-            </div>
+                  })}
+                </TableBody>
+              </Table>
+            </DataTableCard>
           )}
         </QueryContent>
       )}
@@ -495,66 +414,121 @@ export function AsyncTasksPage() {
       <DetailSheet
         open={Boolean(inspecting)}
         onClose={() => setInspecting(null)}
+        size='md'
         title='异步任务详情'
-        description={inspecting?.public_id ?? ''}
+        copyableId={inspecting?.public_id}
+        badge={
+          inspecting ? (
+            <StatusBadge
+              domain='asyncTaskStatus'
+              value={inspecting.status}
+              dot
+            />
+          ) : undefined
+        }
+        description={
+          inspecting
+            ? `${inspecting.model_public_id} · ${inspecting.operation}`
+            : ''
+        }
+        footer={
+          inspecting?.refund_eligibility === 'MANUAL_REVIEW' ? (
+            <Button
+              type='button'
+              onClick={() => {
+                const target = inspecting
+                setInspecting(null)
+                setResolving(target)
+              }}
+            >
+              <Gavel className='size-3.5' /> 进入人工复核
+            </Button>
+          ) : undefined
+        }
       >
         {inspecting && (
-          <div className='space-y-4'>
-            <DetailList
-              items={[
-                {
-                  label: '任务 ID',
-                  value: <CopyableText value={inspecting.public_id} />,
-                },
-                {
-                  label: 'Request ID',
-                  value: <CopyableText value={inspecting.request_id} />,
-                },
-                {
-                  label: 'Charge ID',
-                  value: <CopyableText value={inspecting.charge_id} />,
-                },
-                {
-                  label: '上游任务 ID',
-                  value: <CopyableText value={inspecting.upstream_task_id} />,
-                },
-                {
-                  label: '状态',
-                  value: (
-                    <StatusBadge
-                      domain='asyncTaskStatus'
-                      value={inspecting.status}
-                    />
-                  ),
-                },
-                {
-                  label: '退款资格',
-                  value: (
-                    <StatusBadge
-                      domain='refundEligibility'
-                      value={inspecting.refund_eligibility}
-                    />
-                  ),
-                },
-                {
-                  label: '上游已计费 / 用户取消',
-                  value: `${inspecting.upstream_billed ? '是' : '否'} / ${inspecting.user_cancelled ? '是' : '否'}`,
-                },
-                {
-                  label: '创建时间',
-                  value: formatDateTime(inspecting.created_at, true),
-                },
-                {
-                  label: '完成时间',
-                  value: formatDateTime(inspecting.completed_at, true),
-                },
-              ]}
-            />
+          <div className='space-y-5'>
+            <section className='token-well p-4'>
+              <DetailList
+                columns={2}
+                items={[
+                  {
+                    label: '任务 ID',
+                    value: <CopyableText value={inspecting.public_id} />,
+                  },
+                  {
+                    label: 'Request ID',
+                    value: <CopyableText value={inspecting.request_id} />,
+                  },
+                  {
+                    label: 'Charge ID',
+                    value: <CopyableText value={inspecting.charge_id} />,
+                  },
+                  {
+                    label: '上游任务 ID',
+                    value: <CopyableText value={inspecting.upstream_task_id} />,
+                  },
+                  {
+                    label: '任务状态',
+                    value: (
+                      <StatusBadge
+                        domain='asyncTaskStatus'
+                        value={inspecting.status}
+                        dot
+                      />
+                    ),
+                  },
+                  {
+                    label: '退款资格',
+                    value: (
+                      <StatusBadge
+                        domain='refundEligibility'
+                        value={inspecting.refund_eligibility}
+                        dot
+                      />
+                    ),
+                  },
+                  {
+                    label: '上游已计费 / 用户取消',
+                    value: `${inspecting.upstream_billed ? '是' : '否'} / ${inspecting.user_cancelled ? '是' : '否'}`,
+                  },
+                  {
+                    label: '失败分类',
+                    value: (
+                      <span className='font-mono-tabular text-[12px]'>
+                        {inspecting.failure_category ?? '—'}
+                      </span>
+                    ),
+                  },
+                  {
+                    label: '创建时间',
+                    value: (
+                      <span className='font-mono-tabular text-[12px]'>
+                        {formatDateTime(inspecting.created_at, true)}
+                      </span>
+                    ),
+                  },
+                  {
+                    label: '完成时间',
+                    value: (
+                      <span className='font-mono-tabular text-[12px]'>
+                        {formatDateTime(inspecting.completed_at, true)}
+                      </span>
+                    ),
+                  },
+                ]}
+              />
+            </section>
             {inspecting.result_json && (
-              <div className='space-y-1.5'>
-                <h3 className='text-sm font-medium'>结果载荷（result_json）</h3>
-                <JsonView value={inspecting.result_json} />
-              </div>
+              <section className='space-y-2'>
+                <h3 className='text-[13px] font-semibold text-[var(--text-primary)]'>
+                  结果载荷{' '}
+                  <span className='font-mono-tabular text-[12px] font-normal text-[var(--text-muted)]'>
+                    result_json
+                  </span>
+                </h3>
+                <JsonView title='result_json' value={inspecting.result_json} />
+              </section>
             )}
           </div>
         )}

@@ -420,13 +420,60 @@ describe('enterprise org allocations, billing profile, audit logs, and key bindi
 
     const { screen: personalScreen } = await renderApp('/organization')
     await expect
+      .element(personalScreen.getByRole('heading', { name: '个人账户设置' }))
+      .toBeVisible()
+    await expect
       .element(personalScreen.getByText('当前为个人账户'))
       .toBeVisible()
+    expect(
+      personalScreen.getByRole('tab', { name: '团队成员' }).query()
+    ).toBeNull()
     expect(
       personalScreen.getByRole('tab', { name: '成员配额' }).query()
     ).toBeNull()
     expect(
       personalScreen.getByRole('button', { name: '邀请成员' }).query()
     ).toBeNull()
+    expect(
+      personalScreen.getByRole('button', { name: '退出组织' }).query()
+    ).toBeNull()
+  })
+
+  it('disables currency switcher upfront when currency_locked is true and hides leave action for sole OWNER', async () => {
+    seedWorkspace()
+    clientServer.on(`GET /orgs/${orgId}`, () => ({
+      body: {
+        organization: {
+          id: orgId,
+          name: 'Enterprise Org',
+          slug: 'ent-org',
+          kind: 'TEAM',
+          settlement_currency: 'USD',
+          referral_code: 'REF-ENT',
+          referred_by_org_id: null,
+          min_balance_atoms: '0',
+          max_concurrency: 50,
+          disabled: false,
+          created_at: '2026-12-01T00:00:00.000Z',
+        },
+        role: 'OWNER',
+        currency_locked: true,
+      },
+    }))
+
+    const { screen } = await renderApp('/organization')
+    await expect
+      .element(screen.getByTestId('currency-locked-badge'))
+      .toBeVisible()
+    await expect
+      .element(
+        screen.getByText('已发生资金或计费记录，结算币种已自动锁定不可更改')
+      )
+      .toBeVisible()
+    await expect
+      .element(screen.getByRole('button', { name: '切换结算币种' }))
+      .toBeDisabled()
+    await expect.element(screen.getByTestId('sole-owner-hint')).toBeVisible()
+    expect(screen.getByRole('button', { name: '退出组织' }).query()).toBeNull()
   })
 })

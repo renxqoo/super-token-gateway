@@ -147,10 +147,10 @@ export function TransactionsPanel({ orgId }: { orgId: string }) {
     },
     {
       accessorKey: 'balance_version',
-      header: '账本版本',
+      header: '流水序号',
       cell: ({ row }) => (
-        <span className='font-mono text-xs text-muted-foreground'>
-          v{row.original.balance_version}
+        <span className='font-mono text-xs text-[var(--text-muted)]'>
+          #{row.original.balance_version}
         </span>
       ),
     },
@@ -158,8 +158,8 @@ export function TransactionsPanel({ orgId }: { orgId: string }) {
 
   return (
     <SectionCard
-      title='钱包资金流水（Keyset 分页）'
-      description='按时间倒序展示每一笔现金、赠金与订阅额度的原子账本变动。'
+      title='资金流水'
+      description='按时间倒序展示每一笔现金、赠金与订阅额度的账务变动明细。'
       actions={
         <Select
           value={kindFilter}

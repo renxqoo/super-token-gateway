@@ -103,7 +103,8 @@ const statuses = {
     USAGE: { label: '消费返佣', tone: 'neutral' },
   },
   channelHealthStatus: {
-    healthy: { label: '健康', tone: 'success' },
+    healthy: { label: '有样本健康', tone: 'success' },
+    standby: { label: '无样本待命', tone: 'neutral' },
     degraded: { label: '部分冷却', tone: 'warning' },
     open: { label: '熔断中', tone: 'danger' },
     draining: { label: '摘流中', tone: 'warning' },

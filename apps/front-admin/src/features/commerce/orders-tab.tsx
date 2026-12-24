@@ -1,43 +1,24 @@
 import { useState } from 'react'
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useQuery } from '@tanstack/react-query'
 import { billingApi } from '@/api'
 import { type SettlementCurrency } from '@gateway/kernel'
-import { CheckCircle2, History, RotateCcw } from 'lucide-react'
-import { toast } from 'sonner'
+import { CheckCircle2, Clock, History, RotateCcw, X } from 'lucide-react'
 import {
   type ChargeRefundResult,
   type OrderRefundResult,
   type PaymentOrder,
   type PaymentOrderStatus,
   type PaymentProvider,
-  type PaymentRefundKind,
 } from '@/api/billing'
 import { type KeysetCursor } from '@/api/shared'
-import { describeError } from '@/lib/api-error'
 import { formatDateTime } from '@/lib/datetime'
-import {
-  decimalToAtoms,
-  formatCurrencyAtoms,
-  formatCurrencyOptionLabel,
-  formatFiatCents,
-  isValidCurrencyAmount,
-  parseFiatToCents,
-} from '@/lib/money'
-import { createIdempotencyKey, uuidSchema } from '@/lib/validation'
+import { formatCurrencyAtoms, formatFiatCents } from '@/lib/money'
+import { cn } from '@/lib/utils'
+import { uuidSchema } from '@/lib/validation'
 import { useCurrencies } from '@/hooks/use-currencies'
-import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
-import { Label } from '@/components/ui/label'
 import {
   Select,
   SelectContent,
@@ -56,32 +37,42 @@ import {
 import { Amount } from '@/components/display/amount'
 import { CopyableText } from '@/components/display/copyable-text'
 import { StatusBadge } from '@/components/display/status-badge'
+import { DataTableCard } from '@/components/page/data-table-card'
+import { EmptyState } from '@/components/page/empty-state'
+import {
+  FilterToolbar,
+  type QuickViewItem,
+} from '@/components/page/filter-toolbar'
 import { QueryContent } from '@/components/page/query-content'
-import { SectionCard } from '@/components/page/section-card'
+import { OrderRefundDialog } from './order-refund-dialog'
 import { OrderRefundsDialog } from './order-refunds-dialog'
 
-const ORDER_STATUSES: readonly PaymentOrderStatus[] = [
-  'PENDING',
-  'PAID',
-  'PARTIALLY_REFUNDED',
-  'REFUNDED',
-  'CHARGEBACK',
-  'FAILED',
-  'EXPIRED',
+const ORDER_STATUS_OPTIONS: readonly {
+  value: PaymentOrderStatus
+  label: string
+}[] = [
+  { value: 'PAID', label: '已支付 (PAID)' },
+  { value: 'PENDING', label: '待支付 (PENDING)' },
+  { value: 'PARTIALLY_REFUNDED', label: '部分退款 (PARTIALLY_REFUNDED)' },
+  { value: 'REFUNDED', label: '已全额退款 (REFUNDED)' },
+  { value: 'CHARGEBACK', label: '拒付争议 (CHARGEBACK)' },
+  { value: 'FAILED', label: '支付失败 (FAILED)' },
+  { value: 'EXPIRED', label: '已过期 (EXPIRED)' },
 ]
 
-const PAYMENT_PROVIDERS: readonly PaymentProvider[] = [
-  'stripe',
-  'alipay',
-  'wechat',
-  'epay',
-]
+const PAYMENT_PROVIDERS: readonly { value: PaymentProvider; label: string }[] =
+  [
+    { value: 'stripe', label: 'Stripe' },
+    { value: 'alipay', label: 'Alipay' },
+    { value: 'wechat', label: 'WeChat' },
+    { value: 'epay', label: 'Epay' },
+  ]
 
-function createOrderRefundIdempotencyKey(): string {
-  return typeof crypto !== 'undefined' &&
-    typeof crypto.randomUUID === 'function'
-    ? crypto.randomUUID()
-    : createIdempotencyKey('order_refund')
+const PROVIDER_DISPLAY: Record<PaymentProvider, string> = {
+  stripe: 'Stripe',
+  alipay: 'Alipay',
+  wechat: 'WeChat',
+  epay: 'Epay',
 }
 
 function formatReferralClawbackAtoms(atoms: string): string {
@@ -90,177 +81,32 @@ function formatReferralClawbackAtoms(atoms: string): string {
   return `${atoms} atoms（按推荐人组织结算币种计）`
 }
 
-function OrderRefundDialog({
-  order,
-  onClose,
-  onCompleted,
-}: {
-  order: PaymentOrder | null
-  onClose: () => void
-  onCompleted: (order: PaymentOrder, result: OrderRefundResult) => void
-}) {
-  const queryClient = useQueryClient()
-  const { registry } = useCurrencies()
-  const remainingCents = order
-    ? Math.max(0, order.fiat_amount_cents - order.refunded_fiat_cents)
-    : 0
-  const minorDigits = order
-    ? (registry[order.fiat_currency]?.minor_digits ?? 2)
-    : 2
-  const divisor = 10 ** minorDigits
-  const [fiatAmount, setFiatAmount] = useState(
-    (remainingCents / divisor).toFixed(minorDigits)
-  )
-  const [kind, setKind] = useState<PaymentRefundKind>('REFUND')
-  const [reason, setReason] = useState('')
-  const [idempotencyKey, setIdempotencyKey] = useState(() =>
-    createOrderRefundIdempotencyKey()
-  )
-  const [externalRefundId, setExternalRefundId] = useState('')
-  const [error, setError] = useState<string | null>(null)
-
-  const mutation = useMutation({
-    mutationFn: () => {
-      if (!order) throw new Error('未选择订单')
-      const cents = parseFiatToCents(fiatAmount, minorDigits)
-      if (cents === null || cents > remainingCents) {
-        throw new Error(
-          `退款金额须在 0.01 至 ${(remainingCents / divisor).toFixed(minorDigits)} ${order.fiat_currency} 之间`
-        )
-      }
-      if (!reason.trim()) throw new Error('请填写退款原因')
-      if (idempotencyKey.trim().length < 8) {
-        throw new Error('幂等键长度须至少 8 个字符')
-      }
-      return billingApi.refundOrder(order.id, {
-        fiat_cents: cents,
-        kind,
-        reason: reason.trim(),
-        idempotency_key: idempotencyKey.trim(),
-        ...(externalRefundId.trim()
-          ? { external_refund_id: externalRefundId.trim() }
-          : {}),
-      })
-    },
-    onSuccess: ({ data }) => {
-      toast.success(
-        data.refund_status === 'PENDING'
-          ? '订单退款已受理，等待渠道确认（PENDING）'
-          : kind === 'CHARGEBACK'
-            ? '拒付争议已登记'
-            : '订单退款已处理'
-      )
-      void queryClient.invalidateQueries({ queryKey: ['admin-orders'] })
-      if (order) onCompleted(order, data)
-      onClose()
-    },
-    onError: (err) => setError(describeError(err).message),
-  })
-
+function isRefundOrDisputeOrder(order: PaymentOrder): boolean {
   return (
-    <Dialog open={Boolean(order)} onOpenChange={(next) => !next && onClose()}>
-      <DialogContent className='sm:max-w-lg'>
-        <DialogHeader>
-          <DialogTitle>订单退款 / 拒付处理</DialogTitle>
-          <DialogDescription>
-            {order
-              ? `订单 ${order.id} · 当前剩余可退 ${formatFiatCents(remainingCents, order.fiat_currency, registry)}`
-              : ''}
-          </DialogDescription>
-        </DialogHeader>
-        <form
-          onSubmit={(event) => {
-            event.preventDefault()
-            setError(null)
-            mutation.mutate()
-          }}
-          className='space-y-4'
-        >
-          {error && (
-            <Alert variant='destructive'>
-              <AlertDescription>{error}</AlertDescription>
-            </Alert>
-          )}
-          <div className='grid gap-4 sm:grid-cols-2'>
-            <div className='grid gap-1.5'>
-              <Label htmlFor='ref-kind'>处理类型</Label>
-              <Select
-                value={kind}
-                onValueChange={(value) => setKind(value as PaymentRefundKind)}
-              >
-                <SelectTrigger id='ref-kind'>
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value='REFUND'>退款（REFUND）</SelectItem>
-                  <SelectItem value='CHARGEBACK'>拒付（CHARGEBACK）</SelectItem>
-                </SelectContent>
-              </Select>
-            </div>
-            <div className='grid gap-1.5'>
-              <Label htmlFor='ref-amount'>
-                法币金额（{order?.fiat_currency ?? 'USD'}）
-              </Label>
-              <Input
-                id='ref-amount'
-                value={fiatAmount}
-                onChange={(event) => setFiatAmount(event.target.value)}
-                required
-              />
-            </div>
-          </div>
-          <div className='grid gap-1.5'>
-            <Label htmlFor='ref-reason'>原因说明</Label>
-            <Input
-              id='ref-reason'
-              value={reason}
-              onChange={(event) => setReason(event.target.value)}
-              placeholder='例如：客户申请重复充值退款'
-              required
-            />
-          </div>
-          <div className='grid gap-1.5'>
-            <Label htmlFor='ref-idem'>幂等键（idempotency_key）</Label>
-            <Input
-              id='ref-idem'
-              value={idempotencyKey}
-              onChange={(event) => setIdempotencyKey(event.target.value)}
-              className='font-mono text-xs'
-              required
-            />
-          </div>
-          <div className='grid gap-1.5'>
-            <Label htmlFor='ref-ext'>外部渠道退款号（可选）</Label>
-            <Input
-              id='ref-ext'
-              value={externalRefundId}
-              onChange={(event) => setExternalRefundId(event.target.value)}
-              placeholder='re_...（留空由支付适配层生成）'
-            />
-          </div>
-          <DialogFooter>
-            <Button type='button' variant='outline' onClick={onClose}>
-              取消
-            </Button>
-            <Button
-              type='submit'
-              variant={kind === 'CHARGEBACK' ? 'destructive' : 'default'}
-              disabled={mutation.isPending}
-            >
-              {mutation.isPending ? '提交中…' : '确认执行'}
-            </Button>
-          </DialogFooter>
-        </form>
-      </DialogContent>
-    </Dialog>
+    order.refunded_fiat_cents > 0 ||
+    order.status === 'PARTIALLY_REFUNDED' ||
+    order.status === 'REFUNDED' ||
+    order.status === 'CHARGEBACK'
   )
 }
 
-export function OrdersTab() {
-  const { settlementCurrencies, registry } = useCurrencies()
+type OrdersTabProps = {
+  lastChargeRefund: {
+    currency: SettlementCurrency
+    result: ChargeRefundResult
+  } | null
+  onDismissChargeRefund: () => void
+}
+
+export function OrdersTab({
+  lastChargeRefund,
+  onDismissChargeRefund,
+}: OrdersTabProps) {
+  const { registry } = useCurrencies()
   const [statusFilter, setStatusFilter] = useState<'all' | PaymentOrderStatus>(
     'all'
   )
+  const [disputeQuickView, setDisputeQuickView] = useState(false)
   const [providerFilter, setProviderFilter] = useState<'all' | PaymentProvider>(
     'all'
   )
@@ -278,20 +124,6 @@ export function OrdersTab() {
   const [lastOrderRefund, setLastOrderRefund] = useState<{
     order: PaymentOrder
     result: OrderRefundResult
-  } | null>(null)
-
-  const [chargeId, setChargeId] = useState('')
-  const [chargeCurrency, setChargeCurrency] =
-    useState<SettlementCurrency>('USD')
-  const [chargeAmount, setChargeAmount] = useState('')
-  const [chargeReason, setChargeReason] = useState('')
-  const [chargeIdempotencyKey, setChargeIdempotencyKey] = useState(() =>
-    createIdempotencyKey('charge_refund')
-  )
-  const [chargeError, setChargeError] = useState<string | null>(null)
-  const [chargeResult, setChargeResult] = useState<{
-    currency: SettlementCurrency
-    result: ChargeRefundResult
   } | null>(null)
 
   const trimmedOrg = orgFilter.trim()
@@ -321,44 +153,79 @@ export function OrdersTab() {
       }),
   })
 
-  const chargeRefundMutation = useMutation({
-    mutationFn: () => {
-      if (!uuidSchema.safeParse(chargeId.trim()).success) {
-        throw new Error('请填写有效的调用账单 ID（UUID）')
-      }
-      if (!isValidCurrencyAmount(chargeAmount, chargeCurrency, { registry })) {
-        throw new Error(`退款金额格式无效（${chargeCurrency}）`)
-      }
-      if (!chargeReason.trim()) throw new Error('请填写退款原因')
-      if (!chargeIdempotencyKey.trim()) throw new Error('请填写幂等键')
-      return billingApi.refundCharge(chargeId.trim(), {
-        amount_atoms: decimalToAtoms(chargeAmount, chargeCurrency, {
-          registry,
-        }),
-        reason: chargeReason.trim(),
-        idempotency_key: chargeIdempotencyKey.trim(),
-      })
-    },
-    onSuccess: ({ data }) => {
-      toast.success('单笔调用费用退款已入账')
-      setChargeResult({ currency: chargeCurrency, result: data })
-      setChargeError(null)
-      setChargeIdempotencyKey(createIdempotencyKey('charge_refund'))
-    },
-    onError: (err) => setChargeError(describeError(err).message),
-  })
-
   function resetPagination() {
     setCursorStack([null])
   }
 
+  const quickViews: QuickViewItem[] = [
+    {
+      key: 'all',
+      label: '全部订单',
+      tone: 'brand',
+      active: statusFilter === 'all' && !disputeQuickView,
+      onClick: () => {
+        setStatusFilter('all')
+        setDisputeQuickView(false)
+        resetPagination()
+      },
+    },
+    {
+      key: 'paid',
+      label: '已支付',
+      tone: 'success',
+      active: statusFilter === 'PAID' && !disputeQuickView,
+      onClick: () => {
+        setStatusFilter('PAID')
+        setDisputeQuickView(false)
+        resetPagination()
+      },
+    },
+    {
+      key: 'pending',
+      label: '待支付',
+      tone: 'warning',
+      active: statusFilter === 'PENDING' && !disputeQuickView,
+      onClick: () => {
+        setStatusFilter('PENDING')
+        setDisputeQuickView(false)
+        resetPagination()
+      },
+    },
+    {
+      key: 'refunded-dispute',
+      label: '已退款/争议',
+      tone: 'danger',
+      active:
+        disputeQuickView ||
+        statusFilter === 'PARTIALLY_REFUNDED' ||
+        statusFilter === 'REFUNDED' ||
+        statusFilter === 'CHARGEBACK',
+      onClick: () => {
+        setStatusFilter('all')
+        setDisputeQuickView(true)
+        resetPagination()
+      },
+    },
+  ]
+
   return (
-    <div className='space-y-6'>
+    <div className='space-y-4'>
       {lastOrderRefund && (
-        <Alert>
-          <CheckCircle2 className='size-4 text-emerald-600' />
-          <AlertTitle className='flex flex-wrap items-center gap-2'>
-            <span>
+        <div
+          className={cn(
+            'flex flex-wrap items-center justify-between gap-3 rounded-xl border px-4 py-2.5 text-[12.5px]',
+            lastOrderRefund.result.refund_status === 'PENDING'
+              ? 'border-[var(--status-warning-border)] bg-[var(--status-warning-bg)] text-[var(--status-warning)]'
+              : 'border-[var(--status-success-border)] bg-[var(--status-success-bg)] text-[var(--status-success)]'
+          )}
+        >
+          <div className='flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1'>
+            {lastOrderRefund.result.refund_status === 'PENDING' ? (
+              <Clock aria-hidden='true' className='size-4 shrink-0' />
+            ) : (
+              <CheckCircle2 aria-hidden='true' className='size-4 shrink-0' />
+            )}
+            <span className='font-semibold'>
               {lastOrderRefund.result.refund_status === 'PENDING'
                 ? `订单退款处理中（新状态：${lastOrderRefund.result.order_status}）`
                 : `订单退款已完成（新状态：${lastOrderRefund.result.order_status}）`}
@@ -367,394 +234,390 @@ export function OrdersTab() {
               <StatusBadge
                 domain='paymentRefund'
                 value={lastOrderRefund.result.refund_status}
+                dot
               />
             )}
-          </AlertTitle>
-          <AlertDescription className='space-y-1 text-xs'>
-            <p>
-              退款单 ID：{lastOrderRefund.result.refund_id} · 外部退款号：
-              {lastOrderRefund.result.external_refund_id}
-            </p>
-            <p>
-              扣回主余额：
+            <span aria-hidden='true' className='opacity-50'>
+              ·
+            </span>
+            <span className='font-mono-tabular font-medium'>
+              扣回主余额 -
               {formatCurrencyAtoms(
                 lastOrderRefund.result.credit_atoms,
                 lastOrderRefund.order.credit_currency,
                 { registry }
-              )}{' '}
-              · 赠金追回：
+              )}
+            </span>
+            <span aria-hidden='true' className='opacity-50'>
+              ·
+            </span>
+            <span className='font-mono-tabular font-medium'>
+              赠金追回 -
               {formatCurrencyAtoms(
                 lastOrderRefund.result.bonus_clawback_atoms,
                 lastOrderRefund.order.credit_currency,
                 { registry }
-              )}{' '}
-              · 返佣追回：
+              )}
+            </span>
+            <span aria-hidden='true' className='opacity-50'>
+              ·
+            </span>
+            <span className='font-mono-tabular font-medium'>
+              返佣追回：
               {formatReferralClawbackAtoms(
                 lastOrderRefund.result.referral_clawback_atoms
-              )}{' '}
-              · 发票作废：{lastOrderRefund.result.invoice_voided ? '是' : '否'}
-            </p>
-          </AlertDescription>
-        </Alert>
+              )}
+            </span>
+            <span aria-hidden='true' className='opacity-50'>
+              ·
+            </span>
+            <span className='font-medium'>
+              发票作废：{lastOrderRefund.result.invoice_voided ? '是' : '否'}
+            </span>
+          </div>
+          <Button
+            type='button'
+            size='icon'
+            variant='ghost'
+            aria-label='关闭退款结果提示'
+            className='size-7 shrink-0 text-current opacity-80 hover:bg-black/5 hover:opacity-100'
+            onClick={() => setLastOrderRefund(null)}
+          >
+            <X className='size-3.5' />
+          </Button>
+        </div>
       )}
 
-      <SectionCard
-        title='支付订单列表'
-        description='按状态、支付渠道与组织 ID 筛选，支持 Keyset 分页浏览。'
-      >
-        <div className='flex flex-wrap items-center gap-3'>
-          <Select
-            value={statusFilter}
-            onValueChange={(value) => {
-              setStatusFilter(value as 'all' | PaymentOrderStatus)
-              resetPagination()
-            }}
-          >
-            <SelectTrigger className='w-44'>
-              <SelectValue placeholder='订单状态' />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value='all'>全部状态</SelectItem>
-              {ORDER_STATUSES.map((status) => (
-                <SelectItem key={status} value={status}>
-                  {status}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-
-          <Select
-            value={providerFilter}
-            onValueChange={(value) => {
-              setProviderFilter(value as 'all' | PaymentProvider)
-              resetPagination()
-            }}
-          >
-            <SelectTrigger className='w-40'>
-              <SelectValue placeholder='支付渠道' />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value='all'>全部渠道</SelectItem>
-              {PAYMENT_PROVIDERS.map((provider) => (
-                <SelectItem key={provider} value={provider}>
-                  {provider}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-
-          <Input
-            value={orgFilter}
-            onChange={(event) => {
-              setOrgFilter(event.target.value)
-              resetPagination()
-            }}
-            placeholder='按组织 UUID 筛选…'
-            className='max-w-xs font-mono text-xs'
-          />
-          {!orgValid && (
-            <span className='text-xs text-destructive'>
-              请输入完整有效的组织 UUID
+      {lastChargeRefund && (
+        <div className='flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--status-success-border)] bg-[var(--status-success-bg)] px-4 py-2.5 text-[12.5px] text-[var(--status-success)]'>
+          <div className='flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1'>
+            <CheckCircle2 aria-hidden='true' className='size-4 shrink-0' />
+            <span className='font-semibold'>单笔费用退款成功</span>
+            <span aria-hidden='true' className='opacity-50'>
+              ·
             </span>
-          )}
-        </div>
-
-        {!orgValid ? (
-          <div className='rounded-md border border-dashed p-8 text-center text-sm text-destructive'>
-            请修正无效的组织 UUID 筛选条件后再查询支付订单。
+            <span className='font-mono-tabular font-medium'>
+              流水 ID：{lastChargeRefund.result.transaction_id}
+            </span>
+            <span aria-hidden='true' className='opacity-50'>
+              ·
+            </span>
+            <span className='font-mono-tabular font-medium'>
+              退回现金{' '}
+              {formatCurrencyAtoms(
+                lastChargeRefund.result.cash_refund_atoms,
+                lastChargeRefund.currency,
+                { registry }
+              )}
+            </span>
+            <span aria-hidden='true' className='opacity-50'>
+              ·
+            </span>
+            <span className='font-mono-tabular font-medium'>
+              退回赠金{' '}
+              {formatCurrencyAtoms(
+                lastChargeRefund.result.grant_refund_atoms,
+                lastChargeRefund.currency,
+                { registry }
+              )}
+            </span>
+            <span aria-hidden='true' className='opacity-50'>
+              ·
+            </span>
+            <span className='font-mono-tabular font-medium'>
+              余额版本 #{lastChargeRefund.result.balance_version}
+            </span>
           </div>
-        ) : (
-          <QueryContent query={ordersQuery}>
-            {({ items, next_cursor }) => (
-              <div className='space-y-3'>
-                {items.length === 0 ? (
-                  <div className='rounded-md border border-dashed p-8 text-center text-sm text-muted-foreground'>
-                    暂无匹配的支付订单。
-                  </div>
-                ) : (
-                  <div className='overflow-x-auto rounded-md border'>
-                    <Table>
-                      <TableHeader>
-                        <TableRow>
-                          <TableHead>订单 ID / 组织</TableHead>
-                          <TableHead>类型 / 渠道</TableHead>
-                          <TableHead>法币金额 / 已退</TableHead>
-                          <TableHead>入账额度</TableHead>
-                          <TableHead>状态</TableHead>
-                          <TableHead>时间</TableHead>
-                          <TableHead className='text-right'>操作</TableHead>
-                        </TableRow>
-                      </TableHeader>
-                      <TableBody>
-                        {items.map((order) => {
-                          const refundable =
-                            (order.status === 'PAID' ||
-                              order.status === 'PARTIALLY_REFUNDED') &&
-                            order.fiat_amount_cents > order.refunded_fiat_cents
-                          return (
-                            <TableRow key={order.id}>
-                              <TableCell className='space-y-1'>
-                                <CopyableText value={order.id} />
-                                <div className='text-xs text-muted-foreground'>
-                                  组织：
-                                  <CopyableText value={order.organization_id} />
-                                </div>
-                              </TableCell>
-                              <TableCell className='space-y-1'>
-                                <StatusBadge
-                                  domain='paymentOrderKind'
-                                  value={order.kind}
-                                />
-                                <div>
-                                  <Badge
-                                    variant='outline'
-                                    className='font-mono text-[11px]'
-                                  >
-                                    {order.provider}
-                                  </Badge>
-                                </div>
-                              </TableCell>
-                              <TableCell className='text-sm tabular-nums'>
-                                <div className='font-medium'>
-                                  {formatFiatCents(
-                                    order.fiat_amount_cents,
+          <Button
+            type='button'
+            size='icon'
+            variant='ghost'
+            aria-label='关闭单笔冲正提示'
+            className='size-7 shrink-0 text-current opacity-80 hover:bg-black/5 hover:opacity-100'
+            onClick={onDismissChargeRefund}
+          >
+            <X className='size-3.5' />
+          </Button>
+        </div>
+      )}
+
+      <FilterToolbar quickViews={quickViews}>
+        <Select
+          value={statusFilter}
+          onValueChange={(value) => {
+            setStatusFilter(value as 'all' | PaymentOrderStatus)
+            setDisputeQuickView(false)
+            resetPagination()
+          }}
+        >
+          <SelectTrigger className='w-52' aria-label='订单状态筛选'>
+            <SelectValue placeholder='全部状态' />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value='all'>全部状态</SelectItem>
+            {ORDER_STATUS_OPTIONS.map((option) => (
+              <SelectItem key={option.value} value={option.value}>
+                {option.label}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+
+        <Select
+          value={providerFilter}
+          onValueChange={(value) => {
+            setProviderFilter(value as 'all' | PaymentProvider)
+            resetPagination()
+          }}
+        >
+          <SelectTrigger className='w-40' aria-label='支付渠道筛选'>
+            <SelectValue placeholder='全部渠道' />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value='all'>全部渠道</SelectItem>
+            {PAYMENT_PROVIDERS.map((provider) => (
+              <SelectItem key={provider.value} value={provider.value}>
+                {provider.label}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+
+        <Input
+          value={orgFilter}
+          onChange={(event) => {
+            setOrgFilter(event.target.value)
+            resetPagination()
+          }}
+          placeholder='按组织 UUID 筛选…'
+          aria-label='按组织 UUID 筛选'
+          className='font-mono-tabular w-64 text-[12.5px]'
+          spellCheck={false}
+        />
+
+        {!orgValid && (
+          <span className='text-[12px] font-medium text-[var(--status-danger)]'>
+            请输入完整有效的组织 UUID
+          </span>
+        )}
+      </FilterToolbar>
+
+      {!orgValid ? (
+        <EmptyState
+          title='组织 UUID 格式无效'
+          description='请修正无效的组织 UUID 筛选条件后再查询支付订单。'
+        />
+      ) : (
+        <QueryContent query={ordersQuery}>
+          {({ items, next_cursor }) => {
+            const visibleItems = disputeQuickView
+              ? items.filter(isRefundOrDisputeOrder)
+              : items
+            return (
+              <DataTableCard
+                isEmpty={visibleItems.length === 0}
+                emptyTitle='暂无匹配的支付订单'
+                emptyDescription='当前筛选条件下未找到法币充值或订阅订单记录。'
+                countLabel={`本页 ${visibleItems.length} 条 · Keyset 游标分页`}
+                hasPrev={cursorStack.length > 1}
+                hasNext={Boolean(next_cursor)}
+                onPrev={() =>
+                  setCursorStack((prev) =>
+                    prev.length > 1 ? prev.slice(0, -1) : prev
+                  )
+                }
+                onNext={() => {
+                  if (next_cursor) {
+                    setCursorStack((prev) => [...prev, next_cursor])
+                  }
+                }}
+              >
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead>订单 ID / 组织</TableHead>
+                      <TableHead>类型 / 渠道</TableHead>
+                      <TableHead className='text-right'>
+                        法币金额 / 已退
+                      </TableHead>
+                      <TableHead className='text-right'>
+                        入账额度 (+赠金)
+                      </TableHead>
+                      <TableHead>状态</TableHead>
+                      <TableHead className='w-px text-right'>操作</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {visibleItems.map((order) => {
+                      const refundable =
+                        (order.status === 'PAID' ||
+                          order.status === 'PARTIALLY_REFUNDED') &&
+                        order.fiat_amount_cents > order.refunded_fiat_cents
+                      const hasRefundHistory = isRefundOrDisputeOrder(order)
+                      const isChargeback = order.status === 'CHARGEBACK'
+                      const isSelected =
+                        refundOrderTarget?.id === order.id ||
+                        refundHistoryOrder?.id === order.id
+                      return (
+                        <TableRow
+                          key={order.id}
+                          data-state={isSelected ? 'selected' : undefined}
+                        >
+                          <TableCell className='space-y-0.5'>
+                            <div>
+                              <CopyableText
+                                value={order.id}
+                                className='font-semibold text-[var(--text-primary)]'
+                              />
+                            </div>
+                            <div className='flex items-center gap-1 text-[11.5px] text-[var(--text-muted)]'>
+                              <span className='shrink-0'>组织</span>
+                              <CopyableText
+                                value={order.organization_id}
+                                className='text-[11.5px] text-[var(--text-muted)]'
+                              />
+                            </div>
+                          </TableCell>
+
+                          <TableCell className='space-y-1'>
+                            <div className='flex items-center gap-1.5'>
+                              <StatusBadge
+                                domain='paymentOrderKind'
+                                value={order.kind}
+                              />
+                              <Badge
+                                variant='outline'
+                                className='font-mono-tabular text-[11px]'
+                              >
+                                {PROVIDER_DISPLAY[order.provider]}
+                              </Badge>
+                            </div>
+                            <div className='font-mono-tabular text-[11.5px] whitespace-nowrap text-[var(--text-muted)]'>
+                              {formatDateTime(
+                                order.paid_at ?? order.created_at
+                              )}
+                            </div>
+                          </TableCell>
+
+                          <TableCell className='text-right'>
+                            <div className='font-mono-tabular text-[13px] font-semibold whitespace-nowrap text-[var(--text-primary)]'>
+                              {formatFiatCents(
+                                order.fiat_amount_cents,
+                                order.fiat_currency,
+                                registry
+                              )}
+                            </div>
+                            <div
+                              className={cn(
+                                'font-mono-tabular text-[11.5px] whitespace-nowrap',
+                                isChargeback
+                                  ? 'text-[var(--status-danger)]'
+                                  : order.refunded_fiat_cents > 0
+                                    ? 'text-[var(--status-warning)]'
+                                    : 'text-[var(--text-muted)]'
+                              )}
+                            >
+                              {isChargeback
+                                ? `拒付 ${formatFiatCents(
+                                    order.refunded_fiat_cents ||
+                                      order.fiat_amount_cents,
                                     order.fiat_currency,
                                     registry
-                                  )}
-                                </div>
-                                {order.refunded_fiat_cents > 0 && (
-                                  <div className='text-xs text-muted-foreground'>
-                                    已退{' '}
-                                    {formatFiatCents(
+                                  )}`
+                                : order.refunded_fiat_cents > 0
+                                  ? `已退 ${formatFiatCents(
                                       order.refunded_fiat_cents,
                                       order.fiat_currency,
                                       registry
-                                    )}
-                                  </div>
-                                )}
-                              </TableCell>
-                              <TableCell className='text-sm'>
-                                <Amount
-                                  atoms={order.credit_atoms}
-                                  currency={order.credit_currency}
-                                  registry={registry}
-                                />
-                                {BigInt(order.bonus_atoms) > 0n && (
-                                  <div className='text-xs text-muted-foreground'>
-                                    赠金 +
-                                    {formatCurrencyAtoms(
-                                      order.bonus_atoms,
-                                      order.credit_currency,
-                                      { registry }
-                                    )}
-                                  </div>
-                                )}
-                              </TableCell>
-                              <TableCell>
-                                <StatusBadge
-                                  domain='paymentOrder'
-                                  value={order.status}
-                                />
-                              </TableCell>
-                              <TableCell className='text-xs text-muted-foreground'>
-                                <div>
-                                  创建：{formatDateTime(order.created_at)}
-                                </div>
-                                {order.paid_at && (
-                                  <div>
-                                    支付：{formatDateTime(order.paid_at)}
-                                  </div>
-                                )}
-                              </TableCell>
-                              <TableCell className='text-right'>
-                                <div className='inline-flex flex-wrap justify-end gap-1'>
-                                  {(order.refunded_fiat_cents > 0 ||
-                                    order.status === 'REFUNDED' ||
-                                    order.status === 'PARTIALLY_REFUNDED' ||
-                                    order.status === 'CHARGEBACK') && (
-                                    <Button
-                                      type='button'
-                                      size='sm'
-                                      variant='ghost'
-                                      onClick={() =>
-                                        setRefundHistoryOrder(order)
-                                      }
-                                    >
-                                      <History className='size-3.5' /> 退款流水
-                                    </Button>
-                                  )}
-                                  {refundable ? (
-                                    <Button
-                                      type='button'
-                                      size='sm'
-                                      variant='outline'
-                                      onClick={() => {
-                                        setRefundDialogNonce((prev) => prev + 1)
-                                        setRefundOrderTarget(order)
-                                      }}
-                                    >
-                                      <RotateCcw className='size-3.5' /> 退款 /
-                                      拒付
-                                    </Button>
-                                  ) : order.refunded_fiat_cents === 0 ? (
-                                    <span className='text-xs text-muted-foreground'>
-                                      —
-                                    </span>
-                                  ) : null}
-                                </div>
-                              </TableCell>
-                            </TableRow>
-                          )
-                        })}
-                      </TableBody>
-                    </Table>
-                  </div>
-                )}
+                                    )}`
+                                  : `已退 ${formatFiatCents(
+                                      0,
+                                      order.fiat_currency,
+                                      registry
+                                    )}`}
+                            </div>
+                          </TableCell>
 
-                <div className='flex items-center justify-between'>
-                  <Button
-                    type='button'
-                    size='sm'
-                    variant='outline'
-                    disabled={cursorStack.length <= 1}
-                    onClick={() =>
-                      setCursorStack((prev) =>
-                        prev.length > 1 ? prev.slice(0, -1) : prev
+                          <TableCell className='text-right'>
+                            <div
+                              className={cn(
+                                'text-[13px] font-medium',
+                                order.status === 'REFUNDED' || isChargeback
+                                  ? 'text-[var(--text-muted)]'
+                                  : 'text-[var(--text-primary)]'
+                              )}
+                            >
+                              <Amount
+                                atoms={order.credit_atoms}
+                                currency={order.credit_currency}
+                                registry={registry}
+                              />
+                            </div>
+                            {BigInt(order.bonus_atoms) > 0n && (
+                              <div className='font-mono-tabular text-[11.5px] whitespace-nowrap text-[var(--status-success)]'>
+                                +
+                                {formatCurrencyAtoms(
+                                  order.bonus_atoms,
+                                  order.credit_currency,
+                                  { registry }
+                                )}{' '}
+                                赠金
+                              </div>
+                            )}
+                          </TableCell>
+
+                          <TableCell>
+                            <StatusBadge
+                              domain='paymentOrder'
+                              value={order.status}
+                              dot
+                            />
+                          </TableCell>
+
+                          <TableCell className='w-px text-right whitespace-nowrap'>
+                            <div className='inline-flex items-center justify-end gap-1'>
+                              {hasRefundHistory && (
+                                <Button
+                                  type='button'
+                                  size='sm'
+                                  variant='ghost'
+                                  onClick={() => setRefundHistoryOrder(order)}
+                                >
+                                  <History className='size-3.5' />
+                                  退款流水
+                                </Button>
+                              )}
+                              {refundable ? (
+                                <Button
+                                  type='button'
+                                  size='sm'
+                                  variant='ghost'
+                                  className='font-semibold text-[var(--brand-text)] hover:bg-[var(--brand-soft)] hover:text-[var(--brand-on-soft)]'
+                                  onClick={() => {
+                                    setRefundDialogNonce((prev) => prev + 1)
+                                    setRefundOrderTarget(order)
+                                  }}
+                                >
+                                  <RotateCcw className='size-3.5' />
+                                  退款 / 拒付
+                                </Button>
+                              ) : !hasRefundHistory ? (
+                                <span className='px-2 text-[12px] text-[var(--text-muted)]'>
+                                  —
+                                </span>
+                              ) : null}
+                            </div>
+                          </TableCell>
+                        </TableRow>
                       )
-                    }
-                  >
-                    上一页
-                  </Button>
-                  <Button
-                    type='button'
-                    size='sm'
-                    variant='outline'
-                    disabled={!next_cursor}
-                    onClick={() => {
-                      if (next_cursor) {
-                        setCursorStack((prev) => [...prev, next_cursor])
-                      }
-                    }}
-                  >
-                    下一页
-                  </Button>
-                </div>
-              </div>
-            )}
-          </QueryContent>
-        )}
-      </SectionCard>
-
-      <SectionCard
-        title='单笔调用费用退款（CHARGE_REFUND）'
-        description='按调用扣费记录 ID 退还现金与赠金，受幂等键保护，防止重复入账。'
-      >
-        <form
-          onSubmit={(event) => {
-            event.preventDefault()
-            setChargeError(null)
-            chargeRefundMutation.mutate()
+                    })}
+                  </TableBody>
+                </Table>
+              </DataTableCard>
+            )
           }}
-          className='space-y-4'
-        >
-          {chargeError && (
-            <Alert variant='destructive'>
-              <AlertDescription>{chargeError}</AlertDescription>
-            </Alert>
-          )}
-          {chargeResult && (
-            <Alert>
-              <CheckCircle2 className='size-4 text-emerald-600' />
-              <AlertTitle>单笔费用退款成功</AlertTitle>
-              <AlertDescription className='text-xs'>
-                流水 ID：{chargeResult.result.transaction_id} · 退回现金：
-                {formatCurrencyAtoms(
-                  chargeResult.result.cash_refund_atoms,
-                  chargeResult.currency,
-                  { registry }
-                )}{' '}
-                · 退回赠金：
-                {formatCurrencyAtoms(
-                  chargeResult.result.grant_refund_atoms,
-                  chargeResult.currency,
-                  { registry }
-                )}{' '}
-                · 余额版本：{chargeResult.result.balance_version}
-              </AlertDescription>
-            </Alert>
-          )}
-          <div className='grid gap-4 sm:grid-cols-2 lg:grid-cols-4'>
-            <div className='grid gap-1.5 lg:col-span-2'>
-              <Label htmlFor='cr-id'>调用账单 ID（charge_id UUID）</Label>
-              <Input
-                id='cr-id'
-                value={chargeId}
-                onChange={(event) => setChargeId(event.target.value)}
-                placeholder='0194... UUID'
-                className='font-mono text-xs'
-                required
-              />
-            </div>
-            <div className='grid gap-1.5'>
-              <Label htmlFor='cr-currency'>组织结算币种</Label>
-              <Select
-                value={chargeCurrency}
-                onValueChange={(value) =>
-                  setChargeCurrency(value as SettlementCurrency)
-                }
-              >
-                <SelectTrigger id='cr-currency'>
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {settlementCurrencies.map((item) => (
-                    <SelectItem key={item.code} value={item.code}>
-                      {formatCurrencyOptionLabel(item)}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-            <div className='grid gap-1.5'>
-              <Label htmlFor='cr-amount'>退款金额（{chargeCurrency}）</Label>
-              <Input
-                id='cr-amount'
-                value={chargeAmount}
-                onChange={(event) => setChargeAmount(event.target.value)}
-                placeholder='例如 1.25'
-                required
-              />
-            </div>
-            <div className='grid gap-1.5 lg:col-span-2'>
-              <Label htmlFor='cr-reason'>退款原因</Label>
-              <Input
-                id='cr-reason'
-                value={chargeReason}
-                onChange={(event) => setChargeReason(event.target.value)}
-                placeholder='上游异常输出补偿退款'
-                required
-              />
-            </div>
-            <div className='grid gap-1.5 lg:col-span-2'>
-              <Label htmlFor='cr-idem'>幂等键（idempotency_key）</Label>
-              <Input
-                id='cr-idem'
-                value={chargeIdempotencyKey}
-                onChange={(event) =>
-                  setChargeIdempotencyKey(event.target.value)
-                }
-                className='font-mono text-xs'
-                required
-              />
-            </div>
-          </div>
-          <div className='flex justify-end'>
-            <Button type='submit' disabled={chargeRefundMutation.isPending}>
-              {chargeRefundMutation.isPending ? '处理中…' : '执行单笔调用退款'}
-            </Button>
-          </div>
-        </form>
-      </SectionCard>
+        </QueryContent>
+      )}
 
       {refundOrderTarget && (
         <OrderRefundDialog

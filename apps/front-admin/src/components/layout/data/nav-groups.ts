@@ -14,7 +14,6 @@ import {
   Mail,
   Percent,
   ReceiptText,
-  Rocket,
   Route,
   ScrollText,
   Send,
@@ -32,34 +31,22 @@ export const navGroups: NavGroup[] = [
     title: '工作台',
     items: [
       { title: '经营概览', url: '/', icon: LayoutDashboard },
-      { title: '60秒快速向导', url: '/quickstart', icon: Rocket },
       { title: '协议调试台', url: '/playground', icon: Terminal },
     ],
   },
   {
-    title: '供给与模型',
+    title: '客户与租户',
     items: [
-      { title: '渠道与密钥池', url: '/channels', icon: Cable },
-      { title: '渠道健康看板', url: '/channel-health', icon: HeartPulse },
-      { title: '模型与路由', url: '/models', icon: Route },
-    ],
-  },
-  {
-    title: '定价与币种',
-    items: [
-      { title: '定价中心', url: '/pricing', icon: Percent },
-      { title: '币种与汇率', url: '/currencies', icon: Coins },
-    ],
-  },
-  {
-    title: '观测与风控',
-    items: [
-      { title: '请求日志与账单', url: '/request-logs', icon: FileSearch },
-      { title: '异步任务', url: '/async-tasks', icon: ListChecks },
+      { title: '客户与账户', url: '/orgs', icon: Building2 },
+      {
+        title: '组织申请',
+        url: '/enterprise-applications',
+        icon: ClipboardCheck,
+        badgeKey: 'pending_enterprise_applications',
+        badgeTone: 'brand',
+      },
+      { title: '账号与管理员', url: '/users', icon: Users },
       { title: '全局 API Key', url: '/api-keys', icon: KeyRound },
-      { title: '异常用量监控', url: '/usage-monitor', icon: ShieldAlert },
-      { title: '邮件投递日志', url: '/mail-jobs', icon: Send },
-      { title: '审计日志', url: '/audit-logs', icon: ScrollText },
     ],
   },
   {
@@ -71,15 +58,41 @@ export const navGroups: NavGroup[] = [
     ],
   },
   {
-    title: '客户与账号',
+    title: '模型与定价',
     items: [
-      { title: '客户与账户', url: '/orgs', icon: Building2 },
+      { title: '渠道与密钥池', url: '/channels', icon: Cable },
       {
-        title: '组织申请',
-        url: '/enterprise-applications',
-        icon: ClipboardCheck,
+        title: '渠道健康看板',
+        url: '/channel-health',
+        icon: HeartPulse,
+        badgeKey: 'unhealthy_channels',
+        badgeTone: 'danger',
       },
-      { title: '账号与管理员', url: '/users', icon: Users },
+      { title: '模型与路由', url: '/models', icon: Route },
+      { title: '定价中心', url: '/pricing', icon: Percent },
+      { title: '币种与汇率', url: '/currencies', icon: Coins },
+    ],
+  },
+  {
+    title: '观测与风控',
+    items: [
+      { title: '请求日志与账单', url: '/request-logs', icon: FileSearch },
+      {
+        title: '异步任务',
+        url: '/async-tasks',
+        icon: ListChecks,
+        badgeKey: 'manual_review_async_tasks',
+        badgeTone: 'warning',
+      },
+      {
+        title: '异常用量监控',
+        url: '/usage-monitor',
+        icon: ShieldAlert,
+        badgeKey: 'open_usage_monitor_findings',
+        badgeTone: 'danger',
+      },
+      { title: '邮件投递日志', url: '/mail-jobs', icon: Send },
+      { title: '审计日志', url: '/audit-logs', icon: ScrollText },
     ],
   },
   {

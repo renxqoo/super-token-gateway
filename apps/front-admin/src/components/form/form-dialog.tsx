@@ -38,8 +38,8 @@ export function FormDialog<In extends FieldValues, Out, Data>({
     <Dialog open onOpenChange={(open) => !open && !pending && onClose()}>
       <DialogContent
         className={cn(
-          'max-h-[90svh] overflow-y-auto',
-          wide ? 'sm:max-w-3xl' : 'sm:max-w-xl'
+          'max-h-[90svh] overflow-y-auto overscroll-contain',
+          wide ? 'sm:max-w-[680px]' : 'sm:max-w-[560px]'
         )}
         onInteractOutside={(event) => event.preventDefault()}
       >
@@ -51,6 +51,7 @@ export function FormDialog<In extends FieldValues, Out, Data>({
         </DialogHeader>
         <ApiForm
           {...form}
+          footerClassName='border-t border-[var(--border-subtle)] pt-4'
           onPendingChange={setPending}
           onDone={(result) => {
             onDone?.(result)

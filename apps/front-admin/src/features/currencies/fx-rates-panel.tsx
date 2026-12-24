@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { currenciesApi } from '@/api'
-import { ArrowRight, Ban, Plus } from 'lucide-react'
+import { AlertCircle, ArrowRight, Ban, Check } from 'lucide-react'
 import { toast } from 'sonner'
 import { type FxRateVersionView } from '@/api/currencies'
 import { describeError } from '@/lib/api-error'
@@ -11,9 +11,9 @@ import {
   formatRationalDisplay,
   parsePositiveRationalInput,
 } from '@/lib/pricing'
+import { cn } from '@/lib/utils'
 import { useCurrencies } from '@/hooks/use-currencies'
 import { Alert, AlertDescription } from '@/components/ui/alert'
-import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import {
   Dialog,
@@ -43,6 +43,8 @@ import {
 } from '@/components/ui/table'
 import { ConfirmDialog } from '@/components/confirm-dialog'
 import { StatusBadge } from '@/components/display/status-badge'
+import { DataTableCard } from '@/components/page/data-table-card'
+import { FilterToolbar } from '@/components/page/filter-toolbar'
 import { QueryContent } from '@/components/page/query-content'
 
 function resolveFxStatus(
@@ -135,13 +137,11 @@ function CreateFxRateDialog({
 
   return (
     <Dialog open={open} onOpenChange={(next) => !next && onClose()}>
-      <DialogContent className='sm:max-w-lg'>
-        <DialogHeader>
+      <DialogContent className='flex max-h-[90svh] flex-col gap-0 overflow-hidden rounded-2xl p-0 sm:max-w-[540px]'>
+        <DialogHeader className='shrink-0 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-6 py-4'>
           <DialogTitle>发布汇率版本</DialogTitle>
           <DialogDescription>
-            输入小数（如 7.25）或精确分数（如
-            100/725），系统自动归约为精确有理数存储（1 基础币种 = 汇率 ×
-            目标币种）。
+            自动将十进制小数或分数化简为最简精确有理数（BigInt），杜绝结算浮点漂移。
           </DialogDescription>
         </DialogHeader>
         <form
@@ -150,116 +150,147 @@ function CreateFxRateDialog({
             setError(null)
             mutation.mutate()
           }}
-          className='space-y-4'
+          className='flex min-h-0 flex-1 flex-col overflow-hidden'
         >
-          {error && (
-            <Alert variant='destructive'>
-              <AlertDescription>{error}</AlertDescription>
-            </Alert>
-          )}
-          <div className='grid gap-4 sm:grid-cols-2'>
-            <div className='grid gap-1.5'>
-              <Label htmlFor='fx-base'>基础币种（Base）</Label>
-              <Select
-                value={baseCurrency}
-                onValueChange={(value) => {
-                  setBaseCurrency(value)
-                  if (value === quoteCurrency) {
-                    const alt = currencies.find((c) => c.code !== value)
-                    if (alt) setQuoteCurrency(alt.code)
-                  }
-                }}
-              >
-                <SelectTrigger id='fx-base'>
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {baseOptions.map((item) => (
-                    <SelectItem key={item.code} value={item.code}>
-                      {formatCurrencyOptionLabel(item)}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-            <div className='grid gap-1.5'>
-              <Label htmlFor='fx-quote'>目标币种（Quote）</Label>
-              <Select value={quoteCurrency} onValueChange={setQuoteCurrency}>
-                <SelectTrigger id='fx-quote'>
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {currencies
-                    .filter((item) => item.code !== baseCurrency)
-                    .map((item) => (
+          <div className='flex-1 space-y-5 overflow-y-auto overscroll-contain px-6 py-5'>
+            {error && (
+              <Alert variant='destructive'>
+                <AlertDescription>{error}</AlertDescription>
+              </Alert>
+            )}
+            <div className='grid gap-4 sm:grid-cols-2'>
+              <div className='grid min-w-0 gap-1.5'>
+                <Label htmlFor='fx-base'>基础币种（Base）</Label>
+                <Select
+                  value={baseCurrency}
+                  onValueChange={(value) => {
+                    setBaseCurrency(value)
+                    if (value === quoteCurrency) {
+                      const alt = currencies.find((c) => c.code !== value)
+                      if (alt) setQuoteCurrency(alt.code)
+                    }
+                  }}
+                >
+                  <SelectTrigger id='fx-base' className='w-full min-w-0'>
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {baseOptions.map((item) => (
                       <SelectItem key={item.code} value={item.code}>
                         {formatCurrencyOptionLabel(item)}
                       </SelectItem>
                     ))}
-                </SelectContent>
-              </Select>
+                  </SelectContent>
+                </Select>
+              </div>
+              <div className='grid min-w-0 gap-1.5'>
+                <Label htmlFor='fx-quote'>目标币种（Quote）</Label>
+                <Select value={quoteCurrency} onValueChange={setQuoteCurrency}>
+                  <SelectTrigger id='fx-quote' className='w-full min-w-0'>
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {currencies
+                      .filter((item) => item.code !== baseCurrency)
+                      .map((item) => (
+                        <SelectItem key={item.code} value={item.code}>
+                          {formatCurrencyOptionLabel(item)}
+                        </SelectItem>
+                      ))}
+                  </SelectContent>
+                </Select>
+              </div>
             </div>
-          </div>
-          <div className='grid gap-1.5'>
-            <Label htmlFor='fx-rate'>
-              汇率值（1 {baseCurrency} = ? {quoteCurrency}，支持小数或分数）
-            </Label>
-            <Input
-              id='fx-rate'
-              value={rateInput}
-              onChange={(event) => setRateInput(event.target.value)}
-              placeholder='例如 7.25 或 100/725'
-              className='font-mono'
-              required
-            />
-            {parsedPreview ? (
-              <p className='text-xs text-muted-foreground'>
-                解析预览：1 {baseCurrency} ={' '}
-                <span className='font-mono font-medium text-foreground'>
-                  {parsedPreview.display.decimal}
-                </span>{' '}
-                {quoteCurrency}（精确有理数{' '}
-                <span className='font-mono'>
-                  {parsedPreview.rational.numerator} /{' '}
-                  {parsedPreview.rational.denominator}
+
+            <div className='space-y-2.5'>
+              <div className='flex items-center justify-between gap-2'>
+                <Label htmlFor='fx-rate'>
+                  汇率值（1 {baseCurrency} = ? {quoteCurrency}，支持小数或分数）
+                </Label>
+                <span className='font-mono-tabular text-[11.5px] whitespace-nowrap text-[var(--text-muted)]'>
+                  例: 7.25 或 29/4
                 </span>
-                ）
-              </p>
-            ) : (
-              <p className='text-xs text-destructive'>
-                请输入有效的正数小数或分数（如 7.25、100/725）
-              </p>
-            )}
-          </div>
-          <div className='grid gap-4 sm:grid-cols-2'>
-            <div className='grid gap-1.5'>
-              <Label htmlFor='fx-from'>
-                生效开始时间（可选，留空立即生效）
-              </Label>
-              <Input
-                id='fx-from'
-                type='datetime-local'
-                value={effectiveFrom}
-                onChange={(event) => setEffectiveFrom(event.target.value)}
-              />
+              </div>
+              <div className='relative flex items-center'>
+                <Input
+                  id='fx-rate'
+                  value={rateInput}
+                  onChange={(event) => setRateInput(event.target.value)}
+                  placeholder='例如 7.25 或 100/725'
+                  className='font-mono-tabular h-10 pr-24 text-[14px] font-semibold'
+                  required
+                />
+                <span className='font-mono-tabular pointer-events-none absolute right-2.5 rounded bg-[var(--bg-surface-muted)] px-2 py-0.5 text-[11.5px] font-medium text-[var(--text-secondary)]'>
+                  {quoteCurrency} / {baseCurrency}
+                </span>
+              </div>
+              {parsedPreview ? (
+                <div className='flex items-start gap-2.5 rounded-xl border border-[var(--status-success-border)] bg-[var(--status-success-bg)] px-3.5 py-3'>
+                  <Check
+                    aria-hidden='true'
+                    className='mt-0.5 size-4 shrink-0 text-[var(--status-success)]'
+                  />
+                  <div className='min-w-0 space-y-0.5'>
+                    <p className='font-mono-tabular text-[12.5px] font-semibold text-[var(--status-success)]'>
+                      解析预览：1 {baseCurrency} ={' '}
+                      {parsedPreview.display.decimal} {quoteCurrency}
+                      （精确有理数 {parsedPreview.rational.numerator} /{' '}
+                      {parsedPreview.rational.denominator}）
+                    </p>
+                    <p className='font-mono-tabular text-[11.5px] text-[var(--status-success)] opacity-85'>
+                      反向参考汇率 {parsedPreview.rational.denominator} /{' '}
+                      {parsedPreview.rational.numerator}
+                    </p>
+                  </div>
+                </div>
+              ) : (
+                <div className='flex items-center gap-2 rounded-xl border border-[var(--status-danger-border)] bg-[var(--status-danger-bg)] px-3.5 py-2.5 text-[12px] font-medium text-[var(--status-danger)]'>
+                  <AlertCircle aria-hidden='true' className='size-4 shrink-0' />
+                  <span>请输入有效的正数小数或分数（如 7.25、100/725）</span>
+                </div>
+              )}
             </div>
-            <div className='grid gap-1.5'>
-              <Label htmlFor='fx-to'>生效结束时间（可选，留空长期有效）</Label>
-              <Input
-                id='fx-to'
-                type='datetime-local'
-                value={effectiveTo}
-                onChange={(event) => setEffectiveTo(event.target.value)}
-              />
+
+            <div className='grid gap-4 sm:grid-cols-2'>
+              <div className='grid gap-1.5'>
+                <Label htmlFor='fx-from'>
+                  生效开始时间（可选，留空立即生效）
+                </Label>
+                <Input
+                  id='fx-from'
+                  type='datetime-local'
+                  value={effectiveFrom}
+                  onChange={(event) => setEffectiveFrom(event.target.value)}
+                  className='font-mono-tabular'
+                />
+              </div>
+              <div className='grid gap-1.5'>
+                <Label htmlFor='fx-to'>
+                  生效结束时间（可选，留空长期有效）
+                </Label>
+                <Input
+                  id='fx-to'
+                  type='datetime-local'
+                  value={effectiveTo}
+                  onChange={(event) => setEffectiveTo(event.target.value)}
+                  className='font-mono-tabular'
+                />
+              </div>
             </div>
           </div>
-          <DialogFooter>
-            <Button type='button' variant='outline' onClick={onClose}>
-              取消
-            </Button>
-            <Button type='submit' disabled={mutation.isPending}>
-              {mutation.isPending ? '发布中…' : '发布汇率版本'}
-            </Button>
+
+          <DialogFooter className='shrink-0 border-t border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)] px-6 py-3.5 sm:items-center sm:justify-between'>
+            <span className='text-[12px] text-[var(--text-muted)]'>
+              发布后将自动衔接并替代到期版本
+            </span>
+            <div className='flex items-center justify-end gap-2'>
+              <Button type='button' variant='outline' onClick={onClose}>
+                取消
+              </Button>
+              <Button type='submit' disabled={mutation.isPending}>
+                {mutation.isPending ? '发布中…' : '发布汇率版本'}
+              </Button>
+            </div>
           </DialogFooter>
         </form>
       </DialogContent>
@@ -267,13 +298,18 @@ function CreateFxRateDialog({
   )
 }
 
-export function FxRatesPanel() {
+export function FxRatesPanel({
+  createOpen = false,
+  onCreateOpenChange,
+}: {
+  createOpen?: boolean
+  onCreateOpenChange?: (open: boolean) => void
+}) {
   const queryClient = useQueryClient()
   const { currencies } = useCurrencies()
   const [baseFilter, setBaseFilter] = useState('all')
   const [quoteFilter, setQuoteFilter] = useState('all')
   const [includeCancelled, setIncludeCancelled] = useState(false)
-  const [createOpen, setCreateOpen] = useState(false)
   const [cancelling, setCancelling] = useState<FxRateVersionView | null>(null)
   const [cancelReason, setCancelReason] = useState('')
   const [nowMs] = useState(() => Date.now())
@@ -304,158 +340,191 @@ export function FxRatesPanel() {
 
   return (
     <div className='space-y-4'>
-      <div className='flex flex-wrap items-center justify-between gap-3'>
-        <div className='flex flex-wrap items-center gap-3'>
-          <Select value={baseFilter} onValueChange={setBaseFilter}>
-            <SelectTrigger className='w-40' aria-label='按基础币种筛选'>
-              <SelectValue placeholder='基础币种' />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value='all'>全部基础币种</SelectItem>
-              {currencies.map((item) => (
-                <SelectItem key={item.code} value={item.code}>
-                  {item.code} ({item.symbol})
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
+      <FilterToolbar
+        rightSlot={
+          <span className='font-mono-tabular hidden text-[12px] text-[var(--text-muted)] md:inline'>
+            精确有理数存储（BigInt 分子/分母）
+            {fxQuery.data ? ` · 共 ${fxQuery.data.items.length} 条版本` : ''}
+          </span>
+        }
+      >
+        <Select value={baseFilter} onValueChange={setBaseFilter}>
+          <SelectTrigger
+            className='w-40 bg-[var(--bg-surface)]'
+            aria-label='按基础币种筛选'
+          >
+            <SelectValue placeholder='全部基础币种' />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value='all'>全部基础币种</SelectItem>
+            {currencies.map((item) => (
+              <SelectItem key={item.code} value={item.code}>
+                {item.code} ({item.symbol})
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
 
-          <Select value={quoteFilter} onValueChange={setQuoteFilter}>
-            <SelectTrigger className='w-40' aria-label='按目标币种筛选'>
-              <SelectValue placeholder='目标币种' />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value='all'>全部目标币种</SelectItem>
-              {currencies.map((item) => (
-                <SelectItem key={item.code} value={item.code}>
-                  {item.code} ({item.symbol})
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
+        <Select value={quoteFilter} onValueChange={setQuoteFilter}>
+          <SelectTrigger
+            className='w-40 bg-[var(--bg-surface)]'
+            aria-label='按目标币种筛选'
+          >
+            <SelectValue placeholder='全部目标币种' />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value='all'>全部目标币种</SelectItem>
+            {currencies.map((item) => (
+              <SelectItem key={item.code} value={item.code}>
+                {item.code} ({item.symbol})
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
 
-          <div className='flex items-center gap-2'>
-            <Switch
-              id='fx-include-cancelled'
-              checked={includeCancelled}
-              onCheckedChange={setIncludeCancelled}
-            />
-            <Label
-              htmlFor='fx-include-cancelled'
-              className='text-sm text-muted-foreground'
-            >
-              显示已作废
-            </Label>
-          </div>
+        <div className='flex h-9 items-center gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3'>
+          <Switch
+            id='fx-include-cancelled'
+            checked={includeCancelled}
+            onCheckedChange={setIncludeCancelled}
+          />
+          <Label
+            htmlFor='fx-include-cancelled'
+            className='cursor-pointer text-[12.5px] font-medium whitespace-nowrap text-[var(--text-secondary)]'
+          >
+            显示已作废
+          </Label>
         </div>
-
-        <Button onClick={() => setCreateOpen(true)}>
-          <Plus className='size-4' /> 新建汇率版本
-        </Button>
-      </div>
+      </FilterToolbar>
 
       <QueryContent query={fxQuery}>
-        {({ items }) =>
-          items.length === 0 ? (
-            <div className='rounded-lg border border-dashed p-8 text-center text-sm text-muted-foreground'>
-              暂无汇率版本记录。
-            </div>
-          ) : (
-            <div className='overflow-x-auto rounded-md border'>
-              <Table>
-                <TableHeader>
-                  <TableRow>
-                    <TableHead>币种对</TableHead>
-                    <TableHead>汇率（小数 / 精确有理数）</TableHead>
-                    <TableHead>生效窗口</TableHead>
-                    <TableHead>状态</TableHead>
-                    <TableHead className='text-right'>操作</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {items.map((item) => {
-                    const formatted = formatRationalDisplay(
-                      item.rate_numerator,
-                      item.rate_denominator
-                    )
-                    const status = resolveFxStatus(item, nowMs)
-                    return (
-                      <TableRow key={item.id}>
-                        <TableCell>
-                          <div className='flex items-center gap-1.5 font-mono text-xs font-semibold'>
-                            <StatusBadge
-                              domain='currency'
-                              value={item.base_currency}
-                            />
-                            <ArrowRight className='size-3.5 text-muted-foreground' />
-                            <StatusBadge
-                              domain='currency'
-                              value={item.quote_currency}
-                            />
-                          </div>
-                        </TableCell>
-                        <TableCell className='font-mono text-xs'>
-                          <div className='font-semibold'>
+        {({ items }) => (
+          <DataTableCard
+            isEmpty={items.length === 0}
+            emptyTitle='暂无汇率版本记录'
+            emptyDescription='点击右上角「新建汇率版本」发布带生效窗口的精确有理数汇率。'
+            footerLeft={<span>精确有理数存储（BigInt 分子/分母）</span>}
+            countLabel={`共 ${items.length} 条版本`}
+          >
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>币种对</TableHead>
+                  <TableHead>汇率（小数 / 精确有理数）</TableHead>
+                  <TableHead>生效窗口</TableHead>
+                  <TableHead>状态</TableHead>
+                  <TableHead className='w-px text-right whitespace-nowrap'>
+                    操作
+                  </TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {items.map((item) => {
+                  const formatted = formatRationalDisplay(
+                    item.rate_numerator,
+                    item.rate_denominator
+                  )
+                  const status = resolveFxStatus(item, nowMs)
+                  const mutedRow =
+                    status === 'EXPIRED' || status === 'CANCELLED'
+                  return (
+                    <TableRow key={item.id}>
+                      <TableCell>
+                        <div
+                          className={cn(
+                            'font-mono-tabular flex items-center gap-2 text-[13.5px] font-semibold whitespace-nowrap',
+                            mutedRow
+                              ? 'text-[var(--text-secondary)]'
+                              : 'text-[var(--text-primary)]'
+                          )}
+                        >
+                          <span>{item.base_currency}</span>
+                          <ArrowRight
+                            aria-hidden='true'
+                            className='size-3.5 text-[var(--text-muted)]'
+                          />
+                          <span>{item.quote_currency}</span>
+                        </div>
+                      </TableCell>
+                      <TableCell>
+                        <div className='flex flex-wrap items-center gap-2.5'>
+                          <span
+                            className={cn(
+                              'font-mono-tabular text-[13px] font-medium whitespace-nowrap',
+                              mutedRow
+                                ? 'text-[var(--text-secondary)]'
+                                : 'text-[var(--text-primary)]'
+                            )}
+                          >
                             1 {item.base_currency} = {formatted.decimal}{' '}
                             {item.quote_currency}
-                          </div>
-                          <Badge
-                            variant='outline'
-                            className='mt-1 font-mono text-[10px]'
+                          </span>
+                          <span
+                            className={cn(
+                              'font-mono-tabular inline-flex items-center rounded-md border px-2 py-0.5 text-[11.5px] font-semibold whitespace-nowrap',
+                              mutedRow
+                                ? 'border-[var(--border-subtle)] bg-[var(--bg-surface-muted)] text-[var(--text-secondary)]'
+                                : 'border-[var(--brand-border)] bg-[var(--brand-soft)] text-[var(--brand-on-soft)]'
+                            )}
                           >
                             {item.rate_numerator} / {item.rate_denominator}
-                          </Badge>
-                        </TableCell>
-                        <TableCell className='text-xs text-muted-foreground'>
-                          <div>起：{formatDateTime(item.effective_from)}</div>
-                          <div>
-                            止：
-                            {item.effective_to
-                              ? formatDateTime(item.effective_to)
-                              : '长期有效'}
-                          </div>
-                        </TableCell>
-                        <TableCell>
-                          <StatusBadge domain='fxStatus' value={status} />
+                          </span>
+                        </div>
+                      </TableCell>
+                      <TableCell className='font-mono-tabular text-[12.5px] whitespace-nowrap text-[var(--text-secondary)]'>
+                        <span>{formatDateTime(item.effective_from)}</span>
+                        <span className='mx-1.5 text-[var(--text-muted)]'>
+                          ~
+                        </span>
+                        <span>
+                          {item.effective_to
+                            ? formatDateTime(item.effective_to)
+                            : '永久有效'}
+                        </span>
+                      </TableCell>
+                      <TableCell>
+                        <div className='space-y-0.5'>
+                          <StatusBadge domain='fxStatus' value={status} dot />
                           {item.cancelled_at && (
-                            <div className='mt-1 text-[11px] text-muted-foreground'>
+                            <div className='font-mono-tabular text-[11px] whitespace-nowrap text-[var(--text-muted)]'>
                               {formatDateTime(item.cancelled_at)}
                             </div>
                           )}
-                        </TableCell>
-                        <TableCell className='text-right'>
-                          {!item.cancelled_at ? (
-                            <Button
-                              type='button'
-                              size='sm'
-                              variant='outline'
-                              onClick={() => {
-                                setCancelReason('')
-                                setCancelling(item)
-                              }}
-                            >
-                              <Ban className='size-3.5' /> 作废
-                            </Button>
-                          ) : (
-                            <span className='text-xs text-muted-foreground'>
-                              —
-                            </span>
-                          )}
-                        </TableCell>
-                      </TableRow>
-                    )
-                  })}
-                </TableBody>
-              </Table>
-            </div>
-          )
-        }
+                        </div>
+                      </TableCell>
+                      <TableCell className='w-px text-right whitespace-nowrap'>
+                        {!item.cancelled_at ? (
+                          <Button
+                            type='button'
+                            size='sm'
+                            variant='ghost'
+                            className='hover-danger-bg h-8 px-2.5 text-[12.5px] font-medium text-[var(--status-danger)] hover:text-[var(--status-danger)]'
+                            onClick={() => {
+                              setCancelReason('')
+                              setCancelling(item)
+                            }}
+                          >
+                            <Ban className='size-3.5' /> 作废
+                          </Button>
+                        ) : (
+                          <span className='font-mono-tabular text-[12.5px] text-[var(--text-muted)]'>
+                            —
+                          </span>
+                        )}
+                      </TableCell>
+                    </TableRow>
+                  )
+                })}
+              </TableBody>
+            </Table>
+          </DataTableCard>
+        )}
       </QueryContent>
 
       {createOpen && (
         <CreateFxRateDialog
           open={createOpen}
-          onClose={() => setCreateOpen(false)}
+          onClose={() => onCreateOpenChange?.(false)}
         />
       )}
 

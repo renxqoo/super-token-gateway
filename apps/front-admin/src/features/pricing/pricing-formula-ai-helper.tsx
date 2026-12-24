@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react'
 import { type PricingSide } from '@gateway/kernel'
-import { Bot, Check, Copy } from 'lucide-react'
+import { Check, Copy, Sparkles } from 'lucide-react'
 import { toast } from 'sonner'
 import { type PricingOperation } from '@/api/pricing'
 import { Button } from '@/components/ui/button'
@@ -66,18 +66,17 @@ export function PricingFormulaAiHelper({
       <Button
         type='button'
         size='sm'
-        variant='secondary'
-        className='h-7 gap-1.5 px-2.5 text-xs'
+        className='h-8 gap-1.5 px-3 text-[12px]'
         onClick={() => setOpen(true)}
       >
-        <Bot className='size-3.5' /> AI 写公式助手
+        <Sparkles className='size-3.5' /> AI 写公式助手
       </Button>
 
       <Dialog open={open} onOpenChange={setOpen}>
-        <DialogContent className='flex max-h-[85vh] flex-col gap-0 overflow-hidden p-0 sm:max-w-2xl'>
-          <DialogHeader className='shrink-0 border-b px-6 py-4'>
-            <DialogTitle className='flex items-center gap-2 text-base'>
-              <Bot className='size-4 text-primary' />
+        <DialogContent className='flex max-h-[85vh] flex-col gap-0 overflow-hidden p-0 sm:max-w-[680px]'>
+          <DialogHeader className='shrink-0 border-b border-[var(--border-subtle)] px-6 py-4'>
+            <DialogTitle className='flex items-center gap-2 text-[16px]'>
+              <Sparkles className='size-4 text-[var(--brand-primary)]' />
               AI 写公式提示词助手
             </DialogTitle>
             <DialogDescription>
@@ -86,15 +85,18 @@ export function PricingFormulaAiHelper({
             </DialogDescription>
           </DialogHeader>
 
-          <div className='flex-1 space-y-4 overflow-y-auto px-6 py-4'>
+          <div className='flex-1 space-y-4 overflow-y-auto px-6 py-5'>
             <div className='grid gap-1.5'>
-              <Label htmlFor='pv-ai-req' className='text-xs'>
+              <Label
+                htmlFor='pv-ai-req'
+                className='text-[12.5px] font-semibold'
+              >
                 粘贴官方定价表或描述你的计费需求（可选）
               </Label>
               <Textarea
                 id='pv-ai-req'
                 rows={3}
-                className='text-xs'
+                className='text-[12.5px]'
                 value={requirement}
                 onChange={(e) => setRequirement(e.target.value)}
                 placeholder='例如：128K 以内输入 ¥2/1M、输出 ¥8/1M；超过 128K 输入 ¥4/1M、输出 ¥16/1M；缓存命中统一 ¥0.5/1M'
@@ -102,20 +104,23 @@ export function PricingFormulaAiHelper({
             </div>
 
             <div className='grid gap-1.5'>
-              <Label htmlFor='pv-ai-prompt-preview' className='text-xs'>
+              <Label
+                htmlFor='pv-ai-prompt-preview'
+                className='text-[12.5px] font-semibold'
+              >
                 将复制的完整 Prompt（含完整语法规范与当前币种/操作上下文）
               </Label>
               <Textarea
                 id='pv-ai-prompt-preview'
                 readOnly
                 rows={12}
-                className='bg-muted/30 font-mono text-[11px] leading-relaxed'
+                className='font-mono-tabular rounded-xl border-[#1f2937] bg-[var(--bg-code)] text-[11.5px] leading-relaxed text-[#e5e7eb]'
                 value={promptText}
               />
             </div>
           </div>
 
-          <DialogFooter className='shrink-0 border-t bg-background px-6 py-3'>
+          <DialogFooter className='shrink-0 border-t border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)] px-6 py-3.5'>
             <Button
               type='button'
               variant='outline'

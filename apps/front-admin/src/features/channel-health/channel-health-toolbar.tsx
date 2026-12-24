@@ -1,6 +1,6 @@
+import { Search } from 'lucide-react'
 import {
   type ChannelHealthOverall,
-  type ChannelHealthStatus,
   type ChannelHealthSummaryCounts,
   type ChannelHealthSummaryItem,
   type ChannelHealthWindow,
@@ -17,6 +17,7 @@ import {
 import {
   formatPercent,
   formatSubsidyLossByCurrency,
+  type EffectiveChannelHealthStatus,
   type ModelFamilyKey,
 } from './channel-health-format'
 
@@ -39,18 +40,6 @@ const FAMILY_ORDER: ModelFamilyKey[] = [
   'Other',
 ]
 
-const FAMILY_PILL_TONE: Record<ModelFamilyKey, string> = {
-  Claude:
-    'bg-orange-100/90 text-orange-800 hover:bg-orange-200/80 dark:bg-orange-950/70 dark:text-orange-200',
-  GPT: 'bg-sky-100/90 text-sky-800 hover:bg-sky-200/80 dark:bg-sky-950/70 dark:text-sky-200',
-  Gemini:
-    'bg-violet-100/90 text-violet-800 hover:bg-violet-200/80 dark:bg-violet-950/70 dark:text-violet-200',
-  DeepSeek:
-    'bg-indigo-100/90 text-indigo-800 hover:bg-indigo-200/80 dark:bg-indigo-950/70 dark:text-indigo-200',
-  Other:
-    'bg-emerald-100/90 text-emerald-800 hover:bg-emerald-200/80 dark:bg-emerald-950/70 dark:text-emerald-200',
-}
-
 const FAMILY_LABEL: Record<ModelFamilyKey, string> = {
   Claude: 'Claude',
   GPT: 'GPT',
@@ -59,12 +48,23 @@ const FAMILY_LABEL: Record<ModelFamilyKey, string> = {
   Other: '其他',
 }
 
+function overallRateColor(rate: number | null | undefined): string {
+  if (rate === null || rate === undefined || !Number.isFinite(rate)) {
+    return 'text-[var(--text-muted)]'
+  }
+  if (rate >= 0.95) return 'text-[var(--status-success)]'
+  if (rate >= 0.7) return 'text-[var(--status-warning)]'
+  return 'text-[var(--status-danger)]'
+}
+
 type ChannelHealthToolbarProps = {
   channels: ChannelHealthSummaryItem[]
   totalRoutes: number
   filteredRoutesCount: number
   filteredChannelsCount: number
   sampledCount: number
+  verifiedHealthyCount: number
+  standbyCount: number
   counts: ChannelHealthSummaryCounts
   overall?: ChannelHealthOverall
   familyCounts: Record<ModelFamilyKey, number>
@@ -75,21 +75,20 @@ type ChannelHealthToolbarProps = {
   familyFilter: 'ALL' | ModelFamilyKey
   presetFilter: string
   channelFilter: string
-  statusFilter: 'ALL' | ChannelHealthStatus
+  statusFilter: 'ALL' | EffectiveChannelHealthStatus
   sampleFilter: 'ALL' | 'SAMPLED' | 'EMPTY'
   keyword: string
   showDisabled: boolean
-  viewMode: 'cards' | 'table'
+  activeTab: 'cards' | 'matrix'
   onFamilyFilterChange: (next: 'ALL' | ModelFamilyKey) => void
   onPresetFilterChange: (next: string) => void
   onChannelFilterChange: (next: string) => void
   onModelChange: (next: string | undefined) => void
-  onStatusFilterChange: (next: 'ALL' | ChannelHealthStatus) => void
+  onStatusFilterChange: (next: 'ALL' | EffectiveChannelHealthStatus) => void
   onSampleFilterChange: (next: 'ALL' | 'SAMPLED' | 'EMPTY') => void
   onWindowChange: (next: ChannelHealthWindow) => void
   onKeywordChange: (next: string) => void
   onShowDisabledChange: (next: boolean) => void
-  onViewModeChange: (next: 'cards' | 'table') => void
 }
 
 export function ChannelHealthToolbar({
@@ -98,6 +97,8 @@ export function ChannelHealthToolbar({
   filteredRoutesCount,
   filteredChannelsCount,
   sampledCount,
+  verifiedHealthyCount,
+  standbyCount,
   counts,
   overall,
   familyCounts,
@@ -112,7 +113,7 @@ export function ChannelHealthToolbar({
   sampleFilter,
   keyword,
   showDisabled,
-  viewMode,
+  activeTab,
   onFamilyFilterChange,
   onPresetFilterChange,
   onChannelFilterChange,
@@ -122,117 +123,213 @@ export function ChannelHealthToolbar({
   onWindowChange,
   onKeywordChange,
   onShowDisabledChange,
-  onViewModeChange,
 }: ChannelHealthToolbarProps) {
   const activeWindowLabel =
     CHANNEL_HEALTH_WINDOWS.find((w) => w.value === activeWindow)?.label ??
     '近 1 小时'
 
   return (
-    <div className='space-y-3'>
-      <div className='flex flex-wrap items-center justify-between gap-2 text-xs'>
-        <div className='flex flex-wrap items-center gap-x-3 gap-y-1 text-muted-foreground'>
+    <div className='space-y-3.5'>
+      <div className='token-well flex flex-wrap items-center justify-between gap-x-5 gap-y-2 px-5 py-3'>
+        <div className='font-mono-tabular flex items-center gap-2 text-[13px] font-semibold text-[var(--text-primary)]'>
           <span>
-            <strong className='font-semibold text-foreground'>
-              {channels.length}
-            </strong>{' '}
-            渠道
+            {channels.length} 渠道 · {totalRoutes} 路由
           </span>
-          <span>
-            <strong className='font-semibold text-foreground'>
-              {totalRoutes}
-            </strong>{' '}
-            条路由
-          </span>
-          <span>
-            <strong className='font-semibold text-foreground'>
-              {sampledCount}
-            </strong>{' '}
-            条有样本
-          </span>
-          <span>
-            完成率{' '}
-            <strong className='font-mono font-semibold text-foreground'>
-              {formatPercent(overall?.complete_rate ?? null)}
-            </strong>
-          </span>
-          <span>
-            健康{' '}
-            <strong className='text-emerald-600 dark:text-emerald-400'>
-              {counts.healthy}
-            </strong>
-            {' · '}降级{' '}
-            <strong className='text-amber-600 dark:text-amber-400'>
-              {counts.degraded}
-            </strong>
-            {' · '}熔断{' '}
-            <strong className='text-rose-600 dark:text-rose-400'>
-              {counts.open}
-            </strong>
-            {' · '}摘流/调权{' '}
-            <strong className='text-foreground'>
-              {counts.draining + counts.deweighted}
-            </strong>
-          </span>
-          <span className='font-mono'>
-            切出 {overall?.failover_out_total ?? 0} · 429{' '}
-            {overall?.rate_limited_429 ?? 0} · 补贴{' '}
-            {formatSubsidyLossByCurrency(overall?.subsidy_loss_by_currency)}
+          <span className='text-[12px] font-normal text-[var(--text-muted)]'>
+            ({sampledCount} 有样本)
           </span>
         </div>
 
+        <div className='hidden h-4 w-px bg-[var(--border-subtle)] sm:block' />
+
+        <div className='flex items-center gap-2 text-[13px]'>
+          <span className='text-[var(--text-muted)]'>完成率</span>
+          <span
+            className={cn(
+              'font-kpi-tabular text-[15px] font-bold',
+              overallRateColor(overall?.complete_rate)
+            )}
+          >
+            {formatPercent(overall?.complete_rate ?? null)}
+          </span>
+        </div>
+
+        <div className='hidden h-4 w-px bg-[var(--border-subtle)] md:block' />
+
+        <div className='flex flex-wrap items-center gap-4 text-[12.5px]'>
+          <span className='inline-flex items-center gap-1.5 whitespace-nowrap'>
+            <span
+              aria-hidden='true'
+              className='size-2 rounded-full bg-[var(--status-success)]'
+            />
+            <span className='text-[var(--text-secondary)]'>有样本健康</span>
+            <strong className='font-mono-tabular font-semibold text-[var(--text-primary)]'>
+              {verifiedHealthyCount}
+            </strong>
+          </span>
+          <span className='inline-flex items-center gap-1.5 whitespace-nowrap'>
+            <span
+              aria-hidden='true'
+              className='size-2 rounded-full bg-[var(--brand-border)]'
+            />
+            <span className='text-[var(--text-secondary)]'>无样本待命</span>
+            <strong className='font-mono-tabular font-semibold text-[var(--text-secondary)]'>
+              {standbyCount}
+            </strong>
+          </span>
+          <span className='inline-flex items-center gap-1.5 whitespace-nowrap'>
+            <span
+              aria-hidden='true'
+              className='size-2 rounded-full bg-[var(--status-warning)]'
+            />
+            <span className='text-[var(--text-secondary)]'>降级</span>
+            <strong className='font-mono-tabular font-semibold text-[var(--status-warning)]'>
+              {counts.degraded}
+            </strong>
+          </span>
+          <span className='inline-flex items-center gap-1.5 whitespace-nowrap'>
+            <span
+              aria-hidden='true'
+              className='size-2 rounded-full bg-[var(--status-danger)]'
+            />
+            <span className='text-[var(--text-secondary)]'>熔断</span>
+            <strong className='font-mono-tabular font-semibold text-[var(--status-danger)]'>
+              {counts.open}
+            </strong>
+          </span>
+          <span className='inline-flex items-center gap-1.5 whitespace-nowrap'>
+            <span
+              aria-hidden='true'
+              className='size-2 rounded-full bg-[var(--text-muted)]'
+            />
+            <span className='text-[var(--text-secondary)]'>摘流</span>
+            <strong className='font-mono-tabular font-semibold text-[var(--text-primary)]'>
+              {counts.draining + counts.deweighted}
+            </strong>
+          </span>
+        </div>
+
+        <div className='hidden h-4 w-px bg-[var(--border-subtle)] xl:block' />
+
+        <div className='font-mono-tabular flex flex-wrap items-center gap-2.5 text-[12.5px] text-[var(--text-secondary)]'>
+          <span>
+            切出{' '}
+            <strong className='font-semibold text-[var(--text-primary)]'>
+              {overall?.failover_out_total ?? 0}
+            </strong>
+          </span>
+          <span className='text-[var(--border-strong)]'>·</span>
+          <span>
+            429{' '}
+            <strong className='font-semibold text-[var(--status-warning)]'>
+              {overall?.rate_limited_429 ?? 0}
+            </strong>
+          </span>
+          <span className='text-[var(--border-strong)]'>·</span>
+          <span>
+            补贴{' '}
+            <strong className='font-semibold text-[var(--text-primary)]'>
+              {formatSubsidyLossByCurrency(overall?.subsidy_loss_by_currency)}
+            </strong>
+          </span>
+        </div>
+      </div>
+
+      <div className='flex flex-wrap items-center justify-between gap-3'>
         <div
-          className='flex flex-wrap items-center gap-1.5'
+          className='flex flex-wrap items-center gap-2'
           role='group'
           aria-label='模型家族筛选'
         >
           <button
             type='button'
+            aria-pressed={familyFilter === 'ALL'}
             onClick={() => onFamilyFilterChange('ALL')}
             className={cn(
-              'rounded-md px-2 py-1 text-xs font-medium transition-colors',
+              'inline-flex h-8 items-center gap-1.5 rounded-lg border px-3 text-[12.5px] transition-colors',
               familyFilter === 'ALL'
-                ? 'bg-foreground text-background'
-                : 'bg-muted text-muted-foreground hover:text-foreground'
+                ? 'border-[var(--brand-border)] bg-[var(--brand-soft)] font-semibold text-[var(--brand-on-soft)]'
+                : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-surface-subtle)] hover:text-[var(--text-primary)]'
             )}
           >
-            全部 {totalRoutes}
+            <span>全部</span>{' '}
+            <span className='font-mono-tabular text-[11.5px] opacity-80'>
+              {totalRoutes}
+            </span>
           </button>
           {FAMILY_ORDER.filter((key) => familyCounts[key] > 0).map((key) => (
             <button
               key={key}
               type='button'
+              aria-pressed={familyFilter === key}
               onClick={() =>
                 onFamilyFilterChange(familyFilter === key ? 'ALL' : key)
               }
               className={cn(
-                'rounded-md px-2 py-1 text-xs font-medium transition-colors',
+                'inline-flex h-8 items-center gap-1.5 rounded-lg border px-3 text-[12.5px] transition-colors',
                 familyFilter === key
-                  ? 'bg-foreground text-background'
-                  : FAMILY_PILL_TONE[key]
+                  ? 'border-[var(--brand-border)] bg-[var(--brand-soft)] font-semibold text-[var(--brand-on-soft)]'
+                  : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-surface-subtle)] hover:text-[var(--text-primary)]'
               )}
             >
-              {FAMILY_LABEL[key]} {familyCounts[key]}
+              <span>{FAMILY_LABEL[key]}</span>{' '}
+              <span className='font-mono-tabular text-[11.5px] opacity-75'>
+                {familyCounts[key]}
+              </span>
             </button>
           ))}
         </div>
+
+        <div className='flex flex-wrap items-center gap-3.5 text-[12px] text-[var(--text-muted)]'>
+          <span className='inline-flex items-center gap-1.5 whitespace-nowrap'>
+            <span
+              aria-hidden='true'
+              className='size-2 rounded-[2px] bg-[#10b981]'
+            />
+            成功
+          </span>
+          <span className='inline-flex items-center gap-1.5 whitespace-nowrap'>
+            <span
+              aria-hidden='true'
+              className='size-2 rounded-[2px] bg-[#f59e0b]'
+            />
+            限流429
+          </span>
+          <span className='inline-flex items-center gap-1.5 whitespace-nowrap'>
+            <span
+              aria-hidden='true'
+              className='size-2 rounded-[2px] bg-[#e11d48]'
+            />
+            失败
+          </span>
+          <span className='inline-flex items-center gap-1.5 whitespace-nowrap'>
+            <span
+              aria-hidden='true'
+              className='size-2 rounded-[2px] bg-[var(--border-subtle)]'
+            />
+            无流量
+          </span>
+          <span className='font-mono-tabular hidden border-l border-[var(--border-subtle)] pl-3 text-[11.5px] md:inline'>
+            {activeTab === 'cards'
+              ? `${filteredRoutesCount} / ${totalRoutes} 路由`
+              : `${filteredChannelsCount} / ${channels.length} 渠道`}{' '}
+            · {activeWindowLabel}
+          </span>
+        </div>
       </div>
 
-      <div className='grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-7'>
-        <div className='space-y-1'>
-          <label className='block text-[11px] text-muted-foreground'>
-            供应商预设
-          </label>
+      <div className='flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)] px-3.5 py-2.5'>
+        <div className='flex flex-wrap items-center gap-2'>
           <Select value={presetFilter} onValueChange={onPresetFilterChange}>
             <SelectTrigger
               size='sm'
-              className='h-8 w-full text-xs'
+              className='h-8 w-36 bg-[var(--bg-surface)] text-[12px]'
               aria-label='供应商预设筛选'
             >
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
-              <SelectItem value='ALL'>全部供应商</SelectItem>
+              <SelectItem value='ALL'>供应商: 全部</SelectItem>
               {presetOptions.map((preset) => (
                 <SelectItem key={preset} value={preset}>
                   {preset}
@@ -240,22 +337,17 @@ export function ChannelHealthToolbar({
               ))}
             </SelectContent>
           </Select>
-        </div>
 
-        <div className='space-y-1'>
-          <label className='block text-[11px] text-muted-foreground'>
-            渠道
-          </label>
           <Select value={channelFilter} onValueChange={onChannelFilterChange}>
             <SelectTrigger
               size='sm'
-              className='h-8 w-full text-xs'
+              className='h-8 w-40 bg-[var(--bg-surface)] text-[12px]'
               aria-label='渠道筛选'
             >
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
-              <SelectItem value='ALL'>全部渠道</SelectItem>
+              <SelectItem value='ALL'>渠道: 全部</SelectItem>
               {channels.map((ch) => (
                 <SelectItem key={ch.channel_id} value={ch.channel_id}>
                   {ch.channel_name}
@@ -263,12 +355,7 @@ export function ChannelHealthToolbar({
               ))}
             </SelectContent>
           </Select>
-        </div>
 
-        <div className='space-y-1'>
-          <label className='block text-[11px] text-muted-foreground'>
-            模型
-          </label>
           <Select
             value={searchModel ?? 'ALL'}
             onValueChange={(next) =>
@@ -277,13 +364,13 @@ export function ChannelHealthToolbar({
           >
             <SelectTrigger
               size='sm'
-              className='h-8 w-full text-xs'
+              className='h-8 w-40 bg-[var(--bg-surface)] text-[12px]'
               aria-label='按模型筛选'
             >
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
-              <SelectItem value='ALL'>全部模型</SelectItem>
+              <SelectItem value='ALL'>模型: 全部</SelectItem>
               {modelOptions.map((m) => (
                 <SelectItem key={m} value={m}>
                   {m}
@@ -291,28 +378,24 @@ export function ChannelHealthToolbar({
               ))}
             </SelectContent>
           </Select>
-        </div>
 
-        <div className='space-y-1'>
-          <label className='block text-[11px] text-muted-foreground'>
-            实时状态
-          </label>
           <Select
             value={statusFilter}
             onValueChange={(v) =>
-              onStatusFilterChange(v as 'ALL' | ChannelHealthStatus)
+              onStatusFilterChange(v as 'ALL' | EffectiveChannelHealthStatus)
             }
           >
             <SelectTrigger
               size='sm'
-              className='h-8 w-full text-xs'
+              className='h-8 w-36 bg-[var(--bg-surface)] text-[12px]'
               aria-label='实时状态筛选'
             >
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
-              <SelectItem value='ALL'>全部状态</SelectItem>
-              <SelectItem value='healthy'>健康</SelectItem>
+              <SelectItem value='ALL'>状态: 全部</SelectItem>
+              <SelectItem value='healthy'>有样本健康</SelectItem>
+              <SelectItem value='standby'>无样本待命</SelectItem>
               <SelectItem value='degraded'>部分冷却 / 降级</SelectItem>
               <SelectItem value='open'>熔断中</SelectItem>
               <SelectItem value='draining'>摘流中</SelectItem>
@@ -320,12 +403,7 @@ export function ChannelHealthToolbar({
               <SelectItem value='auto_disabled'>自动停用</SelectItem>
             </SelectContent>
           </Select>
-        </div>
 
-        <div className='space-y-1'>
-          <label className='block text-[11px] text-muted-foreground'>
-            样本
-          </label>
           <Select
             value={sampleFilter}
             onValueChange={(v) =>
@@ -334,30 +412,25 @@ export function ChannelHealthToolbar({
           >
             <SelectTrigger
               size='sm'
-              className='h-8 w-full text-xs'
+              className='h-8 w-32 bg-[var(--bg-surface)] text-[12px]'
               aria-label='样本状态筛选'
             >
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
-              <SelectItem value='ALL'>全部样本状态</SelectItem>
+              <SelectItem value='ALL'>样本: 全部</SelectItem>
               <SelectItem value='SAMPLED'>仅有样本</SelectItem>
               <SelectItem value='EMPTY'>仅无样本</SelectItem>
             </SelectContent>
           </Select>
-        </div>
 
-        <div className='space-y-1'>
-          <label className='block text-[11px] text-muted-foreground'>
-            统计窗口
-          </label>
           <Select
             value={activeWindow}
             onValueChange={(v) => onWindowChange(v as ChannelHealthWindow)}
           >
             <SelectTrigger
               size='sm'
-              className='h-8 w-full text-xs'
+              className='h-8 w-36 bg-[var(--bg-surface)] text-[12px]'
               aria-label='统计窗口'
             >
               <SelectValue />
@@ -365,106 +438,36 @@ export function ChannelHealthToolbar({
             <SelectContent>
               {CHANNEL_HEALTH_WINDOWS.map((opt) => (
                 <SelectItem key={opt.value} value={opt.value}>
-                  {opt.label}
+                  时间窗: {opt.label}
                 </SelectItem>
               ))}
             </SelectContent>
           </Select>
         </div>
 
-        <div className='space-y-1'>
-          <label className='block text-[11px] text-muted-foreground'>
-            搜索
-          </label>
-          <Input
-            aria-label='搜索渠道或模型'
-            placeholder='渠道、模型或预设'
-            className='h-8 text-xs'
-            value={keyword}
-            onChange={(e) => onKeywordChange(e.target.value)}
-          />
-        </div>
-      </div>
-
-      <div className='flex flex-wrap items-center justify-between gap-2 border-y py-1.5 text-xs text-muted-foreground'>
-        <div>
-          显示{' '}
-          <span className='font-mono font-medium text-foreground'>
-            {viewMode === 'cards'
-              ? `${filteredRoutesCount} / ${totalRoutes}`
-              : `${filteredChannelsCount} / ${channels.length}`}
-          </span>{' '}
-          {viewMode === 'cards' ? '条路由' : '个渠道'} · {activeWindowLabel}
-        </div>
-
-        <div className='flex flex-wrap items-center gap-3 text-[11px]'>
-          <span className='font-mono font-semibold text-foreground'>
-            {activeWindow}
-          </span>
-          <span className='inline-flex items-center gap-1'>
-            <span className='size-2 rounded-[2px] bg-emerald-500' />
-            成功
-          </span>
-          <span className='inline-flex items-center gap-1'>
-            <span className='size-2 rounded-[2px] bg-rose-500' />
-            失败
-          </span>
-          <span className='inline-flex items-center gap-1'>
-            <span className='size-2 rounded-[2px] bg-amber-400' />
-            限流(429)
-          </span>
-          <span className='inline-flex items-center gap-1'>
-            <span className='size-2 rounded-[2px] bg-slate-200 dark:bg-slate-700' />
-            无流量
-          </span>
-          <span className='hidden border-l pl-2.5 text-muted-foreground md:inline'>
-            下沿：时间片实时轨
-          </span>
-        </div>
-
-        <div className='flex items-center gap-3'>
-          <label className='inline-flex cursor-pointer items-center gap-1.5 text-xs text-foreground'>
+        <div className='flex flex-wrap items-center gap-3'>
+          <div className='relative w-56'>
+            <Search
+              aria-hidden='true'
+              className='pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-[var(--text-muted)]'
+            />
+            <Input
+              aria-label='搜索渠道或模型'
+              placeholder='搜索模型 ID 或渠道…'
+              className='h-8 bg-[var(--bg-surface)] pl-8 text-[12px]'
+              value={keyword}
+              onChange={(e) => onKeywordChange(e.target.value)}
+            />
+          </div>
+          <label className='inline-flex cursor-pointer items-center gap-2 text-[12.5px] whitespace-nowrap text-[var(--text-secondary)] select-none'>
             <input
               type='checkbox'
-              className='size-3.5 rounded accent-foreground'
+              className='size-4 cursor-pointer rounded border-[var(--border-strong)] accent-[var(--brand-primary)]'
               checked={showDisabled}
               onChange={(e) => onShowDisabledChange(e.target.checked)}
             />
-            显示停用
+            <span>显示停用</span>
           </label>
-
-          <div
-            className='inline-flex items-center rounded-md border bg-muted/60 p-0.5'
-            role='group'
-            aria-label='视图切换'
-          >
-            <button
-              type='button'
-              aria-pressed={viewMode === 'cards'}
-              onClick={() => onViewModeChange('cards')}
-              className={cn(
-                'rounded px-2.5 py-0.5 text-xs font-medium transition-colors',
-                viewMode === 'cards'
-                  ? 'bg-foreground text-background'
-                  : 'text-muted-foreground hover:text-foreground'
-              )}
-            >
-              卡片
-            </button>
-            <button
-              type='button'
-              aria-pressed={viewMode === 'table'}
-              onClick={() => onViewModeChange('table')}
-              className={cn(
-                'rounded px-2.5 py-0.5 text-xs font-medium transition-colors',
-                viewMode === 'table'
-                  ? 'bg-foreground text-background'
-                  : 'text-muted-foreground hover:text-foreground'
-              )}
-            >
-              表格
-            </button>
-          </div>
         </div>
       </div>
     </div>

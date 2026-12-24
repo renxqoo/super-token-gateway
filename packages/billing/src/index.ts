@@ -13,7 +13,7 @@ export {
   type ResolveManualReviewAsyncTaskResult,
 } from "./async-task-refund.ts";
 export { auditBillingConservation } from "./conservation.ts";
-export { switchOrganizationCurrency } from "./currency-switch.ts";
+export { isOrganizationCurrencyLocked, switchOrganizationCurrency } from "./currency-switch.ts";
 export {
   createMemoryEdgeIpGuard,
   createRedisEdgeIpGuard,

@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { billingApi } from '@/api'
 import { type SettlementCurrency } from '@gateway/kernel'
-import { Pencil, Plus } from 'lucide-react'
+import { Plus } from 'lucide-react'
 import { toast } from 'sonner'
 import {
   type FiatCurrency,
@@ -20,10 +20,10 @@ import {
   isValidCurrencyAmount,
   parseFiatAllowZeroToCents,
 } from '@/lib/money'
+import { cn } from '@/lib/utils'
 import { planCodeSchema } from '@/lib/validation'
 import { useCurrencies } from '@/hooks/use-currencies'
 import { Alert, AlertDescription } from '@/components/ui/alert'
-import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import {
   Dialog,
@@ -53,9 +53,15 @@ import {
 } from '@/components/ui/table'
 import { Amount } from '@/components/display/amount'
 import { StatusBadge } from '@/components/display/status-badge'
+import { DataTableCard } from '@/components/page/data-table-card'
 import { QueryContent } from '@/components/page/query-content'
 import { TabbedPageLayout } from '@/components/page/tabbed-page-layout'
 import { SubscriptionsTab } from './subscriptions-tab'
+
+const RESET_INTERVAL_LABEL: Record<PlanResetInterval, string> = {
+  DAILY: '每日重置',
+  MONTHLY: '每月重置',
+}
 
 function PlanDialog({
   open,
@@ -146,170 +152,234 @@ function PlanDialog({
 
   return (
     <Dialog open={open} onOpenChange={(next) => !next && onClose()}>
-      <DialogContent className='sm:max-w-xl'>
-        <DialogHeader>
-          <DialogTitle>{isEdit ? '编辑订阅套餐' : '新建订阅套餐'}</DialogTitle>
+      <DialogContent className='gap-0 overflow-hidden p-0 sm:max-w-[580px]'>
+        <DialogHeader className='border-b border-[var(--border-subtle)] px-6 py-4'>
+          <DialogTitle className='text-[15px] font-semibold'>
+            {isEdit && plan ? (
+              <>
+                编辑订阅套餐 ·{' '}
+                <span className='text-[var(--brand-text)]'>{plan.name}</span>
+              </>
+            ) : (
+              '新建订阅套餐'
+            )}
+          </DialogTitle>
           <DialogDescription>
             支持多币种动态结算、月付/年付周期与按日/按月额度重置。
           </DialogDescription>
         </DialogHeader>
+
         <form
           onSubmit={(event) => {
             event.preventDefault()
             setError(null)
             mutation.mutate()
           }}
-          className='space-y-4'
         >
-          {error && (
-            <Alert variant='destructive'>
-              <AlertDescription>{error}</AlertDescription>
-            </Alert>
-          )}
-          <div className='grid gap-4 sm:grid-cols-2'>
-            <div className='grid gap-1.5'>
-              <Label htmlFor='pl-code'>套餐编码（code）</Label>
+          <div className='space-y-4 px-6 py-5'>
+            {error && (
+              <Alert variant='destructive'>
+                <AlertDescription>{error}</AlertDescription>
+              </Alert>
+            )}
+
+            <div className='grid gap-3.5 sm:grid-cols-2'>
+              <div className='space-y-1.5'>
+                <div className='flex items-center justify-between gap-2'>
+                  <Label htmlFor='pl-code'>套餐编码</Label>
+                  {isEdit && (
+                    <span className='text-[11px] text-[var(--text-muted)]'>
+                      创建后不可修改
+                    </span>
+                  )}
+                </div>
+                <Input
+                  id='pl-code'
+                  value={code}
+                  disabled={isEdit}
+                  onChange={(event) => setCode(event.target.value)}
+                  placeholder='pro_usd_m'
+                  className={cn(
+                    'font-mono-tabular text-[12.5px]',
+                    isEdit && 'bg-[var(--bg-surface-subtle)]'
+                  )}
+                  spellCheck={false}
+                  required
+                />
+              </div>
+
+              <div className='space-y-1.5'>
+                <Label htmlFor='pl-name'>套餐名称</Label>
+                <Input
+                  id='pl-name'
+                  value={name}
+                  onChange={(event) => setName(event.target.value)}
+                  placeholder='Pro Monthly'
+                  required
+                />
+              </div>
+            </div>
+
+            <div className='grid gap-3.5 sm:grid-cols-3'>
+              <div className='space-y-1.5'>
+                <Label htmlFor='pl-currency'>结算币种</Label>
+                <Select
+                  value={currency}
+                  disabled={isEdit}
+                  onValueChange={(value) =>
+                    setCurrency(value as SettlementCurrency)
+                  }
+                >
+                  <SelectTrigger id='pl-currency' className='w-full'>
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {settlementCurrencies.map((item) => (
+                      <SelectItem key={item.code} value={item.code}>
+                        {formatCurrencyOptionLabel(item)}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+
+              <div className='space-y-1.5'>
+                <Label htmlFor='pl-cycle'>计费周期</Label>
+                <Select
+                  value={billingCycle}
+                  disabled={isEdit}
+                  onValueChange={(value) =>
+                    setBillingCycle(value as PlanBillingCycle)
+                  }
+                >
+                  <SelectTrigger id='pl-cycle' className='w-full'>
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value='MONTHLY'>按月 (MONTHLY)</SelectItem>
+                    <SelectItem value='YEARLY'>按年 (YEARLY)</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+
+              <div className='space-y-1.5'>
+                <Label htmlFor='pl-reset'>额度重置周期</Label>
+                <Select
+                  value={resetInterval}
+                  onValueChange={(value) =>
+                    setResetInterval(value as PlanResetInterval)
+                  }
+                >
+                  <SelectTrigger id='pl-reset' className='w-full'>
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value='DAILY'>每日重置</SelectItem>
+                    <SelectItem value='MONTHLY'>每月重置</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+            </div>
+
+            <div className='grid gap-3.5 sm:grid-cols-3'>
+              <div className='space-y-1.5'>
+                <Label htmlFor='pl-fiat-cur'>法币币种</Label>
+                <Select
+                  value={fiatCurrency}
+                  disabled={isEdit}
+                  onValueChange={(value) =>
+                    setFiatCurrency(value as FiatCurrency)
+                  }
+                >
+                  <SelectTrigger id='pl-fiat-cur' className='w-full'>
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {fiatPaymentCurrencies.map((item) => (
+                      <SelectItem key={item.code} value={item.code}>
+                        {formatCurrencyOptionLabel(item)}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+
+              <div className='space-y-1.5'>
+                <Label htmlFor='pl-price'>法币售价（{fiatCurrency}）</Label>
+                <div className='relative'>
+                  <Input
+                    id='pl-price'
+                    value={priceFiat}
+                    onChange={(event) => setPriceFiat(event.target.value)}
+                    className='font-mono-tabular pe-12 text-[13px] font-semibold'
+                    spellCheck={false}
+                    required
+                  />
+                  <span className='font-mono-tabular pointer-events-none absolute top-1/2 right-3 -translate-y-1/2 text-[11px] font-medium text-[var(--text-muted)]'>
+                    {fiatCurrency}
+                  </span>
+                </div>
+              </div>
+
+              <div className='space-y-1.5'>
+                <Label htmlFor='pl-allowance'>
+                  周期额度（{currencyUnitLabel(currency, registry)}）
+                </Label>
+                <div className='relative'>
+                  <Input
+                    id='pl-allowance'
+                    value={allowance}
+                    onChange={(event) => setAllowance(event.target.value)}
+                    className='font-mono-tabular pe-14 text-[13px] font-semibold'
+                    spellCheck={false}
+                    required
+                  />
+                  <span className='font-mono-tabular pointer-events-none absolute top-1/2 right-3 -translate-y-1/2 text-[11px] font-medium text-[var(--text-muted)]'>
+                    {currency}
+                  </span>
+                </div>
+              </div>
+            </div>
+
+            <div className='space-y-1.5'>
+              <Label htmlFor='pl-stripe'>Stripe Price ID（可选）</Label>
               <Input
-                id='pl-code'
-                value={code}
-                disabled={isEdit}
-                onChange={(event) => setCode(event.target.value)}
-                placeholder='pro-monthly-usd'
-                required
+                id='pl-stripe'
+                value={stripePriceId}
+                onChange={(event) => setStripePriceId(event.target.value)}
+                placeholder='price_...'
+                className='font-mono-tabular text-[12.5px]'
+                spellCheck={false}
               />
             </div>
-            <div className='grid gap-1.5'>
-              <Label htmlFor='pl-name'>套餐名称</Label>
-              <Input
-                id='pl-name'
-                value={name}
-                onChange={(event) => setName(event.target.value)}
-                placeholder='Pro 月度套餐'
-                required
+
+            <div className='token-well flex items-center justify-between gap-4 px-4 py-3'>
+              <div>
+                <Label
+                  htmlFor='pl-enabled'
+                  className='text-[12.5px] font-semibold text-[var(--text-primary)]'
+                >
+                  启用售卖
+                </Label>
+                <div className='mt-0.5 text-[11.5px] text-[var(--text-muted)]'>
+                  开启后租户可在控制台自助订阅或续费此套餐
+                </div>
+              </div>
+              <Switch
+                id='pl-enabled'
+                checked={enabled}
+                onCheckedChange={setEnabled}
               />
             </div>
           </div>
-          <div className='grid gap-4 sm:grid-cols-3'>
-            <div className='grid gap-1.5'>
-              <Label htmlFor='pl-currency'>结算币种</Label>
-              <Select
-                value={currency}
-                disabled={isEdit}
-                onValueChange={(value) =>
-                  setCurrency(value as SettlementCurrency)
-                }
-              >
-                <SelectTrigger id='pl-currency'>
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {settlementCurrencies.map((item) => (
-                    <SelectItem key={item.code} value={item.code}>
-                      {formatCurrencyOptionLabel(item)}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-            <div className='grid gap-1.5'>
-              <Label htmlFor='pl-cycle'>计费周期</Label>
-              <Select
-                value={billingCycle}
-                disabled={isEdit}
-                onValueChange={(value) =>
-                  setBillingCycle(value as PlanBillingCycle)
-                }
-              >
-                <SelectTrigger id='pl-cycle'>
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value='MONTHLY'>按月（MONTHLY）</SelectItem>
-                  <SelectItem value='YEARLY'>按年（YEARLY）</SelectItem>
-                </SelectContent>
-              </Select>
-            </div>
-            <div className='grid gap-1.5'>
-              <Label htmlFor='pl-reset'>额度重置周期</Label>
-              <Select
-                value={resetInterval}
-                onValueChange={(value) =>
-                  setResetInterval(value as PlanResetInterval)
-                }
-              >
-                <SelectTrigger id='pl-reset'>
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value='DAILY'>每日（DAILY）</SelectItem>
-                  <SelectItem value='MONTHLY'>每月（MONTHLY）</SelectItem>
-                </SelectContent>
-              </Select>
-            </div>
-          </div>
-          <div className='grid gap-4 sm:grid-cols-3'>
-            <div className='grid gap-1.5'>
-              <Label htmlFor='pl-fiat-cur'>法币币种</Label>
-              <Select
-                value={fiatCurrency}
-                disabled={isEdit}
-                onValueChange={(value) =>
-                  setFiatCurrency(value as FiatCurrency)
-                }
-              >
-                <SelectTrigger id='pl-fiat-cur'>
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {fiatPaymentCurrencies.map((item) => (
-                    <SelectItem key={item.code} value={item.code}>
-                      {formatCurrencyOptionLabel(item)}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-            <div className='grid gap-1.5'>
-              <Label htmlFor='pl-price'>售价（{fiatCurrency}）</Label>
-              <Input
-                id='pl-price'
-                value={priceFiat}
-                onChange={(event) => setPriceFiat(event.target.value)}
-                required
-              />
-            </div>
-            <div className='grid gap-1.5'>
-              <Label htmlFor='pl-allowance'>
-                周期额度（{currencyUnitLabel(currency, registry)}）
-              </Label>
-              <Input
-                id='pl-allowance'
-                value={allowance}
-                onChange={(event) => setAllowance(event.target.value)}
-                required
-              />
-            </div>
-          </div>
-          <div className='grid gap-1.5'>
-            <Label htmlFor='pl-stripe'>Stripe Price ID（可选）</Label>
-            <Input
-              id='pl-stripe'
-              value={stripePriceId}
-              onChange={(event) => setStripePriceId(event.target.value)}
-              placeholder='price_...'
-              className='font-mono text-xs'
-            />
-          </div>
-          <div className='flex items-center justify-between rounded-md border px-3 py-2'>
-            <Label htmlFor='pl-enabled'>启用售卖</Label>
-            <Switch
-              id='pl-enabled'
-              checked={enabled}
-              onCheckedChange={setEnabled}
-            />
-          </div>
-          <DialogFooter>
-            <Button type='button' variant='outline' onClick={onClose}>
+
+          <DialogFooter className='border-t border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)] px-6 py-3.5'>
+            <Button
+              type='button'
+              variant='outline'
+              disabled={mutation.isPending}
+              onClick={onClose}
+            >
               取消
             </Button>
             <Button type='submit' disabled={mutation.isPending}>
@@ -343,145 +413,204 @@ export function PlansPage() {
     onError: (err) => toast.error(describeError(err).message),
   })
 
+  const plansCount = plansQuery.data?.items.length
+
   return (
     <>
       <TabbedPageLayout
         title='订阅套餐与租户订阅'
-        description='配置多币种周期订阅套餐、额度重置规则，并查看或强制取消租户生效中的订阅。'
+        description='配置多币种周期订阅套餐与额度重置规则，管理租户订阅生命周期。'
+        ariaLabel='订阅套餐视图'
         defaultTab='plans'
+        actions={
+          <Button
+            type='button'
+            onClick={() => {
+              setEditing(null)
+              setDialogOpen(true)
+            }}
+          >
+            <Plus className='size-4' />
+            新建套餐
+          </Button>
+        }
         tabs={[
           {
             value: 'plans',
             label: '订阅套餐',
+            badge:
+              plansCount !== undefined ? (
+                <span
+                  aria-hidden='true'
+                  className='font-mono-tabular rounded-full bg-[var(--brand-soft)] px-1.5 py-0.5 text-[11px] font-semibold text-[var(--brand-on-soft)]'
+                >
+                  {plansCount}
+                </span>
+              ) : undefined,
             content: (
-              <div className='space-y-4'>
-                <div className='flex justify-end'>
-                  <Button
-                    onClick={() => {
-                      setEditing(null)
-                      setDialogOpen(true)
-                    }}
-                  >
-                    <Plus className='size-4' /> 新建套餐
-                  </Button>
-                </div>
-                <QueryContent query={plansQuery}>
-                  {({ items }) =>
-                    items.length === 0 ? (
-                      <div className='rounded-lg border border-dashed p-8 text-center text-sm text-muted-foreground'>
-                        暂无订阅套餐，点击右上角「新建套餐」创建。
-                      </div>
-                    ) : (
-                      <div className='overflow-x-auto rounded-md border'>
-                        <Table>
-                          <TableHeader>
-                            <TableRow>
-                              <TableHead>名称 / 编码</TableHead>
-                              <TableHead>币种 / 周期</TableHead>
-                              <TableHead>法币售价</TableHead>
-                              <TableHead>周期额度 / 重置</TableHead>
-                              <TableHead>Stripe Price</TableHead>
-                              <TableHead>状态</TableHead>
-                              <TableHead className='text-right'>操作</TableHead>
-                            </TableRow>
-                          </TableHeader>
-                          <TableBody>
-                            {items.map((plan) => (
-                              <TableRow key={plan.id}>
-                                <TableCell>
-                                  <div className='font-medium'>{plan.name}</div>
-                                  <div className='font-mono text-xs text-muted-foreground'>
-                                    {plan.code}
-                                  </div>
-                                </TableCell>
-                                <TableCell>
-                                  <div className='flex flex-wrap gap-1'>
-                                    <StatusBadge
-                                      domain='currency'
-                                      value={plan.currency}
-                                    />
-                                    <StatusBadge
-                                      domain='planCycle'
-                                      value={plan.billing_cycle}
-                                    />
-                                  </div>
-                                </TableCell>
-                                <TableCell className='font-medium tabular-nums'>
-                                  {formatFiatCents(
-                                    plan.price_fiat_cents,
-                                    plan.price_fiat_currency,
-                                    registry
+              <QueryContent query={plansQuery}>
+                {({ items }) => {
+                  const enabledCount = items.filter(
+                    (item) => item.enabled
+                  ).length
+                  return (
+                    <DataTableCard
+                      isEmpty={items.length === 0}
+                      emptyTitle='暂无订阅套餐'
+                      emptyDescription='点击右上角「新建套餐」创建首个多币种周期订阅套餐。'
+                      emptyAction={
+                        <Button
+                          type='button'
+                          size='sm'
+                          onClick={() => {
+                            setEditing(null)
+                            setDialogOpen(true)
+                          }}
+                        >
+                          <Plus className='size-4' />
+                          新建套餐
+                        </Button>
+                      }
+                      countLabel={`共 ${items.length} 个订阅套餐 · ${enabledCount} 个售卖中`}
+                    >
+                      <Table>
+                        <TableHeader>
+                          <TableRow>
+                            <TableHead>名称 / 编码</TableHead>
+                            <TableHead>币种 / 周期</TableHead>
+                            <TableHead className='text-right'>
+                              法币售价
+                            </TableHead>
+                            <TableHead className='text-right'>
+                              周期额度 / 重置
+                            </TableHead>
+                            <TableHead>Stripe Price &amp; 状态</TableHead>
+                            <TableHead className='w-px text-right'>
+                              操作
+                            </TableHead>
+                          </TableRow>
+                        </TableHeader>
+                        <TableBody>
+                          {items.map((plan) => (
+                            <TableRow
+                              key={plan.id}
+                              data-state={
+                                dialogOpen && editing?.id === plan.id
+                                  ? 'selected'
+                                  : undefined
+                              }
+                            >
+                              <TableCell className='space-y-0.5'>
+                                <div
+                                  className={cn(
+                                    'font-semibold',
+                                    plan.enabled
+                                      ? 'text-[var(--text-primary)]'
+                                      : 'text-[var(--text-muted)]'
                                   )}
-                                </TableCell>
-                                <TableCell className='space-y-1'>
-                                  <div>
-                                    <Amount
-                                      atoms={plan.allowance_atoms}
-                                      currency={plan.currency}
-                                      registry={registry}
-                                    />
-                                  </div>
+                                >
+                                  {plan.name}
+                                </div>
+                                <div className='font-mono-tabular text-[12px] text-[var(--text-muted)]'>
+                                  {plan.code}
+                                </div>
+                              </TableCell>
+
+                              <TableCell>
+                                <div className='flex items-center gap-1.5'>
                                   <StatusBadge
-                                    domain='resetInterval'
-                                    value={plan.reset_interval}
+                                    domain='currency'
+                                    value={plan.currency}
                                   />
-                                </TableCell>
-                                <TableCell className='font-mono text-xs'>
-                                  {plan.stripe_price_id ? (
-                                    <Badge
-                                      variant='outline'
-                                      className='font-mono text-xs'
-                                    >
-                                      {plan.stripe_price_id}
-                                    </Badge>
-                                  ) : (
-                                    <span className='text-muted-foreground'>
-                                      —
-                                    </span>
+                                  <StatusBadge
+                                    domain='planCycle'
+                                    value={plan.billing_cycle}
+                                  />
+                                </div>
+                              </TableCell>
+
+                              <TableCell
+                                className={cn(
+                                  'font-mono-tabular text-right text-[13px] whitespace-nowrap',
+                                  plan.enabled
+                                    ? 'font-semibold text-[var(--text-primary)]'
+                                    : 'font-medium text-[var(--text-muted)]'
+                                )}
+                              >
+                                {formatFiatCents(
+                                  plan.price_fiat_cents,
+                                  plan.price_fiat_currency,
+                                  registry
+                                )}
+                              </TableCell>
+
+                              <TableCell className='text-right'>
+                                <div
+                                  className={cn(
+                                    'text-[13px] font-medium',
+                                    plan.enabled
+                                      ? 'text-[var(--text-primary)]'
+                                      : 'text-[var(--text-muted)]'
                                   )}
-                                </TableCell>
-                                <TableCell>
-                                  <div className='flex items-center gap-2'>
-                                    <Switch
-                                      aria-label={`切换套餐 ${plan.name} 启用状态`}
-                                      checked={plan.enabled}
-                                      disabled={toggleMutation.isPending}
-                                      onCheckedChange={(checked) =>
-                                        toggleMutation.mutate({
-                                          id: plan.id,
-                                          enabled: checked,
-                                        })
-                                      }
-                                    />
-                                    <StatusBadge
-                                      domain='enabled'
-                                      value={plan.enabled}
-                                    />
-                                  </div>
-                                </TableCell>
-                                <TableCell className='text-right'>
-                                  <Button
-                                    type='button'
-                                    size='icon'
-                                    variant='ghost'
-                                    aria-label={`编辑套餐 ${plan.name}`}
-                                    onClick={() => {
-                                      setEditing(plan)
-                                      setDialogOpen(true)
-                                    }}
-                                  >
-                                    <Pencil className='size-4' />
-                                  </Button>
-                                </TableCell>
-                              </TableRow>
-                            ))}
-                          </TableBody>
-                        </Table>
-                      </div>
-                    )
-                  }
-                </QueryContent>
-              </div>
+                                >
+                                  <Amount
+                                    atoms={plan.allowance_atoms}
+                                    currency={plan.currency}
+                                    registry={registry}
+                                  />
+                                </div>
+                                <div className='text-[11.5px] whitespace-nowrap text-[var(--text-muted)]'>
+                                  {RESET_INTERVAL_LABEL[plan.reset_interval]}
+                                </div>
+                              </TableCell>
+
+                              <TableCell>
+                                <div className='flex items-center gap-3'>
+                                  <Switch
+                                    aria-label={`切换套餐 ${plan.name} 启用状态`}
+                                    checked={plan.enabled}
+                                    disabled={toggleMutation.isPending}
+                                    onCheckedChange={(checked) =>
+                                      toggleMutation.mutate({
+                                        id: plan.id,
+                                        enabled: checked,
+                                      })
+                                    }
+                                  />
+                                  <span className='font-mono-tabular text-[12px] text-[var(--text-secondary)]'>
+                                    {plan.stripe_price_id ?? '—'}
+                                    {!plan.enabled && (
+                                      <span className='ms-1.5 font-sans text-[11.5px] text-[var(--text-muted)]'>
+                                        · 已下架
+                                      </span>
+                                    )}
+                                  </span>
+                                </div>
+                              </TableCell>
+
+                              <TableCell className='w-px text-right whitespace-nowrap'>
+                                <Button
+                                  type='button'
+                                  size='sm'
+                                  variant='ghost'
+                                  aria-label={`编辑套餐 ${plan.name}`}
+                                  className='font-semibold text-[var(--brand-text)] hover:bg-[var(--brand-soft)] hover:text-[var(--brand-on-soft)]'
+                                  onClick={() => {
+                                    setEditing(plan)
+                                    setDialogOpen(true)
+                                  }}
+                                >
+                                  编辑
+                                </Button>
+                              </TableCell>
+                            </TableRow>
+                          ))}
+                        </TableBody>
+                      </Table>
+                    </DataTableCard>
+                  )
+                }}
+              </QueryContent>
             ),
           },
           {

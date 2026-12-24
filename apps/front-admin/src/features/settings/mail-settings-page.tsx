@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { Link } from '@tanstack/react-router'
-import { Save, Send } from 'lucide-react'
+import { ArrowUpRight, MailCheck, Save, Send } from 'lucide-react'
 import {
   type PlatformSettingsMap,
   type UpdatePlatformSettingsInput,
@@ -15,7 +15,15 @@ import {
 } from './settings-shared'
 import { SmtpSettingsSection } from './smtp-settings-section'
 
-function MailSettingsForm({ settings }: { settings: PlatformSettingsMap }) {
+const MAIL_FORM_ID = 'settings-mail-form'
+
+function MailSettingsForm({
+  settings,
+  onPendingChange,
+}: {
+  settings: PlatformSettingsMap
+  onPendingChange: (pending: boolean) => void
+}) {
   const [smtpEnabled, setSmtpEnabled] = useState(Boolean(settings.smtp_enabled))
   const [smtpHost, setSmtpHost] = useState(
     typeof settings.smtp_host === 'string' ? settings.smtp_host : ''
@@ -42,8 +50,12 @@ function MailSettingsForm({ settings }: { settings: PlatformSettingsMap }) {
       setSmtpPass('')
       setClearSmtpPass(false)
       setError(null)
+      onPendingChange(false)
     },
-    onError: setError,
+    onError: (msg) => {
+      setError(msg)
+      onPendingChange(false)
+    },
   })
 
   function buildPayload(): UpdatePlatformSettingsInput {
@@ -74,9 +86,11 @@ function MailSettingsForm({ settings }: { settings: PlatformSettingsMap }) {
 
   return (
     <form
+      id={MAIL_FORM_ID}
       onSubmit={(event) => {
         event.preventDefault()
         setError(null)
+        onPendingChange(true)
         mutation.mutate(buildPayload)
       }}
       className='space-y-6'
@@ -107,10 +121,26 @@ function MailSettingsForm({ settings }: { settings: PlatformSettingsMap }) {
         onClearSmtpPassChange={setClearSmtpPass}
       />
 
-      <div className='flex justify-end'>
-        <Button type='submit' disabled={mutation.isPending}>
-          <Save className='size-4' />
-          {mutation.isPending ? '保存中…' : '保存邮件配置'}
+      <div className='token-well flex flex-wrap items-center justify-between gap-4 p-5'>
+        <div className='flex items-start gap-3.5'>
+          <div className='flex size-10 shrink-0 items-center justify-center rounded-xl border border-[var(--brand-border)] bg-[var(--brand-soft)] text-[var(--brand-primary)]'>
+            <MailCheck className='size-5' aria-hidden='true' />
+          </div>
+          <div className='space-y-1'>
+            <div className='text-[14px] font-semibold text-[var(--text-primary)]'>
+              邮件投递日志与失败重试
+            </div>
+            <p className='text-[12.5px] text-[var(--text-muted)]'>
+              账号激活、密码重置、组织邀请与余额告警的外发状态及失败重试记录已独立收纳于「观测与风控
+              / 邮件投递日志」。
+            </p>
+          </div>
+        </div>
+        <Button asChild variant='outline' size='sm'>
+          <Link to='/mail-jobs'>
+            <span>前往邮件投递日志</span>
+            <ArrowUpRight className='size-3.5' aria-hidden='true' />
+          </Link>
         </Button>
       </div>
     </form>
@@ -119,17 +149,34 @@ function MailSettingsForm({ settings }: { settings: PlatformSettingsMap }) {
 
 export function MailSettingsPage() {
   const settingsQuery = usePlatformSettingsQuery()
+  const [saving, setSaving] = useState(false)
 
   return (
     <PageLayout
       title='SMTP 邮件配置'
-      description='配置平台外发邮件服务器与发件人凭据，用于账号激活、密码重置、团队邀请、邮箱验证与余额告警邮件投递。'
+      description='配置平台外发邮件服务器与发件人凭据，用于账号激活、密码重置、组织邀请、邮箱验证与余额告警邮件投递。'
       actions={
-        <Button asChild size='sm' variant='outline'>
-          <Link to='/mail-jobs'>
-            <Send className='size-4' /> 查看投递日志
-          </Link>
-        </Button>
+        <div className='flex flex-col items-end gap-1'>
+          <div className='flex items-center gap-2'>
+            <Button asChild variant='outline'>
+              <Link to='/mail-jobs'>
+                <Send className='size-4' aria-hidden='true' />
+                <span>查看投递日志</span>
+              </Link>
+            </Button>
+            <Button
+              type='submit'
+              form={MAIL_FORM_ID}
+              disabled={!settingsQuery.data || saving}
+            >
+              <Save className='size-4' aria-hidden='true' />
+              <span>{saving ? '保存中…' : '保存邮件配置'}</span>
+            </Button>
+          </div>
+          <span className='text-[11.5px] text-[var(--text-muted)]'>
+            保存后自动刷新网关 Epoch
+          </span>
+        </div>
       }
     >
       <QueryContent query={settingsQuery}>
@@ -137,6 +184,7 @@ export function MailSettingsPage() {
           <MailSettingsForm
             key={JSON.stringify(settings)}
             settings={settings}
+            onPendingChange={setSaving}
           />
         )}
       </QueryContent>

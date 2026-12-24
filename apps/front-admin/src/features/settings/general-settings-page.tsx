@@ -36,6 +36,8 @@ import {
   useSavePlatformSettings,
 } from './settings-shared'
 
+const GENERAL_FORM_ID = 'settings-general-form'
+
 function readBonusMap(
   raw: unknown,
   codes: readonly string[],
@@ -55,9 +57,11 @@ function readBonusMap(
 function GeneralSettingsForm({
   settings,
   effectiveFx,
+  onPendingChange,
 }: {
   settings: PlatformSettingsMap
   effectiveFx?: EffectiveFxSummary
+  onPendingChange: (pending: boolean) => void
 }) {
   const { currencies, settlementCurrencies, registry } = useCurrencies()
   const extraSettlementCurrencies = useMemo(
@@ -124,8 +128,14 @@ function GeneralSettingsForm({
   const mutation = useSavePlatformSettings({
     successMessage: '基础币种与注册赠金设置已保存',
     invalidateFx: true,
-    onSuccess: () => setError(null),
-    onError: setError,
+    onSuccess: () => {
+      setError(null)
+      onPendingChange(false)
+    },
+    onError: (msg) => {
+      setError(msg)
+      onPendingChange(false)
+    },
   })
 
   function buildPayload(): UpdatePlatformSettingsInput {
@@ -200,11 +210,17 @@ function GeneralSettingsForm({
     }
   }
 
+  const refPercentText = Number.isFinite(Number(referralRateBps))
+    ? formatBpsPercent(Number(referralRateBps))
+    : '—'
+
   return (
     <form
+      id={GENERAL_FORM_ID}
       onSubmit={(event) => {
         event.preventDefault()
         setError(null)
+        onPendingChange(true)
         mutation.mutate(buildPayload)
       }}
       className='space-y-6'
@@ -215,15 +231,17 @@ function GeneralSettingsForm({
         </Alert>
       )}
 
+      <EffectiveFxInfoStrip effectiveFx={resolvedEffectiveFx} />
+
       <SectionCard
         title='多币种与报表基准'
-        description='配置新用户默认结算币种、经营概览统一报表基准币种与积分换算比例；全部法币与积分汇率统一由「币种与汇率」版本表生效。'
+        description='配置新开户默认结算币种、全平台财务报表统一折算基准及积分锚定比率。'
       >
-        <div className='grid gap-4 sm:grid-cols-3'>
+        <div className='grid grid-cols-1 items-start gap-x-6 gap-y-5 md:grid-cols-2'>
           <div className='grid gap-1.5'>
             <Label htmlFor='st-cur'>默认结算币种</Label>
             <Select value={defaultCurrency} onValueChange={setDefaultCurrency}>
-              <SelectTrigger id='st-cur'>
+              <SelectTrigger id='st-cur' className='w-full'>
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
@@ -234,6 +252,9 @@ function GeneralSettingsForm({
                 ))}
               </SelectContent>
             </Select>
+            <p className='text-[12px] text-[var(--text-muted)]'>
+              新注册个人客户及未指定币种的组织客户默认采用此币种。
+            </p>
           </div>
           <div className='grid gap-1.5'>
             <Label htmlFor='st-reporting'>报表基准币种</Label>
@@ -241,7 +262,7 @@ function GeneralSettingsForm({
               value={reportingBaseCurrency}
               onValueChange={setReportingBaseCurrency}
             >
-              <SelectTrigger id='st-reporting'>
+              <SelectTrigger id='st-reporting' className='w-full'>
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
@@ -252,101 +273,163 @@ function GeneralSettingsForm({
                 ))}
               </SelectContent>
             </Select>
+            <p className='text-[12px] text-[var(--text-muted)]'>
+              用于经营概览、资金守恒核账及全平台汇总视图折算。
+            </p>
           </div>
-          <div className='grid gap-1.5'>
+          <div className='grid gap-1.5 md:col-span-2 md:max-w-md'>
             <Label htmlFor='st-pts'>每 1 USD 对应积分数</Label>
-            <Input
-              id='st-pts'
-              type='number'
-              value={pointsPerUsd}
-              onChange={(event) => setPointsPerUsd(event.target.value)}
-            />
+            <div className='relative'>
+              <Input
+                id='st-pts'
+                type='number'
+                value={pointsPerUsd}
+                onChange={(event) => setPointsPerUsd(event.target.value)}
+                className='font-mono-tabular pe-18 font-semibold'
+              />
+              <span className='font-mono-tabular pointer-events-none absolute inset-e-3 top-1/2 -translate-y-1/2 text-[11.5px] font-semibold text-[var(--text-muted)]'>
+                POINTS
+              </span>
+            </div>
+            <p className='text-[12px] text-[var(--text-muted)]'>
+              修改并保存将自动发布新汇率版本，历史账单与发票保持原快照。
+            </p>
           </div>
         </div>
-        <EffectiveFxInfoStrip effectiveFx={resolvedEffectiveFx} />
       </SectionCard>
 
       <SectionCard
         title='多币种注册赠金与返佣'
-        description='按客户结算币种配置新注册自动赠金以及推广返佣比例。'
+        description='按客户结算币种自动发放一次性体验赠金，并配置推广返佣比例。'
       >
-        <div className='grid gap-4 sm:grid-cols-2 lg:grid-cols-3'>
+        <div className='grid grid-cols-1 items-start gap-x-6 gap-y-5 md:grid-cols-2'>
           <div className='grid gap-1.5'>
             <Label htmlFor='st-bonus-cny'>新注册赠金（CNY ¥）</Label>
-            <Input
-              id='st-bonus-cny'
-              value={signupBonusCny}
-              onChange={(event) => setSignupBonusCny(event.target.value)}
-            />
+            <div className='relative'>
+              <span className='font-mono-tabular pointer-events-none absolute inset-s-3 top-1/2 -translate-y-1/2 text-[13px] font-semibold text-[var(--text-muted)]'>
+                ¥
+              </span>
+              <Input
+                id='st-bonus-cny'
+                value={signupBonusCny}
+                onChange={(event) => setSignupBonusCny(event.target.value)}
+                className='font-mono-tabular ps-7 pe-14 font-semibold'
+              />
+              <span className='font-mono-tabular pointer-events-none absolute inset-e-3 top-1/2 -translate-y-1/2 text-[11.5px] font-semibold text-[var(--text-muted)]'>
+                CNY
+              </span>
+            </div>
           </div>
+
           <div className='grid gap-1.5'>
             <Label htmlFor='st-bonus-usd'>新注册赠金（USD $）</Label>
-            <Input
-              id='st-bonus-usd'
-              value={signupBonusUsd}
-              onChange={(event) => setSignupBonusUsd(event.target.value)}
-            />
+            <div className='relative'>
+              <span className='font-mono-tabular pointer-events-none absolute inset-s-3 top-1/2 -translate-y-1/2 text-[13px] font-semibold text-[var(--text-muted)]'>
+                $
+              </span>
+              <Input
+                id='st-bonus-usd'
+                value={signupBonusUsd}
+                onChange={(event) => setSignupBonusUsd(event.target.value)}
+                className='font-mono-tabular ps-7 pe-14 font-semibold'
+              />
+              <span className='font-mono-tabular pointer-events-none absolute inset-e-3 top-1/2 -translate-y-1/2 text-[11.5px] font-semibold text-[var(--text-muted)]'>
+                USD
+              </span>
+            </div>
           </div>
+
           <div className='grid gap-1.5'>
             <Label htmlFor='st-bonus-pts'>新注册赠金（POINTS pts）</Label>
-            <Input
-              id='st-bonus-pts'
-              value={signupBonusPoints}
-              onChange={(event) => setSignupBonusPoints(event.target.value)}
-            />
+            <div className='relative'>
+              <Input
+                id='st-bonus-pts'
+                value={signupBonusPoints}
+                onChange={(event) => setSignupBonusPoints(event.target.value)}
+                className='font-mono-tabular pe-14 font-semibold'
+              />
+              <span className='font-mono-tabular pointer-events-none absolute inset-e-3 top-1/2 -translate-y-1/2 text-[11.5px] font-semibold text-[var(--text-muted)]'>
+                pts
+              </span>
+            </div>
           </div>
+
           {extraSettlementCurrencies.map((cur) => (
             <div key={cur.code} className='grid gap-1.5'>
               <Label htmlFor={`st-bonus-${cur.code}`}>
                 新注册赠金（{cur.code} {cur.symbol}）
               </Label>
-              <Input
-                id={`st-bonus-${cur.code}`}
-                value={extraBonuses[cur.code] ?? '0'}
-                onChange={(event) =>
-                  setExtraBonuses((prev) => ({
-                    ...prev,
-                    [cur.code]: event.target.value,
-                  }))
-                }
-              />
+              <div className='relative'>
+                <Input
+                  id={`st-bonus-${cur.code}`}
+                  value={extraBonuses[cur.code] ?? '0'}
+                  onChange={(event) =>
+                    setExtraBonuses((prev) => ({
+                      ...prev,
+                      [cur.code]: event.target.value,
+                    }))
+                  }
+                  className='font-mono-tabular pe-16 font-semibold'
+                />
+                <span className='font-mono-tabular pointer-events-none absolute inset-e-3 top-1/2 -translate-y-1/2 text-[11.5px] font-semibold text-[var(--text-muted)]'>
+                  {cur.code}
+                </span>
+              </div>
             </div>
           ))}
+
           <div className='grid gap-1.5'>
-            <Label htmlFor='st-ref-bps'>
-              推广返佣比例（基点，当前{' '}
-              {Number.isFinite(Number(referralRateBps))
-                ? formatBpsPercent(Number(referralRateBps))
-                : '—'}
-              ）
-            </Label>
-            <Input
-              id='st-ref-bps'
-              type='number'
-              value={referralRateBps}
-              onChange={(event) => setReferralRateBps(event.target.value)}
-            />
+            <div className='flex items-center justify-between gap-2'>
+              <Label htmlFor='st-ref-bps'>推广返佣比例（基点）</Label>
+              <span className='font-mono-tabular text-[12px] font-semibold text-[var(--brand-text)]'>
+                {refPercentText}
+              </span>
+            </div>
+            <div className='relative'>
+              <Input
+                id='st-ref-bps'
+                type='number'
+                value={referralRateBps}
+                onChange={(event) => setReferralRateBps(event.target.value)}
+                className='font-mono-tabular pe-14 font-semibold'
+              />
+              <span className='font-mono-tabular pointer-events-none absolute inset-e-3 top-1/2 -translate-y-1/2 text-[11.5px] font-semibold text-[var(--text-muted)]'>
+                bps
+              </span>
+            </div>
+            <p className='text-[12px] text-[var(--text-muted)]'>
+              500 bps = 5.00%，受邀客户完成触发事件后实时计入推广人钱包。
+            </p>
           </div>
         </div>
       </SectionCard>
-
-      <div className='flex justify-end'>
-        <Button type='submit' disabled={mutation.isPending}>
-          <Save className='size-4' />
-          {mutation.isPending ? '保存中…' : '保存基础设置'}
-        </Button>
-      </div>
     </form>
   )
 }
 
 export function GeneralSettingsPage() {
   const settingsQuery = usePlatformSettingsQuery()
+  const [saving, setSaving] = useState(false)
 
   return (
     <PageLayout
       title='基础与赠金设置'
       description='管理平台默认结算币种、报表基准币种、积分换算比例、注册赠金与推广返佣配置。'
+      actions={
+        <div className='flex flex-col items-end gap-1'>
+          <Button
+            type='submit'
+            form={GENERAL_FORM_ID}
+            disabled={!settingsQuery.data || saving}
+          >
+            <Save className='size-4' aria-hidden='true' />
+            <span>{saving ? '保存中…' : '保存基础设置'}</span>
+          </Button>
+          <span className='text-[11.5px] text-[var(--text-muted)]'>
+            保存后自动刷新网关 Epoch
+          </span>
+        </div>
+      }
     >
       <QueryContent query={settingsQuery}>
         {({ settings, effective_fx }) => (
@@ -354,6 +437,7 @@ export function GeneralSettingsPage() {
             key={JSON.stringify({ settings, effective_fx })}
             settings={settings}
             effectiveFx={effective_fx}
+            onPendingChange={setSaving}
           />
         )}
       </QueryContent>

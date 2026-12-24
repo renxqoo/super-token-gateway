@@ -9,6 +9,8 @@ type ApiErrorInfo = {
 
 const codeMessages: Record<string, string> = {
   invalid_credentials: '邮箱或密码错误',
+  invalid_current_password: '当前密码不正确',
+  validation_error: '提交参数校验未通过',
   email_already_registered: '该邮箱已注册',
   invalid_referral_code: '邀请码无效',
   account_disabled: '账号已被停用',
@@ -105,10 +107,28 @@ export function describeError(error: unknown): ApiErrorInfo {
   const code = body?.code ?? null
   const fallback =
     status === null ? '无法连接到服务器' : `请求失败（HTTP ${status}）`
+  let message = (code && codeMessages[code]) || body?.message || fallback
+  if (
+    code === 'invalid_credentials' &&
+    body?.message?.toLowerCase().includes('current password')
+  ) {
+    message = codeMessages.invalid_current_password!
+  } else if (code === 'validation_error' && body?.message) {
+    const raw = body.message.trim()
+    if (/must match pattern|invalid format|invalid string/i.test(raw)) {
+      message = '提交参数格式不符合要求，请核对后重试'
+    } else if (/to date must be on or after from date/i.test(raw)) {
+      message = '结束日期不能早于开始日期'
+    } else if (/[\u4e00-\u9fff]/.test(raw)) {
+      message = raw
+    } else {
+      message = '提交参数校验未通过，请检查输入格式'
+    }
+  }
   return {
     status,
     code,
-    message: (code && codeMessages[code]) || body?.message || fallback,
+    message,
     outcomeUnknown: status === null || status >= 500,
   }
 }

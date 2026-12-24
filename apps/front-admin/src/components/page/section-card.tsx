@@ -14,6 +14,7 @@ type SectionCardProps = {
   description?: string
   actions?: ReactNode
   className?: string
+  contentClassName?: string
   children: ReactNode
 }
 
@@ -22,16 +23,19 @@ export function SectionCard({
   description,
   actions,
   className,
+  contentClassName,
   children,
 }: SectionCardProps) {
   return (
     <Card className={cn(className)}>
-      <CardHeader>
+      <CardHeader className='border-b border-[var(--border-subtle)] pb-4'>
         <CardTitle>{title}</CardTitle>
         {description && <CardDescription>{description}</CardDescription>}
         {actions && <CardAction>{actions}</CardAction>}
       </CardHeader>
-      <CardContent className='space-y-4'>{children}</CardContent>
+      <CardContent className={cn('space-y-4', contentClassName)}>
+        {children}
+      </CardContent>
     </Card>
   )
 }

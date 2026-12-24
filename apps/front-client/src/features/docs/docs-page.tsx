@@ -1,12 +1,24 @@
+import { useMemo, useState } from 'react'
+import { useQuery } from '@tanstack/react-query'
+import { marketplaceApi } from '@/api'
 import { generateSdkTabs, type SdkTab } from '@/lib/sdk-snippets'
+import { useWorkspace } from '@/hooks/use-workspace'
 import { Badge } from '@/components/ui/badge'
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select'
 import { DetailList } from '@/components/display/detail-list'
 import { SdkExamples } from '@/components/display/sdk-examples'
 import { PageLayout } from '@/components/page/page-layout'
 import { SectionCard } from '@/components/page/section-card'
 
-function buildMetadataAndAsyncTabs(baseUrl: string): SdkTab[] {
+function buildMetadataAndAsyncTabs(baseUrl: string, modelId: string): SdkTab[] {
   const base = baseUrl.replace(/\/+$/, '')
+  const encodedModel = encodeURIComponent(modelId)
   return [
     {
       id: 'v1-key',
@@ -29,7 +41,7 @@ function buildMetadataAndAsyncTabs(baseUrl: string): SdkTab[] {
     {
       id: 'v1-model-endpoints',
       label: 'GET /v1/models/:id/endpoints',
-      code: `curl -sS "${base}/v1/models/openai%2Fgpt-4o/endpoints" \\
+      code: `curl -sS "${base}/v1/models/${encodedModel}/endpoints" \\
   -H "Authorization: Bearer $STG_API_KEY"`,
     },
     {
@@ -51,21 +63,88 @@ curl -sS -X POST "${base}/v1/videos/$TASK_ID/cancel" \\
 }
 
 export function DocsPage() {
+  const workspace = useWorkspace()
   const baseUrl =
     import.meta.env.VITE_GATEWAY_PUBLIC_URL ?? 'http://127.0.0.1:8080'
-  const tabs = generateSdkTabs(baseUrl, 'gpt-4o', [
-    'chat',
-    'responses',
-    'messages',
-    'gemini',
-    'embeddings',
-  ])
-  const metadataTabs = buildMetadataAndAsyncTabs(baseUrl)
+  const [selectedModelId, setSelectedModelId] = useState<string | null>(null)
+
+  const modelsQuery = useQuery({
+    queryKey: ['client-models', workspace.currency],
+    queryFn: () => marketplaceApi.listModels({ currency: workspace.currency }),
+    enabled: !workspace.loading,
+  })
+
+  const availableModels = useMemo(
+    () => (modelsQuery.data?.items ?? []).filter((item) => item.enabled),
+    [modelsQuery.data]
+  )
+
+  const defaultModelId = useMemo(() => {
+    const firstPriced = availableModels.find(
+      (item) => item.pricing && item.pricing.rate_cards.length > 0
+    )
+    return firstPriced?.public_id ?? availableModels[0]?.public_id ?? 'gpt-4o'
+  }, [availableModels])
+
+  const activeModelId = useMemo(() => {
+    if (
+      selectedModelId &&
+      availableModels.some((item) => item.public_id === selectedModelId)
+    ) {
+      return selectedModelId
+    }
+    return defaultModelId
+  }, [selectedModelId, availableModels, defaultModelId])
+
+  const tabs = useMemo(
+    () =>
+      generateSdkTabs(baseUrl, activeModelId, [
+        'chat',
+        'responses',
+        'messages',
+        'gemini',
+        'embeddings',
+      ]),
+    [baseUrl, activeModelId]
+  )
+  const metadataTabs = useMemo(
+    () => buildMetadataAndAsyncTabs(baseUrl, activeModelId),
+    [baseUrl, activeModelId]
+  )
+
+  const keyScopeLabel = workspace.isPersonal ? '个人' : '组织'
+  const accountScopeLabel = workspace.isPersonal ? '个人账户' : '组织'
 
   return (
     <PageLayout
       title='API 接入文档'
-      description='使用组织 API Key 调用统一多协议推理网关，查看标准端点、元数据查询、异步任务轮询与多语言 SDK 示例。'
+      description={`使用${keyScopeLabel} API Key 调用统一多协议推理网关，查看标准端点、元数据查询、异步任务轮询与多语言 SDK 示例。`}
+      actions={
+        availableModels.length > 0 ? (
+          <div className='flex items-center gap-2'>
+            <span className='text-xs font-medium text-[var(--text-muted)]'>
+              示例模型
+            </span>
+            <Select value={activeModelId} onValueChange={setSelectedModelId}>
+              <SelectTrigger
+                aria-label='选择示例模型'
+                className='w-60 font-mono text-xs'
+              >
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {availableModels.map((item) => (
+                  <SelectItem key={item.id} value={item.public_id}>
+                    {item.display_name && item.display_name !== item.public_id
+                      ? `${item.display_name} (${item.public_id})`
+                      : item.public_id}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
+        ) : undefined
+      }
     >
       <SectionCard title='接入端点与认证方式'>
         <DetailList
@@ -114,7 +193,10 @@ export function DocsPage() {
         />
       </SectionCard>
 
-      <SectionCard title='多语言 SDK 快速上手'>
+      <SectionCard
+        title='多语言 SDK 快速上手'
+        description={`以下示例均已自动填充当前示例模型 ${activeModelId}，切换上方模型可实时更新全部代码片段。`}
+      >
         <SdkExamples tabs={tabs} />
       </SectionCard>
 
@@ -134,7 +216,7 @@ export function DocsPage() {
                 ),
               },
               {
-                label: '组织余额与赠金',
+                label: `${accountScopeLabel}余额与赠金`,
                 value: (
                   <code className='font-mono'>
                     GET {baseUrl}/v1/credits —
@@ -177,27 +259,28 @@ export function DocsPage() {
 
       <SectionCard
         title='智能路由与扩展能力'
-        description='无需修改业务代码，仅通过模型后缀、请求参数或组织路由偏好即可启用按价/按吞吐路由与故障回退。'
+        description={`无需修改业务代码，仅通过模型后缀、请求参数或${accountScopeLabel}路由偏好即可启用按价/按吞吐路由与故障回退。`}
       >
         <div className='grid gap-4 md:grid-cols-2'>
-          <div className='space-y-2 rounded-lg border p-4'>
+          <div className='space-y-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)] p-4'>
             <div className='flex items-center gap-2'>
-              <Badge>模型后缀</Badge>
+              <Badge variant='brand'>模型后缀</Badge>
               <code className='font-mono text-xs'>:floor / :nitro</code>
             </div>
-            <p className='text-sm text-muted-foreground'>
+            <p className='text-sm text-[var(--text-secondary)]'>
               使用 <code>model:floor</code> 按最低成本路由，使用{' '}
               <code>model:nitro</code> 优先选择输出吞吐最高的健康上游渠道。
             </p>
           </div>
-          <div className='space-y-2 rounded-lg border p-4'>
+          <div className='space-y-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)] p-4'>
             <div className='flex items-center gap-2'>
-              <Badge>动态多币种结算</Badge>
+              <Badge variant='brand'>动态多币种结算</Badge>
               <code className='font-mono text-xs'>CNY / USD / POINTS</code>
             </div>
-            <p className='text-sm text-muted-foreground'>
-              每个组织绑定独立结算币种（零流水前可切换），扣费按订阅额度 →
-              有效赠金 → 现金余额的优先级原子执行。
+            <p className='text-sm text-[var(--text-secondary)]'>
+              每个{accountScopeLabel}
+              绑定独立结算币种（零流水前可切换），扣费按订阅额度 → 有效赠金 →
+              现金余额的优先级原子执行。
             </p>
           </div>
         </div>

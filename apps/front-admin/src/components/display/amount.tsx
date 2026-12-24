@@ -44,8 +44,8 @@ export function Amount({
   return (
     <span
       className={cn(
-        'whitespace-nowrap tabular-nums',
-        negative && 'text-destructive',
+        'font-mono-tabular whitespace-nowrap',
+        negative && 'text-[var(--status-danger)]',
         className
       )}
     >

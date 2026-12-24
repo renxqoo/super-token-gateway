@@ -385,9 +385,16 @@ describe('front-client v6 core portal flows', () => {
     try {
       const { screen } = await renderApp('/playground')
       await userEvent.fill(
-        screen.getByLabelText('组织 API Key（必填）'),
+        screen.getByLabelText('个人 API Key（必填）'),
         'sk_live_test_key_123'
       )
+      expect(
+        screen.getByRole('combobox', { name: '选择在线模型' }).element()
+      ).toBeTruthy()
+      expect(
+        screen.getByRole('button', { name: '自定义模型 ID' }).element()
+      ).toBeTruthy()
+      expect(document.querySelector('#cpg-model-a')?.tagName).toBe('BUTTON')
       await userEvent.click(screen.getByLabelText('流式输出（SSE）'))
       await userEvent.click(screen.getByRole('button', { name: '发送请求' }))
 

@@ -27,17 +27,10 @@ import {
   parsePositiveRationalInput,
   splitTimeWindow,
 } from '@/lib/pricing'
+import { cn } from '@/lib/utils'
 import { useCurrencies } from '@/hooks/use-currencies'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import {
@@ -48,6 +41,7 @@ import {
   SelectValue,
 } from '@/components/ui/select'
 import { Switch } from '@/components/ui/switch'
+import { DetailSheet } from '@/components/display/detail-sheet'
 import {
   MODIFIER_ANY_VALUE,
   ModifierMatchScopeSection,
@@ -64,6 +58,8 @@ type ModifierMatchFieldsState = {
   matchChannelId: string
   matchCustomerGroup: string
 }
+
+const MODIFIER_FORM_ID = 'pricing-modifier-drawer-form'
 
 function isModifierRateCardCompatible(
   pv: PriceVersionView,
@@ -120,6 +116,9 @@ export function PricingModifierDialog({
   const queryClient = useQueryClient()
   const { currencies } = useCurrencies()
 
+  const [activePreset, setActivePreset] = useState<
+    'deepseek' | 'night' | 'batch' | null
+  >(null)
   const [name, setName] = useState(modifier?.name ?? '')
   const [layer, setLayer] = useState<ModifierLayer>(
     modifier?.layer ?? 'PRODUCT'
@@ -245,6 +244,7 @@ export function PricingModifierDialog({
   }
 
   function applyPreset(preset: 'deepseek' | 'night' | 'batch') {
+    setActivePreset(preset)
     setError(null)
     setWindowError(null)
     if (!isEdit) {
@@ -422,293 +422,310 @@ export function PricingModifierDialog({
   })
 
   return (
-    <Dialog open={open} onOpenChange={(next) => !next && onClose()}>
-      <DialogContent className='max-h-[92vh] overflow-y-auto sm:max-w-3xl'>
-        <DialogHeader>
-          <DialogTitle>
-            {isEdit ? `编辑调价规则：${modifier?.name}` : '新建峰谷与调价规则'}
-          </DialogTitle>
-          <DialogDescription>
-            支持峰谷时段自动跨午夜拆分、Batch
-            折扣、渠道/组织定向调价与指定低谷价卡切换。
-          </DialogDescription>
-        </DialogHeader>
+    <DetailSheet
+      open={open}
+      onClose={onClose}
+      size='md'
+      title={isEdit ? `编辑调价规则：${modifier?.name}` : '新建峰谷与调价规则'}
+      description='配置时段倍率、执行模式与叠加策略，实时计算精确有理数折扣。'
+      footer={
+        <>
+          <Button type='button' variant='outline' onClick={onClose}>
+            取消
+          </Button>
+          <Button
+            type='submit'
+            form={MODIFIER_FORM_ID}
+            disabled={mutation.isPending}
+          >
+            {mutation.isPending ? '保存中…' : '保存调价规则'}
+          </Button>
+        </>
+      }
+    >
+      <form
+        id={MODIFIER_FORM_ID}
+        onSubmit={(event) => {
+          event.preventDefault()
+          setError(null)
+          mutation.mutate()
+        }}
+        className='space-y-5'
+      >
+        {error && (
+          <Alert variant='destructive'>
+            <AlertDescription>{error}</AlertDescription>
+          </Alert>
+        )}
 
-        <form
-          onSubmit={(event) => {
-            event.preventDefault()
-            setError(null)
-            mutation.mutate()
-          }}
-          className='space-y-4'
-        >
-          {error && (
-            <Alert variant='destructive'>
-              <AlertDescription>{error}</AlertDescription>
-            </Alert>
-          )}
+        <div className='space-y-2'>
+          <p className='flex items-center gap-1.5 text-[12px] font-semibold text-[var(--text-secondary)]'>
+            <Sparkles className='size-3.5 text-[var(--brand-primary)]' />{' '}
+            快速预设模板
+          </p>
+          <div className='flex flex-wrap gap-2'>
+            {(
+              [
+                {
+                  id: 'deepseek',
+                  label: 'DeepSeek 闲时五折（北京时间 00:30–08:30）',
+                },
+                { id: 'night', label: '夜间八折（22:00–06:00）' },
+                { id: 'batch', label: 'Batch 批量五折' },
+              ] as const
+            ).map((preset) => (
+              <button
+                key={preset.id}
+                type='button'
+                onClick={() => applyPreset(preset.id)}
+                className={cn(
+                  'rounded-lg border px-3 py-1.5 text-[12px] whitespace-nowrap transition-colors',
+                  activePreset === preset.id
+                    ? 'border-[var(--brand-border)] bg-[var(--brand-soft)] font-semibold text-[var(--brand-on-soft)]'
+                    : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-surface-subtle)] hover:text-[var(--text-primary)]'
+                )}
+              >
+                {preset.label}
+              </button>
+            ))}
+          </div>
+        </div>
 
-          <div className='space-y-2 rounded-md border bg-muted/30 p-3'>
-            <p className='flex items-center gap-1.5 text-xs font-semibold'>
-              <Sparkles className='size-3.5 text-primary' /> 快捷预设模板
-            </p>
-            <div className='flex flex-wrap gap-2'>
-              <Button
-                type='button'
-                size='sm'
-                variant='outline'
-                onClick={() => applyPreset('deepseek')}
-              >
-                DeepSeek 闲时五折（北京时间 00:30–08:30）
-              </Button>
-              <Button
-                type='button'
-                size='sm'
-                variant='outline'
-                onClick={() => applyPreset('night')}
-              >
-                夜间八折（22:00–06:00）
-              </Button>
-              <Button
-                type='button'
-                size='sm'
-                variant='outline'
-                onClick={() => applyPreset('batch')}
-              >
-                Batch 批量五折
-              </Button>
-            </div>
+        <div className='grid gap-4 sm:grid-cols-2'>
+          <div className='grid gap-1.5 sm:col-span-2'>
+            <Label htmlFor='pm-name'>规则名称</Label>
+            <Input
+              id='pm-name'
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              placeholder='例如 DeepSeek 闲时五折'
+              required
+            />
           </div>
 
-          <div className='grid gap-3 sm:grid-cols-2 lg:grid-cols-4'>
-            <div className='grid gap-1.5 sm:col-span-2'>
-              <Label htmlFor='pm-name'>规则名称</Label>
-              <Input
-                id='pm-name'
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-                placeholder='例如 DeepSeek 闲时五折'
-                required
-              />
-            </div>
-            <div className='grid gap-1.5'>
-              <Label htmlFor='pm-layer'>规则层级</Label>
-              <Select
-                value={layer}
-                disabled={isEdit}
-                onValueChange={(v) => setLayer(v as ModifierLayer)}
-              >
-                <SelectTrigger id='pm-layer'>
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value='PRODUCT'>产品层 (PRODUCT)</SelectItem>
-                  <SelectItem value='COMMERCIAL'>
-                    商业层 (COMMERCIAL)
-                  </SelectItem>
-                </SelectContent>
-              </Select>
-            </div>
-            <div className='grid gap-1.5'>
-              <Label htmlFor='pm-priority'>优先级（越小越优先）</Label>
-              <Input
-                id='pm-priority'
-                type='number'
-                value={priority}
-                onChange={(e) => setPriority(e.target.value)}
-                required
-              />
-            </div>
+          <div className='grid min-w-0 gap-1.5'>
+            <Label htmlFor='pm-layer'>规则层级</Label>
+            <Select
+              value={layer}
+              disabled={isEdit}
+              onValueChange={(v) => setLayer(v as ModifierLayer)}
+            >
+              <SelectTrigger id='pm-layer' className='w-full min-w-0'>
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value='PRODUCT'>产品层 (PRODUCT)</SelectItem>
+                <SelectItem value='COMMERCIAL'>商业层 (COMMERCIAL)</SelectItem>
+              </SelectContent>
+            </Select>
           </div>
 
-          <div className='grid gap-3 sm:grid-cols-3'>
-            <div className='grid gap-1.5'>
-              <Label htmlFor='pm-kind'>调价方式</Label>
-              <Select
-                value={kind}
-                disabled={isEdit}
-                onValueChange={(v) => {
-                  const next = v as ModifierKind
-                  setKind(next)
-                  if (
-                    next === 'EXACT_RATE_CARD' &&
-                    stacking === 'BEST_FOR_CUSTOMER'
-                  ) {
-                    setStacking('EXCLUSIVE')
-                  }
-                }}
-              >
-                <SelectTrigger id='pm-kind'>
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value='MULTIPLIER'>
-                    折扣倍率 (MULTIPLIER)
-                  </SelectItem>
-                  <SelectItem value='EXACT_RATE_CARD'>
-                    切换指定价卡 (EXACT_RATE_CARD)
-                  </SelectItem>
-                </SelectContent>
-              </Select>
-            </div>
-            <div className='grid gap-1.5'>
-              <Label htmlFor='pm-stacking'>叠加策略</Label>
-              <Select
-                value={stacking}
-                onValueChange={(v) => setStacking(v as StackingPolicy)}
-              >
-                <SelectTrigger id='pm-stacking'>
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value='MULTIPLY'>累乘叠加 (MULTIPLY)</SelectItem>
-                  <SelectItem
-                    value='BEST_FOR_CUSTOMER'
-                    disabled={kind === 'EXACT_RATE_CARD'}
-                  >
-                    客户最优惠 (BEST_FOR_CUSTOMER)
-                  </SelectItem>
-                  <SelectItem value='EXCLUSIVE'>
-                    独占生效 (EXCLUSIVE)
-                  </SelectItem>
-                </SelectContent>
-              </Select>
-            </div>
-            <div className='flex items-end'>
-              <div className='flex w-full items-center justify-between rounded-md border px-3 py-2'>
-                <Label htmlFor='pm-enabled'>立即启用</Label>
-                <Switch
-                  id='pm-enabled'
-                  checked={enabled}
-                  onCheckedChange={setEnabled}
-                />
+          <div className='grid min-w-0 gap-1.5'>
+            <Label htmlFor='pm-priority'>优先级（越小越优先）</Label>
+            <Input
+              id='pm-priority'
+              type='number'
+              value={priority}
+              onChange={(e) => setPriority(e.target.value)}
+              className='font-mono-tabular'
+              required
+            />
+          </div>
+
+          <div className='grid min-w-0 gap-1.5'>
+            <Label htmlFor='pm-kind'>调价方式</Label>
+            <Select
+              value={kind}
+              disabled={isEdit}
+              onValueChange={(v) => {
+                const next = v as ModifierKind
+                setKind(next)
+                if (
+                  next === 'EXACT_RATE_CARD' &&
+                  stacking === 'BEST_FOR_CUSTOMER'
+                ) {
+                  setStacking('EXCLUSIVE')
+                }
+              }}
+            >
+              <SelectTrigger id='pm-kind' className='w-full min-w-0'>
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value='MULTIPLIER'>
+                  折扣倍率 (MULTIPLIER)
+                </SelectItem>
+                <SelectItem value='EXACT_RATE_CARD'>
+                  切换指定价卡 (EXACT_RATE_CARD)
+                </SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
+
+          <div className='grid min-w-0 gap-1.5'>
+            <Label htmlFor='pm-stacking'>叠加策略</Label>
+            <Select
+              value={stacking}
+              onValueChange={(v) => setStacking(v as StackingPolicy)}
+            >
+              <SelectTrigger id='pm-stacking' className='w-full min-w-0'>
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                <SelectItem value='MULTIPLY'>累乘叠加 (MULTIPLY)</SelectItem>
+                <SelectItem
+                  value='BEST_FOR_CUSTOMER'
+                  disabled={kind === 'EXACT_RATE_CARD'}
+                >
+                  客户最优惠 (BEST_FOR_CUSTOMER)
+                </SelectItem>
+                <SelectItem value='EXCLUSIVE'>独占生效 (EXCLUSIVE)</SelectItem>
+              </SelectContent>
+            </Select>
+          </div>
+
+          <div className='sm:col-span-2'>
+            {kind === 'MULTIPLIER' ? (
+              <div className='grid gap-1.5'>
+                <Label htmlFor='pm-mult'>
+                  倍率（支持小数如 0.5 / 0.8，或精确分数如 1/2 / 4/5）
+                </Label>
+                <div className='flex flex-wrap items-center gap-3'>
+                  <Input
+                    id='pm-mult'
+                    value={multiplierInput}
+                    onChange={(e) => setMultiplierInput(e.target.value)}
+                    placeholder='0.5'
+                    className='font-mono-tabular w-36 font-semibold'
+                    required
+                  />
+                  {multiplierPreview ? (
+                    <span className='font-mono-tabular rounded-lg border border-[var(--brand-border)] bg-[var(--brand-soft)] px-2.5 py-1.5 text-[12px] font-semibold whitespace-nowrap text-[var(--brand-on-soft)]'>
+                      精确分数 {multiplierPreview.r.numerator} /{' '}
+                      {multiplierPreview.r.denominator} ·{' '}
+                      {(
+                        (Number(multiplierPreview.r.numerator) /
+                          Number(multiplierPreview.r.denominator)) *
+                        100
+                      ).toFixed(1)}
+                      %
+                    </span>
+                  ) : (
+                    <span className='text-[12px] text-[var(--status-danger)]'>
+                      请输入大于 0 的小数或分数
+                    </span>
+                  )}
+                </div>
               </div>
-            </div>
+            ) : (
+              <div className='grid gap-1.5'>
+                <Label htmlFor='pm-rate-card'>
+                  目标价卡版本（rate_card_price_version_id）
+                </Label>
+                <Select
+                  value={selectedRateCardId}
+                  onValueChange={setRateCardId}
+                >
+                  <SelectTrigger id='pm-rate-card' className='w-full min-w-0'>
+                    <SelectValue placeholder='选择要切换的目标价卡' />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {filteredRateCards.map((pv) => {
+                      const model = models.find((m) => m.id === pv.model_id)
+                      return (
+                        <SelectItem key={pv.id} value={pv.id}>
+                          {model?.public_id ?? '*'} · {pv.operation} · {pv.side}{' '}
+                          · {pv.currency} · v{pv.version}
+                        </SelectItem>
+                      )
+                    })}
+                  </SelectContent>
+                </Select>
+                {filteredRateCards.length === 0 && (
+                  <p className='text-[12px] text-[var(--text-muted)]'>
+                    当前匹配范围暂无兼容价卡；指定模型或操作价卡需在下方匹配范围中选择对应模型与操作。
+                  </p>
+                )}
+              </div>
+            )}
           </div>
+        </div>
 
-          {kind === 'MULTIPLIER' ? (
-            <div className='grid gap-1.5'>
-              <Label htmlFor='pm-mult'>
-                倍率（支持小数如 0.5 / 0.8，或精确分数如 1/2 / 4/5）
-              </Label>
-              <Input
-                id='pm-mult'
-                value={multiplierInput}
-                onChange={(e) => setMultiplierInput(e.target.value)}
-                placeholder='0.5'
-                className='font-mono sm:w-64'
-                required
-              />
-              {multiplierPreview ? (
-                <p className='text-xs text-muted-foreground'>
-                  精确分数：{multiplierPreview.r.numerator} /{' '}
-                  {multiplierPreview.r.denominator}（折合{' '}
-                  {(
-                    (Number(multiplierPreview.r.numerator) /
-                      Number(multiplierPreview.r.denominator)) *
-                    100
-                  ).toFixed(1)}
-                  %）
-                </p>
-              ) : (
-                <p className='text-xs text-destructive'>
-                  请输入大于 0 的小数或分数
-                </p>
-              )}
-            </div>
-          ) : (
-            <div className='grid gap-1.5'>
-              <Label htmlFor='pm-rate-card'>
-                目标价卡版本（rate_card_price_version_id）
-              </Label>
-              <Select value={selectedRateCardId} onValueChange={setRateCardId}>
-                <SelectTrigger id='pm-rate-card'>
-                  <SelectValue placeholder='选择要切换的目标价卡' />
-                </SelectTrigger>
-                <SelectContent>
-                  {filteredRateCards.map((pv) => {
-                    const model = models.find((m) => m.id === pv.model_id)
-                    return (
-                      <SelectItem key={pv.id} value={pv.id}>
-                        {model?.public_id ?? '*'} · {pv.operation} · {pv.side} ·{' '}
-                        {pv.currency} · v{pv.version}
-                      </SelectItem>
-                    )
-                  })}
-                </SelectContent>
-              </Select>
-              {filteredRateCards.length === 0 && (
-                <p className='text-xs text-muted-foreground'>
-                  当前匹配范围暂无兼容价卡；指定模型或操作价卡需在下方匹配范围中选择对应模型与操作。
-                </p>
-              )}
-            </div>
-          )}
+        <ModifierTimeWindowSection
+          tz={tz}
+          startTime={startTime}
+          endTime={endTime}
+          selectedDays={selectedDays}
+          timeWindows={timeWindows}
+          pendingSplitPreview={pendingSplitPreview}
+          windowError={windowError}
+          onTzChange={setTz}
+          onStartTimeChange={setStartTime}
+          onEndTimeChange={setEndTime}
+          onToggleWeekday={(day) =>
+            setSelectedDays((prev) =>
+              prev.includes(day)
+                ? prev.filter((item) => item !== day)
+                : [...prev, day].sort((a, b) => a - b)
+            )
+          }
+          onAddTimeWindow={handleAddTimeWindow}
+          onRemoveTimeWindow={(idx) =>
+            setTimeWindows((prev) => prev.filter((_, i) => i !== idx))
+          }
+        />
 
-          <ModifierTimeWindowSection
-            tz={tz}
-            startTime={startTime}
-            endTime={endTime}
-            selectedDays={selectedDays}
-            timeWindows={timeWindows}
-            pendingSplitPreview={pendingSplitPreview}
-            windowError={windowError}
-            onTzChange={setTz}
-            onStartTimeChange={setStartTime}
-            onEndTimeChange={setEndTime}
-            onToggleWeekday={(day) =>
-              setSelectedDays((prev) =>
-                prev.includes(day)
-                  ? prev.filter((item) => item !== day)
-                  : [...prev, day].sort((a, b) => a - b)
-              )
-            }
-            onAddTimeWindow={handleAddTimeWindow}
-            onRemoveTimeWindow={(idx) =>
-              setTimeWindows((prev) => prev.filter((_, i) => i !== idx))
-            }
-          />
+        <ModifierMatchScopeSection
+          currencies={currencies}
+          models={models}
+          orgs={orgs}
+          channels={channels}
+          {...matchFields}
+          onChange={handleMatchFieldChange}
+        />
 
-          <ModifierMatchScopeSection
-            currencies={currencies}
-            models={models}
-            orgs={orgs}
-            channels={channels}
-            {...matchFields}
-            onChange={handleMatchFieldChange}
-          />
-
-          <div className='grid gap-3 sm:grid-cols-2'>
-            <div className='grid gap-1.5'>
-              <Label htmlFor='pm-eff-from'>生效开始时间（可选）</Label>
-              <Input
-                id='pm-eff-from'
-                type='datetime-local'
-                value={effectiveFrom}
-                onChange={(e) => setEffectiveFrom(e.target.value)}
-              />
-            </div>
-            <div className='grid gap-1.5'>
-              <Label htmlFor='pm-eff-to'>生效结束时间（可选）</Label>
-              <Input
-                id='pm-eff-to'
-                type='datetime-local'
-                value={effectiveTo}
-                onChange={(e) => setEffectiveTo(e.target.value)}
-              />
-            </div>
+        <div className='grid gap-4 sm:grid-cols-2'>
+          <div className='grid gap-1.5'>
+            <Label htmlFor='pm-eff-from'>生效开始时间（可选）</Label>
+            <Input
+              id='pm-eff-from'
+              type='datetime-local'
+              value={effectiveFrom}
+              onChange={(e) => setEffectiveFrom(e.target.value)}
+              className='font-mono-tabular'
+            />
           </div>
+          <div className='grid gap-1.5'>
+            <Label htmlFor='pm-eff-to'>生效结束时间（可选）</Label>
+            <Input
+              id='pm-eff-to'
+              type='datetime-local'
+              value={effectiveTo}
+              onChange={(e) => setEffectiveTo(e.target.value)}
+              className='font-mono-tabular'
+            />
+          </div>
+        </div>
 
-          <DialogFooter>
-            <Button type='button' variant='outline' onClick={onClose}>
-              取消
-            </Button>
-            <Button type='submit' disabled={mutation.isPending}>
-              {mutation.isPending ? '保存中…' : '保存调价规则'}
-            </Button>
-          </DialogFooter>
-        </form>
-      </DialogContent>
-    </Dialog>
+        <div className='flex items-center justify-between gap-4 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)] px-3.5 py-3'>
+          <div>
+            <Label
+              htmlFor='pm-enabled'
+              className='text-[13px] font-semibold text-[var(--text-primary)]'
+            >
+              立即启用
+            </Label>
+            <p className='mt-0.5 text-[12px] text-[var(--text-muted)]'>
+              保存后立即参与符合匹配条件的新请求计费
+            </p>
+          </div>
+          <Switch
+            id='pm-enabled'
+            checked={enabled}
+            onCheckedChange={setEnabled}
+          />
+        </div>
+      </form>
+    </DetailSheet>
   )
 }

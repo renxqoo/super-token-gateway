@@ -115,6 +115,15 @@ export type SummaryRateItem = {
   numericValue: number | null
 }
 
+export type ModelPricingSummary = {
+  items: SummaryRateItem[]
+  primarySortPrice: number
+  displayCurrency: string
+  fxApplied: boolean
+  isFormula: boolean
+  unitLabel?: string
+}
+
 function findFirstCardDimensionRate(
   cards: readonly PublicRateCardView[],
   dimension: Dimension,
@@ -130,16 +139,31 @@ function findFirstCardDimensionRate(
   return null
 }
 
-export function getSummaryRateItems(
-  model: MarketplaceModel,
+function formatFormulaRateDisplay(
+  raw: string | undefined,
+  currency: string,
+  unitLabel: string,
+  currencies?: CurrencyCatalog
+): { value: string; numericValue: number | null } | null {
+  if (!raw) return null
+  const trimmed = raw.trim()
+  if (!trimmed) return null
+  const numeric = parseRatePerMillionNumber(trimmed)
+  if (numeric !== null) {
+    const value =
+      unitLabel === '1M'
+        ? formatPerMillionRate(trimmed, currency, currencies)
+        : formatPerUnitRate(trimmed, currency, unitLabel, currencies)
+    return { value, numericValue: numeric }
+  }
+  return { value: trimmed, numericValue: null }
+}
+
+export function summarizeModelPricing(
+  model: Pick<MarketplaceModel, 'pricing'>,
   orgCurrency: SettlementCurrency,
   currencies?: CurrencyCatalog
-): {
-  items: SummaryRateItem[]
-  primarySortPrice: number
-  displayCurrency: string
-  fxApplied: boolean
-} {
+): ModelPricingSummary {
   const pricing = model.pricing
   if (!pricing) {
     return {
@@ -147,12 +171,87 @@ export function getSummaryRateItems(
       primarySortPrice: Number.POSITIVE_INFINITY,
       displayCurrency: orgCurrency,
       fxApplied: false,
+      isFormula: false,
     }
   }
   const cr = pricing.customer_rates
   const displayCurrency =
     cr?.currency ?? pricing.display_currency ?? orgCurrency
   const fxApplied = Boolean(cr?.fx_applied)
+  const sortedCards = sortRateCards(pricing.rate_cards, orgCurrency)
+  const matchingCurrencyFormulaCard = sortedCards.find(
+    (card) =>
+      card.currency === displayCurrency && Boolean(card.pricing_spec.formula)
+  )
+  const fallbackFormulaCard =
+    cr?.pricing_mode === 'FORMULA'
+      ? sortedCards.find((card) => Boolean(card.pricing_spec.formula))
+      : undefined
+  const formulaCard = matchingCurrencyFormulaCard ?? fallbackFormulaCard
+  const isFormula =
+    cr?.pricing_mode === 'FORMULA' ||
+    (cr?.pricing_mode !== 'STANDARD' && Boolean(matchingCurrencyFormulaCard))
+
+  if (isFormula) {
+    const formulaSpec = formulaCard?.pricing_spec.formula
+    const rawUnitLabel =
+      cr?.unit_label ?? formulaSpec?.display_summary?.unit_label
+    const effectiveUnit = rawUnitLabel?.trim() || '1M'
+    const items: SummaryRateItem[] = []
+    const inputFormatted = formatFormulaRateDisplay(
+      cr?.input ?? formulaSpec?.display_summary?.prompt,
+      displayCurrency,
+      effectiveUnit,
+      currencies
+    )
+    const outputFormatted = formatFormulaRateDisplay(
+      cr?.output ?? formulaSpec?.display_summary?.completion,
+      displayCurrency,
+      effectiveUnit,
+      currencies
+    )
+    if (inputFormatted) {
+      items.push({
+        key: 'input',
+        label: '输入价格',
+        value: inputFormatted.value,
+        numericValue: inputFormatted.numericValue,
+      })
+    }
+    if (outputFormatted) {
+      items.push({
+        key: 'output',
+        label: '输出价格',
+        value: outputFormatted.value,
+        numericValue: outputFormatted.numericValue,
+      })
+    }
+    if (items.length === 0) {
+      items.push({
+        key: 'formula',
+        label: '公式计价',
+        value:
+          formulaSpec?.mode === 'cost_plus'
+            ? '按成本加成实时计费'
+            : '按公式实时计费',
+        numericValue: null,
+      })
+    }
+    const primarySortPrice =
+      items.find((item) => item.key === 'input')?.numericValue ??
+      items.find((item) => item.numericValue !== null)?.numericValue ??
+      Number.POSITIVE_INFINITY
+
+    return {
+      items,
+      primarySortPrice,
+      displayCurrency,
+      fxApplied,
+      isFormula: true,
+      ...(rawUnitLabel ? { unitLabel: rawUnitLabel } : {}),
+    }
+  }
+
   const items: SummaryRateItem[] = []
   const seen = new Set<string>()
 
@@ -234,8 +333,11 @@ export function getSummaryRateItems(
     primarySortPrice,
     displayCurrency,
     fxApplied,
+    isFormula: false,
   }
 }
+
+export const getSummaryRateItems = summarizeModelPricing
 
 export function buildDisplayFallbackCard(
   pricing: MarketplaceModelPricing | null,

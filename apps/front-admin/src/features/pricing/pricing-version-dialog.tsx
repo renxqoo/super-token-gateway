@@ -16,11 +16,13 @@ import {
   parseNegativeMarginDetails,
   type NegativeMarginDetails,
 } from '@/lib/pricing'
+import { cn } from '@/lib/utils'
 import {
   useCurrencies,
   usePlatformDefaultCurrency,
 } from '@/hooks/use-currencies'
 import { Alert, AlertDescription } from '@/components/ui/alert'
+import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import {
   Dialog,
@@ -70,6 +72,12 @@ import {
   PricingVersionTextFields,
   type CliffRow,
 } from './pricing-version-text-fields'
+
+const MODE_HINTS: Record<PricingEditorMode, string> = {
+  simple: '可视化录入线性费率、阶梯跳档与多模态属性矩阵',
+  cost_plus: '自动锚定基准上游成本并按精确倍率与保底价加成',
+  formula: '支持条件分支、自定义指标抽取、显式预扣与异步校准',
+}
 
 export function PricingVersionDialog({
   open,
@@ -246,6 +254,26 @@ export function PricingVersionDialog({
     }
   }
 
+  function convertCurrentSimpleToFormula(): FormulaFormState {
+    return convertSimpleValuesToFormula({
+      operation,
+      textFields,
+      extraRates,
+      cliffEnabled,
+      cliffRows,
+      imageBillingMode,
+      imageBaseRate,
+      imageInputTokenRate,
+      imageOutputTokenRate,
+      imageMatrix,
+      mediaDim,
+      mediaBaseRate,
+      quantizerMinUnits,
+      quantizerStep,
+      mediaMatrix,
+    })
+  }
+
   const mutation = useMutation({
     mutationFn: (allowNegativeMargin: boolean) =>
       pricingApi.createPriceVersion(
@@ -299,11 +327,21 @@ export function PricingVersionDialog({
 
   return (
     <Dialog open={open} onOpenChange={(next) => !next && onClose()}>
-      <DialogContent className='flex max-h-[90vh] flex-col gap-0 overflow-hidden p-0 sm:max-w-4xl'>
-        <DialogHeader className='shrink-0 border-b px-6 py-4'>
-          <DialogTitle>
-            {initialVersion ? '基于现有版本新建价卡' : '新建标准价目版本'}
-          </DialogTitle>
+      <DialogContent className='flex max-h-[92vh] flex-col gap-0 overflow-hidden rounded-2xl p-0 sm:max-w-[1140px]'>
+        <DialogHeader className='shrink-0 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-7 py-4'>
+          <div className='flex flex-wrap items-center gap-3'>
+            <DialogTitle className='pe-0 text-[16px]'>
+              {initialVersion
+                ? '基于现有版本新建价卡 · V11 精确有理数引擎'
+                : '新建标准价目版本 · V11 精确有理数引擎'}
+            </DialogTitle>
+            <Badge
+              variant='brand'
+              className='font-mono-tabular text-[11.5px] font-semibold'
+            >
+              BigInt Exact Rational
+            </Badge>
+          </div>
           <DialogDescription>
             支持简单定价、成本加成与精确有理数公式三种模式，支持小数或分数（如
             1/3）及保存前护栏沙箱试算。
@@ -318,7 +356,7 @@ export function PricingVersionDialog({
           }}
           className='flex min-h-0 flex-1 flex-col overflow-hidden'
         >
-          <div className='min-w-0 flex-1 space-y-4 overflow-y-auto px-6 py-4'>
+          <div className='min-w-0 flex-1 space-y-5 overflow-y-auto px-7 py-5'>
             {negativeMargin && (
               <PricingNegativeMarginAlert
                 details={negativeMargin}
@@ -375,9 +413,9 @@ export function PricingVersionDialog({
               }}
             />
 
-            <div className='flex flex-wrap items-center justify-between gap-2 rounded-md border bg-muted/30 p-2'>
+            <div className='flex flex-wrap items-center justify-between gap-3'>
               <div
-                className='flex flex-wrap gap-1'
+                className='inline-flex rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)] p-1'
                 role='tablist'
                 aria-label='定价录入模式'
               >
@@ -389,21 +427,19 @@ export function PricingVersionDialog({
                   ] as const
                 ).map((tab) => {
                   const disabled = tab.id === 'cost_plus' && side === 'SUPPLIER'
+                  const active = editorMode === tab.id
                   return (
-                    <Button
+                    <button
                       key={tab.id}
                       type='button'
                       role='tab'
-                      aria-selected={editorMode === tab.id}
+                      aria-selected={active}
                       disabled={disabled}
                       title={
                         disabled
                           ? '成本加成依赖上游基准成本，仅适用于客户售价侧'
                           : undefined
                       }
-                      size='sm'
-                      variant={editorMode === tab.id ? 'default' : 'ghost'}
-                      className='h-8 px-3 text-xs'
                       onClick={() => {
                         if (
                           tab.id === 'formula' &&
@@ -422,71 +458,47 @@ export function PricingVersionDialog({
                             mediaMatrix,
                           })
                         ) {
-                          setFormulaState(
-                            convertSimpleValuesToFormula({
-                              operation,
-                              textFields,
-                              extraRates,
-                              cliffEnabled,
-                              cliffRows,
-                              imageBillingMode,
-                              imageBaseRate,
-                              imageInputTokenRate,
-                              imageOutputTokenRate,
-                              imageMatrix,
-                              mediaDim,
-                              mediaBaseRate,
-                              quantizerMinUnits,
-                              quantizerStep,
-                              mediaMatrix,
-                            })
-                          )
+                          setFormulaState(convertCurrentSimpleToFormula())
                         }
                         setEditorMode(tab.id)
                         clearMarginWarning()
                         setError(null)
                       }}
+                      className={cn(
+                        'rounded-lg px-4 py-1.5 text-[13px] whitespace-nowrap transition-colors disabled:pointer-events-none disabled:opacity-45',
+                        active
+                          ? 'bg-[var(--brand-primary)] font-semibold text-[var(--text-on-brand)] shadow-xs'
+                          : 'font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                      )}
                     >
                       {tab.label}
-                    </Button>
+                    </button>
                   )
                 })}
               </div>
-              {editorMode === 'simple' && (
-                <Button
-                  type='button'
-                  size='sm'
-                  variant='outline'
-                  className='h-8 gap-1.5 text-xs'
-                  onClick={() => {
-                    setFormulaState(
-                      convertSimpleValuesToFormula({
-                        operation,
-                        textFields,
-                        extraRates,
-                        cliffEnabled,
-                        cliffRows,
-                        imageBillingMode,
-                        imageBaseRate,
-                        imageInputTokenRate,
-                        imageOutputTokenRate,
-                        imageMatrix,
-                        mediaDim,
-                        mediaBaseRate,
-                        quantizerMinUnits,
-                        quantizerStep,
-                        mediaMatrix,
-                      })
-                    )
-                    setFormulaTouched(true)
-                    setEditorMode('formula')
-                    clearMarginWarning()
-                    setError(null)
-                  }}
-                >
-                  <Code2 className='size-3.5' /> 转为公式
-                </Button>
-              )}
+
+              <div className='flex items-center gap-3'>
+                <span className='hidden text-[12px] text-[var(--text-muted)] md:inline'>
+                  {MODE_HINTS[editorMode]}
+                </span>
+                {editorMode === 'simple' && (
+                  <Button
+                    type='button'
+                    size='sm'
+                    variant='outline'
+                    className='h-8 gap-1.5 text-[12px]'
+                    onClick={() => {
+                      setFormulaState(convertCurrentSimpleToFormula())
+                      setFormulaTouched(true)
+                      setEditorMode('formula')
+                      clearMarginWarning()
+                      setError(null)
+                    }}
+                  >
+                    <Code2 className='size-3.5' /> 转为公式
+                  </Button>
+                )}
+              </div>
             </div>
 
             {editorMode === 'simple' && modality === 'text' && (
@@ -705,18 +717,6 @@ export function PricingVersionDialog({
                 }}
               />
             )}
-
-            <div className='grid gap-1.5 sm:w-1/2'>
-              <Label htmlFor='pv-eff-from'>
-                生效时间（可选，留空立即生效）
-              </Label>
-              <Input
-                id='pv-eff-from'
-                type='datetime-local'
-                value={effectiveFrom}
-                onChange={(e) => setEffectiveFrom(e.target.value)}
-              />
-            </div>
           </div>
 
           {editorMode === 'simple' &&
@@ -743,24 +743,41 @@ export function PricingVersionDialog({
               />
             )}
 
-          <DialogFooter className='shrink-0 border-t bg-background px-6 py-3'>
-            <Button type='button' variant='outline' onClick={onClose}>
-              取消
-            </Button>
-            <Button
-              type='submit'
-              variant={negativeMargin ? 'destructive' : 'default'}
-              disabled={
-                mutation.isPending ||
-                (Boolean(negativeMargin) && !confirmNegativeMargin)
-              }
-            >
-              {mutation.isPending
-                ? '保存中…'
-                : negativeMargin
-                  ? '确认负毛利并强制发布'
-                  : '发布价目版本'}
-            </Button>
+          <DialogFooter className='shrink-0 border-t border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)] px-7 py-3.5 sm:items-center sm:justify-between'>
+            <div className='flex flex-wrap items-center gap-2.5'>
+              <Label
+                htmlFor='pv-eff-from'
+                className='text-[12px] font-medium whitespace-nowrap text-[var(--text-secondary)]'
+              >
+                生效时间（留空立即生效）
+              </Label>
+              <Input
+                id='pv-eff-from'
+                type='datetime-local'
+                value={effectiveFrom}
+                onChange={(e) => setEffectiveFrom(e.target.value)}
+                className='font-mono-tabular h-9 w-56 bg-[var(--bg-surface)] text-[12px]'
+              />
+            </div>
+            <div className='flex items-center justify-end gap-2.5'>
+              <Button type='button' variant='outline' onClick={onClose}>
+                取消
+              </Button>
+              <Button
+                type='submit'
+                variant={negativeMargin ? 'destructive' : 'default'}
+                disabled={
+                  mutation.isPending ||
+                  (Boolean(negativeMargin) && !confirmNegativeMargin)
+                }
+              >
+                {mutation.isPending
+                  ? '保存中…'
+                  : negativeMargin
+                    ? '确认负毛利并强制发布'
+                    : '发布价目版本'}
+              </Button>
+            </div>
           </DialogFooter>
         </form>
       </DialogContent>

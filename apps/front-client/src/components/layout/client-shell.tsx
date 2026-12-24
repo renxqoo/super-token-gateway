@@ -11,6 +11,7 @@ import {
   Shield,
   Wallet,
 } from 'lucide-react'
+import { Logo } from '@/assets/logo'
 import { useAuthStore } from '@/stores/auth-store'
 import { useWorkspaceStore } from '@/stores/workspace-store'
 import { currencyBadgeLabel } from '@/lib/money'
@@ -73,35 +74,30 @@ function SidebarBody({
     .filter((group) => group.items.length > 0)
 
   return (
-    <div className='flex h-full flex-col gap-4 p-4'>
+    <div className='flex h-full flex-col gap-4 bg-[var(--bg-sidebar)] p-4'>
       <Link
         to='/'
         onClick={onNavigate}
         className='flex items-center gap-2.5 px-1 font-semibold tracking-tight'
       >
-        <div className='flex size-8 items-center justify-center rounded-lg bg-primary text-sm font-bold text-primary-foreground'>
-          ST
-        </div>
+        <Logo />
         <div className='min-w-0'>
-          <div className='truncate text-sm font-semibold'>
+          <div className='truncate text-[14px] font-bold tracking-tight text-[var(--text-primary)]'>
             Super Token Gateway
           </div>
-          <div className='text-[11px] font-normal text-muted-foreground'>
-            Developer Portal
+          <div className='text-[11px] font-normal text-[var(--text-muted)]'>
+            开发者门户
           </div>
         </div>
       </Link>
 
-      <div className='space-y-2 rounded-lg border bg-muted/30 p-2.5'>
+      <div className='space-y-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2.5 shadow-xs'>
         <div className='flex items-center justify-between gap-2'>
-          <span className='text-[11px] font-medium text-muted-foreground'>
+          <span className='text-[11px] font-medium text-[var(--text-muted)]'>
             当前计费账户
           </span>
           {workspace.org && (
-            <Badge
-              variant='secondary'
-              className='h-4 px-1.5 font-mono text-[10px]'
-            >
+            <Badge variant='brand' className='h-4 px-1.5 font-mono text-[10px]'>
               {workspace.org.settlement_currency}
             </Badge>
           )}
@@ -143,7 +139,7 @@ function SidebarBody({
             </SelectContent>
           </Select>
         ) : (
-          <div className='text-xs text-muted-foreground'>加载工作空间…</div>
+          <div className='text-xs text-[var(--text-muted)]'>加载工作空间…</div>
         )}
         {workspace.onboardingMode !== 'ADMIN_ONLY' &&
           workspace.isPersonal &&
@@ -151,7 +147,7 @@ function SidebarBody({
             <Button
               type='button'
               size='sm'
-              variant='outline'
+              variant='soft'
               className='h-7 w-full justify-start gap-1.5 text-xs'
               onClick={() => {
                 onNavigate?.()
@@ -169,7 +165,7 @@ function SidebarBody({
       <nav className='flex-1 space-y-5 overflow-y-auto'>
         {visibleNavGroups.map((group) => (
           <div key={group.title} className='space-y-1'>
-            <div className='px-2 text-[11px] font-medium tracking-wide text-muted-foreground uppercase'>
+            <div className='px-2.5 text-[11px] font-semibold tracking-wide text-[var(--text-muted)] uppercase'>
               {group.title}
             </div>
             {group.items.map((item) => {
@@ -182,12 +178,13 @@ function SidebarBody({
                 <Link
                   key={item.url}
                   to={item.url}
+                  data-active={active}
                   onClick={onNavigate}
                   className={cn(
-                    'flex items-center gap-2.5 rounded-md px-2.5 py-2 text-sm transition-colors',
+                    'nav-item-rail flex items-center gap-2.5 rounded-lg px-2.5 py-2 text-[13.5px] transition-colors',
                     active
-                      ? 'bg-primary font-medium text-primary-foreground'
-                      : 'text-muted-foreground hover:bg-muted hover:text-foreground'
+                      ? 'bg-[var(--bg-sidebar-active)] font-semibold text-[var(--text-sidebar-active)]'
+                      : 'text-[var(--text-secondary)] hover:bg-[var(--bg-surface-muted)] hover:text-[var(--text-primary)]'
                   )}
                 >
                   <Icon className='size-4 shrink-0' />
@@ -257,8 +254,8 @@ export function ClientShell() {
     .filter((group) => group.items.length > 0)
 
   return (
-    <div className='flex min-h-svh w-full bg-background'>
-      <aside className='hidden w-64 shrink-0 border-r bg-card/50 lg:block'>
+    <div className='flex min-h-svh w-full bg-[var(--bg-canvas)] text-[var(--text-primary)]'>
+      <aside className='hidden w-[var(--sidebar-width-token)] shrink-0 border-r border-[var(--border-subtle)] bg-[var(--bg-sidebar)] lg:block'>
         <div className='sticky top-0 h-svh'>
           <SidebarBody onCreateOrg={() => setCreatingOrg(true)} />
         </div>
@@ -275,7 +272,7 @@ export function ClientShell() {
       </Sheet>
 
       <div className='flex min-w-0 flex-1 flex-col'>
-        <header className='sticky top-0 z-20 flex h-14 items-center justify-between gap-3 border-b bg-background/95 px-4 backdrop-blur lg:px-6'>
+        <header className='sticky top-0 z-20 flex h-14 items-center justify-between gap-3 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)]/90 px-4 backdrop-blur-md lg:px-6'>
           <div className='flex items-center gap-2'>
             <Button
               variant='ghost'
@@ -289,12 +286,12 @@ export function ClientShell() {
             <Button
               variant='outline'
               size='sm'
-              className='hidden gap-2 text-muted-foreground sm:inline-flex'
+              className='hidden gap-2 text-[var(--text-muted)] sm:inline-flex'
               onClick={() => setCmdOpen(true)}
             >
               <Command className='size-3.5' />
               <span>快速跳转</span>
-              <kbd className='rounded bg-muted px-1.5 py-0.5 text-[10px]'>
+              <kbd className='rounded bg-[var(--bg-surface-muted)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-secondary)]'>
                 ⌘K
               </kbd>
             </Button>
@@ -304,16 +301,18 @@ export function ClientShell() {
             {workspace.isTeamMember ? (
               <Link
                 to='/organization'
-                className='inline-flex items-center gap-1.5 rounded-full border bg-muted/40 px-3 py-1 text-xs font-medium transition-colors hover:bg-muted'
+                className='inline-flex items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)] px-3 py-1 text-xs font-medium text-[var(--text-primary)] transition-colors hover:bg-[var(--bg-surface-muted)]'
               >
-                <Wallet className='size-3.5 text-primary' />
+                <Wallet className='size-3.5 text-[var(--brand-primary)]' />
                 {memberAlloc ? (
                   <>
-                    <span>组织配额剩余</span>
+                    <span className='text-[var(--text-secondary)]'>
+                      组织配额剩余
+                    </span>
                     <Amount
                       atoms={memberAlloc.remaining_atoms}
                       currency={memberAlloc.currency}
-                      className='font-mono'
+                      className='font-mono-tabular font-semibold'
                     />
                   </>
                 ) : (
@@ -328,16 +327,24 @@ export function ClientShell() {
                   className={cn(
                     'inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-medium transition-colors',
                     wallet.frozen_debt
-                      ? 'border-destructive/50 bg-destructive/10 text-destructive hover:bg-destructive/15'
-                      : 'bg-muted/40 hover:bg-muted'
+                      ? 'border-[var(--status-danger-border)] bg-[var(--status-danger-bg)] text-[var(--status-danger)] hover:opacity-90'
+                      : 'border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)] text-[var(--text-primary)] hover:bg-[var(--bg-surface-muted)]'
                   )}
                 >
                   {wallet.frozen_debt ? (
                     <AlertTriangle className='size-3.5 shrink-0' />
                   ) : (
-                    <Wallet className='size-3.5 text-primary' />
+                    <Wallet className='size-3.5 text-[var(--brand-primary)]' />
                   )}
-                  <span>{wallet.frozen_debt ? '欠款冻结' : '可用余额'}</span>
+                  <span
+                    className={
+                      wallet.frozen_debt
+                        ? undefined
+                        : 'text-[var(--text-secondary)]'
+                    }
+                  >
+                    {wallet.frozen_debt ? '欠款冻结' : '可用余额'}
+                  </span>
                   <Amount
                     atoms={
                       wallet.frozen_debt
@@ -345,7 +352,7 @@ export function ClientShell() {
                         : wallet.available_atoms
                     }
                     currency={wallet.currency}
-                    className='font-mono'
+                    className='font-mono-tabular font-semibold'
                   />
                 </Link>
               )
@@ -367,7 +374,7 @@ export function ClientShell() {
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
                 <Button variant='ghost' size='sm' className='gap-2'>
-                  <span className='flex size-6 items-center justify-center rounded-full bg-primary/15 text-xs font-semibold text-primary'>
+                  <span className='flex size-6 items-center justify-center rounded-full bg-[var(--brand-soft)] text-xs font-semibold text-[var(--brand-on-soft)]'>
                     {(session?.user.name || 'U').slice(0, 1).toUpperCase()}
                   </span>
                   <span className='hidden max-w-28 truncate sm:inline'>
@@ -377,10 +384,10 @@ export function ClientShell() {
               </DropdownMenuTrigger>
               <DropdownMenuContent align='end' className='w-56'>
                 <DropdownMenuLabel>
-                  <div className='truncate font-medium'>
+                  <div className='truncate font-medium text-[var(--text-primary)]'>
                     {session?.user.name}
                   </div>
-                  <div className='truncate text-xs font-normal text-muted-foreground'>
+                  <div className='truncate text-xs font-normal text-[var(--text-muted)]'>
                     {session?.user.email}
                   </div>
                 </DropdownMenuLabel>

@@ -24,12 +24,14 @@ export function DetailSheet({
 }: DetailSheetProps) {
   return (
     <Sheet open={open} onOpenChange={(next) => !next && onClose()}>
-      <SheetContent className='w-full overflow-y-auto sm:max-w-2xl'>
+      <SheetContent className='w-full p-0 sm:max-w-[640px]'>
         <SheetHeader>
           <SheetTitle>{title}</SheetTitle>
           <SheetDescription>{description ?? '查看完整记录'}</SheetDescription>
         </SheetHeader>
-        <div className='space-y-6 px-4 pb-6'>{children}</div>
+        <div className='flex-1 space-y-5 overflow-y-auto overscroll-contain px-6 py-5'>
+          {children}
+        </div>
       </SheetContent>
     </Sheet>
   )

@@ -62,7 +62,7 @@ export function DataGrid<Row>({
       )}
       <div
         className={cn(
-          'overflow-hidden rounded-md border transition-opacity',
+          'overflow-hidden rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] transition-opacity',
           stale && 'opacity-60'
         )}
         aria-busy={loading || stale}
@@ -116,7 +116,7 @@ export function DataGrid<Row>({
               <TableRow>
                 <TableCell
                   colSpan={visibleColumns.length}
-                  className='h-24 text-center text-muted-foreground'
+                  className='h-24 text-center text-[var(--text-muted)]'
                 >
                   {emptyText}
                 </TableCell>

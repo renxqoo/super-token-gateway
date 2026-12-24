@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { billingApi, opsApi } from '@/api'
+import { Copy, Info, RefreshCw } from 'lucide-react'
 import { toast } from 'sonner'
 import { type AdminOrg } from '@/api/ops'
 import { describeError } from '@/lib/api-error'
@@ -16,6 +17,7 @@ import { createIdempotencyKey } from '@/lib/validation'
 import { useCurrencies } from '@/hooks/use-currencies'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
+import { Checkbox } from '@/components/ui/checkbox'
 import {
   Dialog,
   DialogContent,
@@ -34,6 +36,70 @@ import {
   SelectValue,
 } from '@/components/ui/select'
 import { Switch } from '@/components/ui/switch'
+import { Textarea } from '@/components/ui/textarea'
+import { Amount } from '@/components/display/amount'
+
+function resolveCurrencyPrefix(
+  currency: string,
+  currencies: readonly { code: string; symbol: string }[]
+): string | null {
+  const symbol = currencies.find((c) => c.code === currency)?.symbol
+  if (!symbol || symbol.length > 2 || /^[A-Za-z]+$/.test(symbol)) return null
+  return symbol
+}
+
+function IdempotencyField({
+  id,
+  value,
+  onChange,
+  onRegenerate,
+}: {
+  id: string
+  value: string
+  onChange: (value: string) => void
+  onRegenerate: () => void
+}) {
+  return (
+    <div className='grid gap-1.5'>
+      <div className='flex items-center justify-between gap-2'>
+        <Label htmlFor={id}>幂等键 (Idempotency-Key)</Label>
+        <button
+          type='button'
+          onClick={onRegenerate}
+          className='inline-flex items-center gap-1 text-[12px] font-medium text-[var(--brand-text)] hover:underline'
+        >
+          <RefreshCw className='size-3' aria-hidden='true' />
+          <span>重新生成</span>
+        </button>
+      </div>
+      <div className='flex min-w-0 items-center gap-2'>
+        <Input
+          id={id}
+          value={value}
+          onChange={(event) => onChange(event.target.value)}
+          className='font-mono-tabular min-w-0 flex-1 bg-[var(--bg-surface-subtle)] text-[12px] text-[var(--text-secondary)]'
+          spellCheck={false}
+          required
+        />
+        <Button
+          type='button'
+          size='sm'
+          variant='outline'
+          aria-label='复制幂等键'
+          onClick={() => {
+            void navigator.clipboard
+              .writeText(value)
+              .then(() => toast.success('幂等键已复制'))
+              .catch(() => toast.error('复制失败'))
+          }}
+        >
+          <Copy className='size-3.5' aria-hidden='true' />
+          <span>复制</span>
+        </Button>
+      </div>
+    </div>
+  )
+}
 
 export function EditOrgDialog({
   org,
@@ -106,21 +172,27 @@ export function EditOrgDialog({
       })
     },
     onSuccess: () => {
-      toast.success('组织配置已更新')
+      toast.success(
+        org.kind === 'PERSONAL' ? '个人账户配置已更新' : '组织配置已更新'
+      )
       void queryClient.invalidateQueries({ queryKey: ['admin-orgs'] })
       onClose()
     },
     onError: (err) => setError(describeError(err).message),
   })
 
+  const entityLabel = org.kind === 'PERSONAL' ? '个人账户' : '组织'
+
   return (
     <Dialog open onOpenChange={(next) => !next && onClose()}>
-      <DialogContent className='sm:max-w-lg'>
+      <DialogContent className='sm:max-w-[560px]'>
         <DialogHeader>
-          <DialogTitle>编辑组织：{org.name}</DialogTitle>
+          <DialogTitle>
+            编辑{entityLabel}：{org.name}
+          </DialogTitle>
           <DialogDescription>
-            零流水组织支持切换结算币种；已产生账务流水的组织将锁定结算币种（返回
-            409 currency_locked）。
+            零流水{entityLabel}支持切换结算币种；已产生账务流水的{entityLabel}
+            将锁定结算币种（返回 409 currency_locked）。
           </DialogDescription>
         </DialogHeader>
         <form
@@ -138,7 +210,9 @@ export function EditOrgDialog({
           )}
           <div className='grid gap-4 sm:grid-cols-2'>
             <div className='grid gap-1.5'>
-              <Label htmlFor='eo-name'>组织名称</Label>
+              <Label htmlFor='eo-name'>
+                {org.kind === 'PERSONAL' ? '账户名称' : '组织名称'}
+              </Label>
               <Input
                 id='eo-name'
                 value={name}
@@ -152,7 +226,7 @@ export function EditOrgDialog({
                 value={settlementCurrency}
                 onValueChange={setSettlementCurrency}
               >
-                <SelectTrigger id='eo-currency'>
+                <SelectTrigger id='eo-currency' className='w-full'>
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
@@ -175,6 +249,7 @@ export function EditOrgDialog({
                 id='eo-min'
                 value={minBalance}
                 onChange={(event) => setMinBalance(event.target.value)}
+                className='font-mono-tabular'
                 required
               />
             </div>
@@ -185,6 +260,7 @@ export function EditOrgDialog({
                 type='number'
                 value={maxConcurrency}
                 onChange={(event) => setMaxConcurrency(event.target.value)}
+                className='font-mono-tabular'
                 required
               />
             </div>
@@ -197,12 +273,17 @@ export function EditOrgDialog({
               id='eo-group'
               value={customerGroupId}
               onChange={(event) => setCustomerGroupId(event.target.value)}
-              placeholder='例如 vip-enterprise（留空表示不分组）'
-              className='font-mono text-xs'
+              placeholder='例如 vip-org（留空表示不分组）'
+              className='font-mono-tabular'
             />
           </div>
-          <div className='flex items-center justify-between rounded-md border px-3 py-2'>
-            <Label htmlFor='eo-disabled'>停用组织</Label>
+          <div className='token-well flex items-center justify-between px-3.5 py-2.5'>
+            <div className='space-y-0.5'>
+              <Label htmlFor='eo-disabled'>停用{entityLabel}</Label>
+              <p className='text-[12px] text-[var(--text-muted)]'>
+                停用后该{entityLabel}名下全部 API Key 推理请求将被拒绝。
+              </p>
+            </div>
             <Switch
               id='eo-disabled'
               checked={disabled}
@@ -231,13 +312,44 @@ export function WalletAdjustDialog({
   onClose: () => void
 }) {
   const queryClient = useQueryClient()
-  const { registry } = useCurrencies()
+  const { currencies, registry } = useCurrencies()
   const [delta, setDelta] = useState('')
   const [reason, setReason] = useState('')
   const [idempotencyKey, setIdempotencyKey] = useState(() =>
     createIdempotencyKey('wallet_adjust')
   )
+  const [confirmed, setConfirmed] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const currencyPrefix = resolveCurrencyPrefix(
+    org.settlement_currency,
+    currencies
+  )
+
+  const projectedAtoms = useMemo(() => {
+    if (
+      !delta.trim() ||
+      !isValidCurrencyAmount(delta, org.settlement_currency, {
+        allowNegative: true,
+        registry,
+      })
+    ) {
+      return null
+    }
+    try {
+      const deltaAtoms = BigInt(
+        decimalToAtoms(delta, org.settlement_currency, {
+          allowNegative: true,
+          registry,
+        })
+      )
+      return (BigInt(org.cash_atoms) + deltaAtoms).toString()
+    } catch {
+      return null
+    }
+  }, [delta, org.cash_atoms, org.settlement_currency, registry])
+
+  const projectedNegative =
+    projectedAtoms !== null && BigInt(projectedAtoms) < 0n
 
   const mutation = useMutation({
     mutationFn: () => {
@@ -272,12 +384,20 @@ export function WalletAdjustDialog({
 
   return (
     <Dialog open onOpenChange={(next) => !next && onClose()}>
-      <DialogContent className='sm:max-w-lg'>
+      <DialogContent className='sm:max-w-[540px]'>
         <DialogHeader>
-          <DialogTitle>钱包现金调账（Adjust）</DialogTitle>
-          <DialogDescription>
-            组织：{org.name} · 结算币种：{org.settlement_currency}
-            （正数增加现金，负数扣减现金）
+          <DialogTitle>钱包现金调账 · {org.name}</DialogTitle>
+          <DialogDescription className='font-mono-tabular flex flex-wrap items-center gap-1.5'>
+            <span>{org.slug}</span>
+            <span>·</span>
+            <span>当前现金余额</span>
+            <Amount
+              atoms={org.cash_atoms}
+              currency={org.settlement_currency}
+              registry={registry}
+              className='font-semibold text-[var(--text-primary)]'
+            />
+            <span>({org.settlement_currency})</span>
           </DialogDescription>
         </DialogHeader>
         <form
@@ -294,43 +414,99 @@ export function WalletAdjustDialog({
             </Alert>
           )}
           <div className='grid gap-1.5'>
-            <Label htmlFor='wa-delta'>
-              现金变动额（{currencyUnitLabel(org.settlement_currency, registry)}
-              ，支持负值）
-            </Label>
-            <Input
-              id='wa-delta'
-              value={delta}
-              onChange={(event) => setDelta(event.target.value)}
-              placeholder='例如 50.00 或 -10.50'
-              required
-            />
+            <div className='flex flex-wrap items-center justify-between gap-2'>
+              <Label htmlFor='wa-delta'>
+                现金变动额（
+                {currencyUnitLabel(org.settlement_currency, registry)}
+                ，支持负值）
+              </Label>
+              {projectedAtoms !== null && (
+                <span
+                  className={
+                    projectedNegative
+                      ? 'font-mono-tabular text-[12px] font-medium text-[var(--status-danger)]'
+                      : 'font-mono-tabular text-[12px] font-medium text-[var(--status-success)]'
+                  }
+                >
+                  调账后预计：
+                  <Amount
+                    atoms={projectedAtoms}
+                    currency={org.settlement_currency}
+                    registry={registry}
+                  />
+                </span>
+              )}
+            </div>
+            <div className='relative'>
+              {currencyPrefix && (
+                <span className='font-mono-tabular pointer-events-none absolute inset-s-3 top-1/2 -translate-y-1/2 text-[13px] font-semibold text-[var(--text-muted)]'>
+                  {currencyPrefix}
+                </span>
+              )}
+              <Input
+                id='wa-delta'
+                value={delta}
+                onChange={(event) => setDelta(event.target.value)}
+                placeholder='例如 +50.00 或 -10.50'
+                className={
+                  currencyPrefix
+                    ? 'font-mono-tabular h-10 ps-8 pe-16 text-[14px] font-semibold'
+                    : 'font-mono-tabular h-10 pe-16 text-[14px] font-semibold'
+                }
+                spellCheck={false}
+                required
+              />
+              <span className='font-mono-tabular pointer-events-none absolute inset-e-3 top-1/2 -translate-y-1/2 text-[11.5px] font-semibold text-[var(--text-muted)]'>
+                {org.settlement_currency}
+              </span>
+            </div>
+            <p className='text-[12px] text-[var(--text-muted)]'>
+              正数为对公入账 / 补款，负数为人工扣减 / 冲正。
+            </p>
           </div>
           <div className='grid gap-1.5'>
             <Label htmlFor='wa-reason'>调账原因</Label>
-            <Input
+            <Textarea
               id='wa-reason'
+              rows={2}
               value={reason}
               onChange={(event) => setReason(event.target.value)}
               placeholder='线下对公转账入账 / 异常费用冲正'
+              className='resize-none'
               required
             />
           </div>
-          <div className='grid gap-1.5'>
-            <Label htmlFor='wa-idem'>幂等键</Label>
-            <Input
-              id='wa-idem'
-              value={idempotencyKey}
-              onChange={(event) => setIdempotencyKey(event.target.value)}
-              className='font-mono text-xs'
-              required
-            />
+          <IdempotencyField
+            id='wa-idem'
+            value={idempotencyKey}
+            onChange={setIdempotencyKey}
+            onRegenerate={() =>
+              setIdempotencyKey(createIdempotencyKey('wallet_adjust'))
+            }
+          />
+          <div className='flex items-start gap-2.5 rounded-lg border border-[var(--status-info-border)] bg-[var(--status-info-bg)] px-3.5 py-2.5 text-[12px] text-[var(--status-info)]'>
+            <Info className='mt-0.5 size-4 shrink-0' aria-hidden='true' />
+            <span>
+              提交后将写入不可篡改账本流水与管理员审计日志，并实时计入 I1–I6
+              资金守恒核账。
+            </span>
           </div>
+          <label
+            htmlFor='wa-confirm'
+            className='flex cursor-pointer items-center gap-2.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)] px-3.5 py-2.5 text-[12px] text-[var(--text-primary)] select-none'
+          >
+            <Checkbox
+              id='wa-confirm'
+              checked={confirmed}
+              onCheckedChange={(checked) => setConfirmed(checked === true)}
+            />
+            <span>确认向 {org.name} 写入不可撤销的现金账本调账流水。</span>
+          </label>
           <DialogFooter>
             <Button type='button' variant='outline' onClick={onClose}>
               取消
             </Button>
-            <Button type='submit' disabled={mutation.isPending}>
+            <Button type='submit' disabled={!confirmed || mutation.isPending}>
               {mutation.isPending ? '提交中…' : '确认调账'}
             </Button>
           </DialogFooter>
@@ -348,7 +524,7 @@ export function WalletGrantDialog({
   onClose: () => void
 }) {
   const queryClient = useQueryClient()
-  const { registry } = useCurrencies()
+  const { currencies, registry } = useCurrencies()
   const [amount, setAmount] = useState('')
   const [expiresAt, setExpiresAt] = useState('')
   const [reason, setReason] = useState('')
@@ -356,6 +532,10 @@ export function WalletGrantDialog({
     createIdempotencyKey('wallet_grant')
   )
   const [error, setError] = useState<string | null>(null)
+  const currencyPrefix = resolveCurrencyPrefix(
+    org.settlement_currency,
+    currencies
+  )
 
   const mutation = useMutation({
     mutationFn: () => {
@@ -386,12 +566,15 @@ export function WalletGrantDialog({
 
   return (
     <Dialog open onOpenChange={(next) => !next && onClose()}>
-      <DialogContent className='sm:max-w-lg'>
+      <DialogContent className='sm:max-w-[540px]'>
         <DialogHeader>
-          <DialogTitle>发放管理员赠金（Grant）</DialogTitle>
-          <DialogDescription>
-            组织：{org.name} · 结算币种：{org.settlement_currency}
-            （赠金优先消耗，支持设置有效期）
+          <DialogTitle>发放赠金 · {org.name}</DialogTitle>
+          <DialogDescription className='font-mono-tabular flex flex-wrap items-center gap-1.5'>
+            <span>{org.slug}</span>
+            <span>·</span>
+            <span>结算币种 {org.settlement_currency}</span>
+            <span>·</span>
+            <span>赠金优先消耗，支持设置有效期</span>
           </DialogDescription>
         </DialogHeader>
         <form
@@ -413,13 +596,29 @@ export function WalletGrantDialog({
                 赠金额度（{currencyUnitLabel(org.settlement_currency, registry)}
                 ）
               </Label>
-              <Input
-                id='wg-amount'
-                value={amount}
-                onChange={(event) => setAmount(event.target.value)}
-                placeholder='例如 100'
-                required
-              />
+              <div className='relative'>
+                {currencyPrefix && (
+                  <span className='font-mono-tabular pointer-events-none absolute inset-s-3 top-1/2 -translate-y-1/2 text-[13px] font-semibold text-[var(--text-muted)]'>
+                    {currencyPrefix}
+                  </span>
+                )}
+                <Input
+                  id='wg-amount'
+                  value={amount}
+                  onChange={(event) => setAmount(event.target.value)}
+                  placeholder='例如 100'
+                  className={
+                    currencyPrefix
+                      ? 'font-mono-tabular h-10 ps-8 pe-16 text-[14px] font-semibold'
+                      : 'font-mono-tabular h-10 pe-16 text-[14px] font-semibold'
+                  }
+                  spellCheck={false}
+                  required
+                />
+                <span className='font-mono-tabular pointer-events-none absolute inset-e-3 top-1/2 -translate-y-1/2 text-[11.5px] font-semibold text-[var(--text-muted)]'>
+                  {org.settlement_currency}
+                </span>
+              </div>
             </div>
             <div className='grid gap-1.5'>
               <Label htmlFor='wg-exp'>到期时间（可选）</Label>
@@ -428,28 +627,37 @@ export function WalletGrantDialog({
                 type='datetime-local'
                 value={expiresAt}
                 onChange={(event) => setExpiresAt(event.target.value)}
+                className='font-mono-tabular h-10'
               />
             </div>
           </div>
           <div className='grid gap-1.5'>
             <Label htmlFor='wg-reason'>发放原因</Label>
-            <Input
+            <Textarea
               id='wg-reason'
+              rows={2}
               value={reason}
               onChange={(event) => setReason(event.target.value)}
               placeholder='大客户试点额度 / 活动赠金'
+              className='resize-none'
               required
             />
           </div>
-          <div className='grid gap-1.5'>
-            <Label htmlFor='wg-idem'>幂等键</Label>
-            <Input
-              id='wg-idem'
-              value={idempotencyKey}
-              onChange={(event) => setIdempotencyKey(event.target.value)}
-              className='font-mono text-xs'
-              required
-            />
+          <IdempotencyField
+            id='wg-idem'
+            value={idempotencyKey}
+            onChange={setIdempotencyKey}
+            onRegenerate={() =>
+              setIdempotencyKey(createIdempotencyKey('wallet_grant'))
+            }
+          />
+          <div className='flex items-start gap-2.5 rounded-lg border border-[var(--status-info-border)] bg-[var(--status-info-bg)] px-3.5 py-2.5 text-[12px] text-[var(--status-info)]'>
+            <Info className='mt-0.5 size-4 shrink-0' aria-hidden='true' />
+            <span>
+              赠金将以独立批次写入钱包并优先扣减，可在
+              {org.kind === 'PERSONAL' ? '账户概览' : '组织概览'}
+              中随时撤销未使用余量。
+            </span>
           </div>
           <DialogFooter>
             <Button type='button' variant='outline' onClick={onClose}>

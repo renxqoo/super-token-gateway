@@ -57,6 +57,10 @@ export function ModelDetailPage({ modelName }: { modelName: string }) {
   const baseUrl =
     import.meta.env.VITE_GATEWAY_PUBLIC_URL ?? 'http://127.0.0.1:8080'
 
+  const hasPricing = Boolean(
+    model?.pricing && model.pricing.rate_cards.length > 0
+  )
+
   return (
     <PageLayout
       title={model?.display_name ?? modelName}
@@ -66,11 +70,21 @@ export function ModelDetailPage({ modelName }: { modelName: string }) {
           <Button variant='outline' asChild>
             <Link to='/models'>返回模型市场</Link>
           </Button>
-          <Button asChild>
-            <Link to='/playground' search={{ model: modelName }}>
+          {model && !hasPricing ? (
+            <Button
+              disabled
+              title='暂未发布定价，暂不可调用'
+              className='opacity-60'
+            >
               <Terminal /> 在 Playground 中试用
-            </Link>
-          </Button>
+            </Button>
+          ) : (
+            <Button asChild>
+              <Link to='/playground' search={{ model: modelName }}>
+                <Terminal /> 在 Playground 中试用
+              </Link>
+            </Button>
+          )}
         </div>
       }
     >

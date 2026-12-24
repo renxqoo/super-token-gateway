@@ -499,6 +499,7 @@ export function registerAdminOpsRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDeps)
         customer_revenue_atoms: string;
         refunded_atoms: string;
         net_revenue_atoms: string;
+        net_revenue_reporting_atoms: string | null;
         supplier_cost_usd_atoms: string;
         subsidy_atoms: string;
       }
@@ -510,6 +511,7 @@ export function registerAdminOpsRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDeps)
         customer_revenue_atoms: "0",
         refunded_atoms: "0",
         net_revenue_atoms: "0",
+        net_revenue_reporting_atoms: "0",
         supplier_cost_usd_atoms: "0",
         subsidy_atoms: "0",
       };
@@ -530,12 +532,22 @@ export function registerAdminOpsRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDeps)
       const subsidy = BigInt(row.subsidy_atoms);
       totalSupplierUsd += supplierUsd;
 
+      const netInReporting = convertSignedAtomsByActiveFx({
+        atoms: net,
+        fromCurrency: row.customer_currency,
+        toCurrency: reportingBaseCurrency,
+        activeFxRows,
+        currencyDecimals,
+        pointsPerUsdFallback: pointsPerUsd,
+      });
+
       byCurrency[row.customer_currency] = {
         request_count: row.request_count,
         error_count: row.error_count,
         customer_revenue_atoms: gross.toString(),
         refunded_atoms: refunded.toString(),
         net_revenue_atoms: net.toString(),
+        net_revenue_reporting_atoms: netInReporting !== null ? netInReporting.toString() : null,
         supplier_cost_usd_atoms: supplierUsd.toString(),
         subsidy_atoms: subsidy.toString(),
       };
@@ -560,14 +572,6 @@ export function registerAdminOpsRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDeps)
       });
       if (subsidyInUsd !== null) totalSubsidyUsdAtoms += subsidyInUsd;
 
-      const netInReporting = convertSignedAtomsByActiveFx({
-        atoms: net,
-        fromCurrency: row.customer_currency,
-        toCurrency: reportingBaseCurrency,
-        activeFxRows,
-        currencyDecimals,
-        pointsPerUsdFallback: pointsPerUsd,
-      });
       if (netInReporting !== null) {
         reportingNetRevenueAtoms += netInReporting;
       } else if (net !== 0n) {

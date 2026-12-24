@@ -1,6 +1,7 @@
 import {
   type ChannelFailureBreakdown,
   type ChannelHealthEventType,
+  type ChannelHealthStatus,
   type ChannelHealthStatusSlotState,
   type ChannelHealthSummaryCounts,
   type ChannelHealthSummaryItem,
@@ -12,7 +13,51 @@ import { formatDateTime } from '@/lib/datetime'
 import { formatCurrencyAtoms, resolveSettlementCurrency } from '@/lib/money'
 
 export type ModelFamilyKey = 'Claude' | 'GPT' | 'Gemini' | 'DeepSeek' | 'Other'
-export type HealthSignalTone = 'green' | 'amber' | 'red' | 'neutral'
+export type HealthSignalTone = 'green' | 'amber' | 'red' | 'neutral' | 'standby'
+export type EffectiveChannelHealthStatus = ChannelHealthStatus | 'standby'
+
+export function getChannelAttempts(
+  item: Pick<ChannelHealthSummaryItem, 'attempts_total' | 'metrics'>
+): number {
+  return item.attempts_total ?? item.metrics.request_count
+}
+
+export function isChannelStandby(
+  item: Pick<
+    ChannelHealthSummaryItem,
+    'enabled' | 'status' | 'keys' | 'attempts_total' | 'metrics'
+  >
+): boolean {
+  return (
+    item.enabled &&
+    item.status === 'healthy' &&
+    item.keys.cooled === 0 &&
+    getChannelAttempts(item) === 0
+  )
+}
+
+export function resolveEffectiveChannelStatus(
+  item: Pick<
+    ChannelHealthSummaryItem,
+    'enabled' | 'status' | 'keys' | 'attempts_total' | 'metrics'
+  >
+): EffectiveChannelHealthStatus {
+  return isChannelStandby(item) ? 'standby' : item.status
+}
+
+export function isRouteStandby(
+  item: Pick<
+    ChannelRouteHealthSlaItem,
+    'enabled' | 'status' | 'keys' | 'attempts_total'
+  >
+): boolean {
+  return (
+    item.enabled &&
+    item.status === 'healthy' &&
+    item.keys.cooled === 0 &&
+    item.attempts_total === 0
+  )
+}
 
 const failureLabels: Record<
   keyof ChannelFailureBreakdown,
@@ -104,7 +149,11 @@ export function computeRefreshCountdownSec(
   ) {
     return null
   }
-  return Math.max(0, Math.ceil((dataUpdatedAt + refreshMs - nowMs) / 1000))
+  const maxSec = Math.ceil(refreshMs / 1000)
+  return Math.min(
+    maxSec,
+    Math.max(0, Math.ceil((dataUpdatedAt + refreshMs - nowMs) / 1000))
+  )
 }
 
 export function formatStatusSlotRange(
@@ -219,11 +268,20 @@ export function describeChannelRuntimeState(
 export function describeChannelRuntimeDetail(
   item: Pick<
     ChannelHealthSummaryItem,
-    'status' | 'keys' | 'runtime_override' | 'auto_disabled_reason'
+    | 'enabled'
+    | 'status'
+    | 'keys'
+    | 'runtime_override'
+    | 'auto_disabled_reason'
+    | 'attempts_total'
+    | 'metrics'
   >
 ): string {
   const runtime = describeChannelRuntimeState(item)
   if (runtime) return runtime
+  if (isChannelStandby(item)) {
+    return '当前窗口无流量样本，渠道处于待命状态'
+  }
   switch (item.status) {
     case 'disabled':
       return '渠道已停用（不参与路由）'
@@ -236,7 +294,7 @@ export function describeChannelRuntimeDetail(
     case 'degraded':
       return '部分密钥冷却或窗口完成率低于 90%'
     default:
-      return '正常服务中'
+      return '有样本 · 正常服务中'
   }
 }
 
@@ -282,14 +340,14 @@ export function routeStatusChip(item: ChannelRouteHealthSlaItem): {
       tone: 'amber',
     }
   }
-  if (item.attempts_total === 0) {
-    return { label: '待命 · 正常', tone: 'green' }
+  if (isRouteStandby(item)) {
+    return { label: '无样本待命', tone: 'standby' }
   }
   return {
     label:
       item.p99_latency_ms !== null
-        ? `正常 · P99 ${formatLatencyMs(item.p99_latency_ms)}`
-        : '正常 200',
+        ? `有样本健康 · P99 ${formatLatencyMs(item.p99_latency_ms)}`
+        : '有样本健康',
     tone: 'green',
   }
 }

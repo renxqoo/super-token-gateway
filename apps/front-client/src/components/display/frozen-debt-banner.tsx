@@ -24,7 +24,7 @@ export function FrozenDebtBanner({
     <Alert
       variant='destructive'
       data-testid='frozen-debt-banner'
-      className='mb-4 border-destructive/60 bg-destructive/10'
+      className='mb-4'
     >
       <AlertTriangle className='size-4' />
       <AlertTitle className='font-semibold'>

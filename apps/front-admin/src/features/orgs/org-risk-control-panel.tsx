@@ -53,6 +53,7 @@ function parseCidrLines(raw: string): string[] {
 
 export function OrgRiskControlPanel({ org }: { org: AdminOrg }) {
   const queryClient = useQueryClient()
+  const entityLabel = org.kind === 'TEAM' ? '组织' : '个人账户'
   const [rpmMode, setRpmMode] = useState<LimitMode>(() => toMode(org.rpm_limit))
   const [rpmCustom, setRpmCustom] = useState(
     org.rpm_limit && org.rpm_limit > 0 ? String(org.rpm_limit) : ''
@@ -119,8 +120,8 @@ export function OrgRiskControlPanel({ org }: { org: AdminOrg }) {
         }
         return n
       }
-      const nextRpm = resolveLimit(rpmMode, rpmCustom, '组织 RPM')
-      const nextTpm = resolveLimit(tpmMode, tpmCustom, '组织 TPM')
+      const nextRpm = resolveLimit(rpmMode, rpmCustom, `${entityLabel} RPM`)
+      const nextTpm = resolveLimit(tpmMode, tpmCustom, `${entityLabel} TPM`)
       const cidrs = parseCidrLines(cidrsText)
       return opsApi.updateOrg(org.id, {
         rpm_limit: nextRpm,
@@ -130,7 +131,7 @@ export function OrgRiskControlPanel({ org }: { org: AdminOrg }) {
       })
     },
     onSuccess: () => {
-      toast.success('组织风控与限流配置已保存并热同步至网关')
+      toast.success(`${entityLabel}风控与限流配置已保存并热同步至网关`)
       setError(null)
       invalidateAll()
     },
@@ -144,7 +145,7 @@ export function OrgRiskControlPanel({ org }: { org: AdminOrg }) {
         ...(unlockReason.trim() ? { reason: unlockReason.trim() } : {}),
       }),
     onSuccess: () => {
-      toast.success('已紧急解锁组织控制台 IP 白名单并写入审计日志')
+      toast.success(`已紧急解锁${entityLabel}控制台 IP 白名单并写入审计日志`)
       setEnforceConsole(false)
       if (unlockClearCidrs) setCidrsText('')
       setUnlockOpen(false)
@@ -182,7 +183,7 @@ export function OrgRiskControlPanel({ org }: { org: AdminOrg }) {
       })
     },
     onSuccess: () => {
-      toast.success('组织级模型限流覆盖已保存')
+      toast.success(`${entityLabel}级模型限流覆盖已保存`)
       setOvRpm('')
       setOvTpm('')
       setOvConc('')
@@ -210,16 +211,25 @@ export function OrgRiskControlPanel({ org }: { org: AdminOrg }) {
         </Alert>
       )}
 
-      <div className='space-y-4 rounded-md border p-4'>
-        <h3 className='text-sm font-medium'>组织总限流（三态继承）</h3>
+      <div className='token-card space-y-4 p-5'>
+        <div>
+          <h3 className='text-[14px] font-semibold text-[var(--text-primary)]'>
+            {entityLabel}总限流与 IP 白名单（三态继承）
+          </h3>
+          <p className='mt-0.5 text-[12px] text-[var(--text-muted)]'>
+            配置{entityLabel}级 RPM / TPM 限流与来源 CIDR
+            白名单，保存后热同步至网关。
+          </p>
+        </div>
+
         <div className='grid gap-4 sm:grid-cols-2'>
           <div className='space-y-2'>
-            <Label htmlFor='org-rpm-mode'>组织 RPM 策略</Label>
+            <Label htmlFor='org-rpm-mode'>{entityLabel} RPM 策略</Label>
             <Select
               value={rpmMode}
               onValueChange={(val) => setRpmMode(val as LimitMode)}
             >
-              <SelectTrigger id='org-rpm-mode'>
+              <SelectTrigger id='org-rpm-mode' className='w-full'>
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
@@ -234,16 +244,17 @@ export function OrgRiskControlPanel({ org }: { org: AdminOrg }) {
                 value={rpmCustom}
                 onChange={(event) => setRpmCustom(event.target.value)}
                 placeholder='正整数 RPM'
+                className='font-mono-tabular'
               />
             )}
           </div>
           <div className='space-y-2'>
-            <Label htmlFor='org-tpm-mode'>组织 TPM 策略</Label>
+            <Label htmlFor='org-tpm-mode'>{entityLabel} TPM 策略</Label>
             <Select
               value={tpmMode}
               onValueChange={(val) => setTpmMode(val as LimitMode)}
             >
-              <SelectTrigger id='org-tpm-mode'>
+              <SelectTrigger id='org-tpm-mode' className='w-full'>
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
@@ -258,30 +269,32 @@ export function OrgRiskControlPanel({ org }: { org: AdminOrg }) {
                 value={tpmCustom}
                 onChange={(event) => setTpmCustom(event.target.value)}
                 placeholder='正整数 TPM'
+                className='font-mono-tabular'
               />
             )}
           </div>
         </div>
 
-        <div className='space-y-2'>
+        <div className='space-y-1.5'>
           <Label htmlFor='org-ip-cidrs'>
-            组织 IP 白名单（每行或逗号分隔一条 CIDR，留空不限，最多 128 条）
+            {entityLabel} IP 白名单（每行或逗号分隔一条 CIDR，留空不限，最多 128
+            条）
           </Label>
           <Textarea
             id='org-ip-cidrs'
             rows={3}
-            className='font-mono text-xs'
+            className='font-mono-tabular text-[12px]'
             value={cidrsText}
             onChange={(event) => setCidrsText(event.target.value)}
             placeholder={'203.0.113.0/24\n2001:db8:1::/48'}
           />
         </div>
 
-        <div className='flex items-center justify-between rounded-md border px-3 py-2'>
-          <div>
+        <div className='token-well flex items-center justify-between gap-3 px-4 py-3'>
+          <div className='space-y-0.5'>
             <Label htmlFor='org-ip-console'>同步保护开发者控制台</Label>
-            <p className='text-xs text-muted-foreground'>
-              开启后仅白名单内 IP 可访问该组织的开发者后台接口。
+            <p className='text-[12px] text-[var(--text-muted)]'>
+              开启后仅白名单内 IP 可访问该{entityLabel}的开发者后台接口。
             </p>
           </div>
           <Switch
@@ -291,14 +304,16 @@ export function OrgRiskControlPanel({ org }: { org: AdminOrg }) {
           />
         </div>
 
-        <div className='flex flex-wrap items-center justify-between gap-2'>
+        <div className='flex flex-wrap items-center justify-between gap-2 pt-1'>
           <Button
             type='button'
-            variant='destructive'
+            variant='outline'
             size='sm'
             onClick={() => setUnlockOpen(true)}
+            className='border-[var(--status-danger-border)] bg-[var(--status-danger-bg)] text-[var(--status-danger)] hover:bg-[var(--status-danger-bg)] hover:text-[var(--status-danger)] hover:opacity-90'
           >
-            <ShieldAlert className='size-3.5' /> 紧急解锁控制台白名单
+            <ShieldAlert className='size-3.5' aria-hidden='true' />
+            <span>紧急解锁控制台白名单</span>
           </Button>
           <Button
             type='button'
@@ -309,38 +324,42 @@ export function OrgRiskControlPanel({ org }: { org: AdminOrg }) {
               saveOrgMutation.mutate()
             }}
           >
-            {saveOrgMutation.isPending ? '保存中…' : '保存组织风控配置'}
+            {saveOrgMutation.isPending
+              ? '保存中…'
+              : `保存${entityLabel}风控配置`}
           </Button>
         </div>
       </div>
 
-      <div className='rounded-md border p-4'>
+      <div className='token-card p-5'>
         <button
           type='button'
-          className='flex w-full items-center justify-between text-left text-sm font-medium'
+          className='flex w-full items-center justify-between text-left text-[13.5px] font-semibold text-[var(--text-primary)]'
           onClick={() => setOverridesOpen((prev) => !prev)}
         >
           <span className='inline-flex items-center gap-1.5'>
             {overridesOpen ? (
-              <ChevronDown className='size-4' />
+              <ChevronDown className='size-4' aria-hidden='true' />
             ) : (
-              <ChevronRight className='size-4' />
+              <ChevronRight className='size-4' aria-hidden='true' />
             )}
-            按模型覆盖限流（+ 添加模型覆盖）
+            <span>按模型覆盖限流</span>
           </span>
-          <Badge variant='secondary'>{overrides.length} 条</Badge>
+          <Badge variant='secondary' className='font-mono-tabular'>
+            {overrides.length} 条
+          </Badge>
         </button>
 
         {overridesOpen && (
-          <div className='mt-4 space-y-4'>
-            <div className='grid gap-3 sm:grid-cols-4'>
+          <div className='mt-4 space-y-4 border-t border-[var(--border-subtle)] pt-4'>
+            <div className='grid gap-3.5 sm:grid-cols-2'>
               <div className='grid gap-1.5 sm:col-span-2'>
                 <Label htmlFor='ov-model'>目标模型</Label>
                 <Select
                   value={effectiveModelId}
                   onValueChange={setSelectedModelId}
                 >
-                  <SelectTrigger id='ov-model'>
+                  <SelectTrigger id='ov-model' className='w-full'>
                     <SelectValue placeholder='选择模型' />
                   </SelectTrigger>
                   <SelectContent>
@@ -360,6 +379,7 @@ export function OrgRiskControlPanel({ org }: { org: AdminOrg }) {
                   value={ovRpm}
                   onChange={(e) => setOvRpm(e.target.value)}
                   placeholder='留空继承'
+                  className='font-mono-tabular'
                 />
               </div>
               <div className='grid gap-1.5'>
@@ -370,9 +390,10 @@ export function OrgRiskControlPanel({ org }: { org: AdminOrg }) {
                   value={ovConc}
                   onChange={(e) => setOvConc(e.target.value)}
                   placeholder='留空继承'
+                  className='font-mono-tabular'
                 />
               </div>
-              <div className='grid gap-1.5 sm:col-span-2'>
+              <div className='grid gap-1.5'>
                 <Label htmlFor='ov-tpm'>TPM（0=豁免）</Label>
                 <Input
                   id='ov-tpm'
@@ -380,9 +401,10 @@ export function OrgRiskControlPanel({ org }: { org: AdminOrg }) {
                   value={ovTpm}
                   onChange={(e) => setOvTpm(e.target.value)}
                   placeholder='留空继承'
+                  className='font-mono-tabular'
                 />
               </div>
-              <div className='flex items-end sm:col-span-2'>
+              <div className='flex items-end justify-end'>
                 <Button
                   type='button'
                   size='sm'
@@ -392,13 +414,14 @@ export function OrgRiskControlPanel({ org }: { org: AdminOrg }) {
                     upsertOverrideMutation.mutate()
                   }}
                 >
-                  <Plus className='size-3.5' /> 保存模型覆盖
+                  <Plus className='size-3.5' aria-hidden='true' />
+                  <span>保存模型覆盖</span>
                 </Button>
               </div>
             </div>
 
             {overrides.length > 0 && (
-              <div className='overflow-x-auto rounded-md border'>
+              <div className='overflow-hidden rounded-lg border border-[var(--border-subtle)]'>
                 <Table>
                   <TableHeader>
                     <TableRow>
@@ -406,31 +429,31 @@ export function OrgRiskControlPanel({ org }: { org: AdminOrg }) {
                       <TableHead>RPM</TableHead>
                       <TableHead>TPM</TableHead>
                       <TableHead>并发</TableHead>
-                      <TableHead className='text-right'>操作</TableHead>
+                      <TableHead className='w-px text-right'>操作</TableHead>
                     </TableRow>
                   </TableHeader>
                   <TableBody>
                     {overrides.map((item) => (
                       <TableRow key={item.id}>
-                        <TableCell className='font-mono text-xs'>
+                        <TableCell className='font-mono-tabular text-[12px] font-medium'>
                           {item.model_public_id ?? item.model_id}
                         </TableCell>
-                        <TableCell className='font-mono text-xs'>
+                        <TableCell className='font-mono-tabular text-[12px]'>
                           {item.rpm_limit === 0
                             ? '0 (豁免)'
                             : (item.rpm_limit ?? '继承')}
                         </TableCell>
-                        <TableCell className='font-mono text-xs'>
+                        <TableCell className='font-mono-tabular text-[12px]'>
                           {item.tpm_limit === 0
                             ? '0 (豁免)'
                             : (item.tpm_limit ?? '继承')}
                         </TableCell>
-                        <TableCell className='font-mono text-xs'>
+                        <TableCell className='font-mono-tabular text-[12px]'>
                           {item.max_concurrency === 0
                             ? '0 (豁免)'
                             : (item.max_concurrency ?? '继承')}
                         </TableCell>
-                        <TableCell className='text-right'>
+                        <TableCell className='w-px text-right'>
                           <Button
                             type='button'
                             size='icon'
@@ -439,8 +462,9 @@ export function OrgRiskControlPanel({ org }: { org: AdminOrg }) {
                             onClick={() =>
                               deleteOverrideMutation.mutate(item.id)
                             }
+                            className='hover-danger-bg size-8 text-[var(--status-danger)] hover:text-[var(--status-danger)]'
                           >
-                            <Trash2 className='size-3.5 text-destructive' />
+                            <Trash2 className='size-3.5' aria-hidden='true' />
                           </Button>
                         </TableCell>
                       </TableRow>
@@ -456,14 +480,14 @@ export function OrgRiskControlPanel({ org }: { org: AdminOrg }) {
       <ConfirmDialog
         open={unlockOpen}
         onOpenChange={setUnlockOpen}
-        title='紧急解锁组织控制台 IP 白名单'
+        title={`紧急解锁${entityLabel}控制台 IP 白名单`}
         desc={
           <div className='space-y-3 pt-1'>
-            <p className='text-xs'>
-              立即关闭组织「{org.name}」的开发者控制台 IP
+            <p className='text-[12px]'>
+              立即关闭{entityLabel}「{org.name}」的开发者控制台 IP
               白名单拦截，解除异地误锁；该操作会写入不可篡改审计日志。
             </p>
-            <label className='flex items-center gap-2 text-xs'>
+            <label className='flex cursor-pointer items-center gap-2 text-[12px] text-[var(--text-primary)]'>
               <Checkbox
                 checked={unlockClearCidrs}
                 onCheckedChange={(val) => setUnlockClearCidrs(Boolean(val))}
@@ -474,6 +498,7 @@ export function OrgRiskControlPanel({ org }: { org: AdminOrg }) {
               value={unlockReason}
               onChange={(event) => setUnlockReason(event.target.value)}
               placeholder='解锁原因（可选，如：客户异地办公紧急协助）'
+              className='bg-[var(--bg-surface)] text-[var(--text-primary)]'
             />
           </div>
         }

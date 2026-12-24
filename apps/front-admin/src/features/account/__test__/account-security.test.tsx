@@ -86,8 +86,8 @@ describe('Account Security, Org Allocations, Extended Settings & Overview Analyt
       revoke_other_sessions: true,
     })
 
-    const kickButtons = screen.getByRole('button', { name: '踢出会话' })
-    await userEvent.click(kickButtons.nth(1))
+    await expect.element(screen.getByText('当前设备')).toBeVisible()
+    await userEvent.click(screen.getByRole('button', { name: '踢出会话' }))
     expect(
       adminServer.requestsTo(`DELETE /auth/sessions/${otherSessionId}`)
     ).toHaveLength(1)
@@ -230,7 +230,7 @@ describe('Account Security, Org Allocations, Extended Settings & Overview Analyt
       adminServer.requestsTo(`PATCH /orgs/${orgId}/members/${memberUserId}`)
     ).toHaveLength(1)
 
-    await userEvent.click(screen.getByRole('tab', { name: '成员配额' }))
+    await userEvent.click(screen.getByRole('tab', { name: /成员配额/ }))
     await userEvent.click(screen.getByRole('button', { name: '吊销配额' }))
     await userEvent.click(screen.getByRole('button', { name: '确认吊销' }))
     expect(
@@ -471,7 +471,12 @@ describe('Account Security, Org Allocations, Extended Settings & Overview Analyt
     }))
 
     const { screen: ovScreen } = await renderApp('/')
+    await expect.element(ovScreen.getByText('异常渠道 1')).toBeVisible()
+    await userEvent.click(
+      ovScreen.getByRole('button', { name: /展开待办抽屉/ })
+    )
     await expect.element(ovScreen.getByText('Unhealthy Provider')).toBeVisible()
+    await userEvent.keyboard('{Escape}')
     await userEvent.click(ovScreen.getByRole('button', { name: '按模型' }))
     await expect.element(ovScreen.getByText('openai/gpt-4o')).toBeVisible()
   })

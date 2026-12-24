@@ -115,6 +115,13 @@ export type BatchOrgInvitationsResponse = {
   skipped: { email: string; reason: string }[]
 }
 
+export type OrgDetailResponse = {
+  organization: Organization
+  role: OrgMemberRole
+  request_ip?: string | null
+  currency_locked?: boolean
+}
+
 export type CreateOrganizationInput = {
   name: string
   slug?: string
@@ -132,11 +139,7 @@ export const orgsApi = {
   createOrg: (body: CreateOrganizationInput) =>
     http.post<{ organization: Organization }>('/orgs', body),
   getOrg: (orgId: string) =>
-    http.get<{
-      organization: Organization
-      role: OrgMemberRole
-      request_ip?: string | null
-    }>(`/orgs/${segment(orgId)}`),
+    http.get<OrgDetailResponse>(`/orgs/${segment(orgId)}`),
   updateOrg: (
     orgId: string,
     body: {

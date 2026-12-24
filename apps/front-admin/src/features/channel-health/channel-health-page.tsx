@@ -2,16 +2,19 @@ import { useEffect, useMemo, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useNavigate, useSearch } from '@tanstack/react-router'
 import { channelHealthApi } from '@/api'
+import { RefreshCw } from 'lucide-react'
 import { toast } from 'sonner'
 import {
   type ChannelHealthEventType,
-  type ChannelHealthStatus,
   type ChannelHealthSummaryItem,
   type ChannelHealthWindow,
 } from '@/api/channel-health'
 import { type KeysetCursor } from '@/api/shared'
 import { describeError } from '@/lib/api-error'
+import { cn } from '@/lib/utils'
+import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { ConfirmDialog } from '@/components/confirm-dialog'
 import { PageLayout } from '@/components/page/page-layout'
 import { QueryContent } from '@/components/page/query-content'
@@ -22,6 +25,10 @@ import {
   deriveSummaryCounts,
   formatRefreshTimestamp,
   inferModelFamily,
+  isChannelStandby,
+  isRouteStandby,
+  resolveEffectiveChannelStatus,
+  type EffectiveChannelHealthStatus,
   type ModelFamilyKey,
 } from './channel-health-format'
 import { ChannelSlaCardGrid } from './channel-health-status-board'
@@ -38,6 +45,8 @@ const REFRESH_OPTIONS: { value: number | false; label: string }[] = [
   { value: false, label: '手动' },
 ]
 
+type HealthBoardTab = 'cards' | 'matrix' | 'events'
+
 function normalizeWindow(raw: string | undefined): ChannelHealthWindow {
   if (
     raw === '15m' ||
@@ -51,11 +60,17 @@ function normalizeWindow(raw: string | undefined): ChannelHealthWindow {
   return '1h'
 }
 
+function normalizeTab(raw: string | undefined): HealthBoardTab {
+  if (raw === 'matrix' || raw === 'events') return raw
+  return 'cards'
+}
+
 export function ChannelHealthPage() {
   const rawSearch = useSearch({ strict: false }) as {
     window?: string
     model?: string
     channel_id?: string
+    tab?: string
   }
   const activeWindow = normalizeWindow(
     typeof rawSearch.window === 'string' ? rawSearch.window : undefined
@@ -64,19 +79,21 @@ export function ChannelHealthPage() {
     typeof rawSearch.model === 'string' && rawSearch.model.trim().length > 0
       ? rawSearch.model
       : undefined
+  const activeTab = normalizeTab(
+    typeof rawSearch.tab === 'string' ? rawSearch.tab : undefined
+  )
 
   const navigate = useNavigate()
   const queryClient = useQueryClient()
   const [refreshMs, setRefreshMs] = useState<number | false>(30_000)
-  const [viewMode, setViewMode] = useState<'cards' | 'table'>('cards')
   const [familyFilter, setFamilyFilter] = useState<'ALL' | ModelFamilyKey>(
     'ALL'
   )
   const [presetFilter, setPresetFilter] = useState('ALL')
   const [channelFilter, setChannelFilter] = useState('ALL')
-  const [statusFilter, setStatusFilter] = useState<'ALL' | ChannelHealthStatus>(
-    'ALL'
-  )
+  const [statusFilter, setStatusFilter] = useState<
+    'ALL' | EffectiveChannelHealthStatus
+  >('ALL')
   const [sampleFilter, setSampleFilter] = useState<'ALL' | 'SAMPLED' | 'EMPTY'>(
     'ALL'
   )
@@ -201,8 +218,8 @@ export function ChannelHealthPage() {
       : '立即刷新'
   const headerDescription =
     lastRefreshedAt > 0
-      ? `上次刷新 ${formatRefreshTimestamp(lastRefreshedAt)} · 实时路由完成率、时间片红绿状态条、密钥冷却、首字延迟与自动切流监控。`
-      : '实时路由完成率、时间片红绿状态条、密钥冷却、首字延迟与自动切流监控。'
+      ? `上次刷新 ${formatRefreshTimestamp(lastRefreshedAt)} · 实时路由完成率、时间片红绿状态条、密钥冷却与自动切流监控。`
+      : '实时路由完成率、时间片红绿状态条、密钥冷却与自动切流监控。'
 
   const selectedChannel = useMemo(
     () =>
@@ -223,14 +240,39 @@ export function ChannelHealthPage() {
     [summaryQuery.data]
   )
 
+  const channelsCount = summaryQuery.data?.items.length ?? 0
+  const routesCount = useMemo(() => {
+    if (!summaryQuery.data) return 0
+    return summaryQuery.data.routes && summaryQuery.data.routes.length > 0
+      ? summaryQuery.data.routes.length
+      : summaryQuery.data.items.length
+  }, [summaryQuery.data])
+  const eventsCount = eventsQuery.data?.items.length ?? 0
+
+  function handleTabChange(next: string) {
+    const nextTab = normalizeTab(next)
+    void navigate({
+      to: '.',
+      search: ((prev: Record<string, unknown>) => {
+        const updated = { ...prev }
+        if (nextTab === 'cards') {
+          delete updated.tab
+        } else {
+          updated.tab = nextTab
+        }
+        return updated
+      }) as never,
+    })
+  }
+
   return (
     <PageLayout
       title='渠道 SLA 健康看板'
       description={headerDescription}
       actions={
-        <div className='flex flex-wrap items-center gap-2'>
+        <div className='flex flex-wrap items-center gap-2.5'>
           <div
-            className='inline-flex items-center rounded-md bg-muted p-0.5'
+            className='inline-flex h-9 items-center gap-0.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)] p-1'
             role='group'
             aria-label='自动刷新频率'
           >
@@ -238,15 +280,17 @@ export function ChannelHealthPage() {
               <button
                 key={String(opt.value)}
                 type='button'
+                aria-pressed={refreshMs === opt.value}
                 onClick={() => {
                   setRefreshMs(opt.value)
                   setNowMs(Date.now())
                 }}
-                className={
+                className={cn(
+                  'font-mono-tabular h-full rounded-md px-2.5 text-[12px] transition-colors',
                   refreshMs === opt.value
-                    ? 'rounded bg-background px-2 py-1 text-xs font-medium text-foreground shadow-2xs'
-                    : 'rounded px-2 py-1 text-xs font-medium text-muted-foreground hover:text-foreground'
-                }
+                    ? 'border border-[var(--border-subtle)] bg-[var(--bg-surface)] font-semibold text-[var(--brand-text)] shadow-2xs'
+                    : 'font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                )}
               >
                 {opt.label}
               </button>
@@ -254,8 +298,8 @@ export function ChannelHealthPage() {
           </div>
           <Button
             variant='outline'
-            size='sm'
-            className='h-7 min-w-[78px] px-2.5 font-mono text-xs tabular-nums'
+            size='default'
+            className='font-mono-tabular min-w-[96px] text-[12.5px]'
             disabled={summaryQuery.isFetching}
             onClick={() => {
               setNowMs(Date.now())
@@ -263,202 +307,294 @@ export function ChannelHealthPage() {
               void eventsQuery.refetch()
             }}
           >
+            <RefreshCw
+              className={cn(
+                'size-3.5 text-[var(--brand-text)]',
+                summaryQuery.isFetching && 'animate-spin'
+              )}
+            />
             {refreshButtonLabel}
           </Button>
         </div>
       }
     >
-      <QueryContent query={summaryQuery}>
-        {(data) => {
-          const channels = data.items
-          const allRoutes =
-            data.routes && data.routes.length > 0
-              ? data.routes
-              : buildFallbackRoutesFromChannels(channels)
-          const counts = data.summary_counts ?? deriveSummaryCounts(channels)
+      <Tabs value={activeTab} onValueChange={handleTabChange} className='gap-5'>
+        <div className='flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border-subtle)]'>
+          <TabsList
+            variant='underline'
+            aria-label='健康看板视图'
+            className='w-auto border-b-0'
+          >
+            <TabsTrigger value='cards'>
+              <span>路由卡片墙</span>
+              <Badge
+                variant={activeTab === 'cards' ? 'brand' : 'secondary'}
+                className='font-mono-tabular px-1.5 py-0 text-[11px]'
+              >
+                {routesCount}
+              </Badge>
+            </TabsTrigger>
+            <TabsTrigger value='matrix'>
+              <span>实时健康矩阵</span>
+              <Badge
+                variant={activeTab === 'matrix' ? 'brand' : 'secondary'}
+                className='font-mono-tabular px-1.5 py-0 text-[11px]'
+              >
+                {channelsCount}
+              </Badge>
+            </TabsTrigger>
+            <TabsTrigger value='events'>
+              <span>健康与探测事件</span>
+              <Badge
+                variant={eventsCount > 0 ? 'warning' : 'secondary'}
+                className='font-mono-tabular px-1.5 py-0 text-[11px]'
+              >
+                {eventsCount}
+              </Badge>
+            </TabsTrigger>
+          </TabsList>
+          <span className='hidden pb-2 text-[12px] text-[var(--text-muted)] lg:inline'>
+            点击任意卡片或渠道行进入 SLA 趋势与密钥池明细抽屉
+          </span>
+        </div>
 
-          const familyCounts: Record<ModelFamilyKey, number> = {
-            Claude: 0,
-            GPT: 0,
-            Gemini: 0,
-            DeepSeek: 0,
-            Other: 0,
-          }
-          for (const item of allRoutes) {
-            familyCounts[inferModelFamily(item.model, item.provider_preset)] +=
-              1
-          }
+        {(activeTab === 'cards' || activeTab === 'matrix') && (
+          <TabsContent value={activeTab}>
+            <QueryContent query={summaryQuery}>
+              {(data) => {
+                const channels = data.items
+                const allRoutes =
+                  data.routes && data.routes.length > 0
+                    ? data.routes
+                    : buildFallbackRoutesFromChannels(channels)
+                const counts =
+                  data.summary_counts ?? deriveSummaryCounts(channels)
 
-          const presetOptions = Array.from(
-            new Set(channels.map((ch) => ch.provider_preset))
-          ).sort()
-          const modelOptions = Array.from(
-            new Set(allRoutes.map((r) => r.model))
-          ).sort()
-
-          const normalizedKeyword = keyword.trim().toLowerCase()
-          const filteredRoutes = allRoutes.filter((item) => {
-            if (!showDisabled && !item.enabled) return false
-            if (
-              familyFilter !== 'ALL' &&
-              inferModelFamily(item.model, item.provider_preset) !==
-                familyFilter
-            ) {
-              return false
-            }
-            if (
-              presetFilter !== 'ALL' &&
-              item.provider_preset !== presetFilter
-            ) {
-              return false
-            }
-            if (channelFilter !== 'ALL' && item.channel_id !== channelFilter) {
-              return false
-            }
-            if (statusFilter !== 'ALL' && item.status !== statusFilter) {
-              return false
-            }
-            if (sampleFilter === 'SAMPLED' && item.attempts_total === 0) {
-              return false
-            }
-            if (sampleFilter === 'EMPTY' && item.attempts_total > 0) {
-              return false
-            }
-            if (
-              normalizedKeyword &&
-              !`${item.model} ${item.channel_name} ${item.provider_preset} ${item.upstream_model}`
-                .toLowerCase()
-                .includes(normalizedKeyword)
-            ) {
-              return false
-            }
-            return true
-          })
-
-          const filteredChannels = channels.filter((ch) => {
-            if (!showDisabled && !ch.enabled) return false
-            if (presetFilter !== 'ALL' && ch.provider_preset !== presetFilter) {
-              return false
-            }
-            if (channelFilter !== 'ALL' && ch.channel_id !== channelFilter) {
-              return false
-            }
-            if (statusFilter !== 'ALL' && ch.status !== statusFilter) {
-              return false
-            }
-            const chAttempts = ch.attempts_total ?? ch.metrics.request_count
-            if (sampleFilter === 'SAMPLED' && chAttempts === 0) return false
-            if (sampleFilter === 'EMPTY' && chAttempts > 0) return false
-            if (
-              normalizedKeyword &&
-              !`${ch.channel_name} ${ch.provider_preset}`
-                .toLowerCase()
-                .includes(normalizedKeyword)
-            ) {
-              return false
-            }
-            return true
-          })
-
-          const sampledCount =
-            data.overall?.sampled_routes ??
-            allRoutes.filter((r) => r.attempts_total > 0).length
-
-          return (
-            <div className='space-y-3'>
-              <ChannelHealthToolbar
-                channels={channels}
-                totalRoutes={allRoutes.length}
-                filteredRoutesCount={filteredRoutes.length}
-                filteredChannelsCount={filteredChannels.length}
-                sampledCount={sampledCount}
-                counts={counts}
-                overall={data.overall}
-                familyCounts={familyCounts}
-                presetOptions={presetOptions}
-                modelOptions={modelOptions}
-                activeWindow={activeWindow}
-                searchModel={searchModel}
-                familyFilter={familyFilter}
-                presetFilter={presetFilter}
-                channelFilter={channelFilter}
-                statusFilter={statusFilter}
-                sampleFilter={sampleFilter}
-                keyword={keyword}
-                showDisabled={showDisabled}
-                viewMode={viewMode}
-                onFamilyFilterChange={setFamilyFilter}
-                onPresetFilterChange={setPresetFilter}
-                onChannelFilterChange={(next) => {
-                  setChannelFilter(next)
-                  setEventCursorStack([null])
-                }}
-                onModelChange={(next) =>
-                  void navigate({
-                    to: '.',
-                    search: ((prev: Record<string, unknown>) => ({
-                      ...prev,
-                      model: next,
-                    })) as never,
-                  })
+                const familyCounts: Record<ModelFamilyKey, number> = {
+                  Claude: 0,
+                  GPT: 0,
+                  Gemini: 0,
+                  DeepSeek: 0,
+                  Other: 0,
                 }
-                onStatusFilterChange={setStatusFilter}
-                onSampleFilterChange={setSampleFilter}
-                onWindowChange={(next) =>
-                  void navigate({
-                    to: '.',
-                    search: ((prev: Record<string, unknown>) => ({
-                      ...prev,
-                      window: next,
-                    })) as never,
-                  })
+                for (const item of allRoutes) {
+                  familyCounts[
+                    inferModelFamily(item.model, item.provider_preset)
+                  ] += 1
                 }
-                onKeywordChange={setKeyword}
-                onShowDisabledChange={setShowDisabled}
-                onViewModeChange={setViewMode}
-              />
 
-              {viewMode === 'cards' ? (
-                <ChannelSlaCardGrid
-                  routes={filteredRoutes}
-                  window={activeWindow}
-                  onSelectChannel={(id) => setSelectedChannelId(id)}
-                />
-              ) : (
-                <ChannelHealthMatrixTable
-                  channels={filteredChannels}
-                  probePending={probeMutation.isPending}
-                  resetPending={resetCircuitMutation.isPending}
-                  onSelectChannel={(id) => setSelectedChannelId(id)}
-                  onProbe={(ch) => probeMutation.mutate(ch)}
-                  onReset={(ch) => setResetTarget(ch)}
-                  onOpenOverride={(ch) => setOverrideTarget(ch)}
-                />
-              )}
-            </div>
-          )
-        }}
-      </QueryContent>
+                const presetOptions = Array.from(
+                  new Set(channels.map((ch) => ch.provider_preset))
+                ).sort()
+                const modelOptions = Array.from(
+                  new Set(allRoutes.map((r) => r.model))
+                ).sort()
 
-      <ChannelHealthEventsSection
-        eventsQuery={eventsQuery}
-        eventTypeFilter={eventTypeFilter}
-        canGoPrev={eventCursorStack.length > 1}
-        channelNameById={channelNameById}
-        onEventTypeFilterChange={(next) => {
-          setEventTypeFilter(next)
-          setEventCursorStack([null])
-        }}
-        onPrevPage={() =>
-          setEventCursorStack((prev) =>
-            prev.length > 1 ? prev.slice(0, -1) : prev
-          )
-        }
-        onNextPage={(cursor) =>
-          setEventCursorStack((prev) => [...prev, cursor])
-        }
-        onSelectChannel={(id) => setSelectedChannelId(id)}
-      />
+                const normalizedKeyword = keyword.trim().toLowerCase()
+                const filteredRoutes = allRoutes.filter((item) => {
+                  if (!showDisabled && !item.enabled) return false
+                  if (
+                    familyFilter !== 'ALL' &&
+                    inferModelFamily(item.model, item.provider_preset) !==
+                      familyFilter
+                  ) {
+                    return false
+                  }
+                  if (
+                    presetFilter !== 'ALL' &&
+                    item.provider_preset !== presetFilter
+                  ) {
+                    return false
+                  }
+                  if (
+                    channelFilter !== 'ALL' &&
+                    item.channel_id !== channelFilter
+                  ) {
+                    return false
+                  }
+                  if (statusFilter !== 'ALL') {
+                    const effectiveRouteStatus = isRouteStandby(item)
+                      ? 'standby'
+                      : item.status
+                    if (effectiveRouteStatus !== statusFilter) {
+                      return false
+                    }
+                  }
+                  if (sampleFilter === 'SAMPLED' && item.attempts_total === 0) {
+                    return false
+                  }
+                  if (sampleFilter === 'EMPTY' && item.attempts_total > 0) {
+                    return false
+                  }
+                  if (
+                    normalizedKeyword &&
+                    !`${item.model} ${item.channel_name} ${item.provider_preset} ${item.upstream_model}`
+                      .toLowerCase()
+                      .includes(normalizedKeyword)
+                  ) {
+                    return false
+                  }
+                  return true
+                })
+
+                const filteredChannels = channels.filter((ch) => {
+                  if (!showDisabled && !ch.enabled) return false
+                  if (
+                    presetFilter !== 'ALL' &&
+                    ch.provider_preset !== presetFilter
+                  ) {
+                    return false
+                  }
+                  if (
+                    channelFilter !== 'ALL' &&
+                    ch.channel_id !== channelFilter
+                  ) {
+                    return false
+                  }
+                  if (
+                    statusFilter !== 'ALL' &&
+                    resolveEffectiveChannelStatus(ch) !== statusFilter
+                  ) {
+                    return false
+                  }
+                  const chAttempts =
+                    ch.attempts_total ?? ch.metrics.request_count
+                  if (sampleFilter === 'SAMPLED' && chAttempts === 0) {
+                    return false
+                  }
+                  if (sampleFilter === 'EMPTY' && chAttempts > 0) return false
+                  if (
+                    normalizedKeyword &&
+                    !`${ch.channel_name} ${ch.provider_preset}`
+                      .toLowerCase()
+                      .includes(normalizedKeyword)
+                  ) {
+                    return false
+                  }
+                  return true
+                })
+
+                const sampledCount =
+                  data.overall?.sampled_routes ??
+                  allRoutes.filter((r) => r.attempts_total > 0).length
+                const standbyCount = channels.filter(isChannelStandby).length
+                const verifiedHealthyCount =
+                  channels.length > 0
+                    ? channels.filter(
+                        (ch) => resolveEffectiveChannelStatus(ch) === 'healthy'
+                      ).length
+                    : counts.healthy
+
+                return (
+                  <div className='space-y-5'>
+                    <ChannelHealthToolbar
+                      channels={channels}
+                      totalRoutes={allRoutes.length}
+                      filteredRoutesCount={filteredRoutes.length}
+                      filteredChannelsCount={filteredChannels.length}
+                      sampledCount={sampledCount}
+                      verifiedHealthyCount={verifiedHealthyCount}
+                      standbyCount={standbyCount}
+                      counts={counts}
+                      overall={data.overall}
+                      familyCounts={familyCounts}
+                      presetOptions={presetOptions}
+                      modelOptions={modelOptions}
+                      activeWindow={activeWindow}
+                      searchModel={searchModel}
+                      familyFilter={familyFilter}
+                      presetFilter={presetFilter}
+                      channelFilter={channelFilter}
+                      statusFilter={statusFilter}
+                      sampleFilter={sampleFilter}
+                      keyword={keyword}
+                      showDisabled={showDisabled}
+                      activeTab={activeTab}
+                      onFamilyFilterChange={setFamilyFilter}
+                      onPresetFilterChange={setPresetFilter}
+                      onChannelFilterChange={(next) => {
+                        setChannelFilter(next)
+                        setEventCursorStack([null])
+                      }}
+                      onModelChange={(next) =>
+                        void navigate({
+                          to: '.',
+                          search: ((prev: Record<string, unknown>) => ({
+                            ...prev,
+                            model: next,
+                          })) as never,
+                        })
+                      }
+                      onStatusFilterChange={setStatusFilter}
+                      onSampleFilterChange={setSampleFilter}
+                      onWindowChange={(next) =>
+                        void navigate({
+                          to: '.',
+                          search: ((prev: Record<string, unknown>) => ({
+                            ...prev,
+                            window: next,
+                          })) as never,
+                        })
+                      }
+                      onKeywordChange={setKeyword}
+                      onShowDisabledChange={setShowDisabled}
+                    />
+
+                    {activeTab === 'cards' ? (
+                      <ChannelSlaCardGrid
+                        routes={filteredRoutes}
+                        window={activeWindow}
+                        onSelectChannel={(id) => setSelectedChannelId(id)}
+                      />
+                    ) : (
+                      <ChannelHealthMatrixTable
+                        channels={filteredChannels}
+                        selectedChannelId={selectedChannelId}
+                        probePending={probeMutation.isPending}
+                        resetPending={resetCircuitMutation.isPending}
+                        onSelectChannel={(id) => setSelectedChannelId(id)}
+                        onProbe={(ch) => probeMutation.mutate(ch)}
+                        onReset={(ch) => setResetTarget(ch)}
+                        onOpenOverride={(ch) => setOverrideTarget(ch)}
+                      />
+                    )}
+                  </div>
+                )
+              }}
+            </QueryContent>
+          </TabsContent>
+        )}
+
+        {activeTab === 'events' && (
+          <TabsContent value='events'>
+            <ChannelHealthEventsSection
+              eventsQuery={eventsQuery}
+              eventTypeFilter={eventTypeFilter}
+              channelFilter={channelFilter}
+              channels={summaryQuery.data?.items ?? []}
+              canGoPrev={eventCursorStack.length > 1}
+              channelNameById={channelNameById}
+              onEventTypeFilterChange={(next) => {
+                setEventTypeFilter(next)
+                setEventCursorStack([null])
+              }}
+              onChannelFilterChange={(next) => {
+                setChannelFilter(next)
+                setEventCursorStack([null])
+              }}
+              onPrevPage={() =>
+                setEventCursorStack((prev) =>
+                  prev.length > 1 ? prev.slice(0, -1) : prev
+                )
+              }
+              onNextPage={(cursor) =>
+                setEventCursorStack((prev) => [...prev, cursor])
+              }
+              onSelectChannel={(id) => setSelectedChannelId(id)}
+            />
+          </TabsContent>
+        )}
+      </Tabs>
 
       <ChannelHealthDrawer
         channel={selectedChannel}

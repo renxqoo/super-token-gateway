@@ -26,6 +26,7 @@ import {
 } from '@/components/ui/table'
 import { ConfirmDialog } from '@/components/confirm-dialog'
 import { Amount } from '@/components/display/amount'
+import { EmptyState } from '@/components/page/empty-state'
 
 export function OrgMembersPanel({
   org,
@@ -91,15 +92,16 @@ export function OrgMembersPanel({
 
   if (members.length === 0) {
     return (
-      <div className='rounded-md border border-dashed p-6 text-center text-sm text-muted-foreground'>
-        该组织暂无成员记录。
-      </div>
+      <EmptyState
+        title='该组织暂无成员记录'
+        description='组织所有者可通过开发者门户邀请成员加入。'
+      />
     )
   }
 
   return (
     <>
-      <div className='overflow-x-auto rounded-md border'>
+      <div className='token-card overflow-hidden'>
         <Table>
           <TableHeader>
             <TableRow>
@@ -107,20 +109,20 @@ export function OrgMembersPanel({
               <TableHead>角色</TableHead>
               <TableHead>状态</TableHead>
               <TableHead className='text-right'>活跃 Key / 子配额</TableHead>
-              <TableHead className='text-right'>操作</TableHead>
+              <TableHead className='w-px text-right'>操作</TableHead>
             </TableRow>
           </TableHeader>
           <TableBody>
             {members.map((member) => (
-              <TableRow key={member.user_id}>
-                <TableCell className='text-xs'>
-                  <div className='font-medium'>
+              <TableRow key={member.user_id} className='h-16'>
+                <TableCell>
+                  <div className='font-semibold text-[var(--text-primary)]'>
                     {member.name || member.email || member.user_id}
                   </div>
-                  <div className='font-mono text-muted-foreground'>
+                  <div className='font-mono-tabular mt-0.5 text-[11.5px] text-[var(--text-muted)]'>
                     {member.email ?? member.user_id}
                   </div>
-                  <div className='text-[11px] text-muted-foreground'>
+                  <div className='font-mono-tabular mt-0.5 text-[11px] text-[var(--text-muted)]'>
                     加入：{formatDateTime(member.created_at)}
                   </div>
                 </TableCell>
@@ -136,7 +138,10 @@ export function OrgMembersPanel({
                         })
                       }
                     >
-                      <SelectTrigger className='h-7 w-28 text-xs'>
+                      <SelectTrigger
+                        size='sm'
+                        className='font-mono-tabular w-28 text-[12px]'
+                      >
                         <SelectValue />
                       </SelectTrigger>
                       <SelectContent>
@@ -146,20 +151,36 @@ export function OrgMembersPanel({
                       </SelectContent>
                     </Select>
                   ) : (
-                    <Badge variant='secondary'>{member.role}</Badge>
+                    <Badge variant='brand' className='font-mono-tabular'>
+                      {member.role}
+                    </Badge>
                   )}
                 </TableCell>
                 <TableCell>
                   {member.suspended ? (
-                    <Badge variant='destructive'>已暂停</Badge>
+                    <Badge variant='destructive' className='gap-1'>
+                      <span
+                        aria-hidden='true'
+                        className='size-1.5 rounded-full bg-[var(--status-danger)]'
+                      />
+                      <span>已暂停</span>
+                    </Badge>
                   ) : (
-                    <Badge variant='secondary'>正常</Badge>
+                    <Badge variant='success' className='gap-1'>
+                      <span
+                        aria-hidden='true'
+                        className='size-1.5 rounded-full bg-[var(--status-success)]'
+                      />
+                      <span>正常</span>
+                    </Badge>
                   )}
                 </TableCell>
-                <TableCell className='text-right font-mono text-xs'>
-                  <div>{member.api_key_count} 个 Key</div>
+                <TableCell className='font-mono-tabular text-right text-[12px] whitespace-nowrap'>
+                  <div className='font-medium text-[var(--text-primary)]'>
+                    {member.api_key_count} 个 Key
+                  </div>
                   {member.allocated_atoms ? (
-                    <div className='text-muted-foreground'>
+                    <div className='mt-0.5 text-[11.5px] text-[var(--text-muted)]'>
                       余{' '}
                       <Amount
                         atoms={member.remaining_atoms ?? '0'}
@@ -174,12 +195,14 @@ export function OrgMembersPanel({
                       />
                     </div>
                   ) : (
-                    <div className='text-muted-foreground'>无独立配额</div>
+                    <div className='mt-0.5 text-[11.5px] text-[var(--text-muted)]'>
+                      无独立配额
+                    </div>
                   )}
                 </TableCell>
-                <TableCell className='text-right'>
+                <TableCell className='w-px text-right whitespace-nowrap'>
                   {isTeam ? (
-                    <div className='inline-flex items-center gap-1'>
+                    <div className='inline-flex items-center justify-end gap-1'>
                       <Button
                         type='button'
                         size='sm'
@@ -194,11 +217,19 @@ export function OrgMembersPanel({
                       >
                         {member.suspended ? (
                           <>
-                            <PlayCircle className='size-3.5' /> 恢复
+                            <PlayCircle
+                              className='size-3.5 text-[var(--status-success)]'
+                              aria-hidden='true'
+                            />
+                            <span>恢复</span>
                           </>
                         ) : (
                           <>
-                            <PauseCircle className='size-3.5' /> 暂停
+                            <PauseCircle
+                              className='size-3.5 text-[var(--status-warning)]'
+                              aria-hidden='true'
+                            />
+                            <span>暂停</span>
                           </>
                         )}
                       </Button>
@@ -208,13 +239,14 @@ export function OrgMembersPanel({
                         variant='ghost'
                         aria-label={`移除成员 ${member.email ?? member.user_id}`}
                         onClick={() => setRemoving(member)}
+                        className='hover-danger-bg size-8 text-[var(--status-danger)] hover:text-[var(--status-danger)]'
                       >
-                        <Trash2 className='size-3.5 text-destructive' />
+                        <Trash2 className='size-3.5' aria-hidden='true' />
                       </Button>
                     </div>
                   ) : (
-                    <span className='text-xs text-muted-foreground'>
-                      个人空间
+                    <span className='text-[12px] text-[var(--text-muted)]'>
+                      个人账户
                     </span>
                   )}
                 </TableCell>

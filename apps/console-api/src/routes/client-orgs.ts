@@ -1,4 +1,8 @@
-import { revokeActiveMemberAllocationInTx, switchOrganizationCurrency } from "@gateway/billing";
+import {
+  isOrganizationCurrencyLocked,
+  revokeActiveMemberAllocationInTx,
+  switchOrganizationCurrency,
+} from "@gateway/billing";
 import {
   createOrganizationInputSchema,
   GatewayError,
@@ -326,7 +330,7 @@ export function registerClientOrgRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDeps
     const auth = c.get("auth")!;
     const orgId = requireUuid(c.req.param("orgId"), "orgId");
     const membership = await requireOrgMember(deps.db, orgId, auth.user.id);
-    const [[row], defaults] = await Promise.all([
+    const [[row], defaults, currencyLocked] = await Promise.all([
       deps.db.unsafe<RawOrgRow[]>(
         `SELECT ${ORG_COLUMNS}, ref.name AS referred_by_org_name, ref.slug AS referred_by_org_slug
          FROM public.organizations o
@@ -335,12 +339,14 @@ export function registerClientOrgRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDeps
         [orgId],
       ),
       loadDefaultOrgRateLimits(deps.db),
+      isOrganizationCurrencyLocked(deps.db, orgId),
     ]);
     if (!row) throw new GatewayError(404, "organization_not_found", "Organization not found");
     return c.json({
       organization: mapClientOrgRow(row, defaults),
       role: membership.role,
       request_ip: getClientIp(c),
+      currency_locked: currencyLocked,
     });
   });
 

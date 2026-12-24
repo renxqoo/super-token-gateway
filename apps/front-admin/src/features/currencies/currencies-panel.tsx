@@ -1,7 +1,7 @@
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { currenciesApi } from '@/api'
-import { Pencil, Plus, Trash2 } from 'lucide-react'
+import { currenciesApi, opsApi } from '@/api'
+import { Pencil, Trash2 } from 'lucide-react'
 import { toast } from 'sonner'
 import { type CurrencyKind, type CurrencyView } from '@/api/currencies'
 import { describeError } from '@/lib/api-error'
@@ -36,8 +36,14 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table'
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from '@/components/ui/tooltip'
 import { ConfirmDialog } from '@/components/confirm-dialog'
 import { StatusBadge } from '@/components/display/status-badge'
+import { DataTableCard } from '@/components/page/data-table-card'
 import { QueryContent } from '@/components/page/query-content'
 
 const CURRENCY_CODE_RE = /^[A-Z]{3,8}$/
@@ -123,8 +129,8 @@ function CurrencyDialog({
 
   return (
     <Dialog open={open} onOpenChange={(next) => !next && onClose()}>
-      <DialogContent className='sm:max-w-lg'>
-        <DialogHeader>
+      <DialogContent className='flex max-h-[90svh] flex-col gap-0 overflow-hidden rounded-2xl p-0 sm:max-w-[540px]'>
+        <DialogHeader className='shrink-0 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-6 py-4'>
           <DialogTitle>
             {isEdit ? `编辑币种：${currency?.code}` : '新增币种'}
           </DialogTitle>
@@ -138,130 +144,149 @@ function CurrencyDialog({
             setError(null)
             mutation.mutate()
           }}
-          className='space-y-4'
+          className='flex min-h-0 flex-1 flex-col overflow-hidden'
         >
-          {error && (
-            <Alert variant='destructive'>
-              <AlertDescription>{error}</AlertDescription>
-            </Alert>
-          )}
-          <div className='grid gap-4 sm:grid-cols-2'>
-            <div className='grid gap-1.5'>
-              <Label htmlFor='cur-code'>币种代码（code）</Label>
-              <Input
-                id='cur-code'
-                value={code}
-                disabled={isEdit}
-                onChange={(event) => setCode(event.target.value.toUpperCase())}
-                placeholder='EUR / JPY / HKD'
-                className='font-mono uppercase'
-                required
-              />
-            </div>
-            <div className='grid gap-1.5'>
-              <Label htmlFor='cur-kind'>币种类型</Label>
-              <Select
-                value={kind}
-                disabled={isEdit}
-                onValueChange={(value) => {
-                  const next = value as CurrencyKind
-                  setKind(next)
-                  if (next === 'VIRTUAL') {
-                    setFiatPaymentEnabled(false)
-                    if (!isEdit) setDecimals('6')
-                  } else if (!isEdit) {
-                    setDecimals('9')
+          <div className='flex-1 space-y-5 overflow-y-auto overscroll-contain px-6 py-5'>
+            {error && (
+              <Alert variant='destructive'>
+                <AlertDescription>{error}</AlertDescription>
+              </Alert>
+            )}
+            <div className='grid gap-4 sm:grid-cols-2'>
+              <div className='grid gap-1.5'>
+                <Label htmlFor='cur-code'>币种代码（code）</Label>
+                <Input
+                  id='cur-code'
+                  value={code}
+                  disabled={isEdit}
+                  onChange={(event) =>
+                    setCode(event.target.value.toUpperCase())
                   }
-                }}
-              >
-                <SelectTrigger id='cur-kind'>
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value='FIAT'>法币（FIAT）</SelectItem>
-                  <SelectItem value='VIRTUAL'>虚拟积分（VIRTUAL）</SelectItem>
-                </SelectContent>
-              </Select>
-            </div>
-          </div>
-          <div className='grid gap-4 sm:grid-cols-2'>
-            <div className='grid gap-1.5'>
-              <Label htmlFor='cur-name'>币种名称</Label>
-              <Input
-                id='cur-name'
-                value={name}
-                onChange={(event) => setName(event.target.value)}
-                placeholder='Euro / 人民币'
-                required
-              />
-            </div>
-            <div className='grid gap-1.5'>
-              <Label htmlFor='cur-symbol'>货币符号</Label>
-              <Input
-                id='cur-symbol'
-                value={symbol}
-                onChange={(event) => setSymbol(event.target.value)}
-                placeholder='€ / ¥ / pts'
-                required
-              />
-            </div>
-          </div>
-          <div className='grid gap-4 sm:grid-cols-2'>
-            <div className='grid gap-1.5'>
-              <Label htmlFor='cur-decimals'>原子精度（decimals，0–9）</Label>
-              <Input
-                id='cur-decimals'
-                type='number'
-                min={0}
-                max={9}
-                value={decimals}
-                onChange={(event) => setDecimals(event.target.value)}
-                required
-              />
-            </div>
-            <div className='grid gap-1.5'>
-              <Label htmlFor='cur-minor'>法币最小位（minor_digits，0–4）</Label>
-              <Input
-                id='cur-minor'
-                type='number'
-                min={0}
-                max={4}
-                value={minorDigits}
-                onChange={(event) => setMinorDigits(event.target.value)}
-                required
-              />
-            </div>
-          </div>
-          <div className='space-y-2'>
-            <div className='flex items-center justify-between rounded-md border px-3 py-2'>
-              <div>
-                <Label htmlFor='cur-settlement'>允许作为组织结算币种</Label>
-                <p className='text-xs text-muted-foreground'>
-                  启用后可在注册、组织创建与平台默认币种中选择
-                </p>
+                  placeholder='EUR / JPY / HKD'
+                  className='font-mono-tabular uppercase'
+                  required
+                />
               </div>
-              <Switch
-                id='cur-settlement'
-                checked={settlementEnabled}
-                onCheckedChange={setSettlementEnabled}
-              />
-            </div>
-            <div className='flex items-center justify-between rounded-md border px-3 py-2'>
-              <div>
-                <Label htmlFor='cur-fiat-pay'>允许法币充值支付</Label>
-                <p className='text-xs text-muted-foreground'>
-                  仅法币（FIAT）可开启；虚拟积分不可作为法币支付币种
-                </p>
+              <div className='grid gap-1.5'>
+                <Label htmlFor='cur-kind'>币种类型</Label>
+                <Select
+                  value={kind}
+                  disabled={isEdit}
+                  onValueChange={(value) => {
+                    const next = value as CurrencyKind
+                    setKind(next)
+                    if (next === 'VIRTUAL') {
+                      setFiatPaymentEnabled(false)
+                      if (!isEdit) setDecimals('6')
+                    } else if (!isEdit) {
+                      setDecimals('9')
+                    }
+                  }}
+                >
+                  <SelectTrigger id='cur-kind' className='w-full min-w-0'>
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value='FIAT'>法币（FIAT）</SelectItem>
+                    <SelectItem value='VIRTUAL'>虚拟积分（VIRTUAL）</SelectItem>
+                  </SelectContent>
+                </Select>
               </div>
-              <Switch
-                id='cur-fiat-pay'
-                disabled={kind === 'VIRTUAL'}
-                checked={kind === 'VIRTUAL' ? false : fiatPaymentEnabled}
-                onCheckedChange={setFiatPaymentEnabled}
-              />
+            </div>
+            <div className='grid gap-4 sm:grid-cols-2'>
+              <div className='grid gap-1.5'>
+                <Label htmlFor='cur-name'>币种名称</Label>
+                <Input
+                  id='cur-name'
+                  value={name}
+                  onChange={(event) => setName(event.target.value)}
+                  placeholder='Euro / 人民币'
+                  required
+                />
+              </div>
+              <div className='grid gap-1.5'>
+                <Label htmlFor='cur-symbol'>货币符号</Label>
+                <Input
+                  id='cur-symbol'
+                  value={symbol}
+                  onChange={(event) => setSymbol(event.target.value)}
+                  placeholder='€ / ¥ / pts'
+                  className='font-mono-tabular'
+                  required
+                />
+              </div>
+            </div>
+            <div className='grid gap-4 sm:grid-cols-2'>
+              <div className='grid gap-1.5'>
+                <Label htmlFor='cur-decimals'>原子精度（decimals，0–9）</Label>
+                <Input
+                  id='cur-decimals'
+                  type='number'
+                  min={0}
+                  max={9}
+                  value={decimals}
+                  onChange={(event) => setDecimals(event.target.value)}
+                  className='font-mono-tabular'
+                  required
+                />
+              </div>
+              <div className='grid gap-1.5'>
+                <Label htmlFor='cur-minor'>
+                  法币最小位（minor_digits，0–4）
+                </Label>
+                <Input
+                  id='cur-minor'
+                  type='number'
+                  min={0}
+                  max={4}
+                  value={minorDigits}
+                  onChange={(event) => setMinorDigits(event.target.value)}
+                  className='font-mono-tabular'
+                  required
+                />
+              </div>
+            </div>
+            <div className='space-y-2.5'>
+              <div className='flex items-center justify-between gap-4 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)] px-3.5 py-3'>
+                <div className='min-w-0'>
+                  <Label
+                    htmlFor='cur-settlement'
+                    className='text-[13px] font-semibold text-[var(--text-primary)]'
+                  >
+                    允许作为组织结算币种
+                  </Label>
+                  <p className='mt-0.5 text-[12px] text-[var(--text-muted)]'>
+                    启用后可在注册、组织创建与平台默认币种中选择
+                  </p>
+                </div>
+                <Switch
+                  id='cur-settlement'
+                  checked={settlementEnabled}
+                  onCheckedChange={setSettlementEnabled}
+                />
+              </div>
+              <div className='flex items-center justify-between gap-4 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)] px-3.5 py-3'>
+                <div className='min-w-0'>
+                  <Label
+                    htmlFor='cur-fiat-pay'
+                    className='text-[13px] font-semibold text-[var(--text-primary)]'
+                  >
+                    允许法币充值支付
+                  </Label>
+                  <p className='mt-0.5 text-[12px] text-[var(--text-muted)]'>
+                    仅法币（FIAT）可开启；虚拟积分不可作为法币支付币种
+                  </p>
+                </div>
+                <Switch
+                  id='cur-fiat-pay'
+                  disabled={kind === 'VIRTUAL'}
+                  checked={kind === 'VIRTUAL' ? false : fiatPaymentEnabled}
+                  onCheckedChange={setFiatPaymentEnabled}
+                />
+              </div>
             </div>
           </div>
-          <DialogFooter>
+          <DialogFooter className='shrink-0 border-t border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)] px-6 py-3.5'>
             <Button type='button' variant='outline' onClick={onClose}>
               取消
             </Button>
@@ -275,12 +300,23 @@ function CurrencyDialog({
   )
 }
 
-export function CurrenciesPanel() {
+export function CurrenciesPanel({
+  createOpen = false,
+  onCreateOpenChange,
+}: {
+  createOpen?: boolean
+  onCreateOpenChange?: (open: boolean) => void
+}) {
   const queryClient = useQueryClient()
-  const [dialogOpen, setDialogOpen] = useState(false)
   const [editing, setEditing] = useState<CurrencyView | null>(null)
   const [deleting, setDeleting] = useState<CurrencyView | null>(null)
   const [actionError, setActionError] = useState<string | null>(null)
+  const dialogOpen = createOpen || Boolean(editing)
+
+  function closeDialog() {
+    setEditing(null)
+    onCreateOpenChange?.(false)
+  }
 
   const currenciesQuery = useQuery({
     queryKey: ['admin-currencies'],
@@ -290,6 +326,31 @@ export function CurrenciesPanel() {
       return response
     },
   })
+
+  const settingsQuery = useQuery({
+    queryKey: ['admin-settings'],
+    queryFn: () => opsApi.getSettings(),
+    staleTime: 60_000,
+    retry: false,
+  })
+
+  const protectedCodes = useMemo(() => {
+    const set = new Set<string>(['USD'])
+    const settings = settingsQuery.data?.settings
+    if (
+      typeof settings?.default_settlement_currency === 'string' &&
+      settings.default_settlement_currency.trim()
+    ) {
+      set.add(settings.default_settlement_currency.trim().toUpperCase())
+    }
+    if (
+      typeof settings?.reporting_base_currency === 'string' &&
+      settings.reporting_base_currency.trim()
+    ) {
+      set.add(settings.reporting_base_currency.trim().toUpperCase())
+    }
+    return set
+  }, [settingsQuery.data?.settings])
 
   const toggleMutation = useMutation({
     mutationFn: ({
@@ -331,21 +392,6 @@ export function CurrenciesPanel() {
 
   return (
     <div className='space-y-4'>
-      <div className='flex flex-wrap items-center justify-between gap-3'>
-        <p className='text-sm text-muted-foreground'>
-          所有币种动态生效于组织钱包、标准价目表、汇率换算与多币种报表汇总。
-        </p>
-        <Button
-          onClick={() => {
-            setActionError(null)
-            setEditing(null)
-            setDialogOpen(true)
-          }}
-        >
-          <Plus className='size-4' /> 新增币种
-        </Button>
-      </div>
-
       {actionError && (
         <Alert variant='destructive'>
           <AlertDescription>{actionError}</AlertDescription>
@@ -353,44 +399,72 @@ export function CurrenciesPanel() {
       )}
 
       <QueryContent query={currenciesQuery}>
-        {({ items }) =>
-          items.length === 0 ? (
-            <div className='rounded-lg border border-dashed p-8 text-center text-sm text-muted-foreground'>
-              暂无币种配置。
-            </div>
-          ) : (
-            <div className='overflow-x-auto rounded-md border'>
-              <Table>
-                <TableHeader>
-                  <TableRow>
-                    <TableHead>币种代码 / 名称</TableHead>
-                    <TableHead>符号</TableHead>
-                    <TableHead>类型</TableHead>
-                    <TableHead>精度（atoms / 显示）</TableHead>
-                    <TableHead>允许结算</TableHead>
-                    <TableHead>法币支付</TableHead>
-                    <TableHead>创建时间</TableHead>
-                    <TableHead className='text-right'>操作</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {items.map((item) => (
+        {({ items }) => (
+          <DataTableCard
+            isEmpty={items.length === 0}
+            emptyTitle='暂无币种配置'
+            emptyDescription='点击右上角「新增币种」创建法币或虚拟积分币种。'
+            footerLeft={<span>动态币种注册表（BigInt 原子整数）</span>}
+            countLabel={`共 ${items.length} 个币种`}
+          >
+            <Table>
+              <TableHeader>
+                <TableRow>
+                  <TableHead>币种代码 / 名称</TableHead>
+                  <TableHead>符号</TableHead>
+                  <TableHead>类型</TableHead>
+                  <TableHead>精度（atoms / 显示）</TableHead>
+                  <TableHead>允许结算</TableHead>
+                  <TableHead>法币支付</TableHead>
+                  <TableHead>创建时间</TableHead>
+                  <TableHead className='w-px text-right whitespace-nowrap'>
+                    操作
+                  </TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {items.map((item) => {
+                  const isProtected = protectedCodes.has(
+                    item.code.toUpperCase()
+                  )
+                  return (
                     <TableRow key={item.code}>
                       <TableCell>
-                        <div className='flex items-center gap-2'>
-                          <StatusBadge domain='currency' value={item.code} />
-                          <span className='font-medium'>{item.name}</span>
+                        <div className='flex items-center gap-2.5 whitespace-nowrap'>
+                          <StatusBadge
+                            domain='currency'
+                            value={item.code}
+                            className='font-mono-tabular font-semibold'
+                          />
+                          <span className='text-[13.5px] font-semibold text-[var(--text-primary)]'>
+                            {item.name}
+                          </span>
+                          {isProtected && (
+                            <Badge
+                              variant='secondary'
+                              className='px-1.5 py-0 text-[10.5px]'
+                            >
+                              系统受保护
+                            </Badge>
+                          )}
                         </div>
                       </TableCell>
                       <TableCell>
-                        <Badge variant='outline' className='font-mono'>
+                        <Badge
+                          variant='outline'
+                          className='font-mono-tabular rounded-md bg-[var(--bg-surface-subtle)] px-2 font-semibold text-[var(--text-primary)]'
+                        >
                           {item.symbol}
                         </Badge>
                       </TableCell>
                       <TableCell>
-                        <StatusBadge domain='currencyKind' value={item.kind} />
+                        <StatusBadge
+                          domain='currencyKind'
+                          value={item.kind}
+                          dot
+                        />
                       </TableCell>
-                      <TableCell className='font-mono text-xs tabular-nums'>
+                      <TableCell className='font-mono-tabular text-[12.5px] whitespace-nowrap text-[var(--text-secondary)]'>
                         {item.decimals} 位 / minor {item.minor_digits}
                       </TableCell>
                       <TableCell>
@@ -423,11 +497,11 @@ export function CurrenciesPanel() {
                           }
                         />
                       </TableCell>
-                      <TableCell className='text-xs text-muted-foreground'>
+                      <TableCell className='font-mono-tabular text-[12px] whitespace-nowrap text-[var(--text-muted)]'>
                         {formatDateTime(item.created_at)}
                       </TableCell>
-                      <TableCell className='text-right'>
-                        <div className='inline-flex items-center gap-1'>
+                      <TableCell className='w-px text-right whitespace-nowrap'>
+                        <div className='inline-flex items-center justify-end gap-1'>
                           <Button
                             type='button'
                             size='icon'
@@ -436,36 +510,58 @@ export function CurrenciesPanel() {
                             onClick={() => {
                               setActionError(null)
                               setEditing(item)
-                              setDialogOpen(true)
                             }}
                           >
                             <Pencil className='size-4' />
                           </Button>
-                          <Button
-                            type='button'
-                            size='icon'
-                            variant='ghost'
-                            aria-label={`删除币种 ${item.code}`}
-                            onClick={() => setDeleting(item)}
-                          >
-                            <Trash2 className='size-4 text-destructive' />
-                          </Button>
+                          {isProtected ? (
+                            <Tooltip>
+                              <TooltipTrigger asChild>
+                                <span className='inline-flex' tabIndex={0}>
+                                  <Button
+                                    type='button'
+                                    size='icon'
+                                    variant='ghost'
+                                    disabled
+                                    aria-label={`删除币种 ${item.code}`}
+                                    className='text-[var(--text-muted)]'
+                                  >
+                                    <Trash2 className='size-4' />
+                                  </Button>
+                                </span>
+                              </TooltipTrigger>
+                              <TooltipContent>
+                                系统默认或报表基准币种，不可删除
+                              </TooltipContent>
+                            </Tooltip>
+                          ) : (
+                            <Button
+                              type='button'
+                              size='icon'
+                              variant='ghost'
+                              className='hover-danger-bg text-[var(--status-danger)] hover:text-[var(--status-danger)]'
+                              aria-label={`删除币种 ${item.code}`}
+                              onClick={() => setDeleting(item)}
+                            >
+                              <Trash2 className='size-4' />
+                            </Button>
+                          )}
                         </div>
                       </TableCell>
                     </TableRow>
-                  ))}
-                </TableBody>
-              </Table>
-            </div>
-          )
-        }
+                  )
+                })}
+              </TableBody>
+            </Table>
+          </DataTableCard>
+        )}
       </QueryContent>
 
       {dialogOpen && (
         <CurrencyDialog
           key={editing?.code ?? 'new'}
           open={dialogOpen}
-          onClose={() => setDialogOpen(false)}
+          onClose={closeDialog}
           currency={editing}
         />
       )}

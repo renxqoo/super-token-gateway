@@ -3,7 +3,7 @@ import { render, type RenderResult } from 'vitest-browser-react'
 import { userEvent } from 'vitest/browser'
 import { SearchProvider } from '@/context/search-provider'
 
-const COMMAND_MENU_PLACEHOLDER = '搜索页面或命令'
+const COMMAND_MENU_PLACEHOLDER = '搜索页面、模型、组织或命令…'
 
 const mocks = vi.hoisted(() => ({
   navigate: vi.fn(),
@@ -167,6 +167,8 @@ describe('SearchProvider and CommandMenu', () => {
       'zzzz-no-match-xxxx'
     )
 
-    await expect.element(screen.getByText('没有匹配的页面')).toBeInTheDocument()
+    await expect
+      .element(screen.getByText('没有匹配的页面、模型、组织或命令'))
+      .toBeInTheDocument()
   })
 })

@@ -3,18 +3,16 @@ import { useMutation, useQuery } from '@tanstack/react-query'
 import { catalogApi, channelsApi, opsApi, pricingApi } from '@/api'
 import { type AttrValue, type Operation, type Usage } from '@gateway/ai/values'
 import { type ExecutionMode } from '@gateway/kernel'
-import { ChevronDown, Clock, Play } from 'lucide-react'
+import { Calculator, ChevronDown, Clock, Play } from 'lucide-react'
 import {
   type SimulatePricingInput,
   type SimulatePricingResponse,
 } from '@/api/pricing'
 import { describeError } from '@/lib/api-error'
+import { localInputToIso, nowLocalInput } from '@/lib/datetime'
 import { formatCurrencyOptionLabel } from '@/lib/money'
-import {
-  buildBeijingPresetIso,
-  operationModality,
-  SIMULATOR_OPERATIONS,
-} from '@/lib/pricing'
+import { operationModality, SIMULATOR_OPERATIONS } from '@/lib/pricing'
+import { cn } from '@/lib/utils'
 import {
   useCurrencies,
   usePlatformDefaultCurrency,
@@ -35,10 +33,23 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select'
-import { SectionCard } from '@/components/page/section-card'
+import { EmptyState } from '@/components/page/empty-state'
 import { PricingSimulatorResultCard } from './pricing-simulator-result-card'
 
 const NONE_VALUE = '__none__'
+
+function buildLocalPresetDateTime(
+  hour: number,
+  minute = 0,
+  now: Date = new Date()
+): string {
+  const year = now.getFullYear()
+  const month = String(now.getMonth() + 1).padStart(2, '0')
+  const day = String(now.getDate()).padStart(2, '0')
+  const hh = String(hour).padStart(2, '0')
+  const mm = String(minute).padStart(2, '0')
+  return `${year}-${month}-${day}T${hh}:${mm}:00`
+}
 
 function parseKeyValueMetrics(raw: string): Record<string, string> | undefined {
   const out: Record<string, string> = {}
@@ -94,7 +105,10 @@ export function PricingSimulatorPanel() {
       : (currencies[0]?.code ?? 'USD'))
   const setCurrency = setCurrencyOverride
   const [executionMode, setExecutionMode] = useState<ExecutionMode>('SYNC')
-  const [ratedAt, setRatedAt] = useState(() => new Date().toISOString())
+  const [ratedAtLocal, setRatedAtLocal] = useState(() => nowLocalInput())
+  const [timePreset, setTimePreset] = useState<
+    'now' | 'peak' | 'offpeak' | 'custom'
+  >('now')
   const [orgId, setOrgId] = useState(NONE_VALUE)
   const [channelId, setChannelId] = useState(NONE_VALUE)
 
@@ -162,12 +176,13 @@ export function PricingSimulatorPanel() {
 
       const requestMetrics = parseKeyValueMetrics(reqMetricsText)
       const customMetrics = parseKeyValueMetrics(customMetricsText)
+      const ratedAtIso = localInputToIso(ratedAtLocal)
       const payload: SimulatePricingInput = {
         model: effectiveModel,
         operation,
         currency,
         execution_mode: executionMode,
-        ...(ratedAt.trim() ? { rated_at: ratedAt.trim() } : {}),
+        ...(ratedAtIso ? { rated_at: ratedAtIso } : {}),
         ...(orgId !== NONE_VALUE ? { organization_id: orgId } : {}),
         ...(channelId !== NONE_VALUE ? { channel_id: channelId } : {}),
         ...(Object.keys(attrs).length > 0 ? { attrs } : {}),
@@ -192,379 +207,501 @@ export function PricingSimulatorPanel() {
   })
 
   return (
-    <SectionCard
-      title='定价实时试算器（Pricing Simulator）'
-      description='选择模型、计费时间点（可一键切换高峰/闲时）与模拟用量，实时验证客户应收、上游成本、毛利与命中调价规则。'
-    >
-      <form
-        onSubmit={(event) => {
-          event.preventDefault()
-          setError(null)
-          mutation.mutate()
-        }}
-        className='space-y-4'
-      >
-        <div className='grid gap-3 sm:grid-cols-2 lg:grid-cols-4'>
-          <div className='grid gap-1.5'>
-            <Label htmlFor='sim-model'>试算模型</Label>
-            <Select value={effectiveModel} onValueChange={setModelPublicId}>
-              <SelectTrigger id='sim-model'>
-                <SelectValue placeholder='选择模型' />
-              </SelectTrigger>
-              <SelectContent>
-                {models.map((item) => (
-                  <SelectItem key={item.id} value={item.public_id}>
-                    {item.public_id}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </div>
-          <div className='grid gap-1.5'>
-            <Label htmlFor='sim-op'>操作类型</Label>
-            <Select
-              value={operation}
-              onValueChange={(v) => setOperation(v as Operation)}
-            >
-              <SelectTrigger id='sim-op'>
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                {SIMULATOR_OPERATIONS.map((item) => (
-                  <SelectItem key={item.value} value={item.value}>
-                    {item.label}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </div>
-          <div className='grid gap-1.5'>
-            <Label htmlFor='sim-currency'>客户结算币种</Label>
-            <Select value={currency} onValueChange={setCurrency}>
-              <SelectTrigger id='sim-currency'>
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                {currencies.map((item) => (
-                  <SelectItem key={item.code} value={item.code}>
-                    {formatCurrencyOptionLabel(item)}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </div>
-          <div className='grid gap-1.5'>
-            <Label htmlFor='sim-exec'>执行模式</Label>
-            <Select
-              value={executionMode}
-              onValueChange={(v) => setExecutionMode(v as ExecutionMode)}
-            >
-              <SelectTrigger id='sim-exec'>
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value='SYNC'>实时同步 (SYNC)</SelectItem>
-                <SelectItem value='BATCH'>批量异步 (BATCH)</SelectItem>
-              </SelectContent>
-            </Select>
-          </div>
+    <div className='grid grid-cols-1 items-start gap-6 lg:grid-cols-12'>
+      <section className='token-card space-y-4 p-5 lg:col-span-5'>
+        <div className='flex items-center justify-between gap-2'>
+          <h2 className='text-[15px] font-semibold text-[var(--text-primary)]'>
+            试算条件配置
+          </h2>
+          <span className='font-mono-tabular text-[11.5px] text-[var(--text-muted)]'>
+            V11 精确引擎
+          </span>
         </div>
 
-        <div className='grid gap-3 sm:grid-cols-2 lg:grid-cols-3'>
-          <div className='grid gap-1.5 lg:col-span-1'>
-            <Label htmlFor='sim-rated-at' className='flex items-center gap-1'>
-              <Clock className='size-3.5' /> 模拟计费时间（ISO-8601）
+        <form
+          onSubmit={(event) => {
+            event.preventDefault()
+            setError(null)
+            mutation.mutate()
+          }}
+          className='space-y-4'
+        >
+          <div className='grid grid-cols-2 gap-3'>
+            <div className='grid min-w-0 gap-1'>
+              <Label
+                htmlFor='sim-model'
+                className='text-[11.5px] font-semibold text-[var(--text-secondary)]'
+              >
+                试算模型
+              </Label>
+              <Select value={effectiveModel} onValueChange={setModelPublicId}>
+                <SelectTrigger
+                  id='sim-model'
+                  className='font-mono-tabular w-full min-w-0'
+                >
+                  <SelectValue placeholder='选择模型' />
+                </SelectTrigger>
+                <SelectContent>
+                  {models.map((item) => (
+                    <SelectItem key={item.id} value={item.public_id}>
+                      {item.public_id}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+            <div className='grid min-w-0 gap-1'>
+              <Label
+                htmlFor='sim-op'
+                className='text-[11.5px] font-semibold text-[var(--text-secondary)]'
+              >
+                操作类型
+              </Label>
+              <Select
+                value={operation}
+                onValueChange={(v) => setOperation(v as Operation)}
+              >
+                <SelectTrigger id='sim-op' className='w-full min-w-0'>
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {SIMULATOR_OPERATIONS.map((item) => (
+                    <SelectItem key={item.value} value={item.value}>
+                      {item.label}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+            <div className='grid min-w-0 gap-1'>
+              <Label
+                htmlFor='sim-currency'
+                className='text-[11.5px] font-semibold text-[var(--text-secondary)]'
+              >
+                客户结算币种
+              </Label>
+              <Select value={currency} onValueChange={setCurrency}>
+                <SelectTrigger
+                  id='sim-currency'
+                  className='font-mono-tabular w-full min-w-0'
+                >
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {currencies.map((item) => (
+                    <SelectItem key={item.code} value={item.code}>
+                      {formatCurrencyOptionLabel(item)}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+            <div className='grid min-w-0 gap-1'>
+              <Label
+                htmlFor='sim-exec'
+                className='text-[11.5px] font-semibold text-[var(--text-secondary)]'
+              >
+                执行模式
+              </Label>
+              <Select
+                value={executionMode}
+                onValueChange={(v) => setExecutionMode(v as ExecutionMode)}
+              >
+                <SelectTrigger id='sim-exec' className='w-full min-w-0'>
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value='SYNC'>实时同步 (SYNC)</SelectItem>
+                  <SelectItem value='BATCH'>批量异步 (BATCH)</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+          </div>
+
+          <div className='space-y-2'>
+            <Label
+              htmlFor='sim-rated-at'
+              className='flex items-center gap-1.5 text-[11.5px] font-semibold text-[var(--text-secondary)]'
+            >
+              <Clock className='size-3.5 text-[var(--brand-primary)]' />{' '}
+              模拟计费时间
             </Label>
             <Input
               id='sim-rated-at'
-              value={ratedAt}
-              onChange={(e) => setRatedAt(e.target.value)}
-              className='font-mono text-xs'
+              type='datetime-local'
+              step={1}
+              value={ratedAtLocal}
+              onChange={(e) => {
+                setTimePreset('custom')
+                setRatedAtLocal(e.target.value)
+              }}
+              className='font-mono-tabular text-[12px]'
             />
-            <div className='flex flex-wrap gap-1.5 pt-0.5'>
-              <Button
+            <div className='flex flex-wrap items-center gap-1.5'>
+              <button
                 type='button'
-                size='sm'
-                variant='outline'
-                className='h-7 px-2 text-xs'
-                onClick={() => setRatedAt(new Date().toISOString())}
+                onClick={() => {
+                  setTimePreset('now')
+                  setRatedAtLocal(nowLocalInput())
+                }}
+                className={cn(
+                  'rounded-lg border px-2.5 py-1 text-[11.5px] whitespace-nowrap transition-colors',
+                  timePreset === 'now'
+                    ? 'border-[var(--brand-border)] bg-[var(--brand-soft)] font-semibold text-[var(--brand-on-soft)]'
+                    : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-surface-subtle)]'
+                )}
               >
                 当前时间
-              </Button>
-              <Button
+              </button>
+              <button
                 type='button'
-                size='sm'
-                variant='outline'
-                className='h-7 px-2 text-xs'
-                onClick={() => setRatedAt(buildBeijingPresetIso(14, 0))}
+                onClick={() => {
+                  setTimePreset('peak')
+                  setRatedAtLocal(buildLocalPresetDateTime(14, 0))
+                }}
+                className={cn(
+                  'rounded-lg border px-2.5 py-1 text-[11.5px] whitespace-nowrap transition-colors',
+                  timePreset === 'peak'
+                    ? 'border-[var(--brand-border)] bg-[var(--brand-soft)] font-semibold text-[var(--brand-on-soft)]'
+                    : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-surface-subtle)]'
+                )}
               >
-                DeepSeek 高峰 14:00
-              </Button>
-              <Button
+                白天高峰 14:00
+              </button>
+              <button
                 type='button'
-                size='sm'
-                variant='outline'
-                className='h-7 px-2 text-xs'
-                onClick={() => setRatedAt(buildBeijingPresetIso(2, 0))}
+                onClick={() => {
+                  setTimePreset('offpeak')
+                  setRatedAtLocal(buildLocalPresetDateTime(2, 0))
+                }}
+                className={cn(
+                  'rounded-lg border px-2.5 py-1 text-[11.5px] whitespace-nowrap transition-colors',
+                  timePreset === 'offpeak'
+                    ? 'border-[var(--brand-border)] bg-[var(--brand-soft)] font-semibold text-[var(--brand-on-soft)]'
+                    : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-surface-subtle)]'
+                )}
               >
-                DeepSeek 闲时 02:00
-              </Button>
+                夜间闲时 02:00
+              </button>
             </div>
           </div>
-          <div className='grid gap-1.5'>
-            <Label htmlFor='sim-org'>模拟组织（可选，测试客户覆盖）</Label>
-            <Select value={orgId} onValueChange={setOrgId}>
-              <SelectTrigger id='sim-org'>
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value={NONE_VALUE}>不指定组织</SelectItem>
-                {orgs.map((org) => (
-                  <SelectItem key={org.id} value={org.id}>
-                    {org.name} ({org.settlement_currency})
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </div>
-          <div className='grid gap-1.5'>
-            <Label htmlFor='sim-ch'>模拟渠道（可选，测试渠道成本倍率）</Label>
-            <Select value={channelId} onValueChange={setChannelId}>
-              <SelectTrigger id='sim-ch'>
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value={NONE_VALUE}>不指定渠道</SelectItem>
-                {channels.map((ch) => (
-                  <SelectItem key={ch.id} value={ch.id}>
-                    {ch.name}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </div>
-        </div>
 
-        <div className='rounded-md border p-3'>
-          <p className='mb-2 text-xs font-semibold'>模拟用量与属性</p>
-          {modality === 'text' && (
-            <div className='grid gap-3 sm:grid-cols-2 lg:grid-cols-4'>
-              <div className='grid gap-1'>
-                <Label htmlFor='sim-in-tok' className='text-xs'>
-                  输入 Token (input_tokens)
-                </Label>
-                <Input
-                  id='sim-in-tok'
-                  value={inputTokens}
-                  onChange={(e) => setInputTokens(e.target.value)}
-                />
-              </div>
-              <div className='grid gap-1'>
-                <Label htmlFor='sim-out-tok' className='text-xs'>
-                  输出 Token (output_tokens)
-                </Label>
-                <Input
-                  id='sim-out-tok'
-                  value={outputTokens}
-                  onChange={(e) => setOutputTokens(e.target.value)}
-                />
-              </div>
-              <div className='grid gap-1'>
-                <Label htmlFor='sim-cache-tok' className='text-xs'>
-                  缓存命中 Token（可选）
-                </Label>
-                <Input
-                  id='sim-cache-tok'
-                  value={cachedTokens}
-                  onChange={(e) => setCachedTokens(e.target.value)}
-                  placeholder='0'
-                />
-              </div>
-              <div className='grid gap-1'>
-                <Label htmlFor='sim-reason-tok' className='text-xs'>
-                  思考 Token（可选）
-                </Label>
-                <Input
-                  id='sim-reason-tok'
-                  value={reasoningTokens}
-                  onChange={(e) => setReasoningTokens(e.target.value)}
-                  placeholder='0'
-                />
-              </div>
-            </div>
-          )}
-
-          {modality === 'image' && (
-            <div className='grid gap-3 sm:grid-cols-3'>
-              <div className='grid gap-1'>
-                <Label htmlFor='sim-imgs' className='text-xs'>
-                  图片张数 (images)
-                </Label>
-                <Input
-                  id='sim-imgs'
-                  value={imagesCount}
-                  onChange={(e) => setImagesCount(e.target.value)}
-                />
-              </div>
-              <div className='grid gap-1'>
-                <Label htmlFor='sim-img-size' className='text-xs'>
-                  尺寸 (attrs.size)
-                </Label>
-                <Input
-                  id='sim-img-size'
-                  value={attrSize}
-                  onChange={(e) => setAttrSize(e.target.value)}
-                />
-              </div>
-              <div className='grid gap-1'>
-                <Label htmlFor='sim-img-qual' className='text-xs'>
-                  画质 (attrs.quality)
-                </Label>
-                <Input
-                  id='sim-img-qual'
-                  value={attrQuality}
-                  onChange={(e) => setAttrQuality(e.target.value)}
-                />
-              </div>
-            </div>
-          )}
-
-          {modality === 'video' && (
-            <div className='grid gap-3 sm:grid-cols-3'>
-              <div className='grid gap-1'>
-                <Label htmlFor='sim-vid-sec' className='text-xs'>
-                  视频秒数 (video_seconds)
-                </Label>
-                <Input
-                  id='sim-vid-sec'
-                  value={videoSeconds}
-                  onChange={(e) => setVideoSeconds(e.target.value)}
-                />
-              </div>
-              <div className='grid gap-1'>
-                <Label htmlFor='sim-vid-res' className='text-xs'>
-                  分辨率 (attrs.resolution)
-                </Label>
-                <Input
-                  id='sim-vid-res'
-                  value={attrResolution}
-                  onChange={(e) => setAttrResolution(e.target.value)}
-                />
-              </div>
-              <div className='grid gap-1'>
-                <Label htmlFor='sim-vid-audio' className='text-xs'>
-                  是否带音频 (attrs.has_audio)
-                </Label>
-                <Select
-                  value={attrHasAudio}
-                  onValueChange={(v) =>
-                    setAttrHasAudio(v as 'any' | 'true' | 'false')
-                  }
-                >
-                  <SelectTrigger id='sim-vid-audio'>
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value='any'>不指定</SelectItem>
-                    <SelectItem value='true'>带音频 (true)</SelectItem>
-                    <SelectItem value='false'>无音频 (false)</SelectItem>
-                  </SelectContent>
-                </Select>
-              </div>
-            </div>
-          )}
-
-          {modality === 'audio' && (
-            <div className='grid gap-3 sm:grid-cols-2'>
-              <div className='grid gap-1'>
-                <Label htmlFor='sim-aud-sec' className='text-xs'>
-                  音频秒数 (audio_seconds)
-                </Label>
-                <Input
-                  id='sim-aud-sec'
-                  value={audioSeconds}
-                  onChange={(e) => setAudioSeconds(e.target.value)}
-                />
-              </div>
-              <div className='grid gap-1'>
-                <Label htmlFor='sim-chars' className='text-xs'>
-                  输入字符数 (characters)
-                </Label>
-                <Input
-                  id='sim-chars'
-                  value={characters}
-                  onChange={(e) => setCharacters(e.target.value)}
-                />
-              </div>
-            </div>
-          )}
-        </div>
-
-        <Collapsible
-          open={formulaExtrasOpen}
-          onOpenChange={setFormulaExtrasOpen}
-        >
-          <CollapsibleTrigger asChild>
-            <Button
-              type='button'
-              size='sm'
-              variant='ghost'
-              className='h-7 px-2 text-xs text-muted-foreground'
-            >
-              <span>
-                公式扩展参数（可选：request_metrics 如
-                megapixels/steps、custom.*）
-              </span>
-              <ChevronDown
-                className={`ml-1 size-3.5 transition-transform ${formulaExtrasOpen ? 'rotate-180' : ''}`}
-              />
-            </Button>
-          </CollapsibleTrigger>
-          <CollapsibleContent className='mt-2 grid gap-3 rounded-md border bg-muted/20 p-3 sm:grid-cols-2'>
-            <div className='grid gap-1'>
-              <Label htmlFor='sim-req-metrics' className='text-xs'>
-                请求指标（key=value 逗号分隔）
+          <div className='grid grid-cols-2 gap-3'>
+            <div className='grid min-w-0 gap-1'>
+              <Label
+                htmlFor='sim-org'
+                className='text-[11.5px] font-semibold text-[var(--text-secondary)]'
+              >
+                模拟组织（可选）
               </Label>
-              <Input
-                id='sim-req-metrics'
-                className='font-mono text-xs'
-                value={reqMetricsText}
-                onChange={(e) => setReqMetricsText(e.target.value)}
-                placeholder='例如 megapixels=2, steps=25'
-              />
+              <Select value={orgId} onValueChange={setOrgId}>
+                <SelectTrigger id='sim-org' className='w-full min-w-0'>
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value={NONE_VALUE}>不指定组织</SelectItem>
+                  {orgs.map((org) => (
+                    <SelectItem key={org.id} value={org.id}>
+                      {org.name} ({org.settlement_currency})
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
             </div>
-            <div className='grid gap-1'>
-              <Label htmlFor='sim-custom-metrics' className='text-xs'>
-                自定义提取指标（custom.*，key=value 逗号分隔）
+            <div className='grid min-w-0 gap-1'>
+              <Label
+                htmlFor='sim-ch'
+                className='text-[11.5px] font-semibold text-[var(--text-secondary)]'
+              >
+                模拟渠道（可选）
               </Label>
-              <Input
-                id='sim-custom-metrics'
-                className='font-mono text-xs'
-                value={customMetricsText}
-                onChange={(e) => setCustomMetricsText(e.target.value)}
-                placeholder='例如 compute_seconds=4, priority_weight=2'
-              />
+              <Select value={channelId} onValueChange={setChannelId}>
+                <SelectTrigger id='sim-ch' className='w-full min-w-0'>
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value={NONE_VALUE}>不指定渠道</SelectItem>
+                  {channels.map((ch) => (
+                    <SelectItem key={ch.id} value={ch.id}>
+                      {ch.name}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
             </div>
-          </CollapsibleContent>
-        </Collapsible>
+          </div>
 
-        <div className='flex justify-end'>
-          <Button type='submit' disabled={mutation.isPending}>
+          <div className='space-y-2.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)] p-3.5'>
+            <p className='text-[12px] font-semibold text-[var(--text-primary)]'>
+              模拟用量与属性
+            </p>
+            {modality === 'text' && (
+              <div className='grid grid-cols-2 gap-3'>
+                <div className='grid gap-1'>
+                  <Label
+                    htmlFor='sim-in-tok'
+                    className='flex items-baseline justify-between gap-1 text-[11.5px] font-medium text-[var(--text-secondary)]'
+                  >
+                    <span>输入 Token</span>
+                    <span className='font-mono-tabular text-[10.5px] font-normal text-[var(--text-muted)]'>
+                      input_tokens
+                    </span>
+                  </Label>
+                  <Input
+                    id='sim-in-tok'
+                    value={inputTokens}
+                    onChange={(e) => setInputTokens(e.target.value)}
+                    className='font-mono-tabular bg-[var(--bg-surface)] text-right'
+                  />
+                </div>
+                <div className='grid gap-1'>
+                  <Label
+                    htmlFor='sim-out-tok'
+                    className='flex items-baseline justify-between gap-1 text-[11.5px] font-medium text-[var(--text-secondary)]'
+                  >
+                    <span>输出 Token</span>
+                    <span className='font-mono-tabular text-[10.5px] font-normal text-[var(--text-muted)]'>
+                      output_tokens
+                    </span>
+                  </Label>
+                  <Input
+                    id='sim-out-tok'
+                    value={outputTokens}
+                    onChange={(e) => setOutputTokens(e.target.value)}
+                    className='font-mono-tabular bg-[var(--bg-surface)] text-right'
+                  />
+                </div>
+                <div className='grid gap-1'>
+                  <Label
+                    htmlFor='sim-cache-tok'
+                    className='flex items-baseline justify-between gap-1 text-[11.5px] font-medium text-[var(--text-secondary)]'
+                  >
+                    <span>缓存命中 Token</span>
+                    <span className='font-mono-tabular text-[10.5px] font-normal text-[var(--text-muted)]'>
+                      cached_input_tokens
+                    </span>
+                  </Label>
+                  <Input
+                    id='sim-cache-tok'
+                    value={cachedTokens}
+                    onChange={(e) => setCachedTokens(e.target.value)}
+                    placeholder='0'
+                    className='font-mono-tabular bg-[var(--bg-surface)] text-right'
+                  />
+                </div>
+                <div className='grid gap-1'>
+                  <Label
+                    htmlFor='sim-reason-tok'
+                    className='flex items-baseline justify-between gap-1 text-[11.5px] font-medium text-[var(--text-secondary)]'
+                  >
+                    <span>推理思考 Token</span>
+                    <span className='font-mono-tabular text-[10.5px] font-normal text-[var(--text-muted)]'>
+                      reasoning_tokens
+                    </span>
+                  </Label>
+                  <Input
+                    id='sim-reason-tok'
+                    value={reasoningTokens}
+                    onChange={(e) => setReasoningTokens(e.target.value)}
+                    placeholder='0'
+                    className='font-mono-tabular bg-[var(--bg-surface)] text-right'
+                  />
+                </div>
+              </div>
+            )}
+
+            {modality === 'image' && (
+              <div className='grid grid-cols-2 gap-3'>
+                <div className='grid gap-1'>
+                  <Label htmlFor='sim-imgs' className='text-[11.5px]'>
+                    图片张数 (images)
+                  </Label>
+                  <Input
+                    id='sim-imgs'
+                    value={imagesCount}
+                    onChange={(e) => setImagesCount(e.target.value)}
+                    className='font-mono-tabular bg-[var(--bg-surface)] text-right'
+                  />
+                </div>
+                <div className='grid gap-1'>
+                  <Label htmlFor='sim-img-size' className='text-[11.5px]'>
+                    尺寸 (attrs.size)
+                  </Label>
+                  <Input
+                    id='sim-img-size'
+                    value={attrSize}
+                    onChange={(e) => setAttrSize(e.target.value)}
+                    className='font-mono-tabular bg-[var(--bg-surface)]'
+                  />
+                </div>
+                <div className='col-span-2 grid gap-1'>
+                  <Label htmlFor='sim-img-qual' className='text-[11.5px]'>
+                    画质 (attrs.quality)
+                  </Label>
+                  <Input
+                    id='sim-img-qual'
+                    value={attrQuality}
+                    onChange={(e) => setAttrQuality(e.target.value)}
+                    className='font-mono-tabular bg-[var(--bg-surface)]'
+                  />
+                </div>
+              </div>
+            )}
+
+            {modality === 'video' && (
+              <div className='grid grid-cols-2 gap-3'>
+                <div className='grid gap-1'>
+                  <Label htmlFor='sim-vid-sec' className='text-[11.5px]'>
+                    视频秒数 (video_seconds)
+                  </Label>
+                  <Input
+                    id='sim-vid-sec'
+                    value={videoSeconds}
+                    onChange={(e) => setVideoSeconds(e.target.value)}
+                    className='font-mono-tabular bg-[var(--bg-surface)] text-right'
+                  />
+                </div>
+                <div className='grid gap-1'>
+                  <Label htmlFor='sim-vid-res' className='text-[11.5px]'>
+                    分辨率 (attrs.resolution)
+                  </Label>
+                  <Input
+                    id='sim-vid-res'
+                    value={attrResolution}
+                    onChange={(e) => setAttrResolution(e.target.value)}
+                    className='font-mono-tabular bg-[var(--bg-surface)]'
+                  />
+                </div>
+                <div className='col-span-2 grid gap-1'>
+                  <Label htmlFor='sim-vid-audio' className='text-[11.5px]'>
+                    是否带音频 (attrs.has_audio)
+                  </Label>
+                  <Select
+                    value={attrHasAudio}
+                    onValueChange={(v) =>
+                      setAttrHasAudio(v as 'any' | 'true' | 'false')
+                    }
+                  >
+                    <SelectTrigger
+                      id='sim-vid-audio'
+                      className='w-full min-w-0 bg-[var(--bg-surface)]'
+                    >
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value='any'>不指定</SelectItem>
+                      <SelectItem value='true'>带音频 (true)</SelectItem>
+                      <SelectItem value='false'>无音频 (false)</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+              </div>
+            )}
+
+            {modality === 'audio' && (
+              <div className='grid grid-cols-2 gap-3'>
+                <div className='grid gap-1'>
+                  <Label htmlFor='sim-aud-sec' className='text-[11.5px]'>
+                    音频秒数 (audio_seconds)
+                  </Label>
+                  <Input
+                    id='sim-aud-sec'
+                    value={audioSeconds}
+                    onChange={(e) => setAudioSeconds(e.target.value)}
+                    className='font-mono-tabular bg-[var(--bg-surface)] text-right'
+                  />
+                </div>
+                <div className='grid gap-1'>
+                  <Label htmlFor='sim-chars' className='text-[11.5px]'>
+                    输入字符数 (characters)
+                  </Label>
+                  <Input
+                    id='sim-chars'
+                    value={characters}
+                    onChange={(e) => setCharacters(e.target.value)}
+                    className='font-mono-tabular bg-[var(--bg-surface)] text-right'
+                  />
+                </div>
+              </div>
+            )}
+          </div>
+
+          <Collapsible
+            open={formulaExtrasOpen}
+            onOpenChange={setFormulaExtrasOpen}
+          >
+            <CollapsibleTrigger asChild>
+              <button
+                type='button'
+                className='flex w-full items-center justify-between rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)] px-3 py-2 text-[12px] font-medium text-[var(--text-secondary)] transition-colors hover:text-[var(--text-primary)]'
+              >
+                <span>公式扩展参数 (req.* / custom.*)</span>
+                <ChevronDown
+                  className={cn(
+                    'size-3.5 transition-transform',
+                    formulaExtrasOpen && 'rotate-180'
+                  )}
+                />
+              </button>
+            </CollapsibleTrigger>
+            <CollapsibleContent className='mt-2 space-y-2.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)] p-3'>
+              <div className='grid gap-1'>
+                <Label htmlFor='sim-req-metrics' className='text-[11.5px]'>
+                  请求指标（key=value 逗号分隔）
+                </Label>
+                <Input
+                  id='sim-req-metrics'
+                  className='font-mono-tabular bg-[var(--bg-surface)] text-[12px]'
+                  value={reqMetricsText}
+                  onChange={(e) => setReqMetricsText(e.target.value)}
+                  placeholder='例如 megapixels=2, steps=25'
+                />
+              </div>
+              <div className='grid gap-1'>
+                <Label htmlFor='sim-custom-metrics' className='text-[11.5px]'>
+                  自定义提取指标（custom.*，key=value 逗号分隔）
+                </Label>
+                <Input
+                  id='sim-custom-metrics'
+                  className='font-mono-tabular bg-[var(--bg-surface)] text-[12px]'
+                  value={customMetricsText}
+                  onChange={(e) => setCustomMetricsText(e.target.value)}
+                  placeholder='例如 compute_seconds=4, priority_weight=2'
+                />
+              </div>
+            </CollapsibleContent>
+          </Collapsible>
+
+          <Button
+            type='submit'
+            size='lg'
+            className='w-full'
+            disabled={mutation.isPending}
+          >
             <Play className='size-4' />
             {mutation.isPending ? '试算中…' : '开始试算'}
           </Button>
-        </div>
-      </form>
+        </form>
+      </section>
 
-      {error && (
-        <Alert variant='destructive'>
-          <AlertDescription>{error}</AlertDescription>
-        </Alert>
-      )}
+      <section className='token-card p-5 lg:col-span-7'>
+        {error && (
+          <Alert variant='destructive' className='mb-4'>
+            <AlertDescription>{error}</AlertDescription>
+          </Alert>
+        )}
 
-      {result && (
-        <PricingSimulatorResultCard result={result} registry={registry} />
-      )}
-    </SectionCard>
+        {result ? (
+          <PricingSimulatorResultCard result={result} registry={registry} />
+        ) : (
+          <EmptyState
+            icon={<Calculator className='size-5' />}
+            title='试算结果与毛利拆解'
+            description='在左侧配置模型、模拟计费时间（支持高峰/闲时一键切换）与模拟用量，点击「开始试算」实时核算客户应收、上游成本、预计毛利与生效调价链路。'
+            className='min-h-[540px]'
+          />
+        )}
+      </section>
+    </div>
   )
 }
