@@ -8,10 +8,11 @@ import {
   publicInferencePath,
   publicInferencePaths,
 } from "@gateway/contracts";
+import { inCidrs } from "@gateway/runtime";
 import type { Context, Hono } from "hono";
 import { z } from "zod";
 import type { ConsoleDeps, ConsoleEnv } from "../deps.ts";
-import { parseJsonBody, requireUuid } from "../http.ts";
+import { DetailedGatewayError, getClientIp, parseJsonBody, requireUuid } from "../http.ts";
 import { createSessionMiddleware, hashApiKey } from "../security.ts";
 import { requireOrgMember } from "./client-orgs.ts";
 
@@ -208,16 +209,48 @@ export function registerClientPlaygroundRoutes(app: Hono<ConsoleEnv>, deps: Cons
     const input = await parseJsonBody(c, playgroundProxyBodySchema);
 
     const keyHash = hashApiKey(input.api_key, deps.config.keyPepper);
-    const [keyRow] = await deps.db<{ id: string; enabled: boolean }[]>`
-      SELECT id, enabled
-      FROM public.api_keys
-      WHERE organization_id = ${orgId}::uuid AND key_hash = ${keyHash}
+    const [keyRow] = await deps.db<
+      {
+        id: string;
+        enabled: boolean;
+        allowed_ip_cidrs: string[] | null;
+        org_allowed_ip_cidrs: string[] | null;
+      }[]
+    >`
+      SELECT
+        k.id,
+        k.enabled,
+        k.allowed_ip_cidrs,
+        o.allowed_ip_cidrs AS org_allowed_ip_cidrs
+      FROM public.api_keys k
+      JOIN public.organizations o ON o.id = k.organization_id
+      WHERE k.organization_id = ${orgId}::uuid AND k.key_hash = ${keyHash}
     `;
     if (!keyRow || !keyRow.enabled) {
       throw new GatewayError(
         403,
         "invalid_api_key",
         "API key does not belong to this organization or is disabled",
+      );
+    }
+
+    const clientIp = getClientIp(c);
+    const orgCidrs = Array.isArray(keyRow.org_allowed_ip_cidrs) ? keyRow.org_allowed_ip_cidrs : [];
+    if (orgCidrs.length > 0 && (!clientIp || !inCidrs(clientIp, orgCidrs))) {
+      throw new DetailedGatewayError(
+        403,
+        "ip_not_allowed",
+        "Client IP is not permitted by organization allowed_ip_cidrs",
+        { client_ip: clientIp, organization_id: orgId },
+      );
+    }
+    const keyCidrs = Array.isArray(keyRow.allowed_ip_cidrs) ? keyRow.allowed_ip_cidrs : [];
+    if (keyCidrs.length > 0 && (!clientIp || !inCidrs(clientIp, keyCidrs))) {
+      throw new DetailedGatewayError(
+        403,
+        "ip_not_allowed",
+        "Client IP is not permitted by API key allowed_ip_cidrs",
+        { client_ip: clientIp, api_key_id: keyRow.id },
       );
     }
 

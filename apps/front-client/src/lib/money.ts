@@ -368,27 +368,28 @@ export function parseRatePerMillionNumber(
 
 export function formatDisplayRateNumber(value: number): string {
   if (value === 0) return '0.00'
-  if (value >= 1) {
-    return groupThousands(
-      value
+  const sign = value < 0 ? '-' : ''
+  const abs = Math.abs(value)
+  if (abs >= 1) {
+    return `${sign}${groupThousands(
+      abs
         .toFixed(4)
         .replace(/0+$/, '')
         .replace(/\.$/, '')
         .replace(/^(\d+)$/, '$1.00')
         .replace(/\.(\d)$/, '.$10')
-    )
+    )}`
   }
-  if (value >= 0.01) {
-    return value
+  if (abs >= 0.01) {
+    return `${sign}${abs
       .toFixed(4)
       .replace(/0+$/, '')
       .replace(/\.$/, '')
-      .replace(/^(0\.\d)$/, '$10')
+      .replace(/^(0\.\d)$/, '$10')}`
   }
-  if (value >= 0.0001) {
-    return value.toFixed(6).replace(/0+$/, '').replace(/\.$/, '')
-  }
-  return value.toPrecision(3)
+  const exp = Math.floor(Math.log10(abs))
+  const decimals = Math.min(20, Math.max(6, -exp + 2))
+  return `${sign}${abs.toFixed(decimals).replace(/0+$/, '').replace(/\.$/, '')}`
 }
 
 export function formatPerMillionRate(

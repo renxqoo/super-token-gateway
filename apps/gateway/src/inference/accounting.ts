@@ -10,6 +10,7 @@ import {
   resolveCustomerPricingSnapshot,
   resolveSupplierPricingSnapshot,
 } from "../pricing.ts";
+import { getPlanResolutionCache } from "../pricing-cache.ts";
 import type { DispatchCandidate } from "../routing.ts";
 import { resolveActiveFallbackSubsidy, type SubsidyReservationToken } from "../subsidy.ts";
 import {
@@ -82,14 +83,23 @@ export function createRequestAccounting(deps: GatewayDeps, ctx: RequestContext):
   } = ctx.decoded;
   let finalized = false;
   let activeSubsidyToken: SubsidyReservationToken | null = null;
+  const executionMode = operation === "batches" ? "BATCH" : "SYNC";
+  const planCache = getPlanResolutionCache(snapshot.pricingPlan);
+
+  const resolveCandidateRegion = (candidate: DispatchCandidate): string | undefined => {
+    const raw = candidate.route.channel.routingPolicy.region;
+    return typeof raw === "string" && raw.length > 0 ? raw : undefined;
+  };
 
   const getCustomerSnapshot = (candidate: DispatchCandidate): CompiledSnapshot | null => {
-    const routeKey = candidateRouteKey(candidate.model.id, candidate.route.channelId);
-    if (admitted.customerSnapshotsByRouteKey?.has(routeKey)) {
-      return admitted.customerSnapshotsByRouteKey.get(routeKey) ?? null;
-    }
-    if (admitted.customerSnapshotsByModelId.has(candidate.model.id)) {
-      return admitted.customerSnapshotsByModelId.get(candidate.model.id) ?? null;
+    if (planCache.targetedUpstreamAccountIds.size === 0) {
+      const routeKey = candidateRouteKey(candidate.model.id, candidate.route.channelId);
+      if (admitted.customerSnapshotsByRouteKey?.has(routeKey)) {
+        return admitted.customerSnapshotsByRouteKey.get(routeKey) ?? null;
+      }
+      if (admitted.customerSnapshotsByModelId.has(candidate.model.id)) {
+        return admitted.customerSnapshotsByModelId.get(candidate.model.id) ?? null;
+      }
     }
     return resolveCustomerPricingSnapshot({
       plan: snapshot.pricingPlan,
@@ -101,7 +111,10 @@ export function createRequestAccounting(deps: GatewayDeps, ctx: RequestContext):
       organizationId: apiKey.organizationId,
       customerGroupId: apiKey.customerGroupId,
       channelId: candidate.route.channelId,
+      executionMode,
       serviceTier,
+      region: resolveCandidateRegion(candidate),
+      upstreamAccountId: candidate.channelKey.id,
       attrs: pricingAttrs,
     });
   };
@@ -245,7 +258,10 @@ export function createRequestAccounting(deps: GatewayDeps, ctx: RequestContext):
           ratedAtIso: admitted.admittedAtIso,
           ratedAtMs: admitted.admittedAtMs,
           channelId: input.candidate.route.channelId,
+          executionMode,
           serviceTier,
+          region: resolveCandidateRegion(input.candidate),
+          upstreamAccountId: input.candidate.channelKey.id,
           attrs: pricingAttrs,
         });
         const supplierEval = supplierSnap

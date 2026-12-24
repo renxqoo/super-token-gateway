@@ -39,6 +39,11 @@ import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
 import { Amount } from '@/components/display/amount'
 
+function normalizeSignedAmount(raw: string): string {
+  const trimmed = raw.trim()
+  return /^\+(?=\d)/.test(trimmed) ? trimmed.slice(1) : trimmed
+}
+
 function resolveCurrencyPrefix(
   currency: string,
   currencies: readonly { code: string; symbol: string }[]
@@ -352,9 +357,10 @@ export function WalletAdjustDialog({
   )
 
   const projectedAtoms = useMemo(() => {
+    const normalized = normalizeSignedAmount(delta)
     if (
-      !delta.trim() ||
-      !isValidCurrencyAmount(delta, org.settlement_currency, {
+      !normalized ||
+      !isValidCurrencyAmount(normalized, org.settlement_currency, {
         allowNegative: true,
         registry,
       })
@@ -363,7 +369,7 @@ export function WalletAdjustDialog({
     }
     try {
       const deltaAtoms = BigInt(
-        decimalToAtoms(delta, org.settlement_currency, {
+        decimalToAtoms(normalized, org.settlement_currency, {
           allowNegative: true,
           registry,
         })
@@ -379,8 +385,9 @@ export function WalletAdjustDialog({
 
   const mutation = useMutation({
     mutationFn: () => {
+      const normalized = normalizeSignedAmount(delta)
       if (
-        !isValidCurrencyAmount(delta, org.settlement_currency, {
+        !isValidCurrencyAmount(normalized, org.settlement_currency, {
           allowNegative: true,
           registry,
         })
@@ -392,7 +399,7 @@ export function WalletAdjustDialog({
       if (!reason.trim()) throw new Error('请填写调账原因')
       if (!idempotencyKey.trim()) throw new Error('请填写幂等键')
       return billingApi.adjustOrgWallet(org.id, {
-        cash_delta_atoms: decimalToAtoms(delta, org.settlement_currency, {
+        cash_delta_atoms: decimalToAtoms(normalized, org.settlement_currency, {
           allowNegative: true,
           registry,
         }),
@@ -578,7 +585,11 @@ export function WalletGrantDialog({
       }
       if (!reason.trim()) throw new Error('请填写发放原因')
       if (!idempotencyKey.trim()) throw new Error('请填写幂等键')
-      const expiresIso = expiresAt ? localInputToIso(expiresAt) : null
+      const trimmedExpires = expiresAt.trim()
+      const expiresIso = trimmedExpires ? localInputToIso(trimmedExpires) : null
+      if (trimmedExpires && !expiresIso) {
+        throw new Error('到期时间格式无效')
+      }
       return billingApi.grantOrgWallet(org.id, {
         amount_atoms: decimalToAtoms(amount, org.settlement_currency, {
           registry,

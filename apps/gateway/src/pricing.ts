@@ -18,6 +18,7 @@ import {
   type CurrencyCode,
   type CurrencyDecimalsMap,
   type EvaluateSnapshotOptions,
+  type ExecutionMode,
   type Rational,
   type SettlementCurrency,
   type SnapshotReservationMeasurement,
@@ -96,7 +97,10 @@ export function resolveCustomerPricingSnapshot(input: {
   readonly organizationId: string;
   readonly customerGroupId?: string | null | undefined;
   readonly channelId?: string | undefined;
+  readonly executionMode?: ExecutionMode | undefined;
   readonly serviceTier?: string | undefined;
+  readonly region?: string | undefined;
+  readonly upstreamAccountId?: string | undefined;
   readonly attrs?: Record<string, AttrValue> | undefined;
 }): CompiledSnapshot | null {
   const cache = getPlanResolutionCache(input.plan);
@@ -116,9 +120,17 @@ export function resolveCustomerPricingSnapshot(input: {
     const chLower =
       input.channelId && cache.targetedChannelIds.size > 0 ? input.channelId.toLowerCase() : "";
     const channelKey = chLower && cache.targetedChannelIds.has(chLower) ? chLower : "";
+    const execModeKey = cache.hasExecutionModeModifiers ? (input.executionMode ?? "SYNC") : "";
     const tierKey = cache.hasServiceTierModifiers ? (input.serviceTier ?? "standard") : "";
+    const regionKey = cache.hasRegionModifiers ? (input.region ?? "") : "";
+    const acctLower =
+      input.upstreamAccountId && cache.targetedUpstreamAccountIds.size > 0
+        ? input.upstreamAccountId.toLowerCase()
+        : "";
+    const upstreamAcctKey =
+      acctLower && cache.targetedUpstreamAccountIds.has(acctLower) ? acctLower : "";
     const attrsKey = cache.hasAttrsOrMatrix ? serializeAttrsCacheKey(input.attrs) : "";
-    cacheKey = `${input.modelPublicId}\x1f${input.operation}\x1f${input.currency}\x1f${orgKey}\x1f${groupKey}\x1f${channelKey}\x1f${tierKey}\x1f${attrsKey}\x1f${timeKey}`;
+    cacheKey = `${input.modelPublicId}\x1f${input.operation}\x1f${input.currency}\x1f${orgKey}\x1f${groupKey}\x1f${channelKey}\x1f${execModeKey}\x1f${tierKey}\x1f${regionKey}\x1f${upstreamAcctKey}\x1f${attrsKey}\x1f${timeKey}`;
     if (cache.customer.has(cacheKey)) {
       return cache.customer.get(cacheKey) ?? null;
     }
@@ -134,7 +146,10 @@ export function resolveCustomerPricingSnapshot(input: {
       billing_account_id: input.organizationId,
       ...(input.customerGroupId ? { customer_group_id: input.customerGroupId } : {}),
       ...(input.channelId ? { channel_id: input.channelId } : {}),
+      ...(input.executionMode ? { execution_mode: input.executionMode } : {}),
       ...(input.serviceTier ? { service_tier: input.serviceTier } : {}),
+      ...(input.region ? { region: input.region } : {}),
+      ...(input.upstreamAccountId ? { upstream_account_id: input.upstreamAccountId } : {}),
       ...(input.attrs ? { attrs: input.attrs } : {}),
     });
     const compiled = compileSnapshot(snapshot);
@@ -156,7 +171,10 @@ export function resolveSupplierPricingSnapshot(input: {
   readonly ratedAtIso: string;
   readonly ratedAtMs?: number | undefined;
   readonly channelId?: string | undefined;
+  readonly executionMode?: ExecutionMode | undefined;
   readonly serviceTier?: string | undefined;
+  readonly region?: string | undefined;
+  readonly upstreamAccountId?: string | undefined;
   readonly attrs?: Record<string, AttrValue> | undefined;
 }): CompiledSnapshot | null {
   const cache = getPlanResolutionCache(input.plan);
@@ -166,9 +184,17 @@ export function resolveSupplierPricingSnapshot(input: {
     const chLower =
       input.channelId && cache.targetedChannelIds.size > 0 ? input.channelId.toLowerCase() : "";
     const channelKey = chLower && cache.targetedChannelIds.has(chLower) ? chLower : "";
+    const execModeKey = cache.hasExecutionModeModifiers ? (input.executionMode ?? "SYNC") : "";
     const tierKey = cache.hasServiceTierModifiers ? (input.serviceTier ?? "standard") : "";
+    const regionKey = cache.hasRegionModifiers ? (input.region ?? "") : "";
+    const acctLower =
+      input.upstreamAccountId && cache.targetedUpstreamAccountIds.size > 0
+        ? input.upstreamAccountId.toLowerCase()
+        : "";
+    const upstreamAcctKey =
+      acctLower && cache.targetedUpstreamAccountIds.has(acctLower) ? acctLower : "";
     const attrsKey = cache.hasAttrsOrMatrix ? serializeAttrsCacheKey(input.attrs) : "";
-    cacheKey = `${input.modelPublicId}\x1f${input.operation}\x1f${channelKey}\x1f${tierKey}\x1f${attrsKey}\x1f${timeKey}`;
+    cacheKey = `${input.modelPublicId}\x1f${input.operation}\x1f${channelKey}\x1f${execModeKey}\x1f${tierKey}\x1f${regionKey}\x1f${upstreamAcctKey}\x1f${attrsKey}\x1f${timeKey}`;
     if (cache.supplier.has(cacheKey)) {
       return cache.supplier.get(cacheKey) ?? null;
     }
@@ -188,7 +214,10 @@ export function resolveSupplierPricingSnapshot(input: {
       currency: nativeCurrency,
       rated_at: ratedAtIso,
       ...(input.channelId ? { channel_id: input.channelId } : {}),
+      ...(input.executionMode ? { execution_mode: input.executionMode } : {}),
       ...(input.serviceTier ? { service_tier: input.serviceTier } : {}),
+      ...(input.region ? { region: input.region } : {}),
+      ...(input.upstreamAccountId ? { upstream_account_id: input.upstreamAccountId } : {}),
       ...(input.attrs ? { attrs: input.attrs } : {}),
     });
     const compiled = compileSnapshot(snapshot);
@@ -420,6 +449,8 @@ export function rankRouteSupplierCostUsdAtoms(input: {
   readonly costMultiplierBps: number;
   readonly ratedAtMs: number;
   readonly currencyDecimals?: CurrencyDecimalsMap | undefined;
+  readonly executionMode?: ExecutionMode | undefined;
+  readonly region?: string | undefined;
 }): bigint | null {
   const cache = getPlanResolutionCache(input.plan);
   const timeKey = computeTimeCacheKey(cache, "", input.ratedAtMs);
@@ -427,10 +458,12 @@ export function rankRouteSupplierCostUsdAtoms(input: {
   if (timeKey !== null) {
     const chLower = cache.targetedChannelIds.size > 0 ? input.channelId.toLowerCase() : "";
     const channelKey = chLower && cache.targetedChannelIds.has(chLower) ? chLower : "";
+    const execModeKey = cache.hasExecutionModeModifiers ? (input.executionMode ?? "SYNC") : "";
+    const regionKey = cache.hasRegionModifiers ? (input.region ?? "") : "";
     const decKey = cache.hasNonUsdSupplierCards
       ? serializeDecimalsCacheKey(input.currencyDecimals)
       : "";
-    cacheKey = `${input.modelPublicId}\x1f${input.operation}\x1f${channelKey}\x1f${input.costMultiplierBps}\x1f${decKey}\x1f${timeKey}`;
+    cacheKey = `${input.modelPublicId}\x1f${input.operation}\x1f${channelKey}\x1f${execModeKey}\x1f${regionKey}\x1f${input.costMultiplierBps}\x1f${decKey}\x1f${timeKey}`;
     if (cache.routeRank.has(cacheKey)) {
       return cache.routeRank.get(cacheKey) ?? null;
     }
@@ -445,6 +478,8 @@ export function rankRouteSupplierCostUsdAtoms(input: {
         : new Date(input.ratedAtMs).toISOString(),
     ratedAtMs: input.ratedAtMs,
     channelId: input.channelId,
+    ...(input.executionMode ? { executionMode: input.executionMode } : {}),
+    ...(input.region ? { region: input.region } : {}),
   });
   if (!supplierSnapshot) {
     if (cacheKey !== null) putBounded(cache.routeRank, cacheKey, null);

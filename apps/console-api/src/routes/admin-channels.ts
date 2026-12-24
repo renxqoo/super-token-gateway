@@ -13,6 +13,7 @@ import { encryptWithKeyring } from "@gateway/runtime";
 import type { Hono } from "hono";
 import type { ConsoleDeps, ConsoleEnv } from "../deps.ts";
 import {
+  createSqlUpdateBuilder,
   getClientIp,
   parseJsonBody,
   parseJsonField,
@@ -148,46 +149,75 @@ export function registerAdminChannelRoutes(app: Hono<ConsoleEnv>, deps: ConsoleD
       );
     }
 
-    const sets: string[] = [];
-    const params: unknown[] = [];
-    const push = (col: string, val: unknown, cast = "") => {
-      params.push(val);
-      sets.push(`${col} = $${params.length}${cast}`);
-    };
-    if (input.name !== undefined) push("name", input.name);
-    if (input.provider_preset !== undefined) push("provider_preset", input.provider_preset);
-    if (input.base_url !== undefined) push("base_url", input.base_url);
+    const update = createSqlUpdateBuilder();
+    if (input.name !== undefined) update.set("name", input.name);
+    if (input.provider_preset !== undefined) update.set("provider_preset", input.provider_preset);
+    if (input.base_url !== undefined) update.set("base_url", input.base_url);
     if (input.routing_policy !== undefined) {
-      push("routing_policy", input.routing_policy, "::jsonb");
+      update.set("routing_policy", input.routing_policy, "::jsonb");
     }
     if (input.cost_multiplier_bps !== undefined) {
-      push("cost_multiplier_bps", input.cost_multiplier_bps);
+      update.set("cost_multiplier_bps", input.cost_multiplier_bps);
     }
     if (input.soft_budget_usd_atoms !== undefined) {
-      push("soft_budget_usd_atoms", input.soft_budget_usd_atoms, "::bigint");
+      update.set("soft_budget_usd_atoms", input.soft_budget_usd_atoms, "::bigint");
     }
     if (input.soft_budget_currency !== undefined) {
-      push("soft_budget_currency", input.soft_budget_currency);
+      update.set("soft_budget_currency", input.soft_budget_currency);
     }
     if (input.soft_budget_window !== undefined) {
-      push("soft_budget_window", input.soft_budget_window);
+      update.set("soft_budget_window", input.soft_budget_window);
     }
-    if (input.priority !== undefined) push("priority", input.priority);
-    if (input.weight !== undefined) push("weight", input.weight);
-    if (input.enabled !== undefined) push("enabled", input.enabled);
+    if (input.priority !== undefined) update.set("priority", input.priority);
+    if (input.weight !== undefined) update.set("weight", input.weight);
+    if (input.enabled !== undefined) update.set("enabled", input.enabled);
     if (input.auto_disabled_reason !== undefined) {
-      push("auto_disabled_reason", input.auto_disabled_reason);
+      update.set("auto_disabled_reason", input.auto_disabled_reason);
     }
-    if (sets.length === 0) {
+    if (update.isEmpty()) {
       throw new GatewayError(400, "validation_error", "At least one field must be provided");
     }
 
+    const channelIdParam = update.addParam(channelId);
     const ip = getClientIp(c);
     const channel = await deps.db.begin("isolation level read committed", async (tx) => {
-      params.push(channelId);
+      const [existing] = await tx<
+        {
+          id: string;
+          soft_budget_usd_atoms: string | null;
+          soft_budget_window: ChannelView["soft_budget_window"];
+        }[]
+      >`
+        SELECT id, soft_budget_usd_atoms::text, soft_budget_window
+        FROM public.channels
+        WHERE id = ${channelId}::uuid
+        FOR UPDATE
+      `;
+      if (!existing) throw new GatewayError(404, "channel_not_found", "Channel not found");
+
+      const nextSoftBudgetAtoms =
+        input.soft_budget_usd_atoms !== undefined
+          ? input.soft_budget_usd_atoms
+          : existing.soft_budget_usd_atoms;
+      const nextSoftBudgetWindow =
+        input.soft_budget_window !== undefined
+          ? input.soft_budget_window
+          : existing.soft_budget_window;
+      if (
+        nextSoftBudgetAtoms !== null &&
+        nextSoftBudgetWindow !== "DAILY" &&
+        nextSoftBudgetWindow !== "MONTHLY"
+      ) {
+        throw new GatewayError(
+          400,
+          "validation_error",
+          "soft_budget_window is required when soft_budget_usd_atoms is set",
+        );
+      }
+
       const [row] = await tx.unsafe<RawChannelRow[]>(
-        `UPDATE public.channels SET ${sets.join(", ")} WHERE id = $${params.length}::uuid RETURNING ${CHANNEL_COLUMNS}`,
-        params,
+        `UPDATE public.channels SET ${update.toSetClause()} WHERE id = ${channelIdParam}::uuid RETURNING ${CHANNEL_COLUMNS}`,
+        update.params,
       );
       if (!row) throw new GatewayError(404, "channel_not_found", "Channel not found");
       await writeAuditLog(tx, {
@@ -284,42 +314,42 @@ export function registerAdminChannelRoutes(app: Hono<ConsoleEnv>, deps: ConsoleD
     const keyId = requireUuid(c.req.param("keyId"), "keyId");
     const input = await parseJsonBody(c, updateChannelKeyInputSchema);
 
-    const sets: string[] = [];
-    const params: unknown[] = [];
-    const push = (col: string, val: unknown) => {
-      params.push(val);
-      sets.push(`${col} = $${params.length}`);
-    };
-    if (input.label !== undefined) push("label", input.label);
+    const update = createSqlUpdateBuilder();
+    if (input.label !== undefined) update.set("label", input.label);
     if (input.secret !== undefined) {
-      push(
-        "encrypted_secret",
-        encryptWithKeyring(
-          input.secret,
-          deps.config.encryptionKeyring,
-          `channel_key:${channelId}:${keyId}`,
-        ),
-      );
-      push("secret_hint", maskSecret(input.secret));
+      update
+        .set(
+          "encrypted_secret",
+          encryptWithKeyring(
+            input.secret,
+            deps.config.encryptionKeyring,
+            `channel_key:${channelId}:${keyId}`,
+          ),
+        )
+        .set("secret_hint", maskSecret(input.secret));
     }
-    if (input.weight !== undefined) push("weight", input.weight);
-    if (input.enabled !== undefined) push("enabled", input.enabled);
+    if (input.weight !== undefined) update.set("weight", input.weight);
+    if (input.enabled !== undefined) update.set("enabled", input.enabled);
     if (input.clear_cooldown === true) {
-      sets.push("cooldown_until = NULL", "consecutive_failures = 0", "last_error_code = NULL");
+      update
+        .setRaw("cooldown_until = NULL")
+        .setRaw("consecutive_failures = 0")
+        .setRaw("last_error_code = NULL");
     }
-    if (sets.length === 0) {
+    if (update.isEmpty()) {
       throw new GatewayError(400, "validation_error", "At least one field must be provided");
     }
 
+    const keyIdParam = update.addParam(keyId);
+    const channelIdParam = update.addParam(channelId);
     const ip = getClientIp(c);
     const key = await deps.db.begin("isolation level read committed", async (tx) => {
-      params.push(keyId, channelId);
       const [row] = await tx.unsafe<ChannelKeyView[]>(
         `UPDATE public.channel_keys
-         SET ${sets.join(", ")}
-         WHERE id = $${params.length - 1}::uuid AND channel_id = $${params.length}::uuid
+         SET ${update.toSetClause()}
+         WHERE id = ${keyIdParam}::uuid AND channel_id = ${channelIdParam}::uuid
          RETURNING ${CHANNEL_KEY_COLUMNS}`,
-        params,
+        update.params,
       );
       if (!row) throw new GatewayError(404, "channel_key_not_found", "Channel key not found");
       await writeAuditLog(tx, {

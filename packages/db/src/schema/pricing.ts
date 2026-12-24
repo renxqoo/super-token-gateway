@@ -71,6 +71,9 @@ export const priceVersions = pgTable(
     uniqueIndex("price_versions_model_scope_version_uidx")
       .on(t.modelId, t.operation, t.side, t.currency, t.version)
       .where(sql`${t.modelId} IS NOT NULL`),
+    uniqueIndex("price_versions_wildcard_scope_version_uidx")
+      .on(t.operation, t.side, t.currency, t.version)
+      .where(sql`${t.modelId} IS NULL`),
     index("price_versions_active_lookup_idx")
       .on(t.modelId, t.operation, t.side, t.currency, t.effectiveFrom, t.version)
       .where(sql`${t.cancelledAt} IS NULL`),

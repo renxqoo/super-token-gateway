@@ -11,6 +11,7 @@ import { fastUuidV7 } from "@gateway/db";
 import type { Hono } from "hono";
 import type { ConsoleDeps, ConsoleEnv } from "../deps.ts";
 import {
+  createSqlUpdateBuilder,
   getClientIp,
   parseJsonBody,
   parseJsonField,
@@ -148,42 +149,42 @@ export function registerAdminCatalogRoutes(app: Hono<ConsoleEnv>, deps: ConsoleD
     const modelId = requireUuid(c.req.param("modelId"), "modelId");
     const input = await parseJsonBody(c, updateModelInputSchema);
 
-    const sets: string[] = [];
-    const params: unknown[] = [];
-    const push = (col: string, val: unknown, cast = "") => {
-      params.push(val);
-      sets.push(`${col} = $${params.length}${cast}`);
-    };
-    if (input.display_name !== undefined) push("display_name", input.display_name);
-    if (input.provider_family !== undefined) push("provider_family", input.provider_family);
-    if (input.capabilities !== undefined) push("capabilities", input.capabilities, "::text[]");
+    const update = createSqlUpdateBuilder();
+    if (input.display_name !== undefined) update.set("display_name", input.display_name);
+    if (input.provider_family !== undefined) update.set("provider_family", input.provider_family);
+    if (input.capabilities !== undefined)
+      update.set("capabilities", input.capabilities, "::text[]");
     if (input.allowed_operations !== undefined) {
-      push("allowed_operations", input.allowed_operations, "::text[]");
+      update.set("allowed_operations", input.allowed_operations, "::text[]");
     }
-    if (input.context_window !== undefined) push("context_window", input.context_window);
-    if (input.max_output_tokens !== undefined) push("max_output_tokens", input.max_output_tokens);
-    if (input.default_rpm_limit !== undefined) push("default_rpm_limit", input.default_rpm_limit);
+    if (input.context_window !== undefined) update.set("context_window", input.context_window);
+    if (input.max_output_tokens !== undefined) {
+      update.set("max_output_tokens", input.max_output_tokens);
+    }
+    if (input.default_rpm_limit !== undefined) {
+      update.set("default_rpm_limit", input.default_rpm_limit);
+    }
     if (input.default_tpm_limit !== undefined) {
-      push(
+      update.set(
         "default_tpm_limit",
         input.default_tpm_limit !== null ? String(input.default_tpm_limit) : null,
         "::bigint",
       );
     }
     if (input.default_max_concurrency !== undefined) {
-      push("default_max_concurrency", input.default_max_concurrency);
+      update.set("default_max_concurrency", input.default_max_concurrency);
     }
-    if (input.enabled !== undefined) push("enabled", input.enabled);
-    if (sets.length === 0) {
+    if (input.enabled !== undefined) update.set("enabled", input.enabled);
+    if (update.isEmpty()) {
       throw new GatewayError(400, "validation_error", "At least one field must be provided");
     }
 
+    const modelIdParam = update.addParam(modelId);
     const ip = getClientIp(c);
     const model = await deps.db.begin("isolation level read committed", async (tx) => {
-      params.push(modelId);
       const [row] = await tx.unsafe<RawModelRow[]>(
-        `UPDATE public.models SET ${sets.join(", ")} WHERE id = $${params.length}::uuid RETURNING ${MODEL_COLUMNS}`,
-        params,
+        `UPDATE public.models SET ${update.toSetClause()} WHERE id = ${modelIdParam}::uuid RETURNING ${MODEL_COLUMNS}`,
+        update.params,
       );
       if (!row) throw new GatewayError(404, "model_not_found", "Model not found");
       await writeAuditLog(tx, {
@@ -294,38 +295,35 @@ export function registerAdminCatalogRoutes(app: Hono<ConsoleEnv>, deps: ConsoleD
     const auth = c.get("auth")!;
     const routeId = requireUuid(c.req.param("routeId"), "routeId");
     const input = await parseJsonBody(c, updateModelRouteInputSchema);
-    const sets: string[] = [];
-    const params: unknown[] = [];
-    const push = (col: string, val: unknown, cast = "") => {
-      params.push(val);
-      sets.push(`${col} = $${params.length}${cast}`);
-    };
-    if (input.upstream_model_id !== undefined) push("upstream_model_id", input.upstream_model_id);
-    if (input.operations !== undefined) push("operations", input.operations, "::text[]");
+    const update = createSqlUpdateBuilder();
+    if (input.upstream_model_id !== undefined) {
+      update.set("upstream_model_id", input.upstream_model_id);
+    }
+    if (input.operations !== undefined) update.set("operations", input.operations, "::text[]");
     if (input.request_policy !== undefined) {
-      push("request_policy", input.request_policy, "::jsonb");
+      update.set("request_policy", input.request_policy, "::jsonb");
     }
     if (input.retry_policy !== undefined) {
-      push("retry_policy", input.retry_policy, "::jsonb");
+      update.set("retry_policy", input.retry_policy, "::jsonb");
     }
     if (input.fallback_subsidy_policy !== undefined) {
-      push("fallback_subsidy_policy", input.fallback_subsidy_policy, "::jsonb");
+      update.set("fallback_subsidy_policy", input.fallback_subsidy_policy, "::jsonb");
     }
-    if (input.priority !== undefined) push("priority", input.priority);
-    if (input.weight !== undefined) push("weight", input.weight);
-    if (input.enabled !== undefined) push("enabled", input.enabled);
-    if (sets.length === 0) {
+    if (input.priority !== undefined) update.set("priority", input.priority);
+    if (input.weight !== undefined) update.set("weight", input.weight);
+    if (input.enabled !== undefined) update.set("enabled", input.enabled);
+    if (update.isEmpty()) {
       throw new GatewayError(400, "validation_error", "At least one field must be provided");
     }
+    const routeIdParam = update.addParam(routeId);
     const ip = getClientIp(c);
     const route = await deps.db.begin("isolation level read committed", async (tx) => {
-      params.push(routeId);
       const [row] = await tx.unsafe<RawRouteRow[]>(
         `UPDATE public.model_routes
-         SET ${sets.join(", ")}
-         WHERE id = $${params.length}::uuid
+         SET ${update.toSetClause()}
+         WHERE id = ${routeIdParam}::uuid
          RETURNING ${ROUTE_COLUMNS}`,
-        params,
+        update.params,
       );
       if (!row) throw new GatewayError(404, "route_not_found", "Model route not found");
       await writeAuditLog(tx, {

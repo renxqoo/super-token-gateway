@@ -4,12 +4,15 @@ import {
   type EscrowOpsCtx,
   LEASE_SAFETY_MARGIN_MS,
   type LocalHold,
+  canUseEscrowLease,
   computeTargetAtoms,
   computeWindowEndMs,
   execRenewHoldBatch,
   execRenewLocalHold,
   execSyncSettleEscrow,
   execTopUpLocalHold,
+  isLeaseParamsCompatible,
+  isReserveEscrowEligible,
   makeLeaseKey,
   pruneBoundedMap,
 } from "./escrow-lease-ops.ts";
@@ -244,10 +247,12 @@ export function createEscrowLeaseManager(opts: EscrowLeaseManagerOptions): Escro
   const invalidateAllLeases = (releaseIdleNow: boolean): void => {
     invalidationGen += 1;
     for (const lease of [...activeLeases.values(), ...drainingLeases]) {
-      lease.invalidated = true;
-      if (activeLeases.get(lease.leaseKey) === lease) activeLeases.delete(lease.leaseKey);
-      if (lease.inFlightCount === 0 && releaseIdleNow) void releaseLeaseInRedis(lease);
-      else drainingLeases.add(lease);
+      if (releaseIdleNow) void detachAndDrainLease(lease, true);
+      else {
+        lease.invalidated = true;
+        if (activeLeases.get(lease.leaseKey) === lease) activeLeases.delete(lease.leaseKey);
+        drainingLeases.add(lease);
+      }
     }
   };
 
@@ -368,24 +373,7 @@ export function createEscrowLeaseManager(opts: EscrowLeaseManagerOptions): Escro
 
   const isEligible = (req: B.ReserveRequest, n: NormalizedReserve, nowMs: number): boolean => {
     if (closing || opts.isClosed() || !isWarm(n.orgId, nowMs)) return false;
-    if (
-      n.orgRpmLimit > 0 ||
-      n.orgTpmLimit > 0n ||
-      n.rpmLimit > 0 ||
-      n.tpmLimit > 0n ||
-      n.keyMaxConc > 0 ||
-      n.orgModelMaxConc > 0 ||
-      n.orgModelRpmLimit > 0 ||
-      n.orgModelTpmLimit > 0n ||
-      n.keyModelMaxConc > 0 ||
-      n.keyModelRpmLimit > 0 ||
-      n.keyModelTpmLimit > 0n ||
-      n.memberUserId !== ""
-    ) {
-      return false;
-    }
-    if ((n.orgMaxConc > 0 && n.orgMaxConc < 128) || n.maxEst <= 0n) return false;
-    return !(req.keyHash && revokedHashes.has(req.keyHash));
+    return isReserveEscrowEligible(req, n, revokedHashes);
   };
 
   const canUseLease = (
@@ -393,24 +381,7 @@ export function createEscrowLeaseManager(opts: EscrowLeaseManagerOptions): Escro
     req: B.ReserveRequest,
     n: NormalizedReserve,
     nowMs: number,
-  ): boolean => {
-    if (lease.invalidated || lease.gone || lease.releasing) return false;
-    if (nowMs + LEASE_SAFETY_MARGIN_MS >= lease.localExpiresAtMs) return false;
-    if (lease.remainingAtoms < n.maxEst || n.minBal > lease.minBal) return false;
-    if (
-      n.spendLimit !== null &&
-      (lease.spendLimitAtoms === null || n.spendLimit < lease.spendLimitAtoms)
-    ) {
-      return false;
-    }
-    if (n.orgMaxConc > 0) {
-      if (lease.localMaxConc <= 0 || n.orgMaxConc < lease.orgMaxConc) return false;
-      if (lease.inFlightCount + 1 > lease.localMaxConc) return false;
-    } else if (lease.localMaxConc > 0 && lease.inFlightCount + 1 > lease.localMaxConc) {
-      return false;
-    }
-    return !(req.keyHash && (!subReady || !verifiedKeyHashes.has(req.keyHash)));
-  };
+  ): boolean => canUseEscrowLease(lease, req, n, nowMs, subReady, verifiedKeyHashes);
 
   const tryReserveSync = (
     req: B.ReserveRequest,
@@ -455,16 +426,7 @@ export function createEscrowLeaseManager(opts: EscrowLeaseManagerOptions): Escro
     let existing = activeLeases.get(leaseKey);
     let isTopUp = false;
     if (existing) {
-      const okReuse =
-        !existing.invalidated &&
-        !existing.gone &&
-        !existing.releasing &&
-        Date.now() + LEASE_SAFETY_MARGIN_MS < existing.localExpiresAtMs &&
-        n.minBal <= existing.minBal &&
-        (n.spendLimit === null ||
-          (existing.spendLimitAtoms !== null && n.spendLimit >= existing.spendLimitAtoms)) &&
-        (n.orgMaxConc === 0 || (existing.localMaxConc > 0 && n.orgMaxConc >= existing.orgMaxConc));
-      if (okReuse) isTopUp = true;
+      if (isLeaseParamsCompatible(existing, n, Date.now())) isTopUp = true;
       else {
         await detachAndDrainLease(existing, true);
         existing = undefined;
@@ -577,7 +539,14 @@ export function createEscrowLeaseManager(opts: EscrowLeaseManagerOptions): Escro
         (orgInvalidationGen.get(n.orgId) ?? 0) !== startOrgGen ||
         existing.invalidated
       ) {
+        existing.invalidated = true;
+        if (activeLeases.get(leaseKey) === existing) activeLeases.delete(leaseKey);
         if (existing.inFlightCount === 0) void releaseLeaseInRedis(existing);
+        else {
+          drainingLeases.add(existing);
+          existing.remainingAtoms += granted;
+          void shrinkUnusedLeaseAtoms(existing);
+        }
         return { kind: "FALLBACK" };
       }
       existing.remainingAtoms += granted;
@@ -642,16 +611,15 @@ export function createEscrowLeaseManager(opts: EscrowLeaseManagerOptions): Escro
       fallbackCooldowns.delete(leaseKey);
     }
     const cur = activeLeases.get(leaseKey);
-    if (
-      cur &&
-      !cur.invalidated &&
-      !cur.gone &&
-      nowMs + LEASE_SAFETY_MARGIN_MS < cur.localExpiresAtMs &&
-      cur.remainingAtoms >= n.maxEst &&
-      req.keyHash &&
-      (!subReady || !verifiedKeyHashes.has(req.keyHash))
-    ) {
-      return null;
+    if (cur && isLeaseParamsCompatible(cur, n, nowMs)) {
+      if (cur.localMaxConc > 0 && cur.inFlightCount + 1 > cur.localMaxConc) return null;
+      if (
+        cur.remainingAtoms >= n.maxEst &&
+        req.keyHash &&
+        (!subReady || !verifiedKeyHashes.has(req.keyHash))
+      ) {
+        return null;
+      }
     }
     let p = acquireInFlight.get(leaseKey);
     if (!p) {
@@ -696,6 +664,7 @@ export function createEscrowLeaseManager(opts: EscrowLeaseManagerOptions): Escro
     localHolds,
     trackPendingOp,
     releaseLeaseInRedis,
+    shrinkUnusedLeaseAtoms,
     maybeStopIdleTimer,
   };
 
@@ -719,8 +688,9 @@ export function createEscrowLeaseManager(opts: EscrowLeaseManagerOptions): Escro
       lease.inFlightCount -= 1;
       lease.lastActivityMs = Date.now();
       if (!lease.gone && !lease.releasing) lease.remainingAtoms += h.holdAtoms;
-      if (lease.invalidated && lease.inFlightCount === 0) {
-        return releaseLeaseInRedis(lease).then(() => true);
+      if (lease.invalidated) {
+        if (lease.inFlightCount === 0) return releaseLeaseInRedis(lease).then(() => true);
+        if (lease.remainingAtoms > 0n) void shrinkUnusedLeaseAtoms(lease);
       }
       return Promise.resolve(true);
     },

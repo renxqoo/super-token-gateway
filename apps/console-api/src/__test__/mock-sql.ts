@@ -2,6 +2,7 @@ import { createMemoryQuotaGuard } from "@gateway/billing";
 import type { SQL } from "bun";
 import { createConsoleApps, type ConsoleAppsInstance } from "../app.ts";
 import { loadConsoleConfig } from "../config.ts";
+import type { AuthRateLimiter } from "../security.ts";
 
 export type MockSqlHandler = (
   query: string,
@@ -36,7 +37,13 @@ export const TEST_KEY_PEPPER = "v6-field-trial-test-pepper";
 export const TEST_ENCRYPTION_KEYS =
   "v1:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
-export function createTestConsoleApps(db: SQL): ConsoleAppsInstance {
+export function createTestConsoleApps(
+  db: SQL,
+  options?: {
+    readonly authRateLimiter?: AuthRateLimiter | undefined;
+    readonly extraEnv?: Record<string, string> | undefined;
+  },
+): ConsoleAppsInstance {
   const config = loadConsoleConfig({
     DATABASE_URL: "postgres://u:p@127.0.0.1:5432/db",
     KEY_PEPPER: TEST_KEY_PEPPER,
@@ -45,17 +52,20 @@ export function createTestConsoleApps(db: SQL): ConsoleAppsInstance {
     ADMIN_ORIGIN: TEST_ADMIN_ORIGIN,
     INSECURE_LOCAL_DEV: "true",
     GATEWAY_BASE_URL: "http://127.0.0.1:8080",
+    ...options?.extraEnv,
   });
   return createConsoleApps({
     config,
     db,
     quotaGuard: createMemoryQuotaGuard(),
+    authRateLimiter: options?.authRateLimiter,
   });
 }
 
 export function makeSessionRow(input: {
   readonly userId: string;
   readonly email: string;
+  readonly emailVerified?: boolean;
   readonly name?: string;
   readonly audience: "client" | "admin";
   readonly role?: "USER" | "SUPER_ADMIN";
@@ -68,7 +78,7 @@ export function makeSessionRow(input: {
     session_created_at: "2026-12-24T00:00:00.000Z",
     user_id: input.userId,
     email: input.email,
-    email_verified: true,
+    email_verified: input.emailVerified ?? true,
     name: input.name ?? "Tester",
     avatar_url: null,
     role: input.role ?? (input.audience === "admin" ? "SUPER_ADMIN" : "USER"),

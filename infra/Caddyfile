@@ -97,7 +97,6 @@
 
 	handle @admin_api {
 		header Cache-Control "no-store"
-		header Pragma "no-cache"
 		reverse_proxy {$STG_CONSOLE_ADMIN_UPSTREAM:console-api:8093} {
 			flush_interval -1
 		}

@@ -714,6 +714,7 @@ describe("v6 Gateway + Worker real PG17 + Redis8.4 integration", () => {
       partitionRunwayTargetMonths: 3,
       alertWebhookUrl: webhookUrl,
       allowPrivateUpstream: true,
+      allowPrivateWebhooks: true,
     };
     const w1: WorkerRunner = createWorkerRunner({ db: workerDb1, ...workerOpts });
     const w2: WorkerRunner = createWorkerRunner({ db: workerDb2, ...workerOpts });

@@ -40,19 +40,24 @@ local function hmget_chunks(key, ids)
 end
 local function parse_meta(m)
   local a, k, w, gw, ts, mu, kc, mid, omc, kmc, tb, test, tmask = string.match(m, '^([^|]*)|([^|]*)|([^|]*)|([^|]*)|([^|]*)|([^|]*)|([^|]*)|([^|]*)|([^|]*)|([^|]*)|([^|]*)|([^|]*)|([^|]*)$')
-  if a then return a, k, w, gw, ts, mu, kc, mid, omc, kmc, tb, test, tmask end
+  if a then return a, k, w, gw, ts, mu, kc, mid, omc, kmc, tb, test, tmask, '1' end
+  local cw
+  a, k, w, gw, ts, mu, kc, cw = string.match(m, '^([^|]*)|([^|]*)|([^|]*)|([^|]*)|([^|]*)|([^|]*)|([^|]*)|([^|]*)$')
+  if a then return a, k, w, gw, ts, mu, kc, '', '0', '0', '', '0', '0', (cw ~= '' and cw or '1') end
   a, k, w, gw, ts, mu, kc = string.match(m, '^([^|]*)|([^|]*)|([^|]*)|([^|]*)|([^|]*)|([^|]*)|([^|]*)$')
-  if a then return a, k, w, gw, ts, mu, kc, '', '0', '0', '', '0', '0' end
+  if a then return a, k, w, gw, ts, mu, kc, '', '0', '0', '', '0', '0', '1' end
   a, k, w, gw, ts, mu = string.match(m, '^([^|]*)|([^|]*)|([^|]*)|([^|]*)|([^|]*)|([^|]*)$')
-  if a then return a, k, w, gw, ts, mu, '1', '', '0', '0', '', '0', '0' end
+  if a then return a, k, w, gw, ts, mu, '1', '', '0', '0', '', '0', '0', '1' end
   a, k, w, gw, ts = string.match(m, '^([^|]*)|([^|]*)|([^|]*)|([^|]*)|([^|]*)$')
-  if a then return a, k, w, gw, ts, '', '1', '', '0', '0', '', '0', '0' end
+  if a then return a, k, w, gw, ts, '', '1', '', '0', '0', '', '0', '0', '1' end
   return nil
 end
 local function rel_meta(p, ok, oid, m, actual_tok)
-  local a, k, w, _, _, mu, kc, mid, omc, kmc, tb, test, tmask = parse_meta(m); if not a then return '', '', '' end
+  local a, k, w, _, _, mu, kc, mid, omc, kmc, tb, test, tmask, cw = parse_meta(m); if not a then return '', '', '' end
   local n = tonumber(a) or 0
-  decr_h(ok, 'reserved_atoms', n); decr_h(ok, 'inflight', 1)
+  local wgt = tonumber(cw or '1') or 1
+  if wgt < 1 then wgt = 1 end
+  decr_h(ok, 'reserved_atoms', n); decr_h(ok, 'inflight', wgt)
   if k ~= '' then
     if kc ~= '0' then decr_k(p .. ':conc:key:' .. k, 1) end
     if w ~= '' then decr_h(p .. ':quota:key:' .. k .. ':' .. w, 'reserved_atoms', n) end
@@ -70,10 +75,12 @@ end
 local function rel_many(p, ok, oid, metas, actual_toks)
   local tot_a, tot_c, kc_map, omc_map, kmc_map, kw_map, mu_map, tpm_map = 0, 0, {}, {}, {}, {}, {}, {}
   for i = 1, #metas do
-    local a, k, w, _, _, mu, kc, mid, omc, kmc, tb, test, tmask = parse_meta(metas[i])
+    local a, k, w, _, _, mu, kc, mid, omc, kmc, tb, test, tmask, cw = parse_meta(metas[i])
     if a then
       local n = tonumber(a) or 0
-      tot_a = tot_a + n; tot_c = tot_c + 1
+      local wgt = tonumber(cw or '1') or 1
+      if wgt < 1 then wgt = 1 end
+      tot_a = tot_a + n; tot_c = tot_c + wgt
       if k ~= '' then
         if kc ~= '0' then kc_map[k] = (kc_map[k] or 0) + 1 end
         if w ~= '' then local kw = k .. ':' .. w; kw_map[kw] = (kw_map[kw] or 0) + n end

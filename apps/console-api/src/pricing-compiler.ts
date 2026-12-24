@@ -1,19 +1,16 @@
 import type { Dimension, Operation } from "@gateway/ai/values";
-import type { ModelPricingRates } from "@gateway/contracts";
 import {
+  atomRationalToDisplayRateString,
   backfillCardCeilings,
   compileRatingPlan,
-  convertAtomsWithFx,
-  currencyDecimals as resolveCurrencyDecimals,
+  convertLegacyRatesToPriceVersionPayload,
+  convertSignedAtomsByActiveFx as kernelConvertSignedAtomsByActiveFx,
   DEFAULT_CURRENCY_DECIMALS,
-  formatDecimalRational,
+  extractLegacyRatesFromPriceVersion,
   hydrateModifierMatch,
   hydrateRateCard,
   orgOverridePriority,
   parseJsonField,
-  perMillionRateToAtomRational,
-  perUnitRateToAtomRational,
-  reduceRational,
   type CompiledRatingPlan,
   type CurrencyCode,
   type CurrencyDecimalsMap,
@@ -32,7 +29,13 @@ import {
 } from "@gateway/kernel";
 import type { SQL } from "bun";
 
-export { backfillCardCeilings, hydrateRateCard as hydrateRateCardFromRow };
+export {
+  atomRationalToDisplayRateString,
+  backfillCardCeilings,
+  convertLegacyRatesToPriceVersionPayload,
+  extractLegacyRatesFromPriceVersion,
+  hydrateRateCard as hydrateRateCardFromRow,
+};
 
 export type PricingModelRef = PricingModelSpec;
 
@@ -170,6 +173,7 @@ export async function loadCompiledConsolePricing(
       SELECT id, model_id, operation, side, currency, basis, rates, ceilings, pricing_spec, version, source_digest
       FROM public.price_versions
       WHERE cancelled_at IS NULL
+        AND effective_from <= ${cutoffIso}::timestamptz
         AND (effective_to IS NULL OR effective_to > ${cutoffIso}::timestamptz)
         AND id IN (
           SELECT rate_card_price_version_id
@@ -365,117 +369,6 @@ export function computePriceVersionDigest(input: {
     .digest("hex");
 }
 
-export function convertLegacyRatesToPriceVersionPayload(
-  rates: ModelPricingRates,
-  currency: CurrencyCode,
-  decimalsMap?: CurrencyDecimalsMap,
-): {
-  rates: Partial<Record<Dimension, Rational>>;
-  ceilings: Partial<Record<Dimension, string>>;
-  pricingSpec: PricingSpec;
-} {
-  const dimRates: Partial<Record<Dimension, Rational>> = {};
-  const ceilings: Partial<Record<Dimension, string>> = {};
-  const pricingSpec: PricingSpec = {};
-
-  if (rates.input !== undefined) {
-    dimRates.input_tokens = perMillionRateToAtomRational(rates.input, currency, decimalsMap);
-  }
-  if (rates.output !== undefined) {
-    dimRates.output_tokens = perMillionRateToAtomRational(rates.output, currency, decimalsMap);
-  }
-  if (rates.cache_read !== undefined) {
-    dimRates.cached_input_tokens = perMillionRateToAtomRational(
-      rates.cache_read,
-      currency,
-      decimalsMap,
-    );
-  }
-  if (rates.cache_write_5m !== undefined) {
-    dimRates.cache_write_5m_tokens = perMillionRateToAtomRational(
-      rates.cache_write_5m,
-      currency,
-      decimalsMap,
-    );
-  }
-  if (rates.cache_write_1h !== undefined) {
-    dimRates.cache_write_1h_tokens = perMillionRateToAtomRational(
-      rates.cache_write_1h,
-      currency,
-      decimalsMap,
-    );
-  }
-  if (rates.image !== undefined) {
-    dimRates.images = perUnitRateToAtomRational(rates.image, currency, decimalsMap);
-  }
-  if (rates.reasoning !== undefined) {
-    pricingSpec.reasoning_rate = perMillionRateToAtomRational(
-      rates.reasoning,
-      currency,
-      decimalsMap,
-    );
-  }
-  return { rates: dimRates, ceilings, pricingSpec };
-}
-
-export function atomRationalToDisplayRateString(
-  rate: Rational | undefined,
-  options: {
-    readonly currency: CurrencyCode;
-    readonly perMillion: boolean;
-    readonly decimalsMap?: CurrencyDecimalsMap | undefined;
-    readonly fxAtomRate?: { readonly numerator: bigint; readonly denominator: bigint } | undefined;
-  },
-): string | undefined {
-  if (!rate) return undefined;
-  const decimals = resolveCurrencyDecimals(options.currency, options.decimalsMap);
-  const scale = 10n ** BigInt(decimals);
-  let num = BigInt(rate.numerator) * (options.perMillion ? 1_000_000n : 1n);
-  let den = BigInt(rate.denominator) * scale;
-  if (options.fxAtomRate) {
-    num *= options.fxAtomRate.numerator;
-    den *= options.fxAtomRate.denominator;
-  }
-  return formatDecimalRational(reduceRational(num, den));
-}
-
-export function extractLegacyRatesFromPriceVersion(
-  rawRates: Partial<Record<Dimension, Rational>> | string | null,
-  rawSpec: PricingSpec | string | null,
-  currency: CurrencyCode,
-  decimalsMap?: CurrencyDecimalsMap,
-): ModelPricingRates | null {
-  const rates = parseJsonField<Partial<Record<Dimension, Rational>> | null>(rawRates, null);
-  const spec = parseJsonField<PricingSpec | null>(rawSpec, null);
-  if (!rates && !spec) return null;
-  const out: {
-    input?: string;
-    output?: string;
-    cache_read?: string;
-    cache_write_5m?: string;
-    cache_write_1h?: string;
-    image?: string;
-    reasoning?: string;
-  } = {};
-  const fmt = (r: Rational | undefined, perMillion: boolean) =>
-    atomRationalToDisplayRateString(r, { currency, perMillion, decimalsMap });
-  const input = fmt(rates?.input_tokens, true);
-  const output = fmt(rates?.output_tokens, true);
-  const cacheRead = fmt(rates?.cached_input_tokens, true);
-  const cacheWrite5m = fmt(rates?.cache_write_5m_tokens, true);
-  const cacheWrite1h = fmt(rates?.cache_write_1h_tokens, true);
-  const image = fmt(rates?.images, false);
-  const reasoning = fmt(spec?.reasoning_rate, true);
-  if (input !== undefined) out.input = input;
-  if (output !== undefined) out.output = output;
-  if (cacheRead !== undefined) out.cache_read = cacheRead;
-  if (cacheWrite5m !== undefined) out.cache_write_5m = cacheWrite5m;
-  if (cacheWrite1h !== undefined) out.cache_write_1h = cacheWrite1h;
-  if (image !== undefined) out.image = image;
-  if (reasoning !== undefined) out.reasoning = reasoning;
-  return Object.keys(out).length > 0 ? out : null;
-}
-
 export function convertSignedAtomsByActiveFx(input: {
   readonly atoms: bigint;
   readonly fromCurrency: CurrencyCode;
@@ -484,52 +377,12 @@ export function convertSignedAtomsByActiveFx(input: {
   readonly currencyDecimals: CurrencyDecimalsMap;
   readonly pointsPerUsdFallback: bigint;
 }): bigint | null {
-  const { atoms, fromCurrency, toCurrency, activeFxRows, currencyDecimals, pointsPerUsdFallback } =
-    input;
-  if (atoms === 0n) return 0n;
-  if (fromCurrency === toCurrency) return atoms;
-
-  const sign = atoms < 0n ? -1n : 1n;
-  const absAtoms = atoms < 0n ? -atoms : atoms;
-
-  const findPair = (base: string, quote: string): { num: bigint; den: bigint } | null => {
-    const direct = activeFxRows.find((r) => r.base_currency === base && r.quote_currency === quote);
-    if (direct) return { num: BigInt(direct.rate_numerator), den: BigInt(direct.rate_denominator) };
-    const inverse = activeFxRows.find(
-      (r) => r.base_currency === quote && r.quote_currency === base,
-    );
-    if (inverse) {
-      return { num: BigInt(inverse.rate_denominator), den: BigInt(inverse.rate_numerator) };
-    }
-    if (base === "USD" && quote === "POINTS") return { num: pointsPerUsdFallback, den: 1n };
-    if (base === "POINTS" && quote === "USD") return { num: 1n, den: pointsPerUsdFallback };
-    return null;
-  };
-
-  const applyRate = (
-    value: bigint,
-    base: string,
-    quote: string,
-    rate: { num: bigint; den: bigint },
-  ): bigint =>
-    convertAtomsWithFx({
-      atoms: value,
-      rateNumerator: rate.num,
-      rateDenominator: rate.den,
-      baseDecimals: resolveCurrencyDecimals(base, currencyDecimals),
-      quoteDecimals: resolveCurrencyDecimals(quote, currencyDecimals),
-      rounding: "floor",
-    });
-
-  const direct = findPair(fromCurrency, toCurrency);
-  if (direct) return sign * applyRate(absAtoms, fromCurrency, toCurrency, direct);
-  if (fromCurrency !== "USD" && toCurrency !== "USD") {
-    const toUsd = findPair(fromCurrency, "USD");
-    const fromUsd = findPair("USD", toCurrency);
-    if (toUsd && fromUsd) {
-      const usdMid = applyRate(absAtoms, fromCurrency, "USD", toUsd);
-      return sign * applyRate(usdMid, "USD", toCurrency, fromUsd);
-    }
-  }
-  return null;
+  return kernelConvertSignedAtomsByActiveFx({
+    atoms: input.atoms,
+    fromCurrency: input.fromCurrency,
+    toCurrency: input.toCurrency,
+    fxRows: input.activeFxRows,
+    decimalsMap: input.currencyDecimals,
+    pointsPerUsdFallback: input.pointsPerUsdFallback,
+  });
 }

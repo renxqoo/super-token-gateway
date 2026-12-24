@@ -195,7 +195,7 @@ export function registerV10P1P2Tests(getFixture: () => V10Fixture): void {
     });
     const verifyMsg = sentMessages.find((m) => m.id === queued.mail_job_id);
     expect(verifyMsg).toBeDefined();
-    expect(verifyMsg!.template).toBe("ALERT");
+    expect(verifyMsg!.template).toBe("EMAIL_VERIFY");
     const rawToken = String(verifyMsg!.payload.verify_token ?? "");
     expect(rawToken.length).toBeGreaterThanOrEqual(16);
 

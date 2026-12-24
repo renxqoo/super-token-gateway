@@ -179,7 +179,7 @@ export const mailJobs = pgTable(
     check("mail_jobs_email_lower_check", sql`${t.recipientEmail} = lower(${t.recipientEmail})`),
     check(
       "mail_jobs_template_check",
-      sql`${t.template} IN ('ORG_INVITE', 'ALERT', 'PASSWORD_RESET')`,
+      sql`${t.template} IN ('ORG_INVITE', 'ALERT', 'PASSWORD_RESET', 'EMAIL_VERIFY', 'ACCOUNT_ACTIVATION')`,
     ),
     check("mail_jobs_payload_check", sql`jsonb_typeof(${t.payload}) = 'object'`),
     check("mail_jobs_status_check", sql`${t.status} IN ('PENDING', 'SENT', 'FAILED')`),

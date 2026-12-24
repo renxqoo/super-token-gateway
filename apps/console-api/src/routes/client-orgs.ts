@@ -1,7 +1,8 @@
 import {
   isOrganizationCurrencyLocked,
   revokeActiveMemberAllocationInTx,
-  switchOrganizationCurrency,
+  switchOrganizationCurrencyInTx,
+  type HydratedOrgBalance,
 } from "@gateway/billing";
 import {
   createOrganizationInputSchema,
@@ -20,6 +21,7 @@ import { z } from "zod";
 import type { ConsoleDeps, ConsoleEnv } from "../deps.ts";
 import {
   buildAuditChanges,
+  createSqlUpdateBuilder,
   DetailedGatewayError,
   getClientIp,
   parseJsonBody,
@@ -164,23 +166,28 @@ export function registerClientOrgRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDeps
            m.role AS member_role,
            m.suspended AS member_suspended,
            CASE
-             WHEN o.kind = 'PERSONAL' OR m.role IN ('OWNER', 'ADMIN') THEN (
-               coalesce(w.cash_atoms, 0)
-               + coalesce((
-                   SELECT sum(g.remaining_atoms)::bigint
-                   FROM public.wallet_grants g
-                   WHERE g.organization_id = o.id
-                     AND g.remaining_atoms > 0
-                     AND (g.expires_at IS NULL OR g.expires_at > now())
-                 ), 0)
-               + coalesce((
-                   SELECT sum(s.remaining_atoms)::bigint
-                   FROM public.subscriptions s
-                   WHERE s.organization_id = o.id
-                     AND s.status = 'ACTIVE'
-                     AND s.remaining_atoms > 0
-                 ), 0)
-             )::text
+             WHEN o.kind = 'PERSONAL' OR m.role IN ('OWNER', 'ADMIN') THEN
+               CASE
+                 WHEN coalesce(w.frozen_debt, false) OR coalesce(w.cash_atoms, 0) < 0 THEN '0'
+                 ELSE (
+                   coalesce(w.cash_atoms, 0)
+                   + coalesce((
+                       SELECT sum(g.remaining_atoms)::bigint
+                       FROM public.wallet_grants g
+                       WHERE g.organization_id = o.id
+                         AND g.remaining_atoms > 0
+                         AND (g.expires_at IS NULL OR g.expires_at > now())
+                     ), 0)
+                   + coalesce((
+                       SELECT sum(s.remaining_atoms)::bigint
+                       FROM public.subscriptions s
+                       WHERE s.organization_id = o.id
+                         AND s.status = 'ACTIVE'
+                         AND s.remaining_atoms > 0
+                         AND s.period_end > now()
+                     ), 0)
+                 )::text
+               END
              ELSE NULL
            END AS wallet_available_atoms,
            a.id AS alloc_id,
@@ -385,20 +392,7 @@ export function registerClientOrgRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDeps
         ? normalizeCidrList(input.allowed_ip_cidrs, 128)
         : undefined;
 
-    let currencyChanged = false;
-    let currencySwitchBefore: string | undefined;
-    let currencySwitchAfter: string | undefined;
-    if (input.settlement_currency !== undefined) {
-      const switched = await switchOrganizationCurrency(deps.db, deps.quotaGuard, {
-        organizationId: orgId,
-        newCurrency: input.settlement_currency,
-      });
-      currencyChanged = switched.changed;
-      currencySwitchBefore = switched.previousCurrency;
-      currencySwitchAfter = switched.newCurrency;
-    }
-
-    const row = await deps.db.begin("isolation level read committed", async (tx) => {
+    const outcome = await deps.db.begin("isolation level read committed", async (tx) => {
       const [existing] = await tx<
         {
           id: string;
@@ -449,30 +443,42 @@ export function registerClientOrgRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDeps
         );
       }
 
-      const sets: string[] = [];
-      const params: unknown[] = [];
-      const push = (col: string, val: unknown, cast = "") => {
-        params.push(val);
-        sets.push(`${col} = $${params.length}${cast}`);
-      };
-      if (input.name !== undefined) push("name", input.name);
-      if (normalizedCidrs !== undefined) push("allowed_ip_cidrs", normalizedCidrs, "::text[]");
+      let currencyChanged = false;
+      let currencySwitchBefore: string | undefined;
+      let currencySwitchAfter: string | undefined;
+      let syncSnapshot: HydratedOrgBalance | null = null;
+      if (input.settlement_currency !== undefined) {
+        const switched = await switchOrganizationCurrencyInTx(tx, {
+          organizationId: orgId,
+          newCurrency: input.settlement_currency,
+        });
+        currencyChanged = switched.result.changed;
+        currencySwitchBefore = switched.result.previousCurrency;
+        currencySwitchAfter = switched.result.newCurrency;
+        syncSnapshot = switched.syncSnapshot;
+      }
+
+      const update = createSqlUpdateBuilder();
+      if (input.name !== undefined) update.set("name", input.name);
+      if (normalizedCidrs !== undefined) {
+        update.set("allowed_ip_cidrs", normalizedCidrs, "::text[]");
+      }
       if (input.enforce_ip_allowlist_on_console !== undefined) {
-        push("enforce_ip_allowlist_on_console", input.enforce_ip_allowlist_on_console);
+        update.set("enforce_ip_allowlist_on_console", input.enforce_ip_allowlist_on_console);
       }
       if (input.allow_member_key_creation !== undefined && existing.kind === "TEAM") {
-        push("allow_member_key_creation", input.allow_member_key_creation);
+        update.set("allow_member_key_creation", input.allow_member_key_creation);
       }
 
       let fetched: RawOrgRow | undefined;
-      if (sets.length > 0) {
-        params.push(orgId);
+      if (!update.isEmpty()) {
+        const orgIdParam = update.addParam(orgId);
         const [updated] = await tx.unsafe<RawOrgRow[]>(
           `UPDATE public.organizations o
-           SET ${sets.join(", ")}
-           WHERE o.id = $${params.length}::uuid
+           SET ${update.toSetClause()}
+           WHERE o.id = ${orgIdParam}::uuid
            RETURNING ${ORG_COLUMNS}`,
-          params,
+          update.params,
         );
         fetched = updated;
       } else {
@@ -517,18 +523,21 @@ export function registerClientOrgRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDeps
         },
         ip: clientIp,
       });
-      return fetched;
+      return { row: fetched, currencyChanged, syncSnapshot };
     });
 
+    if (outcome.syncSnapshot) {
+      await deps.quotaGuard.syncBalance(outcome.syncSnapshot);
+    }
     if (
-      currencyChanged ||
+      outcome.currencyChanged ||
       normalizedCidrs !== undefined ||
       input.enforce_ip_allowlist_on_console !== undefined
     ) {
       await deps.invalidator.bumpConfigEpoch();
     }
     const defaults = await loadDefaultOrgRateLimits(deps.db);
-    return c.json({ organization: mapClientOrgRow(row, defaults), request_ip: clientIp });
+    return c.json({ organization: mapClientOrgRow(outcome.row, defaults), request_ip: clientIp });
   });
 
   app.get("/api/v1/orgs/:orgId/members", requireClient, async (c) => {

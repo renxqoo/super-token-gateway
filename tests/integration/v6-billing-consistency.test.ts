@@ -1,6 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import {
-  BillingError,
   QuotaUnavailableError,
   activateOrResetSubscription,
   adminAdjustWallet,
@@ -15,7 +14,6 @@ import {
   grantCredit,
   hydrateOrgBalance,
   reconcileQuotaCache,
-  refundOrChargebackOrder,
   refundUsageCharge,
   settleChargeBatch,
   type QuotaGuard,
@@ -24,6 +22,7 @@ import {
 } from "@gateway/billing";
 import { fastUuidV7, prepareUsageChargesMonth } from "@gateway/db";
 import type { SettlementCurrency } from "@gateway/kernel";
+import { PaymentError, initiateOrderRefund } from "@gateway/payments";
 import type { SQL } from "bun";
 import {
   addUtcMonths,
@@ -617,15 +616,15 @@ describe("v6 billing consistency (PG 17 + Redis)", () => {
     await redis.syncBalance(spend.orgSnapshots.get(orgB)!);
 
     await expect(
-      refundOrChargebackOrder(db, redis, {
+      initiateOrderRefund(db, redis, {
         paymentOrderId: order1,
         provider: "stripe",
         externalRefundId: `re-hi-${order1}`,
         kind: "REFUND",
         fiatCents: 1000,
-        creditAtoms: 1_000n,
+        reason: "exceeds cash balance",
       }),
-    ).rejects.toThrow(BillingError);
+    ).rejects.toThrow(PaymentError);
 
     const partialReq = {
       paymentOrderId: order1,
@@ -633,11 +632,11 @@ describe("v6 billing consistency (PG 17 + Redis)", () => {
       externalRefundId: `re-half-${order1}`,
       kind: "REFUND" as const,
       fiatCents: 400,
-      creditAtoms: 400n,
+      reason: "partial refund",
     };
     const [partial, partialDup] = [
-      await refundOrChargebackOrder(db, redis, partialReq),
-      await refundOrChargebackOrder(db, redis, partialReq),
+      await initiateOrderRefund(db, redis, partialReq),
+      await initiateOrderRefund(db, redis, partialReq),
     ];
     expect([
       partial.applied,
@@ -655,21 +654,21 @@ describe("v6 billing consistency (PG 17 + Redis)", () => {
     await redis.syncBalance(drainA.orgSnapshots.get(orgA)!);
 
     const [cbA, refB] = await Promise.all([
-      refundOrChargebackOrder(db, redis, {
+      initiateOrderRefund(db, redis, {
         paymentOrderId: order2,
         provider: "stripe",
         externalRefundId: `cb-a-${order2}`,
         kind: "CHARGEBACK",
         fiatCents: 1000,
-        creditAtoms: 500n,
+        reason: "chargeback dispute",
       }),
-      refundOrChargebackOrder(db, redis, {
+      initiateOrderRefund(db, redis, {
         paymentOrderId: order3,
         provider: "stripe",
         externalRefundId: `ref-b-${order3}`,
         kind: "REFUND",
         fiatCents: 500,
-        creditAtoms: 250n,
+        reason: "concurrent partial refund",
       }),
     ]);
     expect([
@@ -764,25 +763,25 @@ describe("v6 billing consistency (PG 17 + Redis)", () => {
       httpStatus: 409,
     });
 
-    const [ord1, ord2] = [fastUuidV7(), fastUuidV7()];
-    await db`INSERT INTO public.payment_orders (id, organization_id, kind, provider, external_id, status, fiat_currency, fiat_amount_cents, credit_currency, credit_atoms, bonus_atoms, paid_at) VALUES (${ord1}::uuid, ${org1}::uuid, 'TOPUP', 'stripe', ${`ext-${ord1}`}, 'PAID', 'USD', 500, 'USD', 500, 0, now()), (${ord2}::uuid, ${org1}::uuid, 'TOPUP', 'alipay', ${`ext-${ord2}`}, 'PAID', 'USD', 500, 'USD', 500, 0, now())`;
+    const [ord1, ord2, ord3] = [fastUuidV7(), fastUuidV7(), fastUuidV7()];
+    await db`INSERT INTO public.payment_orders (id, organization_id, kind, provider, external_id, status, fiat_currency, fiat_amount_cents, credit_currency, credit_atoms, bonus_atoms, paid_at) VALUES (${ord1}::uuid, ${org1}::uuid, 'TOPUP', 'stripe', ${`ext-${ord1}`}, 'PAID', 'USD', 500, 'USD', 500, 0, now()), (${ord2}::uuid, ${org1}::uuid, 'TOPUP', 'alipay', ${`ext-${ord2}`}, 'PAID', 'USD', 500, 'USD', 500, 0, now()), (${ord3}::uuid, ${org1}::uuid, 'TOPUP', 'stripe', ${`ext-${ord3}`}, 'PAID', 'USD', 500, 'USD', 500, 0, now())`;
     const refCall = (paymentOrderId: string, externalRefundId: string) =>
-      refundOrChargebackOrder(db, redis, {
+      initiateOrderRefund(db, redis, {
         paymentOrderId,
         provider: "stripe",
         externalRefundId,
         kind: "REFUND",
         fiatCents: 100,
-        creditAtoms: 100n,
+        reason: "conflict check",
       });
     await expect(refCall(ord2, `re-prov-${ord2}`)).rejects.toMatchObject({
       code: "PROVIDER_MISMATCH",
-      httpStatus: 409,
+      statusCode: 409,
     });
     await refCall(ord1, `re-cross-${ord1}`);
-    await expect(refCall(ord2, `re-cross-${ord1}`)).rejects.toMatchObject({
+    await expect(refCall(ord3, `re-cross-${ord1}`)).rejects.toMatchObject({
       code: "IDEMPOTENCY_KEY_CONFLICT",
-      httpStatus: 409,
+      statusCode: 409,
     });
 
     await db`INSERT INTO public.api_key_spend_buckets (api_key_id, window_key, currency, spent_atoms, spend_version) VALUES (${key1}::uuid, '2020-01-01', 'USD', 999, 1)`;

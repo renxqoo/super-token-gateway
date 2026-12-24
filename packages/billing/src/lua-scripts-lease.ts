@@ -27,10 +27,23 @@ if nexp > 0 and now >= nexp then return {'STALE_EXPIRY', '', now_s, ep_s, ver_s,
 local cur_m = redis.call('HGET', hmk, lid)
 if exp_ex == 1 and not cur_m then return {'LEASE_GONE', lid, now_s, ep_s, ver_s, '0', '0', '', '0', '0'} end
 if exp_ex == 0 and cur_m then return {'FALLBACK_DIRECT', 'LEASE_COLLISION', now_s, ep_s, ver_s, '0', '0', '', '0', '0'} end
-local gconc = 0
-if omc > 0 then
+local gconc, conc_weight = 0, 1
+local ea, ek_id, ew, egw, ets, emu, ekc, ecw = nil, '', '', '', '', '', '0', '1'
+if exp_ex == 1 then
+  local d1, d2, d3, d4, d5, d6
+  ea, ek_id, ew, egw, ets, emu, ekc, d1, d2, d3, d4, d5, d6, ecw = parse_meta(cur_m)
+  if not ea then return {'LEASE_GONE', lid, now_s, ep_s, ver_s, '0', '0', '', '0', '0'} end
+  local ewgt = tonumber(ecw or '1') or 1
+  if ewgt < 1 then ewgt = 1 end
+  if omc > 0 then
+    if omc < 128 or ewgt < 8 or inf > omc then return {'FALLBACK_DIRECT', 'LOW_CONC', now_s, ep_s, ver_s, '0', '0', '', '0', '0'} end
+    gconc = ewgt
+  end
+  conc_weight = ewgt
+elseif omc > 0 then
   gconc = math.floor((omc - inf) / 2)
   if omc < 128 or gconc < 8 then return {'FALLBACK_DIRECT', 'LOW_CONC', now_s, ep_s, ver_s, '0', '0', '', '0', '0'} end
+  conc_weight = gconc
 end
 if needed <= 0 or target <= 0 then return {'FALLBACK_DIRECT', 'ZERO_EST', now_s, ep_s, ver_s, '0', '0', '', '0', '0'} end
 local free_av = av - res - mbal
@@ -65,28 +78,57 @@ if win_end > 0 and win_end < exp then exp = win_end end
 if exp <= now + 500 then return {'FALLBACK_DIRECT', 'NEAR_EXPIRY', now_s, ep_s, ver_s, '0', '0', mwk, '0', '0'} end
 local meta_kid = (mwk ~= '' and kid ~= '') and kid or ''
 if exp_ex == 1 then
-  local a, ek_id, ew, egw, ets, emu, ekc = parse_meta(cur_m)
-  local new_a = (tonumber(a) or 0) + granted
-  redis.call('HSET', hmk, lid, fmt(new_a) .. '|' .. ek_id .. '|' .. ew .. '|' .. egw .. '|' .. ets .. '|' .. emu .. '|' .. ekc)
+  local new_a = (tonumber(ea) or 0) + granted
+  redis.call('HSET', hmk, lid, fmt(new_a) .. '|' .. ek_id .. '|' .. ew .. '|' .. egw .. '|' .. ets .. '|' .. emu .. '|' .. ekc .. '|' .. fmt(conc_weight))
   redis.call('ZADD', hek, exp, lid)
   redis.call('HINCRBY', ok, 'reserved_atoms', fmt(granted))
   if kqk ~= '' and mwk ~= '' then redis.call('HINCRBY', kqk, 'reserved_atoms', fmt(granted)); if wexp > 0 then redis.call('EXPIREAT', kqk, wexp) end end
   return {'OK', lid, now_s, ep_s, ver_s, fmt(granted), fmt(exp), mwk, fmt(gconc), '1'}
 end
-redis.call('HSET', hmk, lid, fmt(granted) .. '|' .. meta_kid .. '|' .. mwk .. '|' .. gw .. '|' .. now_s .. '||0')
+redis.call('HSET', hmk, lid, fmt(granted) .. '|' .. meta_kid .. '|' .. mwk .. '|' .. gw .. '|' .. now_s .. '||0|' .. fmt(conc_weight))
 redis.call('ZADD', hek, exp, lid)
 if inf == 0 then redis.call('SADD', aok, oid) end
 redis.call('HINCRBY', ok, 'reserved_atoms', fmt(granted))
-redis.call('HINCRBY', ok, 'inflight', 1)
+redis.call('HINCRBY', ok, 'inflight', fmt(conc_weight))
 if kqk ~= '' and mwk ~= '' then redis.call('HINCRBY', kqk, 'reserved_atoms', fmt(granted)); if wexp > 0 then redis.call('EXPIREAT', kqk, wexp) end end
 return {'OK', lid, now_s, ep_s, ver_s, fmt(granted), fmt(exp), mwk, fmt(gconc), '0'}`;
 
 export const SHRINK_ESCROW_LEASE_SCRIPT = `${LUA_COMMON}
 local ok, hmk, hek, aok = KEYS[1], KEYS[2], KEYS[3], KEYS[4]
 local p, oid, lid, shrink = ARGV[1], ARGV[2], ARGV[3], tonumber(ARGV[4])
+if shrink < 0 then
+  local delta = -shrink
+  local mbal, ksl = tonumber(ARGV[5] or '0'), tonumber(ARGV[6] or '-1')
+  local f = redis.call('HMGET', ok, 'avail_atoms', 'reserved_atoms', 'frozen_debt', 'next_expiry_ms')
+  if f[1] == false then return {'REJECT', 'ORG_UNHYDRATED'} end
+  local m = redis.call('HGET', hmk, lid)
+  if not m then return {'REJECT', 'HOLD_NOT_FOUND'} end
+  local a, k, w, gw, ts, mu, kc, d1, d2, d3, d4, d5, d6, cw = parse_meta(m)
+  if not a then return {'REJECT', 'HOLD_NOT_FOUND'} end
+  local cur = tonumber(a) or 0
+  local now = now_ms()
+  local av, res, frz, nexp = tonumber(f[1] or '0'), tonumber(f[2] or '0'), tonumber(f[3] or '0'), tonumber(f[4] or '0')
+  if frz == 1 then return {'REJECT', 'FROZEN_DEBT'} end
+  if nexp > 0 and now >= nexp then return {'REJECT', 'STALE_EXPIRY'} end
+  if (av - res - mbal) < delta then return {'REJECT', 'INSUFFICIENT_BALANCE'} end
+  local kqk = ''
+  if k ~= '' and w ~= '' then
+    kqk = p .. ':quota:key:' .. k .. ':' .. w
+    local kf = redis.call('HMGET', kqk, 'spent_atoms', 'reserved_atoms')
+    if kf[1] == false then return {'REJECT', 'KEY_UNHYDRATED'} end
+    if ksl >= 0 and tonumber(kf[1] or '0') + tonumber(kf[2] or '0') + delta > ksl then return {'REJECT', 'KEY_SPEND_LIMIT_EXCEEDED'} end
+  elseif ksl >= 0 and k ~= '' then
+    return {'REJECT', 'KEY_UNHYDRATED'}
+  end
+  local nh = cur + delta
+  redis.call('HSET', hmk, lid, fmt(nh) .. '|' .. k .. '|' .. w .. '|' .. gw .. '|' .. ts .. '|' .. mu .. '|' .. kc .. '|' .. cw)
+  redis.call('HINCRBY', ok, 'reserved_atoms', fmt(delta))
+  if kqk ~= '' then redis.call('HINCRBY', kqk, 'reserved_atoms', fmt(delta)) end
+  return {'OK', fmt(nh)}
+end
 local m = redis.call('HGET', hmk, lid)
 if not m then return 0 end
-local a, k, w, gw, ts, mu, kc = parse_meta(m)
+local a, k, w, gw, ts, mu, kc, d1, d2, d3, d4, d5, d6, cw = parse_meta(m)
 if not a then return 0 end
 local cur = tonumber(a) or 0
 if shrink >= cur then
@@ -97,7 +139,7 @@ end
 if shrink > 0 then
   decr_h(ok, 'reserved_atoms', shrink)
   if k ~= '' and w ~= '' then decr_h(p .. ':quota:key:' .. k .. ':' .. w, 'reserved_atoms', shrink) end
-  redis.call('HSET', hmk, lid, fmt(cur - shrink) .. '|' .. k .. '|' .. w .. '|' .. gw .. '|' .. ts .. '|' .. mu .. '|' .. kc)
+  redis.call('HSET', hmk, lid, fmt(cur - shrink) .. '|' .. k .. '|' .. w .. '|' .. gw .. '|' .. ts .. '|' .. mu .. '|' .. kc .. '|' .. cw)
 end
 return 1`;
 
@@ -174,8 +216,11 @@ if lease_n > 0 then
     local top_t, mbal, ksl, rttl = tonumber(ARGV[pos + 3] or '0'), tonumber(ARGV[pos + 4] or '0'), tonumber(ARGV[pos + 5] or '-1'), tonumber(ARGV[pos + 6] or '0')
     pos = pos + 7
     local m = redis.call('HGET', hmk, lid)
-    local a, k, w, gw, ts, mu, kc = nil, '', '', '', '', '', '0'
-    if m then a, k, w, gw, ts, mu, kc = parse_meta(m) end
+    local a, k, w, gw, ts, mu, kc, cw = nil, '', '', '', '', '', '0', '1'
+    if m then
+      local d1, d2, d3, d4, d5, d6
+      a, k, w, gw, ts, mu, kc, d1, d2, d3, d4, d5, d6, cw = parse_meta(m)
+    end
     if not m or not a then
       lease_out[j] = {0, '0', '0', now_s}
     else
@@ -214,7 +259,7 @@ if lease_n > 0 then
           decr_h(ok, 'reserved_atoms', -net)
           if k ~= '' and w ~= '' then decr_h(p .. ':quota:key:' .. k .. ':' .. w, 'reserved_atoms', -net) end
         end
-        if net ~= 0 then redis.call('HSET', hmk, lid, fmt(new_a) .. '|' .. k .. '|' .. w .. '|' .. gw .. '|' .. ts .. '|' .. mu .. '|' .. kc) end
+        if net ~= 0 then redis.call('HSET', hmk, lid, fmt(new_a) .. '|' .. k .. '|' .. w .. '|' .. gw .. '|' .. ts .. '|' .. mu .. '|' .. kc .. '|' .. cw) end
         local new_exp = 0
         if rttl > 0 then
           local onexp = tonumber(redis.call('HGET', ok, 'next_expiry_ms') or '0')

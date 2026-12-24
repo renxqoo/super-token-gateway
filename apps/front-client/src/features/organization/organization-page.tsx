@@ -2,14 +2,7 @@ import { useMemo, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { type ColumnDef } from '@tanstack/react-table'
 import { orgsApi } from '@/api'
-import {
-  ArrowLeftRight,
-  Lock,
-  LogOut,
-  Pencil,
-  Plus,
-  UserPlus,
-} from 'lucide-react'
+import { LogOut, Plus, UserPlus } from 'lucide-react'
 import { toast } from 'sonner'
 import {
   type CreateInvitationResponse,
@@ -20,29 +13,24 @@ import {
 import { useAuthStore } from '@/stores/auth-store'
 import { describeError } from '@/lib/api-error'
 import { formatDateTime } from '@/lib/datetime'
-import { currencyBadgeLabel, currencySelectLabel } from '@/lib/money'
+import { currencySelectLabel } from '@/lib/money'
 import { statusLabel } from '@/lib/status'
 import { useCurrencies } from '@/hooks/use-currencies'
 import { useWorkspace } from '@/hooks/use-workspace'
-import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
-import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
-import { CopyableText } from '@/components/display/copyable-text'
-import { DetailList } from '@/components/display/detail-list'
 import { StatusBadge } from '@/components/display/status-badge'
 import { PageLayout } from '@/components/page/page-layout'
 import { QueryContent } from '@/components/page/query-content'
-import { SectionCard } from '@/components/page/section-card'
 import { DataGrid, RowActions } from '@/components/resource-table'
 import { AllocationsPanel } from './allocations-panel'
 import { BillingProfilePanel } from './billing-profile-panel'
-import { invitationDeliveryText, resolveInviteUrl } from './invitation-format'
 import { InvitationsPanel } from './invitations-panel'
 import { MemberUsagePanel } from './member-usage-panel'
 import { OrgAuditPanel } from './org-audit-panel'
+import { OrgDetailsSection } from './org-details-section'
 import { OrgSecurityPanel } from './org-security-panel'
-import { OrganizationDialogs } from './organization-dialogs'
+import { OrganizationDialogs, type OrgModalState } from './organization-dialogs'
 
 export function OrganizationPage() {
   const workspace = useWorkspace()
@@ -56,18 +44,12 @@ function OrganizationContent() {
   const userId = useAuthStore((state) => state.session?.user.id)
   const queryClient = useQueryClient()
 
-  const [creatingOrg, setCreatingOrg] = useState(false)
-  const [renaming, setRenaming] = useState(false)
-  const [switchingCurrency, setSwitchingCurrency] = useState(false)
+  const [modal, setModal] = useState<OrgModalState>(null)
   const [currencyLockedMessage, setCurrencyLockedMessage] = useState<
     string | null
   >(null)
-  const [inviting, setInviting] = useState(false)
-  const [accepting, setAccepting] = useState(false)
   const [inviteResult, setInviteResult] =
     useState<CreateInvitationResponse | null>(null)
-  const [removingMember, setRemovingMember] = useState<OrgMember | null>(null)
-  const [leavingOrg, setLeavingOrg] = useState(false)
 
   const currencyOptions = useMemo(
     () =>
@@ -170,95 +152,102 @@ function OrganizationContent() {
     onError: (err) => toast.error(describeError(err).message),
   })
 
-  const memberCols: ColumnDef<OrgMember>[] = [
-    {
-      accessorKey: 'name',
-      header: '成员名称',
-      cell: ({ row }) => row.original.name || '—',
-    },
-    {
-      accessorKey: 'email',
-      header: '邮箱',
-      cell: ({ row }) => row.original.email || '—',
-    },
-    {
-      accessorKey: 'role',
-      header: '角色',
-      cell: ({ row }) => (
-        <StatusBadge domain='orgRole' value={row.original.role} />
-      ),
-    },
-    {
-      id: 'status',
-      header: '状态',
-      cell: ({ row }) => (
-        <StatusBadge
-          domain='memberSuspended'
-          value={Boolean(row.original.suspended)}
-        />
-      ),
-    },
-    {
-      accessorKey: 'created_at',
-      header: '加入时间',
-      cell: ({ row }) => formatDateTime(row.original.created_at),
-    },
-    {
-      id: 'actions',
-      cell: ({ row: { original } }) => {
-        if (!isTeamOrg) return null
-        const isSelf = original.user_id === userId
-        const isSuspended = Boolean(original.suspended)
-        const actions: {
-          label: string
-          destructive?: boolean
-          onSelect: () => void
-        }[] = []
-        if (workspace.isOrgOwner && !isSelf) {
-          for (const nextRole of ['OWNER', 'ADMIN', 'MEMBER'] as const) {
-            if (nextRole !== original.role) {
-              actions.push({
-                label: `设为${statusLabel('orgRole', nextRole)}`,
-                onSelect: () =>
-                  memberUpdateMutation.mutate({
-                    targetUserId: original.user_id,
-                    role: nextRole,
-                  }),
-              })
+  const updateMember = memberUpdateMutation.mutate
+
+  const memberCols = useMemo<ColumnDef<OrgMember>[]>(
+    () => [
+      {
+        accessorKey: 'name',
+        header: '成员名称',
+        cell: ({ row }) => row.original.name || '—',
+      },
+      {
+        accessorKey: 'email',
+        header: '邮箱',
+        cell: ({ row }) => row.original.email || '—',
+      },
+      {
+        accessorKey: 'role',
+        header: '角色',
+        cell: ({ row }) => (
+          <StatusBadge domain='orgRole' value={row.original.role} />
+        ),
+      },
+      {
+        id: 'status',
+        header: '状态',
+        cell: ({ row }) => (
+          <StatusBadge
+            domain='memberSuspended'
+            value={Boolean(row.original.suspended)}
+          />
+        ),
+      },
+      {
+        accessorKey: 'created_at',
+        header: '加入时间',
+        cell: ({ row }) => formatDateTime(row.original.created_at),
+      },
+      {
+        id: 'actions',
+        cell: ({ row: { original } }) => {
+          if (!isTeamOrg) return null
+          const isSelf = original.user_id === userId
+          const isSuspended = Boolean(original.suspended)
+          const canManageTarget =
+            workspace.isOrgOwner ||
+            (workspace.isOrgAdmin && original.role !== 'OWNER')
+          const actions: {
+            label: string
+            destructive?: boolean
+            onSelect: () => void
+          }[] = []
+          if (workspace.isOrgOwner && !isSelf) {
+            for (const nextRole of ['OWNER', 'ADMIN', 'MEMBER'] as const) {
+              if (nextRole !== original.role) {
+                actions.push({
+                  label: `设为${statusLabel('orgRole', nextRole)}`,
+                  onSelect: () =>
+                    updateMember({
+                      targetUserId: original.user_id,
+                      role: nextRole,
+                    }),
+                })
+              }
             }
           }
-        }
-        const canSuspend =
-          !isSelf &&
-          (workspace.isOrgOwner ||
-            (workspace.isOrgAdmin && original.role !== 'OWNER'))
-        if (canSuspend) {
-          actions.push({
-            label: isSuspended ? '恢复成员访问' : '暂停成员访问',
-            destructive: !isSuspended,
-            onSelect: () =>
-              memberUpdateMutation.mutate({
-                targetUserId: original.user_id,
-                suspended: !isSuspended,
-              }),
-          })
-        }
-        const canRemove = isSelf
-          ? isTeamOrg && !isSoleOwner
-          : workspace.isOrgOwner ||
-            (workspace.isOrgAdmin && original.role !== 'OWNER')
-        if (canRemove) {
-          actions.push({
-            label: isSelf ? '退出组织' : '移除成员',
-            destructive: true,
-            onSelect: () => setRemovingMember(original),
-          })
-        }
-        if (actions.length === 0) return null
-        return <RowActions actions={actions} />
+          if (!isSelf && canManageTarget) {
+            actions.push({
+              label: isSuspended ? '恢复成员访问' : '暂停成员访问',
+              destructive: !isSuspended,
+              onSelect: () =>
+                updateMember({
+                  targetUserId: original.user_id,
+                  suspended: !isSuspended,
+                }),
+            })
+          }
+          if (isSelf ? isTeamOrg && !isSoleOwner : canManageTarget) {
+            actions.push({
+              label: isSelf ? '退出组织' : '移除成员',
+              destructive: true,
+              onSelect: () =>
+                setModal({ kind: 'remove-member', member: original }),
+            })
+          }
+          return actions.length > 0 ? <RowActions actions={actions} /> : null
+        },
       },
-    },
-  ]
+    ],
+    [
+      isTeamOrg,
+      userId,
+      workspace.isOrgOwner,
+      workspace.isOrgAdmin,
+      isSoleOwner,
+      updateMember,
+    ]
+  )
 
   return (
     <PageLayout
@@ -270,277 +259,51 @@ function OrganizationContent() {
       }
       actions={
         <div className='flex flex-wrap gap-2'>
-          <Button variant='outline' onClick={() => setAccepting(true)}>
+          <Button
+            variant='outline'
+            onClick={() => setModal({ kind: 'accept-invite' })}
+          >
             接受组织邀请
           </Button>
           {canSelfOnboard && (
             <Button
               variant={hasExistingOrg ? 'outline' : 'default'}
-              onClick={() => setCreatingOrg(true)}
+              onClick={() => setModal({ kind: 'create-org' })}
             >
               <Plus /> {onboardingLabel}
             </Button>
           )}
           {canLeaveOrg && (
-            <Button variant='destructive' onClick={() => setLeavingOrg(true)}>
+            <Button
+              variant='destructive'
+              onClick={() => setModal({ kind: 'leave-org' })}
+            >
               <LogOut className='size-4' /> 退出组织
             </Button>
           )}
         </div>
       }
     >
-      <SectionCard
-        title={isTeamOrg ? '当前组织详情' : '当前个人账户详情'}
-        actions={
-          workspace.isOrgAdmin && orgQuery.data ? (
-            <div className='flex flex-wrap gap-2'>
-              <Button
-                size='sm'
-                variant='outline'
-                disabled={isCurrencyLocked}
-                title={
-                  isCurrencyLocked
-                    ? '已发生资金或计费记录，结算币种已自动锁定不可更改'
-                    : undefined
-                }
-                onClick={() => setSwitchingCurrency(true)}
-              >
-                <ArrowLeftRight /> 切换结算币种
-              </Button>
-              <Button
-                size='sm'
-                variant='outline'
-                onClick={() => setRenaming(true)}
-              >
-                <Pencil /> {isTeamOrg ? '重命名组织' : '重命名账户'}
-              </Button>
-            </div>
-          ) : undefined
-        }
-      >
-        {currencyLockedMessage && (
-          <Alert
-            variant='destructive'
-            className='mb-4'
-            data-testid='currency-locked-alert'
-          >
-            <Lock className='size-4' />
-            <AlertTitle>结算币种已锁定</AlertTitle>
-            <AlertDescription>{currencyLockedMessage}</AlertDescription>
-          </Alert>
-        )}
-        <QueryContent query={orgQuery}>
-          {({ organization, role }) => (
-            <>
-              <DetailList
-                items={[
-                  {
-                    label: isTeamOrg ? '组织名称' : '账户名称',
-                    value: organization.name,
-                  },
-                  {
-                    label: isTeamOrg ? '组织 Slug' : '账户 Slug',
-                    value: <CopyableText value={organization.slug} />,
-                  },
-                  {
-                    label: isTeamOrg ? '组织类型' : '账户类型',
-                    value: (
-                      <StatusBadge domain='orgKind' value={organization.kind} />
-                    ),
-                  },
-                  {
-                    label: '结算币种',
-                    value: (
-                      <span className='inline-flex flex-wrap items-center gap-1.5'>
-                        <Badge variant='secondary' className='font-mono'>
-                          {currencyBadgeLabel(
-                            organization.settlement_currency,
-                            byCode
-                          )}
-                        </Badge>
-                        {isCurrencyLocked ? (
-                          <>
-                            <Badge
-                              variant='warning'
-                              data-testid='currency-locked-badge'
-                              className='gap-1 text-[11px]'
-                            >
-                              <Lock className='size-3' /> 已锁定
-                            </Badge>
-                            <span className='text-xs text-[var(--text-muted)]'>
-                              已发生资金或计费记录，结算币种已自动锁定不可更改
-                            </span>
-                          </>
-                        ) : (
-                          <span className='text-xs text-[var(--text-muted)]'>
-                            零账务流水前可切换
-                          </span>
-                        )}
-                      </span>
-                    ),
-                  },
-                  ...(organization.customer_group_id
-                    ? [
-                        {
-                          label: '专属客户组',
-                          value: (
-                            <Badge variant='outline' className='font-mono'>
-                              {organization.customer_group_id}
-                            </Badge>
-                          ),
-                        },
-                      ]
-                    : []),
-                  ...(isTeamOrg
-                    ? [
-                        {
-                          label: '我的角色',
-                          value: <StatusBadge domain='orgRole' value={role} />,
-                        },
-                      ]
-                    : []),
-                  ...(!workspace.isTeamMember && organization.referral_code
-                    ? [
-                        {
-                          label: isTeamOrg ? '组织推荐码' : '个人推荐码',
-                          value: (
-                            <CopyableText
-                              value={organization.referral_code}
-                              className='font-mono'
-                            />
-                          ),
-                        },
-                      ]
-                    : []),
-                  ...(organization.referred_by_org_id
-                    ? [
-                        {
-                          label: '推荐来源组织',
-                          value: (
-                            <span className='inline-flex flex-wrap items-center gap-1.5 text-xs'>
-                              <span className='font-medium'>
-                                {organization.referred_by_org_name ??
-                                  '已绑定推荐组织'}
-                              </span>
-                              {organization.referred_by_org_slug && (
-                                <Badge variant='outline' className='font-mono'>
-                                  {organization.referred_by_org_slug}
-                                </Badge>
-                              )}
-                            </span>
-                          ),
-                        },
-                      ]
-                    : []),
-                  {
-                    label: '最大并发配额',
-                    value: String(organization.max_concurrency),
-                  },
-                  {
-                    label: '创建时间',
-                    value: formatDateTime(organization.created_at),
-                  },
-                ]}
-              />
-              {isSoleOwner && (
-                <p
-                  data-testid='sole-owner-hint'
-                  className='mt-3 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)] px-3 py-2 text-xs text-[var(--text-secondary)]'
-                >
-                  您是当前组织唯一负责人，需先移交或指定其他负责人后方可退出。
-                </p>
-              )}
-            </>
-          )}
-        </QueryContent>
-      </SectionCard>
-
-      {!isTeamOrg && (
-        <Alert>
-          <AlertTitle>当前为个人账户</AlertTitle>
-          <AlertDescription className='mt-1 flex flex-wrap items-center justify-between gap-2 text-xs'>
-            <span>
-              个人账户仅限单人使用，不支持邀请团队成员或分配成员子配额。如需多人协作、成员预算控制和按成员成本分摊，请开通独立的组织账户（原有个人账户与余额保持不变）。
-            </span>
-            {canSelfOnboard && (
-              <Button
-                size='sm'
-                variant='outline'
-                onClick={() => setCreatingOrg(true)}
-              >
-                <Plus className='size-3.5' /> {onboardingLabel}
-              </Button>
-            )}
-          </AlertDescription>
-        </Alert>
-      )}
-
-      {(pendingInvitesQuery.data?.items ?? []).length > 0 && (
-        <SectionCard
-          title='待处理的组织邀请'
-          description='以下组织已向您的邮箱发送加入邀请，点击「接受邀请」即可立即加入。'
-        >
-          <div className='space-y-2.5' data-testid='pending-invitations-list'>
-            {(pendingInvitesQuery.data?.items ?? []).map((inv) => (
-              <div
-                key={inv.id}
-                className='flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)] p-3'
-              >
-                <div className='min-w-0 space-y-1'>
-                  <div className='flex flex-wrap items-center gap-2'>
-                    <span className='font-medium'>{inv.organization_name}</span>
-                    <Badge variant='outline' className='font-mono text-[11px]'>
-                      {inv.organization_slug}
-                    </Badge>
-                    <StatusBadge domain='orgRole' value={inv.role} />
-                  </div>
-                  <div className='text-xs text-muted-foreground'>
-                    邀请人：
-                    {inv.invited_by_name ||
-                      inv.invited_by_email ||
-                      '组织管理员'}
-                    {' · '}有效期至 {formatDateTime(inv.expires_at)}
-                  </div>
-                </div>
-                <Button
-                  size='sm'
-                  disabled={acceptPendingMutation.isPending}
-                  onClick={() => acceptPendingMutation.mutate(inv)}
-                >
-                  接受邀请
-                </Button>
-              </div>
-            ))}
-          </div>
-        </SectionCard>
-      )}
-
-      {inviteResult && (
-        <Alert data-testid='invite-created-alert'>
-          <AlertTitle>邀请链接已生成（7 天内有效）</AlertTitle>
-          <AlertDescription className='mt-2 space-y-2'>
-            <div className='text-xs font-medium text-foreground'>
-              {invitationDeliveryText(inviteResult.mail_delivery)}
-            </div>
-            <div className='flex flex-wrap items-center justify-between gap-2'>
-              <CopyableText
-                value={resolveInviteUrl(
-                  inviteResult.invite_url,
-                  inviteResult.token
-                )}
-                className='max-w-full font-mono text-xs break-all'
-              />
-              <Button
-                size='sm'
-                variant='ghost'
-                onClick={() => setInviteResult(null)}
-              >
-                关闭
-              </Button>
-            </div>
-          </AlertDescription>
-        </Alert>
-      )}
+      <OrgDetailsSection
+        orgQuery={orgQuery}
+        isTeamOrg={isTeamOrg}
+        isOrgAdmin={workspace.isOrgAdmin}
+        isTeamMember={workspace.isTeamMember}
+        isCurrencyLocked={isCurrencyLocked}
+        isSoleOwner={isSoleOwner}
+        canSelfOnboard={canSelfOnboard}
+        onboardingLabel={onboardingLabel}
+        currencyLockedMessage={currencyLockedMessage}
+        currenciesByCode={byCode}
+        pendingInvites={pendingInvitesQuery.data?.items ?? []}
+        acceptingPending={acceptPendingMutation.isPending}
+        inviteResult={inviteResult}
+        onSwitchCurrency={() => setModal({ kind: 'switch-currency' })}
+        onRename={() => setModal({ kind: 'rename' })}
+        onCreateOrg={() => setModal({ kind: 'create-org' })}
+        onAcceptPending={(inv) => acceptPendingMutation.mutate(inv)}
+        onDismissInviteResult={() => setInviteResult(null)}
+      />
 
       <Tabs
         key={`${orgId ?? 'none'}:${orgKind}:${workspace.isTeamMember ? 'member' : 'admin'}`}
@@ -580,7 +343,7 @@ function OrganizationContent() {
             )}
           </TabsList>
           {isTeamOrg && workspace.isOrgAdmin && orgId && (
-            <Button size='sm' onClick={() => setInviting(true)}>
+            <Button size='sm' onClick={() => setModal({ kind: 'invite' })}>
               <UserPlus /> 邀请成员
             </Button>
           )}
@@ -606,7 +369,7 @@ function OrganizationContent() {
             <InvitationsPanel
               orgId={orgId}
               isOrgOwner={workspace.isOrgOwner}
-              onOpenSingleInvite={() => setInviting(true)}
+              onOpenSingleInvite={() => setModal({ kind: 'invite' })}
               onNewInviteResult={setInviteResult}
             />
           </TabsContent>
@@ -662,6 +425,8 @@ function OrganizationContent() {
       </Tabs>
 
       <OrganizationDialogs
+        modal={modal}
+        onClose={() => setModal(null)}
         orgId={orgId}
         userId={userId}
         organization={orgQuery.data?.organization}
@@ -673,23 +438,9 @@ function OrganizationContent() {
         hasExistingOrg={hasExistingOrg}
         onboardingMode={workspace.onboardingMode}
         currencyOptions={currencyOptions}
-        creatingOrg={creatingOrg}
-        leavingOrg={leavingOrg}
-        renaming={renaming}
-        switchingCurrency={switchingCurrency}
-        inviting={inviting}
-        accepting={accepting}
-        removingMember={removingMember}
         onSelectOrg={(nextOrgId) => workspace.setOrg(nextOrgId)}
         onCurrencyLockedMessage={setCurrencyLockedMessage}
         onInviteResult={setInviteResult}
-        onCloseCreatingOrg={() => setCreatingOrg(false)}
-        onCloseLeavingOrg={() => setLeavingOrg(false)}
-        onCloseRenaming={() => setRenaming(false)}
-        onCloseSwitchingCurrency={() => setSwitchingCurrency(false)}
-        onCloseInviting={() => setInviting(false)}
-        onCloseAccepting={() => setAccepting(false)}
-        onCloseRemovingMember={() => setRemovingMember(null)}
       />
     </PageLayout>
   )

@@ -1,4 +1,4 @@
-import { type AdminMailJobRecord } from '@/api/ops'
+import { type AdminMailJobRecord, type MailJobTemplate } from '@/api/ops'
 
 export type MailJobBusinessCategory =
   | 'ACCOUNT_ACTIVATION'
@@ -53,6 +53,15 @@ export function resolveMailJobCategory(
     subject?: string
   }
 ): MailJobBusinessCategory {
+  if (job.template === 'ACCOUNT_ACTIVATION') {
+    return 'ACCOUNT_ACTIVATION'
+  }
+  if (job.template === 'EMAIL_VERIFY') {
+    return 'EMAIL_VERIFY'
+  }
+  if (job.template === 'ORG_INVITE') {
+    return 'ORG_INVITE'
+  }
   if (job.template === 'PASSWORD_RESET') {
     if (job.payload.purpose === 'ACCOUNT_ACTIVATION') {
       return 'ACCOUNT_ACTIVATION'
@@ -66,22 +75,21 @@ export function resolveMailJobCategory(
     }
     return 'PASSWORD_RESET'
   }
-  if (job.template === 'ORG_INVITE') {
-    return 'ORG_INVITE'
-  }
   return job.payload.kind === 'EMAIL_VERIFY' ? 'EMAIL_VERIFY' : 'ALERT'
 }
 
 export function resolveMailJobTemplateQuery(
   category: MailJobCategoryFilter
-): AdminMailJobRecord['template'] | undefined {
+): MailJobTemplate | undefined {
   switch (category) {
     case 'ACCOUNT_ACTIVATION':
+      return 'ACCOUNT_ACTIVATION'
     case 'PASSWORD_RESET':
       return 'PASSWORD_RESET'
     case 'ORG_INVITE':
       return 'ORG_INVITE'
     case 'EMAIL_VERIFY':
+      return 'EMAIL_VERIFY'
     case 'ALERT':
       return 'ALERT'
     default:

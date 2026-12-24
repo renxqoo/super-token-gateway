@@ -2,7 +2,13 @@ import { randomBytes } from "node:crypto";
 import { grantCredit } from "@gateway/billing";
 import { GatewayError } from "@gateway/contracts";
 import { fastUuidV7, type EnterpriseOnboardingMode, type OrganizationKind } from "@gateway/db";
-import { convertAtomsWithFx, isCurrencyCode, type SettlementCurrency } from "@gateway/kernel";
+import {
+  convertAtomsByActiveFx,
+  isCurrencyCode,
+  type ActiveFxRateEntry,
+  type CurrencyDecimalsMap,
+  type SettlementCurrency,
+} from "@gateway/kernel";
 import type { SQL } from "bun";
 import type { ConsoleDeps } from "./deps.ts";
 import { parsePlatformSettingValue } from "./http.ts";
@@ -123,56 +129,35 @@ async function resolveDefaultMinBalanceAtoms(
     FROM public.currencies
     WHERE code IN (${defaultSettlementCurrency}, ${settlementCurrency})
   `;
-  const decimalsByCode = new Map(currencyRows.map((r) => [r.code, Number(r.decimals)]));
-  const baseDecimals = decimalsByCode.get(defaultSettlementCurrency);
-  const quoteDecimals = decimalsByCode.get(settlementCurrency);
-  if (baseDecimals === undefined || quoteDecimals === undefined) return "0";
+  const decimalsMutable: Record<string, number> = {};
+  for (const row of currencyRows) {
+    decimalsMutable[row.code] = Number(row.decimals);
+  }
+  if (
+    !Object.hasOwn(decimalsMutable, defaultSettlementCurrency) ||
+    !Object.hasOwn(decimalsMutable, settlementCurrency)
+  ) {
+    return "0";
+  }
+  const decimalsMap: CurrencyDecimalsMap = decimalsMutable;
 
-  const [directFx] = await tx<{ rate_numerator: string; rate_denominator: string }[]>`
-    SELECT rate_numerator::text, rate_denominator::text
+  const fxRows = await tx<ActiveFxRateEntry[]>`
+    SELECT base_currency, quote_currency, rate_numerator::text, rate_denominator::text
     FROM public.fx_rate_versions
-    WHERE base_currency = ${defaultSettlementCurrency}
-      AND quote_currency = ${settlementCurrency}
-      AND cancelled_at IS NULL
+    WHERE cancelled_at IS NULL
       AND effective_from <= now()
       AND (effective_to IS NULL OR effective_to > now())
-    ORDER BY effective_from DESC, created_at DESC
-    LIMIT 1
+    ORDER BY effective_from DESC, created_at DESC, id ASC
   `;
-  if (directFx) {
-    return convertAtomsWithFx({
-      atoms: baseMinAtoms,
-      rateNumerator: BigInt(directFx.rate_numerator),
-      rateDenominator: BigInt(directFx.rate_denominator),
-      baseDecimals,
-      quoteDecimals,
-      rounding: "floor",
-    }).toString();
-  }
-
-  const [inverseFx] = await tx<{ rate_numerator: string; rate_denominator: string }[]>`
-    SELECT rate_numerator::text, rate_denominator::text
-    FROM public.fx_rate_versions
-    WHERE base_currency = ${settlementCurrency}
-      AND quote_currency = ${defaultSettlementCurrency}
-      AND cancelled_at IS NULL
-      AND effective_from <= now()
-      AND (effective_to IS NULL OR effective_to > now())
-    ORDER BY effective_from DESC, created_at DESC
-    LIMIT 1
-  `;
-  if (inverseFx) {
-    return convertAtomsWithFx({
-      atoms: baseMinAtoms,
-      rateNumerator: BigInt(inverseFx.rate_denominator),
-      rateDenominator: BigInt(inverseFx.rate_numerator),
-      baseDecimals,
-      quoteDecimals,
-      rounding: "floor",
-    }).toString();
-  }
-
-  return "0";
+  const converted = convertAtomsByActiveFx({
+    atoms: baseMinAtoms,
+    fromCurrency: defaultSettlementCurrency,
+    toCurrency: settlementCurrency,
+    fxRows,
+    decimalsMap,
+    rounding: "floor",
+  });
+  return converted !== null ? converted.toString() : "0";
 }
 
 export async function readSignupBonusAtoms(

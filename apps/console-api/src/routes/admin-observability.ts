@@ -19,6 +19,7 @@ import {
   parseQuery,
   requireUuid,
   TS_ISO_FMT,
+  TS_ISO_US_FMT,
 } from "../http.ts";
 import { createSessionMiddleware } from "../security.ts";
 
@@ -120,6 +121,7 @@ type RawRequestLogRow = {
   app_title: string | null;
   tags: string[] | null;
   attempts: InferenceLogAttemptContract[] | string;
+  cursor_ts?: string | undefined;
 };
 
 type RawAdminChargeRow = {
@@ -160,6 +162,7 @@ type RawAdminChargeRow = {
   latency_ms: number;
   ttft_ms: number | null;
   error_code: string | null;
+  cursor_ts?: string | undefined;
 };
 
 type RawAdminAsyncTaskRow = {
@@ -187,6 +190,7 @@ type RawAdminAsyncTaskRow = {
   created_at: string;
   updated_at: string;
   completed_at: string | null;
+  cursor_ts?: string | undefined;
 };
 
 const ADMIN_CHARGE_CSV_COLUMNS = [
@@ -224,32 +228,41 @@ const ADMIN_CHARGE_CSV_COLUMNS = [
   "error_code",
 ] as const;
 
+function stripCursorTs<T extends { cursor_ts?: string | undefined }>(row: T): Omit<T, "cursor_ts"> {
+  const copy = { ...row };
+  delete copy.cursor_ts;
+  return copy;
+}
+
 function mapRequestLog(row: RawRequestLogRow) {
+  const rest = stripCursorTs(row);
   return {
-    ...row,
-    tags: Array.isArray(row.tags) ? row.tags : [],
-    attempts: parseJsonField<InferenceLogAttemptContract[]>(row.attempts, []),
+    ...rest,
+    tags: Array.isArray(rest.tags) ? rest.tags : [],
+    attempts: parseJsonField<InferenceLogAttemptContract[]>(rest.attempts, []),
   };
 }
 
 function mapAdminCharge(row: RawAdminChargeRow) {
+  const rest = stripCursorTs(row);
   return {
-    ...row,
+    ...rest,
     pricing_snapshot:
-      row.pricing_snapshot === null || row.pricing_snapshot === undefined
+      rest.pricing_snapshot === null || rest.pricing_snapshot === undefined
         ? null
-        : parseJsonField<Record<string, unknown> | null>(row.pricing_snapshot, null),
+        : parseJsonField<Record<string, unknown> | null>(rest.pricing_snapshot, null),
   };
 }
 
 function mapAdminAsyncTask(row: RawAdminAsyncTaskRow) {
+  const rest = stripCursorTs(row);
   return {
-    ...row,
-    public_id: `task_${row.id}`,
+    ...rest,
+    public_id: `task_${rest.id}`,
     result_json:
-      row.result_json === null || row.result_json === undefined
+      rest.result_json === null || rest.result_json === undefined
         ? null
-        : parseJsonField<Record<string, unknown> | null>(row.result_json, null),
+        : parseJsonField<Record<string, unknown> | null>(rest.result_json, null),
   };
 }
 
@@ -279,6 +292,7 @@ export function registerAdminObservabilityRoutes(app: Hono<ConsoleEnv>, deps: Co
       SELECT
         l.request_id,
         to_char(l.started_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS started_at,
+        to_char(l.started_at AT TIME ZONE 'UTC', ${TS_ISO_US_FMT}) AS cursor_ts,
         l.charge_id,
         l.organization_id,
         o.name AS organization_name,
@@ -320,16 +334,17 @@ export function registerAdminObservabilityRoutes(app: Hono<ConsoleEnv>, deps: Co
     `;
 
     const hasMore = rows.length > query.limit;
-    const items = rows.slice(0, query.limit).map(mapRequestLog);
-    const last = items.at(-1);
+    const sliced = rows.slice(0, query.limit);
+    const items = sliced.map(mapRequestLog);
+    const lastRaw = sliced.at(-1);
     return c.json({
       items,
       next_cursor:
-        hasMore && last
+        hasMore && lastRaw
           ? {
-              before_started_at: last.started_at,
-              before_id: last.request_id,
-              before_request_id: last.request_id,
+              before_started_at: lastRaw.cursor_ts ?? lastRaw.started_at,
+              before_id: lastRaw.request_id,
+              before_request_id: lastRaw.request_id,
             }
           : null,
     });
@@ -341,6 +356,7 @@ export function registerAdminObservabilityRoutes(app: Hono<ConsoleEnv>, deps: Co
       SELECT
         l.request_id,
         to_char(l.started_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS started_at,
+        to_char(l.started_at AT TIME ZONE 'UTC', ${TS_ISO_US_FMT}) AS cursor_ts,
         l.charge_id,
         l.organization_id,
         o.name AS organization_name,
@@ -438,6 +454,7 @@ export function registerAdminObservabilityRoutes(app: Hono<ConsoleEnv>, deps: Co
         uc.id,
         uc.request_id,
         to_char(uc.created_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS created_at,
+        to_char(uc.created_at AT TIME ZONE 'UTC', ${TS_ISO_US_FMT}) AS cursor_ts,
         uc.organization_id,
         o.name AS organization_name,
         uc.api_key_id,
@@ -493,12 +510,15 @@ export function registerAdminObservabilityRoutes(app: Hono<ConsoleEnv>, deps: Co
     `;
 
     const hasMore = rows.length > query.limit;
-    const items = rows.slice(0, query.limit).map(mapAdminCharge);
-    const last = items.at(-1);
+    const sliced = rows.slice(0, query.limit);
+    const items = sliced.map(mapAdminCharge);
+    const lastRaw = sliced.at(-1);
     return c.json({
       items,
       next_cursor:
-        hasMore && last ? { before_created_at: last.created_at, before_id: last.id } : null,
+        hasMore && lastRaw
+          ? { before_created_at: lastRaw.cursor_ts ?? lastRaw.created_at, before_id: lastRaw.id }
+          : null,
     });
   });
 
@@ -593,6 +613,7 @@ export function registerAdminObservabilityRoutes(app: Hono<ConsoleEnv>, deps: Co
         uc.customer_cost_atoms::text AS charge_cost_atoms,
         uc.refunded_atoms::text AS charge_refunded_atoms,
         to_char(t.created_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS created_at,
+        to_char(t.created_at AT TIME ZONE 'UTC', ${TS_ISO_US_FMT}) AS cursor_ts,
         to_char(t.updated_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS updated_at,
         to_char(t.completed_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS completed_at
       FROM public.async_tasks t
@@ -612,12 +633,15 @@ export function registerAdminObservabilityRoutes(app: Hono<ConsoleEnv>, deps: Co
     `;
 
     const hasMore = rows.length > query.limit;
-    const items = rows.slice(0, query.limit).map(mapAdminAsyncTask);
-    const last = items.at(-1);
+    const sliced = rows.slice(0, query.limit);
+    const items = sliced.map(mapAdminAsyncTask);
+    const lastRaw = sliced.at(-1);
     return c.json({
       items,
       next_cursor:
-        hasMore && last ? { before_created_at: last.created_at, before_id: last.id } : null,
+        hasMore && lastRaw
+          ? { before_created_at: lastRaw.cursor_ts ?? lastRaw.created_at, before_id: lastRaw.id }
+          : null,
     });
   });
 

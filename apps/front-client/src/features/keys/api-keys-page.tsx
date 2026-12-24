@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { createContext, useContext, useMemo, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { type ColumnDef } from '@tanstack/react-table'
 import { enterpriseApi, keysApi, marketplaceApi, orgsApi } from '@/api'
@@ -38,6 +38,58 @@ import { DataGrid, RowActions } from '@/components/resource-table'
 import { KeyDialog } from './key-dialog'
 
 const UNBOUND_MEMBER = '__NONE__'
+
+function isKeyRevoked(record: ApiKeyRecord) {
+  return Boolean(record.revoked_at)
+}
+
+type ApiKeyActionsContextValue = {
+  isToggling: boolean
+  isTeamMember: boolean
+  isOrgAdmin: boolean
+  userId?: string
+  onEdit: (record: ApiKeyRecord) => void
+  onToggle: (record: ApiKeyRecord) => void
+  onRevoke: (record: ApiKeyRecord) => void
+}
+
+const ApiKeyActionsContext = createContext<ApiKeyActionsContextValue | null>(
+  null
+)
+
+function ApiKeyActionsCell({ record }: { record: ApiKeyRecord }) {
+  const ctx = useContext(ApiKeyActionsContext)
+  if (!ctx) return null
+  const canModify =
+    !isKeyRevoked(record) &&
+    (ctx.isOrgAdmin || record.created_by_user_id === ctx.userId)
+  if (!canModify) return null
+  const adminLocked =
+    ctx.isTeamMember && !record.enabled && Boolean(record.disabled_by_admin)
+  return (
+    <RowActions
+      actions={[
+        {
+          label: '编辑',
+          onSelect: () => ctx.onEdit(record),
+        },
+        {
+          label: record.enabled ? '禁用' : '启用',
+          disabled: ctx.isToggling || adminLocked,
+          title: adminLocked
+            ? '该密钥已被管理员禁用，请联系组织管理员恢复'
+            : undefined,
+          onSelect: () => ctx.onToggle(record),
+        },
+        {
+          label: '吊销',
+          destructive: true,
+          onSelect: () => ctx.onRevoke(record),
+        },
+      ]}
+    />
+  )
+}
 
 function SecretRevealDialog({
   created,
@@ -207,13 +259,6 @@ function ApiKeysContent() {
     [modelsQuery.data]
   )
 
-  const isKeyRevoked = (record: ApiKeyRecord) => Boolean(record.revoked_at)
-
-  const isLockedByAdmin = (record: ApiKeyRecord) =>
-    workspace.isTeamMember &&
-    !record.enabled &&
-    Boolean(record.disabled_by_admin)
-
   const memberKeyCreationBlocked =
     workspace.isTeamMember && workspace.org?.allow_member_key_creation === false
 
@@ -233,225 +278,237 @@ function ApiKeysContent() {
     })
   }, [query.data, search, showRevoked])
 
-  const canModifyKey = (record: ApiKeyRecord) =>
-    !isKeyRevoked(record) &&
-    (workspace.isOrgAdmin || record.created_by_user_id === userId)
+  const toggleEnabled = toggleEnabledMutation.mutate
+  const toggleEnabledPending = toggleEnabledMutation.isPending
 
-  const columns: ColumnDef<ApiKeyRecord>[] = [
-    { accessorKey: 'name', header: '名称' },
-    {
-      accessorKey: 'key_prefix',
-      header: '密钥前缀',
-      cell: ({ row }) => (
-        <CopyableText value={row.original.key_prefix} className='font-mono' />
-      ),
-    },
-    ...(workspace.isPersonal
-      ? []
-      : [
-          {
-            id: 'member_user_id',
-            header: '绑定成员',
-            cell: ({ row }) => {
-              const boundId = row.original.member_user_id
-              if (!boundId) {
-                return (
-                  <span className='text-xs text-muted-foreground'>未绑定</span>
-                )
-              }
-              const member = membersById.get(boundId)
-              const selfFallback =
-                boundId === userId ? userName || userEmail || '本人' : null
-              const label =
-                member?.name ||
-                member?.email ||
-                selfFallback ||
-                `${boundId.slice(0, 8)}…`
-              return (
-                <Badge variant='secondary' className='text-xs'>
-                  {label}
-                </Badge>
-              )
-            },
-          } satisfies ColumnDef<ApiKeyRecord>,
-        ]),
-    {
-      id: 'tags',
-      header: '标签',
-      cell: ({ row }) => <TagList values={row.original.tags} />,
-    },
-    {
-      id: 'allowed_models',
-      header: '允许模型',
-      cell: ({ row }) =>
-        row.original.allowed_models &&
-        row.original.allowed_models.length > 0 ? (
-          <div className='flex flex-wrap gap-1'>
-            {row.original.allowed_models.slice(0, 3).map((model) => (
-              <Badge
-                key={model}
-                variant='outline'
-                className='font-mono text-[10px]'
-              >
-                {model}
-              </Badge>
-            ))}
-            {row.original.allowed_models.length > 3 && (
-              <Badge variant='secondary' className='text-[10px]'>
-                +{row.original.allowed_models.length - 3}
-              </Badge>
-            )}
-          </div>
-        ) : (
-          <span className='text-xs text-muted-foreground'>全部模型</span>
+  const actionsContextValue = useMemo<ApiKeyActionsContextValue>(
+    () => ({
+      isToggling: toggleEnabledPending,
+      isTeamMember: workspace.isTeamMember,
+      isOrgAdmin: workspace.isOrgAdmin,
+      userId,
+      onEdit: setEditing,
+      onToggle: (record) =>
+        toggleEnabled({ key: record, enabled: !record.enabled }),
+      onRevoke: setRevoking,
+    }),
+    [
+      toggleEnabledPending,
+      workspace.isTeamMember,
+      workspace.isOrgAdmin,
+      userId,
+      toggleEnabled,
+    ]
+  )
+
+  const columns = useMemo<ColumnDef<ApiKeyRecord>[]>(() => {
+    const isLockedByAdmin = (record: ApiKeyRecord) =>
+      workspace.isTeamMember &&
+      !record.enabled &&
+      Boolean(record.disabled_by_admin)
+
+    return [
+      { accessorKey: 'name', header: '名称' },
+      {
+        accessorKey: 'key_prefix',
+        header: '密钥前缀',
+        cell: ({ row }) => (
+          <CopyableText value={row.original.key_prefix} className='font-mono' />
         ),
-    },
-    {
-      id: 'limits',
-      header: 'RPM / TPM / 并发',
-      cell: ({ row }) => {
-        const { rpm_limit, tpm_limit, max_concurrency } = row.original
-        if (!rpm_limit && !tpm_limit && !max_concurrency) {
-          return <span className='text-xs text-muted-foreground'>默认</span>
-        }
-        return (
-          <span className='font-mono text-xs'>
-            {rpm_limit ?? '—'} / {tpm_limit ?? '—'} / {max_concurrency ?? '—'}
-          </span>
-        )
       },
-    },
-    {
-      id: 'spend_limit',
-      header: '周期消费 / 上限',
-      cell: ({ row }) => {
-        if (!row.original.spend_limit_atoms) {
-          const totalSpent =
-            row.original.total_spend_atoms ?? row.original.current_spend_atoms
-          if (totalSpent && BigInt(totalSpent) > 0n) {
-            return (
-              <div className='text-xs'>
-                <span className='font-mono tabular-nums'>
-                  <Amount atoms={totalSpent} currency={workspace.currency} />
-                </span>
-                <span className='text-muted-foreground'> / 不限</span>
-              </div>
-            )
-          }
-          return <span className='text-xs text-muted-foreground'>不限</span>
-        }
-        const limitBig = BigInt(row.original.spend_limit_atoms)
-        const spentBig = BigInt(row.original.current_spend_atoms ?? '0')
-        const pct =
-          limitBig > 0n
-            ? Math.min(100, Number((spentBig * 10000n) / limitBig) / 100)
-            : 0
-        const barClass =
-          pct >= 100
-            ? 'bg-destructive'
-            : pct >= 80
-              ? 'bg-amber-500'
-              : 'bg-emerald-500'
-        return (
-          <div className='space-y-1 text-xs'>
-            <div className='font-mono tabular-nums'>
-              <Amount
-                atoms={row.original.current_spend_atoms ?? '0'}
-                currency={workspace.currency}
-              />{' '}
-              /{' '}
-              <Amount
-                atoms={row.original.spend_limit_atoms}
-                currency={workspace.currency}
-              />
-              {row.original.spend_limit_window && (
-                <span className='text-muted-foreground'>
-                  {' '}
-                  ({statusLabel('spendWindow', row.original.spend_limit_window)}
-                  {row.original.current_spend_window_key
-                    ? ` · ${row.original.current_spend_window_key}`
-                    : ''}
+      ...(workspace.isPersonal
+        ? []
+        : [
+            {
+              id: 'member_user_id',
+              header: '绑定成员',
+              cell: ({ row }) => {
+                const boundId = row.original.member_user_id
+                if (!boundId) {
+                  return (
+                    <span className='text-xs text-muted-foreground'>
+                      未绑定
+                    </span>
                   )
-                </span>
+                }
+                const member = membersById.get(boundId)
+                const selfFallback =
+                  boundId === userId ? userName || userEmail || '本人' : null
+                const label =
+                  member?.name ||
+                  member?.email ||
+                  selfFallback ||
+                  `${boundId.slice(0, 8)}…`
+                return (
+                  <Badge variant='secondary' className='text-xs'>
+                    {label}
+                  </Badge>
+                )
+              },
+            } satisfies ColumnDef<ApiKeyRecord>,
+          ]),
+      {
+        id: 'tags',
+        header: '标签',
+        cell: ({ row }) => <TagList values={row.original.tags} />,
+      },
+      {
+        id: 'allowed_models',
+        header: '允许模型',
+        cell: ({ row }) =>
+          row.original.allowed_models &&
+          row.original.allowed_models.length > 0 ? (
+            <div className='flex flex-wrap gap-1'>
+              {row.original.allowed_models.slice(0, 3).map((model) => (
+                <Badge
+                  key={model}
+                  variant='outline'
+                  className='font-mono text-[10px]'
+                >
+                  {model}
+                </Badge>
+              ))}
+              {row.original.allowed_models.length > 3 && (
+                <Badge variant='secondary' className='text-[10px]'>
+                  +{row.original.allowed_models.length - 3}
+                </Badge>
               )}
             </div>
-            <div className='h-1.5 w-32 overflow-hidden rounded-full bg-muted'>
-              <div
-                className={`h-full rounded-full ${barClass}`}
-                style={{ width: `${pct}%` }}
-              />
-            </div>
-          </div>
-        )
+          ) : (
+            <span className='text-xs text-muted-foreground'>全部模型</span>
+          ),
       },
-    },
-    {
-      accessorKey: 'enabled',
-      header: '状态',
-      cell: ({ row }) => {
-        const keyStatus = isKeyRevoked(row.original)
-          ? 'REVOKED'
-          : row.original.enabled
-            ? 'ACTIVE'
-            : 'DISABLED'
-        const adminLocked = isLockedByAdmin(row.original)
-        return (
-          <div className='space-y-1'>
-            <StatusBadge domain='keyStatus' value={keyStatus} />
-            {adminLocked && (
-              <div className='text-[11px] text-[var(--status-warning)]'>
-                该密钥已被管理员禁用，请联系组织管理员恢复
+      {
+        id: 'limits',
+        header: 'RPM / TPM / 并发',
+        cell: ({ row }) => {
+          const { rpm_limit, tpm_limit, max_concurrency } = row.original
+          if (!rpm_limit && !tpm_limit && !max_concurrency) {
+            return <span className='text-xs text-muted-foreground'>默认</span>
+          }
+          return (
+            <span className='font-mono text-xs'>
+              {rpm_limit ?? '—'} / {tpm_limit ?? '—'} / {max_concurrency ?? '—'}
+            </span>
+          )
+        },
+      },
+      {
+        id: 'spend_limit',
+        header: '周期消费 / 上限',
+        cell: ({ row }) => {
+          if (!row.original.spend_limit_atoms) {
+            const totalSpent =
+              row.original.total_spend_atoms ?? row.original.current_spend_atoms
+            if (totalSpent && BigInt(totalSpent) > 0n) {
+              return (
+                <div className='text-xs'>
+                  <span className='font-mono tabular-nums'>
+                    <Amount atoms={totalSpent} currency={workspace.currency} />
+                  </span>
+                  <span className='text-muted-foreground'> / 不限</span>
+                </div>
+              )
+            }
+            return <span className='text-xs text-muted-foreground'>不限</span>
+          }
+          const limitBig = BigInt(row.original.spend_limit_atoms)
+          const spentBig = BigInt(row.original.current_spend_atoms ?? '0')
+          const pct =
+            limitBig > 0n
+              ? Math.min(100, Number((spentBig * 10000n) / limitBig) / 100)
+              : 0
+          const barClass =
+            pct >= 100
+              ? 'bg-destructive'
+              : pct >= 80
+                ? 'bg-amber-500'
+                : 'bg-emerald-500'
+          return (
+            <div className='space-y-1 text-xs'>
+              <div className='font-mono tabular-nums'>
+                <Amount
+                  atoms={row.original.current_spend_atoms ?? '0'}
+                  currency={workspace.currency}
+                />{' '}
+                /{' '}
+                <Amount
+                  atoms={row.original.spend_limit_atoms}
+                  currency={workspace.currency}
+                />
+                {row.original.spend_limit_window && (
+                  <span className='text-muted-foreground'>
+                    {' '}
+                    (
+                    {statusLabel(
+                      'spendWindow',
+                      row.original.spend_limit_window
+                    )}
+                    {row.original.current_spend_window_key
+                      ? ` · ${row.original.current_spend_window_key}`
+                      : ''}
+                    )
+                  </span>
+                )}
               </div>
-            )}
-          </div>
-        )
+              <div className='h-1.5 w-32 overflow-hidden rounded-full bg-muted'>
+                <div
+                  className={`h-full rounded-full ${barClass}`}
+                  style={{ width: `${pct}%` }}
+                />
+              </div>
+            </div>
+          )
+        },
       },
-    },
-    {
-      accessorKey: 'last_used_at',
-      header: '最近调用',
-      cell: ({ row }) => formatDateTime(row.original.last_used_at),
-    },
-    {
-      accessorKey: 'expires_at',
-      header: '过期时间',
-      cell: ({ row }) => formatDateTime(row.original.expires_at),
-    },
-    {
-      id: 'actions',
-      cell: ({ row: { original } }) => {
-        if (!canModifyKey(original)) return null
-        const adminLocked = isLockedByAdmin(original)
-        return (
-          <RowActions
-            actions={[
-              {
-                label: '编辑',
-                onSelect: () => setEditing(original),
-              },
-              {
-                label: original.enabled ? '禁用' : '启用',
-                disabled: toggleEnabledMutation.isPending || adminLocked,
-                title: adminLocked
-                  ? '该密钥已被管理员禁用，请联系组织管理员恢复'
-                  : undefined,
-                onSelect: () =>
-                  toggleEnabledMutation.mutate({
-                    key: original,
-                    enabled: !original.enabled,
-                  }),
-              },
-              {
-                label: '吊销',
-                destructive: true,
-                onSelect: () => setRevoking(original),
-              },
-            ]}
-          />
-        )
+      {
+        accessorKey: 'enabled',
+        header: '状态',
+        cell: ({ row }) => {
+          const keyStatus = isKeyRevoked(row.original)
+            ? 'REVOKED'
+            : row.original.enabled
+              ? 'ACTIVE'
+              : 'DISABLED'
+          const adminLocked = isLockedByAdmin(row.original)
+          return (
+            <div className='space-y-1'>
+              <StatusBadge domain='keyStatus' value={keyStatus} />
+              {adminLocked && (
+                <div className='text-[11px] text-[var(--status-warning)]'>
+                  该密钥已被管理员禁用，请联系组织管理员恢复
+                </div>
+              )}
+            </div>
+          )
+        },
       },
-    },
-  ]
+      {
+        accessorKey: 'last_used_at',
+        header: '最近调用',
+        cell: ({ row }) => formatDateTime(row.original.last_used_at),
+      },
+      {
+        accessorKey: 'expires_at',
+        header: '过期时间',
+        cell: ({ row }) => formatDateTime(row.original.expires_at),
+      },
+      {
+        id: 'actions',
+        cell: ({ row: { original } }) => (
+          <ApiKeyActionsCell record={original} />
+        ),
+      },
+    ]
+  }, [
+    workspace.isPersonal,
+    workspace.isTeamMember,
+    workspace.currency,
+    membersById,
+    userId,
+    userName,
+    userEmail,
+  ])
 
   return (
     <PageLayout
@@ -527,12 +584,14 @@ function ApiKeysContent() {
 
       <QueryContent query={query}>
         {() => (
-          <DataGrid
-            rows={filtered}
-            columns={columns}
-            getRowId={(item) => item.id}
-            emptyText='暂无 API Key，点击右上角创建一个新的密钥。'
-          />
+          <ApiKeyActionsContext.Provider value={actionsContextValue}>
+            <DataGrid
+              rows={filtered}
+              columns={columns}
+              getRowId={(item) => item.id}
+              emptyText='暂无 API Key，点击右上角创建一个新的密钥。'
+            />
+          </ApiKeyActionsContext.Provider>
         )}
       </QueryContent>
 

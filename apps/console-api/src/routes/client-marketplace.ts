@@ -22,6 +22,7 @@ import {
   matchesCompiledTimeWindow,
   multiplyRational,
   perUnitRateToAtomRational,
+  resolveFxRateFromRows,
   scaleMajorRationalToAtoms,
   scaleRationalByDecimalsDiff,
   subRational,
@@ -205,12 +206,14 @@ function findMarketplaceAtomFx(
   decimalsMap: CurrencyDecimalsMap,
 ): { numerator: bigint; denominator: bigint } | null {
   if (sourceCurrency === targetCurrency) return { numerator: 1n, denominator: 1n };
-  const direct = activeFxRows.find(
-    (fx) => fx.base_currency === sourceCurrency && fx.quote_currency === targetCurrency,
-  );
-  if (!direct) return null;
+  const majorRate = resolveFxRateFromRows({
+    fromCurrency: sourceCurrency,
+    toCurrency: targetCurrency,
+    fxRows: activeFxRows,
+  });
+  if (!majorRate) return null;
   return scaleRationalByDecimalsDiff(
-    { numerator: BigInt(direct.rate_numerator), denominator: BigInt(direct.rate_denominator) },
+    majorRate,
     resolveCurrencyDecimals(sourceCurrency, decimalsMap),
     resolveCurrencyDecimals(targetCurrency, decimalsMap),
   );

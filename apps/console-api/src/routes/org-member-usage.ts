@@ -231,6 +231,7 @@ export async function queryOrgMemberUsage(
         ON a.organization_id = m.organization_id
         AND a.user_id = m.user_id
         AND a.revoked_at IS NULL
+        AND (a.expires_at IS NULL OR a.expires_at > now())
       WHERE m.organization_id = ${input.organizationId}::uuid
         AND (${input.filterUserId ?? null}::uuid IS NULL OR m.user_id = ${input.filterUserId ?? null}::uuid)
       ORDER BY coalesce(ua.customer_cost_atoms, 0) DESC, m.created_at ASC

@@ -7,7 +7,7 @@ import {
   type OrgMemberView,
   type OrgRoutingPreferencesView,
 } from "@gateway/contracts";
-import type { OrganizationKind, OrgMemberRole } from "@gateway/db";
+import type { MailJobTemplate, OrganizationKind, OrgMemberRole } from "@gateway/db";
 import type { Hono } from "hono";
 import { z } from "zod";
 import type { ConsoleDeps, ConsoleEnv } from "../deps.ts";
@@ -42,7 +42,9 @@ const adminInvoicesQuerySchema = z
 const adminMailJobsQuerySchema = z
   .object({
     status: z.enum(["PENDING", "SENT", "FAILED"]).optional(),
-    template: z.enum(["ORG_INVITE", "ALERT", "PASSWORD_RESET"]).optional(),
+    template: z
+      .enum(["ORG_INVITE", "ALERT", "PASSWORD_RESET", "EMAIL_VERIFY", "ACCOUNT_ACTIVATION"])
+      .optional(),
     limit: z.coerce.number().int().min(1).max(200).default(50),
   })
   .strict();
@@ -90,7 +92,7 @@ type PaymentRefundRow = {
 type RawMailJobRow = {
   id: string;
   recipient_email: string;
-  template: "ORG_INVITE" | "ALERT" | "PASSWORD_RESET";
+  template: MailJobTemplate;
   subject: string;
   payload: Record<string, unknown> | string;
   status: "PENDING" | "SENT" | "FAILED";
@@ -346,6 +348,7 @@ export function registerAdminEnterpriseRoutes(app: Hono<ConsoleEnv>, deps: Conso
           ON a.organization_id = m.organization_id
           AND a.user_id = m.user_id
           AND a.revoked_at IS NULL
+          AND (a.expires_at IS NULL OR a.expires_at > now())
         WHERE m.organization_id = ${orgId}::uuid
         ORDER BY m.created_at ASC
       `,

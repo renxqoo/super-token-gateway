@@ -2,6 +2,9 @@ import { expect, test } from "bun:test";
 import { readdir } from "node:fs/promises";
 import { posix } from "node:path";
 import { publicInferencePaths } from "@gateway/contracts";
+import { loadConsoleConfig } from "../../apps/console-api/src/config.ts";
+import { loadGatewayConfig } from "../../apps/gateway/src/config.ts";
+import { loadWorkerConfig } from "../../apps/worker/src/config.ts";
 
 const V6_PACKAGES = [
   "ai",
@@ -203,7 +206,7 @@ test("database schema baseline has a checksummed single-owner manifest for every
   const manifest = (await Bun.file(`${root}migrations/manifest.json`).json()) as {
     migrations: { version: number; files: { path: string; checksum: string }[] }[];
   };
-  expect(manifest.migrations.length).toBe(9);
+  expect(manifest.migrations.length).toBe(10);
   const reachable = new Set<string>();
   for (const entry of manifest.migrations.flatMap((m) => m.files)) {
     expect(reachable.has(entry.path)).toBe(false);
@@ -286,6 +289,7 @@ test("deployment units match build script targets and enforce 3-subdomain isolat
 
   const caddy = await Bun.file("infra/Caddyfile").text();
   expect(caddy).not.toMatch(/\/internal|8081/);
+  expect(caddy).not.toMatch(/pragma/i);
 
   const apiBlock = extractCaddySiteBlock(caddy, "{$STG_SCHEME:http}://api.{$STG_DOMAIN:localhost}");
   expect(apiBlock).toContain("/v1/*");
@@ -532,15 +536,17 @@ test("inference stages are acyclic and ledger writes and identity reads have des
   for (const file of graph.keys()) visit(file);
 });
 
-test("security headers are fail-closed via @gateway/runtime and PUBLIC_ADMIN_ROUTES has a single source of truth", async () => {
+test("security headers are fail-closed via @gateway/runtime and public route tables have a single source of truth", async () => {
   const consoleApp = await Bun.file("apps/console-api/src/app.ts").text();
   const gatewayApp = await Bun.file("apps/gateway/src/app.ts").text();
   const openapiScript = await Bun.file("scripts/openapi.ts").text();
+  const caddy = await Bun.file("infra/Caddyfile").text();
 
   expect(consoleApp).toMatch(/\bapplyApiSecurityHeaders\s*\(/);
   expect(gatewayApp).toMatch(/\bapplyApiSecurityHeaders\s*\(/);
   expect(consoleApp).not.toMatch(/["'`]pragma["'`]/i);
   expect(gatewayApp).not.toMatch(/["'`]pragma["'`]/i);
+  expect(caddy).not.toMatch(/pragma/i);
   expect(consoleApp).not.toMatch(/\.startsWith\s*\(\s*["'`]\/api\/v1\//);
 
   expect(consoleApp).toMatch(/\bisPublicAdminRoute\s*\(/);
@@ -549,6 +555,62 @@ test("security headers are fail-closed via @gateway/runtime and PUBLIC_ADMIN_ROU
   expect(openapiScript).not.toMatch(
     /["'`][A-Z]+\s+\/admin\/v1\/(?:auth\/login|quickstart\/(?:status|bootstrap))["'`]/,
   );
+
+  expect(consoleApp).toMatch(/\bisPublicClientRoute\s*\(/);
+  expect(openapiScript).toMatch(/\bPUBLIC_CLIENT_ROUTES\b/);
+  expect(openapiScript).not.toMatch(
+    /["'`][A-Z]+\s+\/api\/v1\/auth\/(?:login|register|oauth|password-reset|verify-email)["'`]/,
+  );
+});
+
+function parseExampleEnvFile(raw: string): Record<string, string> {
+  const parsed: Record<string, string> = {};
+  for (const rawLine of raw.split("\n")) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith("#")) continue;
+    const eqIndex = line.indexOf("=");
+    if (eqIndex <= 0) continue;
+    const key = line.slice(0, eqIndex).trim();
+    let value = line.slice(eqIndex + 1).trim();
+    if (key === "ENCRYPTION_KEYS" && value.includes("CHANGE_ME")) {
+      value = `v1:${"a".repeat(64)}`;
+    }
+    parsed[key] = value;
+  }
+  return parsed;
+}
+
+test("production example env files boot gateway, console-api, and worker configs cleanly under NODE_ENV=production", async () => {
+  const [gatewayRaw, consoleRaw, workerRaw] = await Promise.all([
+    Bun.file("infra/gateway.example.env").text(),
+    Bun.file("infra/console.example.env").text(),
+    Bun.file("infra/worker.example.env").text(),
+  ]);
+
+  const gatewayEnv = parseExampleEnvFile(gatewayRaw);
+  const consoleEnv = parseExampleEnvFile(consoleRaw);
+  const workerEnv = parseExampleEnvFile(workerRaw);
+
+  expect(gatewayEnv.NODE_ENV).toBe("production");
+  expect(consoleEnv.NODE_ENV).toBe("production");
+  expect(workerEnv.NODE_ENV).toBe("production");
+
+  const gatewayConfig = loadGatewayConfig({ ...gatewayEnv, NODE_ENV: "production" });
+  expect(gatewayConfig.port).toBe(8080);
+  expect(gatewayConfig.encryptionKeyring.activeKid).toBe("v1");
+  expect(gatewayConfig.allowPrivateUpstream).toBe(false);
+
+  const consoleConfig = loadConsoleConfig({ ...consoleEnv, NODE_ENV: "production" });
+  expect(consoleConfig.clientPort).toBe(8092);
+  expect(consoleConfig.adminPort).toBe(8093);
+  expect(consoleConfig.insecureLocalDev).toBe(false);
+  expect(consoleConfig.encryptionKeyring.activeKid).toBe("v1");
+  expect(consoleConfig.alertSigningSecret.length).toBeGreaterThan(0);
+
+  const workerConfig = loadWorkerConfig({ ...workerEnv, NODE_ENV: "production" });
+  expect(workerConfig.port).toBe(8082);
+  expect(workerConfig.encryptionKeyring?.activeKid).toBe("v1");
+  expect(workerConfig.alertSigningSecret.length).toBeGreaterThan(0);
 });
 
 test("DI wiring modules stay free of domain SQL and cross-service pricing hydration lives in @gateway/kernel", async () => {
@@ -570,26 +632,97 @@ test("DI wiring modules stay free of domain SQL and cross-service pricing hydrat
   }
 });
 
-test("account security error codes stay aligned across frontends and shared stg lint plugin is wired everywhere", async () => {
-  const authAccountSource = await Bun.file("apps/console-api/src/routes/auth-account.ts").text();
-  const accountErrorCodes = [
-    ...new Set(
-      [...authAccountSource.matchAll(/new\s+GatewayError\(\s*\d+\s*,\s*["']([a-z0-9_]+)["']/g)].map(
-        (m) => m[1]!,
-      ),
-    ),
-  ];
-  expect(accountErrorCodes.length).toBeGreaterThanOrEqual(5);
-
-  for (const file of [
-    "apps/front-admin/src/lib/api-error.ts",
-    "apps/front-client/src/lib/api-error.ts",
-  ]) {
-    const source = await Bun.file(file).text();
-    for (const code of accountErrorCodes) {
-      expect(source, `${file} missing ${code}`).toMatch(new RegExp(`\\b${code}\\s*:`));
+function extractCodeMessageKeys(source: string): Set<string> {
+  const start = source.indexOf("const codeMessages");
+  expect(start).toBeGreaterThanOrEqual(0);
+  const openBrace = source.indexOf("{", start);
+  let depth = 0;
+  let end = -1;
+  for (let i = openBrace; i < source.length; i++) {
+    if (source[i] === "{") depth += 1;
+    else if (source[i] === "}") {
+      depth -= 1;
+      if (depth === 0) {
+        end = i;
+        break;
+      }
     }
   }
+  expect(end).toBeGreaterThan(openBrace);
+  const block = source.slice(openBrace + 1, end);
+  return new Set([...block.matchAll(/^\s*([a-z0-9_]+)\s*:/gm)].map((m) => m[1]!));
+}
+
+async function collectRouteGatewayErrorCodes(files: readonly string[]): Promise<string[]> {
+  const codes = new Set<string>();
+  for (const file of files) {
+    const source = await Bun.file(`apps/console-api/src/routes/${file}`).text();
+    for (const match of source.matchAll(
+      /new\s+(?:Detailed)?GatewayError\(\s*\d+\s*,\s*["']([a-z0-9_]+)["']/g,
+    )) {
+      codes.add(match[1]!);
+    }
+  }
+  return [...codes].sort();
+}
+
+test("console-api route error codes stay aligned across frontends and shared stg lint plugin is wired everywhere", async () => {
+  const routeFiles = (await readdir("apps/console-api/src/routes"))
+    .filter((file) => file.endsWith(".ts"))
+    .sort();
+  const clientRouteFiles = routeFiles.filter(
+    (file) =>
+      file.startsWith("client-") ||
+      file === "auth-account.ts" ||
+      file === "enterprise-applications.ts",
+  );
+  const adminRouteFiles = routeFiles.filter(
+    (file) =>
+      file.startsWith("admin-") ||
+      file === "auth-account.ts" ||
+      file === "enterprise-applications.ts",
+  );
+
+  const [accountErrorCodes, clientBackendCodes, adminBackendCodes, clientApiError, adminApiError] =
+    await Promise.all([
+      collectRouteGatewayErrorCodes(["auth-account.ts"]),
+      collectRouteGatewayErrorCodes(clientRouteFiles),
+      collectRouteGatewayErrorCodes(adminRouteFiles),
+      Bun.file("apps/front-client/src/lib/api-error.ts").text(),
+      Bun.file("apps/front-admin/src/lib/api-error.ts").text(),
+    ]);
+
+  const clientMapped = extractCodeMessageKeys(clientApiError);
+  const adminMapped = extractCodeMessageKeys(adminApiError);
+
+  expect(accountErrorCodes.length).toBeGreaterThanOrEqual(5);
+  for (const code of accountErrorCodes) {
+    expect(clientMapped.has(code), `front-client missing account code ${code}`).toBe(true);
+    expect(adminMapped.has(code), `front-admin missing account code ${code}`).toBe(true);
+  }
+
+  const clientExemptCodes = new Set(["client_aborted", "invalid_request"]);
+  const adminExemptCodes = new Set([
+    "duplicate_pending_application",
+    "enterprise_self_service_disabled",
+    "invalid_task_id",
+    "too_many_pending_applications",
+  ]);
+
+  const unmappedClient = clientBackendCodes.filter(
+    (code) => !clientExemptCodes.has(code) && !clientMapped.has(code),
+  );
+  const unmappedAdmin = adminBackendCodes.filter(
+    (code) => !adminExemptCodes.has(code) && !adminMapped.has(code),
+  );
+  expect(unmappedClient, "Unmapped client route GatewayError codes").toEqual([]);
+  expect(unmappedAdmin, "Unmapped admin route GatewayError codes").toEqual([]);
+  expect(clientBackendCodes.filter((code) => clientMapped.has(code)).length).toBeGreaterThanOrEqual(
+    59,
+  );
+  expect(adminBackendCodes.filter((code) => adminMapped.has(code)).length).toBeGreaterThanOrEqual(
+    76,
+  );
 
   const oxlintConfig = (await Bun.file(".oxlintrc.json").json()) as {
     jsPlugins?: string[];

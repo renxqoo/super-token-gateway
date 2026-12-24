@@ -1,13 +1,14 @@
 import '@/styles/index.css'
 import { clientServer, testSession } from '@/test-utils/client-server'
 import { renderApp } from '@/test-utils/render-app'
+import { extractPlaygroundUsage } from '@gateway/ai/playground'
 import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { page, userEvent } from 'vitest/browser'
 import { type MarketplaceModel } from '@/api/marketplace'
 import { useAuthStore } from '@/stores/auth-store'
 import { useCurrencyStore } from '@/stores/currency-store'
 import { useWorkspaceStore } from '@/stores/workspace-store'
-import { extractPlaygroundUsage } from '../playground-usage'
+import { estimatePlaygroundUsageCost } from '../playground-usage'
 
 vi.mock('@/api/client', async () => {
   const { http } = await import('@/test-utils/client-server')
@@ -476,5 +477,116 @@ describe('field trial playground, docs embeddings, and preset decoupling', () =>
     )[0]?.body as Record<string, unknown>
     expect(Object.keys(sentBody)).toEqual(['playground_presets'])
     expect(sentBody.playground_presets).toHaveProperty('快速验证')
+  })
+
+  it('symptom: estimatePlaygroundUsageCost ignores cached_input_tokens or double-bills reasoning_tokens', () => {
+    const cachedReasoningModel: MarketplaceModel = {
+      ...pricedChatModel,
+      pricing: {
+        display_currency: 'USD',
+        customer_rates: {
+          currency: 'USD',
+          source_currency: 'USD',
+          fx_applied: false,
+          operation: 'chat',
+          basis: 'PROVIDER_USAGE',
+          input: '10',
+          output: '30',
+          cache_read: '2',
+          reasoning: '50',
+        },
+        rate_cards: [
+          {
+            id: 'rc-cached-reasoning',
+            operation: 'chat',
+            currency: 'USD',
+            basis: 'PROVIDER_USAGE',
+            rates: {
+              input_tokens: { numerator: '10000', denominator: '1' },
+              cached_input_tokens: { numerator: '2000', denominator: '1' },
+              output_tokens: { numerator: '30000', denominator: '1' },
+            },
+            ceilings: {},
+            pricing_spec: {
+              reasoning_rate: { numerator: '50000', denominator: '1' },
+            },
+            version: 1,
+            effective_from: '2026-12-01T00:00:00.000Z',
+          },
+        ],
+        time_window_modifiers: [],
+      },
+    }
+
+    const cost = estimatePlaygroundUsageCost(
+      cachedReasoningModel,
+      'chat',
+      {
+        inputTokens: 60000,
+        cacheReadTokens: 40000,
+        outputTokens: 20000,
+        reasoningTokens: 10000,
+      },
+      'USD'
+    )
+    expect(cost).toBe('$1.48')
+  })
+
+  it('symptom: Playground drops partial streamed output on Stop and omits workspace currency on listModels', async () => {
+    seedPlaygroundWorkspace([pricedChatModel])
+    const encoder = new TextEncoder()
+    const stub = vi
+      .spyOn((await import('@/api')).marketplaceApi, 'invokePlayground')
+      .mockImplementation((_org, _req, signal) => {
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(
+              encoder.encode(
+                `data: ${JSON.stringify({
+                  choices: [{ delta: { content: '部分流式正文' } }],
+                })}\n\n`
+              )
+            )
+            signal.addEventListener(
+              'abort',
+              () => {
+                controller.error(new DOMException('Aborted', 'AbortError'))
+              },
+              { once: true }
+            )
+          },
+        })
+        return Promise.resolve(
+          new Response(stream, {
+            status: 200,
+            headers: {
+              'content-type': 'text/event-stream',
+              'x-request-id': 'req-stop-partial',
+            },
+          })
+        )
+      })
+
+    try {
+      const { screen } = await renderApp('/playground')
+      await vi.waitFor(() =>
+        expect(clientServer.requestsTo('GET /models')[0]?.params).toEqual({
+          currency: 'USD',
+        })
+      )
+      await userEvent.fill(
+        screen.getByLabelText('个人 API Key（必填）'),
+        'sk_live_stop_test'
+      )
+      await userEvent.click(screen.getByRole('button', { name: '发送请求' }))
+      await expect.element(screen.getByText('部分流式正文')).toBeVisible()
+      await userEvent.click(screen.getByRole('button', { name: '停止' }))
+
+      await expect
+        .element(screen.getByTestId('playground-turn-assistant-1'))
+        .toHaveTextContent('部分流式正文')
+    } finally {
+      stub.mockRestore()
+    }
   })
 })

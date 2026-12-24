@@ -72,7 +72,7 @@ export function ApiKeysPage() {
   const currentCursor = cursorStack[cursorStack.length - 1] ?? null
 
   const orgsQuery = useQuery({
-    queryKey: ['admin-orgs-filter', includeInternal || orgFilter !== 'all'],
+    queryKey: ['admin-orgs', 'filter', includeInternal || orgFilter !== 'all'],
     queryFn: () =>
       opsApi.listOrgs({
         limit: 200,

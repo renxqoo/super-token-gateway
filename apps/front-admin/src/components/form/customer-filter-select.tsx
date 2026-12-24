@@ -37,7 +37,7 @@ export function CustomerFilterSelect({
   const [searchText, setSearchText] = useState('')
 
   const orgsQuery = useQuery({
-    queryKey: ['admin-orgs-selector'],
+    queryKey: ['admin-orgs', 'selector'],
     queryFn: () => opsApi.listOrgs({ limit: 100, include_internal: 'true' }),
     staleTime: 30_000,
     retry: false,

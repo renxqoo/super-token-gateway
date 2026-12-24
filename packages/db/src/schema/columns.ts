@@ -73,7 +73,8 @@ export type UsageMonitorRuleCode =
 export type RateLimitOverrideScope = "ORG" | "API_KEY";
 export type UsageMonitorSeverity = "INFO" | "WARN" | "CRITICAL";
 export type UsageMonitorStatus = "OPEN" | "ACKNOWLEDGED" | "RESOLVED";
-export type MailJobTemplate = "ORG_INVITE" | "ALERT" | "PASSWORD_RESET";
+export type MailJobTemplate =
+  "ORG_INVITE" | "ALERT" | "PASSWORD_RESET" | "EMAIL_VERIFY" | "ACCOUNT_ACTIVATION";
 export type MailJobStatus = "PENDING" | "SENT" | "FAILED";
 export type PlanBillingCycle = "MONTHLY" | "YEARLY";
 export type FiatCurrency = CurrencyCode;

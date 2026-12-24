@@ -1,4 +1,5 @@
-import { createHmac, createPrivateKey, sign } from "node:crypto";
+import * as nodeCrypto from "node:crypto";
+import type { KeyObject } from "node:crypto";
 import { GatewayError, readBounded } from "@gateway/contracts";
 import { providerObject, text, type AuthSchemeConfig } from "@gateway/ai/values";
 import { sha256 } from "./crypto.ts";
@@ -156,7 +157,8 @@ export async function applyAuthToRequest(options: {
       const ts = String(Math.floor(Date.now() / 1000));
       const method = (options.method ?? "POST").toUpperCase();
       const canonical = `${method}\n${url.pathname}${url.search}\n${ts}\n${sha256(body)}`;
-      const digest = createHmac("sha256", creds.secretKey)
+      const digest = nodeCrypto
+        .createHmac("sha256", creds.secretKey)
         .update(canonical)
         .digest(auth.encoding ?? "hex");
       headers.set(auth.timestamp_header, ts);
@@ -173,26 +175,62 @@ export async function applyAuthToRequest(options: {
   }
 }
 
-function vertexCredentials(secret: string): Record<string, unknown> {
+export async function signUpstreamRequest(options: {
+  readonly auth: AuthSchemeConfig;
+  readonly secret: string;
+  readonly method?: string | undefined;
+  readonly url: URL;
+  readonly headers: Headers;
+  readonly body: Uint8Array;
+  readonly vertexTokens: VertexTokens;
+  readonly signal: AbortSignal;
+}): Promise<void> {
+  return applyAuthToRequest({
+    auth: options.auth,
+    secret: options.secret,
+    ...(options.method !== undefined ? { method: options.method } : {}),
+    url: options.url,
+    headers: options.headers,
+    body: options.body,
+    vertexTokens: options.vertexTokens,
+    signal: options.signal,
+  });
+}
+
+type ParsedVertexCredentials =
+  | {
+      readonly kind: "service_account";
+      readonly clientEmail: string;
+      readonly privateKey: KeyObject;
+    }
+  | {
+      readonly kind: "access_token";
+      readonly accessToken: string;
+      readonly expiresAtMs: number;
+    };
+
+function vertexCredentials(secret: string, nowMs = Date.now()): ParsedVertexCredentials {
   const value = cloudCredentials(secret);
   if (value.type === "service_account") {
+    const clientEmail = text(value.client_email);
     if (
-      !/^[^\s@]+@[^\s@]+$/.test(text(value.client_email)) ||
+      !/^[^\s@]+@[^\s@]+$/.test(clientEmail) ||
       (value.token_uri !== undefined && value.token_uri !== "https://oauth2.googleapis.com/token")
     )
       throw invalid();
+    let privateKey: KeyObject;
     try {
-      if (createPrivateKey(text(value.private_key)).asymmetricKeyType !== "rsa") throw invalid();
+      privateKey = nodeCrypto.createPrivateKey(text(value.private_key));
+      if (privateKey.asymmetricKeyType !== "rsa") throw invalid();
     } catch {
       throw invalid();
     }
-  } else if (
-    !text(value.access_token) ||
-    !Number.isFinite(Date.parse(text(value.expires_at))) ||
-    Date.parse(text(value.expires_at)) <= Date.now()
-  )
-    throw invalid();
-  return value;
+    return { kind: "service_account", clientEmail, privateKey };
+  }
+  const accessToken = text(value.access_token);
+  const expiresAtMs = Date.parse(text(value.expires_at));
+  if (!accessToken || !Number.isFinite(expiresAtMs) || expiresAtMs <= nowMs) throw invalid();
+  return { kind: "access_token", accessToken, expiresAtMs };
 }
 const uriEncode = (value: string) =>
   encodeURIComponent(value).replace(
@@ -214,7 +252,7 @@ export function awsSigningKey(
   service: string,
 ): Buffer {
   const hmac = (key: string | Uint8Array, value: string) =>
-    createHmac("sha256", key).update(value).digest();
+    nodeCrypto.createHmac("sha256", key).update(value).digest();
   return hmac(hmac(hmac(hmac(`AWS4${secretAccessKey}`, day), region), service), "aws4_request");
 }
 export function awsAmzDate(now = new Date()): string {
@@ -261,44 +299,64 @@ export function signAwsRequest(
   const toSign = `AWS4-HMAC-SHA256\n${scope.amzDate}\n${credentialScope}\n${sha256(canonical)}`;
   headers.set(
     "authorization",
-    `AWS4-HMAC-SHA256 Credential=${scope.accessKeyId}/${credentialScope}, SignedHeaders=${names.join(";")}, Signature=${createHmac("sha256", scope.signingKey).update(toSign).digest("hex")}`,
+    `AWS4-HMAC-SHA256 Credential=${scope.accessKeyId}/${credentialScope}, SignedHeaders=${names.join(";")}, Signature=${nodeCrypto.createHmac("sha256", scope.signingKey).update(toSign).digest("hex")}`,
   );
 }
 type TokenFetch = (url: URL, init: RequestInit) => Promise<Response>;
+type VertexCacheEntry = {
+  parsed?: ParsedVertexCredentials;
+  token?: string;
+  expires?: number;
+  pending?: Promise<string>;
+};
 export class VertexTokens {
-  private readonly entries = new Map<
-    string,
-    { token?: string; expires?: number; pending?: Promise<string> }
-  >();
+  private readonly entries = new Map<string, VertexCacheEntry>();
   constructor(
     private readonly fetchToken: TokenFetch = (url, init) => safeFetch(url, init, false),
     private readonly clock = Date.now,
   ) {}
   async get(secret: string, signal: AbortSignal): Promise<string> {
-    const value = vertexCredentials(secret);
-    if (value.type !== "service_account") {
-      if (Date.parse(text(value.expires_at)) <= this.clock() + 1000) throw invalid();
-      return text(value.access_token);
-    }
     const key = sha256(secret);
+    const nowMs = this.clock();
     let entry = this.entries.get(key);
-    if (!entry) {
-      if (this.entries.size >= 1000) {
-        for (const [id, candidate] of this.entries)
-          if (!candidate.pending) {
-            this.entries.delete(id);
-            break;
-          }
-        if (this.entries.size >= 1000)
-          throw new GatewayError(
-            503,
-            "cloud_auth_overloaded",
-            "Cloud authentication capacity reached",
-          );
+    if (entry?.parsed) {
+      if (entry.parsed.kind === "access_token") {
+        if (entry.parsed.expiresAtMs > nowMs + 1000) return entry.parsed.accessToken;
+        this.entries.delete(key);
+        throw invalid();
       }
-      entry = {};
-      this.entries.set(key, entry);
+      if (entry.token && entry.expires! > nowMs + 60000) return entry.token;
     }
+    if (!entry?.parsed) {
+      const parsed = vertexCredentials(secret, nowMs);
+      if (parsed.kind === "access_token" && parsed.expiresAtMs <= nowMs + 1000) {
+        throw invalid();
+      }
+      if (!entry) {
+        if (this.entries.size >= 1000) {
+          for (const [id, candidate] of this.entries)
+            if (!candidate.pending) {
+              this.entries.delete(id);
+              break;
+            }
+          if (this.entries.size >= 1000) {
+            if (parsed.kind === "access_token") return parsed.accessToken;
+            throw new GatewayError(
+              503,
+              "cloud_auth_overloaded",
+              "Cloud authentication capacity reached",
+            );
+          }
+        }
+        entry = { parsed };
+        this.entries.set(key, entry);
+      } else {
+        entry.parsed = parsed;
+      }
+      if (parsed.kind === "access_token") return parsed.accessToken;
+    }
+    const creds = entry.parsed;
+    if (!creds || creds.kind !== "service_account") throw invalid();
     if (entry.token && entry.expires! > this.clock() + 60000) return entry.token;
     if (!entry.pending) {
       const target = entry;
@@ -309,7 +367,7 @@ export class VertexTokens {
         );
         const claims = Buffer.from(
           JSON.stringify({
-            iss: value.client_email,
+            iss: creds.clientEmail,
             scope: "https://www.googleapis.com/auth/cloud-platform",
             aud: "https://oauth2.googleapis.com/token",
             iat: issued,
@@ -317,7 +375,7 @@ export class VertexTokens {
           }),
         ).toString("base64url");
         const input = `${header}.${claims}`;
-        const assertion = `${input}.${sign("RSA-SHA256", Buffer.from(input), text(value.private_key)).toString("base64url")}`;
+        const assertion = `${input}.${nodeCrypto.sign("RSA-SHA256", Buffer.from(input), creds.privateKey).toString("base64url")}`;
         const timeout = AbortSignal.timeout(5000);
         const response = await this.fetchToken(new URL("https://oauth2.googleapis.com/token"), {
           method: "POST",

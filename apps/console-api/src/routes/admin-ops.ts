@@ -14,6 +14,8 @@ import type { Hono } from "hono";
 import { z } from "zod";
 import type { ConsoleDeps, ConsoleEnv } from "../deps.ts";
 import {
+  createSqlUpdateBuilder,
+  extractPgCode,
   getClientIp,
   parseJsonBody,
   parseJsonField,
@@ -205,29 +207,39 @@ export function registerAdminOpsRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDeps)
   app.post("/admin/v1/platform-admins", requireAdmin, async (c) => {
     const auth = c.get("auth")!;
     const input = await parseJsonBody(c, createPlatformAdminInputSchema);
-    const passwordHash = await hashPassword(input.password);
     const ip = getClientIp(c);
 
+    const [existing] = await deps.db<{ id: string }[]>`
+      SELECT id FROM public.users WHERE email = ${input.email}
+    `;
+    if (existing) {
+      throw new GatewayError(409, "email_already_registered", "Email is already registered");
+    }
+
+    const passwordHash = await hashPassword(input.password);
+
     const user = await deps.db.begin("isolation level read committed", async (tx) => {
-      const [existing] = await tx<{ id: string }[]>`
-        SELECT id FROM public.users WHERE email = ${input.email}
-      `;
-      if (existing) {
-        throw new GatewayError(409, "email_already_registered", "Email is already registered");
+      let created: AuthUserView | undefined;
+      try {
+        [created] = await tx<AuthUserView[]>`
+          INSERT INTO public.users (email, email_verified, password_hash, name, role)
+          VALUES (${input.email}, true, ${passwordHash}, ${input.name}, 'SUPER_ADMIN')
+          RETURNING
+            id,
+            email,
+            email_verified,
+            name,
+            avatar_url,
+            role,
+            disabled,
+            to_char(created_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS created_at
+        `;
+      } catch (error) {
+        if (extractPgCode(error) === "23505") {
+          throw new GatewayError(409, "email_already_registered", "Email is already registered");
+        }
+        throw error;
       }
-      const [created] = await tx<AuthUserView[]>`
-        INSERT INTO public.users (email, email_verified, password_hash, name, role)
-        VALUES (${input.email}, true, ${passwordHash}, ${input.name}, 'SUPER_ADMIN')
-        RETURNING
-          id,
-          email,
-          email_verified,
-          name,
-          avatar_url,
-          role,
-          disabled,
-          to_char(created_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS created_at
-      `;
       await writeAuditLog(tx, {
         actorUserId: auth.user.id,
         action: "platform_admin.create",
@@ -253,19 +265,15 @@ export function registerAdminOpsRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDeps)
       );
     }
 
-    const sets: string[] = [];
-    const params: unknown[] = [];
-    const push = (col: string, val: unknown) => {
-      params.push(val);
-      sets.push(`${col} = $${params.length}`);
-    };
-    if (input.name !== undefined) push("name", input.name);
-    if (input.role !== undefined) push("role", input.role);
-    if (input.disabled !== undefined) push("disabled", input.disabled);
-    if (sets.length === 0) {
+    const update = createSqlUpdateBuilder();
+    if (input.name !== undefined) update.set("name", input.name);
+    if (input.role !== undefined) update.set("role", input.role);
+    if (input.disabled !== undefined) update.set("disabled", input.disabled);
+    if (update.isEmpty()) {
       throw new GatewayError(400, "validation_error", "At least one field must be provided");
     }
 
+    const userIdParam = update.addParam(userId);
     const ip = getClientIp(c);
     const result = await deps.db.begin("isolation level read committed", async (tx) => {
       const lockedUsers = await tx<
@@ -317,15 +325,14 @@ export function registerAdminOpsRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDeps)
         }
       }
 
-      params.push(userId);
       const [row] = await tx.unsafe<AuthUserView[]>(
         `UPDATE public.users
-         SET ${sets.join(", ")}
-         WHERE id = $${params.length}::uuid
+         SET ${update.toSetClause()}
+         WHERE id = ${userIdParam}::uuid
          RETURNING
            id, email, email_verified, name, avatar_url, role, disabled,
            to_char(created_at AT TIME ZONE 'UTC', '${TS_ISO_FMT}') AS created_at`,
-        params,
+        update.params,
       );
       if (!row) throw new GatewayError(404, "user_not_found", "User not found");
 
@@ -335,7 +342,7 @@ export function registerAdminOpsRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDeps)
         const keys = await tx<{ key_hash: string }[]>`
           UPDATE public.api_keys
           SET enabled = false, revoked_at = COALESCE(revoked_at, now())
-          WHERE created_by_user_id = ${userId}::uuid
+          WHERE member_user_id = ${userId}::uuid
             OR organization_id IN (
               SELECT o.id
               FROM public.organizations o

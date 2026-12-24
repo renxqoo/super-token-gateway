@@ -29,7 +29,6 @@ import { QueryContent } from '@/components/page/query-content'
 const ALERT_RULE_KIND_LABELS: Record<AdminAlertRule['kind'], string> = {
   LOW_BALANCE: '低余额告警',
   DAILY_SPEND: '单日消费告警',
-  MONTHLY_SPEND: '月度消费告警',
   ERROR_RATE: '错误率告警',
 }
 

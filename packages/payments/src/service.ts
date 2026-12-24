@@ -1,50 +1,99 @@
 import type { QuotaGuard } from "@gateway/billing";
 import type { PaymentProvider } from "@gateway/db";
 import type { SQL } from "bun";
-import * as G from "./growth.ts";
-import * as I from "./invoices.ts";
-import * as O from "./orders.ts";
-import * as P from "./types.ts";
-import * as W from "./webhooks.ts";
+import {
+  type CreateRedeemCodeParams,
+  claimRedeemCode,
+  createRedeemCode,
+  listReferralRewards,
+  triggerReferralReward,
+} from "./growth.ts";
+import {
+  type ExportInvoicesCsvParams,
+  type ExportUsageChargesCsvParams,
+  type ListInvoicesParams,
+  exportInvoicesCsv,
+  exportUsageChargesCsv,
+  getInvoice,
+  listInvoices,
+} from "./invoices.ts";
+import {
+  type CreateSubscriptionOrderParams,
+  type CreateTopupOrderParams,
+  createSubscriptionOrder,
+  createTopupOrder,
+} from "./order-checkout.ts";
+import { type InitiateOrderRefundParams, initiateOrderRefund } from "./order-refund.ts";
+import { type PaymentAdapter, type TriggerReferralRewardInput, failPayment } from "./types.ts";
+import { type WebhookFulfillOptions, handlePaymentWebhook } from "./webhooks.ts";
+
+export type PaymentProviderCatalogEntry = {
+  readonly id: PaymentProvider;
+  readonly name: string;
+  readonly supported_fiat_currencies: readonly string[];
+};
+
+export const PAYMENT_PROVIDER_CATALOG: readonly PaymentProviderCatalogEntry[] = [
+  {
+    id: "stripe",
+    name: "Stripe",
+    supported_fiat_currencies: ["USD", "CNY", "EUR", "GBP", "HKD", "JPY", "SGD"],
+  },
+  { id: "alipay", name: "Alipay", supported_fiat_currencies: ["CNY"] },
+  { id: "wechat", name: "WeChat Pay", supported_fiat_currencies: ["CNY"] },
+  { id: "epay", name: "Epay", supported_fiat_currencies: ["CNY"] },
+];
 
 export type PaymentsServiceOptions = {
   db: SQL;
   quotaGuard: QuotaGuard | null;
-  adapters: Readonly<Partial<Record<PaymentProvider, P.PaymentAdapter>>>;
+  adapters: Readonly<Partial<Record<PaymentProvider, PaymentAdapter>>>;
 };
 
-export function createPaymentsService({ db, quotaGuard: qg, adapters }: PaymentsServiceOptions) {
-  const map = new Map<PaymentProvider, P.PaymentAdapter>();
-  for (const [p, a] of Object.entries(adapters)) if (a) map.set(p as PaymentProvider, a);
-  const getAdapter = (p: PaymentProvider): P.PaymentAdapter =>
-    map.get(p) ??
-    P.failPayment("PAYMENT_PROVIDER_UNCONFIGURED", `Unconfigured provider: ${p}`, 503);
+export function createPaymentsService({ db, quotaGuard, adapters }: PaymentsServiceOptions) {
+  const adapterMap = new Map<PaymentProvider, PaymentAdapter>();
+  for (const [provider, adapter] of Object.entries(adapters)) {
+    if (adapter) adapterMap.set(provider as PaymentProvider, adapter);
+  }
+  const getAdapter = (provider: PaymentProvider): PaymentAdapter =>
+    adapterMap.get(provider) ??
+    failPayment("PAYMENT_PROVIDER_UNCONFIGURED", `Unconfigured provider: ${provider}`, 503);
 
   return {
     getAdapter,
-    listProviders: () => [...map.keys()],
-    createTopupOrder: (p: PaymentProvider, i: O.CreateTopupOrderParams) =>
-      O.createTopupOrder(db, getAdapter(p), i),
-    createSubscriptionOrder: (p: PaymentProvider, i: O.CreateSubscriptionOrderParams) =>
-      O.createSubscriptionOrder(db, getAdapter(p), i),
-    handleWebhook: (p: PaymentProvider, raw: Uint8Array, h: Headers, o?: W.WebhookFulfillOptions) =>
-      W.handlePaymentWebhook(db, qg, getAdapter(p), raw, h, o),
+    listProviders: () => [...adapterMap.keys()],
+    createTopupOrder: (provider: PaymentProvider, params: CreateTopupOrderParams) =>
+      createTopupOrder(db, getAdapter(provider), params),
+    createSubscriptionOrder: (provider: PaymentProvider, params: CreateSubscriptionOrderParams) =>
+      createSubscriptionOrder(db, getAdapter(provider), params),
+    handleWebhook: (
+      provider: PaymentProvider,
+      rawBody: Uint8Array,
+      headers: Headers,
+      options?: WebhookFulfillOptions,
+    ) => handlePaymentWebhook(db, quotaGuard, getAdapter(provider), rawBody, headers, options),
     initiateOrderRefund: (
-      i: Omit<O.InitiateOrderRefundParams, "adapter"> & { provider?: PaymentProvider | undefined },
+      params: Omit<InitiateOrderRefundParams, "adapter"> & {
+        provider?: PaymentProvider | undefined;
+      },
     ) =>
-      O.initiateOrderRefund(db, qg, {
-        ...i,
-        adapter: i.provider ? map.get(i.provider) : undefined,
+      initiateOrderRefund(db, quotaGuard, {
+        ...params,
+        adapter: params.provider ? adapterMap.get(params.provider) : undefined,
       }),
-    createRedeemCode: (i: G.CreateRedeemCodeParams) => G.createRedeemCode(db, i),
-    claimRedeemCode: (i: { organizationId: string; code: string }) => G.claimRedeemCode(db, qg, i),
-    triggerReferralReward: (i: P.TriggerReferralRewardInput) => G.triggerReferralReward(db, qg, i),
-    listReferralRewards: (orgId: string, limit?: number) => G.listReferralRewards(db, orgId, limit),
-    getInvoice: (p: { invoiceId: string; organizationId?: string | undefined }) =>
-      I.getInvoice(db, p),
-    listInvoices: (p?: I.ListInvoicesParams) => I.listInvoices(db, p),
-    exportInvoicesCsv: (p?: I.ExportInvoicesCsvParams) => I.exportInvoicesCsv(db, p),
-    exportUsageChargesCsv: (p: I.ExportUsageChargesCsvParams) => I.exportUsageChargesCsv(db, p),
+    createRedeemCode: (params: CreateRedeemCodeParams) => createRedeemCode(db, params),
+    claimRedeemCode: (params: { organizationId: string; code: string }) =>
+      claimRedeemCode(db, quotaGuard, params),
+    triggerReferralReward: (params: TriggerReferralRewardInput) =>
+      triggerReferralReward(db, quotaGuard, params),
+    listReferralRewards: (organizationId: string, limit?: number) =>
+      listReferralRewards(db, organizationId, limit),
+    getInvoice: (params: { invoiceId: string; organizationId?: string | undefined }) =>
+      getInvoice(db, params),
+    listInvoices: (params?: ListInvoicesParams) => listInvoices(db, params),
+    exportInvoicesCsv: (params?: ExportInvoicesCsvParams) => exportInvoicesCsv(db, params),
+    exportUsageChargesCsv: (params: ExportUsageChargesCsvParams) =>
+      exportUsageChargesCsv(db, params),
   };
 }
 

@@ -84,11 +84,11 @@ describe("V15 Price Version Lifecycle Core (V15-1 ~ V15-5 & V15-10a)", () => {
           (${legacySupId}::uuid, ${legacyModelId}::uuid, '*', 'SUPPLIER', 'USD', 'PROVIDER_USAGE', ${migDb.json(legacySupRates)}, '{}'::jsonb, '{}'::jsonb, 1, '2026-01-01T00:00:00Z'::timestamptz, 'MANUAL', ${supDigest})
       `;
 
-      expect(MIGRATION_MANIFEST.migrations).toHaveLength(9);
+      expect(MIGRATION_MANIFEST.migrations.length).toBeGreaterThanOrEqual(9);
       const verified = await verifyMigrationChecksums();
-      expect(verified).toHaveLength(9);
-      expect(await migrateDatabase(migDb)).toBe(2026122402);
-      expect(await migrateDatabase(migDb)).toBe(2026122402);
+      expect(verified).toHaveLength(MIGRATION_MANIFEST.migrations.length);
+      expect(await migrateDatabase(migDb, 2026122402)).toBe(2026122402);
+      expect(await migrateDatabase(migDb, 2026122402)).toBe(2026122402);
 
       const rows = await migDb<
         {

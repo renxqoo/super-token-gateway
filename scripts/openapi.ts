@@ -6,6 +6,7 @@ import {
   createConsoleApps,
   loadConsoleConfig,
   PUBLIC_ADMIN_ROUTES,
+  PUBLIC_CLIENT_ROUTES,
 } from "../apps/console-api/src/index.ts";
 import { createGatewayApp, loadGatewayConfig } from "../apps/gateway/src/index.ts";
 
@@ -64,25 +65,35 @@ const multipartPaths = new Set<string>([
   publicInferencePaths.translation,
   publicInferencePaths.files,
 ]);
-const publicClientRoutes = new Set<string>([
-  "POST /api/v1/auth/register",
-  "POST /api/v1/auth/login",
-  "POST /api/v1/auth/password-reset/request",
-  "POST /api/v1/auth/password-reset/confirm",
-  "POST /api/v1/auth/verify-email/confirm",
-  "GET /api/v1/auth/oauth/providers",
-  "GET /api/v1/auth/oauth/:provider/start",
-  "GET /api/v1/auth/oauth/:provider/callback",
-  "GET /api/v1/currencies",
-  "GET /api/v1/invitations/preview",
-  "GET /api/v1/models",
-  "GET /api/v1/models/:publicId{.+}/endpoints",
-  "GET /api/v1/payments/providers",
-  "GET /api/v1/plans",
-  "GET /api/v1/webhooks/payments/epay",
-  "POST /api/v1/webhooks/payments/:provider",
-]);
+const publicClientRoutes = PUBLIC_CLIENT_ROUTES;
 const publicAdminRoutes = PUBLIC_ADMIN_ROUTES;
+const bodylessPostPaths = new Set<string>([
+  "/api/v1/auth/logout",
+  "/admin/v1/auth/logout",
+  "/api/v1/auth/verify-email/request",
+  "/api/v1/enterprise-applications/:applicationId/cancel",
+  "/api/v1/orgs/:orgId/async-tasks/:taskId/cancel",
+  "/api/v1/orgs/:orgId/alerts/:ruleId/test",
+  "/api/v1/orgs/:orgId/invitations/:invitationId/resend",
+  "/api/v1/invitations/:invitationId/accept",
+  "/admin/v1/channels/:channelId/circuit/reset",
+  "/admin/v1/redeem-codes/:codeId/expire",
+  "/admin/v1/mail-jobs/:jobId/retry",
+  "/admin/v1/users/:userId/password-reset",
+  `${publicInferencePaths.videos}/:taskId/cancel`,
+]);
+const optionalBodyPostPaths = new Set<string>([
+  "/admin/v1/fx-rates/:fxRateId/cancel",
+  "/admin/v1/channels/:channelId/test",
+  "/admin/v1/channels/:channelId/balance/refresh",
+  "/admin/v1/pricing/versions/:versionId/cancel",
+  "/admin/v1/pricing/versions/:versionId/retire",
+  "/admin/v1/usage-monitor/replay",
+  "/admin/v1/subscriptions/:subscriptionId/cancel",
+  "/api/v1/orgs/:orgId/subscription/cancel",
+  "/admin/v1/orgs/:orgId/ip-allowlist/unlock",
+  "/admin/v1/channels/:channelId/discover-models",
+]);
 const csvPaths = new Set<string>([
   "/admin/v1/charges/export.csv",
   "/admin/v1/invoices/export.csv",
@@ -126,7 +137,10 @@ function resolveSecurity(
   method: string,
   path: string,
 ): Record<string, string[]>[] {
-  if (path === "/livez" || path === "/readyz" || path === "/metrics") return [];
+  if (path === "/livez" || path === "/readyz") return [];
+  if (path === "/metrics") {
+    return surface === "admin" ? [{}, { adminSessionCookie: [] }] : [];
+  }
   const routeKey = `${method} ${path}`;
   if (surface === "client") {
     return publicClientRoutes.has(routeKey) ? [] : [{ clientSessionCookie: [] }];
@@ -163,7 +177,9 @@ function buildOperation(
   const parameters = extractPathParams(path);
 
   const requestContent: Record<string, unknown> = {};
-  if (method === "POST" || method === "PATCH" || method === "PUT") {
+  const omitBody = method === "POST" && bodylessPostPaths.has(path);
+  const optionalBody = method === "POST" && optionalBodyPostPaths.has(path);
+  if (!omitBody && (method === "POST" || method === "PATCH" || method === "PUT")) {
     if (path === "/api/v1/webhooks/payments/:provider") {
       requestContent["application/json"] = { schema: jsonObject };
       requestContent["application/x-www-form-urlencoded"] = { schema: { type: "string" } };
@@ -187,6 +203,7 @@ function buildOperation(
         description: "Prometheus metrics exposition",
         content: { "text/plain": { schema: { type: "string" } } },
       },
+      default: jsonError,
     };
   } else if (csvPaths.has(path)) {
     responses = {
@@ -244,7 +261,7 @@ function buildOperation(
     security,
     ...(parameters.length > 0 ? { parameters } : {}),
     ...(Object.keys(requestContent).length > 0
-      ? { requestBody: { required: true, content: requestContent } }
+      ? { requestBody: { required: !optionalBody, content: requestContent } }
       : {}),
     responses,
   };
@@ -279,6 +296,16 @@ try {
           : [...new Set([String(existing["x-stg-surface"]), surface])].sort();
         existing["x-stg-surfaces"] = surfacesList;
         existing.tags = surfacesList;
+        const nextSec = resolveSecurity(surface, method, route.path);
+        if (nextSec.length > 0) {
+          const prevSec = Array.isArray(existing.security)
+            ? (existing.security as Record<string, string[]>[])
+            : [];
+          const merged = new Map<string, Record<string, string[]>>();
+          for (const item of prevSec) merged.set(JSON.stringify(item), item);
+          for (const item of nextSec) merged.set(JSON.stringify(item), item);
+          existing.security = [...merged.values()];
+        }
       } else {
         methods.set(methodKey, buildOperation(surface, method, route.path));
       }

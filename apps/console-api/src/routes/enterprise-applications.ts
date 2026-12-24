@@ -1,4 +1,4 @@
-import { grantCredit } from "@gateway/billing";
+import { grantCreditInTx, type HydratedOrgBalance } from "@gateway/billing";
 import {
   approveEnterpriseApplicationInputSchema,
   createEnterpriseApplicationInputSchema,
@@ -14,6 +14,8 @@ import type { Hono } from "hono";
 import { z } from "zod";
 import type { ConsoleDeps, ConsoleEnv } from "../deps.ts";
 import {
+  extractPgCode,
+  extractPgConstraint,
   getClientIp,
   parseJsonBody,
   parseQuery,
@@ -182,12 +184,9 @@ async function maybeUpsertBillingProfileInTx(
 }
 
 function isPgUniqueViolation(error: unknown): { code: string; constraint: string } | null {
-  if (!error || typeof error !== "object") return null;
-  const rec = error as { code?: unknown; constraint?: unknown; errno?: unknown };
-  const code =
-    typeof rec.code === "string" ? rec.code : typeof rec.errno === "string" ? rec.errno : "";
+  const code = extractPgCode(error);
   if (code !== "23505") return null;
-  return { code, constraint: typeof rec.constraint === "string" ? rec.constraint : "" };
+  return { code, constraint: extractPgConstraint(error) ?? "" };
 }
 
 export function registerClientEnterpriseApplicationRoutes(
@@ -515,6 +514,8 @@ export function registerAdminEnterpriseApplicationRoutes(
     let approved: {
       readonly application: EnterpriseApplicationView;
       readonly organization: OrganizationView;
+      readonly grant: { grant_id: string | null; amount_atoms: string; currency: string } | null;
+      readonly grantSyncSnapshot: HydratedOrgBalance | null;
     };
     try {
       approved = await deps.db.begin("isolation level read committed", async (tx) => {
@@ -571,6 +572,26 @@ export function registerAdminEnterpriseApplicationRoutes(
           taxId: existing.tax_id,
           billingEmail: existing.billing_email,
         });
+        let grant: { grant_id: string | null; amount_atoms: string; currency: string } | null =
+          null;
+        let grantSyncSnapshot: HydratedOrgBalance | null = null;
+        if (input.initial_grant_atoms) {
+          const granted = await grantCreditInTx(tx, {
+            organizationId: createdOrg.id,
+            source: "ADMIN_GRANT",
+            amountAtoms: BigInt(input.initial_grant_atoms),
+            expiresAt: input.grant_expires_at ?? null,
+            idempotencyKey: `enterprise_app_grant:${applicationId}`,
+            referenceType: "enterprise_application",
+            referenceId: applicationId,
+          });
+          grant = {
+            grant_id: granted.result.grantId,
+            amount_atoms: input.initial_grant_atoms,
+            currency,
+          };
+          grantSyncSnapshot = granted.syncSnapshot;
+        }
         await tx`
           UPDATE public.enterprise_applications
           SET
@@ -604,7 +625,7 @@ export function registerAdminEnterpriseApplicationRoutes(
           fetchApplicationById(tx, applicationId),
           fetchOrgById(tx, createdOrg.id),
         ]);
-        return { application, organization };
+        return { application, organization, grant, grantSyncSnapshot };
       });
     } catch (error) {
       const uniq = isPgUniqueViolation(error);
@@ -614,29 +635,14 @@ export function registerAdminEnterpriseApplicationRoutes(
       throw error;
     }
 
-    let grant: { grant_id: string | null; amount_atoms: string; currency: string } | null = null;
-    if (input.initial_grant_atoms) {
-      const granted = await grantCredit(deps.db, deps.quotaGuard, {
-        organizationId: approved.organization.id,
-        source: "ADMIN_GRANT",
-        amountAtoms: BigInt(input.initial_grant_atoms),
-        expiresAt: input.grant_expires_at ?? null,
-        idempotencyKey: `enterprise_app_grant:${applicationId}`,
-        referenceType: "enterprise_application",
-        referenceId: applicationId,
-      });
-      grant = {
-        grant_id: granted.grantId,
-        amount_atoms: input.initial_grant_atoms,
-        currency: approved.organization.settlement_currency,
-      };
+    if (approved.grantSyncSnapshot) {
+      await deps.quotaGuard.syncBalance(approved.grantSyncSnapshot);
     }
-
     await deps.invalidator.bumpConfigEpoch();
     return c.json({
       application: approved.application,
       organization: approved.organization,
-      grant,
+      grant: approved.grant,
     });
   });
 

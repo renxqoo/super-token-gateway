@@ -47,12 +47,14 @@ describe("v6 field-trial billing, wallet breakdown, observability, and allocatio
       if (q.includes("FROM public.wallet_transactions")) {
         return [baseTx];
       }
-      if (
-        q.includes("WITH matched AS ( SELECT request_id, created_at, id FROM public.usage_charges")
-      ) {
-        expect(vals[1]).toBe(new Date(epochMin * 60_000).toISOString());
-        expect(vals[2]).toBe(new Date((epochMin + 1) * 60_000).toISOString());
-        return [{ total_count: 2, request_ids: [REQ_2, REQ_1] }];
+      if (q.includes("FROM unnest(") && q.includes("JOIN public.usage_charges uc")) {
+        const expectedStart = new Date(epochMin * 60_000).toISOString();
+        const expectedEnd = new Date((epochMin + 1) * 60_000).toISOString();
+        expect(vals[0]).toEqual([expectedStart]);
+        expect(vals[1]).toEqual([expectedEnd]);
+        expect(vals[3]).toBe(expectedStart);
+        expect(vals[4]).toBe(expectedEnd);
+        return [{ window_start: expectedStart, total_count: 2, request_ids: [REQ_2, REQ_1] }];
       }
       if (q.includes("FROM public.usage_charges uc LEFT JOIN public.models m")) {
         return [

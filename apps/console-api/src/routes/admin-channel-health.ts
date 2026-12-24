@@ -2,6 +2,9 @@ import {
   channelHealthEventKindSchema,
   channelTestInputSchema,
   GatewayError,
+  geminiModelRoutePrefixes,
+  publicInferencePaths,
+  readBounded,
   UpstreamPreDispatchError,
   upsertChannelRuntimeOverrideInputSchema,
   type ChannelHealthEventView,
@@ -12,9 +15,10 @@ import {
   fetchProviderBalance,
   resolveChannelProvider,
   testChannelConnection,
+  type ChannelConnectionTestResult,
   type UpstreamBalanceSnapshot,
 } from "@gateway/providers";
-import { decryptWithKeyring } from "@gateway/runtime";
+import { decryptWithKeyring, safeFetch } from "@gateway/runtime";
 import type { SQL } from "bun";
 import type { Hono } from "hono";
 import { z } from "zod";
@@ -27,6 +31,7 @@ import {
   parseQuery,
   requireUuid,
   TS_ISO_FMT,
+  TS_ISO_US_FMT,
   writeAuditLog,
 } from "../http.ts";
 import { createSessionMiddleware } from "../security.ts";
@@ -92,7 +97,197 @@ type RawHealthEventRow = Omit<ChannelHealthEventView, "detail"> & {
   detail: Record<string, unknown> | string;
   channel_name?: string | null | undefined;
   channel_key_label?: string | null | undefined;
+  cursor_ts?: string | undefined;
 };
+
+const utf8Decoder = new TextDecoder();
+
+function joinChatProbeUrl(baseUrl: string, relPath: string): URL {
+  let base: URL;
+  try {
+    base = new URL(baseUrl);
+  } catch {
+    throw new UpstreamPreDispatchError("unsafe_upstream", "Invalid upstream URL");
+  }
+  const normalizedBase = base.pathname.replace(/\/+$/, "");
+  const normalizedRel = relPath.startsWith("/") ? relPath : `/${relPath}`;
+  if (normalizedBase && normalizedRel.startsWith(`${normalizedBase}/`)) {
+    return new URL(normalizedRel, base.origin);
+  }
+  return new URL(`${normalizedBase}${normalizedRel}`, base.origin);
+}
+
+async function runMinimalChatProbe(input: {
+  readonly providerPreset: string;
+  readonly baseUrl: string;
+  readonly routingPolicy: Record<string, unknown>;
+  readonly secret: string;
+  readonly upstreamModel: string;
+  readonly allowPrivateUpstream: boolean;
+  readonly privateUpstreamCidrs: readonly string[];
+  readonly fetchImpl?: typeof fetch | undefined;
+}): Promise<ChannelConnectionTestResult> {
+  const testedAt = new Date().toISOString();
+  const resolved = resolveChannelProvider(input.providerPreset, {
+    base_url: input.baseUrl,
+    routing_policy: input.routingPolicy,
+  });
+  if (!resolved) {
+    return {
+      ok: false,
+      http_status: null,
+      latency_ms: 0,
+      error_code: "unsupported_probe_provider",
+      error_message: `Unknown provider preset: ${input.providerPreset}`,
+      models_count: null,
+      tested_at: testedAt,
+    };
+  }
+  const config = resolved.provider.config;
+  const rawPath =
+    config.base_dialect === "anthropic_messages"
+      ? (config.endpoints.messages?.path ??
+        config.endpoints.chat?.path ??
+        config.endpoints.default?.path ??
+        publicInferencePaths.messages)
+      : config.base_dialect === "openai_responses"
+        ? (config.endpoints.responses?.path ??
+          config.endpoints.chat?.path ??
+          config.endpoints.default?.path ??
+          publicInferencePaths.responses)
+        : config.base_dialect === "gemini"
+          ? (config.endpoints.gemini?.path ??
+            config.endpoints.default?.path ??
+            `${geminiModelRoutePrefixes[0]}${encodeURIComponent(input.upstreamModel)}:generateContent`)
+          : (config.endpoints.chat?.path ??
+            config.endpoints.default?.path ??
+            publicInferencePaths.chat);
+  const encodedModel = encodeURIComponent(input.upstreamModel);
+  const relPath = rawPath
+    .replaceAll("${encoded_model}", encodedModel)
+    .replaceAll("${model}", encodedModel);
+  const url = joinChatProbeUrl(resolved.baseUrl, relPath);
+  const headers: Record<string, string> = {
+    accept: "application/json",
+    "content-type": "application/json",
+    ...config.extra_headers,
+  };
+  const auth = config.auth;
+  if (auth.scheme === "bearer") {
+    if (input.secret) headers.authorization = `Bearer ${input.secret}`;
+  } else if (auth.scheme === "header") {
+    if (input.secret) headers[auth.header_name] = `${auth.prefix ?? ""}${input.secret}`;
+  } else if (auth.scheme === "query") {
+    if (input.secret) url.searchParams.set(auth.param_name, input.secret);
+  } else if (auth.scheme === "azure_key" && input.secret && !input.secret.startsWith("{")) {
+    headers["api-key"] = input.secret;
+    if (auth.default_api_version) url.searchParams.set("api-version", auth.default_api_version);
+  } else if (auth.scheme !== "none") {
+    return {
+      ok: false,
+      http_status: null,
+      latency_ms: 0,
+      error_code: "unsupported_probe_auth",
+      error_message: `Provider preset ${input.providerPreset} does not support chat_minimal probing`,
+      models_count: null,
+      tested_at: testedAt,
+    };
+  }
+  const payload =
+    config.base_dialect === "gemini"
+      ? { contents: [{ role: "user", parts: [{ text: "ping" }] }] }
+      : config.base_dialect === "openai_responses"
+        ? { model: input.upstreamModel, max_output_tokens: 1, input: "ping" }
+        : {
+            model: input.upstreamModel,
+            max_tokens: 1,
+            messages: [{ role: "user", content: "ping" }],
+          };
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(new Error("probe_timeout")), 10_000);
+  timer.unref?.();
+  const startedAt = performance.now();
+  const send = input.fetchImpl;
+  try {
+    const response = await safeFetch(
+      url,
+      {
+        method: "POST",
+        headers,
+        body: JSON.stringify(payload),
+        signal: controller.signal,
+      },
+      input.allowPrivateUpstream,
+      input.privateUpstreamCidrs,
+      send ? (targetUrl, init) => send(targetUrl, init) : fetch,
+    );
+    const bytes = await readBounded(response.body, 1024 * 1024, controller.signal).catch(
+      () => new Uint8Array(0),
+    );
+    const latencyMs = Math.max(1, Math.ceil(performance.now() - startedAt));
+    const text = bytes.byteLength > 0 ? utf8Decoder.decode(bytes) : "";
+    let parsed: Record<string, unknown> | null = null;
+    try {
+      const raw = text.trim() ? (JSON.parse(text) as unknown) : null;
+      if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+        parsed = raw as Record<string, unknown>;
+      }
+    } catch {
+      parsed = null;
+    }
+    const errRec =
+      parsed?.error && typeof parsed.error === "object" && !Array.isArray(parsed.error)
+        ? (parsed.error as Record<string, unknown>)
+        : null;
+    if (response.status >= 200 && response.status < 300 && !errRec) {
+      return {
+        ok: true,
+        http_status: response.status,
+        latency_ms: latencyMs,
+        error_code: null,
+        error_message: null,
+        models_count: null,
+        tested_at: testedAt,
+      };
+    }
+    const errMsg =
+      (typeof errRec?.message === "string" && errRec.message.trim()) ||
+      (typeof parsed?.message === "string" && parsed.message.trim()) ||
+      text.trim().slice(0, 1000) ||
+      `Upstream returned HTTP ${response.status}`;
+    return {
+      ok: false,
+      http_status: response.status,
+      latency_ms: latencyMs,
+      error_code: `upstream_http_${response.status}`,
+      error_message: errMsg.slice(0, 1000),
+      models_count: null,
+      tested_at: testedAt,
+    };
+  } catch (error) {
+    if (error instanceof UpstreamPreDispatchError && error.code === "unsafe_upstream") {
+      throw error;
+    }
+    const latencyMs = Math.max(1, Math.ceil(performance.now() - startedAt));
+    const code =
+      error instanceof UpstreamPreDispatchError
+        ? error.code
+        : controller.signal.aborted
+          ? "probe_timeout"
+          : "probe_network_error";
+    return {
+      ok: false,
+      http_status: null,
+      latency_ms: latencyMs,
+      error_code: code,
+      error_message: (error instanceof Error ? error.message : String(error)).slice(0, 1000),
+      models_count: null,
+      tested_at: testedAt,
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 export async function loadChannelAndSecret(
   db: SQL,
@@ -208,7 +403,8 @@ export function registerAdminChannelHealthRoutes(app: Hono<ConsoleEnv>, deps: Co
         e.latency_ms,
         e.error_code,
         e.detail,
-        to_char(e.created_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS created_at
+        to_char(e.created_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS created_at,
+        to_char(e.created_at AT TIME ZONE 'UTC', ${TS_ISO_US_FMT}) AS cursor_ts
       FROM public.channel_health_events e
       LEFT JOIN public.channels c ON c.id = e.channel_id
       LEFT JOIN public.channel_keys k ON k.id = e.channel_key_id
@@ -222,12 +418,15 @@ export function registerAdminChannelHealthRoutes(app: Hono<ConsoleEnv>, deps: Co
       LIMIT ${query.limit + 1}
     `;
     const hasMore = rows.length > query.limit;
-    const items = rows.slice(0, query.limit).map(mapHealthEvent);
-    const last = items.at(-1);
+    const sliced = rows.slice(0, query.limit);
+    const items = sliced.map(mapHealthEvent);
+    const lastRaw = sliced.at(-1);
     return c.json({
       items,
       next_cursor:
-        hasMore && last ? { before_created_at: last.created_at, before_id: last.id } : null,
+        hasMore && lastRaw
+          ? { before_created_at: lastRaw.cursor_ts ?? lastRaw.created_at, before_id: lastRaw.id }
+          : null,
     });
   });
 
@@ -244,17 +443,48 @@ export function registerAdminChannelHealthRoutes(app: Hono<ConsoleEnv>, deps: Co
       },
     );
 
-    let result;
+    let upstreamModel = input.upstream_model;
+    if (input.mode === "chat_minimal" && !upstreamModel) {
+      const [routeRow] = await deps.db<{ upstream_model_id: string }[]>`
+        SELECT upstream_model_id
+        FROM public.model_routes
+        WHERE channel_id = ${channelId}::uuid
+        ORDER BY enabled DESC, priority DESC, weight DESC, created_at ASC
+        LIMIT 1
+      `;
+      upstreamModel = routeRow?.upstream_model_id;
+      if (!upstreamModel) {
+        throw new GatewayError(
+          400,
+          "upstream_model_required",
+          "Provide upstream_model or configure a model route on this channel for chat_minimal testing",
+        );
+      }
+    }
+
+    let result: ChannelConnectionTestResult;
     try {
-      result = await testChannelConnection({
-        providerPreset: channel.provider_preset,
-        baseUrl: channel.base_url,
-        routingPolicy,
-        secret,
-        allowPrivateUpstream: deps.config.allowPrivateUpstream,
-        privateUpstreamCidrs: deps.config.privateUpstreamCidrs,
-        fetchImpl: deps.upstreamFetch,
-      });
+      result =
+        input.mode === "chat_minimal"
+          ? await runMinimalChatProbe({
+              providerPreset: channel.provider_preset,
+              baseUrl: channel.base_url,
+              routingPolicy,
+              secret,
+              upstreamModel: upstreamModel!,
+              allowPrivateUpstream: deps.config.allowPrivateUpstream,
+              privateUpstreamCidrs: deps.config.privateUpstreamCidrs,
+              fetchImpl: deps.upstreamFetch,
+            })
+          : await testChannelConnection({
+              providerPreset: channel.provider_preset,
+              baseUrl: channel.base_url,
+              routingPolicy,
+              secret,
+              allowPrivateUpstream: deps.config.allowPrivateUpstream,
+              privateUpstreamCidrs: deps.config.privateUpstreamCidrs,
+              fetchImpl: deps.upstreamFetch,
+            });
     } catch (error) {
       if (error instanceof UpstreamPreDispatchError && error.code === "unsafe_upstream") {
         throw new GatewayError(400, "ssrf_blocked", error.message);
@@ -277,6 +507,8 @@ export function registerAdminChannelHealthRoutes(app: Hono<ConsoleEnv>, deps: Co
         ${result.error_code},
         ${deps.db.json({
           manual_test: true,
+          mode: input.mode,
+          ...(upstreamModel ? { upstream_model: upstreamModel } : {}),
           models_count: result.models_count,
           error_message: result.error_message,
         })}

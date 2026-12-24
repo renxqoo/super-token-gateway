@@ -440,7 +440,6 @@ export function registerClientRiskControlRoutes(app: Hono<ConsoleEnv>, deps: Con
             ${actor.role !== "MEMBER"}::boolean
             OR r.scope_type = 'ORG'
             OR k.member_user_id = ${auth.user.id}::uuid
-            OR k.created_by_user_id = ${auth.user.id}::uuid
           )
         ORDER BY r.scope_type ASC, m.public_id ASC, r.updated_at DESC
       `,

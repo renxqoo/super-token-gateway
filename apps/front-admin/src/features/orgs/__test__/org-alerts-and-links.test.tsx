@@ -131,19 +131,6 @@ describe('Customer drawer alert rules & cross-page deep links', () => {
             created_at: '2026-12-20T00:00:00.000Z',
             updated_at: '2026-12-20T00:00:00.000Z',
           },
-          {
-            id: '22000000-0000-4000-8000-000000000104',
-            organization_id: orgId,
-            kind: 'MONTHLY_SPEND',
-            threshold_atoms: '100000000000',
-            webhook_url: null,
-            notify_email: 'ops@delta.io',
-            cooldown_seconds: 600,
-            enabled: false,
-            last_triggered_at: null,
-            created_at: '2026-12-20T00:00:00.000Z',
-            updated_at: '2026-12-20T00:00:00.000Z',
-          },
         ],
         deliveries: [],
       },
@@ -159,8 +146,6 @@ describe('Customer drawer alert rules & cross-page deep links', () => {
     await expect.element(screen.getByText('$5.00')).toBeVisible()
     await expect.element(screen.getByText('单日消费告警')).toBeVisible()
     await expect.element(screen.getByText('$10.00')).toBeVisible()
-    await expect.element(screen.getByText('月度消费告警')).toBeVisible()
-    await expect.element(screen.getByText('$100.00')).toBeVisible()
     expect(screen.getByText('ERROR_RATE').query()).toBeNull()
     expect(screen.getByText('$0.0000005').query()).toBeNull()
 

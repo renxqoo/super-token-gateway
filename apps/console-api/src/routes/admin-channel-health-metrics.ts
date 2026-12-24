@@ -53,6 +53,7 @@ type TimeseriesChargeRow = {
   request_count: string;
   settled_count: string;
   error_count: string;
+  unlogged_error_count?: string | undefined;
   avg_latency_ms: string | null;
   p50_latency_ms: string | null;
   p95_latency_ms: string | null;
@@ -267,6 +268,22 @@ export async function queryChannelHealthTimeseries(
         count(*)::text AS request_count,
         count(*) FILTER (WHERE uc.status = 'SETTLED')::text AS settled_count,
         count(*) FILTER (WHERE uc.status = 'ERROR')::text AS error_count,
+        count(*) FILTER (
+          WHERE uc.status = 'ERROR'
+            AND NOT EXISTS (
+              SELECT 1
+              FROM public.inference_request_logs l
+              WHERE l.request_id = uc.request_id
+                AND l.started_at >= ${fromIso}::timestamptz
+                AND l.started_at <= ${toIso}::timestamptz
+                AND EXISTS (
+                  SELECT 1
+                  FROM jsonb_array_elements(l.attempts) AS att
+                  WHERE (att->>'channel_id') = uc.channel_id::text
+                    AND coalesce((att->>'status')::int, l.http_status) >= 400
+                )
+            )
+        )::text AS unlogged_error_count,
         avg(uc.latency_ms)::text AS avg_latency_ms,
         percentile_cont(0.5) WITHIN GROUP (ORDER BY uc.latency_ms)::text AS p50_latency_ms,
         percentile_cont(0.95) WITHIN GROUP (ORDER BY uc.latency_ms)::text AS p95_latency_ms,
@@ -321,9 +338,10 @@ export async function queryChannelHealthTimeseries(
     const reqCount = Number(cr?.request_count ?? "0");
     const settled = Number(cr?.settled_count ?? "0");
     const chargeErrs = Number(cr?.error_count ?? "0");
+    const unloggedChargeErrs = Number(cr?.unlogged_error_count ?? cr?.error_count ?? "0");
     const logFails = Number(fr?.channel_failures ?? "0");
     const rate429 = Number(fr?.rate_limited_429 ?? "0");
-    const totalFailures = chargeErrs + logFails;
+    const totalFailures = unloggedChargeErrs + logFails;
     const attemptsTotal = settled + totalFailures;
     return {
       bucket: b,

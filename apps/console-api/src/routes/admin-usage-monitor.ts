@@ -19,6 +19,11 @@ import type { Hono } from "hono";
 import { z } from "zod";
 import type { ConsoleDeps, ConsoleEnv } from "../deps.ts";
 import {
+  mapAllocationRow,
+  withAllocationOverspent,
+  type AllocationQueryRow,
+} from "../allocations.ts";
+import {
   getClientIp,
   parseJsonBody,
   parseJsonField,
@@ -62,23 +67,6 @@ type RawFindingRow = Omit<UsageMonitorFindingView, "metrics"> & {
   cursor_created_at?: string | undefined;
 };
 
-type AdminAllocRow = {
-  id: string;
-  organization_id: string;
-  user_id: string;
-  user_email: string | null;
-  user_name: string | null;
-  currency: string;
-  allocated_atoms: string;
-  spent_atoms: string;
-  expires_at: string | null;
-  revoked_at: string | null;
-  revoked_by_user_id: string | null;
-  reason: string | null;
-  allocation_version: string;
-  created_at: string;
-};
-
 function mapFindingRow(row: RawFindingRow) {
   return {
     id: row.id,
@@ -103,40 +91,6 @@ function mapFindingRow(row: RawFindingRow) {
     resolved_by_user_id: row.resolved_by_user_id,
     resolved_at: row.resolved_at,
     created_at: row.created_at,
-  };
-}
-
-function mapAdminAllocRow(row: AdminAllocRow) {
-  const allocated = BigInt(row.allocated_atoms);
-  const spent = BigInt(row.spent_atoms);
-  return {
-    id: row.id,
-    organization_id: row.organization_id,
-    user_id: row.user_id,
-    user_email: row.user_email,
-    user_name: row.user_name,
-    currency: row.currency,
-    allocated_atoms: row.allocated_atoms,
-    spent_atoms: row.spent_atoms,
-    remaining_atoms: (allocated > spent ? allocated - spent : 0n).toString(),
-    overspent_atoms: (spent > allocated ? spent - allocated : 0n).toString(),
-    expires_at: row.expires_at,
-    revoked_at: row.revoked_at,
-    revoked_by_user_id: row.revoked_by_user_id,
-    reason: row.reason,
-    allocation_version: row.allocation_version,
-    created_at: row.created_at,
-  };
-}
-
-function withAllocationOverspent<T extends { allocated_atoms: string; spent_atoms: string }>(
-  allocation: T,
-): T & { overspent_atoms: string } {
-  const allocated = BigInt(allocation.allocated_atoms);
-  const spent = BigInt(allocation.spent_atoms);
-  return {
-    ...allocation,
-    overspent_atoms: (spent > allocated ? spent - allocated : 0n).toString(),
   };
 }
 
@@ -323,7 +277,7 @@ export function registerAdminUsageMonitorRoutes(app: Hono<ConsoleEnv>, deps: Con
     if (!org) throw new GatewayError(404, "organization_not_found", "Organization not found");
 
     const [rows, budgetSummary] = await Promise.all([
-      deps.db<AdminAllocRow[]>`
+      deps.db<AllocationQueryRow[]>`
         SELECT
           a.id,
           a.organization_id,
@@ -347,7 +301,7 @@ export function registerAdminUsageMonitorRoutes(app: Hono<ConsoleEnv>, deps: Con
       `,
       queryOrgBudgetSummary(deps.db, orgId),
     ]);
-    return c.json({ items: rows.map(mapAdminAllocRow), budget_summary: budgetSummary });
+    return c.json({ items: rows.map(mapAllocationRow), budget_summary: budgetSummary });
   });
 
   app.post("/admin/v1/orgs/:orgId/allocations", requireAdmin, async (c) => {

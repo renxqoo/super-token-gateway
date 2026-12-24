@@ -1,294 +1,441 @@
-import { type QuotaGuard, cancelOrExpireSubscription } from "@gateway/billing";
-import type * as DB from "@gateway/db";
+import {
+  type LockedWallet,
+  type QuotaGuard,
+  type WalletDeltaOptions,
+  applyWalletDeltaInTx,
+  bumpWalletVersionInTx,
+  cancelOrExpireSubscription,
+  createWalletGrantInTx,
+  singleGrantBreakdown,
+  toBigInt,
+} from "@gateway/billing";
+import type { PaymentOrderStatus, PlanResetInterval, SubscriptionStatus } from "@gateway/db";
 import type { SQL } from "bun";
 import { convertReferralRewardAtomsWithFx, readCommerceSettings } from "./currency.ts";
-import * as L from "./db-locks.ts";
+import { RelockRetryError, UUID_PATTERN, withLockedWallets } from "./db-locks.ts";
 import { creditReferralRewardInTx, isEligibleReferralPairInTx } from "./growth.ts";
 import { issueInvoiceInTx } from "./invoices.ts";
-import * as O from "./orders.ts";
-import * as P from "./types.ts";
-import { failPayment as fail } from "./types.ts";
+import {
+  ORDER_SELECT_ISO,
+  type OrderRow,
+  type PlanRow,
+  addCalendarPeriodIso,
+  computeNextResetIso,
+} from "./order-checkout.ts";
+import { applyWebhookOrderRefund } from "./order-refund.ts";
+import {
+  type PaymentAdapter,
+  type VerifiedWebhookEvent,
+  type WebhookProcessResult,
+  failPayment,
+} from "./types.ts";
 
 export type WebhookFulfillOptions = {
   bonusExpiresAt?: string | null | undefined;
   billingProfile?: Record<string, unknown> | undefined;
 };
-type SubJoin = L.StrRow<"id" | "organization_id" | "plan_id" | "plan_allowance_atoms"> & {
-  status: DB.SubscriptionStatus;
-  reset_interval: DB.PlanResetInterval;
-};
-const [bi, dlt] = [L.toBigInt, L.applyWalletDeltaInTx];
 
-const expRem = (tx: SQL, w: L.LockedWallet, subId: string, prior: bigint, idem: string) => {
-  const o: L.DeltaOpt = { subId, ref: ["subscription", subId], skipWallet: true };
-  return prior > 0n
-    ? dlt(tx, w, idem, "SUBSCRIPTION_EXPIRE", [-prior, 0n, 0n], o)
-    : Promise.resolve();
+type SubscriptionPlanRow = {
+  id: string;
+  organization_id: string;
+  plan_id: string;
+  status: SubscriptionStatus;
+  plan_allowance_atoms: string;
+  reset_interval: PlanResetInterval;
 };
+
+type LockedRenewalSubscriptionRow = {
+  id: string;
+  status: SubscriptionStatus;
+  remaining_atoms: string;
+  plan_allowance_atoms: string;
+  reset_interval: PlanResetInterval;
+};
+
+function expireRemainingSubscriptionInTx(
+  tx: SQL,
+  wallet: LockedWallet,
+  subscriptionId: string,
+  priorRemainingAtoms: bigint,
+  idempotencyKey: string,
+): Promise<unknown> {
+  if (priorRemainingAtoms <= 0n) return Promise.resolve();
+  const deltaOptions: WalletDeltaOptions = {
+    subscriptionId,
+    reference: ["subscription", subscriptionId],
+    skipWalletUpdate: true,
+  };
+  return applyWalletDeltaInTx(
+    tx,
+    wallet,
+    idempotencyKey,
+    "SUBSCRIPTION_EXPIRE",
+    [-priorRemainingAtoms, 0n, 0n],
+    deltaOptions,
+  );
+}
 
 async function fulfillTopupInTx(
   tx: SQL,
-  o: O.OrderRow,
-  w: L.LockedWallet,
-  lk: Map<string, L.LockedWallet>,
-  refOrgId: string | null,
-  touched: Set<string>,
-  bonusExp?: string | null,
-) {
-  if (o.credit_currency !== w.currency) {
-    fail("CURRENCY_MISMATCH", "Order credit currency does not match wallet currency", 409);
+  order: OrderRow,
+  wallet: LockedWallet,
+  lockedWallets: Map<string, LockedWallet>,
+  referrerOrgId: string | null,
+  touchedOrgIds: Set<string>,
+  bonusExpiresAt?: string | null,
+): Promise<string | null> {
+  if (order.credit_currency !== wallet.currency) {
+    failPayment("CURRENCY_MISMATCH", "Order credit currency does not match wallet currency", 409);
   }
-  const [credit, bonus] = [bi(o.credit_atoms, "ca"), bi(o.bonus_atoms, "ba")];
-  const bg =
-    bonus > 0n
-      ? await L.insertWalletGrantInTx(tx, w, "TOPUP_BONUS", bonus, bonusExp ?? null, o.id)
+  const creditAtoms = toBigInt(order.credit_atoms, "credit_atoms");
+  const bonusAtoms = toBigInt(order.bonus_atoms, "bonus_atoms");
+  const bonusGrantId =
+    bonusAtoms > 0n
+      ? await createWalletGrantInTx(
+          tx,
+          wallet,
+          "TOPUP_BONUS",
+          bonusAtoms,
+          bonusExpiresAt ?? null,
+          order.id,
+        )
       : null;
-  const op: L.DeltaOpt = { gb: bg ? L.gb1(bg, bonus) : [], ref: ["payment_order", o.id] };
-  await dlt(tx, w, `payment_order:${o.id}`, "TOPUP", [0n, bonus, credit], op);
-  if (!refOrgId || !(await isEligibleReferralPairInTx(tx, refOrgId, o.organization_id)))
+  await applyWalletDeltaInTx(
+    tx,
+    wallet,
+    `payment_order:${order.id}`,
+    "TOPUP",
+    [0n, bonusAtoms, creditAtoms],
+    {
+      grantBreakdown: bonusGrantId ? singleGrantBreakdown(bonusGrantId, bonusAtoms) : [],
+      reference: ["payment_order", order.id],
+    },
+  );
+  if (
+    !referrerOrgId ||
+    !(await isEligibleReferralPairInTx(tx, referrerOrgId, order.organization_id))
+  ) {
     return null;
-  const [cfg, rw] = [await readCommerceSettings(tx), lk.get(refOrgId)!];
-  const rew = await convertReferralRewardAtomsWithFx(tx, {
-    baseAtoms: credit,
-    srcCur: o.credit_currency,
-    dstCur: rw.currency,
-    rateBps: cfg.referralRateBps,
-    pointsPerUsd: cfg.pointsPerUsd,
+  }
+  const settings = await readCommerceSettings(tx);
+  const referrerWallet = lockedWallets.get(referrerOrgId)!;
+  const rewardAtoms = await convertReferralRewardAtomsWithFx(tx, {
+    baseAtoms: creditAtoms,
+    srcCur: order.credit_currency,
+    dstCur: referrerWallet.currency,
+    rateBps: settings.referralRateBps,
+    pointsPerUsd: settings.pointsPerUsd,
   });
-  if (rew <= 0n) return null;
-  const [exRef]: L.StrRow<"id">[] =
-    await tx`SELECT id FROM public.referral_rewards WHERE trigger_id = ${o.id} AND trigger_type IN ('FIRST_TOPUP', 'TOPUP') LIMIT 1`;
-  if (exRef) return null;
-  const [prior]: L.StrRow<"id">[] =
-    await tx`SELECT id FROM public.payment_orders WHERE organization_id = ${o.organization_id}::uuid AND kind = 'TOPUP' AND id <> ${o.id}::uuid AND status IN ('PAID', 'PARTIALLY_REFUNDED', 'REFUNDED', 'CHARGEBACK') LIMIT 1`;
+  if (rewardAtoms <= 0n) return null;
+  const [existingReward]: { id: string }[] =
+    await tx`SELECT id FROM public.referral_rewards WHERE trigger_id = ${order.id} AND trigger_type IN ('FIRST_TOPUP', 'TOPUP') LIMIT 1`;
+  if (existingReward) return null;
+  const [priorTopupOrder]: { id: string }[] =
+    await tx`SELECT id FROM public.payment_orders WHERE organization_id = ${order.organization_id}::uuid AND kind = 'TOPUP' AND id <> ${order.id}::uuid AND status IN ('PAID', 'PARTIALLY_REFUNDED', 'REFUNDED', 'CHARGEBACK') LIMIT 1`;
   const { rewardId } = await creditReferralRewardInTx(
     tx,
-    rw,
-    o.organization_id,
-    prior ? "TOPUP" : "FIRST_TOPUP",
-    o.id,
-    rew,
+    referrerWallet,
+    order.organization_id,
+    priorTopupOrder ? "TOPUP" : "FIRST_TOPUP",
+    order.id,
+    rewardAtoms,
   );
-  touched.add(refOrgId);
+  touchedOrgIds.add(referrerOrgId);
   return rewardId;
 }
 
-async function fulfillSubInTx(
+async function fulfillSubscriptionInTx(
   tx: SQL,
-  o: O.OrderRow,
-  w: L.LockedWallet,
+  order: OrderRow,
+  wallet: LockedWallet,
   paidIso: string,
-  extSubId?: string,
-) {
-  if (!o.plan_id) fail("INVALID_STATE", "Subscription order missing plan_id", 500);
-  const [plan]: O.PlanRow[] =
-    await tx`SELECT id, code, name, currency, billing_cycle, price_fiat_cents, price_fiat_currency, allowance_atoms::text, reset_interval, stripe_price_id, enabled FROM public.plans WHERE id = ${o.plan_id}::uuid FOR UPDATE`;
-  if (!plan) fail("PLAN_NOT_FOUND", "Plan not found", 404);
-  if (o.credit_currency !== w.currency || plan.currency !== w.currency) {
-    fail("CURRENCY_MISMATCH", "Order credit currency does not match wallet currency", 409);
+  externalSubscriptionId?: string,
+): Promise<string> {
+  if (!order.plan_id) failPayment("INVALID_STATE", "Subscription order missing plan_id", 500);
+  const [plan]: PlanRow[] =
+    await tx`SELECT id, code, name, currency, billing_cycle, price_fiat_cents, price_fiat_currency, allowance_atoms::text, reset_interval, stripe_price_id, enabled FROM public.plans WHERE id = ${order.plan_id}::uuid FOR UPDATE`;
+  if (!plan) failPayment("PLAN_NOT_FOUND", "Plan not found", 404);
+  if (order.credit_currency !== wallet.currency || plan.currency !== wallet.currency) {
+    failPayment("CURRENCY_MISMATCH", "Order credit currency does not match wallet currency", 409);
   }
-  const [al, pEnd] = [
-    bi(plan.allowance_atoms, "al"),
-    O.addCalendarPeriodIso(paidIso, plan.billing_cycle),
-  ];
-  const nextR = O.computeNextResetIso(paidIso, pEnd, plan.reset_interval);
-  const [active]: L.StrRow<"id" | "plan_id" | "remaining_atoms">[] =
-    await tx`SELECT id, plan_id, remaining_atoms::text FROM public.subscriptions WHERE organization_id = ${o.organization_id}::uuid AND status = 'ACTIVE' FOR UPDATE`;
-  const mkSub = async () => {
-    const [r]: L.StrRow<"id">[] =
-      await tx`INSERT INTO public.subscriptions (organization_id, plan_id, currency, status, allowance_atoms, remaining_atoms, period_start, period_end, next_allowance_reset_at, external_subscription_id) VALUES (${o.organization_id}::uuid, ${plan.id}::uuid, ${w.currency}, 'ACTIVE', ${`${al}`}::bigint, ${`${al}`}::bigint, ${paidIso}::timestamptz, ${pEnd}::timestamptz, ${nextR}::timestamptz, ${extSubId ?? null}) RETURNING id`;
-    return r!.id;
+  const allowanceAtoms = toBigInt(plan.allowance_atoms, "allowance_atoms");
+  const periodEndIso = addCalendarPeriodIso(paidIso, plan.billing_cycle);
+  const nextResetIso = computeNextResetIso(paidIso, periodEndIso, plan.reset_interval);
+  const [activeSubscription]: { id: string; plan_id: string; remaining_atoms: string }[] =
+    await tx`SELECT id, plan_id, remaining_atoms::text FROM public.subscriptions WHERE organization_id = ${order.organization_id}::uuid AND status = 'ACTIVE' FOR UPDATE`;
+  const createSubscription = async () => {
+    const [inserted]: { id: string }[] =
+      await tx`INSERT INTO public.subscriptions (organization_id, plan_id, currency, status, allowance_atoms, remaining_atoms, period_start, period_end, next_allowance_reset_at, external_subscription_id) VALUES (${order.organization_id}::uuid, ${plan.id}::uuid, ${wallet.currency}, 'ACTIVE', ${`${allowanceAtoms}`}::bigint, ${`${allowanceAtoms}`}::bigint, ${paidIso}::timestamptz, ${periodEndIso}::timestamptz, ${nextResetIso}::timestamptz, ${externalSubscriptionId ?? null}) RETURNING id`;
+    return inserted!.id;
   };
-  let subId: string;
-  let kind: "SUBSCRIPTION_GRANT" | "SUBSCRIPTION_RESET" = "SUBSCRIPTION_GRANT";
-  if (active) {
-    await expRem(
+  let subscriptionId: string;
+  let transactionKind: "SUBSCRIPTION_GRANT" | "SUBSCRIPTION_RESET" = "SUBSCRIPTION_GRANT";
+  if (activeSubscription) {
+    await expireRemainingSubscriptionInTx(
       tx,
-      w,
-      active.id,
-      bi(active.remaining_atoms, "rem"),
-      `payment_order:${o.id}:sub_expire`,
+      wallet,
+      activeSubscription.id,
+      toBigInt(activeSubscription.remaining_atoms, "remaining_atoms"),
+      `payment_order:${order.id}:sub_expire`,
     );
-    if (active.plan_id === plan.id) {
-      [subId, kind] = [active.id, "SUBSCRIPTION_RESET"];
-      await tx`UPDATE public.subscriptions SET allowance_atoms = ${`${al}`}::bigint, remaining_atoms = ${`${al}`}::bigint, period_start = ${paidIso}::timestamptz, period_end = ${pEnd}::timestamptz, next_allowance_reset_at = ${nextR}::timestamptz, external_subscription_id = COALESCE(${extSubId ?? null}, external_subscription_id), updated_at = now() WHERE id = ${active.id}::uuid`;
+    if (activeSubscription.plan_id === plan.id) {
+      subscriptionId = activeSubscription.id;
+      transactionKind = "SUBSCRIPTION_RESET";
+      await tx`UPDATE public.subscriptions SET allowance_atoms = ${`${allowanceAtoms}`}::bigint, remaining_atoms = ${`${allowanceAtoms}`}::bigint, period_start = ${paidIso}::timestamptz, period_end = ${periodEndIso}::timestamptz, next_allowance_reset_at = ${nextResetIso}::timestamptz, external_subscription_id = COALESCE(${externalSubscriptionId ?? null}, external_subscription_id), updated_at = now() WHERE id = ${activeSubscription.id}::uuid`;
     } else {
-      await tx`UPDATE public.subscriptions SET status = 'EXPIRED', remaining_atoms = 0, updated_at = now() WHERE id = ${active.id}::uuid`;
-      subId = await mkSub();
+      await tx`UPDATE public.subscriptions SET status = 'EXPIRED', remaining_atoms = 0, updated_at = now() WHERE id = ${activeSubscription.id}::uuid`;
+      subscriptionId = await createSubscription();
     }
-  } else subId = await mkSub();
-  await dlt(tx, w, `payment_order:${o.id}`, kind, [al, 0n, 0n], {
-    subId,
-    ref: ["payment_order", o.id],
-  });
-  return subId;
+  } else {
+    subscriptionId = await createSubscription();
+  }
+  await applyWalletDeltaInTx(
+    tx,
+    wallet,
+    `payment_order:${order.id}`,
+    transactionKind,
+    [allowanceAtoms, 0n, 0n],
+    { subscriptionId, reference: ["payment_order", order.id] },
+  );
+  return subscriptionId;
 }
 
 async function processOrderPaid(
   db: SQL,
-  qg: QuotaGuard | null,
-  ev: Extract<P.VerifiedWebhookEvent, { type: "order.paid" }>,
-  opts?: WebhookFulfillOptions,
+  quotaGuard: QuotaGuard | null,
+  event: Extract<VerifiedWebhookEvent, { type: "order.paid" }>,
+  options?: WebhookFulfillOptions,
 ) {
-  if (!L.UUID_RE.test(ev.orderId)) fail("ORDER_NOT_FOUND", `Order not found: ${ev.orderId}`, 404);
+  if (!UUID_PATTERN.test(event.orderId)) {
+    failPayment("ORDER_NOT_FOUND", `Order not found: ${event.orderId}`, 404);
+  }
   const [probe]: { id: string; organization_id: string; referred_by_org_id: string | null }[] =
-    await db`SELECT o.id, o.organization_id, org.referred_by_org_id FROM public.payment_orders o JOIN public.organizations org ON org.id = o.organization_id WHERE o.id = ${ev.orderId}::uuid`;
-  if (!probe) fail("ORDER_NOT_FOUND", `Order not found: ${ev.orderId}`, 404);
-  const ids = probe.referred_by_org_id
+    await db`SELECT o.id, o.organization_id, org.referred_by_org_id FROM public.payment_orders o JOIN public.organizations org ON org.id = o.organization_id WHERE o.id = ${event.orderId}::uuid`;
+  if (!probe) failPayment("ORDER_NOT_FOUND", `Order not found: ${event.orderId}`, 404);
+  const initialOrgIds = probe.referred_by_org_id
     ? [probe.organization_id, probe.referred_by_org_id]
     : [probe.organization_id];
-  const { val } = await L.withLockedWallets(db, qg, ids, async (tx, lk) => {
-    const [orgR]: { referred_by_org_id: string | null }[] =
-      await tx`SELECT referred_by_org_id FROM public.organizations WHERE id = ${probe.organization_id}::uuid`;
-    const refOrgId = orgR?.referred_by_org_id ?? null;
-    if (refOrgId && !lk.has(refOrgId)) throw new L.RelockRetryError([refOrgId]);
-    const q = `SELECT ${O.ORDER_SELECT_ISO} FROM public.payment_orders WHERE id = $1::uuid FOR UPDATE`;
-    const [o]: O.OrderRow[] = await tx.unsafe(q, [ev.orderId]);
-    if (!o) fail("ORDER_NOT_FOUND", "Payment order not found", 404);
-    const bad =
-      o.provider !== ev.provider ||
-      o.fiat_currency !== ev.fiatCurrency ||
-      o.fiat_amount_cents !== ev.fiatAmountCents;
-    if (bad) fail("ORDER_MISMATCH", "Webhook does not match order", 409);
-    const noop = async (orderStatus: DB.PaymentOrderStatus) => {
-      const [inv]: L.StrRow<"id">[] =
-        await tx`SELECT id FROM public.invoices WHERE payment_order_id = ${o.id}::uuid`;
-      return {
-        val: { applied: false, orderId: o.id, orderStatus, invoiceId: inv?.id ?? null },
-        touched: [] as string[],
+  const { value } = await withLockedWallets(
+    db,
+    quotaGuard,
+    initialOrgIds,
+    async (tx, lockedWallets) => {
+      const [orgRow]: { referred_by_org_id: string | null }[] =
+        await tx`SELECT referred_by_org_id FROM public.organizations WHERE id = ${probe.organization_id}::uuid`;
+      const referrerOrgId = orgRow?.referred_by_org_id ?? null;
+      if (referrerOrgId && !lockedWallets.has(referrerOrgId)) {
+        throw new RelockRetryError([referrerOrgId]);
+      }
+      const [order]: OrderRow[] = await tx.unsafe(
+        `SELECT ${ORDER_SELECT_ISO} FROM public.payment_orders WHERE id = $1::uuid FOR UPDATE`,
+        [event.orderId],
+      );
+      if (!order) failPayment("ORDER_NOT_FOUND", "Payment order not found", 404);
+      const isOrderMismatch =
+        order.provider !== event.provider ||
+        order.fiat_currency !== event.fiatCurrency ||
+        order.fiat_amount_cents !== event.fiatAmountCents;
+      if (isOrderMismatch) failPayment("ORDER_MISMATCH", "Webhook does not match order", 409);
+
+      const buildAlreadyHandled = async (orderStatus: PaymentOrderStatus) => {
+        const [invoice]: { id: string }[] =
+          await tx`SELECT id FROM public.invoices WHERE payment_order_id = ${order.id}::uuid`;
+        return {
+          value: { applied: false, orderId: order.id, orderStatus, invoiceId: invoice?.id ?? null },
+          touchedOrgIds: [] as string[],
+        };
       };
-    };
-    if (o.status !== "PENDING") return noop(o.status);
-    const [upd]: L.StrRow<"id" | "yyyymm" | "paid_iso">[] =
-      await tx`UPDATE public.payment_orders SET status = 'PAID', external_id = COALESCE(${ev.externalId}, external_id), paid_at = now() WHERE id = ${o.id}::uuid AND status = 'PENDING' RETURNING id, to_char(paid_at AT TIME ZONE 'UTC', 'YYYYMM') AS yyyymm, to_char(paid_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS paid_iso`;
-    if (!upd) return noop("PAID");
-    const [w, touched] = [lk.get(o.organization_id)!, new Set([o.organization_id])];
-    const referralRewardId =
-      o.kind === "TOPUP"
-        ? await fulfillTopupInTx(tx, o, w, lk, refOrgId, touched, opts?.bonusExpiresAt)
-        : null;
-    const subscriptionId =
-      o.kind === "SUBSCRIPTION"
-        ? await fulfillSubInTx(tx, o, w, upd.paid_iso, ev.externalSubscriptionId)
-        : undefined;
-    const invoiceId = await issueInvoiceInTx(
-      tx,
-      o,
-      upd.yyyymm,
-      opts?.billingProfile ?? {},
-      ev.externalInvoicePdfUrl,
-    );
-    const orderStatus: DB.PaymentOrderStatus = "PAID";
-    return {
-      val: {
-        applied: true,
-        orderId: o.id,
-        orderStatus,
-        invoiceId,
-        subscriptionId,
-        referralRewardId,
-      },
-      touched: [...touched],
-    };
-  });
-  return val;
+      if (order.status !== "PENDING") return buildAlreadyHandled(order.status);
+
+      const [updated]: { id: string; yyyymm: string; paid_iso: string }[] =
+        await tx`UPDATE public.payment_orders SET status = 'PAID', external_id = COALESCE(${event.externalId}, external_id), paid_at = now() WHERE id = ${order.id}::uuid AND status = 'PENDING' RETURNING id, to_char(paid_at AT TIME ZONE 'UTC', 'YYYYMM') AS yyyymm, to_char(paid_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS paid_iso`;
+      if (!updated) return buildAlreadyHandled("PAID");
+
+      const wallet = lockedWallets.get(order.organization_id)!;
+      const touchedOrgIds = new Set([order.organization_id]);
+      const referralRewardId =
+        order.kind === "TOPUP"
+          ? await fulfillTopupInTx(
+              tx,
+              order,
+              wallet,
+              lockedWallets,
+              referrerOrgId,
+              touchedOrgIds,
+              options?.bonusExpiresAt,
+            )
+          : null;
+      const subscriptionId =
+        order.kind === "SUBSCRIPTION"
+          ? await fulfillSubscriptionInTx(
+              tx,
+              order,
+              wallet,
+              updated.paid_iso,
+              event.externalSubscriptionId,
+            )
+          : undefined;
+      const invoiceId = await issueInvoiceInTx(
+        tx,
+        order,
+        updated.yyyymm,
+        options?.billingProfile ?? {},
+        event.externalInvoicePdfUrl,
+      );
+      const orderStatus: PaymentOrderStatus = "PAID";
+      return {
+        value: {
+          applied: true,
+          orderId: order.id,
+          orderStatus,
+          invoiceId,
+          subscriptionId,
+          referralRewardId,
+        },
+        touchedOrgIds: [...touchedOrgIds],
+      };
+    },
+  );
+  return value;
 }
 
-async function findSubByExt(db: SQL, extId: string): Promise<SubJoin> {
-  const [sub]: SubJoin[] =
-    await db`SELECT s.id, s.organization_id, s.plan_id, s.status, p.allowance_atoms::text AS plan_allowance_atoms, p.reset_interval FROM public.subscriptions s JOIN public.plans p ON p.id = s.plan_id WHERE s.external_subscription_id = ${extId}`;
-  return sub ?? fail("SUBSCRIPTION_NOT_FOUND", `Missing sub: ${extId}`, 404);
-}
-
-async function processSubRenewed(
+async function findSubscriptionByExternalId(
   db: SQL,
-  qg: QuotaGuard | null,
-  ev: Extract<P.VerifiedWebhookEvent, { type: "subscription.renewed" }>,
+  externalSubscriptionId: string,
+): Promise<SubscriptionPlanRow> {
+  const [subscription]: SubscriptionPlanRow[] =
+    await db`SELECT s.id, s.organization_id, s.plan_id, s.status, p.allowance_atoms::text AS plan_allowance_atoms, p.reset_interval FROM public.subscriptions s JOIN public.plans p ON p.id = s.plan_id WHERE s.external_subscription_id = ${externalSubscriptionId}`;
+  return (
+    subscription ??
+    failPayment("SUBSCRIPTION_NOT_FOUND", `Missing sub: ${externalSubscriptionId}`, 404)
+  );
+}
+
+async function processSubscriptionRenewed(
+  db: SQL,
+  quotaGuard: QuotaGuard | null,
+  event: Extract<VerifiedWebhookEvent, { type: "subscription.renewed" }>,
 ) {
-  const probe = await findSubByExt(db, ev.externalSubscriptionId);
-  const idem = `sub_renew:${ev.provider}:${ev.externalInvoiceId}`;
-  const { val } = await L.withLockedWallets(db, qg, [probe.organization_id], async (tx, lk) => {
-    const w = lk.get(probe.organization_id)!;
-    const no = { val: { applied: false, subscriptionId: probe.id }, touched: [] as string[] };
-    const [ex]: L.StrRow<"id">[] =
-      await tx`SELECT id FROM public.wallet_transactions WHERE idempotency_key = ${idem}`;
-    if (ex) return no;
-    type LSub = L.StrRow<"id" | "remaining_atoms" | "plan_allowance_atoms"> & {
-      status: DB.SubscriptionStatus;
-      reset_interval: DB.PlanResetInterval;
-    };
-    const [cur]: LSub[] =
-      await tx`SELECT s.id, s.status, s.remaining_atoms::text, p.allowance_atoms::text AS plan_allowance_atoms, p.reset_interval FROM public.subscriptions s JOIN public.plans p ON p.id = s.plan_id WHERE s.id = ${probe.id}::uuid FOR UPDATE OF s`;
-    if (!cur || cur.status === "CANCELLED" || cur.status === "EXPIRED") return no;
-    if (cur.status === "PAST_DUE") {
-      const [c]: L.StrRow<"id">[] =
-        await tx`SELECT id FROM public.subscriptions WHERE organization_id = ${w.organizationId}::uuid AND status = 'ACTIVE' AND id <> ${cur.id}::uuid FOR UPDATE`;
-      if (c) return no;
-    }
-    const al = bi(cur.plan_allowance_atoms, "al");
-    const nextR = O.computeNextResetIso(ev.periodStart, ev.periodEnd, cur.reset_interval);
-    await expRem(tx, w, cur.id, bi(cur.remaining_atoms, "rem"), `${idem}:expire`);
-    await tx`UPDATE public.subscriptions SET status = 'ACTIVE', allowance_atoms = ${`${al}`}::bigint, remaining_atoms = ${`${al}`}::bigint, period_start = ${ev.periodStart}::timestamptz, period_end = ${ev.periodEnd}::timestamptz, next_allowance_reset_at = ${nextR}::timestamptz, updated_at = now() WHERE id = ${cur.id}::uuid`;
-    await dlt(tx, w, idem, "SUBSCRIPTION_RESET", [al, 0n, 0n], {
-      subId: cur.id,
-      ref: ["subscription", cur.id],
-    });
-    return { val: { applied: true, subscriptionId: cur.id }, touched: [w.organizationId] };
-  });
-  return val;
+  const probe = await findSubscriptionByExternalId(db, event.externalSubscriptionId);
+  const idempotencyKey = `sub_renew:${event.provider}:${event.externalInvoiceId}`;
+  const { value } = await withLockedWallets(
+    db,
+    quotaGuard,
+    [probe.organization_id],
+    async (tx, lockedWallets) => {
+      const wallet = lockedWallets.get(probe.organization_id)!;
+      const noopOutcome = {
+        value: { applied: false, subscriptionId: probe.id },
+        touchedOrgIds: [] as string[],
+      };
+      const [existingTx]: { id: string }[] =
+        await tx`SELECT id FROM public.wallet_transactions WHERE idempotency_key = ${idempotencyKey}`;
+      if (existingTx) return noopOutcome;
+      const [currentSub]: LockedRenewalSubscriptionRow[] =
+        await tx`SELECT s.id, s.status, s.remaining_atoms::text, p.allowance_atoms::text AS plan_allowance_atoms, p.reset_interval FROM public.subscriptions s JOIN public.plans p ON p.id = s.plan_id WHERE s.id = ${probe.id}::uuid FOR UPDATE OF s`;
+      if (!currentSub || currentSub.status === "CANCELLED" || currentSub.status === "EXPIRED") {
+        return noopOutcome;
+      }
+      if (currentSub.status === "PAST_DUE") {
+        const [conflictingActive]: { id: string }[] =
+          await tx`SELECT id FROM public.subscriptions WHERE organization_id = ${wallet.organizationId}::uuid AND status = 'ACTIVE' AND id <> ${currentSub.id}::uuid FOR UPDATE`;
+        if (conflictingActive) return noopOutcome;
+      }
+      const allowanceAtoms = toBigInt(currentSub.plan_allowance_atoms, "plan_allowance_atoms");
+      const nextResetIso = computeNextResetIso(
+        event.periodStart,
+        event.periodEnd,
+        currentSub.reset_interval,
+      );
+      await expireRemainingSubscriptionInTx(
+        tx,
+        wallet,
+        currentSub.id,
+        toBigInt(currentSub.remaining_atoms, "remaining_atoms"),
+        `${idempotencyKey}:expire`,
+      );
+      await tx`UPDATE public.subscriptions SET status = 'ACTIVE', allowance_atoms = ${`${allowanceAtoms}`}::bigint, remaining_atoms = ${`${allowanceAtoms}`}::bigint, period_start = ${event.periodStart}::timestamptz, period_end = ${event.periodEnd}::timestamptz, next_allowance_reset_at = ${nextResetIso}::timestamptz, updated_at = now() WHERE id = ${currentSub.id}::uuid`;
+      await applyWalletDeltaInTx(
+        tx,
+        wallet,
+        idempotencyKey,
+        "SUBSCRIPTION_RESET",
+        [allowanceAtoms, 0n, 0n],
+        { subscriptionId: currentSub.id, reference: ["subscription", currentSub.id] },
+      );
+      return {
+        value: { applied: true, subscriptionId: currentSub.id },
+        touchedOrgIds: [wallet.organizationId],
+      };
+    },
+  );
+  return value;
 }
 
 export async function handlePaymentWebhook(
   db: SQL,
-  qg: QuotaGuard | null,
-  adapter: P.PaymentAdapter,
+  quotaGuard: QuotaGuard | null,
+  adapter: PaymentAdapter,
   rawBody: Uint8Array,
   headers: Headers,
-  opts?: WebhookFulfillOptions,
-): Promise<P.WebhookProcessResult> {
-  const ev = await adapter.verifyWebhook(rawBody, headers);
-  if (!ev) return { handled: false, applied: false, eventType: null, ack: adapter.ackResponse };
-  const base = { handled: true, eventType: ev.type, ack: adapter.ackResponse };
-  switch (ev.type) {
+  options?: WebhookFulfillOptions,
+): Promise<WebhookProcessResult> {
+  const event = await adapter.verifyWebhook(rawBody, headers);
+  if (!event) {
+    return { handled: false, applied: false, eventType: null, ack: adapter.ackResponse };
+  }
+  const baseResult = { handled: true, eventType: event.type, ack: adapter.ackResponse };
+  switch (event.type) {
     case "order.paid":
-      return { ...base, ...(await processOrderPaid(db, qg, ev, opts)) };
+      return { ...baseResult, ...(await processOrderPaid(db, quotaGuard, event, options)) };
     case "order.failed": {
-      if (!L.UUID_RE.test(ev.orderId)) return { ...base, applied: false, orderId: ev.orderId };
-      const [r]: { id: string; status: DB.PaymentOrderStatus }[] =
-        await db`UPDATE public.payment_orders SET status = 'FAILED', external_id = COALESCE(${ev.externalId ?? null}, external_id) WHERE id = ${ev.orderId}::uuid AND provider = ${ev.provider} AND status = 'PENDING' RETURNING id, status`;
-      return { ...base, applied: Boolean(r), orderId: ev.orderId, orderStatus: r?.status };
+      if (!UUID_PATTERN.test(event.orderId)) {
+        return { ...baseResult, applied: false, orderId: event.orderId };
+      }
+      const [updated]: { id: string; status: PaymentOrderStatus }[] =
+        await db`UPDATE public.payment_orders SET status = 'FAILED', external_id = COALESCE(${event.externalId ?? null}, external_id) WHERE id = ${event.orderId}::uuid AND provider = ${event.provider} AND status = 'PENDING' RETURNING id, status`;
+      return {
+        ...baseResult,
+        applied: Boolean(updated),
+        orderId: event.orderId,
+        orderStatus: updated?.status,
+      };
     }
     case "order.refunded":
     case "order.chargeback":
-      return { ...base, ...(await O.applyWebhookOrderRefund(db, qg, ev)) };
+      return { ...baseResult, ...(await applyWebhookOrderRefund(db, quotaGuard, event)) };
     case "subscription.renewed":
-      return { ...base, ...(await processSubRenewed(db, qg, ev)) };
+      return { ...baseResult, ...(await processSubscriptionRenewed(db, quotaGuard, event)) };
     case "subscription.cancelled": {
-      const sub = await findSubByExt(db, ev.externalSubscriptionId);
-      const idempotencyKey = `sub_cancel:${ev.provider}:${ev.eventId}`;
-      const r = await cancelOrExpireSubscription(db, qg, {
-        organizationId: sub.organization_id,
-        subscriptionId: sub.id,
+      const subscription = await findSubscriptionByExternalId(db, event.externalSubscriptionId);
+      const idempotencyKey = `sub_cancel:${event.provider}:${event.eventId}`;
+      const cancelled = await cancelOrExpireSubscription(db, quotaGuard, {
+        organizationId: subscription.organization_id,
+        subscriptionId: subscription.id,
         status: "CANCELLED",
         idempotencyKey,
       });
-      return { ...base, applied: r.applied, subscriptionId: r.subscriptionId };
+      return {
+        ...baseResult,
+        applied: cancelled.applied,
+        subscriptionId: cancelled.subscriptionId,
+      };
     }
     case "subscription.payment_failed": {
-      const sub = await findSubByExt(db, ev.externalSubscriptionId);
-      const { val: applied } = await L.withLockedWallets(
+      const subscription = await findSubscriptionByExternalId(db, event.externalSubscriptionId);
+      const { value: applied } = await withLockedWallets(
         db,
-        qg,
-        [sub.organization_id],
-        async (tx, lk) => {
-          const [upd]: L.StrRow<"id">[] =
-            await tx`UPDATE public.subscriptions SET status = 'PAST_DUE', updated_at = now() WHERE id = ${sub.id}::uuid AND status = 'ACTIVE' RETURNING id`;
-          if (!upd) return { val: false, touched: [] as string[] };
-          await L.bumpWalletVersionInTx(tx, lk.get(sub.organization_id)!);
-          return { val: true, touched: [sub.organization_id] };
+        quotaGuard,
+        [subscription.organization_id],
+        async (tx, lockedWallets) => {
+          const [updated]: { id: string }[] =
+            await tx`UPDATE public.subscriptions SET status = 'PAST_DUE', updated_at = now() WHERE id = ${subscription.id}::uuid AND status = 'ACTIVE' RETURNING id`;
+          if (!updated) return { value: false, touchedOrgIds: [] as string[] };
+          await bumpWalletVersionInTx(tx, lockedWallets.get(subscription.organization_id)!);
+          return { value: true, touchedOrgIds: [subscription.organization_id] };
         },
       );
-      return { ...base, applied, subscriptionId: sub.id };
+      return { ...baseResult, applied, subscriptionId: subscription.id };
     }
   }
 }

@@ -1,6 +1,7 @@
 import { timingSafeEqual } from "node:crypto";
 import { UpstreamPreDispatchError, hasControlChar } from "@gateway/contracts";
 import type { FiatCurrency } from "@gateway/db";
+import { isCurrencyCode } from "@gateway/kernel";
 import { safeFetch } from "@gateway/runtime";
 import { type HttpClientOptions, failPayment } from "../types.ts";
 
@@ -46,10 +47,21 @@ export function parseFiatDecimalToCents(raw: string): number {
   return cents;
 }
 
+export function formatMinorUnitsToDecimal(minorUnits: number, minorDigits = 2): string {
+  if (!Number.isSafeInteger(minorUnits) || minorUnits < 0)
+    failPayment("INVALID_AMOUNT", "minorUnits must be a non-negative safe integer");
+  if (!Number.isInteger(minorDigits) || minorDigits < 0 || minorDigits > 9)
+    failPayment("INVALID_AMOUNT", "minorDigits must be an integer between 0 and 9");
+  if (minorDigits === 0) return String(minorUnits);
+  const n = BigInt(minorUnits);
+  const scale = 10n ** BigInt(minorDigits);
+  return `${n / scale}.${(n % scale).toString().padStart(minorDigits, "0")}`;
+}
+
 export function formatCentsToDecimal(cents: number): string {
   if (!Number.isSafeInteger(cents) || cents <= 0)
     failPayment("INVALID_AMOUNT", "fiatAmountCents must be positive integer");
-  return `${Math.floor(cents / 100)}.${String(cents % 100).padStart(2, "0")}`;
+  return formatMinorUnitsToDecimal(cents, 2);
 }
 
 export function timingSafeHexEqual(a: string, b: string): boolean {
@@ -67,7 +79,7 @@ export function timingSafeHexEqual(a: string, b: string): boolean {
 
 export function normalizeFiatCurrency(raw: unknown): FiatCurrency {
   const u = typeof raw === "string" ? raw.trim().toUpperCase() : "";
-  if (u === "USD" || u === "CNY") return u;
+  if (isCurrencyCode(u)) return u;
   failPayment("UNSUPPORTED_FIAT_CURRENCY", `Unsupported fiat: ${String(raw)}`);
 }
 

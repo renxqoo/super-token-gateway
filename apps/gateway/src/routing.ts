@@ -62,6 +62,24 @@ export type DispatchCandidate = {
   readonly channelKey: CatalogChannelKey;
 };
 
+export type KeyCooldownChangeEvent = {
+  readonly channelKeyId: string;
+  readonly cooldownUntilMs: number | null;
+  readonly consecutiveFailures: number;
+  readonly lastErrorCode: string | null;
+};
+
+type RouteSelectionInput = {
+  model: CatalogModel;
+  routes: readonly CatalogModelRoute[];
+  pricingPlan?: CompiledRatingPlan | undefined;
+  currencyDecimals?: CurrencyDecimalsMap | undefined;
+  operation?: Operation | undefined;
+  strategy: RoutingStrategy;
+  providerPrefs: ProviderRoutingPreferences | undefined;
+  nowMs?: number | undefined;
+};
+
 type KeyHealthState = {
   cooldownUntilMs: number;
   consecutiveFailures: number;
@@ -328,15 +346,101 @@ function matchesProviderToken(route: CatalogModelRoute, token: string): boolean 
   );
 }
 
+function isRouteEligible(
+  route: CatalogModelRoute,
+  operation: Operation,
+  providerPrefs: ProviderRoutingPreferences | undefined,
+  nowMs: number,
+): boolean {
+  if (!route.enabled || !route.channel.enabled || route.weight <= 0) {
+    return false;
+  }
+  if (route.operations.length > 0 && !route.operations.includes(operation)) {
+    return false;
+  }
+  const runtimeOverride = getActiveRuntimeOverride(route.channel, nowMs);
+  if (
+    runtimeOverride &&
+    (runtimeOverride.forcedStatus === "DISABLED" || runtimeOverride.forcedStatus === "DRAINING")
+  ) {
+    return false;
+  }
+  if (effectiveChannelWeight(route.channel, nowMs) <= 0) {
+    return false;
+  }
+  const meta = getRouteMetadata(route);
+  if (providerPrefs?.zdr === true && !meta.zdr) return false;
+  if (
+    providerPrefs?.dataCollection === "deny" &&
+    !(meta.dataCollection === "deny" || (meta.zdr && meta.dataCollection !== "allow"))
+  ) {
+    return false;
+  }
+  if (providerPrefs?.only?.length) {
+    if (!providerPrefs.only.some((token) => matchesProviderToken(route, token))) return false;
+  }
+  if (providerPrefs?.accountOnly?.length) {
+    if (!providerPrefs.accountOnly.some((token) => matchesProviderToken(route, token))) {
+      return false;
+    }
+  }
+  if (providerPrefs?.allowFallbacks === false && providerPrefs.order?.length) {
+    if (!providerPrefs.order.some((token) => matchesProviderToken(route, token))) return false;
+  }
+  if (providerPrefs?.ignore?.length) {
+    if (providerPrefs.ignore.some((token) => matchesProviderToken(route, token))) return false;
+  }
+  return true;
+}
+
+function rankRouteOrder(
+  route: CatalogModelRoute,
+  orderTokens: readonly string[] | undefined,
+): number {
+  if (!orderTokens?.length) return 0;
+  const idx = orderTokens.findIndex((token) => matchesProviderToken(route, token));
+  return idx === -1 ? orderTokens.length : idx;
+}
+
+function rankSupplierCost(
+  route: CatalogModelRoute,
+  model: CatalogModel,
+  operation: Operation,
+  pricingPlan: CompiledRatingPlan | undefined,
+  currencyDecimals: CurrencyDecimalsMap | undefined,
+  nowMs: number,
+): bigint {
+  if (!pricingPlan) return BigInt(route.channel.costMultiplierBps);
+  const rawRegion = route.channel.routingPolicy.region;
+  const region = typeof rawRegion === "string" && rawRegion.length > 0 ? rawRegion : undefined;
+  const ranked = rankRouteSupplierCostUsdAtoms({
+    plan: pricingPlan,
+    modelPublicId: model.publicId,
+    operation,
+    channelId: route.channelId,
+    costMultiplierBps: route.channel.costMultiplierBps,
+    ratedAtMs: nowMs,
+    currencyDecimals,
+    executionMode: operation === "batches" ? "BATCH" : "SYNC",
+    ...(region ? { region } : {}),
+  });
+  return ranked ?? BigInt(route.channel.costMultiplierBps);
+}
+
 export class GatewayRouter {
   private readonly keyHealth = new Map<string, KeyHealthState>();
   private readonly channelMetrics = new Map<string, ChannelMetricState>();
   private readonly keyCursors = new Map<string, number>();
   private readonly appliedResetMs = new Map<string, number>();
   private readonly now: () => number;
+  private readonly onKeyCooldownChange: ((event: KeyCooldownChangeEvent) => void) | undefined;
 
-  constructor(options?: { now?: (() => number) | undefined }) {
+  constructor(options?: {
+    now?: (() => number) | undefined;
+    onKeyCooldownChange?: ((event: KeyCooldownChangeEvent) => void) | undefined;
+  }) {
     this.now = options?.now ?? (() => Date.now());
+    this.onKeyCooldownChange = options?.onKeyCooldownChange;
   }
 
   syncSnapshotCooldowns(snapshot: GatewaySnapshot): void {
@@ -420,6 +524,12 @@ export class GatewayRouter {
     state.lastErrorCode = "rate_limit_429";
     state.source = "local";
     this.keyHealth.set(keyId, state);
+    this.onKeyCooldownChange?.({
+      channelKeyId: keyId,
+      cooldownUntilMs: state.cooldownUntilMs,
+      consecutiveFailures: state.consecutiveFailures,
+      lastErrorCode: state.lastErrorCode,
+    });
     return state.cooldownUntilMs;
   }
 
@@ -447,11 +557,23 @@ export class GatewayRouter {
       state.backoffLevel = Math.min(state.backoffLevel + 1, 4);
     }
     this.keyHealth.set(keyId, state);
+    this.onKeyCooldownChange?.({
+      channelKeyId: keyId,
+      cooldownUntilMs: state.cooldownUntilMs > 0 ? state.cooldownUntilMs : null,
+      consecutiveFailures: state.consecutiveFailures,
+      lastErrorCode: state.lastErrorCode,
+    });
     return state.cooldownUntilMs;
   }
 
   recordKeySuccess(keyId: string): void {
-    this.keyHealth.delete(keyId);
+    if (!this.keyHealth.delete(keyId)) return;
+    this.onKeyCooldownChange?.({
+      channelKeyId: keyId,
+      cooldownUntilMs: null,
+      consecutiveFailures: 0,
+      lastErrorCode: null,
+    });
   }
 
   recordChannelSuccess(channelId: string, ttftMs: number, outputTokens = 0, durationMs = 0): void {
@@ -521,17 +643,34 @@ export class GatewayRouter {
     return [...sorted.slice(start), ...sorted.slice(0, start)];
   }
 
-  selectCandidatesForModel(input: {
-    model: CatalogModel;
-    routes: readonly CatalogModelRoute[];
-    pricingPlan?: CompiledRatingPlan | undefined;
-    currencyDecimals?: CurrencyDecimalsMap | undefined;
-    operation?: Operation | undefined;
-    strategy: RoutingStrategy;
-    providerPrefs: ProviderRoutingPreferences | undefined;
-    nowMs?: number | undefined;
-  }): DispatchCandidate[] {
+  selectCandidatesForModel(input: RouteSelectionInput): DispatchCandidate[] {
     const nowMs = input.nowMs ?? this.now();
+    const eligible = this.selectSortedRoutes(input, true, nowMs);
+    const expanded: DispatchCandidate[] = [];
+    for (const route of eligible) {
+      const keys = this.selectHealthyKeys(route.channel, nowMs);
+      for (const channelKey of keys) {
+        expanded.push({ model: input.model, route, channelKey });
+      }
+    }
+    return expanded;
+  }
+
+  selectNominalPrimaryCandidate(input: RouteSelectionInput): DispatchCandidate | null {
+    const nowMs = input.nowMs ?? this.now();
+    const sorted = this.selectSortedRoutes(input, false, nowMs);
+    const topRoute = sorted[0];
+    if (!topRoute) return null;
+    const topKey = topRoute.channel.keys.find((key) => key.enabled && key.weight > 0);
+    if (!topKey) return null;
+    return { model: input.model, route: topRoute, channelKey: topKey };
+  }
+
+  private selectSortedRoutes(
+    input: RouteSelectionInput,
+    useLiveHealth: boolean,
+    nowMs: number,
+  ): CatalogModelRoute[] {
     const { model, pricingPlan, currencyDecimals, strategy, providerPrefs } = input;
     const operation = input.operation ?? "chat";
 
@@ -539,211 +678,34 @@ export class GatewayRouter {
       return [];
     }
 
-    let eligible = input.routes.filter((route) => {
-      if (!route.enabled || !route.channel.enabled || route.weight <= 0) {
-        return false;
-      }
-      if (route.operations.length > 0 && !route.operations.includes(operation)) {
-        return false;
-      }
-      const runtimeOverride = getActiveRuntimeOverride(route.channel, nowMs);
-      if (
-        runtimeOverride &&
-        (runtimeOverride.forcedStatus === "DISABLED" || runtimeOverride.forcedStatus === "DRAINING")
-      ) {
-        return false;
-      }
-      if (effectiveChannelWeight(route.channel, nowMs) <= 0) {
-        return false;
-      }
-      const meta = getRouteMetadata(route);
-      if (providerPrefs?.zdr === true && !meta.zdr) return false;
-      if (
-        providerPrefs?.dataCollection === "deny" &&
-        !(meta.dataCollection === "deny" || (meta.zdr && meta.dataCollection !== "allow"))
-      ) {
-        return false;
-      }
-      if (providerPrefs?.only?.length) {
-        if (!providerPrefs.only.some((token) => matchesProviderToken(route, token))) return false;
-      }
-      if (providerPrefs?.accountOnly?.length) {
-        if (!providerPrefs.accountOnly.some((token) => matchesProviderToken(route, token))) {
-          return false;
-        }
-      }
-      if (providerPrefs?.allowFallbacks === false && providerPrefs.order?.length) {
-        if (!providerPrefs.order.some((token) => matchesProviderToken(route, token))) return false;
-      }
-      if (providerPrefs?.ignore?.length) {
-        if (providerPrefs.ignore.some((token) => matchesProviderToken(route, token))) return false;
-      }
-      return this.hasHealthyKey(route.channel, nowMs);
-    });
+    const eligible = input.routes.filter(
+      (route) =>
+        isRouteEligible(route, operation, providerPrefs, nowMs) &&
+        (useLiveHealth
+          ? this.hasHealthyKey(route.channel, nowMs)
+          : route.channel.keys.some((key) => key.enabled && key.weight > 0)),
+    );
 
-    if (eligible.length === 0) return [];
+    if (eligible.length <= 1) return eligible;
 
     const orderTokens = providerPrefs?.order;
-    const rankOrder = (route: CatalogModelRoute): number => {
-      if (!orderTokens?.length) return 0;
-      const idx = orderTokens.findIndex((token) => matchesProviderToken(route, token));
-      return idx === -1 ? orderTokens.length : idx;
-    };
-
-    const supplierCostRank = (route: CatalogModelRoute): bigint => {
-      if (!pricingPlan) return BigInt(route.channel.costMultiplierBps);
-      const ranked = rankRouteSupplierCostUsdAtoms({
-        plan: pricingPlan,
-        modelPublicId: model.publicId,
-        operation,
-        channelId: route.channelId,
-        costMultiplierBps: route.channel.costMultiplierBps,
-        ratedAtMs: nowMs,
-        currencyDecimals,
-      });
-      return ranked ?? BigInt(route.channel.costMultiplierBps);
-    };
-
-    if (eligible.length > 1) {
-      eligible = [...eligible].sort((a, b) => {
-        if (orderTokens?.length) {
-          const orderDiff = rankOrder(a) - rankOrder(b);
-          if (orderDiff !== 0) return orderDiff;
-        }
-        if (strategy === "cost") {
-          const costA = supplierCostRank(a);
-          const costB = supplierCostRank(b);
-          if (costA !== costB) return costA < costB ? -1 : 1;
-        } else if (strategy === "latency") {
-          const latA = this.getChannelMetrics(a.channelId).ewmaTtftMs;
-          const latB = this.getChannelMetrics(b.channelId).ewmaTtftMs;
-          if (latA !== latB) return latA - latB;
-        } else if (strategy === "throughput") {
-          const tpsA = this.getChannelMetrics(a.channelId).ewmaTps;
-          const tpsB = this.getChannelMetrics(b.channelId).ewmaTps;
-          if (tpsA !== tpsB) return tpsB - tpsA;
-        }
-        const prioA = getActiveRuntimeOverride(a.channel, nowMs)?.priorityOverride ?? a.priority;
-        const prioB = getActiveRuntimeOverride(b.channel, nowMs)?.priorityOverride ?? b.priority;
-        const prioDiff =
-          prioB - prioA ||
-          effectiveChannelPriority(b.channel, nowMs) - effectiveChannelPriority(a.channel, nowMs);
-        if (prioDiff !== 0) return prioDiff;
-        const weightA =
-          a.weight *
-          effectiveChannelWeight(a.channel, nowMs) *
-          this.getChannelMetrics(a.channelId).successRate;
-        const weightB =
-          b.weight *
-          effectiveChannelWeight(b.channel, nowMs) *
-          this.getChannelMetrics(b.channelId).successRate;
-        if (weightA !== weightB) return weightB - weightA;
-        return a.id.localeCompare(b.id);
-      });
-    }
-
-    const expanded: DispatchCandidate[] = [];
-    for (const route of eligible) {
-      const keys = this.selectHealthyKeys(route.channel, nowMs);
-      for (const channelKey of keys) {
-        expanded.push({ model, route, channelKey });
-      }
-    }
-    return expanded;
-  }
-
-  selectNominalPrimaryCandidate(input: {
-    model: CatalogModel;
-    routes: readonly CatalogModelRoute[];
-    pricingPlan?: CompiledRatingPlan | undefined;
-    currencyDecimals?: CurrencyDecimalsMap | undefined;
-    operation?: Operation | undefined;
-    strategy: RoutingStrategy;
-    providerPrefs: ProviderRoutingPreferences | undefined;
-    nowMs?: number | undefined;
-  }): DispatchCandidate | null {
-    const nowMs = input.nowMs ?? this.now();
-    const { model, pricingPlan, currencyDecimals, strategy, providerPrefs } = input;
-    const operation = input.operation ?? "chat";
-
-    if (model.allowedOperations.length > 0 && !model.allowedOperations.includes(operation)) {
-      return null;
-    }
-
-    const eligible = input.routes.filter((route) => {
-      if (!route.enabled || !route.channel.enabled || route.weight <= 0) {
-        return false;
-      }
-      if (route.operations.length > 0 && !route.operations.includes(operation)) {
-        return false;
-      }
-      const runtimeOverride = getActiveRuntimeOverride(route.channel, nowMs);
-      if (
-        runtimeOverride &&
-        (runtimeOverride.forcedStatus === "DISABLED" || runtimeOverride.forcedStatus === "DRAINING")
-      ) {
-        return false;
-      }
-      if (effectiveChannelWeight(route.channel, nowMs) <= 0) {
-        return false;
-      }
-      const meta = getRouteMetadata(route);
-      if (providerPrefs?.zdr === true && !meta.zdr) return false;
-      if (
-        providerPrefs?.dataCollection === "deny" &&
-        !(meta.dataCollection === "deny" || (meta.zdr && meta.dataCollection !== "allow"))
-      ) {
-        return false;
-      }
-      if (providerPrefs?.only?.length) {
-        if (!providerPrefs.only.some((token) => matchesProviderToken(route, token))) return false;
-      }
-      if (providerPrefs?.accountOnly?.length) {
-        if (!providerPrefs.accountOnly.some((token) => matchesProviderToken(route, token))) {
-          return false;
-        }
-      }
-      if (providerPrefs?.allowFallbacks === false && providerPrefs.order?.length) {
-        if (!providerPrefs.order.some((token) => matchesProviderToken(route, token))) return false;
-      }
-      if (providerPrefs?.ignore?.length) {
-        if (providerPrefs.ignore.some((token) => matchesProviderToken(route, token))) return false;
-      }
-      return route.channel.keys.some((key) => key.enabled && key.weight > 0);
-    });
-
-    if (eligible.length === 0) return null;
-
-    const orderTokens = providerPrefs?.order;
-    const rankOrder = (route: CatalogModelRoute): number => {
-      if (!orderTokens?.length) return 0;
-      const idx = orderTokens.findIndex((token) => matchesProviderToken(route, token));
-      return idx === -1 ? orderTokens.length : idx;
-    };
-
-    const supplierCostRank = (route: CatalogModelRoute): bigint => {
-      if (!pricingPlan) return BigInt(route.channel.costMultiplierBps);
-      const ranked = rankRouteSupplierCostUsdAtoms({
-        plan: pricingPlan,
-        modelPublicId: model.publicId,
-        operation,
-        channelId: route.channelId,
-        costMultiplierBps: route.channel.costMultiplierBps,
-        ratedAtMs: nowMs,
-        currencyDecimals,
-      });
-      return ranked ?? BigInt(route.channel.costMultiplierBps);
-    };
-
-    const sorted = [...eligible].sort((a, b) => {
+    return [...eligible].sort((a, b) => {
       if (orderTokens?.length) {
-        const orderDiff = rankOrder(a) - rankOrder(b);
+        const orderDiff = rankRouteOrder(a, orderTokens) - rankRouteOrder(b, orderTokens);
         if (orderDiff !== 0) return orderDiff;
       }
       if (strategy === "cost") {
-        const costA = supplierCostRank(a);
-        const costB = supplierCostRank(b);
+        const costA = rankSupplierCost(a, model, operation, pricingPlan, currencyDecimals, nowMs);
+        const costB = rankSupplierCost(b, model, operation, pricingPlan, currencyDecimals, nowMs);
         if (costA !== costB) return costA < costB ? -1 : 1;
+      } else if (useLiveHealth && strategy === "latency") {
+        const latA = this.getChannelMetrics(a.channelId).ewmaTtftMs;
+        const latB = this.getChannelMetrics(b.channelId).ewmaTtftMs;
+        if (latA !== latB) return latA - latB;
+      } else if (useLiveHealth && strategy === "throughput") {
+        const tpsA = this.getChannelMetrics(a.channelId).ewmaTps;
+        const tpsB = this.getChannelMetrics(b.channelId).ewmaTps;
+        if (tpsA !== tpsB) return tpsB - tpsA;
       }
       const prioA = getActiveRuntimeOverride(a.channel, nowMs)?.priorityOverride ?? a.priority;
       const prioB = getActiveRuntimeOverride(b.channel, nowMs)?.priorityOverride ?? b.priority;
@@ -751,16 +713,17 @@ export class GatewayRouter {
         prioB - prioA ||
         effectiveChannelPriority(b.channel, nowMs) - effectiveChannelPriority(a.channel, nowMs);
       if (prioDiff !== 0) return prioDiff;
-      const weightA = a.weight * effectiveChannelWeight(a.channel, nowMs);
-      const weightB = b.weight * effectiveChannelWeight(b.channel, nowMs);
+      const weightA =
+        a.weight *
+        effectiveChannelWeight(a.channel, nowMs) *
+        (useLiveHealth ? this.getChannelMetrics(a.channelId).successRate : 1);
+      const weightB =
+        b.weight *
+        effectiveChannelWeight(b.channel, nowMs) *
+        (useLiveHealth ? this.getChannelMetrics(b.channelId).successRate : 1);
       if (weightA !== weightB) return weightB - weightA;
       return a.id.localeCompare(b.id);
     });
-
-    const topRoute = sorted[0]!;
-    const topKey = topRoute.channel.keys.find((key) => key.enabled && key.weight > 0);
-    if (!topKey) return null;
-    return { model, route: topRoute, channelKey: topKey };
   }
 
   private getOrCreateMetrics(channelId: string): ChannelMetricState {

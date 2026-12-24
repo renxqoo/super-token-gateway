@@ -435,16 +435,26 @@ describe("Worker config, HTTP endpoints, and soft-budget guard", () => {
         ),
       ).toBe(true);
       expect(insertedValues).toHaveLength(2);
-      expect(insertedValues[0]?.[1]).toBe("SUPPLIER");
-      expect(insertedValues[0]?.[2]).toEqual({
+      expect(insertedValues[0]?.[0]).toMatch(
+        /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i,
+      );
+      expect(insertedValues[0]?.[2]).toBe("SUPPLIER");
+      expect(insertedValues[0]?.[3]).toEqual({
         input_tokens: { numerator: "2500", denominator: "1" },
         output_tokens: { numerator: "10000", denominator: "1" },
       });
-      expect(insertedValues[1]?.[1]).toBe("CUSTOMER");
-      expect(insertedValues[1]?.[2]).toEqual({
+      expect(insertedValues[0]?.[4]).toEqual({});
+      expect(insertedValues[1]?.[2]).toBe("CUSTOMER");
+      expect(insertedValues[1]?.[3]).toEqual({
         input_tokens: { numerator: "2500", denominator: "1" },
         output_tokens: { numerator: "10000", denominator: "1" },
       });
+      expect(
+        queries.some(
+          (q) =>
+            q.includes("INSERT INTO public.admin_audit_logs") && q.includes("pricing.sync_auto"),
+        ),
+      ).toBe(true);
       expect(
         queries.some(
           (q) => /^\s*(?:INSERT|UPDATE|DELETE)\b/.test(q) && q.includes("pricing_modifiers"),

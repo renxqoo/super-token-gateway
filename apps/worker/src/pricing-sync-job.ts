@@ -1,10 +1,11 @@
 import type { Dimension } from "@gateway/ai/values";
 import type { ModelPricingRates } from "@gateway/contracts";
+import { fastUuidV7 } from "@gateway/db";
 import {
-  parseJsonField,
-  perMillionRateToAtomRational,
-  perUnitRateToAtomRational,
-  reduceRational,
+  DEFAULT_CURRENCY_DECIMALS,
+  convertLegacyRatesToPriceVersionPayload,
+  extractLegacyRatesFromPriceVersion,
+  type CurrencyDecimalsMap,
   type PricingSpec,
   type Rational,
 } from "@gateway/kernel";
@@ -42,160 +43,116 @@ type ExistingModelPriceRow = {
   pricing_spec: PricingSpec | string | null;
 };
 
-function atomRationalToUsdPerMillionString(rate: Rational | undefined): string | undefined {
-  if (!rate) return undefined;
-  const reduced = reduceRational(BigInt(rate.numerator), BigInt(rate.denominator) * 1_000n);
-  if (reduced.numerator === 0n) return "0";
-  if (reduced.denominator === 1n) return reduced.numerator.toString();
-  return `${reduced.numerator.toString()}/${reduced.denominator.toString()}`;
-}
+type CurrencyDecimalRow = {
+  code?: string;
+  decimals?: number | string;
+};
 
-function extractCurrentSupplierRatesUsd(
-  rawRates: Partial<Record<Dimension, Rational>> | string | null,
-  rawSpec: PricingSpec | string | null,
-): ModelPricingRates | null {
-  const rates = parseJsonField<Partial<Record<Dimension, Rational>> | null>(rawRates, null);
-  const spec = parseJsonField<PricingSpec | null>(rawSpec, null);
-  if (!rates && !spec) return null;
-  const out: {
-    input?: string;
-    output?: string;
-    cache_read?: string;
-    cache_write_5m?: string;
-    cache_write_1h?: string;
-    reasoning?: string;
-  } = {};
-  const input = atomRationalToUsdPerMillionString(rates?.input_tokens);
-  const output = atomRationalToUsdPerMillionString(rates?.output_tokens);
-  const cacheRead = atomRationalToUsdPerMillionString(rates?.cached_input_tokens);
-  const cacheWrite5m = atomRationalToUsdPerMillionString(rates?.cache_write_5m_tokens);
-  const cacheWrite1h = atomRationalToUsdPerMillionString(rates?.cache_write_1h_tokens);
-  const reasoning = atomRationalToUsdPerMillionString(spec?.reasoning_rate);
-  if (input !== undefined) out.input = input;
-  if (output !== undefined) out.output = output;
-  if (cacheRead !== undefined) out.cache_read = cacheRead;
-  if (cacheWrite5m !== undefined) out.cache_write_5m = cacheWrite5m;
-  if (cacheWrite1h !== undefined) out.cache_write_1h = cacheWrite1h;
-  if (reasoning !== undefined) out.reasoning = reasoning;
-  return Object.keys(out).length > 0 ? out : null;
-}
+const ISO_US_FMT = 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"';
 
-function convertUsdRatesToPriceVersionPayload(
-  rates: ModelPricingRates,
-  contextWindow: number,
-  maxOutputTokens: number,
-): {
-  rates: Partial<Record<Dimension, Rational>>;
-  ceilings: Partial<Record<Dimension, string>>;
-  pricingSpec: PricingSpec;
-} {
-  const dimRates: Partial<Record<Dimension, Rational>> = {};
-  const ceilings: Partial<Record<Dimension, string>> = {};
-  const pricingSpec: PricingSpec = {};
-  const ctxCeil = String(Math.max(1, contextWindow));
-  const outCeil = String(Math.max(1, maxOutputTokens));
-
-  if (rates.input !== undefined) {
-    dimRates.input_tokens = perMillionRateToAtomRational(rates.input, "USD");
-    ceilings.input_tokens = ctxCeil;
-  }
-  if (rates.output !== undefined) {
-    dimRates.output_tokens = perMillionRateToAtomRational(rates.output, "USD");
-    ceilings.output_tokens = outCeil;
-  }
-  if (rates.cache_read !== undefined) {
-    dimRates.cached_input_tokens = perMillionRateToAtomRational(rates.cache_read, "USD");
-    ceilings.cached_input_tokens = ctxCeil;
-  }
-  if (rates.cache_write_5m !== undefined) {
-    dimRates.cache_write_5m_tokens = perMillionRateToAtomRational(rates.cache_write_5m, "USD");
-    ceilings.cache_write_5m_tokens = ctxCeil;
-  }
-  if (rates.cache_write_1h !== undefined) {
-    dimRates.cache_write_1h_tokens = perMillionRateToAtomRational(rates.cache_write_1h, "USD");
-    ceilings.cache_write_1h_tokens = ctxCeil;
-  }
-  if (rates.image !== undefined) {
-    dimRates.images = perUnitRateToAtomRational(rates.image, "USD");
-    ceilings.images = "10";
-  }
-  if (rates.reasoning !== undefined) {
-    pricingSpec.reasoning_rate = perMillionRateToAtomRational(rates.reasoning, "USD");
-    ceilings.output_tokens = outCeil;
-  }
-  return { rates: dimRates, ceilings, pricingSpec };
-}
-
-function computeSourceDigest(
-  modelId: string,
-  side: "SUPPLIER" | "CUSTOMER",
-  rates: Partial<Record<Dimension, Rational>>,
-  pricingSpec: PricingSpec,
-): string {
+function computeSourceDigest(input: {
+  readonly modelId: string | null;
+  readonly operation: string;
+  readonly side: "SUPPLIER" | "CUSTOMER";
+  readonly currency: string;
+  readonly basis: string;
+  readonly rates: unknown;
+  readonly ceilings: unknown;
+  readonly pricingSpec: unknown;
+  readonly version: number;
+  readonly effectiveFrom: string;
+}): string {
   return new Bun.CryptoHasher("sha256")
-    .update(`${modelId}:${side}:USD:${JSON.stringify(rates)}:${JSON.stringify(pricingSpec)}`)
+    .update(
+      JSON.stringify({
+        model_id: input.modelId,
+        operation: input.operation,
+        side: input.side,
+        currency: input.currency,
+        basis: input.basis,
+        rates: input.rates,
+        ceilings: input.ceilings,
+        pricing_spec: input.pricingSpec,
+        version: input.version,
+        effective_from: input.effectiveFrom,
+      }),
+    )
     .digest("hex");
+}
+
+function buildDecimalsMap(rows: readonly CurrencyDecimalRow[]): CurrencyDecimalsMap {
+  const mutable: Record<string, number> = { ...DEFAULT_CURRENCY_DECIMALS };
+  for (const row of rows) {
+    if (typeof row.code !== "string" || !row.code) continue;
+    const dec = Number(row.decimals);
+    if (Number.isInteger(dec) && dec >= 0 && dec <= 18) {
+      mutable[row.code] = dec;
+    }
+  }
+  return mutable;
 }
 
 export async function runPricingSyncJob(
   db: SQL,
   options: PricingSyncJobOptions,
 ): Promise<PricingSyncJobSummary> {
-  const rows = await db<ExistingModelPriceRow[]>`
-    SELECT
-      m.id AS model_id,
-      m.public_id,
-      m.context_window,
-      m.max_output_tokens,
-      p.rates,
-      p.pricing_spec
-    FROM public.models m
-    LEFT JOIN LATERAL (
-      SELECT rates, pricing_spec
-      FROM (
-        SELECT rates, pricing_spec, effective_to
-        FROM public.price_versions pv
-        WHERE pv.model_id = m.id
-          AND pv.operation = '*'
-          AND pv.side = 'SUPPLIER'
-          AND pv.currency = 'USD'
-          AND pv.cancelled_at IS NULL
-          AND pv.effective_from <= now()
-          AND pv.id NOT IN (
-            SELECT rate_card_price_version_id
-            FROM public.pricing_modifiers
-            WHERE rate_card_price_version_id IS NOT NULL
-            UNION
-            SELECT price_version_id
-            FROM public.org_pricing_overrides
-            WHERE price_version_id IS NOT NULL
-          )
-        ORDER BY pv.effective_from DESC, pv.version DESC, pv.id DESC
-        LIMIT 1
-      ) latest
-      WHERE latest.effective_to IS NULL OR latest.effective_to > now()
-    ) p ON true
-    WHERE m.enabled = true
-    ORDER BY m.public_id ASC
-  `;
+  const [rows, currencyRows] = await Promise.all([
+    db<ExistingModelPriceRow[]>`
+      SELECT
+        m.id AS model_id,
+        m.public_id,
+        m.context_window,
+        m.max_output_tokens,
+        p.rates,
+        p.pricing_spec
+      FROM public.models m
+      LEFT JOIN LATERAL (
+        SELECT rates, pricing_spec
+        FROM (
+          SELECT rates, pricing_spec, effective_to
+          FROM public.price_versions pv
+          WHERE pv.model_id = m.id
+            AND pv.operation = '*'
+            AND pv.side = 'SUPPLIER'
+            AND pv.currency = 'USD'
+            AND pv.cancelled_at IS NULL
+            AND pv.effective_from <= now()
+            AND pv.id NOT IN (
+              SELECT rate_card_price_version_id
+              FROM public.pricing_modifiers
+              WHERE rate_card_price_version_id IS NOT NULL
+              UNION
+              SELECT price_version_id
+              FROM public.org_pricing_overrides
+              WHERE price_version_id IS NOT NULL
+            )
+          ORDER BY pv.effective_from DESC, pv.version DESC, pv.id DESC
+          LIMIT 1
+        ) latest
+        WHERE latest.effective_to IS NULL OR latest.effective_to > now()
+      ) p ON true
+      WHERE m.enabled = true
+      ORDER BY m.public_id ASC
+    `,
+    db<CurrencyDecimalRow[]>`
+      SELECT code, decimals
+      FROM public.currencies
+    `.catch(() => []),
+  ]);
   if (rows.length === 0) {
     return { source: options.source, checkedModels: 0, updatedModels: 0 };
   }
 
-  const limitsByModelId = new Map(
-    rows.map((row) => [
-      row.model_id,
-      {
-        contextWindow: row.context_window ?? 128_000,
-        maxOutputTokens: row.max_output_tokens ?? 16_384,
-      },
-    ]),
-  );
-
+  const decimalsMap = buildDecimalsMap(currencyRows);
   const currentCatalog: CurrentPricingCatalogModel[] = rows.map((row) => ({
     model_id: row.model_id,
     public_id: row.public_id,
-    supplier_rates_usd: extractCurrentSupplierRatesUsd(row.rates, row.pricing_spec),
+    supplier_rates_usd: extractLegacyRatesFromPriceVersion(
+      row.rates,
+      row.pricing_spec,
+      "USD",
+      decimalsMap,
+    ),
   }));
 
   const parsed = await fetchCommunityPricingCatalog(options.source, {
@@ -223,6 +180,14 @@ export async function runPricingSyncJob(
   }
 
   await db.begin("isolation level read committed", async (tx) => {
+    const [clockRow] = await tx<{ now_iso?: string }[]>`
+      SELECT to_char(date_trunc('milliseconds', now()) AT TIME ZONE 'UTC', ${ISO_US_FMT}) AS now_iso
+    `;
+    const effectiveFrom =
+      typeof clockRow?.now_iso === "string" && clockRow.now_iso.length > 0
+        ? clockRow.now_iso
+        : new Date().toISOString();
+
     const sorted = [...applicable].sort((a, b) =>
       a.model_id! < b.model_id! ? -1 : a.model_id! > b.model_id! ? 1 : 0,
     );
@@ -234,12 +199,9 @@ export async function runPricingSyncJob(
       ORDER BY id ASC
       FOR UPDATE
     `;
+    let priceVersionsCreated = 0;
     for (const item of sorted) {
       const modelId = item.model_id!;
-      const limits = limitsByModelId.get(modelId) ?? {
-        contextWindow: 128_000,
-        maxOutputTokens: 16_384,
-      };
       const sides: readonly (readonly ["SUPPLIER" | "CUSTOMER", ModelPricingRates])[] = [
         ["SUPPLIER", item.proposed_supplier_rates_usd!],
         ["CUSTOMER", item.proposed_customer_rates_usd!],
@@ -254,14 +216,23 @@ export async function runPricingSyncJob(
             AND currency = 'USD'
         `;
         const nextVersion = verRow?.next_version ?? 1;
-        const payload = convertUsdRatesToPriceVersionPayload(
-          sideRates,
-          limits.contextWindow,
-          limits.maxOutputTokens,
-        );
-        const digest = computeSourceDigest(modelId, side, payload.rates, payload.pricingSpec);
+        const payload = convertLegacyRatesToPriceVersionPayload(sideRates, "USD", decimalsMap);
+        const versionId = fastUuidV7();
+        const digest = computeSourceDigest({
+          modelId,
+          operation: "*",
+          side,
+          currency: "USD",
+          basis: "PROVIDER_USAGE",
+          rates: payload.rates,
+          ceilings: payload.ceilings,
+          pricingSpec: payload.pricingSpec,
+          version: nextVersion,
+          effectiveFrom,
+        });
         await tx`
           INSERT INTO public.price_versions (
+            id,
             model_id,
             operation,
             side,
@@ -276,6 +247,7 @@ export async function runPricingSyncJob(
             source_digest
           )
           VALUES (
+            ${versionId}::uuid,
             ${modelId}::uuid,
             '*',
             ${side},
@@ -285,13 +257,35 @@ export async function runPricingSyncJob(
             ${tx.json(payload.ceilings)},
             ${tx.json(payload.pricingSpec)},
             ${nextVersion},
-            now(),
+            ${effectiveFrom}::timestamptz,
             'SYNC',
             ${digest}
           )
         `;
+        priceVersionsCreated += 1;
       }
     }
+
+    const auditId = fastUuidV7();
+    await tx`
+      INSERT INTO public.admin_audit_logs (
+        id, actor_user_id, action, target_type, target_id, payload
+      )
+      VALUES (
+        ${auditId}::uuid,
+        NULL,
+        'pricing.sync_auto',
+        'price_version',
+        ${options.source},
+        ${tx.json({
+          source: options.source,
+          markup_bps: options.markupBps ?? 0,
+          updated_models: sorted.length,
+          price_versions_created: priceVersionsCreated,
+          model_ids: targetIds,
+        })}
+      )
+    `;
   });
 
   await options.invalidateConfig?.("price_versions_synced");

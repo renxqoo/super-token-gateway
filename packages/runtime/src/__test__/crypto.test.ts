@@ -1,8 +1,5 @@
 import { describe, expect, test } from "bun:test";
 import {
-  BILLING_ACCOUNT_API_KEY_LENGTH,
-  BILLING_ACCOUNT_API_KEY_PATTERN,
-  createKey,
   decrypt,
   decryptWithKeyring,
   encrypt,
@@ -31,9 +28,6 @@ describe("secret and outbound boundaries", () => {
     );
     expect(verifier("token", "pepper")).toBe(verifier("token", "pepper"));
     expect(verifier("token", "pepper")).not.toBe(verifier("token", "other-pepper"));
-    const generated = createKey();
-    expect(generated.length).toBe(BILLING_ACCOUNT_API_KEY_LENGTH);
-    expect(BILLING_ACCOUNT_API_KEY_PATTERN.test(generated)).toBe(true);
   });
 
   test("parseEncryptionKeyring parses active+old entries and legacy 64-hex fallback while rejecting malformed inputs", () => {

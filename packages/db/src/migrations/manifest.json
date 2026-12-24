@@ -80,6 +80,15 @@
           "checksum": "90b67d8ed2bc7c09ba53c89c2f960dd91edfd410a36e803f8831795a75a79105"
         }
       ]
+    },
+    {
+      "version": 2026122501,
+      "files": [
+        {
+          "path": "./migrations/0010_v6_deep_review_hardening.sql",
+          "checksum": "3e956bc2ed7e95b44c7464bdd1fb96b004da1822816d0e8b8fe9a3885ab9b745"
+        }
+      ]
     }
   ]
 }

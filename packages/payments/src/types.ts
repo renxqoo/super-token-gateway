@@ -1,24 +1,23 @@
-import type * as DB from "@gateway/db";
+import type {
+  FiatCurrency,
+  PaymentOrderKind,
+  PaymentOrderStatus,
+  PaymentProvider,
+  PlanBillingCycle,
+  ReferralTriggerType,
+} from "@gateway/db";
 import { DomainError, type SettlementCurrency } from "@gateway/kernel";
-
-type U<T> = T | undefined;
-type NU<T> = T | null | undefined;
-type OptUrl = PR<"returnUrl" | "cancelUrl" | "notifyUrl", U<string>>;
-type HttpOpt = { http?: U<HttpClientOptions> };
-type TimeOpt = { toleranceSec?: U<number>; nowSec?: U<() => number> };
-export type R<K extends string, V> = Record<K, V>;
-export type PR<K extends string, V> = Partial<Record<K, V | undefined>>;
 
 export class PaymentError extends DomainError {
   constructor(
     code: string,
     message: string,
     public readonly statusCode = 400,
-    opts?: ErrorOptions,
+    options?: ErrorOptions,
   ) {
     super(code, message);
     this.name = "PaymentError";
-    if (opts?.cause !== undefined) this.cause = opts.cause;
+    if (options?.cause !== undefined) this.cause = options.cause;
   }
 }
 
@@ -27,70 +26,108 @@ export function failPayment(code: string, message: string, status = 400, cause?:
 }
 
 export type PaymentHttpFetch = (url: URL, init: RequestInit) => Promise<Response>;
+
 export type HttpClientOptions = {
-  fetchFn?: U<PaymentHttpFetch>;
-  allowPrivate?: U<boolean>;
-  privateCidrs?: U<readonly string[]>;
-  timeoutMs?: U<number>;
+  fetchFn?: PaymentHttpFetch | undefined;
+  allowPrivate?: boolean | undefined;
+  privateCidrs?: readonly string[] | undefined;
+  timeoutMs?: number | undefined;
 };
+
 export type PaymentAckResponse = {
   readonly status: number;
   readonly contentType: string;
   readonly body: string;
 };
-export type CheckoutPlanInfo = R<"id" | "code" | "name", string> & {
-  billingCycle: DB.PlanBillingCycle;
-  stripePriceId?: NU<string>;
+
+export type CheckoutPlanInfo = {
+  id: string;
+  code: string;
+  name: string;
+  billingCycle: PlanBillingCycle;
+  stripePriceId?: string | null | undefined;
 };
-export type CreateCheckoutInput = R<"orderId" | "organizationId" | "description", string> &
-  OptUrl & {
-    kind: DB.PaymentOrderKind;
-    fiatCurrency: DB.FiatCurrency;
-    fiatAmountCents: number;
-    plan?: U<CheckoutPlanInfo>;
-  };
+
+export type CreateCheckoutInput = {
+  orderId: string;
+  organizationId: string;
+  description: string;
+  returnUrl?: string | undefined;
+  cancelUrl?: string | undefined;
+  notifyUrl?: string | undefined;
+  kind: PaymentOrderKind;
+  fiatCurrency: FiatCurrency;
+  fiatAmountCents: number;
+  plan?: CheckoutPlanInfo | undefined;
+};
+
 export type CreateCheckoutResult = {
   externalId: string | null;
   checkoutUrl: string;
-  raw?: U<Record<string, unknown>>;
+  raw?: Record<string, unknown> | undefined;
 };
-export type RefundCheckoutInput = R<"orderId" | "externalOrderId" | "refundRequestId", string> &
-  R<"fiatCents" | "totalFiatCents", number> & { fiatCurrency: DB.FiatCurrency; reason?: U<string> };
-export type RefundCheckoutResult = { externalRefundId: string; status: "SUCCEEDED" | "PENDING" };
+
+export type RefundCheckoutInput = {
+  orderId: string;
+  externalOrderId: string;
+  refundRequestId: string;
+  fiatCents: number;
+  totalFiatCents: number;
+  fiatCurrency: FiatCurrency;
+  reason?: string | undefined;
+};
+
+export type RefundCheckoutResult = {
+  externalRefundId: string;
+  status: "SUCCEEDED" | "PENDING";
+};
 
 export type VerifiedWebhookEvent =
-  | (R<"orderId" | "externalId", string> &
-      PR<"externalSubscriptionId" | "externalInvoicePdfUrl", U<string>> & {
-        type: "order.paid";
-        provider: DB.PaymentProvider;
-        fiatCurrency: DB.FiatCurrency;
-        fiatAmountCents: number;
-      })
-  | (PR<"externalId" | "reason", U<string>> & {
-      type: "order.failed";
-      provider: DB.PaymentProvider;
+  | {
+      type: "order.paid";
+      provider: PaymentProvider;
       orderId: string;
-    })
-  | (PR<"orderId" | "externalOrderId", U<string>> & {
+      externalId: string;
+      fiatCurrency: FiatCurrency;
+      fiatAmountCents: number;
+      externalSubscriptionId?: string | undefined;
+      externalInvoicePdfUrl?: string | undefined;
+    }
+  | {
+      type: "order.failed";
+      provider: PaymentProvider;
+      orderId: string;
+      externalId?: string | undefined;
+      reason?: string | undefined;
+    }
+  | {
       type: "order.refunded" | "order.chargeback";
-      provider: DB.PaymentProvider;
+      provider: PaymentProvider;
+      orderId?: string | undefined;
+      externalOrderId?: string | undefined;
       externalRefundId: string;
       fiatCents: number;
-      fiatCurrency: DB.FiatCurrency;
-      refundItems?: U<readonly { externalRefundId: string; fiatCents: number }[]>;
-    })
-  | (R<"externalSubscriptionId" | "externalInvoiceId" | "periodStart" | "periodEnd", string> & {
+      fiatCurrency: FiatCurrency;
+      refundItems?: readonly { externalRefundId: string; fiatCents: number }[] | undefined;
+    }
+  | {
       type: "subscription.renewed";
-      provider: DB.PaymentProvider;
-      externalInvoicePdfUrl?: U<string>;
-    })
-  | (R<"externalSubscriptionId" | "eventId", string> & {
+      provider: PaymentProvider;
+      externalSubscriptionId: string;
+      externalInvoiceId: string;
+      periodStart: string;
+      periodEnd: string;
+      externalInvoicePdfUrl?: string | undefined;
+    }
+  | {
       type: "subscription.cancelled" | "subscription.payment_failed";
-      provider: DB.PaymentProvider;
-    });
+      provider: PaymentProvider;
+      externalSubscriptionId: string;
+      eventId: string;
+    };
 
 export interface PaymentAdapter {
-  readonly provider: DB.PaymentProvider;
+  readonly provider: PaymentProvider;
   readonly ackResponse: PaymentAckResponse;
   createCheckout(input: CreateCheckoutInput): Promise<CreateCheckoutResult>;
   verifyWebhook(rawBody: Uint8Array, headers: Headers): Promise<VerifiedWebhookEvent | null>;
@@ -98,47 +135,77 @@ export interface PaymentAdapter {
   getInvoiceUrl?(externalId: string): Promise<string | null>;
 }
 
-export type StripeAdapterConfig = R<"secretKey" | "webhookSecret", string> &
-  HttpOpt &
-  TimeOpt & { apiBaseUrl?: U<string> };
-export type AlipayAdapterConfig = R<
-  "appId" | "sellerId" | "privateKeyPem" | "alipayPublicKeyPem",
-  string
-> &
-  PR<"gatewayUrl" | "notifyUrl" | "returnUrl", U<string>> &
-  HttpOpt;
-export type WechatAdapterConfig = R<
-  "appId" | "mchId" | "merchantSerialNo" | "merchantPrivateKeyPem" | "apiV3Key",
-  string
-> &
-  HttpOpt &
-  TimeOpt & {
-    platformPublicKeys: Readonly<Record<string, string>>;
-    refreshPlatformKeys?: U<() => Promise<Readonly<Record<string, string>>>>;
-    refreshCooldownSec?: U<number>;
-    apiBaseUrl?: U<string>;
-    notifyUrl?: U<string>;
-    tradeType?: U<"native" | "h5">;
-  };
-export type EpayAdapterConfig = R<"apiBaseUrl" | "merchantId" | "merchantKey", string> &
-  PR<"paymentType" | "notifyUrl" | "returnUrl", U<string>> &
-  HttpOpt;
+export type StripeAdapterConfig = {
+  secretKey: string;
+  webhookSecret: string;
+  apiBaseUrl?: string | undefined;
+  http?: HttpClientOptions | undefined;
+  toleranceSec?: number | undefined;
+  nowSec?: (() => number) | undefined;
+};
+
+export type AlipayAdapterConfig = {
+  appId: string;
+  sellerId: string;
+  privateKeyPem: string;
+  alipayPublicKeyPem: string;
+  gatewayUrl?: string | undefined;
+  notifyUrl?: string | undefined;
+  returnUrl?: string | undefined;
+  http?: HttpClientOptions | undefined;
+};
+
+export type WechatAdapterConfig = {
+  appId: string;
+  mchId: string;
+  merchantSerialNo: string;
+  merchantPrivateKeyPem: string;
+  apiV3Key: string;
+  platformPublicKeys: Readonly<Record<string, string>>;
+  refreshPlatformKeys?: (() => Promise<Readonly<Record<string, string>>>) | undefined;
+  refreshCooldownSec?: number | undefined;
+  apiBaseUrl?: string | undefined;
+  notifyUrl?: string | undefined;
+  tradeType?: "native" | "h5" | undefined;
+  http?: HttpClientOptions | undefined;
+  toleranceSec?: number | undefined;
+  nowSec?: (() => number) | undefined;
+};
+
+export type EpayAdapterConfig = {
+  apiBaseUrl: string;
+  merchantId: string;
+  merchantKey: string;
+  paymentType?: string | undefined;
+  notifyUrl?: string | undefined;
+  returnUrl?: string | undefined;
+  http?: HttpClientOptions | undefined;
+};
+
 export type CommerceSettings = {
   pointsPerUsd: bigint;
   referralRateBps: number;
 };
-export type WebhookProcessResult = PR<"orderId" | "refundId" | "subscriptionId", U<string>> &
-  PR<"invoiceId" | "referralRewardId", NU<string>> & {
-    handled: boolean;
-    applied: boolean;
-    eventType: VerifiedWebhookEvent["type"] | null;
-    ack: PaymentAckResponse;
-    orderStatus?: U<DB.PaymentOrderStatus>;
-  };
-export type TriggerReferralRewardInput = R<"refereeOrgId" | "triggerId", string> & {
-  triggerType: DB.ReferralTriggerType;
+
+export type WebhookProcessResult = {
+  handled: boolean;
+  applied: boolean;
+  eventType: VerifiedWebhookEvent["type"] | null;
+  ack: PaymentAckResponse;
+  orderId?: string | undefined;
+  orderStatus?: PaymentOrderStatus | undefined;
+  refundId?: string | undefined;
+  subscriptionId?: string | undefined;
+  invoiceId?: string | null | undefined;
+  referralRewardId?: string | null | undefined;
+};
+
+export type TriggerReferralRewardInput = {
+  refereeOrgId: string;
+  triggerId: string;
+  triggerType: ReferralTriggerType;
   baseAtoms: bigint;
-  sourceCurrency?: U<SettlementCurrency>;
-  referrerOrgId?: U<string>;
-  rateBpsOverride?: U<number>;
+  sourceCurrency?: SettlementCurrency | undefined;
+  referrerOrgId?: string | undefined;
+  rateBpsOverride?: number | undefined;
 };

@@ -67,6 +67,7 @@ describe("v6 field-trial RBAC, security, and org policy regressions", () => {
 
     let keyEnabled = true;
     let keyDisabledByAdmin = false;
+    let keyDisabledByPlatformAdmin = false;
     const auditPayloads: Record<string, unknown>[] = [];
     const db = createMockSql((q, vals) => {
       if (q.includes("FROM public.sessions s")) {
@@ -87,6 +88,7 @@ describe("v6 field-trial RBAC, security, and org policy regressions", () => {
             name: "member-key",
             enabled: keyEnabled,
             disabled_by_admin: keyDisabledByAdmin,
+            disabled_by_platform_admin: keyDisabledByPlatformAdmin,
             revoked_at: null,
             allowed_models: null,
             allowed_ip_cidrs: ["10.10.0.0/24"],
@@ -102,8 +104,10 @@ describe("v6 field-trial RBAC, security, and org policy regressions", () => {
       }
       if (q.startsWith("UPDATE public.api_keys k SET")) {
         expect(q).toContain("disabled_by_admin =");
+        expect(q).toContain("disabled_by_platform_admin =");
         keyEnabled = Boolean(vals[0]);
         keyDisabledByAdmin = Boolean(vals[1]);
+        keyDisabledByPlatformAdmin = Boolean(vals[2]);
         return [
           {
             id: KEY_ID,
@@ -125,6 +129,7 @@ describe("v6 field-trial RBAC, security, and org policy regressions", () => {
             spend_limit_window: null,
             enabled: keyEnabled,
             disabled_by_admin: keyDisabledByAdmin,
+            disabled_by_platform_admin: keyDisabledByPlatformAdmin,
             revoked_at: null,
             expires_at: null,
             last_used_at: null,
@@ -151,13 +156,19 @@ describe("v6 field-trial RBAC, security, and org policy regressions", () => {
     });
     expect(disableRes.status).toBe(200);
     const disabledBody = (await disableRes.json()) as {
-      api_key: { enabled: boolean; disabled_by_admin: boolean };
+      api_key: {
+        enabled: boolean;
+        disabled_by_admin: boolean;
+        disabled_by_platform_admin: boolean;
+      };
     };
     expect(disabledBody.api_key.enabled).toBe(false);
     expect(disabledBody.api_key.disabled_by_admin).toBe(true);
+    expect(disabledBody.api_key.disabled_by_platform_admin).toBe(true);
     expect(auditPayloads[0]?.changes).toEqual({
       enabled: { before: true, after: false },
       disabled_by_admin: { before: false, after: true },
+      disabled_by_platform_admin: { before: false, after: true },
     });
 
     const enableRes = await apps.adminApp.request(`/admin/v1/api-keys/${KEY_ID}`, {
@@ -171,10 +182,15 @@ describe("v6 field-trial RBAC, security, and org policy regressions", () => {
     });
     expect(enableRes.status).toBe(200);
     const enabledBody = (await enableRes.json()) as {
-      api_key: { enabled: boolean; disabled_by_admin: boolean };
+      api_key: {
+        enabled: boolean;
+        disabled_by_admin: boolean;
+        disabled_by_platform_admin: boolean;
+      };
     };
     expect(enabledBody.api_key.enabled).toBe(true);
     expect(enabledBody.api_key.disabled_by_admin).toBe(false);
+    expect(enabledBody.api_key.disabled_by_platform_admin).toBe(false);
     await apps.close();
   });
 

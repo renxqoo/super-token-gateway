@@ -621,12 +621,38 @@ describe("ops-parity contracts", () => {
         spend_limit_atoms: null,
         spend_limit_window: null,
         enabled: false,
+        disabled_by_admin: true,
+        disabled_by_platform_admin: true,
         revoked_at: NOW,
         expires_at: null,
         last_used_at: null,
         created_at: NOW,
       }).success,
     ).toBe(true);
+    expect(
+      apiKeySchema.safeParse({
+        id: ORG_ID,
+        organization_id: ORG_ID,
+        organization_currency: "USD",
+        created_by_user_id: USER_ID,
+        member_user_id: null,
+        name: "prod-key",
+        key_prefix: "stg_live",
+        allowed_models: null,
+        tags: [],
+        rpm_limit: null,
+        tpm_limit: null,
+        max_concurrency: null,
+        spend_limit_atoms: null,
+        spend_limit_window: null,
+        enabled: false,
+        disabled_by_platform_admin: "yes",
+        revoked_at: null,
+        expires_at: null,
+        last_used_at: null,
+        created_at: NOW,
+      }).success,
+    ).toBe(false);
     expect(
       apiKeySchema.safeParse({
         id: ORG_ID,

@@ -4,10 +4,13 @@ import {
   isConversationalOperation,
   type Operation,
   type PlaygroundOperation,
+  type Usage,
+  type UsageDialect,
 } from "../values/vocabulary.ts";
 import { readChatContent, readMessagesText } from "./conversation-text.ts";
 import { hasConversationCompletion, isNamedStreamFailure } from "./finish.ts";
 import { SSEParser } from "./sse.ts";
+import { extractStreamUsage, openAIStreamUsageTotal, providerUsageTotal } from "./usage.ts";
 
 export async function readPlaygroundStream(
   body: ReadableStream<Uint8Array>,
@@ -539,5 +542,79 @@ export async function runPlayground(options: {
     reasoning,
     ...(ttftMs !== undefined && { ttftMs }),
     raw: frames,
+  };
+}
+
+export type PlaygroundUsage = {
+  inputTokens?: number;
+  outputTokens?: number;
+  totalTokens?: number;
+  reasoningTokens?: number;
+  cacheReadTokens?: number;
+  cacheWriteTokens?: number;
+  cacheWrite5mTokens?: number;
+  cacheWrite1hTokens?: number;
+};
+
+function playgroundUsageDialect(protocol: PlaygroundOperation): UsageDialect {
+  if (protocol === "gemini") return "gemini";
+  if (protocol === "messages") return "anthropic";
+  return "openai";
+}
+
+function toSafeUsageCount(value: string | undefined): number | undefined {
+  if (value === undefined) return undefined;
+  const parsed = Number(value);
+  return Number.isSafeInteger(parsed) && parsed >= 0 ? parsed : undefined;
+}
+
+export function extractPlaygroundUsage(
+  protocol: PlaygroundOperation,
+  payload: unknown,
+): PlaygroundUsage | undefined {
+  const dialect = playgroundUsageDialect(protocol);
+  const items = Array.isArray(payload) ? payload : [payload];
+  let acc: Usage | undefined;
+  let reportedTotal: number | undefined;
+  for (const item of items) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+    const record = item as Record<string, unknown>;
+    try {
+      const extracted = extractStreamUsage(record, protocol, dialect, acc);
+      if (extracted.usage) acc = extracted.usage;
+    } catch {}
+    try {
+      const totalStr =
+        dialect === "openai"
+          ? openAIStreamUsageTotal(record, protocol)
+          : providerUsageTotal(record, dialect);
+      const parsedTotal = toSafeUsageCount(totalStr);
+      if (parsedTotal !== undefined) reportedTotal = parsedTotal;
+    } catch {}
+  }
+  const inputTokens = toSafeUsageCount(acc?.input_tokens);
+  const outputTokens = toSafeUsageCount(acc?.output_tokens);
+  const reasoningTokens = toSafeUsageCount(acc?.reasoning_tokens);
+  const cacheReadTokens = toSafeUsageCount(acc?.cached_input_tokens);
+  const cacheWriteTokens = toSafeUsageCount(acc?.cache_write_tokens);
+  const cacheWrite5mTokens = toSafeUsageCount(acc?.cache_write_5m_tokens);
+  const cacheWrite1hTokens = toSafeUsageCount(acc?.cache_write_1h_tokens);
+  if (inputTokens === undefined && outputTokens === undefined && reportedTotal === undefined) {
+    return undefined;
+  }
+  const totalTokens =
+    reportedTotal ??
+    (inputTokens !== undefined && outputTokens !== undefined
+      ? inputTokens + (cacheReadTokens ?? 0) + (cacheWriteTokens ?? 0) + outputTokens
+      : undefined);
+  return {
+    ...(inputTokens !== undefined ? { inputTokens } : {}),
+    ...(outputTokens !== undefined ? { outputTokens } : {}),
+    ...(totalTokens !== undefined ? { totalTokens } : {}),
+    ...(reasoningTokens !== undefined ? { reasoningTokens } : {}),
+    ...(cacheReadTokens !== undefined ? { cacheReadTokens } : {}),
+    ...(cacheWriteTokens !== undefined ? { cacheWriteTokens } : {}),
+    ...(cacheWrite5mTokens !== undefined ? { cacheWrite5mTokens } : {}),
+    ...(cacheWrite1hTokens !== undefined ? { cacheWrite1hTokens } : {}),
   };
 }

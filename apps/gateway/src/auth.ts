@@ -1,6 +1,6 @@
 import type { QuotaGuard } from "@gateway/billing";
 import { GatewayError } from "@gateway/contracts";
-import type { ApiKeySpendWindow } from "@gateway/db";
+import type { ApiKeySpendWindow, OrgMemberRole } from "@gateway/db";
 import type { SettlementCurrency } from "@gateway/kernel";
 import { inCidrs, verifier } from "@gateway/runtime";
 import type { SQL } from "bun";
@@ -10,7 +10,9 @@ export type AuthenticatedApiKey = {
   readonly id: string;
   readonly organizationId: string;
   readonly memberUserId: string | null;
+  readonly memberRole?: OrgMemberRole | null | undefined;
   readonly memberSuspended: boolean;
+  readonly memberUserDisabled?: boolean | undefined;
   readonly customerGroupId: string | null;
   readonly keyHash: string;
   readonly keyPrefix: string;
@@ -38,7 +40,9 @@ type ApiKeyRow = {
   id: string;
   organization_id: string;
   member_user_id?: string | null;
+  member_role?: OrgMemberRole | null;
   member_suspended?: boolean | null;
+  member_user_disabled?: boolean | null;
   customer_group_id?: string | null;
   key_hash: string;
   key_prefix: string;
@@ -255,7 +259,9 @@ export function createApiKeyCache(
             k.id,
             k.organization_id,
             k.member_user_id,
+            m.role AS member_role,
             COALESCE(m.suspended, false) AS member_suspended,
+            COALESCE(u.disabled, false) AS member_user_disabled,
             o.customer_group_id,
             k.key_hash,
             k.key_prefix,
@@ -282,6 +288,8 @@ export function createApiKeyCache(
           LEFT JOIN public.org_members m
             ON m.organization_id = k.organization_id
             AND m.user_id = k.member_user_id
+          LEFT JOIN public.users u
+            ON u.id = k.member_user_id
           WHERE k.key_hash = ${keyHash}
         `;
         const completedAtMs = Date.now();
@@ -296,7 +304,9 @@ export function createApiKeyCache(
           id: row.id,
           organizationId: row.organization_id,
           memberUserId: row.member_user_id ?? null,
+          memberRole: row.member_role ?? null,
           memberSuspended: row.member_suspended === true,
+          memberUserDisabled: row.member_user_disabled === true,
           customerGroupId: row.customer_group_id ?? null,
           keyHash: row.key_hash,
           keyPrefix: row.key_prefix,
@@ -439,11 +449,18 @@ export async function authenticateRequest(input: {
   if (record.orgDisabled) {
     throw new GatewayError(403, "organization_disabled", "Organization is disabled");
   }
+  if (record.memberUserDisabled === true) {
+    throw new GatewayError(403, "account_disabled", "User account is disabled");
+  }
   if (record.memberUserId !== null && record.memberSuspended) {
     throw new GatewayError(403, "member_suspended", "Organization member is suspended");
   }
   input.onApiKeyAuthenticated?.(record.id, currentMs);
   return record;
+}
+
+export function isRestrictedMemberKey(apiKey: AuthenticatedApiKey): boolean {
+  return apiKey.memberUserId !== null && apiKey.memberRole === "MEMBER";
 }
 
 export function assertModelAllowed(apiKey: AuthenticatedApiKey, publicModelId: string): void {

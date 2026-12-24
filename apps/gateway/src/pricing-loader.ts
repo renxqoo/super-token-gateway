@@ -189,6 +189,7 @@ export async function queryPricingRules(db: SQL): Promise<LoadedPricingRules> {
       SELECT id, model_id, operation, side, currency, basis, rates, ceilings, pricing_spec, version, source_digest
       FROM public.price_versions
       WHERE cancelled_at IS NULL
+        AND effective_from <= now()
         AND (effective_to IS NULL OR effective_to > now())
         AND id IN (
           SELECT rate_card_price_version_id

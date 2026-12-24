@@ -22,6 +22,12 @@ export type CalibrateAsyncTaskChargeResult = {
   readonly adjustmentChargeId: string | null;
 };
 
+type TaskProbeRow = {
+  organization_id: string;
+  charge_id: string | null;
+  charge_created_at: string | null;
+};
+
 type LockedTaskRow = {
   id: string;
   organization_id: string;
@@ -46,6 +52,7 @@ type OriginalChargeRow = {
   supplier_cost_atoms: string;
   supplier_cost_usd_atoms: string;
   fx_rate_snapshot: string | null;
+  created_at_iso: string;
 };
 
 type BucketRow = { id: string; remaining_atoms: string };
@@ -95,14 +102,43 @@ export async function calibrateAsyncTaskCharge(
   if (input.actualCustomerCostAtoms < 0n) {
     throw new B.BillingError("INVALID_CHARGE", "Negative calibrated charge amount", 400);
   }
+  const [probe] = await db<TaskProbeRow[]>`
+    SELECT
+      t.organization_id,
+      t.charge_id,
+      to_char(uc.created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS charge_created_at
+    FROM public.async_tasks t
+    LEFT JOIN public.usage_charges uc
+      ON uc.id = t.charge_id AND uc.organization_id = t.organization_id
+    WHERE t.id = ${input.taskId}::uuid
+    LIMIT 1
+  `;
+  if (!probe) {
+    return {
+      status: "SKIPPED",
+      initialAtoms: 0n,
+      actualAtoms: input.actualCustomerCostAtoms,
+      deltaAtoms: 0n,
+      transactionId: null,
+      adjustmentChargeId: null,
+    };
+  }
   const committed = await db.begin("isolation level read committed", async (tx) => {
+    const lockedWallets = await lockWalletsAsc(tx, [probe.organization_id]);
+    const w = lockedWallets.get(probe.organization_id)!;
+
     const [task] = await tx<LockedTaskRow[]>`
       SELECT id, organization_id, api_key_id, charge_id, status, result_json
       FROM public.async_tasks
       WHERE id = ${input.taskId}::uuid
       FOR UPDATE
     `;
-    if (!task || task.status !== "SUCCEEDED" || !task.charge_id) {
+    if (
+      !task ||
+      task.organization_id !== probe.organization_id ||
+      task.status !== "SUCCEEDED" ||
+      !task.charge_id
+    ) {
       return {
         result: {
           status: "SKIPPED" as const,
@@ -142,15 +178,34 @@ export async function calibrateAsyncTaskCharge(
       };
     }
 
-    const [orig] = await tx<OriginalChargeRow[]>`
-      SELECT
-        id, organization_id, api_key_id, member_user_id, model_id, channel_id, channel_key_id,
-        operation, customer_currency, customer_cost_atoms::text, supplier_currency,
-        supplier_cost_atoms::text, supplier_cost_usd_atoms::text, fx_rate_snapshot::text
-      FROM public.usage_charges
-      WHERE id = ${task.charge_id}::uuid
-      FOR UPDATE
-    `;
+    const probeChargeCreatedAt =
+      probe.charge_id === task.charge_id && probe.charge_created_at
+        ? probe.charge_created_at
+        : null;
+    const [orig] = probeChargeCreatedAt
+      ? await tx<OriginalChargeRow[]>`
+          SELECT
+            id, organization_id, api_key_id, member_user_id, model_id, channel_id, channel_key_id,
+            operation, customer_currency, customer_cost_atoms::text, supplier_currency,
+            supplier_cost_atoms::text, supplier_cost_usd_atoms::text, fx_rate_snapshot::text,
+            to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS created_at_iso
+          FROM public.usage_charges
+          WHERE id = ${task.charge_id}::uuid
+            AND organization_id = ${w.organizationId}::uuid
+            AND created_at = ${probeChargeCreatedAt}::timestamptz
+          FOR UPDATE
+        `
+      : await tx<OriginalChargeRow[]>`
+          SELECT
+            id, organization_id, api_key_id, member_user_id, model_id, channel_id, channel_key_id,
+            operation, customer_currency, customer_cost_atoms::text, supplier_currency,
+            supplier_cost_atoms::text, supplier_cost_usd_atoms::text, fx_rate_snapshot::text,
+            to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS created_at_iso
+          FROM public.usage_charges
+          WHERE id = ${task.charge_id}::uuid
+            AND organization_id = ${w.organizationId}::uuid
+          FOR UPDATE
+        `;
     if (!orig) {
       return {
         result: {
@@ -202,13 +257,12 @@ export async function calibrateAsyncTaskCharge(
       };
     }
 
-    const lockedWallets = await lockWalletsAsc(tx, [task.organization_id]);
-    const w = lockedWallets.get(task.organization_id)!;
-
     if (actualAtoms < initialAtoms) {
       const refundDiff = initialAtoms - actualAtoms;
+      const chargeCreatedAt = orig.created_at_iso || probeChargeCreatedAt || undefined;
       const refundRes = await refundUsageChargeInTx(tx, w, {
         chargeId: orig.id,
+        ...(chargeCreatedAt ? { chargeCreatedAt } : {}),
         amountAtoms: refundDiff,
         idempotencyKey: `async_calibrate_refund:${task.id}`,
         reason: input.reason ?? "Async task final usage calibration refund",
@@ -364,7 +418,8 @@ export async function calibrateAsyncTaskCharge(
       INSERT INTO public.wallet_transactions (
         id, organization_id, idempotency_key, kind, currency,
         sub_delta_atoms, grant_delta_atoms, cash_delta_atoms,
-        grant_breakdown, subscription_id, reference_type, reference_id, balance_version
+        grant_breakdown, subscription_id, reference_type, reference_id,
+        batch_count, batch_request_ids, balance_version
       ) VALUES (
         ${txId}::uuid,
         ${orig.organization_id}::uuid,
@@ -378,6 +433,8 @@ export async function calibrateAsyncTaskCharge(
         ${subId}::uuid,
         'async_task_calibration',
         ${task.id},
+        1,
+        ${tx.array([adjRequestId], "TEXT")},
         ${w.balanceVersion.toString()}::bigint
       )
     `;

@@ -188,117 +188,122 @@ export function TopUpPanel({
     [ordersQuery.data]
   )
 
-  const orderCols: ColumnDef<PaymentOrder>[] = [
-    {
-      accessorKey: 'created_at',
-      header: '创建时间',
-      cell: ({ row }) => formatDateTime(row.original.created_at),
-    },
-    {
-      accessorKey: 'kind',
-      header: '类型',
-      cell: ({ row }) => (
-        <StatusBadge domain='orderKind' value={row.original.kind} />
-      ),
-    },
-    {
-      accessorKey: 'provider',
-      header: '支付渠道',
-      cell: ({ row }) => (
-        <StatusBadge domain='paymentProvider' value={row.original.provider} />
-      ),
-    },
-    {
-      id: 'fiat_amount',
-      header: '法币金额',
-      cell: ({ row }) => (
-        <span className='font-mono'>
-          {formatFiatCents(
-            row.original.fiat_amount_cents,
-            row.original.fiat_currency,
-            byCode
-          )}
-        </span>
-      ),
-    },
-    {
-      id: 'credit_atoms',
-      header: '预计入账',
-      cell: ({ row }) => {
-        const fxLabel = formatFxRateSnapshot(
-          row.original.fx_rate_snapshot,
-          row.original.fiat_currency,
-          row.original.credit_currency
-        )
-        return (
-          <div className='space-y-0.5 text-xs'>
-            <Amount
-              atoms={row.original.credit_atoms}
-              currency={row.original.credit_currency}
-              className='font-mono'
-            />
-            {BigInt(row.original.bonus_atoms) > 0n && (
-              <div className='text-emerald-600 dark:text-emerald-400'>
-                +{' '}
-                <Amount
-                  atoms={row.original.bonus_atoms}
-                  currency={row.original.credit_currency}
-                  className='font-mono'
-                />{' '}
-                赠金
-              </div>
-            )}
-            {fxLabel && (
-              <div className='font-mono text-[11px] text-muted-foreground'>
-                汇率 {fxLabel}
-              </div>
-            )}
-          </div>
-        )
+  const orderCols = useMemo<ColumnDef<PaymentOrder>[]>(
+    () => [
+      {
+        accessorKey: 'created_at',
+        header: '创建时间',
+        cell: ({ row }) => formatDateTime(row.original.created_at),
       },
-    },
-    {
-      accessorKey: 'status',
-      header: '状态',
-      cell: ({ row }) => (
-        <StatusBadge domain='orderStatus' value={row.original.status} />
-      ),
-    },
-    {
-      id: 'checkout',
-      header: '操作',
-      cell: ({ row }) => {
-        if (row.original.status === 'PENDING') {
-          const safeUrl = safeExternalHttpUrl(row.original.checkout_url)
-          if (safeUrl) {
-            return (
-              <Button size='sm' variant='outline' asChild>
-                <a href={safeUrl} target='_blank' rel='noopener noreferrer'>
-                  去支付 <ExternalLink className='size-3.5' />
-                </a>
-              </Button>
-            )
-          }
-          if (
-            row.original.checkout_url &&
-            isWechatPayUri(row.original.checkout_url)
-          ) {
-            return (
-              <CopyableText
-                value={row.original.checkout_url.trim()}
-                className='max-w-44 font-mono text-xs'
-              />
-            )
-          }
-        }
-        return (
-          <span className='text-xs text-muted-foreground'>
-            {row.original.paid_at ? formatDateTime(row.original.paid_at) : '—'}
+      {
+        accessorKey: 'kind',
+        header: '类型',
+        cell: ({ row }) => (
+          <StatusBadge domain='orderKind' value={row.original.kind} />
+        ),
+      },
+      {
+        accessorKey: 'provider',
+        header: '支付渠道',
+        cell: ({ row }) => (
+          <StatusBadge domain='paymentProvider' value={row.original.provider} />
+        ),
+      },
+      {
+        id: 'fiat_amount',
+        header: '法币金额',
+        cell: ({ row }) => (
+          <span className='font-mono'>
+            {formatFiatCents(
+              row.original.fiat_amount_cents,
+              row.original.fiat_currency,
+              byCode
+            )}
           </span>
-        )
+        ),
       },
-    },
-  ]
+      {
+        id: 'credit_atoms',
+        header: '预计入账',
+        cell: ({ row }) => {
+          const fxLabel = formatFxRateSnapshot(
+            row.original.fx_rate_snapshot,
+            row.original.fiat_currency,
+            row.original.credit_currency
+          )
+          return (
+            <div className='space-y-0.5 text-xs'>
+              <Amount
+                atoms={row.original.credit_atoms}
+                currency={row.original.credit_currency}
+                className='font-mono'
+              />
+              {BigInt(row.original.bonus_atoms) > 0n && (
+                <div className='text-emerald-600 dark:text-emerald-400'>
+                  +{' '}
+                  <Amount
+                    atoms={row.original.bonus_atoms}
+                    currency={row.original.credit_currency}
+                    className='font-mono'
+                  />{' '}
+                  赠金
+                </div>
+              )}
+              {fxLabel && (
+                <div className='font-mono text-[11px] text-muted-foreground'>
+                  汇率 {fxLabel}
+                </div>
+              )}
+            </div>
+          )
+        },
+      },
+      {
+        accessorKey: 'status',
+        header: '状态',
+        cell: ({ row }) => (
+          <StatusBadge domain='orderStatus' value={row.original.status} />
+        ),
+      },
+      {
+        id: 'checkout',
+        header: '操作',
+        cell: ({ row }) => {
+          if (row.original.status === 'PENDING') {
+            const safeUrl = safeExternalHttpUrl(row.original.checkout_url)
+            if (safeUrl) {
+              return (
+                <Button size='sm' variant='outline' asChild>
+                  <a href={safeUrl} target='_blank' rel='noopener noreferrer'>
+                    去支付 <ExternalLink className='size-3.5' />
+                  </a>
+                </Button>
+              )
+            }
+            if (
+              row.original.checkout_url &&
+              isWechatPayUri(row.original.checkout_url)
+            ) {
+              return (
+                <CopyableText
+                  value={row.original.checkout_url.trim()}
+                  className='max-w-44 font-mono text-xs'
+                />
+              )
+            }
+          }
+          return (
+            <span className='text-xs text-muted-foreground'>
+              {row.original.paid_at
+                ? formatDateTime(row.original.paid_at)
+                : '—'}
+            </span>
+          )
+        },
+      },
+    ],
+    [byCode]
+  )
 
   const latestFxLabel = latestCheckout?.order
     ? formatFxRateSnapshot(

@@ -150,10 +150,17 @@ export type AdminPaymentRefundRecord = {
   created_at: string
 }
 
+export type MailJobTemplate =
+  | 'ORG_INVITE'
+  | 'ALERT'
+  | 'PASSWORD_RESET'
+  | 'EMAIL_VERIFY'
+  | 'ACCOUNT_ACTIVATION'
+
 export type AdminMailJobRecord = {
   id: string
   recipient_email: string
-  template: 'ORG_INVITE' | 'ALERT' | 'PASSWORD_RESET'
+  template: MailJobTemplate
   subject: string
   payload: JsonObject
   status: 'PENDING' | 'SENT' | 'FAILED'
@@ -195,7 +202,7 @@ export type AdminOrgInvitation = {
 export type AdminAlertRule = {
   id: string
   organization_id: string
-  kind: 'LOW_BALANCE' | 'DAILY_SPEND' | 'MONTHLY_SPEND' | 'ERROR_RATE'
+  kind: 'LOW_BALANCE' | 'DAILY_SPEND' | 'ERROR_RATE'
   threshold_atoms: string
   webhook_url: string | null
   notify_email: string | null
@@ -650,7 +657,7 @@ export const opsApi = {
     ),
   listMailJobs: (query?: {
     status?: 'PENDING' | 'SENT' | 'FAILED'
-    template?: 'ORG_INVITE' | 'ALERT' | 'PASSWORD_RESET'
+    template?: MailJobTemplate
     limit?: number
   }) => http.get<{ items: AdminMailJobRecord[] }>('/mail-jobs', query),
   retryMailJob: (jobId: string) =>

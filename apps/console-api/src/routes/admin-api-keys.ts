@@ -12,6 +12,7 @@ import { z } from "zod";
 import type { ConsoleDeps, ConsoleEnv } from "../deps.ts";
 import {
   buildAuditChanges,
+  createSqlUpdateBuilder,
   getClientIp,
   parseJsonBody,
   parseQuery,
@@ -78,6 +79,7 @@ type RawAdminApiKeyRow = {
   current_spend_window_key?: string | null;
   enabled: boolean;
   disabled_by_admin?: boolean | null;
+  disabled_by_platform_admin?: boolean | null;
   revoked_at: string | null;
   expires_at: string | null;
   last_used_at: string | null;
@@ -117,6 +119,7 @@ function mapAdminApiKey(row: RawAdminApiKeyRow) {
       : {}),
     enabled: row.enabled,
     disabled_by_admin: Boolean(row.disabled_by_admin),
+    disabled_by_platform_admin: Boolean(row.disabled_by_platform_admin),
     revoked_at: row.revoked_at,
     expires_at: row.expires_at,
     last_used_at: row.last_used_at,
@@ -165,6 +168,7 @@ export function registerAdminApiKeyRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDe
             k.spend_limit_window,
             k.enabled,
             k.disabled_by_admin,
+            k.disabled_by_platform_admin,
             to_char(k.revoked_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS revoked_at,
             to_char(k.expires_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS expires_at,
             to_char(k.last_used_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS last_used_at,
@@ -192,12 +196,12 @@ export function registerAdminApiKeyRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDe
         ),
         usage_agg AS (
           SELECT
-            uc.api_key_id,
-            GREATEST(coalesce(sum(uc.customer_cost_atoms - uc.refunded_atoms), 0), 0)::bigint AS total_spend_atoms
-          FROM public.usage_charges uc
-          WHERE uc.organization_id IN (SELECT DISTINCT organization_id FROM paged)
-            AND uc.api_key_id IN (SELECT id FROM paged)
-          GROUP BY uc.api_key_id
+            r.api_key_id,
+            GREATEST(coalesce(sum(r.customer_cost_atoms - r.refunded_atoms), 0), 0)::bigint AS total_spend_atoms
+          FROM public.usage_daily_rollups r
+          WHERE r.organization_id IN (SELECT DISTINCT organization_id FROM paged)
+            AND r.api_key_id IN (SELECT id FROM paged)
+          GROUP BY r.api_key_id
         )
         SELECT
           p.id,
@@ -219,10 +223,14 @@ export function registerAdminApiKeyRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDe
           p.max_concurrency,
           p.spend_limit_atoms,
           p.spend_limit_window,
-          coalesce(u.total_spend_atoms, 0)::text AS total_spend_atoms,
+          GREATEST(
+            coalesce(bl.spent_atoms, 0),
+            coalesce(u.total_spend_atoms, 0),
+            coalesce(b.spent_atoms, 0)
+          )::text AS total_spend_atoms,
           CASE
             WHEN p.spend_limit_window IS NOT NULL THEN coalesce(b.spent_atoms, 0)
-            ELSE coalesce(u.total_spend_atoms, 0)
+            ELSE GREATEST(coalesce(bl.spent_atoms, 0), coalesce(u.total_spend_atoms, 0))
           END::text AS current_spend_atoms,
           CASE p.spend_limit_window
             WHEN 'DAILY' THEN ${dailyKey}::text
@@ -232,6 +240,7 @@ export function registerAdminApiKeyRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDe
           END AS current_spend_window_key,
           p.enabled,
           p.disabled_by_admin,
+          p.disabled_by_platform_admin,
           p.revoked_at,
           p.expires_at,
           p.last_used_at,
@@ -246,6 +255,9 @@ export function registerAdminApiKeyRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDe
             WHEN 'LIFETIME' THEN 'LIFETIME'::text
             ELSE NULL
           END
+        LEFT JOIN public.api_key_spend_buckets bl
+          ON bl.api_key_id = p.id
+          AND bl.window_key = 'LIFETIME'
         LEFT JOIN usage_agg u ON u.api_key_id = p.id
         ORDER BY p.raw_created_at DESC, p.id DESC
       `,
@@ -293,6 +305,7 @@ export function registerAdminApiKeyRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDe
           name: string;
           enabled: boolean;
           disabled_by_admin: boolean;
+          disabled_by_platform_admin: boolean;
           revoked_at: string | null;
           allowed_models: string[] | null;
           allowed_ip_cidrs: string[] | null;
@@ -312,6 +325,7 @@ export function registerAdminApiKeyRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDe
           name,
           enabled,
           disabled_by_admin,
+          disabled_by_platform_admin,
           to_char(revoked_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS revoked_at,
           allowed_models,
           allowed_ip_cidrs,
@@ -347,49 +361,55 @@ export function registerAdminApiKeyRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDe
         );
       }
 
-      const sets: string[] = [];
-      const params: unknown[] = [];
-      const push = (col: string, val: unknown, cast = "") => {
-        params.push(val);
-        sets.push(`${col} = $${params.length}${cast}`);
-      };
+      const update = createSqlUpdateBuilder();
       const normalizedCidrs =
         input.allowed_ip_cidrs !== undefined
           ? normalizeCidrList(input.allowed_ip_cidrs, 128)
           : undefined;
-      if (input.name !== undefined) push("name", input.name);
+      if (input.name !== undefined) update.set("name", input.name);
       if (input.enabled !== undefined) {
-        push("enabled", input.enabled);
-        push("disabled_by_admin", !input.enabled);
+        update
+          .set("enabled", input.enabled)
+          .set("disabled_by_admin", !input.enabled)
+          .set("disabled_by_platform_admin", !input.enabled);
       }
-      if (input.allowed_models !== undefined)
-        push("allowed_models", input.allowed_models, "::text[]");
+      if (input.allowed_models !== undefined) {
+        update.set("allowed_models", input.allowed_models, "::text[]");
+      }
       if (normalizedCidrs !== undefined) {
-        push("allowed_ip_cidrs", normalizedCidrs, "::text[]");
+        update.set("allowed_ip_cidrs", normalizedCidrs, "::text[]");
       }
-      if (input.rpm_limit !== undefined) push("rpm_limit", input.rpm_limit);
+      if (input.rpm_limit !== undefined) update.set("rpm_limit", input.rpm_limit);
       if (input.tpm_limit !== undefined) {
-        push("tpm_limit", input.tpm_limit !== null ? String(input.tpm_limit) : null, "::bigint");
+        update.set(
+          "tpm_limit",
+          input.tpm_limit !== null ? String(input.tpm_limit) : null,
+          "::bigint",
+        );
       }
-      if (input.max_concurrency !== undefined) push("max_concurrency", input.max_concurrency);
+      if (input.max_concurrency !== undefined) {
+        update.set("max_concurrency", input.max_concurrency);
+      }
       if (input.spend_limit_atoms !== undefined) {
-        push("spend_limit_atoms", input.spend_limit_atoms, "::bigint");
+        update.set("spend_limit_atoms", input.spend_limit_atoms, "::bigint");
       }
       if (input.spend_limit_window !== undefined) {
-        push("spend_limit_window", input.spend_limit_window);
+        update.set("spend_limit_window", input.spend_limit_window);
       }
-      if (input.expires_at !== undefined) push("expires_at", input.expires_at, "::timestamptz");
-      if (input.tags !== undefined) push("tags", input.tags, "::text[]");
+      if (input.expires_at !== undefined) {
+        update.set("expires_at", input.expires_at, "::timestamptz");
+      }
+      if (input.tags !== undefined) update.set("tags", input.tags, "::text[]");
 
-      if (sets.length === 0) {
+      if (update.isEmpty()) {
         throw new GatewayError(400, "validation_error", "At least one field must be provided");
       }
 
-      params.push(keyId);
+      const keyIdParam = update.addParam(keyId);
       const [updated] = await tx.unsafe<RawAdminApiKeyRow[]>(
         `UPDATE public.api_keys k
-         SET ${sets.join(", ")}
-         WHERE k.id = $${params.length}::uuid
+         SET ${update.toSetClause()}
+         WHERE k.id = ${keyIdParam}::uuid
          RETURNING
            k.id,
            k.organization_id,
@@ -410,11 +430,12 @@ export function registerAdminApiKeyRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDe
            k.spend_limit_window,
            k.enabled,
            k.disabled_by_admin,
+           k.disabled_by_platform_admin,
            to_char(k.revoked_at AT TIME ZONE 'UTC', '${TS_ISO_FMT}') AS revoked_at,
            to_char(k.expires_at AT TIME ZONE 'UTC', '${TS_ISO_FMT}') AS expires_at,
            to_char(k.last_used_at AT TIME ZONE 'UTC', '${TS_ISO_FMT}') AS last_used_at,
            to_char(k.created_at AT TIME ZONE 'UTC', '${TS_ISO_FMT}') AS created_at`,
-        params,
+        update.params,
       );
 
       const diffEntries: [string, unknown, unknown][] = [];
@@ -422,6 +443,11 @@ export function registerAdminApiKeyRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDe
       if (input.enabled !== undefined) {
         diffEntries.push(["enabled", existing.enabled, input.enabled]);
         diffEntries.push(["disabled_by_admin", existing.disabled_by_admin, !input.enabled]);
+        diffEntries.push([
+          "disabled_by_platform_admin",
+          Boolean(existing.disabled_by_platform_admin),
+          !input.enabled,
+        ]);
       }
       if (input.allowed_models !== undefined) {
         diffEntries.push(["allowed_models", existing.allowed_models, input.allowed_models]);
@@ -513,7 +539,11 @@ export function registerAdminApiKeyRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDe
 
       const [revoked] = await tx<RawAdminApiKeyRow[]>`
         UPDATE public.api_keys k
-        SET enabled = false, disabled_by_admin = true, revoked_at = COALESCE(revoked_at, now())
+        SET
+          enabled = false,
+          disabled_by_admin = true,
+          disabled_by_platform_admin = true,
+          revoked_at = COALESCE(revoked_at, now())
         WHERE k.id = ${keyId}::uuid
         RETURNING
           k.id,
@@ -535,6 +565,7 @@ export function registerAdminApiKeyRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDe
           k.spend_limit_window,
           k.enabled,
           k.disabled_by_admin,
+          k.disabled_by_platform_admin,
           to_char(k.revoked_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS revoked_at,
           to_char(k.expires_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS expires_at,
           to_char(k.last_used_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS last_used_at,

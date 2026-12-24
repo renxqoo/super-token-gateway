@@ -4,24 +4,41 @@ import {
   type ReconcileAsyncTaskRefundResult,
 } from "@gateway/billing";
 import { readBounded } from "@gateway/contracts";
-import type { AsyncTaskStatus, ChannelRoutingPolicy } from "@gateway/db";
+import type { AsyncTaskOperation, AsyncTaskStatus, ChannelRoutingPolicy } from "@gateway/db";
 import {
   buildAsyncTaskStatusUrl,
   classifyAsyncTaskPollResponse,
   resolveChannelProvider,
 } from "@gateway/providers";
-import { createTransport, decryptWithKeyring, type EncryptionKeyring } from "@gateway/runtime";
+import {
+  VertexTokens,
+  createTransport,
+  decryptWithKeyring,
+  signUpstreamRequest,
+  type EncryptionKeyring,
+} from "@gateway/runtime";
 import type { SQL } from "bun";
+import {
+  ISO_US_FMT,
+  maybeCalibrateSucceededTask,
+  parseAsyncRoutingPolicy,
+  type CalibrationCandidateRow,
+} from "./async-tasks-calibration.ts";
 
 export { reconcileAsyncTaskRefund, type ReconcileAsyncTaskRefundResult };
+
+export type AsyncTasksTransport = ReturnType<typeof createTransport>;
 
 export type AsyncTasksJobOptions = {
   readonly quotaGuard: QuotaGuard | null;
   readonly keyring?: EncryptionKeyring | null | undefined;
+  readonly transport?: AsyncTasksTransport | undefined;
+  readonly vertexTokens?: VertexTokens | undefined;
   readonly allowPrivateUpstream?: boolean | undefined;
   readonly privateUpstreamCidrs?: readonly string[] | undefined;
   readonly pollTimeoutMs?: number | undefined;
   readonly pollBatchLimit?: number | undefined;
+  readonly calibrateBatchLimit?: number | undefined;
   readonly refundBatchLimit?: number | undefined;
   readonly nowMs?: (() => number) | undefined;
 };
@@ -29,6 +46,7 @@ export type AsyncTasksJobOptions = {
 export type AsyncTasksJobSummary = {
   readonly tasksPolled: number;
   readonly tasksUpdated: number;
+  readonly tasksCalibrated: number;
   readonly tasksRefunded: number;
   readonly refundedAtomsTotal: bigint;
   readonly tasksReconciled: number;
@@ -36,12 +54,18 @@ export type AsyncTasksJobSummary = {
 
 type ActiveTaskPollRow = {
   id: string;
+  organization_id?: string;
+  charge_id?: string | null;
+  model_public_id?: string;
+  operation?: AsyncTaskOperation;
+  created_at?: string;
   status: AsyncTaskStatus;
   channel_id: string;
   channel_key_id: string;
   upstream_task_id: string;
   provider_preset: string;
   base_url: string;
+  cost_multiplier_bps?: number;
   routing_policy: ChannelRoutingPolicy | string | null;
   encrypted_secret: string;
 };
@@ -52,90 +76,40 @@ type PendingRefundTaskRow = {
 
 const utf8Decoder = new TextDecoder("utf-8", { fatal: true });
 
-function parseRoutingPolicy(raw: ChannelRoutingPolicy | string | null): ChannelRoutingPolicy {
-  if (!raw) return {};
-  if (typeof raw === "string") {
-    try {
-      const parsed: unknown = JSON.parse(raw);
-      return parsed && typeof parsed === "object" && !Array.isArray(parsed)
-        ? (parsed as ChannelRoutingPolicy)
-        : {};
-    } catch {
-      return {};
-    }
-  }
-  return raw;
-}
-
-function buildPollRequest(
-  row: ActiveTaskPollRow,
-  secret: string,
-): {
-  url: URL;
-  headers: Record<string, string>;
-  config: NonNullable<ReturnType<typeof resolveChannelProvider>>["provider"]["config"];
-} | null {
-  const resolved = resolveChannelProvider(row.provider_preset, {
-    base_url: row.base_url,
-    routing_policy: parseRoutingPolicy(row.routing_policy),
-  });
-  if (!resolved) return null;
-  const config = resolved.provider.config;
-  const url = buildAsyncTaskStatusUrl(resolved.baseUrl, config, row.upstream_task_id);
-  if (url.origin !== new URL(resolved.baseUrl).origin) return null;
-  const headers: Record<string, string> = {
-    accept: "application/json",
-    ...config.extra_headers,
-  };
-  const auth = config.auth;
-  switch (auth.scheme) {
-    case "none":
-      return { url, headers, config };
-    case "bearer":
-      if (secret) headers.authorization = `Bearer ${secret}`;
-      return { url, headers, config };
-    case "header":
-      if (secret) headers[auth.header_name] = `${auth.prefix ?? ""}${secret}`;
-      return { url, headers, config };
-    case "query":
-      if (secret) url.searchParams.set(auth.param_name, secret);
-      return { url, headers, config };
-    case "azure_key":
-      if (secret && !secret.startsWith("{")) {
-        headers["api-key"] = secret;
-        if (auth.default_api_version) {
-          url.searchParams.set("api-version", auth.default_api_version);
-        }
-        return { url, headers, config };
-      }
-      return null;
-    default:
-      return null;
-  }
-}
-
 export async function runAsyncTasksJob(
   db: SQL,
   options: AsyncTasksJobOptions,
 ): Promise<AsyncTasksJobSummary> {
   const nowFn = options.nowMs ?? (() => Date.now());
   const pollBatchLimit = Math.max(1, Math.min(200, Math.trunc(options.pollBatchLimit ?? 50)));
+  const calibrateBatchLimit = Math.max(
+    1,
+    Math.min(200, Math.trunc(options.calibrateBatchLimit ?? 50)),
+  );
   const refundBatchLimit = Math.max(1, Math.min(200, Math.trunc(options.refundBatchLimit ?? 100)));
   const pollTimeoutMs = Math.max(500, Math.trunc(options.pollTimeoutMs ?? 10_000));
 
   let tasksPolled = 0;
   let tasksUpdated = 0;
+  let tasksCalibrated = 0;
+  const calibrationCandidates = new Map<string, CalibrationCandidateRow>();
 
   if (options.keyring) {
     const activeRows = await db<ActiveTaskPollRow[]>`
       SELECT
         t.id,
+        t.organization_id,
+        t.charge_id,
+        t.model_public_id,
+        t.operation,
+        to_char(t.created_at AT TIME ZONE 'UTC', ${ISO_US_FMT}) AS created_at,
         t.status,
         t.channel_id,
         t.channel_key_id,
         t.upstream_task_id,
         c.provider_preset,
         c.base_url,
+        c.cost_multiplier_bps,
         c.routing_policy,
         k.encrypted_secret
       FROM public.async_tasks t
@@ -148,7 +122,9 @@ export async function runAsyncTasksJob(
     `;
 
     if (activeRows.length > 0) {
-      const transport = createTransport(16);
+      const ownsTransport = !options.transport;
+      const transport = options.transport ?? createTransport(16);
+      const vertexTokens = options.vertexTokens ?? new VertexTokens();
       try {
         for (const row of activeRows) {
           let secret: string;
@@ -161,9 +137,21 @@ export async function runAsyncTasksJob(
           } catch {
             continue;
           }
-          const target = buildPollRequest(row, secret);
-          if (!target) continue;
-          tasksPolled += 1;
+          const resolved = resolveChannelProvider(row.provider_preset, {
+            base_url: row.base_url,
+            routing_policy: parseAsyncRoutingPolicy(row.routing_policy),
+          });
+          if (!resolved) continue;
+          const config = resolved.provider.config;
+          const url = buildAsyncTaskStatusUrl(resolved.baseUrl, config, row.upstream_task_id);
+          if (url.origin !== new URL(resolved.baseUrl).origin) continue;
+
+          const headers = new Headers({ accept: "application/json" });
+          if (config.extra_headers) {
+            for (const [k, v] of Object.entries(config.extra_headers)) {
+              headers.set(k, v);
+            }
+          }
 
           const controller = new AbortController();
           const timer = setTimeout(
@@ -173,11 +161,22 @@ export async function runAsyncTasksJob(
           timer.unref();
           let rawBody: Record<string, unknown> | null = null;
           try {
+            await signUpstreamRequest({
+              auth: config.auth,
+              secret,
+              method: "GET",
+              url,
+              headers,
+              body: new Uint8Array(0),
+              vertexTokens,
+              signal: controller.signal,
+            });
+            tasksPolled += 1;
             const res = await transport.fetchFast(
-              target.url,
+              url,
               {
                 method: "GET",
-                headers: target.headers,
+                headers: Object.fromEntries(headers.entries()),
                 signal: controller.signal,
                 dispatchDeadline: performance.now() + pollTimeoutMs,
               },
@@ -201,7 +200,7 @@ export async function runAsyncTasksJob(
           }
 
           if (!rawBody) continue;
-          const classification = classifyAsyncTaskPollResponse(rawBody, target.config);
+          const classification = classifyAsyncTaskPollResponse(rawBody, config);
           if (!classification) continue;
 
           const nowIso = new Date(nowFn()).toISOString();
@@ -218,7 +217,24 @@ export async function runAsyncTasksJob(
                 AND status IN ('QUEUED', 'PROCESSING')
               RETURNING id
             `;
-            if (updated.length > 0) tasksUpdated += 1;
+            if (updated.length > 0) {
+              tasksUpdated += 1;
+              if (row.organization_id && row.charge_id && row.model_public_id && row.operation) {
+                calibrationCandidates.set(row.id, {
+                  id: row.id,
+                  organization_id: row.organization_id,
+                  channel_id: row.channel_id,
+                  channel_key_id: row.channel_key_id,
+                  charge_id: row.charge_id,
+                  model_public_id: row.model_public_id,
+                  operation: row.operation,
+                  result_json: rawBody,
+                  created_at: row.created_at ?? nowIso,
+                  cost_multiplier_bps: row.cost_multiplier_bps ?? 10_000,
+                  routing_policy: row.routing_policy,
+                });
+              }
+            }
           } else if (classification.status === "CANCELLED") {
             const updated = await db<{ id: string }[]>`
               UPDATE public.async_tasks
@@ -264,8 +280,58 @@ export async function runAsyncTasksJob(
           }
         }
       } finally {
-        transport.close();
+        if (ownsTransport) transport.close();
       }
+    }
+  }
+
+  const uncalibratedRows = await db<CalibrationCandidateRow[]>`
+    SELECT
+      t.id,
+      t.organization_id,
+      t.channel_id,
+      t.channel_key_id,
+      t.charge_id,
+      t.model_public_id,
+      t.operation,
+      t.result_json,
+      to_char(t.created_at AT TIME ZONE 'UTC', ${ISO_US_FMT}) AS created_at,
+      o.settlement_currency,
+      o.customer_group_id,
+      c.cost_multiplier_bps,
+      c.routing_policy
+    FROM public.async_tasks t
+    JOIN public.organizations o ON o.id = t.organization_id
+    LEFT JOIN public.channels c ON c.id = t.channel_id
+    WHERE t.status = 'SUCCEEDED'
+      AND t.charge_id IS NOT NULL
+      AND t.result_json IS NOT NULL
+      AND NOT (t.result_json ? 'billing_calibration')
+    ORDER BY t.updated_at ASC, t.id ASC
+    LIMIT ${calibrateBatchLimit}
+  `;
+  for (const row of uncalibratedRows) {
+    calibrationCandidates.set(row.id, row);
+  }
+
+  for (const candidate of calibrationCandidates.values()) {
+    try {
+      const calibrated = await maybeCalibrateSucceededTask(
+        db,
+        options.quotaGuard,
+        candidate,
+        nowFn(),
+      );
+      if (calibrated) tasksCalibrated += 1;
+    } catch (error) {
+      console.error(
+        JSON.stringify({
+          service: "worker",
+          event: "async_task_calibration_failed",
+          task_id: candidate.id,
+          error: error instanceof Error ? error.message : String(error),
+        }),
+      );
     }
   }
 
@@ -307,6 +373,7 @@ export async function runAsyncTasksJob(
   return {
     tasksPolled,
     tasksUpdated,
+    tasksCalibrated,
     tasksRefunded,
     refundedAtomsTotal,
     tasksReconciled,

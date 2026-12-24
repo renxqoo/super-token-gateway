@@ -1,6 +1,7 @@
 import {
+  type ActiveFxRateEntry,
   type SettlementCurrency,
-  convertAtomsWithFx,
+  convertAtomsByActiveFx,
   convertPointsToUsdAtoms,
   convertUsdToPointsAtoms,
 } from "@gateway/kernel";
@@ -37,7 +38,7 @@ type CurrencyRow = {
   settlement_enabled: boolean;
 };
 
-type FxRow = {
+type FxRateVersionRow = {
   id: string;
   base_currency: string;
   quote_currency: string;
@@ -46,39 +47,56 @@ type FxRow = {
 };
 
 export const DEFAULT_POINTS_PER_USD = 1_000n;
-const BPS = 10_000n;
+const BASIS_POINTS_DENOMINATOR = 10_000n;
 
-const unquote = (raw: unknown) => (typeof raw === "string" ? raw.trim().replace(/^"|"$/g, "") : "");
-function parsePosBig(raw: unknown, fb: bigint): bigint {
+function unquoteString(raw: unknown): string {
+  return typeof raw === "string" ? raw.trim().replace(/^"|"$/g, "") : "";
+}
+
+function parsePositiveBigInt(raw: unknown, fallback: bigint): bigint {
   if (typeof raw === "number" && Number.isInteger(raw) && raw > 0) return BigInt(raw);
   if (typeof raw === "bigint" && raw > 0n) return raw;
-  const s = unquote(raw);
-  return /^[1-9]\d*$/.test(s) ? BigInt(s) : fb;
+  const text = unquoteString(raw);
+  return /^[1-9]\d*$/.test(text) ? BigInt(text) : fallback;
 }
-function parseBps(raw: unknown, fb: number): number {
-  const s = unquote(raw);
-  const n =
-    typeof raw === "number" && Number.isInteger(raw) ? raw : /^\d+$/.test(s) ? Number(s) : -1;
-  return n >= 0 && n <= 10_000 ? n : fb;
+
+function parseBasisPoints(raw: unknown, fallback: number): number {
+  const text = unquoteString(raw);
+  const parsed =
+    typeof raw === "number" && Number.isInteger(raw) ? raw : /^\d+$/.test(text) ? Number(text) : -1;
+  return parsed >= 0 && parsed <= 10_000 ? parsed : fallback;
+}
+
+function toActiveFxRateEntry(rate: ActiveFxRate): ActiveFxRateEntry {
+  return {
+    base_currency: rate.baseCurrency,
+    quote_currency: rate.quoteCurrency,
+    rate_numerator: rate.rateNumerator.toString(),
+    rate_denominator: rate.rateDenominator.toString(),
+  };
 }
 
 export async function readCommerceSettings(sql: SQL): Promise<CommerceSettings> {
   const rows: { key: string; value: unknown }[] =
     await sql`SELECT key, value FROM public.platform_settings WHERE key IN ('points_per_usd', 'referral_rate_bps')`;
-  const out: CommerceSettings = {
+  const settings: CommerceSettings = {
     pointsPerUsd: DEFAULT_POINTS_PER_USD,
     referralRateBps: 0,
   };
-  for (const r of rows) {
-    let v = r.value;
-    if (typeof v === "string")
+  for (const row of rows) {
+    let parsedValue = row.value;
+    if (typeof parsedValue === "string") {
       try {
-        v = JSON.parse(v);
+        parsedValue = JSON.parse(parsedValue);
       } catch {}
-    if (r.key === "points_per_usd") out.pointsPerUsd = parsePosBig(v, DEFAULT_POINTS_PER_USD);
-    else if (r.key === "referral_rate_bps") out.referralRateBps = parseBps(v, 0);
+    }
+    if (row.key === "points_per_usd") {
+      settings.pointsPerUsd = parsePositiveBigInt(parsedValue, DEFAULT_POINTS_PER_USD);
+    } else if (row.key === "referral_rate_bps") {
+      settings.referralRateBps = parseBasisPoints(parsedValue, 0);
+    }
   }
-  return out;
+  return settings;
 }
 
 export function convertReferralRewardAtoms(
@@ -87,30 +105,31 @@ export function convertReferralRewardAtoms(
   dstCur: SettlementCurrency,
   rateBps: number,
   pointsPerUsd: bigint,
-) {
+): bigint {
   if (baseAtoms <= 0n || rateBps <= 0) return 0n;
-  if (!Number.isInteger(rateBps) || rateBps > 10_000)
+  if (!Number.isInteger(rateBps) || rateBps > 10_000) {
     failPayment("INVALID_REFERRAL_RATE", "Invalid referral_rate_bps");
-  const src = (baseAtoms * BigInt(rateBps)) / BPS;
-  if (src <= 0n || srcCur === dstCur) return src;
+  }
+  const sourceRewardAtoms = (baseAtoms * BigInt(rateBps)) / BASIS_POINTS_DENOMINATOR;
+  if (sourceRewardAtoms <= 0n || srcCur === dstCur) return sourceRewardAtoms;
   return srcCur === "USD"
-    ? convertUsdToPointsAtoms(src, pointsPerUsd, "floor")
-    : convertPointsToUsdAtoms(src, pointsPerUsd, "floor");
+    ? convertUsdToPointsAtoms(sourceRewardAtoms, pointsPerUsd, "floor")
+    : convertPointsToUsdAtoms(sourceRewardAtoms, pointsPerUsd, "floor");
 }
 
 export async function readCurrencyMetadata(
   sql: SQL,
   code: string,
 ): Promise<CurrencyMetadata | null> {
-  const [r]: CurrencyRow[] =
+  const [row]: CurrencyRow[] =
     await sql`SELECT code, decimals, minor_digits, fiat_payment_enabled, settlement_enabled FROM public.currencies WHERE code = ${code}`;
-  if (!r) return null;
+  if (!row) return null;
   return {
-    code: r.code,
-    decimals: Number(r.decimals),
-    minorDigits: Number(r.minor_digits),
-    fiatPaymentEnabled: Boolean(r.fiat_payment_enabled),
-    settlementEnabled: Boolean(r.settlement_enabled),
+    code: row.code,
+    decimals: Number(row.decimals),
+    minorDigits: Number(row.minor_digits),
+    fiatPaymentEnabled: Boolean(row.fiat_payment_enabled),
+    settlementEnabled: Boolean(row.settlement_enabled),
   };
 }
 
@@ -120,25 +139,25 @@ export async function findActiveFxRate(
   quoteCurrency: string,
   atIso?: string,
 ): Promise<ActiveFxRate | null> {
-  const at = atIso ?? new Date().toISOString();
-  const [r]: FxRow[] = await sql`
+  const effectiveAt = atIso ?? new Date().toISOString();
+  const [row]: FxRateVersionRow[] = await sql`
     SELECT id, base_currency, quote_currency, rate_numerator::text, rate_denominator::text
     FROM public.fx_rate_versions
     WHERE base_currency = ${baseCurrency}
       AND quote_currency = ${quoteCurrency}
       AND cancelled_at IS NULL
-      AND effective_from <= ${at}::timestamptz
-      AND (effective_to IS NULL OR effective_to > ${at}::timestamptz)
+      AND effective_from <= ${effectiveAt}::timestamptz
+      AND (effective_to IS NULL OR effective_to > ${effectiveAt}::timestamptz)
     ORDER BY effective_from DESC
     LIMIT 1
   `;
-  if (!r) return null;
+  if (!row) return null;
   return {
-    id: r.id,
-    baseCurrency: r.base_currency,
-    quoteCurrency: r.quote_currency,
-    rateNumerator: BigInt(r.rate_numerator),
-    rateDenominator: BigInt(r.rate_denominator),
+    id: row.id,
+    baseCurrency: row.base_currency,
+    quoteCurrency: row.quote_currency,
+    rateNumerator: BigInt(row.rate_numerator),
+    rateDenominator: BigInt(row.rate_denominator),
   };
 }
 
@@ -151,21 +170,25 @@ export async function fiatCentsToCreditAtomsWithFx(
     atIso?: string;
   },
 ): Promise<FxCreditConversionResult> {
-  if (!Number.isSafeInteger(input.fiatAmountCents) || input.fiatAmountCents <= 0)
+  if (!Number.isSafeInteger(input.fiatAmountCents) || input.fiatAmountCents <= 0) {
     failPayment("INVALID_AMOUNT", "fiatAmountCents must be positive");
+  }
   const [fiatMeta, creditMeta] = await Promise.all([
     readCurrencyMetadata(sql, input.fiatCurrency),
     readCurrencyMetadata(sql, input.creditCurrency),
   ]);
-  if (!fiatMeta || !fiatMeta.fiatPaymentEnabled)
+  if (!fiatMeta || !fiatMeta.fiatPaymentEnabled) {
     failPayment("UNSUPPORTED_FIAT_CURRENCY", `Unsupported fiat: ${input.fiatCurrency}`);
-  if (!creditMeta || !creditMeta.settlementEnabled)
+  }
+  if (!creditMeta || !creditMeta.settlementEnabled) {
     failPayment(
       "UNSUPPORTED_SETTLEMENT_CURRENCY",
       `Unsupported settlement currency: ${input.creditCurrency}`,
     );
-  if (fiatMeta.decimals < fiatMeta.minorDigits)
+  }
+  if (fiatMeta.decimals < fiatMeta.minorDigits) {
     failPayment("INVALID_CURRENCY_CONFIG", `Invalid decimals for ${fiatMeta.code}`, 500);
+  }
   const fiatAtoms =
     BigInt(input.fiatAmountCents) * 10n ** BigInt(fiatMeta.decimals - fiatMeta.minorDigits);
   if (input.fiatCurrency === input.creditCurrency) {
@@ -175,25 +198,38 @@ export async function fiatCentsToCreditAtomsWithFx(
       fxRateSnapshot: null,
     };
   }
-  const fx = await findActiveFxRate(sql, input.fiatCurrency, input.creditCurrency, input.atIso);
-  if (!fx)
+  const fxRate = await findActiveFxRate(sql, input.fiatCurrency, input.creditCurrency, input.atIso);
+  if (!fxRate) {
     failPayment(
       "FX_RATE_UNAVAILABLE",
       `No active FX rate for ${input.fiatCurrency} -> ${input.creditCurrency}`,
       503,
     );
-  const creditAtoms = convertAtomsWithFx({
+  }
+  const creditAtoms = convertAtomsByActiveFx({
     atoms: fiatAtoms,
-    rateNumerator: fx.rateNumerator,
-    rateDenominator: fx.rateDenominator,
-    baseDecimals: fiatMeta.decimals,
-    quoteDecimals: creditMeta.decimals,
+    fromCurrency: input.fiatCurrency,
+    toCurrency: input.creditCurrency,
+    fxRows: [toActiveFxRateEntry(fxRate)],
+    decimalsMap: {
+      [fiatMeta.code]: fiatMeta.decimals,
+      [creditMeta.code]: creditMeta.decimals,
+    },
+    allowInverse: false,
+    pivotCurrency: null,
     rounding: "floor",
   });
+  if (creditAtoms === null) {
+    failPayment(
+      "FX_RATE_UNAVAILABLE",
+      `No active FX rate for ${input.fiatCurrency} -> ${input.creditCurrency}`,
+      503,
+    );
+  }
   return {
     creditAtoms,
-    fxRateVersionId: fx.id,
-    fxRateSnapshot: `${fx.rateNumerator}/${fx.rateDenominator}`,
+    fxRateVersionId: fxRate.id,
+    fxRateSnapshot: `${fxRate.rateNumerator}/${fxRate.rateDenominator}`,
   };
 }
 
@@ -209,52 +245,46 @@ export async function convertReferralRewardAtomsWithFx(
   },
 ): Promise<bigint> {
   if (input.baseAtoms <= 0n || input.rateBps <= 0) return 0n;
-  if (!Number.isInteger(input.rateBps) || input.rateBps > 10_000)
+  if (!Number.isInteger(input.rateBps) || input.rateBps > 10_000) {
     failPayment("INVALID_REFERRAL_RATE", "Invalid referral_rate_bps");
-  const src = (input.baseAtoms * BigInt(input.rateBps)) / BPS;
-  if (src <= 0n || input.srcCur === input.dstCur) return src;
-  const [srcMeta, dstMeta] = await Promise.all([
+  }
+  const sourceRewardAtoms = (input.baseAtoms * BigInt(input.rateBps)) / BASIS_POINTS_DENOMINATOR;
+  if (sourceRewardAtoms <= 0n || input.srcCur === input.dstCur) return sourceRewardAtoms;
+
+  const [sourceMeta, targetMeta] = await Promise.all([
     readCurrencyMetadata(sql, input.srcCur),
     readCurrencyMetadata(sql, input.dstCur),
   ]);
-  if (srcMeta && dstMeta) {
-    const direct = await findActiveFxRate(sql, input.srcCur, input.dstCur, input.atIso);
-    if (direct) {
-      return convertAtomsWithFx({
-        atoms: src,
-        rateNumerator: direct.rateNumerator,
-        rateDenominator: direct.rateDenominator,
-        baseDecimals: srcMeta.decimals,
-        quoteDecimals: dstMeta.decimals,
-        rounding: "floor",
-      });
-    }
-    if (input.srcCur === "POINTS") {
-      const inverse = await findActiveFxRate(sql, input.dstCur, "POINTS", input.atIso);
-      if (inverse) {
-        return convertAtomsWithFx({
-          atoms: src,
-          rateNumerator: inverse.rateDenominator,
-          rateDenominator: inverse.rateNumerator,
-          baseDecimals: srcMeta.decimals,
-          quoteDecimals: dstMeta.decimals,
-          rounding: "floor",
-        });
+  const fxRows: ActiveFxRateEntry[] = [];
+  if (sourceMeta && targetMeta) {
+    const directRate = await findActiveFxRate(sql, input.srcCur, input.dstCur, input.atIso);
+    if (directRate) {
+      fxRows.push(toActiveFxRateEntry(directRate));
+    } else if (input.srcCur === "POINTS") {
+      const inverseRate = await findActiveFxRate(sql, input.dstCur, "POINTS", input.atIso);
+      if (inverseRate) {
+        fxRows.push(toActiveFxRateEntry(inverseRate));
       }
     }
   }
-  if (
-    (input.srcCur === "USD" && input.dstCur === "POINTS") ||
-    (input.srcCur === "POINTS" && input.dstCur === "USD")
-  ) {
-    return convertReferralRewardAtoms(
-      input.baseAtoms,
-      input.srcCur,
-      input.dstCur,
-      input.rateBps,
-      input.pointsPerUsd,
-    );
-  }
+  const decimalsMap =
+    sourceMeta && targetMeta
+      ? { [sourceMeta.code]: sourceMeta.decimals, [targetMeta.code]: targetMeta.decimals }
+      : undefined;
+
+  const convertedAtoms = convertAtomsByActiveFx({
+    atoms: sourceRewardAtoms,
+    fromCurrency: input.srcCur,
+    toCurrency: input.dstCur,
+    fxRows,
+    decimalsMap,
+    allowInverse: input.srcCur === "POINTS",
+    pivotCurrency: null,
+    rounding: "floor",
+    pointsPerUsdFallback: input.pointsPerUsd,
+  });
+  if (convertedAtoms !== null) return convertedAtoms;
+
   failPayment(
     "FX_RATE_UNAVAILABLE",
     `No active FX rate for ${input.srcCur} -> ${input.dstCur}`,

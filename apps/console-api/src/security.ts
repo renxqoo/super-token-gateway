@@ -13,6 +13,65 @@ import { errorJson, TS_ISO_FMT } from "./http.ts";
 const SAFE_HTTP_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
 export const PAYMENT_WEBHOOK_CSRF_EXEMPT_RE =
   /^\/api\/v1\/webhooks\/payments\/(stripe|alipay|wechat|epay)$/;
+export const PUBLIC_CLIENT_ROUTES: ReadonlySet<string> = new Set<string>([
+  "POST /api/v1/auth/register",
+  "POST /api/v1/auth/login",
+  "POST /api/v1/auth/password-reset/request",
+  "POST /api/v1/auth/password-reset/confirm",
+  "POST /api/v1/auth/verify-email/confirm",
+  "GET /api/v1/auth/oauth/providers",
+  "GET /api/v1/auth/oauth/:provider/start",
+  "GET /api/v1/auth/oauth/:provider/callback",
+  "GET /api/v1/currencies",
+  "GET /api/v1/invitations/preview",
+  "GET /api/v1/models",
+  "GET /api/v1/models/:publicId{.+}/endpoints",
+  "GET /api/v1/payments/providers",
+  "GET /api/v1/plans",
+  "GET /api/v1/webhooks/payments/epay",
+  "POST /api/v1/webhooks/payments/:provider",
+]);
+
+function compileRouteTemplate(template: string): RegExp {
+  let pattern = "^";
+  let cursor = 0;
+  for (const match of template.matchAll(/:([A-Za-z0-9_]+)(?:\{([^}]+)\})?/g)) {
+    const index = match.index ?? 0;
+    if (index > cursor) {
+      pattern += template.slice(cursor, index).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    }
+    const custom = match[2];
+    pattern += custom ? `(?:${custom})` : "[^/]+";
+    cursor = index + match[0].length;
+  }
+  if (cursor < template.length) {
+    pattern += template.slice(cursor).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  }
+  return new RegExp(`${pattern}$`);
+}
+
+const PUBLIC_CLIENT_EXACT_ROUTES = new Set<string>();
+const PUBLIC_CLIENT_PATTERN_ROUTES: { readonly method: string; readonly pattern: RegExp }[] = [];
+for (const route of PUBLIC_CLIENT_ROUTES) {
+  const spaceIdx = route.indexOf(" ");
+  const method = route.slice(0, spaceIdx).toUpperCase();
+  const pathTemplate = route.slice(spaceIdx + 1);
+  if (pathTemplate.includes(":")) {
+    PUBLIC_CLIENT_PATTERN_ROUTES.push({ method, pattern: compileRouteTemplate(pathTemplate) });
+  } else {
+    PUBLIC_CLIENT_EXACT_ROUTES.add(`${method} ${pathTemplate}`);
+  }
+}
+
+export function isPublicClientRoute(method: string, path: string): boolean {
+  const upper = method.toUpperCase();
+  if (PUBLIC_CLIENT_EXACT_ROUTES.has(`${upper} ${path}`)) return true;
+  for (const entry of PUBLIC_CLIENT_PATTERN_ROUTES) {
+    if (entry.method === upper && entry.pattern.test(path)) return true;
+  }
+  return false;
+}
+
 export const PUBLIC_ADMIN_ROUTES: ReadonlySet<string> = new Set<string>([
   "POST /admin/v1/auth/login",
   "GET /admin/v1/quickstart/status",

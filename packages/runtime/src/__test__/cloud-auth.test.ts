@@ -1,4 +1,5 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
+import * as nodeCrypto from "node:crypto";
 import { generateKeyPairSync, verify } from "node:crypto";
 import {
   VertexTokens,
@@ -219,4 +220,82 @@ test("AWS signing binds the GET method of an empty-body task status query", () =
   expect(headers.get("authorization")).toContain(
     "Signature=e86f126a1fe92c17b3a1353954be4d6ffdacc8b8cdcc5e7f6fab9516bffe3ca0",
   );
+});
+
+test("symptom: VertexTokens.get re-parses RSA private key and credential JSON on cache hit and token refresh", async () => {
+  const pair = generateKeyPairSync("rsa", { modulusLength: 2048 });
+  const secret = JSON.stringify({
+    type: "service_account",
+    client_email: "hotpath@example.invalid",
+    private_key: pair.privateKey.export({ format: "pem", type: "pkcs8" }).toString(),
+  });
+  let now = Date.UTC(2026, 5, 1, 0, 0, 0);
+  let exchangeCount = 0;
+  const tokens = new VertexTokens(
+    async () => {
+      exchangeCount += 1;
+      return Response.json({
+        access_token: `tok-${exchangeCount}`,
+        token_type: "Bearer",
+        expires_in: 3600,
+      });
+    },
+    () => now,
+  );
+
+  const createKeySpy = spyOn(nodeCrypto, "createPrivateKey");
+  const jsonParseSpy = spyOn(JSON, "parse");
+  try {
+    const first = await tokens.get(secret, new AbortController().signal);
+    expect(first).toBe("tok-1");
+    expect(exchangeCount).toBe(1);
+    expect(createKeySpy).toHaveBeenCalledTimes(1);
+    const parseCountAfterCold = jsonParseSpy.mock.calls.length;
+
+    for (let i = 0; i < 5; i++) {
+      now += 1_000;
+      const hit = await tokens.get(secret, new AbortController().signal);
+      expect(hit).toBe("tok-1");
+    }
+    expect(exchangeCount).toBe(1);
+    expect(createKeySpy).toHaveBeenCalledTimes(1);
+    expect(jsonParseSpy.mock.calls.length).toBe(parseCountAfterCold);
+
+    now += 3_540_000;
+    const refreshed = await tokens.get(secret, new AbortController().signal);
+    expect(refreshed).toBe("tok-2");
+    expect(exchangeCount).toBe(2);
+    expect(createKeySpy).toHaveBeenCalledTimes(1);
+  } finally {
+    createKeySpy.mockRestore();
+    jsonParseSpy.mockRestore();
+  }
+});
+
+test("symptom: VertexTokens.get re-parses short-lived access_token JSON on every call or returns expired cached token", async () => {
+  const baseMs = Date.UTC(2026, 5, 1, 0, 0, 0);
+  let now = baseMs;
+  const secret = JSON.stringify({
+    access_token: "short-lived-tok",
+    expires_at: new Date(baseMs + 60_000).toISOString(),
+  });
+  const tokens = new VertexTokens(undefined, () => now);
+  const jsonParseSpy = spyOn(JSON, "parse");
+  try {
+    expect(await tokens.get(secret, new AbortController().signal)).toBe("short-lived-tok");
+    expect(jsonParseSpy).toHaveBeenCalledTimes(1);
+
+    now = baseMs + 30_000;
+    expect(await tokens.get(secret, new AbortController().signal)).toBe("short-lived-tok");
+    expect(await tokens.get(secret, new AbortController().signal)).toBe("short-lived-tok");
+    expect(jsonParseSpy).toHaveBeenCalledTimes(1);
+
+    now = baseMs + 59_000;
+    await expect(tokens.get(secret, new AbortController().signal)).rejects.toMatchObject({
+      status: 422,
+      code: "invalid_cloud_credentials",
+    });
+  } finally {
+    jsonParseSpy.mockRestore();
+  }
 });

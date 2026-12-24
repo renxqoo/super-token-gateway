@@ -16,8 +16,10 @@ import {
   resolveChannelProvider,
 } from "@gateway/providers";
 import { decryptWithKeyring } from "@gateway/runtime";
+import type { SQL } from "bun";
 import type { Hono } from "hono";
 import type { GatewayHonoEnv } from "./app.ts";
+import { isRestrictedMemberKey, type AuthenticatedApiKey } from "./auth.ts";
 import { formatPublicAsyncTask, normalizeAsyncTaskRecord } from "./async-tasks-store.ts";
 import { createKeySigner } from "./inference/ai.ts";
 import type { GatewayDeps } from "./inference/types.ts";
@@ -115,6 +117,68 @@ async function resolveTaskUpstreamContext(
   }
 }
 
+async function loadAsyncTaskById(db: SQL, taskId: string): Promise<AsyncTaskRecord | null> {
+  const [row] = await db<RawAsyncTaskRow[]>`
+    SELECT
+      id, request_id, charge_id, organization_id, api_key_id,
+      channel_id, channel_key_id, model_public_id, operation,
+      upstream_task_id, status, user_cancelled, upstream_billed,
+      failure_category, refund_eligibility, refund_tx_id, result_json,
+      to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS created_at,
+      to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS updated_at,
+      to_char(completed_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS completed_at
+    FROM public.async_tasks
+    WHERE id = ${taskId}::uuid
+    LIMIT 1
+  `;
+  return row ? normalizeAsyncTaskRecord(row) : null;
+}
+
+async function findVideoTaskForKey(
+  db: SQL,
+  taskUuid: string,
+  apiKey: AuthenticatedApiKey,
+): Promise<AsyncTaskRecord | null> {
+  const rows = isRestrictedMemberKey(apiKey)
+    ? await db<RawAsyncTaskRow[]>`
+        SELECT
+          id, request_id, charge_id, organization_id, api_key_id,
+          channel_id, channel_key_id, model_public_id, operation,
+          upstream_task_id, status, user_cancelled, upstream_billed,
+          failure_category, refund_eligibility, refund_tx_id, result_json,
+          to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS created_at,
+          to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS updated_at,
+          to_char(completed_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS completed_at
+        FROM public.async_tasks
+        WHERE id = ${taskUuid}::uuid
+          AND organization_id = ${apiKey.organizationId}::uuid
+          AND operation = 'videos'
+          AND api_key_id IN (
+            SELECT id
+            FROM public.api_keys
+            WHERE organization_id = ${apiKey.organizationId}::uuid
+              AND member_user_id = ${apiKey.memberUserId}::uuid
+          )
+        LIMIT 1
+      `
+    : await db<RawAsyncTaskRow[]>`
+        SELECT
+          id, request_id, charge_id, organization_id, api_key_id,
+          channel_id, channel_key_id, model_public_id, operation,
+          upstream_task_id, status, user_cancelled, upstream_billed,
+          failure_category, refund_eligibility, refund_tx_id, result_json,
+          to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS created_at,
+          to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS updated_at,
+          to_char(completed_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS completed_at
+        FROM public.async_tasks
+        WHERE id = ${taskUuid}::uuid
+          AND organization_id = ${apiKey.organizationId}::uuid
+          AND operation = 'videos'
+        LIMIT 1
+      `;
+  return rows[0] ? normalizeAsyncTaskRecord(rows[0]) : null;
+}
+
 async function maybeCalibrateSucceededAsyncTask(
   deps: GatewayDeps,
   task: AsyncTaskRecord,
@@ -132,6 +196,16 @@ async function maybeCalibrateSucceededAsyncTask(
   `;
   if (!orgRow) return;
   const snapshot = deps.snapshotStore.get();
+  const parsedCreatedAtMs = Date.parse(task.created_at);
+  const ratedAtMs = Number.isFinite(parsedCreatedAtMs) ? parsedCreatedAtMs : deps.nowMs();
+  const ratedAtIso = Number.isFinite(parsedCreatedAtMs) ? task.created_at : nowIso;
+  const channel = task.channel_id ? snapshot.channelsById.get(task.channel_id) : undefined;
+  const region =
+    typeof channel?.routingPolicy.region === "string" && channel.routingPolicy.region.length > 0
+      ? channel.routingPolicy.region
+      : undefined;
+  const executionMode = task.operation === "batches" ? "BATCH" : "SYNC";
+  const upstreamAccountId = task.channel_key_id ?? undefined;
   const attrs: Record<string, AttrValue> = {};
   for (const key of ["resolution", "size", "quality", "mode", "aspect_ratio", "has_audio"]) {
     const val = rawBody[key];
@@ -144,11 +218,14 @@ async function maybeCalibrateSucceededAsyncTask(
     modelPublicId: task.model_public_id,
     operation: task.operation,
     currency: orgRow.settlement_currency,
-    ratedAtIso: nowIso,
-    ratedAtMs: deps.nowMs(),
+    ratedAtIso,
+    ratedAtMs,
     organizationId: task.organization_id,
     customerGroupId: orgRow.customer_group_id,
+    executionMode,
     ...(task.channel_id ? { channelId: task.channel_id } : {}),
+    ...(region ? { region } : {}),
+    ...(upstreamAccountId ? { upstreamAccountId } : {}),
     ...(Object.keys(attrs).length > 0 ? { attrs } : {}),
   });
   if (!customerSnap?.card.formula?.raw.async_calibrate) return;
@@ -196,19 +273,21 @@ async function maybeCalibrateSucceededAsyncTask(
     plan: snapshot.pricingPlan,
     modelPublicId: task.model_public_id,
     operation: task.operation,
-    ratedAtIso: nowIso,
-    ratedAtMs: deps.nowMs(),
+    ratedAtIso,
+    ratedAtMs,
+    executionMode,
     ...(task.channel_id ? { channelId: task.channel_id } : {}),
+    ...(region ? { region } : {}),
+    ...(upstreamAccountId ? { upstreamAccountId } : {}),
     ...(Object.keys(attrs).length > 0 ? { attrs } : {}),
   });
   if (supplierSnap) {
-    const ch = task.channel_id ? snapshot.channelsById.get(task.channel_id) : undefined;
     const supEval = evaluateSupplierCost({
       plan: snapshot.pricingPlan,
       supplierSnapshot: supplierSnap,
       usage,
-      costMultiplierBps: ch?.costMultiplierBps ?? 10_000,
-      ratedAtMs: deps.nowMs(),
+      costMultiplierBps: channel?.costMultiplierBps ?? 10_000,
+      ratedAtMs,
       currencyDecimals: snapshot.currencyDecimals,
       evalExtras,
     });
@@ -321,20 +400,8 @@ async function pollTaskFromUpstream(
         },
       );
     }
-    const [refreshed] = await deps.db<RawAsyncTaskRow[]>`
-      SELECT
-        id, request_id, charge_id, organization_id, api_key_id,
-        channel_id, channel_key_id, model_public_id, operation,
-        upstream_task_id, status, user_cancelled, upstream_billed,
-        failure_category, refund_eligibility, refund_tx_id, result_json,
-        to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS created_at,
-        to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS updated_at,
-        to_char(completed_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS completed_at
-      FROM public.async_tasks
-      WHERE id = ${succeededTask.id}::uuid
-      LIMIT 1
-    `;
-    return refreshed ? normalizeAsyncTaskRecord(refreshed) : succeededTask;
+    const refreshed = await loadAsyncTaskById(deps.db, succeededTask.id);
+    return refreshed ?? succeededTask;
   }
 
   if (classification.status === "CANCELLED") {
@@ -486,36 +553,80 @@ export function registerAsyncTaskRoutes(app: Hono<GatewayHonoEnv>, deps: Gateway
       const allowedModelsArr =
         apiKey.allowedModels !== null ? db.array([...apiKey.allowedModels], "TEXT") : null;
 
-      const [rows, countRows] = await Promise.all([
-        db<RawAsyncTaskRow[]>`
-          SELECT
-            id, request_id, charge_id, organization_id, api_key_id,
-            channel_id, channel_key_id, model_public_id, operation,
-            upstream_task_id, status, user_cancelled, upstream_billed,
-            failure_category, refund_eligibility, refund_tx_id, result_json,
-            to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS created_at,
-            to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS updated_at,
-            to_char(completed_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS completed_at
-          FROM public.async_tasks
-          WHERE organization_id = ${apiKey.organizationId}::uuid
-            AND operation = 'videos'
-            AND (${statusFilter}::text IS NULL OR status = ${statusFilter})
-            AND (${modelFilter}::text IS NULL OR model_public_id = ${modelFilter})
-            AND (${allowedModelsArr}::text[] IS NULL OR model_public_id = ANY(${allowedModelsArr}::text[]))
-          ORDER BY created_at DESC, id DESC
-          LIMIT ${limit}
-          OFFSET ${offset}
-        `,
-        db<{ total: string }[]>`
-          SELECT count(*)::text AS total
-          FROM public.async_tasks
-          WHERE organization_id = ${apiKey.organizationId}::uuid
-            AND operation = 'videos'
-            AND (${statusFilter}::text IS NULL OR status = ${statusFilter})
-            AND (${modelFilter}::text IS NULL OR model_public_id = ${modelFilter})
-            AND (${allowedModelsArr}::text[] IS NULL OR model_public_id = ANY(${allowedModelsArr}::text[]))
-        `,
-      ]);
+      const restrictedMember = isRestrictedMemberKey(apiKey);
+      const [rows, countRows] = restrictedMember
+        ? await Promise.all([
+            db<RawAsyncTaskRow[]>`
+              SELECT
+                id, request_id, charge_id, organization_id, api_key_id,
+                channel_id, channel_key_id, model_public_id, operation,
+                upstream_task_id, status, user_cancelled, upstream_billed,
+                failure_category, refund_eligibility, refund_tx_id, result_json,
+                to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS created_at,
+                to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS updated_at,
+                to_char(completed_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS completed_at
+              FROM public.async_tasks
+              WHERE organization_id = ${apiKey.organizationId}::uuid
+                AND operation = 'videos'
+                AND api_key_id IN (
+                  SELECT id
+                  FROM public.api_keys
+                  WHERE organization_id = ${apiKey.organizationId}::uuid
+                    AND member_user_id = ${apiKey.memberUserId}::uuid
+                )
+                AND (${statusFilter}::text IS NULL OR status = ${statusFilter})
+                AND (${modelFilter}::text IS NULL OR model_public_id = ${modelFilter})
+                AND (${allowedModelsArr}::text[] IS NULL OR model_public_id = ANY(${allowedModelsArr}::text[]))
+              ORDER BY created_at DESC, id DESC
+              LIMIT ${limit}
+              OFFSET ${offset}
+            `,
+            db<{ total: string }[]>`
+              SELECT count(*)::text AS total
+              FROM public.async_tasks
+              WHERE organization_id = ${apiKey.organizationId}::uuid
+                AND operation = 'videos'
+                AND api_key_id IN (
+                  SELECT id
+                  FROM public.api_keys
+                  WHERE organization_id = ${apiKey.organizationId}::uuid
+                    AND member_user_id = ${apiKey.memberUserId}::uuid
+                )
+                AND (${statusFilter}::text IS NULL OR status = ${statusFilter})
+                AND (${modelFilter}::text IS NULL OR model_public_id = ${modelFilter})
+                AND (${allowedModelsArr}::text[] IS NULL OR model_public_id = ANY(${allowedModelsArr}::text[]))
+            `,
+          ])
+        : await Promise.all([
+            db<RawAsyncTaskRow[]>`
+              SELECT
+                id, request_id, charge_id, organization_id, api_key_id,
+                channel_id, channel_key_id, model_public_id, operation,
+                upstream_task_id, status, user_cancelled, upstream_billed,
+                failure_category, refund_eligibility, refund_tx_id, result_json,
+                to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS created_at,
+                to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS updated_at,
+                to_char(completed_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS completed_at
+              FROM public.async_tasks
+              WHERE organization_id = ${apiKey.organizationId}::uuid
+                AND operation = 'videos'
+                AND (${statusFilter}::text IS NULL OR status = ${statusFilter})
+                AND (${modelFilter}::text IS NULL OR model_public_id = ${modelFilter})
+                AND (${allowedModelsArr}::text[] IS NULL OR model_public_id = ANY(${allowedModelsArr}::text[]))
+              ORDER BY created_at DESC, id DESC
+              LIMIT ${limit}
+              OFFSET ${offset}
+            `,
+            db<{ total: string }[]>`
+              SELECT count(*)::text AS total
+              FROM public.async_tasks
+              WHERE organization_id = ${apiKey.organizationId}::uuid
+                AND operation = 'videos'
+                AND (${statusFilter}::text IS NULL OR status = ${statusFilter})
+                AND (${modelFilter}::text IS NULL OR model_public_id = ${modelFilter})
+                AND (${allowedModelsArr}::text[] IS NULL OR model_public_id = ANY(${allowedModelsArr}::text[]))
+            `,
+          ]);
 
       return c.json({
         object: "list",
@@ -540,24 +651,10 @@ export function registerAsyncTaskRoutes(app: Hono<GatewayHonoEnv>, deps: Gateway
       if (!taskUuid) {
         throw new GatewayError(404, "not_found", "Async task not found");
       }
-      const [row] = await db<RawAsyncTaskRow[]>`
-        SELECT
-          id, request_id, charge_id, organization_id, api_key_id,
-          channel_id, channel_key_id, model_public_id, operation,
-          upstream_task_id, status, user_cancelled, upstream_billed,
-          failure_category, refund_eligibility, refund_tx_id, result_json,
-          to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS created_at,
-          to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS updated_at,
-          to_char(completed_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS completed_at
-        FROM public.async_tasks
-        WHERE id = ${taskUuid}::uuid
-          AND organization_id = ${apiKey.organizationId}::uuid
-        LIMIT 1
-      `;
-      if (!row) {
+      const task = await findVideoTaskForKey(db, taskUuid, apiKey);
+      if (!task) {
         throw new GatewayError(404, "not_found", "Async task not found");
       }
-      const task = normalizeAsyncTaskRecord(row);
       if (apiKey.allowedModels !== null && !apiKey.allowedModels.includes(task.model_public_id)) {
         throw new GatewayError(404, "not_found", "Async task not found");
       }
@@ -590,22 +687,8 @@ export function registerAsyncTaskRoutes(app: Hono<GatewayHonoEnv>, deps: Gateway
             );
           },
         );
-        const [refreshed] = await db<RawAsyncTaskRow[]>`
-          SELECT
-            id, request_id, charge_id, organization_id, api_key_id,
-            channel_id, channel_key_id, model_public_id, operation,
-            upstream_task_id, status, user_cancelled, upstream_billed,
-            failure_category, refund_eligibility, refund_tx_id, result_json,
-            to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS created_at,
-            to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS updated_at,
-            to_char(completed_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS completed_at
-          FROM public.async_tasks
-          WHERE id = ${task.id}::uuid
-          LIMIT 1
-        `;
-        return c.json(
-          formatPublicAsyncTask(refreshed ? normalizeAsyncTaskRecord(refreshed) : task),
-        );
+        const refreshed = await loadAsyncTaskById(db, task.id);
+        return c.json(formatPublicAsyncTask(refreshed ?? task));
       }
       return c.json(formatPublicAsyncTask(task));
     } catch (error) {
@@ -626,24 +709,10 @@ export function registerAsyncTaskRoutes(app: Hono<GatewayHonoEnv>, deps: Gateway
       if (!taskUuid) {
         throw new GatewayError(404, "not_found", "Async task not found");
       }
-      const [row] = await db<RawAsyncTaskRow[]>`
-        SELECT
-          id, request_id, charge_id, organization_id, api_key_id,
-          channel_id, channel_key_id, model_public_id, operation,
-          upstream_task_id, status, user_cancelled, upstream_billed,
-          failure_category, refund_eligibility, refund_tx_id, result_json,
-          to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS created_at,
-          to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS updated_at,
-          to_char(completed_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS completed_at
-        FROM public.async_tasks
-        WHERE id = ${taskUuid}::uuid
-          AND organization_id = ${apiKey.organizationId}::uuid
-        LIMIT 1
-      `;
-      if (!row) {
+      const existing = await findVideoTaskForKey(db, taskUuid, apiKey);
+      if (!existing) {
         throw new GatewayError(404, "not_found", "Async task not found");
       }
-      const existing = normalizeAsyncTaskRecord(row);
       if (
         apiKey.allowedModels !== null &&
         !apiKey.allowedModels.includes(existing.model_public_id)
@@ -664,6 +733,7 @@ export function registerAsyncTaskRoutes(app: Hono<GatewayHonoEnv>, deps: Gateway
             updated_at = now()
           WHERE id = ${existing.id}::uuid
             AND organization_id = ${apiKey.organizationId}::uuid
+            AND operation = 'videos'
             AND status IN ('QUEUED', 'PROCESSING')
           RETURNING
             id, request_id, charge_id, organization_id, api_key_id,
@@ -679,21 +749,8 @@ export function registerAsyncTaskRoutes(app: Hono<GatewayHonoEnv>, deps: Gateway
           await sendBestEffortUpstreamCancel(deps, cancelledTask, c.req.raw.signal);
           return c.json(formatPublicAsyncTask(cancelledTask));
         }
-        const [latest] = await db<RawAsyncTaskRow[]>`
-          SELECT
-            id, request_id, charge_id, organization_id, api_key_id,
-            channel_id, channel_key_id, model_public_id, operation,
-            upstream_task_id, status, user_cancelled, upstream_billed,
-            failure_category, refund_eligibility, refund_tx_id, result_json,
-            to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS created_at,
-            to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS updated_at,
-            to_char(completed_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS completed_at
-          FROM public.async_tasks
-          WHERE id = ${existing.id}::uuid
-            AND organization_id = ${apiKey.organizationId}::uuid
-          LIMIT 1
-        `;
-        return c.json(formatPublicAsyncTask(latest ? normalizeAsyncTaskRecord(latest) : existing));
+        const latest = await loadAsyncTaskById(db, existing.id);
+        return c.json(formatPublicAsyncTask(latest ?? existing));
       }
 
       return c.json(formatPublicAsyncTask(existing));

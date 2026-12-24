@@ -17,6 +17,7 @@ import {
   parseQuery,
   requireUuid,
   TS_ISO_FMT,
+  TS_ISO_US_FMT,
   utcDateRangeToBounds,
 } from "../http.ts";
 import { createSessionMiddleware } from "../security.ts";
@@ -62,6 +63,7 @@ type RawWalletTxRow = Omit<
   grant_breakdown: WalletTransactionView["grant_breakdown"] | string;
   batch_count: number | null;
   batch_request_ids: string[] | null;
+  cursor_ts?: string | undefined;
 };
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -247,7 +249,8 @@ export function registerClientBillingRoutes(app: Hono<ConsoleEnv>, deps: Console
         batch_count,
         batch_request_ids,
         balance_version::text,
-        to_char(created_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS created_at
+        to_char(created_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS created_at,
+        to_char(created_at AT TIME ZONE 'UTC', ${TS_ISO_US_FMT}) AS cursor_ts
       FROM public.wallet_transactions
       WHERE organization_id = ${orgId}::uuid
         AND (${query.kind ?? null}::text IS NULL OR kind = ${query.kind ?? null}::text)
@@ -260,64 +263,123 @@ export function registerClientBillingRoutes(app: Hono<ConsoleEnv>, deps: Console
     `;
 
     const hasMore = rows.length > query.limit;
-    const rawItems = rows.slice(0, query.limit).map((row) => ({
-      ...row,
-      grant_breakdown: parseJsonField(row.grant_breakdown, []),
-      batch_count: Math.max(1, Number(row.batch_count ?? 1)),
-      batch_request_ids: Array.isArray(row.batch_request_ids)
-        ? row.batch_request_ids.map(String)
-        : [],
-    }));
+    const slicedRows = rows.slice(0, query.limit);
+    const rawItems = slicedRows.map((row) => {
+      const rest = { ...row };
+      delete rest.cursor_ts;
+      return {
+        ...rest,
+        grant_breakdown: parseJsonField(row.grant_breakdown, []),
+        batch_count: Math.max(1, Number(row.batch_count ?? 1)),
+        batch_request_ids: Array.isArray(row.batch_request_ids)
+          ? row.batch_request_ids.map(String)
+          : [],
+      };
+    });
 
-    const items: WalletTransactionView[] = await Promise.all(
-      rawItems.map(async (item) => {
-        if (item.kind !== "USAGE_BATCH" || item.batch_request_ids.length > 0) {
-          return item;
+    const legacyWindowsByStart = new Map<
+      string,
+      { readonly startIso: string; readonly endIso: string }
+    >();
+    for (const item of rawItems) {
+      if (item.kind !== "USAGE_BATCH" || item.batch_request_ids.length > 0) continue;
+      const win = parseUsageBatchWindow(item.idempotency_key);
+      if (win && !legacyWindowsByStart.has(win.startIso)) {
+        legacyWindowsByStart.set(win.startIso, win);
+      }
+    }
+
+    const legacyByStart = new Map<
+      string,
+      { readonly totalCount: number; readonly requestIds: string[] }
+    >();
+    if (legacyWindowsByStart.size > 0) {
+      const windows = [...legacyWindowsByStart.values()];
+      const startIsos = windows.map((w) => w.startIso);
+      const endIsos = windows.map((w) => w.endIso);
+      let minStartMs = Date.parse(startIsos[0]!);
+      let maxEndMs = Date.parse(endIsos[0]!);
+      let minStartIso = startIsos[0]!;
+      let maxEndIso = endIsos[0]!;
+      for (let i = 1; i < windows.length; i++) {
+        const sMs = Date.parse(startIsos[i]!);
+        const eMs = Date.parse(endIsos[i]!);
+        if (sMs < minStartMs) {
+          minStartMs = sMs;
+          minStartIso = startIsos[i]!;
         }
-        const win = parseUsageBatchWindow(item.idempotency_key);
-        if (!win) return item;
-        const [legacy] = await deps.db<{ total_count: number; request_ids: string[] | null }[]>`
-          WITH matched AS (
-            SELECT request_id, created_at, id
-            FROM public.usage_charges
-            WHERE organization_id = ${orgId}::uuid
-              AND status = 'SETTLED'
-              AND created_at >= ${win.startIso}::timestamptz
-              AND created_at < ${win.endIso}::timestamptz
-          )
+        if (eMs > maxEndMs) {
+          maxEndMs = eMs;
+          maxEndIso = endIsos[i]!;
+        }
+      }
+      const legacyRows = await deps.db<
+        { window_start: string; total_count: number; request_ids: string[] | null }[]
+      >`
+        WITH matched AS (
           SELECT
-            (SELECT count(*)::int FROM matched) AS total_count,
-            coalesce(
-              (
-                SELECT array_agg(request_id::text ORDER BY created_at DESC, id DESC)
-                FROM (
-                  SELECT request_id, created_at, id
-                  FROM matched
-                  ORDER BY created_at DESC, id DESC
-                  LIMIT 50
-                ) top50
-              ),
-              '{}'::text[]
-            ) AS request_ids
-        `;
-        const totalCount = Number(legacy?.total_count ?? 0);
-        const requestIds = Array.isArray(legacy?.request_ids) ? legacy.request_ids.map(String) : [];
+            w.start_iso AS window_start,
+            uc.request_id,
+            uc.created_at,
+            uc.id,
+            row_number() OVER (
+              PARTITION BY w.start_iso
+              ORDER BY uc.created_at DESC, uc.id DESC
+            ) AS rn
+          FROM unnest(
+            ${deps.db.array(startIsos, "TEXT")},
+            ${deps.db.array(endIsos, "TEXT")}
+          ) AS w(start_iso, end_iso)
+          JOIN public.usage_charges uc
+            ON uc.organization_id = ${orgId}::uuid
+            AND uc.status = 'SETTLED'
+            AND uc.created_at >= w.start_iso::timestamptz
+            AND uc.created_at < w.end_iso::timestamptz
+          WHERE uc.created_at >= ${minStartIso}::timestamptz
+            AND uc.created_at < ${maxEndIso}::timestamptz
+        )
+        SELECT
+          window_start,
+          count(*)::int AS total_count,
+          coalesce(
+            array_agg(request_id::text ORDER BY created_at DESC, id DESC) FILTER (WHERE rn <= 50),
+            '{}'::text[]
+          ) AS request_ids
+        FROM matched
+        GROUP BY window_start
+      `;
+      for (const row of legacyRows) {
+        const totalCount = Number(row.total_count ?? 0);
         if (totalCount > 0) {
-          return {
-            ...item,
-            batch_count: totalCount,
-            batch_request_ids: requestIds,
-          };
+          legacyByStart.set(row.window_start, {
+            totalCount,
+            requestIds: Array.isArray(row.request_ids) ? row.request_ids.map(String) : [],
+          });
         }
-        return item;
-      }),
-    );
+      }
+    }
 
-    const last = items.at(-1);
+    const items: WalletTransactionView[] = rawItems.map((item) => {
+      if (item.kind !== "USAGE_BATCH" || item.batch_request_ids.length > 0) {
+        return item;
+      }
+      const win = parseUsageBatchWindow(item.idempotency_key);
+      const legacy = win ? legacyByStart.get(win.startIso) : undefined;
+      if (!legacy) return item;
+      return {
+        ...item,
+        batch_count: legacy.totalCount,
+        batch_request_ids: legacy.requestIds,
+      };
+    });
+
+    const lastRaw = slicedRows.at(-1);
     return c.json({
       items,
       next_cursor:
-        hasMore && last ? { before_created_at: last.created_at, before_id: last.id } : null,
+        hasMore && lastRaw
+          ? { before_created_at: lastRaw.cursor_ts ?? lastRaw.created_at, before_id: lastRaw.id }
+          : null,
     });
   });
 
@@ -394,11 +456,12 @@ export function registerClientBillingRoutes(app: Hono<ConsoleEnv>, deps: Console
       throw new GatewayError(400, "invalid_date_range", "Usage query range cannot exceed 93 days");
     }
 
-    const rows = await deps.db<CustomerUsageChargeView[]>`
+    const rows = await deps.db<(CustomerUsageChargeView & { cursor_ts?: string | undefined })[]>`
       SELECT
         id,
         request_id,
         to_char(created_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS created_at,
+        to_char(created_at AT TIME ZONE 'UTC', ${TS_ISO_US_FMT}) AS cursor_ts,
         organization_id,
         api_key_id,
         model_id,
@@ -438,12 +501,19 @@ export function registerClientBillingRoutes(app: Hono<ConsoleEnv>, deps: Console
     `;
 
     const hasMore = rows.length > query.limit;
-    const items = rows.slice(0, query.limit);
-    const last = items.at(-1);
+    const sliced = rows.slice(0, query.limit);
+    const items: CustomerUsageChargeView[] = sliced.map((row) => {
+      const rest = { ...row };
+      delete rest.cursor_ts;
+      return rest;
+    });
+    const lastRaw = sliced.at(-1);
     return c.json({
       items,
       next_cursor:
-        hasMore && last ? { before_created_at: last.created_at, before_id: last.id } : null,
+        hasMore && lastRaw
+          ? { before_created_at: lastRaw.cursor_ts ?? lastRaw.created_at, before_id: lastRaw.id }
+          : null,
     });
   });
 
@@ -486,7 +556,7 @@ export function registerClientBillingRoutes(app: Hono<ConsoleEnv>, deps: Console
               SELECT id
               FROM public.api_keys
               WHERE organization_id = ${orgId}::uuid
-                AND (member_user_id = ${memberFilter}::uuid OR created_by_user_id = ${memberFilter}::uuid)
+                AND member_user_id = ${memberFilter}::uuid
             )
           )
         GROUP BY day, organization_id, api_key_id, model_id, customer_currency
@@ -513,7 +583,7 @@ export function registerClientBillingRoutes(app: Hono<ConsoleEnv>, deps: Console
               SELECT id
               FROM public.api_keys
               WHERE organization_id = ${orgId}::uuid
-                AND (member_user_id = ${memberFilter}::uuid OR created_by_user_id = ${memberFilter}::uuid)
+                AND member_user_id = ${memberFilter}::uuid
             )
           )
       `,

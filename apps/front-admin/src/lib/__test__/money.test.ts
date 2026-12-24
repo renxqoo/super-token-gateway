@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import {
   atomsToDecimal,
   currencyDecimalsFor,
+  DEFAULT_CURRENCY_REGISTRY,
   decimalToAtoms,
   formatBpsMultiplier,
   formatBpsPercent,
@@ -111,6 +112,9 @@ describe('dynamic multi-currency money formatting', () => {
     expect(formatPerMillionRate('2', 'CNY')).toBe('¥2.00 / 1M')
     expect(formatPerMillionRate('1/3', 'USD')).toBe('$0.3333 / 1M')
     expect(formatPerMillionRate('250', 'POINTS')).toBe('250.00 pts / 1M')
+    expect(formatPerMillionRate('0.0000005', 'USD')).toBe('$0.0000005 / 1M')
+    expect(formatPerMillionRate('0.0000123', 'USD')).toBe('$0.0000123 / 1M')
+    expect(DEFAULT_CURRENCY_REGISTRY.POINTS?.minor_digits).toBe(0)
     expect(formatBpsMultiplier(10_000)).toBe('1.00x')
     expect(formatBpsPercent(2000)).toBe('20.00%')
   })

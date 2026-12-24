@@ -68,8 +68,65 @@ export type EscrowOpsCtx = {
   readonly localHolds: Map<string, LocalHold>;
   readonly trackPendingOp: <T>(lease: EscrowLease, p: Promise<T>) => Promise<T>;
   readonly releaseLeaseInRedis: (lease: EscrowLease) => Promise<void>;
+  readonly shrinkUnusedLeaseAtoms: (lease: EscrowLease) => Promise<void>;
   readonly maybeStopIdleTimer: () => void;
 };
+
+export function isReserveEscrowEligible(
+  req: B.ReserveRequest,
+  n: NormalizedReserve,
+  revokedHashes: ReadonlySet<string>,
+): boolean {
+  if (
+    n.orgRpmLimit > 0 ||
+    n.orgTpmLimit > 0n ||
+    n.rpmLimit > 0 ||
+    n.tpmLimit > 0n ||
+    n.keyMaxConc > 0 ||
+    n.orgModelMaxConc > 0 ||
+    n.orgModelRpmLimit > 0 ||
+    n.orgModelTpmLimit > 0n ||
+    n.keyModelMaxConc > 0 ||
+    n.keyModelRpmLimit > 0 ||
+    n.keyModelTpmLimit > 0n ||
+    n.memberUserId !== ""
+  ) {
+    return false;
+  }
+  if ((n.orgMaxConc > 0 && n.orgMaxConc < 128) || n.maxEst <= 0n) return false;
+  return !(req.keyHash && revokedHashes.has(req.keyHash));
+}
+
+export function isLeaseParamsCompatible(
+  lease: EscrowLease,
+  n: NormalizedReserve,
+  nowMs: number,
+): boolean {
+  if (lease.invalidated || lease.gone || lease.releasing) return false;
+  if (nowMs + LEASE_SAFETY_MARGIN_MS >= lease.localExpiresAtMs) return false;
+  if (n.minBal > lease.minBal) return false;
+  if (
+    n.spendLimit !== null &&
+    (lease.spendLimitAtoms === null || n.spendLimit < lease.spendLimitAtoms)
+  ) {
+    return false;
+  }
+  return n.orgMaxConc === 0 || (lease.localMaxConc > 0 && n.orgMaxConc >= lease.orgMaxConc);
+}
+
+export function canUseEscrowLease(
+  lease: EscrowLease,
+  req: B.ReserveRequest,
+  n: NormalizedReserve,
+  nowMs: number,
+  subReady: boolean,
+  verifiedKeyHashes: ReadonlySet<string>,
+): boolean {
+  if (!isLeaseParamsCompatible(lease, n, nowMs)) return false;
+  if (lease.remainingAtoms < n.maxEst) return false;
+  if (lease.localMaxConc > 0 && lease.inFlightCount + 1 > lease.localMaxConc) return false;
+  return !(req.keyHash && (!subReady || !verifiedKeyHashes.has(req.keyHash)));
+}
 
 export function computeWindowEndMs(windowKey: string): number {
   const dm = /^(\d{4})-(\d{2})-(\d{2})$/.exec(windowKey);
@@ -152,24 +209,23 @@ export function execTopUpLocalHold(
     lease.lastActivityMs = nowMs;
     return Promise.resolve({ status: "OK", newHoldAtoms: h.holdAtoms });
   }
+  if (lease.gone || lease.releasing) {
+    return Promise.resolve({ status: "REJECT", reason: "HOLD_NOT_FOUND" });
+  }
   return ctx.trackPendingOp(
     lease,
     ctx
-      .settleRunLua(
-        "TOP_UP_HOLD",
-        [`${ctx.prefix}:quota:org:${orgId}`, `${ctx.prefix}:holds:meta:${orgId}`],
-        [
-          ctx.prefix,
-          orgId,
-          lease.leaseId,
-          `${deltaAtoms}`,
-          `${minBal}`,
-          spendLimit !== null ? `${spendLimit}` : "-1",
-        ],
-      )
+      .settleRunLua("SHRINK_ESCROW_LEASE", ctx.orgKeys(orgId), [
+        ctx.prefix,
+        orgId,
+        lease.leaseId,
+        `${-deltaAtoms}`,
+        `${minBal}`,
+        spendLimit !== null ? `${spendLimit}` : "-1",
+      ])
       .then((reply): B.TopUpHoldResult => {
         if (!Array.isArray(reply) || reply.length < 2) {
-          throw new B.QuotaUnavailableError("Bad TOP_UP_HOLD reply");
+          throw new B.QuotaUnavailableError("Bad SHRINK_ESCROW_LEASE top-up reply");
         }
         const [st, det] = [String(reply[0]), String(reply[1] ?? "")];
         if (st === "OK") {
@@ -184,6 +240,10 @@ export function execTopUpLocalHold(
           lease.invalidated = true;
           lease.remainingAtoms = 0n;
           lease.redisReservedAtoms = 0n;
+          if (ctx.activeLeases.get(lease.leaseKey) === lease)
+            ctx.activeLeases.delete(lease.leaseKey);
+          ctx.drainingLeases.delete(lease);
+          ctx.maybeStopIdleTimer();
         }
         return { status: "REJECT", reason: det as B.TopUpHoldRejectReason };
       }),
@@ -362,10 +422,10 @@ export function execSyncSettleEscrow(
     if (overReserved) {
       lease.invalidated = true;
       if (ctx.activeLeases.get(lease.leaseKey) === lease) ctx.activeLeases.delete(lease.leaseKey);
-      if (lease.remainingAtoms > 0n) {
-        effShrink += lease.remainingAtoms;
-        lease.remainingAtoms = 0n;
-      }
+    }
+    if (lease.invalidated && lease.remainingAtoms > 0n) {
+      effShrink += lease.remainingAtoms;
+      lease.remainingAtoms = 0n;
     }
     const drop = (lease.invalidated && lease.inFlightCount === 0) || lease.releasing;
     if (drop) {
@@ -430,8 +490,8 @@ export function execSyncSettleEscrow(
           const rNow = B.toNum(lo[3] ?? "0", "rn");
           if (!lease.gone && !lease.releasing) {
             if (grantedTop > 0n) {
-              if (!lease.invalidated) lease.remainingAtoms += grantedTop;
               lease.redisReservedAtoms += grantedTop;
+              lease.remainingAtoms += grantedTop;
             }
             if (newExp > 0 && rNow > 0) {
               lease.localExpiresAtMs = Date.now() + Math.max(0, newExp - rNow);
@@ -439,8 +499,9 @@ export function execSyncSettleEscrow(
             if (bestOrg.balanceVersion > lease.balanceVersion) {
               lease.balanceVersion = bestOrg.balanceVersion;
             }
-            if (lease.invalidated && lease.inFlightCount === 0) {
-              void ctx.releaseLeaseInRedis(lease);
+            if (lease.invalidated) {
+              if (lease.inFlightCount === 0) void ctx.releaseLeaseInRedis(lease);
+              else if (lease.remainingAtoms > 0n) void ctx.shrinkUnusedLeaseAtoms(lease);
             }
           }
         }

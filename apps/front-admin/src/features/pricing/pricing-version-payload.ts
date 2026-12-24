@@ -78,6 +78,7 @@ export type PriceVersionFormValues = {
   mediaMatrix: readonly MediaMatrixRow[]
   formulaState: FormulaFormState
   costPlusState: CostPlusFormState
+  initialVersion?: PriceVersionView | null
 }
 
 export function nextPriceRowId(prefix: string): string {
@@ -222,6 +223,24 @@ export function createInitialExtraRates(
   return rows
 }
 
+const PRESERVED_CLIFF_CACHE_WRITE_DIMS = [
+  'cache_write_5m_tokens',
+  'cache_write_1h_tokens',
+  'cache_write_tokens',
+] as const
+
+function extractPreservedCliffRates(
+  rates: Partial<Record<Dimension, Rational>> | undefined
+): Partial<Record<Dimension, Rational>> | undefined {
+  if (!rates) return undefined
+  const preserved: Partial<Record<Dimension, Rational>> = {}
+  for (const dim of PRESERVED_CLIFF_CACHE_WRITE_DIMS) {
+    const value = rates[dim]
+    if (value) preserved[dim] = value
+  }
+  return Object.keys(preserved).length > 0 ? preserved : undefined
+}
+
 export function createInitialCliffRows(
   initialVersion: PriceVersionView | null | undefined,
   initCurrency: string,
@@ -229,34 +248,38 @@ export function createInitialCliffRows(
 ): CliffRow[] {
   const existing = initialVersion?.pricing_spec.cliff?.tiers
   if (existing && existing.length > 0) {
-    return existing.map((tier) => ({
-      id: nextPriceRowId('cliff'),
-      minDriver: tier.min_driver,
-      input: atomRationalToDisplayRate(
-        tier.rates.input_tokens,
-        initCurrency,
-        true,
-        registry
-      ),
-      output: atomRationalToDisplayRate(
-        tier.rates.output_tokens,
-        initCurrency,
-        true,
-        registry
-      ),
-      cacheRead: atomRationalToDisplayRate(
-        tier.rates.cached_input_tokens,
-        initCurrency,
-        true,
-        registry
-      ),
-      reasoning: atomRationalToDisplayRate(
-        tier.reasoning_rate,
-        initCurrency,
-        true,
-        registry
-      ),
-    }))
+    return existing.map((tier) => {
+      const preservedRates = extractPreservedCliffRates(tier.rates)
+      return {
+        id: nextPriceRowId('cliff'),
+        minDriver: tier.min_driver,
+        input: atomRationalToDisplayRate(
+          tier.rates.input_tokens,
+          initCurrency,
+          true,
+          registry
+        ),
+        output: atomRationalToDisplayRate(
+          tier.rates.output_tokens,
+          initCurrency,
+          true,
+          registry
+        ),
+        cacheRead: atomRationalToDisplayRate(
+          tier.rates.cached_input_tokens,
+          initCurrency,
+          true,
+          registry
+        ),
+        reasoning: atomRationalToDisplayRate(
+          tier.reasoning_rate,
+          initCurrency,
+          true,
+          registry
+        ),
+        ...(preservedRates ? { preservedRates } : {}),
+      }
+    })
   }
   return [
     {
@@ -383,7 +406,10 @@ export function buildPriceVersionPayload(
     mediaMatrix,
     formulaState,
     costPlusState,
+    initialVersion,
   } = values
+  const preserveInitialRates =
+    !initialVersion || initialVersion.currency === currency
 
   const effectiveIso = effectiveFrom
     ? localInputToIso(effectiveFrom)
@@ -504,12 +530,27 @@ export function buildPriceVersionPayload(
       if (cliffRows.length < 2) {
         throw new Error('长上下文阶梯至少需要 2 个档位（含 0 起始档）')
       }
+      const initialCliffTiers = initialVersion?.pricing_spec.cliff?.tiers ?? []
       const tiers: CliffRule['tiers'] = cliffRows.map((row, idx) => {
         const minStr = idx === 0 ? '0' : row.minDriver.trim()
         if (!/^(0|[1-9][0-9]*)$/.test(minStr)) {
           throw new Error(`第 ${idx + 1} 档起始 Token 阈值必须为非负整数`)
         }
         const tierRates: Partial<Record<Dimension, Rational>> = {}
+        if (preserveInitialRates) {
+          const fallbackTier =
+            initialCliffTiers.find((t) => t.min_driver === minStr) ??
+            initialCliffTiers[idx]
+          const preserved =
+            row.preservedRates ??
+            extractPreservedCliffRates(fallbackTier?.rates)
+          if (preserved) {
+            for (const dim of PRESERVED_CLIFF_CACHE_WRITE_DIMS) {
+              const preservedRate = preserved[dim]
+              if (preservedRate) tierRates[dim] = preservedRate
+            }
+          }
+        }
         if (row.input.trim()) {
           tierRates.input_tokens = displayRateToAtomRational(
             row.input,
@@ -552,7 +593,12 @@ export function buildPriceVersionPayload(
             : {}),
         }
       })
-      pricingSpec.cliff = { driver: ['input_tokens'], tiers }
+      const initialDriver = initialVersion?.pricing_spec.cliff?.driver
+      const driver: Dimension[] =
+        initialDriver && initialDriver.length > 0
+          ? [...initialDriver]
+          : ['input_tokens']
+      pricingSpec.cliff = { driver, tiers }
     }
   } else if (modality === 'image') {
     if (imageBillingMode === 'per_image') {
@@ -695,10 +741,19 @@ export function buildPriceVersionPayload(
   }
 
   if (
+    preserveInitialRates &&
+    initialVersion?.pricing_spec.progressive &&
+    Object.keys(initialVersion.pricing_spec.progressive).length > 0
+  ) {
+    pricingSpec.progressive = initialVersion.pricing_spec.progressive
+  }
+
+  if (
     Object.keys(rates).length === 0 &&
     !pricingSpec.cliff &&
     (!pricingSpec.matrix || pricingSpec.matrix.length === 0) &&
-    !pricingSpec.reasoning_rate
+    !pricingSpec.reasoning_rate &&
+    !pricingSpec.progressive
   ) {
     throw new Error('请至少填写一项基础单价、阶梯档位或属性矩阵费率')
   }

@@ -17,6 +17,7 @@ import {
   parseQuery,
   requireUuid,
   TS_ISO_FMT,
+  TS_ISO_US_FMT,
   writeAuditLog,
 } from "../http.ts";
 import { createSessionMiddleware } from "../security.ts";
@@ -53,6 +54,7 @@ type RawClientAsyncTaskRow = {
   created_at: string;
   updated_at: string;
   completed_at: string | null;
+  cursor_ts?: string | undefined;
 };
 
 function mapClientAsyncTask(row: RawClientAsyncTaskRow) {
@@ -179,6 +181,7 @@ export function registerClientAsyncTaskRoutes(app: Hono<ConsoleEnv>, deps: Conso
         refund_tx_id,
         result_json,
         to_char(created_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS created_at,
+        to_char(created_at AT TIME ZONE 'UTC', ${TS_ISO_US_FMT}) AS cursor_ts,
         to_char(updated_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS updated_at,
         to_char(completed_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS completed_at
       FROM public.async_tasks
@@ -189,7 +192,7 @@ export function registerClientAsyncTaskRoutes(app: Hono<ConsoleEnv>, deps: Conso
             SELECT id
             FROM public.api_keys
             WHERE organization_id = ${orgId}::uuid
-              AND (member_user_id = ${memberFilter}::uuid OR created_by_user_id = ${memberFilter}::uuid)
+              AND member_user_id = ${memberFilter}::uuid
           )
         )
         AND (${query.status ?? null}::text IS NULL OR status = ${query.status ?? null}::text)
@@ -211,7 +214,7 @@ export function registerClientAsyncTaskRoutes(app: Hono<ConsoleEnv>, deps: Conso
       items,
       next_cursor:
         hasMore && lastRaw
-          ? { before_created_at: lastRaw.created_at, before_id: lastRaw.id }
+          ? { before_created_at: lastRaw.cursor_ts ?? lastRaw.created_at, before_id: lastRaw.id }
           : null,
     });
   });
@@ -255,7 +258,7 @@ export function registerClientAsyncTaskRoutes(app: Hono<ConsoleEnv>, deps: Conso
           FROM public.api_keys
           WHERE id = ${existing.api_key_id}::uuid
             AND organization_id = ${orgId}::uuid
-            AND (member_user_id = ${auth.user.id}::uuid OR created_by_user_id = ${auth.user.id}::uuid)
+            AND member_user_id = ${auth.user.id}::uuid
         `;
         if (!ownedKey) {
           throw new GatewayError(403, "forbidden", "Cannot cancel another member's async task");

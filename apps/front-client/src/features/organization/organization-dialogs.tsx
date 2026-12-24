@@ -17,6 +17,16 @@ import {
 import { type Option } from '@/components/form/fields'
 import { EnterpriseApplicationDialog } from '@/components/layout/enterprise-application-dialog'
 
+export type OrgModalState =
+  | { kind: 'create-org' }
+  | { kind: 'leave-org' }
+  | { kind: 'rename' }
+  | { kind: 'switch-currency' }
+  | { kind: 'invite' }
+  | { kind: 'accept-invite' }
+  | { kind: 'remove-member'; member: OrgMember }
+  | null
+
 const renameTeamSchema = z.object({
   name: requiredText('组织名称', 120),
 })
@@ -39,6 +49,8 @@ const acceptInviteSchema = z.object({
 })
 
 type OrganizationDialogsProps = {
+  modal: OrgModalState
+  onClose: () => void
   orgId: string | null
   userId: string | undefined
   organization: Organization | undefined
@@ -50,26 +62,14 @@ type OrganizationDialogsProps = {
   hasExistingOrg: boolean
   onboardingMode: EnterpriseOnboardingMode
   currencyOptions: readonly Option[]
-  creatingOrg: boolean
-  leavingOrg: boolean
-  renaming: boolean
-  switchingCurrency: boolean
-  inviting: boolean
-  accepting: boolean
-  removingMember: OrgMember | null
   onSelectOrg: (orgId: string) => void
   onCurrencyLockedMessage: (message: string | null) => void
   onInviteResult: (result: CreateInvitationResponse) => void
-  onCloseCreatingOrg: () => void
-  onCloseLeavingOrg: () => void
-  onCloseRenaming: () => void
-  onCloseSwitchingCurrency: () => void
-  onCloseInviting: () => void
-  onCloseAccepting: () => void
-  onCloseRemovingMember: () => void
 }
 
 export function OrganizationDialogs({
+  modal,
+  onClose,
   orgId,
   userId,
   organization,
@@ -81,36 +81,27 @@ export function OrganizationDialogs({
   hasExistingOrg,
   onboardingMode,
   currencyOptions,
-  creatingOrg,
-  leavingOrg,
-  renaming,
-  switchingCurrency,
-  inviting,
-  accepting,
-  removingMember,
   onSelectOrg,
   onCurrencyLockedMessage,
   onInviteResult,
-  onCloseCreatingOrg,
-  onCloseLeavingOrg,
-  onCloseRenaming,
-  onCloseSwitchingCurrency,
-  onCloseInviting,
-  onCloseAccepting,
-  onCloseRemovingMember,
 }: OrganizationDialogsProps) {
-  return (
-    <>
-      {creatingOrg && canSelfOnboard && (
+  if (!modal) return null
+
+  switch (modal.kind) {
+    case 'create-org':
+      if (!canSelfOnboard) return null
+      return (
         <EnterpriseApplicationDialog
           mode={onboardingMode}
           isAdditional={hasExistingOrg}
           onCreated={(org) => onSelectOrg(org.id)}
-          onClose={onCloseCreatingOrg}
+          onClose={onClose}
         />
-      )}
+      )
 
-      {leavingOrg && orgId && userId && (
+    case 'leave-org':
+      if (!orgId || !userId) return null
+      return (
         <ConfirmAction
           title='退出组织'
           description={`确认退出组织「${organization?.name ?? fallbackOrgName ?? ''}」吗？你在该组织下创建的 API Key 与未消耗的组织子配额将被立即吊销，你的个人账户与余额不受任何影响。`}
@@ -119,11 +110,13 @@ export function OrganizationDialogs({
           successText='已退出组织'
           refresh={['client-orgs']}
           onConfirm={() => orgsApi.removeMember(orgId, userId)}
-          onClose={onCloseLeavingOrg}
+          onClose={onClose}
         />
-      )}
+      )
 
-      {renaming && orgId && organization && (
+    case 'rename':
+      if (!orgId || !organization) return null
+      return (
         <FormDialog
           title={isTeamOrg ? '重命名组织' : '重命名个人账户'}
           description={
@@ -137,7 +130,7 @@ export function OrganizationDialogs({
           successText={isTeamOrg ? '组织名称已更新' : '个人账户名称已更新'}
           refresh={['client-org', 'client-orgs']}
           onSubmit={({ name }) => orgsApi.updateOrg(orgId, { name })}
-          onClose={onCloseRenaming}
+          onClose={onClose}
         >
           {({ control }) => (
             <div className='full'>
@@ -149,9 +142,11 @@ export function OrganizationDialogs({
             </div>
           )}
         </FormDialog>
-      )}
+      )
 
-      {switchingCurrency && orgId && organization && (
+    case 'switch-currency':
+      if (!orgId || !organization) return null
+      return (
         <FormDialog
           title='切换结算币种'
           description='仅在当前账户尚未产生充值、消费、赠金或订阅流水（零流水）时支持切换结算币种；产生首笔账务活动后将永久锁定。'
@@ -183,7 +178,7 @@ export function OrganizationDialogs({
               throw err
             }
           }}
-          onClose={onCloseSwitchingCurrency}
+          onClose={onClose}
         >
           {({ control }) => (
             <div className='full'>
@@ -198,9 +193,11 @@ export function OrganizationDialogs({
             </div>
           )}
         </FormDialog>
-      )}
+      )
 
-      {inviting && orgId && (
+    case 'invite':
+      if (!orgId) return null
+      return (
         <FormDialog
           title='邀请成员加入组织'
           description='生成邀请令牌并自动入队邮件通知，受邀者需使用匹配邮箱登录并接受邀请。'
@@ -208,10 +205,10 @@ export function OrganizationDialogs({
           defaultValues={{ email: '', role: 'MEMBER' }}
           submitText='生成邀请'
           successText='邀请已创建'
-          refresh={['client-org-invites']}
+          refresh={['client-org-invites', 'client-pending-invitations']}
           onSubmit={(values) => orgsApi.createInvitation(orgId, values)}
           onDone={({ data }) => onInviteResult(data)}
-          onClose={onCloseInviting}
+          onClose={onClose}
         >
           {({ control }) => (
             <>
@@ -245,9 +242,10 @@ export function OrganizationDialogs({
             </>
           )}
         </FormDialog>
-      )}
+      )
 
-      {accepting && (
+    case 'accept-invite':
+      return (
         <FormDialog
           title='接受组织邀请'
           description='粘贴收到的邀请令牌即可加入对应组织。'
@@ -255,10 +253,10 @@ export function OrganizationDialogs({
           defaultValues={{ token: '' }}
           submitText='接受邀请'
           successText='已成功加入组织'
-          refresh={['client-orgs']}
+          refresh={['client-orgs', 'client-pending-invitations']}
           onSubmit={({ token }) => orgsApi.acceptInvitation(token)}
           onDone={({ data }) => onSelectOrg(data.organization_id)}
-          onClose={onCloseAccepting}
+          onClose={onClose}
         >
           {({ control }) => (
             <div className='full'>
@@ -271,14 +269,14 @@ export function OrganizationDialogs({
             </div>
           )}
         </FormDialog>
-      )}
+      )
 
-      {removingMember && orgId && (
+    case 'remove-member':
+      if (!orgId) return null
+      return (
         <ConfirmAction
-          title={
-            removingMember.user_id === userId ? '退出组织' : '移除组织成员'
-          }
-          description={`确认将 ${removingMember.name || removingMember.email || removingMember.user_id} 移出当前组织吗？该成员绑定的 API Key 与未消耗子配额将被立即吊销。`}
+          title={modal.member.user_id === userId ? '退出组织' : '移除组织成员'}
+          description={`确认将 ${modal.member.name || modal.member.email || modal.member.user_id} 移出当前组织吗？该成员绑定的 API Key 与未消耗子配额将被立即吊销。`}
           confirmText='确认移除'
           destructive
           successText='成员已移除'
@@ -288,10 +286,9 @@ export function OrganizationDialogs({
             'client-org-allocations',
             'client-org-member-usage',
           ]}
-          onConfirm={() => orgsApi.removeMember(orgId, removingMember.user_id)}
-          onClose={onCloseRemovingMember}
+          onConfirm={() => orgsApi.removeMember(orgId, modal.member.user_id)}
+          onClose={onClose}
         />
-      )}
-    </>
-  )
+      )
+  }
 }

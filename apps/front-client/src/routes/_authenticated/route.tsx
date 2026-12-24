@@ -1,5 +1,6 @@
 import { createFileRoute, redirect } from '@tanstack/react-router'
 import { authApi } from '@/api'
+import { safeRedirect } from '@/lib/safe-redirect'
 import { ClientShell } from '@/components/layout/client-shell'
 
 export const Route = createFileRoute('/_authenticated')({
@@ -8,7 +9,8 @@ export const Route = createFileRoute('/_authenticated')({
     if (!session) {
       throw redirect({
         to: '/sign-in',
-        search: { redirect: location.href },
+        search: { redirect: safeRedirect(location.href) },
+        replace: true,
       })
     }
   },

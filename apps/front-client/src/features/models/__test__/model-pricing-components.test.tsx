@@ -234,7 +234,7 @@ describe('model pricing calculations and formatting', () => {
       },
     })
     expect(base.matchedCliffMinDriver).toBe('0')
-    expect(base.formattedTotal).toBe('¥2.10')
+    expect(base.formattedTotal).toBe('¥1.80')
 
     const offPeak = estimateRateCardCost({
       card: textCardCny,
@@ -246,9 +246,9 @@ describe('model pricing calculations and formatting', () => {
       },
       multiplier: { numerator: '1', denominator: '2' },
     })
-    expect(offPeak.formattedTotal).toBe('¥1.05')
-    expect(offPeak.formattedPreModifier).toBe('¥2.10')
-    expect(offPeak.formattedSavings).toBe('¥1.05')
+    expect(offPeak.formattedTotal).toBe('¥0.90')
+    expect(offPeak.formattedPreModifier).toBe('¥1.80')
+    expect(offPeak.formattedSavings).toBe('¥0.90')
 
     const highTier = estimateRateCardCost({
       card: textCardCny,
@@ -321,6 +321,96 @@ describe('model pricing calculations and formatting', () => {
     })
     expect(converted.currency).toBe('CNY')
     expect(converted.formattedTotal).toBe('¥4.32')
+  })
+
+  it('symptom: double-bills reasoning_tokens instead of subtracting from inclusive output_tokens', () => {
+    const reasoningOnly = estimateRateCardCost({
+      card: textCardCny,
+      usage: {
+        input_tokens: '0',
+        output_tokens: '10000',
+        reasoning_tokens: '10000',
+      },
+    })
+    expect(reasoningOnly.formattedTotal).toBe('¥0.40')
+    expect(reasoningOnly.breakdown.map((b) => b.dimension)).toEqual([
+      'reasoning_tokens',
+    ])
+
+    const mixed = estimateRateCardCost({
+      card: textCardCny,
+      usage: {
+        input_tokens: '0',
+        output_tokens: '30000',
+        reasoning_tokens: '10000',
+      },
+    })
+    expect(mixed.formattedTotal).toBe('¥1.00')
+    const outItem = mixed.breakdown.find((b) => b.dimension === 'output_tokens')
+    const reasonItem = mixed.breakdown.find(
+      (b) => b.dimension === 'reasoning_tokens'
+    )
+    expect(outItem?.rawQuantity).toBe('20000')
+    expect(reasonItem?.rawQuantity).toBe('10000')
+  })
+
+  it('symptom: disables progressive bands globally when cliff exists and double-counts cache_write driver tokens', () => {
+    const hybridCard: PublicRateCardView = {
+      id: 'card-hybrid',
+      operation: 'chat',
+      currency: 'USD',
+      basis: 'PROVIDER_USAGE',
+      rates: {
+        input_tokens: { numerator: '1000', denominator: '1' },
+        output_tokens: { numerator: '5000', denominator: '1' },
+      },
+      ceilings: {},
+      pricing_spec: {
+        progressive: {
+          output_tokens: [
+            { up_to: '10000', rate: { numerator: '2000', denominator: '1' } },
+            { up_to: null, rate: { numerator: '4000', denominator: '1' } },
+          ],
+        },
+        cliff: {
+          driver: [
+            'input_tokens',
+            'cache_write_tokens',
+            'cache_write_5m_tokens',
+            'cache_write_1h_tokens',
+          ],
+          tiers: [
+            {
+              min_driver: '0',
+              rates: {
+                input_tokens: { numerator: '1000', denominator: '1' },
+              },
+            },
+            {
+              min_driver: '200000',
+              rates: {
+                input_tokens: { numerator: '3000', denominator: '1' },
+              },
+            },
+          ],
+        },
+      },
+      version: 1,
+      effective_from: '2026-01-01T00:00:00.000Z',
+    }
+
+    const res = estimateRateCardCost({
+      card: hybridCard,
+      usage: {
+        input_tokens: '120000',
+        cache_write_tokens: '60000',
+        cache_write_5m_tokens: '40000',
+        cache_write_1h_tokens: '20000',
+        output_tokens: '20000',
+      },
+    })
+    expect(res.matchedCliffTierIndex).toBe(0)
+    expect(res.formattedTotal).toBe('$0.18')
   })
 })
 

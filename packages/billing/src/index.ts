@@ -13,7 +13,7 @@ export {
   type ResolveManualReviewAsyncTaskResult,
 } from "./async-task-refund.ts";
 export { auditBillingConservation } from "./conservation.ts";
-export { isOrganizationCurrencyLocked, switchOrganizationCurrency } from "./currency-switch.ts";
+export { isOrganizationCurrencyLocked } from "./currency-switch.ts";
 export {
   createMemoryEdgeIpGuard,
   createRedisEdgeIpGuard,
@@ -28,6 +28,7 @@ export {
   hydrateMemberAllocation,
   hydrateOrgBalance,
   readMemberAllocationInTx,
+  readOrgBalancesInTx,
   reconcileQuotaCache,
 } from "./hydration.ts";
 export {
@@ -87,7 +88,6 @@ export {
   type RateLimitInfo,
   type RateLimitKind,
   type RateLimitScope,
-  type RefundOrChargebackOrderInput,
   type RefundUsageChargeInput,
   type RenewHoldItem,
   type ReserveRejectReason,
@@ -123,6 +123,24 @@ export {
   creditTopup,
   expireDueGrants,
   grantCredit,
-  refundOrChargebackOrder,
+  grantCreditInTx,
   refundUsageCharge,
+  switchOrganizationCurrency,
+  switchOrganizationCurrencyInTx,
 } from "./wallet-mutations.ts";
+export {
+  applyWalletDeltaInTx,
+  assertLuaSafeAtoms,
+  bumpWalletVersionInTx,
+  ceilProportion,
+  cmpAsc,
+  createWalletGrantInTx,
+  extractPgCode,
+  lockWalletsAsc,
+  minBig,
+  singleGrantBreakdown,
+  syncBalanceSnapshots,
+  toBigInt,
+  type LockedWallet,
+  type WalletDeltaOptions,
+} from "./wallet-tx-primitives.ts";

@@ -51,7 +51,7 @@ function CommandMenuEntities({
   })
 
   const orgsQuery = useQuery({
-    queryKey: ['command-menu-orgs'],
+    queryKey: ['admin-orgs', 'command'],
     queryFn: () => opsApi.listOrgs({ limit: 50 }),
     enabled: open,
     staleTime: 30_000,

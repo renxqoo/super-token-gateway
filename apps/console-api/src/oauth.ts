@@ -498,7 +498,8 @@ async function resolveOAuthAccountTx(
       const revokedKeys = await tx<{ key_hash: string }[]>`
         UPDATE public.api_keys
         SET enabled = false, revoked_at = COALESCE(revoked_at, now())
-        WHERE created_by_user_id = ${byEmail.id}::uuid
+        WHERE member_user_id = ${byEmail.id}::uuid
+          OR created_by_user_id = ${byEmail.id}::uuid
           OR organization_id IN (
             SELECT o.id
             FROM public.organizations o
@@ -697,6 +698,23 @@ export function registerOAuthRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDeps): v
 
     try {
       const provider = oauthProviderSchema.parse(c.req.param("provider"));
+      const providerError = c.req.query("error")?.trim();
+      if (providerError) {
+        const stateParam = c.req.query("state")?.trim();
+        if (stateParam && stateParam.length >= 16 && stateParam.length <= 256) {
+          await deps.oauthStateStore.consume(stateParam).catch(() => null);
+        }
+        const errorDesc = c.req.query("error_description")?.trim();
+        const code =
+          providerError === "access_denied" ? "oauth_access_denied" : "oauth_provider_error";
+        throw new GatewayError(
+          400,
+          code,
+          errorDesc
+            ? `OAuth ${provider} authorization failed: ${errorDesc.slice(0, 200)}`
+            : `OAuth ${provider} authorization failed: ${providerError.slice(0, 64)}`,
+        );
+      }
       const query = parseQuery(c, oauthCallbackQuerySchema);
       const cfg = provider === "github" ? deps.config.oauth.github : deps.config.oauth.google;
       if (!cfg) {

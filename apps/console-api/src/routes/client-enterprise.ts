@@ -14,9 +14,15 @@ import {
   type OrgBillingProfileView,
   type OrgRoutingPreferencesView,
 } from "@gateway/contracts";
+import type { UserRole } from "@gateway/db";
 import type { Hono } from "hono";
 import { z } from "zod";
 import type { ConsoleDeps, ConsoleEnv } from "../deps.ts";
+import {
+  mapAllocationRow,
+  withAllocationOverspent,
+  type AllocationQueryRow,
+} from "../allocations.ts";
 import {
   getClientIp,
   parseJsonBody,
@@ -25,6 +31,7 @@ import {
   readRawJsonObject,
   requireUuid,
   TS_ISO_FMT,
+  TS_ISO_US_FMT,
   writeAuditLog,
 } from "../http.ts";
 import { createSessionMiddleware } from "../security.ts";
@@ -57,23 +64,6 @@ const orgAuditLogsQuerySchema = z
     message: "before_created_at and before_id must be provided together",
   });
 
-type AllocQueryRow = {
-  id: string;
-  organization_id: string;
-  user_id: string;
-  user_email: string | null;
-  user_name: string | null;
-  currency: string;
-  allocated_atoms: string;
-  spent_atoms: string;
-  expires_at: string | null;
-  revoked_at: string | null;
-  revoked_by_user_id: string | null;
-  reason: string | null;
-  allocation_version: string;
-  created_at: string;
-};
-
 type RawOrgPrefRow = Omit<OrgRoutingPreferencesView, "playground_presets"> & {
   playground_presets: Record<string, unknown> | string;
 };
@@ -83,6 +73,7 @@ type OrgAuditRow = {
   actor_user_id: string | null;
   actor_email: string | null;
   actor_name: string | null;
+  actor_role: UserRole | null;
   organization_id: string | null;
   action: string;
   target_type: string;
@@ -90,41 +81,49 @@ type OrgAuditRow = {
   payload: Record<string, unknown> | string;
   ip: string | null;
   created_at: string;
+  cursor_ts?: string | undefined;
 };
 
-function mapAllocationRow(row: AllocQueryRow) {
-  const allocated = BigInt(row.allocated_atoms);
-  const spent = BigInt(row.spent_atoms);
-  const remaining = allocated > spent ? allocated - spent : 0n;
-  const overspent = spent > allocated ? spent - allocated : 0n;
-  return {
-    id: row.id,
-    organization_id: row.organization_id,
-    user_id: row.user_id,
-    user_email: row.user_email,
-    user_name: row.user_name,
-    currency: row.currency,
-    allocated_atoms: row.allocated_atoms,
-    spent_atoms: row.spent_atoms,
-    remaining_atoms: remaining.toString(),
-    overspent_atoms: overspent.toString(),
-    expires_at: row.expires_at,
-    revoked_at: row.revoked_at,
-    revoked_by_user_id: row.revoked_by_user_id,
-    reason: row.reason,
-    allocation_version: row.allocation_version,
-    created_at: row.created_at,
-  };
+const SUPER_ADMIN_REDACTED_PAYLOAD_KEYS = new Set([
+  "review_note",
+  "internal_note",
+  "admin_note",
+  "notes",
+  "note",
+  "reason",
+  "ip",
+  "user_agent",
+  "actor_email",
+  "actor_user_id",
+  "admin_user_id",
+  "resolved_by_user_id",
+]);
+
+function redactSuperAdminAuditPayload(payload: Record<string, unknown>): Record<string, unknown> {
+  const sanitized: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(payload)) {
+    if (!SUPER_ADMIN_REDACTED_PAYLOAD_KEYS.has(key)) {
+      sanitized[key] = value;
+    }
+  }
+  return sanitized;
 }
 
-function withAllocationOverspent<T extends { allocated_atoms: string; spent_atoms: string }>(
-  allocation: T,
-): T & { overspent_atoms: string } {
-  const allocated = BigInt(allocation.allocated_atoms);
-  const spent = BigInt(allocation.spent_atoms);
+function formatClientOrgAuditRow(row: OrgAuditRow) {
+  const parsedPayload = parseJsonField<Record<string, unknown>>(row.payload, {});
+  const isSuperAdmin = row.actor_role === "SUPER_ADMIN";
   return {
-    ...allocation,
-    overspent_atoms: (spent > allocated ? spent - allocated : 0n).toString(),
+    id: row.id,
+    actor_user_id: isSuperAdmin ? null : row.actor_user_id,
+    actor_email: isSuperAdmin ? null : row.actor_email,
+    actor_name: isSuperAdmin ? "Platform Administrator" : row.actor_name,
+    organization_id: row.organization_id,
+    action: row.action,
+    target_type: row.target_type,
+    target_id: row.target_id,
+    payload: isSuperAdmin ? redactSuperAdminAuditPayload(parsedPayload) : parsedPayload,
+    ip: isSuperAdmin ? null : row.ip,
+    created_at: row.created_at,
   };
 }
 
@@ -161,7 +160,7 @@ export function registerClientEnterpriseRoutes(app: Hono<ConsoleEnv>, deps: Cons
     const filterUserId = membership.role === "MEMBER" ? auth.user.id : null;
 
     const [rows, budgetSummary] = await Promise.all([
-      deps.db<AllocQueryRow[]>`
+      deps.db<AllocationQueryRow[]>`
         SELECT
           a.id,
           a.organization_id,
@@ -617,16 +616,26 @@ export function registerClientEnterpriseRoutes(app: Hono<ConsoleEnv>, deps: Cons
         l.actor_user_id,
         u.email AS actor_email,
         u.name AS actor_name,
+        u.role AS actor_role,
         l.organization_id,
         l.action,
         l.target_type,
         l.target_id,
         l.payload,
         l.ip,
-        to_char(l.created_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS created_at
+        to_char(l.created_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS created_at,
+        to_char(l.created_at AT TIME ZONE 'UTC', ${TS_ISO_US_FMT}) AS cursor_ts
       FROM public.admin_audit_logs l
       LEFT JOIN public.users u ON u.id = l.actor_user_id
       WHERE l.organization_id = ${orgId}::uuid
+        AND l.action NOT LIKE 'usage_monitor_finding.%'
+        AND l.action NOT LIKE 'enterprise_application.%'
+        AND l.action <> 'organization.admin_create'
+        AND l.action NOT LIKE 'platform_admin.%'
+        AND l.action NOT LIKE 'channel.%'
+        AND l.action NOT LIKE 'price_version.%'
+        AND l.action NOT LIKE 'fx_rate.%'
+        AND l.action NOT LIKE 'platform_settings.%'
         AND (${query.action ?? null}::text IS NULL OR l.action = ${query.action ?? null}::text)
         AND (${query.target_type ?? null}::text IS NULL OR l.target_type = ${query.target_type ?? null}::text)
         AND (
@@ -637,15 +646,15 @@ export function registerClientEnterpriseRoutes(app: Hono<ConsoleEnv>, deps: Cons
       LIMIT ${query.limit + 1}
     `;
     const hasMore = rows.length > query.limit;
-    const items = rows.slice(0, query.limit).map((row) => ({
-      ...row,
-      payload: parseJsonField<Record<string, unknown>>(row.payload, {}),
-    }));
-    const last = items.at(-1);
+    const sliced = rows.slice(0, query.limit);
+    const items = sliced.map(formatClientOrgAuditRow);
+    const lastRaw = sliced.at(-1);
     return c.json({
       items,
       next_cursor:
-        hasMore && last ? { before_created_at: last.created_at, before_id: last.id } : null,
+        hasMore && lastRaw
+          ? { before_created_at: lastRaw.cursor_ts ?? lastRaw.created_at, before_id: lastRaw.id }
+          : null,
     });
   });
 }

@@ -88,12 +88,10 @@ export const oauthStartQuerySchema = z
 
 export type OAuthStartQuery = z.infer<typeof oauthStartQuerySchema>;
 
-export const oauthCallbackQuerySchema = z
-  .object({
-    code: z.string().min(1).max(2048),
-    state: z.string().min(16).max(256),
-  })
-  .strict();
+export const oauthCallbackQuerySchema = z.object({
+  code: z.string().min(1).max(2048),
+  state: z.string().min(16).max(256),
+});
 
 export type OAuthCallbackQuery = z.infer<typeof oauthCallbackQuerySchema>;
 

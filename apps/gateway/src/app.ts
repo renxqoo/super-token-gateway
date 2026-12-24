@@ -29,7 +29,7 @@ import { createGatewayMetrics } from "./metrics.ts";
 import { formatErrorResponse, proxyCountTokensRequest, proxyInferenceRequest } from "./proxy.ts";
 import { registerPublicMetadataRoutes } from "./public-metadata.ts";
 import { createRequestLogWriter } from "./request-log-writer.ts";
-import { GatewayRouter } from "./routing.ts";
+import { GatewayRouter, type KeyCooldownChangeEvent } from "./routing.ts";
 import { createSnapshotStore } from "./snapshot.ts";
 import { createSubsidyBudgetTracker } from "./subsidy.ts";
 
@@ -89,7 +89,85 @@ export function createGatewayApp(options: CreateGatewayAppOptions): GatewayInsta
           keyPrefix: config.redisKeyPrefix,
         })
       : createMemoryEdgeIpGuard({ now: nowMs }));
-  const router = options.router ?? new GatewayRouter({ now: nowMs });
+  const pendingKeyCooldowns = new Map<string, KeyCooldownChangeEvent>();
+  let cooldownFlushInFlight: Promise<void> | null = null;
+  let cooldownPersisterClosed = false;
+  const maxPendingCooldowns = 4_096;
+
+  const flushKeyCooldowns = async (): Promise<void> => {
+    if (typeof (db as unknown) !== "function") {
+      pendingKeyCooldowns.clear();
+      return;
+    }
+    while (pendingKeyCooldowns.size > 0) {
+      const batch = Array.from(pendingKeyCooldowns.values());
+      pendingKeyCooldowns.clear();
+      for (const event of batch) {
+        const cooldownIso =
+          event.cooldownUntilMs !== null && Number.isFinite(event.cooldownUntilMs)
+            ? new Date(event.cooldownUntilMs).toISOString()
+            : null;
+        try {
+          await db`
+            UPDATE public.channel_keys
+            SET
+              cooldown_until = ${cooldownIso}::timestamptz,
+              consecutive_failures = ${event.consecutiveFailures},
+              last_error_code = ${event.lastErrorCode}
+            WHERE id = ${event.channelKeyId}::uuid
+          `;
+        } catch (error) {
+          console.error(
+            JSON.stringify({
+              service: "gateway",
+              event: "channel_key_cooldown_persist_failed",
+              channel_key_id: event.channelKeyId,
+              error: error instanceof Error ? error.message : String(error),
+            }),
+          );
+        }
+      }
+    }
+  };
+
+  const scheduleKeyCooldownFlush = (): void => {
+    if (cooldownFlushInFlight) return;
+    const run = flushKeyCooldowns().finally(() => {
+      if (cooldownFlushInFlight === run) {
+        cooldownFlushInFlight = null;
+      }
+      if (!cooldownPersisterClosed && pendingKeyCooldowns.size > 0) {
+        scheduleKeyCooldownFlush();
+      }
+    });
+    cooldownFlushInFlight = run;
+  };
+
+  const enqueueKeyCooldownPersist = (event: KeyCooldownChangeEvent): void => {
+    if (cooldownPersisterClosed) return;
+    if (
+      !pendingKeyCooldowns.has(event.channelKeyId) &&
+      pendingKeyCooldowns.size >= maxPendingCooldowns
+    ) {
+      const oldest = pendingKeyCooldowns.keys().next().value;
+      if (oldest !== undefined) pendingKeyCooldowns.delete(oldest);
+    }
+    pendingKeyCooldowns.set(event.channelKeyId, event);
+    if (!cooldownFlushInFlight) {
+      queueMicrotask(() => {
+        if (!cooldownPersisterClosed && pendingKeyCooldowns.size > 0) {
+          scheduleKeyCooldownFlush();
+        }
+      });
+    }
+  };
+
+  const router =
+    options.router ??
+    new GatewayRouter({
+      now: nowMs,
+      onKeyCooldownChange: enqueueKeyCooldownPersist,
+    });
   const apiKeyCache = createApiKeyCache(db, config.apiKeyCacheTtlMs);
   const apiKeyUsageTracker = createApiKeyUsageTracker(db, { nowMs });
   const snapshotStore = createSnapshotStore({
@@ -279,6 +357,7 @@ export function createGatewayApp(options: CreateGatewayAppOptions): GatewayInsta
     deps,
     async start() {
       closed = false;
+      cooldownPersisterClosed = false;
       requestLogWriter.start();
       apiKeyUsageTracker.start();
       await snapshotStore.start();
@@ -313,6 +392,13 @@ export function createGatewayApp(options: CreateGatewayAppOptions): GatewayInsta
         heartbeatTimer = null;
       }
       await lifecycle.drain(5_000, 15_000);
+      cooldownPersisterClosed = true;
+      if (cooldownFlushInFlight) {
+        await cooldownFlushInFlight;
+      }
+      if (pendingKeyCooldowns.size > 0) {
+        await flushKeyCooldowns();
+      }
       await settlementBatcher.drain();
       await requestLogWriter.close();
       await apiKeyUsageTracker.close();

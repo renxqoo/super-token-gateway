@@ -65,6 +65,89 @@ function normalizeTab(raw: string | undefined): HealthBoardTab {
   return 'cards'
 }
 
+function ChannelHealthRefreshControls({
+  refreshMs,
+  lastRefreshedAt,
+  isFetching,
+  onRefreshMsChange,
+  onRefresh,
+}: {
+  refreshMs: number | false
+  lastRefreshedAt: number
+  isFetching: boolean
+  onRefreshMsChange: (value: number | false) => void
+  onRefresh: () => void
+}) {
+  const [nowMs, setNowMs] = useState(() => Date.now())
+
+  useEffect(() => {
+    if (refreshMs === false || lastRefreshedAt <= 0) return
+    const timer = window.setInterval(() => {
+      setNowMs(Date.now())
+    }, 1_000)
+    return () => window.clearInterval(timer)
+  }, [refreshMs, lastRefreshedAt])
+
+  const countdownSec = computeRefreshCountdownSec(
+    lastRefreshedAt,
+    refreshMs,
+    Math.max(nowMs, lastRefreshedAt)
+  )
+  const refreshButtonLabel = isFetching
+    ? '刷新中…'
+    : countdownSec !== null
+      ? `刷新 ${countdownSec}s`
+      : '立即刷新'
+
+  return (
+    <div className='flex flex-wrap items-center gap-2.5'>
+      <div
+        className='inline-flex h-9 items-center gap-0.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)] p-1'
+        role='group'
+        aria-label='自动刷新频率'
+      >
+        {REFRESH_OPTIONS.map((opt) => (
+          <button
+            key={String(opt.value)}
+            type='button'
+            aria-pressed={refreshMs === opt.value}
+            onClick={() => {
+              onRefreshMsChange(opt.value)
+              setNowMs(Date.now())
+            }}
+            className={cn(
+              'font-mono-tabular h-full rounded-md px-2.5 text-[12px] transition-colors',
+              refreshMs === opt.value
+                ? 'border border-[var(--border-subtle)] bg-[var(--bg-surface)] font-semibold text-[var(--brand-text)] shadow-2xs'
+                : 'font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+            )}
+          >
+            {opt.label}
+          </button>
+        ))}
+      </div>
+      <Button
+        variant='outline'
+        size='default'
+        className='font-mono-tabular min-w-[96px] text-[12.5px]'
+        disabled={isFetching}
+        onClick={() => {
+          setNowMs(Date.now())
+          onRefresh()
+        }}
+      >
+        <RefreshCw
+          className={cn(
+            'size-3.5 text-[var(--brand-text)]',
+            isFetching && 'animate-spin'
+          )}
+        />
+        {refreshButtonLabel}
+      </Button>
+    </div>
+  )
+}
+
 export function ChannelHealthPage() {
   const rawSearch = useSearch({ strict: false }) as {
     window?: string
@@ -112,7 +195,6 @@ export function ChannelHealthPage() {
   const [eventCursorStack, setEventCursorStack] = useState<
     (KeysetCursor | null)[]
   >([null])
-  const [nowMs, setNowMs] = useState(() => Date.now())
 
   const currentEventCursor =
     eventCursorStack[eventCursorStack.length - 1] ?? null
@@ -126,14 +208,6 @@ export function ChannelHealthPage() {
       }),
     refetchInterval: refreshMs,
   })
-
-  useEffect(() => {
-    if (refreshMs === false || summaryQuery.dataUpdatedAt <= 0) return
-    const timer = window.setInterval(() => {
-      setNowMs(Date.now())
-    }, 1_000)
-    return () => window.clearInterval(timer)
-  }, [refreshMs, summaryQuery.dataUpdatedAt])
 
   const eventsQuery = useQuery({
     queryKey: [
@@ -154,7 +228,7 @@ export function ChannelHealthPage() {
             }
           : {}),
       }),
-    refetchInterval: refreshMs,
+    refetchInterval: activeTab === 'events' ? refreshMs : false,
     retry: false,
   })
 
@@ -206,16 +280,6 @@ export function ChannelHealthPage() {
   })
 
   const lastRefreshedAt = summaryQuery.dataUpdatedAt
-  const countdownSec = computeRefreshCountdownSec(
-    lastRefreshedAt,
-    refreshMs,
-    nowMs
-  )
-  const refreshButtonLabel = summaryQuery.isFetching
-    ? '刷新中…'
-    : countdownSec !== null
-      ? `刷新 ${countdownSec}s`
-      : '立即刷新'
   const headerDescription =
     lastRefreshedAt > 0
       ? `上次刷新 ${formatRefreshTimestamp(lastRefreshedAt)} · 实时路由完成率、时间片红绿状态条、密钥冷却与自动切流监控。`
@@ -270,52 +334,16 @@ export function ChannelHealthPage() {
       title='渠道 SLA 健康看板'
       description={headerDescription}
       actions={
-        <div className='flex flex-wrap items-center gap-2.5'>
-          <div
-            className='inline-flex h-9 items-center gap-0.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)] p-1'
-            role='group'
-            aria-label='自动刷新频率'
-          >
-            {REFRESH_OPTIONS.map((opt) => (
-              <button
-                key={String(opt.value)}
-                type='button'
-                aria-pressed={refreshMs === opt.value}
-                onClick={() => {
-                  setRefreshMs(opt.value)
-                  setNowMs(Date.now())
-                }}
-                className={cn(
-                  'font-mono-tabular h-full rounded-md px-2.5 text-[12px] transition-colors',
-                  refreshMs === opt.value
-                    ? 'border border-[var(--border-subtle)] bg-[var(--bg-surface)] font-semibold text-[var(--brand-text)] shadow-2xs'
-                    : 'font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
-                )}
-              >
-                {opt.label}
-              </button>
-            ))}
-          </div>
-          <Button
-            variant='outline'
-            size='default'
-            className='font-mono-tabular min-w-[96px] text-[12.5px]'
-            disabled={summaryQuery.isFetching}
-            onClick={() => {
-              setNowMs(Date.now())
-              void summaryQuery.refetch()
-              void eventsQuery.refetch()
-            }}
-          >
-            <RefreshCw
-              className={cn(
-                'size-3.5 text-[var(--brand-text)]',
-                summaryQuery.isFetching && 'animate-spin'
-              )}
-            />
-            {refreshButtonLabel}
-          </Button>
-        </div>
+        <ChannelHealthRefreshControls
+          refreshMs={refreshMs}
+          lastRefreshedAt={lastRefreshedAt}
+          isFetching={summaryQuery.isFetching}
+          onRefreshMsChange={setRefreshMs}
+          onRefresh={() => {
+            void summaryQuery.refetch()
+            void eventsQuery.refetch()
+          }}
+        />
       }
     >
       <Tabs value={activeTab} onValueChange={handleTabChange} className='gap-5'>

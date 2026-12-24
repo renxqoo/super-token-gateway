@@ -6,13 +6,11 @@ import {
   type AdaptiveRoutingSetting,
 } from "@gateway/kernel";
 import type { RequestPolicy } from "@gateway/ai";
-import { dimensions, protocols, usageAliasTargets } from "@gateway/ai/values";
+import { protocols, usageAliasTargets } from "@gateway/ai/values";
 import { atomsSchema, currencySchema, quantityStringSchema } from "./billing.ts";
 
-export const PLAYGROUND_PROXY_HEADER = "x-gateway-playground-proxy";
 export const ADMIN_PLAYGROUND_SCOPE = "admin";
 
-const positiveInteger = z.string().regex(/^[1-9][0-9]{0,37}$/);
 const adaptiveRoutingOperationEnum = z.enum(protocols);
 const adaptiveRoutingPresetEnum = z.enum([
   "agent_cache_shield",
@@ -130,32 +128,6 @@ export const adaptiveRoutingSchema = z.union([
   z.literal(false),
   z.null(),
 ]) satisfies z.ZodType<AdaptiveRoutingSetting, unknown>;
-const rateSchema = z.object({ numerator: atomsSchema, denominator: positiveInteger }).strict();
-export const pricingSchema = z
-  .object({
-    currency: currencySchema,
-    rates: z.partialRecord(z.enum(dimensions), rateSchema),
-  })
-  .strict()
-  .superRefine((value, context) => {
-    if (value.rates.cache_write_12h_tokens && !value.rates.cache_write_tokens)
-      context.addIssue({
-        code: "custom",
-        message: "12h cache write rates require a total cache write rate",
-      });
-    if (
-      value.rates.cache_write_tokens &&
-      (value.rates.cache_write_5m_tokens || value.rates.cache_write_1h_tokens)
-    )
-      context.addIssue({
-        code: "custom",
-        message: "Choose aggregate or TTL-specific cache write rates",
-      });
-    for (const prefix of ["audio", "video"] as const) {
-      if (value.rates[`${prefix}_ms`] && value.rates[`${prefix}_seconds`])
-        context.addIssue({ code: "custom", message: "Choose one duration unit per media type" });
-    }
-  });
 const parameterPath = z
   .string()
   .regex(/^[A-Za-z_][A-Za-z0-9_]*(?:\.(?:[A-Za-z_][A-Za-z0-9_]*|[0-9]+|\*))*$/)

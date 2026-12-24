@@ -1,4 +1,5 @@
 import { type Dimension } from '@gateway/ai/values'
+import { type Rational } from '@gateway/kernel'
 import { ChevronDown, Plus, Trash2 } from 'lucide-react'
 import { type PricingOperation } from '@/api/pricing'
 import { dimensionUnitLabel } from '@/lib/pricing'
@@ -31,6 +32,7 @@ export type CliffRow = {
   output: string
   cacheRead: string
   reasoning: string
+  preservedRates?: Partial<Record<Dimension, Rational>>
 }
 
 type Props = {

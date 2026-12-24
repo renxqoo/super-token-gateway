@@ -14,9 +14,12 @@ export type PlanResolutionCache = {
   readonly targetedOrgIds: Set<string>;
   readonly targetedGroupIds: Set<string>;
   readonly targetedChannelIds: Set<string>;
+  readonly targetedUpstreamAccountIds: Set<string>;
   readonly characterPricingModels: ReadonlySet<string>;
   readonly hasWildcardCharacterPricing: boolean;
+  readonly hasExecutionModeModifiers: boolean;
   readonly hasServiceTierModifiers: boolean;
+  readonly hasRegionModifiers: boolean;
   readonly hasAttrsOrMatrix: boolean;
   readonly hasNonUsdSupplierCards: boolean;
   readonly hasTimeWindows: boolean;
@@ -55,10 +58,13 @@ export function getPlanResolutionCache(plan: CompiledRatingPlan): PlanResolution
   const targetedOrgIds = new Set<string>();
   const targetedGroupIds = new Set<string>();
   const targetedChannelIds = new Set<string>();
+  const targetedUpstreamAccountIds = new Set<string>();
   const characterPricingModels = new Set<string>();
   const transitionSet = new Set<number>();
   let hasWildcardCharacterPricing = false;
+  let hasExecutionModeModifiers = false;
   let hasServiceTierModifiers = false;
+  let hasRegionModifiers = false;
   let hasAttrsOrMatrix = false;
   let hasNonUsdSupplierCards = false;
   let hasTimeWindows = false;
@@ -77,6 +83,12 @@ export function getPlanResolutionCache(plan: CompiledRatingPlan): PlanResolution
     for (let i = 0; i < cards.length; i++) {
       const card = cards[i]!;
       if (card.matrix && card.matrix.length > 0) hasAttrsOrMatrix = true;
+      if (card.formula !== undefined) {
+        hasExecutionModeModifiers = true;
+        hasServiceTierModifiers = true;
+        hasRegionModifiers = true;
+        hasAttrsOrMatrix = true;
+      }
       if (card.side === "SUPPLIER" && card.currency !== "USD") hasNonUsdSupplierCards = true;
       markCharacterCard(card);
     }
@@ -93,9 +105,20 @@ export function getPlanResolutionCache(plan: CompiledRatingPlan): PlanResolution
       if (m.billing_account_id) targetedOrgIds.add(m.billing_account_id.toLowerCase());
       if (m.customer_group_id) targetedGroupIds.add(m.customer_group_id);
       if (m.channel_id) targetedChannelIds.add(m.channel_id.toLowerCase());
+      if (m.upstream_account_id) {
+        targetedUpstreamAccountIds.add(m.upstream_account_id.toLowerCase());
+      }
+      if (m.execution_mode !== undefined) hasExecutionModeModifiers = true;
       if (m.service_tier !== undefined) hasServiceTierModifiers = true;
+      if (m.region !== undefined) hasRegionModifiers = true;
       if (mod.attrEntries.length > 0) hasAttrsOrMatrix = true;
       if (mod.raw.rate_card?.matrix && mod.raw.rate_card.matrix.length > 0) hasAttrsOrMatrix = true;
+      if (mod.raw.rate_card?.formula !== undefined) {
+        hasExecutionModeModifiers = true;
+        hasServiceTierModifiers = true;
+        hasRegionModifiers = true;
+        hasAttrsOrMatrix = true;
+      }
       if (mod.raw.rate_card) {
         markCharacterCard(mod.raw.rate_card, m.model);
       }
@@ -128,9 +151,12 @@ export function getPlanResolutionCache(plan: CompiledRatingPlan): PlanResolution
     targetedOrgIds,
     targetedGroupIds,
     targetedChannelIds,
+    targetedUpstreamAccountIds,
     characterPricingModels,
     hasWildcardCharacterPricing,
+    hasExecutionModeModifiers,
     hasServiceTierModifiers,
+    hasRegionModifiers,
     hasAttrsOrMatrix,
     hasNonUsdSupplierCards,
     hasTimeWindows,

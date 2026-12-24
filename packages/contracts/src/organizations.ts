@@ -275,6 +275,7 @@ export const apiKeySchema = z
     current_spend_window_key: z.string().nullable().optional(),
     enabled: z.boolean(),
     disabled_by_admin: z.boolean().optional(),
+    disabled_by_platform_admin: z.boolean().optional(),
     revoked_at: z.iso.datetime({ offset: true }).nullable().optional(),
     expires_at: z.iso.datetime({ offset: true }).nullable(),
     last_used_at: z.iso.datetime({ offset: true }).nullable(),

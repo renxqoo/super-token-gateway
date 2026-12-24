@@ -312,7 +312,7 @@ export function FxRatesPanel({
   const [includeCancelled, setIncludeCancelled] = useState(false)
   const [cancelling, setCancelling] = useState<FxRateVersionView | null>(null)
   const [cancelReason, setCancelReason] = useState('')
-  const [nowMs] = useState(() => Date.now())
+  const [fallbackNowMs] = useState(() => Date.now())
 
   const fxQuery = useQuery({
     queryKey: ['admin-fx-rates', baseFilter, quoteFilter, includeCancelled],
@@ -323,6 +323,7 @@ export function FxRatesPanel({
         include_cancelled: includeCancelled,
       }),
   })
+  const comparisonNowMs = fxQuery.dataUpdatedAt || fallbackNowMs
 
   const cancelMutation = useMutation({
     mutationFn: ({ id, reason }: { id: string; reason?: string }) =>
@@ -424,7 +425,7 @@ export function FxRatesPanel({
                     item.rate_numerator,
                     item.rate_denominator
                   )
-                  const status = resolveFxStatus(item, nowMs)
+                  const status = resolveFxStatus(item, comparisonNowMs)
                   const mutedRow =
                     status === 'EXPIRED' || status === 'CANCELLED'
                   return (

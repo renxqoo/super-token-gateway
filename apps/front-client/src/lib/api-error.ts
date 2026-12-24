@@ -73,6 +73,68 @@ const codeMessages: Record<string, string> = {
     '同时待审核的组织申请数量已达上限（最多 3 条）',
   application_not_found: '未找到对应的组织开通申请',
   application_already_processed: '该组织开通申请已处理，无法重复操作',
+  email_verification_required: '请先完成邮箱验证后再继续操作',
+  api_key_disabled_by_platform_admin:
+    '该 API Key 已被平台管理员停用，无法自行重新启用，请联系平台客服',
+  rate_limit_exceeded: '请求过于频繁，请稍后重试',
+  invalid_reset_token: '密码重置链接无效或已被使用',
+  reset_token_expired: '密码重置链接已过期，请重新发起重置',
+  invalid_verify_token: '邮箱验证链接无效或已被使用',
+  verify_token_expired: '邮箱验证链接已过期，请重新发送验证邮件',
+  email_already_verified: '该邮箱已完成验证，无需重复验证',
+  already_member: '该用户已是当前组织成员',
+  invitation_already_pending: '该邮箱已存在待处理的组织邀请',
+  cannot_unlink_last_login_method:
+    '无法解绑最后一个登录方式，请先设置密码或绑定其他第三方账号',
+  member_key_creation_disabled:
+    '当前组织已禁止普通成员自行创建 API Key，请联系组织管理员',
+  member_suspended: '您在当前组织的访问权限已被暂停，请联系组织管理员',
+  cannot_suspend_self: '不能暂停自己的组织成员权限',
+  slug_already_taken: '该唯一标识（Slug）已被占用，请更换后重试',
+  self_referral_forbidden: '不能使用自己组织的推荐码',
+  subscription_not_active: '该订阅当前未处于生效状态',
+  subscription_not_found: '未找到对应的订阅记录',
+  async_task_not_cancellable: '当前异步任务状态不支持取消',
+  invoice_already_void: '该发票已作废，不可重复操作',
+  invoice_not_found: '未找到对应的发票记录',
+  mail_already_sent: '该邮件已投递成功，无需重试',
+  mail_job_not_found: '未找到对应的邮件投递记录',
+  redeem_code_already_expired: '该兑换码已过期',
+  max_uses_below_used_count: '最大使用次数不能小于已领取次数',
+  user_disabled: '该用户账号已被停用',
+  transaction_not_found: '未找到对应的账本流水记录',
+  override_not_found: '未找到对应的限流或定价覆盖记录',
+  async_task_not_found: '未找到对应的异步任务',
+  invalid_playground_path: '请求的推理路径或模型标识不受允许',
+  model_not_found: '未找到对应的模型',
+  oauth_account_not_found: '未找到对应的第三方绑定账号',
+  organization_not_found: '组织不存在或无权访问',
+}
+
+function readRetryAfterSec(
+  details: Record<string, unknown> | undefined,
+  headers: unknown
+): number | null {
+  const fromDetails = details?.retry_after_sec
+  if (
+    typeof fromDetails === 'number' &&
+    Number.isFinite(fromDetails) &&
+    fromDetails > 0
+  ) {
+    return Math.ceil(fromDetails)
+  }
+  if (typeof fromDetails === 'string' && fromDetails.trim()) {
+    const parsed = Number(fromDetails.trim())
+    if (Number.isFinite(parsed) && parsed > 0) return Math.ceil(parsed)
+  }
+  if (typeof headers === 'object' && headers !== null) {
+    const raw = (headers as Record<string, unknown>)['retry-after']
+    if (typeof raw === 'string' && raw.trim()) {
+      const parsed = Number(raw.trim())
+      if (Number.isFinite(parsed) && parsed > 0) return Math.ceil(parsed)
+    }
+  }
+  return null
 }
 
 function readErrorBody(data: unknown) {
@@ -80,10 +142,19 @@ function readErrorBody(data: unknown) {
     return null
   const { error } = data
   if (typeof error !== 'object' || error === null) return null
-  const { code, message } = error as { code?: unknown; message?: unknown }
+  const { code, message, details } = error as {
+    code?: unknown
+    message?: unknown
+    details?: unknown
+  }
+  const parsedDetails =
+    typeof details === 'object' && details !== null && !Array.isArray(details)
+      ? (details as Record<string, unknown>)
+      : undefined
   return {
     code: typeof code === 'string' && code ? code : null,
     message: typeof message === 'string' && message ? message : null,
+    details: parsedDetails,
   }
 }
 
@@ -111,7 +182,15 @@ export function describeError(error: unknown): ApiErrorInfo {
   const fallback =
     status === null ? '无法连接到服务器' : `请求失败（HTTP ${status}）`
   let message = (code && codeMessages[code]) || body?.message || fallback
-  if (code === 'validation_error' && body?.message) {
+  if (code === 'rate_limit_exceeded') {
+    const retryAfterSec = readRetryAfterSec(
+      body?.details,
+      error.response?.headers
+    )
+    if (retryAfterSec !== null) {
+      message = `请求过于频繁，请 ${retryAfterSec} 秒后重试`
+    }
+  } else if (code === 'validation_error' && body?.message) {
     const raw = body.message.trim()
     if (/must match pattern|invalid format|invalid string/i.test(raw)) {
       message = '提交参数格式不符合要求，请核对后重试'

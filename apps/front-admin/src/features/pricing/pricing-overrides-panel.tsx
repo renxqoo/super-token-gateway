@@ -60,6 +60,13 @@ function isOverrideVersionCompatible(
   targetModelId: string,
   targetOperation: PricingOperation
 ): boolean {
+  if (
+    pv.cancelled_at ||
+    pv.lifecycle_status === 'CANCELLED' ||
+    pv.lifecycle_status === 'RETIRED'
+  ) {
+    return false
+  }
   const modelCompatible =
     targetModelId === WILDCARD_MODEL
       ? pv.model_id === null
@@ -480,7 +487,7 @@ export function PricingOverridesPanel() {
     queryFn: () => catalogApi.listModels(),
   })
   const customerVersionsQuery = useQuery({
-    queryKey: ['admin-pricing-versions-customer'],
+    queryKey: ['admin-pricing-versions', 'select-customer'],
     queryFn: () =>
       pricingApi.listPriceVersions({
         side: 'CUSTOMER',

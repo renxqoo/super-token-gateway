@@ -534,6 +534,9 @@ export function registerClientOrgInvitationRoutes(app: Hono<ConsoleEnv>, deps: C
 
   app.get("/api/v1/invitations/pending", requireClient, async (c) => {
     const auth = c.get("auth")!;
+    if (!auth.user.email_verified) {
+      return c.json({ items: [], email_verification_required: true });
+    }
     const rows = await deps.db<
       (OrgInvitationView & {
         organization_name: string;
@@ -639,6 +642,13 @@ export function registerClientOrgInvitationRoutes(app: Hono<ConsoleEnv>, deps: C
 
   app.post("/api/v1/invitations/:invitationId/accept", requireClient, async (c) => {
     const auth = c.get("auth")!;
+    if (!auth.user.email_verified) {
+      throw new GatewayError(
+        403,
+        "email_verification_required",
+        "Verify your email address before accepting invitations by ID",
+      );
+    }
     const invitationId = requireUuid(c.req.param("invitationId"), "invitationId");
     const ip = getClientIp(c);
     const accepted = await deps.db.begin("isolation level read committed", async (tx) => {

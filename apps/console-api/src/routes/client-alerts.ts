@@ -21,6 +21,7 @@ import type { Hono } from "hono";
 import { z } from "zod";
 import type { ConsoleDeps, ConsoleEnv } from "../deps.ts";
 import {
+  createSqlUpdateBuilder,
   getClientIp,
   parseJsonBody,
   parseJsonField,
@@ -260,28 +261,26 @@ export function registerClientAlertRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDe
         );
       }
 
-      const sets: string[] = [];
-      const params: unknown[] = [];
-      const push = (col: string, val: unknown, cast = "") => {
-        params.push(val);
-        sets.push(`${col} = $${params.length}${cast}`);
-      };
+      const update = createSqlUpdateBuilder();
       if (input.threshold_atoms !== undefined) {
-        push("threshold_atoms", input.threshold_atoms, "::bigint");
+        update.set("threshold_atoms", input.threshold_atoms, "::bigint");
       }
-      if (input.webhook_url !== undefined) push("webhook_url", input.webhook_url);
-      if (input.notify_email !== undefined) push("notify_email", input.notify_email);
-      if (input.cooldown_seconds !== undefined) push("cooldown_seconds", input.cooldown_seconds);
-      if (input.enabled !== undefined) push("enabled", input.enabled);
-      if (sets.length === 0) {
+      if (input.webhook_url !== undefined) update.set("webhook_url", input.webhook_url);
+      if (input.notify_email !== undefined) update.set("notify_email", input.notify_email);
+      if (input.cooldown_seconds !== undefined) {
+        update.set("cooldown_seconds", input.cooldown_seconds);
+      }
+      if (input.enabled !== undefined) update.set("enabled", input.enabled);
+      if (update.isEmpty()) {
         throw new GatewayError(400, "validation_error", "At least one field must be provided");
       }
-      sets.push("updated_at = now()");
-      params.push(ruleId, orgId);
+      update.setRaw("updated_at = now()");
+      const ruleIdParam = update.addParam(ruleId);
+      const orgIdParam = update.addParam(orgId);
       const [row] = await tx.unsafe<AlertRuleView[]>(
         `UPDATE public.alert_rules
-         SET ${sets.join(", ")}
-         WHERE id = $${params.length - 1}::uuid AND organization_id = $${params.length}::uuid
+         SET ${update.toSetClause()}
+         WHERE id = ${ruleIdParam}::uuid AND organization_id = ${orgIdParam}::uuid
          RETURNING
            id,
            organization_id,
@@ -294,7 +293,7 @@ export function registerClientAlertRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDe
            to_char(last_triggered_at AT TIME ZONE 'UTC', '${TS_ISO_FMT}') AS last_triggered_at,
            to_char(created_at AT TIME ZONE 'UTC', '${TS_ISO_FMT}') AS created_at,
            to_char(updated_at AT TIME ZONE 'UTC', '${TS_ISO_FMT}') AS updated_at`,
-        params,
+        update.params,
       );
       await writeAuditLog(tx, {
         actorUserId: auth.user.id,

@@ -126,7 +126,13 @@ export function OrderRefundDialog({
             : '订单退款已处理'
       )
       void queryClient.invalidateQueries({ queryKey: ['admin-orders'] })
-      if (order) onCompleted(order, data)
+      if (order) {
+        void queryClient.invalidateQueries({
+          queryKey: ['admin-order-refunds', order.id],
+        })
+        onCompleted(order, data)
+      }
+      void queryClient.invalidateQueries({ queryKey: ['admin-orgs'] })
       onClose()
     },
     onError: (err) => setError(describeError(err).message),

@@ -1,422 +1,450 @@
-import {
-  NIL_UUID,
-  type PaymentOrderStatus,
-  type PaymentProvider,
-  type SubscriptionStatus,
-  type WalletGrantSource,
-  type WalletTransactionGrantBreakdownItem,
-  type WalletTransactionKind,
-  fastUuidV7,
-} from "@gateway/db";
+import { NIL_UUID, type SubscriptionStatus } from "@gateway/db";
 import type { SettlementCurrency } from "@gateway/kernel";
 import type { SQL } from "bun";
 import { readOrgBalanceInTx, readOrgBalancesInTx } from "./hydration.ts";
-import * as B from "./types.ts";
+import {
+  BillingError,
+  type ActivateOrResetSubscriptionInput,
+  type AdminAdjustWalletInput,
+  type CancelOrExpireSubscriptionInput,
+  type CreditTopupInput,
+  type GrantCreditInput,
+  type HydratedMemberAllocation,
+  type HydratedOrgBalance,
+  type QuotaGuard,
+  type RefundUsageChargeInput,
+  type SwitchOrganizationCurrencyInput,
+  type SwitchOrganizationCurrencyResult,
+  assertLuaSafeAtoms,
+  assertNonNegAtoms,
+  extractPgCode,
+  minBig,
+  sha256Hex,
+  toBigInt,
+  toNum,
+} from "./types.ts";
+import {
+  type LockedWallet,
+  applyWalletDeltaInTx,
+  assertPositiveAtoms,
+  createWalletGrantInTx,
+  failBilling,
+  firstGrantId,
+  lockWalletsAsc,
+  readNonUsageIdempotency,
+  runOrgMutation,
+  singleGrantBreakdown,
+  syncBalanceSnapshots,
+  writeAdminAuditLog,
+} from "./wallet-tx-primitives.ts";
 
-export type LockedWallet = {
-  organizationId: string;
-  currency: SettlementCurrency;
-  cashAtoms: bigint;
-  balanceVersion: bigint;
-  frozenDebt: boolean;
-};
-type ExTxR = B.StrRow<"id" | "organization_id" | "cash_delta_atoms" | "grant_delta_atoms"> & {
-  grant_breakdown: WalletTransactionGrantBreakdownItem[] | string;
-  subscription_id: string | null;
-};
-type WalR = B.StrRow<"organization_id" | "cash_atoms" | "balance_version"> & {
-  currency: SettlementCurrency;
-  frozen_debt: boolean;
-};
-type ChargeR = B.StrRow<
-  | "id"
-  | "organization_id"
-  | "model_id"
-  | "customer_cost_atoms"
-  | "cash_deducted_atoms"
-  | "refunded_atoms"
-  | "day"
-  | "created_at_iso"
-> & {
+export { lockWalletsAsc, type LockedWallet };
+
+type UsageChargeRow = {
+  id: string;
+  organization_id: string;
   api_key_id: string | null;
+  model_id: string;
   channel_id: string | null;
   member_user_id: string | null;
   customer_currency: SettlementCurrency;
+  customer_cost_atoms: string;
+  cash_deducted_atoms: string;
+  refunded_atoms: string;
+  day: string;
+  created_at_iso: string;
 };
-type MemberAllocSyncR = B.StrRow<
-  | "organization_id"
-  | "user_id"
-  | "allocated_atoms"
-  | "spent_atoms"
-  | "allocation_version"
-  | "expires_at_ms"
-> & {
+
+type MemberAllocationSyncRow = {
+  organization_id: string;
+  user_id: string;
   currency: SettlementCurrency;
-};
-type OrderR = B.StrRow<
-  "id" | "organization_id" | "credit_atoms" | "bonus_atoms" | "refunded_credit_atoms"
-> & {
-  provider: PaymentProvider;
-  fiat_amount_cents: number;
-  refunded_fiat_cents: number;
-  credit_currency: SettlementCurrency;
-  status: PaymentOrderStatus;
-};
-type RefR = B.StrRow<
-  "id" | "referrer_org_id" | "reward_atoms" | "clawed_back_atoms" | "wallet_grant_id"
->;
-type GrR = B.StrRow<"id" | "remaining_atoms">;
-type DeltaOpts = {
-  gb?: WalletTransactionGrantBreakdownItem[];
-  subId?: string | null;
-  ref?: [string, string | null];
-  skipWallet?: boolean;
-};
-class RelockRetryError extends Error {
-  constructor(public readonly additionalOrgIds: readonly string[]) {
-    super("Relock");
-  }
-}
-
-function fail(c: string, m: string, s = 409): never {
-  throw new B.BillingError(c, m, s);
-}
-const firstGrant = (ex: ExTxR) =>
-  (typeof ex.grant_breakdown === "string"
-    ? (JSON.parse(ex.grant_breakdown) as WalletTransactionGrantBreakdownItem[])
-    : ex.grant_breakdown)[0]?.grant_id ?? null;
-const gb1 = (id: string, a: bigint): WalletTransactionGrantBreakdownItem[] => [
-  { grant_id: id, delta_atoms: `${a}` },
-];
-const ceilProp = (t: bigint, p: bigint, w: bigint): bigint =>
-  t <= 0n || p <= 0n ? 0n : w <= 0n || p >= w ? t : (t * p + w - 1n) / w;
-const assertPos = (a: bigint, f: string) => {
-  if (a <= 0n) fail("INVALID_ARGUMENT", `${f} must be positive`, 400);
-  B.assertLuaSafeAtoms(a, f);
-};
-const syncSnaps = async (
-  qg: B.QuotaGuard | null | undefined,
-  snaps: readonly B.HydratedOrgBalance[],
-) => {
-  if (qg && snaps.length) await Promise.all(snaps.map((s) => qg.syncBalance(s)));
-};
-const clawGrant = async (tx: SQL, g: GrR | undefined, cap: bigint) => {
-  if (!g || cap <= 0n) return 0n;
-  const take = B.minBig(B.toBigInt(g.remaining_atoms, "rem"), cap);
-  if (take > 0n)
-    await tx`UPDATE public.wallet_grants SET remaining_atoms = remaining_atoms - ${`${take}`}::bigint WHERE id = ${g.id}::uuid`;
-  return take;
+  allocated_atoms: string;
+  spent_atoms: string;
+  allocation_version: string;
+  expires_at_ms: string;
 };
 
-export async function lockWalletsAsc(tx: SQL, orgIds: readonly string[]) {
-  const sorted = [...new Set(orgIds)].sort(B.cmpAsc);
-  const map = new Map<string, LockedWallet>();
-  if (!sorted.length) return map;
-  const rows: WalR[] =
-    await tx`SELECT organization_id, currency, cash_atoms::text, balance_version::text, frozen_debt FROM public.wallets WHERE organization_id = ANY(${tx.array(sorted, "UUID")}) ORDER BY organization_id ASC FOR UPDATE`;
-  for (const r of rows)
-    map.set(r.organization_id, {
-      organizationId: r.organization_id,
-      currency: r.currency,
-      cashAtoms: B.toBigInt(r.cash_atoms, "c"),
-      balanceVersion: B.toBigInt(r.balance_version, "v"),
-      frozenDebt: r.frozen_debt,
-    });
-  for (const id of sorted) if (!map.has(id)) fail("WALLET_NOT_FOUND", `Wallet missing: ${id}`, 404);
-  return map;
-}
+type ActiveSubscriptionRow = {
+  id: string;
+  plan_id: string;
+  allowance_atoms: string;
+  remaining_atoms: string;
+};
 
-async function createGrant(
-  tx: SQL,
-  w: LockedWallet,
-  src: WalletGrantSource,
-  amt: bigint,
-  exp?: string | null,
-  refId?: string | null,
-) {
-  const rows: B.StrRow<"id">[] =
-    await tx`INSERT INTO public.wallet_grants (organization_id, currency, source, initial_atoms, remaining_atoms, expires_at, reference_id) VALUES (${w.organizationId}::uuid, ${w.currency}, ${src}, ${`${amt}`}::bigint, ${`${amt}`}::bigint, ${exp ?? null}::timestamptz, ${refId ?? null}) RETURNING id`;
-  return rows[0]!.id;
-}
+type CancelSubscriptionRow = {
+  id: string;
+  status: SubscriptionStatus;
+  remaining_atoms: string;
+};
 
-async function applyDelta(
-  tx: SQL,
-  w: LockedWallet,
-  idem: string,
-  kind: WalletTransactionKind,
-  [sub, grant, cash]: [bigint, bigint, bigint],
-  o: DeltaOpts = {},
-) {
-  w.balanceVersion += 1n;
-  w.cashAtoms += cash;
-  if (!o.skipWallet)
-    await tx`UPDATE public.wallets SET cash_atoms = cash_atoms + ${`${cash}`}::bigint, balance_version = ${`${w.balanceVersion}`}::bigint, updated_at = now() WHERE organization_id = ${w.organizationId}::uuid`;
-  const id = fastUuidV7();
-  await tx`INSERT INTO public.wallet_transactions (id, organization_id, idempotency_key, kind, currency, sub_delta_atoms, grant_delta_atoms, cash_delta_atoms, grant_breakdown, subscription_id, reference_type, reference_id, balance_version) VALUES (${id}::uuid, ${w.organizationId}::uuid, ${idem}, ${kind}, ${w.currency}, ${`${sub}`}::bigint, ${`${grant}`}::bigint, ${`${cash}`}::bigint, ${tx.json(o.gb ?? [])}, ${o.subId ?? null}::uuid, ${o.ref?.[0] ?? null}, ${o.ref?.[1] ?? null}, ${`${w.balanceVersion}`}::bigint)`;
-  return id;
-}
+type DueGrantRow = {
+  id: string;
+  organization_id: string;
+  remaining_atoms: string;
+};
 
-async function writeAudit(
-  tx: SQL,
-  ctx: { actorUserId?: string | null | undefined; ip?: string | null | undefined },
-  action: string,
-  tgt: [string, string],
-  payload: Record<string, string>,
-) {
-  const id = fastUuidV7();
-  await tx`INSERT INTO public.admin_audit_logs (id, actor_user_id, action, target_type, target_id, payload, ip) VALUES (${id}::uuid, ${ctx.actorUserId ?? null}::uuid, ${action}, ${tgt[0]}, ${tgt[1]}, ${tx.json(payload)}, ${ctx.ip ?? null})`;
-  return id;
-}
-
-async function runOrgMut<T extends Record<string, unknown>>(
-  db: SQL,
-  qg: B.QuotaGuard | null,
-  key: { organizationId: string; idempotencyKey: string },
-  fn: (tx: SQL, w: LockedWallet, ex?: ExTxR) => Promise<T & { applied?: boolean }>,
-): Promise<Omit<T, "applied"> & { applied: boolean; snapshot: B.HydratedOrgBalance }> {
-  const res = await db.begin("isolation level read committed", async (tx) => {
-    const w = (await lockWalletsAsc(tx, [key.organizationId])).get(key.organizationId)!;
-    const [ex]: ExTxR[] =
-      await tx`SELECT id, organization_id, cash_delta_atoms::text, grant_delta_atoms::text, grant_breakdown, subscription_id FROM public.wallet_transactions WHERE idempotency_key = ${key.idempotencyKey} AND kind <> 'USAGE_BATCH'`;
-    if (ex && ex.organization_id !== key.organizationId) {
-      fail("IDEMPOTENCY_KEY_CONFLICT", "Idempotency key belongs to another organization", 409);
+export function creditTopup(db: SQL, quotaGuard: QuotaGuard | null, input: CreditTopupInput) {
+  const bonusAtoms = input.bonusAtoms ?? 0n;
+  assertPositiveAtoms(input.cashAtoms, "cashAtoms");
+  assertNonNegAtoms(bonusAtoms, "bonusAtoms");
+  return runOrgMutation(db, quotaGuard, input, async (tx, wallet, existingTx) => {
+    if (existingTx) {
+      return { transactionId: existingTx.id, bonusGrantId: firstGrantId(existingTx) };
     }
-    const out = await fn(tx, w, ex);
-    const applied = out.applied ?? !ex;
-    return { ...out, applied, snapshot: await readOrgBalanceInTx(tx, key.organizationId) };
-  });
-  await syncSnaps(qg, [res.snapshot]);
-  return res;
-}
-
-export function creditTopup(db: SQL, qg: B.QuotaGuard | null, i: B.CreditTopupInput) {
-  const bonus = i.bonusAtoms ?? 0n;
-  assertPos(i.cashAtoms, "cashAtoms");
-  B.assertNonNegAtoms(bonus, "bonusAtoms");
-  return runOrgMut(db, qg, i, async (tx, w, ex) => {
-    if (ex) return { transactionId: ex.id, bonusGrantId: firstGrant(ex) };
     const bonusGrantId =
-      bonus > 0n
-        ? await createGrant(tx, w, "TOPUP_BONUS", bonus, i.bonusExpiresAt, i.referenceId)
+      bonusAtoms > 0n
+        ? await createWalletGrantInTx(
+            tx,
+            wallet,
+            "TOPUP_BONUS",
+            bonusAtoms,
+            input.bonusExpiresAt,
+            input.referenceId,
+          )
         : null;
-    const ref: [string, string | null] = [i.referenceType ?? "topup", i.referenceId ?? null];
-    const gb = bonusGrantId ? gb1(bonusGrantId, bonus) : [];
-    const transactionId = await applyDelta(
+    const reference: readonly [string, string | null] = [
+      input.referenceType ?? "topup",
+      input.referenceId ?? null,
+    ];
+    const grantBreakdown = bonusGrantId ? singleGrantBreakdown(bonusGrantId, bonusAtoms) : [];
+    const transactionId = await applyWalletDeltaInTx(
       tx,
-      w,
-      i.idempotencyKey,
+      wallet,
+      input.idempotencyKey,
       "TOPUP",
-      [0n, bonus, i.cashAtoms],
-      { gb, ref },
+      [0n, bonusAtoms, input.cashAtoms],
+      { grantBreakdown, reference },
     );
     return { transactionId, bonusGrantId };
   });
 }
 
-export function grantCredit(db: SQL, qg: B.QuotaGuard | null, i: B.GrantCreditInput) {
-  assertPos(i.amountAtoms, "amountAtoms");
+export async function grantCreditInTx(tx: SQL, input: GrantCreditInput) {
+  assertPositiveAtoms(input.amountAtoms, "amountAtoms");
   const kind =
-    i.txKind ??
-    (i.source === "REDEEM_CODE"
+    input.txKind ??
+    (input.source === "REDEEM_CODE"
       ? "REDEEM"
-      : i.source === "REFERRAL_REWARD"
+      : input.source === "REFERRAL_REWARD"
         ? "REFERRAL_REWARD"
         : "GRANT_CREDIT");
-  return runOrgMut(db, qg, i, async (tx, w, ex) => {
-    if (ex) return { transactionId: ex.id, grantId: firstGrant(ex) };
-    const grantId = await createGrant(tx, w, i.source, i.amountAtoms, i.expiresAt, i.referenceId);
-    const ref: [string, string | null] = [
-      i.referenceType ?? i.source.toLowerCase(),
-      i.referenceId ?? null,
-    ];
-    const transactionId = await applyDelta(tx, w, i.idempotencyKey, kind, [0n, i.amountAtoms, 0n], {
-      gb: gb1(grantId, i.amountAtoms),
-      ref,
-    });
-    return { transactionId, grantId };
-  });
+  const wallet = (await lockWalletsAsc(tx, [input.organizationId])).get(input.organizationId)!;
+  const existingTx = await readNonUsageIdempotency(tx, input.organizationId, input.idempotencyKey);
+  const grantId = existingTx
+    ? firstGrantId(existingTx)
+    : await createWalletGrantInTx(
+        tx,
+        wallet,
+        input.source,
+        input.amountAtoms,
+        input.expiresAt,
+        input.referenceId,
+      );
+  const transactionId = existingTx
+    ? existingTx.id
+    : await applyWalletDeltaInTx(
+        tx,
+        wallet,
+        input.idempotencyKey,
+        kind,
+        [0n, input.amountAtoms, 0n],
+        {
+          grantBreakdown: singleGrantBreakdown(grantId!, input.amountAtoms),
+          reference: [input.referenceType ?? input.source.toLowerCase(), input.referenceId ?? null],
+        },
+      );
+  const snapshot = await readOrgBalanceInTx(tx, input.organizationId);
+  return {
+    result: { transactionId, grantId, applied: !existingTx, snapshot },
+    syncSnapshot: snapshot,
+  };
 }
 
-export async function expireDueGrants(db: SQL, qg: B.QuotaGuard | null, nowMs = Date.now()) {
-  const cutoff = new Date(nowMs).toISOString();
-  type DueR = B.StrRow<"id" | "organization_id" | "remaining_atoms">;
-  const orgRows: B.StrRow<"organization_id">[] =
-    await db`SELECT DISTINCT organization_id FROM public.wallet_grants WHERE remaining_atoms > 0 AND expires_at IS NOT NULL AND expires_at <= ${cutoff}::timestamptz ORDER BY organization_id ASC`;
-  let [expiredGrantCount, orgsAffected, expiredAtomsTotal] = [0, 0, 0n];
-  for (let off = 0; off < orgRows.length; off += 64) {
-    const ids = orgRows.slice(off, off + 64).map((r) => r.organization_id);
-    const snaps = await db.begin("isolation level read committed", async (tx) => {
-      const wallets = await lockWalletsAsc(tx, ids);
-      const due: DueR[] =
-        await tx`SELECT id, organization_id, remaining_atoms::text FROM public.wallet_grants WHERE organization_id = ANY(${tx.array(ids, "UUID")}) AND remaining_atoms > 0 AND expires_at IS NOT NULL AND expires_at <= ${cutoff}::timestamptz ORDER BY organization_id ASC, id ASC FOR UPDATE`;
-      if (!due.length) return [] as B.HydratedOrgBalance[];
-      const dIds = due.map((g) => g.id);
-      await tx`UPDATE public.wallet_grants SET remaining_atoms = 0, expired_at = ${cutoff}::timestamptz WHERE id = ANY(${tx.array(dIds, "UUID")})`;
-      const byOrg = new Map<string, { id: string; rem: bigint }[]>();
-      for (const g of due) {
-        const l = byOrg.get(g.organization_id) ?? [];
-        l.push({ id: g.id, rem: B.toBigInt(g.remaining_atoms, "rem") });
-        byOrg.set(g.organization_id, l);
+export async function grantCredit(db: SQL, quotaGuard: QuotaGuard | null, input: GrantCreditInput) {
+  assertPositiveAtoms(input.amountAtoms, "amountAtoms");
+  const out = await db.begin("isolation level read committed", (tx) => grantCreditInTx(tx, input));
+  await syncBalanceSnapshots(quotaGuard, [out.syncSnapshot]);
+  return out.result;
+}
+
+export async function switchOrganizationCurrencyInTx(
+  tx: SQL,
+  input: SwitchOrganizationCurrencyInput,
+) {
+  const newCurrency = input.newCurrency.trim().toUpperCase();
+  if (!newCurrency) failBilling("INVALID_ARGUMENT", "newCurrency is required", 400);
+  const wallet = (await lockWalletsAsc(tx, [input.organizationId])).get(input.organizationId)!;
+  const [currencyRow]: { code: SettlementCurrency; settlement_enabled: boolean }[] =
+    await tx`SELECT code, settlement_enabled FROM public.currencies WHERE code = ${newCurrency}`;
+  if (!currencyRow) failBilling("UNSUPPORTED_CURRENCY", `Currency not found: ${newCurrency}`, 400);
+  if (!currencyRow.settlement_enabled) {
+    failBilling("CURRENCY_DISABLED", `Currency is not enabled for settlement: ${newCurrency}`, 400);
+  }
+  const changed = wallet.currency !== currencyRow.code;
+  if (changed) {
+    try {
+      await tx`UPDATE public.organizations SET settlement_currency = ${currencyRow.code} WHERE id = ${input.organizationId}::uuid`;
+    } catch (error) {
+      if (extractPgCode(error) === "23514") {
+        throw new BillingError(
+          "CURRENCY_LOCKED",
+          "Organization settlement currency is locked after financial activity",
+          409,
+          { cause: error },
+        );
       }
-      for (const [orgId, list] of byOrg) {
-        const expAtoms = list.reduce((s, g) => s + g.rem, 0n);
-        const gb = list.map((g) => ({ grant_id: g.id, delta_atoms: `${-g.rem}` }));
-        const key = `grant_expire:${orgId}:${B.sha256Hex(list.map((g) => g.id).join(","))}`;
-        await applyDelta(tx, wallets.get(orgId)!, key, "GRANT_EXPIRE", [0n, -expAtoms, 0n], {
-          gb,
-          ref: ["grant_expire", list[0]!.id],
+      throw error;
+    }
+  }
+  const snapshot = await readOrgBalanceInTx(tx, input.organizationId);
+  const result: SwitchOrganizationCurrencyResult = {
+    organizationId: input.organizationId,
+    previousCurrency: wallet.currency,
+    newCurrency: currencyRow.code,
+    changed,
+    snapshot,
+  };
+  return { result, syncSnapshot: snapshot };
+}
+
+export async function switchOrganizationCurrency(
+  db: SQL,
+  quotaGuard: QuotaGuard | null,
+  input: SwitchOrganizationCurrencyInput,
+): Promise<SwitchOrganizationCurrencyResult> {
+  if (!input.newCurrency.trim()) failBilling("INVALID_ARGUMENT", "newCurrency is required", 400);
+  const out = await db.begin("isolation level read committed", (tx) =>
+    switchOrganizationCurrencyInTx(tx, input),
+  );
+  if (quotaGuard) await quotaGuard.syncBalance(out.syncSnapshot);
+  if (quotaGuard && out.result.changed) await quotaGuard.publishConfigEpoch();
+  return out.result;
+}
+
+export async function expireDueGrants(db: SQL, quotaGuard: QuotaGuard | null, nowMs = Date.now()) {
+  const cutoffIso = new Date(nowMs).toISOString();
+  const orgRows: { organization_id: string }[] =
+    await db`SELECT DISTINCT organization_id FROM public.wallet_grants WHERE remaining_atoms > 0 AND expires_at IS NOT NULL AND expires_at <= ${cutoffIso}::timestamptz ORDER BY organization_id ASC`;
+  let expiredGrantCount = 0;
+  let orgsAffected = 0;
+  let expiredAtomsTotal = 0n;
+  for (let offset = 0; offset < orgRows.length; offset += 64) {
+    const batchOrgIds = orgRows.slice(offset, offset + 64).map((row) => row.organization_id);
+    const snapshots = await db.begin("isolation level read committed", async (tx) => {
+      const wallets = await lockWalletsAsc(tx, batchOrgIds);
+      const dueGrants: DueGrantRow[] =
+        await tx`SELECT id, organization_id, remaining_atoms::text FROM public.wallet_grants WHERE organization_id = ANY(${tx.array(batchOrgIds, "UUID")}) AND remaining_atoms > 0 AND expires_at IS NOT NULL AND expires_at <= ${cutoffIso}::timestamptz ORDER BY organization_id ASC, id ASC FOR UPDATE`;
+      if (dueGrants.length === 0) return [] as HydratedOrgBalance[];
+      const dueGrantIds = dueGrants.map((grant) => grant.id);
+      await tx`UPDATE public.wallet_grants SET remaining_atoms = 0, expired_at = ${cutoffIso}::timestamptz WHERE id = ANY(${tx.array(dueGrantIds, "UUID")})`;
+      const grantsByOrg = new Map<string, { id: string; remainingAtoms: bigint }[]>();
+      for (const grant of dueGrants) {
+        const list = grantsByOrg.get(grant.organization_id) ?? [];
+        list.push({
+          id: grant.id,
+          remainingAtoms: toBigInt(grant.remaining_atoms, "remaining_atoms"),
         });
-        expiredGrantCount += list.length;
-        expiredAtomsTotal += expAtoms;
+        grantsByOrg.set(grant.organization_id, list);
+      }
+      for (const [orgId, orgGrants] of grantsByOrg) {
+        const expiredAtoms = orgGrants.reduce((sum, grant) => sum + grant.remainingAtoms, 0n);
+        const grantBreakdown = orgGrants.map((grant) => ({
+          grant_id: grant.id,
+          delta_atoms: `${-grant.remainingAtoms}`,
+        }));
+        const idempotencyKey = `grant_expire:${orgId}:${sha256Hex(orgGrants.map((grant) => grant.id).join(","))}`;
+        await applyWalletDeltaInTx(
+          tx,
+          wallets.get(orgId)!,
+          idempotencyKey,
+          "GRANT_EXPIRE",
+          [0n, -expiredAtoms, 0n],
+          { grantBreakdown, reference: ["grant_expire", orgGrants[0]!.id] },
+        );
+        expiredGrantCount += orgGrants.length;
+        expiredAtomsTotal += expiredAtoms;
         orgsAffected += 1;
       }
-      return readOrgBalancesInTx(tx, [...byOrg.keys()], nowMs);
+      return readOrgBalancesInTx(tx, [...grantsByOrg.keys()], nowMs);
     });
-    await syncSnaps(qg, snaps);
+    await syncBalanceSnapshots(quotaGuard, snapshots);
   }
   return { expiredGrantCount, expiredAtomsTotal, orgsAffected };
 }
 
 export function activateOrResetSubscription(
   db: SQL,
-  qg: B.QuotaGuard | null,
-  i: B.ActivateOrResetSubscriptionInput,
+  quotaGuard: QuotaGuard | null,
+  input: ActivateOrResetSubscriptionInput,
 ) {
-  const guarded = i.mode === "RESET" && Boolean(i.expectedSubscriptionId || i.expectedResetAt);
-  if (!guarded) assertPos(i.allowanceAtoms, "allowanceAtoms");
-  return runOrgMut(db, qg, i, async (tx, w, ex) => {
-    if (ex)
-      return { subscriptionId: ex.subscription_id ?? "", transactionId: ex.id, expiredAtoms: 0n };
-    type SubR = B.StrRow<"id" | "plan_id" | "allowance_atoms" | "remaining_atoms">;
-    const checkPlan = async () => {
+  const isGuardedReset =
+    input.mode === "RESET" && Boolean(input.expectedSubscriptionId || input.expectedResetAt);
+  if (!isGuardedReset) assertPositiveAtoms(input.allowanceAtoms, "allowanceAtoms");
+  return runOrgMutation(db, quotaGuard, input, async (tx, wallet, existingTx) => {
+    if (existingTx) {
+      return {
+        subscriptionId: existingTx.subscription_id ?? "",
+        transactionId: existingTx.id,
+        expiredAtoms: 0n,
+      };
+    }
+    const validatePlan = async () => {
       const [plan]: { currency: SettlementCurrency }[] =
-        await tx`SELECT currency FROM public.plans WHERE id = ${i.planId}::uuid`;
-      if (!plan) fail("PLAN_NOT_FOUND", "Plan not found", 404);
-      if (plan.currency !== w.currency) fail("CURRENCY_MISMATCH", "Plan currency mismatch");
+        await tx`SELECT currency FROM public.plans WHERE id = ${input.planId}::uuid`;
+      if (!plan) failBilling("PLAN_NOT_FOUND", "Plan not found", 404);
+      if (plan.currency !== wallet.currency) {
+        failBilling("CURRENCY_MISMATCH", "Plan currency mismatch");
+      }
     };
-    const expSubId = i.expectedSubscriptionId ?? null;
-    const expResetAt = i.expectedResetAt ?? null;
-    const [active]: SubR[] =
-      i.mode === "RESET"
-        ? await tx`SELECT id, plan_id, allowance_atoms::text, remaining_atoms::text FROM public.subscriptions WHERE organization_id = ${w.organizationId}::uuid AND status = 'ACTIVE' AND period_end > now() AND (${expSubId}::uuid IS NULL OR id = ${expSubId}::uuid) AND (${expResetAt}::timestamptz IS NULL OR next_allowance_reset_at = ${expResetAt}::timestamptz) FOR UPDATE`
-        : await tx`SELECT id, plan_id, allowance_atoms::text, remaining_atoms::text FROM public.subscriptions WHERE organization_id = ${w.organizationId}::uuid AND status = 'ACTIVE' FOR UPDATE`;
-    if (i.mode === "RESET" && !active) {
+    const expectedSubId = input.expectedSubscriptionId ?? null;
+    const expectedResetAt = input.expectedResetAt ?? null;
+    const [activeSub]: ActiveSubscriptionRow[] =
+      input.mode === "RESET"
+        ? await tx`SELECT id, plan_id, allowance_atoms::text, remaining_atoms::text FROM public.subscriptions WHERE organization_id = ${wallet.organizationId}::uuid AND status = 'ACTIVE' AND period_end > now() AND (${expectedSubId}::uuid IS NULL OR id = ${expectedSubId}::uuid) AND (${expectedResetAt}::timestamptz IS NULL OR next_allowance_reset_at = ${expectedResetAt}::timestamptz) FOR UPDATE`
+        : await tx`SELECT id, plan_id, allowance_atoms::text, remaining_atoms::text FROM public.subscriptions WHERE organization_id = ${wallet.organizationId}::uuid AND status = 'ACTIVE' FOR UPDATE`;
+    if (input.mode === "RESET" && !activeSub) {
       return {
         applied: false,
-        subscriptionId: expSubId ?? "",
+        subscriptionId: expectedSubId ?? "",
         transactionId: "",
         expiredAtoms: 0n,
       };
     }
-    if (!guarded) await checkPlan();
-    const allowance = guarded ? B.toBigInt(active!.allowance_atoms, "al") : i.allowanceAtoms;
-    const amt = `${allowance}`;
-    const createSub = async () => {
-      const rows: B.StrRow<"id">[] =
-        await tx`INSERT INTO public.subscriptions (organization_id, plan_id, currency, status, allowance_atoms, remaining_atoms, period_start, period_end, next_allowance_reset_at, external_subscription_id) VALUES (${w.organizationId}::uuid, ${i.planId}::uuid, ${w.currency}, 'ACTIVE', ${amt}::bigint, ${amt}::bigint, ${i.periodStart}::timestamptz, ${i.periodEnd}::timestamptz, ${i.nextAllowanceResetAt}::timestamptz, ${i.externalSubscriptionId ?? null}) RETURNING id`;
+    if (!isGuardedReset) await validatePlan();
+    const allowanceAtoms = isGuardedReset
+      ? toBigInt(activeSub!.allowance_atoms, "allowance_atoms")
+      : input.allowanceAtoms;
+    const allowanceText = `${allowanceAtoms}`;
+    const insertSubscription = async () => {
+      const rows: { id: string }[] =
+        await tx`INSERT INTO public.subscriptions (organization_id, plan_id, currency, status, allowance_atoms, remaining_atoms, period_start, period_end, next_allowance_reset_at, external_subscription_id) VALUES (${wallet.organizationId}::uuid, ${input.planId}::uuid, ${wallet.currency}, 'ACTIVE', ${allowanceText}::bigint, ${allowanceText}::bigint, ${input.periodStart}::timestamptz, ${input.periodEnd}::timestamptz, ${input.nextAllowanceResetAt}::timestamptz, ${input.externalSubscriptionId ?? null}) RETURNING id`;
       return rows[0]!.id;
     };
-    let [expiredAtoms, subscriptionId] = [0n, ""];
+    let expiredAtoms = 0n;
+    let subscriptionId = "";
     let kind: "SUBSCRIPTION_GRANT" | "SUBSCRIPTION_RESET" = "SUBSCRIPTION_GRANT";
-    if (active) {
-      const prior = B.toBigInt(active.remaining_atoms, "rem");
-      if (prior > 0n) {
-        expiredAtoms = prior;
-        await applyDelta(
+    if (activeSub) {
+      const priorRemainingAtoms = toBigInt(activeSub.remaining_atoms, "remaining_atoms");
+      if (priorRemainingAtoms > 0n) {
+        expiredAtoms = priorRemainingAtoms;
+        await applyWalletDeltaInTx(
           tx,
-          w,
-          `${i.idempotencyKey}:expire`,
+          wallet,
+          `${input.idempotencyKey}:expire`,
           "SUBSCRIPTION_EXPIRE",
-          [-prior, 0n, 0n],
-          { subId: active.id, ref: ["subscription", active.id], skipWallet: true },
+          [-priorRemainingAtoms, 0n, 0n],
+          {
+            subscriptionId: activeSub.id,
+            reference: ["subscription", activeSub.id],
+            skipWalletUpdate: true,
+          },
         );
       }
-      if (i.mode === "RESET" || (i.mode === undefined && active.plan_id === i.planId)) {
-        subscriptionId = active.id;
+      if (
+        input.mode === "RESET" ||
+        (input.mode === undefined && activeSub.plan_id === input.planId)
+      ) {
+        subscriptionId = activeSub.id;
         kind = "SUBSCRIPTION_RESET";
-        if (guarded) {
-          await tx`UPDATE public.subscriptions SET remaining_atoms = allowance_atoms, next_allowance_reset_at = LEAST(${i.nextAllowanceResetAt}::timestamptz, period_end), updated_at = now() WHERE id = ${active.id}::uuid`;
+        if (isGuardedReset) {
+          await tx`UPDATE public.subscriptions SET remaining_atoms = allowance_atoms, next_allowance_reset_at = LEAST(${input.nextAllowanceResetAt}::timestamptz, period_end), updated_at = now() WHERE id = ${activeSub.id}::uuid`;
         } else {
-          await tx`UPDATE public.subscriptions SET plan_id = ${i.planId}::uuid, allowance_atoms = ${amt}::bigint, remaining_atoms = ${amt}::bigint, period_start = ${i.periodStart}::timestamptz, period_end = ${i.periodEnd}::timestamptz, next_allowance_reset_at = ${i.nextAllowanceResetAt}::timestamptz, updated_at = now() WHERE id = ${active.id}::uuid`;
+          await tx`UPDATE public.subscriptions SET plan_id = ${input.planId}::uuid, allowance_atoms = ${allowanceText}::bigint, remaining_atoms = ${allowanceText}::bigint, period_start = ${input.periodStart}::timestamptz, period_end = ${input.periodEnd}::timestamptz, next_allowance_reset_at = ${input.nextAllowanceResetAt}::timestamptz, updated_at = now() WHERE id = ${activeSub.id}::uuid`;
         }
       } else {
-        await tx`UPDATE public.subscriptions SET status = 'EXPIRED', remaining_atoms = 0, updated_at = now() WHERE id = ${active.id}::uuid`;
-        subscriptionId = await createSub();
+        await tx`UPDATE public.subscriptions SET status = 'EXPIRED', remaining_atoms = 0, updated_at = now() WHERE id = ${activeSub.id}::uuid`;
+        subscriptionId = await insertSubscription();
       }
-    } else subscriptionId = await createSub();
-    const transactionId = await applyDelta(tx, w, i.idempotencyKey, kind, [allowance, 0n, 0n], {
-      subId: subscriptionId,
-      ref: ["subscription", subscriptionId],
-    });
+    } else {
+      subscriptionId = await insertSubscription();
+    }
+    const transactionId = await applyWalletDeltaInTx(
+      tx,
+      wallet,
+      input.idempotencyKey,
+      kind,
+      [allowanceAtoms, 0n, 0n],
+      { subscriptionId, reference: ["subscription", subscriptionId] },
+    );
     return { subscriptionId, transactionId, expiredAtoms };
   });
 }
 
 export function cancelOrExpireSubscription(
   db: SQL,
-  qg: B.QuotaGuard | null,
-  i: B.CancelOrExpireSubscriptionInput,
+  quotaGuard: QuotaGuard | null,
+  input: CancelOrExpireSubscriptionInput,
 ) {
-  return runOrgMut(db, qg, i, async (tx, w, ex) => {
-    if (ex)
+  return runOrgMutation(db, quotaGuard, input, async (tx, wallet, existingTx) => {
+    if (existingTx) {
       return {
-        subscriptionId: ex.subscription_id ?? i.subscriptionId,
-        transactionId: ex.id,
+        subscriptionId: existingTx.subscription_id ?? input.subscriptionId,
+        transactionId: existingTx.id,
         expiredAtoms: 0n,
       };
-    type SubR = B.StrRow<"id" | "remaining_atoms"> & { status: SubscriptionStatus };
-    const [sub]: SubR[] =
-      await tx`SELECT id, status, remaining_atoms::text FROM public.subscriptions WHERE id = ${i.subscriptionId}::uuid AND organization_id = ${w.organizationId}::uuid FOR UPDATE`;
-    if (!sub) fail("SUBSCRIPTION_NOT_FOUND", "Subscription not found", 404);
-    const prior = B.toBigInt(sub.remaining_atoms, "rem");
-    if ((sub.status === "CANCELLED" || sub.status === "EXPIRED") && prior === 0n)
-      return { applied: false, subscriptionId: sub.id, transactionId: "", expiredAtoms: 0n };
-    await tx`UPDATE public.subscriptions SET status = ${i.status}, remaining_atoms = 0, updated_at = now() WHERE id = ${sub.id}::uuid`;
-    const transactionId = await applyDelta(
+    }
+    const [subscription]: CancelSubscriptionRow[] =
+      await tx`SELECT id, status, remaining_atoms::text FROM public.subscriptions WHERE id = ${input.subscriptionId}::uuid AND organization_id = ${wallet.organizationId}::uuid FOR UPDATE`;
+    if (!subscription) failBilling("SUBSCRIPTION_NOT_FOUND", "Subscription not found", 404);
+    const priorRemainingAtoms = toBigInt(subscription.remaining_atoms, "remaining_atoms");
+    if (
+      (subscription.status === "CANCELLED" || subscription.status === "EXPIRED") &&
+      priorRemainingAtoms === 0n
+    ) {
+      return {
+        applied: false,
+        subscriptionId: subscription.id,
+        transactionId: "",
+        expiredAtoms: 0n,
+      };
+    }
+    await tx`UPDATE public.subscriptions SET status = ${input.status}, remaining_atoms = 0, updated_at = now() WHERE id = ${subscription.id}::uuid`;
+    const transactionId = await applyWalletDeltaInTx(
       tx,
-      w,
-      i.idempotencyKey,
+      wallet,
+      input.idempotencyKey,
       "SUBSCRIPTION_EXPIRE",
-      [-prior, 0n, 0n],
-      {
-        subId: sub.id,
-        ref: ["subscription", sub.id],
-      },
+      [-priorRemainingAtoms, 0n, 0n],
+      { subscriptionId: subscription.id, reference: ["subscription", subscription.id] },
     );
-    return { subscriptionId: sub.id, transactionId, expiredAtoms: prior };
+    return { subscriptionId: subscription.id, transactionId, expiredAtoms: priorRemainingAtoms };
   });
 }
 
-export function adminAdjustWallet(db: SQL, qg: B.QuotaGuard | null, i: B.AdminAdjustWalletInput) {
-  if (i.cashDeltaAtoms === 0n || !i.reason.trim())
-    fail("INVALID_ARGUMENT", "Non-zero delta and reason required", 400);
-  B.assertLuaSafeAtoms(i.cashDeltaAtoms, "cashDeltaAtoms");
-  return runOrgMut<{ transactionId: string; auditLogId: string | null }>(
+export function adminAdjustWallet(
+  db: SQL,
+  quotaGuard: QuotaGuard | null,
+  input: AdminAdjustWalletInput,
+) {
+  if (input.cashDeltaAtoms === 0n || !input.reason.trim()) {
+    failBilling("INVALID_ARGUMENT", "Non-zero delta and reason required", 400);
+  }
+  assertLuaSafeAtoms(input.cashDeltaAtoms, "cashDeltaAtoms");
+  return runOrgMutation<{ transactionId: string; auditLogId: string | null }>(
     db,
-    qg,
-    i,
-    async (tx, w, ex) => {
-      if (ex) return { transactionId: ex.id, auditLogId: null };
-      const reason = i.reason.trim();
-      const transactionId = await applyDelta(
+    quotaGuard,
+    input,
+    async (tx, wallet, existingTx) => {
+      if (existingTx) return { transactionId: existingTx.id, auditLogId: null };
+      const reason = input.reason.trim();
+      const transactionId = await applyWalletDeltaInTx(
         tx,
-        w,
-        i.idempotencyKey,
+        wallet,
+        input.idempotencyKey,
         "ADMIN_ADJUST",
-        [0n, 0n, i.cashDeltaAtoms],
-        {
-          ref: ["admin_adjust", reason],
-        },
+        [0n, 0n, input.cashDeltaAtoms],
+        { reference: ["admin_adjust", reason] },
       );
-      const auditLogId = await writeAudit(
+      const auditLogId = await writeAdminAuditLog(
         tx,
-        i,
+        input,
         "wallet.admin_adjust",
-        ["organization", w.organizationId],
+        ["organization", wallet.organizationId],
         {
-          cash_delta_atoms: `${i.cashDeltaAtoms}`,
+          cash_delta_atoms: `${input.cashDeltaAtoms}`,
           reason,
-          idempotency_key: i.idempotencyKey,
+          idempotency_key: input.idempotencyKey,
           transaction_id: transactionId,
         },
       );
@@ -427,10 +455,10 @@ export function adminAdjustWallet(db: SQL, qg: B.QuotaGuard | null, i: B.AdminAd
 
 export type ChargeRefundInTxInput = {
   readonly chargeId: string;
-  readonly chargeCreatedAt?: string | undefined;
-  readonly amountAtoms?: bigint | undefined;
   readonly idempotencyKey: string;
   readonly reason: string;
+  readonly chargeCreatedAt?: string | undefined;
+  readonly amountAtoms?: bigint | undefined;
   readonly actorUserId?: string | null | undefined;
   readonly ip?: string | null | undefined;
 };
@@ -443,133 +471,23 @@ export type ChargeRefundInTxResult = {
   readonly cashRefundAtoms: bigint;
   readonly grantRefundAtoms: bigint;
   readonly refundGrantId: string | null;
-  readonly memberAllocationSnapshot: B.HydratedMemberAllocation | null;
+  readonly memberAllocationSnapshot: HydratedMemberAllocation | null;
 };
 
-export async function refundUsageChargeInTx(
-  tx: SQL,
-  w: LockedWallet,
-  i: ChargeRefundInTxInput,
-): Promise<ChargeRefundInTxResult> {
-  const [ex]: ExTxR[] =
-    await tx`SELECT id, organization_id, cash_delta_atoms::text, grant_delta_atoms::text, grant_breakdown, subscription_id FROM public.wallet_transactions WHERE idempotency_key = ${i.idempotencyKey} AND kind <> 'USAGE_BATCH'`;
-  if (ex) {
-    if (ex.organization_id !== w.organizationId) {
-      fail("IDEMPOTENCY_KEY_CONFLICT", "Idempotency key belongs to another organization", 409);
-    }
-    const cashRefundAtoms = B.toBigInt(ex.cash_delta_atoms, "cd");
-    const grantRefundAtoms = B.toBigInt(ex.grant_delta_atoms, "gd");
-    return {
-      applied: false,
-      alreadyFullyRefunded: false,
-      transactionId: ex.id,
-      refundedAtoms: cashRefundAtoms + grantRefundAtoms,
-      cashRefundAtoms,
-      grantRefundAtoms,
-      refundGrantId: firstGrant(ex),
-      memberAllocationSnapshot: null,
-    };
-  }
-  const [c]: ChargeR[] = i.chargeCreatedAt
-    ? await tx`SELECT id, organization_id, api_key_id, model_id, channel_id, member_user_id, customer_currency, customer_cost_atoms::text, cash_deducted_atoms::text, refunded_atoms::text, to_char((created_at AT TIME ZONE 'UTC')::date, 'YYYY-MM-DD') AS day, to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS created_at_iso FROM public.usage_charges WHERE id = ${i.chargeId}::uuid AND created_at = ${i.chargeCreatedAt}::timestamptz FOR UPDATE`
-    : await tx`SELECT id, organization_id, api_key_id, model_id, channel_id, member_user_id, customer_currency, customer_cost_atoms::text, cash_deducted_atoms::text, refunded_atoms::text, to_char((created_at AT TIME ZONE 'UTC')::date, 'YYYY-MM-DD') AS day, to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS created_at_iso FROM public.usage_charges WHERE id = ${i.chargeId}::uuid FOR UPDATE`;
-  if (!c || c.organization_id !== w.organizationId) {
-    fail("CHARGE_NOT_FOUND", "Usage charge not found", 404);
-  }
-  const cost = B.toBigInt(c.customer_cost_atoms, "cost");
-  const cashDed = B.toBigInt(c.cash_deducted_atoms, "cash");
-  const refunded = B.toBigInt(c.refunded_atoms, "ref");
-  const remaining = cost - refunded;
-  let amountAtoms: bigint;
-  if (i.amountAtoms !== undefined) {
-    assertPos(i.amountAtoms, "amountAtoms");
-    if (refunded + i.amountAtoms > cost) fail("REFUND_EXCEEDS_CHARGE", "Refund exceeds charge");
-    amountAtoms = i.amountAtoms;
-  } else {
-    if (remaining <= 0n) {
-      return {
-        applied: false,
-        alreadyFullyRefunded: true,
-        transactionId: null,
-        refundedAtoms: 0n,
-        cashRefundAtoms: 0n,
-        grantRefundAtoms: 0n,
-        refundGrantId: null,
-        memberAllocationSnapshot: null,
-      };
-    }
-    B.assertLuaSafeAtoms(remaining, "amountAtoms");
-    amountAtoms = remaining;
-  }
-  const cashRefundAtoms = B.minBig(amountAtoms, cashDed - B.minBig(refunded, cashDed));
-  const grantRefundAtoms = amountAtoms - cashRefundAtoms;
-  const refundGrantId =
-    grantRefundAtoms > 0n
-      ? await createGrant(tx, w, "ADMIN_GRANT", grantRefundAtoms, null, c.id)
-      : null;
-  await tx`UPDATE public.usage_charges SET refunded_atoms = refunded_atoms + ${`${amountAtoms}`}::bigint WHERE id = ${c.id}::uuid AND created_at = ${c.created_at_iso}::timestamptz`;
-  let memberAllocationSnapshot: B.HydratedMemberAllocation | null = null;
-  if (c.member_user_id) {
-    const [mRow]: MemberAllocSyncR[] = await tx`
-      UPDATE public.enterprise_member_allocations
-      SET
-        spent_atoms = GREATEST(0, spent_atoms - ${`${amountAtoms}`}::bigint),
-        allocation_version = allocation_version + 1
-      WHERE organization_id = ${c.organization_id}::uuid
-        AND user_id = ${c.member_user_id}::uuid
-        AND revoked_at IS NULL
-      RETURNING
-        organization_id,
-        user_id,
-        currency,
-        allocated_atoms::text,
-        spent_atoms::text,
-        allocation_version::text,
-        CASE
-          WHEN expires_at IS NULL THEN '0'
-          ELSE CEIL(EXTRACT(EPOCH FROM expires_at) * 1000)::bigint::text
-        END AS expires_at_ms
-    `;
-    if (mRow) {
-      memberAllocationSnapshot = {
-        organizationId: mRow.organization_id,
-        userId: mRow.user_id,
-        currency: mRow.currency,
-        allocatedAtoms: B.toBigInt(mRow.allocated_atoms, "al"),
-        spentAtoms: B.toBigInt(mRow.spent_atoms, "sp"),
-        allocationVersion: B.toBigInt(mRow.allocation_version, "av"),
-        expiresAtMs: B.toNum(mRow.expires_at_ms, "exp"),
-        revoked: false,
-      };
-    }
-  }
-  const gb = refundGrantId ? gb1(refundGrantId, grantRefundAtoms) : [];
-  const transactionId = await applyDelta(
-    tx,
-    w,
-    i.idempotencyKey,
-    "CHARGE_REFUND",
-    [0n, grantRefundAtoms, cashRefundAtoms],
-    {
-      gb,
-      ref: ["usage_charge", c.id],
-    },
-  );
-  await tx`INSERT INTO public.usage_daily_rollups (day, organization_id, api_key_id, model_id, channel_id, customer_currency, refunded_atoms) VALUES (${c.day}::date, ${c.organization_id}::uuid, ${c.api_key_id ?? NIL_UUID}::uuid, ${c.model_id}::uuid, ${c.channel_id ?? NIL_UUID}::uuid, ${c.customer_currency}, ${`${amountAtoms}`}::bigint) ON CONFLICT (day, organization_id, api_key_id, model_id, channel_id) DO UPDATE SET refunded_atoms = public.usage_daily_rollups.refunded_atoms + EXCLUDED.refunded_atoms`;
-  await writeAudit(tx, i, "billing.charge_refund", ["usage_charge", c.id], {
-    organization_id: c.organization_id,
-    amount_atoms: `${amountAtoms}`,
-    cash_refund_atoms: `${cashRefundAtoms}`,
-    grant_refund_atoms: `${grantRefundAtoms}`,
-    reason: i.reason.trim(),
-    idempotency_key: i.idempotencyKey,
-    transaction_id: transactionId,
-  });
+function buildChargeRefundResult(
+  applied: boolean,
+  alreadyFullyRefunded: boolean,
+  transactionId: string | null,
+  cashRefundAtoms: bigint,
+  grantRefundAtoms: bigint,
+  refundGrantId: string | null,
+  memberAllocationSnapshot: HydratedMemberAllocation | null,
+): ChargeRefundInTxResult {
   return {
-    applied: true,
-    alreadyFullyRefunded: false,
+    applied,
+    alreadyFullyRefunded,
     transactionId,
-    refundedAtoms: amountAtoms,
+    refundedAtoms: cashRefundAtoms + grantRefundAtoms,
     cashRefundAtoms,
     grantRefundAtoms,
     refundGrantId,
@@ -577,26 +495,126 @@ export async function refundUsageChargeInTx(
   };
 }
 
+export async function refundUsageChargeInTx(
+  tx: SQL,
+  wallet: LockedWallet,
+  input: ChargeRefundInTxInput,
+): Promise<ChargeRefundInTxResult> {
+  const existingTx = await readNonUsageIdempotency(tx, wallet.organizationId, input.idempotencyKey);
+  if (existingTx) {
+    return buildChargeRefundResult(
+      false,
+      false,
+      existingTx.id,
+      toBigInt(existingTx.cash_delta_atoms, "cash_delta_atoms"),
+      toBigInt(existingTx.grant_delta_atoms, "grant_delta_atoms"),
+      firstGrantId(existingTx),
+      null,
+    );
+  }
+  const [charge]: UsageChargeRow[] = input.chargeCreatedAt
+    ? await tx`SELECT id, organization_id, api_key_id, model_id, channel_id, member_user_id, customer_currency, customer_cost_atoms::text, cash_deducted_atoms::text, refunded_atoms::text, to_char((created_at AT TIME ZONE 'UTC')::date, 'YYYY-MM-DD') AS day, to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS created_at_iso FROM public.usage_charges WHERE id = ${input.chargeId}::uuid AND created_at = ${input.chargeCreatedAt}::timestamptz FOR UPDATE`
+    : await tx`SELECT id, organization_id, api_key_id, model_id, channel_id, member_user_id, customer_currency, customer_cost_atoms::text, cash_deducted_atoms::text, refunded_atoms::text, to_char((created_at AT TIME ZONE 'UTC')::date, 'YYYY-MM-DD') AS day, to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS created_at_iso FROM public.usage_charges WHERE id = ${input.chargeId}::uuid FOR UPDATE`;
+  if (!charge || charge.organization_id !== wallet.organizationId) {
+    failBilling("CHARGE_NOT_FOUND", "Usage charge not found", 404);
+  }
+  const totalCostAtoms = toBigInt(charge.customer_cost_atoms, "customer_cost_atoms");
+  const cashDeductedAtoms = toBigInt(charge.cash_deducted_atoms, "cash_deducted_atoms");
+  const alreadyRefundedAtoms = toBigInt(charge.refunded_atoms, "refunded_atoms");
+  const remainingRefundableAtoms = totalCostAtoms - alreadyRefundedAtoms;
+  let amountAtoms: bigint;
+  if (input.amountAtoms !== undefined) {
+    assertPositiveAtoms(input.amountAtoms, "amountAtoms");
+    if (alreadyRefundedAtoms + input.amountAtoms > totalCostAtoms) {
+      failBilling("REFUND_EXCEEDS_CHARGE", "Refund exceeds charge");
+    }
+    amountAtoms = input.amountAtoms;
+  } else {
+    if (remainingRefundableAtoms <= 0n) {
+      return buildChargeRefundResult(false, true, null, 0n, 0n, null, null);
+    }
+    assertLuaSafeAtoms(remainingRefundableAtoms, "amountAtoms");
+    amountAtoms = remainingRefundableAtoms;
+  }
+  const cashRefundAtoms = minBig(
+    amountAtoms,
+    cashDeductedAtoms - minBig(alreadyRefundedAtoms, cashDeductedAtoms),
+  );
+  const grantRefundAtoms = amountAtoms - cashRefundAtoms;
+  const refundGrantId =
+    grantRefundAtoms > 0n
+      ? await createWalletGrantInTx(tx, wallet, "ADMIN_GRANT", grantRefundAtoms, null, charge.id)
+      : null;
+  await tx`UPDATE public.usage_charges SET refunded_atoms = refunded_atoms + ${`${amountAtoms}`}::bigint WHERE id = ${charge.id}::uuid AND created_at = ${charge.created_at_iso}::timestamptz`;
+  let memberAllocationSnapshot: HydratedMemberAllocation | null = null;
+  if (charge.member_user_id) {
+    const [memberRow]: MemberAllocationSyncRow[] =
+      await tx`UPDATE public.enterprise_member_allocations SET spent_atoms = GREATEST(0, spent_atoms - ${`${amountAtoms}`}::bigint), allocation_version = allocation_version + 1 WHERE organization_id = ${charge.organization_id}::uuid AND user_id = ${charge.member_user_id}::uuid AND revoked_at IS NULL RETURNING organization_id, user_id, currency, allocated_atoms::text, spent_atoms::text, allocation_version::text, CASE WHEN expires_at IS NULL THEN '0' ELSE CEIL(EXTRACT(EPOCH FROM expires_at) * 1000)::bigint::text END AS expires_at_ms`;
+    if (memberRow) {
+      memberAllocationSnapshot = {
+        organizationId: memberRow.organization_id,
+        userId: memberRow.user_id,
+        currency: memberRow.currency,
+        allocatedAtoms: toBigInt(memberRow.allocated_atoms, "allocated_atoms"),
+        spentAtoms: toBigInt(memberRow.spent_atoms, "spent_atoms"),
+        allocationVersion: toBigInt(memberRow.allocation_version, "allocation_version"),
+        expiresAtMs: toNum(memberRow.expires_at_ms, "expires_at_ms"),
+        revoked: false,
+      };
+    }
+  }
+  const transactionId = await applyWalletDeltaInTx(
+    tx,
+    wallet,
+    input.idempotencyKey,
+    "CHARGE_REFUND",
+    [0n, grantRefundAtoms, cashRefundAtoms],
+    {
+      grantBreakdown: refundGrantId ? singleGrantBreakdown(refundGrantId, grantRefundAtoms) : [],
+      reference: ["usage_charge", charge.id],
+    },
+  );
+  await tx`INSERT INTO public.usage_daily_rollups (day, organization_id, api_key_id, model_id, channel_id, customer_currency, refunded_atoms) VALUES (${charge.day}::date, ${charge.organization_id}::uuid, ${charge.api_key_id ?? NIL_UUID}::uuid, ${charge.model_id}::uuid, ${charge.channel_id ?? NIL_UUID}::uuid, ${charge.customer_currency}, ${`${amountAtoms}`}::bigint) ON CONFLICT (day, organization_id, api_key_id, model_id, channel_id) DO UPDATE SET refunded_atoms = public.usage_daily_rollups.refunded_atoms + EXCLUDED.refunded_atoms`;
+  await writeAdminAuditLog(tx, input, "billing.charge_refund", ["usage_charge", charge.id], {
+    organization_id: charge.organization_id,
+    amount_atoms: `${amountAtoms}`,
+    cash_refund_atoms: `${cashRefundAtoms}`,
+    grant_refund_atoms: `${grantRefundAtoms}`,
+    reason: input.reason.trim(),
+    idempotency_key: input.idempotencyKey,
+    transaction_id: transactionId,
+  });
+  return buildChargeRefundResult(
+    true,
+    false,
+    transactionId,
+    cashRefundAtoms,
+    grantRefundAtoms,
+    refundGrantId,
+    memberAllocationSnapshot,
+  );
+}
+
 export async function refundUsageCharge(
   db: SQL,
-  qg: B.QuotaGuard | null,
-  i: B.RefundUsageChargeInput,
+  quotaGuard: QuotaGuard | null,
+  input: RefundUsageChargeInput,
 ) {
-  assertPos(i.amountAtoms, "amountAtoms");
-  const [probe]: B.StrRow<"id" | "organization_id" | "created_at">[] =
-    await db`SELECT id, organization_id, to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS created_at FROM public.usage_charges WHERE id = ${i.chargeId}::uuid`;
-  if (!probe) fail("CHARGE_NOT_FOUND", "Usage charge not found", 404);
-  const key = { organizationId: probe.organization_id, idempotencyKey: i.idempotencyKey };
-  let memberAllocationSnapshot: B.HydratedMemberAllocation | null = null;
-  const result = await runOrgMut(db, qg, key, async (tx, w) => {
-    const out = await refundUsageChargeInTx(tx, w, {
+  assertPositiveAtoms(input.amountAtoms, "amountAtoms");
+  const [probe]: { id: string; organization_id: string; created_at: string }[] =
+    await db`SELECT id, organization_id, to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS created_at FROM public.usage_charges WHERE id = ${input.chargeId}::uuid`;
+  if (!probe) failBilling("CHARGE_NOT_FOUND", "Usage charge not found", 404);
+  const key = { organizationId: probe.organization_id, idempotencyKey: input.idempotencyKey };
+  let memberAllocationSnapshot: HydratedMemberAllocation | null = null;
+  const result = await runOrgMutation(db, quotaGuard, key, async (tx, wallet) => {
+    const out = await refundUsageChargeInTx(tx, wallet, {
       chargeId: probe.id,
       chargeCreatedAt: probe.created_at,
-      amountAtoms: i.amountAtoms,
-      idempotencyKey: i.idempotencyKey,
-      reason: i.reason,
-      actorUserId: i.actorUserId,
-      ip: i.ip,
+      amountAtoms: input.amountAtoms,
+      idempotencyKey: input.idempotencyKey,
+      reason: input.reason,
+      actorUserId: input.actorUserId,
+      ip: input.ip,
     });
     memberAllocationSnapshot = out.memberAllocationSnapshot;
     return {
@@ -607,152 +625,8 @@ export async function refundUsageCharge(
       refundGrantId: out.refundGrantId,
     };
   });
-  if (qg && memberAllocationSnapshot) {
-    await qg.syncMemberAllocation(memberAllocationSnapshot);
+  if (quotaGuard && memberAllocationSnapshot) {
+    await quotaGuard.syncMemberAllocation(memberAllocationSnapshot);
   }
   return result;
-}
-
-export async function refundOrChargebackOrder(
-  db: SQL,
-  qg: B.QuotaGuard | null,
-  i: B.RefundOrChargebackOrderInput,
-) {
-  if (!Number.isInteger(i.fiatCents) || i.fiatCents <= 0)
-    fail("INVALID_ARGUMENT", "Invalid fiatCents", 400);
-  B.assertNonNegAtoms(i.creditAtoms, "creditAtoms");
-  const [probe]: { organization_id: string; refs: string[] | null }[] =
-    await db`SELECT o.organization_id, array_agg(DISTINCT r.referrer_org_id) FILTER (WHERE r.referrer_org_id IS NOT NULL) AS refs FROM public.payment_orders o LEFT JOIN public.referral_rewards r ON r.trigger_id = o.id::text AND r.trigger_type IN ('FIRST_TOPUP', 'TOPUP') WHERE o.id = ${i.paymentOrderId}::uuid GROUP BY o.organization_id`;
-  if (!probe) fail("ORDER_NOT_FOUND", "Payment order not found", 404);
-  let lockIds = [probe.organization_id, ...(probe.refs ?? [])];
-  for (let attempt = 0; attempt < 3; attempt++) {
-    try {
-      const res = await db.begin("isolation level read committed", async (tx) => {
-        const locked = await lockWalletsAsc(tx, lockIds);
-        const [exRef]: B.StrRow<"id" | "payment_order_id" | "bonus_clawback_atoms">[] =
-          await tx`SELECT id, payment_order_id, bonus_clawback_atoms::text FROM public.payment_refunds WHERE provider = ${i.provider} AND external_refund_id = ${i.externalRefundId}`;
-        if (exRef) {
-          if (exRef.payment_order_id !== i.paymentOrderId) {
-            fail("IDEMPOTENCY_KEY_CONFLICT", "Refund belongs to another payment order", 409);
-          }
-          const [ord]: { status: PaymentOrderStatus; provider: PaymentProvider }[] =
-            await tx`SELECT status, provider FROM public.payment_orders WHERE id = ${i.paymentOrderId}::uuid`;
-          if (!ord || ord.provider !== i.provider) {
-            fail("PROVIDER_MISMATCH", "Payment provider mismatch", 409);
-          }
-          return {
-            applied: false,
-            refundId: exRef.id,
-            orderStatus: ord.status,
-            bonusClawbackAtoms: B.toBigInt(exRef.bonus_clawback_atoms, "bc"),
-            referralClawbackAtoms: 0n,
-            snapshots: await readOrgBalancesInTx(tx, [...locked.keys()]),
-          };
-        }
-        const [order]: OrderR[] =
-          await tx`SELECT id, organization_id, provider, fiat_amount_cents, credit_currency, credit_atoms::text, bonus_atoms::text, refunded_fiat_cents, refunded_credit_atoms::text, status FROM public.payment_orders WHERE id = ${i.paymentOrderId}::uuid FOR UPDATE`;
-        if (!order) fail("ORDER_NOT_FOUND", "Order not found", 404);
-        if (order.provider !== i.provider) {
-          fail("PROVIDER_MISMATCH", "Payment provider mismatch", 409);
-        }
-        if (order.status !== "PAID" && order.status !== "PARTIALLY_REFUNDED")
-          fail("ORDER_NOT_REFUNDABLE", "Order not refundable");
-        const ordCredit = B.toBigInt(order.credit_atoms, "oc");
-        const ordBonus = B.toBigInt(order.bonus_atoms, "ob");
-        const refCredit = B.toBigInt(order.refunded_credit_atoms, "rc");
-        if (
-          order.refunded_fiat_cents + i.fiatCents > order.fiat_amount_cents ||
-          refCredit + i.creditAtoms > ordCredit
-        )
-          fail("REFUND_EXCEEDS_ORDER", "Refund exceeds order");
-        const refs: RefR[] =
-          await tx`SELECT id, referrer_org_id, reward_atoms::text, clawed_back_atoms::text, wallet_grant_id FROM public.referral_rewards WHERE trigger_id = ${order.id} AND trigger_type IN ('FIRST_TOPUP', 'TOPUP') ORDER BY referrer_org_id ASC, id ASC FOR UPDATE`;
-        const missing = refs.map((r) => r.referrer_org_id).filter((id) => !locked.has(id));
-        if (missing.length) throw new RelockRetryError(missing);
-        const refereeW = locked.get(order.organization_id)!;
-        if (i.kind === "REFUND" && refereeW.cashAtoms < i.creditAtoms)
-          fail("INSUFFICIENT_CASH_FOR_REFUND", "Insufficient cash");
-
-        let [bonusClawback, targetBonus] = [0n, ceilProp(ordBonus, i.creditAtoms, ordCredit)];
-        const refereeGb: WalletTransactionGrantBreakdownItem[] = [];
-        if (targetBonus > 0n) {
-          const bGrants: GrR[] =
-            await tx`SELECT id, remaining_atoms::text FROM public.wallet_grants WHERE organization_id = ${order.organization_id}::uuid AND source = 'TOPUP_BONUS' AND reference_id = ${order.id} AND remaining_atoms > 0 ORDER BY id ASC FOR UPDATE`;
-          for (const g of bGrants) {
-            const take = await clawGrant(tx, g, targetBonus);
-            if (take <= 0n) continue;
-            targetBonus -= take;
-            bonusClawback += take;
-            refereeGb.push({ grant_id: g.id, delta_atoms: `${-take}` });
-            if (targetBonus <= 0n) break;
-          }
-        }
-        const txKey = i.idempotencyKey ?? `payment_refund:${i.provider}:${i.externalRefundId}`;
-        await applyDelta(tx, refereeW, txKey, i.kind, [0n, -bonusClawback, -i.creditAtoms], {
-          gb: refereeGb,
-          ref: ["payment_order", order.id],
-        });
-
-        let referralClawback = 0n;
-        const touched = new Set<string>([order.organization_id]);
-        for (const rr of refs) {
-          const reward = B.toBigInt(rr.reward_atoms, "rw");
-          const wanted = B.minBig(
-            ceilProp(reward, i.creditAtoms, ordCredit),
-            reward - B.toBigInt(rr.clawed_back_atoms, "cb"),
-          );
-          if (wanted <= 0n) continue;
-          const [rg]: GrR[] =
-            await tx`SELECT id, remaining_atoms::text FROM public.wallet_grants WHERE id = ${rr.wallet_grant_id}::uuid FOR UPDATE`;
-          const actual = await clawGrant(tx, rg, wanted);
-          if (!rg || actual <= 0n) continue;
-          await tx`UPDATE public.referral_rewards SET clawed_back_atoms = clawed_back_atoms + ${`${actual}`}::bigint WHERE id = ${rr.id}::uuid`;
-          await applyDelta(
-            tx,
-            locked.get(rr.referrer_org_id)!,
-            `${txKey}:ref:${rr.id}`,
-            "REFERRAL_CLAWBACK",
-            [0n, -actual, 0n],
-            {
-              gb: gb1(rg.id, -actual),
-              ref: ["referral_reward", rr.id],
-            },
-          );
-          referralClawback += actual;
-          touched.add(rr.referrer_org_id);
-        }
-
-        const [newFiat, newCredit] = [
-          order.refunded_fiat_cents + i.fiatCents,
-          refCredit + i.creditAtoms,
-        ];
-        const orderStatus: PaymentOrderStatus =
-          i.kind === "CHARGEBACK"
-            ? "CHARGEBACK"
-            : newFiat === order.fiat_amount_cents && newCredit === ordCredit
-              ? "REFUNDED"
-              : "PARTIALLY_REFUNDED";
-        await tx`UPDATE public.payment_orders SET refunded_fiat_cents = ${newFiat}, refunded_credit_atoms = ${`${newCredit}`}::bigint, status = ${orderStatus} WHERE id = ${order.id}::uuid`;
-        const refundId = fastUuidV7();
-        await tx`INSERT INTO public.payment_refunds (id, payment_order_id, provider, external_refund_id, kind, fiat_cents, credit_atoms, bonus_clawback_atoms, status) VALUES (${refundId}::uuid, ${order.id}::uuid, ${i.provider}, ${i.externalRefundId}, ${i.kind}, ${i.fiatCents}, ${`${i.creditAtoms}`}::bigint, ${`${bonusClawback}`}::bigint, 'SUCCEEDED')`;
-        return {
-          applied: true,
-          refundId,
-          orderStatus,
-          bonusClawbackAtoms: bonusClawback,
-          referralClawbackAtoms: referralClawback,
-          snapshots: await readOrgBalancesInTx(tx, [...touched]),
-        };
-      });
-      await syncSnaps(qg, res.snapshots);
-      return res;
-    } catch (error) {
-      if (error instanceof RelockRetryError) {
-        lockIds = [...new Set([...lockIds, ...error.additionalOrgIds])];
-        continue;
-      }
-      throw error;
-    }
-  }
-  fail("RELOCK_EXHAUSTED", "Exceeded referral relock retries");
 }

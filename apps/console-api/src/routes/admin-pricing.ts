@@ -153,7 +153,7 @@ export function buildKernelRateCard(input: {
   readonly operation: Operation | "*";
   readonly rates: Partial<Record<Dimension, Rational>>;
   readonly ceilings: Partial<Record<Dimension, string>>;
-  readonly pricingSpec: PricingSpecContract;
+  readonly pricingSpec: PricingSpecContract | PricingSpec;
 }): RateCard {
   const spec = input.pricingSpec;
   return {
@@ -422,6 +422,9 @@ export function registerAdminPricingRoutes(app: Hono<ConsoleEnv>, deps: ConsoleD
       }
 
       const modelId = input.model_id ?? null;
+      if (!modelId) {
+        await tx`SELECT pg_advisory_xact_lock(hashtextextended('pv:' || ${input.operation} || ':' || ${input.side} || ':' || ${input.currency}, 0))`;
+      }
       const [verRow] = modelId
         ? await tx<{ next_version: number }[]>`
             SELECT coalesce(max(version), 0) + 1 AS next_version
@@ -626,16 +629,18 @@ export function registerAdminPricingRoutes(app: Hono<ConsoleEnv>, deps: ConsoleD
       }
       const decimalsMap = await loadCurrencyDecimalsMap(tx);
       const modelIds = [...new Set(input.entries.map((entry) => entry.model_id))].sort();
-      const lockedModels = await tx<{ id: string }[]>`
-        SELECT id
+      const lockedModels = await tx<
+        { id: string; public_id: string; context_window: number; max_output_tokens: number }[]
+      >`
+        SELECT id, public_id, context_window, max_output_tokens
         FROM public.models
         WHERE id = ANY(${tx.array(modelIds, "UUID")})
         ORDER BY id ASC
         FOR UPDATE
       `;
-      const lockedModelIds = new Set(lockedModels.map((m) => m.id));
+      const lockedModelsById = new Map(lockedModels.map((m) => [m.id, m]));
       for (const id of modelIds) {
-        if (!lockedModelIds.has(id)) {
+        if (!lockedModelsById.has(id)) {
           throw new GatewayError(404, "model_not_found", `Model not found: ${id}`);
         }
       }
@@ -644,6 +649,7 @@ export function registerAdminPricingRoutes(app: Hono<ConsoleEnv>, deps: ConsoleD
       const allCreated: PriceVersionView[] = [];
 
       for (const item of input.entries) {
+        const modelRow = lockedModelsById.get(item.model_id)!;
         const bundles: readonly (readonly ["SUPPLIER" | "CUSTOMER", string, ModelPricingRates])[] =
           [
             ["SUPPLIER", "USD", item.supplier_rates_usd],
@@ -654,6 +660,41 @@ export function registerAdminPricingRoutes(app: Hono<ConsoleEnv>, deps: ConsoleD
           ];
 
         for (const [side, currency, rawRates] of bundles) {
+          const payload = convertLegacyRatesToPriceVersionPayload(rawRates, currency, decimalsMap);
+          if (
+            Object.keys(payload.rates).length === 0 &&
+            payload.pricingSpec.reasoning_rate === undefined
+          ) {
+            throw new GatewayError(
+              400,
+              "validation_error",
+              `Synced ${side} ${currency} rate card for ${modelRow.public_id} must specify at least one rate`,
+            );
+          }
+          const id = fastUuidV7();
+          const candidateCard = backfillCardCeilings(
+            buildKernelRateCard({
+              id,
+              side,
+              currency,
+              basis: "PROVIDER_USAGE",
+              modelPublicId: modelRow.public_id,
+              operation: "*",
+              rates: payload.rates,
+              ceilings: payload.ceilings,
+              pricingSpec: payload.pricingSpec,
+            }),
+            { contextWindow: modelRow.context_window, maxOutputTokens: modelRow.max_output_tokens },
+          );
+          try {
+            validateRateCard(candidateCard);
+          } catch (error) {
+            throw new GatewayError(
+              400,
+              "validation_error",
+              error instanceof Error ? error.message : "Invalid synced rate card",
+            );
+          }
           const [ver] = await tx<{ next_version: number }[]>`
             SELECT coalesce(max(version), 0) + 1 AS next_version
             FROM public.price_versions
@@ -663,8 +704,6 @@ export function registerAdminPricingRoutes(app: Hono<ConsoleEnv>, deps: ConsoleD
               AND currency = ${currency}
           `;
           const nextVersion = ver?.next_version ?? 1;
-          const payload = convertLegacyRatesToPriceVersionPayload(rawRates, currency, decimalsMap);
-          const id = fastUuidV7();
           const digest = computePriceVersionDigest({
             modelId: item.model_id,
             operation: "*",

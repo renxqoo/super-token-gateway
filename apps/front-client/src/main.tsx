@@ -4,6 +4,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { RouterProvider, createRouter } from '@tanstack/react-router'
 import { useAuthStore } from '@/stores/auth-store'
 import { useWorkspaceStore } from '@/stores/workspace-store'
+import { safeRedirect } from '@/lib/safe-redirect'
 import { ThemeProvider } from './context/theme-provider'
 import { routeTree } from './routeTree.gen'
 import './styles/index.css'
@@ -44,11 +45,14 @@ useAuthStore.subscribe((state, previous) => {
       path !== '/sign-in' &&
       path !== '/login' &&
       path !== '/register' &&
-      path !== '/join'
+      path !== '/join' &&
+      path !== '/verify-email' &&
+      path !== '/reset-password'
     ) {
       void router.navigate({
         to: '/sign-in',
-        search: { redirect: router.state.location.href },
+        search: { redirect: safeRedirect(router.state.location.href) },
+        replace: true,
       })
     }
   }

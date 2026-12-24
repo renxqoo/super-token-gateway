@@ -28,12 +28,14 @@ import type { Hono } from "hono";
 import { z } from "zod";
 import type { ConsoleDeps, ConsoleEnv } from "../deps.ts";
 import {
+  createSqlUpdateBuilder,
   getClientIp,
   parseJsonBody,
   parseOptionalJsonBody,
   parseQuery,
   requireUuid,
   TS_ISO_FMT,
+  TS_ISO_US_FMT,
   writeAuditLog,
 } from "../http.ts";
 import { createSessionMiddleware } from "../security.ts";
@@ -117,7 +119,7 @@ export function registerAdminBillingRoutes(app: Hono<ConsoleEnv>, deps: ConsoleD
 
   app.get("/admin/v1/orders", requireAdmin, async (c) => {
     const query = parseQuery(c, adminOrdersQuerySchema);
-    const rows = await deps.db<PaymentOrderView[]>`
+    const rows = await deps.db<(PaymentOrderView & { cursor_ts?: string | undefined })[]>`
       SELECT
         id,
         organization_id,
@@ -135,7 +137,8 @@ export function registerAdminBillingRoutes(app: Hono<ConsoleEnv>, deps: ConsoleD
         status,
         checkout_url,
         to_char(paid_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS paid_at,
-        to_char(created_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS created_at
+        to_char(created_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS created_at,
+        to_char(created_at AT TIME ZONE 'UTC', ${TS_ISO_US_FMT}) AS cursor_ts
       FROM public.payment_orders
       WHERE (${query.organization_id ?? null}::uuid IS NULL OR organization_id = ${query.organization_id ?? null}::uuid)
         AND (${query.status ?? null}::text IS NULL OR status = ${query.status ?? null}::text)
@@ -148,12 +151,19 @@ export function registerAdminBillingRoutes(app: Hono<ConsoleEnv>, deps: ConsoleD
       LIMIT ${query.limit + 1}
     `;
     const hasMore = rows.length > query.limit;
-    const items = rows.slice(0, query.limit);
-    const last = items.at(-1);
+    const sliced = rows.slice(0, query.limit);
+    const items: PaymentOrderView[] = sliced.map((row) => {
+      const rest = { ...row };
+      delete rest.cursor_ts;
+      return rest;
+    });
+    const lastRaw = sliced.at(-1);
     return c.json({
       items,
       next_cursor:
-        hasMore && last ? { before_created_at: last.created_at, before_id: last.id } : null,
+        hasMore && lastRaw
+          ? { before_created_at: lastRaw.cursor_ts ?? lastRaw.created_at, before_id: lastRaw.id }
+          : null,
     });
   });
 
@@ -379,34 +389,32 @@ export function registerAdminBillingRoutes(app: Hono<ConsoleEnv>, deps: ConsoleD
     const auth = c.get("auth")!;
     const planId = requireUuid(c.req.param("planId"), "planId");
     const input = await parseJsonBody(c, updatePlanInputSchema);
-    const sets: string[] = [];
-    const params: unknown[] = [];
-    const push = (col: string, val: unknown, cast = "") => {
-      params.push(val);
-      sets.push(`${col} = $${params.length}${cast}`);
-    };
-    if (input.name !== undefined) push("name", input.name);
-    if (input.price_fiat_cents !== undefined) push("price_fiat_cents", input.price_fiat_cents);
-    if (input.allowance_atoms !== undefined)
-      push("allowance_atoms", input.allowance_atoms, "::bigint");
-    if (input.reset_interval !== undefined) push("reset_interval", input.reset_interval);
-    if (input.stripe_price_id !== undefined) push("stripe_price_id", input.stripe_price_id);
-    if (input.enabled !== undefined) push("enabled", input.enabled);
-    if (sets.length === 0) {
+    const update = createSqlUpdateBuilder();
+    if (input.name !== undefined) update.set("name", input.name);
+    if (input.price_fiat_cents !== undefined) {
+      update.set("price_fiat_cents", input.price_fiat_cents);
+    }
+    if (input.allowance_atoms !== undefined) {
+      update.set("allowance_atoms", input.allowance_atoms, "::bigint");
+    }
+    if (input.reset_interval !== undefined) update.set("reset_interval", input.reset_interval);
+    if (input.stripe_price_id !== undefined) update.set("stripe_price_id", input.stripe_price_id);
+    if (input.enabled !== undefined) update.set("enabled", input.enabled);
+    if (update.isEmpty()) {
       throw new GatewayError(400, "validation_error", "At least one field must be provided");
     }
+    const planIdParam = update.addParam(planId);
     const ip = getClientIp(c);
     const plan = await deps.db.begin("isolation level read committed", async (tx) => {
-      params.push(planId);
       const [row] = await tx.unsafe<PlanView[]>(
         `UPDATE public.plans
-         SET ${sets.join(", ")}
-         WHERE id = $${params.length}::uuid
+         SET ${update.toSetClause()}
+         WHERE id = ${planIdParam}::uuid
          RETURNING
            id, code, name, currency, billing_cycle, price_fiat_cents, price_fiat_currency,
            allowance_atoms::text, reset_interval, stripe_price_id, enabled,
            to_char(created_at AT TIME ZONE 'UTC', '${TS_ISO_FMT}') AS created_at`,
-        params,
+        update.params,
       );
       if (!row) throw new GatewayError(404, "plan_not_found", "Plan not found");
       await writeAuditLog(tx, {
@@ -490,27 +498,25 @@ export function registerAdminBillingRoutes(app: Hono<ConsoleEnv>, deps: ConsoleD
         );
       }
 
-      const sets: string[] = [];
-      const params: unknown[] = [];
-      if (input.max_uses !== undefined) {
-        params.push(input.max_uses);
-        sets.push(`max_uses = $${params.length}`);
-      }
+      const update = createSqlUpdateBuilder();
+      if (input.max_uses !== undefined) update.set("max_uses", input.max_uses);
       if (input.expires_at !== undefined) {
-        params.push(input.expires_at);
-        sets.push(`expires_at = $${params.length}::timestamptz`);
+        update.set("expires_at", input.expires_at, "::timestamptz");
       }
-      params.push(codeId);
+      if (update.isEmpty()) {
+        throw new GatewayError(400, "validation_error", "At least one field must be provided");
+      }
+      const codeIdParam = update.addParam(codeId);
       const [updated] = await tx.unsafe<RedeemCodeView[]>(
         `UPDATE public.redeem_codes
-         SET ${sets.join(", ")}
-         WHERE id = $${params.length}::uuid
+         SET ${update.toSetClause()}
+         WHERE id = ${codeIdParam}::uuid
          RETURNING
            id, code_prefix, currency, grant_atoms::text,
            to_char(expires_at AT TIME ZONE 'UTC', '${TS_ISO_FMT}') AS expires_at,
            max_uses, used_count,
            to_char(created_at AT TIME ZONE 'UTC', '${TS_ISO_FMT}') AS created_at`,
-        params,
+        update.params,
       );
       await writeAuditLog(tx, {
         actorUserId: auth.user.id,

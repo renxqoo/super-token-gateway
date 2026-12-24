@@ -37,6 +37,46 @@ export function tsIsoExpr(column: string, alias?: string): string {
   return `to_char(${column} AT TIME ZONE 'UTC', '${TS_ISO_FMT}') AS ${alias ?? column}`;
 }
 
+export type SqlUpdateBuilder = {
+  readonly params: unknown[];
+  set(column: string, value: unknown, cast?: string): SqlUpdateBuilder;
+  setRaw(sqlExpr: string): SqlUpdateBuilder;
+  addParam(value: unknown): string;
+  isEmpty(): boolean;
+  toSetClause(): string;
+};
+
+export function createSqlUpdateBuilder(): SqlUpdateBuilder {
+  const clauses: string[] = [];
+  const params: unknown[] = [];
+
+  const builder: SqlUpdateBuilder = {
+    params,
+    set(column, value, cast = "") {
+      const placeholder = builder.addParam(value);
+      const suffix = cast ? (cast.startsWith("::") ? cast : `::${cast}`) : "";
+      clauses.push(`${column} = ${placeholder}${suffix}`);
+      return builder;
+    },
+    setRaw(sqlExpr) {
+      clauses.push(sqlExpr);
+      return builder;
+    },
+    addParam(value) {
+      params.push(value);
+      return `$${params.length}`;
+    },
+    isEmpty() {
+      return clauses.length === 0;
+    },
+    toSetClause() {
+      return clauses.join(", ");
+    },
+  };
+
+  return builder;
+}
+
 export function extractPgCode(error: unknown): string | undefined {
   for (
     let cur: unknown = error;
@@ -243,13 +283,29 @@ export function utcDateRangeToBounds(
   return { startIso, endExclusiveIso };
 }
 
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
+  const proto = Object.getPrototypeOf(value) as unknown;
+  return proto === Object.prototype || proto === null;
+}
+
 function auditValuesEqual(a: unknown, b: unknown): boolean {
-  if (a === b) return true;
+  if (Object.is(a, b)) return true;
   if (a === null || b === null || a === undefined || b === undefined) return false;
   if (Array.isArray(a) && Array.isArray(b)) {
     if (a.length !== b.length) return false;
     for (let i = 0; i < a.length; i++) {
       if (!auditValuesEqual(a[i], b[i])) return false;
+    }
+    return true;
+  }
+  if (isPlainRecord(a) && isPlainRecord(b)) {
+    const keysA = Object.keys(a).sort();
+    const keysB = Object.keys(b).sort();
+    if (keysA.length !== keysB.length) return false;
+    for (let i = 0; i < keysA.length; i++) {
+      const key = keysA[i]!;
+      if (key !== keysB[i] || !auditValuesEqual(a[key], b[key])) return false;
     }
     return true;
   }

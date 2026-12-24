@@ -196,6 +196,8 @@ describe('dynamic multi-currency money helpers', () => {
     expect(formatPerUnitRate('0.08', 'EUR', '张', customCatalog)).toBe(
       '€0.08 / 张'
     )
+    expect(formatPerMillionRate('0.0000005', 'USD')).toBe('$0.0000005 / 1M')
+    expect(formatPerMillionRate('0.0000123', 'USD')).toBe('$0.0000123 / 1M')
   })
 
   it('formats exact and approximate FX rate snapshots', () => {

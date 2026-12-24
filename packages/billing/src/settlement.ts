@@ -251,8 +251,7 @@ export function createSettlementBatcher(
                       (it.outputTokens ?? 0n) +
                       (it.cacheReadTokens ?? 0n) +
                       (it.cacheWrite5mTokens ?? 0n) +
-                      (it.cacheWrite1hTokens ?? 0n) +
-                      (it.reasoningTokens ?? 0n)
+                      (it.cacheWrite1hTokens ?? 0n)
                     : 0n;
                 syncs.push({
                   organizationId: it.organizationId,

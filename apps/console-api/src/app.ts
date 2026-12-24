@@ -56,6 +56,7 @@ import {
   createCsrfMiddleware,
   createSessionMiddleware,
   isPublicAdminRoute,
+  isPublicClientRoute,
   PAYMENT_WEBHOOK_CSRF_EXEMPT_RE,
   resolveSessionFromRequest,
 } from "./security.ts";
@@ -151,6 +152,14 @@ export function createConsoleApps(options: CreateConsoleAppsOptions): ConsoleApp
   const orgIpGuard = createOrgIpAllowlistMiddleware(deps);
   clientApp.use("/api/v1/orgs/:orgId", orgIpGuard);
   clientApp.use("/api/v1/orgs/:orgId/*", orgIpGuard);
+  const requireClientSession = createSessionMiddleware(deps.db, deps.config, "client");
+  clientApp.use("/api/v1/*", async (c, next) => {
+    if (isPublicClientRoute(c.req.method, c.req.path)) {
+      await next();
+      return;
+    }
+    return requireClientSession(c, next);
+  });
   registerHealthEndpoints(clientApp, deps, "client");
   registerClientAuthRoutes(clientApp, deps);
   registerClientCurrencyRoutes(clientApp, deps);
@@ -198,7 +207,10 @@ export function createConsoleApps(options: CreateConsoleAppsOptions): ConsoleApp
   registerHealthEndpoints(adminApp, deps, "admin");
   adminApp.get("/metrics", async (c) => {
     const effectiveIp = c.get("clientIp") ?? c.env?.peerIp;
-    const isLoopback = !effectiveIp || inCidrs(effectiveIp, LOOPBACK_CIDRS);
+    const isLoopback =
+      typeof effectiveIp === "string" &&
+      effectiveIp.length > 0 &&
+      inCidrs(effectiveIp, LOOPBACK_CIDRS);
     if (!isLoopback) {
       const resolved = await resolveSessionFromRequest({
         db: deps.db,

@@ -294,6 +294,12 @@ function resolveGlobalMinBalanceAtoms(
   });
 }
 
+function resolveChannelRegion(routingPolicy: { region?: unknown }): string | undefined {
+  return typeof routingPolicy.region === "string" && routingPolicy.region.length > 0
+    ? routingPolicy.region
+    : undefined;
+}
+
 export async function admitInferenceRequest(input: {
   deps: GatewayDeps;
   apiKey: AuthenticatedApiKey;
@@ -322,6 +328,7 @@ export async function admitInferenceRequest(input: {
     distinctModels.push(m);
   }
 
+  const executionMode = decoded.operation === "batches" ? "BATCH" : "SYNC";
   const customerSnapshotsByModelId = new Map<string, CompiledSnapshot | null>();
   for (const m of distinctModels) {
     customerSnapshotsByModelId.set(
@@ -335,6 +342,7 @@ export async function admitInferenceRequest(input: {
         ratedAtMs: admittedAtMs,
         organizationId: apiKey.organizationId,
         customerGroupId: apiKey.customerGroupId,
+        executionMode,
         serviceTier: decoded.serviceTier,
         attrs: decoded.pricingAttrs,
       }),
@@ -343,42 +351,59 @@ export async function admitInferenceRequest(input: {
 
   const customerSnapshotsByRouteKey = new Map<string, CompiledSnapshot | null>();
   const distinctRouteCandidates: DispatchCandidate[] = [];
-  const planHasTargetedChannels = planCache.targetedChannelIds.size > 0;
+  const extraTargetedKeySnapshots: CompiledSnapshot[] = [];
+  const planHasRouteSpecificTargets =
+    planCache.targetedChannelIds.size > 0 ||
+    planCache.hasRegionModifiers ||
+    planCache.targetedUpstreamAccountIds.size > 0;
+  const resolveCandidateSnapshot = (cand: DispatchCandidate): CompiledSnapshot | null =>
+    resolveCustomerPricingSnapshot({
+      plan: snapshot.pricingPlan,
+      modelPublicId: cand.model.publicId,
+      operation: decoded.operation,
+      currency: apiKey.orgSettlementCurrency,
+      ratedAtIso: admittedAtIso,
+      ratedAtMs: admittedAtMs,
+      organizationId: apiKey.organizationId,
+      customerGroupId: apiKey.customerGroupId,
+      channelId: cand.route.channelId,
+      executionMode,
+      serviceTier: decoded.serviceTier,
+      region: resolveChannelRegion(cand.route.channel.routingPolicy),
+      upstreamAccountId: cand.channelKey.id,
+      attrs: decoded.pricingAttrs,
+    });
   const registerRouteSnapshot = (cand: DispatchCandidate) => {
     const rKey = candidateRouteKey(cand.model.id, cand.route.channelId);
     if (customerSnapshotsByRouteKey.has(rKey)) return;
-    if (!planHasTargetedChannels && customerSnapshotsByModelId.has(cand.model.id)) {
+    if (!planHasRouteSpecificTargets && customerSnapshotsByModelId.has(cand.model.id)) {
       customerSnapshotsByRouteKey.set(rKey, customerSnapshotsByModelId.get(cand.model.id) ?? null);
       return;
     }
-    customerSnapshotsByRouteKey.set(
-      rKey,
-      resolveCustomerPricingSnapshot({
-        plan: snapshot.pricingPlan,
-        modelPublicId: cand.model.publicId,
-        operation: decoded.operation,
-        currency: apiKey.orgSettlementCurrency,
-        ratedAtIso: admittedAtIso,
-        ratedAtMs: admittedAtMs,
-        organizationId: apiKey.organizationId,
-        customerGroupId: apiKey.customerGroupId,
-        channelId: cand.route.channelId,
-        serviceTier: decoded.serviceTier,
-        attrs: decoded.pricingAttrs,
-      }),
-    );
+    customerSnapshotsByRouteKey.set(rKey, resolveCandidateSnapshot(cand));
   };
   if (input.primaryCandidate) {
     registerRouteSnapshot(input.primaryCandidate);
   }
   if (input.candidates && input.candidates.length > 0) {
     const seenRouteKeys = new Set<string>();
+    const seenKeySnaps = new Set<string>();
     for (const cand of input.candidates) {
       const rKey = candidateRouteKey(cand.model.id, cand.route.channelId);
-      if (seenRouteKeys.has(rKey)) continue;
-      seenRouteKeys.add(rKey);
-      distinctRouteCandidates.push(cand);
-      registerRouteSnapshot(cand);
+      if (!seenRouteKeys.has(rKey)) {
+        seenRouteKeys.add(rKey);
+        distinctRouteCandidates.push(cand);
+        registerRouteSnapshot(cand);
+        seenKeySnaps.add(`${rKey}:${cand.channelKey.id}`);
+      } else if (
+        planCache.targetedUpstreamAccountIds.size > 0 &&
+        planCache.targetedUpstreamAccountIds.has(cand.channelKey.id.toLowerCase()) &&
+        !seenKeySnaps.has(`${rKey}:${cand.channelKey.id}`)
+      ) {
+        seenKeySnaps.add(`${rKey}:${cand.channelKey.id}`);
+        const extraSnap = resolveCandidateSnapshot(cand);
+        if (extraSnap) extraTargetedKeySnapshots.push(extraSnap);
+      }
     }
   }
 
@@ -439,6 +464,9 @@ export async function admitInferenceRequest(input: {
       const snap = customerSnapshotsByModelId.get(m.id) ?? null;
       if (snap) effectiveCandidateSnapshots.push(snap);
     }
+  }
+  for (const extraSnap of extraTargetedKeySnapshots) {
+    effectiveCandidateSnapshots.push(extraSnap);
   }
   const allPricedSnapshots = effectiveCandidateSnapshots;
   const requestCustomMetrics: Record<string, string> = {};

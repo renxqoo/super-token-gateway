@@ -6,9 +6,9 @@ import {
 } from "@gateway/db";
 import {
   DEFAULT_CURRENCY_DECIMALS,
-  convertAtomsWithFx,
-  currencyDecimals as resolveCurrencyDecimals,
+  convertAtomsByActiveFx,
   isCurrencyCode,
+  type ActiveFxRateEntry,
   type CurrencyDecimalsMap,
 } from "@gateway/kernel";
 import type { SQL } from "bun";
@@ -52,76 +52,7 @@ type WindowStatsRow = {
   baseline_24h_atoms: string;
 };
 
-type ActiveFxPairRow = {
-  base_currency: string;
-  quote_currency: string;
-  rate_numerator: string;
-  rate_denominator: string;
-};
-
-function convertThresholdAtomsByActiveFx(input: {
-  readonly atoms: bigint;
-  readonly fromCurrency: string;
-  readonly toCurrency: string;
-  readonly activeFxRows: readonly ActiveFxPairRow[];
-  readonly currencyDecimals: CurrencyDecimalsMap;
-  readonly pointsPerUsdFallback: bigint;
-}): { readonly atoms: bigint; readonly fxApplied: boolean } {
-  const { atoms, fromCurrency, toCurrency, activeFxRows, currencyDecimals, pointsPerUsdFallback } =
-    input;
-  if (atoms <= 0n || fromCurrency === toCurrency) {
-    return { atoms, fxApplied: false };
-  }
-  if (
-    !Object.hasOwn(currencyDecimals, fromCurrency) ||
-    !Object.hasOwn(currencyDecimals, toCurrency)
-  ) {
-    return { atoms, fxApplied: false };
-  }
-
-  const findPair = (base: string, quote: string): { num: bigint; den: bigint } | null => {
-    const direct = activeFxRows.find((r) => r.base_currency === base && r.quote_currency === quote);
-    if (direct) return { num: BigInt(direct.rate_numerator), den: BigInt(direct.rate_denominator) };
-    const inverse = activeFxRows.find(
-      (r) => r.base_currency === quote && r.quote_currency === base,
-    );
-    if (inverse) {
-      return { num: BigInt(inverse.rate_denominator), den: BigInt(inverse.rate_numerator) };
-    }
-    if (base === "USD" && quote === "POINTS") return { num: pointsPerUsdFallback, den: 1n };
-    if (base === "POINTS" && quote === "USD") return { num: 1n, den: pointsPerUsdFallback };
-    return null;
-  };
-
-  const applyRate = (
-    value: bigint,
-    base: string,
-    quote: string,
-    rate: { num: bigint; den: bigint },
-  ): bigint =>
-    convertAtomsWithFx({
-      atoms: value,
-      rateNumerator: rate.num,
-      rateDenominator: rate.den,
-      baseDecimals: resolveCurrencyDecimals(base, currencyDecimals),
-      quoteDecimals: resolveCurrencyDecimals(quote, currencyDecimals),
-      rounding: "ceil",
-    });
-
-  const direct = findPair(fromCurrency, toCurrency);
-  if (direct) {
-    return { atoms: applyRate(atoms, fromCurrency, toCurrency, direct), fxApplied: true };
-  }
-  if (fromCurrency !== "USD" && toCurrency !== "USD") {
-    const toUsd = findPair(fromCurrency, "USD");
-    const fromUsd = findPair("USD", toCurrency);
-    if (toUsd && fromUsd) {
-      const usdMid = applyRate(atoms, fromCurrency, "USD", toUsd);
-      return { atoms: applyRate(usdMid, "USD", toCurrency, fromUsd), fxApplied: true };
-    }
-  }
-  return { atoms, fxApplied: false };
-}
+type ActiveFxPairRow = ActiveFxRateEntry;
 
 function parseSettingScalar(raw: unknown): unknown {
   if (typeof raw !== "string") return raw;
@@ -503,49 +434,59 @@ async function runSingleWindowUsageMonitorEvaluation(
     const minuteSpend = BigInt(row.minute_spend_atoms);
     const baseline24h = BigInt(row.baseline_24h_atoms);
     const orgCurrency = row.settlement_currency || defaultSettlementCurrency;
-    const thresholdConverted = convertThresholdAtomsByActiveFx({
-      atoms: spendSpikeMinAtoms,
-      fromCurrency: defaultSettlementCurrency,
-      toCurrency: orgCurrency,
-      activeFxRows,
-      currencyDecimals,
-      pointsPerUsdFallback: pointsPerUsd,
-    });
-    const effectiveMinAtoms = thresholdConverted.atoms;
-    if (
-      minuteSpend > 0n &&
-      baseline24h > 0n &&
-      minuteSpend >= effectiveMinAtoms &&
-      minuteSpend * 1_440_000n > baseline24h * multScaled
-    ) {
-      const avgPerMin = baseline24h / 1_440n;
-      const ratio =
-        baseline24h > 0n
-          ? Math.round((Number(minuteSpend) / (Number(baseline24h) / 1440)) * 100) / 100
-          : spendSpikeMultiplier;
-      const severity: UsageMonitorSeverity =
-        minuteSpend * 1_440_000n >= baseline24h * multScaled * 2n ? "CRITICAL" : "WARN";
-      const created = await recordFindingIfNew(db, {
-        organizationId: row.organization_id,
-        apiKeyId: row.api_key_id,
-        ruleCode: "SPEND_SPIKE",
-        severity,
-        windowStartIso,
-        windowEndIso,
-        metrics: {
-          currency: orgCurrency,
-          minute_spend_atoms: minuteSpend.toString(),
-          baseline_24h_atoms: baseline24h.toString(),
-          baseline_avg_per_minute_atoms: avgPerMin.toString(),
-          multiplier_observed: ratio,
-          multiplier_threshold: spendSpikeMultiplier,
-          min_spend_threshold_atoms: spendSpikeMinAtoms.toString(),
-          min_spend_threshold_currency: defaultSettlementCurrency,
-          effective_min_spend_threshold_atoms: effectiveMinAtoms.toString(),
-          threshold_fx_applied: thresholdConverted.fxApplied,
-        },
+    if (minuteSpend > 0n && baseline24h > 0n) {
+      const effectiveMinAtoms = convertAtomsByActiveFx({
+        atoms: spendSpikeMinAtoms,
+        fromCurrency: defaultSettlementCurrency,
+        toCurrency: orgCurrency,
+        fxRows: activeFxRows,
+        decimalsMap: currencyDecimals,
+        rounding: "ceil",
+        pointsPerUsdFallback: pointsPerUsd,
       });
-      if (created) spendSpikeFindings += 1;
+      if (effectiveMinAtoms === null) {
+        console.warn(
+          JSON.stringify({
+            service: "usage_monitor",
+            event: "spend_spike_threshold_fx_missing",
+            organization_id: row.organization_id,
+            from_currency: defaultSettlementCurrency,
+            to_currency: orgCurrency,
+          }),
+        );
+      } else if (
+        minuteSpend >= effectiveMinAtoms &&
+        minuteSpend * 1_440_000n > baseline24h * multScaled
+      ) {
+        const avgPerMin = baseline24h / 1_440n;
+        const ratio =
+          baseline24h > 0n
+            ? Math.round((Number(minuteSpend) / (Number(baseline24h) / 1440)) * 100) / 100
+            : spendSpikeMultiplier;
+        const severity: UsageMonitorSeverity =
+          minuteSpend * 1_440_000n >= baseline24h * multScaled * 2n ? "CRITICAL" : "WARN";
+        const created = await recordFindingIfNew(db, {
+          organizationId: row.organization_id,
+          apiKeyId: row.api_key_id,
+          ruleCode: "SPEND_SPIKE",
+          severity,
+          windowStartIso,
+          windowEndIso,
+          metrics: {
+            currency: orgCurrency,
+            minute_spend_atoms: minuteSpend.toString(),
+            baseline_24h_atoms: baseline24h.toString(),
+            baseline_avg_per_minute_atoms: avgPerMin.toString(),
+            multiplier_observed: ratio,
+            multiplier_threshold: spendSpikeMultiplier,
+            min_spend_threshold_atoms: spendSpikeMinAtoms.toString(),
+            min_spend_threshold_currency: defaultSettlementCurrency,
+            effective_min_spend_threshold_atoms: effectiveMinAtoms.toString(),
+            threshold_fx_applied: orgCurrency !== defaultSettlementCurrency,
+          },
+        });
+        if (created) spendSpikeFindings += 1;
+      }
     }
 
     if (ipBlockCount >= ipBlockBurstThreshold) {

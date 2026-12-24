@@ -20,7 +20,11 @@ export function safeRedirect(target: string | undefined, fallback = '/') {
       url.pathname === '/login' ||
       url.pathname.startsWith('/login/') ||
       url.pathname === '/register' ||
-      url.pathname.startsWith('/register/')
+      url.pathname.startsWith('/register/') ||
+      url.pathname === '/verify-email' ||
+      url.pathname.startsWith('/verify-email/') ||
+      url.pathname === '/reset-password' ||
+      url.pathname.startsWith('/reset-password/')
     ) {
       return fallback
     }

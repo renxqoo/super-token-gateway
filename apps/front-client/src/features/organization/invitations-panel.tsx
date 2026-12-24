@@ -77,6 +77,9 @@ function BatchInviteDialog({
         `批量邀请已创建 ${data.created.length} 条${data.skipped.length > 0 ? `，跳过 ${data.skipped.length} 条` : ''}`
       )
       void queryClient.invalidateQueries({ queryKey: ['client-org-invites'] })
+      void queryClient.invalidateQueries({
+        queryKey: ['client-pending-invitations'],
+      })
       onDone(data)
       onClose()
     },
@@ -203,6 +206,9 @@ export function InvitationsPanel({
       )
       onNewInviteResult(data)
       void queryClient.invalidateQueries({ queryKey: ['client-org-invites'] })
+      void queryClient.invalidateQueries({
+        queryKey: ['client-pending-invitations'],
+      })
     },
     onError: (err) => toast.error(describeError(err).message),
   })
@@ -345,7 +351,7 @@ export function InvitationsPanel({
           confirmText='确认撤销'
           destructive
           successText='邀请已撤销'
-          refresh={['client-org-invites']}
+          refresh={['client-org-invites', 'client-pending-invitations']}
           onConfirm={() => orgsApi.revokeInvitation(orgId, revoking.id)}
           onClose={() => setRevoking(null)}
         />

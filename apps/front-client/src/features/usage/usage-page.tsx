@@ -4,7 +4,7 @@ import { Link } from '@tanstack/react-router'
 import { type ColumnDef } from '@tanstack/react-table'
 import { billingApi, keysApi, marketplaceApi } from '@/api'
 import { type SettlementCurrency } from '@gateway/kernel'
-import { Download } from 'lucide-react'
+import { Download, RefreshCw } from 'lucide-react'
 import { toast } from 'sonner'
 import {
   type CreatedCursor,
@@ -149,7 +149,7 @@ function UsageContent() {
   const { byCode } = useCurrencies()
   const orgId = workspace.orgId
   const [rangeDays, setRangeDays] = useState<number>(30)
-  const [anchorMs] = useState(() => Date.now())
+  const [anchorMs, setAnchorMs] = useState(() => Date.now())
   const [modelFilter, setModelFilter] = useState('ALL')
   const [keyFilter, setKeyFilter] = useState('ALL')
   const [statusFilter, setStatusFilter] = useState<'ALL' | UsageChargeStatus>(
@@ -171,7 +171,6 @@ function UsageContent() {
     () => new Date(anchorMs - rangeDays * 86_400_000).toISOString(),
     [anchorMs, rangeDays]
   )
-  const toIso = useMemo(() => new Date(anchorMs).toISOString(), [anchorMs])
 
   const modelsQuery = useQuery({
     queryKey: ['client-models'],
@@ -188,18 +187,10 @@ function UsageContent() {
   const activeStatus = statusFilter !== 'ALL' ? statusFilter : undefined
 
   const summaryQuery = useQuery({
-    queryKey: [
-      'usage-summary',
-      orgId,
-      fromDay,
-      toDay,
-      activeModelId,
-      activeKeyId,
-    ],
+    queryKey: ['usage-summary', orgId, fromDay, activeModelId, activeKeyId],
     queryFn: () =>
       billingApi.getUsageSummary(orgId!, {
         from: fromDay,
-        to: toDay,
         ...(activeModelId ? { model_id: activeModelId } : {}),
         ...(activeKeyId ? { api_key_id: activeKeyId } : {}),
       }),
@@ -211,7 +202,6 @@ function UsageContent() {
       'usage-charges',
       orgId,
       fromIso,
-      toIso,
       activeModelId,
       activeKeyId,
       activeStatus,
@@ -220,7 +210,6 @@ function UsageContent() {
     queryFn: ({ pageParam }) =>
       billingApi.listUsageCharges(orgId!, {
         from: fromIso,
-        to: toIso,
         limit: 50,
         ...(activeModelId ? { model_id: activeModelId } : {}),
         ...(activeKeyId ? { api_key_id: activeKeyId } : {}),
@@ -257,12 +246,20 @@ function UsageContent() {
   async function handleExportCsv() {
     if (!orgId) return
     setExporting(true)
+    const exportNowMs = Date.now()
+    const exportFromDate = new Date(exportNowMs - rangeDays * 86_400_000)
+    const exportFromIso = exportFromDate.toISOString()
+    const exportToIso = new Date(exportNowMs).toISOString()
+    setAnchorMs(exportNowMs)
     try {
       const csv = await billingApi.exportUsageCsv(orgId, {
-        from: fromIso,
-        to: toIso,
+        from: exportFromIso,
+        to: exportToIso,
       })
-      triggerCsvDownload(`usage-${orgId.slice(0, 8)}-${fromDay}.csv`, csv)
+      triggerCsvDownload(
+        `usage-${orgId.slice(0, 8)}-${exportFromIso.slice(0, 10)}.csv`,
+        csv
+      )
       toast.success('用量明细 CSV 已导出')
     } catch (err) {
       toast.error(describeError(err).message)
@@ -271,144 +268,152 @@ function UsageContent() {
     }
   }
 
-  const rollupModelCols: ColumnDef<ModelRollupRow>[] = [
-    {
-      accessorKey: 'model_id',
-      header: '模型',
-      cell: ({ row }) => (
-        <span className='font-mono text-xs'>
-          {modelNameById.get(row.original.model_id) ?? row.original.model_id}
-        </span>
-      ),
-    },
-    {
-      accessorKey: 'requests',
-      header: '请求数',
-      cell: ({ row }) => fmt(row.original.requests),
-    },
-    {
-      accessorKey: 'errors',
-      header: '错误数',
-      cell: ({ row }) => fmt(row.original.errors),
-    },
-    {
-      accessorKey: 'inputTokens',
-      header: '输入 Token',
-      cell: ({ row }) => fmt(row.original.inputTokens),
-    },
-    {
-      accessorKey: 'outputTokens',
-      header: '输出 Token',
-      cell: ({ row }) => fmt(row.original.outputTokens),
-    },
-    {
-      accessorKey: 'cacheReadTokens',
-      header: '缓存读取',
-      cell: ({ row }) => fmt(row.original.cacheReadTokens),
-    },
-    {
-      accessorKey: 'reasoningTokens',
-      header: '推理 Token',
-      cell: ({ row }) => fmt(row.original.reasoningTokens),
-    },
-    {
-      accessorKey: 'netCost',
-      header: '净费用',
-      cell: ({ row }) => (
-        <Amount
-          atoms={row.original.netCost}
-          currency={workspace.currency}
-          className='font-mono'
-        />
-      ),
-    },
-  ]
+  const rollupModelCols = useMemo<ColumnDef<ModelRollupRow>[]>(
+    () => [
+      {
+        accessorKey: 'model_id',
+        header: '模型',
+        cell: ({ row }) => (
+          <span className='font-mono text-xs'>
+            {modelNameById.get(row.original.model_id) ?? row.original.model_id}
+          </span>
+        ),
+      },
+      {
+        accessorKey: 'requests',
+        header: '请求数',
+        cell: ({ row }) => fmt(row.original.requests),
+      },
+      {
+        accessorKey: 'errors',
+        header: '错误数',
+        cell: ({ row }) => fmt(row.original.errors),
+      },
+      {
+        accessorKey: 'inputTokens',
+        header: '输入 Token',
+        cell: ({ row }) => fmt(row.original.inputTokens),
+      },
+      {
+        accessorKey: 'outputTokens',
+        header: '输出 Token',
+        cell: ({ row }) => fmt(row.original.outputTokens),
+      },
+      {
+        accessorKey: 'cacheReadTokens',
+        header: '缓存读取',
+        cell: ({ row }) => fmt(row.original.cacheReadTokens),
+      },
+      {
+        accessorKey: 'reasoningTokens',
+        header: '推理 Token',
+        cell: ({ row }) => fmt(row.original.reasoningTokens),
+      },
+      {
+        accessorKey: 'netCost',
+        header: '净费用',
+        cell: ({ row }) => (
+          <Amount
+            atoms={row.original.netCost}
+            currency={workspace.currency}
+            className='font-mono'
+          />
+        ),
+      },
+    ],
+    [modelNameById, workspace.currency]
+  )
 
-  const chargeCols: ColumnDef<UsageCharge>[] = [
-    {
-      accessorKey: 'created_at',
-      header: '时间',
-      cell: ({ row }) => formatDateTime(row.original.created_at),
-    },
-    {
-      accessorKey: 'request_id',
-      header: '请求 ID',
-      cell: ({ row }) => (
-        <CopyableText
-          value={row.original.request_id}
-          className='font-mono text-xs'
-        />
-      ),
-    },
-    {
-      accessorKey: 'model_id',
-      header: '模型',
-      cell: ({ row }) => (
-        <span className='font-mono text-xs'>
-          {modelNameById.get(row.original.model_id) ??
-            row.original.model_id.slice(0, 8)}
-        </span>
-      ),
-    },
-    {
-      accessorKey: 'operation',
-      header: '操作',
-      cell: ({ row }) => (
-        <span className='text-xs'>
-          {formatOperationLabel(row.original.operation)}
-        </span>
-      ),
-    },
-    {
-      accessorKey: 'status',
-      header: '状态',
-      cell: ({ row }) => (
-        <StatusBadge domain='chargeStatus' value={row.original.status} />
-      ),
-    },
-    {
-      id: 'tokens',
-      header: '输入 / 输出 Token',
-      cell: ({ row }) => (
-        <span className='font-mono text-xs'>
-          {fmt(row.original.input_tokens)} / {fmt(row.original.output_tokens)}
-        </span>
-      ),
-    },
-    {
-      accessorKey: 'customer_cost_atoms',
-      header: '计费金额',
-      cell: ({ row }) => (
-        <Amount
-          atoms={row.original.customer_cost_atoms}
-          currency={row.original.customer_currency}
-          className='font-mono'
-        />
-      ),
-    },
-    {
-      accessorKey: 'latency_ms',
-      header: '耗时 / TTFT',
-      cell: ({ row }) => (
-        <span className='font-mono text-xs'>
-          {row.original.latency_ms} ms
-          {row.original.ttft_ms !== null ? ` / ${row.original.ttft_ms} ms` : ''}
-        </span>
-      ),
-    },
-    {
-      id: 'detail',
-      cell: ({ row }) => (
-        <Button
-          size='sm'
-          variant='ghost'
-          onClick={() => setSelectedCharge(row.original)}
-        >
-          详情
-        </Button>
-      ),
-    },
-  ]
+  const chargeCols = useMemo<ColumnDef<UsageCharge>[]>(
+    () => [
+      {
+        accessorKey: 'created_at',
+        header: '时间',
+        cell: ({ row }) => formatDateTime(row.original.created_at),
+      },
+      {
+        accessorKey: 'request_id',
+        header: '请求 ID',
+        cell: ({ row }) => (
+          <CopyableText
+            value={row.original.request_id}
+            className='font-mono text-xs'
+          />
+        ),
+      },
+      {
+        accessorKey: 'model_id',
+        header: '模型',
+        cell: ({ row }) => (
+          <span className='font-mono text-xs'>
+            {modelNameById.get(row.original.model_id) ??
+              row.original.model_id.slice(0, 8)}
+          </span>
+        ),
+      },
+      {
+        accessorKey: 'operation',
+        header: '操作',
+        cell: ({ row }) => (
+          <span className='text-xs'>
+            {formatOperationLabel(row.original.operation)}
+          </span>
+        ),
+      },
+      {
+        accessorKey: 'status',
+        header: '状态',
+        cell: ({ row }) => (
+          <StatusBadge domain='chargeStatus' value={row.original.status} />
+        ),
+      },
+      {
+        id: 'tokens',
+        header: '输入 / 输出 Token',
+        cell: ({ row }) => (
+          <span className='font-mono text-xs'>
+            {fmt(row.original.input_tokens)} / {fmt(row.original.output_tokens)}
+          </span>
+        ),
+      },
+      {
+        accessorKey: 'customer_cost_atoms',
+        header: '计费金额',
+        cell: ({ row }) => (
+          <Amount
+            atoms={row.original.customer_cost_atoms}
+            currency={row.original.customer_currency}
+            className='font-mono'
+          />
+        ),
+      },
+      {
+        accessorKey: 'latency_ms',
+        header: '耗时 / TTFT',
+        cell: ({ row }) => (
+          <span className='font-mono text-xs'>
+            {row.original.latency_ms} ms
+            {row.original.ttft_ms !== null
+              ? ` / ${row.original.ttft_ms} ms`
+              : ''}
+          </span>
+        ),
+      },
+      {
+        id: 'detail',
+        cell: ({ row }) => (
+          <Button
+            size='sm'
+            variant='ghost'
+            onClick={() => setSelectedCharge(row.original)}
+          >
+            详情
+          </Button>
+        ),
+      },
+    ],
+    [modelNameById]
+  )
 
   return (
     <PageLayout
@@ -430,11 +435,35 @@ function UsageContent() {
               key={item.key}
               size='sm'
               variant={rangeDays === item.days ? 'secondary' : 'outline'}
-              onClick={() => setRangeDays(item.days)}
+              onClick={() => {
+                setRangeDays(item.days)
+                setAnchorMs(Date.now())
+              }}
             >
               {item.label}
             </Button>
           ))}
+          <Button
+            size='sm'
+            variant='outline'
+            disabled={
+              !orgId || summaryQuery.isFetching || chargesQuery.isFetching
+            }
+            onClick={() => {
+              setAnchorMs(Date.now())
+              void summaryQuery.refetch()
+              void chargesQuery.refetch()
+            }}
+          >
+            <RefreshCw
+              className={
+                summaryQuery.isFetching || chargesQuery.isFetching
+                  ? 'animate-spin'
+                  : undefined
+              }
+            />{' '}
+            刷新
+          </Button>
           <Button
             size='sm'
             variant='outline'

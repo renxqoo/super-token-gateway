@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { z } from 'zod'
 import { useForm } from 'react-hook-form'
 import { zodResolver } from '@hookform/resolvers/zod'
@@ -236,101 +236,110 @@ export function AccountPage() {
   const oauthDisabledOnPlatform =
     oauthProvidersQuery.isSuccess && !oauthConfigured
 
-  const oauthColumns: ColumnDef<OAuthAccountSummary>[] = [
-    {
-      accessorKey: 'provider',
-      header: '登录渠道',
-      cell: ({ row }) => (
-        <StatusBadge domain='oauthProvider' value={row.original.provider} />
-      ),
-    },
-    { accessorKey: 'email', header: '关联邮箱' },
-    {
-      accessorKey: 'created_at',
-      header: '绑定时间',
-      cell: ({ row }) => formatDateTime(row.original.created_at),
-    },
-    {
-      id: 'actions',
-      header: '操作',
-      cell: ({ row: { original } }) => (
-        <Button
-          size='sm'
-          variant='outline'
-          disabled={!canUnlinkOAuth}
-          title={
-            canUnlinkOAuth
-              ? undefined
-              : '请先设置登录密码或绑定其他 OAuth 账号后再解绑唯一登录方式'
-          }
-          onClick={() => setUnlinkingOAuth(original)}
-        >
-          解绑
-        </Button>
-      ),
-    },
-  ]
-
-  const sessionColumns: ColumnDef<AuthSessionRecord>[] = [
-    {
-      accessorKey: 'id',
-      header: '会话标识',
-      cell: ({ row }) => (
-        <div className='flex flex-wrap items-center gap-2'>
-          <CopyableText value={row.original.id} className='font-mono text-xs' />
-          {row.original.current && (
-            <Badge className='bg-emerald-600 text-white hover:bg-emerald-600'>
-              当前会话
-            </Badge>
-          )}
-        </div>
-      ),
-    },
-    {
-      accessorKey: 'ip',
-      header: '登录 IP',
-      cell: ({ row }) => (
-        <span className='font-mono text-xs'>{row.original.ip ?? '—'}</span>
-      ),
-    },
-    {
-      accessorKey: 'user_agent',
-      header: '设备 / User-Agent',
-      cell: ({ row }) =>
-        row.original.user_agent ? (
-          <span
-            className='block max-w-xs truncate text-xs text-muted-foreground'
-            title={row.original.user_agent}
-          >
-            {row.original.user_agent}
-          </span>
-        ) : (
-          <span className='text-xs text-muted-foreground'>—</span>
+  const oauthColumns = useMemo<ColumnDef<OAuthAccountSummary>[]>(
+    () => [
+      {
+        accessorKey: 'provider',
+        header: '登录渠道',
+        cell: ({ row }) => (
+          <StatusBadge domain='oauthProvider' value={row.original.provider} />
         ),
-    },
-    {
-      accessorKey: 'created_at',
-      header: '登录时间',
-      cell: ({ row }) => formatDateTime(row.original.created_at),
-    },
-    {
-      accessorKey: 'expires_at',
-      header: '过期时间',
-      cell: ({ row }) => formatDateTime(row.original.expires_at),
-    },
-    {
-      id: 'actions',
-      cell: ({ row: { original } }) => (
-        <Button
-          size='sm'
-          variant='outline'
-          onClick={() => setRevokingSession(original)}
-        >
-          {original.current ? '退出当前会话' : '踢出'}
-        </Button>
-      ),
-    },
-  ]
+      },
+      { accessorKey: 'email', header: '关联邮箱' },
+      {
+        accessorKey: 'created_at',
+        header: '绑定时间',
+        cell: ({ row }) => formatDateTime(row.original.created_at),
+      },
+      {
+        id: 'actions',
+        header: '操作',
+        cell: ({ row: { original } }) => (
+          <Button
+            size='sm'
+            variant='outline'
+            disabled={!canUnlinkOAuth}
+            title={
+              canUnlinkOAuth
+                ? undefined
+                : '请先设置登录密码或绑定其他 OAuth 账号后再解绑唯一登录方式'
+            }
+            onClick={() => setUnlinkingOAuth(original)}
+          >
+            解绑
+          </Button>
+        ),
+      },
+    ],
+    [canUnlinkOAuth]
+  )
+
+  const sessionColumns = useMemo<ColumnDef<AuthSessionRecord>[]>(
+    () => [
+      {
+        accessorKey: 'id',
+        header: '会话标识',
+        cell: ({ row }) => (
+          <div className='flex flex-wrap items-center gap-2'>
+            <CopyableText
+              value={row.original.id}
+              className='font-mono text-xs'
+            />
+            {row.original.current && (
+              <Badge className='bg-emerald-600 text-white hover:bg-emerald-600'>
+                当前会话
+              </Badge>
+            )}
+          </div>
+        ),
+      },
+      {
+        accessorKey: 'ip',
+        header: '登录 IP',
+        cell: ({ row }) => (
+          <span className='font-mono text-xs'>{row.original.ip ?? '—'}</span>
+        ),
+      },
+      {
+        accessorKey: 'user_agent',
+        header: '设备 / User-Agent',
+        cell: ({ row }) =>
+          row.original.user_agent ? (
+            <span
+              className='block max-w-xs truncate text-xs text-muted-foreground'
+              title={row.original.user_agent}
+            >
+              {row.original.user_agent}
+            </span>
+          ) : (
+            <span className='text-xs text-muted-foreground'>—</span>
+          ),
+      },
+      {
+        accessorKey: 'created_at',
+        header: '登录时间',
+        cell: ({ row }) => formatDateTime(row.original.created_at),
+      },
+      {
+        accessorKey: 'expires_at',
+        header: '过期时间',
+        cell: ({ row }) => formatDateTime(row.original.expires_at),
+      },
+      {
+        id: 'actions',
+        cell: ({ row: { original } }) => (
+          <Button
+            size='sm'
+            variant='outline'
+            onClick={() => setRevokingSession(original)}
+          >
+            {original.current ? '退出当前会话' : '踢出'}
+          </Button>
+        ),
+      },
+    ],
+    []
+  )
 
   return (
     <PageLayout

@@ -9,6 +9,7 @@ import type { OAuthProvider, UserRole } from "@gateway/db";
 import type { Hono } from "hono";
 import type { ConsoleDeps, ConsoleEnv } from "../deps.ts";
 import {
+  extractPgCode,
   getClientIp,
   parseJsonBody,
   RateLimitExceededError,
@@ -75,38 +76,59 @@ export function registerClientAuthRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDep
 
   app.post("/api/v1/auth/register", async (c) => {
     const input = await parseJsonBody(c, emailRegisterInputSchema);
-    const passwordHash = await hashPassword(input.password);
     const ip = getClientIp(c);
+    const decision = await deps.authRateLimiter.checkAndConsumeAttempt({
+      scope: "client",
+      ip: ip ?? "unknown",
+      email: `register:${input.email}`,
+    });
+    if (!decision.allowed) {
+      throw new RateLimitExceededError(
+        "Too many registration attempts; please try again later",
+        decision.retryAfterSec,
+      );
+    }
     const userAgent = c.req.header("user-agent")?.slice(0, 512) ?? null;
 
+    const [existing] = await deps.db<{ id: string }[]>`
+      SELECT id FROM public.users WHERE email = ${input.email}
+    `;
+    if (existing) {
+      throw new GatewayError(409, "email_already_registered", "Email is already registered");
+    }
+    const referredByOrgId = input.referral_code
+      ? await resolveReferralOrgId(deps.db, input.referral_code)
+      : null;
+    if (input.referral_code && !referredByOrgId) {
+      throw new GatewayError(400, "invalid_referral_code", "Referral code is invalid");
+    }
+
+    const passwordHash = await hashPassword(input.password);
+
     const result = await deps.db.begin("isolation level read committed", async (tx) => {
-      const [existing] = await tx<{ id: string }[]>`
-        SELECT id FROM public.users WHERE email = ${input.email}
-      `;
-      if (existing) {
-        throw new GatewayError(409, "email_already_registered", "Email is already registered");
-      }
-      const referredByOrgId = input.referral_code
-        ? await resolveReferralOrgId(tx, input.referral_code)
-        : null;
-      if (input.referral_code && !referredByOrgId) {
-        throw new GatewayError(400, "invalid_referral_code", "Referral code is invalid");
-      }
       const currency = input.settlement_currency ?? (await readDefaultSettlementCurrency(tx));
-      const [userRow] = await tx<UserAuthRow[]>`
-        INSERT INTO public.users (email, email_verified, password_hash, name, role)
-        VALUES (${input.email}, false, ${passwordHash}, ${input.name}, 'USER')
-        RETURNING
-          id,
-          email,
-          email_verified,
-          password_hash,
-          name,
-          avatar_url,
-          role,
-          disabled,
-          to_char(created_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS created_at
-      `;
+      let userRow: UserAuthRow | undefined;
+      try {
+        [userRow] = await tx<UserAuthRow[]>`
+          INSERT INTO public.users (email, email_verified, password_hash, name, role)
+          VALUES (${input.email}, false, ${passwordHash}, ${input.name}, 'USER')
+          RETURNING
+            id,
+            email,
+            email_verified,
+            password_hash,
+            name,
+            avatar_url,
+            role,
+            disabled,
+            to_char(created_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS created_at
+        `;
+      } catch (error) {
+        if (extractPgCode(error) === "23505") {
+          throw new GatewayError(409, "email_already_registered", "Email is already registered");
+        }
+        throw error;
+      }
       const createdOrg = await createOrgWithWalletInTx(tx, {
         ownerUserId: userRow!.id,
         name: defaultPersonalOrgName(input.name),

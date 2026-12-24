@@ -115,20 +115,26 @@ function formatAlertSubject(kind: AlertRuleKind, orgId: string): string {
 }
 
 function formatMailBody(template: MailJobTemplate, payload: Record<string, unknown>): string {
+  if (
+    template === "ACCOUNT_ACTIVATION" ||
+    (template === "PASSWORD_RESET" &&
+      (payload.purpose === "ACCOUNT_ACTIVATION" || payload.kind === "ACCOUNT_ACTIVATION"))
+  ) {
+    const resetUrl = typeof payload.reset_url === "string" ? payload.reset_url : "";
+    const resetToken = typeof payload.reset_token === "string" ? payload.reset_token : "";
+    const expiresAt = typeof payload.expires_at === "string" ? payload.expires_at : "";
+    const orgName = typeof payload.organization_name === "string" ? payload.organization_name : "";
+    return [
+      `Your Super Token Gateway account${orgName ? ` (${orgName})` : ""} is ready. Please activate your account and set your password using the link below.`,
+      ...(resetUrl ? [`Activation link: ${resetUrl}`] : []),
+      ...(resetToken ? [`Activation token: ${resetToken}`] : []),
+      ...(expiresAt ? [`Expires at (UTC): ${expiresAt}`] : []),
+    ].join("\n\n");
+  }
   if (template === "PASSWORD_RESET") {
     const resetUrl = typeof payload.reset_url === "string" ? payload.reset_url : "";
     const resetToken = typeof payload.reset_token === "string" ? payload.reset_token : "";
     const expiresAt = typeof payload.expires_at === "string" ? payload.expires_at : "";
-    if (payload.purpose === "ACCOUNT_ACTIVATION") {
-      const orgName =
-        typeof payload.organization_name === "string" ? payload.organization_name : "";
-      return [
-        `Your Super Token Gateway account${orgName ? ` (${orgName})` : ""} is ready. Please activate your account and set your password using the link below.`,
-        ...(resetUrl ? [`Activation link: ${resetUrl}`] : []),
-        ...(resetToken ? [`Activation token: ${resetToken}`] : []),
-        ...(expiresAt ? [`Expires at (UTC): ${expiresAt}`] : []),
-      ].join("\n\n");
-    }
     return [
       "You requested a password reset for your Super Token Gateway account.",
       ...(resetUrl ? [`Reset link: ${resetUrl}`] : []),
@@ -148,7 +154,7 @@ function formatMailBody(template: MailJobTemplate, payload: Record<string, unkno
       ...(expiresAt ? [`Expires at (UTC): ${expiresAt}`] : []),
     ].join("\n\n");
   }
-  if (template === "ALERT" && payload.kind === "EMAIL_VERIFY") {
+  if (template === "EMAIL_VERIFY" || (template === "ALERT" && payload.kind === "EMAIL_VERIFY")) {
     const verifyUrl = typeof payload.verify_url === "string" ? payload.verify_url : "";
     const verifyToken = typeof payload.verify_token === "string" ? payload.verify_token : "";
     const expiresAt = typeof payload.expires_at === "string" ? payload.expires_at : "";

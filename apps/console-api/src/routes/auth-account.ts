@@ -3,7 +3,14 @@ import type { SessionAudience } from "@gateway/db";
 import type { Hono, MiddlewareHandler } from "hono";
 import { z } from "zod";
 import type { ConsoleDeps, ConsoleEnv } from "../deps.ts";
-import { getClientIp, parseJsonBody, requireUuid, TS_ISO_FMT, writeAuditLog } from "../http.ts";
+import {
+  createSqlUpdateBuilder,
+  getClientIp,
+  parseJsonBody,
+  requireUuid,
+  TS_ISO_FMT,
+  writeAuditLog,
+} from "../http.ts";
 import {
   appendSetCookie,
   clearHostOnlyCookie,
@@ -68,19 +75,14 @@ export function registerAccountSecurityRoutes(
 
     const ip = getClientIp(c);
     const outcome = await deps.db.begin("isolation level read committed", async (tx) => {
-      const sets: string[] = [];
-      const params: unknown[] = [];
-      const push = (col: string, val: unknown) => {
-        params.push(val);
-        sets.push(`${col} = $${params.length}`);
-      };
-      if (input.name !== undefined) push("name", input.name);
-      if (nextPasswordHash !== undefined) push("password_hash", nextPasswordHash);
-      params.push(auth.user.id);
+      const update = createSqlUpdateBuilder();
+      if (input.name !== undefined) update.set("name", input.name);
+      if (nextPasswordHash !== undefined) update.set("password_hash", nextPasswordHash);
+      const userIdParam = update.addParam(auth.user.id);
       const [user] = await tx.unsafe<AuthUserView[]>(
         `UPDATE public.users
-         SET ${sets.join(", ")}
-         WHERE id = $${params.length}::uuid
+         SET ${update.toSetClause()}
+         WHERE id = ${userIdParam}::uuid
          RETURNING
            id,
            email,
@@ -90,7 +92,7 @@ export function registerAccountSecurityRoutes(
            role,
            disabled,
            to_char(created_at AT TIME ZONE 'UTC', '${TS_ISO_FMT}') AS created_at`,
-        params,
+        update.params,
       );
       if (!user) throw new GatewayError(404, "user_not_found", "User not found");
 

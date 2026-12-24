@@ -23,6 +23,7 @@ import type { SQL } from "bun";
 import type { Hono } from "hono";
 import type { ConsoleDeps, ConsoleEnv } from "../deps.ts";
 import {
+  createSqlUpdateBuilder,
   extractPgCode,
   getClientIp,
   parseJsonBody,
@@ -369,6 +370,41 @@ export function registerAdminPricingRuleRoutes(app: Hono<ConsoleEnv>, deps: Cons
           ? input.rate_card_price_version_id
           : existing.rate_card_price_version_id;
 
+      if (existing.kind === "MULTIPLIER") {
+        if (input.rate_card_price_version_id !== undefined) {
+          throw new GatewayError(
+            400,
+            "validation_error",
+            "MULTIPLIER modifier cannot set rate_card_price_version_id",
+          );
+        }
+        if (!nextMultNum || !nextMultDen) {
+          throw new GatewayError(
+            400,
+            "validation_error",
+            "MULTIPLIER modifier requires multiplier_numerator and multiplier_denominator",
+          );
+        }
+      } else {
+        if (
+          input.multiplier_numerator !== undefined ||
+          input.multiplier_denominator !== undefined
+        ) {
+          throw new GatewayError(
+            400,
+            "validation_error",
+            "EXACT_RATE_CARD modifier cannot set multiplier fields",
+          );
+        }
+        if (!nextRateCardId) {
+          throw new GatewayError(
+            400,
+            "validation_error",
+            "EXACT_RATE_CARD modifier requires rate_card_price_version_id",
+          );
+        }
+      }
+
       if (nextMatch.currency) await assertCurrencyExists(tx, nextMatch.currency);
 
       const rateCard =
@@ -403,39 +439,41 @@ export function registerAdminPricingRuleRoutes(app: Hono<ConsoleEnv>, deps: Cons
         );
       }
 
-      const [updated] = await tx<RawModifierRow[]>`
-        UPDATE public.pricing_modifiers
-        SET name = ${nextName},
-            priority = ${nextPriority},
-            enabled = ${nextEnabled},
-            stacking = ${nextStacking},
-            effective_from = ${nextEffectiveFrom}::timestamptz,
-            effective_to = ${nextEffectiveTo}::timestamptz,
-            time_windows = ${tx.json(nextTimeWindows)},
-            match = ${tx.json(nextMatch)},
-            multiplier_numerator = ${existing.kind === "MULTIPLIER" ? nextMultNum : null}::numeric,
-            multiplier_denominator = ${existing.kind === "MULTIPLIER" ? nextMultDen : null}::numeric,
-            rate_card_price_version_id = ${existing.kind === "EXACT_RATE_CARD" ? nextRateCardId : null}::uuid,
-            updated_at = now()
-        WHERE id = ${modifierId}::uuid
-        RETURNING
-          id,
-          name,
-          layer,
-          kind,
-          stacking,
-          priority,
-          enabled,
-          to_char(effective_from AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS effective_from,
-          to_char(effective_to AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS effective_to,
-          time_windows,
-          match,
-          multiplier_numerator::text,
-          multiplier_denominator::text,
-          rate_card_price_version_id,
-          to_char(created_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS created_at,
-          to_char(updated_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS updated_at
-      `;
+      const update = createSqlUpdateBuilder();
+      if (input.name !== undefined) update.set("name", nextName);
+      if (input.priority !== undefined) update.set("priority", nextPriority);
+      if (input.enabled !== undefined) update.set("enabled", nextEnabled);
+      if (input.stacking !== undefined) update.set("stacking", nextStacking);
+      if (input.effective_from !== undefined) {
+        update.set("effective_from", nextEffectiveFrom, "::timestamptz");
+      }
+      if (input.effective_to !== undefined) {
+        update.set("effective_to", nextEffectiveTo, "::timestamptz");
+      }
+      if (input.time_windows !== undefined) {
+        update.set("time_windows", JSON.stringify(nextTimeWindows), "::jsonb");
+      }
+      if (input.match !== undefined) {
+        update.set("match", JSON.stringify(nextMatch), "::jsonb");
+      }
+      if (input.multiplier_numerator !== undefined) {
+        update.set("multiplier_numerator", nextMultNum, "::numeric");
+      }
+      if (input.multiplier_denominator !== undefined) {
+        update.set("multiplier_denominator", nextMultDen, "::numeric");
+      }
+      if (input.rate_card_price_version_id !== undefined) {
+        update.set("rate_card_price_version_id", nextRateCardId, "::uuid");
+      }
+      update.setRaw("updated_at = now()");
+      const idParam = update.addParam(modifierId);
+      const [updated] = await tx.unsafe<RawModifierRow[]>(
+        `UPDATE public.pricing_modifiers
+         SET ${update.toSetClause()}
+         WHERE id = ${idParam}::uuid
+         RETURNING ${MODIFIER_COLUMNS}`,
+        update.params,
+      );
 
       await writeAuditLog(tx, {
         actorUserId: auth.user.id,
@@ -629,16 +667,25 @@ export function registerAdminPricingRuleRoutes(app: Hono<ConsoleEnv>, deps: Cons
           );
         }
 
+        const update = createSqlUpdateBuilder();
+        if (input.price_version_id !== undefined) {
+          update.set("price_version_id", nextPriceVersionId, "::uuid");
+        }
+        if (input.multiplier_numerator !== undefined) {
+          update.set("multiplier_numerator", nextMultNum, "::numeric");
+        }
+        if (input.multiplier_denominator !== undefined) {
+          update.set("multiplier_denominator", nextMultDen, "::numeric");
+        }
+        if (input.enabled !== undefined) update.set("enabled", nextEnabled);
+        update.setRaw("updated_at = now()");
+        const idParam = update.addParam(overrideId);
         const [updated] = await tx.unsafe<OrgPricingOverrideView[]>(
           `UPDATE public.org_pricing_overrides
-           SET price_version_id = $1::uuid,
-               multiplier_numerator = $2::numeric,
-               multiplier_denominator = $3::numeric,
-               enabled = $4,
-               updated_at = now()
-           WHERE id = $5::uuid
+           SET ${update.toSetClause()}
+           WHERE id = ${idParam}::uuid
            RETURNING ${OVERRIDE_COLUMNS}`,
-          [nextPriceVersionId, nextMultNum, nextMultDen, nextEnabled, overrideId],
+          update.params,
         );
 
         await writeAuditLog(tx, {

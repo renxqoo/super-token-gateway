@@ -159,7 +159,7 @@ export function PricingModifiersPanel() {
     queryFn: () => channelsApi.list(),
   })
   const versionsQuery = useQuery({
-    queryKey: ['admin-pricing-versions-all-for-select'],
+    queryKey: ['admin-pricing-versions', 'select-all'],
     queryFn: () =>
       pricingApi.listPriceVersions({
         latest_only: false,

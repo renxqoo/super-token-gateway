@@ -4,6 +4,7 @@ import {
   ceilRational,
   compareRational,
   compileFormulaSpec,
+  computeCliffDriverSum,
   evaluateCompiledFormula,
   formatDecimalRational,
   multiplyRational,
@@ -16,6 +17,7 @@ import {
   scaleMajorRationalToAtoms,
   UNIT_RATIONAL,
   ZERO_RATIONAL,
+  type CliffRule,
   type CurrencyDecimalsMap,
   type ExactRational,
   type MatrixEntry,
@@ -480,15 +482,51 @@ export function estimateRateCardCost(input: {
 
   let matchedCliffTierIndex: number | null = null
   let matchedCliffMinDriver: string | null = null
+  let matchedCliffTier: CliffRule['tiers'][number] | null = null
   let activeRates = baseRates
   let activeReasoningRate = baseReasoningRate
 
   if (card.pricing_spec.cliff) {
-    let driverSum = 0n
-    for (const dim of card.pricing_spec.cliff.driver) {
-      const qty = parseUsageQuantity(usage[dim], dim)
-      driverSum += qty.numerator / qty.denominator
+    const driver = card.pricing_spec.cliff.driver
+    const hasAggregateCacheWrite = driver.includes('cache_write_tokens')
+    const parseDriverFloor = (dim: Dimension): bigint | undefined => {
+      const raw = usage[dim]?.trim()
+      if (!raw) return undefined
+      const qty = parseUsageQuantity(raw, dim)
+      return qty.numerator / qty.denominator
     }
+    const cliffUsage: Usage = {}
+    for (const dim of driver) {
+      if (
+        hasAggregateCacheWrite &&
+        (dim === 'cache_write_tokens' ||
+          dim === 'cache_write_5m_tokens' ||
+          dim === 'cache_write_1h_tokens')
+      ) {
+        continue
+      }
+      const val = parseDriverFloor(dim)
+      if (val !== undefined) cliffUsage[dim] = val.toString()
+    }
+    if (hasAggregateCacheWrite) {
+      const cwTotal = parseDriverFloor('cache_write_tokens')
+      const cw5m = parseDriverFloor('cache_write_5m_tokens')
+      const cw1h = parseDriverFloor('cache_write_1h_tokens')
+      if (
+        cwTotal !== undefined &&
+        (cwTotal > 0n || ((cw5m ?? 0n) === 0n && (cw1h ?? 0n) === 0n))
+      ) {
+        cliffUsage.cache_write_tokens = cwTotal.toString()
+      } else if (cw5m !== undefined || cw1h !== undefined) {
+        cliffUsage.cache_write_5m_tokens = (cw5m ?? 0n).toString()
+        cliffUsage.cache_write_1h_tokens = (cw1h ?? 0n).toString()
+      }
+    }
+    const driverSum = computeCliffDriverSum(
+      cliffUsage,
+      driver,
+      hasAggregateCacheWrite
+    )
     const tiers = card.pricing_spec.cliff.tiers
     let matchedIdx = 0
     for (let i = 0; i < tiers.length; i++) {
@@ -499,6 +537,7 @@ export function estimateRateCardCost(input: {
     if (tier) {
       matchedCliffTierIndex = matchedIdx
       matchedCliffMinDriver = tier.min_driver
+      matchedCliffTier = tier
       activeRates = { ...baseRates, ...tier.rates }
       activeReasoningRate = tier.reasoning_rate ?? baseReasoningRate
     }
@@ -540,6 +579,7 @@ export function estimateRateCardCost(input: {
 
   let totalRational = ZERO_RATIONAL
   const breakdown: CostBreakdownItem[] = []
+  let reasoningHandled = false
 
   const dims = getRateCardInputDimensions(card, input.matrixIndex ?? null)
   for (const dim of dims) {
@@ -547,7 +587,7 @@ export function estimateRateCardCost(input: {
     if (rawQty.numerator === 0n) continue
 
     if (dim === 'reasoning_tokens') {
-      if (!activeReasoningRate) continue
+      if (reasoningHandled || !activeReasoningRate) continue
       const rate = parseRational(activeReasoningRate)
       if (rate.numerator === 0n) continue
       const dimCost = scaleToDisplay(multiplyRational(rawQty, rate))
@@ -575,9 +615,97 @@ export function estimateRateCardCost(input: {
         )
       : rawQty
 
+    if (dim === 'output_tokens' && activeReasoningRate !== undefined) {
+      const reasoningQty = parseUsageQuantity(
+        usage.reasoning_tokens,
+        'reasoning_tokens'
+      )
+      if (reasoningQty.numerator > 0n) {
+        reasoningHandled = true
+        const parsedReasoningRate = parseRational(activeReasoningRate)
+        if (parsedReasoningRate.numerator > 0n) {
+          const reasoningCost = scaleToDisplay(
+            multiplyRational(reasoningQty, parsedReasoningRate)
+          )
+          totalRational = addRational(totalRational, reasoningCost)
+          const reasoningAtoms = ceilRational(
+            multiplyRational(reasoningCost, modMultiplier)
+          )
+          breakdown.push({
+            dimension: 'reasoning_tokens',
+            label: dimensionLabel('reasoning_tokens'),
+            rawQuantity: formatDecimalRational(reasoningQty),
+            quantizedQuantity: formatDecimalRational(reasoningQty),
+            atoms: reasoningAtoms,
+            formatted: formatCurrencyAtoms(reasoningAtoms, currency, {
+              catalog: currencies,
+            }),
+          })
+        }
+
+        const nonReasoningRawNum =
+          rawQty.numerator * reasoningQty.denominator -
+          reasoningQty.numerator * rawQty.denominator
+        const nonReasoningRawQty =
+          nonReasoningRawNum > 0n
+            ? reduceRational(
+                nonReasoningRawNum,
+                rawQty.denominator * reasoningQty.denominator
+              )
+            : ZERO_RATIONAL
+        const nonReasoningNum =
+          quantized.numerator * reasoningQty.denominator -
+          reasoningQty.numerator * quantized.denominator
+        const nonReasoningQty =
+          nonReasoningNum > 0n
+            ? reduceRational(
+                nonReasoningNum,
+                quantized.denominator * reasoningQty.denominator
+              )
+            : ZERO_RATIONAL
+
+        if (nonReasoningQty.numerator > 0n) {
+          const progBands = card.pricing_spec.progressive?.[dim]
+          let outCost: ExactRational | null = null
+          if (progBands && !matchedCliffTier?.rates[dim]) {
+            outCost = scaleToDisplay(
+              evaluateProgressiveBands(nonReasoningQty, progBands)
+            )
+          } else {
+            const rawRate = activeRates[dim]
+            if (rawRate) {
+              const parsedRate = parseRational(rawRate)
+              if (parsedRate.numerator > 0n) {
+                outCost = scaleToDisplay(
+                  multiplyRational(nonReasoningQty, parsedRate)
+                )
+              }
+            }
+          }
+          if (outCost && outCost.numerator > 0n) {
+            totalRational = addRational(totalRational, outCost)
+            const outAtoms = ceilRational(
+              multiplyRational(outCost, modMultiplier)
+            )
+            breakdown.push({
+              dimension: dim,
+              label: dimensionLabel(dim),
+              rawQuantity: formatDecimalRational(nonReasoningRawQty),
+              quantizedQuantity: formatDecimalRational(nonReasoningQty),
+              atoms: outAtoms,
+              formatted: formatCurrencyAtoms(outAtoms, currency, {
+                catalog: currencies,
+              }),
+            })
+          }
+        }
+        continue
+      }
+    }
+
     const progBands = card.pricing_spec.progressive?.[dim]
     let dimCost: ExactRational
-    if (progBands && !card.pricing_spec.cliff) {
+    if (progBands && !matchedCliffTier?.rates[dim]) {
       dimCost = scaleToDisplay(evaluateProgressiveBands(quantized, progBands))
     } else {
       const rawRate = activeRates[dim]

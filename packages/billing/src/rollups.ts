@@ -47,12 +47,11 @@ export async function refreshUsageDailyRollups(
       SELECT
         snap.safe_xmin::text AS safe_xmin,
         (
-          SELECT public.xid8_to_int8(uc.commit_xid)::text
+          SELECT min(public.xid8_to_int8(uc.commit_xid))::text
           FROM public.usage_charges uc
           WHERE public.xid8_to_int8(uc.commit_xid) >= ${loStr}::bigint
             AND public.xid8_to_int8(uc.commit_xid) < snap.safe_xmin
             AND (public.xid8_to_int8(uc.commit_xid) > ${wm.last_commit_xid}::bigint OR uc.id > ${wm.last_id}::uuid)
-          LIMIT 1
         ) AS sample_xid
       FROM snap
     `;

@@ -13,7 +13,7 @@ import {
 import type { Hono } from "hono";
 import { z } from "zod";
 import type { ConsoleDeps, ConsoleEnv } from "../deps.ts";
-import { parseJsonField, parseQuery, requireUuid, TS_ISO_FMT } from "../http.ts";
+import { parseJsonField, parseQuery, requireUuid, TS_ISO_FMT, TS_ISO_US_FMT } from "../http.ts";
 import type { ActiveFxRow } from "../pricing-compiler.ts";
 import { createSessionMiddleware } from "../security.ts";
 import { registerClientAsyncTaskRoutes } from "./client-async-tasks.ts";
@@ -84,6 +84,7 @@ type RawClientRequestLogRow = {
   app_title: string | null;
   tags: string[] | null;
   attempts: InferenceLogAttemptContract[] | string;
+  cursor_ts?: string | undefined;
 };
 
 function sanitizeClientAttempts(raw: InferenceLogAttemptContract[] | string) {
@@ -336,6 +337,7 @@ export function registerClientObservabilityRoutes(app: Hono<ConsoleEnv>, deps: C
       SELECT
         request_id,
         to_char(started_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS started_at,
+        to_char(started_at AT TIME ZONE 'UTC', ${TS_ISO_US_FMT}) AS cursor_ts,
         charge_id,
         organization_id,
         api_key_id,
@@ -359,7 +361,7 @@ export function registerClientObservabilityRoutes(app: Hono<ConsoleEnv>, deps: C
             SELECT id
             FROM public.api_keys
             WHERE organization_id = ${orgId}::uuid
-              AND (member_user_id = ${memberFilter}::uuid OR created_by_user_id = ${memberFilter}::uuid)
+              AND member_user_id = ${memberFilter}::uuid
           )
         )
         AND (${query.api_key_id ?? null}::uuid IS NULL OR api_key_id = ${query.api_key_id ?? null}::uuid)
@@ -379,16 +381,17 @@ export function registerClientObservabilityRoutes(app: Hono<ConsoleEnv>, deps: C
     `;
 
     const hasMore = rows.length > query.limit;
-    const items = rows.slice(0, query.limit).map(mapClientRequestLog);
-    const last = items.at(-1);
+    const sliced = rows.slice(0, query.limit);
+    const items = sliced.map(mapClientRequestLog);
+    const lastRaw = sliced.at(-1);
     return c.json({
       items,
       next_cursor:
-        hasMore && last
+        hasMore && lastRaw
           ? {
-              before_started_at: last.started_at,
-              before_id: last.request_id,
-              before_request_id: last.request_id,
+              before_started_at: lastRaw.cursor_ts ?? lastRaw.started_at,
+              before_id: lastRaw.request_id,
+              before_request_id: lastRaw.request_id,
             }
           : null,
     });
@@ -429,7 +432,7 @@ export function registerClientObservabilityRoutes(app: Hono<ConsoleEnv>, deps: C
             SELECT id
             FROM public.api_keys
             WHERE organization_id = ${orgId}::uuid
-              AND (member_user_id = ${memberFilter}::uuid OR created_by_user_id = ${memberFilter}::uuid)
+              AND member_user_id = ${memberFilter}::uuid
           )
         )
       ORDER BY started_at DESC

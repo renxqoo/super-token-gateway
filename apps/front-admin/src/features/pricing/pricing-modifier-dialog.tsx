@@ -69,6 +69,13 @@ function isModifierRateCardCompatible(
   >,
   modelPublicIdById: ReadonlyMap<string, string>
 ): boolean {
+  if (
+    pv.cancelled_at ||
+    pv.lifecycle_status === 'CANCELLED' ||
+    pv.lifecycle_status === 'RETIRED'
+  ) {
+    return false
+  }
   if (match.matchSide !== MODIFIER_ANY_VALUE && pv.side !== match.matchSide) {
     return false
   }

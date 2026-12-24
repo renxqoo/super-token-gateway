@@ -115,6 +115,20 @@ describe('mail-job-helpers', () => {
     ])
     expect(
       resolveMailJobCategory({
+        template: 'ACCOUNT_ACTIVATION',
+        subject: 'Welcome',
+        payload: {},
+      })
+    ).toBe('ACCOUNT_ACTIVATION')
+    expect(
+      resolveMailJobCategory({
+        template: 'EMAIL_VERIFY',
+        subject: 'Verify email',
+        payload: {},
+      })
+    ).toBe('EMAIL_VERIFY')
+    expect(
+      resolveMailJobCategory({
         template: 'PASSWORD_RESET',
         subject: 'Activate your account',
         payload: {},
@@ -132,11 +146,11 @@ describe('mail-job-helpers', () => {
   it('maps category filters to backend template query parameters and filters accurately', () => {
     expect(resolveMailJobTemplateQuery('ALL')).toBeUndefined()
     expect(resolveMailJobTemplateQuery('ACCOUNT_ACTIVATION')).toBe(
-      'PASSWORD_RESET'
+      'ACCOUNT_ACTIVATION'
     )
     expect(resolveMailJobTemplateQuery('PASSWORD_RESET')).toBe('PASSWORD_RESET')
     expect(resolveMailJobTemplateQuery('ORG_INVITE')).toBe('ORG_INVITE')
-    expect(resolveMailJobTemplateQuery('EMAIL_VERIFY')).toBe('ALERT')
+    expect(resolveMailJobTemplateQuery('EMAIL_VERIFY')).toBe('EMAIL_VERIFY')
     expect(resolveMailJobTemplateQuery('ALERT')).toBe('ALERT')
 
     const jobs = buildSampleJobs()

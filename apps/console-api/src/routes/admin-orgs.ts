@@ -1,4 +1,4 @@
-import { switchOrganizationCurrency } from "@gateway/billing";
+import { switchOrganizationCurrencyInTx, type HydratedOrgBalance } from "@gateway/billing";
 import {
   adminCreateOrganizationInputSchema,
   GatewayError,
@@ -12,6 +12,7 @@ import type { ConsoleDeps, ConsoleEnv } from "../deps.ts";
 import { createOrgWithWalletInTx } from "../org-provisioning.ts";
 import {
   buildAuditChanges,
+  createSqlUpdateBuilder,
   getClientIp,
   parseJsonBody,
   parseQuery,
@@ -400,110 +401,120 @@ export function registerAdminOrgRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDeps)
         ? normalizeCidrList(input.allowed_ip_cidrs, 128)
         : undefined;
 
-    const [orgExists] = await deps.db<
-      {
-        id: string;
-        kind: "PERSONAL" | "TEAM";
-        name: string;
-        settlement_currency: string;
-        customer_group_id: string | null;
-        min_balance_atoms: string;
-        max_concurrency: number;
-        allowed_ip_cidrs: string[] | null;
-        enforce_ip_allowlist_on_console: boolean;
-        allow_member_key_creation: boolean;
-        rpm_limit: number | null;
-        tpm_limit: string | null;
-        disabled: boolean;
-      }[]
-    >`
-      SELECT
-        id,
-        kind,
-        name,
-        settlement_currency,
-        customer_group_id,
-        min_balance_atoms::text,
-        max_concurrency,
-        allowed_ip_cidrs,
-        enforce_ip_allowlist_on_console,
-        allow_member_key_creation,
-        rpm_limit,
-        tpm_limit::text,
-        disabled
-      FROM public.organizations
-      WHERE id = ${orgId}::uuid
-    `;
-    if (!orgExists) throw new GatewayError(404, "organization_not_found", "Organization not found");
-
-    const sets: string[] = [];
-    const params: unknown[] = [];
-    const push = (col: string, val: unknown, cast = "") => {
-      params.push(val);
-      sets.push(`${col} = $${params.length}${cast}`);
-    };
-    if (input.name !== undefined) push("name", input.name);
-    if (input.customer_group_id !== undefined) push("customer_group_id", input.customer_group_id);
-    if (input.min_balance_atoms !== undefined) {
-      push("min_balance_atoms", input.min_balance_atoms, "::bigint");
-    }
-    if (input.max_concurrency !== undefined) push("max_concurrency", input.max_concurrency);
-    if (normalizedCidrs !== undefined) push("allowed_ip_cidrs", normalizedCidrs, "::text[]");
-    if (input.enforce_ip_allowlist_on_console !== undefined) {
-      push("enforce_ip_allowlist_on_console", input.enforce_ip_allowlist_on_console);
-    }
-    if (input.allow_member_key_creation !== undefined && orgExists.kind === "TEAM") {
-      push("allow_member_key_creation", input.allow_member_key_creation);
-    }
-    if (input.rpm_limit !== undefined) push("rpm_limit", input.rpm_limit);
-    if (input.tpm_limit !== undefined) {
-      push("tpm_limit", input.tpm_limit !== null ? String(input.tpm_limit) : null, "::bigint");
-    }
-    if (input.disabled !== undefined) push("disabled", input.disabled);
-    if (
-      sets.length === 0 &&
-      input.settlement_currency === undefined &&
-      input.allow_member_key_creation === undefined
-    ) {
-      throw new GatewayError(400, "validation_error", "At least one field must be provided");
-    }
-
-    const existingCidrs = Array.isArray(orgExists.allowed_ip_cidrs)
-      ? orgExists.allowed_ip_cidrs
-      : [];
-    const nextCidrs = normalizedCidrs ?? existingCidrs;
-    const nextEnforce =
-      input.enforce_ip_allowlist_on_console ?? orgExists.enforce_ip_allowlist_on_console;
-    if (nextEnforce && nextCidrs.length === 0) {
-      throw new GatewayError(
-        400,
-        "ip_allowlist_empty",
-        "Add at least one allowed IP CIDR before enabling console IP allowlist enforcement",
-      );
-    }
-
-    let currencySwitchBefore: string | undefined;
-    let currencySwitchAfter: string | undefined;
-    if (input.settlement_currency !== undefined) {
-      const switched = await switchOrganizationCurrency(deps.db, deps.quotaGuard, {
-        organizationId: orgId,
-        newCurrency: input.settlement_currency,
-      });
-      currencySwitchBefore = switched.previousCurrency;
-      currencySwitchAfter = switched.newCurrency;
-    }
-
     const ip = getClientIp(c);
-    const organization = await deps.db.begin("isolation level read committed", async (tx) => {
+    const outcome = await deps.db.begin("isolation level read committed", async (tx) => {
+      const [orgExists] = await tx<
+        {
+          id: string;
+          kind: "PERSONAL" | "TEAM";
+          name: string;
+          settlement_currency: string;
+          customer_group_id: string | null;
+          min_balance_atoms: string;
+          max_concurrency: number;
+          allowed_ip_cidrs: string[] | null;
+          enforce_ip_allowlist_on_console: boolean;
+          allow_member_key_creation: boolean;
+          rpm_limit: number | null;
+          tpm_limit: string | null;
+          disabled: boolean;
+        }[]
+      >`
+        SELECT
+          id,
+          kind,
+          name,
+          settlement_currency,
+          customer_group_id,
+          min_balance_atoms::text,
+          max_concurrency,
+          allowed_ip_cidrs,
+          enforce_ip_allowlist_on_console,
+          allow_member_key_creation,
+          rpm_limit,
+          tpm_limit::text,
+          disabled
+        FROM public.organizations
+        WHERE id = ${orgId}::uuid
+        FOR UPDATE
+      `;
+      if (!orgExists) {
+        throw new GatewayError(404, "organization_not_found", "Organization not found");
+      }
+
+      const update = createSqlUpdateBuilder();
+      if (input.name !== undefined) update.set("name", input.name);
+      if (input.customer_group_id !== undefined) {
+        update.set("customer_group_id", input.customer_group_id);
+      }
+      if (input.min_balance_atoms !== undefined) {
+        update.set("min_balance_atoms", input.min_balance_atoms, "::bigint");
+      }
+      if (input.max_concurrency !== undefined) {
+        update.set("max_concurrency", input.max_concurrency);
+      }
+      if (normalizedCidrs !== undefined) {
+        update.set("allowed_ip_cidrs", normalizedCidrs, "::text[]");
+      }
+      if (input.enforce_ip_allowlist_on_console !== undefined) {
+        update.set("enforce_ip_allowlist_on_console", input.enforce_ip_allowlist_on_console);
+      }
+      if (input.allow_member_key_creation !== undefined && orgExists.kind === "TEAM") {
+        update.set("allow_member_key_creation", input.allow_member_key_creation);
+      }
+      if (input.rpm_limit !== undefined) update.set("rpm_limit", input.rpm_limit);
+      if (input.tpm_limit !== undefined) {
+        update.set(
+          "tpm_limit",
+          input.tpm_limit !== null ? String(input.tpm_limit) : null,
+          "::bigint",
+        );
+      }
+      if (input.disabled !== undefined) update.set("disabled", input.disabled);
+      if (
+        update.isEmpty() &&
+        input.settlement_currency === undefined &&
+        input.allow_member_key_creation === undefined
+      ) {
+        throw new GatewayError(400, "validation_error", "At least one field must be provided");
+      }
+
+      const existingCidrs = Array.isArray(orgExists.allowed_ip_cidrs)
+        ? orgExists.allowed_ip_cidrs
+        : [];
+      const nextCidrs = normalizedCidrs ?? existingCidrs;
+      const nextEnforce =
+        input.enforce_ip_allowlist_on_console ?? orgExists.enforce_ip_allowlist_on_console;
+      if (nextEnforce && nextCidrs.length === 0) {
+        throw new GatewayError(
+          400,
+          "ip_allowlist_empty",
+          "Add at least one allowed IP CIDR before enabling console IP allowlist enforcement",
+        );
+      }
+
+      let currencySwitchBefore: string | undefined;
+      let currencySwitchAfter: string | undefined;
+      let syncSnapshot: HydratedOrgBalance | null = null;
+      if (input.settlement_currency !== undefined) {
+        const switched = await switchOrganizationCurrencyInTx(tx, {
+          organizationId: orgId,
+          newCurrency: input.settlement_currency,
+        });
+        currencySwitchBefore = switched.result.previousCurrency;
+        currencySwitchAfter = switched.result.newCurrency;
+        syncSnapshot = switched.syncSnapshot;
+      }
+
       let row: (Omit<OrganizationView, "tpm_limit"> & { tpm_limit: string | null }) | undefined;
-      if (sets.length > 0) {
-        params.push(orgId);
+      if (!update.isEmpty()) {
+        const orgIdParam = update.addParam(orgId);
         const [updated] = await tx.unsafe<
           (Omit<OrganizationView, "tpm_limit"> & { tpm_limit: string | null })[]
         >(
           `UPDATE public.organizations
-           SET ${sets.join(", ")}
-           WHERE id = $${params.length}::uuid
+           SET ${update.toSetClause()}
+           WHERE id = ${orgIdParam}::uuid
            RETURNING
              id, name, slug, kind, settlement_currency, customer_group_id,
              referral_code, referred_by_org_id,
@@ -512,7 +523,7 @@ export function registerAdminOrgRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDeps)
              rpm_limit, tpm_limit::text,
              disabled,
              to_char(created_at AT TIME ZONE 'UTC', '${TS_ISO_FMT}') AS created_at`,
-          params,
+          update.params,
         );
         row = updated;
       } else {
@@ -602,16 +613,22 @@ export function registerAdminOrgRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDeps)
         ip,
       });
       return {
-        ...row,
-        allowed_ip_cidrs: Array.isArray(row.allowed_ip_cidrs) ? row.allowed_ip_cidrs : [],
-        enforce_ip_allowlist_on_console: Boolean(row.enforce_ip_allowlist_on_console),
-        allow_member_key_creation: row.allow_member_key_creation !== false,
-        rpm_limit: row.rpm_limit ?? null,
-        tpm_limit: row.tpm_limit !== null ? Number(row.tpm_limit) : null,
+        organization: {
+          ...row,
+          allowed_ip_cidrs: Array.isArray(row.allowed_ip_cidrs) ? row.allowed_ip_cidrs : [],
+          enforce_ip_allowlist_on_console: Boolean(row.enforce_ip_allowlist_on_console),
+          allow_member_key_creation: row.allow_member_key_creation !== false,
+          rpm_limit: row.rpm_limit ?? null,
+          tpm_limit: row.tpm_limit !== null ? Number(row.tpm_limit) : null,
+        },
+        syncSnapshot,
       };
     });
 
+    if (outcome.syncSnapshot) {
+      await deps.quotaGuard.syncBalance(outcome.syncSnapshot);
+    }
     await deps.invalidator.bumpConfigEpoch();
-    return c.json({ organization });
+    return c.json({ organization: outcome.organization });
   });
 }

@@ -14,6 +14,7 @@ import {
 } from "@gateway/contracts";
 import type { PaymentProvider } from "@gateway/db";
 import type { SettlementCurrency } from "@gateway/kernel";
+import { PAYMENT_PROVIDER_CATALOG } from "@gateway/payments";
 import type { Hono } from "hono";
 import { z } from "zod";
 import type { ConsoleDeps, ConsoleEnv } from "../deps.ts";
@@ -25,6 +26,7 @@ import {
   requireUuid,
   toStatusCode,
   TS_ISO_FMT,
+  TS_ISO_US_FMT,
   writeAuditLog,
 } from "../http.ts";
 import { createSessionMiddleware } from "../security.ts";
@@ -68,21 +70,6 @@ const referralsQuerySchema = z
     limit: z.coerce.number().int().min(1).max(200).default(50),
   })
   .strict();
-
-const PAYMENT_PROVIDER_CATALOG: readonly {
-  readonly id: PaymentProvider;
-  readonly name: string;
-  readonly supported_fiat_currencies: readonly string[];
-}[] = [
-  {
-    id: "stripe",
-    name: "Stripe",
-    supported_fiat_currencies: ["USD", "CNY", "EUR", "GBP", "HKD", "JPY", "SGD"],
-  },
-  { id: "alipay", name: "Alipay", supported_fiat_currencies: ["CNY"] },
-  { id: "wechat", name: "WeChat Pay", supported_fiat_currencies: ["CNY"] },
-  { id: "epay", name: "Epay", supported_fiat_currencies: ["CNY", "USD"] },
-];
 
 export function registerClientCommerceRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDeps): void {
   const requireClient = createSessionMiddleware(deps.db, deps.config, "client");
@@ -240,7 +227,7 @@ export function registerClientCommerceRoutes(app: Hono<ConsoleEnv>, deps: Consol
     const orgId = requireUuid(c.req.param("orgId"), "orgId");
     await requireOrgMember(deps.db, orgId, auth.user.id, ["OWNER", "ADMIN"]);
     const query = parseQuery(c, ordersListQuerySchema);
-    const rows = await deps.db<PaymentOrderView[]>`
+    const rows = await deps.db<(PaymentOrderView & { cursor_ts?: string | undefined })[]>`
       SELECT
         id,
         organization_id,
@@ -258,7 +245,8 @@ export function registerClientCommerceRoutes(app: Hono<ConsoleEnv>, deps: Consol
         status,
         checkout_url,
         to_char(paid_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS paid_at,
-        to_char(created_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS created_at
+        to_char(created_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS created_at,
+        to_char(created_at AT TIME ZONE 'UTC', ${TS_ISO_US_FMT}) AS cursor_ts
       FROM public.payment_orders
       WHERE organization_id = ${orgId}::uuid
         AND (${query.status ?? null}::text IS NULL OR status = ${query.status ?? null}::text)
@@ -270,12 +258,19 @@ export function registerClientCommerceRoutes(app: Hono<ConsoleEnv>, deps: Consol
       LIMIT ${query.limit + 1}
     `;
     const hasMore = rows.length > query.limit;
-    const items = rows.slice(0, query.limit);
-    const last = items.at(-1);
+    const sliced = rows.slice(0, query.limit);
+    const items: PaymentOrderView[] = sliced.map((row) => {
+      const rest = { ...row };
+      delete rest.cursor_ts;
+      return rest;
+    });
+    const lastRaw = sliced.at(-1);
     return c.json({
       items,
       next_cursor:
-        hasMore && last ? { before_created_at: last.created_at, before_id: last.id } : null,
+        hasMore && lastRaw
+          ? { before_created_at: lastRaw.cursor_ts ?? lastRaw.created_at, before_id: lastRaw.id }
+          : null,
     });
   });
 

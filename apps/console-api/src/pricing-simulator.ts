@@ -264,6 +264,7 @@ export async function simulatePricing(
       execution_mode: input.execution_mode,
       ...(input.organization_id ? { billing_account_id: input.organization_id } : {}),
       ...(effectiveCustomerGroupId ? { customer_group_id: effectiveCustomerGroupId } : {}),
+      ...(effectiveChannelId ? { channel_id: effectiveChannelId } : {}),
       ...(input.service_tier ? { service_tier: input.service_tier } : {}),
       ...(input.region ? { region: input.region } : {}),
       ...(input.attrs ? { attrs: input.attrs } : {}),
@@ -375,6 +376,9 @@ export async function simulatePricing(
       compiled: supplierCompiled,
       usage: input.usage,
       inputCharacters: input.input_characters,
+      requestMetrics: input.request_metrics,
+      customMetrics: input.custom_metrics,
+      attrs: input.attrs,
       modifierNamesById: compiled.modifierNamesById,
       costMultiplierBps,
     });

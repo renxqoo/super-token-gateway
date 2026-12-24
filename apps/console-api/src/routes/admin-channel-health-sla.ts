@@ -65,6 +65,7 @@ type ChargeChannelAggRow = {
   request_count: string;
   settled_count: string;
   error_count: string;
+  unlogged_error_count?: string | undefined;
   avg_latency_ms: string | null;
   p50_latency_ms: string | null;
   p95_latency_ms: string | null;
@@ -83,6 +84,7 @@ type ChargeRouteAggRow = {
   request_count: string;
   settled_count: string;
   error_count: string;
+  unlogged_error_count?: string | undefined;
   p50_ttft_ms: string | null;
   p95_ttft_ms: string | null;
   p99_latency_ms: string | null;
@@ -211,6 +213,21 @@ export async function queryChannelHealthSummary(
         count(*)::text AS request_count,
         count(*) FILTER (WHERE uc.status = 'SETTLED')::text AS settled_count,
         count(*) FILTER (WHERE uc.status = 'ERROR')::text AS error_count,
+        count(*) FILTER (
+          WHERE uc.status = 'ERROR'
+            AND NOT EXISTS (
+              SELECT 1
+              FROM public.inference_request_logs l
+              WHERE l.request_id = uc.request_id
+                AND l.started_at >= ${windowStartIso}::timestamptz
+                AND EXISTS (
+                  SELECT 1
+                  FROM jsonb_array_elements(l.attempts) AS att
+                  WHERE (att->>'channel_id') = uc.channel_id::text
+                    AND coalesce((att->>'status')::int, l.http_status) >= 400
+                )
+            )
+        )::text AS unlogged_error_count,
         avg(uc.latency_ms)::text AS avg_latency_ms,
         percentile_cont(0.5) WITHIN GROUP (ORDER BY uc.latency_ms)::text AS p50_latency_ms,
         percentile_cont(0.95) WITHIN GROUP (ORDER BY uc.latency_ms)::text AS p95_latency_ms,
@@ -236,6 +253,21 @@ export async function queryChannelHealthSummary(
         count(*)::text AS request_count,
         count(*) FILTER (WHERE uc.status = 'SETTLED')::text AS settled_count,
         count(*) FILTER (WHERE uc.status = 'ERROR')::text AS error_count,
+        count(*) FILTER (
+          WHERE uc.status = 'ERROR'
+            AND NOT EXISTS (
+              SELECT 1
+              FROM public.inference_request_logs l
+              WHERE l.request_id = uc.request_id
+                AND l.started_at >= ${windowStartIso}::timestamptz
+                AND EXISTS (
+                  SELECT 1
+                  FROM jsonb_array_elements(l.attempts) AS att
+                  WHERE (att->>'channel_id') = uc.channel_id::text
+                    AND coalesce((att->>'status')::int, l.http_status) >= 400
+                )
+            )
+        )::text AS unlogged_error_count,
         percentile_cont(0.5) WITHIN GROUP (ORDER BY uc.ttft_ms) FILTER (WHERE uc.ttft_ms IS NOT NULL)::text AS p50_ttft_ms,
         percentile_cont(0.95) WITHIN GROUP (ORDER BY uc.ttft_ms) FILTER (WHERE uc.ttft_ms IS NOT NULL)::text AS p95_ttft_ms,
         percentile_cont(0.99) WITHIN GROUP (ORDER BY uc.latency_ms)::text AS p99_latency_ms,
@@ -258,7 +290,21 @@ export async function queryChannelHealthSummary(
           greatest(0, floor(EXTRACT(EPOCH FROM (uc.created_at - ${windowStartIso}::timestamptz)) / ${slotSec})::int)
         ) AS slot_idx,
         count(*) FILTER (WHERE uc.status = 'SETTLED')::text AS settled_count,
-        count(*) FILTER (WHERE uc.status = 'ERROR')::text AS error_count,
+        count(*) FILTER (
+          WHERE uc.status = 'ERROR'
+            AND NOT EXISTS (
+              SELECT 1
+              FROM public.inference_request_logs l
+              WHERE l.request_id = uc.request_id
+                AND l.started_at >= ${windowStartIso}::timestamptz
+                AND EXISTS (
+                  SELECT 1
+                  FROM jsonb_array_elements(l.attempts) AS att
+                  WHERE (att->>'channel_id') = uc.channel_id::text
+                    AND coalesce((att->>'status')::int, l.http_status) >= 400
+                )
+            )
+        )::text AS error_count,
         uc.error_code
       FROM public.usage_charges uc
       LEFT JOIN public.models m ON m.id = uc.model_id
@@ -502,8 +548,9 @@ export async function queryChannelHealthSummary(
     const m = channelMetricMap.get(ch.id);
     const chargeSettled = Number(m?.settled_count ?? "0");
     const chargeErrors = Number(m?.error_count ?? "0");
+    const unloggedChargeErrors = Number(m?.unlogged_error_count ?? m?.error_count ?? "0");
     const extra = channelExtraFails.get(ch.id);
-    const failuresTotal = chargeErrors + (extra?.failures ?? 0);
+    const failuresTotal = unloggedChargeErrors + (extra?.failures ?? 0);
     const attemptsTotal = chargeSettled + failuresTotal;
     const breakdown = channelFailuresMap.get(ch.id) ?? emptyFailureBreakdown();
     const rateLimited429 = breakdown.rate_limited_429;
@@ -609,8 +656,8 @@ export async function queryChannelHealthSummary(
     const rm = routeMetricMap.get(`${r.channel_id}:${r.model_id}`);
     const extra = routeExtraFailsByPublicId.get(`${r.channel_id}:${r.model_public_id}`);
     const settled = Number(rm?.settled_count ?? "0");
-    const chargeErrs = Number(rm?.error_count ?? "0");
-    const failures = chargeErrs + (extra?.failures ?? 0);
+    const unloggedChargeErrs = Number(rm?.unlogged_error_count ?? rm?.error_count ?? "0");
+    const failures = unloggedChargeErrs + (extra?.failures ?? 0);
     const attempts = settled + failures;
     const completeRate = computeRate(settled, attempts);
     const enabled = r.route_enabled && r.channel_enabled && r.model_enabled;

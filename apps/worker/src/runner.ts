@@ -6,7 +6,7 @@ import {
   tryAdvisorySessionLock,
 } from "@gateway/db";
 import type { PricingSyncSource } from "@gateway/providers";
-import type { EncryptionKeyring } from "@gateway/runtime";
+import { createTransport, VertexTokens, type EncryptionKeyring } from "@gateway/runtime";
 import { RedisClient, type SQL } from "bun";
 import { runAlertsAndMailJob, type MailSender } from "./alerts-and-mail-job.ts";
 import { runAsyncTasksJob } from "./async-tasks-job.ts";
@@ -95,6 +95,13 @@ export function createWorkerRunner(options: WorkerRunnerOptions): WorkerRunner {
   let stopped = false;
   let leadershipCheck: Promise<boolean> | null = null;
   let pubClient: RedisClient | null = null;
+  let asyncTransport: ReturnType<typeof createTransport> | null = null;
+  const vertexTokens = new VertexTokens();
+
+  function getAsyncTransport(): ReturnType<typeof createTransport> {
+    asyncTransport ??= createTransport(16);
+    return asyncTransport;
+  }
 
   const timers: ReturnType<typeof setInterval>[] = [];
   const lanes = {
@@ -125,9 +132,9 @@ export function createWorkerRunner(options: WorkerRunnerOptions): WorkerRunner {
   let lastMaintenanceAt: string | null = null;
 
   const invalidateConfig: ConfigInvalidator = async (reason) => {
-    let epoch = 0;
     if (quotaGuard) {
-      epoch = await quotaGuard.publishConfigEpoch().catch(() => 0);
+      await quotaGuard.publishConfigEpoch().catch(() => 0);
+      return;
     }
     if (!options.redisUrl) return;
     try {
@@ -141,6 +148,8 @@ export function createWorkerRunner(options: WorkerRunnerOptions): WorkerRunner {
       if (!pubClient.connected) {
         await pubClient.connect();
       }
+      const epochRaw = await pubClient.send("INCR", [`${redisKeyPrefix}:config:epoch`]);
+      const epoch = Number(epochRaw) || 0;
       await pubClient.send("PUBLISH", [
         `${redisKeyPrefix}:config:invalidate`,
         JSON.stringify({ epoch, reason, at: Date.now() }),
@@ -246,6 +255,8 @@ export function createWorkerRunner(options: WorkerRunnerOptions): WorkerRunner {
       quotaGuard,
       invalidateConfig,
       alertWebhookUrl: options.alertWebhookUrl,
+      alertSigningSecret: options.alertSigningSecret,
+      allowPrivateWebhooks: options.allowPrivateWebhooks,
       allowPrivateUpstream: options.allowPrivateUpstream,
       privateUpstreamCidrs: options.privateUpstreamCidrs,
       fetchImpl: options.fetchImpl,
@@ -333,6 +344,8 @@ export function createWorkerRunner(options: WorkerRunnerOptions): WorkerRunner {
     const asyncTasks = await runAsyncTasksJob(db, {
       quotaGuard,
       keyring: options.keyring ?? null,
+      transport: getAsyncTransport(),
+      vertexTokens,
       allowPrivateUpstream: options.allowPrivateUpstream,
       privateUpstreamCidrs: options.privateUpstreamCidrs,
     });
@@ -480,6 +493,8 @@ export function createWorkerRunner(options: WorkerRunnerOptions): WorkerRunner {
         const res = await runAsyncTasksJob(db, {
           quotaGuard,
           keyring: options.keyring ?? null,
+          transport: getAsyncTransport(),
+          vertexTokens,
           allowPrivateUpstream: options.allowPrivateUpstream,
           privateUpstreamCidrs: options.privateUpstreamCidrs,
         });
@@ -532,6 +547,10 @@ export function createWorkerRunner(options: WorkerRunnerOptions): WorkerRunner {
       if (pubClient) {
         pubClient.close();
         pubClient = null;
+      }
+      if (asyncTransport) {
+        asyncTransport.close();
+        asyncTransport = null;
       }
     },
   };

@@ -7,9 +7,9 @@ import {
   type ChannelSoftBudgetWindow,
 } from "@gateway/db";
 import {
-  currencyDecimals as resolveCurrencyDecimals,
+  convertAtomsByActiveFx,
   DEFAULT_CURRENCY_DECIMALS,
-  scaleRationalByDecimalsDiff,
+  type ActiveFxRateEntry,
   type CurrencyDecimalsMap,
 } from "@gateway/kernel";
 import {
@@ -19,6 +19,7 @@ import {
 } from "@gateway/providers";
 import { decryptWithKeyring, safeFetch, type EncryptionKeyring } from "@gateway/runtime";
 import type { SQL } from "bun";
+import { signAlertPayload } from "./alerts-and-mail-job.ts";
 
 export type ConfigInvalidator = (reason: string) => Promise<void>;
 
@@ -27,6 +28,9 @@ export type ChannelHealthJobOptions = {
   readonly quotaGuard: QuotaGuard | null;
   readonly invalidateConfig?: ConfigInvalidator | undefined;
   readonly alertWebhookUrl?: string | undefined;
+  readonly alertSigningSecret?: string | undefined;
+  readonly allowPrivateWebhooks?: boolean | undefined;
+  readonly privateWebhookCidrs?: readonly string[] | undefined;
   readonly allowPrivateUpstream?: boolean | undefined;
   readonly privateUpstreamCidrs?: readonly string[] | undefined;
   readonly probeTimeoutMs?: number | undefined;
@@ -74,12 +78,7 @@ type CurrencySpendGroupRow = {
   supplier_cost_usd_atoms: string;
 };
 
-type ActiveFxRow = {
-  base_currency: string;
-  quote_currency: string;
-  rate_numerator: string;
-  rate_denominator: string;
-};
+type ActiveFxRow = ActiveFxRateEntry;
 
 type ExpiredOverrideRow = {
   channel_id: string;
@@ -98,6 +97,8 @@ type BalanceRefreshCandidateRow = {
 
 const DEFAULT_BALANCE_REFRESH_INTERVAL_MS = 5 * 60_000;
 const DEFAULT_HEALTH_EVENT_RETENTION_DAYS = 30;
+const DEFAULT_HEALTH_EVENT_PRUNE_BATCH = 5_000;
+const DEFAULT_HEALTH_EVENT_PRUNE_MAX_BATCHES = 10;
 
 function asJsonParam(db: SQL, value: Record<string, unknown>): unknown {
   return typeof db.json === "function" ? db.json(value) : value;
@@ -310,14 +311,29 @@ export async function cleanupExpiredRuntimeOverrides(
 export async function pruneOldChannelHealthEvents(
   db: SQL,
   retentionDays = DEFAULT_HEALTH_EVENT_RETENTION_DAYS,
+  batchSize = DEFAULT_HEALTH_EVENT_PRUNE_BATCH,
+  maxBatches = DEFAULT_HEALTH_EVENT_PRUNE_MAX_BATCHES,
 ): Promise<number> {
   const safeDays = Math.max(1, Math.min(365, Math.trunc(retentionDays)));
-  const deleted = await db<{ id: string }[]>`
-    DELETE FROM public.channel_health_events
-    WHERE created_at < now() - make_interval(days => ${safeDays})
-    RETURNING id
-  `;
-  return deleted.length;
+  const safeBatch = Math.max(1, Math.min(50_000, Math.trunc(batchSize)));
+  const safeMaxBatches = Math.max(1, Math.min(100, Math.trunc(maxBatches)));
+  let totalDeleted = 0;
+  for (let i = 0; i < safeMaxBatches; i++) {
+    const deleted = await db<{ id: string }[]>`
+      DELETE FROM public.channel_health_events
+      WHERE id IN (
+        SELECT id
+        FROM public.channel_health_events
+        WHERE created_at < now() - make_interval(days => ${safeDays})
+        ORDER BY created_at ASC, id ASC
+        LIMIT ${safeBatch}
+      )
+      RETURNING id
+    `;
+    totalDeleted += deleted.length;
+    if (deleted.length < safeBatch) break;
+  }
+  return totalDeleted;
 }
 
 export async function refreshChannelBalances(
@@ -405,6 +421,7 @@ async function sendSoftBudgetAlert(
   options: {
     readonly allowPrivate: boolean;
     readonly privateCidrs: readonly string[];
+    readonly signingSecret?: string | undefined;
     readonly fetchImpl?: typeof fetch | undefined;
   },
 ): Promise<void> {
@@ -414,13 +431,23 @@ async function sendSoftBudgetAlert(
   } catch {
     return;
   }
+  if (!options.allowPrivate && parsedUrl.protocol !== "https:") {
+    return;
+  }
+  const rawBody = JSON.stringify(payload);
+  const headers: Record<string, string> = { "content-type": "application/json" };
+  if (options.signingSecret) {
+    const signature = signAlertPayload(rawBody, options.signingSecret);
+    headers["x-stg-signature"] = signature;
+    headers["x-stg-alert-signature"] = signature;
+  }
   const send = options.fetchImpl;
   await safeFetch(
     parsedUrl,
     {
       method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify(payload),
+      headers,
+      body: rawBody,
       signal: AbortSignal.timeout(5_000),
     },
     options.allowPrivate,
@@ -429,43 +456,6 @@ async function sendSoftBudgetAlert(
   )
     .then((res) => res.body?.cancel().catch(() => undefined))
     .catch(() => undefined);
-}
-
-function ceilDivPositive(numerator: bigint, denominator: bigint): bigint {
-  if (numerator <= 0n) return 0n;
-  return (numerator + denominator - 1n) / denominator;
-}
-
-function convertUsdAtomsToCurrency(
-  usdAtoms: bigint,
-  targetCurrency: string,
-  fxRows: readonly ActiveFxRow[],
-  decimalsMap: CurrencyDecimalsMap,
-): bigint {
-  if (usdAtoms <= 0n || targetCurrency === "USD") return usdAtoms;
-  const direct = fxRows.find(
-    (fx) => fx.base_currency === "USD" && fx.quote_currency === targetCurrency,
-  );
-  if (direct) {
-    const scaled = scaleRationalByDecimalsDiff(
-      { numerator: BigInt(direct.rate_numerator), denominator: BigInt(direct.rate_denominator) },
-      resolveCurrencyDecimals("USD", decimalsMap),
-      resolveCurrencyDecimals(targetCurrency, decimalsMap),
-    );
-    return ceilDivPositive(usdAtoms * scaled.numerator, scaled.denominator);
-  }
-  const inverse = fxRows.find(
-    (fx) => fx.base_currency === targetCurrency && fx.quote_currency === "USD",
-  );
-  if (inverse) {
-    const scaled = scaleRationalByDecimalsDiff(
-      { numerator: BigInt(inverse.rate_denominator), denominator: BigInt(inverse.rate_numerator) },
-      resolveCurrencyDecimals("USD", decimalsMap),
-      resolveCurrencyDecimals(targetCurrency, decimalsMap),
-    );
-    return ceilDivPositive(usdAtoms * scaled.numerator, scaled.denominator);
-  }
-  return usdAtoms;
 }
 
 export async function checkChannelSoftBudgets(
@@ -512,16 +502,27 @@ export async function checkChannelSoftBudgets(
   }
 
   const now = new Date();
+  const utcYear = now.getUTCFullYear();
+  const utcMonth = now.getUTCMonth();
+  const utcDay = now.getUTCDate();
   const todayUtc = now.toISOString().slice(0, 10);
   const monthStartUtc = `${todayUtc.slice(0, 7)}-01`;
+  const dayStartIso = new Date(Date.UTC(utcYear, utcMonth, utcDay)).toISOString();
+  const nextDayIso = new Date(Date.UTC(utcYear, utcMonth, utcDay + 1)).toISOString();
+  const monthStartIso = new Date(Date.UTC(utcYear, utcMonth, 1)).toISOString();
+  const nextMonthIso = new Date(Date.UTC(utcYear, utcMonth + 1, 1)).toISOString();
   const disabledChannelIds: string[] = [];
 
   for (const channel of channels) {
     const budget = BigInt(channel.soft_budget_usd_atoms);
     const budgetCurrency = channel.soft_budget_currency ?? "USD";
-    const startDay = channel.soft_budget_window === "DAILY" ? todayUtc : monthStartUtc;
+    const isDaily = channel.soft_budget_window === "DAILY";
+    const startDay = isDaily ? todayUtc : monthStartUtc;
+    const windowStartIso = isDaily ? dayStartIso : monthStartIso;
+    const windowEndIso = isDaily ? nextDayIso : nextMonthIso;
 
     let spent = 0n;
+    let fxMissing = false;
     if (budgetCurrency === "USD") {
       const [sumRow] = await db<SpendSumRow[]>`
         SELECT coalesce(sum(supplier_cost_usd_atoms), 0)::text AS spent_usd_atoms
@@ -539,8 +540,8 @@ export async function checkChannelSoftBudgets(
           coalesce(sum(supplier_cost_usd_atoms), 0)::text AS supplier_cost_usd_atoms
         FROM public.usage_charges
         WHERE channel_id = ${channel.id}::uuid
-          AND created_at >= (${startDay}::date::timestamp AT TIME ZONE 'UTC')
-          AND created_at < ((${todayUtc}::date + 1)::timestamp AT TIME ZONE 'UTC')
+          AND created_at >= ${windowStartIso}::timestamptz
+          AND created_at < ${windowEndIso}::timestamptz
         GROUP BY supplier_currency
       `;
       if (grouped.length > 0) {
@@ -548,12 +549,31 @@ export async function checkChannelSoftBudgets(
           if (g.supplier_currency === budgetCurrency) {
             spent += BigInt(g.supplier_cost_atoms);
           } else {
-            spent += convertUsdAtomsToCurrency(
-              BigInt(g.supplier_cost_usd_atoms),
-              budgetCurrency,
-              fxRows,
-              decimalsMap,
-            );
+            const usdAtoms = BigInt(g.supplier_cost_usd_atoms);
+            const rawAtoms = BigInt(g.supplier_cost_atoms);
+            const converted =
+              usdAtoms > 0n
+                ? convertAtomsByActiveFx({
+                    atoms: usdAtoms,
+                    fromCurrency: "USD",
+                    toCurrency: budgetCurrency,
+                    fxRows,
+                    decimalsMap,
+                    rounding: "ceil",
+                  })
+                : convertAtomsByActiveFx({
+                    atoms: rawAtoms,
+                    fromCurrency: g.supplier_currency,
+                    toCurrency: budgetCurrency,
+                    fxRows,
+                    decimalsMap,
+                    rounding: "ceil",
+                  });
+            if (converted === null) {
+              fxMissing = true;
+              break;
+            }
+            spent += converted;
           }
         }
       } else {
@@ -564,13 +584,34 @@ export async function checkChannelSoftBudgets(
             AND day >= ${startDay}::date
             AND day <= ${todayUtc}::date
         `;
-        spent = convertUsdAtomsToCurrency(
-          BigInt(sumRow?.spent_usd_atoms ?? "0"),
-          budgetCurrency,
+        const converted = convertAtomsByActiveFx({
+          atoms: BigInt(sumRow?.spent_usd_atoms ?? "0"),
+          fromCurrency: "USD",
+          toCurrency: budgetCurrency,
           fxRows,
           decimalsMap,
-        );
+          rounding: "ceil",
+        });
+        if (converted === null) {
+          fxMissing = true;
+        } else {
+          spent = converted;
+        }
       }
+    }
+
+    if (fxMissing) {
+      console.warn(
+        JSON.stringify({
+          service: "worker",
+          event: "soft_budget_fx_missing",
+          channel_id: channel.id,
+          channel_name: channel.name,
+          budget_currency: budgetCurrency,
+          window: channel.soft_budget_window,
+        }),
+      );
+      continue;
     }
 
     if (spent < budget) continue;
@@ -629,8 +670,9 @@ export async function checkChannelSoftBudgets(
           occurred_at: now.toISOString(),
         },
         {
-          allowPrivate: options.allowPrivateUpstream ?? false,
-          privateCidrs: options.privateUpstreamCidrs ?? [],
+          allowPrivate: options.allowPrivateWebhooks ?? false,
+          privateCidrs: options.privateWebhookCidrs ?? [],
+          signingSecret: options.alertSigningSecret,
           fetchImpl: options.fetchImpl,
         },
       );

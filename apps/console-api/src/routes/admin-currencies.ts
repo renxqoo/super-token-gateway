@@ -15,9 +15,11 @@ import type { SQL } from "bun";
 import type { Hono } from "hono";
 import type { ConsoleDeps, ConsoleEnv } from "../deps.ts";
 import {
+  createSqlUpdateBuilder,
   extractPgCode,
   getClientIp,
   parseJsonBody,
+  parseOptionalJsonBody,
   parsePlatformSettingValue,
   parseQuery,
   requireUuid,
@@ -65,16 +67,8 @@ async function isCurrencyInUse(sql: SQL, code: string): Promise<boolean> {
     SELECT (
       EXISTS (SELECT 1 FROM public.organizations WHERE settlement_currency = ${code} LIMIT 1)
       OR EXISTS (SELECT 1 FROM public.wallets WHERE currency = ${code} LIMIT 1)
-      OR EXISTS (SELECT 1 FROM public.wallet_grants WHERE currency = ${code} LIMIT 1)
-      OR EXISTS (SELECT 1 FROM public.wallet_transactions WHERE currency = ${code} LIMIT 1)
-      OR EXISTS (SELECT 1 FROM public.api_key_spend_buckets WHERE currency = ${code} LIMIT 1)
-      OR EXISTS (
-        SELECT 1 FROM public.usage_charges
-        WHERE customer_currency = ${code} OR supplier_currency = ${code}
-        LIMIT 1
-      )
-      OR EXISTS (SELECT 1 FROM public.usage_charges_archived_months WHERE currency = ${code} LIMIT 1)
       OR EXISTS (SELECT 1 FROM public.usage_daily_rollups WHERE customer_currency = ${code} LIMIT 1)
+      OR EXISTS (SELECT 1 FROM public.usage_charges_archived_months WHERE currency = ${code} LIMIT 1)
       OR EXISTS (SELECT 1 FROM public.price_versions WHERE currency = ${code} LIMIT 1)
       OR EXISTS (
         SELECT 1 FROM public.fx_rate_versions
@@ -97,6 +91,14 @@ async function isCurrencyInUse(sql: SQL, code: string): Promise<boolean> {
       OR EXISTS (SELECT 1 FROM public.referral_rewards WHERE currency = ${code} LIMIT 1)
       OR EXISTS (SELECT 1 FROM public.enterprise_member_allocations WHERE currency = ${code} LIMIT 1)
       OR EXISTS (SELECT 1 FROM public.channels WHERE soft_budget_currency = ${code} LIMIT 1)
+      OR EXISTS (SELECT 1 FROM public.wallet_grants WHERE currency = ${code} LIMIT 1)
+      OR EXISTS (SELECT 1 FROM public.wallet_transactions WHERE currency = ${code} LIMIT 1)
+      OR EXISTS (SELECT 1 FROM public.api_key_spend_buckets WHERE currency = ${code} LIMIT 1)
+      OR EXISTS (
+        SELECT 1 FROM public.usage_charges
+        WHERE customer_currency = ${code} OR supplier_currency = ${code}
+        LIMIT 1
+      )
     ) AS in_use
   `;
   return row?.in_use === true;
@@ -249,30 +251,28 @@ export function registerAdminCurrencyRoutes(app: Hono<ConsoleEnv>, deps: Console
         }
       }
 
-      const sets: string[] = [];
-      const params: unknown[] = [];
-      const push = (col: string, val: unknown) => {
-        params.push(val);
-        sets.push(`${col} = $${params.length}`);
-      };
-      if (input.name !== undefined) push("name", input.name);
-      if (input.symbol !== undefined) push("symbol", input.symbol);
-      if (input.decimals !== undefined) push("decimals", input.decimals);
-      if (input.minor_digits !== undefined) push("minor_digits", input.minor_digits);
+      const update = createSqlUpdateBuilder();
+      if (input.name !== undefined) update.set("name", input.name);
+      if (input.symbol !== undefined) update.set("symbol", input.symbol);
+      if (input.decimals !== undefined) update.set("decimals", input.decimals);
+      if (input.minor_digits !== undefined) update.set("minor_digits", input.minor_digits);
       if (input.settlement_enabled !== undefined) {
-        push("settlement_enabled", input.settlement_enabled);
+        update.set("settlement_enabled", input.settlement_enabled);
       }
       if (input.fiat_payment_enabled !== undefined) {
-        push("fiat_payment_enabled", input.fiat_payment_enabled);
+        update.set("fiat_payment_enabled", input.fiat_payment_enabled);
+      }
+      if (update.isEmpty()) {
+        throw new GatewayError(400, "validation_error", "At least one field must be provided");
       }
 
-      params.push(code);
+      const codeParam = update.addParam(code);
       const [row] = await tx.unsafe<CurrencyView[]>(
         `UPDATE public.currencies
-         SET ${sets.join(", ")}
-         WHERE code = $${params.length}
+         SET ${update.toSetClause()}
+         WHERE code = ${codeParam}
          RETURNING ${CURRENCY_COLUMNS}`,
-        params,
+        update.params,
       );
       await writeAuditLog(tx, {
         actorUserId: auth.user.id,
@@ -505,17 +505,7 @@ export function registerAdminCurrencyRoutes(app: Hono<ConsoleEnv>, deps: Console
   app.post("/admin/v1/fx-rates/:fxRateId/cancel", requireAdmin, async (c) => {
     const auth = c.get("auth")!;
     const fxRateId = requireUuid(c.req.param("fxRateId"), "fxRateId");
-    const rawText = await c.req.text();
-    let reason: string | undefined;
-    if (rawText.trim().length > 0) {
-      let parsedJson: unknown;
-      try {
-        parsedJson = JSON.parse(rawText);
-      } catch {
-        throw new GatewayError(400, "invalid_json", "Request body must be valid JSON");
-      }
-      reason = cancelFxRateVersionInputSchema.parse(parsedJson).reason;
-    }
+    const { reason } = await parseOptionalJsonBody(c, cancelFxRateVersionInputSchema, {});
     const ip = getClientIp(c);
 
     const fxRate = await deps.db.begin("isolation level read committed", async (tx) => {
@@ -544,6 +534,36 @@ export function registerAdminCurrencyRoutes(app: Hono<ConsoleEnv>, deps: Console
          RETURNING ${FX_COLUMNS}`,
         [fxRateId],
       );
+      if (existing.base_currency === "USD" && existing.quote_currency === "POINTS") {
+        const [latestActive] = await tx<{ rate_numerator: string; rate_denominator: string }[]>`
+          SELECT rate_numerator::text, rate_denominator::text
+          FROM public.fx_rate_versions
+          WHERE base_currency = 'USD'
+            AND quote_currency = 'POINTS'
+            AND cancelled_at IS NULL
+            AND effective_from <= now()
+            AND (effective_to IS NULL OR effective_to > now())
+          ORDER BY effective_from DESC, id DESC
+          LIMIT 1
+        `;
+        if (latestActive) {
+          const reduced = reduceRational(
+            BigInt(latestActive.rate_numerator),
+            BigInt(latestActive.rate_denominator),
+          );
+          if (
+            reduced.denominator === 1n &&
+            reduced.numerator >= 1n &&
+            reduced.numerator <= 1_000_000_000n
+          ) {
+            await tx`
+              INSERT INTO public.platform_settings (key, value, updated_at)
+              VALUES ('points_per_usd', ${tx.json(Number(reduced.numerator))}, now())
+              ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, updated_at = now()
+            `;
+          }
+        }
+      }
       await writeAuditLog(tx, {
         actorUserId: auth.user.id,
         action: "fx_rate.cancel",
