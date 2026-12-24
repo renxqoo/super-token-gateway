@@ -1,11 +1,19 @@
 import { useState } from 'react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
+import { Link } from '@tanstack/react-router'
 import { opsApi } from '@/api'
-import { PauseCircle, PlayCircle, Trash2 } from 'lucide-react'
+import {
+  ArrowUpRight,
+  KeyRound,
+  PauseCircle,
+  PlayCircle,
+  Trash2,
+} from 'lucide-react'
 import { toast } from 'sonner'
 import { type AdminOrg, type AdminOrgMember } from '@/api/ops'
 import { describeError } from '@/lib/api-error'
 import { formatDateTime } from '@/lib/datetime'
+import { formatCurrencyAtoms } from '@/lib/money'
 import { useCurrencies } from '@/hooks/use-currencies'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -27,18 +35,28 @@ import {
 import { ConfirmDialog } from '@/components/confirm-dialog'
 import { Amount } from '@/components/display/amount'
 import { EmptyState } from '@/components/page/empty-state'
+import { computeAllocationUsage } from './org-balance-helpers'
 
 export function OrgMembersPanel({
   org,
   members,
+  orgLevelApiKeyCount = 0,
+  onNavigateClose,
 }: {
   org: AdminOrg
   members: AdminOrgMember[]
+  orgLevelApiKeyCount?: number
+  onNavigateClose?: () => void
 }) {
   const queryClient = useQueryClient()
   const { registry } = useCurrencies()
   const [removing, setRemoving] = useState<AdminOrgMember | null>(null)
   const isTeam = org.kind === 'TEAM'
+  const memberKeyTotal = members.reduce(
+    (sum, member) => sum + member.api_key_count,
+    0
+  )
+  const totalActiveKeys = memberKeyTotal + orgLevelApiKeyCount
 
   const invalidate = () => {
     void queryClient.invalidateQueries({
@@ -90,17 +108,49 @@ export function OrgMembersPanel({
     onError: (err) => toast.error(describeError(err).message),
   })
 
+  const orgLevelSummary = isTeam ? (
+    <div className='token-well flex flex-wrap items-center justify-between gap-3 px-4 py-3 text-[12.5px]'>
+      <div className='flex flex-wrap items-center gap-x-3 gap-y-1'>
+        <span className='inline-flex items-center gap-1.5 font-semibold text-[var(--text-primary)]'>
+          <KeyRound
+            className='size-3.5 text-[var(--brand-text)]'
+            aria-hidden='true'
+          />
+          <span>组织级密钥（未绑定成员）：{orgLevelApiKeyCount} 个</span>
+        </span>
+        <span className='font-mono-tabular text-[12px] text-[var(--text-muted)]'>
+          活跃密钥合计 {totalActiveKeys} 个（成员名下 {memberKeyTotal} + 组织级{' '}
+          {orgLevelApiKeyCount}）
+        </span>
+      </div>
+      <Button asChild size='sm' variant='outline' className='h-7 text-[12px]'>
+        <Link
+          to='/api-keys'
+          search={{ organization_id: org.id }}
+          onClick={onNavigateClose}
+        >
+          <span>查看全部 API Keys</span>
+          <ArrowUpRight className='size-3.5' aria-hidden='true' />
+        </Link>
+      </Button>
+    </div>
+  ) : null
+
   if (members.length === 0) {
     return (
-      <EmptyState
-        title='该组织暂无成员记录'
-        description='组织所有者可通过开发者门户邀请成员加入。'
-      />
+      <div className='space-y-4'>
+        {orgLevelSummary}
+        <EmptyState
+          title='该组织暂无成员记录'
+          description='组织所有者可通过开发者门户邀请成员加入。'
+        />
+      </div>
     )
   }
 
   return (
-    <>
+    <div className='space-y-4'>
+      {orgLevelSummary}
       <div className='token-card overflow-hidden'>
         <Table>
           <TableHeader>
@@ -180,20 +230,44 @@ export function OrgMembersPanel({
                     {member.api_key_count} 个 Key
                   </div>
                   {member.allocated_atoms ? (
-                    <div className='mt-0.5 text-[11.5px] text-[var(--text-muted)]'>
-                      余{' '}
-                      <Amount
-                        atoms={member.remaining_atoms ?? '0'}
-                        currency={org.settlement_currency}
-                        registry={registry}
-                      />{' '}
-                      /{' '}
-                      <Amount
-                        atoms={member.allocated_atoms}
-                        currency={org.settlement_currency}
-                        registry={registry}
-                      />
-                    </div>
+                    (() => {
+                      const usage = computeAllocationUsage({
+                        allocatedAtoms: member.allocated_atoms,
+                        spentAtoms: member.spent_atoms,
+                        overspentAtoms: member.overspent_atoms,
+                      })
+                      return usage.isOverspent ? (
+                        <div className='mt-0.5 flex justify-end'>
+                          <Badge
+                            variant='destructive'
+                            className='font-mono-tabular px-1.5 py-0 text-[10.5px]'
+                          >
+                            已超支 +
+                            {formatCurrencyAtoms(
+                              usage.overspentAtoms,
+                              org.settlement_currency,
+                              { registry }
+                            )}{' '}
+                            ({usage.percent.toFixed(1)}%)
+                          </Badge>
+                        </div>
+                      ) : (
+                        <div className='mt-0.5 text-[11.5px] text-[var(--text-muted)]'>
+                          余{' '}
+                          <Amount
+                            atoms={member.remaining_atoms ?? '0'}
+                            currency={org.settlement_currency}
+                            registry={registry}
+                          />{' '}
+                          /{' '}
+                          <Amount
+                            atoms={member.allocated_atoms}
+                            currency={org.settlement_currency}
+                            registry={registry}
+                          />
+                        </div>
+                      )
+                    })()
                   ) : (
                     <div className='mt-0.5 text-[11.5px] text-[var(--text-muted)]'>
                       无独立配额
@@ -269,6 +343,6 @@ export function OrgMembersPanel({
           removing && removeMutation.mutate(removing.user_id)
         }
       />
-    </>
+    </div>
   )
 }

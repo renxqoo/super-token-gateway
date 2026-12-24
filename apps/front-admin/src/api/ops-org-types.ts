@@ -20,10 +20,19 @@ export type ReportingSummary = {
   unconverted_currencies: string[]
 }
 
+type DashboardRequestSummary = {
+  settled_requests: string
+  charge_errors: string
+  gateway_rejected: string
+  total_errors: string
+}
+
 export type DashboardOverview = {
   from: string
   to: string
   reporting_base_currency?: string
+  gateway_rejected_count?: string
+  request_summary?: DashboardRequestSummary
   revenue_by_currency: Record<string, CurrencyRollupSummary>
   reporting_summary?: ReportingSummary
   usd_summary: {
@@ -68,6 +77,7 @@ export type AdminOrg = {
   max_concurrency: number
   allowed_ip_cidrs?: string[]
   enforce_ip_allowlist_on_console?: boolean
+  allow_member_key_creation?: boolean
   rpm_limit?: number | null
   tpm_limit?: number | null
   effective_rpm_limit?: number | null
@@ -79,6 +89,9 @@ export type AdminOrg = {
   disabled: boolean
   created_at: string
   cash_atoms: string
+  grant_atoms?: string
+  subscription_atoms?: string
+  available_atoms?: string
   balance_version: string
   frozen_debt: boolean
   member_count?: number
@@ -101,6 +114,7 @@ export type AdminCreateOrgInput = {
   max_concurrency?: number
   allowed_ip_cidrs?: string[]
   enforce_ip_allowlist_on_console?: boolean
+  allow_member_key_creation?: boolean
   rpm_limit?: number | null
   tpm_limit?: number | null
 }
@@ -131,6 +145,7 @@ export type UpdateOrgInput = {
   max_concurrency?: number
   allowed_ip_cidrs?: string[]
   enforce_ip_allowlist_on_console?: boolean
+  allow_member_key_creation?: boolean
   rpm_limit?: number | null
   tpm_limit?: number | null
   disabled?: boolean
@@ -140,10 +155,14 @@ export type AdminOrgBudgetSummary = {
   currency: SettlementCurrency
   wallet_available_atoms: string
   cash_atoms: string
+  grant_atoms?: string
+  subscription_atoms?: string
   frozen_debt: boolean
   active_allocation_count: number
   total_allocated_atoms: string
   total_allocation_spent_atoms: string
   total_allocation_remaining_atoms: string
+  total_allocation_overspent_atoms?: string
+  has_overspent_member?: boolean
   overallocated: boolean
 }

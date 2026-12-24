@@ -7,7 +7,13 @@ import {
 import type { Hono } from "hono";
 import { z } from "zod";
 import type { ConsoleDeps, ConsoleEnv } from "../deps.ts";
-import { parseJsonField, parsePlatformSettingValue, parseQuery, TS_ISO_FMT } from "../http.ts";
+import {
+  parseJsonField,
+  parsePlatformSettingValue,
+  parseQuery,
+  TS_ISO_FMT,
+  utcDateRangeToBounds,
+} from "../http.ts";
 import { convertSignedAtomsByActiveFx, type ActiveFxRow } from "../pricing-compiler.ts";
 import { createSessionMiddleware } from "../security.ts";
 
@@ -315,42 +321,59 @@ export function registerAdminAnalyticsRoutes(app: Hono<ConsoleEnv>, deps: Consol
       );
     }
 
-    const [rollupRows, currencyRows, activeFxRows, settingRows] = await Promise.all([
-      deps.db<RollupRawRow[]>`
-        SELECT
-          to_char(r.day, 'YYYY-MM-DD') AS day,
-          r.organization_id,
-          o.name AS organization_name,
-          o.slug AS organization_slug,
-          r.model_id,
-          m.public_id AS model_public_id,
-          m.display_name AS model_display_name,
-          r.channel_id,
-          ch.name AS channel_name,
-          r.customer_currency,
-          r.request_count::text,
-          r.error_count::text,
-          r.input_tokens::text,
-          r.output_tokens::text,
-          r.cache_read_tokens::text,
-          r.reasoning_tokens::text,
-          r.customer_cost_atoms::text,
-          r.refunded_atoms::text,
-          r.supplier_cost_usd_atoms::text,
-          r.subsidy_atoms::text
-        FROM public.usage_daily_rollups r
-        LEFT JOIN public.organizations o ON o.id = r.organization_id
-        LEFT JOIN public.models m ON m.id = r.model_id
-        LEFT JOIN public.channels ch ON ch.id = r.channel_id
-        WHERE r.day >= ${from}::date
-          AND r.day <= ${to}::date
-          AND (${includeInternal}::boolean OR coalesce(o.is_internal, false) = false)
-        ORDER BY r.day ASC
-      `,
-      deps.db<{ code: string; decimals: number }[]>`
+    const { startIso, endExclusiveIso } = utcDateRangeToBounds(from, to);
+
+    const [rollupRows, rejectedDayRows, currencyRows, activeFxRows, settingRows] =
+      await Promise.all([
+        deps.db<RollupRawRow[]>`
+          SELECT
+            to_char(r.day, 'YYYY-MM-DD') AS day,
+            r.organization_id,
+            o.name AS organization_name,
+            o.slug AS organization_slug,
+            r.model_id,
+            m.public_id AS model_public_id,
+            m.display_name AS model_display_name,
+            r.channel_id,
+            ch.name AS channel_name,
+            r.customer_currency,
+            r.request_count::text,
+            r.error_count::text,
+            r.input_tokens::text,
+            r.output_tokens::text,
+            r.cache_read_tokens::text,
+            r.reasoning_tokens::text,
+            r.customer_cost_atoms::text,
+            r.refunded_atoms::text,
+            r.supplier_cost_usd_atoms::text,
+            r.subsidy_atoms::text
+          FROM public.usage_daily_rollups r
+          LEFT JOIN public.organizations o ON o.id = r.organization_id
+          LEFT JOIN public.models m ON m.id = r.model_id
+          LEFT JOIN public.channels ch ON ch.id = r.channel_id
+          WHERE r.day >= ${from}::date
+            AND r.day <= ${to}::date
+            AND (${includeInternal}::boolean OR coalesce(o.is_internal, false) = false)
+          ORDER BY r.day ASC
+        `,
+        deps.db<{ day: string; gateway_rejected_count: string }[]>`
+          SELECT
+            to_char(l.started_at AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS day,
+            count(*)::text AS gateway_rejected_count
+          FROM public.inference_request_logs l
+          LEFT JOIN public.organizations o ON o.id = l.organization_id
+          WHERE l.http_status >= 400
+            AND l.charge_id IS NULL
+            AND l.started_at >= ${startIso}::timestamptz
+            AND l.started_at < ${endExclusiveIso}::timestamptz
+            AND (${includeInternal}::boolean OR coalesce(o.is_internal, false) = false)
+          GROUP BY 1
+          ORDER BY 1 ASC
+        `,
+        deps.db<{ code: string; decimals: number }[]>`
         SELECT code, decimals FROM public.currencies ORDER BY code ASC
       `,
-      deps.db<ActiveFxRow[]>`
+        deps.db<ActiveFxRow[]>`
         SELECT
           id, base_currency, quote_currency,
           rate_numerator::text, rate_denominator::text,
@@ -362,12 +385,12 @@ export function registerAdminAnalyticsRoutes(app: Hono<ConsoleEnv>, deps: Consol
           AND (effective_to IS NULL OR effective_to > now())
         ORDER BY effective_from DESC, id ASC
       `,
-      deps.db<{ key: string; value: unknown }[]>`
+        deps.db<{ key: string; value: unknown }[]>`
         SELECT key, value
         FROM public.platform_settings
         WHERE key IN ('points_per_usd', 'reporting_base_currency')
       `,
-    ]);
+      ]);
 
     const settingsMap = new Map(
       settingRows.map((row) => [row.key, parsePlatformSettingValue(row.value)]),
@@ -388,6 +411,7 @@ export function registerAdminAnalyticsRoutes(app: Hono<ConsoleEnv>, deps: Consol
         day: string;
         request_count: bigint;
         error_count: bigint;
+        gateway_rejected_count: bigint;
         input_tokens: bigint;
         output_tokens: bigint;
         cache_read_tokens: bigint;
@@ -403,6 +427,7 @@ export function registerAdminAnalyticsRoutes(app: Hono<ConsoleEnv>, deps: Consol
 
     let totalRequests = 0n;
     let totalErrors = 0n;
+    let totalGatewayRejected = 0n;
     let totalInputTokens = 0n;
     let totalOutputTokens = 0n;
     let totalSupplierUsd = 0n;
@@ -466,6 +491,7 @@ export function registerAdminAnalyticsRoutes(app: Hono<ConsoleEnv>, deps: Consol
           day: row.day,
           request_count: 0n,
           error_count: 0n,
+          gateway_rejected_count: 0n,
           input_tokens: 0n,
           output_tokens: 0n,
           cache_read_tokens: 0n,
@@ -554,12 +580,39 @@ export function registerAdminAnalyticsRoutes(app: Hono<ConsoleEnv>, deps: Consol
       acc.subsidy_reporting_atoms += subsidyReporting;
     }
 
+    for (const rej of rejectedDayRows) {
+      const count = BigInt(rej.gateway_rejected_count);
+      totalGatewayRejected += count;
+      let d = dayBuckets.get(rej.day);
+      if (!d) {
+        d = {
+          day: rej.day,
+          request_count: 0n,
+          error_count: 0n,
+          gateway_rejected_count: 0n,
+          input_tokens: 0n,
+          output_tokens: 0n,
+          cache_read_tokens: 0n,
+          reasoning_tokens: 0n,
+          supplier_cost_usd_atoms: 0n,
+          net_revenue_reporting_atoms: 0n,
+          supplier_cost_reporting_atoms: 0n,
+          subsidy_reporting_atoms: 0n,
+          revenue_by_currency: {},
+        };
+        dayBuckets.set(rej.day, d);
+      }
+      d.gateway_rejected_count += count;
+    }
+
     const timeseries = [...dayBuckets.values()]
       .sort((a, b) => a.day.localeCompare(b.day))
       .map((d) => ({
         day: d.day,
         request_count: d.request_count.toString(),
         error_count: d.error_count.toString(),
+        gateway_rejected_count: d.gateway_rejected_count.toString(),
+        total_error_count: (d.error_count + d.gateway_rejected_count).toString(),
         input_tokens: d.input_tokens.toString(),
         output_tokens: d.output_tokens.toString(),
         cache_read_tokens: d.cache_read_tokens.toString(),
@@ -620,6 +673,8 @@ export function registerAdminAnalyticsRoutes(app: Hono<ConsoleEnv>, deps: Consol
       totals: {
         request_count: totalRequests.toString(),
         error_count: totalErrors.toString(),
+        gateway_rejected_count: totalGatewayRejected.toString(),
+        total_error_count: (totalErrors + totalGatewayRejected).toString(),
         input_tokens: totalInputTokens.toString(),
         output_tokens: totalOutputTokens.toString(),
         supplier_cost_usd_atoms: totalSupplierUsd.toString(),

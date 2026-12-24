@@ -29,6 +29,7 @@ export type ApiFormProps<In extends FieldValues, Out, Data> = {
   onPendingChange?: (pending: boolean) => void
   onEdit?: () => void
   className?: string
+  submitFullWidth?: boolean
   secondaryAction?: (pending: boolean) => ReactNode
   children: (form: UseFormReturn<In, unknown, Out>) => ReactNode
 }
@@ -47,6 +48,7 @@ export function ApiForm<In extends FieldValues, Out, Data>({
   onPendingChange,
   onEdit,
   className,
+  submitFullWidth = false,
   secondaryAction,
   children,
 }: ApiFormProps<In, Out, Data>) {
@@ -101,11 +103,17 @@ export function ApiForm<In extends FieldValues, Out, Data>({
           {children(form)}
         </fieldset>
         {mutation.isError && <ErrorAlert error={mutation.error} write />}
-        <div className='flex justify-end gap-2'>
+        <div
+          className={cn(
+            'flex gap-2',
+            submitFullWidth ? 'w-full flex-col' : 'justify-end'
+          )}
+        >
           {secondaryAction?.(mutation.isPending)}
           <Button
             type='submit'
             variant={destructive ? 'destructive' : 'default'}
+            className={submitFullWidth ? 'w-full' : undefined}
             disabled={mutation.isPending}
           >
             {mutation.isPending && <Loader2 className='animate-spin' />}

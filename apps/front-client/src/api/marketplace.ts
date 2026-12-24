@@ -92,6 +92,7 @@ export type MarketplaceModel = {
   display_name: string
   provider_family: string
   capabilities: string[]
+  allowed_operations?: string[]
   context_window: number
   max_output_tokens: number
   enabled: boolean

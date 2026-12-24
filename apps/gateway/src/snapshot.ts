@@ -21,12 +21,14 @@ import { RedisClient, type SQL } from "bun";
 import {
   compileGatewayPricing,
   computePricingTablesDigest,
+  queryNextPricingTransitionDelayMs,
   queryPricingMetadata,
   queryPricingRules,
 } from "./pricing-loader.ts";
 import { getPriceDigest, type ModelPricingMeta } from "./pricing.ts";
 import type { ModelRateLimitOverride } from "./rate-limit-headers.ts";
 import {
+  createBoundaryTimer,
   parseBigIntSetting,
   parseFallbackSubsidyPolicy,
   parseJsonField,
@@ -146,6 +148,7 @@ export type GatewaySnapshot = {
   readonly currencyDecimals: CurrencyDecimalsMap;
   readonly pricingMetaByModelId: ReadonlyMap<string, ModelPricingMeta>;
   readonly pricingDigest?: string | undefined;
+  readonly nextPricingTransitionDelayMs?: number | null | undefined;
 };
 
 export type RouteProfile = {
@@ -366,8 +369,9 @@ export async function loadGatewaySnapshot(
     queryPricingMetadata(db),
   ]);
 
-  const [pricingRules, rateLimitOverrideRows] = await Promise.all([
-    queryPricingRules(db),
+  const pricingRules = await queryPricingRules(db);
+  const [nextPricingTransitionDelayMs, rateLimitOverrideRows] = await Promise.all([
+    queryNextPricingTransitionDelayMs(db),
     db<RateLimitOverrideRow[]>`
       SELECT scope_type, scope_id, model_id, rpm_limit, tpm_limit::text, max_concurrency
       FROM public.rate_limit_overrides
@@ -626,6 +630,7 @@ export async function loadGatewaySnapshot(
     currencyDecimals,
     pricingMetaByModelId,
     pricingDigest,
+    nextPricingTransitionDelayMs,
   };
 }
 
@@ -685,6 +690,7 @@ export function createSnapshotStore(options: SnapshotStoreOptions): SnapshotStor
   let inflightReload: Promise<GatewaySnapshot> | null = null;
   let queuedReason: SnapshotReloadReason | null = null;
   let refreshTimer: ReturnType<typeof setInterval> | null = null;
+  const pricingTransitionTimer = createBoundaryTimer();
   let subscriber: RedisClient | null = null;
   let closed = false;
 
@@ -703,6 +709,11 @@ export function createSnapshotStore(options: SnapshotStoreOptions): SnapshotStor
     const epoch = await quotaGuard.getConfigEpoch().catch(() => current.configEpoch);
     const next = await loadGatewaySnapshot(db, keyring, epoch, current);
     current = next;
+    if (!closed) {
+      pricingTransitionTimer.schedule(next.nextPricingTransitionDelayMs, () => {
+        if (!closed) void reloadWithReason("timer").catch(() => undefined);
+      });
+    }
     options.onReload?.(next, { reason, epochChanged: next.configEpoch !== prevEpoch });
     return next;
   }
@@ -769,6 +780,7 @@ export function createSnapshotStore(options: SnapshotStoreOptions): SnapshotStor
     },
     async close() {
       closed = true;
+      pricingTransitionTimer.clear();
       if (refreshTimer) {
         clearInterval(refreshTimer);
         refreshTimer = null;

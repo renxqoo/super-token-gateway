@@ -169,8 +169,10 @@ export type AdminApiKey = {
   spend_limit_atoms: string | null
   spend_limit_window: ApiKeySpendWindow | null
   current_spend_atoms?: string
+  total_spend_atoms?: string
   current_spend_window_key?: string | null
   enabled: boolean
+  disabled_by_admin?: boolean
   revoked_at?: string | null
   expires_at: string | null
   last_used_at: string | null
@@ -205,6 +207,7 @@ export type AdminUsageMonitorFinding = {
   organization_id: string
   organization_name?: string | null
   organization_slug?: string | null
+  organization_currency?: string | null
   organization_is_internal?: boolean
   api_key_id: string | null
   api_key_name?: string | null
@@ -222,6 +225,7 @@ export type AdminUsageMonitorFinding = {
 
 export type UsageMonitorReplayInput = {
   now_ms?: number
+  lookback_minutes?: number
   error_burst_threshold?: number
   spend_spike_multiplier?: number
   spend_spike_min_atoms?: string
@@ -234,6 +238,7 @@ export type UsageMonitorReplayResult = {
   summary: {
     window_start: string
     window_end: string
+    windows_evaluated?: number
     findings_created: number
     error_burst_findings: number
     spend_spike_findings: number

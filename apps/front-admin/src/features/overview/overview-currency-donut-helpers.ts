@@ -3,8 +3,6 @@ import {
   atomsToDecimal,
   currencySymbolFor,
   formatCurrencyAtoms,
-  getCurrencyMeta,
-  groupThousands,
   type CurrencyRegistry,
 } from '@/lib/money'
 
@@ -45,8 +43,8 @@ export function formatCompactCenterTotal(
   if (abs === 0) {
     return `${prefix}0${suffix}`
   }
-  if (abs < 0.01) {
-    return `${sign}${prefix}${abs.toFixed(4).replace(/0+$/, '').replace(/\.$/, '')}${suffix}`
+  if (abs < 1) {
+    return formatCurrencyAtoms(atoms, currency, { registry })
   }
   return `${sign}${prefix}${Number.isInteger(abs) ? abs.toFixed(0) : abs.toFixed(1)}${suffix}`
 }
@@ -56,27 +54,7 @@ export function formatReportingEquivalent(
   reportingCurrency: string,
   registry: CurrencyRegistry
 ): string {
-  const num = Number(atomsToDecimal(atoms, reportingCurrency, { registry }))
-  if (!Number.isFinite(num)) {
-    return formatCurrencyAtoms(atoms, reportingCurrency, { registry })
-  }
-  const abs = Math.abs(num)
-  if (abs === 0) {
-    return formatCurrencyAtoms('0', reportingCurrency, { registry })
-  }
-  const meta = getCurrencyMeta(reportingCurrency, registry)
-  const symbol = meta?.symbol ?? reportingCurrency
-  const isPrefix = meta?.kind !== 'VIRTUAL' && !/^[A-Za-z0-9\s]+$/.test(symbol)
-  const sign = num < 0 ? '-' : ''
-  const formatted =
-    abs >= 0.01
-      ? groupThousands(abs.toFixed(2))
-      : abs >= 0.0001
-        ? abs.toFixed(4).replace(/0+$/, '').replace(/\.$/, '')
-        : abs.toFixed(6).replace(/0+$/, '').replace(/\.$/, '') || '0'
-  return isPrefix
-    ? `${sign}${symbol}${formatted}`
-    : `${sign}${formatted} ${symbol}`
+  return formatCurrencyAtoms(atoms, reportingCurrency, { registry })
 }
 
 export function computeCurrencyDonutSlices(

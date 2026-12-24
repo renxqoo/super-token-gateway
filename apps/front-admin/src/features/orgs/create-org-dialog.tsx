@@ -32,6 +32,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select'
+import { Switch } from '@/components/ui/switch'
 import { PasswordInput } from '@/components/password-input'
 
 type CustomerKind = 'TEAM' | 'PERSONAL'
@@ -171,6 +172,7 @@ export function CreateOrgDialog({ onClose }: { onClose: () => void }) {
   const [ownerPassword, setOwnerPassword] = useState('')
   const [customerGroupId, setCustomerGroupId] = useState('')
   const [maxConcurrency, setMaxConcurrency] = useState('100')
+  const [allowMemberKeyCreation, setAllowMemberKeyCreation] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [createdResult, setCreatedResult] =
     useState<AdminCreateOrgResponse | null>(null)
@@ -232,6 +234,9 @@ export function CreateOrgDialog({ onClose }: { onClose: () => void }) {
           ...(customerGroupId.trim()
             ? { customer_group_id: customerGroupId.trim() }
             : {}),
+          ...(kind === 'TEAM'
+            ? { allow_member_key_creation: allowMemberKeyCreation }
+            : {}),
           max_concurrency: conc,
         })
       }
@@ -251,6 +256,9 @@ export function CreateOrgDialog({ onClose }: { onClose: () => void }) {
           : { owner_email: chosenEmail }),
         ...(customerGroupId.trim()
           ? { customer_group_id: customerGroupId.trim() }
+          : {}),
+        ...(kind === 'TEAM'
+          ? { allow_member_key_creation: allowMemberKeyCreation }
           : {}),
         max_concurrency: conc,
       })
@@ -626,6 +634,24 @@ export function CreateOrgDialog({ onClose }: { onClose: () => void }) {
                 />
               </div>
             </div>
+
+            {kind === 'TEAM' && (
+              <div className='token-well flex items-center justify-between gap-3 px-3.5 py-2.5'>
+                <div className='space-y-0.5'>
+                  <Label htmlFor='co-allow-member-key'>
+                    允许普通成员自主创建 API Key
+                  </Label>
+                  <p className='text-[12px] text-[var(--text-muted)]'>
+                    关闭后仅组织 OWNER 与 ADMIN 可创建新 API Key。
+                  </p>
+                </div>
+                <Switch
+                  id='co-allow-member-key'
+                  checked={allowMemberKeyCreation}
+                  onCheckedChange={setAllowMemberKeyCreation}
+                />
+              </div>
+            )}
           </div>
 
           <DialogFooter>

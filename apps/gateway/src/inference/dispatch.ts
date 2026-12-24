@@ -164,7 +164,7 @@ function mapTopUpRejectError(reason: string): GatewayError {
       return new GatewayError(
         402,
         "member_allocation_exceeded",
-        "Enterprise member allocation exceeded or inactive",
+        "Member allocation exceeded or inactive",
       );
     default:
       return new GatewayError(

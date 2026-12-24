@@ -116,6 +116,8 @@ export const walletTransactionSchema = z
     subscription_id: z.uuid().nullable(),
     reference_type: z.string().max(64).nullable(),
     reference_id: z.string().max(256).nullable(),
+    batch_count: z.number().int().min(1).optional(),
+    batch_request_ids: z.array(z.string().max(256)).optional(),
     balance_version: atomsSchema,
     created_at: z.iso.datetime({ offset: true }),
   })

@@ -59,9 +59,9 @@ export const clientNavGroups: NavGroup[] = [
     ],
   },
   {
-    title: '账户与账号',
+    title: '账户与设置',
     items: [
-      { title: '账户与团队', url: '/organization', icon: Building2 },
+      { title: '组织与团队', url: '/organization', icon: Building2 },
       { title: '账号与安全', url: '/account', icon: ShieldCheck },
     ],
   },

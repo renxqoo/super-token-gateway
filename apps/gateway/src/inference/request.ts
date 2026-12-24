@@ -8,6 +8,7 @@ import {
   requestCharacters,
   resolveOutputReservationBounds,
   transformRequestTexts,
+  validateProtocolRequest,
 } from "@gateway/ai";
 import {
   isConversationalOperation,
@@ -203,6 +204,8 @@ export async function decodeInferenceRequest(
     throw new GatewayError(404, "model_not_found", `Unknown or disabled model: ${rawModel}`);
   }
 
+  validateProtocolRequest(operation, rawBody);
+
   const clientBody = await applyRequestContentPolicies({
     deps,
     requestId,
@@ -236,6 +239,9 @@ export async function decodeInferenceRequest(
     clientBody.stream === "true" ||
     (operation === "speech" && clientBody.stream_format === "sse");
 
+  const geminiStreamJsonArray =
+    operation === "gemini" && isStream && new URL(request.url).searchParams.get("alt") !== "sse";
+
   const estimatedInputTokens = estimateRequestTokens(operation, clientBody);
   const effectiveModelOutputLimit =
     snapshot.settings.reservationOutputCapTokens !== null
@@ -243,7 +249,13 @@ export async function decodeInferenceRequest(
       : model.maxOutputTokens;
   const { outputBound: requestedOutputBound } =
     isConversationalOperation(operation) || operation === "completions"
-      ? resolveOutputReservationBounds(clientBody, operation, effectiveModelOutputLimit)
+      ? resolveOutputReservationBounds(
+          clientBody,
+          operation,
+          effectiveModelOutputLimit,
+          0,
+          model.maxOutputTokens,
+        )
       : { outputBound: 0 };
   const requiredOutputTokens = explicitThinkingMinOutputTokens(operation, clientBody);
   const signals = inspectMeteredRequestSignals(clientBody, operation);
@@ -279,6 +291,7 @@ export async function decodeInferenceRequest(
     requestId,
     operation,
     isStream,
+    ...(geminiStreamJsonArray ? { geminiStreamJsonArray: true } : {}),
     clientBody,
     clientHeaders: request.headers,
     ...(syncedMultipartEntries ? { multipartEntries: syncedMultipartEntries } : {}),

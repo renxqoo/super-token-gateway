@@ -143,7 +143,11 @@ export function OverviewPage() {
       description={
         workspace.org ? (
           <span className='inline-flex flex-wrap items-center gap-2'>
-            <span>当前组织：{workspace.org.name}</span>
+            <span>
+              {workspace.isPersonal
+                ? `当前个人空间：${workspace.org.name}`
+                : `当前组织：${workspace.org.name}`}
+            </span>
             <Badge variant='outline' className='font-mono text-xs'>
               {currencyBadgeLabel(workspace.org.settlement_currency, byCode)}
             </Badge>
@@ -213,10 +217,29 @@ export function OverviewPage() {
             label='剩余可用配额'
             value={
               workspace.org?.my_allocation ? (
-                <Amount
-                  atoms={workspace.org.my_allocation.remaining_atoms}
-                  currency={workspace.org.my_allocation.currency}
-                />
+                BigInt(workspace.org.my_allocation.overspent_atoms ?? '0') >
+                  0n ||
+                BigInt(workspace.org.my_allocation.spent_atoms) >
+                  BigInt(workspace.org.my_allocation.allocated_atoms) ? (
+                  <Badge variant='destructive' className='font-mono text-xs'>
+                    已超支 +
+                    <Amount
+                      atoms={
+                        workspace.org.my_allocation.overspent_atoms ??
+                        (
+                          BigInt(workspace.org.my_allocation.spent_atoms) -
+                          BigInt(workspace.org.my_allocation.allocated_atoms)
+                        ).toString()
+                      }
+                      currency={workspace.org.my_allocation.currency}
+                    />
+                  </Badge>
+                ) : (
+                  <Amount
+                    atoms={workspace.org.my_allocation.remaining_atoms}
+                    currency={workspace.org.my_allocation.currency}
+                  />
+                )
               ) : (
                 '0'
               )
@@ -407,6 +430,10 @@ export function OverviewPage() {
           const totalTokens =
             BigInt(summary.totals.input_tokens) +
             BigInt(summary.totals.output_tokens)
+          const gatewayRejected = BigInt(
+            summary.totals.gateway_rejected_count ?? '0'
+          )
+          const billedErrors = BigInt(summary.totals.error_count)
           return (
             <>
               <div className='grid gap-4 sm:grid-cols-2 xl:grid-cols-4'>
@@ -435,7 +462,22 @@ export function OverviewPage() {
                 <StatCard
                   label='近 30 天请求数'
                   value={fmt(summary.totals.request_count)}
-                  hint={`错误 ${fmt(summary.totals.error_count)} 次`}
+                  hint={
+                    <span className='inline-flex flex-wrap items-center gap-x-1.5 gap-y-0.5'>
+                      <span>计费错误 {fmt(billedErrors)} 次</span>
+                      <span>·</span>
+                      {gatewayRejected > 0n ? (
+                        <Link
+                          to='/logs'
+                          className='font-medium text-[var(--status-warning)] underline underline-offset-4'
+                        >
+                          网关拦截 {fmt(gatewayRejected)} 次
+                        </Link>
+                      ) : (
+                        <span>网关拦截 0 次</span>
+                      )}
+                    </span>
+                  }
                 />
                 <StatCard
                   label='近 30 天 Token 总量'
@@ -444,7 +486,9 @@ export function OverviewPage() {
                 />
                 {!workspace.isTeamMember && (
                   <StatCard
-                    label='组织邀请返利'
+                    label={
+                      workspace.isPersonal ? '个人邀请返利' : '组织邀请返利'
+                    }
                     value={
                       <span className='font-mono text-base'>
                         {workspace.org?.referral_code ?? '—'}

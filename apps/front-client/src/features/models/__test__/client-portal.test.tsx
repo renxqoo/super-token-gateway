@@ -293,7 +293,7 @@ describe('front-client v6 core portal flows', () => {
       '500000'
     )
     await userEvent.fill(
-      screen.getByLabelText('最大并发数（留空继承组织）'),
+      screen.getByLabelText('最大并发数（留空继承账户默认）'),
       '10'
     )
     await userEvent.click(screen.getByRole('button', { name: '创建密钥' }))
@@ -330,7 +330,35 @@ describe('front-client v6 core portal flows', () => {
             enabled: true,
             created_at: '2026-12-01T00:00:00.000Z',
             available_routes: 1,
-            pricing: null,
+            pricing: {
+              display_currency: 'USD',
+              customer_rates: {
+                currency: 'USD',
+                source_currency: 'USD',
+                fx_applied: false,
+                operation: 'chat',
+                basis: 'PROVIDER_USAGE',
+                input: '2.5',
+                output: '10',
+              },
+              rate_cards: [
+                {
+                  id: 'rc-gpt4o-usd',
+                  operation: 'chat',
+                  currency: 'USD',
+                  basis: 'PROVIDER_USAGE',
+                  rates: {
+                    input_tokens: { numerator: '2500', denominator: '1' },
+                    output_tokens: { numerator: '10000', denominator: '1' },
+                  },
+                  ceilings: {},
+                  pricing_spec: {},
+                  version: 1,
+                  effective_from: '2026-12-01T00:00:00.000Z',
+                },
+              ],
+              time_window_modifiers: [],
+            },
           },
         ],
       },

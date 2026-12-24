@@ -7,14 +7,7 @@ import {
 } from "@gateway/contracts";
 import type { OAuthProvider, UserRole } from "@gateway/db";
 import type { Hono } from "hono";
-import {
-  createOrgWithWalletInTx,
-  maybeApplySignupBonus,
-  readDefaultSettlementCurrency,
-  resolveReferralOrgId,
-  type ConsoleDeps,
-  type ConsoleEnv,
-} from "../deps.ts";
+import type { ConsoleDeps, ConsoleEnv } from "../deps.ts";
 import {
   getClientIp,
   parseJsonBody,
@@ -24,6 +17,13 @@ import {
   writeAuditLog,
 } from "../http.ts";
 import { registerOAuthRoutes } from "../oauth.ts";
+import {
+  createOrgWithWalletInTx,
+  defaultPersonalOrgName,
+  maybeApplySignupBonus,
+  readDefaultSettlementCurrency,
+  resolveReferralOrgId,
+} from "../org-provisioning.ts";
 import { registerAccountSecurityRoutes } from "./auth-account.ts";
 import { registerClientPasswordResetRoutes } from "./client-password-reset.ts";
 import {
@@ -109,7 +109,7 @@ export function registerClientAuthRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDep
       `;
       const createdOrg = await createOrgWithWalletInTx(tx, {
         ownerUserId: userRow!.id,
-        name: `${input.name}'s Workspace`,
+        name: defaultPersonalOrgName(input.name),
         kind: "PERSONAL",
         settlementCurrency: currency,
         referredByOrgId,
@@ -125,6 +125,7 @@ export function registerClientAuthRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDep
           referred_by_org_id,
           min_balance_atoms::text,
           max_concurrency,
+          allow_member_key_creation,
           disabled,
           to_char(created_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS created_at
         FROM public.organizations

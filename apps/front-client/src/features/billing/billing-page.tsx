@@ -120,7 +120,7 @@ function BillingContent({ activeTab }: { activeTab: BillingTab }) {
   if (workspace.isTeamMember) {
     return (
       <PageLayout
-        title='账单与商业化'
+        title='账单与充值'
         description='组织钱包、充值订单、订阅套餐、发票与资金流水仅限组织所有者或管理员访问。'
       >
         <Alert>
@@ -145,11 +145,13 @@ function BillingContent({ activeTab }: { activeTab: BillingTab }) {
 
   return (
     <PageLayout
-      title='账单与商业化'
+      title='账单与充值'
       description={
         <span className='inline-flex flex-wrap items-center gap-2'>
           <span>
-            管理组织钱包余额、在线充值、订阅套餐、发票导出、兑换码领取、邀请返利与资金流水。
+            {workspace.isPersonal
+              ? '管理账户钱包余额、在线充值、订阅套餐、发票导出、兑换码领取、邀请返利与资金流水。'
+              : '管理组织钱包余额、在线充值、订阅套餐、发票导出、兑换码领取、邀请返利与资金流水。'}
           </span>
           <Badge variant='outline' className='font-mono text-xs'>
             {currencyBadgeLabel(workspace.currency, byCode)}
@@ -283,6 +285,7 @@ function BillingContent({ activeTab }: { activeTab: BillingTab }) {
             <SubscriptionsPanel
               orgId={orgId}
               currency={workspace.currency}
+              isPersonal={workspace.isPersonal}
               canManageBilling={workspace.isOrgAdmin}
             />
           </TabsContent>
@@ -294,11 +297,12 @@ function BillingContent({ activeTab }: { activeTab: BillingTab }) {
           <TabsContent value='redeem'>
             <RedeemPanel
               orgId={orgId}
+              isPersonal={workspace.isPersonal}
               canManageBilling={workspace.isOrgAdmin}
             />
           </TabsContent>
           <TabsContent value='referrals'>
-            <ReferralsPanel orgId={orgId} />
+            <ReferralsPanel orgId={orgId} isPersonal={workspace.isPersonal} />
           </TabsContent>
           {workspace.isOrgAdmin && (
             <TabsContent value='transactions'>

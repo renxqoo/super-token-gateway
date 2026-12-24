@@ -3,7 +3,8 @@ import { encodeSSE } from "./sse.ts";
 
 function openaiErrorType(status: number, code: string): string {
   if (status === 401) return "authentication_error";
-  if (status === 402 || status === 403) return "permission_error";
+  if (status === 402) return "insufficient_quota";
+  if (status === 403) return "permission_error";
   if (status === 404) return "not_found_error";
   if (status === 429) return "rate_limit_error";
   if (code === "content_blocked") return "content_policy_violation";
@@ -13,7 +14,8 @@ function openaiErrorType(status: number, code: string): string {
 
 function anthropicErrorType(status: number): string {
   if (status === 401) return "authentication_error";
-  if (status === 402 || status === 403) return "permission_error";
+  if (status === 402) return "billing_error";
+  if (status === 403) return "permission_error";
   if (status === 404) return "not_found_error";
   if (status === 409) return "conflict_error";
   if (status === 413) return "request_too_large";

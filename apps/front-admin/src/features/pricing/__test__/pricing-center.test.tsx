@@ -428,6 +428,74 @@ describe('Multimodal Pricing Center, Negative Margin Confirmation, Modifiers & S
     expect(screen.getByText('负毛利警告').query()).toBeNull()
   })
 
+  it('symptom: P3-11 displays supplier FX conversion rate, converted upstream cost, and half-up 79.29% margin on native CNY card', async () => {
+    adminServer.on('POST /pricing/simulate', () => ({
+      body: {
+        rated_at: '2026-12-24T06:00:00.000Z',
+        customer: {
+          currency: 'CNY',
+          base_currency: 'CNY',
+          rate_card_id: '88888888-8888-4888-8888-888888888888',
+          matched_matrix_index: null,
+          matched_cliff_tier_index: null,
+          fx_version_id: null,
+          fx_rate: null,
+          atom_fx_rate: null,
+          combined_multiplier: { numerator: '1', denominator: '1' },
+          applied_modifiers: [],
+          components: [],
+          raw_atoms: '10000000000',
+          clamped_by: null,
+          total_atoms: '10000000000',
+          reservation_atoms: '10000000000',
+        },
+        supplier: {
+          currency: 'USD',
+          base_currency: 'USD',
+          rate_card_id: '55555555-5555-4555-8555-555555555555',
+          matched_matrix_index: null,
+          matched_cliff_tier_index: null,
+          fx_version_id: null,
+          fx_rate: null,
+          atom_fx_rate: null,
+          combined_multiplier: { numerator: '1', denominator: '1' },
+          applied_modifiers: [],
+          components: [],
+          raw_atoms: '286000000',
+          clamped_by: null,
+          total_atoms: '286000000',
+        },
+        margin: {
+          comparable: true,
+          customer_currency: 'CNY',
+          supplier_currency: 'USD',
+          customer_atoms: '10000000000',
+          supplier_atoms: '286000000',
+          normalized_supplier_atoms: '2071000000',
+          supplier_cost_in_customer_currency_atoms: '2071000000',
+          supplier_fx_applied: true,
+          supplier_fx_rate: { numerator: '724125', denominator: '100000' },
+          supplier_usd_atoms: '286000000',
+          gross_margin_atoms: '7929000000',
+          margin_bps: '7929',
+          is_negative_margin: false,
+          allowed: true,
+          reason: null,
+        },
+      },
+    }))
+
+    const { screen } = await renderApp('/pricing?tab=simulator')
+    await userEvent.click(screen.getByRole('button', { name: '开始试算' }))
+
+    await expect
+      .element(screen.getByText('上游成本折算：7.24125（USD → CNY）'))
+      .toBeVisible()
+    await expect.element(screen.getByText('≈ ¥2.071')).toBeVisible()
+    await expect.element(screen.getByText('毛利率 79.29%')).toBeVisible()
+    expect(screen.getByText(/同币种直算/).query()).toBeNull()
+  })
+
   it('shows disabled create toast when creating a modifier with enabled set to false', async () => {
     adminServer.on('POST /pricing/modifiers', ({ body }) => ({
       status: 201,

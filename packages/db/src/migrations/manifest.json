@@ -62,6 +62,24 @@
           "checksum": "7be5db371402b9d709a85a16682108c6cf4444e5da4bc6c3962b477a22058322"
         }
       ]
+    },
+    {
+      "version": 2026122401,
+      "files": [
+        {
+          "path": "./migrations/0008_v6_field_trial_hardening.sql",
+          "checksum": "1b80f7a5eb2dfb9555967e4a31803f5b17e455b9925702e23ac19dd25871d521"
+        }
+      ]
+    },
+    {
+      "version": 2026122402,
+      "files": [
+        {
+          "path": "./migrations/0009_v6_price_version_lifecycle.sql",
+          "checksum": "90b67d8ed2bc7c09ba53c89c2f960dd91edfd410a36e803f8831795a75a79105"
+        }
+      ]
     }
   ]
 }

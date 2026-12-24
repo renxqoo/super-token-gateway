@@ -305,7 +305,7 @@ export function ChannelKeysSheet({ channel, onClose }: ChannelKeysSheetProps) {
         footer={
           <div className='flex w-full items-center justify-between gap-3'>
             <span className='text-[11.5px] text-[var(--text-muted)]'>
-              所有密钥均在落库前经 AES-256-GCM 信封加密，仅展示末 4 位掩码
+              所有密钥均在落库前经 AES-256-GCM 信封加密，仅展示首尾脱敏掩码
             </span>
             <Button type='button' variant='outline' onClick={handleClose}>
               完成

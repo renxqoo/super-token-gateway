@@ -316,12 +316,24 @@ export function OverviewPage() {
       <QueryContent query={overviewQuery} fallback={<OverviewSkeleton />}>
         {(data) => {
           const currencyEntries = Object.entries(data.revenue_by_currency)
-          let totalRequests = 0n
-          let totalErrors = 0n
+          let rollupRequests = 0n
+          let rollupErrors = 0n
           for (const [, summary] of currencyEntries) {
-            totalRequests += BigInt(summary.request_count)
-            totalErrors += BigInt(summary.error_count)
+            rollupRequests += BigInt(summary.request_count)
+            rollupErrors += BigInt(summary.error_count)
           }
+          const totalRequests = data.request_summary
+            ? BigInt(data.request_summary.settled_requests)
+            : rollupRequests
+          const totalErrors = data.request_summary
+            ? BigInt(data.request_summary.charge_errors)
+            : rollupErrors
+          const gatewayRejected = BigInt(
+            data.request_summary?.gateway_rejected ??
+              data.gateway_rejected_count ??
+              timeseriesQuery.data?.totals?.gateway_rejected_count ??
+              '0'
+          )
 
           const reportingCurrency =
             data.reporting_summary?.currency ??
@@ -432,7 +444,7 @@ export function OverviewPage() {
                 />
 
                 <StatCard
-                  label='总请求量 / 可用性'
+                  label='上游推理可用性'
                   value={totalRequests.toLocaleString()}
                   badge={availabilityPct ? `${availabilityPct}%` : '待采样'}
                   badgeTone={
@@ -441,12 +453,25 @@ export function OverviewPage() {
                       : 'success'
                   }
                   hint={
-                    <span>
-                      异常请求{' '}
-                      <span className='font-mono-tabular font-medium text-[var(--text-secondary)]'>
-                        {totalErrors.toLocaleString()} ({errorPct}%)
+                    <div className='flex flex-wrap items-center gap-x-1.5 gap-y-1'>
+                      <span>
+                        结算错误{' '}
+                        <span className='font-mono-tabular font-medium text-[var(--text-secondary)]'>
+                          {totalErrors.toLocaleString()} ({errorPct}%)
+                        </span>
                       </span>
-                    </span>
+                      {gatewayRejected > 0n && (
+                        <>
+                          <span aria-hidden='true'>·</span>
+                          <Link
+                            to='/request-logs'
+                            className='font-mono-tabular inline-flex items-center rounded-full border border-[var(--status-warning-border)] bg-[var(--status-warning-bg)] px-1.5 py-0.25 text-[11px] font-semibold whitespace-nowrap text-[var(--status-warning)] hover:opacity-85'
+                          >
+                            网关拦截 {gatewayRejected.toLocaleString()}
+                          </Link>
+                        </>
+                      )}
+                    </div>
                   }
                   sparkline={sparklines.requests}
                   sparklineTone='info'

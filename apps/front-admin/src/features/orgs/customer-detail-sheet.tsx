@@ -2,7 +2,14 @@ import { useMemo, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
 import { opsApi } from '@/api'
-import { ArrowUpRight, Ban, Layers, Pencil, Plus } from 'lucide-react'
+import {
+  AlertTriangle,
+  ArrowUpRight,
+  Ban,
+  Layers,
+  Pencil,
+  Plus,
+} from 'lucide-react'
 import { toast } from 'sonner'
 import {
   type AdminMemberAllocation,
@@ -11,8 +18,10 @@ import {
 } from '@/api/ops'
 import { describeError } from '@/lib/api-error'
 import { formatDateTime } from '@/lib/datetime'
+import { formatCurrencyAtoms } from '@/lib/money'
 import { cn } from '@/lib/utils'
 import { useCurrencies } from '@/hooks/use-currencies'
+import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Label } from '@/components/ui/label'
@@ -37,6 +46,11 @@ import {
   EditAllocationDialog,
   OrgAllocationForms,
 } from './org-allocation-forms'
+import {
+  computeAllocationUsage,
+  formatBudgetAvailableBreakdown,
+  parseAtomsBigInt,
+} from './org-balance-helpers'
 import { OrgMembersPanel } from './org-members-panel'
 import {
   OrgOverviewPanel,
@@ -56,19 +70,6 @@ function resolveInitialTab(
     return 'overview'
   }
   return initialTab ?? 'allocations'
-}
-
-function computeUsagePercent(allocated: string, spent: string): number {
-  try {
-    const alloc = BigInt(allocated)
-    if (alloc <= 0n) return 0
-    const used = BigInt(spent)
-    if (used <= 0n) return 0
-    const tenths = (used * 1000n) / alloc
-    return Math.min(100, Number(tenths) / 10)
-  } catch {
-    return 0
-  }
 }
 
 function computeOverallocatedDelta(
@@ -301,9 +302,54 @@ export function CustomerDetailSheet({
                               budget_summary.wallet_available_atoms
                             )
                           : null
+                      const totalOverspentAtoms = budget_summary
+                        ? parseAtomsBigInt(
+                            budget_summary.total_allocation_overspent_atoms
+                          )
+                        : 0n
+                      const derivedOverspentAtoms = items.reduce(
+                        (sum, item) =>
+                          item.revoked_at
+                            ? sum
+                            : sum +
+                              parseAtomsBigInt(
+                                computeAllocationUsage({
+                                  allocatedAtoms: item.allocated_atoms,
+                                  spentAtoms: item.spent_atoms,
+                                  overspentAtoms: item.overspent_atoms,
+                                }).overspentAtoms
+                              ),
+                        0n
+                      )
+                      const effectiveTotalOverspent =
+                        totalOverspentAtoms > 0n
+                          ? totalOverspentAtoms
+                          : derivedOverspentAtoms
+                      const hasOverspentMember =
+                        Boolean(budget_summary?.has_overspent_member) ||
+                        effectiveTotalOverspent > 0n
 
                       return (
                         <div className='space-y-5'>
+                          {hasOverspentMember && (
+                            <Alert variant='destructive'>
+                              <AlertTriangle className='size-4' />
+                              <AlertTitle>存在成员子配额超支</AlertTitle>
+                              <AlertDescription className='text-[12px]'>
+                                当前存在成员实际消费超出已分配配额上限
+                                {effectiveTotalOverspent > 0n
+                                  ? `（合计已超支 +${formatCurrencyAtoms(
+                                      effectiveTotalOverspent,
+                                      budget_summary?.currency ??
+                                        org.settlement_currency,
+                                      { registry }
+                                    )}）`
+                                  : ''}
+                                ，请核查并发结算流水并及时调整成员配额。
+                              </AlertDescription>
+                            </Alert>
+                          )}
+
                           {budget_summary && (
                             <div className='grid grid-cols-1 items-stretch gap-3.5 sm:grid-cols-3'>
                               <div className='token-well flex flex-col justify-between gap-2 p-4'>
@@ -320,9 +366,10 @@ export function CustomerDetailSheet({
                                   />
                                 </div>
                                 <div className='font-mono-tabular text-[11.5px] text-[var(--text-muted)]'>
-                                  {budget_summary.frozen_debt
-                                    ? '欠费冻结中'
-                                    : `现金 ${budget_summary.currency}`}
+                                  {formatBudgetAvailableBreakdown(
+                                    budget_summary,
+                                    registry
+                                  )}
                                 </div>
                               </div>
 
@@ -391,7 +438,7 @@ export function CustomerDetailSheet({
                                   {budget_summary.overallocated &&
                                   overallocatedDelta ? (
                                     <span>
-                                      超出可用现金{' '}
+                                      超出可用余额{' '}
                                       <Amount
                                         atoms={overallocatedDelta}
                                         currency={budget_summary.currency}
@@ -505,14 +552,15 @@ export function CustomerDetailSheet({
                                     const member = memberByUserId.get(
                                       item.user_id
                                     )
-                                    const usagePct = computeUsagePercent(
-                                      item.allocated_atoms,
-                                      item.spent_atoms
-                                    )
+                                    const usage = computeAllocationUsage({
+                                      allocatedAtoms: item.allocated_atoms,
+                                      spentAtoms: item.spent_atoms,
+                                      overspentAtoms: item.overspent_atoms,
+                                    })
                                     const barTone =
-                                      usagePct >= 95
+                                      usage.isOverspent || usage.percent >= 95
                                         ? 'danger'
-                                        : usagePct >= 75
+                                        : usage.percent >= 75
                                           ? 'warning'
                                           : 'brand'
                                     return (
@@ -547,11 +595,11 @@ export function CustomerDetailSheet({
                                             </div>
                                           )}
                                         </TableCell>
-                                        <TableCell className='min-w-[220px]'>
+                                        <TableCell className='min-w-[240px]'>
                                           <ProgressBar
-                                            percent={usagePct}
+                                            percent={usage.percent}
                                             tone={barTone}
-                                            ariaLabel={`成员配额使用率 ${usagePct.toFixed(1)}%`}
+                                            ariaLabel={`成员配额使用率 ${usage.percent.toFixed(1)}%`}
                                             topLeft={
                                               <Amount
                                                 atoms={item.allocated_atoms}
@@ -560,32 +608,52 @@ export function CustomerDetailSheet({
                                               />
                                             }
                                             topRight={
-                                              <span
-                                                className={cn(
-                                                  usagePct >= 95
-                                                    ? 'text-[var(--status-danger)]'
-                                                    : usagePct >= 75
-                                                      ? 'text-[var(--status-warning)]'
-                                                      : undefined
-                                                )}
-                                              >
-                                                余{' '}
-                                                <Amount
-                                                  atoms={item.remaining_atoms}
-                                                  currency={item.currency}
-                                                  registry={registry}
-                                                />
-                                              </span>
+                                              usage.isOverspent ? (
+                                                <Badge
+                                                  variant='destructive'
+                                                  className='font-mono-tabular px-1.5 py-0 text-[11px]'
+                                                >
+                                                  已超支 +
+                                                  {formatCurrencyAtoms(
+                                                    usage.overspentAtoms,
+                                                    item.currency,
+                                                    { registry }
+                                                  )}{' '}
+                                                  ({usage.percent.toFixed(1)}%)
+                                                </Badge>
+                                              ) : (
+                                                <span
+                                                  className={cn(
+                                                    usage.percent >= 95
+                                                      ? 'text-[var(--status-danger)]'
+                                                      : usage.percent >= 75
+                                                        ? 'text-[var(--status-warning)]'
+                                                        : undefined
+                                                  )}
+                                                >
+                                                  余{' '}
+                                                  <Amount
+                                                    atoms={item.remaining_atoms}
+                                                    currency={item.currency}
+                                                    registry={registry}
+                                                  />
+                                                </span>
+                                              )
                                             }
                                             bottomLabel={
-                                              <span>
+                                              <span
+                                                className={cn(
+                                                  usage.isOverspent &&
+                                                    'font-medium text-[var(--status-danger)]'
+                                                )}
+                                              >
                                                 已用{' '}
                                                 <Amount
                                                   atoms={item.spent_atoms}
                                                   currency={item.currency}
                                                   registry={registry}
                                                 />{' '}
-                                                ({usagePct.toFixed(1)}%)
+                                                ({usage.percent.toFixed(1)}%)
                                               </span>
                                             }
                                           />
@@ -671,15 +739,20 @@ export function CustomerDetailSheet({
               {isTeam && (
                 <TabsContent value='members' className='mt-0'>
                   <QueryContent query={membersQuery}>
-                    {({ items }) => (
-                      <OrgMembersPanel org={org} members={items} />
+                    {({ items, org_level_api_key_count }) => (
+                      <OrgMembersPanel
+                        org={org}
+                        members={items}
+                        orgLevelApiKeyCount={org_level_api_key_count ?? 0}
+                        onNavigateClose={onClose}
+                      />
                     )}
                   </QueryContent>
                 </TabsContent>
               )}
 
               <TabsContent value='overview' className='mt-0'>
-                <OrgOverviewPanel org={org} />
+                <OrgOverviewPanel org={org} onNavigateClose={onClose} />
               </TabsContent>
 
               <TabsContent value='usage' className='mt-0'>

@@ -203,7 +203,7 @@ test("database schema baseline has a checksummed single-owner manifest for every
   const manifest = (await Bun.file(`${root}migrations/manifest.json`).json()) as {
     migrations: { version: number; files: { path: string; checksum: string }[] }[];
   };
-  expect(manifest.migrations.length).toBe(7);
+  expect(manifest.migrations.length).toBe(9);
   const reachable = new Set<string>();
   for (const entry of manifest.migrations.flatMap((m) => m.files)) {
     expect(reachable.has(entry.path)).toBe(false);
@@ -530,4 +530,89 @@ test("inference stages are acyclic and ledger writes and identity reads have des
     checked.add(file);
   }
   for (const file of graph.keys()) visit(file);
+});
+
+test("security headers are fail-closed via @gateway/runtime and PUBLIC_ADMIN_ROUTES has a single source of truth", async () => {
+  const consoleApp = await Bun.file("apps/console-api/src/app.ts").text();
+  const gatewayApp = await Bun.file("apps/gateway/src/app.ts").text();
+  const openapiScript = await Bun.file("scripts/openapi.ts").text();
+
+  expect(consoleApp).toMatch(/\bapplyApiSecurityHeaders\s*\(/);
+  expect(gatewayApp).toMatch(/\bapplyApiSecurityHeaders\s*\(/);
+  expect(consoleApp).not.toMatch(/["'`]pragma["'`]/i);
+  expect(gatewayApp).not.toMatch(/["'`]pragma["'`]/i);
+  expect(consoleApp).not.toMatch(/\.startsWith\s*\(\s*["'`]\/api\/v1\//);
+
+  expect(consoleApp).toMatch(/\bisPublicAdminRoute\s*\(/);
+  expect(consoleApp).not.toMatch(/\/admin\/v1\/(?:auth\/login|quickstart\/(?:status|bootstrap))/);
+  expect(openapiScript).toMatch(/\bPUBLIC_ADMIN_ROUTES\b/);
+  expect(openapiScript).not.toMatch(
+    /["'`][A-Z]+\s+\/admin\/v1\/(?:auth\/login|quickstart\/(?:status|bootstrap))["'`]/,
+  );
+});
+
+test("DI wiring modules stay free of domain SQL and cross-service pricing hydration lives in @gateway/kernel", async () => {
+  const depsSource = await Bun.file("apps/console-api/src/deps.ts").text();
+  expect(depsSource).not.toMatch(
+    /\b(?:INSERT\s+INTO|UPDATE\s+public\.|DELETE\s+FROM|SELECT\s+[\s\S]{0,120}\bFROM\s+public\.)/i,
+  );
+
+  for (const file of [
+    "apps/console-api/src/pricing-compiler.ts",
+    "apps/console-api/src/pricing-simulator.ts",
+    "apps/gateway/src/pricing.ts",
+    "apps/gateway/src/pricing-loader.ts",
+    "apps/gateway/src/snapshot-parse.ts",
+    "apps/worker/src/pricing-sync-job.ts",
+  ]) {
+    const source = await Bun.file(file).text();
+    expect(source, file).toMatch(/from\s+["']@gateway\/kernel["']/);
+  }
+});
+
+test("account security error codes stay aligned across frontends and shared stg lint plugin is wired everywhere", async () => {
+  const authAccountSource = await Bun.file("apps/console-api/src/routes/auth-account.ts").text();
+  const accountErrorCodes = [
+    ...new Set(
+      [...authAccountSource.matchAll(/new\s+GatewayError\(\s*\d+\s*,\s*["']([a-z0-9_]+)["']/g)].map(
+        (m) => m[1]!,
+      ),
+    ),
+  ];
+  expect(accountErrorCodes.length).toBeGreaterThanOrEqual(5);
+
+  for (const file of [
+    "apps/front-admin/src/lib/api-error.ts",
+    "apps/front-client/src/lib/api-error.ts",
+  ]) {
+    const source = await Bun.file(file).text();
+    for (const code of accountErrorCodes) {
+      expect(source, `${file} missing ${code}`).toMatch(new RegExp(`\\b${code}\\s*:`));
+    }
+  }
+
+  const oxlintConfig = (await Bun.file(".oxlintrc.json").json()) as {
+    jsPlugins?: string[];
+    rules?: Record<string, unknown>;
+  };
+  expect(oxlintConfig.jsPlugins).toContain("./scripts/lint-stg-plugin.mjs");
+  for (const rule of [
+    "stg/no-comments",
+    "stg/no-direct-security-headers",
+    "stg/no-cjk-locale-regex",
+    "stg/no-backend-cjk-literal",
+    "stg/no-duplicate-shared-helpers",
+  ]) {
+    expect(oxlintConfig.rules?.[rule], rule).toBe("error");
+  }
+
+  for (const eslintFile of [
+    "apps/front-admin/eslint.config.js",
+    "apps/front-client/eslint.config.js",
+  ]) {
+    const source = await Bun.file(eslintFile).text();
+    expect(source, eslintFile).toContain("../../scripts/lint-stg-plugin.mjs");
+    expect(source, eslintFile).toContain("'stg/no-comments': 'error'");
+    expect(source, eslintFile).toContain("'stg/no-error-message-sniffing': 'error'");
+  }
 });

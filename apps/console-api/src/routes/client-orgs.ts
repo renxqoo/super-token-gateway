@@ -17,13 +17,9 @@ import { inCidrs, normalizeCidrList } from "@gateway/runtime";
 import type { SQL } from "bun";
 import type { Hono } from "hono";
 import { z } from "zod";
+import type { ConsoleDeps, ConsoleEnv } from "../deps.ts";
 import {
-  createOrgWithWalletInTx,
-  readEnterpriseOnboardingMode,
-  type ConsoleDeps,
-  type ConsoleEnv,
-} from "../deps.ts";
-import {
+  buildAuditChanges,
   DetailedGatewayError,
   getClientIp,
   parseJsonBody,
@@ -31,6 +27,7 @@ import {
   TS_ISO_FMT,
   writeAuditLog,
 } from "../http.ts";
+import { createOrgWithWalletInTx, readEnterpriseOnboardingMode } from "../org-provisioning.ts";
 import { createSessionMiddleware } from "../security.ts";
 import { registerClientOrgApiKeyRoutes } from "./client-org-api-keys.ts";
 import { registerClientOrgInvitationRoutes } from "./client-org-invitations.ts";
@@ -74,6 +71,7 @@ const clientUpdateOrgSchema = z
     settlement_currency: settlementCurrencySchema.optional(),
     allowed_ip_cidrs: ipCidrListSchema.optional(),
     enforce_ip_allowlist_on_console: z.boolean().optional(),
+    allow_member_key_creation: z.boolean().optional(),
   })
   .strict()
   .refine(
@@ -81,7 +79,8 @@ const clientUpdateOrgSchema = z
       v.name !== undefined ||
       v.settlement_currency !== undefined ||
       v.allowed_ip_cidrs !== undefined ||
-      v.enforce_ip_allowlist_on_console !== undefined,
+      v.enforce_ip_allowlist_on_console !== undefined ||
+      v.allow_member_key_creation !== undefined,
     {
       message: "At least one field must be provided",
     },
@@ -90,6 +89,7 @@ const clientUpdateOrgSchema = z
 type RawOrgRow = Omit<OrganizationView, "tpm_limit" | "allowed_ip_cidrs"> & {
   allowed_ip_cidrs: string[] | null;
   enforce_ip_allowlist_on_console: boolean;
+  allow_member_key_creation: boolean;
   rpm_limit: number | null;
   tpm_limit: string | number | null;
   is_internal: boolean;
@@ -119,6 +119,7 @@ const ORG_COLUMNS = `
   o.max_concurrency,
   o.allowed_ip_cidrs,
   o.enforce_ip_allowlist_on_console,
+  o.allow_member_key_creation,
   o.rpm_limit,
   o.tpm_limit::text AS tpm_limit,
   o.is_internal,
@@ -137,6 +138,7 @@ function mapClientOrgRow(
     ...row,
     allowed_ip_cidrs: cidrs,
     enforce_ip_allowlist_on_console: Boolean(row.enforce_ip_allowlist_on_console),
+    allow_member_key_creation: row.allow_member_key_creation !== false,
     rpm_limit: row.rpm_limit ?? null,
     tpm_limit: tpmLimit,
     is_internal: Boolean(row.is_internal),
@@ -220,6 +222,14 @@ export function registerClientOrgRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDeps
           Boolean(mapped.enforce_ip_allowlist_on_console) && cidrs.length > 0;
         const currentIpAllowed =
           !ipAllowlistEnabled || (clientIp !== null && inCidrs(clientIp, cidrs));
+        const redactForMember = mapped.kind === "TEAM" && member_role === "MEMBER";
+        const exposedOrg = redactForMember
+          ? {
+              ...mapped,
+              allowed_ip_cidrs: [],
+              referral_code: null,
+            }
+          : mapped;
         const myAllocation =
           mapped.kind === "TEAM" &&
           alloc_id &&
@@ -230,26 +240,25 @@ export function registerClientOrgRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDeps
                 const allocated = BigInt(alloc_allocated_atoms);
                 const spent = BigInt(alloc_spent_atoms);
                 const remaining = allocated > spent ? allocated - spent : 0n;
+                const overspent = spent > allocated ? spent - allocated : 0n;
                 return {
                   id: alloc_id,
                   currency: alloc_currency,
                   allocated_atoms: allocated.toString(),
                   spent_atoms: spent.toString(),
                   remaining_atoms: remaining.toString(),
+                  overspent_atoms: overspent.toString(),
                   expires_at: alloc_expires_at ?? null,
                 };
               })()
             : null;
         return {
-          ...mapped,
+          ...exposedOrg,
           member_role,
           member_suspended,
           ip_allowlist_enabled: ipAllowlistEnabled,
           current_ip_allowed: currentIpAllowed,
-          wallet_available_atoms:
-            mapped.kind === "TEAM" && member_role === "MEMBER"
-              ? null
-              : (wallet_available_atoms ?? "0"),
+          wallet_available_atoms: redactForMember ? null : (wallet_available_atoms ?? "0"),
           my_allocation: myAllocation,
         };
       }),
@@ -342,11 +351,26 @@ export function registerClientOrgRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDeps
       isOrganizationCurrencyLocked(deps.db, orgId),
     ]);
     if (!row) throw new GatewayError(404, "organization_not_found", "Organization not found");
+    const mapped = mapClientOrgRow(row, defaults);
+    const clientIp = getClientIp(c);
+    const cidrs = mapped.allowed_ip_cidrs ?? [];
+    const ipAllowlistEnabled = Boolean(mapped.enforce_ip_allowlist_on_console) && cidrs.length > 0;
+    const currentIpAllowed = !ipAllowlistEnabled || (clientIp !== null && inCidrs(clientIp, cidrs));
+    const organization =
+      mapped.kind === "TEAM" && membership.role === "MEMBER"
+        ? {
+            ...mapped,
+            allowed_ip_cidrs: [],
+            referral_code: null,
+          }
+        : mapped;
     return c.json({
-      organization: mapClientOrgRow(row, defaults),
+      organization,
       role: membership.role,
-      request_ip: getClientIp(c),
+      request_ip: clientIp,
       currency_locked: currencyLocked,
+      ip_allowlist_enabled: ipAllowlistEnabled,
+      current_ip_allowed: currentIpAllowed,
     });
   });
 
@@ -362,23 +386,36 @@ export function registerClientOrgRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDeps
         : undefined;
 
     let currencyChanged = false;
+    let currencySwitchBefore: string | undefined;
+    let currencySwitchAfter: string | undefined;
     if (input.settlement_currency !== undefined) {
       const switched = await switchOrganizationCurrency(deps.db, deps.quotaGuard, {
         organizationId: orgId,
         newCurrency: input.settlement_currency,
       });
       currencyChanged = switched.changed;
+      currencySwitchBefore = switched.previousCurrency;
+      currencySwitchAfter = switched.newCurrency;
     }
 
     const row = await deps.db.begin("isolation level read committed", async (tx) => {
       const [existing] = await tx<
         {
           id: string;
+          kind: OrganizationKind;
+          name: string;
           allowed_ip_cidrs: string[] | null;
           enforce_ip_allowlist_on_console: boolean;
+          allow_member_key_creation: boolean;
         }[]
       >`
-        SELECT id, allowed_ip_cidrs, enforce_ip_allowlist_on_console
+        SELECT
+          id,
+          kind,
+          name,
+          allowed_ip_cidrs,
+          enforce_ip_allowlist_on_console,
+          allow_member_key_creation
         FROM public.organizations
         WHERE id = ${orgId}::uuid
         FOR UPDATE
@@ -423,6 +460,9 @@ export function registerClientOrgRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDeps
       if (input.enforce_ip_allowlist_on_console !== undefined) {
         push("enforce_ip_allowlist_on_console", input.enforce_ip_allowlist_on_console);
       }
+      if (input.allow_member_key_creation !== undefined && existing.kind === "TEAM") {
+        push("allow_member_key_creation", input.allow_member_key_creation);
+      }
 
       let fetched: RawOrgRow | undefined;
       if (sets.length > 0) {
@@ -443,13 +483,38 @@ export function registerClientOrgRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDeps
         fetched = current;
       }
       if (!fetched) throw new GatewayError(404, "organization_not_found", "Organization not found");
+      const diffEntries: [string, unknown, unknown][] = [];
+      if (input.name !== undefined) diffEntries.push(["name", existing.name, input.name]);
+      if (currencySwitchBefore !== undefined && currencySwitchAfter !== undefined) {
+        diffEntries.push(["settlement_currency", currencySwitchBefore, currencySwitchAfter]);
+      }
+      if (normalizedCidrs !== undefined) {
+        diffEntries.push(["allowed_ip_cidrs", currentCidrs, normalizedCidrs]);
+      }
+      if (input.enforce_ip_allowlist_on_console !== undefined) {
+        diffEntries.push([
+          "enforce_ip_allowlist_on_console",
+          existing.enforce_ip_allowlist_on_console,
+          input.enforce_ip_allowlist_on_console,
+        ]);
+      }
+      if (input.allow_member_key_creation !== undefined && existing.kind === "TEAM") {
+        diffEntries.push([
+          "allow_member_key_creation",
+          existing.allow_member_key_creation,
+          input.allow_member_key_creation,
+        ]);
+      }
       await writeAuditLog(tx, {
         actorUserId: auth.user.id,
         organizationId: orgId,
         action: "organization.update",
         targetType: "organization",
         targetId: orgId,
-        payload: { updated_fields: Object.keys(input) },
+        payload: {
+          updated_fields: Object.keys(input),
+          changes: buildAuditChanges(diffEntries),
+        },
         ip: clientIp,
       });
       return fetched;

@@ -12,7 +12,12 @@ import {
 import { GatewayError, geminiModelRoutePrefixes, publicInferencePaths } from "@gateway/contracts";
 import { checkDbReadiness, getPartitionRunwayMonths } from "@gateway/db";
 import { createModerationWebhookClient, createPiiGuard } from "@gateway/providers";
-import { createTransport, Lifecycle, VertexTokens } from "@gateway/runtime";
+import {
+  applyApiSecurityHeaders,
+  createTransport,
+  Lifecycle,
+  VertexTokens,
+} from "@gateway/runtime";
 import type { SQL } from "bun";
 import { Hono } from "hono";
 import { createApiKeyUsageTracker } from "./api-key-usage-tracker.ts";
@@ -147,6 +152,21 @@ export function createGatewayApp(options: CreateGatewayAppOptions): GatewayInsta
   };
 
   const app = new Hono<GatewayHonoEnv>();
+
+  app.use("*", async (c, next) => {
+    await next();
+    try {
+      applyApiSecurityHeaders(c.res.headers, { defaultNoStore: true });
+    } catch {
+      const cloned = new Headers(c.res.headers);
+      applyApiSecurityHeaders(cloned, { defaultNoStore: true });
+      c.res = new Response(c.res.body, {
+        status: c.res.status,
+        statusText: c.res.statusText,
+        headers: cloned,
+      });
+    }
+  });
 
   app.get("/livez", (c) => c.json({ status: "ok", instance_id: config.instanceId }));
 

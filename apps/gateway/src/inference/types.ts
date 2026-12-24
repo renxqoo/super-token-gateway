@@ -51,6 +51,7 @@ export type DecodedInferenceRequest = {
   readonly requestId: string;
   readonly operation: Operation;
   readonly isStream: boolean;
+  readonly geminiStreamJsonArray?: boolean | undefined;
   readonly clientBody: Record<string, unknown>;
   readonly clientHeaders: Headers;
   readonly multipartEntries?: readonly [string, string | File][] | undefined;
@@ -128,6 +129,7 @@ export type SettleSuccessInput = {
   readonly latencyMs: number;
   readonly ttftMs?: number | null | undefined;
   readonly responseId?: string | null | undefined;
+  readonly errorCode?: string | null | undefined;
 };
 
 export type FailureReleaseInput = {

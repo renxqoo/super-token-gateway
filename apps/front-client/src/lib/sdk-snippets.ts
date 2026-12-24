@@ -13,7 +13,8 @@ export type SdkTab = {
 export function generateSdkTabs(
   gatewayBaseUrl: string,
   model: string,
-  operations: string[]
+  operations: string[],
+  options?: { embeddingModel?: string }
 ): SdkTab[] {
   const base = (gatewayBaseUrl || 'http://127.0.0.1:8080').replace(/\/+$/, '')
   const curlFor = (
@@ -26,13 +27,14 @@ export function generateSdkTabs(
       | 'embeddings'
       | 'rerank',
     body: Record<string, unknown>,
-    outputFile?: string
+    outputFile?: string,
+    targetModel = model
   ) =>
     buildPlaygroundCurl({
-      url: `${base}${publicInferencePath(operation, model, false)}`,
+      url: `${base}${publicInferencePath(operation, targetModel, false)}`,
       authHeaders: publicApiKeyHeaders(operation, '$STG_API_KEY'),
       operation,
-      model,
+      model: targetModel,
       body,
       ...(outputFile ? { outputFile } : {}),
     })
@@ -211,14 +213,20 @@ console.log(res.text);`,
     })
   }
   if (operations.includes('embeddings')) {
+    const embeddingModel = options?.embeddingModel ?? model
     tabs.push({
       id: 'embeddings',
       operation: 'embeddings',
       label: 'Embeddings',
-      code: curlFor('embeddings', {
-        model,
-        input: 'Super Token Gateway',
-      }),
+      code: curlFor(
+        'embeddings',
+        {
+          model: embeddingModel,
+          input: 'Super Token Gateway',
+        },
+        undefined,
+        embeddingModel
+      ),
     })
   }
   if (operations.includes('rerank')) {

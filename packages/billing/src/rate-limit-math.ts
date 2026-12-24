@@ -87,10 +87,10 @@ export function pickTightestHeader(
 }
 
 export function formatRateLimitResetDuration(resetMs: number): string {
-  const clamped = Math.max(0, Math.trunc(resetMs));
+  const clamped = Math.max(0, Math.ceil(resetMs));
   if (clamped < 1_000) return `${clamped}ms`;
   if (clamped % 1_000 === 0) return `${clamped / 1_000}s`;
-  const tenths = Math.round(clamped / 100);
+  const tenths = Math.ceil(clamped / 100);
   if (tenths % 10 === 0) return `${tenths / 10}s`;
   return `${(tenths / 10).toFixed(1)}s`;
 }

@@ -24,7 +24,7 @@ type DataGridProps<Row> = {
   getRowId: (row: Row) => string
   loading?: boolean
   stale?: boolean
-  emptyText?: string
+  emptyText?: ReactNode
   toolbar?: ReactNode
   columnOptions?: boolean
 }

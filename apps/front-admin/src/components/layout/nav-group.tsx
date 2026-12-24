@@ -50,11 +50,11 @@ export function NavGroup({
   const { state, isMobile } = useSidebar()
   const href = useLocation({ select: (location) => location.href })
   return (
-    <SidebarGroup className='px-2.5 py-0.5 group-data-[collapsible=icon]:items-center group-data-[collapsible=icon]:px-0'>
-      <SidebarGroupLabel className='mb-0.5 h-[18px] px-2.5 text-[10.5px] font-semibold tracking-wider text-[var(--text-muted)] uppercase group-data-[collapsible=icon]:hidden'>
+    <SidebarGroup className='px-2.5 py-1.5 group-data-[collapsible=icon]:items-center group-data-[collapsible=icon]:px-0'>
+      <SidebarGroupLabel className='mb-1 h-6 px-2.5 text-xs font-semibold tracking-wider text-[var(--text-muted)] uppercase group-data-[collapsible=icon]:hidden'>
         {title}
       </SidebarGroupLabel>
-      <SidebarMenu className='gap-[1px] group-data-[collapsible=icon]:items-center'>
+      <SidebarMenu className='gap-0.5 group-data-[collapsible=icon]:items-center'>
         {items.map((item) => {
           const key = `${item.title}-${item.url}`
 
@@ -103,7 +103,7 @@ function SidebarMenuLink({
         isActive={active}
         tooltip={item.title}
         className={cn(
-          'nav-item-rail h-[26px] rounded-lg py-0 ps-3 pe-2.5 text-[12.5px] font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-surface-muted)] hover:text-[var(--text-primary)]',
+          'nav-item-rail h-9 gap-2.5 rounded-lg py-0 ps-3 pe-2.5 text-sm font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-surface-muted)] hover:text-[var(--text-primary)]',
           active &&
             'bg-[var(--bg-sidebar-active)] font-semibold text-[var(--text-sidebar-active)] hover:bg-[var(--bg-sidebar-active)] hover:text-[var(--text-sidebar-active)]'
         )}
@@ -116,7 +116,7 @@ function SidebarMenuLink({
           {item.icon && (
             <item.icon
               className={cn(
-                'size-[15px] shrink-0',
+                'size-[17px] shrink-0',
                 active ? 'text-[var(--brand-text)]' : 'text-[var(--text-muted)]'
               )}
             />
@@ -125,7 +125,7 @@ function SidebarMenuLink({
           {badgeCount > 0 && (
             <span
               className={cn(
-                'font-mono-tabular ms-auto rounded-full px-1.5 py-0.5 text-[11px] leading-none font-semibold group-data-[collapsible=icon]:hidden',
+                'font-mono-tabular ms-auto rounded-full px-1.5 py-0.5 text-xs leading-none font-semibold group-data-[collapsible=icon]:hidden',
                 BADGE_TONE_CLASSES[badgeTone]
               )}
             >

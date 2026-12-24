@@ -494,10 +494,20 @@ export function AllocationsPanel({
       id: 'progress',
       header: '已用 / 分配额度',
       cell: ({ row }) => {
-        const share = atomsShare(
-          row.original.spent_atoms,
-          row.original.allocated_atoms
-        )
+        const spentBig = BigInt(row.original.spent_atoms)
+        const allocBig = BigInt(row.original.allocated_atoms)
+        const overspentBig =
+          row.original.overspent_atoms !== undefined
+            ? BigInt(row.original.overspent_atoms)
+            : spentBig > allocBig
+              ? spentBig - allocBig
+              : 0n
+        const isOverspent = overspentBig > 0n
+        const rawPct =
+          allocBig > 0n
+            ? Number((spentBig * 1000n) / allocBig) / 10
+            : atomsShare(row.original.spent_atoms, row.original.allocated_atoms)
+        const barWidth = Math.min(100, rawPct)
         return (
           <div className='min-w-44 space-y-1.5'>
             <div className='flex items-center justify-between gap-2 font-mono text-xs'>
@@ -512,22 +522,49 @@ export function AllocationsPanel({
                   currency={row.original.currency}
                 />
               </span>
-              <span className='text-muted-foreground'>{share.toFixed(1)}%</span>
+              <span
+                className={
+                  isOverspent
+                    ? 'font-semibold text-[var(--status-danger)]'
+                    : 'text-muted-foreground'
+                }
+              >
+                {rawPct.toFixed(1)}%
+              </span>
             </div>
             <div className='h-1.5 w-full overflow-hidden rounded-full bg-muted'>
               <div
-                className='h-full bg-primary transition-all'
-                style={{ width: `${share}%` }}
+                className={
+                  isOverspent
+                    ? 'h-full bg-destructive transition-all'
+                    : 'h-full bg-primary transition-all'
+                }
+                style={{ width: `${barWidth}%` }}
               />
             </div>
-            <div className='text-[11px] text-muted-foreground'>
-              剩余{' '}
-              <Amount
-                atoms={row.original.remaining_atoms}
-                currency={row.original.currency}
-                className='font-mono'
-              />
-            </div>
+            {isOverspent ? (
+              <Badge
+                variant='destructive'
+                data-testid={`allocation-overspent-${row.original.id}`}
+                className='font-mono text-[10px]'
+              >
+                已超支 +
+                <Amount
+                  atoms={overspentBig}
+                  currency={row.original.currency}
+                />{' '}
+                ({rawPct.toFixed(1)}%)
+              </Badge>
+            ) : (
+              <div className='text-[11px] text-muted-foreground'>
+                剩余{' '}
+                <Amount
+                  atoms={row.original.remaining_atoms}
+                  currency={row.original.currency}
+                  className='font-mono'
+                />
+              </div>
+            )}
           </div>
         )
       },
@@ -653,7 +690,7 @@ export function AllocationsPanel({
                       />
                     }
                     hint={
-                      <span className='inline-flex items-center gap-1.5'>
+                      <span className='inline-flex flex-wrap items-center gap-1.5'>
                         <span>
                           剩余{' '}
                           <Amount
@@ -663,6 +700,24 @@ export function AllocationsPanel({
                             currency={budget_summary.currency}
                           />
                         </span>
+                        {budget_summary.has_overspent_member &&
+                          BigInt(
+                            budget_summary.total_allocation_overspent_atoms ??
+                              '0'
+                          ) > 0n && (
+                            <Badge
+                              variant='destructive'
+                              className='font-mono text-[10px]'
+                            >
+                              累计超支 +
+                              <Amount
+                                atoms={
+                                  budget_summary.total_allocation_overspent_atoms!
+                                }
+                                currency={budget_summary.currency}
+                              />
+                            </Badge>
+                          )}
                         {budget_summary.overallocated && (
                           <Badge variant='destructive' className='text-[10px]'>
                             超配预警

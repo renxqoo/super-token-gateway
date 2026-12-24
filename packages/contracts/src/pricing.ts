@@ -360,6 +360,16 @@ const pricingQueryBooleanSchema = z.preprocess((value) => {
   return value;
 }, z.boolean());
 
+export const priceVersionLifecycleStatusSchema = z.enum([
+  "ACTIVE",
+  "SCHEDULED",
+  "SUPERSEDED",
+  "RETIRED",
+  "CANCELLED",
+]);
+
+export type PriceVersionLifecycleStatus = z.infer<typeof priceVersionLifecycleStatusSchema>;
+
 export const priceVersionsQuerySchema = z
   .object({
     model_id: z.uuid().optional(),
@@ -367,10 +377,49 @@ export const priceVersionsQuerySchema = z
     side: pricingSideSchema.optional(),
     currency: currencySchema.optional(),
     latest_only: pricingQueryBooleanSchema.default(false),
+    include_scheduled: pricingQueryBooleanSchema.default(false),
+    lifecycle_status: priceVersionLifecycleStatusSchema.optional(),
     include_override_cards: pricingQueryBooleanSchema.optional(),
     limit: z.coerce.number().int().min(1).max(500).default(100),
   })
   .strict();
+
+export const cancelPriceVersionInputSchema = z
+  .object({
+    reason: z.string().trim().max(500).optional(),
+  })
+  .strict();
+
+export type CancelPriceVersionInput = z.infer<typeof cancelPriceVersionInputSchema>;
+
+export const retirePriceVersionInputSchema = z
+  .object({
+    effective_to: z.iso.datetime({ offset: true }).nullable().optional(),
+    reason: z.string().trim().max(500).optional(),
+  })
+  .strict();
+
+export type RetirePriceVersionInput = z.infer<typeof retirePriceVersionInputSchema>;
+
+export const revisePriceVersionInputSchema = z
+  .object({
+    model_id: z.uuid().nullable().optional(),
+    operation: pricingOperationSchema.optional(),
+    side: pricingSideSchema.optional(),
+    currency: currencySchema.optional(),
+    basis: pricingBasisSchema.optional(),
+    rates: dimensionRatesSchema.optional(),
+    ceilings: dimensionCeilingsSchema.optional(),
+    pricing_spec: pricingSpecSchema.optional(),
+    effective_from: z.iso.datetime({ offset: true }).optional(),
+    source: z.enum(["MANUAL", "SYNC"]).optional(),
+    confirm_negative_margin: z.boolean().optional(),
+    allow_negative_margin: z.boolean().optional(),
+    reason: z.string().trim().max(500).optional(),
+  })
+  .strict();
+
+export type RevisePriceVersionInput = z.infer<typeof revisePriceVersionInputSchema>;
 
 export const pricingModifiersQuerySchema = z
   .object({
@@ -403,6 +452,9 @@ export const priceVersionViewSchema = z
     pricing_spec: pricingSpecSchema,
     version: z.number().int().min(1),
     effective_from: z.iso.datetime({ offset: true }),
+    effective_to: z.iso.datetime({ offset: true }).nullable(),
+    cancelled_at: z.iso.datetime({ offset: true }).nullable(),
+    lifecycle_status: priceVersionLifecycleStatusSchema,
     source: z.enum(["MANUAL", "SYNC"]),
     source_digest: z.string().regex(/^[0-9a-f]{64}$/),
     created_at: z.iso.datetime({ offset: true }),

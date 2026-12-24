@@ -40,6 +40,7 @@ export type AdminOrgMember = {
   allocated_atoms: string | null
   spent_atoms: string | null
   remaining_atoms: string | null
+  overspent_atoms?: string | null
   allocation_expires_at: string | null
 }
 
@@ -82,6 +83,7 @@ export type AdminOrgDetailResponse = {
     suspended: number
   }
   active_api_key_count?: number
+  org_level_api_key_count?: number
   usage_30d?: AdminOrgUsage30dSummary
 }
 
@@ -93,6 +95,7 @@ export type AdminOrgMemberUsageReport = {
   totals: {
     request_count: string
     error_count: string
+    gateway_rejected_count?: string
     input_tokens: string
     output_tokens: string
     customer_cost_atoms: string
@@ -108,11 +111,14 @@ export type AdminOrgMemberUsageReport = {
     api_key_count: number
     request_count: string
     error_count: string
+    gateway_rejected_count?: string
     input_tokens: string
     output_tokens: string
     net_cost_atoms: string
     allocated_atoms: string | null
+    allocation_spent_atoms?: string | null
     allocation_remaining_atoms: string | null
+    allocation_overspent_atoms?: string | null
   }[]
 }
 
@@ -426,6 +432,8 @@ export type AnalyticsTimeseriesPoint = {
   day: string
   request_count: string
   error_count: string
+  gateway_rejected_count?: string
+  total_error_count?: string
   input_tokens: string
   output_tokens: string
   cache_read_tokens: string
@@ -470,6 +478,8 @@ export type AnalyticsTimeseriesResponse = {
   totals: {
     request_count: string
     error_count: string
+    gateway_rejected_count?: string
+    total_error_count?: string
     input_tokens: string
     output_tokens: string
     supplier_cost_usd_atoms: string
@@ -490,6 +500,7 @@ export type AdminMemberAllocation = {
   allocated_atoms: string
   spent_atoms: string
   remaining_atoms: string
+  overspent_atoms?: string
   expires_at: string | null
   revoked_at: string | null
   revoked_by_user_id: string | null
@@ -514,6 +525,12 @@ export type UpdateMemberAllocationInput = {
 export type AdminAuditLog = {
   id: string
   actor_user_id: string | null
+  actor_email?: string | null
+  actor_name?: string | null
+  actor_role?: 'USER' | 'SUPER_ADMIN' | null
+  organization_id?: string | null
+  organization_name?: string | null
+  organization_slug?: string | null
   action: string
   target_type: string
   target_id: string
@@ -575,7 +592,9 @@ export const opsApi = {
   getOrgDetail: (orgId: string) =>
     http.get<AdminOrgDetailResponse>(`/orgs/${segment(orgId)}/detail`),
   listOrgMembers: (orgId: string) =>
-    http.get<{ items: AdminOrgMember[] }>(`/orgs/${segment(orgId)}/members`),
+    http.get<{ items: AdminOrgMember[]; org_level_api_key_count?: number }>(
+      `/orgs/${segment(orgId)}/members`
+    ),
   updateOrgMember: (
     orgId: string,
     userId: string,

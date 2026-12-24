@@ -126,9 +126,9 @@ describe("fastUuidV7 and NIL_UUID", () => {
 });
 
 describe("migration manifest and checksum verification", () => {
-  test("contains 0001 through 0007 migrations matching SCHEMA_VERSION and verified SHA-256", async () => {
-    expect(SCHEMA_VERSION).toBe(2026122305);
-    expect(MIGRATION_MANIFEST.migrations).toHaveLength(7);
+  test("contains 0001 through 0009 migrations matching SCHEMA_VERSION and verified SHA-256", async () => {
+    expect(SCHEMA_VERSION).toBe(2026122402);
+    expect(MIGRATION_MANIFEST.migrations).toHaveLength(9);
     expect(MIGRATION_MANIFEST.migrations[0]?.version).toBe(2026122110);
     expect(MIGRATION_MANIFEST.migrations[1]?.version).toBe(2026122201);
     expect(MIGRATION_MANIFEST.migrations[2]?.version).toBe(2026122301);
@@ -136,9 +136,11 @@ describe("migration manifest and checksum verification", () => {
     expect(MIGRATION_MANIFEST.migrations[4]?.version).toBe(2026122303);
     expect(MIGRATION_MANIFEST.migrations[5]?.version).toBe(2026122304);
     expect(MIGRATION_MANIFEST.migrations[6]?.version).toBe(2026122305);
+    expect(MIGRATION_MANIFEST.migrations[7]?.version).toBe(2026122401);
+    expect(MIGRATION_MANIFEST.migrations[8]?.version).toBe(2026122402);
 
     const verified = await verifyMigrationChecksums();
-    expect(verified).toHaveLength(7);
+    expect(verified).toHaveLength(9);
     const paths: string[] = [];
     for (const entry of verified) {
       expect(entry.files).toHaveLength(1);
@@ -155,6 +157,8 @@ describe("migration manifest and checksum verification", () => {
       "./migrations/0005_v6_brin_and_autovacuum.sql",
       "./migrations/0006_v6_risk_control.sql",
       "./migrations/0007_v6_customer_domain_and_enterprise_onboarding.sql",
+      "./migrations/0008_v6_field_trial_hardening.sql",
+      "./migrations/0009_v6_price_version_lifecycle.sql",
     ]);
 
     const sqlFiles = await Array.fromAsync(

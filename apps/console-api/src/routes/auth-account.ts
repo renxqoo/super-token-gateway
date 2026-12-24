@@ -19,10 +19,7 @@ const updateAccountProfileSchema = z
     new_password: z.string().min(8).max(128).optional(),
     revoke_other_sessions: z.boolean().default(false),
   })
-  .strict()
-  .refine((v) => v.name !== undefined || v.new_password !== undefined, {
-    message: "Provide name or new_password to update",
-  });
+  .strict();
 
 export function registerAccountSecurityRoutes(
   app: Hono<ConsoleEnv>,
@@ -38,6 +35,9 @@ export function registerAccountSecurityRoutes(
   app.patch(`${prefix}/auth/me`, requireAuth, async (c) => {
     const auth = c.get("auth")!;
     const input = await parseJsonBody(c, updateAccountProfileSchema);
+    if (input.name === undefined && input.new_password === undefined) {
+      throw new GatewayError(400, "empty_profile_update", "Provide name or new_password to update");
+    }
 
     const [current] = await deps.db<{ id: string; password_hash: string | null }[]>`
       SELECT id, password_hash
@@ -54,7 +54,7 @@ export function registerAccountSecurityRoutes(
         if (!input.current_password) {
           throw new GatewayError(
             400,
-            "validation_error",
+            "current_password_required",
             "current_password is required when changing password",
           );
         }

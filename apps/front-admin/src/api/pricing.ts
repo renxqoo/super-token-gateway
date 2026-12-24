@@ -23,6 +23,8 @@ import { http } from './client'
 import { segment } from './shared'
 
 export type PricingSource = 'MANUAL' | 'SYNC'
+export type PriceVersionLifecycleStatus =
+  'ACTIVE' | 'SCHEDULED' | 'SUPERSEDED' | 'RETIRED' | 'CANCELLED'
 export type PricingBasis =
   'PROVIDER_USAGE' | 'INPUT_CHARACTERS' | 'REQUEST_COMPLETION'
 export type PricingOperation = Operation | '*'
@@ -43,6 +45,9 @@ export type PriceVersionView = {
   pricing_spec: PricingSpec
   version: number
   effective_from: string
+  effective_to?: string | null
+  cancelled_at?: string | null
+  lifecycle_status?: PriceVersionLifecycleStatus
   source: PricingSource
   source_digest: string
   created_at: string
@@ -69,8 +74,23 @@ export type PriceVersionsQuery = {
   side?: PricingSide
   currency?: string
   latest_only?: boolean
+  include_scheduled?: boolean
+  lifecycle_status?: PriceVersionLifecycleStatus
   include_override_cards?: boolean
   limit?: number
+}
+
+export type CancelPriceVersionInput = {
+  reason?: string
+}
+
+export type RetirePriceVersionInput = {
+  effective_to?: string | null
+  reason?: string
+}
+
+export type RevisePriceVersionInput = Partial<CreatePriceVersionInput> & {
+  reason?: string
 }
 
 export type PricingModifierMatch = {
@@ -292,6 +312,9 @@ export type MarginEvaluationView = {
   customer_atoms: string
   supplier_atoms: string
   normalized_supplier_atoms: string | null
+  supplier_cost_in_customer_currency_atoms?: string | null
+  supplier_fx_applied?: boolean
+  supplier_fx_rate?: Rational | string | null
   supplier_usd_atoms?: string | null
   gross_margin_atoms: string | null
   margin_bps: string | null
@@ -361,6 +384,21 @@ export const pricingApi = {
     http.get<{ items: PriceVersionView[] }>('/pricing/versions', query),
   createPriceVersion: (body: CreatePriceVersionInput) =>
     http.post<{ price_version: PriceVersionView }>('/pricing/versions', body),
+  cancelPriceVersion: (versionId: string, body?: CancelPriceVersionInput) =>
+    http.post<{ price_version: PriceVersionView }>(
+      `/pricing/versions/${segment(versionId)}/cancel`,
+      body ?? {}
+    ),
+  revisePriceVersion: (versionId: string, body: RevisePriceVersionInput) =>
+    http.post<{
+      cancelled_version: PriceVersionView
+      price_version: PriceVersionView
+    }>(`/pricing/versions/${segment(versionId)}/revise`, body),
+  retirePriceVersion: (versionId: string, body?: RetirePriceVersionInput) =>
+    http.post<{ price_version: PriceVersionView }>(
+      `/pricing/versions/${segment(versionId)}/retire`,
+      body ?? {}
+    ),
   listModifiers: (query?: PricingModifiersQuery) =>
     http.get<{ items: PricingModifierView[] }>('/pricing/modifiers', query),
   createModifier: (body: CreatePricingModifierInput) =>

@@ -76,9 +76,22 @@ test("property: every Chat SSE byte split preserves text and bills usage indepen
       ].flatMap((event) => translator.consume(event).chunks);
       chunks.push(...translator.finalize());
       const output = new SSEParser().feed(Buffer.concat(chunks), true).map((event) => event.data);
-      expect(output).toEqual([
-        JSON.stringify(completion),
-        ...(includeChatUsage ? [JSON.stringify(tail)] : []),
+      const parsed = output.map((data) => (data === "[DONE]" ? data : JSON.parse(data)));
+      expect(parsed).toEqual([
+        {
+          ...completion,
+          object: "chat.completion.chunk",
+          created: expect.any(Number),
+        },
+        ...(includeChatUsage
+          ? [
+              {
+                ...tail,
+                object: "chat.completion.chunk",
+                created: expect.any(Number),
+              },
+            ]
+          : []),
         "[DONE]",
       ]);
       expect(translator.usage).toMatchObject({ input_tokens: "17", output_tokens: "3" });

@@ -386,6 +386,8 @@ export async function settleChunkInTx(
       tGbJson,
       tSubIdTxt,
       tRefId,
+      tBatchCount,
+      tBatchReqIdsJson,
       tVers,
     ]: [
       string[],
@@ -398,8 +400,10 @@ export async function settleChunkInTx(
       string[],
       string[],
       string[],
+      number[],
+      string[],
       bigint[],
-    ] = [[], [], [], [], [], [], [], [], [], [], []];
+    ] = [[], [], [], [], [], [], [], [], [], [], [], [], []];
 
     for (const orgId of sortedOrgIds) {
       const c = orgCtxs.get(orgId)!;
@@ -422,6 +426,8 @@ export async function settleChunkInTx(
       tGbJson.push(JSON.stringify(gb));
       tSubIdTxt.push(c.subId ?? "");
       tRefId.push(c.reqIds[0] ?? txId);
+      tBatchCount.push(Math.max(1, c.reqIds.length));
+      tBatchReqIdsJson.push(JSON.stringify(c.reqIds.slice(0, 50)));
       tVers.push(c.w.balanceVersion);
     }
 
@@ -453,12 +459,16 @@ export async function settleChunkInTx(
         INSERT INTO public.wallet_transactions (
           id, organization_id, idempotency_key, kind, currency,
           sub_delta_atoms, grant_delta_atoms, cash_delta_atoms,
-          grant_breakdown, subscription_id, reference_type, reference_id, balance_version
+          grant_breakdown, subscription_id, reference_type, reference_id,
+          batch_count, batch_request_ids, balance_version
         )
         SELECT
           v.id, v.org_id, v.idem, 'USAGE_BATCH', v.cur,
           v.sub_d, v.grant_d, v.cash_d,
-          v.gb_txt::jsonb, NULLIF(v.sub_id_txt, '')::uuid, 'usage_batch', v.ref_id, v.ver
+          v.gb_txt::jsonb, NULLIF(v.sub_id_txt, '')::uuid, 'usage_batch', v.ref_id,
+          v.batch_cnt,
+          ARRAY(SELECT jsonb_array_elements_text(v.req_ids_json::jsonb)),
+          v.ver
         FROM UNNEST(
           ${uuids(tx, tIds)},
           ${uuids(tx, tOrgIds)},
@@ -470,13 +480,17 @@ export async function settleChunkInTx(
           ${tx.array(tGbJson, "TEXT")},
           ${tx.array(tSubIdTxt, "TEXT")},
           ${tx.array(tRefId, "TEXT")},
+          ${tx.array(tBatchCount, "INTEGER")},
+          ${tx.array(tBatchReqIdsJson, "TEXT")},
           ${bigs(tx, tVers)}
-        ) AS v(id, org_id, idem, cur, sub_d, grant_d, cash_d, gb_txt, sub_id_txt, ref_id, ver)
+        ) AS v(id, org_id, idem, cur, sub_d, grant_d, cash_d, gb_txt, sub_id_txt, ref_id, batch_cnt, req_ids_json, ver)
         ON CONFLICT (organization_id, idempotency_key) WHERE kind = 'USAGE_BATCH'
         DO UPDATE SET
           sub_delta_atoms = public.wallet_transactions.sub_delta_atoms + EXCLUDED.sub_delta_atoms,
           grant_delta_atoms = public.wallet_transactions.grant_delta_atoms + EXCLUDED.grant_delta_atoms,
           cash_delta_atoms = public.wallet_transactions.cash_delta_atoms + EXCLUDED.cash_delta_atoms,
+          batch_count = public.wallet_transactions.batch_count + EXCLUDED.batch_count,
+          batch_request_ids = (public.wallet_transactions.batch_request_ids || EXCLUDED.batch_request_ids)[1:50],
           grant_breakdown = CASE
             WHEN public.wallet_transactions.grant_breakdown = '[]'::jsonb THEN EXCLUDED.grant_breakdown
             WHEN EXCLUDED.grant_breakdown = '[]'::jsonb THEN public.wallet_transactions.grant_breakdown

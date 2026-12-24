@@ -1,3 +1,4 @@
+import { normalizeModelCapabilities } from "@gateway/ai/values";
 import { computeSpendWindowKey } from "@gateway/billing";
 import { GatewayError } from "@gateway/contracts";
 import type { PricingSnapshotSummary } from "@gateway/db";
@@ -92,7 +93,7 @@ function buildPublicModelView(input: {
     display_name: model.displayName,
     context_window: model.contextWindow,
     max_output_tokens: model.maxOutputTokens,
-    capabilities: model.capabilities,
+    capabilities: normalizeModelCapabilities(model.capabilities),
     allowed_operations: model.allowedOperations,
     pricing: buildPublicPricingSummary({
       plan: snapshot.pricingPlan,

@@ -1,5 +1,8 @@
 import { operations as ALL_OPERATIONS, type Operation } from "@gateway/ai/values";
 import type { FallbackSubsidyPolicy } from "@gateway/db";
+import { parseJsonField } from "@gateway/kernel";
+
+export { parseJsonField };
 
 export type ParsedFallbackSubsidyPolicy = {
   readonly enabled: boolean;
@@ -8,18 +11,6 @@ export type ParsedFallbackSubsidyPolicy = {
 };
 
 const VALID_OPERATIONS = new Set<string>(ALL_OPERATIONS);
-
-export function parseJsonField<T>(raw: T | string | null | undefined, fallback: T): T {
-  if (raw === null || raw === undefined) return fallback;
-  if (typeof raw === "string") {
-    try {
-      return JSON.parse(raw) as T;
-    } catch {
-      return fallback;
-    }
-  }
-  return raw;
-}
 
 export function parseBigIntSetting(raw: unknown, fallback: bigint, min = 0n): bigint {
   const val = typeof raw === "string" ? raw.trim() : raw;
@@ -120,4 +111,40 @@ export function parseOptionalObject<T extends Record<string, unknown>>(
   const parsed = parseJsonField<T | Record<string, unknown>>(raw, {});
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return undefined;
   return Object.keys(parsed).length > 0 ? (parsed as T) : undefined;
+}
+
+const MAX_BOUNDARY_TIMER_MS = 2_000_000_000;
+const BOUNDARY_TIMER_BUFFER_MS = 30;
+
+export type BoundaryTimer = {
+  schedule(delayMs: number | null | undefined, onFire: () => void): void;
+  clear(): void;
+};
+
+export function createBoundaryTimer(): BoundaryTimer {
+  let handle: ReturnType<typeof setTimeout> | null = null;
+  const clear = () => {
+    if (handle) {
+      clearTimeout(handle);
+      handle = null;
+    }
+  };
+  return {
+    schedule(delayMs, onFire) {
+      clear();
+      if (delayMs === null || delayMs === undefined || !Number.isFinite(delayMs) || delayMs <= 0) {
+        return;
+      }
+      const waitMs = Math.min(
+        MAX_BOUNDARY_TIMER_MS,
+        Math.max(BOUNDARY_TIMER_BUFFER_MS, Math.ceil(delayMs) + BOUNDARY_TIMER_BUFFER_MS),
+      );
+      handle = setTimeout(() => {
+        handle = null;
+        onFire();
+      }, waitMs);
+      handle.unref();
+    },
+    clear,
+  };
 }

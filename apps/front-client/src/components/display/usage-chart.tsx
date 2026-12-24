@@ -401,10 +401,10 @@ export function UsageChart({
               type='button'
               onClick={() => setMetric(item)}
               className={cn(
-                'rounded-md px-2.5 py-1 text-xs font-medium transition-colors',
+                'rounded-md border border-transparent px-2.5 py-1 text-xs font-medium transition-colors',
                 metric === item
-                  ? 'bg-[var(--bg-surface)] text-[var(--brand-text)] shadow-xs'
-                  : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+                  ? 'border-[var(--tab-active-border)] bg-[var(--tab-active-bg)] font-semibold text-[var(--tab-active-text)] shadow-xs'
+                  : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
               )}
             >
               {labels[item]}
@@ -490,7 +490,8 @@ export function UsageChart({
                 x={plotLeft - 8}
                 y={tick.y + 4}
                 textAnchor='end'
-                className='fill-muted-foreground font-mono text-[11px]'
+                fill='var(--chart-axis-text)'
+                className='font-mono text-[11px]'
               >
                 {formatAxisTick(tick.value, metric)}
               </text>
@@ -558,7 +559,8 @@ export function UsageChart({
                           ? 'end'
                           : 'middle'
                     }
-                    className='fill-muted-foreground font-mono text-[11px]'
+                    fill='var(--chart-axis-text)'
+                    className='font-mono text-[11px]'
                   >
                     {shortLabel(item.point.bucket, granularity, singleLocalDay)}
                   </text>

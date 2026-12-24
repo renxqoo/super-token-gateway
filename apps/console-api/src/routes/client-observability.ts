@@ -17,7 +17,7 @@ import { parseJsonField, parseQuery, requireUuid, TS_ISO_FMT } from "../http.ts"
 import type { ActiveFxRow } from "../pricing-compiler.ts";
 import { createSessionMiddleware } from "../security.ts";
 import { registerClientAsyncTaskRoutes } from "./client-async-tasks.ts";
-import { buildMarketplaceDisplayRates, normalizeModelCapabilities } from "./client-billing.ts";
+import { buildMarketplaceDisplayRates, normalizeModelCapabilities } from "./client-marketplace.ts";
 import { requireOrgMember } from "./client-orgs.ts";
 
 const clientRequestLogsQuerySchema = z
@@ -207,22 +207,27 @@ export function registerClientObservabilityRoutes(app: Hono<ConsoleEnv>, deps: C
           mr.id ASC
       `,
       deps.db<RawPriceRow[]>`
-        SELECT DISTINCT ON (operation, currency)
-          id, operation, currency, basis, rates, pricing_spec
-        FROM public.price_versions
-        WHERE side = 'CUSTOMER'
-          AND model_id = ${model.id}::uuid
-          AND effective_from <= now()
-          AND id NOT IN (
-            SELECT rate_card_price_version_id
-            FROM public.pricing_modifiers
-            WHERE rate_card_price_version_id IS NOT NULL
-            UNION
-            SELECT price_version_id
-            FROM public.org_pricing_overrides
-            WHERE price_version_id IS NOT NULL
-          )
-        ORDER BY operation, currency, effective_from DESC, version DESC, id DESC
+        SELECT id, operation, currency, basis, rates, pricing_spec
+        FROM (
+          SELECT DISTINCT ON (operation, currency)
+            id, operation, currency, basis, rates, pricing_spec, effective_to
+          FROM public.price_versions
+          WHERE side = 'CUSTOMER'
+            AND model_id = ${model.id}::uuid
+            AND cancelled_at IS NULL
+            AND effective_from <= now()
+            AND id NOT IN (
+              SELECT rate_card_price_version_id
+              FROM public.pricing_modifiers
+              WHERE rate_card_price_version_id IS NOT NULL
+              UNION
+              SELECT price_version_id
+              FROM public.org_pricing_overrides
+              WHERE price_version_id IS NOT NULL
+            )
+          ORDER BY operation, currency, effective_from DESC, version DESC, id DESC
+        ) latest
+        WHERE latest.effective_to IS NULL OR latest.effective_to > now()
       `,
       deps.db<{ code: string; decimals: number }[]>`
         SELECT code, decimals FROM public.currencies ORDER BY code ASC

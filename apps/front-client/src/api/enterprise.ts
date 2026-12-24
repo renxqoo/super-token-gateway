@@ -7,11 +7,15 @@ export type OrgBudgetSummary = {
   currency: SettlementCurrency
   wallet_available_atoms: string
   cash_atoms: string
+  grant_atoms?: string
+  subscription_atoms?: string
   frozen_debt: boolean
   active_allocation_count: number
   total_allocated_atoms: string
   total_allocation_spent_atoms: string
   total_allocation_remaining_atoms: string
+  total_allocation_overspent_atoms?: string
+  has_overspent_member?: boolean
   overallocated: boolean
 }
 
@@ -25,6 +29,7 @@ export type OrgMemberUsageItem = {
   api_key_count: number
   request_count: string
   error_count: string
+  gateway_rejected_count?: string
   input_tokens: string
   output_tokens: string
   customer_cost_atoms: string
@@ -34,6 +39,7 @@ export type OrgMemberUsageItem = {
   allocated_atoms: string | null
   allocation_spent_atoms: string | null
   allocation_remaining_atoms: string | null
+  allocation_overspent_atoms?: string | null
   allocation_expires_at: string | null
 }
 
@@ -45,6 +51,7 @@ export type OrgMemberUsageReport = {
   totals: {
     request_count: string
     error_count: string
+    gateway_rejected_count?: string
     input_tokens: string
     output_tokens: string
     customer_cost_atoms: string
@@ -64,6 +71,7 @@ export type MemberAllocation = {
   allocated_atoms: string
   spent_atoms: string
   remaining_atoms: string
+  overspent_atoms?: string
   expires_at: string | null
   revoked_at: string | null
   revoked_by_user_id: string | null
@@ -99,11 +107,11 @@ export type OrgRoutingPreferences = {
 }
 
 export type UpsertOrgRoutingPreferencesInput = {
-  default_provider_sort: OrgProviderSort
-  allowed_providers: string[]
-  ignored_providers: string[]
-  fallback_models: string[]
-  zdr_only: boolean
+  default_provider_sort?: OrgProviderSort
+  allowed_providers?: string[]
+  ignored_providers?: string[]
+  fallback_models?: string[]
+  zdr_only?: boolean
   playground_presets?: Record<string, unknown>
 }
 

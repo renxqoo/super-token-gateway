@@ -12,6 +12,7 @@ type RowAction = {
   onSelect: () => void
   destructive?: boolean
   disabled?: boolean
+  title?: string
 }
 
 type RowActionsProps = { actions: RowAction[] }
@@ -25,10 +26,11 @@ export function RowActions({ actions }: RowActionsProps) {
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align='end'>
-        {actions.map(({ label, onSelect, destructive, disabled }) => (
+        {actions.map(({ label, onSelect, destructive, disabled, title }) => (
           <DropdownMenuItem
             key={label}
             disabled={disabled}
+            title={title}
             variant={destructive ? 'destructive' : 'default'}
             onSelect={onSelect}
           >

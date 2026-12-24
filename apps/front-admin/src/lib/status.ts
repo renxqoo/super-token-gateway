@@ -44,6 +44,13 @@ const statuses = {
     CUSTOMER: { label: '客户售价', tone: 'info' },
     SUPPLIER: { label: '供应商成本', tone: 'warning' },
   },
+  priceVersionLifecycle: {
+    ACTIVE: { label: '生效中', tone: 'success' },
+    SCHEDULED: { label: '待生效预约', tone: 'info' },
+    SUPERSEDED: { label: '已替代', tone: 'neutral' },
+    RETIRED: { label: '已停用', tone: 'warning' },
+    CANCELLED: { label: '已撤销', tone: 'danger' },
+  },
   modifierLayer: {
     PRODUCT: { label: '产品层', tone: 'info' },
     COMMERCIAL: { label: '商业层', tone: 'success' },

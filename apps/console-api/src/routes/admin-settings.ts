@@ -12,7 +12,8 @@ import { encryptWithKeyring } from "@gateway/runtime";
 import type { SQL } from "bun";
 import type { Hono } from "hono";
 import { z } from "zod";
-import { assertSettlementCurrencyEnabled, type ConsoleDeps, type ConsoleEnv } from "../deps.ts";
+import type { ConsoleDeps, ConsoleEnv } from "../deps.ts";
+import { assertSettlementCurrencyEnabled } from "../org-provisioning.ts";
 import {
   getClientIp,
   parseJsonBody,

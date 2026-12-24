@@ -1,15 +1,25 @@
 import { useMemo, useState } from 'react'
-import { useInfiniteQuery } from '@tanstack/react-query'
+import { useInfiniteQuery, useQuery } from '@tanstack/react-query'
+import { Link } from '@tanstack/react-router'
 import { type ColumnDef } from '@tanstack/react-table'
 import { billingApi } from '@/api'
 import {
   type CreatedCursor,
+  type TransactionChargeItem,
   type WalletTransaction,
   type WalletTransactionKind,
 } from '@/api/billing'
 import { formatDateTime } from '@/lib/datetime'
 import { statusLabel } from '@/lib/status'
+import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog'
 import {
   Select,
   SelectContent,
@@ -20,6 +30,7 @@ import {
 import { Amount } from '@/components/display/amount'
 import { CopyableText } from '@/components/display/copyable-text'
 import { StatusBadge } from '@/components/display/status-badge'
+import { QueryContent } from '@/components/page/query-content'
 import { SectionCard } from '@/components/page/section-card'
 import { DataGrid } from '@/components/resource-table'
 
@@ -40,10 +51,155 @@ const txKinds: WalletTransactionKind[] = [
   'ADMIN_ADJUST',
 ]
 
+function txTotalDebitAtoms(tx: WalletTransaction): bigint {
+  const netDelta =
+    BigInt(tx.cash_delta_atoms) +
+    BigInt(tx.grant_delta_atoms) +
+    BigInt(tx.sub_delta_atoms)
+  return netDelta < 0n ? -netDelta : netDelta
+}
+
+function TransactionChargesDialog({
+  orgId,
+  tx,
+  onClose,
+}: {
+  orgId: string
+  tx: WalletTransaction
+  onClose: () => void
+}) {
+  const chargesQuery = useQuery({
+    queryKey: ['client-transaction-charges', orgId, tx.id],
+    queryFn: () => billingApi.getTransactionCharges(orgId, tx.id),
+  })
+
+  const chargeCols: ColumnDef<TransactionChargeItem>[] = [
+    {
+      accessorKey: 'request_id',
+      header: '请求 ID',
+      cell: ({ row }) => (
+        <CopyableText
+          value={row.original.request_id}
+          className='font-mono text-xs'
+        />
+      ),
+    },
+    {
+      id: 'model',
+      header: '模型',
+      cell: ({ row }) => (
+        <span className='font-mono text-xs'>
+          {row.original.model_public_id ?? row.original.model_id}
+        </span>
+      ),
+    },
+    {
+      accessorKey: 'created_at',
+      header: '时间',
+      cell: ({ row }) => formatDateTime(row.original.created_at),
+    },
+    {
+      id: 'tokens',
+      header: '输入 / 输出 Token',
+      cell: ({ row }) => (
+        <span className='font-mono text-xs'>
+          {BigInt(row.original.input_tokens).toLocaleString('zh-CN')} /{' '}
+          {BigInt(row.original.output_tokens).toLocaleString('zh-CN')}
+        </span>
+      ),
+    },
+    {
+      accessorKey: 'customer_cost_atoms',
+      header: '计费金额',
+      cell: ({ row }) => (
+        <Amount
+          atoms={row.original.customer_cost_atoms}
+          currency={row.original.customer_currency}
+          className='font-mono text-xs'
+        />
+      ),
+    },
+  ]
+
+  return (
+    <Dialog open onOpenChange={(open) => !open && onClose()}>
+      <DialogContent className='max-h-[85svh] overflow-y-auto sm:max-w-4xl'>
+        <DialogHeader>
+          <DialogTitle>推理扣费批次明细</DialogTitle>
+          <DialogDescription>
+            流水 #{tx.balance_version} · {formatDateTime(tx.created_at)}
+            ，展示该笔批次合并扣费对应的全部逐笔调用记录与核对总额。
+          </DialogDescription>
+        </DialogHeader>
+
+        <QueryContent query={chargesQuery}>
+          {({ transaction, items }) => {
+            const batchDebit = txTotalDebitAtoms(transaction)
+            const chargesSum = items.reduce(
+              (acc, item) => acc + BigInt(item.customer_cost_atoms),
+              0n
+            )
+            return (
+              <div className='space-y-4'>
+                <div className='flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)] p-3 text-xs'>
+                  <div className='flex flex-wrap items-center gap-3'>
+                    <span>
+                      合并笔数：
+                      <strong className='font-mono'>
+                        {transaction.batch_count ?? items.length} 笔
+                      </strong>
+                    </span>
+                    <span>
+                      流水总扣费：
+                      <strong className='font-mono'>
+                        <Amount
+                          atoms={batchDebit}
+                          currency={transaction.currency}
+                        />
+                      </strong>
+                    </span>
+                    <span>
+                      明细合计：
+                      <strong className='font-mono'>
+                        <Amount
+                          atoms={chargesSum}
+                          currency={transaction.currency}
+                        />
+                      </strong>
+                    </span>
+                    {batchDebit === chargesSum && items.length > 0 && (
+                      <Badge variant='success' className='text-[10px]'>
+                        账实完全一致
+                      </Badge>
+                    )}
+                  </div>
+                  <Button size='sm' variant='outline' asChild>
+                    <Link to='/usage' onClick={onClose}>
+                      前往用量与明细
+                    </Link>
+                  </Button>
+                </div>
+
+                <DataGrid
+                  rows={items}
+                  columns={chargeCols}
+                  getRowId={(item) => item.id}
+                  emptyText='暂未找到该批次对应的逐笔调用明细。'
+                />
+              </div>
+            )
+          }}
+        </QueryContent>
+      </DialogContent>
+    </Dialog>
+  )
+}
+
 export function TransactionsPanel({ orgId }: { orgId: string }) {
   const [kindFilter, setKindFilter] = useState<'ALL' | WalletTransactionKind>(
     'ALL'
   )
+  const [selectedTx, setSelectedTx] = useState<WalletTransaction | null>(null)
   const activeKind = kindFilter !== 'ALL' ? kindFilter : undefined
 
   const query = useInfiniteQuery({
@@ -135,15 +291,34 @@ export function TransactionsPanel({ orgId }: { orgId: string }) {
     {
       id: 'reference',
       header: '关联单号',
-      cell: ({ row }) =>
-        row.original.reference_id ? (
-          <CopyableText
-            value={row.original.reference_id}
-            className='font-mono text-xs'
-          />
+      cell: ({ row }) => {
+        const tx = row.original
+        if (tx.kind === 'USAGE_BATCH') {
+          const batchCount = tx.batch_count ?? 1
+          if (batchCount > 1) {
+            return (
+              <Badge
+                variant='secondary'
+                className='font-mono text-[11px]'
+                data-testid={`tx-batch-badge-${tx.id}`}
+              >
+                批次合并 {batchCount} 笔
+              </Badge>
+            )
+          }
+          const singleRef = tx.batch_request_ids?.[0] ?? tx.reference_id
+          return singleRef ? (
+            <CopyableText value={singleRef} className='font-mono text-xs' />
+          ) : (
+            <span className='text-xs text-muted-foreground'>—</span>
+          )
+        }
+        return tx.reference_id ? (
+          <CopyableText value={tx.reference_id} className='font-mono text-xs' />
         ) : (
           <span className='text-xs text-muted-foreground'>—</span>
-        ),
+        )
+      },
     },
     {
       accessorKey: 'balance_version',
@@ -153,6 +328,20 @@ export function TransactionsPanel({ orgId }: { orgId: string }) {
           #{row.original.balance_version}
         </span>
       ),
+    },
+    {
+      id: 'detail',
+      header: '明细',
+      cell: ({ row }) =>
+        row.original.kind === 'USAGE_BATCH' ? (
+          <Button
+            size='sm'
+            variant='ghost'
+            onClick={() => setSelectedTx(row.original)}
+          >
+            查看明细
+          </Button>
+        ) : null,
     },
   ]
 
@@ -204,6 +393,13 @@ export function TransactionsPanel({ orgId }: { orgId: string }) {
           </div>
         )}
       </div>
+      {selectedTx && (
+        <TransactionChargesDialog
+          orgId={orgId}
+          tx={selectedTx}
+          onClose={() => setSelectedTx(null)}
+        />
+      )}
     </SectionCard>
   )
 }

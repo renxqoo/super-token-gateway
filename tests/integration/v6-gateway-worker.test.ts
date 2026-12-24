@@ -486,12 +486,13 @@ describe("v6 Gateway + Worker real PG17 + Redis8.4 integration", () => {
     expect(res.status).toBe(200);
 
     const reader = res.body!.getReader();
-    let seenBytes = 0;
+    const decoder = new TextDecoder();
+    let seenText = "";
     try {
-      while (seenBytes < 80) {
+      while (!seenText.includes("One two")) {
         const chunk = await reader.read();
         if (chunk.done) break;
-        seenBytes += chunk.value.byteLength;
+        seenText += decoder.decode(chunk.value, { stream: true });
       }
       controller.abort();
       await reader.cancel().catch(() => undefined);
@@ -505,9 +506,10 @@ describe("v6 Gateway + Worker real PG17 + Redis8.4 integration", () => {
           status: string;
           output_tokens: string;
           customer_cost_atoms: string;
+          error_code: string | null;
         }[]
       >`
-        SELECT status, output_tokens::text, customer_cost_atoms::text
+        SELECT status, output_tokens::text, customer_cost_atoms::text, error_code
         FROM public.usage_charges
         WHERE organization_id = ${disconnectOrg.orgId}::uuid
         ORDER BY created_at DESC
@@ -517,6 +519,7 @@ describe("v6 Gateway + Worker real PG17 + Redis8.4 integration", () => {
     });
     expect(BigInt(settledRow.output_tokens)).toBeGreaterThan(0n);
     expect(BigInt(settledRow.customer_cost_atoms)).toBeGreaterThan(0n);
+    expect(settledRow.error_code).toBe("client_aborted");
 
     mock.scenarios.clear();
     expect((await quotaGuard.inspectOrgState(disconnectOrg.orgId))?.reservedAtoms ?? 0n).toBe(0n);

@@ -1,12 +1,13 @@
 import { useMemo, useState } from 'react'
-import { useQuery } from '@tanstack/react-query'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { type ColumnDef } from '@tanstack/react-table'
 import { enterpriseApi, keysApi, marketplaceApi, orgsApi } from '@/api'
-import { Copy, KeyRound, Plus } from 'lucide-react'
+import { Copy, KeyRound, Lock, Plus } from 'lucide-react'
 import { toast } from 'sonner'
 import { type ApiKeyRecord, type CreateApiKeyResponse } from '@/api/keys'
 import { type OrgMember } from '@/api/orgs'
 import { useAuthStore } from '@/stores/auth-store'
+import { describeError } from '@/lib/api-error'
 import { formatDateTime } from '@/lib/datetime'
 import { currencyBadgeLabel } from '@/lib/money'
 import { statusLabel } from '@/lib/status'
@@ -100,6 +101,7 @@ export function ApiKeysPage() {
 function ApiKeysContent() {
   const workspace = useWorkspace()
   const { byCode } = useCurrencies()
+  const queryClient = useQueryClient()
   const orgId = workspace.orgId
   const userId = useAuthStore((state) => state.session?.user.id)
   const userName = useAuthStore((state) => state.session?.user.name)
@@ -110,6 +112,22 @@ function ApiKeysContent() {
   const [editing, setEditing] = useState<ApiKeyRecord | null>(null)
   const [revoking, setRevoking] = useState<ApiKeyRecord | null>(null)
   const [revealed, setRevealed] = useState<CreateApiKeyResponse | null>(null)
+
+  const toggleEnabledMutation = useMutation({
+    mutationFn: ({ key, enabled }: { key: ApiKeyRecord; enabled: boolean }) =>
+      keysApi.update(orgId!, key.id, { enabled }),
+    onSuccess: (_res, vars) => {
+      toast.success(
+        vars.enabled
+          ? `密钥「${vars.key.name}」已启用`
+          : `密钥「${vars.key.name}」已禁用`
+      )
+      void queryClient.invalidateQueries({
+        queryKey: ['client-api-keys', orgId],
+      })
+    },
+    onError: (err) => toast.error(describeError(err).message),
+  })
 
   const query = useQuery({
     queryKey: ['client-api-keys', orgId],
@@ -189,10 +207,20 @@ function ApiKeysContent() {
     [modelsQuery.data]
   )
 
+  const isKeyRevoked = (record: ApiKeyRecord) => Boolean(record.revoked_at)
+
+  const isLockedByAdmin = (record: ApiKeyRecord) =>
+    workspace.isTeamMember &&
+    !record.enabled &&
+    Boolean(record.disabled_by_admin)
+
+  const memberKeyCreationBlocked =
+    workspace.isTeamMember && workspace.org?.allow_member_key_creation === false
+
   const filtered = useMemo(() => {
     const term = search.trim().toLowerCase()
     return (query.data?.items ?? []).filter((item) => {
-      if (!showRevoked && !item.enabled) return false
+      if (!showRevoked && isKeyRevoked(item)) return false
       if (
         term &&
         !item.name.toLowerCase().includes(term) &&
@@ -206,7 +234,7 @@ function ApiKeysContent() {
   }, [query.data, search, showRevoked])
 
   const canModifyKey = (record: ApiKeyRecord) =>
-    record.enabled &&
+    !isKeyRevoked(record) &&
     (workspace.isOrgAdmin || record.created_by_user_id === userId)
 
   const columns: ColumnDef<ApiKeyRecord>[] = [
@@ -218,29 +246,35 @@ function ApiKeysContent() {
         <CopyableText value={row.original.key_prefix} className='font-mono' />
       ),
     },
-    {
-      id: 'member_user_id',
-      header: '绑定成员',
-      cell: ({ row }) => {
-        const boundId = row.original.member_user_id
-        if (!boundId) {
-          return <span className='text-xs text-muted-foreground'>未绑定</span>
-        }
-        const member = membersById.get(boundId)
-        const selfFallback =
-          boundId === userId ? userName || userEmail || '本人' : null
-        const label =
-          member?.name ||
-          member?.email ||
-          selfFallback ||
-          `${boundId.slice(0, 8)}…`
-        return (
-          <Badge variant='secondary' className='text-xs'>
-            {label}
-          </Badge>
-        )
-      },
-    },
+    ...(workspace.isPersonal
+      ? []
+      : [
+          {
+            id: 'member_user_id',
+            header: '绑定成员',
+            cell: ({ row }) => {
+              const boundId = row.original.member_user_id
+              if (!boundId) {
+                return (
+                  <span className='text-xs text-muted-foreground'>未绑定</span>
+                )
+              }
+              const member = membersById.get(boundId)
+              const selfFallback =
+                boundId === userId ? userName || userEmail || '本人' : null
+              const label =
+                member?.name ||
+                member?.email ||
+                selfFallback ||
+                `${boundId.slice(0, 8)}…`
+              return (
+                <Badge variant='secondary' className='text-xs'>
+                  {label}
+                </Badge>
+              )
+            },
+          } satisfies ColumnDef<ApiKeyRecord>,
+        ]),
     {
       id: 'tags',
       header: '标签',
@@ -292,6 +326,18 @@ function ApiKeysContent() {
       header: '周期消费 / 上限',
       cell: ({ row }) => {
         if (!row.original.spend_limit_atoms) {
+          const totalSpent =
+            row.original.total_spend_atoms ?? row.original.current_spend_atoms
+          if (totalSpent && BigInt(totalSpent) > 0n) {
+            return (
+              <div className='text-xs'>
+                <span className='font-mono tabular-nums'>
+                  <Amount atoms={totalSpent} currency={workspace.currency} />
+                </span>
+                <span className='text-muted-foreground'> / 不限</span>
+              </div>
+            )
+          }
           return <span className='text-xs text-muted-foreground'>不限</span>
         }
         const limitBig = BigInt(row.original.spend_limit_atoms)
@@ -342,9 +388,24 @@ function ApiKeysContent() {
     {
       accessorKey: 'enabled',
       header: '状态',
-      cell: ({ row }) => (
-        <StatusBadge domain='enabled' value={row.original.enabled} />
-      ),
+      cell: ({ row }) => {
+        const keyStatus = isKeyRevoked(row.original)
+          ? 'REVOKED'
+          : row.original.enabled
+            ? 'ACTIVE'
+            : 'DISABLED'
+        const adminLocked = isLockedByAdmin(row.original)
+        return (
+          <div className='space-y-1'>
+            <StatusBadge domain='keyStatus' value={keyStatus} />
+            {adminLocked && (
+              <div className='text-[11px] text-[var(--status-warning)]'>
+                该密钥已被管理员禁用，请联系组织管理员恢复
+              </div>
+            )}
+          </div>
+        )
+      },
     },
     {
       accessorKey: 'last_used_at',
@@ -360,12 +421,25 @@ function ApiKeysContent() {
       id: 'actions',
       cell: ({ row: { original } }) => {
         if (!canModifyKey(original)) return null
+        const adminLocked = isLockedByAdmin(original)
         return (
           <RowActions
             actions={[
               {
                 label: '编辑',
                 onSelect: () => setEditing(original),
+              },
+              {
+                label: original.enabled ? '禁用' : '启用',
+                disabled: toggleEnabledMutation.isPending || adminLocked,
+                title: adminLocked
+                  ? '该密钥已被管理员禁用，请联系组织管理员恢复'
+                  : undefined,
+                onSelect: () =>
+                  toggleEnabledMutation.mutate({
+                    key: original,
+                    enabled: !original.enabled,
+                  }),
               },
               {
                 label: '吊销',
@@ -385,8 +459,9 @@ function ApiKeysContent() {
       description={
         <span className='inline-flex flex-wrap items-center gap-2'>
           <span>
-            为当前组织签发、配置限流与消费限额、或吊销推理 API
-            Key。密钥吊销后立即生效且不可恢复。
+            {workspace.isPersonal
+              ? '为当前个人空间签发、配置限流与消费限额、启停或吊销推理 API Key。密钥吊销后立即生效且不可恢复。'
+              : '为当前组织签发、配置限流与消费限额、启停或吊销推理 API Key。密钥吊销后立即生效且不可恢复。'}
           </span>
           <Badge variant='outline' className='font-mono text-xs'>
             {currencyBadgeLabel(workspace.currency, byCode)}
@@ -394,11 +469,28 @@ function ApiKeysContent() {
         </span>
       }
       actions={
-        <Button disabled={!orgId} onClick={() => setCreating(true)}>
+        <Button
+          disabled={!orgId || memberKeyCreationBlocked}
+          title={
+            memberKeyCreationBlocked
+              ? '当前组织策略已禁止普通成员自主创建密钥，请联系组织管理员代建'
+              : undefined
+          }
+          onClick={() => setCreating(true)}
+        >
           <Plus /> 创建 API Key
         </Button>
       }
     >
+      {memberKeyCreationBlocked && (
+        <Alert data-testid='member-key-creation-blocked-alert'>
+          <Lock className='size-4' />
+          <AlertTitle>当前组织已限制成员自主创建 API Key</AlertTitle>
+          <AlertDescription className='text-xs'>
+            当前组织策略已禁止普通成员自主创建密钥，请联系组织管理员代建。
+          </AlertDescription>
+        </Alert>
+      )}
       {needsMemberAllocationCheck &&
         memberAllocQuery.isSuccess &&
         (!activeSelfAllocation ||

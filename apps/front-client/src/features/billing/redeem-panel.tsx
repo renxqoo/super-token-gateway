@@ -15,13 +15,19 @@ import { SectionCard } from '@/components/page/section-card'
 
 type RedeemPanelProps = {
   orgId: string
+  isPersonal?: boolean
   canManageBilling: boolean
 }
 
-export function RedeemPanel({ orgId, canManageBilling }: RedeemPanelProps) {
+export function RedeemPanel({
+  orgId,
+  isPersonal = false,
+  canManageBilling,
+}: RedeemPanelProps) {
   const queryClient = useQueryClient()
   const [code, setCode] = useState('')
   const [claimed, setClaimed] = useState<RedeemResult | null>(null)
+  const walletLabel = isPersonal ? '账户钱包' : '组织钱包'
 
   const redeemMutation = useMutation({
     mutationFn: (rawCode: string) =>
@@ -29,7 +35,7 @@ export function RedeemPanel({ orgId, canManageBilling }: RedeemPanelProps) {
     onSuccess: ({ data }) => {
       setClaimed(data)
       setCode('')
-      toast.success('兑换码领取成功，赠金已入账')
+      toast.success(`兑换码领取成功，赠金已入账至${walletLabel}`)
       void queryClient.invalidateQueries({ queryKey: ['client-wallet', orgId] })
       void queryClient.invalidateQueries({
         queryKey: ['client-transactions', orgId],
@@ -40,7 +46,7 @@ export function RedeemPanel({ orgId, canManageBilling }: RedeemPanelProps) {
   return (
     <SectionCard
       title='兑换码领取'
-      description='输入平台发放的兑换码（例如 STG-XXXX-XXXX-XXXX），领取的赠金将立即计入当前组织钱包。'
+      description={`输入平台发放的兑换码（例如 STG-XXXX-XXXX-XXXX），领取的赠金将立即计入当前${walletLabel}。`}
     >
       {!canManageBilling ? (
         <Alert>
@@ -88,7 +94,7 @@ export function RedeemPanel({ orgId, canManageBilling }: RedeemPanelProps) {
             <Alert data-testid='redeem-success-alert'>
               <AlertTitle>兑换成功</AlertTitle>
               <AlertDescription>
-                已向当前组织入账赠金{' '}
+                已向当前{walletLabel}入账赠金{' '}
                 <strong className='font-mono'>
                   <Amount
                     atoms={claimed.grant_atoms}

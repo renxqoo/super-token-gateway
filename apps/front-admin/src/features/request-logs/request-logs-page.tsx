@@ -19,6 +19,16 @@ export function RequestLogsPage() {
     })
   }
 
+  function handleSwitchToCharges() {
+    void navigate({
+      to: '/request-logs',
+      search: {
+        tab: 'charges',
+        ...(organizationId ? { organization_id: organizationId } : {}),
+      },
+    })
+  }
+
   return (
     <TabbedPageLayout
       title='请求日志与账单'
@@ -33,6 +43,7 @@ export function RequestLogsPage() {
             <RequestLogsTab
               organizationId={organizationId}
               onOrganizationIdChange={handleOrganizationIdChange}
+              onSwitchToCharges={handleSwitchToCharges}
             />
           ),
         },

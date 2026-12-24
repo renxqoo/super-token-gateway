@@ -529,12 +529,13 @@ describe("D4. Gemini, multimodal endpoints, and lossless failover / anti-free-ri
     );
     expect(res.status).toBe(200);
     const reader = res.body!.getReader();
-    let seenBytes = 0;
+    const decoder = new TextDecoder();
+    let seenText = "";
     try {
-      while (seenBytes < 90) {
+      while (!seenText.includes("Alpha")) {
         const chunk = await reader.read();
         if (chunk.done) break;
-        seenBytes += chunk.value.byteLength;
+        seenText += decoder.decode(chunk.value, { stream: true });
       }
       ac.abort();
       await reader.cancel().catch(() => undefined);
@@ -542,6 +543,7 @@ describe("D4. Gemini, multimodal endpoints, and lossless failover / anti-free-ri
 
     const charge = await h.waitForLatestSettledCharge(discOrg.orgId);
     expect(charge.status).toBe("SETTLED");
+    expect(charge.error_code).toBe("client_aborted");
     expect(BigInt(charge.output_tokens)).toBeGreaterThan(0n);
     expect(BigInt(charge.customer_cost_atoms)).toBeGreaterThan(0n);
     expect(h.mock.stats.requestsByKey["sk-failover-pri-1"]).toBe(1);

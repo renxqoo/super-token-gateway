@@ -426,7 +426,9 @@ describe("Worker config, HTTP endpoints, and soft-budget guard", () => {
         allowPrivateUpstream: true,
       });
       expect(res.updatedModels).toBe(1);
+      expect(queries[0]).toContain("AND pv.cancelled_at IS NULL");
       expect(queries[0]).toContain("AND pv.effective_from <= now()");
+      expect(queries[0]).toContain("latest.effective_to IS NULL OR latest.effective_to > now()");
       expect(
         queries.some(
           (q) => q.includes("FROM public.models") && q.includes("ORDER BY id ASC FOR UPDATE"),
@@ -443,8 +445,16 @@ describe("Worker config, HTTP endpoints, and soft-budget guard", () => {
         input_tokens: { numerator: "2500", denominator: "1" },
         output_tokens: { numerator: "10000", denominator: "1" },
       });
-      expect(queries.some((q) => q.includes("pricing_modifiers"))).toBe(false);
-      expect(queries.some((q) => q.includes("org_pricing_overrides"))).toBe(false);
+      expect(
+        queries.some(
+          (q) => /^\s*(?:INSERT|UPDATE|DELETE)\b/.test(q) && q.includes("pricing_modifiers"),
+        ),
+      ).toBe(false);
+      expect(
+        queries.some(
+          (q) => /^\s*(?:INSERT|UPDATE|DELETE)\b/.test(q) && q.includes("org_pricing_overrides"),
+        ),
+      ).toBe(false);
     } finally {
       catalogServer.stop(true);
     }
@@ -716,5 +726,56 @@ describe("Worker config, HTTP endpoints, and soft-budget guard", () => {
     expect(insertedPayloads[0]?.event).toBe("alert.daily_spend");
     expect(insertedPayloads[0]?.current_value).toBe("5500000000");
     expect(insertedPayloads[0]?.organization_id).toBe(orgOverId);
+  });
+
+  test("symptom P2-1: runAlertsAndMailJob blocks trailing-dot localhost and internal webhook hostnames via safeFetch", async () => {
+    const updatedErrors: string[] = [];
+    let fetchCalls = 0;
+    const mockDb = Object.assign(
+      async (strings: TemplateStringsArray, ...values: unknown[]) => {
+        const q = strings.join("?").replace(/\s+/g, " ").trim();
+        if (q.includes("FROM public.alert_deliveries d")) {
+          return [
+            {
+              id: "01960000-0000-7000-8000-0000000000a1",
+              rule_id: "01960000-0000-7000-8000-0000000000b1",
+              organization_id: "01960000-0000-7000-8000-0000000000c1",
+              webhook_url: "https://localhost./hook",
+              payload: { event: "alert.low_balance" },
+              attempts: 4,
+            },
+            {
+              id: "01960000-0000-7000-8000-0000000000a2",
+              rule_id: "01960000-0000-7000-8000-0000000000b2",
+              organization_id: "01960000-0000-7000-8000-0000000000c1",
+              webhook_url: "https://metadata.google.internal/computeMetadata/v1/",
+              payload: { event: "alert.low_balance" },
+              attempts: 4,
+            },
+          ];
+        }
+        if (q.startsWith("UPDATE public.alert_deliveries")) {
+          updatedErrors.push(String(values[2] ?? ""));
+          return [];
+        }
+        return [];
+      },
+      { json: (v: unknown) => v },
+    ) as unknown as SQL;
+
+    const summary = await runAlertsAndMailJob(mockDb, {
+      nowMs: Date.UTC(2026, 11, 24, 12, 0, 0),
+      allowPrivateWebhooks: false,
+      fetchImpl: (async () => {
+        fetchCalls += 1;
+        return new Response("ok", { status: 200 });
+      }) as unknown as typeof fetch,
+    });
+
+    expect(fetchCalls).toBe(0);
+    expect(summary.webhooksDelivered).toBe(0);
+    expect(summary.webhooksFailed).toBe(2);
+    expect(updatedErrors).toHaveLength(2);
+    expect(updatedErrors.every((msg) => msg.toLowerCase().includes("not permitted"))).toBe(true);
   });
 });

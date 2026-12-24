@@ -13,6 +13,15 @@ import { errorJson, TS_ISO_FMT } from "./http.ts";
 const SAFE_HTTP_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
 export const PAYMENT_WEBHOOK_CSRF_EXEMPT_RE =
   /^\/api\/v1\/webhooks\/payments\/(stripe|alipay|wechat|epay)$/;
+export const PUBLIC_ADMIN_ROUTES: ReadonlySet<string> = new Set<string>([
+  "POST /admin/v1/auth/login",
+  "GET /admin/v1/quickstart/status",
+  "POST /admin/v1/quickstart/bootstrap",
+]);
+
+export function isPublicAdminRoute(method: string, path: string): boolean {
+  return PUBLIC_ADMIN_ROUTES.has(`${method.toUpperCase()} ${path}`);
+}
 let dummyPasswordHashPromise: Promise<string> | null = null;
 
 export function getSessionCookieName(audience: SessionAudience, insecureLocalDev: boolean): string {

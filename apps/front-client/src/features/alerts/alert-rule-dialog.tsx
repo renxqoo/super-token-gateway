@@ -112,12 +112,14 @@ export function AlertRuleDialog({
   orgId,
   currency,
   currencies,
+  isPersonal = false,
   existing,
   onClose,
 }: {
   orgId: string
   currency: SettlementCurrency
   currencies?: CurrencyCatalog
+  isPersonal?: boolean
   existing?: AlertRule
   onClose: () => void
 }) {
@@ -138,7 +140,9 @@ export function AlertRuleDialog({
       description={
         existing
           ? '更新告警阈值、Webhook 地址、通知邮箱、冷却时间或启停状态。'
-          : '当组织余额过低、单日消费超限或请求错误率异常时自动发送通知。'
+          : isPersonal
+            ? '当账户余额过低、单日消费超限或请求错误率异常时自动发送通知。'
+            : '当组织余额过低、单日消费超限或请求错误率异常时自动发送通知。'
       }
       wide
       schema={schema}

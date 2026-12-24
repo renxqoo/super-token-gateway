@@ -68,6 +68,14 @@ const STATUSES: readonly UsageMonitorStatus[] = [
   'RESOLVED',
 ]
 
+const REPLAY_LOOKBACK_OPTIONS: readonly { value: string; label: string }[] = [
+  { value: '1', label: '最近 1 分钟' },
+  { value: '15', label: '最近 15 分钟' },
+  { value: '60', label: '最近 1 小时' },
+  { value: '360', label: '最近 6 小时' },
+  { value: '1440', label: '最近 24 小时' },
+]
+
 export function UsageMonitorPage() {
   const queryClient = useQueryClient()
   const { registry } = useCurrencies()
@@ -82,6 +90,7 @@ export function UsageMonitorPage() {
   )
   const [orgFilter, setOrgFilter] = useState('')
   const [includeInternal, setIncludeInternal] = useState(false)
+  const [lookbackMinutes, setLookbackMinutes] = useState('15')
   const [cursorStack, setCursorStack] = useState<(KeysetCursor | null)[]>([
     null,
   ])
@@ -157,11 +166,15 @@ export function UsageMonitorPage() {
   })
 
   const replayMutation = useMutation({
-    mutationFn: () => observabilityApi.replayUsageMonitor({}),
+    mutationFn: () =>
+      observabilityApi.replayUsageMonitor({
+        lookback_minutes: Number(lookbackMinutes),
+      }),
     onSuccess: ({ data }) => {
       setLastReplay(data.summary)
+      const windowsEvaluated = data.summary.windows_evaluated ?? 1
       toast.success(
-        `巡检完成，新生成 ${data.summary.findings_created} 条异常发现`
+        `巡检完成（扫描 ${windowsEvaluated} 个活跃窗口），新生成 ${data.summary.findings_created} 条异常发现`
       )
       void queryClient.invalidateQueries({
         queryKey: ['admin-usage-monitor-findings'],
@@ -208,6 +221,21 @@ export function UsageMonitorPage() {
               配置阈值
             </Link>
           </Button>
+          <Select value={lookbackMinutes} onValueChange={setLookbackMinutes}>
+            <SelectTrigger
+              aria-label='回溯时间窗口'
+              className='h-9 w-36 bg-[var(--bg-surface)] text-[12.5px]'
+            >
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {REPLAY_LOOKBACK_OPTIONS.map((option) => (
+                <SelectItem key={option.value} value={option.value}>
+                  {option.label}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
           <Button
             type='button'
             disabled={replayMutation.isPending}
@@ -231,7 +259,17 @@ export function UsageMonitorPage() {
               <span className='font-mono-tabular'>
                 {formatDateTime(lastReplay.window_start)}–
                 {formatDateTime(lastReplay.window_end)}
-              </span>{' '}
+              </span>
+              {lastReplay.windows_evaluated !== undefined && (
+                <>
+                  {' '}
+                  · 扫描{' '}
+                  <span className='font-mono-tabular font-semibold'>
+                    {lastReplay.windows_evaluated}
+                  </span>{' '}
+                  个活跃窗口
+                </>
+              )}{' '}
               · 新增发现{' '}
               <span className='font-mono-tabular font-semibold'>
                 {lastReplay.findings_created}

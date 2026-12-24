@@ -11,7 +11,12 @@ import {
   UserPlus,
 } from 'lucide-react'
 import { toast } from 'sonner'
-import { type OrgMember, type OrgMemberRole } from '@/api/orgs'
+import {
+  type CreateInvitationResponse,
+  type OrgMember,
+  type OrgMemberRole,
+  type PendingOrgInvitation,
+} from '@/api/orgs'
 import { useAuthStore } from '@/stores/auth-store'
 import { describeError } from '@/lib/api-error'
 import { formatDateTime } from '@/lib/datetime'
@@ -32,6 +37,7 @@ import { SectionCard } from '@/components/page/section-card'
 import { DataGrid, RowActions } from '@/components/resource-table'
 import { AllocationsPanel } from './allocations-panel'
 import { BillingProfilePanel } from './billing-profile-panel'
+import { invitationDeliveryText, resolveInviteUrl } from './invitation-format'
 import { InvitationsPanel } from './invitations-panel'
 import { MemberUsagePanel } from './member-usage-panel'
 import { OrgAuditPanel } from './org-audit-panel'
@@ -58,7 +64,8 @@ function OrganizationContent() {
   >(null)
   const [inviting, setInviting] = useState(false)
   const [accepting, setAccepting] = useState(false)
-  const [inviteToken, setInviteToken] = useState<string | null>(null)
+  const [inviteResult, setInviteResult] =
+    useState<CreateInvitationResponse | null>(null)
   const [removingMember, setRemovingMember] = useState<OrgMember | null>(null)
   const [leavingOrg, setLeavingOrg] = useState(false)
 
@@ -75,6 +82,28 @@ function OrganizationContent() {
     queryKey: ['client-org', orgId],
     queryFn: () => orgsApi.getOrg(orgId!),
     enabled: Boolean(orgId),
+  })
+
+  const pendingInvitesQuery = useQuery({
+    queryKey: ['client-pending-invitations'],
+    queryFn: () => orgsApi.getPendingInvitations(),
+    retry: false,
+  })
+
+  const acceptPendingMutation = useMutation({
+    mutationFn: (inv: PendingOrgInvitation) =>
+      orgsApi.acceptInvitationById(inv.id),
+    onSuccess: ({ data }, inv) => {
+      toast.success(`已成功加入组织「${inv.organization_name}」`)
+      void queryClient.invalidateQueries({
+        queryKey: ['client-pending-invitations'],
+      })
+      void queryClient.invalidateQueries({ queryKey: ['client-orgs'] })
+      if (data.organization_id) {
+        workspace.setOrg(data.organization_id)
+      }
+    },
+    onError: (err) => toast.error(describeError(err).message),
   })
 
   const orgKind =
@@ -370,7 +399,7 @@ function OrganizationContent() {
                         },
                       ]
                     : []),
-                  ...(!workspace.isTeamMember
+                  ...(!workspace.isTeamMember && organization.referral_code
                     ? [
                         {
                           label: isTeamOrg ? '组织推荐码' : '个人推荐码',
@@ -446,21 +475,69 @@ function OrganizationContent() {
         </Alert>
       )}
 
-      {inviteToken && (
-        <Alert>
-          <AlertTitle>邀请链接已生成（7 天内有效，已入队邮件通知）</AlertTitle>
-          <AlertDescription className='mt-2 flex flex-wrap items-center justify-between gap-2'>
-            <CopyableText
-              value={`${window.location.origin}/join?token=${encodeURIComponent(inviteToken)}`}
-              className='max-w-full font-mono text-xs break-all'
-            />
-            <Button
-              size='sm'
-              variant='ghost'
-              onClick={() => setInviteToken(null)}
-            >
-              关闭
-            </Button>
+      {(pendingInvitesQuery.data?.items ?? []).length > 0 && (
+        <SectionCard
+          title='待处理的组织邀请'
+          description='以下组织已向您的邮箱发送加入邀请，点击「接受邀请」即可立即加入。'
+        >
+          <div className='space-y-2.5' data-testid='pending-invitations-list'>
+            {(pendingInvitesQuery.data?.items ?? []).map((inv) => (
+              <div
+                key={inv.id}
+                className='flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)] p-3'
+              >
+                <div className='min-w-0 space-y-1'>
+                  <div className='flex flex-wrap items-center gap-2'>
+                    <span className='font-medium'>{inv.organization_name}</span>
+                    <Badge variant='outline' className='font-mono text-[11px]'>
+                      {inv.organization_slug}
+                    </Badge>
+                    <StatusBadge domain='orgRole' value={inv.role} />
+                  </div>
+                  <div className='text-xs text-muted-foreground'>
+                    邀请人：
+                    {inv.invited_by_name ||
+                      inv.invited_by_email ||
+                      '组织管理员'}
+                    {' · '}有效期至 {formatDateTime(inv.expires_at)}
+                  </div>
+                </div>
+                <Button
+                  size='sm'
+                  disabled={acceptPendingMutation.isPending}
+                  onClick={() => acceptPendingMutation.mutate(inv)}
+                >
+                  接受邀请
+                </Button>
+              </div>
+            ))}
+          </div>
+        </SectionCard>
+      )}
+
+      {inviteResult && (
+        <Alert data-testid='invite-created-alert'>
+          <AlertTitle>邀请链接已生成（7 天内有效）</AlertTitle>
+          <AlertDescription className='mt-2 space-y-2'>
+            <div className='text-xs font-medium text-foreground'>
+              {invitationDeliveryText(inviteResult.mail_delivery)}
+            </div>
+            <div className='flex flex-wrap items-center justify-between gap-2'>
+              <CopyableText
+                value={resolveInviteUrl(
+                  inviteResult.invite_url,
+                  inviteResult.token
+                )}
+                className='max-w-full font-mono text-xs break-all'
+              />
+              <Button
+                size='sm'
+                variant='ghost'
+                onClick={() => setInviteResult(null)}
+              >
+                关闭
+              </Button>
+            </div>
           </AlertDescription>
         </Alert>
       )}
@@ -530,7 +607,7 @@ function OrganizationContent() {
               orgId={orgId}
               isOrgOwner={workspace.isOrgOwner}
               onOpenSingleInvite={() => setInviting(true)}
-              onNewInviteToken={setInviteToken}
+              onNewInviteResult={setInviteResult}
             />
           </TabsContent>
         )}
@@ -558,6 +635,7 @@ function OrganizationContent() {
             {orgId && (
               <BillingProfilePanel
                 orgId={orgId}
+                isPersonal={!isTeamOrg}
                 canEdit={workspace.isOrgAdmin}
               />
             )}
@@ -567,7 +645,7 @@ function OrganizationContent() {
         <TabsContent value='security'>
           {orgId && orgQuery.data && (
             <OrgSecurityPanel
-              key={`${orgId}:${(orgQuery.data.organization.allowed_ip_cidrs ?? []).join(',')}:${String(orgQuery.data.organization.enforce_ip_allowlist_on_console)}`}
+              key={`${orgId}:${(orgQuery.data.organization.allowed_ip_cidrs ?? []).join(',')}:${String(orgQuery.data.organization.enforce_ip_allowlist_on_console)}:${String(orgQuery.data.organization.allow_member_key_creation)}`}
               orgId={orgId}
               organization={orgQuery.data.organization}
               requestIp={orgQuery.data.request_ip}
@@ -578,7 +656,7 @@ function OrganizationContent() {
 
         {workspace.isOrgAdmin && (
           <TabsContent value='audit-logs'>
-            {orgId && <OrgAuditPanel orgId={orgId} />}
+            {orgId && <OrgAuditPanel orgId={orgId} isPersonal={!isTeamOrg} />}
           </TabsContent>
         )}
       </Tabs>
@@ -604,7 +682,7 @@ function OrganizationContent() {
         removingMember={removingMember}
         onSelectOrg={(nextOrgId) => workspace.setOrg(nextOrgId)}
         onCurrencyLockedMessage={setCurrencyLockedMessage}
-        onInviteToken={setInviteToken}
+        onInviteResult={setInviteResult}
         onCloseCreatingOrg={() => setCreatingOrg(false)}
         onCloseLeavingOrg={() => setLeavingOrg(false)}
         onCloseRenaming={() => setRenaming(false)}

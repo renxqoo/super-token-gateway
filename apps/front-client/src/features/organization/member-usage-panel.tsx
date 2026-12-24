@@ -6,6 +6,7 @@ import { Download } from 'lucide-react'
 import { type OrgMemberUsageItem } from '@/api/enterprise'
 import { atomsToDecimal } from '@/lib/money'
 import { useCurrencies } from '@/hooks/use-currencies'
+import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import {
   Select,
@@ -167,13 +168,25 @@ export function MemberUsagePanel({ orgId }: { orgId: string }) {
             },
             {
               id: 'requests',
-              header: '请求 / 失败',
-              cell: ({ row }) => (
-                <span className='font-mono text-xs'>
-                  {Number(row.original.request_count).toLocaleString()} /{' '}
-                  {Number(row.original.error_count).toLocaleString()}
-                </span>
-              ),
+              header: '请求 / 异常',
+              cell: ({ row }) => {
+                const rejected = BigInt(
+                  row.original.gateway_rejected_count ?? '0'
+                )
+                return (
+                  <div className='space-y-0.5 font-mono text-xs'>
+                    <div>
+                      {Number(row.original.request_count).toLocaleString()} /{' '}
+                      {Number(row.original.error_count).toLocaleString()}
+                    </div>
+                    {rejected > 0n && (
+                      <div className='text-[11px] text-[var(--status-warning)]'>
+                        网关拦截 {rejected.toLocaleString('zh-CN')} 次
+                      </div>
+                    )}
+                  </div>
+                )
+              },
             },
             {
               id: 'tokens',
@@ -199,8 +212,52 @@ export function MemberUsagePanel({ orgId }: { orgId: string }) {
             {
               id: 'quota',
               header: '子配额剩余 / 上限',
-              cell: ({ row }) =>
-                row.original.allocated_atoms ? (
+              cell: ({ row }) => {
+                if (!row.original.allocated_atoms) {
+                  return (
+                    <span className='text-xs text-muted-foreground'>
+                      未分配
+                    </span>
+                  )
+                }
+                const allocBig = BigInt(row.original.allocated_atoms)
+                const spentBig = BigInt(
+                  row.original.allocation_spent_atoms ?? '0'
+                )
+                const overspentBig = row.original.allocation_overspent_atoms
+                  ? BigInt(row.original.allocation_overspent_atoms)
+                  : spentBig > allocBig
+                    ? spentBig - allocBig
+                    : 0n
+                if (overspentBig > 0n) {
+                  const pct =
+                    allocBig > 0n
+                      ? Number((spentBig * 1000n) / allocBig) / 10
+                      : 0
+                  return (
+                    <div className='space-y-1'>
+                      <Badge
+                        variant='destructive'
+                        className='font-mono text-[10px]'
+                      >
+                        已超支 +
+                        <Amount
+                          atoms={overspentBig}
+                          currency={report.currency}
+                        />{' '}
+                        ({pct.toFixed(1)}%)
+                      </Badge>
+                      <div className='font-mono text-[11px] text-muted-foreground'>
+                        上限{' '}
+                        <Amount
+                          atoms={row.original.allocated_atoms}
+                          currency={report.currency}
+                        />
+                      </div>
+                    </div>
+                  )
+                }
+                return (
                   <span className='font-mono text-xs'>
                     <Amount
                       atoms={row.original.allocation_remaining_atoms ?? '0'}
@@ -212,9 +269,8 @@ export function MemberUsagePanel({ orgId }: { orgId: string }) {
                       currency={report.currency}
                     />
                   </span>
-                ) : (
-                  <span className='text-xs text-muted-foreground'>未分配</span>
-                ),
+                )
+              },
             },
           ]
 
@@ -230,7 +286,11 @@ export function MemberUsagePanel({ orgId }: { orgId: string }) {
                 <StatCard
                   label={`近 ${days} 天成员总请求`}
                   value={Number(report.totals.request_count).toLocaleString()}
-                  hint={`失败 ${Number(report.totals.error_count).toLocaleString()} 次`}
+                  hint={
+                    BigInt(report.totals.gateway_rejected_count ?? '0') > 0n
+                      ? `计费错误 ${Number(report.totals.error_count).toLocaleString()} 次 · 网关拦截 ${BigInt(report.totals.gateway_rejected_count ?? '0').toLocaleString('zh-CN')} 次`
+                      : `失败 ${Number(report.totals.error_count).toLocaleString()} 次`
+                  }
                 />
                 <StatCard
                   label={`近 ${days} 天成员总净消费`}

@@ -250,7 +250,7 @@ export function EditApiKeyDialog({
         <DialogHeader className='border-b border-[var(--border-subtle)] px-6 py-4'>
           <div className='flex flex-wrap items-center gap-2 pr-6'>
             <DialogTitle className='text-[15px] font-semibold'>
-              编辑 API Key：
+              {isRevoked ? '查看 API Key：' : '编辑 API Key：'}
               <span className='font-mono-tabular text-[var(--brand-text)]'>
                 {apiKey.name}
               </span>
@@ -266,6 +266,7 @@ export function EditApiKeyDialog({
         <form
           onSubmit={(event) => {
             event.preventDefault()
+            if (isRevoked) return
             setError(null)
             mutation.mutate()
           }}
@@ -280,7 +281,7 @@ export function EditApiKeyDialog({
             {isRevoked && (
               <Alert variant='destructive'>
                 <AlertDescription>
-                  该密钥已被永久吊销，不可重新启用
+                  该密钥已被永久吊销，不可重新启用，当前为只读查看模式。
                 </AlertDescription>
               </Alert>
             )}
@@ -296,6 +297,7 @@ export function EditApiKeyDialog({
                 <Input
                   id='ak-name'
                   value={name}
+                  disabled={isRevoked}
                   onChange={(event) => setName(event.target.value)}
                   required
                 />
@@ -310,6 +312,7 @@ export function EditApiKeyDialog({
                 <Input
                   id='ak-tags'
                   value={tagsText}
+                  disabled={isRevoked}
                   onChange={(event) => setTagsText(event.target.value)}
                   placeholder='prod, agent'
                 />
@@ -331,6 +334,7 @@ export function EditApiKeyDialog({
               <Input
                 id='ak-models'
                 value={allowedModelsText}
+                disabled={isRevoked}
                 onChange={(event) => setAllowedModelsText(event.target.value)}
                 placeholder='openai/gpt-4o, anthropic/claude-3-7-sonnet'
                 className='font-mono-tabular text-[12.5px]'
@@ -343,14 +347,16 @@ export function EditApiKeyDialog({
                       className='font-mono-tabular inline-flex items-center gap-1 rounded-md border border-[var(--brand-border)] bg-[var(--bg-surface)] px-2 py-0.5 text-[11.5px] font-medium text-[var(--brand-on-soft)]'
                     >
                       <span>{modelId}</span>
-                      <button
-                        type='button'
-                        aria-label={`移除模型 ${modelId}`}
-                        onClick={() => removeModelChip(modelId)}
-                        className='rounded p-0.5 text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-surface-muted)] hover:text-[var(--text-primary)]'
-                      >
-                        <X aria-hidden='true' className='size-3' />
-                      </button>
+                      {!isRevoked && (
+                        <button
+                          type='button'
+                          aria-label={`移除模型 ${modelId}`}
+                          onClick={() => removeModelChip(modelId)}
+                          className='rounded p-0.5 text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-surface-muted)] hover:text-[var(--text-primary)]'
+                        >
+                          <X aria-hidden='true' className='size-3' />
+                        </button>
+                      )}
                     </span>
                   ))}
                 </div>
@@ -367,6 +373,7 @@ export function EditApiKeyDialog({
               <Textarea
                 id='ak-ip-cidrs'
                 rows={2}
+                disabled={isRevoked}
                 className='font-mono-tabular text-[12px]'
                 value={allowedCidrsText}
                 onChange={(event) => setAllowedCidrsText(event.target.value)}
@@ -394,55 +401,59 @@ export function EditApiKeyDialog({
               </button>
               {modelLimitsOpen && (
                 <div className='mt-3 space-y-2.5'>
-                  <div className='grid gap-2 sm:grid-cols-4'>
-                    <Select
-                      value={effectiveModelId}
-                      onValueChange={setSelectedModelId}
-                    >
-                      <SelectTrigger className='bg-[var(--bg-surface)] sm:col-span-2'>
-                        <SelectValue placeholder='选择模型' />
-                      </SelectTrigger>
-                      <SelectContent>
-                        {models.map((m) => (
-                          <SelectItem key={m.id} value={m.id}>
-                            {m.public_id}
-                          </SelectItem>
-                        ))}
-                      </SelectContent>
-                    </Select>
-                    <Input
-                      type='number'
-                      value={kmRpm}
-                      onChange={(e) => setKmRpm(e.target.value)}
-                      placeholder='RPM'
-                      className='font-mono-tabular bg-[var(--bg-surface)]'
-                    />
-                    <Input
-                      type='number'
-                      value={kmConc}
-                      onChange={(e) => setKmConc(e.target.value)}
-                      placeholder='并发'
-                      className='font-mono-tabular bg-[var(--bg-surface)]'
-                    />
-                  </div>
-                  <div className='flex items-center gap-2'>
-                    <Input
-                      type='number'
-                      value={kmTpm}
-                      onChange={(e) => setKmTpm(e.target.value)}
-                      placeholder='TPM（可选）'
-                      className='font-mono-tabular bg-[var(--bg-surface)]'
-                    />
-                    <Button
-                      type='button'
-                      size='sm'
-                      variant='outline'
-                      disabled={upsertKeyOverrideMutation.isPending}
-                      onClick={() => upsertKeyOverrideMutation.mutate()}
-                    >
-                      <Plus className='size-3.5' /> 添加
-                    </Button>
-                  </div>
+                  {!isRevoked && (
+                    <>
+                      <div className='grid gap-2 sm:grid-cols-4'>
+                        <Select
+                          value={effectiveModelId}
+                          onValueChange={setSelectedModelId}
+                        >
+                          <SelectTrigger className='bg-[var(--bg-surface)] sm:col-span-2'>
+                            <SelectValue placeholder='选择模型' />
+                          </SelectTrigger>
+                          <SelectContent>
+                            {models.map((m) => (
+                              <SelectItem key={m.id} value={m.id}>
+                                {m.public_id}
+                              </SelectItem>
+                            ))}
+                          </SelectContent>
+                        </Select>
+                        <Input
+                          type='number'
+                          value={kmRpm}
+                          onChange={(e) => setKmRpm(e.target.value)}
+                          placeholder='RPM'
+                          className='font-mono-tabular bg-[var(--bg-surface)]'
+                        />
+                        <Input
+                          type='number'
+                          value={kmConc}
+                          onChange={(e) => setKmConc(e.target.value)}
+                          placeholder='并发'
+                          className='font-mono-tabular bg-[var(--bg-surface)]'
+                        />
+                      </div>
+                      <div className='flex items-center gap-2'>
+                        <Input
+                          type='number'
+                          value={kmTpm}
+                          onChange={(e) => setKmTpm(e.target.value)}
+                          placeholder='TPM（可选）'
+                          className='font-mono-tabular bg-[var(--bg-surface)]'
+                        />
+                        <Button
+                          type='button'
+                          size='sm'
+                          variant='outline'
+                          disabled={upsertKeyOverrideMutation.isPending}
+                          onClick={() => upsertKeyOverrideMutation.mutate()}
+                        >
+                          <Plus className='size-3.5' /> 添加
+                        </Button>
+                      </div>
+                    </>
+                  )}
                   {keyOverrides.map((ov) => (
                     <div
                       key={ov.id}
@@ -453,15 +464,19 @@ export function EditApiKeyDialog({
                         {ov.rpm_limit ?? '—'} / TPM {ov.tpm_limit ?? '—'} / 并发{' '}
                         {ov.max_concurrency ?? '—'}
                       </span>
-                      <Button
-                        type='button'
-                        size='icon'
-                        variant='ghost'
-                        aria-label='删除模型限流'
-                        onClick={() => deleteKeyOverrideMutation.mutate(ov.id)}
-                      >
-                        <Trash2 className='size-3 text-[var(--status-danger)]' />
-                      </Button>
+                      {!isRevoked && (
+                        <Button
+                          type='button'
+                          size='icon'
+                          variant='ghost'
+                          aria-label='删除模型限流'
+                          onClick={() =>
+                            deleteKeyOverrideMutation.mutate(ov.id)
+                          }
+                        >
+                          <Trash2 className='size-3 text-[var(--status-danger)]' />
+                        </Button>
+                      )}
                     </div>
                   ))}
                 </div>
@@ -477,6 +492,7 @@ export function EditApiKeyDialog({
                   id='ak-rpm'
                   type='number'
                   value={rpmLimit}
+                  disabled={isRevoked}
                   onChange={(event) => setRpmLimit(event.target.value)}
                   placeholder='不限'
                   className='font-mono-tabular'
@@ -490,6 +506,7 @@ export function EditApiKeyDialog({
                   id='ak-tpm'
                   type='number'
                   value={tpmLimit}
+                  disabled={isRevoked}
                   onChange={(event) => setTpmLimit(event.target.value)}
                   placeholder='不限'
                   className='font-mono-tabular'
@@ -506,6 +523,7 @@ export function EditApiKeyDialog({
                   id='ak-conc'
                   type='number'
                   value={maxConcurrency}
+                  disabled={isRevoked}
                   onChange={(event) => setMaxConcurrency(event.target.value)}
                   placeholder='不限'
                   className='font-mono-tabular'
@@ -525,6 +543,7 @@ export function EditApiKeyDialog({
                   <Input
                     id='ak-spend'
                     value={spendLimit}
+                    disabled={isRevoked}
                     onChange={(event) => setSpendLimit(event.target.value)}
                     placeholder='留空不限'
                     className='font-mono-tabular pr-14 font-semibold'
@@ -543,6 +562,7 @@ export function EditApiKeyDialog({
                 </Label>
                 <Select
                   value={spendWindow}
+                  disabled={isRevoked}
                   onValueChange={(value) =>
                     setSpendWindow(value as ApiKeySpendWindow)
                   }
@@ -571,6 +591,7 @@ export function EditApiKeyDialog({
                   id='ak-exp'
                   type='datetime-local'
                   value={expiresAt}
+                  disabled={isRevoked}
                   onChange={(event) => setExpiresAt(event.target.value)}
                   className='font-mono-tabular text-[12.5px]'
                 />
@@ -596,11 +617,13 @@ export function EditApiKeyDialog({
 
           <DialogFooter className='border-t border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)] px-6 py-3.5'>
             <Button type='button' variant='outline' onClick={onClose}>
-              取消
+              {isRevoked ? '关闭' : '取消'}
             </Button>
-            <Button type='submit' disabled={mutation.isPending}>
-              {mutation.isPending ? '保存中…' : '保存变更'}
-            </Button>
+            {!isRevoked && (
+              <Button type='submit' disabled={mutation.isPending}>
+                {mutation.isPending ? '保存中…' : '保存变更'}
+              </Button>
+            )}
           </DialogFooter>
         </form>
       </DialogContent>

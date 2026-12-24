@@ -143,6 +143,7 @@ export function registerAdminEnterpriseRoutes(app: Hono<ConsoleEnv>, deps: Conso
           o.max_concurrency,
           o.allowed_ip_cidrs,
           o.enforce_ip_allowlist_on_console,
+          o.allow_member_key_creation,
           o.rpm_limit,
           o.tpm_limit::text,
           o.is_internal,
@@ -171,6 +172,7 @@ export function registerAdminEnterpriseRoutes(app: Hono<ConsoleEnv>, deps: Conso
       ...orgRow,
       allowed_ip_cidrs: Array.isArray(orgRow.allowed_ip_cidrs) ? orgRow.allowed_ip_cidrs : [],
       enforce_ip_allowlist_on_console: Boolean(orgRow.enforce_ip_allowlist_on_console),
+      allow_member_key_creation: orgRow.allow_member_key_creation !== false,
       rpm_limit: orgRow.rpm_limit ?? null,
       tpm_limit: orgTpm,
       is_internal: Boolean(orgRow.is_internal),
@@ -227,8 +229,10 @@ export function registerAdminEnterpriseRoutes(app: Hono<ConsoleEnv>, deps: Conso
         FROM public.org_members
         WHERE organization_id = ${orgId}::uuid
       `,
-      deps.db<{ active_count: string }[]>`
-        SELECT count(*)::text AS active_count
+      deps.db<{ active_count: string; org_level_count: string }[]>`
+        SELECT
+          count(*)::text AS active_count,
+          count(*) FILTER (WHERE member_user_id IS NULL)::text AS org_level_count
         FROM public.api_keys
         WHERE organization_id = ${orgId}::uuid
           AND enabled = true
@@ -292,6 +296,7 @@ export function registerAdminEnterpriseRoutes(app: Hono<ConsoleEnv>, deps: Conso
         suspended: Number(memberCountRow?.suspended ?? "0"),
       },
       active_api_key_count: Number(apiKeyCountRow?.active_count ?? "0"),
+      org_level_api_key_count: Number(apiKeyCountRow?.org_level_count ?? "0"),
       usage_30d: {
         from: usageFromIso,
         to: usageToIso,
@@ -313,44 +318,58 @@ export function registerAdminEnterpriseRoutes(app: Hono<ConsoleEnv>, deps: Conso
     `;
     if (!org) throw new GatewayError(404, "organization_not_found", "Organization not found");
 
-    const rows = await deps.db<AdminOrgMemberRow[]>`
-      WITH key_agg AS (
-        SELECT member_user_id AS user_id, count(*) FILTER (WHERE enabled = true)::bigint AS key_count
+    const [rows, [orgLevelKeyRow]] = await Promise.all([
+      deps.db<AdminOrgMemberRow[]>`
+        WITH key_agg AS (
+          SELECT member_user_id AS user_id, count(*) FILTER (WHERE enabled = true)::bigint AS key_count
+          FROM public.api_keys
+          WHERE organization_id = ${orgId}::uuid AND member_user_id IS NOT NULL
+          GROUP BY member_user_id
+        )
+        SELECT
+          m.organization_id,
+          m.user_id,
+          m.role,
+          m.suspended,
+          u.email,
+          u.name,
+          to_char(m.created_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS created_at,
+          coalesce(ka.key_count, 0)::text AS api_key_count,
+          a.id AS allocation_id,
+          a.allocated_atoms::text AS allocated_atoms,
+          a.spent_atoms::text AS spent_atoms,
+          to_char(a.expires_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS allocation_expires_at
+        FROM public.org_members m
+        JOIN public.users u ON u.id = m.user_id
+        LEFT JOIN key_agg ka ON ka.user_id = m.user_id
+        LEFT JOIN public.enterprise_member_allocations a
+          ON a.organization_id = m.organization_id
+          AND a.user_id = m.user_id
+          AND a.revoked_at IS NULL
+        WHERE m.organization_id = ${orgId}::uuid
+        ORDER BY m.created_at ASC
+      `,
+      deps.db<{ org_level_count: string }[]>`
+        SELECT count(*)::text AS org_level_count
         FROM public.api_keys
-        WHERE organization_id = ${orgId}::uuid AND member_user_id IS NOT NULL
-        GROUP BY member_user_id
-      )
-      SELECT
-        m.organization_id,
-        m.user_id,
-        m.role,
-        m.suspended,
-        u.email,
-        u.name,
-        to_char(m.created_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS created_at,
-        coalesce(ka.key_count, 0)::text AS api_key_count,
-        a.id AS allocation_id,
-        a.allocated_atoms::text AS allocated_atoms,
-        a.spent_atoms::text AS spent_atoms,
-        to_char(a.expires_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS allocation_expires_at
-      FROM public.org_members m
-      JOIN public.users u ON u.id = m.user_id
-      LEFT JOIN key_agg ka ON ka.user_id = m.user_id
-      LEFT JOIN public.enterprise_member_allocations a
-        ON a.organization_id = m.organization_id
-        AND a.user_id = m.user_id
-        AND a.revoked_at IS NULL
-      WHERE m.organization_id = ${orgId}::uuid
-      ORDER BY m.created_at ASC
-    `;
+        WHERE organization_id = ${orgId}::uuid
+          AND member_user_id IS NULL
+          AND enabled = true
+          AND revoked_at IS NULL
+          AND (expires_at IS NULL OR expires_at > now())
+      `,
+    ]);
 
     return c.json({
+      org_level_api_key_count: Number(orgLevelKeyRow?.org_level_count ?? "0"),
       items: rows.map((row) => {
         let remaining: string | null = null;
+        let overspent: string | null = null;
         if (row.allocated_atoms !== null && row.spent_atoms !== null) {
           const alloc = BigInt(row.allocated_atoms);
           const spent = BigInt(row.spent_atoms);
           remaining = (alloc > spent ? alloc - spent : 0n).toString();
+          overspent = (spent > alloc ? spent - alloc : 0n).toString();
         }
         return {
           organization_id: row.organization_id,
@@ -365,6 +384,7 @@ export function registerAdminEnterpriseRoutes(app: Hono<ConsoleEnv>, deps: Conso
           allocated_atoms: row.allocated_atoms,
           spent_atoms: row.spent_atoms,
           remaining_atoms: remaining,
+          overspent_atoms: overspent,
           allocation_expires_at: row.allocation_expires_at,
         };
       }),

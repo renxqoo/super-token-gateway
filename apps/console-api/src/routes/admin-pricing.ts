@@ -8,6 +8,7 @@ import {
   pricingSyncPreviewInputSchema,
   simulatePricingSchema,
   type ModelPricingRates,
+  type PriceVersionLifecycleStatus,
   type PriceVersionView,
   type PricingSpecContract,
 } from "@gateway/contracts";
@@ -25,6 +26,7 @@ import {
   fetchCommunityPricingCatalog,
   type CurrentPricingCatalogModel,
 } from "@gateway/providers";
+import type { SQL } from "bun";
 import type { Hono } from "hono";
 import type { ConsoleDeps, ConsoleEnv } from "../deps.ts";
 import {
@@ -47,39 +49,102 @@ import { previewFormulaPricing } from "../pricing-formula-preview.ts";
 import { evaluateCandidateCustomerMargin, simulatePricing } from "../pricing-simulator.ts";
 import { createSessionMiddleware } from "../security.ts";
 
-const PRICE_VERSION_COLUMNS = `
-  id,
-  model_id,
-  operation,
-  side,
-  currency,
-  basis,
-  rates,
-  ceilings,
-  pricing_spec,
-  version,
-  to_char(effective_from AT TIME ZONE 'UTC', '${TS_ISO_FMT}') AS effective_from,
-  source,
-  source_digest,
-  to_char(created_at AT TIME ZONE 'UTC', '${TS_ISO_FMT}') AS created_at
-`;
-
-type RawPriceVersionRow = Omit<PriceVersionView, "rates" | "ceilings" | "pricing_spec"> & {
+export type RawPriceVersionRow = Omit<PriceVersionView, "rates" | "ceilings" | "pricing_spec"> & {
   rates: PriceVersionView["rates"] | string;
   ceilings: PriceVersionView["ceilings"] | string;
   pricing_spec: PriceVersionView["pricing_spec"] | string;
 };
 
-function mapPriceVersionRow(row: RawPriceVersionRow): PriceVersionView {
+export type RawPriceVersionDbRow = Omit<RawPriceVersionRow, "lifecycle_status">;
+
+export function mapPriceVersionRow(row: RawPriceVersionRow): PriceVersionView {
   return {
-    ...row,
+    id: row.id,
+    model_id: row.model_id,
+    operation: row.operation,
+    side: row.side,
+    currency: row.currency,
+    basis: row.basis,
     rates: parseJsonField(row.rates, {}),
     ceilings: parseJsonField(row.ceilings, {}),
     pricing_spec: parseJsonField(row.pricing_spec, {}),
+    version: row.version,
+    effective_from: row.effective_from,
+    effective_to: row.effective_to ?? null,
+    cancelled_at: row.cancelled_at ?? null,
+    lifecycle_status: row.lifecycle_status,
+    source: row.source,
+    source_digest: row.source_digest,
+    created_at: row.created_at,
   };
 }
 
-function buildKernelRateCard(input: {
+export async function resolvePriceVersionLifecycleStatus(
+  sql: SQL,
+  row: {
+    readonly id: string;
+    readonly model_id: string | null;
+    readonly operation: string;
+    readonly side: string;
+    readonly currency: string;
+    readonly effective_from: string;
+    readonly effective_to: string | null;
+    readonly cancelled_at: string | null;
+  },
+): Promise<PriceVersionLifecycleStatus> {
+  if (row.cancelled_at !== null) return "CANCELLED";
+  const [statusRow] = await sql<{ lifecycle_status: PriceVersionLifecycleStatus }[]>`
+    WITH clock AS (
+      SELECT now() AS ref_time
+    ),
+    dedicated_ids AS (
+      SELECT rate_card_price_version_id AS id
+      FROM public.pricing_modifiers
+      WHERE rate_card_price_version_id IS NOT NULL
+      UNION
+      SELECT price_version_id AS id
+      FROM public.org_pricing_overrides
+      WHERE price_version_id IS NOT NULL
+    ),
+    winner AS (
+      SELECT pv.id
+      FROM public.price_versions pv
+      CROSS JOIN clock
+      WHERE pv.cancelled_at IS NULL
+        AND pv.effective_from <= clock.ref_time
+        AND ((pv.model_id IS NULL AND ${row.model_id}::uuid IS NULL) OR pv.model_id = ${row.model_id}::uuid)
+        AND pv.operation = ${row.operation}
+        AND pv.side = ${row.side}
+        AND pv.currency = ${row.currency}
+        AND pv.id NOT IN (SELECT id FROM dedicated_ids)
+      ORDER BY pv.effective_from DESC, pv.version DESC, pv.id DESC
+      LIMIT 1
+    )
+    SELECT
+      CASE
+        WHEN pv.cancelled_at IS NOT NULL THEN 'CANCELLED'
+        WHEN pv.effective_from > clock.ref_time THEN 'SCHEDULED'
+        WHEN EXISTS (SELECT 1 FROM dedicated_ids d WHERE d.id = pv.id) THEN
+          CASE
+            WHEN pv.effective_to IS NOT NULL AND pv.effective_to <= clock.ref_time THEN 'RETIRED'
+            ELSE 'ACTIVE'
+          END
+        WHEN NOT EXISTS (SELECT 1 FROM winner w WHERE w.id = pv.id) THEN 'SUPERSEDED'
+        WHEN pv.effective_to IS NOT NULL AND pv.effective_to <= clock.ref_time THEN 'RETIRED'
+        ELSE 'ACTIVE'
+      END AS lifecycle_status
+    FROM public.price_versions pv
+    CROSS JOIN clock
+    WHERE pv.id = ${row.id}::uuid
+  `;
+  if (statusRow?.lifecycle_status) return statusRow.lifecycle_status;
+  const nowMs = Date.now();
+  if (Date.parse(row.effective_from) > nowMs) return "SCHEDULED";
+  if (row.effective_to !== null && Date.parse(row.effective_to) <= nowMs) return "RETIRED";
+  return "ACTIVE";
+}
+
+export function buildKernelRateCard(input: {
   readonly id: string;
   readonly side: "CUSTOMER" | "SUPPLIER";
   readonly currency: string;
@@ -125,67 +190,134 @@ export function registerAdminPricingRoutes(app: Hono<ConsoleEnv>, deps: ConsoleD
       query.include_override_cards !== undefined
         ? !query.include_override_cards
         : query.latest_only;
-    const overrideExclusionClause = excludeOverrideCards
-      ? `AND id NOT IN (
-           SELECT rate_card_price_version_id
-           FROM public.pricing_modifiers
-           WHERE rate_card_price_version_id IS NOT NULL
-           UNION
-           SELECT price_version_id
-           FROM public.org_pricing_overrides
-           WHERE price_version_id IS NOT NULL
-         )`
+    const latestFilterClause = query.latest_only
+      ? query.include_scheduled
+        ? `AND lifecycle_status IN ('ACTIVE', 'SCHEDULED')`
+        : `AND lifecycle_status = 'ACTIVE'`
       : "";
+    const overrideFilterClause = excludeOverrideCards ? `AND NOT is_dedicated` : "";
+    const orderByClause = query.latest_only
+      ? `ORDER BY model_id NULLS FIRST, operation ASC, side ASC, currency ASC,
+           CASE lifecycle_status WHEN 'ACTIVE' THEN 0 WHEN 'SCHEDULED' THEN 1 ELSE 2 END ASC,
+           raw_effective_from ASC, version DESC`
+      : `ORDER BY model_id NULLS FIRST, operation ASC, side ASC, currency ASC,
+           version DESC, raw_effective_from DESC`;
 
-    const params: unknown[] = [
-      query.model_id ?? null,
-      query.operation ?? null,
-      query.side ?? null,
-      query.currency ?? null,
-      query.limit,
-    ];
-    const rows = query.latest_only
-      ? await deps.db.unsafe<RawPriceVersionRow[]>(
-          `SELECT * FROM (
-             SELECT DISTINCT ON (model_id, operation, side, currency)
-               ${PRICE_VERSION_COLUMNS}
-             FROM public.price_versions
-             WHERE effective_from <= now()
-               AND ($1::uuid IS NULL OR model_id = $1::uuid)
-               AND ($2::text IS NULL OR operation = $2)
-               AND ($3::text IS NULL OR side = $3)
-               AND ($4::text IS NULL OR currency = $4)
-               ${overrideExclusionClause}
-             ORDER BY model_id NULLS FIRST, operation, side, currency, effective_from DESC, version DESC, id DESC
-           ) latest
-           ORDER BY model_id NULLS FIRST, operation ASC, side ASC, currency ASC
-           LIMIT $5`,
-          params,
-        )
-      : await deps.db.unsafe<RawPriceVersionRow[]>(
-          `SELECT ${PRICE_VERSION_COLUMNS}
-           FROM public.price_versions
-           WHERE ($1::uuid IS NULL OR model_id = $1::uuid)
-             AND ($2::text IS NULL OR operation = $2)
-             AND ($3::text IS NULL OR side = $3)
-             AND ($4::text IS NULL OR currency = $4)
-             ${overrideExclusionClause}
-           ORDER BY model_id NULLS FIRST, operation ASC, side ASC, currency ASC, version DESC, effective_from DESC
-           LIMIT $5`,
-          params,
-        );
+    const rows = await deps.db.unsafe<RawPriceVersionRow[]>(
+      `WITH clock AS (
+         SELECT now() AS ref_time
+       ),
+       dedicated_ids AS (
+         SELECT rate_card_price_version_id AS id
+         FROM public.pricing_modifiers
+         WHERE rate_card_price_version_id IS NOT NULL
+         UNION
+         SELECT price_version_id AS id
+         FROM public.org_pricing_overrides
+         WHERE price_version_id IS NOT NULL
+       ),
+       scope_winners AS (
+         SELECT DISTINCT ON (pv.model_id, pv.operation, pv.side, pv.currency)
+           pv.id
+         FROM public.price_versions pv
+         CROSS JOIN clock
+         WHERE pv.cancelled_at IS NULL
+           AND pv.effective_from <= clock.ref_time
+           AND pv.id NOT IN (SELECT id FROM dedicated_ids)
+         ORDER BY pv.model_id NULLS FIRST, pv.operation, pv.side, pv.currency, pv.effective_from DESC, pv.version DESC, pv.id DESC
+       ),
+       annotated AS (
+         SELECT
+           pv.id,
+           pv.model_id,
+           pv.operation,
+           pv.side,
+           pv.currency,
+           pv.basis,
+           pv.rates,
+           pv.ceilings,
+           pv.pricing_spec,
+           pv.version,
+           to_char(pv.effective_from AT TIME ZONE 'UTC', '${TS_ISO_FMT}') AS effective_from,
+           to_char(pv.effective_to AT TIME ZONE 'UTC', '${TS_ISO_FMT}') AS effective_to,
+           to_char(pv.cancelled_at AT TIME ZONE 'UTC', '${TS_ISO_FMT}') AS cancelled_at,
+           CASE
+             WHEN pv.cancelled_at IS NOT NULL THEN 'CANCELLED'
+             WHEN pv.effective_from > clock.ref_time THEN 'SCHEDULED'
+             WHEN d.id IS NOT NULL THEN
+               CASE
+                 WHEN pv.effective_to IS NOT NULL AND pv.effective_to <= clock.ref_time THEN 'RETIRED'
+                 ELSE 'ACTIVE'
+               END
+             WHEN w.id IS NULL THEN 'SUPERSEDED'
+             WHEN pv.effective_to IS NOT NULL AND pv.effective_to <= clock.ref_time THEN 'RETIRED'
+             ELSE 'ACTIVE'
+           END AS lifecycle_status,
+           pv.source,
+           pv.source_digest,
+           to_char(pv.created_at AT TIME ZONE 'UTC', '${TS_ISO_FMT}') AS created_at,
+           pv.effective_from AS raw_effective_from,
+           (d.id IS NOT NULL) AS is_dedicated
+         FROM public.price_versions pv
+         CROSS JOIN clock
+         LEFT JOIN dedicated_ids d ON d.id = pv.id
+         LEFT JOIN scope_winners w ON w.id = pv.id
+       )
+       SELECT
+         id,
+         model_id,
+         operation,
+         side,
+         currency,
+         basis,
+         rates,
+         ceilings,
+         pricing_spec,
+         version,
+         effective_from,
+         effective_to,
+         cancelled_at,
+         lifecycle_status,
+         source,
+         source_digest,
+         created_at
+       FROM annotated
+       WHERE ($1::uuid IS NULL OR model_id = $1::uuid)
+         AND ($2::text IS NULL OR operation = $2)
+         AND ($3::text IS NULL OR side = $3)
+         AND ($4::text IS NULL OR currency = $4)
+         AND ($5::text IS NULL OR lifecycle_status = $5)
+         ${overrideFilterClause}
+         ${latestFilterClause}
+       ${orderByClause}
+       LIMIT $6`,
+      [
+        query.model_id ?? null,
+        query.operation ?? null,
+        query.side ?? null,
+        query.currency ?? null,
+        query.lifecycle_status ?? null,
+        query.limit,
+      ],
+    );
     return c.json({ items: rows.map(mapPriceVersionRow) });
   });
 
   app.post("/admin/v1/pricing/versions", requireAdmin, async (c) => {
     const auth = c.get("auth")!;
     const input = await parseJsonBody(c, createPriceVersionInputSchema);
-    const effectiveFrom = input.effective_from ?? new Date().toISOString();
     const allowNegativeMargin =
       input.allow_negative_margin === true || input.confirm_negative_margin === true;
     const ip = getClientIp(c);
 
     const outcome = await deps.db.begin("isolation level read committed", async (tx) => {
+      let effectiveFrom = input.effective_from;
+      if (!effectiveFrom) {
+        const [clockRow] = await tx<{ now_iso: string }[]>`
+          SELECT to_char(date_trunc('milliseconds', now()) AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS now_iso
+        `;
+        effectiveFrom = clockRow?.now_iso ?? new Date().toISOString();
+      }
       const decimalsMap = await loadCurrencyDecimalsMap(tx);
       if (!Object.hasOwn(decimalsMap, input.currency)) {
         throw new GatewayError(404, "currency_not_found", `Currency not found: ${input.currency}`);
@@ -321,7 +453,7 @@ export function registerAdminPricingRoutes(app: Hono<ConsoleEnv>, deps: ConsoleD
         effectiveFrom,
       });
 
-      const [row] = await tx<RawPriceVersionRow[]>`
+      const [row] = await tx<RawPriceVersionDbRow[]>`
         INSERT INTO public.price_versions (
           id, model_id, operation, side, currency, basis,
           rates, ceilings, pricing_spec, version, effective_from, source, source_digest
@@ -353,10 +485,14 @@ export function registerAdminPricingRoutes(app: Hono<ConsoleEnv>, deps: ConsoleD
           pricing_spec,
           version,
           to_char(effective_from AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS effective_from,
+          to_char(effective_to AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS effective_to,
+          to_char(cancelled_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS cancelled_at,
           source,
           source_digest,
           to_char(created_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS created_at
       `;
+
+      const lifecycleStatus = await resolvePriceVersionLifecycleStatus(tx, row!);
 
       await writeAuditLog(tx, {
         actorUserId: auth.user.id,
@@ -375,7 +511,10 @@ export function registerAdminPricingRoutes(app: Hono<ConsoleEnv>, deps: ConsoleD
         ip,
       });
 
-      return { ok: true as const, priceVersion: mapPriceVersionRow(row!) };
+      return {
+        ok: true as const,
+        priceVersion: mapPriceVersionRow({ ...row!, lifecycle_status: lifecycleStatus }),
+      };
     });
 
     if (!outcome.ok) {
@@ -429,22 +568,28 @@ export function registerAdminPricingRoutes(app: Hono<ConsoleEnv>, deps: ConsoleD
         FROM public.models m
         LEFT JOIN LATERAL (
           SELECT rates, pricing_spec
-          FROM public.price_versions pv
-          WHERE pv.model_id = m.id
-            AND pv.operation = '*'
-            AND pv.side = 'SUPPLIER'
-            AND pv.currency = 'USD'
-            AND pv.id NOT IN (
-              SELECT rate_card_price_version_id
-              FROM public.pricing_modifiers
-              WHERE rate_card_price_version_id IS NOT NULL
-              UNION
-              SELECT price_version_id
-              FROM public.org_pricing_overrides
-              WHERE price_version_id IS NOT NULL
-            )
-          ORDER BY pv.effective_from DESC, pv.version DESC, pv.id DESC
-          LIMIT 1
+          FROM (
+            SELECT rates, pricing_spec, effective_to
+            FROM public.price_versions pv
+            WHERE pv.model_id = m.id
+              AND pv.operation = '*'
+              AND pv.side = 'SUPPLIER'
+              AND pv.currency = 'USD'
+              AND pv.cancelled_at IS NULL
+              AND pv.effective_from <= now()
+              AND pv.id NOT IN (
+                SELECT rate_card_price_version_id
+                FROM public.pricing_modifiers
+                WHERE rate_card_price_version_id IS NOT NULL
+                UNION
+                SELECT price_version_id
+                FROM public.org_pricing_overrides
+                WHERE price_version_id IS NOT NULL
+              )
+            ORDER BY pv.effective_from DESC, pv.version DESC, pv.id DESC
+            LIMIT 1
+          ) latest
+          WHERE latest.effective_to IS NULL OR latest.effective_to > now()
         ) p ON true
       `,
     ]);
@@ -469,10 +614,16 @@ export function registerAdminPricingRoutes(app: Hono<ConsoleEnv>, deps: ConsoleD
   app.post("/admin/v1/pricing/sync/apply", requireAdmin, async (c) => {
     const auth = c.get("auth")!;
     const input = await parseJsonBody(c, pricingSyncApplyInputSchema);
-    const effectiveFrom = input.effective_from ?? new Date().toISOString();
     const ip = getClientIp(c);
 
     const synced = await deps.db.begin("isolation level read committed", async (tx) => {
+      let effectiveFrom = input.effective_from;
+      if (!effectiveFrom) {
+        const [clockRow] = await tx<{ now_iso: string }[]>`
+          SELECT to_char(date_trunc('milliseconds', now()) AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS now_iso
+        `;
+        effectiveFrom = clockRow?.now_iso ?? new Date().toISOString();
+      }
       const decimalsMap = await loadCurrencyDecimalsMap(tx);
       const modelIds = [...new Set(input.entries.map((entry) => entry.model_id))].sort();
       const lockedModels = await tx<{ id: string }[]>`
@@ -526,7 +677,7 @@ export function registerAdminPricingRoutes(app: Hono<ConsoleEnv>, deps: ConsoleD
             version: nextVersion,
             effectiveFrom,
           });
-          const [row] = await tx<RawPriceVersionRow[]>`
+          const [row] = await tx<RawPriceVersionDbRow[]>`
             INSERT INTO public.price_versions (
               id, model_id, operation, side, currency, basis,
               rates, ceilings, pricing_spec, version, effective_from, source, source_digest
@@ -558,11 +709,14 @@ export function registerAdminPricingRoutes(app: Hono<ConsoleEnv>, deps: ConsoleD
               pricing_spec,
               version,
               to_char(effective_from AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS effective_from,
+              to_char(effective_to AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS effective_to,
+              to_char(cancelled_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS cancelled_at,
               source,
               source_digest,
               to_char(created_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS created_at
           `;
-          const mapped = mapPriceVersionRow(row!);
+          const lifecycleStatus = await resolvePriceVersionLifecycleStatus(tx, row!);
+          const mapped = mapPriceVersionRow({ ...row!, lifecycle_status: lifecycleStatus });
           allCreated.push(mapped);
           if (side === "CUSTOMER" && currency === "USD") {
             primaryEntries.push(mapped);

@@ -178,6 +178,7 @@ export function ModelDetailPage({ modelName }: { modelName: string }) {
                   pricing={model.pricing}
                   orgCurrency={workspace.currency}
                   currencies={currencies}
+                  isPersonal={workspace.isPersonal}
                 />
 
                 <ModelCostEstimate

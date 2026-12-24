@@ -197,9 +197,12 @@ export function ModelsPage() {
                           <CardTitle className='truncate text-base'>
                             {model.display_name || model.public_id}
                           </CardTitle>
-                          <CardDescription className='truncate font-mono text-xs'>
-                            {model.public_id}
-                          </CardDescription>
+                          {model.display_name &&
+                            model.display_name !== model.public_id && (
+                              <CardDescription className='truncate font-mono text-xs'>
+                                {model.public_id}
+                              </CardDescription>
+                            )}
                         </div>
                         <Badge variant='outline' className='shrink-0'>
                           {model.provider_family}

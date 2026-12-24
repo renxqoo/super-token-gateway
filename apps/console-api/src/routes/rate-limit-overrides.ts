@@ -184,7 +184,7 @@ export function registerAdminRiskControlRoutes(app: Hono<ConsoleEnv>, deps: Cons
               id, name, slug, kind, settlement_currency, customer_group_id,
               referral_code, referred_by_org_id,
               min_balance_atoms::text, max_concurrency,
-              allowed_ip_cidrs, enforce_ip_allowlist_on_console,
+              allowed_ip_cidrs, enforce_ip_allowlist_on_console, allow_member_key_creation,
               rpm_limit, tpm_limit::text, disabled,
               to_char(created_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS created_at
           `
@@ -196,7 +196,7 @@ export function registerAdminRiskControlRoutes(app: Hono<ConsoleEnv>, deps: Cons
               id, name, slug, kind, settlement_currency, customer_group_id,
               referral_code, referred_by_org_id,
               min_balance_atoms::text, max_concurrency,
-              allowed_ip_cidrs, enforce_ip_allowlist_on_console,
+              allowed_ip_cidrs, enforce_ip_allowlist_on_console, allow_member_key_creation,
               rpm_limit, tpm_limit::text, disabled,
               to_char(created_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS created_at
           `;

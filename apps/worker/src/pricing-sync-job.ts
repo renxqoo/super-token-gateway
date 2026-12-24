@@ -1,6 +1,7 @@
 import type { Dimension } from "@gateway/ai/values";
 import type { ModelPricingRates } from "@gateway/contracts";
 import {
+  parseJsonField,
   perMillionRateToAtomRational,
   perUnitRateToAtomRational,
   reduceRational,
@@ -41,18 +42,6 @@ type ExistingModelPriceRow = {
   pricing_spec: PricingSpec | string | null;
 };
 
-function parseJson<T>(raw: T | string | null | undefined): T | null {
-  if (raw === null || raw === undefined) return null;
-  if (typeof raw === "string") {
-    try {
-      return JSON.parse(raw) as T;
-    } catch {
-      return null;
-    }
-  }
-  return raw;
-}
-
 function atomRationalToUsdPerMillionString(rate: Rational | undefined): string | undefined {
   if (!rate) return undefined;
   const reduced = reduceRational(BigInt(rate.numerator), BigInt(rate.denominator) * 1_000n);
@@ -65,8 +54,8 @@ function extractCurrentSupplierRatesUsd(
   rawRates: Partial<Record<Dimension, Rational>> | string | null,
   rawSpec: PricingSpec | string | null,
 ): ModelPricingRates | null {
-  const rates = parseJson<Partial<Record<Dimension, Rational>>>(rawRates);
-  const spec = parseJson<PricingSpec>(rawSpec);
+  const rates = parseJsonField<Partial<Record<Dimension, Rational>> | null>(rawRates, null);
+  const spec = parseJsonField<PricingSpec | null>(rawSpec, null);
   if (!rates && !spec) return null;
   const out: {
     input?: string;
@@ -163,14 +152,28 @@ export async function runPricingSyncJob(
     FROM public.models m
     LEFT JOIN LATERAL (
       SELECT rates, pricing_spec
-      FROM public.price_versions pv
-      WHERE pv.model_id = m.id
-        AND pv.operation = '*'
-        AND pv.side = 'SUPPLIER'
-        AND pv.currency = 'USD'
-        AND pv.effective_from <= now()
-      ORDER BY pv.effective_from DESC, pv.version DESC
-      LIMIT 1
+      FROM (
+        SELECT rates, pricing_spec, effective_to
+        FROM public.price_versions pv
+        WHERE pv.model_id = m.id
+          AND pv.operation = '*'
+          AND pv.side = 'SUPPLIER'
+          AND pv.currency = 'USD'
+          AND pv.cancelled_at IS NULL
+          AND pv.effective_from <= now()
+          AND pv.id NOT IN (
+            SELECT rate_card_price_version_id
+            FROM public.pricing_modifiers
+            WHERE rate_card_price_version_id IS NOT NULL
+            UNION
+            SELECT price_version_id
+            FROM public.org_pricing_overrides
+            WHERE price_version_id IS NOT NULL
+          )
+        ORDER BY pv.effective_from DESC, pv.version DESC, pv.id DESC
+        LIMIT 1
+      ) latest
+      WHERE latest.effective_to IS NULL OR latest.effective_to > now()
     ) p ON true
     WHERE m.enabled = true
     ORDER BY m.public_id ASC

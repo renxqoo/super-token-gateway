@@ -20,15 +20,15 @@ import { safeFetch, secureEqual, sha256 } from "@gateway/runtime";
 import { RedisClient, type SQL } from "bun";
 import type { Hono } from "hono";
 import type { GitHubOAuthConfig, GoogleOAuthConfig } from "./config.ts";
+import type { ConsoleDeps, ConsoleEnv } from "./deps.ts";
+import { getClientIp, handleConsoleError, parseQuery } from "./http.ts";
 import {
   createOrgWithWalletInTx,
+  defaultPersonalOrgName,
   maybeApplySignupBonus,
   readDefaultSettlementCurrency,
   resolveReferralOrgId,
-  type ConsoleDeps,
-  type ConsoleEnv,
-} from "./deps.ts";
-import { getClientIp, handleConsoleError, parseQuery } from "./http.ts";
+} from "./org-provisioning.ts";
 import {
   appendSetCookie,
   clearHostOnlyCookie,
@@ -578,7 +578,7 @@ async function resolveOAuthAccountTx(
         const currency = await readDefaultSettlementCurrency(tx);
         const org = await createOrgWithWalletInTx(tx, {
           ownerUserId: byEmail.id,
-          name: `${profile.name}'s Workspace`,
+          name: defaultPersonalOrgName(profile.name),
           kind: "PERSONAL",
           settlementCurrency: currency,
           referredByOrgId: validRefOrgId,
@@ -611,7 +611,7 @@ async function resolveOAuthAccountTx(
   const referredByOrgId = await resolveReferralOrgId(tx, referralCode ?? undefined);
   const org = await createOrgWithWalletInTx(tx, {
     ownerUserId: userId,
-    name: `${profile.name}'s Workspace`,
+    name: defaultPersonalOrgName(profile.name),
     kind: "PERSONAL",
     settlementCurrency: currency,
     referredByOrgId,

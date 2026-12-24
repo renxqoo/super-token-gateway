@@ -68,6 +68,9 @@ export function OrgRiskControlPanel({ org }: { org: AdminOrg }) {
   const [enforceConsole, setEnforceConsole] = useState(
     Boolean(org.enforce_ip_allowlist_on_console)
   )
+  const [allowMemberKeyCreation, setAllowMemberKeyCreation] = useState(
+    org.allow_member_key_creation !== false
+  )
   const [unlockOpen, setUnlockOpen] = useState(false)
   const [unlockClearCidrs, setUnlockClearCidrs] = useState(false)
   const [unlockReason, setUnlockReason] = useState('')
@@ -128,6 +131,9 @@ export function OrgRiskControlPanel({ org }: { org: AdminOrg }) {
         tpm_limit: nextTpm,
         allowed_ip_cidrs: cidrs,
         enforce_ip_allowlist_on_console: enforceConsole,
+        ...(org.kind === 'TEAM'
+          ? { allow_member_key_creation: allowMemberKeyCreation }
+          : {}),
       })
     },
     onSuccess: () => {
@@ -303,6 +309,25 @@ export function OrgRiskControlPanel({ org }: { org: AdminOrg }) {
             onCheckedChange={setEnforceConsole}
           />
         </div>
+
+        {org.kind === 'TEAM' && (
+          <div className='token-well flex items-center justify-between gap-3 px-4 py-3'>
+            <div className='space-y-0.5'>
+              <Label htmlFor='org-allow-member-key-creation'>
+                允许普通成员自主创建 API Key
+              </Label>
+              <p className='text-[12px] text-[var(--text-muted)]'>
+                关闭后仅组织 OWNER 与 ADMIN 可创建新 API
+                Key，普通成员无法自主签发密钥。
+              </p>
+            </div>
+            <Switch
+              id='org-allow-member-key-creation'
+              checked={allowMemberKeyCreation}
+              onCheckedChange={setAllowMemberKeyCreation}
+            />
+          </div>
+        )}
 
         <div className='flex flex-wrap items-center justify-between gap-2 pt-1'>
           <Button

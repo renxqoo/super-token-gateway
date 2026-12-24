@@ -12,6 +12,7 @@ export type MemberAllocationSummary = {
   allocated_atoms: string
   spent_atoms: string
   remaining_atoms: string
+  overspent_atoms?: string
   expires_at: string | null
 }
 
@@ -22,7 +23,7 @@ export type Organization = {
   kind: OrgKind
   settlement_currency: SettlementCurrency
   customer_group_id?: string | null
-  referral_code: string
+  referral_code: string | null
   referred_by_org_id: string | null
   referred_by_org_name?: string | null
   referred_by_org_slug?: string | null
@@ -30,6 +31,7 @@ export type Organization = {
   max_concurrency: number
   allowed_ip_cidrs?: string[]
   enforce_ip_allowlist_on_console?: boolean
+  allow_member_key_creation?: boolean
   rpm_limit?: number | null
   tpm_limit?: number | null
   effective_rpm_limit?: number | null
@@ -110,9 +112,36 @@ export type OrgInvitation = {
   created_at: string
 }
 
+export type InvitationMailDelivery = 'queued' | 'smtp_not_configured'
+
+export type CreateInvitationResponse = {
+  invitation: OrgInvitation
+  token: string
+  invite_url?: string
+  mail_delivery?: InvitationMailDelivery
+  mail_sent?: boolean
+}
+
 export type BatchOrgInvitationsResponse = {
-  created: { invitation: OrgInvitation; token: string }[]
+  created: { invitation: OrgInvitation; token: string; invite_url?: string }[]
   skipped: { email: string; reason: string }[]
+  mail_delivery?: InvitationMailDelivery
+}
+
+export type PendingOrgInvitation = OrgInvitation & {
+  organization_name: string
+  organization_slug: string
+  invited_by_email: string | null
+  invited_by_name: string | null
+}
+
+export type InvitationPreview = {
+  organization_name: string
+  organization_slug: string
+  role: OrgMemberRole
+  email_masked: string
+  expires_at: string
+  status: 'pending' | 'accepted' | 'expired'
 }
 
 export type OrgDetailResponse = {
@@ -120,6 +149,8 @@ export type OrgDetailResponse = {
   role: OrgMemberRole
   request_ip?: string | null
   currency_locked?: boolean
+  ip_allowlist_enabled?: boolean
+  current_ip_allowed?: boolean
 }
 
 export type CreateOrganizationInput = {
@@ -147,6 +178,7 @@ export const orgsApi = {
       settlement_currency?: SettlementCurrency
       allowed_ip_cidrs?: string[]
       enforce_ip_allowlist_on_console?: boolean
+      allow_member_key_creation?: boolean
     }
   ) =>
     http.patch<{ organization: Organization; request_ip?: string | null }>(
@@ -187,7 +219,7 @@ export const orgsApi = {
     orgId: string,
     body: { email: string; role: OrgMemberRole }
   ) =>
-    http.post<{ invitation: OrgInvitation; token: string }>(
+    http.post<CreateInvitationResponse>(
       `/orgs/${segment(orgId)}/invitations`,
       body
     ),
@@ -204,14 +236,24 @@ export const orgsApi = {
       `/orgs/${segment(orgId)}/invitations/${segment(invitationId)}`
     ),
   resendInvitation: (orgId: string, invitationId: string) =>
-    http.post<{ invitation: OrgInvitation; token: string }>(
+    http.post<CreateInvitationResponse>(
       `/orgs/${segment(orgId)}/invitations/${segment(invitationId)}/resend`,
       {}
     ),
+  getPendingInvitations: () =>
+    http.get<{ items: PendingOrgInvitation[] }>('/invitations/pending'),
+  previewInvitation: (token: string) =>
+    http.get<InvitationPreview>('/invitations/preview', { token }),
   acceptInvitation: (token: string) =>
     http.post<{
       accepted: boolean
       organization_id: string
       role: OrgMemberRole
     }>('/invitations/accept', { token }),
+  acceptInvitationById: (invitationId: string) =>
+    http.post<{
+      accepted: boolean
+      organization_id: string
+      role: OrgMemberRole
+    }>(`/invitations/${segment(invitationId)}/accept`, {}),
 }

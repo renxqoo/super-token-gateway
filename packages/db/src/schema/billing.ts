@@ -119,6 +119,11 @@ export const walletTransactions = pgTable(
     subscriptionId: uuid("subscription_id"),
     referenceType: text("reference_type"),
     referenceId: text("reference_id"),
+    batchCount: integer("batch_count").notNull().default(1),
+    batchRequestIds: text("batch_request_ids")
+      .array()
+      .notNull()
+      .default(sql`'{}'::text[]`),
     balanceVersion: bigint("balance_version", { mode: "bigint" }).notNull(),
     createdAt: pgTimestamptz("created_at")
       .notNull()
@@ -148,6 +153,7 @@ export const walletTransactions = pgTable(
     ),
     check("wallet_transactions_currency_check", sql`${t.currency} ~ '^[A-Z][A-Z0-9_]{1,15}$'`),
     check("wallet_transactions_balance_version_check", sql`${t.balanceVersion} >= 0`),
+    check("wallet_transactions_batch_count_check", sql`${t.batchCount} >= 1`),
   ],
 );
 

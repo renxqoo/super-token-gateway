@@ -76,6 +76,8 @@ export class StreamTranslator {
     return this.terminal && !this.streamFailed;
   }
   holdTerminal = false;
+  private passthroughCreated: number | undefined;
+  private passthroughSequence = 0;
   private readonly nativeChatUsageTail: ReturnType<typeof createNativeChatUsageTail> | undefined;
   constructor(
     readonly source: Protocol,
@@ -90,6 +92,7 @@ export class StreamTranslator {
       responsesToolBindings?: ResponsesToolBindings | undefined;
       thinkingDisplay?: ThinkingDisplay | undefined;
       includeChatUsage?: boolean;
+      estimatedInputTokens?: number | undefined;
     } = {},
   ) {
     const maxAggregate = options.maxAggregate ?? 1_048_576;
@@ -105,6 +108,7 @@ export class StreamTranslator {
           options.eagerInputTools,
           options.includeChatUsage === true,
           options.responsesToolBindings,
+          options.estimatedInputTokens,
         )
       : undefined;
     this.decoder = streamDecoders[source]({
@@ -122,6 +126,7 @@ export class StreamTranslator {
         model,
         kind === "openai",
         options.cachePartition,
+        () => (this.passthroughCreated ??= Math.floor(Date.now() / 1000)),
       );
   }
 
@@ -221,8 +226,11 @@ export class StreamTranslator {
         aliasedCacheWrites,
         aliasedUsage,
       });
+      const encodedTrailer = this.converter
+        ? undefined
+        : encodeSameProtocolEvent(this.source, this.model, false, event, body);
       return {
-        chunks: this.converter ? [] : [encodeSSE(body)],
+        chunks: encodedTrailer ? [encodedTrailer] : [],
         terminal: true,
         ...metering,
       };
@@ -307,6 +315,16 @@ export class StreamTranslator {
         decoded.closedBlock,
       );
     } else {
+      if (this.source === "chat") {
+        if (
+          this.passthroughCreated === undefined &&
+          typeof body.created === "number" &&
+          Number.isFinite(body.created)
+        ) {
+          this.passthroughCreated = body.created;
+        }
+        this.passthroughCreated ??= Math.floor(Date.now() / 1000);
+      }
       if (this.nativeChatUsageTail?.observe(event, body, metering?.finalOutputUsageFrame === true))
         return { chunks, terminal: decoded.terminal, ...metering };
       const encoded = encodeSameProtocolEvent(
@@ -318,6 +336,23 @@ export class StreamTranslator {
         this.kind === "openai" && (metering?.inlineChatUsageFrame || decoded.terminal)
           ? this.metering.usage
           : undefined,
+        {
+          chatCreated: this.passthroughCreated,
+          assignSequenceNumber:
+            this.source === "responses"
+              ? (current) => {
+                  if (
+                    typeof current === "number" &&
+                    Number.isSafeInteger(current) &&
+                    current >= this.passthroughSequence
+                  ) {
+                    this.passthroughSequence = current + 1;
+                    return undefined;
+                  }
+                  return this.passthroughSequence++;
+                }
+              : undefined,
+        },
       );
       if (encoded) chunks.push(encoded);
     }

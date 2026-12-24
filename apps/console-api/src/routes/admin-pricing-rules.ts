@@ -122,13 +122,24 @@ async function loadReferencedRateCard(
   sql: SQL,
   priceVersionId: string,
 ): Promise<ReferencedRateCard> {
-  const [pvRow] = await sql<PriceVersionDbRow[]>`
-    SELECT id, model_id, operation, side, currency, basis, rates, ceilings, pricing_spec, version, source_digest
+  const [pvRow] = await sql<
+    (PriceVersionDbRow & { cancelled_at: string | null; is_expired: boolean })[]
+  >`
+    SELECT id, model_id, operation, side, currency, basis, rates, ceilings, pricing_spec, version, source_digest,
+      cancelled_at::text,
+      (effective_to IS NOT NULL AND effective_to <= now()) AS is_expired
     FROM public.price_versions
     WHERE id = ${priceVersionId}::uuid
   `;
   if (!pvRow) {
     throw new GatewayError(404, "price_version_not_found", "Referenced price version not found");
+  }
+  if (pvRow.cancelled_at !== null || pvRow.is_expired) {
+    throw new GatewayError(
+      409,
+      "price_version_inactive",
+      "Referenced price version is cancelled or retired",
+    );
   }
   const modelsById = new Map<string, PricingModelRef>();
   if (pvRow.model_id) {

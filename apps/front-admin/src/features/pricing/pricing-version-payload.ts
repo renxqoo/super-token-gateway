@@ -92,6 +92,37 @@ export function defaultMediaDimensionForOperation(
   return 'audio_seconds'
 }
 
+export function detectInitialMediaDimension(
+  initialVersion: PriceVersionView | null | undefined,
+  fallbackOp: PricingOperation
+): Dimension {
+  if (initialVersion) {
+    for (const dim of Object.keys(initialVersion.rates) as Dimension[]) {
+      if (
+        dim === 'video_seconds' ||
+        dim === 'video_ms' ||
+        dim === 'audio_seconds' ||
+        dim === 'audio_ms' ||
+        dim === 'music_ms' ||
+        dim === 'characters'
+      ) {
+        return dim
+      }
+    }
+  }
+  return defaultMediaDimensionForOperation(fallbackOp)
+}
+
+export function detectInitialImageBillingMode(
+  initialVersion: PriceVersionView | null | undefined
+): 'per_image' | 'image_tokens' {
+  return initialVersion &&
+    (initialVersion.rates.image_output_tokens ||
+      initialVersion.rates.image_input_tokens)
+    ? 'image_tokens'
+    : 'per_image'
+}
+
 export function createInitialTextFields(
   initialVersion: PriceVersionView | null | undefined,
   initCurrency: string,

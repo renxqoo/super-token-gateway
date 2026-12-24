@@ -1,5 +1,5 @@
 import { checkDbReadiness } from "@gateway/db";
-import { clientAddress } from "@gateway/runtime";
+import { applyApiSecurityHeaders, clientAddress, inCidrs } from "@gateway/runtime";
 import { Hono, type MiddlewareHandler } from "hono";
 import {
   createConsoleDeps,
@@ -7,7 +7,7 @@ import {
   type ConsoleEnv,
   type CreateConsoleDepsOptions,
 } from "./deps.ts";
-import { handleConsoleError } from "./http.ts";
+import { errorJson, handleConsoleError } from "./http.ts";
 import { registerAdminAnalyticsRoutes } from "./routes/admin-analytics.ts";
 import { registerAdminApiKeyRoutes } from "./routes/admin-api-keys.ts";
 import { registerAdminAuthRoutes } from "./routes/admin-auth.ts";
@@ -26,6 +26,7 @@ import { registerAdminOnboardingRoutes } from "./routes/admin-onboarding.ts";
 import { registerAdminOpsActionsRoutes } from "./routes/admin-ops-actions.ts";
 import { registerAdminOpsRoutes } from "./routes/admin-ops.ts";
 import { registerAdminOrgRoutes } from "./routes/admin-orgs.ts";
+import { registerAdminPricingLifecycleRoutes } from "./routes/admin-pricing-lifecycle.ts";
 import { registerAdminPricingRuleRoutes } from "./routes/admin-pricing-rules.ts";
 import { registerAdminPricingRoutes } from "./routes/admin-pricing.ts";
 import { registerAdminQuickstartRoutes } from "./routes/admin-quickstart.ts";
@@ -51,7 +52,15 @@ import {
   registerAdminRiskControlRoutes,
   registerClientRiskControlRoutes,
 } from "./routes/rate-limit-overrides.ts";
-import { createCsrfMiddleware, PAYMENT_WEBHOOK_CSRF_EXEMPT_RE } from "./security.ts";
+import {
+  createCsrfMiddleware,
+  createSessionMiddleware,
+  isPublicAdminRoute,
+  PAYMENT_WEBHOOK_CSRF_EXEMPT_RE,
+  resolveSessionFromRequest,
+} from "./security.ts";
+
+const LOOPBACK_CIDRS = ["127.0.0.0/8", "::1/128"] as const;
 
 export type CreateConsoleAppsOptions = CreateConsoleDepsOptions;
 
@@ -66,38 +75,20 @@ export type ConsoleAppsInstance = {
 function createSecurityHeadersMiddleware(
   surface: "client" | "admin",
 ): MiddlewareHandler<ConsoleEnv> {
-  const referrerPolicy = surface === "admin" ? "no-referrer" : "strict-origin-when-cross-origin";
+  const options = {
+    referrerPolicy: surface === "admin" ? "no-referrer" : "strict-origin-when-cross-origin",
+    frameDeny: true,
+    strictCsp: true,
+    permissionsPolicy: true,
+    defaultNoStore: true,
+  } as const;
   return async (c, next) => {
     await next();
-    const path = c.req.path;
-    const forceNoStore =
-      surface === "admin" || path.startsWith("/api/v1/auth/") || path.startsWith("/api/v1/orgs/");
-    const apply = (headers: Headers) => {
-      if (!headers.has("x-content-type-options")) {
-        headers.set("x-content-type-options", "nosniff");
-      }
-      if (!headers.has("x-frame-options")) {
-        headers.set("x-frame-options", "DENY");
-      }
-      if (!headers.has("referrer-policy")) {
-        headers.set("referrer-policy", referrerPolicy);
-      }
-      if (!headers.has("permissions-policy")) {
-        headers.set("permissions-policy", "camera=(), microphone=(), geolocation=()");
-      }
-      if (!headers.has("content-security-policy")) {
-        headers.set("content-security-policy", "default-src 'none'; frame-ancestors 'none'");
-      }
-      if (forceNoStore && !headers.has("cache-control")) {
-        headers.set("cache-control", "no-store");
-        headers.set("pragma", "no-cache");
-      }
-    };
     try {
-      apply(c.res.headers);
+      applyApiSecurityHeaders(c.res.headers, options);
     } catch {
       const cloned = new Headers(c.res.headers);
-      apply(cloned);
+      applyApiSecurityHeaders(cloned, options);
       c.res = new Response(c.res.body, {
         status: c.res.status,
         statusText: c.res.statusText,
@@ -196,15 +187,34 @@ export function createConsoleApps(options: CreateConsoleAppsOptions): ConsoleApp
       allowedOrigins: deps.config.adminOrigins,
     }),
   );
+  const requireAdminSession = createSessionMiddleware(deps.db, deps.config, "admin");
+  adminApp.use("/admin/v1/*", async (c, next) => {
+    if (isPublicAdminRoute(c.req.method, c.req.path)) {
+      await next();
+      return;
+    }
+    return requireAdminSession(c, next);
+  });
   registerHealthEndpoints(adminApp, deps, "admin");
-  adminApp.get(
-    "/metrics",
-    () =>
-      new Response(deps.metrics.renderPrometheus(), {
-        status: 200,
-        headers: { "content-type": "text/plain; version=0.0.4; charset=utf-8" },
-      }),
-  );
+  adminApp.get("/metrics", async (c) => {
+    const effectiveIp = c.get("clientIp") ?? c.env?.peerIp;
+    const isLoopback = !effectiveIp || inCidrs(effectiveIp, LOOPBACK_CIDRS);
+    if (!isLoopback) {
+      const resolved = await resolveSessionFromRequest({
+        db: deps.db,
+        config: deps.config,
+        audience: "admin",
+        cookieHeader: c.req.header("cookie"),
+      });
+      if (!resolved.ok) {
+        return errorJson(c, resolved.status, resolved.code, resolved.message);
+      }
+    }
+    return new Response(deps.metrics.renderPrometheus(), {
+      status: 200,
+      headers: { "content-type": "text/plain; version=0.0.4; charset=utf-8" },
+    });
+  });
   registerAdminAuthRoutes(adminApp, deps);
   registerAdminQuickstartRoutes(adminApp, deps);
   registerAdminCurrencyRoutes(adminApp, deps);
@@ -213,6 +223,7 @@ export function createConsoleApps(options: CreateConsoleAppsOptions): ConsoleApp
   registerAdminCatalogRoutes(adminApp, deps);
   registerAdminOnboardingRoutes(adminApp, deps);
   registerAdminPricingRoutes(adminApp, deps);
+  registerAdminPricingLifecycleRoutes(adminApp, deps);
   registerAdminPricingRuleRoutes(adminApp, deps);
   registerAdminBillingRoutes(adminApp, deps);
   registerAdminObservabilityRoutes(adminApp, deps);

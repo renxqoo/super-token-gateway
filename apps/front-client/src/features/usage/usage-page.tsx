@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react'
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query'
+import { Link } from '@tanstack/react-router'
 import { type ColumnDef } from '@tanstack/react-table'
 import { billingApi, keysApi, marketplaceApi } from '@/api'
 import { type SettlementCurrency } from '@gateway/kernel'
@@ -490,71 +491,102 @@ function UsageContent() {
       </div>
 
       <QueryContent query={summaryQuery}>
-        {(summary) => (
-          <>
-            <div className='grid gap-4 sm:grid-cols-2 xl:grid-cols-4'>
-              <StatCard
-                label='净消费'
-                value={
-                  <Amount
-                    atoms={summary.totals.net_cost_atoms}
-                    currency={workspace.currency}
-                  />
-                }
-                hint={
-                  <>
-                    原计费{' '}
+        {(summary) => {
+          const gatewayRejected = BigInt(
+            summary.totals.gateway_rejected_count ?? '0'
+          )
+          const billedErrors = BigInt(summary.totals.error_count)
+          const totalErrors =
+            summary.totals.total_error_count !== undefined
+              ? BigInt(summary.totals.total_error_count)
+              : billedErrors + gatewayRejected
+          return (
+            <>
+              <div className='grid gap-4 sm:grid-cols-2 xl:grid-cols-4'>
+                <StatCard
+                  label='净消费'
+                  value={
                     <Amount
-                      atoms={summary.totals.customer_cost_atoms}
+                      atoms={summary.totals.net_cost_atoms}
                       currency={workspace.currency}
                     />
-                  </>
-                }
-              />
-              <StatCard
-                label='请求数 / 错误数'
-                value={fmt(summary.totals.request_count)}
-                hint={`错误 ${fmt(summary.totals.error_count)} 次`}
-              />
-              <StatCard
-                label='输入 / 输出 Token'
-                value={fmt(
-                  BigInt(summary.totals.input_tokens) +
-                    BigInt(summary.totals.output_tokens)
-                )}
-                hint={`输入 ${fmt(summary.totals.input_tokens)} · 输出 ${fmt(summary.totals.output_tokens)}`}
-              />
-              <StatCard
-                label='累计退款'
-                value={
-                  <Amount
-                    atoms={summary.totals.refunded_atoms}
-                    currency={workspace.currency}
-                  />
-                }
-                hint={`${summary.from} 至 ${summary.to}`}
-              />
-            </div>
+                  }
+                  hint={
+                    <>
+                      原计费{' '}
+                      <Amount
+                        atoms={summary.totals.customer_cost_atoms}
+                        currency={workspace.currency}
+                      />
+                    </>
+                  }
+                />
+                <StatCard
+                  label='请求数 / 异常数'
+                  value={fmt(summary.totals.request_count)}
+                  hint={
+                    <span className='inline-flex flex-wrap items-center gap-x-1.5 gap-y-0.5'>
+                      <span>计费错误 {fmt(billedErrors)} 次</span>
+                      <span>·</span>
+                      {gatewayRejected > 0n ? (
+                        <Link
+                          to='/logs'
+                          className='font-medium text-[var(--status-warning)] underline underline-offset-4'
+                        >
+                          网关拦截 {fmt(gatewayRejected)} 次
+                        </Link>
+                      ) : (
+                        <span>网关拦截 0 次</span>
+                      )}
+                      {totalErrors > 0n && (
+                        <>
+                          <span>·</span>
+                          <span>合计异常 {fmt(totalErrors)} 次</span>
+                        </>
+                      )}
+                    </span>
+                  }
+                />
+                <StatCard
+                  label='输入 / 输出 Token'
+                  value={fmt(
+                    BigInt(summary.totals.input_tokens) +
+                      BigInt(summary.totals.output_tokens)
+                  )}
+                  hint={`输入 ${fmt(summary.totals.input_tokens)} · 输出 ${fmt(summary.totals.output_tokens)}`}
+                />
+                <StatCard
+                  label='累计退款'
+                  value={
+                    <Amount
+                      atoms={summary.totals.refunded_atoms}
+                      currency={workspace.currency}
+                    />
+                  }
+                  hint={`${summary.from} 至 ${summary.to}`}
+                />
+              </div>
 
-            <SectionCard
-              title='每日消费与调用趋势'
-              description={`统计区间：${summary.from} 至 ${summary.to}（按 UTC 自然日汇总）`}
-            >
-              <UsageChart
-                items={buildChartPoints(
-                  summary.items,
-                  workspace.currency,
-                  byCode
-                )}
-                currency={workspace.currency}
-                currencies={byCode}
-                granularity='day'
-                fromDay={summary.from || fromDay}
-                toDay={summary.to || toDay}
-              />
-            </SectionCard>
-          </>
-        )}
+              <SectionCard
+                title='每日消费与调用趋势'
+                description={`统计区间：${summary.from} 至 ${summary.to}（按 UTC 自然日汇总）`}
+              >
+                <UsageChart
+                  items={buildChartPoints(
+                    summary.items,
+                    workspace.currency,
+                    byCode
+                  )}
+                  currency={workspace.currency}
+                  currencies={byCode}
+                  granularity='day'
+                  fromDay={summary.from || fromDay}
+                  toDay={summary.to || toDay}
+                />
+              </SectionCard>
+            </>
+          )
+        }}
       </QueryContent>
 
       <Tabs defaultValue='charges' className='gap-4'>

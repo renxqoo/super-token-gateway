@@ -1,4 +1,5 @@
 import { Fragment } from 'react'
+import { type Rational } from '@gateway/kernel'
 import { AlertTriangle, CheckCircle2, Scale } from 'lucide-react'
 import {
   type SimulatePricingResponse,
@@ -25,6 +26,21 @@ function ceilAtomsFromRational(numStr: string, denStr: string): string {
   const den = BigInt(denStr)
   if (num <= 0n || den <= 0n) return '0'
   return ((num + den - 1n) / den).toString()
+}
+
+function formatFxRateText(
+  rate: Rational | string | null | undefined
+): string | null {
+  if (!rate) return null
+  if (typeof rate === 'string') return rate.trim() || null
+  if (
+    typeof rate === 'object' &&
+    'numerator' in rate &&
+    'denominator' in rate
+  ) {
+    return formatRationalDisplay(rate.numerator, rate.denominator).decimal
+  }
+  return null
 }
 
 function pureModifierMultiplier(side: SimulatedSideResult): {
@@ -66,6 +82,12 @@ export function PricingSimulatorResultCard({ result, registry }: Props) {
   const isBreakEven = !isNegative && grossMarginAtoms === 0n
   const hasPositiveMargin =
     !isNegative && grossMarginAtoms !== null && grossMarginAtoms > 0n
+  const supplierFxApplied = Boolean(result.margin?.supplier_fx_applied)
+  const supplierFxRateText = formatFxRateText(result.margin?.supplier_fx_rate)
+  const convertedSupplierAtoms =
+    result.margin?.supplier_cost_in_customer_currency_atoms ??
+    (supplierFxApplied ? result.margin?.normalized_supplier_atoms : null) ??
+    null
 
   return (
     <div className='space-y-5'>
@@ -124,12 +146,14 @@ export function PricingSimulatorResultCard({ result, registry }: Props) {
               : '未匹配上游价卡'}
           </div>
           <div className='font-mono-tabular mt-1 text-[11.5px] text-[var(--text-muted)]'>
-            {result.margin?.supplier_usd_atoms &&
-            result.supplier?.currency !== 'USD'
-              ? `折合 USD：${formatCurrencyAtoms(result.margin.supplier_usd_atoms, 'USD', { registry })}`
-              : result.supplier
-                ? `基础价卡币种：${result.supplier.base_currency}`
-                : '仅展示客户侧计费结果'}
+            {supplierFxApplied && convertedSupplierAtoms
+              ? `≈ ${formatCurrencyAtoms(convertedSupplierAtoms, result.customer.currency, { registry })}`
+              : result.margin?.supplier_usd_atoms &&
+                  result.supplier?.currency !== 'USD'
+                ? `折合 USD：${formatCurrencyAtoms(result.margin.supplier_usd_atoms, 'USD', { registry })}`
+                : result.supplier
+                  ? `基础价卡币种：${result.supplier.base_currency}`
+                  : '仅展示客户侧计费结果'}
           </div>
         </div>
 
@@ -209,7 +233,11 @@ export function PricingSimulatorResultCard({ result, registry }: Props) {
           <div className='font-mono-tabular mt-1 text-[11.5px] text-[var(--brand-on-soft)] opacity-90'>
             {result.customer.fx_rate
               ? `FX 汇率：${formatRationalDisplay(result.customer.fx_rate.numerator, result.customer.fx_rate.denominator).decimal}（${result.customer.base_currency} → ${result.customer.currency}）`
-              : `精确分数 ${modMulDisplay.fraction} · 同币种直算`}
+              : supplierFxApplied && result.supplier
+                ? supplierFxRateText
+                  ? `上游成本折算：${supplierFxRateText}（${result.supplier.currency} → ${result.customer.currency}）`
+                  : `上游成本折算（${result.supplier.currency} → ${result.customer.currency}）`
+                : `精确分数 ${modMulDisplay.fraction} · 同币种直算`}
           </div>
         </div>
       </div>
@@ -243,7 +271,12 @@ export function PricingSimulatorResultCard({ result, registry }: Props) {
                 )}
                 <span className='inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5 font-medium text-[var(--text-primary)]'>
                   <StatusBadge domain='modifierLayer' value={mod.layer} />
-                  <span>{mod.name ?? mod.id}</span>
+                  <span>
+                    {mod.name ??
+                      (mod.kind === 'EXACT_RATE_CARD'
+                        ? '客户专属价卡覆盖'
+                        : '客户专属折扣覆盖')}
+                  </span>
                   {mod.multiplier && (
                     <span className='font-mono-tabular font-semibold text-[var(--brand-text)]'>
                       {

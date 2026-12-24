@@ -61,7 +61,7 @@ export function StatCard({
       </div>
       {(hint || (sparkline && sparkline.length >= 2)) && (
         <div className='flex items-center justify-between gap-2 pt-0.5'>
-          <div className='min-w-0 truncate text-[11.5px] text-[var(--text-muted)]'>
+          <div className='min-w-0 text-[11.5px] leading-snug text-[var(--text-muted)]'>
             {hint}
           </div>
           {sparkline && sparkline.length >= 2 && (

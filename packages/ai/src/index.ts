@@ -47,7 +47,12 @@ export {
 export { type HeaderAuthScheme, type RequestSigner, type StaticAuthHeader } from "./signer.ts";
 export { defaultReasoningFields } from "./protocol/request-reasoning.ts";
 export { parseGeminiActionPath, parseGeminiCountTokensModel } from "./protocol/request-gemini.ts";
+export {
+  createGeminiJsonArrayStreamTransform,
+  encodeGeminiJsonArrayStream,
+} from "./protocol/gemini-stream-json.ts";
 export { isChatReasoningField, isKnownRequestParameter } from "./protocol/request-policy.ts";
+export { validateProtocolRequest } from "./protocol/request-validate.ts";
 export { transformRequestTexts } from "./protocol/review-request.ts";
 export {
   extractResponseText,

@@ -55,7 +55,7 @@ export function AppSidebar() {
       <SidebarHeader className='p-0'>
         <AppTitle />
       </SidebarHeader>
-      <SidebarContent className='gap-0.5 py-1'>
+      <SidebarContent className='gap-1 py-2'>
         {navGroups.map((group) => (
           <NavGroup key={group.title} {...group} badgeCounts={badgeCounts} />
         ))}
@@ -67,7 +67,7 @@ export function AppSidebar() {
             onClick={() => setOpenMobile(false)}
             title='60秒快速向导'
             className={cn(
-              'hover-brand-soft flex items-center gap-2 rounded-lg border border-[var(--brand-border)] bg-[var(--brand-soft)] px-2.5 py-1.5 text-[12px] font-medium text-[var(--brand-on-soft)] transition-colors',
+              'hover-brand-soft flex items-center gap-2 rounded-lg border border-[var(--brand-border)] bg-[var(--brand-soft)] px-2.5 py-1.5 text-[13px] font-medium text-[var(--brand-on-soft)] transition-colors',
               collapsed ? 'justify-center px-0' : 'justify-between'
             )}
           >
@@ -92,7 +92,7 @@ export function AppSidebar() {
           </button>
         ) : (
           <div
-            className='flex items-center gap-2 px-2 py-0.5 text-[11.5px] text-[var(--text-muted)]'
+            className='flex items-center gap-2 px-2 py-0.5 text-xs text-[var(--text-muted)]'
             title='网关在线 · 平台控制面 v6'
           >
             <span

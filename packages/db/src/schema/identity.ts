@@ -127,6 +127,7 @@ export const organizations = pgTable(
     enforceIpAllowlistOnConsole: boolean("enforce_ip_allowlist_on_console")
       .notNull()
       .default(false),
+    allowMemberKeyCreation: boolean("allow_member_key_creation").notNull().default(true),
     rpmLimit: integer("rpm_limit"),
     tpmLimit: bigint("tpm_limit", { mode: "bigint" }),
     isInternal: boolean("is_internal").notNull().default(false),
@@ -294,6 +295,7 @@ export const apiKeys = pgTable(
     spendLimitAtoms: bigint("spend_limit_atoms", { mode: "bigint" }),
     spendLimitWindow: text("spend_limit_window").$type<ApiKeySpendWindow>(),
     enabled: boolean("enabled").notNull().default(true),
+    disabledByAdmin: boolean("disabled_by_admin").notNull().default(false),
     revokedAt: pgTimestamptz("revoked_at"),
     expiresAt: pgTimestamptz("expires_at"),
     lastUsedAt: pgTimestamptz("last_used_at"),

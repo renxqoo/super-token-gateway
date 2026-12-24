@@ -1,4 +1,5 @@
 import {
+  createGeminiJsonArrayStreamTransform,
   formatProtocolSseError,
   UpstreamStreamError,
   type createTerminalBuffer,
@@ -42,6 +43,7 @@ export type ConversationReadableStreamInput = {
   readonly terminalChunks: ReturnType<typeof createTerminalBuffer>;
   readonly responseId: { value: string | null };
   readonly headers: Record<string, string>;
+  readonly geminiStreamJsonArray?: boolean | undefined;
 };
 
 export function createConversationReadableStream(input: ConversationReadableStreamInput): Response {
@@ -90,6 +92,7 @@ export function createConversationReadableStream(input: ConversationReadableStre
   let controllerClosed = false;
   let drainErrorEmitted = false;
   let completedCleanly = false;
+  let abortedByClient = false;
   let deliveredBytes = initialOutChunks.length > 0;
   let settlementError: unknown = null;
   let finalizePromise: Promise<void> | null = null;
@@ -166,6 +169,7 @@ export function createConversationReadableStream(input: ConversationReadableStre
   };
 
   const onClientAbort = () => {
+    abortedByClient = true;
     closeController();
     void finalizeDetached();
   };
@@ -193,11 +197,13 @@ export function createConversationReadableStream(input: ConversationReadableStre
         }
         const latencyMs = performance.now() - attemptStartedAtMs;
         if (deliveredBytes || providerStream.hasTargetOutput) {
+          const partialAbortErrorCode =
+            !completedCleanly && abortedByClient ? "client_aborted" : null;
           const usage = resolveStreamUsage({
             providerStream,
             estimatedInputTokens,
             completedCleanly,
-            deliveredAnyContent: true,
+            deliveredAnyContent: providerStream.hasTargetOutput,
           });
           settledUsage = usage;
           const settled = await accounting.settleSuccess({
@@ -207,6 +213,7 @@ export function createConversationReadableStream(input: ConversationReadableStre
             latencyMs,
             ttftMs,
             responseId: responseId.value,
+            ...(partialAbortErrorCode ? { errorCode: partialAbortErrorCode } : {}),
           });
           const outTokens = Number(usage.output_tokens ?? 0);
           deps.router.recordChannelSuccess(candidate.route.channelId, ttftMs, outTokens, latencyMs);
@@ -218,7 +225,7 @@ export function createConversationReadableStream(input: ConversationReadableStre
             latency_ms: Math.max(0, Math.trunc(latencyMs)),
             ttft_ms: Math.max(0, Math.trunc(ttftMs)),
             retry_kind: null,
-            error_code: null,
+            error_code: partialAbortErrorCode,
           });
           recordRequestLog?.({
             chargeId: settled.result.chargeId,
@@ -227,6 +234,9 @@ export function createConversationReadableStream(input: ConversationReadableStre
             httpStatus: 200,
             durationMs: performance.now() - requestStartedAtMs,
             ttftMs,
+            ...(partialAbortErrorCode
+              ? { errorCode: partialAbortErrorCode, errorMessage: "Client disconnected mid-stream" }
+              : {}),
             responseId: responseId.value,
           });
         } else {
@@ -457,6 +467,9 @@ export function createConversationReadableStream(input: ConversationReadableStre
       }
     },
     cancel() {
+      if (!completedCleanly && !drainSignal.aborted) {
+        abortedByClient = true;
+      }
       controllerClosed = true;
       clientSignal.removeEventListener("abort", onClientAbort);
       drainSignal.removeEventListener("abort", onDrainAbort);
@@ -475,5 +488,8 @@ export function createConversationReadableStream(input: ConversationReadableStre
     drainSignal.addEventListener("abort", onDrainAbort, { once: true });
   }
 
-  return new Response(readable, { status: 200, headers });
+  const bodyStream = input.geminiStreamJsonArray
+    ? readable.pipeThrough(createGeminiJsonArrayStreamTransform())
+    : readable;
+  return new Response(bodyStream, { status: 200, headers });
 }

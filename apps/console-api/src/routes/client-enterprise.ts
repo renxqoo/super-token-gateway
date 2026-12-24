@@ -22,6 +22,7 @@ import {
   parseJsonBody,
   parseJsonField,
   parseQuery,
+  readRawJsonObject,
   requireUuid,
   TS_ISO_FMT,
   writeAuditLog,
@@ -95,6 +96,7 @@ function mapAllocationRow(row: AllocQueryRow) {
   const allocated = BigInt(row.allocated_atoms);
   const spent = BigInt(row.spent_atoms);
   const remaining = allocated > spent ? allocated - spent : 0n;
+  const overspent = spent > allocated ? spent - allocated : 0n;
   return {
     id: row.id,
     organization_id: row.organization_id,
@@ -105,6 +107,7 @@ function mapAllocationRow(row: AllocQueryRow) {
     allocated_atoms: row.allocated_atoms,
     spent_atoms: row.spent_atoms,
     remaining_atoms: remaining.toString(),
+    overspent_atoms: overspent.toString(),
     expires_at: row.expires_at,
     revoked_at: row.revoked_at,
     revoked_by_user_id: row.revoked_by_user_id,
@@ -112,6 +115,25 @@ function mapAllocationRow(row: AllocQueryRow) {
     allocation_version: row.allocation_version,
     created_at: row.created_at,
   };
+}
+
+function withAllocationOverspent<T extends { allocated_atoms: string; spent_atoms: string }>(
+  allocation: T,
+): T & { overspent_atoms: string } {
+  const allocated = BigInt(allocation.allocated_atoms);
+  const spent = BigInt(allocation.spent_atoms);
+  return {
+    ...allocation,
+    overspent_atoms: (spent > allocated ? spent - allocated : 0n).toString(),
+  };
+}
+
+function stringArraysEqual(a: readonly string[], b: readonly string[]): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
 }
 
 function mapPrefRow(row: RawOrgPrefRow): OrgRoutingPreferencesView {
@@ -217,7 +239,7 @@ export function registerClientEnterpriseRoutes(app: Hono<ConsoleEnv>, deps: Cons
       },
       ip: getClientIp(c),
     });
-    return c.json({ allocation }, 201);
+    return c.json({ allocation: withAllocationOverspent(allocation) }, 201);
   });
 
   app.post("/api/v1/orgs/:orgId/allocations/batch", requireClient, async (c) => {
@@ -247,7 +269,7 @@ export function registerClientEnterpriseRoutes(app: Hono<ConsoleEnv>, deps: Cons
       },
       ip: getClientIp(c),
     });
-    return c.json({ items: allocations }, 201);
+    return c.json({ items: allocations.map(withAllocationOverspent) }, 201);
   });
 
   app.patch("/api/v1/orgs/:orgId/allocations/:allocationId", requireClient, async (c) => {
@@ -279,7 +301,7 @@ export function registerClientEnterpriseRoutes(app: Hono<ConsoleEnv>, deps: Cons
       },
       ip: getClientIp(c),
     });
-    return c.json({ allocation });
+    return c.json({ allocation: withAllocationOverspent(allocation) });
   });
 
   app.delete("/api/v1/orgs/:orgId/allocations/:allocationId", requireClient, async (c) => {
@@ -304,7 +326,7 @@ export function registerClientEnterpriseRoutes(app: Hono<ConsoleEnv>, deps: Cons
       },
       ip: getClientIp(c),
     });
-    return c.json({ revoked, allocation });
+    return c.json({ revoked, allocation: withAllocationOverspent(allocation) });
   });
 
   app.get("/api/v1/orgs/:orgId/preferences", requireClient, async (c) => {
@@ -351,43 +373,134 @@ export function registerClientEnterpriseRoutes(app: Hono<ConsoleEnv>, deps: Cons
     const auth = c.get("auth")!;
     const orgId = requireUuid(c.req.param("orgId"), "orgId");
     await requireOrgMember(deps.db, orgId, auth.user.id, ["OWNER", "ADMIN"]);
-    const input = await parseJsonBody(c, upsertOrgRoutingPreferencesInputSchema);
+    const rawBody = await readRawJsonObject(c);
+    const input = upsertOrgRoutingPreferencesInputSchema.parse(rawBody);
+    const hasExplicitRoutingField =
+      rawBody.default_provider_sort !== undefined ||
+      rawBody.allowed_providers !== undefined ||
+      rawBody.ignored_providers !== undefined ||
+      rawBody.fallback_models !== undefined ||
+      rawBody.zdr_only !== undefined;
     const ip = getClientIp(c);
 
-    const preferences = await deps.db.begin("isolation level read committed", async (tx) => {
-      const [row] = await tx<RawOrgPrefRow[]>`
-        INSERT INTO public.org_routing_preferences (
-          organization_id, default_provider_sort, allowed_providers, ignored_providers,
-          fallback_models, zdr_only, playground_presets, updated_at
-        )
-        VALUES (
-          ${orgId}::uuid,
-          ${input.default_provider_sort},
-          ${tx.array(input.allowed_providers, "TEXT")},
-          ${tx.array(input.ignored_providers, "TEXT")},
-          ${tx.array(input.fallback_models, "TEXT")},
-          ${input.zdr_only},
-          ${tx.json(input.playground_presets)},
-          now()
-        )
-        ON CONFLICT (organization_id) DO UPDATE SET
-          default_provider_sort = EXCLUDED.default_provider_sort,
-          allowed_providers = EXCLUDED.allowed_providers,
-          ignored_providers = EXCLUDED.ignored_providers,
-          fallback_models = EXCLUDED.fallback_models,
-          zdr_only = EXCLUDED.zdr_only,
-          playground_presets = EXCLUDED.playground_presets,
-          updated_at = now()
-        RETURNING
-          organization_id,
+    const outcome = await deps.db.begin("isolation level read committed", async (tx) => {
+      const [existing] = await tx<
+        {
+          default_provider_sort: OrgRoutingPreferencesView["default_provider_sort"];
+          allowed_providers: string[] | null;
+          ignored_providers: string[] | null;
+          fallback_models: string[] | null;
+          zdr_only: boolean;
+        }[]
+      >`
+        SELECT
           default_provider_sort,
           allowed_providers,
           ignored_providers,
           fallback_models,
-          zdr_only,
-          playground_presets,
-          to_char(updated_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS updated_at
+          zdr_only
+        FROM public.org_routing_preferences
+        WHERE organization_id = ${orgId}::uuid
+        FOR UPDATE
       `;
+
+      const existingAllowed = Array.isArray(existing?.allowed_providers)
+        ? existing.allowed_providers
+        : [];
+      const existingIgnored = Array.isArray(existing?.ignored_providers)
+        ? existing.ignored_providers
+        : [];
+      const existingFallback = Array.isArray(existing?.fallback_models)
+        ? existing.fallback_models
+        : [];
+
+      const nextSort =
+        !hasExplicitRoutingField && existing
+          ? existing.default_provider_sort
+          : input.default_provider_sort;
+      const nextAllowed =
+        !hasExplicitRoutingField && existing ? existingAllowed : input.allowed_providers;
+      const nextIgnored =
+        !hasExplicitRoutingField && existing ? existingIgnored : input.ignored_providers;
+      const nextFallback =
+        !hasExplicitRoutingField && existing ? existingFallback : input.fallback_models;
+      const nextZdr =
+        !hasExplicitRoutingField && existing ? Boolean(existing.zdr_only) : input.zdr_only;
+
+      const routingChanged = existing
+        ? nextSort !== existing.default_provider_sort ||
+          !stringArraysEqual(nextAllowed, existingAllowed) ||
+          !stringArraysEqual(nextIgnored, existingIgnored) ||
+          !stringArraysEqual(nextFallback, existingFallback) ||
+          nextZdr !== Boolean(existing.zdr_only)
+        : nextSort !== "default" ||
+          nextAllowed.length > 0 ||
+          nextIgnored.length > 0 ||
+          nextFallback.length > 0 ||
+          nextZdr !== false;
+
+      const [row] = routingChanged
+        ? await tx<RawOrgPrefRow[]>`
+            INSERT INTO public.org_routing_preferences (
+              organization_id, default_provider_sort, allowed_providers, ignored_providers,
+              fallback_models, zdr_only, playground_presets, updated_at
+            )
+            VALUES (
+              ${orgId}::uuid,
+              ${nextSort},
+              ${tx.array(nextAllowed, "TEXT")},
+              ${tx.array(nextIgnored, "TEXT")},
+              ${tx.array(nextFallback, "TEXT")},
+              ${nextZdr},
+              ${tx.json(input.playground_presets)},
+              now()
+            )
+            ON CONFLICT (organization_id) DO UPDATE SET
+              default_provider_sort = EXCLUDED.default_provider_sort,
+              allowed_providers = EXCLUDED.allowed_providers,
+              ignored_providers = EXCLUDED.ignored_providers,
+              fallback_models = EXCLUDED.fallback_models,
+              zdr_only = EXCLUDED.zdr_only,
+              playground_presets = EXCLUDED.playground_presets,
+              updated_at = now()
+            RETURNING
+              organization_id,
+              default_provider_sort,
+              allowed_providers,
+              ignored_providers,
+              fallback_models,
+              zdr_only,
+              playground_presets,
+              to_char(updated_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS updated_at
+          `
+        : await tx<RawOrgPrefRow[]>`
+            INSERT INTO public.org_routing_preferences (
+              organization_id, default_provider_sort, allowed_providers, ignored_providers,
+              fallback_models, zdr_only, playground_presets, updated_at
+            )
+            VALUES (
+              ${orgId}::uuid,
+              ${nextSort},
+              ${tx.array(nextAllowed, "TEXT")},
+              ${tx.array(nextIgnored, "TEXT")},
+              ${tx.array(nextFallback, "TEXT")},
+              ${nextZdr},
+              ${tx.json(input.playground_presets)},
+              COALESCE((SELECT created_at FROM public.organizations WHERE id = ${orgId}::uuid), now())
+            )
+            ON CONFLICT (organization_id) DO UPDATE SET
+              playground_presets = EXCLUDED.playground_presets
+            RETURNING
+              organization_id,
+              default_provider_sort,
+              allowed_providers,
+              ignored_providers,
+              fallback_models,
+              zdr_only,
+              playground_presets,
+              to_char(updated_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS updated_at
+          `;
+
       await writeAuditLog(tx, {
         actorUserId: auth.user.id,
         organizationId: orgId,
@@ -395,19 +508,22 @@ export function registerClientEnterpriseRoutes(app: Hono<ConsoleEnv>, deps: Cons
         targetType: "org_routing_preferences",
         targetId: orgId,
         payload: {
-          default_provider_sort: input.default_provider_sort,
-          allowed_providers: input.allowed_providers,
-          ignored_providers: input.ignored_providers,
-          fallback_models: input.fallback_models,
-          zdr_only: input.zdr_only,
+          default_provider_sort: nextSort,
+          allowed_providers: nextAllowed,
+          ignored_providers: nextIgnored,
+          fallback_models: nextFallback,
+          zdr_only: nextZdr,
+          routing_changed: routingChanged,
         },
         ip,
       });
-      return mapPrefRow(row!);
+      return { preferences: mapPrefRow(row!), routingChanged };
     });
 
-    await deps.invalidator.bumpConfigEpoch();
-    return c.json({ preferences });
+    if (outcome.routingChanged) {
+      await deps.invalidator.bumpConfigEpoch();
+    }
+    return c.json({ preferences: outcome.preferences });
   });
 
   app.get("/api/v1/orgs/:orgId/billing-profile", requireClient, async (c) => {

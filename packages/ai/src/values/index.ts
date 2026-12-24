@@ -15,6 +15,7 @@ export {
   isImageOperation,
   type ModelCapability,
   modelCapabilities,
+  normalizeModelCapabilities,
   type Operation,
   operations,
   playgroundOperations,

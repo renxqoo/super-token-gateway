@@ -11,6 +11,8 @@ export type ApiErrorInfo = {
 const codeMessages: Record<string, string> = {
   invalid_credentials: '邮箱或密码错误',
   invalid_current_password: '当前密码不正确',
+  current_password_required: '修改密码时必须填写当前密码',
+  empty_profile_update: '请填写名称或新密码后再保存',
   account_disabled: '账号已停用',
   forbidden: '需要超级管理员权限',
   unauthorized: '登录状态已失效，请重新登录',
@@ -35,6 +37,23 @@ const codeMessages: Record<string, string> = {
   fx_rate_already_cancelled: '该汇率版本已作废',
   negative_margin_detected: '客户售价低于当前生效上游成本，将产生负毛利',
   price_version_not_found: '引用的价目版本不存在',
+  price_version_already_cancelled: '该预约价目已撤销，不可重复操作',
+  price_version_already_effective:
+    '该价目版本已到达生效时间，不可撤销或修订，请通过「调价」发布新版本或「停用价卡」处理',
+  price_version_not_yet_effective:
+    '该价目版本尚未生效，请使用「修改预约」或「撤销预约」',
+  price_version_already_retired: '该价目版本已停用，不可重复操作',
+  price_version_superseded: '该价目版本已被更新的生效版本替代，无需停用',
+  price_version_inactive:
+    '引用的价目版本已撤销或已停用，不可绑定至调价规则或专属覆盖',
+  price_version_referenced_by_active_rule:
+    '该价目版本正被启用中的调价规则或客户专属覆盖引用，请先停用对应规则后再操作',
+  supplier_price_required_by_cost_plus:
+    '存在生效中或待生效的成本加成（cost_plus）客户公式价卡依赖该上游成本价卡，请先停用相关客户公式价卡后再操作',
+  immutable_pricing_scope:
+    '修订预约价目时不可修改模型、操作、侧别或币种，请改用「另存为其他币种/操作」',
+  invalid_effective_from: '预约生效时间必须晚于当前时间',
+  invalid_effective_to: '预约停用时间必须晚于当前时间且晚于生效起点',
   pricing_modifier_not_found: '调价规则不存在或已删除',
   pricing_override_conflict: '该组织在同一模型与操作下已存在启用中的价格覆盖',
   pricing_override_not_found: '组织价格覆盖不存在或已删除',
@@ -138,12 +157,6 @@ function localizeValidationMessage(raw: string): string {
   const lower = text.toLowerCase()
   if (lower.includes('to date must be on or after from date')) {
     return '结束日期不能早于开始日期'
-  }
-  if (lower.includes('current_password is required')) {
-    return '修改密码时必须填写当前密码'
-  }
-  if (lower.includes('provide name or new_password')) {
-    return '请填写名称或新密码后再保存'
   }
   if (lower.includes('invalid email')) {
     return '邮箱格式不正确'
@@ -382,12 +395,6 @@ export function describeError(error: unknown): ApiErrorInfo {
   const fallback =
     status === null ? '无法连接到服务器' : `请求失败（HTTP ${status}）`
   let message = (code && codeMessages[code]) || body?.message || fallback
-  if (
-    code === 'invalid_credentials' &&
-    body?.message?.toLowerCase().includes('current password')
-  ) {
-    message = codeMessages.invalid_current_password!
-  }
   if (code === 'validation_error') {
     const detailText = formatValidationDetails(
       body?.rawDetails,
@@ -403,6 +410,24 @@ export function describeError(error: unknown): ApiErrorInfo {
     )
     if (retryAfterSec !== null) {
       message = `请求过于频繁，请 ${retryAfterSec} 秒后重试`
+    }
+  } else if (code === 'supplier_price_required_by_cost_plus') {
+    const ids = body?.details?.dependent_customer_version_ids
+    if (Array.isArray(ids) && ids.length > 0) {
+      message = `${codeMessages.supplier_price_required_by_cost_plus}（关联 ${ids.length} 条客户公式价卡）`
+    }
+  } else if (code === 'price_version_referenced_by_active_rule') {
+    const modCount = Array.isArray(body?.details?.modifier_ids)
+      ? body.details.modifier_ids.length
+      : 0
+    const ovCount = Array.isArray(body?.details?.override_ids)
+      ? body.details.override_ids.length
+      : 0
+    const refParts: string[] = []
+    if (modCount > 0) refParts.push(`${modCount} 条调价规则`)
+    if (ovCount > 0) refParts.push(`${ovCount} 条专属覆盖`)
+    if (refParts.length > 0) {
+      message = `${codeMessages.price_version_referenced_by_active_rule}（当前引用：${refParts.join('、')}）`
     }
   }
   return {

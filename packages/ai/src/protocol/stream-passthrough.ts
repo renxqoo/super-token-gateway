@@ -77,6 +77,11 @@ function isCanonicalPassthroughWire(event: SSEEvent): boolean {
   );
 }
 
+export type SameProtocolEventOptions = {
+  chatCreated?: number | undefined;
+  assignSequenceNumber?: ((current: unknown) => number | undefined) | undefined;
+};
+
 export function encodeSameProtocolEvent(
   source: Protocol,
   model: string,
@@ -84,19 +89,51 @@ export function encodeSameProtocolEvent(
   event: SSEEvent,
   body: Record<string, unknown>,
   meteredUsage?: Usage,
+  options?: SameProtocolEventOptions,
 ): Uint8Array | undefined {
   let modified = false;
-  if (source === "chat" && !includeChatUsage && Object.hasOwn(body, "usage")) {
-    if (
-      Array.isArray(body.choices) &&
-      body.choices.length === 0 &&
-      body.usage !== null &&
-      body.usage !== undefined
-    ) {
-      return undefined;
+  if (source === "chat") {
+    if (!includeChatUsage && Object.hasOwn(body, "usage")) {
+      if (
+        Array.isArray(body.choices) &&
+        body.choices.length === 0 &&
+        body.usage !== null &&
+        body.usage !== undefined
+      ) {
+        return undefined;
+      }
+      delete body.usage;
+      modified = true;
     }
-    delete body.usage;
-    modified = true;
+    if (typeof body.object !== "string" || body.object.length === 0) {
+      body.object = "chat.completion.chunk";
+      modified = true;
+    }
+    if (typeof body.created !== "number" || !Number.isFinite(body.created)) {
+      body.created = options?.chatCreated ?? Math.floor(Date.now() / 1000);
+      modified = true;
+    }
+  }
+  if (source === "responses" && options?.assignSequenceNumber) {
+    const assigned = options.assignSequenceNumber(body.sequence_number);
+    if (assigned !== undefined) {
+      body.sequence_number = assigned;
+      modified = true;
+    }
+  }
+  if (source === "gemini" && Array.isArray(body.candidates)) {
+    let candidatesChanged = false;
+    const normalizedCandidates = body.candidates.map((cand) => {
+      if (isPlainObject(cand) && !isPlainObject(cand.content)) {
+        candidatesChanged = true;
+        return copyExact(cand, { ...cand, content: { role: "model", parts: [] } });
+      }
+      return cand;
+    });
+    if (candidatesChanged) {
+      body.candidates = normalizedCandidates;
+      modified = true;
+    }
   }
   if (
     meteredUsage &&
@@ -113,10 +150,18 @@ export function encodeSameProtocolEvent(
     body.message = copyExact(nested, { ...nested, model });
     modified = true;
   }
-  if (body.response && typeof optionalObject(body.response).model === "string") {
-    const respObj = body.response as Record<string, unknown>;
-    if (respObj.model !== model) {
-      body.response = copyExact(respObj, { ...respObj, model });
+  if (body.response && isPlainObject(body.response)) {
+    const respObj = body.response;
+    const needsModel = typeof respObj.model === "string" && respObj.model !== model;
+    const needsError = source === "responses" && !Object.hasOwn(respObj, "error");
+    const needsMetadata = source === "responses" && !Object.hasOwn(respObj, "metadata");
+    if (needsModel || needsError || needsMetadata) {
+      body.response = copyExact(respObj, {
+        ...respObj,
+        ...(needsModel ? { model } : {}),
+        ...(needsError ? { error: null } : {}),
+        ...(needsMetadata ? { metadata: {} } : {}),
+      });
       modified = true;
     }
   }
@@ -138,6 +183,7 @@ export function createNativeChatUsageTail(
   model: string,
   metersOpenAI: boolean,
   cachePartition?: UsageCachePartition,
+  getCreated?: () => number,
 ) {
   const observedDetails = new Set<(typeof chatUsageDetails)[number][2]>();
   const writes = cachePartition?.writes;
@@ -259,12 +305,24 @@ export function createNativeChatUsageTail(
             ...base,
             model,
             object: "chat.completion.chunk",
+            created:
+              typeof base.created === "number" && Number.isFinite(base.created)
+                ? base.created
+                : (getCreated?.() ?? Math.floor(Date.now() / 1000)),
             choices: [],
             usage: merged,
           }),
         );
       } else if (pending) {
-        usageFrame = encodeSameProtocolEvent("chat", model, true, pending.event, pending.body);
+        usageFrame = encodeSameProtocolEvent(
+          "chat",
+          model,
+          true,
+          pending.event,
+          pending.body,
+          undefined,
+          { chatCreated: getCreated?.() },
+        );
       }
       const done = encodeSSE("[DONE]");
       return usageFrame ? [usageFrame, done] : [done];

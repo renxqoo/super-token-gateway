@@ -16,14 +16,14 @@ import { getProviderPresetReadonly } from "@gateway/providers";
 import { encryptWithKeyring } from "@gateway/runtime";
 import type { Hono } from "hono";
 import { z } from "zod";
+import type { ConsoleDeps, ConsoleEnv } from "../deps.ts";
+import { getClientIp, parseJsonBody, parseJsonField, TS_ISO_FMT, writeAuditLog } from "../http.ts";
 import {
   assertSettlementCurrencyEnabled,
   createOrgWithWalletInTx,
+  defaultPersonalOrgName,
   readDefaultSettlementCurrency,
-  type ConsoleDeps,
-  type ConsoleEnv,
-} from "../deps.ts";
-import { getClientIp, parseJsonBody, parseJsonField, TS_ISO_FMT, writeAuditLog } from "../http.ts";
+} from "../org-provisioning.ts";
 import {
   computePriceVersionDigest,
   convertLegacyRatesToPriceVersionPayload,
@@ -200,7 +200,7 @@ export function registerAdminQuickstartRoutes(app: Hono<ConsoleEnv>, deps: Conso
         const currency = validatedDefaultCurrency ?? (await readDefaultSettlementCurrency(tx));
         const org = await createOrgWithWalletInTx(tx, {
           ownerUserId: actorUser.id,
-          name: `${adminName}'s Workspace`,
+          name: defaultPersonalOrgName(adminName),
           kind: "PERSONAL",
           settlementCurrency: currency,
           isInternal: true,
@@ -234,7 +234,7 @@ export function registerAdminQuickstartRoutes(app: Hono<ConsoleEnv>, deps: Conso
           const currency = await readDefaultSettlementCurrency(tx);
           const created = await createOrgWithWalletInTx(tx, {
             ownerUserId: actorUser.id,
-            name: `${actorUser.name || "Admin"}'s Workspace`,
+            name: defaultPersonalOrgName(actorUser.name || "Admin"),
             kind: "PERSONAL",
             settlementCurrency: currency,
             isInternal: true,

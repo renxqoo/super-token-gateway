@@ -15,6 +15,7 @@ import type { SQL } from "bun";
 
 export type UsageMonitorJobOptions = {
   readonly nowMs?: number | undefined;
+  readonly lookbackMinutes?: number | undefined;
   readonly errorBurstThreshold?: number | undefined;
   readonly spendSpikeMultiplier?: number | undefined;
   readonly spendSpikeMinAtoms?: bigint | undefined;
@@ -26,6 +27,7 @@ export type UsageMonitorJobOptions = {
 export type UsageMonitorJobSummary = {
   readonly windowStart: string;
   readonly windowEnd: string;
+  readonly windowsEvaluated?: number | undefined;
   readonly findingsCreated: number;
   readonly errorBurstFindings: number;
   readonly spendSpikeFindings: number;
@@ -193,6 +195,66 @@ async function recordFindingIfNew(
 }
 
 export async function runUsageMonitorEvaluation(
+  db: SQL,
+  options?: UsageMonitorJobOptions,
+): Promise<UsageMonitorJobSummary> {
+  const lookbackMinutes = Math.max(1, Math.min(1_440, Math.trunc(options?.lookbackMinutes ?? 1)));
+  if (lookbackMinutes > 1) {
+    const endNowMs = Math.trunc(options?.nowMs ?? Date.now());
+    const lastWindowStartMs = Math.floor(endNowMs / 60_000) * 60_000;
+    const rangeStartMs = lastWindowStartMs - (lookbackMinutes - 1) * 60_000;
+    const rangeEndMs = lastWindowStartMs + 60_000;
+    const rangeStartIso = new Date(rangeStartMs).toISOString();
+    const rangeEndIso = new Date(rangeEndMs).toISOString();
+    const activeRows = await db<{ minute_ms: string }[]>`
+      SELECT DISTINCT (floor(extract(epoch FROM ts) / 60) * 60000)::bigint::text AS minute_ms
+      FROM (
+        SELECT started_at AS ts
+        FROM public.inference_request_logs
+        WHERE organization_id IS NOT NULL
+          AND started_at >= ${rangeStartIso}::timestamptz
+          AND started_at < ${rangeEndIso}::timestamptz
+        UNION ALL
+        SELECT created_at AS ts
+        FROM public.usage_charges
+        WHERE created_at >= ${rangeStartIso}::timestamptz
+          AND created_at < ${rangeEndIso}::timestamptz
+      ) active
+      ORDER BY 1 ASC
+    `;
+    let findingsCreated = 0;
+    let errorBurstFindings = 0;
+    let spendSpikeFindings = 0;
+    let highRejectRateFindings = 0;
+    let ipBlockBurstFindings = 0;
+    for (const row of activeRows) {
+      const minuteMs = Number(row.minute_ms);
+      if (!Number.isFinite(minuteMs)) continue;
+      const single = await runSingleWindowUsageMonitorEvaluation(db, {
+        ...options,
+        nowMs: minuteMs,
+      });
+      findingsCreated += single.findingsCreated;
+      errorBurstFindings += single.errorBurstFindings;
+      spendSpikeFindings += single.spendSpikeFindings;
+      highRejectRateFindings += single.highRejectRateFindings;
+      ipBlockBurstFindings += single.ipBlockBurstFindings;
+    }
+    return {
+      windowStart: rangeStartIso,
+      windowEnd: rangeEndIso,
+      windowsEvaluated: activeRows.length,
+      findingsCreated,
+      errorBurstFindings,
+      spendSpikeFindings,
+      highRejectRateFindings,
+      ipBlockBurstFindings,
+    };
+  }
+  return runSingleWindowUsageMonitorEvaluation(db, options);
+}
+
+async function runSingleWindowUsageMonitorEvaluation(
   db: SQL,
   options?: UsageMonitorJobOptions,
 ): Promise<UsageMonitorJobSummary> {

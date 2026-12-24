@@ -49,14 +49,17 @@ const fallbackProviders: PaymentProvider[] = [
 type SubscriptionsPanelProps = {
   orgId: string
   currency: SettlementCurrency
+  isPersonal?: boolean
   canManageBilling: boolean
 }
 
 export function SubscriptionsPanel({
   orgId,
   currency,
+  isPersonal = false,
   canManageBilling,
 }: SubscriptionsPanelProps) {
+  const scopeLabel = isPersonal ? '账户' : '组织'
   const queryClient = useQueryClient()
   const { byCode } = useCurrencies()
   const [provider, setProvider] = useState<PaymentProvider>('stripe')
@@ -132,8 +135,8 @@ export function SubscriptionsPanel({
           {({ subscription }) =>
             !subscription ? (
               <p className='text-sm text-muted-foreground'>
-                当前组织暂无生效中的订阅套餐，可在下方选择匹配 {currency}{' '}
-                币种的套餐开通。
+                当前{scopeLabel}暂无生效中的订阅套餐，可在下方选择匹配{' '}
+                {currency} 币种的套餐开通。
               </p>
             ) : (
               <div className='space-y-4'>
@@ -217,7 +220,7 @@ export function SubscriptionsPanel({
 
       <SectionCard
         title={`可用订阅套餐（${currency}）`}
-        description='仅展示与当前组织结算币种一致的订阅计划。'
+        description={`仅展示与当前${scopeLabel}结算币种一致的订阅计划。`}
         actions={
           canManageBilling && availableProviders.length > 0 ? (
             <div className='flex items-center gap-2'>
@@ -376,7 +379,7 @@ export function SubscriptionsPanel({
       {confirmCancel && (
         <ConfirmAction
           title='取消当前订阅'
-          description='确认立即取消当前组织的生效订阅吗？取消后本周期剩余订阅额度将立即清零（不再续期），已有的现金余额与赠金不受影响。'
+          description={`确认立即取消当前${scopeLabel}的生效订阅吗？取消后本周期剩余订阅额度将立即清零（不再续期），已有的现金余额与赠金不受影响。`}
           confirmText='确认取消订阅'
           destructive
           successText='订阅已取消，剩余周期额度已回收'

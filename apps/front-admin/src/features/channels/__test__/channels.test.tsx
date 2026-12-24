@@ -312,4 +312,40 @@ describe('Channels & Multi-Key Pool management', () => {
       adminServer.requestsTo(`DELETE /channels/${channelBId}/keys/${keyBId}`)
     ).toHaveLength(1)
   })
+
+  it('symptom: P3-11 channel keys sheet footer states 首尾脱敏掩码 instead of 仅展示末 4 位掩码', async () => {
+    const channelId = '11111111-1111-4111-8111-1111111111cc'
+    adminServer.on('GET /providers/presets', () => ({
+      body: { items: [], total: 0 },
+    }))
+    adminServer.on('GET /channels', () => ({
+      body: {
+        items: [
+          {
+            id: channelId,
+            name: 'Mask Check Channel',
+            provider_preset: 'openai',
+            base_url: 'https://api.openai.com',
+            routing_policy: {},
+            cost_multiplier_bps: 10000,
+            soft_budget_usd_atoms: null,
+            soft_budget_window: null,
+            priority: 100,
+            weight: 100,
+            enabled: true,
+            auto_disabled_reason: null,
+            created_at: '2026-12-20T00:00:00.000Z',
+          },
+        ],
+      },
+    }))
+    adminServer.on(`GET /channels/${channelId}/keys`, () => ({
+      body: { items: [] },
+    }))
+
+    const { screen } = await renderApp('/channels')
+    await userEvent.click(screen.getByRole('button', { name: '密钥池' }))
+    await expect.element(screen.getByText(/首尾脱敏掩码/)).toBeVisible()
+    expect(screen.getByText(/仅展示末 4 位掩码/).query()).toBeNull()
+  })
 })

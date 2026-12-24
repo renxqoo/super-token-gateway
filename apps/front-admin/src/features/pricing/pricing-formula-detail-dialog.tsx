@@ -57,7 +57,10 @@ export function PricingFormulaDetailDialog({
               onClone(version)
             }}
           >
-            <Copy className='size-3.5' /> 复制新建版本
+            <Copy className='size-3.5' />{' '}
+            {version.lifecycle_status === 'SCHEDULED'
+              ? '修改预约'
+              : '调价发布新版本'}
           </Button>
         </>
       }

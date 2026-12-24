@@ -161,6 +161,9 @@ describe("V13-7, V13-8, V13-9 multi-dimensional sliding-window rate limits & TPM
     expect(formatRateLimitResetDuration(450)).toBe("450ms");
     expect(formatRateLimitResetDuration(10_000)).toBe("10s");
     expect(formatRateLimitResetDuration(1_500)).toBe("1.5s");
+    expect(formatRateLimitResetDuration(54_135)).toBe("54.2s");
+    expect(formatRateLimitResetDuration(1_001)).toBe("1.1s");
+    expect(formatRateLimitResetDuration(1_901)).toBe("2s");
   });
 
   test("V13-8c & V13-8d: reports tightest dimension header on OK and 60000ms single-exceeds on TPM", async () => {

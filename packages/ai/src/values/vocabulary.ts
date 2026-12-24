@@ -144,6 +144,18 @@ export function capabilitiesForOperations(
   return modelCapabilities.filter((capability) => declared.has(capability));
 }
 
+const operationSet = new Set<string>(operations);
+const capabilitySet = new Set<string>(modelCapabilities);
+
+export function normalizeModelCapabilities(raw: readonly string[] | null): string[] {
+  if (!raw || raw.length === 0) return capabilitiesForOperations(["chat"]);
+  const directCaps = raw.filter((item) => capabilitySet.has(item));
+  const ops = raw.filter((item): item is Operation => operationSet.has(item));
+  const derived = ops.length > 0 ? capabilitiesForOperations(ops) : [];
+  const combined = new Set([...directCaps, ...derived]);
+  return combined.size > 0 ? [...combined] : [...raw];
+}
+
 export const dimensions = [
   "input_tokens",
   "output_tokens",

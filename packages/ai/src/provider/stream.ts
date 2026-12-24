@@ -49,6 +49,7 @@ export type ProviderStreamOptions = {
   responsesToolBindings?: ResponsesToolBindings | undefined;
   thinkingDisplay?: ThinkingDisplay | undefined;
   includeChatUsage: boolean;
+  estimatedInputTokens?: number | undefined;
   observeTerminalUsageError?: (error: ModelError) => void;
   observeResponse?: (
     body: Record<string, unknown> | undefined,
@@ -326,6 +327,7 @@ export function createProviderStream(options: ProviderStreamOptions) {
       responsesToolBindings: options.responsesToolBindings,
       thinkingDisplay: options.thinkingDisplay,
       includeChatUsage: options.includeChatUsage,
+      estimatedInputTokens: options.estimatedInputTokens,
     },
   );
   const errorRules = overrides.error_rules;

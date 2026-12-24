@@ -104,7 +104,15 @@ export function OverviewCurrencyDonut({
             y='106'
             textAnchor='middle'
             fill='var(--text-primary)'
-            fontSize={formattedTotal.length <= 7 ? '20' : '17'}
+            fontSize={
+              formattedTotal.length <= 7
+                ? '20'
+                : formattedTotal.length <= 10
+                  ? '16'
+                  : formattedTotal.length <= 13
+                    ? '13'
+                    : '11.5'
+            }
             fontWeight='700'
             letterSpacing='-0.03em'
             fontFamily='Inter, sans-serif'

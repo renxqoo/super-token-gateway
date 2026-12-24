@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react'
 import { useInfiniteQuery, useQuery } from '@tanstack/react-query'
+import { Link } from '@tanstack/react-router'
 import { type ColumnDef } from '@tanstack/react-table'
 import { marketplaceApi, observabilityApi } from '@/api'
 import { operations } from '@gateway/ai/values'
@@ -543,7 +544,18 @@ export function RequestLogsPanel({ orgId }: { orgId: string }) {
         columns={columns}
         getRowId={(row) => `${row.started_at}:${row.request_id}`}
         loading={logsQuery.isPending}
-        emptyText='当前筛选条件下暂无推理请求日志（网关默认仅记录异常/失败请求的排障诊断日志，全部成功调用明细与计费请查看「用量与明细」）。'
+        emptyText={
+          <span>
+            当前筛选条件下暂无推理请求日志（网关默认仅记录异常/失败请求的排障诊断日志，全部成功调用明细与计费请查看「
+            <Link
+              to='/usage'
+              className='font-medium text-[var(--brand-text)] underline underline-offset-4'
+            >
+              用量与明细
+            </Link>
+            」）。
+          </span>
+        }
       />
 
       {logsQuery.hasNextPage && (

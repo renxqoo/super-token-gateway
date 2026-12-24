@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { channelsApi, observabilityApi } from '@/api'
-import { Eye, RefreshCw, X } from 'lucide-react'
+import { ArrowRight, Eye, Info, RefreshCw, X } from 'lucide-react'
 import {
   type AdminRequestLog,
   type RequestLogsCursor,
@@ -9,6 +9,7 @@ import {
 import { formatDateTime } from '@/lib/datetime'
 import { cn } from '@/lib/utils'
 import { uuidSchema } from '@/lib/validation'
+import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import {
@@ -77,9 +78,11 @@ function attemptSummaryMeta(log: AdminRequestLog): {
 export function RequestLogsTab({
   organizationId = '',
   onOrganizationIdChange,
+  onSwitchToCharges,
 }: {
   organizationId?: string
   onOrganizationIdChange?: (nextOrgId: string) => void
+  onSwitchToCharges?: () => void
 }) {
   const [quickView, setQuickView] = useState<RequestLogQuickView>('all')
   const [localOrgFilter, setLocalOrgFilter] = useState('')
@@ -256,6 +259,27 @@ export function RequestLogsTab({
 
   return (
     <div className='space-y-4'>
+      <Alert variant='info'>
+        <Info className='size-4' />
+        <AlertDescription className='flex flex-wrap items-center justify-between gap-2 text-[12.5px]'>
+          <span>
+            网关默认仅记录异常/失败请求的排障诊断日志（4xx/5xx），全部成功调用与计费明细请查看「全局账单明细」。
+          </span>
+          {onSwitchToCharges && (
+            <Button
+              type='button'
+              size='sm'
+              variant='outline'
+              onClick={onSwitchToCharges}
+              className='h-7 bg-[var(--bg-surface)] text-[12px]'
+            >
+              <span>查看全局账单明细</span>
+              <ArrowRight className='size-3.5' aria-hidden='true' />
+            </Button>
+          )}
+        </AlertDescription>
+      </Alert>
+
       <FilterToolbar
         quickViews={quickViews}
         rightSlot={
@@ -389,18 +413,31 @@ export function RequestLogsTab({
               <DataTableCard
                 isEmpty={visibleItems.length === 0}
                 emptyTitle='暂无匹配的请求日志。'
-                emptyDescription='可放宽时间窗口或筛选条件后重新查询。'
+                emptyDescription='网关默认仅记录异常/失败请求的排障诊断日志（4xx/5xx），全部成功调用与计费明细请查看「全局账单明细」，或放宽当前筛选条件。'
                 emptyAction={
-                  hasActiveFilters ? (
-                    <Button
-                      type='button'
-                      size='sm'
-                      variant='outline'
-                      onClick={resetAllFilters}
-                    >
-                      重置筛选条件
-                    </Button>
-                  ) : undefined
+                  <div className='flex flex-wrap items-center justify-center gap-2'>
+                    {onSwitchToCharges && (
+                      <Button
+                        type='button'
+                        size='sm'
+                        variant='soft'
+                        onClick={onSwitchToCharges}
+                      >
+                        <span>前往全局账单明细</span>
+                        <ArrowRight className='size-3.5' aria-hidden='true' />
+                      </Button>
+                    )}
+                    {hasActiveFilters && (
+                      <Button
+                        type='button'
+                        size='sm'
+                        variant='outline'
+                        onClick={resetAllFilters}
+                      >
+                        重置筛选条件
+                      </Button>
+                    )}
+                  </div>
                 }
                 countLabel={`本页 ${visibleItems.length} 条 · Keyset 游标分页`}
                 hasPrev={cursorStack.length > 1}

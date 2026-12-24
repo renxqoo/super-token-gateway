@@ -208,7 +208,11 @@ export function PreferencesPage() {
   return (
     <PageLayout
       title='路由偏好设置'
-      description='为当前组织配置默认上游路由排序策略、零数据保留（ZDR）要求、上游黑白名单与默认回退模型。保存后通过配置纪元即时集群热生效。'
+      description={
+        workspace.isPersonal
+          ? '为当前账户配置默认上游路由排序策略、零数据保留（ZDR）要求、上游黑白名单与默认回退模型。保存后通过配置纪元即时集群热生效。'
+          : '为当前组织配置默认上游路由排序策略、零数据保留（ZDR）要求、上游黑白名单与默认回退模型。保存后通过配置纪元即时集群热生效。'
+      }
     >
       {!workspace.isOrgAdmin && orgId && (
         <Alert data-testid='preferences-readonly-alert'>
@@ -221,7 +225,11 @@ export function PreferencesPage() {
       )}
 
       {orgId ? (
-        <SectionCard title='组织级默认路由规则'>
+        <SectionCard
+          title={
+            workspace.isPersonal ? '账户级默认路由规则' : '组织级默认路由规则'
+          }
+        >
           <QueryContent query={prefsQuery}>
             {({ preferences }) => (
               <PreferencesForm
@@ -236,7 +244,7 @@ export function PreferencesPage() {
         </SectionCard>
       ) : (
         <div className='rounded-lg border border-dashed p-8 text-center text-sm text-muted-foreground'>
-          正在加载当前组织工作空间…
+          正在加载当前工作空间…
         </div>
       )}
     </PageLayout>

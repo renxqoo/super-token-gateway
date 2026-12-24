@@ -308,6 +308,7 @@ export function createRequestAccounting(deps: GatewayDeps, ctx: RequestContext):
             input.ttftMs !== undefined && input.ttftMs !== null
               ? Math.max(0, Math.trunc(input.ttftMs))
               : null,
+          ...(input.errorCode !== undefined ? { errorCode: input.errorCode } : {}),
         };
 
         const result = await runWithTimeout(

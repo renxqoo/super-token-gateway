@@ -245,8 +245,9 @@ function AlertsContent() {
       description={
         <span className='inline-flex flex-wrap items-center gap-2'>
           <span>
-            配置低余额、单日消费与错误率告警规则，支持 Webhook
-            签名推送、邮件通知与投递记录追踪。
+            {workspace.isPersonal
+              ? '当账户余额过低、单日消费超限或请求错误率异常时自动告警，支持 Webhook 签名推送、邮件通知与投递记录追踪。'
+              : '当组织余额过低、单日消费超限或请求错误率异常时自动告警，支持 Webhook 签名推送、邮件通知与投递记录追踪。'}
           </span>
           <Badge variant='outline' className='font-mono text-xs'>
             {currencyBadgeLabel(workspace.currency, byCode)}
@@ -315,7 +316,7 @@ function AlertsContent() {
         </Tabs>
       ) : (
         <div className='rounded-lg border border-dashed p-8 text-center text-sm text-muted-foreground'>
-          正在加载当前组织工作空间…
+          正在加载当前工作空间…
         </div>
       )}
 
@@ -324,6 +325,7 @@ function AlertsContent() {
           orgId={orgId}
           currency={workspace.currency}
           currencies={byCode}
+          isPersonal={workspace.isPersonal}
           onClose={() => setCreating(false)}
         />
       )}
@@ -333,6 +335,7 @@ function AlertsContent() {
           orgId={orgId}
           currency={workspace.currency}
           currencies={byCode}
+          isPersonal={workspace.isPersonal}
           existing={editing}
           onClose={() => setEditing(null)}
         />

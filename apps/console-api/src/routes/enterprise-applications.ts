@@ -12,13 +12,7 @@ import { fastUuidV7 } from "@gateway/db";
 import type { SQL } from "bun";
 import type { Hono } from "hono";
 import { z } from "zod";
-import {
-  assertSettlementCurrencyEnabled,
-  createOrgWithWalletInTx,
-  readEnterpriseOnboardingMode,
-  type ConsoleDeps,
-  type ConsoleEnv,
-} from "../deps.ts";
+import type { ConsoleDeps, ConsoleEnv } from "../deps.ts";
 import {
   getClientIp,
   parseJsonBody,
@@ -28,6 +22,11 @@ import {
   TS_ISO_US_FMT,
   writeAuditLog,
 } from "../http.ts";
+import {
+  assertSettlementCurrencyEnabled,
+  createOrgWithWalletInTx,
+  readEnterpriseOnboardingMode,
+} from "../org-provisioning.ts";
 import { createSessionMiddleware } from "../security.ts";
 
 const MAX_PENDING_APPLICATIONS_PER_USER = 3;

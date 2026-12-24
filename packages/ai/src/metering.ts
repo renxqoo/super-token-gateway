@@ -148,6 +148,7 @@ export function resolveOutputReservationBounds(
   operation: Operation,
   modelOutputLimit: number,
   defaultOmittedMaxOutputTokens = 0,
+  hardModelOutputLimit?: number,
 ): { outputBound: number; maxOutputBound: number } {
   if (
     operation !== "chat" &&
@@ -204,10 +205,19 @@ export function resolveOutputReservationBounds(
   }
   if (selected) {
     const [field, key, container] = selected;
-    const outputBound = Math.min(
-      validatePositiveOutputBound(containers[container]!, key, field),
-      modelOutputLimit,
-    );
+    const requested = validatePositiveOutputBound(containers[container]!, key, field);
+    if (
+      hardModelOutputLimit !== undefined &&
+      hardModelOutputLimit > 0 &&
+      requested > hardModelOutputLimit
+    ) {
+      throw new ModelError(
+        400,
+        "invalid_request",
+        `Requested ${field} (${requested}) exceeds model max_output_tokens (${hardModelOutputLimit})`,
+      );
+    }
+    const outputBound = Math.min(requested, modelOutputLimit);
     return { outputBound, maxOutputBound: outputBound };
   }
   if (defaultOmittedMaxOutputTokens > 0) {

@@ -453,7 +453,7 @@ describe('V14-9c front-client customer domain & member privacy isolation', () =>
     await userEvent.click(screen.getByRole('button', { name: '取消' }))
 
     await userEvent.click(
-      screen.getByRole('link', { name: '账户与团队', exact: true })
+      screen.getByRole('link', { name: '组织与团队', exact: true })
     )
     await expect
       .element(screen.getByRole('tab', { name: '成员配额' }))

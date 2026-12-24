@@ -432,6 +432,7 @@ describe("Stage 1B: platform settings runtime wiring (P1-1)", () => {
           headers: { "content-type": "application/json" },
           body: JSON.stringify({
             model: "gpt-4o",
+            max_tokens: 8_192,
             messages: [{ role: "user", content: "hi" }],
             thinking: { type: "enabled", budget_tokens: 4_096 },
           }),

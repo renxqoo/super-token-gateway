@@ -12,11 +12,18 @@ import { QueryContent } from '@/components/page/query-content'
 import { SectionCard } from '@/components/page/section-card'
 import { DataGrid } from '@/components/resource-table'
 
-export function ReferralsPanel({ orgId }: { orgId: string }) {
+export function ReferralsPanel({
+  orgId,
+  isPersonal = false,
+}: {
+  orgId: string
+  isPersonal?: boolean
+}) {
   const query = useQuery({
     queryKey: ['client-referrals', orgId],
     queryFn: () => commerceApi.getReferrals(orgId, { limit: 50 }),
   })
+  const walletLabel = isPersonal ? '账户钱包' : '组织钱包'
 
   const columns: ColumnDef<ReferralReward>[] = [
     {
@@ -36,7 +43,7 @@ export function ReferralsPanel({ orgId }: { orgId: string }) {
     },
     {
       accessorKey: 'referee_org_id',
-      header: '受邀组织 ID',
+      header: isPersonal ? '受邀账户 ID' : '受邀组织 ID',
       cell: ({ row }) => (
         <CopyableText
           value={row.original.referee_org_id}
@@ -77,7 +84,7 @@ export function ReferralsPanel({ orgId }: { orgId: string }) {
           <div className='space-y-6'>
             <div className='grid gap-4 sm:grid-cols-3'>
               <StatCard
-                label='累计邀请组织数'
+                label={isPersonal ? '累计邀请账户数' : '累计邀请组织数'}
                 value={data.total_referrals.toLocaleString('zh-CN')}
               />
               <StatCard
@@ -102,12 +109,12 @@ export function ReferralsPanel({ orgId }: { orgId: string }) {
 
             <SectionCard
               title='专属邀请码与推广链接'
-              description='好友通过你的推荐码注册或创建组织并产生充值后，返利赠金将自动折算并入账至当前组织钱包。'
+              description={`好友通过你的推荐码注册或创建组织并产生充值后，返利赠金将自动折算并入账至当前${walletLabel}。`}
             >
               <DetailList
                 items={[
                   {
-                    label: '组织推荐码',
+                    label: isPersonal ? '个人推荐码' : '组织推荐码',
                     value: (
                       <CopyableText
                         value={data.referral_code}

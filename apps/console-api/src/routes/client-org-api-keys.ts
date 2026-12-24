@@ -6,10 +6,17 @@ import {
   type ApiKeyView,
   type UpdateApiKeyInput,
 } from "@gateway/contracts";
-import { normalizeCidrList } from "@gateway/runtime";
+import { isCidrListSubset, normalizeCidrList } from "@gateway/runtime";
 import type { Hono } from "hono";
 import type { ConsoleDeps, ConsoleEnv } from "../deps.ts";
-import { getClientIp, parseJsonBody, requireUuid, TS_ISO_FMT, writeAuditLog } from "../http.ts";
+import {
+  buildAuditChanges,
+  getClientIp,
+  parseJsonBody,
+  requireUuid,
+  TS_ISO_FMT,
+  writeAuditLog,
+} from "../http.ts";
 import { createSessionMiddleware, generateApiKey, hashApiKey } from "../security.ts";
 import { requireOrgMember } from "./client-orgs.ts";
 
@@ -17,14 +24,18 @@ type ApiKeyRow = ApiKeyView & {
   key_hash?: string | undefined;
 };
 
-type ExistingApiKeyRow = {
+export type ExistingApiKeyRow = {
   id: string;
   created_by_user_id: string | null;
   member_user_id: string | null;
+  name: string;
   key_hash: string;
   enabled: boolean;
+  disabled_by_admin: boolean;
   revoked_at: string | null;
   allowed_models: string[] | null;
+  allowed_ip_cidrs: string[] | null;
+  tags: string[] | null;
   rpm_limit: number | null;
   tpm_limit: string | null;
   max_concurrency: number | null;
@@ -49,6 +60,7 @@ const API_KEY_COLUMNS = `
   spend_limit_atoms::text,
   spend_limit_window,
   enabled,
+  disabled_by_admin,
   to_char(revoked_at AT TIME ZONE 'UTC', '${TS_ISO_FMT}') AS revoked_at,
   to_char(expires_at AT TIME ZONE 'UTC', '${TS_ISO_FMT}') AS expires_at,
   to_char(last_used_at AT TIME ZONE 'UTC', '${TS_ISO_FMT}') AS last_used_at,
@@ -82,6 +94,9 @@ function mapApiKeyRow(row: Record<string, unknown>): ApiKeyView {
     ...(row.current_spend_atoms !== undefined
       ? { current_spend_atoms: String(row.current_spend_atoms ?? "0") }
       : {}),
+    ...(row.total_spend_atoms !== undefined
+      ? { total_spend_atoms: String(row.total_spend_atoms ?? "0") }
+      : {}),
     ...(row.current_spend_window_key !== undefined
       ? {
           current_spend_window_key: row.current_spend_window_key
@@ -90,6 +105,7 @@ function mapApiKeyRow(row: Record<string, unknown>): ApiKeyView {
         }
       : {}),
     enabled: Boolean(row.enabled),
+    disabled_by_admin: Boolean(row.disabled_by_admin),
     revoked_at: row.revoked_at ? String(row.revoked_at) : null,
     expires_at: row.expires_at ? String(row.expires_at) : null,
     last_used_at: row.last_used_at ? String(row.last_used_at) : null,
@@ -97,12 +113,26 @@ function mapApiKeyRow(row: Record<string, unknown>): ApiKeyView {
   };
 }
 
-function assertMemberPatchRestrictions(
+export function assertMemberPatchRestrictions(
   existing: ExistingApiKeyRow,
   input: UpdateApiKeyInput,
 ): void {
   if (input.member_user_id !== undefined) {
     throw new GatewayError(403, "forbidden", "Members cannot modify member_user_id on API keys");
+  }
+  if (input.enabled === true && !existing.enabled && existing.disabled_by_admin) {
+    throw new GatewayError(
+      403,
+      "forbidden",
+      "Members cannot re-enable an API key disabled by an administrator",
+    );
+  }
+  const existingCidrs = Array.isArray(existing.allowed_ip_cidrs) ? existing.allowed_ip_cidrs : [];
+  if (input.allowed_ip_cidrs !== undefined && existingCidrs.length > 0) {
+    const normalizedInputCidrs = normalizeCidrList(input.allowed_ip_cidrs, 128);
+    if (!isCidrListSubset(normalizedInputCidrs, existingCidrs)) {
+      throw new GatewayError(403, "forbidden", "Members cannot clear or widen allowed_ip_cidrs");
+    }
   }
   if (input.spend_limit_atoms !== undefined && existing.spend_limit_atoms !== null) {
     if (
@@ -189,7 +219,11 @@ export function registerClientOrgApiKeyRoutes(app: Hono<ConsoleEnv>, deps: Conso
                k.max_concurrency,
                k.spend_limit_atoms::text,
                k.spend_limit_window,
-               coalesce(b.spent_atoms, 0)::text AS current_spend_atoms,
+               coalesce(u.total_spend_atoms, 0)::text AS total_spend_atoms,
+               CASE
+                 WHEN k.spend_limit_window IS NOT NULL THEN coalesce(b.spent_atoms, 0)
+                 ELSE coalesce(u.total_spend_atoms, 0)
+               END::text AS current_spend_atoms,
                CASE k.spend_limit_window
                  WHEN 'DAILY' THEN $3
                  WHEN 'MONTHLY' THEN $4
@@ -197,6 +231,7 @@ export function registerClientOrgApiKeyRoutes(app: Hono<ConsoleEnv>, deps: Conso
                  ELSE NULL
                END AS current_spend_window_key,
                k.enabled,
+               k.disabled_by_admin,
                to_char(k.revoked_at AT TIME ZONE 'UTC', '${TS_ISO_FMT}') AS revoked_at,
                to_char(k.expires_at AT TIME ZONE 'UTC', '${TS_ISO_FMT}') AS expires_at,
                to_char(k.last_used_at AT TIME ZONE 'UTC', '${TS_ISO_FMT}') AS last_used_at,
@@ -210,6 +245,15 @@ export function registerClientOrgApiKeyRoutes(app: Hono<ConsoleEnv>, deps: Conso
                  WHEN 'LIFETIME' THEN 'LIFETIME'
                  ELSE NULL
                END
+             LEFT JOIN (
+               SELECT
+                 api_key_id,
+                 GREATEST(coalesce(sum(customer_cost_atoms - refunded_atoms), 0), 0)::bigint AS total_spend_atoms
+               FROM public.usage_charges
+               WHERE organization_id = $1::uuid
+                 AND api_key_id IS NOT NULL
+               GROUP BY api_key_id
+             ) u ON u.api_key_id = k.id
              WHERE k.organization_id = $1::uuid
                AND (k.member_user_id = $2::uuid OR k.created_by_user_id = $2::uuid)
              ORDER BY k.created_at DESC`,
@@ -231,7 +275,11 @@ export function registerClientOrgApiKeyRoutes(app: Hono<ConsoleEnv>, deps: Conso
                k.max_concurrency,
                k.spend_limit_atoms::text,
                k.spend_limit_window,
-               coalesce(b.spent_atoms, 0)::text AS current_spend_atoms,
+               coalesce(u.total_spend_atoms, 0)::text AS total_spend_atoms,
+               CASE
+                 WHEN k.spend_limit_window IS NOT NULL THEN coalesce(b.spent_atoms, 0)
+                 ELSE coalesce(u.total_spend_atoms, 0)
+               END::text AS current_spend_atoms,
                CASE k.spend_limit_window
                  WHEN 'DAILY' THEN $2
                  WHEN 'MONTHLY' THEN $3
@@ -239,6 +287,7 @@ export function registerClientOrgApiKeyRoutes(app: Hono<ConsoleEnv>, deps: Conso
                  ELSE NULL
                END AS current_spend_window_key,
                k.enabled,
+               k.disabled_by_admin,
                to_char(k.revoked_at AT TIME ZONE 'UTC', '${TS_ISO_FMT}') AS revoked_at,
                to_char(k.expires_at AT TIME ZONE 'UTC', '${TS_ISO_FMT}') AS expires_at,
                to_char(k.last_used_at AT TIME ZONE 'UTC', '${TS_ISO_FMT}') AS last_used_at,
@@ -252,6 +301,15 @@ export function registerClientOrgApiKeyRoutes(app: Hono<ConsoleEnv>, deps: Conso
                  WHEN 'LIFETIME' THEN 'LIFETIME'
                  ELSE NULL
                END
+             LEFT JOIN (
+               SELECT
+                 api_key_id,
+                 GREATEST(coalesce(sum(customer_cost_atoms - refunded_atoms), 0), 0)::bigint AS total_spend_atoms
+               FROM public.usage_charges
+               WHERE organization_id = $1::uuid
+                 AND api_key_id IS NOT NULL
+               GROUP BY api_key_id
+             ) u ON u.api_key_id = k.id
              WHERE k.organization_id = $1::uuid
              ORDER BY k.created_at DESC`,
             [orgId, dailyKey, monthlyKey],
@@ -266,6 +324,18 @@ export function registerClientOrgApiKeyRoutes(app: Hono<ConsoleEnv>, deps: Conso
     const input = await parseJsonBody(c, createApiKeyInputSchema);
     let memberUserId: string | null = input.member_user_id ?? null;
     if (actor.role === "MEMBER") {
+      const [orgPolicy] = await deps.db<{ allow_member_key_creation: boolean }[]>`
+        SELECT allow_member_key_creation
+        FROM public.organizations
+        WHERE id = ${orgId}::uuid
+      `;
+      if (orgPolicy && !orgPolicy.allow_member_key_creation) {
+        throw new GatewayError(
+          403,
+          "member_key_creation_disabled",
+          "Organization policy does not allow members to create API keys",
+        );
+      }
       if (input.member_user_id !== undefined && input.member_user_id !== auth.user.id) {
         throw new GatewayError(
           403,
@@ -359,10 +429,14 @@ export function registerClientOrgApiKeyRoutes(app: Hono<ConsoleEnv>, deps: Conso
           id,
           created_by_user_id,
           member_user_id,
+          name,
           key_hash,
           enabled,
+          disabled_by_admin,
           to_char(revoked_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS revoked_at,
           allowed_models,
+          allowed_ip_cidrs,
+          tags,
           rpm_limit,
           tpm_limit::text,
           max_concurrency,
@@ -424,10 +498,14 @@ export function registerClientOrgApiKeyRoutes(app: Hono<ConsoleEnv>, deps: Conso
         }
         push("member_user_id", input.member_user_id, "::uuid");
       }
+      const normalizedCidrs =
+        input.allowed_ip_cidrs !== undefined
+          ? normalizeCidrList(input.allowed_ip_cidrs, 128)
+          : undefined;
       if (input.allowed_models !== undefined)
         push("allowed_models", input.allowed_models, "::text[]");
-      if (input.allowed_ip_cidrs !== undefined) {
-        push("allowed_ip_cidrs", normalizeCidrList(input.allowed_ip_cidrs, 128), "::text[]");
+      if (normalizedCidrs !== undefined) {
+        push("allowed_ip_cidrs", normalizedCidrs, "::text[]");
       }
       if (input.tags !== undefined) push("tags", input.tags, "::text[]");
       if (input.rpm_limit !== undefined) push("rpm_limit", input.rpm_limit);
@@ -440,7 +518,12 @@ export function registerClientOrgApiKeyRoutes(app: Hono<ConsoleEnv>, deps: Conso
       }
       if (input.spend_limit_window !== undefined)
         push("spend_limit_window", input.spend_limit_window);
-      if (input.enabled !== undefined) push("enabled", input.enabled);
+      if (input.enabled !== undefined) {
+        push("enabled", input.enabled);
+        if (actor.role !== "MEMBER") {
+          push("disabled_by_admin", !input.enabled);
+        }
+      }
       if (input.expires_at !== undefined) push("expires_at", input.expires_at, "::timestamptz");
 
       if (sets.length === 0) {
@@ -454,13 +537,70 @@ export function registerClientOrgApiKeyRoutes(app: Hono<ConsoleEnv>, deps: Conso
          RETURNING ${API_KEY_COLUMNS}`,
         params,
       );
+      const diffEntries: [string, unknown, unknown][] = [];
+      if (input.name !== undefined) diffEntries.push(["name", existing.name, input.name]);
+      if (input.member_user_id !== undefined) {
+        diffEntries.push(["member_user_id", existing.member_user_id, input.member_user_id]);
+      }
+      if (input.allowed_models !== undefined) {
+        diffEntries.push(["allowed_models", existing.allowed_models, input.allowed_models]);
+      }
+      if (normalizedCidrs !== undefined) {
+        diffEntries.push([
+          "allowed_ip_cidrs",
+          Array.isArray(existing.allowed_ip_cidrs) ? existing.allowed_ip_cidrs : [],
+          normalizedCidrs,
+        ]);
+      }
+      if (input.tags !== undefined) {
+        diffEntries.push(["tags", Array.isArray(existing.tags) ? existing.tags : [], input.tags]);
+      }
+      if (input.rpm_limit !== undefined) {
+        diffEntries.push(["rpm_limit", existing.rpm_limit, input.rpm_limit]);
+      }
+      if (input.tpm_limit !== undefined) {
+        diffEntries.push([
+          "tpm_limit",
+          existing.tpm_limit !== null ? Number(existing.tpm_limit) : null,
+          input.tpm_limit,
+        ]);
+      }
+      if (input.max_concurrency !== undefined) {
+        diffEntries.push(["max_concurrency", existing.max_concurrency, input.max_concurrency]);
+      }
+      if (input.spend_limit_atoms !== undefined) {
+        diffEntries.push([
+          "spend_limit_atoms",
+          existing.spend_limit_atoms,
+          input.spend_limit_atoms,
+        ]);
+      }
+      if (input.spend_limit_window !== undefined) {
+        diffEntries.push([
+          "spend_limit_window",
+          existing.spend_limit_window,
+          input.spend_limit_window,
+        ]);
+      }
+      if (input.enabled !== undefined) {
+        diffEntries.push(["enabled", existing.enabled, input.enabled]);
+        if (actor.role !== "MEMBER") {
+          diffEntries.push(["disabled_by_admin", existing.disabled_by_admin, !input.enabled]);
+        }
+      }
+      if (input.expires_at !== undefined) {
+        diffEntries.push(["expires_at", existing.expires_at, input.expires_at]);
+      }
       await writeAuditLog(tx, {
         actorUserId: auth.user.id,
         organizationId: orgId,
         action: "api_key.update",
         targetType: "api_key",
         targetId: keyId,
-        payload: { updated_fields: Object.keys(input) },
+        payload: {
+          updated_fields: Object.keys(input),
+          changes: buildAuditChanges(diffEntries),
+        },
         ip: getClientIp(c),
       });
       return { updated: updated!, keyHash: existing.key_hash };

@@ -2,7 +2,12 @@ import { ModelError } from "../values/errors.ts";
 import { isConversationalOperation, type Operation, type Usage } from "../values/vocabulary.ts";
 import type { PreparedUpstreamRequest } from "../payload.ts";
 import { decodeProviderBinaryResponse } from "./binary-response.ts";
-import { assertSuccessfulResponse, decodeResponse, encodeResponse } from "../protocol/response.ts";
+import {
+  assertSuccessfulResponse,
+  decodeResponse,
+  encodeResponse,
+  normalizeSameProtocolUnaryResponse,
+} from "../protocol/response.ts";
 import { hasGeneratedResponseOutput, isReviewedOperation } from "../protocol/review-response.ts";
 import {
   completeFinalTokenUsage,
@@ -104,6 +109,9 @@ export function createProviderUnaryBody(
         body = adaptedBody;
         if (typeof body.model === "string" && body.model !== model) {
           body.model = model;
+          modified = true;
+        }
+        if (normalizeSameProtocolUnaryResponse(operation, body)) {
           modified = true;
         }
       }

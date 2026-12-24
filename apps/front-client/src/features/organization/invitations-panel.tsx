@@ -6,6 +6,7 @@ import { Loader2, RefreshCw, UserPlus, Users } from 'lucide-react'
 import { toast } from 'sonner'
 import {
   type BatchOrgInvitationsResponse,
+  type CreateInvitationResponse,
   type OrgInvitation,
   type OrgMemberRole,
 } from '@/api/orgs'
@@ -36,6 +37,7 @@ import { StatusBadge } from '@/components/display/status-badge'
 import { ConfirmAction } from '@/components/form'
 import { QueryContent } from '@/components/page/query-content'
 import { DataGrid, RowActions } from '@/components/resource-table'
+import { invitationDeliveryText, resolveInviteUrl } from './invitation-format'
 
 function invitationStatusOf(
   inv: OrgInvitation
@@ -173,12 +175,12 @@ export function InvitationsPanel({
   orgId,
   isOrgOwner,
   onOpenSingleInvite,
-  onNewInviteToken,
+  onNewInviteResult,
 }: {
   orgId: string
   isOrgOwner: boolean
   onOpenSingleInvite: () => void
-  onNewInviteToken: (token: string) => void
+  onNewInviteResult: (result: CreateInvitationResponse) => void
 }) {
   const queryClient = useQueryClient()
   const [batchOpen, setBatchOpen] = useState(false)
@@ -194,8 +196,12 @@ export function InvitationsPanel({
   const resendMutation = useMutation({
     mutationFn: (inv: OrgInvitation) => orgsApi.resendInvitation(orgId, inv.id),
     onSuccess: ({ data }) => {
-      toast.success(`已刷新 ${data.invitation.email} 的邀请链接并重新入队邮件`)
-      onNewInviteToken(data.token)
+      toast.success(
+        data.mail_delivery === 'smtp_not_configured'
+          ? `已刷新 ${data.invitation.email} 的邀请链接（未配置 SMTP，请手动复制发送）`
+          : `已刷新 ${data.invitation.email} 的邀请链接，邮件已入队等待投递`
+      )
+      onNewInviteResult(data)
       void queryClient.invalidateQueries({ queryKey: ['client-org-invites'] })
     },
     onError: (err) => toast.error(describeError(err).message),
@@ -265,7 +271,7 @@ export function InvitationsPanel({
       </div>
 
       {batchResult && (
-        <Alert>
+        <Alert data-testid='batch-invite-result-alert'>
           <AlertTitle>
             批量邀请结果：成功 {batchResult.created.length} 条
             {batchResult.skipped.length > 0
@@ -273,6 +279,9 @@ export function InvitationsPanel({
               : ''}
           </AlertTitle>
           <AlertDescription className='mt-2 space-y-2 text-xs'>
+            <div className='font-medium text-foreground'>
+              {invitationDeliveryText(batchResult.mail_delivery)}
+            </div>
             {batchResult.created.map((entry) => (
               <div
                 key={entry.invitation.id}
@@ -280,7 +289,7 @@ export function InvitationsPanel({
               >
                 <span className='font-medium'>{entry.invitation.email}</span>
                 <CopyableText
-                  value={`${window.location.origin}/join?token=${encodeURIComponent(entry.token)}`}
+                  value={resolveInviteUrl(entry.invite_url, entry.token)}
                   className='max-w-full font-mono text-[11px] break-all'
                 />
               </div>

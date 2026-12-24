@@ -27,6 +27,7 @@ import {
   FormDialog,
   MultiSelectField,
   SelectField,
+  SwitchField,
   TagInputField,
   TextareaField,
   TextField,
@@ -99,6 +100,7 @@ function createKeySchema(
         { error: `消费上限必须是非负数字（最多 ${decimals} 位小数）` }
       ),
     spend_limit_window: z.enum(['DAILY', 'MONTHLY', 'LIFETIME']),
+    enabled: z.boolean(),
     expires_at: optionalDateTime,
   })
 }
@@ -140,13 +142,20 @@ export function KeyDialog({
   )
   const currencyMeta = resolveCurrencyMetadata(currency, currencies)
   const expiryInput = isoToLocalInput(existing?.expires_at ?? undefined)
+  const isPersonal = orgKind === 'PERSONAL'
+  const isRevoked = Boolean(existing?.revoked_at)
+  const isLockedByAdmin = Boolean(
+    existing && isTeamMember && !existing.enabled && existing.disabled_by_admin
+  )
 
   return (
     <FormDialog
       title={existing ? '编辑 API Key' : '创建 API Key'}
       description={
         existing
-          ? '更新允许模型、IP 白名单、绑定成员子配额、标签、RPM/TPM、最大并发、消费限额或过期时间。'
+          ? isPersonal
+            ? '更新启用状态、允许模型、IP 白名单、标签、RPM/TPM、最大并发、消费限额或过期时间。'
+            : '更新启用状态、允许模型、IP 白名单、绑定成员子配额、标签、RPM/TPM、最大并发、消费限额或过期时间。'
           : '完整密钥（sk_live_...）仅在创建后展示一次，请立即复制妥善保存。'
       }
       wide
@@ -168,6 +177,7 @@ export function KeyDialog({
         spend_limit_window:
           (existing?.spend_limit_window as SpendLimitWindow | null) ??
           'MONTHLY',
+        enabled: existing?.enabled ?? true,
         expires_at: expiryInput,
       }}
       submitText={existing ? '保存修改' : '创建密钥'}
@@ -214,6 +224,9 @@ export function KeyDialog({
             max_concurrency: maxConcurrency,
             spend_limit_atoms: spendAtoms,
             spend_limit_window: spendWindow,
+            ...(!isRevoked && !isLockedByAdmin
+              ? { enabled: values.enabled }
+              : {}),
             ...(values.expires_at !== localInputToIso(expiryInput)
               ? { expires_at: values.expires_at ?? null }
               : {}),
@@ -293,6 +306,21 @@ export function KeyDialog({
               </AlertDescription>
             </Alert>
           </div>
+          {existing && !isRevoked && (
+            <div className='full'>
+              <SwitchField
+                control={control}
+                name='enabled'
+                label='启用状态'
+                disabled={isLockedByAdmin}
+                description={
+                  isLockedByAdmin
+                    ? '该密钥已被管理员禁用，请联系组织管理员恢复'
+                    : '关闭后密钥将暂停推理调用，可随时重新启用；不同于永久吊销。'
+                }
+              />
+            </div>
+          )}
           <TextField
             control={control}
             name='name'
@@ -348,7 +376,11 @@ export function KeyDialog({
           <TextField
             control={control}
             name='max_concurrency'
-            label='最大并发数（留空继承组织）'
+            label={
+              isPersonal
+                ? '最大并发数（留空继承账户默认）'
+                : '最大并发数（留空继承组织）'
+            }
             placeholder='20'
           />
           <TextField
@@ -370,10 +402,18 @@ export function KeyDialog({
             <TextareaField
               control={control}
               name='allowed_ip_cidrs_text'
-              label='IP 白名单（CIDR，每行或逗号分隔，留空继承组织规则）'
+              label={
+                isPersonal
+                  ? 'IP 白名单（CIDR，每行或逗号分隔，留空继承账户默认）'
+                  : 'IP 白名单（CIDR，每行或逗号分隔，留空继承组织规则）'
+              }
               rows={2}
               code
-              description='例如 203.0.113.10/32 或 2001:db8:1::/48；与组织 IP 白名单取交集（只紧不松）。'
+              description={
+                isPersonal
+                  ? '例如 203.0.113.10/32 或 2001:db8:1::/48；与账户 IP 白名单取交集（只紧不松）。'
+                  : '例如 203.0.113.10/32 或 2001:db8:1::/48；与组织 IP 白名单取交集（只紧不松）。'
+              }
             />
           </div>
           {existing && canEditModelLimits && (

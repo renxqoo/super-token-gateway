@@ -1,15 +1,19 @@
-import type { AttrValue, Dimension, Operation } from "@gateway/ai/values";
+import type { Dimension, Operation } from "@gateway/ai/values";
 import {
   compileRatingPlan,
   DEFAULT_CURRENCY_DECIMALS,
+  hydrateModifierMatch,
+  hydrateRateCard,
+  orgOverridePriority,
+  parseJsonField,
   type CompiledRatingPlan,
   type CurrencyDecimalsMap,
-  type ExecutionMode,
   type FxRateVersion,
   type ModifierKind,
   type ModifierLayer,
   type ModifierMatch,
   type PriceModifier,
+  type PricingModelSpec,
   type PricingSide,
   type PricingSpec,
   type RateCard,
@@ -18,14 +22,9 @@ import {
   type TimeWindow,
 } from "@gateway/kernel";
 import type { SQL } from "bun";
-import { backfillCardCeilings, type ModelPricingMeta } from "./pricing.ts";
+import type { ModelPricingMeta } from "./pricing.ts";
 
-export type PricingModelRef = {
-  readonly id: string;
-  readonly publicId: string;
-  readonly contextWindow: number;
-  readonly maxOutputTokens: number;
-};
+export type PricingModelRef = PricingModelSpec;
 
 type CurrencyRow = {
   code: string;
@@ -106,99 +105,6 @@ export type CompiledGatewayPricing = {
   readonly pricingMetaByModelId: ReadonlyMap<string, ModelPricingMeta>;
 };
 
-function parseJsonField<T>(raw: T | string | null | undefined, fallback: T): T {
-  if (raw === null || raw === undefined) return fallback;
-  if (typeof raw === "string") {
-    try {
-      return JSON.parse(raw) as T;
-    } catch {
-      return fallback;
-    }
-  }
-  return raw;
-}
-
-function hydrateRateCard(
-  row: PriceVersionRow,
-  modelsById: ReadonlyMap<string, PricingModelRef>,
-): RateCard | null {
-  const model = row.model_id ? modelsById.get(row.model_id) : undefined;
-  if (row.model_id !== null && !model) return null;
-  const rates = parseJsonField<Partial<Record<Dimension, Rational>>>(row.rates, {});
-  const ceilings = parseJsonField<Partial<Record<Dimension, string>>>(row.ceilings, {});
-  const spec = parseJsonField<PricingSpec>(row.pricing_spec, {});
-  const card: RateCard = {
-    id: row.id,
-    side: row.side,
-    currency: row.currency,
-    basis: row.basis,
-    model: model ? model.publicId : "*",
-    operation: row.operation as Operation | "*",
-    rates,
-    ceilings,
-    ...(spec.media_pricing !== undefined ? { media_pricing: spec.media_pricing } : {}),
-    ...(spec.quantizers !== undefined ? { quantizers: spec.quantizers } : {}),
-    ...(spec.cliff !== undefined ? { cliff: spec.cliff } : {}),
-    ...(spec.progressive !== undefined ? { progressive: spec.progressive } : {}),
-    ...(spec.matrix !== undefined ? { matrix: spec.matrix } : {}),
-    ...(spec.reasoning_rate !== undefined ? { reasoning_rate: spec.reasoning_rate } : {}),
-    ...(spec.min_charge_atoms !== undefined ? { min_charge_atoms: spec.min_charge_atoms } : {}),
-    ...(spec.max_charge_atoms !== undefined ? { max_charge_atoms: spec.max_charge_atoms } : {}),
-    ...(spec.formula !== undefined ? { formula: spec.formula } : {}),
-  };
-  return backfillCardCeilings(card, model);
-}
-
-function hydrateModifierMatch(
-  raw: RawModifierMatch,
-  modelsById: ReadonlyMap<string, PricingModelRef>,
-): ModifierMatch | null {
-  const match: ModifierMatch = {};
-  if (raw.side === "CUSTOMER" || raw.side === "SUPPLIER") match.side = raw.side;
-  if (typeof raw.currency === "string" && raw.currency.length > 0) match.currency = raw.currency;
-  if (typeof raw.model === "string" && raw.model.length > 0) {
-    match.model = raw.model;
-  } else if (typeof raw.model_id === "string" && raw.model_id.length > 0) {
-    const resolved = modelsById.get(raw.model_id);
-    if (!resolved) return null;
-    match.model = resolved.publicId;
-  }
-  if (typeof raw.operation === "string" && raw.operation.length > 0) {
-    match.operation = raw.operation as Operation | "*";
-  }
-  if (raw.execution_mode === "SYNC" || raw.execution_mode === "BATCH") {
-    match.execution_mode = raw.execution_mode as ExecutionMode;
-  }
-  if (typeof raw.service_tier === "string" && raw.service_tier.length > 0) {
-    match.service_tier = raw.service_tier;
-  }
-  if (typeof raw.region === "string" && raw.region.length > 0) match.region = raw.region;
-  if (typeof raw.billing_account_id === "string" && raw.billing_account_id.length > 0) {
-    match.billing_account_id = raw.billing_account_id;
-  } else if (typeof raw.organization_id === "string" && raw.organization_id.length > 0) {
-    match.billing_account_id = raw.organization_id;
-  }
-  if (typeof raw.customer_group_id === "string" && raw.customer_group_id.length > 0) {
-    match.customer_group_id = raw.customer_group_id;
-  }
-  if (typeof raw.channel_id === "string" && raw.channel_id.length > 0) {
-    match.channel_id = raw.channel_id;
-  }
-  if (typeof raw.upstream_account_id === "string" && raw.upstream_account_id.length > 0) {
-    match.upstream_account_id = raw.upstream_account_id;
-  }
-  if (raw.attrs && typeof raw.attrs === "object" && !Array.isArray(raw.attrs)) {
-    const attrs: Record<string, AttrValue> = {};
-    for (const [k, v] of Object.entries(raw.attrs as Record<string, unknown>)) {
-      if (typeof v === "string" || typeof v === "number" || typeof v === "boolean") {
-        attrs[k] = v;
-      }
-    }
-    if (Object.keys(attrs).length > 0) match.attrs = attrs;
-  }
-  return match;
-}
-
 export async function queryPricingMetadata(db: SQL): Promise<LoadedPricingMetadata> {
   const [currencyRows, fxRows] = await Promise.all([
     db<CurrencyRow[]>`
@@ -219,36 +125,80 @@ export async function queryPricingMetadata(db: SQL): Promise<LoadedPricingMetada
   return { currencyRows, fxRows };
 }
 
+type NextTransitionRow = {
+  delay_ms?: string | number | null;
+};
+
+export async function queryNextPricingTransitionDelayMs(db: SQL): Promise<number | null> {
+  const rows = await db<NextTransitionRow[]>`
+    SELECT
+      GREATEST(
+        1,
+        CEIL(EXTRACT(EPOCH FROM (min(ts) - now())) * 1000)
+      )::bigint::text AS delay_ms
+    FROM (
+      SELECT effective_from AS ts
+      FROM public.price_versions
+      WHERE cancelled_at IS NULL
+        AND effective_from > now()
+      UNION ALL
+      SELECT effective_to AS ts
+      FROM public.price_versions
+      WHERE cancelled_at IS NULL
+        AND effective_to IS NOT NULL
+        AND effective_to > now()
+    ) upcoming
+    HAVING min(ts) IS NOT NULL
+  `;
+  const rawDelay = rows[0]?.delay_ms;
+  const parsedDelay =
+    typeof rawDelay === "number"
+      ? rawDelay
+      : typeof rawDelay === "string" && /^\d+$/.test(rawDelay)
+        ? Number(rawDelay)
+        : null;
+  return parsedDelay !== null && Number.isFinite(parsedDelay) && parsedDelay > 0
+    ? parsedDelay
+    : null;
+}
+
 export async function queryPricingRules(db: SQL): Promise<LoadedPricingRules> {
   const [activePriceRows, referencedPriceRows, modifierRows, overrideRows] = await Promise.all([
     db<PriceVersionRow[]>`
-      SELECT DISTINCT ON (model_id, operation, side, currency)
-        id, model_id, operation, side, currency, basis, rates, ceilings, pricing_spec, version, source_digest
-      FROM public.price_versions
-      WHERE effective_from <= now()
-        AND id NOT IN (
-          SELECT rate_card_price_version_id
-          FROM public.pricing_modifiers
-          WHERE rate_card_price_version_id IS NOT NULL
-          UNION
-          SELECT price_version_id
-          FROM public.org_pricing_overrides
-          WHERE price_version_id IS NOT NULL
-        )
-      ORDER BY model_id NULLS FIRST, operation, side, currency, effective_from DESC, version DESC, id DESC
+      SELECT id, model_id, operation, side, currency, basis, rates, ceilings, pricing_spec, version, source_digest
+      FROM (
+        SELECT DISTINCT ON (model_id, operation, side, currency)
+          id, model_id, operation, side, currency, basis, rates, ceilings, pricing_spec, version, source_digest, effective_to
+        FROM public.price_versions
+        WHERE cancelled_at IS NULL
+          AND effective_from <= now()
+          AND id NOT IN (
+            SELECT rate_card_price_version_id
+            FROM public.pricing_modifiers
+            WHERE rate_card_price_version_id IS NOT NULL
+            UNION
+            SELECT price_version_id
+            FROM public.org_pricing_overrides
+            WHERE price_version_id IS NOT NULL
+          )
+        ORDER BY model_id NULLS FIRST, operation, side, currency, effective_from DESC, version DESC, id DESC
+      ) latest
+      WHERE latest.effective_to IS NULL OR latest.effective_to > now()
     `,
     db<PriceVersionRow[]>`
       SELECT id, model_id, operation, side, currency, basis, rates, ceilings, pricing_spec, version, source_digest
       FROM public.price_versions
-      WHERE id IN (
-        SELECT rate_card_price_version_id
-        FROM public.pricing_modifiers
-        WHERE enabled = true AND rate_card_price_version_id IS NOT NULL
-        UNION
-        SELECT price_version_id
-        FROM public.org_pricing_overrides
-        WHERE enabled = true AND price_version_id IS NOT NULL
-      )
+      WHERE cancelled_at IS NULL
+        AND (effective_to IS NULL OR effective_to > now())
+        AND id IN (
+          SELECT rate_card_price_version_id
+          FROM public.pricing_modifiers
+          WHERE enabled = true AND rate_card_price_version_id IS NOT NULL
+          UNION
+          SELECT price_version_id
+          FROM public.org_pricing_overrides
+          WHERE enabled = true AND price_version_id IS NOT NULL
+        )
       ORDER BY id ASC
     `,
     db<PricingModifierRow[]>`
@@ -333,15 +283,6 @@ export function computePricingTablesDigest(
     );
   }
   return hasher.digest("hex");
-}
-
-function orgOverridePriority(modelId: string | null, operation: string): number {
-  const exactModel = modelId !== null;
-  const exactOp = Boolean(operation && operation !== "*");
-  if (exactModel && exactOp) return -400;
-  if (exactModel) return -300;
-  if (exactOp) return -200;
-  return -100;
 }
 
 export function compileGatewayPricing(

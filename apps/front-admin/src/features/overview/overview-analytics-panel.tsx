@@ -10,6 +10,11 @@ import { useCurrencies } from '@/hooks/use-currencies'
 import { ProviderBadge } from '@/components/display/provider-badge'
 import { RadialGauge } from '@/components/display/radial-gauge'
 import { buildMonotonePath } from '@/components/display/svg-path'
+import {
+  fillHourlyPulseSeries,
+  pickEvenTickIndices,
+  splitContiguousSegments,
+} from './overview-ttft-helpers'
 
 const RANK_OPTIONS: readonly { value: AnalyticsGroupBy; label: string }[] = [
   { value: 'model', label: '按模型' },
@@ -95,19 +100,22 @@ export function OverviewAnalyticsPanel({
     }))
   }, [rankQuery.data, reportingCurrency, registry])
 
-  const pulsePoints = useMemo(() => {
-    const items = pulseQuery.data?.items ?? []
-    return items.map((item) => ({
-      label: item.bucket.slice(11, 16) || item.bucket.slice(5, 10),
-      ttft: item.p95_ttft_ms ?? item.avg_ttft_ms ?? 0,
-      errPct: item.error_rate * 100,
-    }))
-  }, [pulseQuery.data])
+  const pulsePoints = useMemo(
+    () => fillHourlyPulseSeries(pulseQuery.data),
+    [pulseQuery.data]
+  )
 
-  const latestPulse = pulsePoints[pulsePoints.length - 1]
+  const latestPulse = useMemo(() => {
+    for (let idx = pulsePoints.length - 1; idx >= 0; idx -= 1) {
+      const point = pulsePoints[idx]!
+      if (point.hasData && point.ttft !== null) return point
+    }
+    return undefined
+  }, [pulsePoints])
+
   const maxTtft = Math.max(
     150,
-    pulsePoints.reduce((m, p) => Math.max(m, p.ttft), 0) * 1.15
+    pulsePoints.reduce((m, p) => Math.max(m, p.ttft ?? 0), 0) * 1.15
   )
 
   const ttftCoords = pulsePoints.map((p, idx) => {
@@ -115,23 +123,21 @@ export function OverviewAnalyticsPanel({
       pulsePoints.length <= 1
         ? 280
         : 44 + (idx / (pulsePoints.length - 1)) * 476
-    const y = 88 - (Math.min(p.ttft, maxTtft) / maxTtft) * 72
-    const errY = 86.5 - (Math.min(p.errPct, 20) / 20) * 70.5
-    return { x, y, errY, label: p.label }
+    const y =
+      p.ttft !== null ? 88 - (Math.min(p.ttft, maxTtft) / maxTtft) * 72 : null
+    const errY =
+      p.errPct !== null ? 86.5 - (Math.min(p.errPct, 20) / 20) * 70.5 : null
+    return { x, y, errY, label: p.label, bucketMs: p.bucketMs }
   })
 
-  const ttftLine = buildMonotonePath(
-    ttftCoords.map((c) => ({ x: c.x, y: c.y })),
-    { minY: 16, maxY: 88 }
+  const ttftSegments = splitContiguousSegments(ttftCoords, (c) =>
+    c.y !== null ? { x: c.x, y: c.y } : null
   )
-  const ttftArea =
-    ttftCoords.length >= 2
-      ? `${ttftLine} L${ttftCoords[ttftCoords.length - 1]!.x.toFixed(1)} 88 L${ttftCoords[0]!.x.toFixed(1)} 88 Z`
-      : ''
-  const errLine = buildMonotonePath(
-    ttftCoords.map((c) => ({ x: c.x, y: c.errY })),
-    { minY: 16, maxY: 86.5 }
+  const errSegments = splitContiguousSegments(ttftCoords, (c) =>
+    c.errY !== null ? { x: c.x, y: c.errY } : null
   )
+  const tickIndices = new Set(pickEvenTickIndices(ttftCoords.length, 5))
+  const hasAnySample = ttftSegments.length > 0 || errSegments.length > 0
 
   const chHealth = overview.channel_health
   const orgHealth = overview.organizations
@@ -260,10 +266,10 @@ export function OverviewAnalyticsPanel({
               渠道池可用率、密钥冷却水位与 24h P95 首字延迟
             </p>
           </div>
-          {latestPulse && (
+          {latestPulse && latestPulse.ttft !== null && (
             <span className='font-mono-tabular shrink-0 rounded-full border border-[var(--status-success-border)] bg-[var(--status-success-bg)] px-2.5 py-0.5 text-[11.5px] font-semibold whitespace-nowrap text-[var(--status-success)]'>
               当前 P95 {Math.round(latestPulse.ttft)}ms · 异常{' '}
-              {latestPulse.errPct.toFixed(2)}%
+              {(latestPulse.errPct ?? 0).toFixed(2)}%
             </span>
           )}
         </div>
@@ -331,7 +337,7 @@ export function OverviewAnalyticsPanel({
             </div>
           </div>
 
-          {ttftCoords.length < 2 ? (
+          {!hasAnySample || ttftCoords.length < 2 ? (
             <div className='flex h-[112px] items-center justify-center rounded-lg border border-dashed border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)] text-[12px] text-[var(--text-muted)]'>
               近 24 小时暂无延迟采样点
             </div>
@@ -386,31 +392,67 @@ export function OverviewAnalyticsPanel({
                   </g>
                 )
               })}
-              <path d={ttftArea} fill='url(#ovSkyArea)' />
-              <path
-                d={ttftLine}
-                stroke='var(--chart-series-2)'
-                strokeWidth='2'
-                strokeLinecap='round'
-                strokeLinejoin='round'
-              />
-              <path
-                d={errLine}
-                stroke='var(--status-danger)'
-                strokeWidth='1.5'
-                strokeDasharray='3 3'
-                strokeLinecap='round'
-              />
-              {ttftCoords
-                .filter(
-                  (_, i) =>
-                    i === 0 ||
-                    i === ttftCoords.length - 1 ||
-                    i % Math.max(1, Math.floor(ttftCoords.length / 4)) === 0
+              {ttftSegments.map((segment, segIdx) => {
+                if (segment.length === 1) {
+                  const pt = segment[0]!
+                  return (
+                    <circle
+                      key={`ttft-dot-${segIdx}`}
+                      cx={pt.x}
+                      cy={pt.y}
+                      r='3'
+                      fill='var(--chart-series-2)'
+                    />
+                  )
+                }
+                const line = buildMonotonePath(segment, { minY: 16, maxY: 88 })
+                const area = `${line} L${segment[segment.length - 1]!.x.toFixed(1)} 88 L${segment[0]!.x.toFixed(1)} 88 Z`
+                return (
+                  <g key={`ttft-seg-${segIdx}`}>
+                    <path d={area} fill='url(#ovSkyArea)' />
+                    <path
+                      d={line}
+                      stroke='var(--chart-series-2)'
+                      strokeWidth='2'
+                      strokeLinecap='round'
+                      strokeLinejoin='round'
+                    />
+                  </g>
                 )
+              })}
+              {errSegments.map((segment, segIdx) => {
+                if (segment.length === 1) {
+                  const pt = segment[0]!
+                  return (
+                    <circle
+                      key={`err-dot-${segIdx}`}
+                      cx={pt.x}
+                      cy={pt.y}
+                      r='2.5'
+                      fill='var(--status-danger)'
+                    />
+                  )
+                }
+                const line = buildMonotonePath(segment, {
+                  minY: 16,
+                  maxY: 86.5,
+                })
+                return (
+                  <path
+                    key={`err-seg-${segIdx}`}
+                    d={line}
+                    stroke='var(--status-danger)'
+                    strokeWidth='1.5'
+                    strokeDasharray='3 3'
+                    strokeLinecap='round'
+                  />
+                )
+              })}
+              {ttftCoords
+                .filter((_, i) => tickIndices.has(i))
                 .map((c) => (
                   <text
-                    key={`${c.x}-${c.label}`}
+                    key={`${c.bucketMs}-${c.label}`}
                     x={c.x}
                     y='106'
                     textAnchor='middle'

@@ -44,6 +44,26 @@ describe('Audit Hardening UI Regressions (P2-1, P2-2, P3-1, P3-2)', () => {
     )
     expect(wrongCurrent.message).toBe('当前密码不正确')
 
+    const missingCurrent = describeError(
+      makeAxiosError(400, {
+        error: {
+          code: 'current_password_required',
+          message: 'current_password is required when changing password',
+        },
+      })
+    )
+    expect(missingCurrent.message).toBe('修改密码时必须填写当前密码')
+
+    const emptyUpdate = describeError(
+      makeAxiosError(400, {
+        error: {
+          code: 'empty_profile_update',
+          message: 'Provide name or new_password to update',
+        },
+      })
+    )
+    expect(emptyUpdate.message).toBe('请填写名称或新密码后再保存')
+
     const regexLeak = describeError(
       makeAxiosError(400, {
         error: {

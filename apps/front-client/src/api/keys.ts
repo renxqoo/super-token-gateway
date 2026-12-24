@@ -20,8 +20,11 @@ export type ApiKeyRecord = {
   spend_limit_atoms: string | null
   spend_limit_window: SpendLimitWindow | null
   current_spend_atoms?: string
+  total_spend_atoms?: string
   current_spend_window_key?: string | null
   enabled: boolean
+  disabled_by_admin?: boolean
+  revoked_at?: string | null
   expires_at: string | null
   last_used_at: string | null
   created_at: string

@@ -22,6 +22,7 @@ import {
   requireUuid,
   TS_ISO_FMT,
   TS_ISO_US_FMT,
+  utcDateRangeToBounds,
   writeAuditLog,
 } from "../http.ts";
 import { convertSignedAtomsByActiveFx, type ActiveFxRow } from "../pricing-compiler.ts";
@@ -88,7 +89,12 @@ type CurrencyRollupAggRow = {
 type AuditLogRow = {
   id: string;
   actor_user_id: string | null;
+  actor_email: string | null;
+  actor_name: string | null;
+  actor_role: UserRole | null;
   organization_id: string | null;
+  organization_name: string | null;
+  organization_slug: string | null;
   action: string;
   target_type: string;
   target_id: string;
@@ -381,9 +387,11 @@ export function registerAdminOpsRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDeps)
     const from = query.from ?? defaults.from;
     const to = query.to ?? defaults.to;
     const includeInternal = query.include_internal === "true";
+    const { startIso, endExclusiveIso } = utcDateRangeToBounds(from, to);
 
     const [
       rollupRows,
+      [rejectedRow],
       currencyRows,
       activeFxRows,
       [orgStats],
@@ -406,6 +414,16 @@ export function registerAdminOpsRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDeps)
           AND r.day <= ${to}::date
           AND (${includeInternal}::boolean OR coalesce(o.is_internal, false) = false)
         GROUP BY r.customer_currency
+      `,
+      deps.db<{ gateway_rejected_count: string }[]>`
+        SELECT count(*)::text AS gateway_rejected_count
+        FROM public.inference_request_logs l
+        LEFT JOIN public.organizations o ON o.id = l.organization_id
+        WHERE l.http_status >= 400
+          AND l.charge_id IS NULL
+          AND l.started_at >= ${startIso}::timestamptz
+          AND l.started_at < ${endExclusiveIso}::timestamptz
+          AND (${includeInternal}::boolean OR coalesce(o.is_internal, false) = false)
       `,
       deps.db<{ code: string; decimals: number }[]>`
         SELECT code, decimals FROM public.currencies ORDER BY code ASC
@@ -517,6 +535,8 @@ export function registerAdminOpsRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDeps)
       };
     }
 
+    let settledRequests = 0n;
+    let chargeErrors = 0n;
     let totalSupplierUsd = 0n;
     let totalRevenueUsdAtoms = 0n;
     let totalSubsidyUsdAtoms = 0n;
@@ -525,6 +545,8 @@ export function registerAdminOpsRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDeps)
     const unconvertedCurrencies: string[] = [];
 
     for (const row of rollupRows) {
+      settledRequests += BigInt(row.request_count);
+      chargeErrors += BigInt(row.error_count);
       const gross = BigInt(row.customer_cost_atoms);
       const refunded = BigInt(row.refunded_atoms);
       const net = gross - refunded;
@@ -601,11 +623,19 @@ export function registerAdminOpsRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDeps)
         pointsPerUsdFallback: pointsPerUsd,
       }) ?? 0n;
     const grossMarginUsdAtoms = totalRevenueUsdAtoms - totalSupplierUsd;
+    const gatewayRejectedCount = BigInt(rejectedRow?.gateway_rejected_count ?? "0");
 
     return c.json({
       from,
       to,
       reporting_base_currency: reportingBaseCurrency,
+      gateway_rejected_count: gatewayRejectedCount.toString(),
+      request_summary: {
+        settled_requests: settledRequests.toString(),
+        charge_errors: chargeErrors.toString(),
+        gateway_rejected: gatewayRejectedCount.toString(),
+        total_errors: (chargeErrors + gatewayRejectedCount).toString(),
+      },
       revenue_by_currency: byCurrency,
       reporting_summary: {
         currency: reportingBaseCurrency,
@@ -649,7 +679,12 @@ export function registerAdminOpsRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDeps)
       SELECT
         l.id,
         l.actor_user_id,
+        u.email AS actor_email,
+        u.name AS actor_name,
+        u.role AS actor_role,
         l.organization_id,
+        o.name AS organization_name,
+        o.slug AS organization_slug,
         l.action,
         l.target_type,
         l.target_id,
@@ -658,6 +693,8 @@ export function registerAdminOpsRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDeps)
         to_char(l.created_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS created_at,
         to_char(l.created_at AT TIME ZONE 'UTC', ${TS_ISO_US_FMT}) AS cursor_created_at
       FROM public.admin_audit_logs l
+      LEFT JOIN public.users u ON u.id = l.actor_user_id
+      LEFT JOIN public.organizations o ON o.id = l.organization_id
       WHERE (${query.action ?? null}::text IS NULL OR l.action = ${query.action ?? null}::text)
         AND (${query.target_type ?? null}::text IS NULL OR l.target_type = ${query.target_type ?? null}::text)
         AND (${query.actor_user_id ?? null}::uuid IS NULL OR l.actor_user_id = ${query.actor_user_id ?? null}::uuid)

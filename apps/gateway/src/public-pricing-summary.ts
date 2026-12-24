@@ -16,6 +16,7 @@ import { resolveCustomerPricingSnapshot } from "./pricing.ts";
 
 export type PublicPricingSummary = {
   readonly currency: SettlementCurrency;
+  readonly unit: "per_token";
   readonly prompt: string | null;
   readonly completion: string | null;
   readonly cached_input: string | null;
@@ -121,6 +122,7 @@ export function buildPublicPricingSummary(input: {
     });
     return {
       currency: compiled.snapshot.currency,
+      unit: "per_token",
       prompt: scaleFormulaDisplayRate(compiled, baseRates.prompt),
       completion: scaleFormulaDisplayRate(compiled, baseRates.completion),
       cached_input: null,
@@ -140,6 +142,7 @@ export function buildPublicPricingSummary(input: {
   };
   return {
     currency: compiled.snapshot.currency,
+    unit: "per_token",
     prompt: formatDim("input_tokens"),
     completion: formatDim("output_tokens"),
     cached_input: formatDim("cached_input_tokens"),

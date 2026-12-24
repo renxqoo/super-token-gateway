@@ -59,6 +59,8 @@ export const priceVersions = pgTable(
     effectiveFrom: pgTimestamptz("effective_from")
       .notNull()
       .default(sql`now()`),
+    effectiveTo: pgTimestamptz("effective_to"),
+    cancelledAt: pgTimestamptz("cancelled_at"),
     source: text("source").$type<PricingSource>().notNull().default("MANUAL"),
     sourceDigest: text("source_digest").notNull(),
     createdAt: pgTimestamptz("created_at")
@@ -69,14 +71,14 @@ export const priceVersions = pgTable(
     uniqueIndex("price_versions_model_scope_version_uidx")
       .on(t.modelId, t.operation, t.side, t.currency, t.version)
       .where(sql`${t.modelId} IS NOT NULL`),
-    index("price_versions_lookup_idx").on(
-      t.modelId,
-      t.operation,
-      t.side,
-      t.currency,
-      t.effectiveFrom,
-    ),
+    index("price_versions_active_lookup_idx")
+      .on(t.modelId, t.operation, t.side, t.currency, t.effectiveFrom, t.version)
+      .where(sql`${t.cancelledAt} IS NULL`),
     check("price_versions_side_check", sql`${t.side} IN ('CUSTOMER', 'SUPPLIER')`),
+    check(
+      "price_versions_effective_window_check",
+      sql`${t.effectiveTo} IS NULL OR ${t.effectiveTo} >= ${t.effectiveFrom}`,
+    ),
     check(
       "price_versions_supplier_not_points_check",
       sql`${t.side} <> 'SUPPLIER' OR ${t.currency} <> 'POINTS'`,

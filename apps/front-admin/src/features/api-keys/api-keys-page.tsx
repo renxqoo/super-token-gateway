@@ -2,7 +2,7 @@ import { useMemo, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useNavigate, useSearch } from '@tanstack/react-router'
 import { observabilityApi, opsApi } from '@/api'
-import { Ban, Pencil, Search, X } from 'lucide-react'
+import { Ban, Eye, Pencil, Search, X } from 'lucide-react'
 import { toast } from 'sonner'
 import { type AdminApiKey } from '@/api/observability'
 import { type KeysetCursor } from '@/api/shared'
@@ -481,7 +481,14 @@ export function ApiKeysPage() {
                               {rateLabel}
                             </div>
                             <div className='text-[11.5px] text-[var(--text-muted)]'>
-                              未设消费上限
+                              {key.total_spend_atoms &&
+                              BigInt(key.total_spend_atoms) > 0n
+                                ? `累计消费 ${formatCurrencyAtoms(
+                                    key.total_spend_atoms,
+                                    orgCurrency,
+                                    { registry }
+                                  )} · 未设消费上限`
+                                : '未设消费上限'}
                             </div>
                           </div>
                         )}
@@ -535,10 +542,22 @@ export function ApiKeysPage() {
                             type='button'
                             size='sm'
                             variant='outline'
-                            className='border-[var(--brand-border)] text-[var(--brand-text)] hover:bg-[var(--brand-soft)]'
+                            className={
+                              isRevoked
+                                ? 'text-[var(--text-secondary)]'
+                                : 'border-[var(--brand-border)] text-[var(--brand-text)] hover:bg-[var(--brand-soft)]'
+                            }
                             onClick={() => setEditing(key)}
                           >
-                            <Pencil className='size-3.5' /> 编辑
+                            {isRevoked ? (
+                              <>
+                                <Eye className='size-3.5' /> 查看
+                              </>
+                            ) : (
+                              <>
+                                <Pencil className='size-3.5' /> 编辑
+                              </>
+                            )}
                           </Button>
                           {!isRevoked && (
                             <Button

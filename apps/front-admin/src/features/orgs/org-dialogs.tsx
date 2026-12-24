@@ -123,6 +123,9 @@ export function EditOrgDialog({
   const [maxConcurrency, setMaxConcurrency] = useState(
     String(org.max_concurrency)
   )
+  const [allowMemberKeyCreation, setAllowMemberKeyCreation] = useState(
+    org.allow_member_key_creation !== false
+  )
   const [disabled, setDisabled] = useState(org.disabled)
   const [error, setError] = useState<string | null>(null)
 
@@ -168,6 +171,9 @@ export function EditOrgDialog({
           registry,
         }),
         max_concurrency: conc,
+        ...(org.kind === 'TEAM'
+          ? { allow_member_key_creation: allowMemberKeyCreation }
+          : {}),
         disabled,
       })
     },
@@ -176,6 +182,9 @@ export function EditOrgDialog({
         org.kind === 'PERSONAL' ? '个人账户配置已更新' : '组织配置已更新'
       )
       void queryClient.invalidateQueries({ queryKey: ['admin-orgs'] })
+      void queryClient.invalidateQueries({
+        queryKey: ['admin-org-detail', org.id],
+      })
       onClose()
     },
     onError: (err) => setError(describeError(err).message),
@@ -277,6 +286,23 @@ export function EditOrgDialog({
               className='font-mono-tabular'
             />
           </div>
+          {org.kind === 'TEAM' && (
+            <div className='token-well flex items-center justify-between px-3.5 py-2.5'>
+              <div className='space-y-0.5'>
+                <Label htmlFor='eo-allow-member-key'>
+                  允许普通成员自主创建 API Key
+                </Label>
+                <p className='text-[12px] text-[var(--text-muted)]'>
+                  关闭后仅 OWNER 与 ADMIN 可创建新 API Key。
+                </p>
+              </div>
+              <Switch
+                id='eo-allow-member-key'
+                checked={allowMemberKeyCreation}
+                onCheckedChange={setAllowMemberKeyCreation}
+              />
+            </div>
+          )}
           <div className='token-well flex items-center justify-between px-3.5 py-2.5'>
             <div className='space-y-0.5'>
               <Label htmlFor='eo-disabled'>停用{entityLabel}</Label>
@@ -377,6 +403,12 @@ export function WalletAdjustDialog({
     onSuccess: () => {
       toast.success('钱包现金调账已生效并写入审计日志')
       void queryClient.invalidateQueries({ queryKey: ['admin-orgs'] })
+      void queryClient.invalidateQueries({
+        queryKey: ['admin-org-detail', org.id],
+      })
+      void queryClient.invalidateQueries({
+        queryKey: ['admin-org-allocations', org.id],
+      })
       onClose()
     },
     onError: (err) => setError(describeError(err).message),
@@ -559,6 +591,15 @@ export function WalletGrantDialog({
     onSuccess: () => {
       toast.success('管理员赠金已发放')
       void queryClient.invalidateQueries({ queryKey: ['admin-orgs'] })
+      void queryClient.invalidateQueries({
+        queryKey: ['admin-org-detail', org.id],
+      })
+      void queryClient.invalidateQueries({
+        queryKey: ['admin-org-wallet-grants', org.id],
+      })
+      void queryClient.invalidateQueries({
+        queryKey: ['admin-org-allocations', org.id],
+      })
       onClose()
     },
     onError: (err) => setError(describeError(err).message),

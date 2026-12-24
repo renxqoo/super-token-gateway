@@ -19,6 +19,7 @@ const unauthenticatedPaths = new Set([
   '/auth/register',
   '/auth/me',
   '/auth/oauth/providers',
+  '/invitations/preview',
 ])
 
 export async function postPlaygroundRequest(

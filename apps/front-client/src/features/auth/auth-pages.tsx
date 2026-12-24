@@ -1,6 +1,6 @@
 import { useMemo, useState, type ReactNode } from 'react'
 import { z } from 'zod'
-import { useMutation, useQueryClient } from '@tanstack/react-query'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, useNavigate, useRouter } from '@tanstack/react-router'
 import { authApi, orgsApi } from '@/api'
 import { Logo } from '@/assets/logo'
@@ -8,6 +8,7 @@ import { toClientSession } from '@/api/auth'
 import { useAuthStore } from '@/stores/auth-store'
 import { useWorkspaceStore } from '@/stores/workspace-store'
 import { describeError } from '@/lib/api-error'
+import { formatDateTime } from '@/lib/datetime'
 import { currencySelectLabel } from '@/lib/money'
 import { safeRedirect } from '@/lib/safe-redirect'
 import {
@@ -18,6 +19,7 @@ import {
 } from '@/lib/validation'
 import { useCurrencies } from '@/hooks/use-currencies'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
+import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import {
   Card,
@@ -28,6 +30,7 @@ import {
 } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
+import { StatusBadge } from '@/components/display/status-badge'
 import {
   ApiForm,
   PasswordField,
@@ -90,17 +93,28 @@ export function SignInPage({
   const router = useRouter()
   const setSession = useAuthStore((state) => state.setSession)
   const target = safeRedirect(redirect)
+  const providersQuery = useQuery({
+    queryKey: ['oauth-providers'],
+    queryFn: () => authApi.getOAuthProviders(),
+    staleTime: 60_000,
+  })
+  const oauthNames = [
+    ...(providersQuery.data?.github ? ['GitHub'] : []),
+    ...(providersQuery.data?.google ? ['Google'] : []),
+  ]
+  const signInDescription =
+    oauthNames.length > 0
+      ? `使用 ${oauthNames.join('、')} 或邮箱密码登录您的开发者门户。`
+      : '使用邮箱和密码登录您的开发者门户。'
 
   return (
-    <AuthShell
-      title='登录开发者控制台'
-      description='使用 GitHub、Google 或邮箱密码登录，管理组织 API Keys、计费与多协议 Playground。'
-    >
+    <AuthShell title='登录开发者控制台' description={signInDescription}>
       <OAuthButtons returnTo={target} referralCode={referralCode} />
       <ApiForm
         schema={signInSchema}
         defaultValues={{ email: '', password: '' }}
         submitText='登录'
+        submitFullWidth
         successText='登录成功'
         onSubmit={(values) => authApi.login(values)}
         onDone={({ data }) => {
@@ -196,7 +210,7 @@ export function RegisterPage({
   return (
     <AuthShell
       title='注册开发者账号'
-      description='注册后系统会自动为你创建个人组织和钱包。在产生首笔账务活动前，可随时在组织设置中切换结算币种。'
+      description='注册后系统会自动为你创建个人空间和钱包。在产生首笔账务活动前，可随时在个人空间设置中切换结算币种。'
     >
       <OAuthButtons returnTo={target} referralCode={referralCode} />
       <ApiForm
@@ -210,6 +224,7 @@ export function RegisterPage({
           referral_code: referralCode ?? '',
         }}
         submitText='注册并登录'
+        submitFullWidth
         successText='注册成功'
         onSubmit={({ confirmation: _confirmation, referral_code, ...values }) =>
           authApi.register({
@@ -294,6 +309,14 @@ export function JoinOrgPage({ initialToken }: { initialToken?: string }) {
   const [token, setToken] = useState(initialToken ?? '')
   const [done, setDone] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const trimmedToken = token.trim()
+
+  const previewQuery = useQuery({
+    queryKey: ['invitation-preview', trimmedToken],
+    queryFn: () => orgsApi.previewInvitation(trimmedToken),
+    enabled: trimmedToken.length >= 16,
+    retry: false,
+  })
 
   const mutation = useMutation({
     mutationFn: (value: string) => orgsApi.acceptInvitation(value),
@@ -308,11 +331,64 @@ export function JoinOrgPage({ initialToken }: { initialToken?: string }) {
     onError: (err) => setError(describeError(err).message),
   })
 
+  const preview = previewQuery.data
+  const previewStatus = preview?.status
+  const cannotAcceptFromPreview =
+    previewStatus === 'accepted' || previewStatus === 'expired'
+
+  const previewCard = preview ? (
+    <div
+      data-testid='invitation-preview-card'
+      className='space-y-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)] p-3 text-xs'
+    >
+      <div className='flex flex-wrap items-center justify-between gap-2'>
+        <div className='flex flex-wrap items-center gap-1.5'>
+          <span className='text-sm font-semibold text-foreground'>
+            {preview.organization_name}
+          </span>
+          <Badge variant='outline' className='font-mono text-[11px]'>
+            {preview.organization_slug}
+          </Badge>
+        </div>
+        <StatusBadge
+          domain='invitationStatus'
+          value={preview.status.toUpperCase()}
+        />
+      </div>
+      <div className='flex flex-wrap items-center gap-x-4 gap-y-1 text-muted-foreground'>
+        <span className='inline-flex items-center gap-1'>
+          邀请角色：
+          <StatusBadge domain='orgRole' value={preview.role} />
+        </span>
+        <span>受邀邮箱：{preview.email_masked}</span>
+        <span>有效期至：{formatDateTime(preview.expires_at)}</span>
+      </div>
+      {preview.status === 'accepted' && (
+        <p className='font-medium text-muted-foreground'>
+          该邀请已被接受，无需重复操作。
+        </p>
+      )}
+      {preview.status === 'expired' && (
+        <p className='font-medium text-[var(--status-danger)]'>
+          该邀请已过期，请联系组织管理员重新发送邀请。
+        </p>
+      )}
+    </div>
+  ) : previewQuery.isError && trimmedToken.length >= 16 ? (
+    <Alert variant='destructive' data-testid='invitation-preview-error'>
+      <AlertTitle>邀请链接无效或已撤销</AlertTitle>
+      <AlertDescription className='text-xs'>
+        {describeError(previewQuery.error).message}
+      </AlertDescription>
+    </Alert>
+  ) : null
+
   return (
     <AuthShell
       title='接受组织邀请'
-      description='输入组织邀请令牌，将当前账号加入目标团队工作空间。'
+      description='查看邀请详情并确认加入目标团队工作空间。'
     >
+      {previewCard}
       {!session ? (
         <div className='space-y-3'>
           <p className='text-sm text-muted-foreground'>
@@ -362,8 +438,12 @@ export function JoinOrgPage({ initialToken }: { initialToken?: string }) {
           </div>
           <Button
             className='w-full'
-            disabled={token.trim().length < 16 || mutation.isPending}
-            onClick={() => mutation.mutate(token.trim())}
+            disabled={
+              trimmedToken.length < 16 ||
+              cannotAcceptFromPreview ||
+              mutation.isPending
+            }
+            onClick={() => mutation.mutate(trimmedToken)}
           >
             {mutation.isPending ? '提交中…' : '接受邀请并加入'}
           </Button>

@@ -10,7 +10,13 @@ import {
   type AlertRuleView,
 } from "@gateway/contracts";
 import { fastUuidV7 } from "@gateway/db";
-import { inCidrs, isPublicAddress, safeFetch } from "@gateway/runtime";
+import {
+  inCidrs,
+  isForbiddenPrivateHostname,
+  isPublicAddress,
+  normalizeHostnameForSsrf,
+  safeFetch,
+} from "@gateway/runtime";
 import type { Hono } from "hono";
 import { z } from "zod";
 import type { ConsoleDeps, ConsoleEnv } from "../deps.ts";
@@ -56,7 +62,7 @@ export function assertSafeAlertWebhookUrl(
       "Alert webhook URL must use http or https without credentials",
     );
   }
-  const host = url.hostname.replace(/^\[|\]$/g, "").toLowerCase();
+  const host = normalizeHostnameForSsrf(url.hostname);
   if (!host) {
     throw new GatewayError(400, "ssrf_blocked", "Invalid alert webhook host");
   }
@@ -66,11 +72,11 @@ export function assertSafeAlertWebhookUrl(
     throw new GatewayError(400, "ssrf_blocked", "Alert webhook URL requires HTTPS");
   }
   if (!permittedPrivate) {
-    if (host === "localhost" || host.endsWith(".localhost")) {
+    if (isForbiddenPrivateHostname(host)) {
       throw new GatewayError(
         400,
         "ssrf_blocked",
-        "Private or loopback webhook addresses are forbidden",
+        "Private or internal webhook hostnames are forbidden",
       );
     }
     if (ipFamily !== 0 && !isPublicAddress(host)) {

@@ -50,6 +50,24 @@
   - 路由默认策略、选路、熔断、鉴权、DB/Redis 与业务 DTO → `apps/gateway`、`apps/console-api`、`packages/db`、`packages/contracts`。
 - **导出与引用约束**：仅暴露 `.`、`./values`、`./playground` 三个入口，禁止 `export *`，每个导出必须有生产消费者；仅 `apps/gateway` 与 `packages/providers` 可引完整 `@gateway/ai`，`console-api`/双前端限 `@gateway/ai/{values,playground}`，`worker`/其他包限 `@gateway/ai/values`。
 
+## 架构守卫与分层约定
+
+除 `@gateway/ai` 边界外，以下跨服务约束由共享 Lint 插件（[lint-stg-plugin.mjs](scripts/lint-stg-plugin.mjs)，已接入根目录 `.oxlintrc.json` 与双前端 `eslint.config.js`）及 [architecture.test.ts](tests/unit/architecture.test.ts) 自动守卫，语义级原则须在设计与编码时遵守：
+
+- **持久化数据与展示层分离**：数据库与后端 API 只存储、返回纯实体数据与结构化枚举（如 `organizations.name` 仅存实体名，`kind` / `layer` / `code` 表示类型与语义），禁止在后端用 CJK 正则猜语言、拼接 `" 的个人空间"` / `"'s Workspace"` 后缀或合成英文展示标签（如 `"Organization Override (...)"`）；本地化文案与徽标一律归前端。
+- **安全策略默认 Fail-Closed**：所有 API 安全响应头统一经 `@gateway/runtime` 的 `applyApiSecurityHeaders` 输出，默认 `Cache-Control: no-store`（禁止使用过时的 HTTP/1.0 `Pragma: no-cache`）；仅明确可公开缓存的端点显式覆盖 `Cache-Control`，禁止维护“需保护的路径前缀白名单”。公开路由清单（如 `PUBLIC_ADMIN_ROUTES`）保持单一事实源，禁止在鉴权中间件与 OpenAPI 脚本中双份维护。
+- **DI 装配、领域逻辑与共享原语分层**：`deps.ts` 仅负责依赖实例化与生命周期装配，禁止混入业务 SQL 或领域编排（领域编排独立成模块，如 `org-provisioning.ts`）；被 2 个及以上服务共用的纯计算收敛到 `@gateway/kernel`（零 I/O），运行时基础设施收敛到 `@gateway/runtime`，禁止跨 `apps/*` 拷贝粘贴。
+- **结构化错误契约**：后端 `error.code` + `details` 是唯一机器可读契约，`error.message` 仅作开发排障英文描述；前端只按 `error.code` 与 `details` 映射本地化提示，禁止嗅探 `error.message` 子串做业务分支。
+
+## 架构守卫与分层约定
+
+除 `@gateway/ai` 边界外，以下跨服务约束由共享 Lint 插件（[lint-stg-plugin.mjs](scripts/lint-stg-plugin.mjs)，已接入根目录 `.oxlintrc.json` 与双前端 `eslint.config.js`）及 [architecture.test.ts](tests/unit/architecture.test.ts) 自动守卫，语义级原则须在设计与编码时遵守：
+
+- **持久化数据与展示层分离**：数据库与后端 API 只存储、返回纯实体数据与结构化枚举（如 `organizations.name` 仅存实体名，`kind` / `layer` / `code` 表示类型与语义），禁止在后端用 CJK 正则猜语言、拼接 `" 的个人空间"` / `"'s Workspace"` 后缀或合成英文展示标签（如 `"Organization Override (...)"`）；本地化文案与徽标一律归前端。
+- **安全策略默认 Fail-Closed**：所有 API 安全响应头统一经 `@gateway/runtime` 的 `applyApiSecurityHeaders` 输出，默认 `Cache-Control: no-store`（禁止使用过时的 HTTP/1.0 `Pragma: no-cache`）；仅明确可公开缓存的端点显式覆盖 `Cache-Control`，禁止维护“需保护的路径前缀白名单”。公开路由清单（如 `PUBLIC_ADMIN_ROUTES`）保持单一事实源，禁止在鉴权中间件与 OpenAPI 脚本中双份维护。
+- **DI 装配、领域逻辑与共享原语分层**：`deps.ts` 仅负责依赖实例化与生命周期装配，禁止混入业务 SQL 或领域编排（领域编排独立成模块，如 `org-provisioning.ts`）；被 2 个及以上服务共用的纯计算收敛到 `@gateway/kernel`（零 I/O），运行时基础设施收敛到 `@gateway/runtime`，禁止跨 `apps/*` 拷贝粘贴。
+- **结构化错误契约**：后端 `error.code` + `details` 是唯一机器可读契约，`error.message` 仅作开发排障英文描述；前端只按 `error.code` 与 `details` 映射本地化提示，禁止嗅探 `error.message` 子串做业务分支。
+
 ## 事实来源
 
 - 当前代码、测试、`package.json` 和工具配置用于核实当前行为；现有测试可能存在缺口或错误，不能自动作为目标行为的依据。

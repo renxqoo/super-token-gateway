@@ -7,6 +7,11 @@ const statuses = {
     true: { label: '启用', tone: 'success' },
     false: { label: '已吊销', tone: 'danger' },
   },
+  keyStatus: {
+    ACTIVE: { label: '启用', tone: 'success' },
+    DISABLED: { label: '已禁用', tone: 'warning' },
+    REVOKED: { label: '已吊销', tone: 'danger' },
+  },
   orgKind: {
     PERSONAL: { label: '个人账户', tone: 'neutral' },
     TEAM: { label: '组织账户', tone: 'info' },

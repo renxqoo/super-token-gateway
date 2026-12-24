@@ -214,17 +214,7 @@ export function getClientIp(c: Context<ConsoleEnv>): string | null {
   return peer ? peer.slice(0, 128) : null;
 }
 
-export function parseJsonField<T>(raw: T | string | null | undefined, fallback: T): T {
-  if (raw === null || raw === undefined) return fallback;
-  if (typeof raw === "string") {
-    try {
-      return JSON.parse(raw) as T;
-    } catch {
-      return fallback;
-    }
-  }
-  return raw;
-}
+export { parseJsonField } from "@gateway/kernel";
 
 export function parsePlatformSettingValue(raw: unknown): unknown {
   if (raw === null || raw === undefined) return null;
@@ -242,6 +232,40 @@ export function parsePlatformSettingValue(raw: unknown): unknown {
     }
   }
   return raw;
+}
+
+export function utcDateRangeToBounds(
+  from: string,
+  to: string,
+): { readonly startIso: string; readonly endExclusiveIso: string } {
+  const startIso = `${from}T00:00:00.000Z`;
+  const endExclusiveIso = new Date(Date.parse(`${to}T00:00:00.000Z`) + 86_400_000).toISOString();
+  return { startIso, endExclusiveIso };
+}
+
+function auditValuesEqual(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (a === null || b === null || a === undefined || b === undefined) return false;
+  if (Array.isArray(a) && Array.isArray(b)) {
+    if (a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i++) {
+      if (!auditValuesEqual(a[i], b[i])) return false;
+    }
+    return true;
+  }
+  return false;
+}
+
+export function buildAuditChanges(
+  entries: readonly (readonly [field: string, before: unknown, after: unknown])[],
+): Record<string, { before: unknown; after: unknown }> {
+  const changes: Record<string, { before: unknown; after: unknown }> = {};
+  for (const [field, before, after] of entries) {
+    if (!auditValuesEqual(before, after)) {
+      changes[field] = { before, after };
+    }
+  }
+  return changes;
 }
 
 export async function writeAuditLog(

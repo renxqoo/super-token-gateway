@@ -15,7 +15,13 @@ import { DetailSheet } from '@/components/display/detail-sheet'
 import { JsonView } from '@/components/display/json-view'
 import { DataGrid } from '@/components/resource-table'
 
-export function OrgAuditPanel({ orgId }: { orgId: string }) {
+export function OrgAuditPanel({
+  orgId,
+  isPersonal = false,
+}: {
+  orgId: string
+  isPersonal?: boolean
+}) {
   const [actionInput, setActionInput] = useState('')
   const [targetTypeInput, setTargetTypeInput] = useState('')
   const [applied, setApplied] = useState<{
@@ -140,7 +146,11 @@ export function OrgAuditPanel({ orgId }: { orgId: string }) {
         />
         <Input
           aria-label='按目标类型筛选'
-          placeholder='目标类型（如 member_allocation）'
+          placeholder={
+            isPersonal
+              ? '目标类型（如 api_key）'
+              : '目标类型（如 member_allocation）'
+          }
           value={targetTypeInput}
           onChange={(event) => setTargetTypeInput(event.target.value)}
           className='w-56 font-mono text-xs'
@@ -158,7 +168,11 @@ export function OrgAuditPanel({ orgId }: { orgId: string }) {
         columns={columns}
         getRowId={(row) => row.id}
         loading={auditQuery.isPending}
-        emptyText='当前条件下暂无组织审计日志记录。'
+        emptyText={
+          isPersonal
+            ? '当前条件下暂无操作审计日志记录。'
+            : '当前条件下暂无组织审计日志记录。'
+        }
       />
 
       {auditQuery.hasNextPage && (
@@ -177,7 +191,11 @@ export function OrgAuditPanel({ orgId }: { orgId: string }) {
         <DetailSheet
           open
           title='审计日志详情'
-          description='查看组织关键配置与安全变更的完整审计上下文。'
+          description={
+            isPersonal
+              ? '查看账户关键配置与安全变更的完整审计上下文。'
+              : '查看组织关键配置与安全变更的完整审计上下文。'
+          }
           onClose={() => setSelected(null)}
         >
           <DetailList

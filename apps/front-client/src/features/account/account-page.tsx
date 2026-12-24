@@ -206,6 +206,13 @@ export function AccountPage() {
     queryFn: () => authApi.listSessions(),
   })
 
+  const oauthProvidersQuery = useQuery({
+    queryKey: ['oauth-providers'],
+    queryFn: () => authApi.getOAuthProviders(),
+    staleTime: 60_000,
+    retry: false,
+  })
+
   useEffect(() => {
     if (meQuery.data) {
       setSession(toClientSession(meQuery.data))
@@ -223,6 +230,11 @@ export function AccountPage() {
   const hasPassword = meQuery.data?.has_password ?? true
   const oauthCount = meQuery.data?.oauth_accounts.length ?? 0
   const canUnlinkOAuth = hasPassword || oauthCount > 1
+  const oauthConfigured = Boolean(
+    oauthProvidersQuery.data?.github || oauthProvidersQuery.data?.google
+  )
+  const oauthDisabledOnPlatform =
+    oauthProvidersQuery.isSuccess && !oauthConfigured
 
   const oauthColumns: ColumnDef<OAuthAccountSummary>[] = [
     {
@@ -426,17 +438,28 @@ export function AccountPage() {
             <SectionCard
               title='已绑定的 OAuth 账号'
               description={
-                !canUnlinkOAuth && oauth_accounts.length === 1
-                  ? '当前未设置密码且仅绑定一个第三方登录方式，请先在上方设置登录密码后再解绑。'
-                  : '管理当前账号关联的第三方 OAuth 登录方式。'
+                oauthDisabledOnPlatform && oauth_accounts.length === 0
+                  ? '当前平台暂未启用第三方 OAuth 登录。'
+                  : !canUnlinkOAuth && oauth_accounts.length === 1
+                    ? '当前未设置密码且仅绑定一个第三方登录方式，请先在上方设置登录密码后再解绑。'
+                    : '管理当前账号关联的第三方 OAuth 登录方式。'
               }
             >
-              <DataGrid
-                rows={oauth_accounts}
-                columns={oauthColumns}
-                getRowId={(row) => row.id}
-                emptyText='当前账号暂未绑定 GitHub 或 Google OAuth 登录。'
-              />
+              {oauthDisabledOnPlatform && oauth_accounts.length === 0 ? (
+                <p
+                  data-testid='oauth-not-configured-hint'
+                  className='text-sm text-[var(--text-muted)]'
+                >
+                  当前平台暂未启用 GitHub / Google 第三方登录
+                </p>
+              ) : (
+                <DataGrid
+                  rows={oauth_accounts}
+                  columns={oauthColumns}
+                  getRowId={(row) => row.id}
+                  emptyText='当前账号暂未绑定 GitHub 或 Google OAuth 登录。'
+                />
+              )}
             </SectionCard>
           </div>
         )}

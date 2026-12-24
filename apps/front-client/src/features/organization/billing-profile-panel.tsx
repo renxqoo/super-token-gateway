@@ -156,9 +156,11 @@ function BillingProfileForm({
 
 export function BillingProfilePanel({
   orgId,
+  isPersonal = false,
   canEdit,
 }: {
   orgId: string
+  isPersonal?: boolean
   canEdit: boolean
 }) {
   const query = useQuery({
@@ -186,7 +188,9 @@ export function BillingProfilePanel({
         </Alert>
       )}
 
-      <SectionCard title='组织开票抬头与税务资料'>
+      <SectionCard
+        title={isPersonal ? '个人开票抬头与税务资料' : '组织开票抬头与税务资料'}
+      >
         <QueryContent query={query}>
           {({ billing_profile }) => (
             <BillingProfileForm

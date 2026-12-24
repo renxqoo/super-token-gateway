@@ -43,6 +43,10 @@ import {
   type CustomerDrawerTab,
 } from './customer-detail-sheet'
 import {
+  formatOrgListBalanceBreakdown,
+  resolveOrgAvailableAtoms,
+} from './org-balance-helpers'
+import {
   EditOrgDialog,
   WalletAdjustDialog,
   WalletGrantDialog,
@@ -226,7 +230,7 @@ export function OrgsPage() {
                 <TableRow>
                   <TableHead>客户 / 类型与客户组</TableHead>
                   <TableHead>结算币种</TableHead>
-                  <TableHead className='text-right'>现金余额 / 状态</TableHead>
+                  <TableHead className='text-right'>可用余额 / 状态</TableHead>
                   <TableHead className='text-right'>最低阈值 / 并发</TableHead>
                   <TableHead className='text-center'>启停</TableHead>
                   <TableHead className='w-px text-right'>操作</TableHead>
@@ -303,11 +307,22 @@ export function OrgsPage() {
                           }
                         >
                           <Amount
-                            atoms={org.cash_atoms}
+                            atoms={resolveOrgAvailableAtoms(org)}
                             currency={org.settlement_currency}
                             registry={registry}
                           />
                         </div>
+                        {(() => {
+                          const breakdown = formatOrgListBalanceBreakdown(
+                            org,
+                            registry
+                          )
+                          return breakdown ? (
+                            <div className='font-mono-tabular mt-0.5 text-[11px] text-[var(--text-muted)]'>
+                              {breakdown}
+                            </div>
+                          ) : null
+                        })()}
                         <div className='mt-0.5 flex justify-end'>
                           {org.frozen_debt ? (
                             <Badge
@@ -464,7 +479,11 @@ export function OrgsPage() {
       {drawerState && (
         <CustomerDetailSheet
           key={`${drawerState.org.id}:${drawerState.tab}`}
-          org={drawerState.org}
+          org={
+            orgsQuery.data?.items.find(
+              (item) => item.id === drawerState.org.id
+            ) ?? drawerState.org
+          }
           initialTab={drawerState.tab}
           onClose={() => setDrawerState(null)}
         />

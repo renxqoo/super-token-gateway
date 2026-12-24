@@ -28,6 +28,7 @@ describe("V11 Formula & Multi-Resource Pricing End-to-End Acceptance (V11-6..V11
     const modelId = await f.createModelWithRoutes({
       publicId: "v11-cost-plus-model",
       includeFallback: true,
+      maxOutputTokens: 65_536,
     });
 
     await expectJson(
@@ -130,7 +131,10 @@ describe("V11 Formula & Multi-Resource Pricing End-to-End Acceptance (V11-6..V11
   });
 
   test("V11-7: Custom request & response extractors enforce ceiling reservation (402) and exact unary settlement with I1-I6=0", async () => {
-    const modelId = await f.createModelWithRoutes({ publicId: "v11-custom-meter" });
+    const modelId = await f.createModelWithRoutes({
+      publicId: "v11-custom-meter",
+      maxOutputTokens: 65_536,
+    });
 
     await expectJson(
       await f.adminReq("POST", "/admin/v1/pricing/versions", {
@@ -499,7 +503,10 @@ describe("V11 Formula & Multi-Resource Pricing End-to-End Acceptance (V11-6..V11
   });
 
   test("V11-10 & V11-11: GET /v1/models display rates + preview / simulate / live gateway settlement 0-atoms parity", async () => {
-    const modelExplicitId = await f.createModelWithRoutes({ publicId: "v11-parity-explicit" });
+    const modelExplicitId = await f.createModelWithRoutes({
+      publicId: "v11-parity-explicit",
+      maxOutputTokens: 65_536,
+    });
     const modelDerivedId = await f.createModelWithRoutes({ publicId: "v11-parity-derived" });
 
     const parityFormula = {

@@ -348,12 +348,18 @@ describe("console-api security primitives", () => {
     await memStore.close();
   });
 
-  test("symptom: customer alert webhook URL validator permits HTTP or private IP when allowPrivate is false", () => {
+  test("symptom P2-1: customer alert webhook URL validator permits HTTP, private IP, trailing-dot localhost, or internal/local/home.arpa hosts when allowPrivate is false", () => {
     for (const bad of [
       "http://10.99.0.5/hook",
       "https://10.99.0.5/hook",
       "http://example.com/hook",
       "https://localhost/hook",
+      "https://localhost./hook",
+      "https://foo.localhost./hook",
+      "https://metadata.google.internal/computeMetadata/v1/",
+      "https://service.internal/hook",
+      "https://service.local/hook",
+      "https://router.home.arpa/hook",
     ]) {
       let caught: unknown = null;
       try {
@@ -361,9 +367,9 @@ describe("console-api security primitives", () => {
       } catch (err) {
         caught = err;
       }
-      expect(caught).toBeInstanceOf(GatewayError);
-      expect((caught as GatewayError).status).toBe(400);
-      expect((caught as GatewayError).code).toBe("ssrf_blocked");
+      expect(caught, bad).toBeInstanceOf(GatewayError);
+      expect((caught as GatewayError).status, bad).toBe(400);
+      expect((caught as GatewayError).code, bad).toBe("ssrf_blocked");
     }
 
     const okPublic = assertSafeAlertWebhookUrl("https://hooks.example.com/alerts", false, []);

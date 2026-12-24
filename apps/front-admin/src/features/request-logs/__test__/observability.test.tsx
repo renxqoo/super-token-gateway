@@ -425,4 +425,46 @@ describe('Global Request Logs, Charges CSV/Refund & Async Tasks Manual Review', 
       ).toBe(true)
     )
   })
+
+  it('symptom: P1-6 displays diagnostic scope banner on 全局请求日志 and switches directly to 全局账单明细 tab', async () => {
+    adminServer.on('GET /channels', () => ({ body: { items: [] } }))
+    adminServer.on('GET /orgs', () => ({
+      body: { items: [], next_cursor: null, total: 0 },
+    }))
+    adminServer.on('GET /request-logs', () => ({
+      body: { items: [], next_cursor: null },
+    }))
+    adminServer.on('GET /charges', () => ({
+      body: { items: [], next_cursor: null },
+    }))
+
+    const { screen, router } = await renderApp(
+      `/request-logs?organization_id=${orgId}`
+    )
+
+    await expect
+      .element(
+        screen.getByText(
+          '网关默认仅记录异常/失败请求的排障诊断日志（4xx/5xx），全部成功调用与计费明细请查看「全局账单明细」。'
+        )
+      )
+      .toBeVisible()
+    await userEvent.click(
+      screen.getByRole('button', { name: '查看全局账单明细' })
+    )
+
+    await vi.waitFor(() =>
+      expect(router.state.location.search).toMatchObject({
+        tab: 'charges',
+        organization_id: orgId,
+      })
+    )
+    await vi.waitFor(() =>
+      expect(
+        adminServer
+          .requestsTo('GET /charges')
+          .some((req) => req.params.organization_id === orgId)
+      ).toBe(true)
+    )
+  })
 })

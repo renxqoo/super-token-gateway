@@ -150,7 +150,7 @@ function mapRejectReason(
       return new GatewayError(
         402,
         "member_allocation_exceeded",
-        "Enterprise member allocation exceeded or inactive",
+        "Member allocation exceeded or inactive",
       );
     case "ORG_CONCURRENCY_LIMIT":
     case "KEY_CONCURRENCY_LIMIT":

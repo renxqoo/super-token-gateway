@@ -1,10 +1,13 @@
 import { useQuery } from '@tanstack/react-query'
+import { Link } from '@tanstack/react-router'
 import { opsApi } from '@/api'
+import { AlertTriangle, ArrowUpRight } from 'lucide-react'
 import { type AdminOrg } from '@/api/ops'
 import { formatDateTime } from '@/lib/datetime'
-import { formatFiatCents } from '@/lib/money'
+import { formatCurrencyAtoms, formatFiatCents } from '@/lib/money'
 import { cn } from '@/lib/utils'
 import { useCurrencies } from '@/hooks/use-currencies'
+import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import {
   Table,
@@ -19,10 +22,21 @@ import { DetailList } from '@/components/display/detail-list'
 import { StatusBadge } from '@/components/display/status-badge'
 import { EmptyState } from '@/components/page/empty-state'
 import { QueryContent } from '@/components/page/query-content'
+import {
+  computeAllocationUsage,
+  formatBudgetAvailableBreakdown,
+  parseAtomsBigInt,
+} from './org-balance-helpers'
 import { OrgInvitationsAlertsSection } from './org-invitations-alerts-section'
 import { OrgWalletGrantsSection } from './org-wallet-grants-section'
 
-export function OrgOverviewPanel({ org }: { org: AdminOrg }) {
+export function OrgOverviewPanel({
+  org,
+  onNavigateClose,
+}: {
+  org: AdminOrg
+  onNavigateClose?: () => void
+}) {
   const { registry } = useCurrencies()
   const isTeam = org.kind === 'TEAM'
 
@@ -40,6 +54,7 @@ export function OrgOverviewPanel({ org }: { org: AdminOrg }) {
         routing_preferences,
         member_counts,
         active_api_key_count,
+        org_level_api_key_count,
         usage_30d,
       }) => (
         <div className='space-y-5'>
@@ -56,9 +71,7 @@ export function OrgOverviewPanel({ org }: { org: AdminOrg }) {
                 />
               </div>
               <div className='font-mono-tabular text-[11.5px] text-[var(--text-muted)]'>
-                {budget_summary.frozen_debt
-                  ? '欠费冻结中'
-                  : `现金 ${budget_summary.currency}`}
+                {formatBudgetAvailableBreakdown(budget_summary, registry)}
               </div>
             </div>
 
@@ -71,8 +84,14 @@ export function OrgOverviewPanel({ org }: { org: AdminOrg }) {
                   <div className='font-mono-tabular text-[22px] leading-tight font-bold tracking-tight text-[var(--text-primary)]'>
                     {member_counts.total} / {member_counts.suspended}
                   </div>
-                  <div className='text-[11.5px] text-[var(--text-muted)]'>
+                  <div className='font-mono-tabular text-[11.5px] text-[var(--text-muted)]'>
                     有效配额 {budget_summary.active_allocation_count} 人
+                    {active_api_key_count !== undefined
+                      ? ` · 活跃密钥 ${active_api_key_count} 个`
+                      : ''}
+                    {(org_level_api_key_count ?? 0) > 0
+                      ? `（含组织级 ${org_level_api_key_count} 个）`
+                      : ''}
                   </div>
                 </div>
 
@@ -241,6 +260,47 @@ export function OrgOverviewPanel({ org }: { org: AdminOrg }) {
                     </span>
                   ),
                 },
+                ...(isTeam
+                  ? [
+                      {
+                        label: '活跃 API Key',
+                        value: (
+                          <span className='inline-flex flex-wrap items-center gap-2 text-[12px]'>
+                            <span className='font-mono-tabular font-medium'>
+                              合计 {active_api_key_count ?? 0}{' '}
+                              个（组织级未绑定成员：
+                              {org_level_api_key_count ?? 0} 个）
+                            </span>
+                            <Link
+                              to='/api-keys'
+                              search={{ organization_id: org.id }}
+                              onClick={onNavigateClose}
+                              className='inline-flex items-center gap-0.5 font-medium text-[var(--brand-text)] hover:underline'
+                            >
+                              <span>管理密钥</span>
+                              <ArrowUpRight className='size-3' />
+                            </Link>
+                          </span>
+                        ),
+                      },
+                      {
+                        label: '成员自主建 Key',
+                        value: (
+                          <Badge
+                            variant={
+                              organization.allow_member_key_creation !== false
+                                ? 'success'
+                                : 'secondary'
+                            }
+                          >
+                            {organization.allow_member_key_creation !== false
+                              ? '允许普通成员创建'
+                              : '仅管理员可创建'}
+                          </Badge>
+                        ),
+                      },
+                    ]
+                  : []),
                 {
                   label: '创建时间',
                   value: (
@@ -384,64 +444,164 @@ export function OrgUsageAndInvoicesPanel({ org }: { org: AdminOrg }) {
     <div className='space-y-6'>
       {isTeam ? (
         <div className='space-y-2.5'>
-          <h4 className='text-[13.5px] font-semibold text-[var(--text-primary)]'>
-            近 30 天成员用量分摊
-          </h4>
+          <div className='flex flex-wrap items-center justify-between gap-2'>
+            <h4 className='text-[13.5px] font-semibold text-[var(--text-primary)]'>
+              近 30 天成员用量分摊
+            </h4>
+            {parseAtomsBigInt(usageQuery.data?.totals.gateway_rejected_count) >
+              0n && (
+              <Badge
+                variant='warning'
+                className='font-mono-tabular text-[11px]'
+              >
+                网关拦截合计{' '}
+                {Number(
+                  usageQuery.data?.totals.gateway_rejected_count ?? '0'
+                ).toLocaleString()}
+              </Badge>
+            )}
+          </div>
           <QueryContent query={usageQuery}>
-            {(report) =>
-              report.items.length === 0 ? (
+            {(report) => {
+              const totalOverspent = parseAtomsBigInt(
+                report.budget_summary?.total_allocation_overspent_atoms
+              )
+              const hasOverspent =
+                Boolean(report.budget_summary?.has_overspent_member) ||
+                totalOverspent > 0n
+              return report.items.length === 0 ? (
                 <EmptyState
                   title='暂无成员用量数据'
                   description='近 30 天内该组织尚无成员推理消费记录。'
                 />
               ) : (
-                <div className='token-card overflow-hidden'>
-                  <Table>
-                    <TableHeader>
-                      <TableRow>
-                        <TableHead>成员</TableHead>
-                        <TableHead className='text-right'>
-                          请求 / 失败
-                        </TableHead>
-                        <TableHead className='text-right'>
-                          Tokens (入/出)
-                        </TableHead>
-                        <TableHead className='text-right'>净消费</TableHead>
-                      </TableRow>
-                    </TableHeader>
-                    <TableBody>
-                      {report.items.map((item) => (
-                        <TableRow key={item.user_id}>
-                          <TableCell>
-                            <div className='font-semibold text-[var(--text-primary)]'>
-                              {item.user_name || item.user_email}
-                            </div>
-                            <div className='font-mono-tabular mt-0.5 text-[11.5px] text-[var(--text-muted)]'>
-                              {item.user_email}
-                            </div>
-                          </TableCell>
-                          <TableCell className='font-mono-tabular text-right text-[12px] whitespace-nowrap'>
-                            {Number(item.request_count).toLocaleString()} /{' '}
-                            {Number(item.error_count).toLocaleString()}
-                          </TableCell>
-                          <TableCell className='font-mono-tabular text-right text-[12px] whitespace-nowrap text-[var(--text-secondary)]'>
-                            {Number(item.input_tokens).toLocaleString()} /{' '}
-                            {Number(item.output_tokens).toLocaleString()}
-                          </TableCell>
-                          <TableCell className='text-right font-semibold whitespace-nowrap'>
-                            <Amount
-                              atoms={item.net_cost_atoms}
-                              currency={report.currency}
-                              registry={registry}
-                            />
-                          </TableCell>
+                <div className='space-y-3'>
+                  {hasOverspent && (
+                    <Alert variant='destructive'>
+                      <AlertTriangle className='size-4' />
+                      <AlertTitle>存在成员子配额超支</AlertTitle>
+                      <AlertDescription className='text-[12px]'>
+                        该组织当前有成员消费超过已分配子配额上限
+                        {totalOverspent > 0n
+                          ? `（合计已超支 +${formatCurrencyAtoms(
+                              totalOverspent,
+                              report.currency,
+                              { registry }
+                            )}）`
+                          : ''}
+                        。
+                      </AlertDescription>
+                    </Alert>
+                  )}
+                  <div className='token-card overflow-hidden'>
+                    <Table>
+                      <TableHeader>
+                        <TableRow>
+                          <TableHead>成员</TableHead>
+                          <TableHead className='text-right'>
+                            请求 / 失败
+                          </TableHead>
+                          <TableHead className='text-right'>
+                            Tokens (入/出)
+                          </TableHead>
+                          <TableHead className='text-right'>
+                            净消费 / 配额状态
+                          </TableHead>
                         </TableRow>
-                      ))}
-                    </TableBody>
-                  </Table>
+                      </TableHeader>
+                      <TableBody>
+                        {report.items.map((item) => {
+                          const rejectedCount = Number(
+                            item.gateway_rejected_count ?? '0'
+                          )
+                          const allocUsage = item.allocated_atoms
+                            ? computeAllocationUsage({
+                                allocatedAtoms: item.allocated_atoms,
+                                spentAtoms: item.allocation_spent_atoms,
+                                overspentAtoms: item.allocation_overspent_atoms,
+                              })
+                            : null
+                          return (
+                            <TableRow key={item.user_id}>
+                              <TableCell>
+                                <div className='font-semibold text-[var(--text-primary)]'>
+                                  {item.user_name || item.user_email}
+                                </div>
+                                <div className='font-mono-tabular mt-0.5 text-[11.5px] text-[var(--text-muted)]'>
+                                  {item.user_email}
+                                </div>
+                              </TableCell>
+                              <TableCell className='font-mono-tabular text-right text-[12px] whitespace-nowrap'>
+                                <div className='inline-flex items-center justify-end gap-1.5'>
+                                  <span>
+                                    {Number(
+                                      item.request_count
+                                    ).toLocaleString()}{' '}
+                                    /{' '}
+                                    {Number(item.error_count).toLocaleString()}
+                                  </span>
+                                  {rejectedCount > 0 && (
+                                    <Badge
+                                      variant='warning'
+                                      className='font-mono-tabular px-1.5 py-0 text-[10.5px]'
+                                    >
+                                      +{rejectedCount.toLocaleString()} 拦截
+                                    </Badge>
+                                  )}
+                                </div>
+                              </TableCell>
+                              <TableCell className='font-mono-tabular text-right text-[12px] whitespace-nowrap text-[var(--text-secondary)]'>
+                                {Number(item.input_tokens).toLocaleString()} /{' '}
+                                {Number(item.output_tokens).toLocaleString()}
+                              </TableCell>
+                              <TableCell className='text-right whitespace-nowrap'>
+                                <div className='font-semibold'>
+                                  <Amount
+                                    atoms={item.net_cost_atoms}
+                                    currency={report.currency}
+                                    registry={registry}
+                                  />
+                                </div>
+                                {allocUsage && (
+                                  <div className='mt-0.5 flex justify-end'>
+                                    {allocUsage.isOverspent ? (
+                                      <Badge
+                                        variant='destructive'
+                                        className='font-mono-tabular px-1.5 py-0 text-[10.5px]'
+                                      >
+                                        已超支 +
+                                        {formatCurrencyAtoms(
+                                          allocUsage.overspentAtoms,
+                                          report.currency,
+                                          { registry }
+                                        )}{' '}
+                                        ({allocUsage.percent.toFixed(1)}%)
+                                      </Badge>
+                                    ) : (
+                                      <span className='font-mono-tabular text-[11px] text-[var(--text-muted)]'>
+                                        余{' '}
+                                        <Amount
+                                          atoms={
+                                            item.allocation_remaining_atoms ??
+                                            '0'
+                                          }
+                                          currency={report.currency}
+                                          registry={registry}
+                                        />
+                                      </span>
+                                    )}
+                                  </div>
+                                )}
+                              </TableCell>
+                            </TableRow>
+                          )
+                        })}
+                      </TableBody>
+                    </Table>
+                  </div>
                 </div>
               )
-            }
+            }}
           </QueryContent>
         </div>
       ) : (

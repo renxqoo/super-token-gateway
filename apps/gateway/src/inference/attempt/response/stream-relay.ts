@@ -67,7 +67,9 @@ export function resolveStreamUsage(input: {
     evidenceUsage?.output_tokens !== undefined ? BigInt(evidenceUsage.output_tokens) : 0n;
   let finalOut = plaintextEstimate > observedOut ? plaintextEstimate : observedOut;
   if (outputFloor > finalOut) finalOut = outputFloor;
-  if (deliveredAnyContent && finalOut === 0n) finalOut = 1n;
+  const hasSubstantiveOutput =
+    targetStats.asciiChars > 0 || targetStats.nonAsciiChars > 0 || providerStream.hasTargetOutput;
+  if (deliveredAnyContent && hasSubstantiveOutput && finalOut === 0n) finalOut = 1n;
   return {
     ...evidenceUsage,
     input_tokens: evidenceUsage?.input_tokens ?? String(Math.max(1, estimatedInputTokens)),
@@ -131,8 +133,11 @@ export function baseStreamHeaders(
   candidate: DispatchCandidate,
 ): Record<string, string> {
   return {
-    "content-type": "text/event-stream; charset=utf-8",
-    "cache-control": "no-cache",
+    "content-type": ctx.decoded.geminiStreamJsonArray
+      ? "application/json; charset=utf-8"
+      : "text/event-stream; charset=utf-8",
+    "cache-control": "no-cache, no-store",
+    "x-content-type-options": "nosniff",
     "x-request-id": ctx.requestId,
     "x-gateway-channel": candidate.route.channel.name,
     ...buildRateLimitResponseHeaders(ctx.admitted.rateLimit, false),

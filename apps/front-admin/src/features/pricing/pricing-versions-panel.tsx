@@ -2,19 +2,14 @@ import { useMemo, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { catalogApi, pricingApi } from '@/api'
 import { type PricingSide } from '@gateway/kernel'
-import { Copy, Eye } from 'lucide-react'
-import { type PriceVersionView, type PricingOperation } from '@/api/pricing'
-import { formatDateTime } from '@/lib/datetime'
-import { formatCurrencyAtoms } from '@/lib/money'
 import {
-  OPERATION_OPTIONS,
-  operationLabel,
-  summarizePriceVersion,
-} from '@/lib/pricing'
+  type PriceVersionLifecycleStatus,
+  type PriceVersionView,
+  type PricingOperation,
+} from '@/api/pricing'
+import { OPERATION_OPTIONS } from '@/lib/pricing'
 import { cn } from '@/lib/utils'
 import { useCurrencies } from '@/hooks/use-currencies'
-import { Badge } from '@/components/ui/badge'
-import { Button } from '@/components/ui/button'
 import { Label } from '@/components/ui/label'
 import {
   Select,
@@ -27,43 +22,32 @@ import { Switch } from '@/components/ui/switch'
 import {
   Table,
   TableBody,
-  TableCell,
   TableHead,
   TableHeader,
   TableRow,
 } from '@/components/ui/table'
-import { ProviderBadge } from '@/components/display/provider-badge'
-import { StatusBadge } from '@/components/display/status-badge'
 import { DataTableCard } from '@/components/page/data-table-card'
 import { FilterToolbar } from '@/components/page/filter-toolbar'
 import { QueryContent } from '@/components/page/query-content'
 import { PricingFormulaDetailDialog } from './pricing-formula-detail-dialog'
+import {
+  PricingCancelDialog,
+  PricingRetireDialog,
+} from './pricing-lifecycle-dialogs'
 import { PricingVersionDialog } from './pricing-version-dialog'
+import { type PriceVersionDialogMode } from './pricing-version-scope-header'
+import {
+  estimateSameCurrencyMarginPct,
+  PricingVersionTableRow,
+  resolveLifecycleStatus,
+} from './pricing-version-table-row'
 
 type QuickViewKey = 'all' | 'negative_margin' | 'formula'
+type ScopeViewKey = 'active_scheduled' | 'all_history'
 
-function estimateSameCurrencyMarginPct(
-  customer: PriceVersionView,
-  supplier: PriceVersionView | undefined
-): number | null {
-  if (!supplier || customer.currency !== supplier.currency) return null
-  const cIn = customer.rates.input_tokens
-  const sIn = supplier.rates.input_tokens
-  const cOut = customer.rates.output_tokens
-  const sOut = supplier.rates.output_tokens
-  if (!cIn || !sIn || !cOut || !sOut) return null
-  const toVal = (r: { numerator: string; denominator: string }) =>
-    Number(r.numerator) / Number(r.denominator)
-  const custSample = toVal(cIn) * 4 + toVal(cOut)
-  const supSample = toVal(sIn) * 4 + toVal(sOut)
-  if (
-    !Number.isFinite(custSample) ||
-    !Number.isFinite(supSample) ||
-    custSample <= 0
-  ) {
-    return null
-  }
-  return ((custSample - supSample) / custSample) * 100
+type DialogTarget = {
+  readonly mode: PriceVersionDialogMode
+  readonly version: PriceVersionView
 }
 
 export function PricingVersionsPanel({
@@ -75,23 +59,28 @@ export function PricingVersionsPanel({
 }) {
   const { currencies, registry } = useCurrencies()
   const [quickView, setQuickView] = useState<QuickViewKey>('all')
+  const [scopeView, setScopeView] = useState<ScopeViewKey>('active_scheduled')
+  const [statusFilter, setStatusFilter] = useState<
+    'all' | PriceVersionLifecycleStatus
+  >('all')
   const [modelFilter, setModelFilter] = useState('all')
   const [sideFilter, setSideFilter] = useState<'all' | PricingSide>('all')
   const [currencyFilter, setCurrencyFilter] = useState('all')
   const [operationFilter, setOperationFilter] = useState<
     'all' | PricingOperation
   >('all')
-  const [latestOnly, setLatestOnly] = useState(true)
   const [includeOverrideCards, setIncludeOverrideCards] = useState(false)
-  const [cloningVersion, setCloningVersion] = useState<PriceVersionView | null>(
-    null
-  )
+  const [dialogTarget, setDialogTarget] = useState<DialogTarget | null>(null)
   const [inspectingVersion, setInspectingVersion] =
     useState<PriceVersionView | null>(null)
-  const dialogOpen = createOpen || Boolean(cloningVersion)
+  const [cancellingVersion, setCancellingVersion] =
+    useState<PriceVersionView | null>(null)
+  const [retiringVersion, setRetiringVersion] =
+    useState<PriceVersionView | null>(null)
+  const dialogOpen = createOpen || Boolean(dialogTarget)
 
   function closeDialog() {
-    setCloningVersion(null)
+    setDialogTarget(null)
     onCreateOpenChange?.(false)
   }
 
@@ -107,7 +96,8 @@ export function PricingVersionsPanel({
       sideFilter,
       currencyFilter,
       operationFilter,
-      latestOnly,
+      scopeView,
+      statusFilter,
       includeOverrideCards,
     ],
     queryFn: () =>
@@ -116,7 +106,14 @@ export function PricingVersionsPanel({
         ...(sideFilter !== 'all' ? { side: sideFilter } : {}),
         ...(currencyFilter !== 'all' ? { currency: currencyFilter } : {}),
         ...(operationFilter !== 'all' ? { operation: operationFilter } : {}),
-        latest_only: latestOnly,
+        ...(scopeView === 'active_scheduled'
+          ? { latest_only: true, include_scheduled: true }
+          : {
+              latest_only: false,
+              ...(statusFilter !== 'all'
+                ? { lifecycle_status: statusFilter }
+                : {}),
+            }),
         include_override_cards: includeOverrideCards,
       }),
   })
@@ -137,8 +134,10 @@ export function PricingVersionsPanel({
     const map = new Map<string, PriceVersionView>()
     for (const item of versions) {
       if (item.side !== 'SUPPLIER') continue
+      const status = resolveLifecycleStatus(item)
+      if (status !== 'ACTIVE' && status !== 'SCHEDULED') continue
       const key = `${item.model_id ?? '*'}|${item.operation}|${item.currency}`
-      if (!map.has(key)) map.set(key, item)
+      if (!map.has(key) || status === 'ACTIVE') map.set(key, item)
     }
     return map
   }, [versions])
@@ -146,8 +145,10 @@ export function PricingVersionsPanel({
   const enrichedVersions = useMemo(
     () =>
       versions.map((entry) => {
+        const lifecycleStatus = resolveLifecycleStatus(entry)
         const marginPct =
-          entry.side === 'CUSTOMER'
+          entry.side === 'CUSTOMER' &&
+          (lifecycleStatus === 'ACTIVE' || lifecycleStatus === 'SCHEDULED')
             ? estimateSameCurrencyMarginPct(
                 entry,
                 supplierByKey.get(
@@ -158,7 +159,7 @@ export function PricingVersionsPanel({
                   )
               )
             : null
-        return { entry, marginPct }
+        return { entry, lifecycleStatus, marginPct }
       }),
     [versions, supplierByKey]
   )
@@ -187,6 +188,12 @@ export function PricingVersionsPanel({
       Boolean(entry.pricing_spec.formula)
     )
   }, [enrichedVersions, quickView])
+
+  function resolveModelLabel(modelId: string | null): string {
+    return modelId
+      ? (modelMap.get(modelId)?.public_id ?? modelId)
+      : '全局通配 (*)'
+  }
 
   return (
     <div className='space-y-4'>
@@ -248,9 +255,64 @@ export function PricingVersionsPanel({
           </div>
         }
       >
+        <div
+          className='inline-flex h-9 items-center rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)] p-0.5'
+          role='group'
+          aria-label='价目状态视图'
+        >
+          {(
+            [
+              { id: 'active_scheduled', label: '生效与预约' },
+              { id: 'all_history', label: '全部历史' },
+            ] as const
+          ).map((item) => (
+            <button
+              key={item.id}
+              type='button'
+              aria-pressed={scopeView === item.id}
+              onClick={() => {
+                setScopeView(item.id)
+                if (item.id === 'active_scheduled') setStatusFilter('all')
+              }}
+              className={cn(
+                'h-8 rounded-md px-3 text-[12.5px] whitespace-nowrap transition-colors',
+                scopeView === item.id
+                  ? 'bg-[var(--bg-surface)] font-semibold text-[var(--text-primary)] shadow-xs'
+                  : 'font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+              )}
+            >
+              {item.label}
+            </button>
+          ))}
+        </div>
+
+        {scopeView === 'all_history' && (
+          <Select
+            value={statusFilter}
+            onValueChange={(value) =>
+              setStatusFilter(value as 'all' | PriceVersionLifecycleStatus)
+            }
+          >
+            <SelectTrigger
+              className='w-36 bg-[var(--bg-surface)]'
+              aria-label='按生命周期状态筛选'
+            >
+              <SelectValue placeholder='全部状态' />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value='all'>全部状态</SelectItem>
+              <SelectItem value='ACTIVE'>生效中</SelectItem>
+              <SelectItem value='SCHEDULED'>待生效预约</SelectItem>
+              <SelectItem value='SUPERSEDED'>已替代</SelectItem>
+              <SelectItem value='RETIRED'>已停用</SelectItem>
+              <SelectItem value='CANCELLED'>已撤销</SelectItem>
+            </SelectContent>
+          </Select>
+        )}
+
         <Select value={modelFilter} onValueChange={setModelFilter}>
           <SelectTrigger
-            className='w-48 bg-[var(--bg-surface)]'
+            className='w-44 bg-[var(--bg-surface)]'
             aria-label='按模型筛选价目表'
           >
             <SelectValue placeholder='全部模型' />
@@ -270,7 +332,7 @@ export function PricingVersionsPanel({
           onValueChange={(value) => setSideFilter(value as 'all' | PricingSide)}
         >
           <SelectTrigger
-            className='w-36 bg-[var(--bg-surface)]'
+            className='w-32 bg-[var(--bg-surface)]'
             aria-label='按侧别筛选价目表'
           >
             <SelectValue placeholder='全部侧别' />
@@ -284,7 +346,7 @@ export function PricingVersionsPanel({
 
         <Select value={currencyFilter} onValueChange={setCurrencyFilter}>
           <SelectTrigger
-            className='w-32 bg-[var(--bg-surface)]'
+            className='w-28 bg-[var(--bg-surface)]'
             aria-label='按币种筛选价目表'
           >
             <SelectValue placeholder='全部币种' />
@@ -306,7 +368,7 @@ export function PricingVersionsPanel({
           }
         >
           <SelectTrigger
-            className='w-40 bg-[var(--bg-surface)]'
+            className='w-36 bg-[var(--bg-surface)]'
             aria-label='按操作筛选价目表'
           >
             <SelectValue placeholder='全部操作' />
@@ -324,20 +386,6 @@ export function PricingVersionsPanel({
         <div className='mx-1 hidden h-5 w-px bg-[var(--border-subtle)] sm:block' />
 
         <div className='flex items-center gap-1.5'>
-          <Switch
-            id='pv-latest-only'
-            checked={latestOnly}
-            onCheckedChange={setLatestOnly}
-          />
-          <Label
-            htmlFor='pv-latest-only'
-            className='cursor-pointer text-[12.5px] font-medium whitespace-nowrap text-[var(--text-primary)]'
-          >
-            仅看最新生效
-          </Label>
-        </div>
-
-        <div className='flex items-center gap-1.5 pl-1'>
           <Switch
             id='pv-include-override'
             checked={includeOverrideCards}
@@ -359,12 +407,16 @@ export function PricingVersionsPanel({
             emptyTitle='暂无匹配的价目版本'
             emptyDescription='当前筛选条件下未找到价卡记录，点击右上角「新建价目版本」创建多模态价卡。'
             footerLeft={<span>V11 BigInt 精确有理数引擎</span>}
-            countLabel={`共 ${filteredVersions.length} 条生效价目版本`}
+            countLabel={
+              scopeView === 'active_scheduled'
+                ? `共 ${filteredVersions.length} 条生效与预约价目`
+                : `共 ${filteredVersions.length} 条历史价目版本`
+            }
           >
             <Table>
               <TableHeader>
                 <TableRow>
-                  <TableHead>模型 / 版本与毛利</TableHead>
+                  <TableHead>模型 / 版本与状态</TableHead>
                   <TableHead>侧别 / 币种与操作</TableHead>
                   <TableHead>费率与规则摘要</TableHead>
                   <TableHead>来源 / 生效时间</TableHead>
@@ -374,206 +426,29 @@ export function PricingVersionsPanel({
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {filteredVersions.map(({ entry, marginPct }) => {
-                  const model = entry.model_id
-                    ? modelMap.get(entry.model_id)
-                    : null
-                  const lines = summarizePriceVersion(entry, registry)
-                  const hasBounds =
-                    entry.pricing_spec.min_charge_atoms !== undefined ||
-                    entry.pricing_spec.max_charge_atoms !== undefined
-                  const isNegative = marginPct !== null && marginPct < 0
-                  const primaryLine = lines[0] ?? '—'
-                  const secondaryLines = lines.slice(1)
-                  return (
-                    <TableRow
+                {filteredVersions.map(
+                  ({ entry, lifecycleStatus, marginPct }) => (
+                    <PricingVersionTableRow
                       key={entry.id}
-                      className={cn(
-                        isNegative &&
-                          'bg-[var(--status-danger-bg)]/35 hover:bg-[var(--status-danger-bg)]/55'
-                      )}
-                    >
-                      <TableCell className='py-3.5'>
-                        <div className='flex items-center gap-2'>
-                          {entry.model_id && (
-                            <ProviderBadge
-                              provider={
-                                model?.provider_family ??
-                                model?.public_id ??
-                                entry.model_id
-                              }
-                            />
-                          )}
-                          <span className='font-mono-tabular text-[13.5px] font-semibold whitespace-nowrap text-[var(--text-primary)]'>
-                            {entry.model_id
-                              ? (model?.public_id ?? entry.model_id)
-                              : '全局通配 (*)'}
-                          </span>
-                          <span className='font-mono-tabular shrink-0 rounded bg-[var(--bg-surface-muted)] px-1.5 py-0.5 text-[11px] font-semibold whitespace-nowrap text-[var(--text-secondary)]'>
-                            v{entry.version}
-                          </span>
-                        </div>
-                        <div className='mt-1.5 flex flex-wrap items-center gap-1.5'>
-                          {entry.basis !== 'PROVIDER_USAGE' && (
-                            <Badge
-                              variant='secondary'
-                              className='font-mono-tabular text-[11px]'
-                            >
-                              {entry.basis}
-                            </Badge>
-                          )}
-                          {entry.pricing_spec.formula && (
-                            <Badge variant='brand' className='text-[11px]'>
-                              {entry.pricing_spec.formula.mode === 'cost_plus'
-                                ? '成本加成'
-                                : '公式'}
-                            </Badge>
-                          )}
-                          {entry.pricing_spec.formula?.async_calibrate && (
-                            <Badge variant='info' className='text-[11px]'>
-                              异步校准
-                            </Badge>
-                          )}
-                          {marginPct !== null && (
-                            <Badge
-                              variant={
-                                isNegative
-                                  ? 'destructive'
-                                  : marginPct > 0
-                                    ? 'success'
-                                    : 'secondary'
-                              }
-                              className='font-mono-tabular text-[11px] font-semibold'
-                              title='按 4:1 输入输出比例估算的同币种参考毛利率'
-                            >
-                              参考毛利{' '}
-                              {marginPct > 0
-                                ? `+${marginPct.toFixed(1)}%`
-                                : `${marginPct.toFixed(1)}%`}
-                            </Badge>
-                          )}
-                          {entry.side === 'SUPPLIER' &&
-                            !entry.pricing_spec.formula && (
-                              <Badge
-                                variant='secondary'
-                                className='text-[11px]'
-                              >
-                                基准成本
-                              </Badge>
-                            )}
-                        </div>
-                      </TableCell>
-
-                      <TableCell className='py-3.5'>
-                        <div className='flex items-center gap-1.5'>
-                          <StatusBadge
-                            domain='pricingSide'
-                            value={entry.side}
-                          />
-                          <StatusBadge
-                            domain='currency'
-                            value={entry.currency}
-                            className='font-mono-tabular font-semibold'
-                          />
-                        </div>
-                        <div className='mt-1.5'>
-                          <span className='font-mono-tabular inline-flex rounded bg-[var(--bg-surface-muted)] px-1.5 py-0.5 text-[11.5px] whitespace-nowrap text-[var(--text-secondary)]'>
-                            {operationLabel(entry.operation)}
-                          </span>
-                        </div>
-                      </TableCell>
-
-                      <TableCell className='py-3.5'>
-                        <div
-                          className='font-mono-tabular max-w-md truncate text-[13px] font-medium text-[var(--text-primary)]'
-                          title={primaryLine}
-                        >
-                          {primaryLine}
-                        </div>
-                        {secondaryLines.length > 0 && (
-                          <div className='font-mono-tabular mt-1 space-y-0.5 text-[11.5px] text-[var(--text-muted)]'>
-                            {secondaryLines.map((line, index) => (
-                              <div key={index}>{line}</div>
-                            ))}
-                          </div>
-                        )}
-                        {(hasBounds ||
-                          (entry.pricing_spec.quantizers &&
-                            Object.keys(entry.pricing_spec.quantizers).length >
-                              0)) && (
-                          <div className='mt-1.5 flex flex-wrap gap-1'>
-                            {entry.pricing_spec.quantizers &&
-                              Object.keys(entry.pricing_spec.quantizers)
-                                .length > 0 && (
-                                <Badge
-                                  variant='secondary'
-                                  className='text-[10.5px]'
-                                >
-                                  量化起算
-                                </Badge>
-                              )}
-                            {hasBounds && (
-                              <Badge
-                                variant='secondary'
-                                className='font-mono-tabular text-[10.5px]'
-                              >
-                                {entry.pricing_spec.min_charge_atoms
-                                  ? `保底 ${formatCurrencyAtoms(entry.pricing_spec.min_charge_atoms, entry.currency, { registry })}`
-                                  : ''}
-                                {entry.pricing_spec.min_charge_atoms &&
-                                entry.pricing_spec.max_charge_atoms
-                                  ? ' / '
-                                  : ''}
-                                {entry.pricing_spec.max_charge_atoms
-                                  ? `封顶 ${formatCurrencyAtoms(entry.pricing_spec.max_charge_atoms, entry.currency, { registry })}`
-                                  : ''}
-                              </Badge>
-                            )}
-                          </div>
-                        )}
-                      </TableCell>
-
-                      <TableCell className='py-3.5 whitespace-nowrap'>
-                        <div>
-                          <StatusBadge
-                            domain='pricingSource'
-                            value={entry.source}
-                          />
-                        </div>
-                        <div className='font-mono-tabular mt-1.5 text-[11.5px] whitespace-nowrap text-[var(--text-muted)]'>
-                          {formatDateTime(entry.effective_from)}
-                        </div>
-                      </TableCell>
-
-                      <TableCell className='w-px py-3.5 text-right whitespace-nowrap'>
-                        <div className='inline-flex items-center justify-end gap-1.5'>
-                          {entry.pricing_spec.formula && (
-                            <Button
-                              type='button'
-                              size='sm'
-                              variant='ghost'
-                              className='hover-brand-soft h-7 px-2.5 text-[12.5px] font-medium text-[var(--brand-text)] hover:text-[var(--brand-text)]'
-                              onClick={() => setInspectingVersion(entry)}
-                            >
-                              <Eye className='size-3.5' /> 查看公式
-                            </Button>
-                          )}
-                          <Button
-                            type='button'
-                            size='sm'
-                            variant='outline'
-                            className='h-7 px-2.5 text-[12.5px]'
-                            onClick={() => {
-                              setCloningVersion(entry)
-                            }}
-                          >
-                            <Copy className='size-3.5' /> 复制新建
-                          </Button>
-                        </div>
-                      </TableCell>
-                    </TableRow>
+                      entry={entry}
+                      lifecycleStatus={lifecycleStatus}
+                      marginPct={marginPct}
+                      model={
+                        entry.model_id
+                          ? modelMap.get(entry.model_id)
+                          : undefined
+                      }
+                      modelLabel={resolveModelLabel(entry.model_id)}
+                      registry={registry}
+                      onOpenDialog={(mode, version) =>
+                        setDialogTarget({ mode, version })
+                      }
+                      onInspectFormula={setInspectingVersion}
+                      onCancelScheduled={setCancellingVersion}
+                      onRetireActive={setRetiringVersion}
+                    />
                   )
-                })}
+                )}
               </TableBody>
             </Table>
           </DataTableCard>
@@ -582,27 +457,49 @@ export function PricingVersionsPanel({
 
       {dialogOpen && (
         <PricingVersionDialog
-          key={cloningVersion?.id ?? 'new'}
+          key={`${dialogTarget?.mode ?? 'create'}:${dialogTarget?.version.id ?? 'new'}`}
           open={dialogOpen}
           onClose={closeDialog}
           models={models}
-          initialVersion={cloningVersion}
+          initialVersion={dialogTarget?.version ?? null}
           existingVersions={versions}
+          mode={dialogTarget?.mode ?? 'create'}
         />
       )}
+
+      <PricingCancelDialog
+        key={cancellingVersion?.id ?? 'cancel-none'}
+        version={cancellingVersion}
+        modelPublicId={
+          cancellingVersion ? resolveModelLabel(cancellingVersion.model_id) : ''
+        }
+        onClose={() => setCancellingVersion(null)}
+      />
+
+      <PricingRetireDialog
+        key={retiringVersion?.id ?? 'retire-none'}
+        version={retiringVersion}
+        modelPublicId={
+          retiringVersion ? resolveModelLabel(retiringVersion.model_id) : ''
+        }
+        onClose={() => setRetiringVersion(null)}
+      />
 
       <PricingFormulaDetailDialog
         version={inspectingVersion}
         modelPublicId={
-          inspectingVersion?.model_id
-            ? (modelMap.get(inspectingVersion.model_id)?.public_id ??
-              inspectingVersion.model_id)
+          inspectingVersion
+            ? resolveModelLabel(inspectingVersion.model_id)
             : '全局通配 (*)'
         }
         registry={registry}
         onClose={() => setInspectingVersion(null)}
         onClone={(ver) => {
-          setCloningVersion(ver)
+          const status = resolveLifecycleStatus(ver)
+          setDialogTarget({
+            mode: status === 'SCHEDULED' ? 'revise' : 'adjust',
+            version: ver,
+          })
         }}
       />
     </div>

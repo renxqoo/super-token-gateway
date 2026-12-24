@@ -14,6 +14,7 @@ import {
   findActiveFx,
   quoteCompiledSnapshotReservation,
   reduceRational,
+  resolveNativeSupplierCurrency,
   resolvePricingSnapshot,
   resolvePricingSnapshotForCard,
   type CompiledRatingPlan,
@@ -27,69 +28,6 @@ import {
 } from "@gateway/kernel";
 import type { SQL } from "bun";
 import { loadCompiledConsolePricing } from "./pricing-compiler.ts";
-
-function cardSpecificity(card: RateCard, model: string, operation: Operation): number {
-  const exactModel = card.model === model;
-  const wildModel = !card.model || card.model === "*";
-  if (!exactModel && !wildModel) return 99;
-  const exactOp = card.operation === operation;
-  const wildOp = !card.operation || card.operation === "*";
-  if (!exactOp && !wildOp) return 99;
-  if (exactModel && exactOp) return 1;
-  if (exactModel && wildOp) return 2;
-  if (wildModel && exactOp) return 3;
-  return 4;
-}
-
-function resolveNativeSupplierCurrency(
-  plan: CompiledRatingPlan,
-  modelPublicId: string,
-  operation: Operation,
-  channelId?: string,
-): CurrencyCode {
-  if (channelId) {
-    const channelLower = channelId.toLowerCase();
-    const modLists = [
-      plan.modifiersBySideModel.SUPPLIER.get(modelPublicId),
-      plan.wildcardModifiersBySide.SUPPLIER,
-    ];
-    let bestModPriority = Number.POSITIVE_INFINITY;
-    let bestModCurrency: CurrencyCode | null = null;
-    for (const list of modLists) {
-      if (!list) continue;
-      for (const mod of list) {
-        if (mod.raw.kind !== "EXACT_RATE_CARD" || !mod.raw.rate_card) continue;
-        const m = mod.raw.match;
-        if (m.channel_id?.toLowerCase() !== channelLower) continue;
-        if (m.operation !== undefined && m.operation !== "*" && m.operation !== operation) continue;
-        if (mod.raw.priority < bestModPriority) {
-          bestModPriority = mod.raw.priority;
-          bestModCurrency = mod.raw.rate_card.currency;
-        }
-      }
-    }
-    if (bestModCurrency) return bestModCurrency;
-  }
-
-  let bestSpec = 99;
-  let bestCurrency: CurrencyCode | null = null;
-  const inspect = (cards: readonly RateCard[] | undefined) => {
-    if (!cards) return;
-    for (const card of cards) {
-      const spec = cardSpecificity(card, modelPublicId, operation);
-      if (spec === 99) continue;
-      if (spec < bestSpec) {
-        bestSpec = spec;
-        bestCurrency = card.currency;
-      } else if (spec === bestSpec && card.currency === "USD") {
-        bestCurrency = "USD";
-      }
-    }
-  };
-  inspect(plan.cardsBySideModel.SUPPLIER.get(modelPublicId));
-  inspect(plan.wildcardCardsBySide.SUPPLIER);
-  return bestCurrency ?? "USD";
-}
 
 function normalizeUsageForSnapshot(compiled: CompiledSnapshot, usage: Usage): Usage {
   const { card } = compiled;
@@ -250,10 +188,34 @@ function buildSimulatedSideResult(input: {
   };
 }
 
+export type SimulatedMarginResult = NonNullable<SimulatePricingResponse["margin"]> & {
+  readonly supplier_cost_in_customer_currency_atoms: string | null;
+  readonly supplier_fx_applied: boolean;
+  readonly supplier_fx_rate: { readonly numerator: string; readonly denominator: string } | null;
+};
+
+export type ConsoleSimulatePricingResponse = Omit<SimulatePricingResponse, "margin"> & {
+  readonly margin: SimulatedMarginResult | null;
+};
+
+export function computeHalfUpMarginBps(
+  grossMarginAtoms: bigint,
+  customerAtoms: bigint,
+  normalizedSupplierAtoms: bigint,
+): bigint | null {
+  if (customerAtoms <= 0n) {
+    return normalizedSupplierAtoms === 0n ? 0n : null;
+  }
+  if (grossMarginAtoms === 0n) return 0n;
+  const absMargin = grossMarginAtoms < 0n ? -grossMarginAtoms : grossMarginAtoms;
+  const rounded = (absMargin * 20_000n + customerAtoms) / (2n * customerAtoms);
+  return grossMarginAtoms < 0n ? -rounded : rounded;
+}
+
 export async function simulatePricing(
   db: SQL,
   input: SimulatePricingInput,
-): Promise<SimulatePricingResponse> {
+): Promise<ConsoleSimulatePricingResponse> {
   const ratedAtIso = input.rated_at ?? new Date().toISOString();
   const ratedAtMs = Date.parse(ratedAtIso);
 
@@ -407,7 +369,7 @@ export async function simulatePricing(
   }
 
   let supplierResult: SimulatePricingResponse["supplier"] = null;
-  let marginResult: SimulatePricingResponse["margin"] = null;
+  let marginResult: SimulatedMarginResult | null = null;
   if (supplierCompiled) {
     supplierResult = buildSimulatedSideResult({
       compiled: supplierCompiled,
@@ -455,20 +417,43 @@ export async function simulatePricing(
       ratedAtMs,
       currencyDecimals: compiled.currencyDecimals,
     });
+    const supplierCostInCustomerCurrencyAtoms =
+      evaluated.normalized_supplier_atoms !== null
+        ? evaluated.normalized_supplier_atoms.toString()
+        : null;
+    const supplierFxApplied =
+      supplierCurrency !== customerCurrency && evaluated.normalized_supplier_atoms !== null;
+    const supplierFxRate =
+      supplierFxApplied && supplierToCustomerFx
+        ? {
+            numerator: supplierToCustomerFx.numerator,
+            denominator: supplierToCustomerFx.denominator,
+          }
+        : null;
+    const displayMarginBps =
+      evaluated.comparable &&
+      evaluated.gross_margin_atoms !== null &&
+      evaluated.normalized_supplier_atoms !== null
+        ? computeHalfUpMarginBps(
+            evaluated.gross_margin_atoms,
+            evaluated.customer_atoms,
+            evaluated.normalized_supplier_atoms,
+          )
+        : evaluated.margin_bps;
     marginResult = {
       comparable: evaluated.comparable,
       customer_currency: evaluated.customer_currency,
       supplier_currency: evaluated.supplier_currency,
       customer_atoms: evaluated.customer_atoms.toString(),
       supplier_atoms: evaluated.supplier_atoms.toString(),
-      normalized_supplier_atoms:
-        evaluated.normalized_supplier_atoms !== null
-          ? evaluated.normalized_supplier_atoms.toString()
-          : null,
+      normalized_supplier_atoms: supplierCostInCustomerCurrencyAtoms,
+      supplier_cost_in_customer_currency_atoms: supplierCostInCustomerCurrencyAtoms,
+      supplier_fx_applied: supplierFxApplied,
+      supplier_fx_rate: supplierFxRate,
       supplier_usd_atoms: supplierUsdAtoms !== null ? supplierUsdAtoms.toString() : null,
       gross_margin_atoms:
         evaluated.gross_margin_atoms !== null ? evaluated.gross_margin_atoms.toString() : null,
-      margin_bps: evaluated.margin_bps !== null ? evaluated.margin_bps.toString() : null,
+      margin_bps: displayMarginBps !== null ? displayMarginBps.toString() : null,
       is_negative_margin: evaluated.is_negative_margin,
       allowed: evaluated.allowed,
       reason: evaluated.reason,

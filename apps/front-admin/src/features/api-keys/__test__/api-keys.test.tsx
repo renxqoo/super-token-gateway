@@ -173,4 +173,67 @@ describe('Global API Keys internal isolation & organization_id deep link', () =>
     await vi.waitFor(() => expect(router.state.location.href).toBe('/api-keys'))
     await expect.element(screen.getByText('Production Key')).toBeVisible()
   })
+
+  it('symptom: P3-11 labels revoked API key action as 查看 and opens dialog in read-only mode without save button', async () => {
+    const revokedId = '33000000-0000-4000-8000-000000000199'
+    adminServer.on('GET /api-keys', () => ({
+      body: {
+        items: [
+          {
+            id: revokedId,
+            organization_id: externalOrgId,
+            organization_name: 'Acme External',
+            organization_slug: 'acme-ext',
+            organization_currency: 'USD',
+            organization_kind: 'TEAM' as const,
+            organization_is_internal: false,
+            created_by_user_id: null,
+            member_user_id: null,
+            name: 'Revoked Legacy Key',
+            key_prefix: 'sk_live_rev',
+            allowed_models: ['openai/gpt-4o'],
+            tags: ['legacy'],
+            rpm_limit: 60,
+            tpm_limit: null,
+            max_concurrency: null,
+            spend_limit_atoms: null,
+            spend_limit_window: null,
+            total_spend_atoms: '500000000',
+            enabled: false,
+            disabled_by_admin: true,
+            revoked_at: '2026-12-22T00:00:00.000Z',
+            expires_at: null,
+            last_used_at: null,
+            created_at: '2026-12-20T00:00:00.000Z',
+          },
+        ],
+        next_cursor: null,
+        total: 1,
+      },
+    }))
+
+    const { screen } = await renderApp('/api-keys')
+    await expect.element(screen.getByText('Revoked Legacy Key')).toBeVisible()
+    await expect.element(screen.getByText(/累计消费 \$0\.50/)).toBeVisible()
+    expect(screen.getByRole('button', { name: '编辑' }).query()).toBeNull()
+
+    await userEvent.click(screen.getByRole('button', { name: '查看' }))
+    await expect
+      .element(screen.getByRole('heading', { name: /查看 API Key/ }))
+      .toBeVisible()
+    await expect
+      .element(screen.getByLabelText('密钥名称', { exact: true }))
+      .toBeDisabled()
+    await expect
+      .element(screen.getByLabelText('标签（逗号分隔）', { exact: true }))
+      .toBeDisabled()
+    expect(screen.getByRole('button', { name: '保存变更' }).query()).toBeNull()
+    expect(
+      screen.getByRole('button', { name: '移除模型 openai/gpt-4o' }).query()
+    ).toBeNull()
+    await userEvent.click(screen.getByRole('button', { name: '关闭' }).first())
+    expect(adminServer.requestsTo(`PATCH /api-keys/${revokedId}`)).toHaveLength(
+      0
+    )
+  })
 })

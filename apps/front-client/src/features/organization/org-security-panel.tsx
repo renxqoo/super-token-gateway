@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { orgsApi } from '@/api'
-import { Plus, Shield, ShieldAlert } from 'lucide-react'
+import { KeyRound, Plus, Shield, ShieldAlert } from 'lucide-react'
 import { toast } from 'sonner'
 import { type Organization } from '@/api/orgs'
 import { describeError } from '@/lib/api-error'
@@ -114,11 +114,16 @@ export function OrgSecurityPanel({
   canEdit: boolean
 }) {
   const queryClient = useQueryClient()
+  const isPersonal = organization.kind === 'PERSONAL'
+  const scopeLabel = isPersonal ? '账户' : '组织'
   const [cidrsText, setCidrsText] = useState(
     (organization.allowed_ip_cidrs ?? []).join('\n')
   )
   const [enforceConsole, setEnforceConsole] = useState(
     Boolean(organization.enforce_ip_allowlist_on_console)
+  )
+  const [allowMemberKeyCreation, setAllowMemberKeyCreation] = useState(
+    organization.allow_member_key_creation !== false
   )
   const [error, setError] = useState<string | null>(null)
 
@@ -143,12 +148,33 @@ export function OrgSecurityPanel({
         enforce_ip_allowlist_on_console: enforceConsole,
       }),
     onSuccess: () => {
-      toast.success('组织 IP 白名单配置已保存并立即生效')
+      toast.success(`${scopeLabel} IP 白名单配置已保存并立即生效`)
       setError(null)
       void queryClient.invalidateQueries({ queryKey: ['client-org', orgId] })
       void queryClient.invalidateQueries({ queryKey: ['client-orgs'] })
     },
     onError: (err) => setError(describeError(err).message),
+  })
+
+  const memberKeyPolicyMutation = useMutation({
+    mutationFn: (nextAllowed: boolean) =>
+      orgsApi.updateOrg(orgId, { allow_member_key_creation: nextAllowed }),
+    onMutate: (nextAllowed) => {
+      setAllowMemberKeyCreation(nextAllowed)
+    },
+    onSuccess: (_res, nextAllowed) => {
+      toast.success(
+        nextAllowed
+          ? '已允许普通成员自主创建 API Key'
+          : '已禁止普通成员自主创建 API Key'
+      )
+      void queryClient.invalidateQueries({ queryKey: ['client-org', orgId] })
+      void queryClient.invalidateQueries({ queryKey: ['client-orgs'] })
+    },
+    onError: (err, nextAllowed) => {
+      setAllowMemberKeyCreation(!nextAllowed)
+      toast.error(describeError(err).message)
+    },
   })
 
   function addCurrentIp() {
@@ -161,9 +187,44 @@ export function OrgSecurityPanel({
 
   return (
     <div className='space-y-6'>
+      {!isPersonal && canEdit && (
+        <SectionCard
+          title='成员密钥策略'
+          description='控制团队中的普通成员（MEMBER）是否可以自行签发 API Key。'
+        >
+          <div className='flex items-center justify-between gap-4 rounded-md border px-3 py-2.5'>
+            <div className='space-y-0.5'>
+              <Label
+                htmlFor='client-org-allow-member-key-creation'
+                className='inline-flex items-center gap-1.5'
+              >
+                <KeyRound className='size-3.5 text-primary' />
+                允许普通成员自主创建 API Key
+              </Label>
+              <p className='text-xs text-muted-foreground'>
+                关闭后，普通成员在 API Keys
+                页面将无法自行创建新密钥，需由组织所有者或管理员代建并绑定。
+              </p>
+            </div>
+            <Switch
+              id='client-org-allow-member-key-creation'
+              disabled={memberKeyPolicyMutation.isPending}
+              checked={allowMemberKeyCreation}
+              onCheckedChange={(checked) =>
+                memberKeyPolicyMutation.mutate(checked)
+              }
+            />
+          </div>
+        </SectionCard>
+      )}
+
       <SectionCard
         title='安全与 IP 白名单'
-        description='配置组织级 CIDR IP 白名单，限制仅受信任出口 IP 调用推理 API 或访问当前组织的开发者控制台。'
+        description={
+          isPersonal
+            ? '配置账户级 CIDR IP 白名单，限制仅受信任出口 IP 调用推理 API 或访问当前个人空间的开发者控制台。'
+            : '配置组织级 CIDR IP 白名单，限制仅受信任出口 IP 调用推理 API 或访问当前组织的开发者控制台。'
+        }
       >
         <div className='space-y-4'>
           <div className='flex flex-wrap items-center justify-between gap-2 rounded-md border bg-muted/30 px-3 py-2.5 text-xs'>
@@ -209,14 +270,16 @@ export function OrgSecurityPanel({
               <AlertTitle>防自锁校验拦截</AlertTitle>
               <AlertDescription className='text-xs'>
                 当前来访 IP（{requestIp}
-                ）不在你填写的白名单范围内，强行保存会导致你自己立即无法访问该组织控制台。请先点击「一键加入白名单」或修正网段。
+                ）不在你填写的白名单范围内，强行保存会导致你自己立即无法访问
+                {isPersonal ? '当前个人空间' : '该组织'}
+                控制台。请先点击「一键加入白名单」或修正网段。
               </AlertDescription>
             </Alert>
           )}
 
           <div className='grid gap-1.5'>
             <Label htmlFor='client-org-cidrs'>
-              组织 IP 白名单（CIDR，每行或逗号分隔，留空表示不限制）
+              {scopeLabel} IP 白名单（CIDR，每行或逗号分隔，留空表示不限制）
             </Label>
             <Textarea
               id='client-org-cidrs'
@@ -235,8 +298,9 @@ export function OrgSecurityPanel({
                 同时保护开发者控制台
               </Label>
               <p className='text-xs text-muted-foreground'>
-                开启后，仅命中上方白名单的 IP
-                可访问当前组织的管理与账单接口（不影响个人空间及其他组织）。
+                {isPersonal
+                  ? '仅保护当前个人空间控制台访问（不影响您加入的其他组织）'
+                  : '仅保护当前组织控制台访问（不影响个人空间及其他组织）'}
               </p>
             </div>
             <Switch
@@ -265,8 +329,8 @@ export function OrgSecurityPanel({
       </SectionCard>
 
       <SectionCard
-        title='当前组织生效限流配额（只读）'
-        description='由平台统一管理的组织总速率上限与模型级限流配额；如需提额请联系平台管理员。'
+        title={`当前${scopeLabel}生效限流配额（只读）`}
+        description={`由平台统一管理的${scopeLabel}总速率上限与模型级限流配额；如需提额请联系平台管理员。`}
       >
         <QueryContent query={rateLimitsQuery}>
           {({ org_limits, model_limits }) => (
@@ -274,7 +338,7 @@ export function OrgSecurityPanel({
               <div className='grid gap-3 sm:grid-cols-3'>
                 <div className='rounded-md border p-3'>
                   <div className='text-xs text-muted-foreground'>
-                    组织生效 RPM
+                    {scopeLabel}生效 RPM
                   </div>
                   <div className='mt-1 font-mono text-sm font-semibold'>
                     {formatEffectiveLimit(org_limits.effective_rpm_limit)}
@@ -282,7 +346,7 @@ export function OrgSecurityPanel({
                 </div>
                 <div className='rounded-md border p-3'>
                   <div className='text-xs text-muted-foreground'>
-                    组织生效 TPM
+                    {scopeLabel}生效 TPM
                   </div>
                   <div className='mt-1 font-mono text-sm font-semibold'>
                     {formatEffectiveLimit(org_limits.effective_tpm_limit)}
@@ -290,7 +354,7 @@ export function OrgSecurityPanel({
                 </div>
                 <div className='rounded-md border p-3'>
                   <div className='text-xs text-muted-foreground'>
-                    组织最大并发
+                    {scopeLabel}最大并发
                   </div>
                   <div className='mt-1 font-mono text-sm font-semibold'>
                     {org_limits.max_concurrency.toLocaleString()}
@@ -300,7 +364,8 @@ export function OrgSecurityPanel({
 
               {model_limits.length === 0 ? (
                 <div className='rounded-md border border-dashed p-4 text-center text-xs text-muted-foreground'>
-                  当前无特殊模型级限流限制，所有模型均共享组织总限流配额。
+                  当前无特殊模型级限流限制，所有模型均共享{scopeLabel}
+                  总限流配额。
                 </div>
               ) : (
                 <div className='overflow-x-auto rounded-md border'>

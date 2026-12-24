@@ -371,6 +371,36 @@ function structuredOutputTokens(operation: Operation, body: Record<string, unkno
   return schema === undefined || schema === null ? 0 : estimateTextTokens(stringifyExact(schema));
 }
 
+function countConversationMessages(operation: Operation, body: Record<string, unknown>): number {
+  if (operation === "chat") {
+    return Array.isArray(body.messages) ? body.messages.length : 0;
+  }
+  if (operation === "messages") {
+    const base = Array.isArray(body.messages) ? body.messages.length : 0;
+    const hasSystem =
+      (typeof body.system === "string" && body.system.length > 0) ||
+      (Array.isArray(body.system) && body.system.length > 0);
+    return base + (hasSystem ? 1 : 0);
+  }
+  if (operation === "responses") {
+    const base = Array.isArray(body.input)
+      ? body.input.length
+      : typeof body.input === "string" && body.input.length > 0
+        ? 1
+        : 0;
+    const hasInstructions = typeof body.instructions === "string" && body.instructions.length > 0;
+    return base + (hasInstructions ? 1 : 0);
+  }
+  if (operation === "gemini") {
+    const base = Array.isArray(body.contents) ? body.contents.length : 0;
+    const sys = body.systemInstruction ?? body.system_instruction;
+    const sysParts = optionalObject(sys).parts;
+    const hasSystem = Array.isArray(sysParts) && sysParts.length > 0;
+    return base + (hasSystem ? 1 : 0);
+  }
+  return 0;
+}
+
 export function measureRequestInputTokens(
   operation: Operation,
   body: Record<string, unknown>,
@@ -390,6 +420,10 @@ export function measureRequestInputTokens(
   } else {
     const chars = requestCharacters(operation, body) ?? 0;
     total = Math.ceil(chars / 4);
+  }
+  if (isConversationalOperation(operation)) {
+    const messageCount = countConversationMessages(operation, body);
+    if (messageCount > 0) total += messageCount * 4 + 3;
   }
   if (isConversationalOperation(operation) && Array.isArray(body.tools) && body.tools.length > 0) {
     total += estimateTextTokens(stringifyExact(body.tools));

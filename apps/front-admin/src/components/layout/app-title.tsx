@@ -23,10 +23,10 @@ export function AppTitle() {
         <Logo />
         {!collapsed && (
           <div className='min-w-0 leading-tight'>
-            <div className='truncate text-[13px] font-bold tracking-tight text-[var(--text-primary)]'>
+            <div className='truncate text-sm font-bold tracking-tight text-[var(--text-primary)]'>
               Super Token Gateway
             </div>
-            <div className='truncate text-[11px] font-medium text-[var(--text-muted)]'>
+            <div className='truncate text-xs font-medium text-[var(--text-muted)]'>
               平台控制面 v6
             </div>
           </div>

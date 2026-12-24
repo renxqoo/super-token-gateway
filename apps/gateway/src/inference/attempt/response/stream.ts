@@ -1,6 +1,7 @@
 import {
   createProviderStream,
   createTerminalBuffer,
+  encodeGeminiJsonArrayStream,
   type PreparedUpstreamRequest,
   type ProviderStream,
   type SSEEvent,
@@ -35,6 +36,7 @@ function openConversationProviderStream(input: {
   responsesToolBindings: PreparedUpstreamRequest["responsesToolBindings"];
   thinkingDisplay: PreparedUpstreamRequest["thinkingDisplay"];
   includeChatUsage: boolean;
+  estimatedInputTokens: number;
 }): {
   providerStream: ProviderStream;
   responseId: { value: string | null };
@@ -51,6 +53,7 @@ function openConversationProviderStream(input: {
     responsesToolBindings: input.responsesToolBindings,
     thinkingDisplay: input.thinkingDisplay,
     includeChatUsage: input.includeChatUsage,
+    estimatedInputTokens: input.estimatedInputTokens,
     observeResponse: (body) => {
       if (responseId.value === null) {
         const extracted = extractStreamResponseId(body);
@@ -111,6 +114,7 @@ async function handleConversationStream(input: HandleStreamInput): Promise<Attem
     responsesToolBindings: prepared.responsesToolBindings,
     thinkingDisplay: prepared.thinkingDisplay,
     includeChatUsage,
+    estimatedInputTokens,
   });
   const policy = createStreamResponsePolicy({
     protocol: targetProtocol,
@@ -230,9 +234,12 @@ async function handleConversationStream(input: HandleStreamInput): Promise<Attem
       if (policyError) {
         return buildBlockedPolicyResponse(ctx, candidate, policyError);
       }
+      const fastBody = decoded.geminiStreamJsonArray
+        ? encodeGeminiJsonArrayStream(outChunks)
+        : concatChunks(outChunks);
       return {
         kind: "response",
-        response: new Response(concatChunks(outChunks) as BodyInit, { status: 200, headers }),
+        response: new Response(fastBody as BodyInit, { status: 200, headers }),
       };
     } catch (error) {
       return handlePreFirstByteError({
@@ -420,9 +427,12 @@ async function handleConversationStream(input: HandleStreamInput): Promise<Attem
       if (policyError) {
         return buildBlockedPolicyResponse(ctx, candidate, policyError);
       }
+      const doneBody = decoded.geminiStreamJsonArray
+        ? encodeGeminiJsonArrayStream(initialOutChunks)
+        : concatChunks(initialOutChunks);
       return {
         kind: "response",
-        response: new Response(concatChunks(initialOutChunks) as BodyInit, {
+        response: new Response(doneBody as BodyInit, {
           status: 200,
           headers,
         }),
@@ -517,6 +527,7 @@ async function handleConversationStream(input: HandleStreamInput): Promise<Attem
       terminalChunks,
       responseId,
       headers,
+      geminiStreamJsonArray: decoded.geminiStreamJsonArray === true,
     }),
   };
 }

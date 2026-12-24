@@ -87,17 +87,10 @@ export function PlaygroundPresetsBar({
   const presetNames = useMemo(() => Object.keys(presets).sort(), [presets])
 
   const saveMutation = useMutation({
-    mutationFn: (nextPresets: Record<string, SavedPlaygroundPreset>) => {
-      const current = prefsQuery.data?.preferences
-      return enterpriseApi.updatePreferences(orgId!, {
-        default_provider_sort: current?.default_provider_sort ?? 'default',
-        allowed_providers: current?.allowed_providers ?? [],
-        ignored_providers: current?.ignored_providers ?? [],
-        fallback_models: current?.fallback_models ?? [],
-        zdr_only: current?.zdr_only ?? false,
+    mutationFn: (nextPresets: Record<string, SavedPlaygroundPreset>) =>
+      enterpriseApi.updatePreferences(orgId!, {
         playground_presets: nextPresets,
-      })
-    },
+      }),
     onSuccess: () => {
       void queryClient.invalidateQueries({
         queryKey: ['client-org-preferences', orgId],
@@ -204,7 +197,11 @@ export function PlaygroundPresetsBar({
             size='sm'
             variant='outline'
             className='h-8'
-            disabled={saveMutation.isPending || !presetName.trim()}
+            disabled={
+              saveMutation.isPending ||
+              prefsQuery.isPending ||
+              !presetName.trim()
+            }
             onClick={handleSave}
           >
             <Save className='size-3.5' /> 保存

@@ -343,6 +343,7 @@ describe('Usage Monitor & Global API Keys management', () => {
     ).toHaveLength(1)
 
     const editButtons = screen.getByRole('button', { name: '编辑' })
+    expect(editButtons.elements()).toHaveLength(1)
     await userEvent.click(editButtons.nth(0))
     await expect
       .element(screen.getByLabelText('消费上限（CNY，可选）'))
@@ -364,24 +365,26 @@ describe('Usage Monitor & Global API Keys management', () => {
       spend_limit_window: 'LIFETIME',
     })
 
-    await userEvent.click(editButtons.nth(1))
+    const viewButton = screen.getByRole('button', { name: '查看' })
+    await userEvent.click(viewButton)
     await expect
-      .element(screen.getByText('该密钥已被永久吊销，不可重新启用'))
+      .element(
+        screen.getByText(
+          '该密钥已被永久吊销，不可重新启用，当前为只读查看模式。'
+        )
+      )
       .toBeVisible()
     await expect
       .element(screen.getByRole('switch', { name: '启用状态' }))
       .toBeDisabled()
-    await userEvent.click(screen.getByRole('button', { name: '保存变更' }))
-    const revokedPatchReqs = adminServer.requestsTo(
-      `PATCH /api-keys/${revokedKeyId}`
-    )
-    expect(revokedPatchReqs).toHaveLength(1)
+    await expect
+      .element(screen.getByLabelText('密钥名称', { exact: true }))
+      .toBeDisabled()
+    expect(screen.getByRole('button', { name: '保存变更' }).query()).toBeNull()
+    await userEvent.click(screen.getByRole('button', { name: '关闭' }).first())
     expect(
-      Object.hasOwn(
-        revokedPatchReqs[0]?.body as Record<string, unknown>,
-        'enabled'
-      )
-    ).toBe(false)
+      adminServer.requestsTo(`PATCH /api-keys/${revokedKeyId}`)
+    ).toHaveLength(0)
 
     await userEvent.click(screen.getByRole('button', { name: '紧急吊销' }))
     await userEvent.click(screen.getByRole('button', { name: '确认吊销' }))
@@ -394,5 +397,102 @@ describe('Usage Monitor & Global API Keys management', () => {
       before_created_at: nextCursor.before_created_at,
       before_id: nextCursor.before_id,
     })
+  })
+
+  it('symptom: P2-4 formats CNY usage monitor finding metrics with ¥ instead of $ and notes FX conversion on threshold', async () => {
+    adminServer.on('GET /usage-monitor/findings', () => ({
+      body: {
+        items: [
+          {
+            id: findingId,
+            organization_id: orgId,
+            organization_name: 'Shenzhen AI',
+            organization_slug: 'sz-ai',
+            organization_currency: 'CNY',
+            api_key_id: keyId,
+            api_key_name: 'cn-prod',
+            api_key_prefix: 'sk_live_cn',
+            rule_code: 'SPEND_SPIKE',
+            severity: 'CRITICAL',
+            status: 'OPEN',
+            window_start: '2026-12-22T07:00:00.000Z',
+            window_end: '2026-12-22T07:01:00.000Z',
+            metrics: {
+              currency: 'CNY',
+              minute_spend_atoms: '12500000000',
+              baseline_24h_atoms: '144000000000',
+              baseline_avg_per_minute_atoms: '100000000',
+              multiplier_observed: 125,
+              min_spend_threshold_atoms: '1000000000',
+              min_spend_threshold_currency: 'USD',
+              effective_min_spend_threshold_atoms: '7250000000',
+              threshold_fx_applied: true,
+            },
+            resolved_by_user_id: null,
+            resolved_at: null,
+            created_at: '2026-12-22T07:02:00.000Z',
+          },
+        ],
+        next_cursor: null,
+        total: 1,
+      },
+    }))
+
+    const { screen } = await renderApp('/usage-monitor')
+    await expect.element(screen.getByText('Shenzhen AI')).toBeVisible()
+    await userEvent.click(screen.getByRole('button', { name: '指标' }))
+
+    await expect.element(screen.getByText('¥12.50')).toBeVisible()
+    await expect.element(screen.getByText('¥0.10')).toBeVisible()
+    await expect.element(screen.getByText('¥144.00')).toBeVisible()
+    await expect.element(screen.getByText('¥7.25')).toBeVisible()
+    await expect.element(screen.getByText('$1.00')).toBeVisible()
+    await expect
+      .element(screen.getByText('已按生效汇率从 USD 折算至 CNY'))
+      .toBeVisible()
+    expect(screen.getByText('$12.50').query()).toBeNull()
+    expect(screen.getByText('$0.10').query()).toBeNull()
+  })
+
+  it('symptom: P3-10 selects historical replay lookback_minutes window and shows scanned windows count', async () => {
+    adminServer.on('GET /usage-monitor/findings', () => ({
+      body: { items: [], next_cursor: null, total: 0 },
+    }))
+    adminServer.on('POST /usage-monitor/replay', () => ({
+      body: {
+        summary: {
+          window_start: '2026-12-22T02:00:00.000Z',
+          window_end: '2026-12-22T08:00:00.000Z',
+          windows_evaluated: 42,
+          findings_created: 3,
+          error_burst_findings: 1,
+          spend_spike_findings: 2,
+          high_reject_rate_findings: 0,
+        },
+      },
+    }))
+
+    const { screen } = await renderApp('/usage-monitor')
+    await userEvent.click(
+      screen.getByRole('combobox', { name: '回溯时间窗口' })
+    )
+    await userEvent.click(screen.getByRole('option', { name: '最近 6 小时' }))
+    await userEvent.click(screen.getByRole('button', { name: '立即执行检测' }))
+
+    await vi.waitFor(() =>
+      expect(adminServer.requestsTo('POST /usage-monitor/replay')).toHaveLength(
+        1
+      )
+    )
+    expect(
+      adminServer.requestsTo('POST /usage-monitor/replay')[0]?.body
+    ).toEqual({
+      lookback_minutes: 360,
+    })
+    await expect
+      .element(
+        screen.getByText(/巡检完成（扫描 42 个活跃窗口），新生成 3 条异常发现/)
+      )
+      .toBeVisible()
   })
 })

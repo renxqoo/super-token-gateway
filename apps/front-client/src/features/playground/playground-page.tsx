@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
-import { keysApi, marketplaceApi } from '@/api'
+import { billingApi, keysApi, marketplaceApi } from '@/api'
 import {
   playgroundLabels,
   runPlayground,
@@ -15,8 +15,11 @@ import {
 import { publicInferenceDisplayPath } from '@gateway/contracts/public-inference'
 import { Columns2, KeyRound, Play, Square, Trash2 } from 'lucide-react'
 import { toast } from 'sonner'
+import { type UsageCharge } from '@/api/billing'
 import { type MarketplaceModel } from '@/api/marketplace'
 import { describeError } from '@/lib/api-error'
+import { formatCurrencyAtoms } from '@/lib/money'
+import { useCurrencies } from '@/hooks/use-currencies'
 import { useWorkspace } from '@/hooks/use-workspace'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
@@ -38,10 +41,25 @@ import {
   PlaygroundPresetsBar,
   type SavedPlaygroundPreset,
 } from './playground-presets-bar'
+import {
+  estimatePlaygroundUsageCost,
+  extractPlaygroundUsage,
+  formatPlaygroundUsageBadge,
+  type PlaygroundUsage,
+} from './playground-usage'
 
 type RoutingSuffix = '' | ':floor' | ':nitro' | ':thinking'
 
-type MessageTurn = PlaygroundTurn & { reasoning?: string }
+type MessageTurn = PlaygroundTurn & {
+  reasoning?: string
+  usage?: PlaygroundUsage
+  cost?: string
+  costEstimated?: boolean
+  latencyMs?: number
+  ttftMs?: number
+  routedModel?: string
+  requestId?: string
+}
 
 type RunResult = {
   output: string
@@ -53,8 +71,22 @@ type RunResult = {
   routedModel?: string
   requestId?: string
   cost?: string
+  costEstimated?: boolean
+  usage?: PlaygroundUsage
   error?: string
   running: boolean
+}
+
+type SingleRunOutcome = {
+  text: string
+  reasoning: string
+  latencyMs?: number
+  ttftMs?: number
+  routedModel?: string
+  requestId?: string
+  cost?: string
+  costEstimated?: boolean
+  usage?: PlaygroundUsage
 }
 
 const capabilityForOperation: Record<PlaygroundOperation, string> = {
@@ -70,6 +102,14 @@ const capabilityForOperation: Record<PlaygroundOperation, string> = {
   rerank: 'rerank',
 }
 
+function isModelPriced(model: MarketplaceModel): boolean {
+  return Boolean(
+    model.pricing &&
+    (model.pricing.rate_cards.length > 0 ||
+      model.pricing.customer_rates !== null)
+  )
+}
+
 function playgroundModels(
   models: MarketplaceModel[],
   protocol: PlaygroundOperation,
@@ -81,17 +121,78 @@ function playgroundModels(
     (item) =>
       item.capabilities.length === 0 || item.capabilities.includes(requiredCap)
   )
+  const others = models.filter((item) => !compatible.includes(item))
+  const pricedCompatible = compatible.filter(isModelPriced)
+  const unpricedCompatible = compatible.filter((item) => !isModelPriced(item))
+  const pricedOthers = others.filter(isModelPriced)
+  const unpricedOthers = others.filter((item) => !isModelPriced(item))
   const options =
     compatible.length === 0
-      ? models
-      : [...compatible, ...models.filter((item) => !compatible.includes(item))]
-  const defaultA = compatible[0]?.public_id ?? ''
+      ? [
+          ...models.filter(isModelPriced),
+          ...models.filter((item) => !isModelPriced(item)),
+        ]
+      : [
+          ...pricedCompatible,
+          ...unpricedCompatible,
+          ...pricedOthers,
+          ...unpricedOthers,
+        ]
+  const defaultA =
+    pricedCompatible[0]?.public_id ?? pricedOthers[0]?.public_id ?? ''
   const modelA = selectedA ?? defaultA
   const targetA = modelA.trim() || defaultA
   const defaultB =
-    compatible.find((item) => item.public_id !== targetA)?.public_id ?? defaultA
+    pricedCompatible.find((item) => item.public_id !== targetA)?.public_id ??
+    pricedOthers.find((item) => item.public_id !== targetA)?.public_id ??
+    defaultA
   const targetB = modelB.trim() || defaultB || targetA
   return { options, modelA, defaultA, defaultB, targetA, targetB }
+}
+
+function abortableDelay(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal.aborted) {
+      reject(signal.reason)
+      return
+    }
+    const timer = window.setTimeout(() => {
+      signal.removeEventListener('abort', onAbort)
+      resolve()
+    }, ms)
+    const onAbort = () => {
+      window.clearTimeout(timer)
+      reject(signal.reason)
+    }
+    signal.addEventListener('abort', onAbort, { once: true })
+  })
+}
+
+async function fetchSettledChargeByRequestId(
+  orgId: string,
+  requestId: string,
+  signal: AbortSignal
+): Promise<UsageCharge | null> {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    if (signal.aborted) return null
+    try {
+      const response = await billingApi.listUsageCharges(orgId, { limit: 20 })
+      const matched = response.items.find(
+        (item) => item.request_id === requestId
+      )
+      if (matched) return matched
+    } catch {
+      return null
+    }
+    if (attempt === 0) {
+      try {
+        await abortableDelay(600, signal)
+      } catch {
+        return null
+      }
+    }
+  }
+  return null
 }
 
 function ModelPickerField({
@@ -129,8 +230,11 @@ function ModelPickerField({
             onClick={() => {
               if (showCustomInput) {
                 setCustomInputOpen(false)
-                if (!inCatalog && models[0]) {
-                  onChange(models[0].public_id)
+                if (!inCatalog) {
+                  const firstPriced = models.find(isModelPriced)
+                  if (firstPriced) {
+                    onChange(firstPriced.public_id)
+                  }
                 }
               } else {
                 setCustomInputOpen(true)
@@ -159,15 +263,72 @@ function ModelPickerField({
             <SelectValue placeholder='从在线模型目录选择…' />
           </SelectTrigger>
           <SelectContent>
-            {models.map((item) => (
-              <SelectItem key={item.public_id} value={item.public_id}>
-                <span>
-                  {item.display_name || item.public_id}（{item.public_id}）
-                </span>
-              </SelectItem>
-            ))}
+            {models.map((item) => {
+              const priced = isModelPriced(item)
+              return (
+                <SelectItem
+                  key={item.public_id}
+                  value={item.public_id}
+                  disabled={!priced}
+                >
+                  <span>
+                    {item.display_name || item.public_id}（{item.public_id}）
+                    {!priced ? '（暂未发布定价，暂不可调用）' : ''}
+                  </span>
+                </SelectItem>
+              )
+            })}
           </SelectContent>
         </Select>
+      )}
+    </div>
+  )
+}
+
+function TurnMetricsBadges({
+  ttftMs,
+  latencyMs,
+  routedModel,
+  usage,
+  cost,
+  costEstimated,
+  requestId,
+}: {
+  ttftMs?: number
+  latencyMs?: number
+  routedModel?: string
+  usage?: PlaygroundUsage
+  cost?: string
+  costEstimated?: boolean
+  requestId?: string
+}) {
+  return (
+    <div className='flex flex-wrap gap-1.5'>
+      {ttftMs !== undefined && (
+        <Badge variant='outline'>TTFT {ttftMs} ms</Badge>
+      )}
+      {latencyMs !== undefined && (
+        <Badge variant='outline'>总耗时 {latencyMs} ms</Badge>
+      )}
+      {routedModel && (
+        <Badge variant='secondary' className='max-w-full whitespace-normal'>
+          {routedModel}
+        </Badge>
+      )}
+      {usage && (
+        <Badge variant='outline' className='font-mono'>
+          {formatPlaygroundUsageBadge(usage)}
+        </Badge>
+      )}
+      {cost && (
+        <Badge variant='outline' className='font-mono'>
+          {costEstimated ? `预估费用 ${cost}` : `费用 ${cost}`}
+        </Badge>
+      )}
+      {requestId && (
+        <Badge variant='outline' className='font-mono'>
+          {requestId.slice(0, 10)}
+        </Badge>
       )}
     </div>
   )
@@ -207,6 +368,8 @@ function OrgPlayground({
   initialOperation?: PlaygroundOperation
 }) {
   const queryClient = useQueryClient()
+  const workspace = useWorkspace()
+  const { byCode } = useCurrencies()
 
   const modelsQuery = useQuery({
     queryKey: ['client-models'],
@@ -236,6 +399,9 @@ function OrgPlayground({
   const [temperature, setTemperature] = useState('0.7')
   const [stream, setStream] = useState(true)
   const [history, setHistory] = useState<MessageTurn[]>([])
+  const [pendingUserPrompt, setPendingUserPrompt] = useState<string | null>(
+    null
+  )
 
   const [paneA, setPaneA] = useState<RunResult>({
     output: '',
@@ -249,7 +415,17 @@ function OrgPlayground({
   })
 
   const abortRef = useRef<AbortController | null>(null)
-  useEffect(() => () => abortRef.current?.abort(), [])
+  const chargeLookupControllersRef = useRef<Set<AbortController>>(new Set())
+  useEffect(() => {
+    const lookupControllers = chargeLookupControllersRef.current
+    return () => {
+      abortRef.current?.abort()
+      for (const ctrl of lookupControllers) {
+        ctrl.abort()
+      }
+      lookupControllers.clear()
+    }
+  }, [])
 
   const audioA = paneA.audioUrl
   const audioB = paneB.audioUrl
@@ -279,12 +455,68 @@ function OrgPlayground({
     (item) => item.enabled
   ).length
 
+  function hydrateSettledCharge(
+    requestId: string,
+    setter: React.Dispatch<React.SetStateAction<RunResult>>,
+    syncHistory: boolean
+  ) {
+    if (!orgId) return
+    const controller = new AbortController()
+    chargeLookupControllersRef.current.add(controller)
+    void fetchSettledChargeByRequestId(orgId, requestId, controller.signal)
+      .then((matched) => {
+        if (!matched || controller.signal.aborted) return
+        const settledCost = formatCurrencyAtoms(
+          matched.customer_cost_atoms,
+          matched.customer_currency,
+          { catalog: byCode }
+        )
+        const chargeUsage: PlaygroundUsage = {
+          inputTokens: Number(matched.input_tokens),
+          outputTokens: Number(matched.output_tokens),
+          totalTokens:
+            Number(matched.input_tokens) + Number(matched.output_tokens),
+        }
+        setter((prev) =>
+          prev.requestId === requestId
+            ? {
+                ...prev,
+                cost: settledCost,
+                costEstimated: false,
+                usage: prev.usage ?? chargeUsage,
+              }
+            : prev
+        )
+        if (syncHistory) {
+          setHistory((prev) =>
+            prev.map((turn) =>
+              turn.role === 'assistant' && turn.requestId === requestId
+                ? {
+                    ...turn,
+                    cost: settledCost,
+                    costEstimated: false,
+                    usage: turn.usage ?? chargeUsage,
+                  }
+                : turn
+            )
+          )
+        }
+      })
+      .finally(() => {
+        chargeLookupControllersRef.current.delete(controller)
+      })
+  }
+
   async function runSingle(
     chosenModel: string,
     setter: React.Dispatch<React.SetStateAction<RunResult>>,
-    signal: AbortSignal
-  ): Promise<string> {
+    signal: AbortSignal,
+    syncHistory: boolean
+  ): Promise<SingleRunOutcome | null> {
     const routedInput = canStream ? `${chosenModel}${suffix}` : chosenModel
+    const catalogModel = (modelsQuery.data?.items ?? []).find(
+      (item) => item.public_id === chosenModel
+    )
     setter({ output: '', reasoning: '', running: true })
     let requestId: string | undefined
     try {
@@ -293,14 +525,29 @@ function OrgPlayground({
         model: routedInput,
         apiKey: apiKey.trim(),
         systemPrompt,
-        history: compareMode || !canStream ? [] : history,
+        history:
+          compareMode || !canStream
+            ? []
+            : history.map(({ role, content }) => ({ role, content })),
         userPrompt,
         maxTokens,
         temperature,
         stream,
         signal,
-        send: (input, abort) =>
-          marketplaceApi.invokePlayground(orgId!, input, abort),
+        captureFrames: true,
+        send: (input, abort) => {
+          const payload =
+            input.protocol === 'chat' && input.stream
+              ? {
+                  ...input,
+                  body: {
+                    ...input.body,
+                    stream_options: { include_usage: true },
+                  },
+                }
+              : input
+          return marketplaceApi.invokePlayground(orgId!, payload, abort)
+        },
         onResponse: (meta) => {
           requestId = meta.requestId
           setter((previous) => ({ ...previous, ...meta }))
@@ -314,6 +561,18 @@ function OrgPlayground({
           })),
       })
       signal.throwIfAborted()
+      const usage = extractPlaygroundUsage(protocol, result.raw)
+      const estimatedCost = !result.meta.cost
+        ? estimatePlaygroundUsageCost(
+            catalogModel,
+            protocol,
+            usage,
+            workspace.currency,
+            byCode
+          )
+        : undefined
+      const resolvedCost = result.meta.cost ?? estimatedCost
+      const costEstimated = !result.meta.cost && Boolean(estimatedCost)
       setter({
         ...result.meta,
         latencyMs: result.elapsedMs,
@@ -322,9 +581,26 @@ function OrgPlayground({
         ttftMs: result.ttftMs,
         imageUrls: result.imageUrls,
         audioUrl: result.audio ? URL.createObjectURL(result.audio) : null,
+        usage,
+        cost: resolvedCost,
+        costEstimated,
         running: false,
       })
-      return result.audio ? '' : result.text
+      if (!result.meta.cost && result.meta.requestId && orgId) {
+        hydrateSettledCharge(result.meta.requestId, setter, syncHistory)
+      }
+      if (result.audio) return null
+      return {
+        text: result.text,
+        reasoning: result.reasoning,
+        latencyMs: result.elapsedMs,
+        ttftMs: result.ttftMs,
+        routedModel: result.meta.routedModel,
+        requestId: result.meta.requestId,
+        cost: resolvedCost,
+        costEstimated,
+        usage,
+      }
     } catch (err) {
       setter((previous) => ({
         ...previous,
@@ -332,7 +608,7 @@ function OrgPlayground({
         ...(!signal.aborted ? { error: describeError(err).message } : {}),
         running: false,
       }))
-      return ''
+      return null
     }
   }
 
@@ -352,31 +628,59 @@ function OrgPlayground({
       return
     }
     if (!targetA) {
-      toast.error('请选择或填写模型')
+      toast.error('请选择或填写已发布定价的模型')
       return
     }
     if (!userPrompt.trim()) {
       toast.error('请输入提示词')
       return
     }
+    const sentPrompt = userPrompt
+    const isSingleConversation = !compareMode && canStream
+    if (isSingleConversation) {
+      setPendingUserPrompt(sentPrompt)
+    }
     const controller = new AbortController()
     abortRef.current = controller
-    const tasks: Promise<string>[] = [
-      runSingle(targetA, setPaneA, controller.signal),
+    const tasks: Promise<SingleRunOutcome | null>[] = [
+      runSingle(targetA, setPaneA, controller.signal, isSingleConversation),
     ]
     if (compareMode && canStream) {
-      tasks.push(runSingle(targetB, setPaneB, controller.signal))
+      tasks.push(runSingle(targetB, setPaneB, controller.signal, false))
     }
     try {
-      const [replyA] = await Promise.all(tasks)
-      if (!controller.signal.aborted && !compareMode && canStream && replyA) {
+      const [outcomeA] = await Promise.all(tasks)
+      if (
+        !controller.signal.aborted &&
+        isSingleConversation &&
+        outcomeA?.text
+      ) {
         setHistory((prev) => [
           ...prev,
-          { role: 'user', content: userPrompt },
-          { role: 'assistant', content: replyA },
+          { role: 'user', content: sentPrompt },
+          {
+            role: 'assistant',
+            content: outcomeA.text,
+            ...(outcomeA.reasoning ? { reasoning: outcomeA.reasoning } : {}),
+            ...(outcomeA.usage ? { usage: outcomeA.usage } : {}),
+            ...(outcomeA.cost ? { cost: outcomeA.cost } : {}),
+            ...(outcomeA.costEstimated ? { costEstimated: true } : {}),
+            ...(outcomeA.latencyMs !== undefined
+              ? { latencyMs: outcomeA.latencyMs }
+              : {}),
+            ...(outcomeA.ttftMs !== undefined
+              ? { ttftMs: outcomeA.ttftMs }
+              : {}),
+            ...(outcomeA.routedModel
+              ? { routedModel: outcomeA.routedModel }
+              : {}),
+            ...(outcomeA.requestId ? { requestId: outcomeA.requestId } : {}),
+          },
         ])
+        setUserPrompt('')
       }
     } finally {
+      setPendingUserPrompt(null)
       abortRef.current = null
       void queryClient.invalidateQueries({ queryKey: ['client-wallet'] })
       void queryClient.invalidateQueries({
@@ -386,11 +690,16 @@ function OrgPlayground({
   }
 
   const running = paneA.running || paneB.running
+  const showSingleConversation = !compareMode && canStream
 
   return (
     <PageLayout
       title='交互式 Playground'
-      description='支持四大对话协议、多模态图像/视频/语音/音乐生成与双模型实时流式对比，通过当前组织安全代理直连网关。'
+      description={
+        isPersonal
+          ? '支持四大对话协议、多模态图像/视频/语音/音乐生成与双模型实时流式对比，通过当前个人空间安全代理直连网关。'
+          : '支持四大对话协议、多模态图像/视频/语音/音乐生成与双模型实时流式对比，通过当前组织安全代理直连网关。'
+      }
       actions={
         <div className='flex flex-wrap gap-2'>
           {canStream && (
@@ -403,7 +712,15 @@ function OrgPlayground({
             </Button>
           )}
           {history.length > 0 && (
-            <Button size='sm' variant='ghost' onClick={() => setHistory([])}>
+            <Button
+              size='sm'
+              variant='ghost'
+              onClick={() => {
+                setHistory([])
+                setPendingUserPrompt(null)
+                setPaneA({ output: '', reasoning: '', running: false })
+              }}
+            >
               <Trash2 /> 清空对话（{history.length / 2} 轮）
             </Button>
           )}
@@ -474,7 +791,7 @@ function OrgPlayground({
               onChange={setModelA}
             />
             <datalist id='client-pg-models'>
-              {modelOptions.map((item) => (
+              {modelOptions.filter(isModelPriced).map((item) => (
                 <option key={item.public_id} value={item.public_id} />
               ))}
             </datalist>
@@ -612,107 +929,220 @@ function OrgPlayground({
             </div>
           </SectionCard>
 
-          <div
-            className={
-              compareMode && canStream
-                ? 'grid grid-cols-1 gap-4 md:grid-cols-2'
-                : 'grid grid-cols-1 gap-4'
-            }
-          >
-            {[
-              {
-                title:
-                  compareMode && canStream
-                    ? `模型 A：${targetA || '未选择'}`
-                    : '模型响应',
-                result: paneA,
-              },
-              ...(compareMode && canStream
-                ? [
-                    {
-                      title: `模型 B：${targetB || '未选择'}`,
-                      result: paneB,
-                    },
-                  ]
-                : []),
-            ].map(({ title, result }) => (
-              <SectionCard
-                key={title}
-                title={title}
-                className='min-w-0 wrap-anywhere'
-              >
-                <div className='space-y-3'>
-                  <div className='flex flex-wrap gap-1.5'>
-                    {result.ttftMs !== undefined && (
-                      <Badge variant='outline'>TTFT {result.ttftMs} ms</Badge>
-                    )}
-                    {result.latencyMs !== undefined && (
-                      <Badge variant='outline'>
-                        总耗时 {result.latencyMs} ms
-                      </Badge>
-                    )}
-                    {result.routedModel && (
-                      <Badge
-                        variant='secondary'
-                        className='max-w-full whitespace-normal'
+          {showSingleConversation ? (
+            <SectionCard
+              title={
+                history.length > 0
+                  ? `对话记录（${history.length / 2} 轮）`
+                  : '模型响应'
+              }
+              className='min-w-0 wrap-anywhere'
+            >
+              <div className='space-y-3'>
+                <TurnMetricsBadges
+                  ttftMs={paneA.ttftMs}
+                  latencyMs={paneA.latencyMs}
+                  routedModel={paneA.routedModel}
+                  usage={paneA.usage}
+                  cost={paneA.cost}
+                  costEstimated={paneA.costEstimated}
+                  requestId={paneA.requestId}
+                />
+                {paneA.error && (
+                  <Alert variant='destructive'>
+                    <AlertTitle>调用失败</AlertTitle>
+                    <AlertDescription className='break-all'>
+                      {paneA.error}
+                    </AlertDescription>
+                  </Alert>
+                )}
+                {history.length === 0 && !paneA.running && !paneA.output ? (
+                  <div className='min-h-40 rounded-md border bg-muted/20 p-4 text-sm text-muted-foreground'>
+                    填写 API Key 并发送提示词以查看实时输出。
+                  </div>
+                ) : (
+                  <div
+                    data-testid='playground-conversation'
+                    className='max-h-[560px] space-y-3 overflow-y-auto pr-1'
+                  >
+                    {history.map((turn, idx) => (
+                      <div
+                        key={idx}
+                        data-testid={`playground-turn-${turn.role}-${idx}`}
+                        className={
+                          turn.role === 'user'
+                            ? 'rounded-lg border border-[var(--brand-border)] bg-[var(--brand-soft)]/50 p-3.5 text-sm'
+                            : 'space-y-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)] p-3.5 text-sm'
+                        }
                       >
-                        {result.routedModel}
-                      </Badge>
-                    )}
-                    {result.cost && (
-                      <Badge variant='outline'>费用 {result.cost}</Badge>
-                    )}
-                    {result.requestId && (
-                      <Badge variant='outline' className='font-mono'>
-                        {result.requestId.slice(0, 10)}
-                      </Badge>
+                        <div className='mb-1.5 flex flex-wrap items-center justify-between gap-2'>
+                          <Badge
+                            variant={
+                              turn.role === 'user' ? 'brand' : 'secondary'
+                            }
+                            className='text-[10px]'
+                          >
+                            {turn.role === 'user' ? '用户' : '助手'}
+                          </Badge>
+                          {turn.role === 'assistant' && (
+                            <TurnMetricsBadges
+                              ttftMs={turn.ttftMs}
+                              latencyMs={turn.latencyMs}
+                              routedModel={turn.routedModel}
+                              usage={turn.usage}
+                              cost={turn.cost}
+                              costEstimated={turn.costEstimated}
+                              requestId={turn.requestId}
+                            />
+                          )}
+                        </div>
+                        {turn.reasoning && (
+                          <details className='rounded-md border bg-muted/40 p-2.5'>
+                            <summary className='cursor-pointer text-xs font-medium text-muted-foreground'>
+                              思考过程（Reasoning / Thinking）
+                            </summary>
+                            <pre className='mt-2 text-xs whitespace-pre-wrap'>
+                              {turn.reasoning}
+                            </pre>
+                          </details>
+                        )}
+                        <div className='whitespace-pre-wrap'>
+                          {turn.content}
+                        </div>
+                      </div>
+                    ))}
+                    {paneA.running && (
+                      <>
+                        {pendingUserPrompt && (
+                          <div className='rounded-lg border border-[var(--brand-border)] bg-[var(--brand-soft)]/50 p-3.5 text-sm'>
+                            <div className='mb-1.5'>
+                              <Badge variant='brand' className='text-[10px]'>
+                                用户
+                              </Badge>
+                            </div>
+                            <div className='whitespace-pre-wrap'>
+                              {pendingUserPrompt}
+                            </div>
+                          </div>
+                        )}
+                        <div
+                          data-testid='playground-streaming-turn'
+                          className='space-y-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface-subtle)] p-3.5 text-sm'
+                        >
+                          <div className='flex items-center gap-2'>
+                            <Badge variant='secondary' className='text-[10px]'>
+                              助手（生成中…）
+                            </Badge>
+                          </div>
+                          {paneA.reasoning && (
+                            <details
+                              open
+                              className='rounded-md border bg-muted/40 p-2.5'
+                            >
+                              <summary className='cursor-pointer text-xs font-medium text-muted-foreground'>
+                                思考过程（Reasoning / Thinking）
+                              </summary>
+                              <pre className='mt-2 text-xs whitespace-pre-wrap'>
+                                {paneA.reasoning}
+                              </pre>
+                            </details>
+                          )}
+                          <div className='whitespace-pre-wrap'>
+                            {paneA.output || '等待流式输出…'}
+                          </div>
+                        </div>
+                      </>
                     )}
                   </div>
-                  {result.error && (
-                    <Alert variant='destructive'>
-                      <AlertTitle>调用失败</AlertTitle>
-                      <AlertDescription className='break-all'>
-                        {result.error}
-                      </AlertDescription>
-                    </Alert>
-                  )}
-                  {result.reasoning && (
-                    <details className='rounded-md border bg-muted/40 p-3'>
-                      <summary className='cursor-pointer text-xs font-medium text-muted-foreground'>
-                        思考过程（Reasoning / Thinking）
-                      </summary>
-                      <pre className='mt-2 text-xs whitespace-pre-wrap'>
-                        {result.reasoning}
-                      </pre>
-                    </details>
-                  )}
-                  {result.imageUrls && result.imageUrls.length > 0 && (
-                    <div className='grid grid-cols-1 gap-3 sm:grid-cols-2'>
-                      {result.imageUrls.map((url, idx) => (
-                        <img
-                          key={idx}
-                          src={url}
-                          alt={`生成图像 ${idx + 1}`}
-                          className='w-full rounded-md border object-cover'
-                        />
-                      ))}
+                )}
+              </div>
+            </SectionCard>
+          ) : (
+            <div
+              className={
+                compareMode && canStream
+                  ? 'grid grid-cols-1 gap-4 md:grid-cols-2'
+                  : 'grid grid-cols-1 gap-4'
+              }
+            >
+              {[
+                {
+                  title:
+                    compareMode && canStream
+                      ? `模型 A：${targetA || '未选择'}`
+                      : '模型响应',
+                  result: paneA,
+                },
+                ...(compareMode && canStream
+                  ? [
+                      {
+                        title: `模型 B：${targetB || '未选择'}`,
+                        result: paneB,
+                      },
+                    ]
+                  : []),
+              ].map(({ title, result }) => (
+                <SectionCard
+                  key={title}
+                  title={title}
+                  className='min-w-0 wrap-anywhere'
+                >
+                  <div className='space-y-3'>
+                    <TurnMetricsBadges
+                      ttftMs={result.ttftMs}
+                      latencyMs={result.latencyMs}
+                      routedModel={result.routedModel}
+                      usage={result.usage}
+                      cost={result.cost}
+                      costEstimated={result.costEstimated}
+                      requestId={result.requestId}
+                    />
+                    {result.error && (
+                      <Alert variant='destructive'>
+                        <AlertTitle>调用失败</AlertTitle>
+                        <AlertDescription className='break-all'>
+                          {result.error}
+                        </AlertDescription>
+                      </Alert>
+                    )}
+                    {result.reasoning && (
+                      <details className='rounded-md border bg-muted/40 p-3'>
+                        <summary className='cursor-pointer text-xs font-medium text-muted-foreground'>
+                          思考过程（Reasoning / Thinking）
+                        </summary>
+                        <pre className='mt-2 text-xs whitespace-pre-wrap'>
+                          {result.reasoning}
+                        </pre>
+                      </details>
+                    )}
+                    {result.imageUrls && result.imageUrls.length > 0 && (
+                      <div className='grid grid-cols-1 gap-3 sm:grid-cols-2'>
+                        {result.imageUrls.map((url, idx) => (
+                          <img
+                            key={idx}
+                            src={url}
+                            alt={`生成图像 ${idx + 1}`}
+                            className='w-full rounded-md border object-cover'
+                          />
+                        ))}
+                      </div>
+                    )}
+                    {result.audioUrl && (
+                      <audio controls src={result.audioUrl} className='w-full'>
+                        您的浏览器不支持音频播放。
+                      </audio>
+                    )}
+                    <div className='min-h-40 rounded-md border bg-muted/20 p-4 text-sm whitespace-pre-wrap'>
+                      {result.output ||
+                        (result.running
+                          ? '等待流式输出…'
+                          : '填写 API Key 并发送提示词以查看实时输出。')}
                     </div>
-                  )}
-                  {result.audioUrl && (
-                    <audio controls src={result.audioUrl} className='w-full'>
-                      您的浏览器不支持音频播放。
-                    </audio>
-                  )}
-                  <div className='min-h-40 rounded-md border bg-muted/20 p-4 text-sm whitespace-pre-wrap'>
-                    {result.output ||
-                      (result.running
-                        ? '等待流式输出…'
-                        : '填写 API Key 并发送提示词以查看实时输出。')}
                   </div>
-                </div>
-              </SectionCard>
-            ))}
-          </div>
+                </SectionCard>
+              ))}
+            </div>
+          )}
         </div>
       </div>
     </PageLayout>

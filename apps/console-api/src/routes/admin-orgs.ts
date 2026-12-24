@@ -8,8 +8,10 @@ import {
 import { normalizeCidrList } from "@gateway/runtime";
 import type { Hono } from "hono";
 import { z } from "zod";
-import { createOrgWithWalletInTx, type ConsoleDeps, type ConsoleEnv } from "../deps.ts";
+import type { ConsoleDeps, ConsoleEnv } from "../deps.ts";
+import { createOrgWithWalletInTx } from "../org-provisioning.ts";
 import {
+  buildAuditChanges,
   getClientIp,
   parseJsonBody,
   parseQuery,
@@ -38,6 +40,7 @@ const adminOrgsQuerySchema = z
 type AdminOrgRow = Omit<OrganizationView, "tpm_limit" | "allowed_ip_cidrs"> & {
   allowed_ip_cidrs: string[] | null;
   enforce_ip_allowlist_on_console: boolean;
+  allow_member_key_creation: boolean;
   rpm_limit: number | null;
   tpm_limit: string | null;
   is_internal: boolean;
@@ -45,6 +48,8 @@ type AdminOrgRow = Omit<OrganizationView, "tpm_limit" | "allowed_ip_cidrs"> & {
   owner_email: string | null;
   owner_name: string | null;
   cash_atoms: string;
+  grant_atoms: string;
+  subscription_atoms: string;
   balance_version: string;
   frozen_debt: boolean;
   member_count: string;
@@ -77,6 +82,7 @@ export function registerAdminOrgRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDeps)
           o.max_concurrency,
           o.allowed_ip_cidrs,
           o.enforce_ip_allowlist_on_console,
+          o.allow_member_key_creation,
           o.rpm_limit,
           o.tpm_limit::text,
           o.is_internal,
@@ -87,6 +93,21 @@ export function registerAdminOrgRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDeps)
           to_char(o.created_at AT TIME ZONE 'UTC', ${TS_ISO_FMT}) AS created_at,
           to_char(o.created_at AT TIME ZONE 'UTC', ${TS_ISO_US_FMT}) AS cursor_created_at,
           w.cash_atoms::text,
+          coalesce((
+            SELECT sum(g.remaining_atoms)::bigint
+            FROM public.wallet_grants g
+            WHERE g.organization_id = o.id
+              AND g.remaining_atoms > 0
+              AND (g.expires_at IS NULL OR g.expires_at > now())
+          ), 0)::text AS grant_atoms,
+          coalesce((
+            SELECT sum(s.remaining_atoms)::bigint
+            FROM public.subscriptions s
+            WHERE s.organization_id = o.id
+              AND s.status = 'ACTIVE'
+              AND s.remaining_atoms > 0
+              AND s.period_end > now()
+          ), 0)::text AS subscription_atoms,
           w.balance_version::text,
           w.frozen_debt,
           coalesce((SELECT count(*)::bigint FROM public.org_members m WHERE m.organization_id = o.id), 0)::text AS member_count,
@@ -147,34 +168,45 @@ export function registerAdminOrgRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDeps)
     const sliced = rows.slice(0, query.limit);
     const last = sliced.at(-1);
     return c.json({
-      items: sliced.map((r) => ({
-        id: r.id,
-        name: r.name,
-        slug: r.slug,
-        kind: r.kind,
-        settlement_currency: r.settlement_currency,
-        customer_group_id: r.customer_group_id,
-        referral_code: r.referral_code,
-        referred_by_org_id: r.referred_by_org_id,
-        min_balance_atoms: r.min_balance_atoms,
-        max_concurrency: r.max_concurrency,
-        allowed_ip_cidrs: Array.isArray(r.allowed_ip_cidrs) ? r.allowed_ip_cidrs : [],
-        enforce_ip_allowlist_on_console: Boolean(r.enforce_ip_allowlist_on_console),
-        rpm_limit: r.rpm_limit ?? null,
-        tpm_limit: r.tpm_limit !== null ? Number(r.tpm_limit) : null,
-        is_internal: Boolean(r.is_internal),
-        owner_user_id: r.owner_user_id ?? null,
-        owner_email: r.owner_email ?? null,
-        owner_name: r.owner_name ?? null,
-        disabled: r.disabled,
-        created_at: r.created_at,
-        cash_atoms: r.cash_atoms,
-        balance_version: r.balance_version,
-        frozen_debt: r.frozen_debt,
-        member_count: Number(r.member_count),
-        active_allocation_count: Number(r.active_allocation_count),
-        total_allocated_atoms: r.total_allocated_atoms,
-      })),
+      items: sliced.map((r) => {
+        const cashAtoms = BigInt(r.cash_atoms);
+        const grantAtoms = BigInt(r.grant_atoms);
+        const subscriptionAtoms = BigInt(r.subscription_atoms);
+        const availableAtoms =
+          r.frozen_debt || cashAtoms < 0n ? 0n : cashAtoms + grantAtoms + subscriptionAtoms;
+        return {
+          id: r.id,
+          name: r.name,
+          slug: r.slug,
+          kind: r.kind,
+          settlement_currency: r.settlement_currency,
+          customer_group_id: r.customer_group_id,
+          referral_code: r.referral_code,
+          referred_by_org_id: r.referred_by_org_id,
+          min_balance_atoms: r.min_balance_atoms,
+          max_concurrency: r.max_concurrency,
+          allowed_ip_cidrs: Array.isArray(r.allowed_ip_cidrs) ? r.allowed_ip_cidrs : [],
+          enforce_ip_allowlist_on_console: Boolean(r.enforce_ip_allowlist_on_console),
+          allow_member_key_creation: r.allow_member_key_creation !== false,
+          rpm_limit: r.rpm_limit ?? null,
+          tpm_limit: r.tpm_limit !== null ? Number(r.tpm_limit) : null,
+          is_internal: Boolean(r.is_internal),
+          owner_user_id: r.owner_user_id ?? null,
+          owner_email: r.owner_email ?? null,
+          owner_name: r.owner_name ?? null,
+          disabled: r.disabled,
+          created_at: r.created_at,
+          cash_atoms: r.cash_atoms,
+          grant_atoms: grantAtoms.toString(),
+          subscription_atoms: subscriptionAtoms.toString(),
+          available_atoms: availableAtoms.toString(),
+          balance_version: r.balance_version,
+          frozen_debt: r.frozen_debt,
+          member_count: Number(r.member_count),
+          active_allocation_count: Number(r.active_allocation_count),
+          total_allocated_atoms: r.total_allocated_atoms,
+        };
+      }),
       next_cursor:
         hasMore && last ? { before_created_at: last.cursor_created_at, before_id: last.id } : null,
       total: Number(countRow?.total ?? "0"),
@@ -266,6 +298,7 @@ export function registerAdminOrgRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDeps)
         maxConcurrency: input.max_concurrency,
         allowedIpCidrs: normalizedCidrs,
         enforceIpAllowlistOnConsole: input.enforce_ip_allowlist_on_console ?? false,
+        allowMemberKeyCreation: input.allow_member_key_creation,
         rpmLimit: input.rpm_limit ?? null,
         tpmLimit: input.tpm_limit ?? null,
         isInternal: false,
@@ -286,6 +319,7 @@ export function registerAdminOrgRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDeps)
           max_concurrency,
           allowed_ip_cidrs,
           enforce_ip_allowlist_on_console,
+          allow_member_key_creation,
           rpm_limit,
           tpm_limit::text,
           is_internal,
@@ -330,6 +364,7 @@ export function registerAdminOrgRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDeps)
           ...row!,
           allowed_ip_cidrs: Array.isArray(row!.allowed_ip_cidrs) ? row!.allowed_ip_cidrs : [],
           enforce_ip_allowlist_on_console: Boolean(row!.enforce_ip_allowlist_on_console),
+          allow_member_key_creation: row!.allow_member_key_creation !== false,
           rpm_limit: row!.rpm_limit ?? null,
           tpm_limit: row!.tpm_limit !== null ? Number(row!.tpm_limit) : null,
           is_internal: Boolean(row!.is_internal),
@@ -360,16 +395,53 @@ export function registerAdminOrgRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDeps)
     const orgId = requireUuid(c.req.param("orgId"), "orgId");
     const input = await parseJsonBody(c, updateOrganizationInputSchema);
 
+    const normalizedCidrs =
+      input.allowed_ip_cidrs !== undefined
+        ? normalizeCidrList(input.allowed_ip_cidrs, 128)
+        : undefined;
+
+    const [orgExists] = await deps.db<
+      {
+        id: string;
+        kind: "PERSONAL" | "TEAM";
+        name: string;
+        settlement_currency: string;
+        customer_group_id: string | null;
+        min_balance_atoms: string;
+        max_concurrency: number;
+        allowed_ip_cidrs: string[] | null;
+        enforce_ip_allowlist_on_console: boolean;
+        allow_member_key_creation: boolean;
+        rpm_limit: number | null;
+        tpm_limit: string | null;
+        disabled: boolean;
+      }[]
+    >`
+      SELECT
+        id,
+        kind,
+        name,
+        settlement_currency,
+        customer_group_id,
+        min_balance_atoms::text,
+        max_concurrency,
+        allowed_ip_cidrs,
+        enforce_ip_allowlist_on_console,
+        allow_member_key_creation,
+        rpm_limit,
+        tpm_limit::text,
+        disabled
+      FROM public.organizations
+      WHERE id = ${orgId}::uuid
+    `;
+    if (!orgExists) throw new GatewayError(404, "organization_not_found", "Organization not found");
+
     const sets: string[] = [];
     const params: unknown[] = [];
     const push = (col: string, val: unknown, cast = "") => {
       params.push(val);
       sets.push(`${col} = $${params.length}${cast}`);
     };
-    const normalizedCidrs =
-      input.allowed_ip_cidrs !== undefined
-        ? normalizeCidrList(input.allowed_ip_cidrs, 128)
-        : undefined;
     if (input.name !== undefined) push("name", input.name);
     if (input.customer_group_id !== undefined) push("customer_group_id", input.customer_group_id);
     if (input.min_balance_atoms !== undefined) {
@@ -380,26 +452,26 @@ export function registerAdminOrgRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDeps)
     if (input.enforce_ip_allowlist_on_console !== undefined) {
       push("enforce_ip_allowlist_on_console", input.enforce_ip_allowlist_on_console);
     }
+    if (input.allow_member_key_creation !== undefined && orgExists.kind === "TEAM") {
+      push("allow_member_key_creation", input.allow_member_key_creation);
+    }
     if (input.rpm_limit !== undefined) push("rpm_limit", input.rpm_limit);
     if (input.tpm_limit !== undefined) {
       push("tpm_limit", input.tpm_limit !== null ? String(input.tpm_limit) : null, "::bigint");
     }
     if (input.disabled !== undefined) push("disabled", input.disabled);
-    if (sets.length === 0 && input.settlement_currency === undefined) {
+    if (
+      sets.length === 0 &&
+      input.settlement_currency === undefined &&
+      input.allow_member_key_creation === undefined
+    ) {
       throw new GatewayError(400, "validation_error", "At least one field must be provided");
     }
 
-    const [orgExists] = await deps.db<
-      { id: string; allowed_ip_cidrs: string[] | null; enforce_ip_allowlist_on_console: boolean }[]
-    >`
-      SELECT id, allowed_ip_cidrs, enforce_ip_allowlist_on_console
-      FROM public.organizations
-      WHERE id = ${orgId}::uuid
-    `;
-    if (!orgExists) throw new GatewayError(404, "organization_not_found", "Organization not found");
-    const nextCidrs =
-      normalizedCidrs ??
-      (Array.isArray(orgExists.allowed_ip_cidrs) ? orgExists.allowed_ip_cidrs : []);
+    const existingCidrs = Array.isArray(orgExists.allowed_ip_cidrs)
+      ? orgExists.allowed_ip_cidrs
+      : [];
+    const nextCidrs = normalizedCidrs ?? existingCidrs;
     const nextEnforce =
       input.enforce_ip_allowlist_on_console ?? orgExists.enforce_ip_allowlist_on_console;
     if (nextEnforce && nextCidrs.length === 0) {
@@ -410,11 +482,15 @@ export function registerAdminOrgRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDeps)
       );
     }
 
+    let currencySwitchBefore: string | undefined;
+    let currencySwitchAfter: string | undefined;
     if (input.settlement_currency !== undefined) {
-      await switchOrganizationCurrency(deps.db, deps.quotaGuard, {
+      const switched = await switchOrganizationCurrency(deps.db, deps.quotaGuard, {
         organizationId: orgId,
         newCurrency: input.settlement_currency,
       });
+      currencySwitchBefore = switched.previousCurrency;
+      currencySwitchAfter = switched.newCurrency;
     }
 
     const ip = getClientIp(c);
@@ -432,7 +508,8 @@ export function registerAdminOrgRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDeps)
              id, name, slug, kind, settlement_currency, customer_group_id,
              referral_code, referred_by_org_id,
              min_balance_atoms::text, max_concurrency,
-             allowed_ip_cidrs, enforce_ip_allowlist_on_console, rpm_limit, tpm_limit::text,
+             allowed_ip_cidrs, enforce_ip_allowlist_on_console, allow_member_key_creation,
+             rpm_limit, tpm_limit::text,
              disabled,
              to_char(created_at AT TIME ZONE 'UTC', '${TS_ISO_FMT}') AS created_at`,
           params,
@@ -446,7 +523,8 @@ export function registerAdminOrgRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDeps)
              id, name, slug, kind, settlement_currency, customer_group_id,
              referral_code, referred_by_org_id,
              min_balance_atoms::text, max_concurrency,
-             allowed_ip_cidrs, enforce_ip_allowlist_on_console, rpm_limit, tpm_limit::text,
+             allowed_ip_cidrs, enforce_ip_allowlist_on_console, allow_member_key_creation,
+             rpm_limit, tpm_limit::text,
              disabled,
              to_char(created_at AT TIME ZONE 'UTC', '${TS_ISO_FMT}') AS created_at
            FROM public.organizations
@@ -456,6 +534,58 @@ export function registerAdminOrgRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDeps)
         row = fetched;
       }
       if (!row) throw new GatewayError(404, "organization_not_found", "Organization not found");
+      const diffEntries: [string, unknown, unknown][] = [];
+      if (input.name !== undefined) diffEntries.push(["name", orgExists.name, input.name]);
+      if (currencySwitchBefore !== undefined && currencySwitchAfter !== undefined) {
+        diffEntries.push(["settlement_currency", currencySwitchBefore, currencySwitchAfter]);
+      }
+      if (input.customer_group_id !== undefined) {
+        diffEntries.push([
+          "customer_group_id",
+          orgExists.customer_group_id,
+          input.customer_group_id,
+        ]);
+      }
+      if (input.min_balance_atoms !== undefined) {
+        diffEntries.push([
+          "min_balance_atoms",
+          orgExists.min_balance_atoms,
+          input.min_balance_atoms,
+        ]);
+      }
+      if (input.max_concurrency !== undefined) {
+        diffEntries.push(["max_concurrency", orgExists.max_concurrency, input.max_concurrency]);
+      }
+      if (normalizedCidrs !== undefined) {
+        diffEntries.push(["allowed_ip_cidrs", existingCidrs, normalizedCidrs]);
+      }
+      if (input.enforce_ip_allowlist_on_console !== undefined) {
+        diffEntries.push([
+          "enforce_ip_allowlist_on_console",
+          orgExists.enforce_ip_allowlist_on_console,
+          input.enforce_ip_allowlist_on_console,
+        ]);
+      }
+      if (input.allow_member_key_creation !== undefined && orgExists.kind === "TEAM") {
+        diffEntries.push([
+          "allow_member_key_creation",
+          orgExists.allow_member_key_creation,
+          input.allow_member_key_creation,
+        ]);
+      }
+      if (input.rpm_limit !== undefined) {
+        diffEntries.push(["rpm_limit", orgExists.rpm_limit, input.rpm_limit]);
+      }
+      if (input.tpm_limit !== undefined) {
+        diffEntries.push([
+          "tpm_limit",
+          orgExists.tpm_limit !== null ? Number(orgExists.tpm_limit) : null,
+          input.tpm_limit,
+        ]);
+      }
+      if (input.disabled !== undefined) {
+        diffEntries.push(["disabled", orgExists.disabled, input.disabled]);
+      }
       await writeAuditLog(tx, {
         actorUserId: auth.user.id,
         organizationId: orgId,
@@ -464,6 +594,7 @@ export function registerAdminOrgRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDeps)
         targetId: orgId,
         payload: {
           updated_fields: Object.keys(input),
+          changes: buildAuditChanges(diffEntries),
           ...(input.settlement_currency !== undefined
             ? { settlement_currency: input.settlement_currency }
             : {}),
@@ -474,6 +605,7 @@ export function registerAdminOrgRoutes(app: Hono<ConsoleEnv>, deps: ConsoleDeps)
         ...row,
         allowed_ip_cidrs: Array.isArray(row.allowed_ip_cidrs) ? row.allowed_ip_cidrs : [],
         enforce_ip_allowlist_on_console: Boolean(row.enforce_ip_allowlist_on_console),
+        allow_member_key_creation: row.allow_member_key_creation !== false,
         rpm_limit: row.rpm_limit ?? null,
         tpm_limit: row.tpm_limit !== null ? Number(row.tpm_limit) : null,
       };

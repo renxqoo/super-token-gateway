@@ -71,8 +71,19 @@ export type WalletTransaction = {
   subscription_id: string | null
   reference_type: string | null
   reference_id: string | null
+  batch_count?: number
+  batch_request_ids?: string[]
   balance_version: string
   created_at: string
+}
+
+export type TransactionChargeItem = UsageCharge & {
+  model_public_id: string | null
+}
+
+export type TransactionChargesResponse = {
+  transaction: WalletTransaction
+  items: TransactionChargeItem[]
 }
 
 export type CreatedCursor = {
@@ -127,6 +138,8 @@ export type UsageDailyRollup = {
 export type UsageSummaryTotals = {
   request_count: string
   error_count: string
+  gateway_rejected_count?: string
+  total_error_count?: string
   input_tokens: string
   output_tokens: string
   customer_cost_atoms: string
@@ -171,6 +184,10 @@ export const billingApi = {
       items: WalletTransaction[]
       next_cursor: CreatedCursor | null
     }>(`${orgBase(orgId)}/transactions`, query),
+  getTransactionCharges: (orgId: string, txId: string) =>
+    http.get<TransactionChargesResponse>(
+      `${orgBase(orgId)}/transactions/${segment(txId)}/charges`
+    ),
   listUsageCharges: (
     orgId: string,
     query?: {

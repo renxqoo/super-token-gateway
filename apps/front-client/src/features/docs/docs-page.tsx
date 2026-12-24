@@ -96,16 +96,28 @@ export function DocsPage() {
     return defaultModelId
   }, [selectedModelId, availableModels, defaultModelId])
 
+  const catalogEmbeddingModel = useMemo(
+    () =>
+      availableModels.find(
+        (item) =>
+          item.capabilities.includes('embedding') ||
+          item.capabilities.includes('embeddings') ||
+          Boolean(item.allowed_operations?.includes('embeddings'))
+      ) ?? null,
+    [availableModels]
+  )
+  const embeddingModelId =
+    catalogEmbeddingModel?.public_id ?? 'text-embedding-3-small'
+
   const tabs = useMemo(
     () =>
-      generateSdkTabs(baseUrl, activeModelId, [
-        'chat',
-        'responses',
-        'messages',
-        'gemini',
-        'embeddings',
-      ]),
-    [baseUrl, activeModelId]
+      generateSdkTabs(
+        baseUrl,
+        activeModelId,
+        ['chat', 'responses', 'messages', 'gemini', 'embeddings'],
+        { embeddingModel: embeddingModelId }
+      ),
+    [baseUrl, activeModelId, embeddingModelId]
   )
   const metadataTabs = useMemo(
     () => buildMetadataAndAsyncTabs(baseUrl, activeModelId),
@@ -197,7 +209,19 @@ export function DocsPage() {
         title='多语言 SDK 快速上手'
         description={`以下示例均已自动填充当前示例模型 ${activeModelId}，切换上方模型可实时更新全部代码片段。`}
       >
-        <SdkExamples tabs={tabs} />
+        <div className='space-y-3'>
+          <SdkExamples tabs={tabs} />
+          {!catalogEmbeddingModel && (
+            <p
+              data-testid='docs-embedding-fallback-hint'
+              className='text-xs text-[var(--text-muted)]'
+            >
+              提示：当前在线模型目录未检测到向量嵌入模型，Embeddings
+              示例已使用占位模型 <code>text-embedding-3-small</code>
+              ，实际调用前请替换为已启用的 Embedding 模型 ID。
+            </p>
+          )}
+        </div>
       </SectionCard>
 
       <SectionCard

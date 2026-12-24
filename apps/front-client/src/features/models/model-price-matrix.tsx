@@ -45,6 +45,7 @@ type ModelPriceMatrixProps = {
   pricing: MarketplaceModelPricing | null
   orgCurrency: SettlementCurrency
   currencies?: CurrencyCatalog
+  isPersonal?: boolean
 }
 
 function collectMatrixAttributeKeys(card: PublicRateCardView): string[] {
@@ -160,10 +161,12 @@ function RateCardBlock({
   card,
   orgCurrency,
   currencies,
+  isPersonal,
 }: {
   card: PublicRateCardView
   orgCurrency: SettlementCurrency
   currencies?: CurrencyCatalog
+  isPersonal?: boolean
 }) {
   const spec = card.pricing_spec
   const baseRateEntries = Object.entries(card.rates).filter(
@@ -202,7 +205,7 @@ function RateCardBlock({
           </Badge>
           {card.currency === orgCurrency && (
             <Badge variant='secondary' className='text-[10px]'>
-              匹配当前组织币种
+              {isPersonal ? '匹配当前账户币种' : '匹配当前组织币种'}
             </Badge>
           )}
           {spec.formula && (
@@ -553,6 +556,7 @@ export function ModelPriceMatrix({
   pricing,
   orgCurrency,
   currencies,
+  isPersonal = false,
 }: ModelPriceMatrixProps) {
   const cards = pricing?.rate_cards?.length
     ? sortRateCards(pricing.rate_cards, orgCurrency)
@@ -564,6 +568,7 @@ export function ModelPriceMatrix({
   const modifiers = pricing?.time_window_modifiers ?? []
   const fxApplied = Boolean(pricing?.customer_rates?.fx_applied)
   const sourceCurrency = pricing?.customer_rates?.source_currency
+  const scopeLabel = isPersonal ? '账户' : '组织'
 
   return (
     <SectionCard
@@ -572,8 +577,8 @@ export function ModelPriceMatrix({
         cards.length === 0
           ? '该模型暂未发布公开价目表。'
           : fxApplied && sourceCurrency
-            ? `当前组织结算币种为 ${currencyBadgeLabel(orgCurrency, currencies)}，平台已自动按生效汇率将 ${sourceCurrency} 价卡折算结算。`
-            : `按操作与规格展示全部生效价卡（当前组织币种：${currencyBadgeLabel(orgCurrency, currencies)}）。`
+            ? `当前${scopeLabel}结算币种为 ${currencyBadgeLabel(orgCurrency, currencies)}，平台已自动按生效汇率将 ${sourceCurrency} 价卡折算结算。`
+            : `按操作与规格展示全部生效价卡（当前${scopeLabel}币种：${currencyBadgeLabel(orgCurrency, currencies)}）。`
       }
     >
       <div className='space-y-4'>
@@ -600,6 +605,7 @@ export function ModelPriceMatrix({
                 card={card}
                 orgCurrency={orgCurrency}
                 currencies={currencies}
+                isPersonal={isPersonal}
               />
             ))}
           </div>

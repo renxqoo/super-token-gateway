@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import { orgsApi } from '@/api'
 import {
+  type CreateInvitationResponse,
   type EnterpriseOnboardingMode,
   type Organization,
   type OrgMember,
@@ -16,8 +17,12 @@ import {
 import { type Option } from '@/components/form/fields'
 import { EnterpriseApplicationDialog } from '@/components/layout/enterprise-application-dialog'
 
-const renameSchema = z.object({
+const renameTeamSchema = z.object({
   name: requiredText('组织名称', 120),
+})
+
+const renamePersonalSchema = z.object({
+  name: requiredText('账户名称', 120),
 })
 
 const switchCurrencySchema = z.object({
@@ -54,7 +59,7 @@ type OrganizationDialogsProps = {
   removingMember: OrgMember | null
   onSelectOrg: (orgId: string) => void
   onCurrencyLockedMessage: (message: string | null) => void
-  onInviteToken: (token: string) => void
+  onInviteResult: (result: CreateInvitationResponse) => void
   onCloseCreatingOrg: () => void
   onCloseLeavingOrg: () => void
   onCloseRenaming: () => void
@@ -85,7 +90,7 @@ export function OrganizationDialogs({
   removingMember,
   onSelectOrg,
   onCurrencyLockedMessage,
-  onInviteToken,
+  onInviteResult,
   onCloseCreatingOrg,
   onCloseLeavingOrg,
   onCloseRenaming,
@@ -126,7 +131,7 @@ export function OrganizationDialogs({
               ? '修改当前组织的显示名称。'
               : '修改当前个人账户的显示名称。'
           }
-          schema={renameSchema}
+          schema={isTeamOrg ? renameTeamSchema : renamePersonalSchema}
           defaultValues={{ name: organization.name }}
           submitText='保存名称'
           successText={isTeamOrg ? '组织名称已更新' : '个人账户名称已更新'}
@@ -205,7 +210,7 @@ export function OrganizationDialogs({
           successText='邀请已创建'
           refresh={['client-org-invites']}
           onSubmit={(values) => orgsApi.createInvitation(orgId, values)}
-          onDone={({ data }) => onInviteToken(data.token)}
+          onDone={({ data }) => onInviteResult(data)}
           onClose={onCloseInviting}
         >
           {({ control }) => (

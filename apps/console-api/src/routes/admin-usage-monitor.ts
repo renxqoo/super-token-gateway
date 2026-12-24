@@ -35,6 +35,7 @@ import { queryOrgBudgetSummary } from "./org-member-usage.ts";
 const usageMonitorReplaySchema = z
   .object({
     now_ms: z.number().int().positive().optional(),
+    lookback_minutes: z.number().int().min(1).max(1_440).optional(),
     error_burst_threshold: z.number().int().min(1).max(1_000_000).optional(),
     spend_spike_multiplier: z.number().min(1).max(1_000).optional(),
     spend_spike_min_atoms: positiveAtomsSchema.optional(),
@@ -54,6 +55,7 @@ type RawFindingRow = Omit<UsageMonitorFindingView, "metrics"> & {
   metrics: Record<string, unknown> | string;
   organization_name?: string | null | undefined;
   organization_slug?: string | null | undefined;
+  organization_currency?: string | null | undefined;
   organization_is_internal?: boolean | null | undefined;
   api_key_name?: string | null | undefined;
   api_key_prefix?: string | null | undefined;
@@ -83,6 +85,9 @@ function mapFindingRow(row: RawFindingRow) {
     organization_id: row.organization_id,
     ...(row.organization_name !== undefined ? { organization_name: row.organization_name } : {}),
     ...(row.organization_slug !== undefined ? { organization_slug: row.organization_slug } : {}),
+    ...(row.organization_currency !== undefined
+      ? { organization_currency: row.organization_currency }
+      : {}),
     ...(row.organization_is_internal !== undefined
       ? { organization_is_internal: Boolean(row.organization_is_internal) }
       : {}),
@@ -114,12 +119,24 @@ function mapAdminAllocRow(row: AdminAllocRow) {
     allocated_atoms: row.allocated_atoms,
     spent_atoms: row.spent_atoms,
     remaining_atoms: (allocated > spent ? allocated - spent : 0n).toString(),
+    overspent_atoms: (spent > allocated ? spent - allocated : 0n).toString(),
     expires_at: row.expires_at,
     revoked_at: row.revoked_at,
     revoked_by_user_id: row.revoked_by_user_id,
     reason: row.reason,
     allocation_version: row.allocation_version,
     created_at: row.created_at,
+  };
+}
+
+function withAllocationOverspent<T extends { allocated_atoms: string; spent_atoms: string }>(
+  allocation: T,
+): T & { overspent_atoms: string } {
+  const allocated = BigInt(allocation.allocated_atoms);
+  const spent = BigInt(allocation.spent_atoms);
+  return {
+    ...allocation,
+    overspent_atoms: (spent > allocated ? spent - allocated : 0n).toString(),
   };
 }
 
@@ -136,6 +153,7 @@ export function registerAdminUsageMonitorRoutes(app: Hono<ConsoleEnv>, deps: Con
           f.organization_id,
           o.name AS organization_name,
           o.slug AS organization_slug,
+          o.settlement_currency AS organization_currency,
           coalesce(o.is_internal, false) AS organization_is_internal,
           f.api_key_id,
           k.name AS api_key_name,
@@ -256,6 +274,7 @@ export function registerAdminUsageMonitorRoutes(app: Hono<ConsoleEnv>, deps: Con
     const input = await parseOptionalJsonBody(c, usageMonitorReplaySchema, {});
     const summary = await runUsageMonitorEvaluation(deps.db, {
       nowMs: input.now_ms,
+      lookbackMinutes: input.lookback_minutes,
       errorBurstThreshold: input.error_burst_threshold,
       spendSpikeMultiplier: input.spend_spike_multiplier,
       spendSpikeMinAtoms: input.spend_spike_min_atoms
@@ -265,6 +284,7 @@ export function registerAdminUsageMonitorRoutes(app: Hono<ConsoleEnv>, deps: Con
       highRejectMinRequests: input.high_reject_min_requests,
       ipBlockBurstThreshold: input.ip_block_burst_threshold,
     });
+    const windowsEvaluated = summary.windowsEvaluated ?? 1;
     await writeAuditLog(deps.db, {
       actorUserId: auth.user.id,
       action: "usage_monitor.replay",
@@ -273,6 +293,8 @@ export function registerAdminUsageMonitorRoutes(app: Hono<ConsoleEnv>, deps: Con
       payload: {
         window_start: summary.windowStart,
         window_end: summary.windowEnd,
+        lookback_minutes: input.lookback_minutes ?? 1,
+        windows_evaluated: windowsEvaluated,
         findings_created: summary.findingsCreated,
       },
       ip: getClientIp(c),
@@ -281,6 +303,7 @@ export function registerAdminUsageMonitorRoutes(app: Hono<ConsoleEnv>, deps: Con
       summary: {
         window_start: summary.windowStart,
         window_end: summary.windowEnd,
+        windows_evaluated: windowsEvaluated,
         findings_created: summary.findingsCreated,
         error_burst_findings: summary.errorBurstFindings,
         spend_spike_findings: summary.spendSpikeFindings,
@@ -353,7 +376,7 @@ export function registerAdminUsageMonitorRoutes(app: Hono<ConsoleEnv>, deps: Con
       },
       ip: getClientIp(c),
     });
-    return c.json({ allocation }, 201);
+    return c.json({ allocation: withAllocationOverspent(allocation) }, 201);
   });
 
   app.post("/admin/v1/orgs/:orgId/allocations/batch", requireAdmin, async (c) => {
@@ -382,7 +405,7 @@ export function registerAdminUsageMonitorRoutes(app: Hono<ConsoleEnv>, deps: Con
       },
       ip: getClientIp(c),
     });
-    return c.json({ items: allocations }, 201);
+    return c.json({ items: allocations.map(withAllocationOverspent) }, 201);
   });
 
   app.patch("/admin/v1/orgs/:orgId/allocations/:allocationId", requireAdmin, async (c) => {
@@ -413,7 +436,7 @@ export function registerAdminUsageMonitorRoutes(app: Hono<ConsoleEnv>, deps: Con
       },
       ip: getClientIp(c),
     });
-    return c.json({ allocation });
+    return c.json({ allocation: withAllocationOverspent(allocation) });
   });
 
   app.delete("/admin/v1/orgs/:orgId/allocations/:allocationId", requireAdmin, async (c) => {
@@ -434,6 +457,6 @@ export function registerAdminUsageMonitorRoutes(app: Hono<ConsoleEnv>, deps: Con
       payload: { user_id: allocation.user_id, revoked },
       ip: getClientIp(c),
     });
-    return c.json({ revoked, allocation });
+    return c.json({ revoked, allocation: withAllocationOverspent(allocation) });
   });
 }

@@ -8,6 +8,7 @@ import { toast } from 'sonner'
 import { type AdminModel } from '@/api/catalog'
 import { type PriceVersionView, type PricingOperation } from '@/api/pricing'
 import { describeError } from '@/lib/api-error'
+import { isoToLocalInput, localInputToIso } from '@/lib/datetime'
 import { currencySymbolFor } from '@/lib/money'
 import {
   atomRationalToDisplayRate,
@@ -64,10 +65,16 @@ import {
   createInitialMediaMatrix,
   createInitialTextFields,
   defaultMediaDimensionForOperation,
+  detectInitialImageBillingMode,
+  detectInitialMediaDimension,
   nextPriceRowId,
   WILDCARD_MODEL,
 } from './pricing-version-payload'
-import { PricingVersionScopeHeader } from './pricing-version-scope-header'
+import {
+  DIALOG_MODE_COPY,
+  PricingVersionScopeHeader,
+  type PriceVersionDialogMode,
+} from './pricing-version-scope-header'
 import {
   PricingVersionTextFields,
   type CliffRow,
@@ -85,16 +92,20 @@ export function PricingVersionDialog({
   models,
   initialVersion,
   existingVersions,
+  mode = initialVersion ? 'adjust' : 'create',
 }: {
   open: boolean
   onClose: () => void
   models: readonly AdminModel[]
   initialVersion?: PriceVersionView | null
   existingVersions?: readonly PriceVersionView[]
+  mode?: PriceVersionDialogMode
 }) {
   const queryClient = useQueryClient()
   const { currencies, registry } = useCurrencies()
   const platformDefaultCurrency = usePlatformDefaultCurrency('CNY')
+  const scopeLocked = mode === 'adjust' || mode === 'revise'
+  const modeCopy = DIALOG_MODE_COPY[mode]
 
   const initCurrency = initialVersion?.currency ?? platformDefaultCurrency
   const initOp: PricingOperation = initialVersion?.operation ?? '*'
@@ -126,7 +137,11 @@ export function PricingVersionDialog({
       ? initCurrency
       : (currencies[0]?.code ?? 'USD'))
   const setCurrency = setCurrencyOverride
-  const [effectiveFrom, setEffectiveFrom] = useState('')
+  const [effectiveFrom, setEffectiveFrom] = useState(() =>
+    mode === 'revise' && initialVersion?.effective_from
+      ? isoToLocalInput(initialVersion.effective_from)
+      : ''
+  )
   const [textFields, setTextFields] = useState(() =>
     createInitialTextFields(initialVersion, initCurrency, registry)
   )
@@ -152,13 +167,7 @@ export function PricingVersionDialog({
 
   const [imageBillingMode, setImageBillingMode] = useState<
     'per_image' | 'image_tokens'
-  >(() =>
-    initialVersion &&
-    (initialVersion.rates.image_output_tokens ||
-      initialVersion.rates.image_input_tokens)
-      ? 'image_tokens'
-      : 'per_image'
-  )
+  >(() => detectInitialImageBillingMode(initialVersion))
   const [imageBaseRate, setImageBaseRate] = useState(() =>
     atomRationalToDisplayRate(
       initialVersion?.rates.images,
@@ -187,23 +196,9 @@ export function PricingVersionDialog({
     createInitialImageMatrix(initialVersion, initCurrency, registry)
   )
 
-  const [mediaDim, setMediaDim] = useState<Dimension>(() => {
-    if (initialVersion) {
-      for (const dim of Object.keys(initialVersion.rates) as Dimension[]) {
-        if (
-          dim === 'video_seconds' ||
-          dim === 'video_ms' ||
-          dim === 'audio_seconds' ||
-          dim === 'audio_ms' ||
-          dim === 'music_ms' ||
-          dim === 'characters'
-        ) {
-          return dim
-        }
-      }
-    }
-    return defaultMediaDimensionForOperation(initOp)
-  })
+  const [mediaDim, setMediaDim] = useState<Dimension>(() =>
+    detectInitialMediaDimension(initialVersion, initOp)
+  )
   const [mediaBaseRate, setMediaBaseRate] = useState(() => {
     const dim = defaultMediaDimensionForOperation(initOp)
     return atomRationalToDisplayRate(
@@ -275,39 +270,48 @@ export function PricingVersionDialog({
   }
 
   const mutation = useMutation({
-    mutationFn: (allowNegativeMargin: boolean) =>
-      pricingApi.createPriceVersion(
-        buildPriceVersionPayload(
-          {
-            editorMode,
-            modelId,
-            operation,
-            side,
-            currency,
-            effectiveFrom,
-            textFields,
-            extraRates,
-            cliffEnabled,
-            cliffRows,
-            imageBillingMode,
-            imageBaseRate,
-            imageInputTokenRate,
-            imageOutputTokenRate,
-            imageMatrix,
-            mediaDim,
-            mediaBaseRate,
-            quantizerMinUnits,
-            quantizerStep,
-            mediaMatrix,
-            formulaState,
-            costPlusState,
-          },
-          registry,
-          allowNegativeMargin
-        )
-      ),
+    mutationFn: async (allowNegativeMargin: boolean) => {
+      const payload = buildPriceVersionPayload(
+        {
+          editorMode,
+          modelId,
+          operation,
+          side,
+          currency,
+          effectiveFrom,
+          textFields,
+          extraRates,
+          cliffEnabled,
+          cliffRows,
+          imageBillingMode,
+          imageBaseRate,
+          imageInputTokenRate,
+          imageOutputTokenRate,
+          imageMatrix,
+          mediaDim,
+          mediaBaseRate,
+          quantizerMinUnits,
+          quantizerStep,
+          mediaMatrix,
+          formulaState,
+          costPlusState,
+        },
+        registry,
+        allowNegativeMargin
+      )
+      if (mode === 'revise' && initialVersion) {
+        const preservedEffective = effectiveFrom
+          ? localInputToIso(effectiveFrom, initialVersion.effective_from)
+          : undefined
+        return pricingApi.revisePriceVersion(initialVersion.id, {
+          ...payload,
+          ...(preservedEffective ? { effective_from: preservedEffective } : {}),
+        })
+      }
+      return pricingApi.createPriceVersion(payload)
+    },
     onSuccess: () => {
-      toast.success('新价目版本已发布并刷新网关配置纪元')
+      toast.success(modeCopy.successToast)
       void queryClient.invalidateQueries({
         queryKey: ['admin-pricing-versions'],
       })
@@ -331,9 +335,7 @@ export function PricingVersionDialog({
         <DialogHeader className='shrink-0 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-7 py-4'>
           <div className='flex flex-wrap items-center gap-3'>
             <DialogTitle className='pe-0 text-[16px]'>
-              {initialVersion
-                ? '基于现有版本新建价卡 · V11 精确有理数引擎'
-                : '新建标准价目版本 · V11 精确有理数引擎'}
+              {modeCopy.title}
             </DialogTitle>
             <Badge
               variant='brand'
@@ -373,6 +375,9 @@ export function PricingVersionDialog({
             )}
 
             <PricingVersionScopeHeader
+              mode={mode}
+              initialVersion={initialVersion}
+              scopeLocked={scopeLocked}
               models={models}
               modelId={modelId}
               operation={operation}
@@ -749,7 +754,7 @@ export function PricingVersionDialog({
                 htmlFor='pv-eff-from'
                 className='text-[12px] font-medium whitespace-nowrap text-[var(--text-secondary)]'
               >
-                生效时间（留空立即生效）
+                {modeCopy.effectiveLabel}
               </Label>
               <Input
                 id='pv-eff-from'
@@ -775,7 +780,7 @@ export function PricingVersionDialog({
                   ? '保存中…'
                   : negativeMargin
                     ? '确认负毛利并强制发布'
-                    : '发布价目版本'}
+                    : modeCopy.submitLabel}
               </Button>
             </div>
           </DialogFooter>

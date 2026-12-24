@@ -5,9 +5,10 @@ import reactHooks from 'eslint-plugin-react-hooks'
 import reactRefresh from 'eslint-plugin-react-refresh'
 import { defineConfig } from 'eslint/config'
 import tseslint from 'typescript-eslint'
+import stgPlugin from '../../scripts/lint-stg-plugin.mjs'
 
 export default defineConfig(
-  { ignores: ['dist', 'src/components/ui'] },
+  { ignores: ['dist', 'src/components/ui', 'src/routeTree.gen.ts'] },
   {
     extends: [
       js.configs.recommended,
@@ -22,9 +23,14 @@ export default defineConfig(
     plugins: {
       'react-hooks': reactHooks,
       'react-refresh': reactRefresh,
+      stg: stgPlugin,
     },
     rules: {
       ...reactHooks.configs.recommended.rules,
+      'stg/no-comments': 'error',
+      'stg/no-direct-security-headers': 'error',
+      'stg/no-duplicate-shared-helpers': 'error',
+      'stg/no-error-message-sniffing': 'error',
       'react-refresh/only-export-components': [
         'warn',
         { allowConstantExport: true },

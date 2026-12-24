@@ -9,11 +9,15 @@ export type OrgBudgetSummary = {
   readonly currency: SettlementCurrency;
   readonly wallet_available_atoms: string;
   readonly cash_atoms: string;
+  readonly grant_atoms: string;
+  readonly subscription_atoms: string;
   readonly frozen_debt: boolean;
   readonly active_allocation_count: number;
   readonly total_allocated_atoms: string;
   readonly total_allocation_spent_atoms: string;
   readonly total_allocation_remaining_atoms: string;
+  readonly total_allocation_overspent_atoms: string;
+  readonly has_overspent_member: boolean;
   readonly overallocated: boolean;
 };
 
@@ -27,6 +31,7 @@ export type OrgMemberUsageItem = {
   readonly api_key_count: number;
   readonly request_count: string;
   readonly error_count: string;
+  readonly gateway_rejected_count: string;
   readonly input_tokens: string;
   readonly output_tokens: string;
   readonly customer_cost_atoms: string;
@@ -36,6 +41,7 @@ export type OrgMemberUsageItem = {
   readonly allocated_atoms: string | null;
   readonly allocation_spent_atoms: string | null;
   readonly allocation_remaining_atoms: string | null;
+  readonly allocation_overspent_atoms: string | null;
   readonly allocation_expires_at: string | null;
 };
 
@@ -47,6 +53,7 @@ export type OrgMemberUsageReport = {
   readonly totals: {
     readonly request_count: string;
     readonly error_count: string;
+    readonly gateway_rejected_count: string;
     readonly input_tokens: string;
     readonly output_tokens: string;
     readonly customer_cost_atoms: string;
@@ -67,12 +74,16 @@ export async function queryOrgBudgetSummary(
         active_count: string;
         total_allocated: string;
         total_spent: string;
+        total_remaining: string;
+        total_overspent: string;
       }[]
     >`
       SELECT
         count(*)::text AS active_count,
         coalesce(sum(allocated_atoms), 0)::text AS total_allocated,
-        coalesce(sum(spent_atoms), 0)::text AS total_spent
+        coalesce(sum(spent_atoms), 0)::text AS total_spent,
+        coalesce(sum(GREATEST(allocated_atoms - spent_atoms, 0)), 0)::text AS total_remaining,
+        coalesce(sum(GREATEST(spent_atoms - allocated_atoms, 0)), 0)::text AS total_overspent
       FROM public.enterprise_member_allocations
       WHERE organization_id = ${organizationId}::uuid
         AND revoked_at IS NULL
@@ -81,16 +92,21 @@ export async function queryOrgBudgetSummary(
   ]);
   const totalAllocated = BigInt(allocAgg?.total_allocated ?? "0");
   const totalSpent = BigInt(allocAgg?.total_spent ?? "0");
-  const totalRemaining = totalAllocated > totalSpent ? totalAllocated - totalSpent : 0n;
+  const totalRemaining = BigInt(allocAgg?.total_remaining ?? "0");
+  const totalOverspent = BigInt(allocAgg?.total_overspent ?? "0");
   return {
     currency: hydrated.currency,
     wallet_available_atoms: hydrated.exactAvailAtoms.toString(),
     cash_atoms: hydrated.cashAtoms.toString(),
+    grant_atoms: hydrated.grantAtoms.toString(),
+    subscription_atoms: hydrated.subscriptionAtoms.toString(),
     frozen_debt: hydrated.frozenDebt,
     active_allocation_count: Number(allocAgg?.active_count ?? "0"),
     total_allocated_atoms: totalAllocated.toString(),
     total_allocation_spent_atoms: totalSpent.toString(),
     total_allocation_remaining_atoms: totalRemaining.toString(),
+    total_allocation_overspent_atoms: totalOverspent.toString(),
+    has_overspent_member: totalOverspent > 0n,
     overallocated: totalRemaining > hydrated.exactAvailAtoms,
   };
 }
@@ -137,6 +153,7 @@ export async function queryOrgMemberUsage(
         api_key_count: string;
         request_count: string;
         error_count: string;
+        gateway_rejected_count: string;
         input_tokens: string;
         output_tokens: string;
         customer_cost_atoms: string;
@@ -163,6 +180,22 @@ export async function queryOrgMemberUsage(
           AND created_at <= ${input.toIso}::timestamptz
         GROUP BY member_user_id
       ),
+      rejected_agg AS (
+        SELECT
+          k.member_user_id AS user_id,
+          count(*)::bigint AS gateway_rejected_count
+        FROM public.inference_request_logs l
+        JOIN public.api_keys k
+          ON k.id = l.api_key_id
+         AND k.organization_id = ${input.organizationId}::uuid
+        WHERE l.organization_id = ${input.organizationId}::uuid
+          AND l.http_status >= 400
+          AND l.charge_id IS NULL
+          AND l.started_at >= ${input.fromIso}::timestamptz
+          AND l.started_at <= ${input.toIso}::timestamptz
+          AND k.member_user_id IS NOT NULL
+        GROUP BY k.member_user_id
+      ),
       key_agg AS (
         SELECT member_user_id AS user_id, count(*) FILTER (WHERE enabled = true)::bigint AS key_count
         FROM public.api_keys
@@ -180,6 +213,7 @@ export async function queryOrgMemberUsage(
         coalesce(ka.key_count, 0)::text AS api_key_count,
         coalesce(ua.request_count, 0)::text AS request_count,
         coalesce(ua.error_count, 0)::text AS error_count,
+        coalesce(ra.gateway_rejected_count, 0)::text AS gateway_rejected_count,
         coalesce(ua.input_tokens, 0)::text AS input_tokens,
         coalesce(ua.output_tokens, 0)::text AS output_tokens,
         coalesce(ua.customer_cost_atoms, 0)::text AS customer_cost_atoms,
@@ -191,6 +225,7 @@ export async function queryOrgMemberUsage(
       FROM public.org_members m
       JOIN public.users u ON u.id = m.user_id
       LEFT JOIN usage_agg ua ON ua.user_id = m.user_id
+      LEFT JOIN rejected_agg ra ON ra.user_id = m.user_id
       LEFT JOIN key_agg ka ON ka.user_id = m.user_id
       LEFT JOIN public.enterprise_member_allocations a
         ON a.organization_id = m.organization_id
@@ -204,6 +239,7 @@ export async function queryOrgMemberUsage(
 
   let totalRequests = 0n;
   let totalErrors = 0n;
+  let totalGatewayRejected = 0n;
   let totalInput = 0n;
   let totalOutput = 0n;
   let totalCost = 0n;
@@ -212,22 +248,26 @@ export async function queryOrgMemberUsage(
   const items: OrgMemberUsageItem[] = rows.map((row) => {
     const reqs = BigInt(row.request_count);
     const errs = BigInt(row.error_count);
+    const rejected = BigInt(row.gateway_rejected_count);
     const inp = BigInt(row.input_tokens);
     const out = BigInt(row.output_tokens);
     const cost = BigInt(row.customer_cost_atoms);
     const ref = BigInt(row.refunded_atoms);
     totalRequests += reqs;
     totalErrors += errs;
+    totalGatewayRejected += rejected;
     totalInput += inp;
     totalOutput += out;
     totalCost += cost;
     totalRefunded += ref;
 
     let remainingStr: string | null = null;
+    let overspentStr: string | null = null;
     if (row.allocated_atoms !== null && row.allocation_spent_atoms !== null) {
       const alloc = BigInt(row.allocated_atoms);
       const spent = BigInt(row.allocation_spent_atoms);
       remainingStr = (alloc > spent ? alloc - spent : 0n).toString();
+      overspentStr = (spent > alloc ? spent - alloc : 0n).toString();
     }
 
     return {
@@ -240,6 +280,7 @@ export async function queryOrgMemberUsage(
       api_key_count: Number(row.api_key_count),
       request_count: row.request_count,
       error_count: row.error_count,
+      gateway_rejected_count: row.gateway_rejected_count,
       input_tokens: row.input_tokens,
       output_tokens: row.output_tokens,
       customer_cost_atoms: row.customer_cost_atoms,
@@ -249,6 +290,7 @@ export async function queryOrgMemberUsage(
       allocated_atoms: row.allocated_atoms,
       allocation_spent_atoms: row.allocation_spent_atoms,
       allocation_remaining_atoms: remainingStr,
+      allocation_overspent_atoms: overspentStr,
       allocation_expires_at: row.allocation_expires_at,
     };
   });
@@ -264,6 +306,7 @@ export async function queryOrgMemberUsage(
     totals: {
       request_count: totalRequests.toString(),
       error_count: totalErrors.toString(),
+      gateway_rejected_count: totalGatewayRejected.toString(),
       input_tokens: totalInput.toString(),
       output_tokens: totalOutput.toString(),
       customer_cost_atoms: totalCost.toString(),

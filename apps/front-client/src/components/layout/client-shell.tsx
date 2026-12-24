@@ -67,9 +67,16 @@ function SidebarBody({
   const visibleNavGroups = clientNavGroups
     .map((group) => ({
       ...group,
-      items: group.items.filter(
-        (item) => !(item.adminOnly && workspace.isTeamMember)
-      ),
+      items: group.items
+        .filter((item) => !(item.adminOnly && workspace.isTeamMember))
+        .map((item) =>
+          item.url === '/organization'
+            ? {
+                ...item,
+                title: workspace.isPersonal ? '个人空间' : '组织与团队',
+              }
+            : item
+        ),
     }))
     .filter((group) => group.items.length > 0)
 
@@ -97,8 +104,8 @@ function SidebarBody({
             当前计费账户
           </span>
           {workspace.org && (
-            <Badge variant='brand' className='h-4 px-1.5 font-mono text-[10px]'>
-              {workspace.org.settlement_currency}
+            <Badge variant='brand' className='h-4 px-1.5 text-[10px]'>
+              {workspace.isPersonal ? '个人空间' : '组织账户'}
             </Badge>
           )}
         </div>
@@ -165,7 +172,7 @@ function SidebarBody({
       <nav className='flex-1 space-y-5 overflow-y-auto'>
         {visibleNavGroups.map((group) => (
           <div key={group.title} className='space-y-1'>
-            <div className='px-2.5 text-[11px] font-semibold tracking-wide text-[var(--text-muted)] uppercase'>
+            <div className='px-2.5 text-xs font-semibold tracking-wide text-[var(--text-muted)] uppercase'>
               {group.title}
             </div>
             {group.items.map((item) => {
@@ -181,13 +188,13 @@ function SidebarBody({
                   data-active={active}
                   onClick={onNavigate}
                   className={cn(
-                    'nav-item-rail flex items-center gap-2.5 rounded-lg px-2.5 py-2 text-[13.5px] transition-colors',
+                    'nav-item-rail flex items-center gap-2.5 rounded-lg px-2.5 py-2 text-sm transition-colors',
                     active
                       ? 'bg-[var(--bg-sidebar-active)] font-semibold text-[var(--text-sidebar-active)]'
                       : 'text-[var(--text-secondary)] hover:bg-[var(--bg-surface-muted)] hover:text-[var(--text-primary)]'
                   )}
                 >
-                  <Icon className='size-4 shrink-0' />
+                  <Icon className='size-[17px] shrink-0' />
                   <span className='truncate'>{item.title}</span>
                 </Link>
               )
@@ -247,9 +254,16 @@ export function ClientShell() {
   const commandGroups = clientNavGroups
     .map((group) => ({
       ...group,
-      items: group.items.filter(
-        (item) => !(item.adminOnly && workspace.isTeamMember)
-      ),
+      items: group.items
+        .filter((item) => !(item.adminOnly && workspace.isTeamMember))
+        .map((item) =>
+          item.url === '/organization'
+            ? {
+                ...item,
+                title: workspace.isPersonal ? '个人空间' : '组织与团队',
+              }
+            : item
+        ),
     }))
     .filter((group) => group.items.length > 0)
 
@@ -305,16 +319,37 @@ export function ClientShell() {
               >
                 <Wallet className='size-3.5 text-[var(--brand-primary)]' />
                 {memberAlloc ? (
-                  <>
-                    <span className='text-[var(--text-secondary)]'>
-                      组织配额剩余
-                    </span>
-                    <Amount
-                      atoms={memberAlloc.remaining_atoms}
-                      currency={memberAlloc.currency}
-                      className='font-mono-tabular font-semibold'
-                    />
-                  </>
+                  BigInt(memberAlloc.overspent_atoms ?? '0') > 0n ||
+                  BigInt(memberAlloc.spent_atoms) >
+                    BigInt(memberAlloc.allocated_atoms) ? (
+                    <>
+                      <span className='text-[var(--status-danger)]'>
+                        配额已超支
+                      </span>
+                      <Amount
+                        atoms={
+                          memberAlloc.overspent_atoms ??
+                          (
+                            BigInt(memberAlloc.spent_atoms) -
+                            BigInt(memberAlloc.allocated_atoms)
+                          ).toString()
+                        }
+                        currency={memberAlloc.currency}
+                        className='font-mono-tabular font-semibold text-[var(--status-danger)]'
+                      />
+                    </>
+                  ) : (
+                    <>
+                      <span className='text-[var(--text-secondary)]'>
+                        组织配额剩余
+                      </span>
+                      <Amount
+                        atoms={memberAlloc.remaining_atoms}
+                        currency={memberAlloc.currency}
+                        className='font-mono-tabular font-semibold'
+                      />
+                    </>
+                  )
                 ) : (
                   <span>暂无组织配额</span>
                 )}
@@ -357,7 +392,7 @@ export function ClientShell() {
                 </Link>
               )
             )}
-            {workspace.org && (
+            {workspace.org && !wallet && !memberAlloc && (
               <Badge
                 variant='outline'
                 className='hidden font-mono sm:inline-flex'
@@ -365,7 +400,7 @@ export function ClientShell() {
                 {currencyBadgeLabel(workspace.org.settlement_currency, byCode)}
               </Badge>
             )}
-            {workspace.org && (
+            {workspace.org && !workspace.isPersonal && (
               <Badge variant='secondary' className='hidden md:inline-flex'>
                 {statusLabel('orgRole', workspace.role)}
               </Badge>

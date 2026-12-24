@@ -1,6 +1,6 @@
 import { lookup } from "node:dns/promises";
 import { isIP } from "node:net";
-import { inCidrs, isPublicAddress } from "./ip.ts";
+import { inCidrs, isForbiddenPrivateHostname, isPublicAddress } from "./ip.ts";
 import {
   UpstreamPreDispatchError,
   type CancelRegistrar,
@@ -279,6 +279,7 @@ export function createTransport(maxConnections = 1024, options: TransportOptions
     ): PreparedDispatch | null {
       const meta = readUrlMeta(url);
       if (meta.unsafe) return null;
+      if (!allowPrivate && !meta.ipFamily && isForbiddenPrivateHostname(meta.hostname)) return null;
       const addresses = meta.literalAddresses ?? dns.peekCached(meta.hostname);
       if (!addresses || addresses.length !== 1) return null;
       const entry = addresses[0]!;
@@ -496,6 +497,9 @@ async function resolveUpstreamOrigin(
   const rawHost = url.hostname;
   const hostname = rawHost.charCodeAt(0) === 91 ? rawHost.slice(1, -1) : rawHost;
   const ipFamily = cachedIpFamily(hostname);
+  if (!allowPrivate && !ipFamily && isForbiddenPrivateHostname(hostname)) {
+    throw new UpstreamPreDispatchError("unsafe_upstream", "Upstream address is not permitted");
+  }
   let addresses: DnsAddress[];
   if (ipFamily) addresses = [{ address: hostname, family: ipFamily }];
   else {
