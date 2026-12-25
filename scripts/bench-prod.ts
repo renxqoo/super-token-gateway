@@ -18,6 +18,7 @@ import {
   percentileMsFromUs,
   seedBenchCatalogAndTenants,
   spawnBunScript,
+  spawnExecutable,
   startIsolatedPg17,
   startIsolatedRedis,
   stopProcesses,
@@ -329,6 +330,26 @@ function spawnLoadWorker(configPath: string): ManagedWorker {
   };
 }
 
+function resolveBuiltServiceLauncher(service: "gateway" | "worker"): {
+  readonly mode: "aot" | "esm";
+  readonly spawn: (env: Record<string, string>) => ChildProcess;
+} {
+  if (existsSync(resolve("dist/bin/stg-server"))) {
+    return {
+      mode: "aot",
+      spawn: (env) => spawnExecutable("dist/bin/stg-server", [service], env),
+    };
+  }
+  const esmPath = `dist/${service}/main.js`;
+  if (existsSync(resolve(esmPath))) {
+    return {
+      mode: "esm",
+      spawn: (env) => spawnBunScript(esmPath, [], env),
+    };
+  }
+  throw new Error(`Missing built artifact for ${service}. Run 'bun run build' first.`);
+}
+
 async function runLoadScenario(
   pg: IsolatedPgCluster,
   redis: IsolatedRedis,
@@ -363,10 +384,11 @@ async function runLoadScenario(
     });
 
     const gwPorts: number[] = [];
+    const gwLauncher = resolveBuiltServiceLauncher("gateway");
     for (let i = 0; i < spec.gatewayNodes; i++) {
       const gwPort = await findFreePort();
       gwPorts.push(gwPort);
-      const gwProc = spawnBunScript("dist/gateway/main.js", [], {
+      const gwProc = gwLauncher.spawn({
         DATABASE_URL: dbUrl,
         REDIS_URL: redis.url,
         REDIS_KEY_PREFIX: redisPrefix,
@@ -390,7 +412,7 @@ async function runLoadScenario(
     let workerPort: number | null = null;
     if (spec.startWorker) {
       workerPort = await findFreePort();
-      const workerProc = spawnBunScript("dist/worker/main.js", [], {
+      const workerProc = resolveBuiltServiceLauncher("worker").spawn({
         DATABASE_URL: dbUrl,
         REDIS_URL: redis.url,
         REDIS_KEY_PREFIX: redisPrefix,
@@ -597,11 +619,8 @@ async function runLoadScenario(
 
 async function main(): Promise<void> {
   const scenarios = parseScenarioList();
-  for (const distPath of ["dist/gateway/main.js", "dist/worker/main.js"]) {
-    if (!existsSync(resolve(distPath))) {
-      throw new Error(`Missing ${distPath}. Run 'bun run build' first.`);
-    }
-  }
+  resolveBuiltServiceLauncher("gateway");
+  resolveBuiltServiceLauncher("worker");
 
   const tempDir = await mkdtemp(join(tmpdir(), "stg-v6-bench-"));
   let pg: IsolatedPgCluster | null = null;

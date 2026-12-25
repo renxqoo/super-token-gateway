@@ -6,6 +6,8 @@ import { publicInferencePaths } from "@gateway/contracts";
 import { loadConsoleConfig } from "../../apps/console-api/src/config.ts";
 import { loadGatewayConfig } from "../../apps/gateway/src/config.ts";
 import { loadWorkerConfig } from "../../apps/worker/src/config.ts";
+import { EMBEDDED_MIGRATION_SOURCES } from "../../packages/db/src/migrations/embedded.ts";
+import { SERVER_SUBCOMMANDS } from "../../scripts/server-entry.ts";
 
 const V6_PACKAGES = [
   "ai",
@@ -237,6 +239,12 @@ test("database schema baseline has a checksummed single-owner manifest for every
   }
   const sqlFiles = await Array.fromAsync(new Bun.Glob("**/*.sql").scan(root));
   expect(sqlFiles.map((p) => `./${p}`).sort()).toEqual([...reachable].sort());
+  expect(Object.keys(EMBEDDED_MIGRATION_SOURCES).sort()).toEqual([...reachable].sort());
+  for (const entry of manifest.migrations.flatMap((m) => m.files)) {
+    const embedded = EMBEDDED_MIGRATION_SOURCES[entry.path];
+    expect(embedded, `Missing embedded SQL for ${entry.path}`).toBeDefined();
+    expect(new Bun.CryptoHasher("sha256").update(embedded!).digest("hex")).toBe(entry.checksum);
+  }
   expect(await Bun.file("apps/console-api/src/db/migrations/manifest.json").exists()).toBe(false);
 });
 
@@ -265,15 +273,16 @@ test("deployment units match build script targets and enforce 3-subdomain isolat
       if (match) (fields[match[1]!] ??= []).push(match[2]!);
     }
     units[file] = fields;
-    const entry =
-      /^\/usr\/local\/bin\/bun (?:--no-env-file )?(dist\/([a-z-]+)\/([a-z-]+)\.js)(?:\s|$)/.exec(
-        fields.ExecStart?.[0] ?? "",
-      );
-    expect(entry).not.toBeNull();
-    const source = `apps/${entry![2]}/src/${entry![3]}.ts`;
+    const entry = /^\/opt\/super-token-gateway\/dist\/bin\/stg-server ([a-z-]+)(?:\s|$)/.exec(
+      fields.ExecStart?.[0] ?? "",
+    );
+    expect(entry, `${file} ExecStart`).not.toBeNull();
+    const subcommand = entry![1]!;
+    expect(SERVER_SUBCOMMANDS as readonly string[]).toContain(subcommand);
+    const source = `apps/${subcommand}/src/main.ts`;
     expect(await Bun.file(source).exists()).toBe(true);
     expect(build).toContain(`"${source}"`);
-    expect(build).toContain(`"dist/${entry![2]}"`);
+    expect(build).toContain(`"dist/bin/stg-server"`);
     expect(fields.User?.[0]).not.toBe("root");
     expect(fields.NoNewPrivileges).toEqual(["true"]);
     expect(fields.ProtectSystem).toEqual(["strict"]);
@@ -284,6 +293,8 @@ test("deployment units match build script targets and enforce 3-subdomain isolat
     "worker.service",
   ]);
   for (const target of [
+    "scripts/server-entry.ts",
+    "dist/bin/stg-server",
     "apps/gateway/src/main.ts",
     "apps/worker/src/main.ts",
     "apps/console-api/src/main.ts",
@@ -300,8 +311,15 @@ test("deployment units match build script targets and enforce 3-subdomain isolat
     /@gateway\/ledger|wasmtime|plugin-engine|console-migrate|trace-writer|verify-console-deployment/,
   );
 
-  expect(await Bun.file("Dockerfile").exists()).toBe(true);
-  expect(await Bun.file("docker-compose.yml").exists()).toBe(true);
+  const dockerfile = await Bun.file("Dockerfile").text();
+  expect(dockerfile).toContain("FROM alpine:3.21 AS runtime");
+  expect(dockerfile).toContain("/app/dist/bin/stg-server");
+
+  const compose = await Bun.file("docker-compose.yml").text();
+  for (const subcommand of ["migrate", "gateway", "console-api", "worker", "mock-providers"]) {
+    expect(compose).toContain(`"/app/dist/bin/stg-server", "${subcommand}"`);
+  }
+  expect(compose).toContain(`"/app/dist/bin/stg-server",\n          "healthcheck",`);
   expect(await Bun.file("infra/console.Caddyfile").exists()).toBe(false);
   expect(await Bun.file("infra/console.compose.yml").exists()).toBe(false);
   expect(await Bun.file("infra/docker-compose.yml").exists()).toBe(false);

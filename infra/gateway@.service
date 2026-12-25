@@ -10,7 +10,7 @@ Group=llm-gateway
 WorkingDirectory=/opt/super-token-gateway
 Environment=BUN_CONFIG_MAX_HTTP_REQUESTS=4096
 EnvironmentFile=/etc/super-token-gateway/gateway-%i.env
-ExecStart=/usr/local/bin/bun --no-env-file dist/gateway/main.js
+ExecStart=/opt/super-token-gateway/dist/bin/stg-server gateway
 Restart=always
 RestartSec=2
 LimitNOFILE=65536

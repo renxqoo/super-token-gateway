@@ -26,21 +26,21 @@ COPY scripts ./scripts
 
 RUN bun run build
 
-FROM oven/bun:1.5.0-alpine AS runtime
+FROM alpine:3.21 AS runtime
 WORKDIR /app
 ENV NODE_ENV=production
 ENV TZ=UTC
 
-COPY --from=builder --chown=bun:bun /app/dist/gateway ./dist/gateway
-COPY --from=builder --chown=bun:bun /app/dist/worker ./dist/worker
-COPY --from=builder --chown=bun:bun /app/dist/console-api ./dist/console-api
-COPY --from=builder --chown=bun:bun /app/dist/mock-providers ./dist/mock-providers
-COPY --from=builder --chown=bun:bun /app/dist/tools ./dist/tools
-COPY --from=builder --chown=bun:bun /app/dist/manifest.json ./dist/manifest.json
+RUN apk add --no-cache ca-certificates libgcc libstdc++ tzdata \
+  && addgroup -g 1000 -S stg \
+  && adduser -u 1000 -S stg -G stg
 
-USER bun
+COPY --from=builder --chown=stg:stg /app/dist/bin/stg-server ./dist/bin/stg-server
+COPY --from=builder --chown=stg:stg /app/dist/manifest.json ./dist/manifest.json
+
+USER stg
 EXPOSE 8080 8082 8092 8093
-CMD ["bun", "dist/gateway/main.js"]
+CMD ["/app/dist/bin/stg-server", "gateway"]
 
 FROM caddy:2-alpine AS proxy
 COPY infra/Caddyfile /etc/caddy/Caddyfile

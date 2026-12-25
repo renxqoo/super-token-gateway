@@ -24,6 +24,13 @@ function assertLocalDatabase(name: string, value: string | undefined): void {
 assertLocalDatabase("DATABASE_URL", process.env.DATABASE_URL);
 
 process.argv.splice(2, 1);
-if (service === "gateway") await import("../apps/gateway/src/main.ts");
-else if (service === "worker") await import("../apps/worker/src/main.ts");
-else await import("../apps/console-api/src/main.ts");
+if (service === "gateway") {
+  const { startGateway } = await import("../apps/gateway/src/main.ts");
+  await startGateway();
+} else if (service === "worker") {
+  const { startWorker } = await import("../apps/worker/src/main.ts");
+  await startWorker();
+} else {
+  const { startConsoleApi } = await import("../apps/console-api/src/main.ts");
+  await startConsoleApi();
+}

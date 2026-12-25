@@ -2,6 +2,17 @@ import { createDbPool } from "@gateway/db";
 import { createGatewayApp } from "./app.ts";
 import { loadGatewayConfig, type GatewayConfig } from "./config.ts";
 
+export function buildWorkerSpawnArgs(
+  execPath = process.execPath,
+  argv: readonly string[] = process.argv,
+  mainPath = Bun.main,
+): string[] {
+  if (mainPath.startsWith("/$bunfs/") || mainPath.includes("~BUN")) {
+    return [execPath, ...argv.slice(2)];
+  }
+  return [execPath, ...argv.slice(1)];
+}
+
 async function runSupervisor(config: GatewayConfig): Promise<void> {
   const children: Bun.Subprocess<"inherit", "inherit", "inherit">[] = [];
   let shuttingDown = false;
@@ -16,7 +27,7 @@ async function runSupervisor(config: GatewayConfig): Promise<void> {
   };
 
   for (let i = 0; i < config.gatewayWorkers; i++) {
-    const child = Bun.spawn([process.execPath, ...process.argv.slice(1)], {
+    const child = Bun.spawn(buildWorkerSpawnArgs(), {
       env: {
         ...process.env,
         GATEWAY_WORKER_CHILD: "1",
@@ -102,11 +113,17 @@ async function runWorker(config: GatewayConfig, reusePort: boolean): Promise<voi
   process.on("SIGTERM", () => void shutdown());
 }
 
-const config = loadGatewayConfig();
-const isWorkerChild = process.env.GATEWAY_WORKER_CHILD === "1";
+export async function startGateway(): Promise<void> {
+  const config = loadGatewayConfig();
+  const isWorkerChild = process.env.GATEWAY_WORKER_CHILD === "1";
 
-if (config.gatewayWorkers > 1 && !isWorkerChild) {
-  await runSupervisor(config);
-} else {
-  await runWorker(config, isWorkerChild);
+  if (config.gatewayWorkers > 1 && !isWorkerChild) {
+    await runSupervisor(config);
+  } else {
+    await runWorker(config, isWorkerChild);
+  }
+}
+
+if (import.meta.main) {
+  await startGateway();
 }

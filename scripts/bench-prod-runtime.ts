@@ -336,6 +336,23 @@ export async function startIsolatedRedis(tempDir: string): Promise<IsolatedRedis
   };
 }
 
+export function spawnExecutable(
+  binPath: string,
+  args: readonly string[],
+  env: Record<string, string>,
+): ChildProcess {
+  const proc = spawn(resolve(binPath), [...args], {
+    cwd: process.cwd(),
+    env: { ...baseChildEnv(), ...env },
+    stdio: ["ignore", "ignore", "pipe"],
+  });
+  proc.stderr?.on("data", (chunk: Buffer) => {
+    const text = chunk.toString().trim();
+    if (text) process.stderr.write(`[${binPath} ${args.join(" ")}] ${text}\n`);
+  });
+  return proc;
+}
+
 export function spawnBunScript(
   entry: string,
   args: readonly string[],

@@ -1,3 +1,5 @@
+import { access } from "node:fs/promises";
+import { constants as fsConstants } from "node:fs";
 import { SCHEMA_VERSION, createDbPool } from "@gateway/db";
 import { publicInferencePaths } from "@gateway/contracts";
 import { spawn, type ChildProcess } from "node:child_process";
@@ -14,7 +16,11 @@ type ManifestOutput = {
   readonly bytes: number;
 };
 
+type BuildFlavor = "aot" | "esm";
+
 type BuildManifest = {
+  readonly build_flavor: BuildFlavor;
+  readonly target_platform: string;
   readonly bun_version: string;
   readonly schema_version: number;
   readonly built_at: string;
@@ -22,7 +28,9 @@ type BuildManifest = {
   readonly outputs: readonly ManifestOutput[];
 };
 
-const REQUIRED_DIST_FILES = [
+const REQUIRED_AOT_DIST_FILES = ["dist/bin/stg-server"] as const;
+
+const REQUIRED_ESM_DIST_FILES = [
   "dist/gateway/main.js",
   "dist/worker/main.js",
   "dist/console-api/main.js",
@@ -79,19 +87,41 @@ async function runBin(binPath: string, args: readonly string[]): Promise<string>
   return out;
 }
 
-function runBunCommand(
+function runExecutableCommand(
   cwd: string,
+  executable: string,
   args: readonly string[],
   env: Record<string, string>,
 ): Promise<void> {
   return new Promise((resolveDone, rejectDone) => {
-    const proc = spawn(process.execPath, [...args], { cwd, env, stdio: "inherit" });
+    const proc = spawn(executable, [...args], { cwd, env, stdio: "inherit" });
     proc.once("error", rejectDone);
     proc.once("exit", (code) => {
       if (code === 0) resolveDone();
-      else rejectDone(new Error(`Command exited with code ${code}: ${args.join(" ")}`));
+      else
+        rejectDone(new Error(`Command exited with code ${code}: ${executable} ${args.join(" ")}`));
     });
   });
+}
+
+async function runExecutableCapture(
+  cwd: string,
+  executable: string,
+  args: readonly string[],
+  env: Record<string, string>,
+): Promise<{ readonly code: number; readonly stdout: string; readonly stderr: string }> {
+  const proc = Bun.spawn([executable, ...args], {
+    cwd,
+    env,
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  const [code, stdout, stderr] = await Promise.all([
+    proc.exited,
+    new Response(proc.stdout).text(),
+    new Response(proc.stderr).text(),
+  ]);
+  return { code, stdout, stderr };
 }
 
 async function waitForOkJson(url: string, timeoutMs = 20_000): Promise<Record<string, unknown>> {
@@ -143,6 +173,9 @@ async function validateManifestAndFiles(): Promise<BuildManifest> {
     throw new Error("dist/manifest.json is missing; run bun run build first");
   }
   const manifest = (await manifestFile.json()) as BuildManifest;
+  if (manifest.build_flavor !== "aot" && manifest.build_flavor !== "esm") {
+    throw new Error(`Unsupported manifest build_flavor: ${String(manifest.build_flavor)}`);
+  }
   if (manifest.schema_version !== SCHEMA_VERSION) {
     throw new Error(
       `Manifest schema_version mismatch: expected ${SCHEMA_VERSION}, got ${manifest.schema_version}`,
@@ -169,10 +202,15 @@ async function validateManifestAndFiles(): Promise<BuildManifest> {
     seenFiles.add(output.file);
   }
 
-  for (const required of REQUIRED_DIST_FILES) {
+  const requiredFiles =
+    manifest.build_flavor === "aot" ? REQUIRED_AOT_DIST_FILES : REQUIRED_ESM_DIST_FILES;
+  for (const required of requiredFiles) {
     if (!seenFiles.has(required)) {
       throw new Error(`Required artifact missing from manifest: ${required}`);
     }
+  }
+  if (manifest.build_flavor === "aot") {
+    await access(resolve("dist/bin/stg-server"), fsConstants.X_OK);
   }
 
   for (const htmlPath of ["dist/front-client/index.html", "dist/front-admin/index.html"]) {
@@ -289,14 +327,53 @@ try {
     ALLOW_PRIVATE_UPSTREAM: "1",
   };
 
-  await runBunCommand(distStageDir, ["dist/tools/migrate.js"], baseEnv);
+  const isAot = manifest.build_flavor === "aot";
+  const aotBinary = join(distStageDir, "dist/bin/stg-server");
 
-  const launchService = (label: string, entry: string, extraEnv: Record<string, string>) => {
-    const proc = spawn(process.execPath, [entry], {
-      cwd: distStageDir,
-      env: { ...baseEnv, ...extraEnv },
-      stdio: "inherit",
-    });
+  const runTool = async (
+    subcommand: "migrate" | "archive",
+    esmEntry: string,
+    extraArgs: readonly string[] = [],
+  ): Promise<void> => {
+    if (isAot) {
+      await runExecutableCommand(distStageDir, aotBinary, [subcommand, ...extraArgs], baseEnv);
+    } else {
+      await runExecutableCommand(distStageDir, process.execPath, [esmEntry, ...extraArgs], baseEnv);
+    }
+  };
+
+  if (isAot) {
+    const versionOut = await runExecutableCapture(distStageDir, aotBinary, ["--version"], baseEnv);
+    if (versionOut.code !== 0) {
+      throw new Error(`stg-server --version failed (${versionOut.code}): ${versionOut.stderr}`);
+    }
+    const versionJson = JSON.parse(versionOut.stdout) as {
+      binary?: string;
+      schema_version?: number;
+    };
+    if (versionJson.binary !== "stg-server" || versionJson.schema_version !== SCHEMA_VERSION) {
+      throw new Error(`Unexpected stg-server --version output: ${versionOut.stdout}`);
+    }
+  }
+
+  await runTool("migrate", "dist/tools/migrate.js");
+
+  const launchService = (
+    label: "mock-providers" | "gateway" | "worker" | "console-api",
+    esmEntry: string,
+    extraEnv: Record<string, string>,
+  ) => {
+    const proc = isAot
+      ? spawn(aotBinary, [label], {
+          cwd: distStageDir,
+          env: { ...baseEnv, ...extraEnv },
+          stdio: "inherit",
+        })
+      : spawn(process.execPath, [esmEntry], {
+          cwd: distStageDir,
+          env: { ...baseEnv, ...extraEnv },
+          stdio: "inherit",
+        });
     serviceProcs.push({ label, proc });
   };
 
@@ -331,6 +408,27 @@ try {
     waitForOkJson(`${clientOrigin}/readyz`),
     waitForOkJson(`${adminOrigin}/readyz`),
   ]);
+
+  if (isAot) {
+    const hcOk = await runExecutableCapture(
+      distStageDir,
+      aotBinary,
+      ["healthcheck", `${gatewayOrigin}/readyz`, `${clientOrigin}/readyz`, `${adminOrigin}/readyz`],
+      baseEnv,
+    );
+    if (hcOk.code !== 0) {
+      throw new Error(`stg-server healthcheck failed on healthy endpoints: ${hcOk.stderr}`);
+    }
+    const hcFail = await runExecutableCapture(
+      distStageDir,
+      aotBinary,
+      ["healthcheck", "--timeout-ms=500", `${gatewayOrigin}/nonexistent-readyz`],
+      baseEnv,
+    );
+    if (hcFail.code === 0) {
+      throw new Error("stg-server healthcheck unexpectedly succeeded on 404 endpoint");
+    }
+  }
 
   const bootstrapRes = await fetch(`${adminOrigin}/admin/v1/quickstart/bootstrap`, {
     method: "POST",
@@ -403,16 +501,8 @@ try {
   }
 
   const currentMonth = new Date().toISOString().slice(0, 7);
-  await runBunCommand(
-    distStageDir,
-    ["dist/tools/archive.js", "export", currentMonth, archiveDir],
-    baseEnv,
-  );
-  await runBunCommand(
-    distStageDir,
-    ["dist/tools/archive.js", "verify", join(archiveDir, "manifest.json")],
-    baseEnv,
-  );
+  await runTool("archive", "dist/tools/archive.js", ["export", currentMonth, archiveDir]);
+  await runTool("archive", "dist/tools/archive.js", ["verify", join(archiveDir, "manifest.json")]);
 
   const shutdownResults = await Promise.all(
     serviceProcs.map(({ label, proc }) => waitForShutdown(proc, label)),
@@ -430,6 +520,7 @@ try {
   console.log(
     JSON.stringify({
       artifact_verified: true,
+      build_flavor: manifest.build_flavor,
       schema_version: manifest.schema_version,
       verified_outputs: manifest.outputs.length,
       frontends_verified: true,

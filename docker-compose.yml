@@ -50,7 +50,7 @@ services:
       context: .
       dockerfile: Dockerfile
       target: runtime
-    command: ["bun", "dist/tools/migrate.js"]
+    command: ["/app/dist/bin/stg-server", "migrate"]
     environment:
       DATABASE_URL: postgres://${POSTGRES_USER:-stg}:${POSTGRES_PASSWORD:-stg_dev_change_me}@postgres:5432/${POSTGRES_DB:-stg}
     depends_on:
@@ -69,7 +69,7 @@ services:
       context: .
       dockerfile: Dockerfile
       target: runtime
-    command: ["bun", "dist/gateway/main.js"]
+    command: ["/app/dist/bin/stg-server", "gateway"]
     environment:
       NODE_ENV: production
       TZ: UTC
@@ -92,13 +92,7 @@ services:
       redis:
         condition: service_healthy
     healthcheck:
-      test:
-        [
-          "CMD",
-          "bun",
-          "-e",
-          "const r = await fetch('http://127.0.0.1:8080/readyz', { signal: AbortSignal.timeout(2000) }); process.exit(r.ok ? 0 : 1)",
-        ]
+      test: ["CMD", "/app/dist/bin/stg-server", "healthcheck", "http://127.0.0.1:8080/readyz"]
       interval: 2s
       timeout: 3s
       retries: 20
@@ -117,7 +111,7 @@ services:
       context: .
       dockerfile: Dockerfile
       target: runtime
-    command: ["bun", "dist/console-api/main.js"]
+    command: ["/app/dist/bin/stg-server", "console-api"]
     environment:
       NODE_ENV: production
       TZ: UTC
@@ -167,9 +161,10 @@ services:
       test:
         [
           "CMD",
-          "bun",
-          "-e",
-          "const [c, a] = await Promise.all([fetch('http://127.0.0.1:8092/readyz', { signal: AbortSignal.timeout(2000) }), fetch('http://127.0.0.1:8093/readyz', { signal: AbortSignal.timeout(2000) })]); process.exit(c.ok && a.ok ? 0 : 1)",
+          "/app/dist/bin/stg-server",
+          "healthcheck",
+          "http://127.0.0.1:8092/readyz",
+          "http://127.0.0.1:8093/readyz",
         ]
       interval: 2s
       timeout: 3s
@@ -189,7 +184,7 @@ services:
       context: .
       dockerfile: Dockerfile
       target: runtime
-    command: ["bun", "dist/worker/main.js"]
+    command: ["/app/dist/bin/stg-server", "worker"]
     environment:
       NODE_ENV: production
       TZ: UTC
@@ -210,13 +205,7 @@ services:
       redis:
         condition: service_healthy
     healthcheck:
-      test:
-        [
-          "CMD",
-          "bun",
-          "-e",
-          "const r = await fetch('http://127.0.0.1:8082/readyz', { signal: AbortSignal.timeout(2000) }); process.exit(r.ok ? 0 : 1)",
-        ]
+      test: ["CMD", "/app/dist/bin/stg-server", "healthcheck", "http://127.0.0.1:8082/readyz"]
       interval: 5s
       timeout: 3s
       retries: 20
@@ -263,19 +252,13 @@ services:
       target: runtime
     profiles:
       - test
-    command: ["bun", "dist/mock-providers/main.js"]
+    command: ["/app/dist/bin/stg-server", "mock-providers"]
     environment:
       MOCK_HOST: 0.0.0.0
       MOCK_PORT: "9088"
       MOCK_CONTROL_TOKEN: ${MOCK_CONTROL_TOKEN:-stg-quickstart-mock-token}
     healthcheck:
-      test:
-        [
-          "CMD",
-          "bun",
-          "-e",
-          "const r = await fetch('http://127.0.0.1:9088/healthz', { signal: AbortSignal.timeout(2000) }); process.exit(r.ok ? 0 : 1)",
-        ]
+      test: ["CMD", "/app/dist/bin/stg-server", "healthcheck", "http://127.0.0.1:9088/healthz"]
       interval: 2s
       timeout: 2s
       retries: 15

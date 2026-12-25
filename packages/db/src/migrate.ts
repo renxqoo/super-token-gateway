@@ -2,6 +2,7 @@ import type { SQL } from "bun";
 import { existsSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { getExpectedDatabaseName } from "./connection.ts";
+import { EMBEDDED_MIGRATION_SOURCES } from "./migrations/embedded.ts";
 import manifest from "./migrations/manifest.json";
 
 export type MigrationFileEntry = {
@@ -49,6 +50,10 @@ async function readMigrationFile(entryPath: string): Promise<string> {
   if (envDir) {
     const candidate = resolve(envDir, normalized);
     if (existsSync(candidate)) return Bun.file(candidate).text();
+  }
+  const embedded = EMBEDDED_MIGRATION_SOURCES[entryPath];
+  if (embedded !== undefined) {
+    return embedded;
   }
   const urlCandidate = new URL(entryPath, import.meta.url);
   if (existsSync(urlCandidate)) return Bun.file(urlCandidate).text();

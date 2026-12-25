@@ -31,6 +31,8 @@
     "test:integration": "bun --env-file=.env.local test tests/integration --timeout 30000",
     "test:compatibility": "bun test tests/compatibility --timeout 30000",
     "build": "bun scripts/build.ts",
+    "build:aot": "bun scripts/build.ts --flavor=aot",
+    "build:esm": "bun scripts/build.ts --flavor=esm",
     "test:artifact": "bun --env-file=.env.local scripts/verify-artifact.ts",
     "test:quickstart": "bun --no-env-file scripts/verify-quickstart.ts",
     "test:durability": "bun --env-file=.env.local scripts/verify-durability.ts",
